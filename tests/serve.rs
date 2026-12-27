@@ -868,4 +868,31 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
         "the literal in `mk` is now out of order"
     );
     assert!(s.build(&out).is_err(), "a project with errors is not built");
+
+    // Removing and adding a struct must leave exactly the errors a fresh check finds.
+    let hash_pt = hash(&s, "Pt");
+    s.patch(&[op("delete", "Pt", Some(&hash_pt), None, None)])
+        .expect("patch applies");
+    let after_delete = json_of(&s.diagnostics());
+    assert!(
+        after_delete.iter().any(|d| d.contains("E0504")),
+        "`first` and `mk` mention a struct that is gone: {after_delete:?}"
+    );
+    assert_eq!(after_delete, from_scratch(&s.canonical_files()));
+    s.patch(&[op(
+        "insert",
+        "",
+        None,
+        Some(0),
+        Some("struct Pt {\n    y: i64,\n    x: i64,\n}\n"),
+    )])
+    .expect("patch applies");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    assert_eq!(
+        json_of(&s.diagnostics()),
+        from_scratch(&s.canonical_files())
+    );
+    s.build(&out).map_err(|_| "build refused").expect("builds");
+    assert_eq!(run_exe(&out), "1\n2\n");
+    assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
 }
