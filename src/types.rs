@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 /// Builtin type names a struct may not reuse.
-pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit", "vec"];
+pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit", "vec", "string"];
 
 /// One shared copy of every struct name seen so far, so `Ty` can stay `Copy`.
 /// The set only grows by distinct names, which are few and short.
@@ -81,9 +81,19 @@ pub enum Ty {
     /// time. The value is the address of an object `{len, elems}`, so a borrow of
     /// it is the very same value as a slice.
     Vec,
-    /// What the builtin `len` accepts: an array, a slice or text. Never the
-    /// type of a value.
+    /// `string`: owned, growable bytes on the heap, with one owner at a time.
+    /// The value is the address of an object `{len, bytes}`, the layout of `text`.
+    String,
+    /// `&string`: a read-only borrow of a `string`. Like `&[T]` it is only the
+    /// type of a parameter, so it can neither be kept nor returned; it is not
+    /// `text` for that reason.
+    StrRef,
+    /// What the builtin `len` accepts: an array, a slice, a vec, a string or
+    /// text. Never the type of a value.
     Seq,
+    /// What `print_text` and `byte_at` accept: text, a string or a borrow of
+    /// one. Never the type of a value.
+    Reader,
 }
 
 impl Ty {
@@ -98,7 +108,10 @@ impl Ty {
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Struct(name) => name.to_string(),
             Ty::Vec => "vec".to_string(),
-            Ty::Seq => "an array, slice, vec or text".to_string(),
+            Ty::String => "string".to_string(),
+            Ty::StrRef => "&string".to_string(),
+            Ty::Seq => "an array, slice, vec, string or text".to_string(),
+            Ty::Reader => "text or a string".to_string(),
         }
     }
 
@@ -109,6 +122,8 @@ impl Ty {
             "unit" => return Some(Ty::Unit),
             "text" => return Some(Ty::Text),
             "vec" => return Some(Ty::Vec),
+            "string" => return Some(Ty::String),
+            "&string" => return Some(Ty::StrRef),
             _ => {}
         }
         if let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
@@ -128,6 +143,12 @@ impl Ty {
     /// Plain values that can be compared, added up and passed around freely.
     pub fn is_scalar(self) -> bool {
         matches!(self, Ty::I64 | Ty::Bool)
+    }
+
+    /// Values that have exactly one owner, which frees them: moving the variable
+    /// that holds one is how it is passed on.
+    pub fn is_owned(self) -> bool {
+        matches!(self, Ty::Vec | Ty::String)
     }
 
     /// Element type of an array, slice or vec.
@@ -152,6 +173,8 @@ mod tests {
             Ty::Unit,
             Ty::Text,
             Ty::Vec,
+            Ty::String,
+            Ty::StrRef,
             Ty::Arr(Elem::I64, 1),
             Ty::Arr(Elem::Bool, 4096),
             Ty::Slice(Elem::I64, false),

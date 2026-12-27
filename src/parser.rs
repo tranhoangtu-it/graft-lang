@@ -299,8 +299,8 @@ impl Parser {
         Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
     }
 
-    /// A type: `i64`, `bool`, `text`, a struct name, `[T; N]`, `&[T]` or
-    /// `&mut [T]`. The node's value is the canonical spelling, so equal types are
+    /// A type: `i64`, `bool`, `text`, a struct name, `[T; N]`, `&[T]`,
+    /// `&mut [T]` or `&string`. The node's value is the canonical spelling, so equal types are
     /// equal strings. Whether a name is a struct is for the checker to say.
     fn ty(&mut self) -> R<Node> {
         let start = self.cur().start;
@@ -312,6 +312,11 @@ impl Parser {
                 let (len, _, _) = self.array_len()?;
                 let (_, end) = self.expect(T::RBracket)?;
                 (format!("[{elem}; {len}]"), end)
+            }
+            T::Amp if matches!(self.peek2(), T::Ident(n) if n == "string") => {
+                self.bump()?;
+                let (_, _, end) = self.ident("`string`")?;
+                ("&string".to_string(), end)
             }
             T::Amp => {
                 self.bump()?;

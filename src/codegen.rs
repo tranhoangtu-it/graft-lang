@@ -27,8 +27,10 @@ use crate::asm::{Alu, Asm, Cc, Label, Opd, Reg, Reloc, Rt};
 use crate::ast::{Kind, Node};
 
 mod aggregate;
+mod names;
 mod plan;
 
+use names::{contains_call, prelude_name, runtime_routine};
 use plan::{array_len, plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
@@ -228,36 +230,6 @@ fn const_int(n: &Node) -> Option<i64> {
         Kind::Unary if n.val == "-" => const_int(&n.kids[0]).map(i64::wrapping_neg),
         _ => None,
     }
-}
-
-/// The runtime routine a call to `name` goes to, if it is one. These take their
-/// arguments on the stack, like the stubs themselves expect.
-fn runtime_routine(name: &str) -> Option<Rt> {
-    match name {
-        "print" => Some(Rt::Print),
-        "print_text" => Some(Rt::PrintText),
-        "__map" => Some(Rt::Map),
-        "__unmap" => Some(Rt::Unmap),
-        "__heap" => Some(Rt::Heap),
-        _ => None,
-    }
-}
-
-/// The prelude function a builtin of the language is implemented by.
-fn prelude_name(name: &str) -> Option<&'static str> {
-    match name {
-        "vec_new" => Some("__vec_new"),
-        "vec_push" => Some("__vec_push"),
-        "heap_live" => Some("__heap_live"),
-        _ => None,
-    }
-}
-
-/// Whether evaluating the expression makes a call that would overwrite the
-/// argument registers. `len` and `byte_at` are expanded inline.
-fn contains_call(n: &Node) -> bool {
-    (n.kind == Kind::Call && !matches!(n.val.as_str(), "len" | "byte_at"))
-        || n.kids.iter().any(contains_call)
 }
 
 impl Gen {
@@ -565,6 +537,17 @@ impl Gen {
             "__peek" => {
                 self.expr(&n.kids[0])?;
                 self.a.load_len_rax();
+                return Ok(());
+            }
+            "__peek8" => {
+                self.expr(&n.kids[0])?;
+                self.a.load_byte_rax();
+                return Ok(());
+            }
+            "__poke8" => {
+                let value = self.eval_pair(&n.kids[0], &n.kids[1])?;
+                self.a.mov_opd(Reg::Rcx, value);
+                self.a.store_cl_at_rax();
                 return Ok(());
             }
             "__poke" => {

@@ -83,7 +83,10 @@ impl Checker<'_> {
         }
         let ret = &f.kids[1];
         self.check_type_known(ret, format!("{}/ret", f.val));
-        if matches!(Ty::parse(&ret.val), Some(Ty::Arr(..) | Ty::Slice(..))) {
+        if matches!(
+            Ty::parse(&ret.val),
+            Some(Ty::Arr(..) | Ty::Slice(..) | Ty::StrRef)
+        ) {
             let msg = "a function cannot return an array or a borrow; keep the array in the caller and pass `&mut` to fill it".to_string();
             self.emit("E0401", msg, ret.span, format!("{}/ret", f.val), None);
         }
@@ -322,6 +325,71 @@ impl Checker<'_> {
                 self.emit("E0406", msg, arg.span, path, fix);
             }
             _ => {}
+        }
+    }
+
+    /// Argument `i` of a call whose parameter is `&string`: `&s` for a string
+    /// `s`, or a `&string` parameter passed on as it is. A string is only ever
+    /// borrowed for reading.
+    pub(crate) fn borrow_str_arg(&mut self, call: &Node, i: usize, cx: &mut FnCx<'_>) {
+        let arg = &call.kids[i];
+        let path = cx.child_path(&child_label(call.kind, i));
+        let what = format!("argument {} of `{}`", i + 1, call.val);
+        if arg.kind != Kind::Ref {
+            let Some(got) = self.sub(call, i, cx) else {
+                return;
+            };
+            if got != Ty::StrRef {
+                let fix = (arg.kind == Kind::Var && got == Ty::String).then(|| Fix {
+                    description: format!("borrow it: `&{}`", arg.val),
+                    patch: vec![PatchOp::replace(
+                        path.clone(),
+                        arg.hash(),
+                        format!("&{}", arg.val),
+                    )],
+                });
+                let msg = format!("{what}: expected `&string`, found `{}`", got.name());
+                self.emit("E0201", msg, arg.span, path, fix);
+            }
+            return;
+        }
+        let target = &arg.kids[0];
+        if target.val.contains('.') {
+            let msg = format!(
+                "cannot borrow `{}`: a string cannot live inside a struct",
+                target.val
+            );
+            self.emit("E0515", msg, arg.span, path, None);
+            return;
+        }
+        if arg.val == "&mut" {
+            let msg = format!(
+                "{what}: a string is only borrowed for reading; write `&{}`",
+                target.val
+            );
+            let fix = Fix {
+                description: format!("write `&{}`", target.val),
+                patch: vec![PatchOp::replace(
+                    path.clone(),
+                    arg.hash(),
+                    format!("&{}", target.val),
+                )],
+            };
+            self.emit("E0405", msg, arg.span, path.clone(), Some(fix));
+        }
+        let Some(info) = cx.lookup(&target.val).map(|v| v.ty) else {
+            self.unknown_variable(cx, arg, target, path);
+            return;
+        };
+        if let Some(ty) = info {
+            if !matches!(ty, Ty::String | Ty::StrRef) {
+                let msg = format!(
+                    "cannot borrow `{}`: it is `{}`, not a string",
+                    target.val,
+                    ty.name()
+                );
+                self.emit("E0407", msg, arg.span, path, None);
+            }
         }
     }
 

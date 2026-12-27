@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{child_label, node_in_fn, Kind, Node, Span};
+use crate::builtins::{self, RESERVED_PREFIX};
 use crate::check_struct::{StructDef, StructTable};
 use crate::diag::{line_col, Diagnostic, Fix, Pos};
 use crate::hash::Hasher;
@@ -13,31 +14,14 @@ use crate::project::Project;
 use crate::suggest::suggest;
 use crate::types::{Ty, BUILTIN_TYPES};
 
+pub use crate::builtins::{is_builtin, BUILTINS};
+
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
 
-/// Functions the language provides. User functions cannot reuse these names.
-pub const BUILTINS: &[&str] = &[
-    "print",
-    "print_text",
-    "len",
-    "byte_at",
-    "vec_new",
-    "vec_push",
-    "heap_live",
-];
-
-/// Names that start with this belong to the runtime: only the prelude may
-/// define or call them.
-const RESERVED_PREFIX: &str = "__";
-
-pub fn is_builtin(name: &str) -> bool {
-    BUILTINS.contains(&name) || name.starts_with(RESERVED_PREFIX)
-}
-
 pub(crate) struct Sig {
-    params: Vec<Ty>,
-    ret: Ty,
-    effects: Vec<String>,
+    pub(crate) params: Vec<Ty>,
+    pub(crate) ret: Ty,
+    pub(crate) effects: Vec<String>,
 }
 
 fn sig_of(f: &Node) -> Sig {
@@ -271,42 +255,7 @@ fn build_sigs(items: &[Node], runtime: bool) -> (Signatures, Vec<usize>) {
         fns: HashMap::with_capacity(items.len() + 1),
         structs: HashMap::new(),
     };
-    let builtin = |params: Vec<Ty>, ret: Ty, io: bool| Sig {
-        params,
-        ret,
-        effects: if io { vec!["io".to_string()] } else { vec![] },
-    };
-    sigs.fns
-        .insert("print".to_string(), builtin(vec![Ty::I64], Ty::Unit, true));
-    sigs.fns.insert(
-        "print_text".to_string(),
-        builtin(vec![Ty::Text], Ty::Unit, true),
-    );
-    sigs.fns
-        .insert("len".to_string(), builtin(vec![Ty::Seq], Ty::I64, false));
-    sigs.fns.insert(
-        "byte_at".to_string(),
-        builtin(vec![Ty::Text, Ty::I64], Ty::I64, false),
-    );
-    sigs.fns
-        .insert("vec_new".to_string(), builtin(vec![], Ty::Vec, false));
-    sigs.fns.insert(
-        "vec_push".to_string(),
-        builtin(vec![Ty::Vec, Ty::I64], Ty::Vec, false),
-    );
-    sigs.fns
-        .insert("heap_live".to_string(), builtin(vec![], Ty::I64, false));
-    // What the prelude builds the heap from: raw memory, and the pages under it.
-    for (name, params, ret) in [
-        ("__peek", vec![Ty::I64], Ty::I64),
-        ("__poke", vec![Ty::I64, Ty::I64], Ty::Unit),
-        ("__map", vec![Ty::I64], Ty::I64),
-        ("__unmap", vec![Ty::I64, Ty::I64], Ty::Unit),
-        ("__heap", vec![], Ty::I64),
-    ] {
-        sigs.fns
-            .insert(name.to_string(), builtin(params, ret, false));
-    }
+    builtins::register(&mut sigs.fns);
     let mut dups = Vec::new();
     for (i, f) in items.iter().enumerate() {
         let taken = sigs.fns.contains_key(&f.val)
@@ -454,7 +403,7 @@ impl Checker<'_> {
         cx.path.push(child_label(Kind::Fn, 3));
         self.block(&f.kids[3], &mut cx);
         cx.path.pop();
-        if crate::ownership::uses_vecs(f, self.sigs) {
+        if crate::ownership::uses_owned(f, self.sigs) {
             for fault in crate::ownership::analyze(f, self.sigs).faults {
                 self.emit(fault.code, fault.message, fault.span, fault.path, None);
             }
@@ -537,7 +486,7 @@ impl Checker<'_> {
                 } else {
                     Ty::parse(&s.kids[0].val)
                 };
-                if matches!(declared, Some(Ty::Slice(..))) {
+                if matches!(declared, Some(Ty::Slice(..) | Ty::StrRef)) {
                     let msg =
                         "a borrow can only be a parameter type; declare an array `[T; N]` here"
                             .to_string();
@@ -806,13 +755,26 @@ impl Checker<'_> {
                 Some(&want @ Ty::Slice(..)) => {
                     self.borrow_arg(n, i, want, cx);
                 }
-                Some(&Ty::Seq) => {
+                Some(&Ty::StrRef) => {
+                    self.borrow_str_arg(n, i, cx);
+                }
+                Some(&want @ (Ty::Seq | Ty::Reader)) => {
                     if let Some(got) = self.sub(n, i, cx) {
-                        if !matches!(got, Ty::Arr(..) | Ty::Slice(..) | Ty::Text | Ty::Vec) {
-                            let msg = format!(
-                                "{what}: expected an array, slice, vec or text, found `{}`",
-                                got.name()
-                            );
+                        let fits = match want {
+                            Ty::Seq => matches!(
+                                got,
+                                Ty::Arr(..)
+                                    | Ty::Slice(..)
+                                    | Ty::Text
+                                    | Ty::Vec
+                                    | Ty::String
+                                    | Ty::StrRef
+                            ),
+                            _ => matches!(got, Ty::Text | Ty::String | Ty::StrRef),
+                        };
+                        if !fits {
+                            let msg =
+                                format!("{what}: expected {}, found `{}`", want.name(), got.name());
                             self.error_at_child(cx, n, i, "E0201", msg);
                         }
                     }

@@ -446,6 +446,16 @@ impl Asm {
         self.raw(&[0x48, 0x8B, 0x00]);
     }
 
+    /// movzx eax, byte [rax]
+    pub fn load_byte_rax(&mut self) {
+        self.raw(&[0x0F, 0xB6, 0x00]);
+    }
+
+    /// mov [rax], cl
+    pub fn store_cl_at_rax(&mut self) {
+        self.raw(&[0x88, 0x08]);
+    }
+
     /// cmp rax, [rcx]: index against the length word of the object in rcx
     pub fn cmp_rax_len_rcx(&mut self) {
         self.raw(&[0x48, 0x3B, 0x01]);

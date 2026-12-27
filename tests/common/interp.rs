@@ -6,7 +6,8 @@
 //! Arrays are shared cells: a borrow (`&a`, `&mut a`) hands the callee the same
 //! cell, which is exactly what passing the address of the caller's array does.
 //!
-//! A `vec` has one owner at a time. Reading the variable that holds it moves it
+//! A `string` is owned the same way, and `&s` hands a callee a read-only view
+//! of its bytes. A `vec` has one owner at a time. Reading the variable that holds it moves it
 //! out (the variable becomes `Moved`), and whatever a scope still holds when it
 //! ends is dropped, which is counted. The compiler gets its drops from a rewrite
 //! of the tree; counting them here, from the scopes alone, is what makes
@@ -38,6 +39,10 @@ enum Val {
     Arr(Rc<RefCell<Vec<i64>>>),
     /// An owned vec: the only handle that is counted and dropped.
     Vec(Rc<RefCell<Vec<i64>>>),
+    /// An owned string, counted and dropped like a vec.
+    Str(Rc<RefCell<Vec<u8>>>),
+    /// `&s`: a view of a string's bytes.
+    Bytes(Rc<RefCell<Vec<u8>>>),
     /// What a variable holds after its vec moved away.
     Moved,
     /// A struct is a plain value: reading it copies the fields.
@@ -106,7 +111,7 @@ const MAX_CALL_DEPTH: usize = 200;
 
 struct Machine<'a> {
     fns: HashMap<&'a str, &'a Node>,
-    out: String,
+    out: Vec<u8>,
     steps: u64,
     /// Vecs created and not yet dropped.
     live: i64,
@@ -117,14 +122,27 @@ pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
     let fns = items.iter().map(|f| (f.val.as_str(), f)).collect();
     let mut m = Machine {
         fns,
-        out: String::new(),
+        out: Vec::new(),
         steps: 0,
         live: 0,
     };
     match m.call("main", &[], 0) {
-        Ok(_) => Some((m.out, 0)),
-        Err(Stop::Trap) => Some((m.out, 101)),
+        Ok(_) => Some((lossy(&m.out), 0)),
+        Err(Stop::Trap) => Some((lossy(&m.out), 101)),
         Err(Stop::Limit) => None,
+    }
+}
+
+fn lossy(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The bytes behind text, a string or a view of one.
+fn bytes_of(v: &Val) -> Vec<u8> {
+    match v {
+        Val::Text(t) => t.as_bytes().to_vec(),
+        Val::Str(b) | Val::Bytes(b) => b.borrow().clone(),
+        _ => panic!("interpreter: expected text or a string"),
     }
 }
 
@@ -151,23 +169,43 @@ impl<'a> Machine<'a> {
         self.tick()?;
         match name {
             "print" => {
-                self.out.push_str(&format!("{}\n", args[0].int()));
+                self.out
+                    .extend_from_slice(format!("{}\n", args[0].int()).as_bytes());
                 return Ok(Val::Int(0));
             }
             "print_text" => {
-                match &args[0] {
-                    Val::Text(t) => self.out.push_str(t),
-                    _ => panic!("interpreter: print_text needs text"),
-                }
+                self.out.extend_from_slice(&bytes_of(&args[0]));
                 return Ok(Val::Int(0));
             }
             "len" => {
                 let n = match &args[0] {
-                    Val::Text(t) => t.len(),
                     Val::Arr(a) | Val::Vec(a) => a.borrow().len(),
-                    _ => panic!("interpreter: len of a non-sequence"),
+                    other => bytes_of(other).len(),
                 };
                 return Ok(Val::Int(n as i64));
+            }
+            "string_new" => {
+                self.live += 1;
+                return Ok(Val::Str(Rc::new(RefCell::new(Vec::new()))));
+            }
+            "string_from" => {
+                self.live += 1;
+                return Ok(Val::Str(Rc::new(RefCell::new(bytes_of(&args[0])))));
+            }
+            "string_push" => {
+                let Val::Str(bytes) = &args[0] else {
+                    panic!("interpreter: string_push needs a string")
+                };
+                bytes.borrow_mut().push(args[1].int() as u8);
+                return Ok(args[0].clone());
+            }
+            "string_append" => {
+                let Val::Str(bytes) = &args[0] else {
+                    panic!("interpreter: string_append needs a string")
+                };
+                let more = bytes_of(&args[1]);
+                bytes.borrow_mut().extend_from_slice(&more);
+                return Ok(args[0].clone());
             }
             "vec_new" => {
                 self.live += 1;
@@ -182,11 +220,9 @@ impl<'a> Machine<'a> {
             }
             "heap_live" => return Ok(Val::Int(self.live)),
             "byte_at" => {
-                let Val::Text(t) = &args[0] else {
-                    panic!("interpreter: byte_at needs text")
-                };
-                let i = in_range(args[1].int(), t.len())?;
-                return Ok(Val::Int(i64::from(t.as_bytes()[i])));
+                let bytes = bytes_of(&args[0]);
+                let i = in_range(args[1].int(), bytes.len())?;
+                return Ok(Val::Int(i64::from(bytes[i])));
             }
             _ => {}
         }
@@ -216,7 +252,7 @@ impl<'a> Machine<'a> {
         let scope = frame.scopes.pop().unwrap_or_default();
         self.live -= scope
             .iter()
-            .filter(|(_, v)| matches!(v, Val::Vec(_)))
+            .filter(|(_, v)| matches!(v, Val::Vec(_) | Val::Str(_)))
             .count() as i64;
     }
 
@@ -299,7 +335,7 @@ impl<'a> Machine<'a> {
             Kind::Str => Ok(Val::Text(Rc::from(n.val.as_str()))),
             Kind::Var => {
                 let v = frame.read(&n.val);
-                if matches!(v, Val::Vec(_)) {
+                if matches!(v, Val::Vec(_) | Val::Str(_)) {
                     *frame.find(&n.val) = Val::Moved;
                 }
                 Ok(v)
@@ -314,6 +350,7 @@ impl<'a> Machine<'a> {
             }
             Kind::Ref => Ok(match frame.find(&n.kids[0].val).clone() {
                 Val::Vec(cells) => Val::Arr(cells),
+                Val::Str(bytes) => Val::Bytes(bytes),
                 other => other,
             }),
             Kind::Index => {
@@ -347,9 +384,8 @@ impl<'a> Machine<'a> {
             }
             Kind::Call => {
                 let mut args = Vec::with_capacity(n.kids.len());
-                let looks = matches!(n.val.as_str(), "len" | "byte_at");
-                for a in &n.kids {
-                    if looks && a.kind == Kind::Var {
+                for (i, a) in n.kids.iter().enumerate() {
+                    if graft::builtins::only_looks(&n.val, i) && a.kind == Kind::Var {
                         args.push(frame.read(&a.val));
                     } else {
                         args.push(self.eval(a, frame, depth)?);

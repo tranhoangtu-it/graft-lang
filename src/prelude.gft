@@ -3,6 +3,8 @@
 // `__` builtins only this file may call:
 //   __peek(a)       the word at address a
 //   __poke(a, w)    store the word w at address a
+//   __peek8(a)      the byte at address a
+//   __poke8(a, b)   store the low byte of b at address a
 //   __map(n)        n bytes of fresh zeroed pages from the system (traps when out of memory)
 //   __unmap(a, n)   give those pages back
 //   __heap()        address of the words below, zero at start
@@ -102,8 +104,68 @@ fn __vec_push(v: i64, x: i64) -> i64 {
     return w;
 }
 
-fn __vec_free(v: i64) {
+// What the end of a scope calls for a vec or a string it still owns.
+fn __drop(v: i64) {
     __free(v - 8);
+}
+
+// A string is a block like a vec: its capacity in bytes sits just before the
+// address, the length at the address and the bytes after it, which is the layout
+// of `text`, so the address of a string can be read as text.
+
+fn __string_new() -> i64 {
+    let p = __alloc(40);
+    __poke(p, 32);
+    __poke(p + 8, 0);
+    return p + 8;
+}
+
+// The string at s, moved to a bigger block if it cannot hold `extra` more bytes.
+fn __string_room(s: i64, extra: i64) -> i64 {
+    let len = __peek(s);
+    let cap = __peek(s - 8);
+    if len + extra <= cap {
+        return s;
+    }
+    let mut bigger = cap * 2;
+    while bigger < len + extra {
+        bigger = bigger * 2;
+    }
+    let p = __alloc(16 + bigger);
+    __poke(p, bigger);
+    __poke(p + 8, len);
+    __copy(s + 8, p + 16, len);
+    __free(s - 8);
+    return p + 8;
+}
+
+fn __copy(from: i64, to: i64, n: i64) {
+    let mut i = 0;
+    while i < n {
+        __poke8(to + i, __peek8(from + i));
+        i = i + 1;
+    }
+}
+
+fn __string_push(s: i64, b: i64) -> i64 {
+    let w = __string_room(s, 1);
+    let len = __peek(w);
+    __poke8(w + 8 + len, b);
+    __poke(w, len + 1);
+    return w;
+}
+
+fn __string_append(s: i64, t: i64) -> i64 {
+    let n = __peek(t);
+    let w = __string_room(s, n);
+    let len = __peek(w);
+    __copy(t + 8, w + 8 + len, n);
+    __poke(w, len + n);
+    return w;
+}
+
+fn __string_from(t: i64) -> i64 {
+    return __string_append(__string_new(), t);
 }
 
 fn __heap_live() -> i64 {

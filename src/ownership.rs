@@ -15,11 +15,17 @@
 use std::borrow::Cow;
 
 use crate::ast::{child_label, Kind, Node, Span};
+use crate::builtins::only_looks;
 use crate::check::{stmt_returns, Signatures};
 use crate::types::Ty;
 
-/// What a vec routine of the prelude is called to free a vec.
-const FREE: &str = "__vec_free";
+/// The prelude routine that frees a vec or a string.
+const FREE: &str = "__drop";
+
+/// Whether a type spelled `name` has one owner that must free it.
+fn owns(name: &str) -> bool {
+    Ty::parse(name).is_some_and(Ty::is_owned)
+}
 
 /// One broken ownership rule.
 pub struct Fault {
@@ -36,22 +42,22 @@ pub struct Outcome {
     pub function: Node,
 }
 
-/// Whether the function handles a vec at all. Most do not and skip the walk.
-pub fn uses_vecs(f: &Node, sigs: &Signatures) -> bool {
-    f.kids[0].kids.iter().any(|p| p.kids[0].val == "vec") || mentions_vec(&f.kids[3], sigs)
+/// Whether the function handles an owned value at all. Most do not and skip the walk.
+pub fn uses_owned(f: &Node, sigs: &Signatures) -> bool {
+    f.kids[0].kids.iter().any(|p| owns(&p.kids[0].val)) || mentions_owned(&f.kids[3], sigs)
 }
 
-fn mentions_vec(n: &Node, sigs: &Signatures) -> bool {
+fn mentions_owned(n: &Node, sigs: &Signatures) -> bool {
     let makes_one =
-        n.kind == Kind::Call && sigs.fn_types(&n.val).is_some_and(|(_, r)| r == Ty::Vec);
-    (n.kind == Kind::Type && n.val == "vec")
+        n.kind == Kind::Call && sigs.fn_types(&n.val).is_some_and(|(_, r)| r.is_owned());
+    (n.kind == Kind::Type && owns(&n.val))
         || makes_one
-        || n.kids.iter().any(|k| mentions_vec(k, sigs))
+        || n.kids.iter().any(|k| mentions_owned(k, sigs))
 }
 
-/// The function with every free it needs; borrowed as is when it has no vec.
+/// The function with every free it needs; borrowed as is when it owns nothing.
 pub fn elaborate<'a>(f: &'a Node, sigs: &Signatures) -> Cow<'a, Node> {
-    if uses_vecs(f, sigs) {
+    if uses_owned(f, sigs) {
         Cow::Owned(analyze(f, sigs).function)
     } else {
         Cow::Borrowed(f)
@@ -63,7 +69,7 @@ pub fn analyze(f: &Node, sigs: &Signatures) -> Outcome {
         .kids
         .iter()
         .map(|p| {
-            let owner = p.kids[0].val == "vec";
+            let owner = owns(&p.kids[0].val);
             Var {
                 name: p.val.clone(),
                 owner,
@@ -218,22 +224,51 @@ impl Walker<'_> {
         }
     }
 
+    fn is_live(&self, name: &str) -> bool {
+        self.find(name)
+            .is_some_and(|(s, i)| self.scopes[s][i].owner && self.scopes[s][i].live)
+    }
+
     fn call(&mut self, n: &Node) -> bool {
-        let looks = matches!(n.val.as_str(), "len" | "byte_at");
+        // What the callee reads in place while it runs: the `&v` arguments, and
+        // the variables a builtin only looks at. None of them may be moved by
+        // another argument of the same call, or the callee would read memory
+        // that was already freed or moved.
+        let lent: Vec<(&str, bool)> = n
+            .kids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| match a.kind {
+                Kind::Ref => Some(a.kids[0].val.as_str()),
+                Kind::Var if only_looks(&n.val, i) => Some(a.val.as_str()),
+                _ => None,
+            })
+            .map(|name| (name, self.is_live(name)))
+            .collect();
         for (i, arg) in n.kids.iter().enumerate() {
+            let looks = only_looks(&n.val, i);
             if looks && arg.kind == Kind::Var {
                 self.use_var(&arg.val, arg.span, false);
             } else if self.sub(n, i) && looks {
                 let msg = format!(
-                    "`{}` only looks at a vec, so one made on the spot would be left behind; bind it with `let` first",
+                    "`{}` only looks at it, so a vec or string made on the spot would be left behind; bind it with `let` first",
                     n.val
                 );
                 self.fault("E0607", msg, arg.span);
             }
         }
+        for (name, was_live) in lent {
+            if was_live && !self.is_live(name) {
+                let msg = format!(
+                    "`{name}` is read in place by `{}` and moved by another argument of the same call",
+                    n.val
+                );
+                self.fault("E0608", msg, n.span);
+            }
+        }
         self.sigs
             .fn_types(&n.val)
-            .is_some_and(|(_, ret)| ret == Ty::Vec)
+            .is_some_and(|(_, ret)| ret.is_owned())
     }
 
     /// A block; with `function_body`, the parameters are freed at its end too.
@@ -265,7 +300,7 @@ impl Walker<'_> {
         match s.kind {
             Kind::Let | Kind::LetMut => {
                 let made = self.sub(s, 1);
-                let owner = made || s.kids[0].val == "vec";
+                let owner = made || owns(&s.kids[0].val);
                 if let Some((si, vi)) = self.find(&s.val) {
                     let old = &self.scopes[si][vi];
                     if old.owner && old.live {

@@ -7,6 +7,7 @@
 pub mod asm;
 pub mod ast;
 pub mod bench_gen;
+pub mod builtins;
 pub mod check;
 mod check_aggregate;
 mod check_struct;
