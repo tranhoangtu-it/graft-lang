@@ -15,6 +15,9 @@ struct Stats {
     skipped_slow: u64,
     trapped: u64,
     printed_lines: u64,
+    with_arrays: u64,
+    with_text: u64,
+    with_borrows: u64,
 }
 
 fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
@@ -39,6 +42,9 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     let got = run(&src);
     stats.compared += 1;
     stats.trapped += u64::from(want.1 == 101);
+    stats.with_arrays += u64::from(src.contains("let a") || src.contains("let mut a"));
+    stats.with_text += u64::from(src.contains("print_text(\"") || src.contains("byte_at(\""));
+    stats.with_borrows += u64::from(src.contains("(&a") || src.contains("(&mut a"));
     stats.printed_lines += want.0.lines().count() as u64;
     if got == want {
         Ok(())
@@ -97,11 +103,20 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.skipped_slow += s.skipped_slow;
         total.trapped += s.trapped;
         total.printed_lines += s.printed_lines;
+        total.with_arrays += s.with_arrays;
+        total.with_text += s.with_text;
+        total.with_borrows += s.with_borrows;
         failures.extend(f);
     }
     println!(
-        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared",
-        total.compared, total.skipped_slow, total.trapped, total.printed_lines
+        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays",
+        total.compared,
+        total.skipped_slow,
+        total.trapped,
+        total.printed_lines,
+        total.with_arrays,
+        total.with_text,
+        total.with_borrows
     );
     assert!(
         failures.is_empty(),
@@ -116,6 +131,12 @@ fn compiled_code_matches_the_reference_interpreter() {
     assert!(
         total.trapped * 10 <= total.compared * 4,
         "too many programs trap early"
+    );
+    assert!(
+        total.with_arrays * 10 >= total.compared * 4
+            && total.with_text * 10 >= total.compared * 3
+            && total.with_borrows * 10 >= total.compared * 2,
+        "the generator no longer exercises arrays, text and borrows"
     );
     assert!(
         total.printed_lines >= total.compared * 3,

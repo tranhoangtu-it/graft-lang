@@ -1,10 +1,15 @@
 //! Reference interpreter: runs the tree directly with the documented semantics
-//! (wrapping i64 arithmetic, division by zero traps with exit code 101,
-//! left-to-right evaluation, short-circuit `&&` / `||`). Compiled code is tested
-//! against it as an independent oracle.
+//! (wrapping i64 arithmetic, division by zero and out-of-range indexing trap with
+//! exit code 101, left-to-right evaluation, short-circuit `&&` / `||`). Compiled
+//! code is tested against it as an independent oracle.
+//!
+//! Arrays are shared cells: a borrow (`&a`, `&mut a`) hands the callee the same
+//! cell, which is exactly what passing the address of the caller's array does.
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use graft::ast::{Kind, Node};
 
@@ -17,15 +22,31 @@ type R<T> = Result<T, Stop>;
 
 enum Flow {
     Next,
-    Return(i64),
+    Return(Val),
+}
+
+#[derive(Clone)]
+enum Val {
+    Int(i64),
+    Text(Rc<str>),
+    Arr(Rc<RefCell<Vec<i64>>>),
+}
+
+impl Val {
+    fn int(&self) -> i64 {
+        match self {
+            Val::Int(v) => *v,
+            _ => panic!("interpreter: expected an integer"),
+        }
+    }
 }
 
 struct Frame {
-    scopes: Vec<Vec<(String, i64)>>,
+    scopes: Vec<Vec<(String, Val)>>,
 }
 
 impl Frame {
-    fn find(&mut self, name: &str) -> &mut i64 {
+    fn find(&mut self, name: &str) -> &mut Val {
         for scope in self.scopes.iter_mut().rev() {
             if let Some((_, v)) = scope.iter_mut().rev().find(|(n, _)| n == name) {
                 return v;
@@ -59,6 +80,15 @@ pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
     }
 }
 
+/// An index that is negative or past the end traps, like the compiled
+/// unsigned comparison against the length.
+fn in_range(index: i64, len: usize) -> R<usize> {
+    usize::try_from(index)
+        .ok()
+        .filter(|&i| i < len)
+        .ok_or(Stop::Trap)
+}
+
 impl<'a> Machine<'a> {
     fn tick(&mut self) -> R<()> {
         self.steps += 1;
@@ -69,11 +99,36 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[i64], depth: usize) -> R<i64> {
+    fn call(&mut self, name: &str, args: &[Val], depth: usize) -> R<Val> {
         self.tick()?;
-        if name == "print" {
-            self.out.push_str(&format!("{}\n", args[0]));
-            return Ok(0);
+        match name {
+            "print" => {
+                self.out.push_str(&format!("{}\n", args[0].int()));
+                return Ok(Val::Int(0));
+            }
+            "print_text" => {
+                match &args[0] {
+                    Val::Text(t) => self.out.push_str(t),
+                    _ => panic!("interpreter: print_text needs text"),
+                }
+                return Ok(Val::Int(0));
+            }
+            "len" => {
+                let n = match &args[0] {
+                    Val::Text(t) => t.len(),
+                    Val::Arr(a) => a.borrow().len(),
+                    Val::Int(_) => panic!("interpreter: len of an integer"),
+                };
+                return Ok(Val::Int(n as i64));
+            }
+            "byte_at" => {
+                let Val::Text(t) = &args[0] else {
+                    panic!("interpreter: byte_at needs text")
+                };
+                let i = in_range(args[1].int(), t.len())?;
+                return Ok(Val::Int(i64::from(t.as_bytes()[i])));
+            }
+            _ => {}
         }
         if depth >= MAX_CALL_DEPTH {
             return Err(Stop::Limit);
@@ -83,14 +138,14 @@ impl<'a> Machine<'a> {
             .kids
             .iter()
             .zip(args)
-            .map(|(p, a)| (p.val.clone(), *a))
+            .map(|(p, a)| (p.val.clone(), a.clone()))
             .collect();
         let mut frame = Frame {
             scopes: vec![params],
         };
         match self.block(&f.kids[3], &mut frame, depth)? {
             Flow::Return(v) => Ok(v),
-            Flow::Next => Ok(0),
+            Flow::Next => Ok(Val::Int(0)),
         }
     }
 
@@ -121,8 +176,18 @@ impl<'a> Machine<'a> {
                 let v = self.eval(&s.kids[0], frame, depth)?;
                 *frame.find(&s.val) = v;
             }
+            Kind::AssignIndex => {
+                let index = self.eval(&s.kids[0], frame, depth)?.int();
+                let value = self.eval(&s.kids[1], frame, depth)?.int();
+                let Val::Arr(cells) = frame.find(&s.val).clone() else {
+                    panic!("interpreter: `{}` is not an array", s.val)
+                };
+                let mut cells = cells.borrow_mut();
+                let at = in_range(index, cells.len())?;
+                cells[at] = value;
+            }
             Kind::If => {
-                if self.eval(&s.kids[0], frame, depth)? != 0 {
+                if self.eval(&s.kids[0], frame, depth)?.int() != 0 {
                     return self.block(&s.kids[1], frame, depth);
                 }
                 if let Some(e) = s.kids.get(2) {
@@ -134,7 +199,7 @@ impl<'a> Machine<'a> {
                 }
             }
             Kind::While => {
-                while self.eval(&s.kids[0], frame, depth)? != 0 {
+                while self.eval(&s.kids[0], frame, depth)?.int() != 0 {
                     self.tick()?;
                     if let Flow::Return(v) = self.block(&s.kids[1], frame, depth)? {
                         return Ok(Flow::Return(v));
@@ -144,7 +209,7 @@ impl<'a> Machine<'a> {
             Kind::Return => {
                 let v = match s.kids.first() {
                     Some(e) => self.eval(e, frame, depth)?,
-                    None => 0,
+                    None => Val::Int(0),
                 };
                 return Ok(Flow::Return(v));
             }
@@ -156,18 +221,41 @@ impl<'a> Machine<'a> {
         Ok(Flow::Next)
     }
 
-    fn eval(&mut self, n: &Node, frame: &mut Frame, depth: usize) -> R<i64> {
+    fn eval(&mut self, n: &Node, frame: &mut Frame, depth: usize) -> R<Val> {
         match n.kind {
-            Kind::Int => Ok(n.val.parse::<u64>().expect("literal") as i64),
-            Kind::Bool => Ok(i64::from(n.val == "true")),
-            Kind::Var => Ok(*frame.find(&n.val)),
+            Kind::Int => Ok(Val::Int(n.val.parse::<u64>().expect("literal") as i64)),
+            Kind::Bool => Ok(Val::Int(i64::from(n.val == "true"))),
+            Kind::Str => Ok(Val::Text(Rc::from(n.val.as_str()))),
+            Kind::Var => Ok(frame.find(&n.val).clone()),
+            Kind::Ref => Ok(frame.find(&n.kids[0].val).clone()),
+            Kind::Index => {
+                let index = self.eval(&n.kids[0], frame, depth)?.int();
+                let Val::Arr(cells) = frame.find(&n.val).clone() else {
+                    panic!("interpreter: `{}` is not an array", n.val)
+                };
+                let cells = cells.borrow();
+                let at = in_range(index, cells.len())?;
+                Ok(Val::Int(cells[at]))
+            }
+            Kind::ArrayLit => {
+                let mut cells = Vec::with_capacity(n.kids.len());
+                for e in &n.kids {
+                    cells.push(self.eval(e, frame, depth)?.int());
+                }
+                Ok(Val::Arr(Rc::new(RefCell::new(cells))))
+            }
+            Kind::ArrayRepeat => {
+                let value = self.eval(&n.kids[0], frame, depth)?.int();
+                let len: usize = n.kids[1].val.parse().expect("array length");
+                Ok(Val::Arr(Rc::new(RefCell::new(vec![value; len]))))
+            }
             Kind::Unary => {
-                let v = self.eval(&n.kids[0], frame, depth)?;
-                Ok(if n.val == "-" {
+                let v = self.eval(&n.kids[0], frame, depth)?.int();
+                Ok(Val::Int(if n.val == "-" {
                     v.wrapping_neg()
                 } else {
                     v ^ 1
-                })
+                }))
             }
             Kind::Call => {
                 let mut args = Vec::with_capacity(n.kids.len());
@@ -176,29 +264,29 @@ impl<'a> Machine<'a> {
                 }
                 self.call(&n.val, &args, depth + 1)
             }
-            Kind::Binary => self.binary(n, frame, depth),
+            Kind::Binary => self.binary(n, frame, depth).map(Val::Int),
             other => panic!("interpreter: unexpected expression {}", other.name()),
         }
     }
 
     fn binary(&mut self, n: &Node, frame: &mut Frame, depth: usize) -> R<i64> {
         let op = n.val.as_str();
-        let l = self.eval(&n.kids[0], frame, depth)?;
+        let l = self.eval(&n.kids[0], frame, depth)?.int();
         if op == "&&" {
             return if l == 0 {
                 Ok(0)
             } else {
-                self.eval(&n.kids[1], frame, depth)
+                Ok(self.eval(&n.kids[1], frame, depth)?.int())
             };
         }
         if op == "||" {
             return if l != 0 {
                 Ok(1)
             } else {
-                self.eval(&n.kids[1], frame, depth)
+                Ok(self.eval(&n.kids[1], frame, depth)?.int())
             };
         }
-        let r = self.eval(&n.kids[1], frame, depth)?;
+        let r = self.eval(&n.kids[1], frame, depth)?.int();
         Ok(match op {
             "+" => l.wrapping_add(r),
             "-" => l.wrapping_sub(r),

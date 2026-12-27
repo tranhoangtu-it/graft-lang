@@ -2,6 +2,8 @@
 //! only call lower-numbered functions and every loop is a bounded counter loop,
 //! so nothing recurses or runs forever. Edge-value literals and divisors are
 //! over-represented on purpose: they are where code generators go wrong.
+//! Arrays (`i64` and `bool`), borrowed slices and text appear too, with the
+//! occasional out-of-range index to exercise the bounds trap.
 #![allow(dead_code)]
 
 use std::collections::HashSet;
@@ -81,6 +83,92 @@ const DIVISORS: [&str; 14] = [
     "1000000007",
 ];
 
+/// Library functions every generated program starts with; the random code calls
+/// them to exercise borrowed slices and text parameters.
+const HELPERS: &str = "\
+fn sum_arr(a: &[i64]) -> i64 {
+    let mut total = 0;
+    let mut i = 0;
+    while i < len(a) {
+        total = total * 3 + a[i];
+        i = i + 1;
+    }
+    return total;
+}
+
+fn fill_arr(a: &mut [i64], v: i64) {
+    let mut i = 0;
+    while i < len(a) {
+        a[i] = v + i;
+        i = i + 1;
+    }
+}
+
+fn rev_arr(a: &mut [i64]) {
+    let mut i = 0;
+    let mut j = len(a) - 1;
+    while i < j {
+        let t = a[i];
+        a[i] = a[j];
+        a[j] = t;
+        i = i + 1;
+        j = j - 1;
+    }
+}
+
+fn at(a: &[i64], i: i64) -> i64 {
+    return a[i];
+}
+
+fn tlen(t: text) -> i64 {
+    return len(t);
+}
+
+fn banner() -> text {
+    return \"== graft ==\\n\";
+}
+
+";
+
+/// Decoded text literals the generator draws from (no carriage returns: the
+/// test harness normalises line endings of the program's output only).
+const TEXTS: [&str; 9] = [
+    "",
+    "x",
+    "hi",
+    "a b\n",
+    "tab\there",
+    "quote \" and \\",
+    "nul\0inside",
+    "braces { } [ ] ;",
+    "ünïcode ✓",
+];
+
+/// The source spelling of `text`, escaped the way the canonical printer does.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// An array in scope: `i64` elements, or `bool` when `boolean` is set.
+struct ArrVar {
+    name: String,
+    len: usize,
+    mutable: bool,
+    boolean: bool,
+}
+
 struct Var {
     name: String,
     assignable: bool,
@@ -98,6 +186,7 @@ enum Tail {
 struct Gen {
     rng: Rng,
     scopes: Vec<Vec<Var>>,
+    arrays: Vec<Vec<ArrVar>>,
     next_id: usize,
     arities: Vec<usize>,
     /// Only functions declared `-> i64` may contain `return value;`.
@@ -108,14 +197,16 @@ pub fn program(seed: u64) -> String {
     let mut g = Gen {
         rng: Rng::new(seed),
         scopes: Vec::new(),
+        arrays: Vec::new(),
         next_id: 0,
         arities: Vec::new(),
         returns_value: true,
     };
     let nf = 1 + g.rng.below(4);
-    let mut out = String::new();
+    let mut out = String::from(HELPERS);
     for i in 0..nf {
         let arity = g.rng.below(4);
+        g.arrays = vec![Vec::new()];
         g.scopes = vec![(0..arity)
             .map(|k| Var {
                 name: format!("p{k}"),
@@ -133,6 +224,7 @@ pub fn program(seed: u64) -> String {
         g.arities.push(arity);
     }
     g.scopes = vec![Vec::new()];
+    g.arrays = vec![Vec::new()];
     g.returns_value = false;
     let mut calls = Vec::new();
     for j in 0..nf {
@@ -186,6 +278,7 @@ impl Gen {
             20..=34 => self.leaf(),
             35..=39 => format!("(-{})", self.int(d - 1)),
             40..=84 => self.binary(d),
+            85..=91 => self.array_value(),
             _ => self.call(d),
         }
     }
@@ -231,6 +324,7 @@ impl Gen {
             }
             75..=84 => format!("(!{})", self.boolean(d - 1)),
             85..=92 => self.rng.pick(&["true", "false"]).to_string(),
+            93..=96 => self.bool_element().unwrap_or_else(|| self.compare(d)),
             _ => self.compare(d),
         }
     }
@@ -238,11 +332,13 @@ impl Gen {
     /// Statements of one block; optionally ends with a `return`.
     fn body(&mut self, depth: u32, count: usize, tail: Tail) -> String {
         self.scopes.push(Vec::new());
+        self.arrays.push(Vec::new());
         let mut lines: Vec<String> = (0..count).map(|_| self.stmt(depth)).collect();
         if tail == Tail::Always || (tail == Tail::Maybe && self.returns_value && self.rng.pct(15)) {
             lines.push(format!("return {};", self.int(3)));
         }
         self.scopes.pop();
+        self.arrays.pop();
         lines.join("\n")
     }
 
@@ -253,9 +349,148 @@ impl Gen {
                 Some(s) => s,
                 None => self.let_stmt(),
             },
+            45..=56 => self.array_stmt(),
+            57..=61 => self.text_stmt(),
             65..=84 if depth > 0 => self.if_stmt(depth),
             85..=99 if depth > 0 => self.while_stmt(depth),
             _ => format!("print({});", self.int(3)),
+        }
+    }
+
+    fn arrays_in_scope(&self) -> Vec<&ArrVar> {
+        self.arrays.iter().flatten().collect()
+    }
+
+    /// An index into an array of `len`: almost always valid, sometimes just
+    /// outside it so the bounds trap gets exercised too.
+    fn index(&mut self, len: usize) -> String {
+        match self.rng.below(100) {
+            0..=1 => len.to_string(),
+            2..=3 => "(-1)".to_string(),
+            4..=5 => self.int(1),
+            6..=14 => (len - 1).to_string(),
+            _ => self.rng.below(len).to_string(),
+        }
+    }
+
+    /// An `i64` read from an array in scope, or a call that borrows one.
+    fn array_value(&mut self) -> String {
+        let ints: Vec<(String, usize)> = self
+            .arrays_in_scope()
+            .into_iter()
+            .filter(|a| !a.boolean)
+            .map(|a| (a.name.clone(), a.len))
+            .collect();
+        if ints.is_empty() {
+            return self.leaf();
+        }
+        let (name, len) = ints[self.rng.below(ints.len())].clone();
+        match self.rng.below(100) {
+            0..=59 => format!("{name}[{}]", self.index(len)),
+            60..=74 => format!("at(&{name}, {})", self.index(len)),
+            75..=89 => format!("sum_arr(&{name})"),
+            _ => format!("len({name})"),
+        }
+    }
+
+    fn bool_element(&mut self) -> Option<String> {
+        let bools: Vec<(String, usize)> = self
+            .arrays_in_scope()
+            .into_iter()
+            .filter(|a| a.boolean)
+            .map(|a| (a.name.clone(), a.len))
+            .collect();
+        if bools.is_empty() {
+            return None;
+        }
+        let (name, len) = bools[self.rng.below(bools.len())].clone();
+        Some(format!("{name}[{}]", self.index(len)))
+    }
+
+    fn declare_array(&mut self) -> String {
+        let name = self.fresh("a");
+        let boolean = self.rng.pct(30);
+        let mutable = self.rng.pct(80);
+        let len = *[1usize, 2, 3, 5, 8, 9, 16, 33]
+            .get(self.rng.below(8))
+            .unwrap_or(&3);
+        let element = |g: &mut Gen| if boolean { g.boolean(1) } else { g.int(2) };
+        let init = if self.rng.pct(50) {
+            let n = len.min(6);
+            let items: Vec<String> = (0..n).map(|_| element(self)).collect();
+            self.arrays.last_mut().expect("scope").push(ArrVar {
+                name: name.clone(),
+                len: n,
+                mutable,
+                boolean,
+            });
+            format!("[{}]", items.join(", "))
+        } else {
+            let value = element(self);
+            self.arrays.last_mut().expect("scope").push(ArrVar {
+                name: name.clone(),
+                len,
+                mutable,
+                boolean,
+            });
+            format!("[{value}; {len}]")
+        };
+        format!("let {}{name} = {init};", if mutable { "mut " } else { "" })
+    }
+
+    fn array_stmt(&mut self) -> String {
+        let all: Vec<(String, usize, bool, bool)> = self
+            .arrays_in_scope()
+            .into_iter()
+            .map(|a| (a.name.clone(), a.len, a.mutable, a.boolean))
+            .collect();
+        if all.is_empty() || (all.len() < 4 && self.rng.pct(35)) {
+            return self.declare_array();
+        }
+        let (name, len, mutable, boolean) = all[self.rng.below(all.len())].clone();
+        match self.rng.below(100) {
+            0..=39 if mutable => {
+                let value = if boolean {
+                    self.boolean(1)
+                } else {
+                    self.int(2)
+                };
+                format!("{name}[{}] = {value};", self.index(len))
+            }
+            40..=54 if mutable && !boolean => {
+                if self.rng.pct(50) {
+                    format!("fill_arr(&mut {name}, {});", self.int(1))
+                } else {
+                    format!("rev_arr(&mut {name});")
+                }
+            }
+            55..=64 if !boolean => format!("print(sum_arr(&{name}));"),
+            65..=74 => format!("print(len({name}));"),
+            _ if boolean => format!(
+                "if {name}[{}] {{ print(1); }} else {{ print(0); }}",
+                self.index(len)
+            ),
+            _ => format!("print({name}[{}]);", self.index(len)),
+        }
+    }
+
+    fn text_stmt(&mut self) -> String {
+        let text = TEXTS[self.rng.below(TEXTS.len())];
+        let literal = quoted(text);
+        match self.rng.below(100) {
+            0..=34 => format!("print_text({literal});"),
+            35..=49 => format!("print(len({literal}));"),
+            50..=59 => format!("print(tlen({literal}));"),
+            60..=69 => "print_text(banner());".to_string(),
+            _ if text.is_empty() => format!("print(len({literal}));"),
+            _ => {
+                let k = if self.rng.pct(95) {
+                    self.rng.below(text.len())
+                } else {
+                    text.len() + self.rng.below(2)
+                };
+                format!("print(byte_at({literal}, {k}));")
+            }
         }
     }
 

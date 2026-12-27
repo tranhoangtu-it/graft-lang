@@ -199,3 +199,179 @@ fn call_arguments_are_evaluated_left_to_right() {
     assert_eq!(code, 0);
     assert_eq!(out, "1\n2\n3\n77\n1\n2\n3\n77\n");
 }
+
+// ---- text, arrays and borrows ------------------------------------------
+
+#[test]
+fn text_output_decodes_escapes_and_does_not_add_a_newline() {
+    let src = "fn main() uses io {\n\
+        print_text(\"a\\tb\\\\c \\\"q\\\"\");\n\
+        print_text(\"\\n\");\n\
+        print_text(\"\");\n\
+        print_text(\"ünï ✓\\n\");\n\
+        print(len(\"ünï ✓\"));\n\
+        print(byte_at(\"\\x41\\0\", 0));\n\
+        print(byte_at(\"\\x41\\0\", 1));\n\
+    }\n";
+    let (out, code) = run(src);
+    assert_eq!(code, 0);
+    assert_eq!(out, "a\tb\\c \"q\"\nünï ✓\n9\n65\n0\n");
+}
+
+#[test]
+fn the_sieve_and_the_sort_from_the_sample_run_correctly() {
+    let src = std::fs::read_to_string("samples/arrays.gft").expect("sample");
+    let (out, code) = run(&src);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out,
+        "primes below 100: 25\nsorted:\n-1\n2\n3\n5\n7\n9\ngraft\n603\n"
+    );
+}
+
+#[test]
+fn text_travels_through_variables_parameters_and_results() {
+    let src = "fn pick(first: bool) -> text {\n\
+            if first { return \"one\\n\"; }\n\
+            return \"two\\n\";\n\
+        }\n\
+        fn twice(t: text) uses io { print_text(t); print_text(t); }\n\
+        fn main() uses io {\n\
+            let a = pick(true);\n\
+            let mut b = pick(false);\n\
+            twice(a);\n\
+            twice(b);\n\
+            b = a;\n\
+            print_text(b);\n\
+            print(len(b));\n\
+        }\n";
+    let (out, code) = run(src);
+    assert_eq!(code, 0);
+    assert_eq!(out, "one\none\ntwo\ntwo\none\n4\n");
+}
+
+#[test]
+fn arrays_are_filled_in_source_order_and_again_on_every_pass_of_a_loop() {
+    let src = "fn tick() -> i64 uses io { print(7); return 1; }\n\
+        fn main() uses io {\n\
+            let first = [tick(), tick() + 1, 3];\n\
+            print(first[0] * 100 + first[1] * 10 + first[2]);\n\
+            let mut round = 0;\n\
+            while round < 3 {\n\
+                let mut cells = [0; 20];\n\
+                cells[round] = round + 10;\n\
+                print(cells[round] + cells[19] + cells[(round + 1) % 20]);\n\
+                round = round + 1;\n\
+            }\n\
+        }\n";
+    let (out, code) = run(src);
+    assert_eq!(code, 0);
+    assert_eq!(out, "7\n7\n123\n10\n11\n12\n");
+}
+
+#[test]
+fn borrows_share_the_callers_array_and_can_be_passed_on() {
+    let src = "fn bump(a: &mut [i64], by: i64) {\n\
+            let mut i = 0;\n\
+            while i < len(a) { a[i] = a[i] + by; i = i + 1; }\n\
+        }\n\
+        fn bump_twice(a: &mut [i64]) { bump(&mut a, 1); bump(&mut a, 10); }\n\
+        fn total(a: &[i64]) -> i64 {\n\
+            let mut sum = 0;\n\
+            let mut i = 0;\n\
+            while i < len(a) { sum = sum + a[i]; i = i + 1; }\n\
+            return sum;\n\
+        }\n\
+        fn both(a: &[i64], b: &[i64]) -> i64 { return total(&a) * 1000 + total(&b); }\n\
+        fn main() uses io {\n\
+            let mut xs = [1, 2, 3];\n\
+            let ys = [5; 4];\n\
+            bump_twice(&mut xs);\n\
+            print(xs[0] * 100 + xs[1] * 10 + xs[2] - 1000);\n\
+            print(both(&xs, &ys));\n\
+            print(both(&xs, &xs));\n\
+        }\n";
+    let (out, code) = run(src);
+    assert_eq!(code, 0);
+    // xs = [12, 13, 14]: 1200 + 130 + 14 - 1000 = 344; 39 * 1000 + 20; 39 * 1000 + 39
+    assert_eq!(out, "344\n39020\n39039\n");
+}
+
+#[test]
+fn every_way_to_leave_an_array_traps_with_exit_code_101_after_earlier_output() {
+    let cases = [
+        ("let a = [1, 2, 3]; print(a[3]);", "read past the end"),
+        (
+            "let a = [1, 2, 3]; print(a[0 - 1]);",
+            "read a negative index",
+        ),
+        ("let mut a = [1, 2, 3]; a[3] = 9;", "store past the end"),
+        (
+            "let mut a = [1, 2, 3]; a[0 - 1] = 9;",
+            "store a negative index",
+        ),
+        ("print(byte_at(\"abc\", 3));", "byte_at past the end"),
+        ("print(byte_at(\"abc\", 0 - 1));", "byte_at negative"),
+        (
+            "let a = [1, 2]; print(first_of(&a, 2));",
+            "read through a borrow",
+        ),
+        (
+            "let mut a = [1, 2]; put(&mut a, 5, 1);",
+            "store through a borrow",
+        ),
+        (
+            "let mut a = [0; 40]; a[40] = 1;",
+            "store past a filled array",
+        ),
+    ];
+    for (body, what) in cases {
+        let src = format!(
+            "fn first_of(a: &[i64], i: i64) -> i64 {{ return a[i]; }}\n\
+             fn put(a: &mut [i64], i: i64, v: i64) {{ a[i] = v; }}\n\
+             fn main() uses io {{ print(1); {body} print(2); }}\n"
+        );
+        let (out, code) = run(&src);
+        assert_eq!((out.as_str(), code), ("1\n", 101), "{what}");
+    }
+}
+
+#[test]
+fn index_and_value_are_evaluated_before_the_bounds_decide() {
+    let src = "fn noisy(v: i64) -> i64 uses io { print(v); return v; }\n\
+        fn main() uses io {\n\
+            let mut a = [0, 0];\n\
+            a[noisy(5)] = noisy(6);\n\
+            print(99);\n\
+        }\n";
+    let (out, code) = run(src);
+    assert_eq!((out.as_str(), code), ("5\n6\n", 101));
+}
+
+#[test]
+fn big_frames_survive_because_the_stack_is_probed_page_by_page() {
+    let lets: String = (0..16)
+        .map(|i| format!("    let mut b{i} = [{i}; 4096];\n"))
+        .collect();
+    let src = format!(
+        "fn heavy(depth: i64) -> i64 {{\n{lets}    b15[4095] = depth;\n    if depth > 0 {{ return heavy(depth - 1) + b0[0] + b15[4095]; }}\n    return b7[100] + b15[4095];\n}}\n\
+         fn main() uses io {{\n    print(heavy(20));\n}}\n"
+    );
+    let (out, code) = run(&src);
+    assert_eq!(code, 0);
+    // depth 0 returns 7; each of 20 levels adds 0 + its own depth (1..=20)
+    assert_eq!(out, format!("{}\n", 7 + (1..=20).sum::<i64>()));
+}
+
+#[test]
+fn a_literal_of_the_longest_allowed_length_is_stored_whole() {
+    let longest = graft::lexer::MAX_TEXT_BYTES;
+    let text = "ab".repeat(longest / 2);
+    let src = format!(
+        "fn main() uses io {{\n    let t = \"{text}\";\n    print(len(t));\n    print(byte_at(t, {last}));\n    print_text(\"\\n\");\n}}\n",
+        last = longest - 1
+    );
+    let (out, code) = run(&src);
+    assert_eq!(code, 0);
+    assert_eq!(out, format!("{longest}\n98\n\n"));
+}
