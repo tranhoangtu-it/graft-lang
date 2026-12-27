@@ -10,36 +10,18 @@ use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::Project;
 use crate::suggest::suggest;
+use crate::types::Ty;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Ty {
-    I64,
-    Bool,
-    Unit,
+/// Functions the language provides. User functions cannot reuse these names.
+pub const BUILTINS: &[&str] = &["print", "print_text", "len", "byte_at"];
+
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name)
 }
 
-impl Ty {
-    fn name(self) -> &'static str {
-        match self {
-            Ty::I64 => "i64",
-            Ty::Bool => "bool",
-            Ty::Unit => "unit",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Ty> {
-        match s {
-            "i64" => Some(Ty::I64),
-            "bool" => Some(Ty::Bool),
-            "unit" => Some(Ty::Unit),
-            _ => None,
-        }
-    }
-}
-
-struct Sig {
+pub(crate) struct Sig {
     params: Vec<Ty>,
     ret: Ty,
     effects: Vec<String>,
@@ -104,47 +86,49 @@ pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Dia
     c.diags
 }
 
-struct VarInfo {
+pub(crate) struct VarInfo {
     /// `None` when the initializer already failed to type-check (avoids cascades).
-    ty: Option<Ty>,
-    mutable: bool,
+    pub(crate) ty: Option<Ty>,
+    pub(crate) mutable: bool,
     /// Node path of the `let` that declared it; `None` for parameters.
-    decl: Option<String>,
+    pub(crate) decl: Option<String>,
 }
 
-struct FnCx<'a> {
-    f: &'a Node,
+pub(crate) struct FnCx<'a> {
+    pub(crate) f: &'a Node,
     effects: Vec<String>,
     reported: Vec<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     ret: Ty,
     path: Vec<String>,
+    /// Set by `let` right before it checks its initializer: the only place an array literal may appear.
+    array_ok: bool,
 }
 
 impl FnCx<'_> {
-    fn path_str(&self) -> String {
+    pub(crate) fn path_str(&self) -> String {
         self.path.join("/")
     }
 
-    fn child_path(&self, label: &str) -> String {
+    pub(crate) fn child_path(&self, label: &str) -> String {
         let mut p = self.path_str();
         p.push('/');
         p.push_str(label);
         p
     }
 
-    fn lookup(&self, name: &str) -> Option<&VarInfo> {
+    pub(crate) fn lookup(&self, name: &str) -> Option<&VarInfo> {
         self.scopes.iter().rev().find_map(|s| s.get(name))
     }
 
-    fn names_in_scope(&self) -> Vec<String> {
+    pub(crate) fn names_in_scope(&self) -> Vec<String> {
         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect()
     }
 }
 
 /// Read-only view of the signature table plus a private diagnostics list, so
 /// several checkers can run side by side on different functions.
-struct Checker<'a> {
+pub(crate) struct Checker<'a> {
     project: &'a Project,
     sigs: &'a HashMap<String, Sig>,
     diags: Vec<Diagnostic>,
@@ -202,7 +186,7 @@ fn make_diag(
 
 /// The diagnostic for a function whose name is already taken.
 pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
-    let what = if f.val == "print" {
+    let what = if is_builtin(&f.val) {
         "is a builtin"
     } else {
         "is already defined"
@@ -223,13 +207,20 @@ fn collect_sigs(project: &Project) -> (HashMap<String, Sig>, Vec<Diagnostic>) {
 
 fn build_sigs(items: &[Node]) -> (HashMap<String, Sig>, Vec<usize>) {
     let mut sigs = HashMap::with_capacity(items.len() + 1);
+    let builtin = |params: Vec<Ty>, ret: Ty, io: bool| Sig {
+        params,
+        ret,
+        effects: if io { vec!["io".to_string()] } else { vec![] },
+    };
+    sigs.insert("print".to_string(), builtin(vec![Ty::I64], Ty::Unit, true));
     sigs.insert(
-        "print".to_string(),
-        Sig {
-            params: vec![Ty::I64],
-            ret: Ty::Unit,
-            effects: vec!["io".to_string()],
-        },
+        "print_text".to_string(),
+        builtin(vec![Ty::Text], Ty::Unit, true),
+    );
+    sigs.insert("len".to_string(), builtin(vec![Ty::Seq], Ty::I64, false));
+    sigs.insert(
+        "byte_at".to_string(),
+        builtin(vec![Ty::Text, Ty::I64], Ty::I64, false),
     );
     let mut dups = Vec::new();
     for (i, f) in items.iter().enumerate() {
@@ -273,7 +264,7 @@ pub fn check_main(project: &Project) -> Option<Diagnostic> {
     }
 }
 
-fn make_mutable_fix(f: &Node, decl: &str) -> Option<Fix> {
+pub(crate) fn make_mutable_fix(f: &Node, decl: &str) -> Option<Fix> {
     let node = node_in_fn(f, decl)?;
     if node.kind != Kind::Let {
         return None;
@@ -311,12 +302,21 @@ fn stmt_returns(s: &Node) -> bool {
 }
 
 impl Checker<'_> {
-    fn emit(&mut self, code: &str, msg: String, span: Span, path: String, fix: Option<Fix>) {
+    pub(crate) fn emit(
+        &mut self,
+        code: &str,
+        msg: String,
+        span: Span,
+        path: String,
+        fix: Option<Fix>,
+    ) {
         self.diags
             .push(make_diag(self.project, code, msg, span, path, fix));
     }
 
     fn check_fn(&mut self, f: &Node) {
+        self.check_signature_types(f);
+        self.check_frame_size(f);
         let ret = Ty::parse(&f.kids[1].val).unwrap_or(Ty::Unit);
         let effects: Vec<String> = f.kids[2].kids.iter().map(|e| e.val.clone()).collect();
         for (i, e) in f.kids[2].kids.iter().enumerate() {
@@ -336,6 +336,7 @@ impl Checker<'_> {
             scopes: vec![HashMap::new()],
             ret,
             path: vec![f.val.clone()],
+            array_ok: false,
         };
         for p in &f.kids[0].kids {
             let ty = Ty::parse(&p.kids[0].val);
@@ -372,14 +373,14 @@ impl Checker<'_> {
     }
 
     /// Checks child `i` of `parent`, keeping `cx.path` pointing at that child.
-    fn sub(&mut self, parent: &Node, i: usize, cx: &mut FnCx<'_>) -> Option<Ty> {
+    pub(crate) fn sub(&mut self, parent: &Node, i: usize, cx: &mut FnCx<'_>) -> Option<Ty> {
         cx.path.push(child_label(parent.kind, i));
         let r = self.expr(&parent.kids[i], cx);
         cx.path.pop();
         r
     }
 
-    fn sub_expect(
+    pub(crate) fn sub_expect(
         &mut self,
         parent: &Node,
         i: usize,
@@ -396,12 +397,27 @@ impl Checker<'_> {
         t
     }
 
-    fn error_at_child(&mut self, cx: &FnCx<'_>, parent: &Node, i: usize, code: &str, msg: String) {
+    pub(crate) fn error_at_child(
+        &mut self,
+        cx: &FnCx<'_>,
+        parent: &Node,
+        i: usize,
+        code: &str,
+        msg: String,
+    ) {
         let path = cx.child_path(&child_label(parent.kind, i));
         self.emit(code, msg, parent.kids[i].span, path, None);
     }
 
-    fn mismatch(&mut self, cx: &FnCx<'_>, parent: &Node, i: usize, want: Ty, got: Ty, what: &str) {
+    pub(crate) fn mismatch(
+        &mut self,
+        cx: &FnCx<'_>,
+        parent: &Node,
+        i: usize,
+        want: Ty,
+        got: Ty,
+        what: &str,
+    ) {
         let msg = format!("{what}: expected `{}`, found `{}`", want.name(), got.name());
         self.error_at_child(cx, parent, i, "E0201", msg);
     }
@@ -409,12 +425,28 @@ impl Checker<'_> {
     fn stmt(&mut self, s: &Node, cx: &mut FnCx<'_>) {
         match s.kind {
             Kind::Let | Kind::LetMut => {
-                let declared = if s.kids[0].val == "_" {
+                let mut declared = if s.kids[0].val == "_" {
                     None
                 } else {
                     Ty::parse(&s.kids[0].val)
                 };
+                if matches!(declared, Some(Ty::Slice(..))) {
+                    let msg =
+                        "a borrow can only be a parameter type; declare an array `[T; N]` here"
+                            .to_string();
+                    self.error_at_child(cx, s, 0, "E0401", msg);
+                    declared = None;
+                }
+                cx.array_ok = true;
                 let init = self.sub(s, 1, cx);
+                cx.array_ok = false;
+                if matches!(init, Some(Ty::Arr(..)))
+                    && !matches!(s.kids[1].kind, Kind::ArrayLit | Kind::ArrayRepeat)
+                {
+                    let msg =
+                        "arrays are not copied; pass `&name` to borrow it instead".to_string();
+                    self.error_at_child(cx, s, 1, "E0402", msg);
+                }
                 if init == Some(Ty::Unit) {
                     self.error_at_child(
                         cx,
@@ -479,7 +511,13 @@ impl Checker<'_> {
                             self.emit("E0203", msg, s.span, cx.path_str(), fix);
                         }
                         if let (Some(want), Some(g)) = (ty, got) {
-                            if want != g {
+                            if matches!(want, Ty::Arr(..) | Ty::Slice(..)) {
+                                let msg = format!(
+                                    "cannot assign a whole array to `{}`; assign elements with `{}[i] = ...`",
+                                    s.val, s.val
+                                );
+                                self.emit("E0402", msg, s.span, cx.path_str(), None);
+                            } else if want != g {
                                 self.mismatch(cx, s, 0, want, g, "assigned value");
                             }
                         }
@@ -534,13 +572,35 @@ impl Checker<'_> {
             Kind::ExprStmt => {
                 self.sub(s, 0, cx);
             }
+            Kind::AssignIndex => self.assign_index(s, cx),
             _ => {}
         }
     }
 
     fn expr(&mut self, n: &Node, cx: &mut FnCx<'_>) -> Option<Ty> {
+        let array_ok = std::mem::take(&mut cx.array_ok);
         match n.kind {
             Kind::Int => Some(Ty::I64),
+            Kind::Str => Some(Ty::Text),
+            Kind::Index => self.index_expr(n, cx),
+            Kind::ArrayLit | Kind::ArrayRepeat => {
+                let ty = self.array_value(n, cx);
+                if array_ok {
+                    return ty;
+                }
+                let msg = "an array literal can only initialize a `let`; bind it first, then borrow it with `&`"
+                    .to_string();
+                self.emit("E0402", msg, n.span, cx.path_str(), None);
+                None
+            }
+            Kind::Ref => {
+                let msg = format!(
+                    "`{} {}` is a borrow; it can only be passed directly as an argument to a parameter of type `&[T]` or `&mut [T]`",
+                    n.val, n.kids[0].val
+                );
+                self.emit("E0403", msg, n.span, cx.path_str(), None);
+                None
+            }
             Kind::Bool => Some(Ty::Bool),
             Kind::Var => match cx.lookup(&n.val) {
                 Some(v) => v.ty,
@@ -597,14 +657,9 @@ impl Checker<'_> {
                 if let (Some(a), Some(b)) = (l, r) {
                     if a != b {
                         self.mismatch(cx, n, 1, a, b, &what);
-                    } else if a == Ty::Unit {
-                        self.error_at_child(
-                            cx,
-                            n,
-                            0,
-                            "E0201",
-                            format!("{what}: cannot compare `unit` values"),
-                        );
+                    } else if !a.is_scalar() {
+                        let msg = format!("{what}: cannot compare `{}` values", a.name());
+                        self.error_at_child(cx, n, 0, "E0201", msg);
                     }
                 }
                 Some(Ty::Bool)
@@ -652,21 +707,31 @@ impl Checker<'_> {
             self.emit("E0202", msg, n.span, cx.path_str(), None);
         }
         for i in 0..n.kids.len() {
+            let what = format!("argument {} of `{}`", i + 1, n.val);
             match params.get(i) {
+                Some(&want @ Ty::Slice(..)) => {
+                    self.borrow_arg(n, i, want, cx);
+                }
+                Some(&Ty::Seq) => {
+                    if let Some(got) = self.sub(n, i, cx) {
+                        if !matches!(got, Ty::Arr(..) | Ty::Slice(..) | Ty::Text) {
+                            let msg = format!(
+                                "{what}: expected an array, slice or text, found `{}`",
+                                got.name()
+                            );
+                            self.error_at_child(cx, n, i, "E0201", msg);
+                        }
+                    }
+                }
                 Some(&want) => {
-                    self.sub_expect(
-                        n,
-                        i,
-                        want,
-                        &format!("argument {} of `{}`", i + 1, n.val),
-                        cx,
-                    );
+                    self.sub_expect(n, i, want, &what, cx);
                 }
                 None => {
                     self.sub(n, i, cx);
                 }
             }
         }
+        self.check_double_borrows(n, cx);
         for e in &effects {
             if !cx.effects.contains(e) && !cx.reported.contains(e) {
                 cx.reported.push(e.clone());

@@ -424,7 +424,7 @@ impl Session {
                 line: offsets[slot.file] + 1,
                 lines,
                 errors: slot.diags.len() + usize::from(slot.dup.is_some()),
-                duplicate: f.val == "print" || self.names.first(&f.val) != Some(i),
+                duplicate: check::is_builtin(&f.val) || self.names.first(&f.val) != Some(i),
             });
             offsets[slot.file] += lines + 1;
         }
@@ -456,7 +456,7 @@ impl Session {
         let scratch = scratch_project(files.len());
         let verdicts = map_work(work, |&i| {
             let f = &items[i];
-            let is_dup = f.val == "print" || names.first(&f.val) != Some(i);
+            let is_dup = check::is_builtin(&f.val) || names.first(&f.val) != Some(i);
             diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file].path)
         });
         for (&i, v) in work.iter().zip(verdicts) {
@@ -561,7 +561,7 @@ impl Session {
         let mut hashes = Vec::with_capacity(touched.names.len());
         for name in &touched.names {
             hashes.push(name_hash(name));
-            if name == "print" {
+            if check::is_builtin(name) {
                 continue;
             }
             match self.names.first(name) {
@@ -633,7 +633,8 @@ impl Session {
                 self.slots.insert(i, Slot::new(file, id));
                 let name = self.project.items[i].val.clone();
                 let at_end = i + 1 == self.project.items.len();
-                let appended = at_end && name != "print" && self.names.first(&name).is_none();
+                let appended =
+                    at_end && !check::is_builtin(&name) && self.names.first(&name).is_none();
                 self.names.insert_function(&name, i, at_end);
                 touched.ids.push(id);
                 touched.names.insert(name);
