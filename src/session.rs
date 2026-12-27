@@ -313,11 +313,13 @@ struct Touched {
     structs: bool,
 }
 
-/// One function as `Session::outline` lists it.
+/// One function or struct as `Session::outline` lists it.
 pub struct OutlineEntry {
-    /// Stays the same for the life of the function, whatever happens around it.
+    /// Stays the same for the life of the item, whatever happens around it.
     pub id: u64,
     pub name: String,
+    /// `fn` or `struct`.
+    pub kind: &'static str,
     /// Index into `Session::file_paths`.
     pub file: usize,
     /// First line of the function in the canonical text of its file (1-based).
@@ -425,6 +427,7 @@ impl Session {
             out.push(OutlineEntry {
                 id: slot.id,
                 name: f.val.clone(),
+                kind: f.kind.name(),
                 file: slot.file,
                 line: offsets[slot.file] + 1,
                 lines,

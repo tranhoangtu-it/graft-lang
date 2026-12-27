@@ -11,7 +11,7 @@
 //! | `{"cmd":"patch","patch":[ops]}`           | `applied`, `rechecked`, `errors`, `diagnostics` |
 //! | `{"cmd":"tree","fn":"name"}`              | `nodes`: path, kind, value, hash              |
 //! | `{"cmd":"print","fn":"name"}`             | `text`: canonical source of the function      |
-//! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, file, line, lines, errors, duplicate |
+//! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, kind (`fn`/`struct`), file, line, lines, errors, duplicate |
 //! | `{"cmd":"parse","text":"fn f() {}"}`      | `ok`, or `code`, `message`, `span` of the syntax error |
 //! | `{"cmd":"build","out":"prog.exe"}`        | `bytes`, `regenerated`, or the diagnostics    |
 //! | `{"cmd":"run","timeout_ms":5000}`         | builds, runs: `exit`, `stdout`, `timed_out`, or the diagnostics |
@@ -90,9 +90,10 @@ fn outline_reply(s: &mut Session, stamp: &dyn Fn(String) -> String) -> String {
         .iter()
         .map(|f| {
             format!(
-                "{{\"id\":{},\"name\":{},\"file\":{},\"line\":{},\"lines\":{},\"errors\":{},\"duplicate\":{}}}",
+                "{{\"id\":{},\"name\":{},\"kind\":\"{}\",\"file\":{},\"line\":{},\"lines\":{},\"errors\":{},\"duplicate\":{}}}",
                 f.id,
                 escape(&f.name),
+                f.kind,
                 f.file,
                 f.line,
                 f.lines,

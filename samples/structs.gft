@@ -1,0 +1,41 @@
+// Structs are plain values: copying one copies its fields.
+struct Pt {
+    x: i64,
+    y: i64,
+}
+
+struct Segment {
+    a: Pt,
+    b: Pt,
+    name: text,
+}
+
+fn mk(x: i64, y: i64) -> Pt {
+    return Pt { x: x, y: y };
+}
+
+fn swap(p: Pt) -> Pt {
+    return Pt { x: p.y, y: p.x };
+}
+
+fn len2(p: Pt) -> i64 {
+    let dx = p.x;
+    let dy = p.y;
+    return dx * dx + dy * dy;
+}
+
+fn longer(s: Segment) -> i64 {
+    return len2(s.b) - len2(s.a);
+}
+
+fn main() uses io {
+    let mut p = mk(3, 4);
+    p = swap(p);
+    let s = Segment { a: p, b: Pt { x: 6, y: 8 }, name: "diagonal" };
+    p.x = 100;
+    print_text(s.name);
+    print_text(": ");
+    print(longer(s));
+    print(s.a.x);
+    print(p.x);
+}

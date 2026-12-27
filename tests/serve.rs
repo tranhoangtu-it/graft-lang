@@ -715,6 +715,7 @@ fn the_outline_and_the_syntax_check_answer_without_touching_the_project() {
         "the comment belongs to the function, and the error is counted"
     );
     assert_eq!(fns[1].get("duplicate"), Some(&Json::Bool(false)));
+    assert_eq!(text(&fns[0], "kind"), "fn");
 
     assert_eq!(r[2].get("ok"), Some(&Json::Bool(false)));
     assert_eq!(text(&r[2], "code"), "E0002");
@@ -895,4 +896,31 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
     s.build(&out).map_err(|_| "build refused").expect("builds");
     assert_eq!(run_exe(&out), "1\n2\n");
     assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
+}
+
+#[test]
+fn the_outline_tells_structs_from_functions_and_keeps_their_lines() {
+    let dir = temp_dir("outline-structs");
+    std::fs::write(
+        dir.join("a.gft"),
+        "// the point\nstruct Pt {\n    x: i64,\n    y: i64,\n}\n\nfn one() -> i64 {\n    return 1;\n}\n",
+    )
+    .expect("write");
+    let path = dir.display().to_string().replace('\\', "\\\\");
+    let r = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        "{\"cmd\":\"outline\"}".to_string(),
+    ]);
+    let items = r[1]
+        .get("functions")
+        .and_then(Json::as_arr)
+        .expect("functions");
+    assert_eq!(items.len(), 2);
+    assert_eq!(text(&items[0], "name"), "Pt");
+    assert_eq!(text(&items[0], "kind"), "struct");
+    assert_eq!(text(&items[1], "kind"), "fn");
+    let line = |j: &Json| j.get("line").and_then(Json::as_usize).expect("line");
+    let lines = |j: &Json| j.get("lines").and_then(Json::as_usize).expect("lines");
+    assert_eq!((line(&items[0]), lines(&items[0])), (1, 5));
+    assert_eq!((line(&items[1]), lines(&items[1])), (7, 3));
 }

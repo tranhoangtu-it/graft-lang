@@ -152,7 +152,35 @@ Dựng sẵn mới: `print_text(text) uses io` (không tự thêm xuống dòng)
 
 **Kiểm chứng.** Trình thông dịch tham chiếu hiểu mảng (ô chia sẻ, đúng nghĩa của mượn), chuỗi, bẫy biên; bộ sinh ngẫu nhiên thêm mảng `i64`/`bool`, hàm nhận lát cắt (`sum_arr`, `fill_arr`, `rev_arr`, `at`), literal chuỗi có ký tự đặc biệt và UTF-8, và chỉ số cố ý ngoài biên. 6.000 chương trình ngẫu nhiên khớp (306.268 dòng đầu ra; 5.859 chương trình dùng mảng, 4.345 dùng chuỗi, 2.277 mượn mảng, 1.315 kết thúc bằng bẫy). Thêm 9 test e2e (sàng nguyên tố, sắp xếp nổi bọt, mọi đường ra ngoài biên cho mã 101 sau đầu ra trước đó, thứ tự tính chỉ số/giá trị, khung 512 KiB x 20 tầng đệ quy, literal dài đúng giới hạn) và 14 test checker (`tests/memory.rs`). Ví dụ chạy được: `samples/arrays.gft`.
 
-**Giới hạn đã biết.** Chưa có struct, mảng lồng, lát cắt của chuỗi, nối chuỗi, mảng trả về hay sao chép. Đệ quy sâu với khung lớn vẫn có thể tràn ngăn xếp 16 MiB (đã thử: đệ quy vô hạn với mảng 4096 phần tử chết bằng mã hệ điều hành 0xC00000FD, không phải trap 101). Chỉ Windows x86-64.
+**Giới hạn đã biết.** Struct có từ mốc 2b (dưới); chưa có mảng lồng, lát cắt của chuỗi, nối chuỗi, mảng trả về hay sao chép. Đệ quy sâu với khung lớn vẫn có thể tràn ngăn xếp 16 MiB (đã thử: đệ quy vô hạn với mảng 4096 phần tử chết bằng mã hệ điều hành 0xC00000FD, không phải trap 101). Chỉ Windows x86-64.
+
+## Mốc 2b: struct
+
+Kế hoạch: `plans/261227-2110-structs-link-elf-heap-release/`. Ví dụ chạy được: `samples/structs.gft`.
+
+**Quyết định (của tôi, đảo ngược được).** Struct là giá trị thuần túy: gán, truyền và trả về đều sao chép trường. Không có tham chiếu tới struct, không heap, nên mô hình bộ nhớ của mốc 2a không đổi. Backend không biết struct tồn tại: một bước hạ cấp (`src/lower.rs`) chạy sau checker và biến mọi struct thành các biến vô hướng, rồi đưa cây đã hạ cấp cho codegen như một chương trình không có struct. Trình thông dịch tham chiếu giữ nguyên nghĩa struct gốc (giá trị có đường dẫn trường) nên phép hạ cấp được kiểm bằng một mô hình độc lập.
+
+| Thứ | Quy tắc |
+|---|---|
+| khai báo | `struct Pt { x: i64, y: i64 }` là một mục cấp cao như hàm (cùng không gian tên với hàm; tên trùng hàm hay kiểu dựng sẵn là E0103); mỗi trường một dòng, có chú thích riêng; kiểu trường là `i64`, `bool`, `text` hoặc struct khác (không mảng, không mượn, không `unit`) |
+| literal | `Pt { x: 1, y: 2 }`; phải đủ trường và viết đúng thứ tự khai báo, nhờ đó thứ tự viết cũng là thứ tự tính giá trị |
+| trường | `p.a.x` là một định danh duy nhất (lexer nối `ident(.ident)*`); đọc và gán được; gán trường chỉ khi biến gốc là `let mut` (tham số thì không bao giờ gán được) |
+| giới hạn | một struct tối đa 64 vô hướng sau khi bung lồng nhau; không đệ quy; không rỗng; không so sánh `==` cả struct; không mượn một trường |
+| kết quả struct | lời gọi trả struct chỉ được đứng làm cả giá trị của một `let`, một phép gán, một `return` hoặc cả một câu lệnh (E0514); không đứng trong literal hay đối số |
+
+**Mã chẩn đoán mới.** Cú pháp: E0009 (tên có dấu chấm ở chỗ chỉ nhận một tên). Ngữ nghĩa: E0501 (trùng trường), E0502 (kiểu trường không được phép), E0503 (struct đệ quy), E0504 (kiểu hay struct không tồn tại, có gợi ý sửa lỗi gõ), E0505 (quá 64 vô hướng), E0506 (struct rỗng), E0510 (literal thiếu hay trùng trường), E0511 (sai thứ tự trường; fix tự sắp xếp lại khi không có lời gọi nào trong các giá trị, vì lúc đó đổi thứ tự không đổi hành vi), E0512 (trường không tồn tại, có gợi ý), E0513 (truy cập trường của thứ không phải struct), E0514 (lời gọi trả struct ở sai chỗ), E0515 (mượn một trường). E0203 dùng lại cho gán trường của biến không `let mut` và E0409 tính cả vô hướng của kết quả struct (xem dưới).
+
+**Hạ cấp.** Biến struct `p` thành các biến vô hướng tên theo đường dẫn (`p.x`, `p.a.y`); tham số struct thành một tham số cho mỗi lá. Hàm trả struct nhận thêm tham số cuối ẩn `.ret: &mut [i64]`: callee ghi từng lá vào `.ret[j]` rồi `return;`; chỗ gọi khai báo `let mut .tN = [0; k]`, gọi với `&mut .tN`, rồi đọc `.tN[j]` (lá `text` đi qua mảng như con trỏ vì codegen không có kiểu). `let p = <struct>` thành một `let` cho mỗi lá; nếu vế phải đọc chính biến gốc đang ghi (`p = Pt { x: p.y, y: p.x }`, `s.a = s.b`, `let p = Pt { x: p.y + 1, .. }` che khuất) thì mọi giá trị được tính vào biến tạm `.sN` trước rồi mới ghi. Mỗi vị trí gọi có một mảng tạm riêng, nên khung hàm cộng thêm tổng số lá của các kết quả struct; checker tính phần này vào E0409 (cùng giới hạn 65.536 phần tử với mảng khai báo) và `lower` giữ một chốt chặn dự phòng.
+
+**Phiên và IDE.** Sửa, thêm hay xóa một struct làm cả dự án được kiểm tra và biên dịch lại (hiếm và đơn giản, đúng): bố cục lá của mọi hàm dùng nó đã đổi dù văn bản không đổi. Đổi chữ ký hàm thì mã đã lưu của mọi hàm được kiểm tra lại cũng bị bỏ (kết quả struct trải ra thành đối số và tham số ẩn nên mã người gọi phụ thuộc chữ ký callee). `outline` có thêm trường `kind` (`fn` hoặc `struct`); IDE ghi nhãn `struct` cạnh tên và tô màu từ khóa `struct`.
+
+**Kiểm chứng.**
+- Trình thông dịch tham chiếu có `Val::Struct`; bộ sinh ngẫu nhiên thêm `Pt`, `Seg` (lồng nhau, có `bool` và `text`) cùng các hàm `mk_pt/swap_pt/add_pt/len2/mk_seg/flip/span/tag_len`, biến struct cục bộ, cập nhật trường, sao chép, che khuất, gán lại từ chính nó và gán kết quả lời gọi. 6.000 chương trình ngẫu nhiên (seed 1000–6999) khớp: 106.098 dòng đầu ra, 5.857 chương trình khai báo struct, 5.370 gán kết quả struct, 1.165 đọc chính struct đang gán, 1.134 kết thúc bằng bẫy.
+- `tests/structs.rs`: 22 test (12 luật checker và mã lỗi, 5 e2e chạy exe thật: lồng nhau, thứ tự tính, `text`/`bool`, gán từ chính nó, đệ quy và vòng lặp; biên giới hạn khung ở đúng 1.024 và 1.025 kết quả 64 lá; che khuất struct bằng số trong khối; đổi kiểu kết quả của callee dưới một người gọi không đổi văn bản). `tests/serve.rs`: đổi thứ tự trường qua phiên (người gọi giữ nguyên văn bản), xóa rồi thêm lại struct phải ra đúng các lỗi mà kiểm tra từ đầu cho, và exe tăng dần giống từng byte exe dựng từ đầu.
+- Kiểm thử đột biến trên logic mới: 22 đột biến (hạ cấp, vô hiệu hóa cache của phiên, luật checker). Đợt đầu 21 đột biến: 17 bị bắt, 4 sống sót. Thêm test cho 3 trong số đó (chốt khung lệch một, khối không đóng phạm vi, mã người gọi không bị bỏ khi chữ ký callee đổi), việc làm cho checker tính kết quả struct vào E0409 sinh ra đột biến thứ 22 (checker không tính) và nó cũng bị bắt; còn lại một đột biến tương đương (không đặt cờ `structs` khi *thêm* struct: một hàm hợp lệ không thể tham chiếu struct chưa tồn tại nên mã của nó không đổi). Kết quả cuối: 21/22 bị bắt, 1 tương đương.
+- IDE thật trong Chrome (CDP): đổi tên một trường của `Pt` làm 8 lỗi hiện ra ở 5 mục khác, đổi lại thì hết; Run in `diagonal: 75 / 4 / 100`.
+
+**Giới hạn đã biết.** Mỗi lời gọi trả struct dùng một mảng tạm riêng, nên hàm gọi nhiều kết quả struct có khung lớn (chặn ở 65.536 phần tử); không có mảng trong struct, struct trong mảng, so sánh struct, hay struct làm kết quả bên trong literal/đối số (phải gán ra biến trước). Danh sách "functions" của IDE và dòng trạng thái vẫn đếm cả struct. Sửa một struct kiểm tra và biên dịch lại toàn dự án.
 
 ## Thứ tự xây
 
@@ -161,7 +189,7 @@ lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩ
 ## Để lại cho người xây sau / câu hỏi mở
 
 - Hash 64-bit đủ cho mốc 1; cần hash 128-bit khi hash thành khóa cache liên máy.
-- Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; còn thiếu struct (mốc 2b, cần khai báo kiểu cấp dự án và sửa giả định "mục = hàm" của `Session`/`patch`/IDE), chuỗi động và heap.
+- Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; struct đã có ở mốc 2b (cả `Session`, `patch` và IDE nay biết mục cấp cao có hai loại); còn thiếu chuỗi động và heap.
 - Tầng release, ELF/Linux, và chiến lược gói/module chưa quyết.
 - Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
 - Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.

@@ -50,6 +50,7 @@ input:focus { border-color: var(--accent); }
 .fn .nm { overflow: hidden; text-overflow: ellipsis; flex: 1; }
 .fn .bad { color: var(--red); font-size: 11px; }
 .fn .dup { color: var(--yellow); font-size: 11px; }
+  .fn .kind { color: var(--dim); font-size: 11px; }
 .fn .ok { width: 6px; height: 6px; border-radius: 50%; background: #2f6b46; flex: none; }
 .fn .ng { width: 6px; height: 6px; border-radius: 50%; background: var(--red); flex: none; }
 #newrow { padding: 6px 8px; display: none; border-bottom: 1px solid var(--line); }
@@ -238,7 +239,7 @@ function status(msg) { $('#s-last').textContent = msg; }
 function speed(r) { $('#speed').textContent = r && r.us !== undefined ? '⚡ ' + us(r.us) : ''; }
 
 // ---------------------------------------------------------------- highlighting
-const KEYWORDS = new Set(['fn', 'let', 'mut', 'if', 'else', 'while', 'return', 'uses', 'true', 'false']);
+const KEYWORDS = new Set(['fn', 'struct', 'let', 'mut', 'if', 'else', 'while', 'return', 'uses', 'true', 'false']);
 const TYPES = new Set(['i64', 'bool', 'unit', 'text']);
 // One class letter per character of the line.
 function classify(line) {
@@ -333,6 +334,7 @@ function renderSidebar() {
       const row = el('div', { class: 'fn' + (f.id === S.curId ? ' cur' : ''), title: f.duplicate ? 'defined more than once' : '',
         onclick: () => openFn(f.id) },
         el('span', { class: f.errors ? 'ng' : 'ok' }), el('span', { class: 'nm' }, f.name),
+        f.kind === 'struct' ? el('span', { class: 'kind' }, 'struct') : '',
         f.duplicate ? el('span', { class: 'dup' }, 'dup') : '', f.errors ? el('span', { class: 'bad' }, String(f.errors)) : '');
       box.append(row);
     }
