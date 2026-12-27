@@ -20,6 +20,7 @@ pub mod json;
 pub mod lexer;
 pub mod link;
 pub mod lower;
+pub mod optimize;
 pub mod ownership;
 pub mod par;
 pub mod parser;

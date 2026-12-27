@@ -9,15 +9,17 @@ use std::time::Instant;
 use graft::diag::{report_human, report_json, Diagnostic};
 use graft::hash::to_hex;
 use graft::json::escape;
-use graft::{ast, bench_gen, check, link, lower, parser, patch, printer, project, serve};
+use graft::{ast, bench_gen, check, link, lower, optimize, parser, patch, printer, project, serve};
 
 const USAGE: &str = "\
 graft - an AI-first systems language, milestone 1
 
 usage:
   graft check <file|dir> [--human] [--time]       type/effect check, JSON diagnostics
-  graft build <file|dir> [-o out] [--target windows|linux] [--time]
-                                                  check, compile and link an x86-64 executable
+  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--time]
+                                                  check, compile and link an x86-64 executable;
+                                                  --release folds constants, inlines small
+                                                  functions and drops what main never calls
   graft fmt <file> [--write|--check]              canonical text (stdout by default)
   graft tree <file>                               node paths, kinds, values and hashes
   graft patch <file> <patch.json|-> [--dry-run]   apply a structured patch (replace|insert|delete)
@@ -178,7 +180,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let a = Args::parse(args);
     let path = match first_path(
         &a,
-        "graft build <file|dir> [-o out] [--target windows|linux] [--time]",
+        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--time]",
     ) {
         Ok(p) => p,
         Err(code) => return code,
@@ -202,8 +204,13 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     let t_check = t0.elapsed();
     let sigs = check::signatures(&proj.items);
-    let mut codes = Vec::with_capacity(proj.items.len());
-    for f in &proj.items {
+    let items = if a.has("--release") {
+        optimize::program(&proj.items)
+    } else {
+        proj.items.clone()
+    };
+    let mut codes = Vec::with_capacity(items.len());
+    for f in &items {
         match lower::compile_item(f, &sigs) {
             Ok(Some(c)) => codes.push(c),
             Ok(None) => {}
@@ -228,7 +235,7 @@ fn cmd_build(args: &[String]) -> i32 {
         "{{\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{}}}",
         escape(&out_path.display().to_string()),
         exe.len(),
-        proj.items.len()
+        items.len()
     );
     if a.has("--time") {
         eprintln!("time: check {t_check:?}, +codegen {t_gen:?}, +link+write {t_total:?}");

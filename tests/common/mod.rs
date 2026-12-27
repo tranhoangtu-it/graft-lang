@@ -9,6 +9,7 @@ use graft::check;
 use graft::diag::Diagnostic;
 use graft::link::{self, Os};
 use graft::lower;
+use graft::optimize;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
 
@@ -62,6 +63,15 @@ pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
 }
 
 pub fn compile_for(os: Os, src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    compile_tier(os, src, false)
+}
+
+/// Like `compile_for`, with the release tier's rewrites applied first.
+pub fn compile_release_for(os: Os, src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    compile_tier(os, src, true)
+}
+
+fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let proj = project_from(src).map_err(|d| vec![*d])?;
     let mut diags = check::check_project(&proj);
     diags.extend(check::check_main(&proj));
@@ -69,8 +79,13 @@ pub fn compile_for(os: Os, src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
         return Err(diags);
     }
     let sigs = check::signatures(&proj.items);
+    let items = if release {
+        optimize::program(&proj.items)
+    } else {
+        proj.items.clone()
+    };
     let mut codes = Vec::new();
-    for f in &proj.items {
+    for f in &items {
         codes.extend(lower::compile_item(f, &sigs).expect("codegen"));
     }
     Ok(link::link(os, &codes).expect("link"))
@@ -78,8 +93,17 @@ pub fn compile_for(os: Os, src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
 
 /// Builds and runs the program; returns (stdout with `\n` newlines, exit code).
 pub fn run(src: &str) -> (String, i32) {
+    run_tier(src, false)
+}
+
+/// Like `run`, for a program built with the release tier's rewrites.
+pub fn run_release(src: &str) -> (String, i32) {
+    run_tier(src, true)
+}
+
+fn run_tier(src: &str, release: bool) -> (String, i32) {
     let os = target();
-    let image = match compile_for(os, src) {
+    let image = match compile_tier(os, src, release) {
         Ok(b) => b,
         Err(d) => panic!(
             "program should compile, got: {:?}",

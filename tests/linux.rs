@@ -7,7 +7,7 @@ mod common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{compile_for, interp, linux, project_from, random_program};
+use common::{compile_for, compile_release_for, interp, linux, project_from, random_program};
 use graft::link::Os;
 
 fn elf(src: &str) -> Vec<u8> {
@@ -247,6 +247,8 @@ struct Prepared {
     src: String,
     want: (String, i32),
     image: Vec<u8>,
+    /// The same program built with the release tier's rewrites.
+    release_image: Vec<u8>,
 }
 
 fn prepare(seed: u64) -> Option<Prepared> {
@@ -256,11 +258,14 @@ fn prepare(seed: u64) -> Option<Prepared> {
     assert!(diags.is_empty(), "seed {seed}: {}", diags[0].to_human());
     let want = interp::interpret(&proj.items)?;
     let image = compile_for(Os::Linux, &src).unwrap_or_else(|_| panic!("seed {seed} compiles"));
+    let release_image = compile_release_for(Os::Linux, &src)
+        .unwrap_or_else(|_| panic!("seed {seed} compiles in release"));
     Some(Prepared {
         seed,
         src,
         want,
         image,
+        release_image,
     })
 }
 
@@ -308,13 +313,18 @@ fn random_programs_match_the_interpreter_on_linux() {
     let mut trapped = 0;
     for chunk in prepared.chunks(150) {
         let images: Vec<Vec<u8>> = chunk.iter().map(|p| p.image.clone()).collect();
-        for (p, got) in chunk.iter().zip(linux::run_all(&images)) {
+        let release_images: Vec<Vec<u8>> = chunk.iter().map(|p| p.release_image.clone()).collect();
+        let results = linux::run_all(&images);
+        let release_results = linux::run_all(&release_images);
+        for ((p, got), release) in chunk.iter().zip(results).zip(release_results) {
             trapped += u64::from(p.want.1 == 101);
-            if got != p.want {
-                mismatches.push(format!(
-                    "seed {}: Linux printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{}",
-                    p.seed, got.0, got.1, p.want.0, p.want.1, p.src
-                ));
+            for (tier, got) in [("debug", got), ("release", release)] {
+                if got != p.want {
+                    mismatches.push(format!(
+                        "seed {}: the {tier} build on Linux printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{}",
+                        p.seed, got.0, got.1, p.want.0, p.want.1, p.src
+                    ));
+                }
             }
         }
     }

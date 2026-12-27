@@ -7,7 +7,7 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{interp, project_from, random_program, run};
+use common::{interp, project_from, random_program, run, run_release};
 
 #[derive(Default)]
 struct Stats {
@@ -27,6 +27,18 @@ struct Stats {
     with_strs: u64,
     with_str_moves: u64,
     with_str_branch_moves: u64,
+    with_pure_helpers: u64,
+    with_bool_helpers: u64,
+    with_tail_calls: u64,
+    with_inlined_calls: u64,
+}
+
+/// Calls of the generator's pure helpers (`h0`, `hb1`, ...) in a tree.
+fn pure_helper_calls(n: &graft::ast::Node) -> usize {
+    let is_helper = n.kind == graft::ast::Kind::Call
+        && (n.val.starts_with("hb") || n.val.starts_with('h'))
+        && n.val.ends_with(|c: char| c.is_ascii_digit());
+    usize::from(is_helper) + n.kids.iter().map(pure_helper_calls).sum::<usize>()
 }
 
 /// Whether a program has at least one struct local that the random code made.
@@ -68,7 +80,17 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
         return Ok(());
     };
     let got = run(&src);
+    let got_release = run_release(&src);
     stats.compared += 1;
+    let before: usize = proj.items.iter().map(pure_helper_calls).sum();
+    let after: usize = graft::optimize::program(&proj.items)
+        .iter()
+        .map(pure_helper_calls)
+        .sum();
+    stats.with_inlined_calls += u64::from(after < before);
+    stats.with_pure_helpers += u64::from(src.contains("fn h0(") || src.contains("fn hb0("));
+    stats.with_bool_helpers += u64::from(src.contains("fn hb"));
+    stats.with_tail_calls += u64::from((0..4).any(|i| src.contains(&format!("fn r{i}("))));
     stats.trapped += u64::from(want.1 == 101);
     stats.with_arrays += u64::from(src.contains("let a") || src.contains("let mut a"));
     stats.with_text += u64::from(src.contains("print_text(\"") || src.contains("byte_at(\""));
@@ -98,14 +120,19 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     );
     stats.with_struct_aliasing += u64::from(src.contains("{ x: s") || src.contains("a: g"));
     stats.printed_lines += want.0.lines().count() as u64;
-    if got == want {
-        Ok(())
-    } else {
-        Err(format!(
+    if got != want {
+        return Err(format!(
             "seed {seed}: compiled code printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{src}",
             got.0, got.1, want.0, want.1
-        ))
+        ));
     }
+    if got_release != want {
+        return Err(format!(
+            "seed {seed}: the release build printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{src}",
+            got_release.0, got_release.1, want.0, want.1
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -167,10 +194,14 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.with_strs += s.with_strs;
         total.with_str_moves += s.with_str_moves;
         total.with_str_branch_moves += s.with_str_branch_moves;
+        total.with_pure_helpers += s.with_pure_helpers;
+        total.with_bool_helpers += s.with_bool_helpers;
+        total.with_tail_calls += s.with_tail_calls;
+        total.with_inlined_calls += s.with_inlined_calls;
         failures.extend(f);
     }
     println!(
-        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays, {} declare structs, {} bind struct results, {} read structs they assign; {} declare vecs, {} move them, {} move them on both sides of an if; {} declare strings, {} move them, {} move them on both sides of an if",
+        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays, {} declare structs, {} bind struct results, {} read structs they assign; {} declare vecs, {} move them, {} move them on both sides of an if; {} declare strings, {} move them, {} move them on both sides of an if; {} have pure helpers, {} of them boolean, {} recurse on themselves; {} have a helper call inlined",
         total.compared,
         total.skipped_slow,
         total.trapped,
@@ -186,7 +217,11 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.with_vec_branch_moves,
         total.with_strs,
         total.with_str_moves,
-        total.with_str_branch_moves
+        total.with_str_branch_moves,
+        total.with_pure_helpers,
+        total.with_bool_helpers,
+        total.with_tail_calls,
+        total.with_inlined_calls
     );
     assert!(
         failures.is_empty(),
@@ -225,6 +260,13 @@ fn compiled_code_matches_the_reference_interpreter() {
             && total.with_str_moves * 100 >= total.compared * 10
             && total.with_str_branch_moves * 100 >= total.compared * 4,
         "the generator no longer exercises strings and their moves"
+    );
+    assert!(
+        total.with_pure_helpers * 100 >= total.compared * 60
+            && total.with_bool_helpers * 100 >= total.compared * 20
+            && total.with_tail_calls * 100 >= total.compared * 25
+            && total.with_inlined_calls * 100 >= total.compared * 30,
+        "the generator no longer exercises inlining and tail calls"
     );
     assert!(
         total.printed_lines >= total.compared * 3,

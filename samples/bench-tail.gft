@@ -1,0 +1,10 @@
+fn sum_to(n: i64, acc: i64) -> i64 {
+    if n == 0 {
+        return acc;
+    }
+    return sum_to(n - 1, acc + n % 7);
+}
+
+fn main() uses io {
+    print(sum_to(300000000, 0));
+}

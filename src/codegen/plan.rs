@@ -136,6 +136,15 @@ impl Usage {
     }
 }
 
+/// Whether a `return` anywhere in the block returns a call of `name` with `arity` arguments.
+fn returns_own_call(n: &Node, name: &str, arity: usize) -> bool {
+    let tail = n.kind == Kind::Return
+        && n.kids
+            .first()
+            .is_some_and(|v| v.kind == Kind::Call && v.val == name && v.kids.len() == arity);
+    tail || n.kids.iter().any(|k| returns_own_call(k, name, arity))
+}
+
 pub(super) fn plan(f: &Node) -> Plan {
     let params = &f.kids[0].kids;
     let mut usage = Usage {
@@ -146,7 +155,9 @@ pub(super) fn plan(f: &Node) -> Plan {
     for p in params {
         usage.declare(&p.val, 1);
     }
-    usage.block(&f.kids[3], 0);
+    // A function that returns a call of itself runs its body again and again.
+    let tail_loops = u32::from(returns_own_call(&f.kids[3], &f.val, params.len()));
+    usage.block(&f.kids[3], tail_loops);
     let in_regs = register_args(params.len());
     let min_weight = |i: usize| {
         if in_regs && i < params.len() {

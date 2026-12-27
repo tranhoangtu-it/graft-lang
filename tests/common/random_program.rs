@@ -306,6 +306,14 @@ struct StructVar {
     mutable: bool,
 }
 
+/// A small function made of one `return`, with no effects: the shape a release
+/// build inlines.
+struct Pure {
+    name: String,
+    arity: usize,
+    boolean: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
     None,
@@ -326,6 +334,10 @@ struct Gen {
     hidden: Option<String>,
     next_id: usize,
     arities: Vec<usize>,
+    /// The name of each function `arities` counts: `f` for a plain one, `r` for one
+    /// that returns a call of itself.
+    names: Vec<String>,
+    pures: Vec<Pure>,
     /// Only functions declared `-> i64` may contain `return value;`.
     returns_value: bool,
 }
@@ -341,10 +353,15 @@ pub fn program(seed: u64) -> String {
         hidden: None,
         next_id: 0,
         arities: Vec::new(),
+        names: Vec::new(),
+        pures: Vec::new(),
         returns_value: true,
     };
-    let nf = 1 + g.rng.below(4);
     let mut out = String::from(HELPERS);
+    for _ in 0..g.rng.below(5) {
+        out += &g.pure_helper();
+    }
+    let nf = 1 + g.rng.below(4);
     for i in 0..nf {
         let arity = g.rng.below(6);
         g.arrays = vec![Vec::new()];
@@ -359,13 +376,20 @@ pub fn program(seed: u64) -> String {
             })
             .collect()];
         let params: Vec<String> = (0..arity).map(|k| format!("p{k}: i64")).collect();
-        let count = 2 + g.rng.below(6);
-        let body = g.body(2, count, Tail::Always);
+        let recursive = arity >= 1 && g.rng.pct(25);
+        let name = format!("{}{i}", if recursive { "r" } else { "f" });
+        let body = if recursive {
+            g.tail_body(&name, arity)
+        } else {
+            let count = 2 + g.rng.below(6);
+            g.body(2, count, Tail::Always)
+        };
         out += &format!(
-            "fn f{i}({}) -> i64 uses io {{\n{body}\n}}\n\n",
+            "fn {name}({}) -> i64 uses io {{\n{body}\n}}\n\n",
             params.join(", ")
         );
         g.arities.push(arity);
+        g.names.push(name);
     }
     g.scopes = vec![Vec::new()];
     g.arrays = vec![Vec::new()];
@@ -377,7 +401,8 @@ pub fn program(seed: u64) -> String {
     for j in 0..nf {
         let args: Vec<String> = (0..g.arities[j]).map(|_| g.literal()).collect();
         calls.push(format!(
-            "print(f{j}({}));\nprint(heap_live());",
+            "print({}({}));\nprint(heap_live());",
+            g.names[j],
             args.join(", ")
         ));
     }
@@ -446,12 +471,144 @@ impl Gen {
     }
 
     fn call(&mut self, d: u32) -> String {
+        if self.arities.is_empty() || self.rng.pct(45) {
+            if let Some(call) = self.pure_call_with(false, |g| g.int(d - 1)) {
+                return call;
+            }
+        }
         if self.arities.is_empty() {
             return self.leaf();
         }
         let j = self.rng.below(self.arities.len());
         let args: Vec<String> = (0..self.arities[j]).map(|_| self.int(d - 1)).collect();
-        format!("f{j}({})", args.join(", "))
+        format!("{}({})", self.names[j], args.join(", "))
+    }
+
+    /// A call of one of the pure helpers that return a `bool` (or an `i64`), with
+    /// its arguments made by `arg`.
+    fn pure_call_with(
+        &mut self,
+        boolean: bool,
+        mut arg: impl FnMut(&mut Gen) -> String,
+    ) -> Option<String> {
+        let all: Vec<(String, usize)> = self
+            .pures
+            .iter()
+            .filter(|p| p.boolean == boolean)
+            .map(|p| (p.name.clone(), p.arity))
+            .collect();
+        if all.is_empty() {
+            return None;
+        }
+        let (name, arity) = all[self.rng.below(all.len())].clone();
+        let args: Vec<String> = (0..arity).map(|_| arg(self)).collect();
+        Some(format!("{name}({})", args.join(", ")))
+    }
+
+    /// A function that counts one parameter down to zero by returning a call of
+    /// itself, with the other arguments made of whatever the parameters hold. The
+    /// counter is cut off at 40 so no run is deep.
+    fn tail_body(&mut self, name: &str, arity: usize) -> String {
+        let counter = self.rng.below(arity);
+        let base = self.int(2);
+        let args: Vec<String> = (0..arity)
+            .map(|k| {
+                if k == counter {
+                    format!("(p{k} - 1)")
+                } else {
+                    self.int(2)
+                }
+            })
+            .collect();
+        let note = if self.rng.pct(40) {
+            format!("print({});\n", self.int(2))
+        } else {
+            String::new()
+        };
+        format!(
+            "if p{counter} <= 0 || p{counter} > 40 {{\nreturn {base};\n}}\n{note}return {name}({});",
+            args.join(", ")
+        )
+    }
+
+    fn pure_helper(&mut self) -> String {
+        let arity = self.rng.below(4);
+        let boolean = self.rng.pct(30);
+        let i = self.pures.len();
+        let name = format!("{}{i}", if boolean { "hb" } else { "h" });
+        let params: Vec<String> = (0..arity).map(|k| format!("p{k}: i64")).collect();
+        let (ret, expr) = if boolean {
+            ("bool", self.pure_bool(arity, 3))
+        } else {
+            ("i64", self.pure_int(arity, 3))
+        };
+        self.pures.push(Pure {
+            name: name.clone(),
+            arity,
+            boolean,
+        });
+        format!(
+            "fn {name}({}) -> {ret} {{\nreturn {expr};\n}}\n\n",
+            params.join(", ")
+        )
+    }
+
+    fn pure_leaf(&mut self, arity: usize) -> String {
+        if arity > 0 && self.rng.pct(65) {
+            format!("p{}", self.rng.below(arity))
+        } else {
+            self.literal()
+        }
+    }
+
+    fn pure_int(&mut self, arity: usize, d: u32) -> String {
+        let r = self.rng.below(100);
+        if d == 0 || r < 25 {
+            return self.pure_leaf(arity);
+        }
+        match r {
+            25..=34 => format!("(-{})", self.pure_int(arity, d - 1)),
+            35..=84 => {
+                let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
+                let lhs = self.pure_int(arity, d - 1);
+                let rhs = if (op == "/" || op == "%") && self.rng.pct(70) {
+                    self.rng.pick(&DIVISORS).to_string()
+                } else {
+                    self.pure_int(arity, d - 1)
+                };
+                format!("({lhs} {op} {rhs})")
+            }
+            _ => self
+                .pure_call_with(false, |g| g.pure_int(arity, d - 1))
+                .unwrap_or_else(|| self.pure_leaf(arity)),
+        }
+    }
+
+    fn pure_compare(&mut self, arity: usize, d: u32) -> String {
+        let op = self.rng.pick(&["==", "!=", "<", "<=", ">", ">="]);
+        let l = self.pure_int(arity, d.saturating_sub(1));
+        let r = self.pure_int(arity, d.saturating_sub(1));
+        format!("({l} {op} {r})")
+    }
+
+    fn pure_bool(&mut self, arity: usize, d: u32) -> String {
+        let r = self.rng.below(100);
+        if d == 0 || r < 45 {
+            return self.pure_compare(arity, d);
+        }
+        match r {
+            45..=69 => {
+                let op = self.rng.pick(&["&&", "||"]);
+                let l = self.pure_bool(arity, d - 1);
+                let r = self.pure_bool(arity, d - 1);
+                format!("({l} {op} {r})")
+            }
+            70..=79 => format!("(!{})", self.pure_bool(arity, d - 1)),
+            80..=89 => self.rng.pick(&["true", "false"]).to_string(),
+            _ => self
+                .pure_call_with(true, |g| g.pure_int(arity, d - 1))
+                .unwrap_or_else(|| self.pure_compare(arity, d)),
+        }
     }
 
     fn compare(&mut self, d: u32) -> String {
@@ -462,6 +619,11 @@ impl Gen {
     }
 
     fn boolean(&mut self, d: u32) -> String {
+        if d > 0 && self.rng.pct(8) {
+            if let Some(call) = self.pure_call_with(true, |g| g.int(d - 1)) {
+                return call;
+            }
+        }
         let r = self.rng.below(100);
         if d == 0 || r < 55 {
             return self.compare(d);

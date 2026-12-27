@@ -29,6 +29,7 @@ use crate::ast::{Kind, Node};
 mod aggregate;
 mod names;
 mod plan;
+mod tail;
 
 use names::{contains_call, prelude_name, runtime_routine};
 use plan::{array_len, plan, register_args, Plan, ARG_REGS, VAR_REGS};
@@ -120,6 +121,12 @@ struct Gen {
     epilogue: Label,
     /// Where a failed bounds check lands; created on first use.
     bounds_trap: Option<Label>,
+    /// The function being generated, and where its body starts: a call of itself
+    /// in tail position jumps there.
+    name: String,
+    top: Label,
+    /// Where each parameter lives.
+    params: Vec<Loc>,
     data: Vec<u8>,
     /// Offset in `data` of each text object already emitted.
     texts: HashMap<String, usize>,
@@ -174,7 +181,12 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         };
         params.push((p.val.clone(), loc));
     }
+    let top = a.new_label();
+    a.bind(top);
     let mut g = Gen {
+        name: f.val.clone(),
+        top,
+        params: params.iter().map(|(_, loc)| *loc).collect(),
         a,
         next_decl: params.len(),
         scopes: vec![params],
@@ -273,7 +285,9 @@ impl Gen {
             if i + 1 == b.kids.len() && s.kind == Kind::Return {
                 // The last `return` falls through into the epilogue.
                 if let Some(v) = s.kids.first() {
-                    self.expr(v)?;
+                    if !self.tail_call(v)? {
+                        self.expr(v)?;
+                    }
                 }
             } else {
                 self.stmt(s)?;
@@ -391,8 +405,10 @@ impl Gen {
                 self.jump_if(&s.kids[0], true, body)?;
             }
             Kind::Return => {
-                if let Some(v) = s.kids.first() {
-                    self.expr(v)?;
+                match s.kids.first() {
+                    Some(v) if self.tail_call(v)? => return Ok(()),
+                    Some(v) => self.expr(v)?,
+                    None => {}
                 }
                 let epi = self.epilogue;
                 self.a.jmp(epi);
