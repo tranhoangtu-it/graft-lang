@@ -766,9 +766,10 @@ impl Session {
             self.slots[i].code = code;
         }
         let codes: Vec<&FnCode> = self.slots.iter().filter_map(|s| s.code.as_ref()).collect();
-        link::link_into(&codes, &mut self.image)
+        let os = link::Os::host();
+        link::link_into(os, &codes, &mut self.image)
             .map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
-        fs::write(out, &self.image)
+        link::write_executable(out, &self.image, os)
             .map_err(|e| BuildError::Failed(format!("cannot write `{}`: {e}", out.display())))?;
         Ok(BuildReport {
             bytes: self.image.len(),

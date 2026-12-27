@@ -1,0 +1,124 @@
+//! Runs Linux executables for the tests: directly on a Linux host, through WSL
+//! on Windows. Many programs go through one shell, because starting WSL costs
+//! far more than running a small program.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+
+/// A program that runs longer than this many seconds is killed and reports 124.
+const PROGRAM_SECONDS: u32 = 30;
+
+const RUN_SCRIPT: &str = r#"set -u
+src=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+cp "$src"/*.elf "$work"/
+cd "$work"
+for f in *.elf; do
+  name=${f%.elf}
+  chmod +x "$f"
+  timeout __SECONDS__ "./$f" > "$name.out" 2>/dev/null < /dev/null
+  echo $? > "$name.code"
+done
+cp "$work"/*.out "$work"/*.code "$src"/
+rm -rf "$work"
+"#;
+
+/// A command that starts a shell able to run Linux programs. WSL's default
+/// distribution does the work on Windows.
+fn shell() -> Command {
+    if cfg!(windows) {
+        let mut c = Command::new("wsl.exe");
+        c.arg("bash");
+        c
+    } else {
+        Command::new("bash")
+    }
+}
+
+/// Whether Linux programs can run here. When `GRAFT_REQUIRE_LINUX` is set, a
+/// machine that cannot is a failure rather than a skip.
+pub fn available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    let ok = *AVAILABLE.get_or_init(|| {
+        shell()
+            .args(["-c", "echo graft"])
+            .output()
+            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("graft"))
+            .unwrap_or(false)
+    });
+    if !ok && std::env::var_os("GRAFT_REQUIRE_LINUX").is_some() {
+        panic!("GRAFT_REQUIRE_LINUX is set, but no Linux shell (bash, or WSL on Windows) works");
+    }
+    ok
+}
+/// `C:\a\b` becomes `/mnt/c/a/b`, the way WSL mounts Windows drives.
+fn wsl_path(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(drive), Some(':')) if drive.is_ascii_alphabetic() => {
+            format!("/mnt/{}{}", drive.to_ascii_lowercase(), &text[2..])
+        }
+        _ => text,
+    }
+}
+
+fn shell_path(path: &Path) -> String {
+    if cfg!(windows) {
+        wsl_path(path)
+    } else {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+fn scratch_dir() -> PathBuf {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "graft-linux-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+/// Runs every image as a Linux program; returns each one's stdout and exit
+/// code, in order. A program killed by a signal reports 128 plus the signal.
+pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
+    let dir = scratch_dir();
+    for (i, image) in images.iter().enumerate() {
+        std::fs::write(dir.join(format!("t{i}.elf")), image).expect("write elf");
+    }
+    let script = dir.join("run.sh");
+    std::fs::write(
+        &script,
+        RUN_SCRIPT.replace("__SECONDS__", &PROGRAM_SECONDS.to_string()),
+    )
+    .expect("write script");
+    let status = shell()
+        .arg(shell_path(&script))
+        .status()
+        .expect("start the Linux shell");
+    assert!(status.success(), "the Linux runner script failed: {status}");
+    let results = (0..images.len())
+        .map(|i| {
+            let out = std::fs::read(dir.join(format!("t{i}.out"))).expect("program output");
+            let code = std::fs::read_to_string(dir.join(format!("t{i}.code")))
+                .expect("program exit code")
+                .trim()
+                .parse()
+                .expect("numeric exit code");
+            (String::from_utf8_lossy(&out).into_owned(), code)
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    results
+}
+
+/// Runs one image.
+pub fn run_one(image: &[u8]) -> (String, i32) {
+    run_all(&[image.to_vec()]).remove(0)
+}

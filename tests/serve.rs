@@ -10,7 +10,7 @@ use common::random_program::{program, Rng};
 use graft::check::{check_main, check_project, signatures};
 use graft::diag::Diagnostic;
 use graft::json::{self, Json};
-use graft::link::link;
+use graft::link::{link, Os};
 use graft::lower::compile_item;
 use graft::parser::parse_file;
 use graft::patch::PatchOp;
@@ -454,7 +454,7 @@ fn incremental_results_equal_checking_the_saved_files_from_scratch() {
                     .iter()
                     .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
                     .collect();
-                let expected = link(&codes).expect("link");
+                let expected = link(Os::host(), &codes).expect("link");
                 s.build(&out)
                     .map_err(|_| "build refused")
                     .expect("a clean project builds");
@@ -492,6 +492,7 @@ fn text<'a>(j: &'a Json, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no `{key}` in {j:?}"))
 }
 
+#[cfg(windows)]
 fn diagnostics(j: &Json) -> &[Json] {
     j.get("diagnostics")
         .and_then(Json::as_arr)
@@ -795,11 +796,13 @@ fn run_builds_runs_and_keeps_a_runaway_program_in_check() {
     assert!(text(&chatty[1], "stdout").len() <= 64 * 1024);
 }
 
+#[cfg(windows)]
 fn run_exe(path: &std::path::Path) -> String {
     let out = std::process::Command::new(path).output().expect("run exe");
     String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }
 
+#[cfg(windows)]
 fn exe_from_scratch(session: &Session) -> Vec<u8> {
     let project = reload(&session.canonical_files());
     let sigs = signatures(&project.items);
@@ -808,7 +811,7 @@ fn exe_from_scratch(session: &Session) -> Vec<u8> {
         .iter()
         .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
         .collect();
-    link(&codes).expect("link")
+    link(Os::host(), &codes).expect("link")
 }
 
 #[cfg(windows)]

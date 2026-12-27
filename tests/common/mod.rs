@@ -2,11 +2,12 @@
 #![allow(dead_code)]
 
 pub mod interp;
+pub mod linux;
 pub mod random_program;
 
 use graft::check;
 use graft::diag::Diagnostic;
-use graft::link;
+use graft::link::{self, Os};
 use graft::lower;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
@@ -44,7 +45,23 @@ pub fn diag_codes(src: &str) -> Vec<String> {
     }
 }
 
+/// The system the tests build for and run on: this machine's, unless
+/// `GRAFT_TEST_TARGET=linux` sends every `run` through a Linux executable (on
+/// Windows, via WSL), so the same suites check both backends.
+pub fn target() -> Os {
+    match std::env::var("GRAFT_TEST_TARGET").ok().as_deref() {
+        None | Some("") => Os::host(),
+        Some(name) => {
+            Os::parse(name).unwrap_or_else(|| panic!("unknown GRAFT_TEST_TARGET `{name}`"))
+        }
+    }
+}
+
 pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    compile_for(target(), src)
+}
+
+pub fn compile_for(os: Os, src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let proj = project_from(src).map_err(|d| vec![*d])?;
     let mut diags = check::check_project(&proj);
     diags.extend(check::check_main(&proj));
@@ -56,21 +73,40 @@ pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     for f in &proj.items {
         codes.extend(lower::compile_item(f, &sigs).expect("codegen"));
     }
-    Ok(link::link(&codes).expect("link"))
+    Ok(link::link(os, &codes).expect("link"))
 }
 
 /// Builds and runs the program; returns (stdout with `\n` newlines, exit code).
-#[cfg(windows)]
 pub fn run(src: &str) -> (String, i32) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let exe = match compile(src) {
+    let os = target();
+    let image = match compile_for(os, src) {
         Ok(b) => b,
         Err(d) => panic!(
             "program should compile, got: {:?}",
             d.iter().map(Diagnostic::to_human).collect::<Vec<_>>()
         ),
     };
+    match os {
+        Os::Linux => {
+            assert!(
+                linux::available(),
+                "cannot run Linux programs here (no bash, or WSL on Windows)"
+            );
+            linux::run_one(&image)
+        }
+        Os::Windows => run_windows_image(image),
+    }
+}
+
+#[cfg(not(windows))]
+fn run_windows_image(_image: Vec<u8>) -> (String, i32) {
+    panic!("Windows executables can only run on Windows")
+}
+
+#[cfg(windows)]
+fn run_windows_image(exe: Vec<u8>) -> (String, i32) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("graft-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("t{}.exe", COUNTER.fetch_add(1, Ordering::SeqCst)));

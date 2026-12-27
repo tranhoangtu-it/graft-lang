@@ -16,7 +16,8 @@ graft - an AI-first systems language, milestone 1
 
 usage:
   graft check <file|dir> [--human] [--time]       type/effect check, JSON diagnostics
-  graft build <file|dir> [-o out.exe] [--time]    check, compile and link a Windows x86-64 exe
+  graft build <file|dir> [-o out] [--target windows|linux] [--time]
+                                                  check, compile and link an x86-64 executable
   graft fmt <file> [--write|--check]              canonical text (stdout by default)
   graft tree <file>                               node paths, kinds, values and hashes
   graft patch <file> <patch.json|-> [--dry-run]   apply a structured patch (replace|insert|delete)
@@ -29,6 +30,7 @@ struct Args {
     positional: Vec<String>,
     flags: Vec<String>,
     out: Option<String>,
+    target: Option<String>,
 }
 
 impl Args {
@@ -37,11 +39,14 @@ impl Args {
             positional: Vec::new(),
             flags: Vec::new(),
             out: None,
+            target: None,
         };
         let mut it = args.iter();
         while let Some(x) = it.next() {
             if x == "-o" {
                 a.out = it.next().cloned();
+            } else if x == "--target" {
+                a.target = it.next().cloned();
             } else if x == "-" || !x.starts_with('-') {
                 a.positional.push(x.clone());
             } else {
@@ -155,20 +160,33 @@ fn cmd_check(args: &[String]) -> i32 {
     i32::from(!diags.is_empty())
 }
 
-fn default_output(path: &Path) -> PathBuf {
+fn default_output(path: &Path, os: link::Os) -> PathBuf {
+    let ext = os.exe_extension();
     if path.is_dir() {
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("out");
-        path.join(format!("{name}.exe"))
+        path.join(if ext.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}.{ext}")
+        })
     } else {
-        path.with_extension("exe")
+        path.with_extension(ext)
     }
 }
 
 fn cmd_build(args: &[String]) -> i32 {
     let a = Args::parse(args);
-    let path = match first_path(&a, "graft build <file|dir> [-o out.exe] [--time]") {
+    let path = match first_path(
+        &a,
+        "graft build <file|dir> [-o out] [--target windows|linux] [--time]",
+    ) {
         Ok(p) => p,
         Err(code) => return code,
+    };
+    let os = match a.target.as_deref().map(link::Os::parse) {
+        None => link::Os::host(),
+        Some(Some(os)) => os,
+        Some(None) => return fail("unknown target: use `windows` or `linux`"),
     };
     let t0 = Instant::now();
     let (proj, mut diags) = match load_and_check(path) {
@@ -193,7 +211,7 @@ fn cmd_build(args: &[String]) -> i32 {
         }
     }
     let t_gen = t0.elapsed();
-    let exe = match link::link(&codes) {
+    let exe = match link::link(os, &codes) {
         Ok(x) => x,
         Err(e) => return fail(&format!("link failed: {e}")),
     };
@@ -201,8 +219,8 @@ fn cmd_build(args: &[String]) -> i32 {
         .out
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_output(Path::new(path)));
-    if let Err(e) = fs::write(&out_path, &exe) {
+        .unwrap_or_else(|| default_output(Path::new(path), os));
+    if let Err(e) = link::write_executable(&out_path, &exe, os) {
         return fail(&format!("cannot write `{}`: {e}", out_path.display()));
     }
     let t_total = t0.elapsed();

@@ -5,7 +5,7 @@ mod common;
 
 use common::project_from;
 use graft::codegen::FnCode;
-use graft::link::{link, link_into};
+use graft::link::{link, link_into, Os};
 
 fn codes(src: &str) -> Vec<FnCode> {
     let proj = project_from(src).expect("parses");
@@ -26,18 +26,18 @@ const SMALL: &str = "fn main() uses io { print(7); }\n";
 #[test]
 fn a_reused_buffer_holds_exactly_the_new_image() {
     let (big, small) = (codes(BIG), codes(SMALL));
-    let fresh_small = link(&small).expect("link");
+    let fresh_small = link(Os::host(), &small).expect("link");
     let mut buffer = Vec::new();
-    link_into(&big, &mut buffer).expect("link");
-    assert_eq!(buffer, link(&big).expect("link"));
+    link_into(Os::host(), &big, &mut buffer).expect("link");
+    assert_eq!(buffer, link(Os::host(), &big).expect("link"));
     assert!(
         buffer.len() > fresh_small.len(),
         "the first image is larger"
     );
-    link_into(&small, &mut buffer).expect("link");
+    link_into(Os::host(), &small, &mut buffer).expect("link");
     assert_eq!(buffer, fresh_small, "no byte of the larger image survives");
-    link_into(&big, &mut buffer).expect("link");
-    assert_eq!(buffer, link(&big).expect("link"));
+    link_into(Os::host(), &big, &mut buffer).expect("link");
+    assert_eq!(buffer, link(Os::host(), &big).expect("link"));
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn a_function_nobody_defined_is_reported_by_name() {
     let mut only_main =
         codes("fn helper() -> i64 { return 1; }\nfn main() uses io { print(helper()); }\n");
     only_main.retain(|f| f.name == "main");
-    let err = link(&only_main).expect_err("helper is missing");
+    let err = link(Os::host(), &only_main).expect_err("helper is missing");
     assert_eq!(err, "undefined function `helper`");
 }
 

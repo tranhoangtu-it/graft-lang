@@ -16,7 +16,7 @@ Mục tiêu:
 - Hiệu ứng (io, ...) khai báo trong chữ ký hàm, để agent biết hàm làm được gì mà không cần chạy.
 - Ngữ nghĩa xác định: không hành vi không xác định. Tràn số học là wrap, chia cho 0 là trap có mã thoát 101.
 
-Không phải mục tiêu của mốc 1: mô hình bộ nhớ, kiểu dữ liệu phức hợp, module, generics, thư viện chuẩn, tầng release tối ưu, Linux/macOS, chứng minh hình thức.
+Không phải mục tiêu của mốc 1: mô hình bộ nhớ, kiểu dữ liệu phức hợp, module, generics, thư viện chuẩn, tầng release tối ưu, Linux/macOS, chứng minh hình thức. (Linux đã có từ mốc 3, xem dưới.)
 
 Phản mục tiêu (thất bại dù kỹ thuật đúng): build đầu tiên chậm vì bắt chứng minh toàn bộ; code AI viết ra mà người không đọc được; phụ thuộc linker hoặc LLVM ở tầng debug.
 
@@ -186,6 +186,31 @@ Kế hoạch: `plans/261227-2110-structs-link-elf-heap-release/`. Ví dụ chạ
 
 **Giới hạn đã biết.** Mỗi lời gọi trả struct dùng một mảng tạm riêng, nên hàm gọi nhiều kết quả struct có khung lớn (chặn ở 65.536 phần tử); không có mảng trong struct, struct trong mảng, so sánh struct, hay struct làm kết quả bên trong literal/đối số (phải gán ra biến trước). Danh sách "functions" của IDE và dòng trạng thái vẫn đếm cả struct. Sửa một struct kiểm tra và biên dịch lại toàn dự án.
 
+## Mốc 3: Linux (ELF)
+
+Kế hoạch: `plans/261227-2110-structs-link-elf-heap-release/`. `graft build <dự án> --target linux` ra một file ELF64 tĩnh (không đuôi); `--target windows` ra `.exe`; mặc định là hệ của máy đang chạy compiler (`link::Os::host()`).
+
+**Kiến trúc.** `link.rs` giữ phần chung: bố cục `.text` (hàm bắt đầu ở bội của 16 byte, runtime ở đầu), bảng tên hàm, dữ liệu chỉ đọc, và vá độ dời tại chỗ. Mỗi hệ điều hành là một mô-đun cho hai thứ: `runtime()` (bốn stub: vào chương trình, `print`, `print_text`, bẫy) và `plan(độ_dài_text, độ_dài_rdata)` (header, vị trí từng phần trong file và trong bộ nhớ). `pe.rs` là mã PE cũ được tách ra; ảnh Windows giống từng byte ảnh trước khi tách (SHA-256 của 6 exe). Codegen và mọi thứ phía trước không đổi: stub là chỗ duy nhất biết hệ điều hành, vì chương trình người dùng chỉ gọi `print`/`print_text`/bẫy.
+
+**ELF.** `ET_EXEC` tĩnh ở 0x400000, không libc, không section header. Hai `PT_LOAD`: header + `.text` (đọc, thực thi) và dữ liệu chỉ đọc nằm riêng trên trang của nó (đọc); thêm `PT_GNU_STACK` đọc/ghi, không thực thi. Stub dùng thẳng syscall: `write` (1), `exit` (60), `getrlimit`/`setrlimit` (97/160). Quy ước gọi giữa các hàm Graft giữ nguyên (đối số trên ngăn xếp, `rbx`/`r12`–`r15` do callee giữ), nên không cần dịch gì khác.
+
+| Chuyện | Windows | Linux |
+|---|---|---|
+| ngăn xếp | dự trữ 16 MiB trong header | giới hạn mềm mặc định 8 MiB; stub vào chương trình nâng lên 16 MiB (không vượt giới hạn cứng) |
+| tràn ngăn xếp | mã thoát 0xC00000FD | bị SIGSEGV, shell báo 139 |
+| bẫy (chia 0, ngoài mảng) | thoát 101 | thoát 101 |
+| `print` | `WriteFile` qua kernel32 | một `write` (≤ 21 byte nên nguyên tử) |
+| `print_text` | một `WriteFile` | lặp `write` cho đến khi hết hoặc lỗi |
+
+Không nâng giới hạn ngăn xếp thì `big_frames_survive…` (21 tầng × 512 KiB) chết trên Linux mà chạy được trên Windows; test này bắt chính xác chuyện đó.
+
+**Kiểm chứng (đều chạy thật trên Linux qua WSL2 Ubuntu).**
+- 9.300 chương trình ngẫu nhiên (3.000 + 6.000 seed mới + 300 mặc định) so với trình thông dịch tham chiếu: khớp hết (đầu ra và mã thoát, 1.041/6.000 kết thúc bằng bẫy). Chạy theo lô trong một shell vì khởi động WSL đắt hơn chạy chương trình.
+- `GRAFT_TEST_TARGET=linux` đưa `common::run` sang ELF, nên toàn bộ `e2e` (19), `memory` (14), `structs` (22) và `differential` (400 chương trình, đủ các khẳng định thống kê) chạy lại trên Linux mà không viết lại test nào. `tests/linux.rs` thêm 9 test: header ELF, đoạn nạp được và không chồng trang, cực trị `i64`, bẫy, văn bản dài nhất, ngăn xếp 13,5 MiB.
+- Kiểm thử đột biến backend ELF: 15 đột biến (nâng ngăn xếp, dấu và độ dài của `print`, mã bẫy, địa chỉ dữ liệu/mã, chung trang code–data, đoạn code ghi được, ngăn xếp thực thi được, điểm vào, kích thước file, `memsz`, mã thoát) đều bị bắt; ví dụ bỏ `setrlimit` bị bắt bởi e2e chạy trên Linux. Một đột biến cố ý bỏ qua: bỏ vòng lặp trong `print_text` là tương đương với mọi test, vì `write` chặn vào file hay pipe luôn ghi hết (chỉ khác khi tín hiệu cắt giữa chừng).
+- Trên máy chủ Linux thật (WSL, `cargo` 1.98 chạy trong Linux): `cargo build`, `clippy -D warnings` và toàn bộ test qua, gồm `Session::build` ra ELF chạy được. Lần chạy này bắt được một lỗi thật: `Session::build` ghi ELF không có quyền thực thi nên IDE "Run" sẽ hỏng trên Linux; nay cả CLI lẫn phiên dùng `link::write_executable`.
+
+**Giới hạn đã biết.** Chỉ x86-64; chưa có macOS (Mach-O). Địa chỉ nạp cố định (`ET_EXEC`, không PIE/ASLR cho ảnh); không có đoạn BSS hay heap. Chạy ELF từ `/mnt/<ổ>` của WSL chậm hơn đĩa Linux gốc, nên test chép sang `/tmp` của WSL trước khi chạy. IDE trong trình duyệt chưa được thử trên máy chủ Linux: mới có CLI cùng các test của `Session` và `serve` (5 test chạy được trên Linux, 3 test còn lại cần Windows).
 ## Thứ tự xây
 
 lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩn đoán JSON, patch, asm+codegen, link PE, CLI, e2e, benchmark.
@@ -194,10 +219,10 @@ lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩ
 
 - Hash 64-bit đủ cho mốc 1; cần hash 128-bit khi hash thành khóa cache liên máy.
 - Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; struct đã có ở mốc 2b (cả `Session`, `patch` và IDE nay biết mục cấp cao có hai loại); còn thiếu chuỗi động và heap.
-- Tầng release, ELF/Linux, và chiến lược gói/module chưa quyết.
+- Tầng release và chiến lược gói/module chưa quyết; macOS (Mach-O) chưa có.
 - Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
 - Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.
 - `graft ide` là cửa sổ làm việc, không phải trình soạn thảo đầy đủ: mỗi lần chỉ sửa một hàm, một cửa sổ cho một phiên (hai tab cùng sửa một dự án sẽ gặp hash cũ và tự đọc lại), chưa có tìm kiếm toàn dự án, chưa có đổi tên có cập nhật người gọi, chưa có debugger.
 - `build` của `serve` vẫn nối lại toàn bộ mã mỗi lần, O(tổng kích thước mã), nhưng đã rẻ (3 ms ở 50.000 hàm, xem phần số đo); link tăng dần có trạng thái và cache đĩa đã được cân nhắc và để lại.
 - Gọi hàm còn chậm hơn gcc 3,3×: chưa có inlining, chưa truyền đối số bằng thanh ghi.
-- `serve` mới chạy trên Windows x86-64 như phần còn lại; chưa có ELF/Linux.
+- `serve` và IDE build cho hệ của máy đang chạy; chưa có tùy chọn đích khác trong phiên.
