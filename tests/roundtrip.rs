@@ -31,6 +31,26 @@ const FN_NAMES: &[&str] = &["f", "g", "h", "main", "helper"];
 const BIN_OPS: &[&str] = &[
     "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%",
 ];
+const TYPES: &[&str] = &[
+    "i64",
+    "bool",
+    "text",
+    "[i64; 4]",
+    "[bool; 4096]",
+    "&[i64]",
+    "&mut [bool]",
+];
+const TEXTS: &[&str] = &[
+    "",
+    "hi",
+    "tab\there",
+    "line\nbreak",
+    "quote \" and slash \\",
+    "nul\0byte",
+    "bell\x07 del\x7f",
+    "ünïcode // not a comment",
+    "braces { } ; [ ]",
+];
 const COMMENTS: &[&str] = &["note", "TODO: later", "", "a + b == c", "ünïcode ok"];
 
 fn node(kind: Kind, val: impl Into<String>, kids: Vec<Node>) -> Node {
@@ -50,8 +70,18 @@ fn comments(r: &mut Rng) -> Vec<String> {
         .collect()
 }
 
+fn array_expr(r: &mut Rng, depth: u32) -> Node {
+    if r.chance(50) {
+        let count = node(Kind::Int, (1 + r.below(4096)).to_string(), vec![]);
+        node(Kind::ArrayRepeat, "", vec![expr(r, depth), count])
+    } else {
+        let elems = (0..=r.below(3)).map(|_| expr(r, depth)).collect();
+        node(Kind::ArrayLit, "", elems)
+    }
+}
+
 fn expr(r: &mut Rng, depth: u32) -> Node {
-    let pick = if depth == 0 { r.below(3) } else { r.below(6) };
+    let pick = if depth == 0 { r.below(3) } else { r.below(10) };
     match pick {
         0 => node(Kind::Int, r.below(1000).to_string(), vec![]),
         1 => node(
@@ -72,10 +102,17 @@ fn expr(r: &mut Rng, depth: u32) -> Node {
                 vec![expr(r, depth - 1), expr(r, depth - 1)],
             )
         }
-        _ => {
+        5 => {
             let argc = r.below(4);
             let args = (0..argc).map(|_| expr(r, depth - 1)).collect();
             node(Kind::Call, name(r), args)
+        }
+        6 => node(Kind::Str, TEXTS[r.below(TEXTS.len())], vec![]),
+        7 => node(Kind::Index, name(r), vec![expr(r, depth - 1)]),
+        8 => array_expr(r, depth - 1),
+        _ => {
+            let kw = if r.chance(50) { "&" } else { "&mut" };
+            node(Kind::Ref, kw, vec![node(Kind::Var, name(r), vec![])])
         }
     }
 }
@@ -98,10 +135,14 @@ fn bare_if(r: &mut Rng, depth: u32) -> Node {
 }
 
 fn stmt(r: &mut Rng, depth: u32) -> Node {
-    let pick = if depth == 0 { r.below(4) } else { r.below(6) };
+    let pick = if depth == 0 { r.below(5) } else { r.below(7) };
     let n = match pick {
         0 => {
-            let ty = ["_", "i64", "bool"][r.below(3)];
+            let ty = if r.chance(25) {
+                "_"
+            } else {
+                TYPES[r.below(TYPES.len())]
+            };
             let kind = if r.chance(50) {
                 Kind::Let
             } else {
@@ -123,7 +164,8 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
             node(Kind::Return, "", kids)
         }
         3 => node(Kind::ExprStmt, "", vec![expr(r, 2)]),
-        4 => bare_if(r, depth - 1),
+        4 => node(Kind::AssignIndex, name(r), vec![expr(r, 2), expr(r, 2)]),
+        5 => bare_if(r, depth - 1),
         _ => node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]),
     };
     n.with_comments(comments(r))
@@ -132,7 +174,7 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
 fn function(r: &mut Rng) -> Node {
     let params = (0..r.below(4))
         .map(|i| {
-            let ty = if r.chance(50) { "i64" } else { "bool" };
+            let ty = TYPES[r.below(TYPES.len())];
             node(
                 Kind::Param,
                 format!("p{i}"),
@@ -140,7 +182,7 @@ fn function(r: &mut Rng) -> Node {
             )
         })
         .collect();
-    let ret = ["unit", "i64", "bool"][r.below(3)];
+    let ret = ["unit", "i64", "bool", "text"][r.below(4)];
     let effects = (0..r.below(3))
         .map(|_| node(Kind::Effect, ["io", "net"][r.below(2)], vec![]))
         .collect();
@@ -213,4 +255,42 @@ fn comments_in_odd_places_are_rejected_not_dropped() {
     let err =
         parse_file("fn f() {\n    let a: i64 = 1 + // oops\n 2;\n}\n", 0).expect_err("must reject");
     assert_eq!(err.code, "E0004");
+}
+
+#[test]
+fn string_literals_decode_and_print_in_one_canonical_form() {
+    let src = "fn f() {\n    let a = \"tab\\there \\x41 \\\\ \\\"q\\\"\";\n}\n";
+    let parsed = parse_file(src, 0).expect("parses");
+    let init = &parsed.items[0].kids[3].kids[0].kids[1];
+    assert_eq!(init.kind, Kind::Str);
+    assert_eq!(init.val, "tab\there A \\ \"q\"");
+    let printed = print_file(&parsed.items, &parsed.end_comments);
+    assert!(
+        printed.contains("\"tab\\there A \\\\ \\\"q\\\"\""),
+        "{printed}"
+    );
+}
+
+#[test]
+fn bad_string_literals_and_array_syntax_are_rejected_with_a_code() {
+    let code = |body: &str| {
+        parse_file(&format!("fn f() {{ {body} }}"), 0)
+            .expect_err("must reject")
+            .code
+    };
+    assert_eq!(code("let a = \"open;"), "E0007");
+    assert_eq!(code("let a = \"bad \\q escape\";"), "E0007");
+    assert_eq!(code("let a = \"bad \\x9z\";"), "E0007");
+    assert_eq!(code("let a = \"high \\xff\";"), "E0007");
+    assert_eq!(code("let a = \"raw\ttab\";"), "E0007");
+    assert_eq!(code("let a = [0; 0];"), "E0008");
+    assert_eq!(code("let a = [0; 4097];"), "E0008");
+    assert_eq!(code("let a: [i64; 0] = [1];"), "E0008");
+    assert_eq!(code("let a: [text; 2] = [1];"), "E0005");
+    assert_eq!(code("let a = [];"), "E0002");
+    assert_eq!(code("let a = [1; n];"), "E0002");
+    let too_long = vec!["0"; 4097].join(", ");
+    assert_eq!(code(&format!("let a = [{too_long}];")), "E0008");
+    let too_long_text = "x".repeat(graft::lexer::MAX_TEXT_BYTES + 1);
+    assert_eq!(code(&format!("let a = \"{too_long_text}\";")), "E0007");
 }

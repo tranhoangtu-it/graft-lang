@@ -162,6 +162,14 @@ fn stmt(out: &mut String, s: &Node, level: usize) {
             }
             out.push(';');
         }
+        Kind::AssignIndex => {
+            out.push_str(&s.val);
+            out.push('[');
+            expr(out, &s.kids[0], 0);
+            out.push_str("] = ");
+            expr(out, &s.kids[1], 0);
+            out.push(';');
+        }
         Kind::ExprStmt => {
             expr(out, &s.kids[0], 0);
             out.push(';');
@@ -196,9 +204,30 @@ fn prec(n: &Node) -> u8 {
             "+" | "-" => 5,
             _ => 6,
         },
-        Kind::Unary => 7,
+        Kind::Unary | Kind::Ref => 7,
         _ => 8,
     }
+}
+
+/// A string literal in its one canonical spelling: escapes for the characters
+/// the lexer cannot take raw, everything else as is.
+fn quote(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Prints an expression, adding parentheses only where the tree needs them
@@ -225,6 +254,37 @@ fn expr(out: &mut String, n: &Node, min: u8) {
         Kind::Unary => {
             out.push_str(&n.val);
             expr(out, &n.kids[0], 7);
+        }
+        Kind::Str => quote(out, &n.val),
+        Kind::Index => {
+            out.push_str(&n.val);
+            out.push('[');
+            expr(out, &n.kids[0], 0);
+            out.push(']');
+        }
+        Kind::ArrayLit => {
+            out.push('[');
+            for (i, e) in n.kids.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                expr(out, e, 0);
+            }
+            out.push(']');
+        }
+        Kind::ArrayRepeat => {
+            out.push('[');
+            expr(out, &n.kids[0], 0);
+            out.push_str("; ");
+            out.push_str(&n.kids[1].val);
+            out.push(']');
+        }
+        Kind::Ref => {
+            out.push_str(&n.val);
+            if n.val != "&" {
+                out.push(' ');
+            }
+            out.push_str(&n.kids[0].val);
         }
         Kind::Binary => {
             expr(out, &n.kids[0], p);

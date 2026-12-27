@@ -7,6 +7,8 @@ use std::mem;
 pub enum T {
     Ident(String),
     Int(String),
+    /// Decoded contents of a string literal.
+    Str(String),
     Fn,
     Let,
     Mut,
@@ -21,6 +23,9 @@ pub enum T {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
+    Amp,
     Comma,
     Colon,
     Semi,
@@ -61,6 +66,9 @@ impl T {
             T::RParen => ")",
             T::LBrace => "{",
             T::RBrace => "}",
+            T::LBracket => "[",
+            T::RBracket => "]",
+            T::Amp => "&",
             T::Comma => ",",
             T::Colon => ":",
             T::Semi => ";",
@@ -80,7 +88,7 @@ impl T {
             T::AndAnd => "&&",
             T::OrOr => "||",
             T::Bang => "!",
-            T::Ident(_) | T::Int(_) | T::Eof => "",
+            T::Ident(_) | T::Int(_) | T::Str(_) | T::Eof => "",
         }
     }
 
@@ -88,6 +96,7 @@ impl T {
         match self {
             T::Ident(s) => format!("identifier `{s}`"),
             T::Int(s) => format!("integer `{s}`"),
+            T::Str(_) => "a string literal".to_string(),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
         }
@@ -109,6 +118,74 @@ pub struct SyntaxError {
     pub msg: String,
     pub start: u32,
     pub end: u32,
+}
+
+/// Longest string literal, in bytes.
+pub const MAX_TEXT_BYTES: usize = 65_536;
+
+/// Reads the string literal whose opening quote is at `start`; returns its
+/// decoded contents and the index just past the closing quote.
+fn lex_string(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
+    let fail = |msg: String, s: usize, e: usize| SyntaxError {
+        code: "E0007",
+        msg,
+        start: s as u32,
+        end: e as u32,
+    };
+    let mut out = String::new();
+    let mut chars = src[start + 1..].char_indices();
+    while let Some((off, c)) = chars.next() {
+        let at = start + 1 + off;
+        match c {
+            '"' => return Ok((out, at + 1)),
+            '\\' => {
+                let Some((_, esc)) = chars.next() else { break };
+                let bad = |what: &str| {
+                    fail(
+                        format!("{what} in a string literal; use \\n, \\t, \\r, \\0, \\\\, \\\" or \\xHH (HH below 80)"),
+                        at,
+                        at + 1 + esc.len_utf8(),
+                    )
+                };
+                match esc {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'r' => out.push('\r'),
+                    '0' => out.push('\0'),
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    'x' => {
+                        let hex: String = chars.by_ref().take(2).map(|(_, h)| h).collect();
+                        match u8::from_str_radix(&hex, 16) {
+                            Ok(v) if hex.len() == 2 && v < 0x80 => out.push(char::from(v)),
+                            _ => return Err(bad("invalid `\\x` escape")),
+                        }
+                    }
+                    _ => return Err(bad(&format!("unknown escape `\\{esc}`"))),
+                }
+            }
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                return Err(fail(
+                    "a string literal cannot contain a raw control character or line break; write it as an escape such as \\n".to_string(),
+                    at,
+                    at + c.len_utf8(),
+                ))
+            }
+            c => out.push(c),
+        }
+        if out.len() > MAX_TEXT_BYTES {
+            return Err(fail(
+                format!("string literal is longer than {MAX_TEXT_BYTES} bytes"),
+                start,
+                at + c.len_utf8(),
+            ));
+        }
+    }
+    Err(fail(
+        "string literal is not closed; expected a closing `\"`".to_string(),
+        start,
+        src.len().min(start + 1),
+    ))
 }
 
 fn push(toks: &mut Vec<Token>, pending: &mut Vec<String>, t: T, s: usize, e: usize) {
@@ -138,6 +215,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
                 }
                 pending.push(src[s..e].trim().to_string());
                 i = e;
+            }
+            b'"' => {
+                let (text, end) = lex_string(src, i)?;
+                push(&mut toks, &mut pending, T::Str(text), i, end);
+                i = end;
             }
             b'0'..=b'9' => {
                 let s = i;
@@ -202,6 +284,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
                     (b')', _) => (T::RParen, 1),
                     (b'{', _) => (T::LBrace, 1),
                     (b'}', _) => (T::RBrace, 1),
+                    (b'[', _) => (T::LBracket, 1),
+                    (b']', _) => (T::RBracket, 1),
+                    (b'&', _) => (T::Amp, 1),
                     (b',', _) => (T::Comma, 1),
                     (b':', _) => (T::Colon, 1),
                     (b';', _) => (T::Semi, 1),

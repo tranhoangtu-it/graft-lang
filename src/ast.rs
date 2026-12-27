@@ -7,9 +7,14 @@
 //! - If: cond, then, else                  - While: cond, body
 //! - Return: value                         - ExprStmt: expr
 //! - Unary: operand                        - Binary: lhs, rhs
-//! - Params, Effects, Block, Call: numeric indices
+//! - Index: index (`val` is the array)       - AssignIndex: index, value (`val` is the array)
+//! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
+//! - Params, Effects, Block, Call, ArrayLit: numeric indices
 
 use crate::hash::Hasher;
+
+/// Longest array, in elements. Keeps one frame well inside the stack.
+pub const MAX_ARRAY_LEN: u64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -33,6 +38,13 @@ pub enum Kind {
     Unary,
     Binary,
     Call,
+    /// String literal; `val` holds the decoded text.
+    Str,
+    ArrayLit,
+    ArrayRepeat,
+    Index,
+    AssignIndex,
+    Ref,
 }
 
 impl Kind {
@@ -58,6 +70,12 @@ impl Kind {
             Kind::Unary => "unary",
             Kind::Binary => "binary",
             Kind::Call => "call",
+            Kind::Str => "str",
+            Kind::ArrayLit => "array",
+            Kind::ArrayRepeat => "array_repeat",
+            Kind::Index => "index",
+            Kind::AssignIndex => "assign_index",
+            Kind::Ref => "ref",
         }
     }
 }
@@ -158,6 +176,10 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::ExprStmt => &["expr"],
         Kind::Unary => &["operand"],
         Kind::Binary => &["lhs", "rhs"],
+        Kind::Index => &["index"],
+        Kind::AssignIndex => &["index", "value"],
+        Kind::ArrayRepeat => &["value", "count"],
+        Kind::Ref => &["target"],
         _ => &[],
     };
     match fixed.get(idx) {
@@ -191,10 +213,19 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::If
         | Kind::While
         | Kind::Return
-        | Kind::ExprStmt => Some(Category::Stmt),
-        Kind::Int | Kind::Bool | Kind::Var | Kind::Unary | Kind::Binary | Kind::Call => {
-            Some(Category::Expr)
-        }
+        | Kind::ExprStmt
+        | Kind::AssignIndex => Some(Category::Stmt),
+        Kind::Int
+        | Kind::Bool
+        | Kind::Var
+        | Kind::Unary
+        | Kind::Binary
+        | Kind::Call
+        | Kind::Str
+        | Kind::ArrayLit
+        | Kind::ArrayRepeat
+        | Kind::Index
+        | Kind::Ref => Some(Category::Expr),
         Kind::Params | Kind::Effect => None,
     }
 }

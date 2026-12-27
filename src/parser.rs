@@ -3,7 +3,7 @@
 
 use std::mem;
 
-use crate::ast::{Category, Kind, Node, Span};
+use crate::ast::{Category, Kind, Node, Span, MAX_ARRAY_LEN};
 use crate::lexer::{lex, SyntaxError, Token, T};
 
 type R<X> = Result<X, SyntaxError>;
@@ -235,17 +235,87 @@ impl Parser {
         Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
     }
 
+    /// A type: `i64`, `bool`, `text`, `[T; N]`, `&[T]` or `&mut [T]`. The node's
+    /// value is the canonical spelling, so equal types are equal strings.
     fn ty(&mut self) -> R<Node> {
-        let (name, s, e) = self.ident("a type (`i64` or `bool`)")?;
-        if name != "i64" && name != "bool" {
-            return Err(SyntaxError {
+        let start = self.cur().start;
+        let (val, end) = match self.peek() {
+            T::LBracket => {
+                self.bump()?;
+                let elem = self.elem_type()?;
+                self.expect(T::Semi)?;
+                let (len, _, _) = self.array_len()?;
+                let (_, end) = self.expect(T::RBracket)?;
+                (format!("[{elem}; {len}]"), end)
+            }
+            T::Amp => {
+                self.bump()?;
+                let mutable = *self.peek() == T::Mut;
+                if mutable {
+                    self.bump()?;
+                }
+                self.expect(T::LBracket)?;
+                let elem = self.elem_type()?;
+                let (_, end) = self.expect(T::RBracket)?;
+                let kw = if mutable { "&mut " } else { "&" };
+                (format!("{kw}[{elem}]"), end)
+            }
+            _ => {
+                let (name, s, e) =
+                    self.ident("a type (`i64`, `bool`, `text`, `[T; N]` or `&[T]`)")?;
+                if !matches!(name.as_str(), "i64" | "bool" | "text") {
+                    return Err(SyntaxError {
+                        code: "E0005",
+                        msg: format!(
+                            "unknown type `{name}`; expected `i64`, `bool`, `text`, `[T; N]` or `&[T]`"
+                        ),
+                        start: s,
+                        end: e,
+                    });
+                }
+                (name, e)
+            }
+        };
+        Ok(Node::new(Kind::Type, val, vec![]).at(self.span(start, end)))
+    }
+
+    /// Array element type: only `i64` and `bool` for now.
+    fn elem_type(&mut self) -> R<&'static str> {
+        let (name, s, e) = self.ident("an element type (`i64` or `bool`)")?;
+        match name.as_str() {
+            "i64" => Ok("i64"),
+            "bool" => Ok("bool"),
+            _ => Err(SyntaxError {
                 code: "E0005",
-                msg: format!("unknown type `{name}`; expected `i64` or `bool`"),
+                msg: format!("array elements must be `i64` or `bool`, found `{name}`"),
+                start: s,
+                end: e,
+            }),
+        }
+    }
+
+    /// An array length: an integer literal in `1..=MAX_ARRAY_LEN`.
+    fn array_len(&mut self) -> R<(u64, u32, u32)> {
+        if !matches!(self.peek(), T::Int(_)) {
+            return self.err(
+                "E0002",
+                format!("expected an array length, found {}", self.peek().describe()),
+            );
+        }
+        let (t, s, e) = self.bump()?;
+        let len = match t {
+            T::Int(d) => d.parse::<u64>().unwrap_or(u64::MAX),
+            _ => 0,
+        };
+        if len == 0 || len > MAX_ARRAY_LEN {
+            return Err(SyntaxError {
+                code: "E0008",
+                msg: format!("array length must be between 1 and {MAX_ARRAY_LEN}"),
                 start: s,
                 end: e,
             });
         }
-        Ok(Node::new(Kind::Type, name, vec![]).at(self.span(s, e)))
+        Ok((len, s, e))
     }
 
     fn effects(&mut self) -> R<Node> {
@@ -309,8 +379,17 @@ impl Parser {
             Start::Assign => self.assign_stmt(start)?,
             Start::Expr => {
                 let e = self.expr(0)?;
-                let (_, end) = self.expect(T::Semi)?;
-                Node::new(Kind::ExprStmt, "", vec![e]).at(self.span(start, end))
+                if e.kind == Kind::Index && *self.peek() == T::Assign {
+                    self.bump()?;
+                    let value = self.expr(0)?;
+                    let (_, end) = self.expect(T::Semi)?;
+                    let mut kids = e.kids;
+                    kids.push(value);
+                    Node::new(Kind::AssignIndex, e.val, kids).at(self.span(start, end))
+                } else {
+                    let (_, end) = self.expect(T::Semi)?;
+                    Node::new(Kind::ExprStmt, "", vec![e]).at(self.span(start, end))
+                }
             }
         };
         Ok(node.with_comments(comments))
@@ -382,6 +461,37 @@ impl Parser {
         Ok(Node::new(Kind::Return, "", kids).at(self.span(start, end)))
     }
 
+    /// `[a, b, c]` or `[value; count]`.
+    fn array_literal(&mut self) -> R<Node> {
+        let (start, _) = self.expect(T::LBracket)?;
+        let first = self.expr(0)?;
+        if *self.peek() == T::Semi {
+            self.bump()?;
+            let (len, s, e) = self.array_len()?;
+            let count = Node::new(Kind::Int, len.to_string(), vec![]).at(self.span(s, e));
+            let (_, end) = self.expect(T::RBracket)?;
+            return Ok(
+                Node::new(Kind::ArrayRepeat, "", vec![first, count]).at(self.span(start, end))
+            );
+        }
+        let mut elems = vec![first];
+        while *self.peek() == T::Comma {
+            self.bump()?;
+            if *self.peek() == T::RBracket {
+                break;
+            }
+            if elems.len() as u64 >= MAX_ARRAY_LEN {
+                return self.err(
+                    "E0008",
+                    format!("array length must be between 1 and {MAX_ARRAY_LEN}"),
+                );
+            }
+            elems.push(self.expr(0)?);
+        }
+        let (_, end) = self.expect(T::RBracket)?;
+        Ok(Node::new(Kind::ArrayLit, "", elems).at(self.span(start, end)))
+    }
+
     /// Precedence climbing; all binary operators are left-associative.
     fn expr(&mut self, min: u8) -> R<Node> {
         let mut lhs = self.unary()?;
@@ -421,6 +531,17 @@ impl Parser {
     }
 
     fn unary_inner(&mut self) -> R<Node> {
+        if *self.peek() == T::Amp {
+            let (_, s, _) = self.bump()?;
+            let mutable = *self.peek() == T::Mut;
+            if mutable {
+                self.bump()?;
+            }
+            let (name, ns, ne) = self.ident("the array or slice to borrow")?;
+            let target = Node::new(Kind::Var, name, vec![]).at(self.span(ns, ne));
+            let val = if mutable { "&mut" } else { "&" };
+            return Ok(Node::new(Kind::Ref, val, vec![target]).at(self.span(s, ne)));
+        }
         if matches!(self.peek(), T::Minus | T::Bang) {
             let (t, s, _) = self.bump()?;
             let op = if t == T::Minus { "-" } else { "!" };
@@ -438,6 +559,8 @@ impl Parser {
             Bool,
             Name,
             Paren,
+            Str,
+            Array,
             Bad,
         }
         let which = match self.peek() {
@@ -445,6 +568,8 @@ impl Parser {
             T::True | T::False => P::Bool,
             T::Ident(_) => P::Name,
             T::LParen => P::Paren,
+            T::Str(_) => P::Str,
+            T::LBracket => P::Array,
             _ => P::Bad,
         };
         match which {
@@ -459,6 +584,12 @@ impl Parser {
             }
             P::Name => {
                 let (name, s, e) = self.ident("a name")?;
+                if *self.peek() == T::LBracket {
+                    self.bump()?;
+                    let index = self.expr(0)?;
+                    let (_, end) = self.expect(T::RBracket)?;
+                    return Ok(Node::new(Kind::Index, name, vec![index]).at(self.span(s, end)));
+                }
                 if *self.peek() != T::LParen {
                     return Ok(Node::new(Kind::Var, name, vec![]).at(self.span(s, e)));
                 }
@@ -475,6 +606,11 @@ impl Parser {
                 let (_, end) = self.expect(T::RParen)?;
                 Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
             }
+            P::Str => match self.bump()? {
+                (T::Str(text), s, e) => Ok(Node::new(Kind::Str, text, vec![]).at(self.span(s, e))),
+                _ => self.err("E0002", "expected a string literal".to_string()),
+            },
+            P::Array => self.array_literal(),
             P::Paren => {
                 self.bump()?;
                 let inner = self.expr(0)?;
