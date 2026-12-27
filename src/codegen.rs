@@ -1,9 +1,11 @@
 //! Backend: AST -> x86-64. Single pass per function, no IR.
 //!
 //! Conventions: expression values travel in `rax` (bools are 0/1); `rcx` and
-//! `rdx` are scratch. Arguments are evaluated left to right into the caller's
-//! outgoing area, so parameter `i` is at `[rbp+16+8*i]`; the caller pops them;
-//! results come back in `rax`.
+//! `rdx` are scratch. A function of one to four parameters gets them in
+//! `rdi`, `rsi`, `r8` and `r9` and moves each to its home on entry; with
+//! more, the arguments are evaluated left to right into the caller's outgoing
+//! area, so parameter `i` is at `[rbp+16+8*i]`, and the caller pops them. The
+//! runtime stubs keep the stack convention. Results come back in `rax`.
 //!
 //! Variables: the hottest ones (uses weighted by loop depth) live in callee-saved
 //! registers `rbx`, `r12`-`r15`, which the runtime stubs never touch; the rest
@@ -27,7 +29,7 @@ use crate::ast::{Kind, Node};
 mod aggregate;
 mod plan;
 
-use plan::{array_len, plan, Plan, VAR_REGS};
+use plan::{array_len, plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
     pub name: String,
@@ -144,14 +146,26 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
     for (i, r) in saved.iter().enumerate() {
         a.store(slot_disp(i), *r);
     }
+    let in_regs = register_args(f.kids[0].kids.len());
+    let mut next_slot = saved.len();
     let mut params = Vec::new();
     for (i, p) in f.kids[0].kids.iter().enumerate() {
-        let loc = match regs[i] {
-            Some(r) => {
+        let loc = match (regs[i], in_regs) {
+            (Some(r), true) => {
+                a.mov_rr(r, ARG_REGS[i]);
+                Loc::Reg(r)
+            }
+            (None, true) => {
+                let disp = slot_disp(next_slot);
+                next_slot += 1;
+                a.store(disp, ARG_REGS[i]);
+                Loc::Mem(disp)
+            }
+            (Some(r), false) => {
                 a.load(r, param_disp(i));
                 Loc::Reg(r)
             }
-            None => Loc::Mem(param_disp(i)),
+            (None, false) => Loc::Mem(param_disp(i)),
         };
         params.push((p.val.clone(), loc));
     }
@@ -160,7 +174,7 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         next_decl: params.len(),
         scopes: vec![params],
         regs,
-        next_slot: saved.len(),
+        next_slot,
         epilogue,
         bounds_trap: None,
         data: Vec::new(),
@@ -209,6 +223,13 @@ fn const_int(n: &Node) -> Option<i64> {
         Kind::Unary if n.val == "-" => const_int(&n.kids[0]).map(i64::wrapping_neg),
         _ => None,
     }
+}
+
+/// Whether evaluating the expression makes a call that would overwrite the
+/// argument registers. `len` and `byte_at` are expanded inline.
+fn contains_call(n: &Node) -> bool {
+    (n.kind == Kind::Call && !matches!(n.val.as_str(), "len" | "byte_at"))
+        || n.kids.iter().any(contains_call)
 }
 
 impl Gen {
@@ -516,6 +537,9 @@ impl Gen {
             _ => {}
         }
         let k = n.kids.len();
+        if register_args(k) && !matches!(n.val.as_str(), "print" | "print_text") {
+            return self.call_with_registers(n);
+        }
         let bytes = (8 * k) as i32;
         match k {
             0 => {}
@@ -547,6 +571,37 @@ impl Gen {
         if k > 0 {
             self.a.add_rsp(bytes);
         }
+        Ok(())
+    }
+
+    /// A call to a user function whose arguments travel in registers.
+    ///
+    /// Without calls inside the arguments, each one is computed and moved
+    /// straight into its register: evaluating an expression only touches `rax`,
+    /// `rcx` and `rdx`, so the registers filled earlier stay intact. With a call
+    /// inside some argument, which would overwrite them, every value is parked
+    /// on the stack first and popped into its register just before the call.
+    fn call_with_registers(&mut self, n: &Node) -> Res {
+        if n.kids.iter().any(contains_call) {
+            for arg in &n.kids {
+                self.expr(arg)?;
+                self.a.push_rax();
+            }
+            for reg in ARG_REGS[..n.kids.len()].iter().rev() {
+                self.a.pop_reg(*reg);
+            }
+        } else {
+            for (arg, reg) in n.kids.iter().zip(ARG_REGS) {
+                match self.operand(arg) {
+                    Some(o) => self.a.mov_opd(reg, o),
+                    None => {
+                        self.expr(arg)?;
+                        self.a.mov_rr(reg, Reg::Rax);
+                    }
+                }
+            }
+        }
+        self.a.call_func(&n.val);
         Ok(())
     }
 

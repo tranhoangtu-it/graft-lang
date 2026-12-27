@@ -272,7 +272,7 @@ pub fn program(seed: u64) -> String {
     let nf = 1 + g.rng.below(4);
     let mut out = String::from(HELPERS);
     for i in 0..nf {
-        let arity = g.rng.below(4);
+        let arity = g.rng.below(6);
         g.arrays = vec![Vec::new()];
         g.structs = vec![Vec::new()];
         g.scopes = vec![(0..arity)

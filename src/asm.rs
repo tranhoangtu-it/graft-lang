@@ -71,13 +71,18 @@ impl Cc {
 }
 
 /// General-purpose registers the backend uses. `Rax`, `Rcx` and `Rdx` are
-/// scratch; `Rbx` and `R12`-`R15` are callee-saved and hold variables.
+/// scratch inside expressions; `Rbx` and `R12`-`R15` are callee-saved and
+/// hold variables; `Rsi`, `Rdi`, `R8` and `R9` carry call arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reg {
     Rax = 0,
     Rcx = 1,
     Rdx = 2,
     Rbx = 3,
+    Rsi = 6,
+    Rdi = 7,
+    R8 = 8,
+    R9 = 9,
     R12 = 12,
     R13 = 13,
     R14 = 14,
@@ -212,16 +217,24 @@ impl Asm {
         self.raw(&[0x48, 0x89, 0xEC, 0x5D, 0xC3]);
     }
 
-    /// sub rsp, imm32
+    /// sub rsp, imm (the short form when it fits a signed byte)
     pub fn sub_rsp(&mut self, n: i32) {
-        self.raw(&[0x48, 0x81, 0xEC]);
-        self.imm32(n);
+        self.rsp_adjust(0xEC, n);
     }
 
-    /// add rsp, imm32
+    /// add rsp, imm (the short form when it fits a signed byte)
     pub fn add_rsp(&mut self, n: i32) {
-        self.raw(&[0x48, 0x81, 0xC4]);
-        self.imm32(n);
+        self.rsp_adjust(0xC4, n);
+    }
+
+    fn rsp_adjust(&mut self, modrm: u8, n: i32) {
+        match i8::try_from(n) {
+            Ok(n8) => self.raw(&[0x48, 0x83, modrm, n8 as u8]),
+            Err(_) => {
+                self.raw(&[0x48, 0x81, modrm]);
+                self.imm32(n);
+            }
+        }
     }
 
     /// mov rax, [rbp+disp32]
@@ -253,6 +266,15 @@ impl Asm {
 
     pub fn pop_rax(&mut self) {
         self.raw(&[0x58]);
+    }
+
+    /// pop reg
+    pub fn pop_reg(&mut self, r: Reg) {
+        let n = r as u8;
+        if n >= 8 {
+            self.raw(&[0x41]);
+        }
+        self.raw(&[0x58 + (n & 7)]);
     }
 
     pub fn mov_rcx_rax(&mut self) {

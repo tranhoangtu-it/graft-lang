@@ -901,6 +901,80 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
     assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
 }
 
+/// The first item of a name is its definition: a function added in front of a
+/// struct of the same name, removed again, or renamed away, changes what every
+/// use of the struct's type means.
+#[test]
+fn a_function_sharing_a_struct_name_changes_what_the_name_means() {
+    let source = "struct Pt {\n    x: i64,\n    y: i64,\n}\n\n\
+        fn mk(a: i64) -> Pt {\n    return Pt { x: a, y: a };\n}\n\n\
+        fn first(p: Pt) -> i64 {\n    return p.x;\n}\n";
+    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let agrees = |s: &mut Session, step: &str| {
+        assert_eq!(
+            json_of(&s.diagnostics()),
+            from_scratch(&s.canonical_files()),
+            "{step}"
+        );
+    };
+
+    s.patch(&[op(
+        "insert",
+        "",
+        None,
+        Some(0),
+        Some("fn Pt() uses io {\n    print(1);\n}\n"),
+    )])
+    .expect("patch applies");
+    agrees(&mut s, "function added in front of the struct");
+    assert!(
+        json_of(&s.diagnostics())
+            .iter()
+            .any(|d| d.contains("unknown type `Pt`")),
+        "the struct lost its name to the function: {:?}",
+        s.diagnostics()
+    );
+
+    let hash_fn = s.tree("Pt").expect("item")[0].hash.clone();
+    s.patch(&[op("delete", "Pt", Some(&hash_fn), None, None)])
+        .expect("patch applies");
+    agrees(&mut s, "function removed again");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+
+    s.patch(&[op(
+        "insert",
+        "",
+        None,
+        Some(0),
+        Some("fn Other() uses io {\n    print(1);\n}\n"),
+    )])
+    .expect("patch applies");
+    let hash_other = s.tree("Other").expect("item")[0].hash.clone();
+    s.patch(&[op(
+        "replace",
+        "Other",
+        Some(&hash_other),
+        None,
+        Some("fn Pt() uses io {\n    print(1);\n}\n"),
+    )])
+    .expect("patch applies");
+    agrees(&mut s, "function renamed onto the struct's name");
+    assert!(!s.diagnostics().is_empty());
+
+    let hash_fn = s.tree("Pt").expect("item")[0].hash.clone();
+    s.patch(&[op(
+        "replace",
+        "Pt",
+        Some(&hash_fn),
+        None,
+        Some("fn Other() uses io {\n    print(1);\n}\n"),
+    )])
+    .expect("patch applies");
+    agrees(&mut s, "function renamed away from the struct's name");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+}
+
 #[test]
 fn the_outline_tells_structs_from_functions_and_keeps_their_lines() {
     let dir = temp_dir("outline-structs");

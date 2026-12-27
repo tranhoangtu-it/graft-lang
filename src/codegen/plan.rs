@@ -7,8 +7,22 @@ use crate::ast::{Kind, Node};
 /// Registers handed to variables: callee-saved on Windows x64 and untouched by
 /// the runtime stubs in `link.rs`.
 pub(super) const VAR_REGS: [Reg; 5] = [Reg::Rbx, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+/// Registers that carry the arguments of a call, in order. They are free to
+/// clobber in the callee and across calls, so a callee moves each one to its
+/// home (a variable register or a frame slot) first thing.
+pub(super) const ARG_REGS: [Reg; 4] = [Reg::Rdi, Reg::Rsi, Reg::R8, Reg::R9];
+
+/// Whether a function with this many parameters takes them in registers; with
+/// more, all of them go on the stack.
+pub(super) fn register_args(params: usize) -> bool {
+    (1..=ARG_REGS.len()).contains(&params)
+}
+
 /// A variable earns a register once its weighted use count reaches this.
 const REG_MIN_WEIGHT: u64 = 6;
+/// A parameter that arrives in a register has to be stored somewhere anyway, so
+/// a callee-saved register pays off sooner for it.
+const PARAM_MIN_WEIGHT: u64 = 3;
 /// Each enclosing loop multiplies the weight of a use by this, up to `MAX_LOOP_LEVELS` levels.
 const LOOP_WEIGHT: u64 = 8;
 const MAX_LOOP_LEVELS: u32 = 3;
@@ -133,15 +147,26 @@ pub(super) fn plan(f: &Node) -> Plan {
         usage.declare(&p.val, 1);
     }
     usage.block(&f.kids[3], 0);
+    let in_regs = register_args(params.len());
+    let min_weight = |i: usize| {
+        if in_regs && i < params.len() {
+            PARAM_MIN_WEIGHT
+        } else {
+            REG_MIN_WEIGHT
+        }
+    };
     let mut order: Vec<usize> = (0..usage.weights.len())
-        .filter(|&i| usage.sizes[i] == 1 && usage.weights[i] >= REG_MIN_WEIGHT)
+        .filter(|&i| usage.sizes[i] == 1 && usage.weights[i] >= min_weight(i))
         .collect();
     order.sort_by(|&a, &b| usage.weights[b].cmp(&usage.weights[a]).then(a.cmp(&b)));
     let mut regs = vec![None; usage.weights.len()];
     for (&decl, &reg) in order.iter().zip(VAR_REGS.iter()) {
         regs[decl] = Some(reg);
     }
-    let memory_slots = (params.len()..regs.len())
+    // Parameters that arrive on the stack already have a place; those that
+    // arrive in registers need a slot when they get no variable register.
+    let first_slot_decl = if in_regs { 0 } else { params.len() };
+    let memory_slots = (first_slot_decl..regs.len())
         .filter(|&i| regs[i].is_none())
         .map(|i| usage.sizes[i])
         .sum();

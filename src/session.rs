@@ -533,6 +533,9 @@ impl Session {
                 return Err(format!("op {n} ({} at `{}`): {e}", op.op, op.at));
             }
         }
+        if !touched.structs {
+            touched.structs = self.names_a_struct_bears(&touched);
+        }
         let rechecked = if touched.structs {
             for slot in &mut self.slots {
                 slot.code = None;
@@ -546,6 +549,19 @@ impl Session {
         Ok(PatchReport {
             applied: ops.len(),
             rechecked,
+        })
+    }
+
+    /// Whether a struct bears one of the names the ops touched. The first item
+    /// of a name is its definition, so a function added, removed or renamed
+    /// next to a struct of the same name changes which of the two the name
+    /// means, and every use of the struct's type notices.
+    fn names_a_struct_bears(&self, touched: &Touched) -> bool {
+        touched.names.iter().any(|name| {
+            self.names
+                .positions(name)
+                .iter()
+                .any(|&i| self.project.items[i].kind == Kind::Struct)
         })
     }
 
