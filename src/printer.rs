@@ -38,7 +38,7 @@ pub fn print_items<'a>(items: impl Iterator<Item = &'a Node>, end_comments: &[St
             out.push('\n');
         }
         any = true;
-        fn_item(&mut out, it);
+        item(&mut out, it);
     }
     if !end_comments.is_empty() {
         if any {
@@ -54,7 +54,7 @@ pub fn print_items<'a>(items: impl Iterator<Item = &'a Node>, end_comments: &[St
 pub fn print_snippet(n: &Node) -> String {
     let mut out = String::new();
     match category(n.kind) {
-        Some(Category::Item) => fn_item(&mut out, n),
+        Some(Category::Item) => item(&mut out, n),
         Some(Category::Stmt) => stmt(&mut out, n, 0),
         Some(Category::Block) => block(&mut out, n, 0),
         Some(Category::Expr) => expr(&mut out, n, 0),
@@ -81,6 +81,33 @@ fn effects_clause(out: &mut String, e: &Node) {
     out.push_str("uses ");
     let names: Vec<&str> = e.kids.iter().map(|k| k.val.as_str()).collect();
     out.push_str(&names.join(", "));
+}
+
+fn item(out: &mut String, n: &Node) {
+    match n.kind {
+        Kind::Struct => struct_item(out, n),
+        _ => fn_item(out, n),
+    }
+}
+
+/// One field per line, each followed by a comma.
+fn struct_item(out: &mut String, s: &Node) {
+    comment_lines(out, &s.comments, 0);
+    out.push_str("struct ");
+    out.push_str(&s.val);
+    if s.kids.is_empty() && s.end_comments.is_empty() {
+        out.push_str(" {}\n");
+        return;
+    }
+    out.push_str(" {\n");
+    for f in &s.kids {
+        comment_lines(out, &f.comments, 1);
+        pad(out, 1);
+        param(out, f);
+        out.push_str(",\n");
+    }
+    comment_lines(out, &s.end_comments, 1);
+    out.push_str("}\n");
 }
 
 fn fn_item(out: &mut String, f: &Node) {
@@ -285,6 +312,19 @@ fn expr(out: &mut String, n: &Node, min: u8) {
                 out.push(' ');
             }
             out.push_str(&n.kids[0].val);
+        }
+        Kind::StructLit => {
+            out.push_str(&n.val);
+            out.push_str(" { ");
+            for (i, f) in n.kids.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&f.val);
+                out.push_str(": ");
+                expr(out, &f.kids[0], 0);
+            }
+            out.push_str(" }");
         }
         Kind::Binary => {
             expr(out, &n.kids[0], p);

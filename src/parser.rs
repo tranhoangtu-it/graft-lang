@@ -178,7 +178,22 @@ impl Parser {
         }
     }
 
+    /// A plain name: no field path (`p.x`) allowed.
     fn ident(&mut self, what: &str) -> R<(String, u32, u32)> {
+        let (name, s, e) = self.path(what)?;
+        if name.contains('.') {
+            return Err(SyntaxError {
+                code: "E0009",
+                msg: format!("{what} cannot contain `.`; `{name}` is a field path"),
+                start: s,
+                end: e,
+            });
+        }
+        Ok((name, s, e))
+    }
+
+    /// A name that may be a field path such as `p.a.x`.
+    fn path(&mut self, what: &str) -> R<(String, u32, u32)> {
         if !matches!(self.peek(), T::Ident(_)) {
             return self.err(
                 "E0002",
@@ -191,7 +206,56 @@ impl Parser {
         }
     }
 
+    fn peek3(&self) -> &T {
+        self.toks
+            .get(self.pos + 2)
+            .map(|t| &t.t)
+            .unwrap_or(&EOF_TOKEN)
+    }
+
     fn item(&mut self) -> R<Node> {
+        match self.peek() {
+            T::Struct => self.struct_item(),
+            T::Fn => self.fn_item(),
+            other => {
+                let msg = format!("expected `fn` or `struct`, found {}", other.describe());
+                self.err("E0002", msg)
+            }
+        }
+    }
+
+    /// `struct Name { field: type, .. }`; the fields are `Param` nodes.
+    fn struct_item(&mut self) -> R<Node> {
+        let comments = self.take_comments();
+        let start = self.cur().start;
+        self.expect(T::Struct)?;
+        let (name, _, _) = self.ident("a struct name")?;
+        self.expect(T::LBrace)?;
+        let mut fields = Vec::new();
+        while *self.peek() != T::RBrace {
+            if *self.peek() == T::Eof {
+                return self.err(
+                    "E0002",
+                    "expected `}` to close the struct, found end of input".to_string(),
+                );
+            }
+            let field_comments = self.take_comments();
+            fields.push(self.param()?.with_comments(field_comments));
+            if *self.peek() == T::Comma {
+                self.bump()?;
+            } else {
+                break;
+            }
+        }
+        let end_comments = self.take_comments();
+        let (_, end) = self.expect(T::RBrace)?;
+        Ok(Node::new(Kind::Struct, name, fields)
+            .at(self.span(start, end))
+            .with_comments(comments)
+            .with_end_comments(end_comments))
+    }
+
+    fn fn_item(&mut self) -> R<Node> {
         let comments = self.take_comments();
         let start = self.cur().start;
         self.expect(T::Fn)?;
@@ -235,8 +299,9 @@ impl Parser {
         Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
     }
 
-    /// A type: `i64`, `bool`, `text`, `[T; N]`, `&[T]` or `&mut [T]`. The node's
-    /// value is the canonical spelling, so equal types are equal strings.
+    /// A type: `i64`, `bool`, `text`, a struct name, `[T; N]`, `&[T]` or
+    /// `&mut [T]`. The node's value is the canonical spelling, so equal types are
+    /// equal strings. Whether a name is a struct is for the checker to say.
     fn ty(&mut self) -> R<Node> {
         let start = self.cur().start;
         let (val, end) = match self.peek() {
@@ -261,18 +326,8 @@ impl Parser {
                 (format!("{kw}[{elem}]"), end)
             }
             _ => {
-                let (name, s, e) =
-                    self.ident("a type (`i64`, `bool`, `text`, `[T; N]` or `&[T]`)")?;
-                if !matches!(name.as_str(), "i64" | "bool" | "text") {
-                    return Err(SyntaxError {
-                        code: "E0005",
-                        msg: format!(
-                            "unknown type `{name}`; expected `i64`, `bool`, `text`, `[T; N]` or `&[T]`"
-                        ),
-                        start: s,
-                        end: e,
-                    });
-                }
+                let (name, _, e) =
+                    self.ident("a type (`i64`, `bool`, a struct, `[T; N]` or `&[T]`)")?;
                 (name, e)
             }
         };
@@ -419,7 +474,7 @@ impl Parser {
     }
 
     fn assign_stmt(&mut self, start: u32) -> R<Node> {
-        let (name, _, _) = self.ident("a variable name")?;
+        let (name, _, _) = self.path("a variable name")?;
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
         let (_, end) = self.expect(T::Semi)?;
@@ -459,6 +514,29 @@ impl Parser {
         }
         let (_, end) = self.expect(T::Semi)?;
         Ok(Node::new(Kind::Return, "", kids).at(self.span(start, end)))
+    }
+
+    /// `Name { field: value, .. }`, with the name already read. A `{` after a
+    /// name starts a literal only when `ident :` follows: no statement begins that way.
+    fn struct_literal(&mut self, name: String, start: u32) -> R<Node> {
+        self.expect(T::LBrace)?;
+        let mut inits = Vec::new();
+        loop {
+            let (field, fs, _) = self.ident("a field name")?;
+            self.expect(T::Colon)?;
+            let value = self.expr(0)?;
+            let e = value.span.end;
+            inits.push(Node::new(Kind::FieldInit, field, vec![value]).at(self.span(fs, e)));
+            if *self.peek() != T::Comma {
+                break;
+            }
+            self.bump()?;
+            if *self.peek() == T::RBrace {
+                break;
+            }
+        }
+        let (_, end) = self.expect(T::RBrace)?;
+        Ok(Node::new(Kind::StructLit, name, inits).at(self.span(start, end)))
     }
 
     /// `[a, b, c]` or `[value; count]`.
@@ -537,7 +615,7 @@ impl Parser {
             if mutable {
                 self.bump()?;
             }
-            let (name, ns, ne) = self.ident("the array or slice to borrow")?;
+            let (name, ns, ne) = self.path("the array or slice to borrow")?;
             let target = Node::new(Kind::Var, name, vec![]).at(self.span(ns, ne));
             let val = if mutable { "&mut" } else { "&" };
             return Ok(Node::new(Kind::Ref, val, vec![target]).at(self.span(s, ne)));
@@ -583,7 +661,24 @@ impl Parser {
                 Ok(Node::new(Kind::Bool, v, vec![]).at(self.span(s, e)))
             }
             P::Name => {
-                let (name, s, e) = self.ident("a name")?;
+                let (name, s, e) = self.path("a name")?;
+                let literal = *self.peek() == T::LBrace
+                    && matches!(self.peek2(), T::Ident(_))
+                    && *self.peek3() == T::Colon;
+                if name.contains('.') && (literal || matches!(self.peek(), T::LBracket | T::LParen))
+                {
+                    return Err(SyntaxError {
+                        code: "E0009",
+                        msg: format!(
+                            "`{name}` is a field path: it cannot be indexed, called or built"
+                        ),
+                        start: s,
+                        end: e,
+                    });
+                }
+                if literal {
+                    return self.struct_literal(name, s);
+                }
                 if *self.peek() == T::LBracket {
                     self.bump()?;
                     let index = self.expr(0)?;

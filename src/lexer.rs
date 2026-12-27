@@ -10,6 +10,7 @@ pub enum T {
     /// Decoded contents of a string literal.
     Str(String),
     Fn,
+    Struct,
     Let,
     Mut,
     If,
@@ -53,6 +54,7 @@ impl T {
     fn text(&self) -> &'static str {
         match self {
             T::Fn => "fn",
+            T::Struct => "struct",
             T::Let => "let",
             T::Mut => "mut",
             T::If => "if",
@@ -255,9 +257,20 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
                     i += 1;
                 }
+                // `p.a.x` is one name: a variable followed by field names.
+                while i + 1 < b.len()
+                    && b[i] == b'.'
+                    && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_')
+                {
+                    i += 1;
+                    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                        i += 1;
+                    }
+                }
                 let word = &src[s..i];
                 let t = match word {
                     "fn" => T::Fn,
+                    "struct" => T::Struct,
                     "let" => T::Let,
                     "mut" => T::Mut,
                     "if" => T::If,

@@ -9,7 +9,13 @@
 //! - Unary: operand                        - Binary: lhs, rhs
 //! - Index: index (`val` is the array)       - AssignIndex: index, value (`val` is the array)
 //! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
+//! - Struct (item, `val` is the name): its fields as Param nodes, numeric indices
+//! - StructLit (`val` is the struct): FieldInit nodes, numeric indices
+//! - FieldInit (`val` is the field): value
 //! - Params, Effects, Block, Call, ArrayLit: numeric indices
+//!
+//! A name may be a dotted path (`p.a.x`): a variable followed by field names.
+//! It is one `Var` (or the `val` of an `Assign`), never a node per field.
 
 use crate::hash::Hasher;
 
@@ -19,6 +25,8 @@ pub const MAX_ARRAY_LEN: u64 = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Fn,
+    /// Struct declaration; the fields are `Param` nodes.
+    Struct,
     Params,
     Param,
     Type,
@@ -45,12 +53,22 @@ pub enum Kind {
     Index,
     AssignIndex,
     Ref,
+    /// `Name { field: value, .. }`; `val` is the struct name.
+    StructLit,
+    /// One `field: value` of a struct literal.
+    FieldInit,
 }
 
 impl Kind {
+    /// Declaration items: what a project is made of.
+    pub fn is_item(self) -> bool {
+        matches!(self, Kind::Fn | Kind::Struct)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Fn => "fn",
+            Kind::Struct => "struct",
             Kind::Params => "params",
             Kind::Param => "param",
             Kind::Type => "type",
@@ -76,6 +94,8 @@ impl Kind {
             Kind::Index => "index",
             Kind::AssignIndex => "assign_index",
             Kind::Ref => "ref",
+            Kind::StructLit => "struct_lit",
+            Kind::FieldInit => "field_init",
         }
     }
 }
@@ -180,6 +200,7 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::AssignIndex => &["index", "value"],
         Kind::ArrayRepeat => &["value", "count"],
         Kind::Ref => &["target"],
+        Kind::FieldInit => &["value"],
         _ => &[],
     };
     match fixed.get(idx) {
@@ -202,7 +223,7 @@ pub enum Category {
 
 pub fn category(kind: Kind) -> Option<Category> {
     match kind {
-        Kind::Fn => Some(Category::Item),
+        Kind::Fn | Kind::Struct => Some(Category::Item),
         Kind::Param => Some(Category::Param),
         Kind::Type => Some(Category::Type),
         Kind::Effects => Some(Category::Effects),
@@ -225,8 +246,9 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::ArrayLit
         | Kind::ArrayRepeat
         | Kind::Index
+        | Kind::StructLit
         | Kind::Ref => Some(Category::Expr),
-        Kind::Params | Kind::Effect => None,
+        Kind::Params | Kind::Effect | Kind::FieldInit => None,
     }
 }
 
@@ -237,13 +259,11 @@ fn labels(node: &Node) -> String {
         .join(", ")
 }
 
-/// Finds the item index of the function called `name`.
+/// Finds the item index of the function or struct called `name`.
 pub type ItemFinder<'a> = &'a dyn Fn(&[Node], &str) -> Option<usize>;
 
 fn scan_for_function(items: &[Node], name: &str) -> Option<usize> {
-    items
-        .iter()
-        .position(|n| n.kind == Kind::Fn && n.val == name)
+    items.iter().position(|n| n.kind.is_item() && n.val == name)
 }
 
 /// Resolves `fn_name/label/label/...` to child indices: `[item_index, child, child, ...]`.
@@ -259,7 +279,8 @@ pub fn locate_with(items: &[Node], path: &str, find: ItemFinder<'_>) -> Result<V
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "empty node path".to_string())?;
-    let item_idx = find(items, first).ok_or_else(|| format!("no function named `{first}`"))?;
+    let item_idx =
+        find(items, first).ok_or_else(|| format!("no function or struct named `{first}`"))?;
     let mut idx = vec![item_idx];
     let mut cur = &items[item_idx];
     for seg in segs {

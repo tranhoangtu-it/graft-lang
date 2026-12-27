@@ -122,9 +122,7 @@ pub fn apply_all(items: &[Node], ops: &[PatchOp]) -> Result<Vec<Node>, String> {
 pub fn apply(items: &[Node], op: &PatchOp) -> Result<Vec<Node>, String> {
     let mut cur = items.to_vec();
     apply_in_place(&mut cur, op, &|items, name| {
-        items
-            .iter()
-            .position(|n| n.kind == Kind::Fn && n.val == name)
+        items.iter().position(|n| n.kind.is_item() && n.val == name)
     })?;
     Ok(cur)
 }

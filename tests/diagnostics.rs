@@ -24,7 +24,7 @@ fn syntax_errors_have_stable_codes() {
         ["E0003"]
     );
     assert_eq!(codes("fn main() { let a: i64 = 1 + // c\n 2; }"), ["E0004"]);
-    assert_eq!(codes("fn main() { let a: f64 = 1; }"), ["E0005"]);
+    assert_eq!(codes("fn main() { let a: [f64; 2] = [1, 2]; }"), ["E0005"]);
 }
 
 #[test]
@@ -33,6 +33,7 @@ fn semantic_errors_have_stable_codes() {
     assert_eq!(codes("fn main() { nope(1); }"), ["E0102"]);
     assert_eq!(codes("fn f() {}\nfn f() {}"), ["E0103"]);
     assert_eq!(codes("fn print() {}"), ["E0103"]);
+    assert_eq!(codes("fn main() { let a: f64 = 1; }"), ["E0504"]);
     assert_eq!(codes("fn main() uses io { print(true); }"), ["E0201"]);
     assert_eq!(codes("fn main() uses io { print(1, 2); }"), ["E0202"]);
     assert_eq!(codes("fn main() { let x: i64 = 1; x = 2; }"), ["E0203"]);

@@ -4,13 +4,14 @@
 use std::collections::HashMap;
 
 use crate::ast::{child_label, node_in_fn, Kind, Node, Span};
+use crate::check_struct::{StructDef, StructTable};
 use crate::diag::{line_col, Diagnostic, Fix, Pos};
 use crate::hash::Hasher;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::Project;
 use crate::suggest::suggest;
-use crate::types::Ty;
+use crate::types::{Ty, BUILTIN_TYPES};
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
 
@@ -39,10 +40,16 @@ fn sig_of(f: &Node) -> Sig {
     }
 }
 
-/// Everything other functions can observe about `f`: name, parameter types,
-/// return type and effects. Equal hashes mean callers need no recheck.
+/// Everything other items can observe about `f`: name, parameter types,
+/// return type and effects. For a struct that is the whole declaration, since
+/// users depend on every field. Equal hashes mean dependents need no recheck.
 pub fn signature_hash(f: &Node) -> u64 {
     let mut h = Hasher::new();
+    if f.kind == Kind::Struct {
+        h.write_str("struct");
+        h.write_u64(f.hash());
+        return h.finish();
+    }
     h.write_str(&f.val);
     h.write_u64(f.kids[0].kids.len() as u64);
     for p in &f.kids[0].kids {
@@ -56,33 +63,54 @@ pub fn signature_hash(f: &Node) -> u64 {
     h.finish()
 }
 
-/// The signature table of a project, builtins included.
-pub struct Signatures(HashMap<String, Sig>);
+/// The signature table of a project, builtins included. Functions and structs
+/// share one namespace.
+pub struct Signatures {
+    pub(crate) fns: HashMap<String, Sig>,
+    pub(crate) structs: StructTable,
+}
 
 impl Signatures {
-    /// Sets the entry of `f`, replacing the one of the same name.
-    pub fn set(&mut self, f: &Node) {
-        self.0.insert(f.val.clone(), sig_of(f));
+    /// Sets the entry of `item`, replacing whatever had the same name.
+    pub fn set(&mut self, item: &Node) {
+        self.remove(&item.val);
+        if item.kind == Kind::Struct {
+            self.structs
+                .insert(item.val.clone(), StructDef::from_node(item));
+        } else {
+            self.fns.insert(item.val.clone(), sig_of(item));
+        }
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.0.remove(name);
+        self.fns.remove(name);
+        self.structs.remove(name);
+    }
+
+    /// Fields of the struct `name`, in declaration order.
+    pub fn struct_fields(&self, name: &str) -> Option<&[(String, Ty)]> {
+        self.structs.get(name).map(|d| d.fields.as_slice())
+    }
+
+    /// Parameter and result types of the function `name`.
+    pub fn fn_types(&self, name: &str) -> Option<(&[Ty], Ty)> {
+        self.fns.get(name).map(|s| (s.params.as_slice(), s.ret))
     }
 }
 
-/// The signature table of `items`: builtins plus the first function of each name.
+/// The signature table of `items`: builtins plus the first item of each name.
 pub fn signatures(items: &[Node]) -> Signatures {
-    Signatures(build_sigs(items).0)
+    build_sigs(items).0
 }
 
-/// Checks one function against the signature table.
+/// Checks one item (a function or a struct) against the signature table.
 pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Diagnostic> {
     let mut c = Checker {
         project,
-        sigs: &sigs.0,
+        sigs,
         diags: Vec::new(),
     };
-    c.check_fn(f);
+    c.check_item(f);
     c.diags
 }
 
@@ -100,9 +128,13 @@ pub(crate) struct FnCx<'a> {
     reported: Vec<String>,
     scopes: Vec<HashMap<String, VarInfo>>,
     ret: Ty,
-    path: Vec<String>,
+    pub(crate) path: Vec<String>,
     /// Set by `let` right before it checks its initializer: the only place an array literal may appear.
     array_ok: bool,
+    /// Set by a statement right before it checks the expression that may call a
+    /// function returning a struct: a `let` initializer, an assignment value, a
+    /// `return` value or a whole expression statement.
+    pub(crate) call_ok: bool,
 }
 
 impl FnCx<'_> {
@@ -130,7 +162,7 @@ impl FnCx<'_> {
 /// several checkers can run side by side on different functions.
 pub(crate) struct Checker<'a> {
     project: &'a Project,
-    sigs: &'a HashMap<String, Sig>,
+    pub(crate) sigs: &'a Signatures,
     diags: Vec<Diagnostic>,
 }
 
@@ -147,7 +179,7 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
             diags: Vec::new(),
         };
         for f in *part {
-            c.check_fn(f);
+            c.check_item(f);
         }
         c.diags
     };
@@ -184,19 +216,26 @@ fn make_diag(
     }
 }
 
-/// The diagnostic for a function whose name is already taken.
+/// The diagnostic for an item whose name is already taken.
 pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
     let what = if is_builtin(&f.val) {
         "is a builtin"
+    } else if f.kind == Kind::Struct && BUILTIN_TYPES.contains(&f.val.as_str()) {
+        "is a builtin type"
     } else {
         "is already defined"
     };
-    let msg = format!("function `{}` {what}", f.val);
+    let kind = if f.kind == Kind::Struct {
+        "struct"
+    } else {
+        "function"
+    };
+    let msg = format!("{kind} `{}` {what}", f.val);
     make_diag(project, "E0103", msg, f.span, f.val.clone(), None)
 }
 
-/// Builds the signature table (including the `print` builtin) and reports duplicate names.
-fn collect_sigs(project: &Project) -> (HashMap<String, Sig>, Vec<Diagnostic>) {
+/// Builds the signature table (including the builtins) and reports duplicate names.
+fn collect_sigs(project: &Project) -> (Signatures, Vec<Diagnostic>) {
     let (sigs, dups) = build_sigs(&project.items);
     let diags = dups
         .into_iter()
@@ -205,30 +244,38 @@ fn collect_sigs(project: &Project) -> (HashMap<String, Sig>, Vec<Diagnostic>) {
     (sigs, diags)
 }
 
-fn build_sigs(items: &[Node]) -> (HashMap<String, Sig>, Vec<usize>) {
-    let mut sigs = HashMap::with_capacity(items.len() + 1);
+fn build_sigs(items: &[Node]) -> (Signatures, Vec<usize>) {
+    let mut sigs = Signatures {
+        fns: HashMap::with_capacity(items.len() + 1),
+        structs: HashMap::new(),
+    };
     let builtin = |params: Vec<Ty>, ret: Ty, io: bool| Sig {
         params,
         ret,
         effects: if io { vec!["io".to_string()] } else { vec![] },
     };
-    sigs.insert("print".to_string(), builtin(vec![Ty::I64], Ty::Unit, true));
-    sigs.insert(
+    sigs.fns
+        .insert("print".to_string(), builtin(vec![Ty::I64], Ty::Unit, true));
+    sigs.fns.insert(
         "print_text".to_string(),
         builtin(vec![Ty::Text], Ty::Unit, true),
     );
-    sigs.insert("len".to_string(), builtin(vec![Ty::Seq], Ty::I64, false));
-    sigs.insert(
+    sigs.fns
+        .insert("len".to_string(), builtin(vec![Ty::Seq], Ty::I64, false));
+    sigs.fns.insert(
         "byte_at".to_string(),
         builtin(vec![Ty::Text, Ty::I64], Ty::I64, false),
     );
     let mut dups = Vec::new();
     for (i, f) in items.iter().enumerate() {
-        if sigs.contains_key(&f.val) {
+        let taken = sigs.fns.contains_key(&f.val)
+            || sigs.structs.contains_key(&f.val)
+            || (f.kind == Kind::Struct && BUILTIN_TYPES.contains(&f.val.as_str()));
+        if taken {
             dups.push(i);
             continue;
         }
-        sigs.insert(f.val.clone(), sig_of(f));
+        sigs.set(f);
     }
     (sigs, dups)
 }
@@ -251,7 +298,11 @@ pub fn check_main(project: &Project) -> Option<Diagnostic> {
         node: node.to_string(),
         fix: None,
     };
-    match project.items.iter().find(|f| f.val == "main") {
+    match project
+        .items
+        .iter()
+        .find(|f| f.kind == Kind::Fn && f.val == "main")
+    {
         None => Some(make(
             "no `fn main()` found; the program needs an entry point",
             "",
@@ -314,6 +365,14 @@ impl Checker<'_> {
             .push(make_diag(self.project, code, msg, span, path, fix));
     }
 
+    fn check_item(&mut self, item: &Node) {
+        if item.kind == Kind::Struct {
+            self.check_struct(item);
+        } else {
+            self.check_fn(item);
+        }
+    }
+
     fn check_fn(&mut self, f: &Node) {
         self.check_signature_types(f);
         self.check_frame_size(f);
@@ -337,6 +396,7 @@ impl Checker<'_> {
             ret,
             path: vec![f.val.clone()],
             array_ok: false,
+            call_ok: false,
         };
         for p in &f.kids[0].kids {
             let ty = Ty::parse(&p.kids[0].val);
@@ -437,9 +497,14 @@ impl Checker<'_> {
                     self.error_at_child(cx, s, 0, "E0401", msg);
                     declared = None;
                 }
+                if declared.is_some() && !self.check_type_known(&s.kids[0], cx.child_path("type")) {
+                    declared = None;
+                }
                 cx.array_ok = true;
+                cx.call_ok = true;
                 let init = self.sub(s, 1, cx);
                 cx.array_ok = false;
+                cx.call_ok = false;
                 if matches!(init, Some(Ty::Arr(..)))
                     && !matches!(s.kids[1].kind, Kind::ArrayLit | Kind::ArrayRepeat)
                 {
@@ -476,41 +541,32 @@ impl Checker<'_> {
                 }
             }
             Kind::Assign => {
-                let info = cx.lookup(&s.val).map(|v| (v.ty, v.mutable, v.decl.clone()));
+                cx.call_ok = true;
                 let got = self.sub(s, 0, cx);
-                match info {
-                    None => {
-                        let fix = suggest(&s.val, cx.names_in_scope().iter().map(String::as_str))
-                            .map(|name| {
-                                let mut m = s.clone();
-                                m.val = name.clone();
-                                Fix {
-                                    description: format!("did you mean `{name}`?"),
-                                    patch: vec![PatchOp::replace(
-                                        cx.path_str(),
-                                        s.hash(),
-                                        printer::print_snippet(&m),
-                                    )],
-                                }
-                            });
-                        self.emit(
-                            "E0101",
-                            format!("unknown variable `{}`", s.val),
-                            s.span,
-                            cx.path_str(),
-                            fix,
-                        );
-                    }
-                    Some((ty, mutable, decl)) => {
-                        if !mutable {
-                            let fix = decl.as_deref().and_then(|d| make_mutable_fix(cx.f, d));
-                            let msg = format!(
-                                "cannot assign to `{}`: it was not declared with `let mut`",
-                                s.val
-                            );
+                cx.call_ok = false;
+                match self.resolve(cx, &s.val) {
+                    Err(fault) => self.report_fault(cx, s, fault),
+                    Ok(place) => {
+                        if !place.mutable {
+                            let fix = place
+                                .decl
+                                .as_deref()
+                                .and_then(|d| make_mutable_fix(cx.f, d));
+                            let root = s.val.split('.').next().unwrap_or(&s.val);
+                            let msg = if root == s.val {
+                                format!(
+                                    "cannot assign to `{}`: it was not declared with `let mut`",
+                                    s.val
+                                )
+                            } else {
+                                format!(
+                                    "cannot assign to `{}`: `{root}` was not declared with `let mut`",
+                                    s.val
+                                )
+                            };
                             self.emit("E0203", msg, s.span, cx.path_str(), fix);
                         }
-                        if let (Some(want), Some(g)) = (ty, got) {
+                        if let (Some(want), Some(g)) = (place.ty, got) {
                             if matches!(want, Ty::Arr(..) | Ty::Slice(..)) {
                                 let msg = format!(
                                     "cannot assign a whole array to `{}`; assign elements with `{}[i] = ...`",
@@ -556,7 +612,9 @@ impl Checker<'_> {
                         self.emit("E0204", msg, s.span, cx.path_str(), None);
                     }
                 } else {
+                    cx.call_ok = true;
                     let t = self.sub(s, 0, cx);
+                    cx.call_ok = false;
                     if cx.ret == Ty::Unit {
                         let msg =
                             format!("function `{}` returns nothing; remove the value", cx.f.val);
@@ -570,7 +628,9 @@ impl Checker<'_> {
                 }
             }
             Kind::ExprStmt => {
+                cx.call_ok = true;
                 self.sub(s, 0, cx);
+                cx.call_ok = false;
             }
             Kind::AssignIndex => self.assign_index(s, cx),
             _ => {}
@@ -579,6 +639,7 @@ impl Checker<'_> {
 
     fn expr(&mut self, n: &Node, cx: &mut FnCx<'_>) -> Option<Ty> {
         let array_ok = std::mem::take(&mut cx.array_ok);
+        let call_ok = std::mem::take(&mut cx.call_ok);
         match n.kind {
             Kind::Int => Some(Ty::I64),
             Kind::Str => Some(Ty::Text),
@@ -602,32 +663,15 @@ impl Checker<'_> {
                 None
             }
             Kind::Bool => Some(Ty::Bool),
-            Kind::Var => match cx.lookup(&n.val) {
-                Some(v) => v.ty,
-                None => {
-                    let fix = suggest(&n.val, cx.names_in_scope().iter().map(String::as_str)).map(
-                        |name| Fix {
-                            description: format!("did you mean `{name}`?"),
-                            patch: vec![PatchOp::replace(cx.path_str(), n.hash(), name)],
-                        },
-                    );
-                    self.emit(
-                        "E0101",
-                        format!("unknown variable `{}`", n.val),
-                        n.span,
-                        cx.path_str(),
-                        fix,
-                    );
-                    None
-                }
-            },
+            Kind::Var => self.var_expr(n, cx),
+            Kind::StructLit => self.struct_literal(n, cx),
             Kind::Unary => {
                 let want = if n.val == "-" { Ty::I64 } else { Ty::Bool };
                 self.sub_expect(n, 0, want, &format!("operand of `{}`", n.val), cx);
                 Some(want)
             }
             Kind::Binary => self.binary(n, cx),
-            Kind::Call => self.call(n, cx),
+            Kind::Call => self.call(n, call_ok, cx),
             _ => None,
         }
     }
@@ -667,16 +711,17 @@ impl Checker<'_> {
         }
     }
 
-    fn call(&mut self, n: &Node, cx: &mut FnCx<'_>) -> Option<Ty> {
+    fn call(&mut self, n: &Node, call_ok: bool, cx: &mut FnCx<'_>) -> Option<Ty> {
         let sig = self
             .sigs
+            .fns
             .get(&n.val)
             .map(|s| (s.params.clone(), s.ret, s.effects.clone()));
         let Some((params, ret, effects)) = sig else {
             for i in 0..n.kids.len() {
                 self.sub(n, i, cx);
             }
-            let fix = suggest(&n.val, self.sigs.keys().map(String::as_str)).map(|name| {
+            let fix = suggest(&n.val, self.sigs.fns.keys().map(String::as_str)).map(|name| {
                 let mut m = n.clone();
                 m.val = name.clone();
                 Fix {
@@ -751,6 +796,13 @@ impl Checker<'_> {
                 );
                 self.emit("E0301", msg, n.span, cx.path_str(), Some(fix));
             }
+        }
+        if matches!(ret, Ty::Struct(_)) && !call_ok {
+            let msg = format!(
+                "`{}` returns a struct; call it only as a whole `let` initializer, an assignment value, a `return` value or a statement, and use the bound value from there",
+                n.val
+            );
+            self.emit("E0514", msg, n.span, cx.path_str(), None);
         }
         Some(ret)
     }

@@ -45,6 +45,7 @@ impl Checker<'_> {
     pub(crate) fn check_signature_types(&mut self, f: &Node) {
         for (i, p) in f.kids[0].kids.iter().enumerate() {
             let ty = &p.kids[0];
+            self.check_type_known(ty, format!("{}/params/{i}/type", f.val));
             if let Some(Ty::Arr(e, _)) = Ty::parse(&ty.val) {
                 let path = format!("{}/params/{i}/type", f.val);
                 let msg = format!(
@@ -65,6 +66,7 @@ impl Checker<'_> {
             }
         }
         let ret = &f.kids[1];
+        self.check_type_known(ret, format!("{}/ret", f.val));
         if matches!(Ty::parse(&ret.val), Some(Ty::Arr(..) | Ty::Slice(..))) {
             let msg = "a function cannot return an array or a borrow; keep the array in the caller and pass `&mut` to fill it".to_string();
             self.emit("E0401", msg, ret.span, format!("{}/ret", f.val), None);
@@ -230,6 +232,14 @@ impl Checker<'_> {
             return;
         }
         let target = &arg.kids[0];
+        if target.val.contains('.') {
+            let msg = format!(
+                "cannot borrow `{}`: fields are scalars, text or structs; arrays cannot live inside structs",
+                target.val
+            );
+            self.emit("E0515", msg, arg.span, path, None);
+            return;
+        }
         let borrows_mut = arg.val == "&mut";
         if borrows_mut != want_mut {
             let msg = format!(

@@ -3,6 +3,36 @@
 //! A type node in the tree stores its spelling as the node value, so equal types
 //! are equal strings and `Ty::parse(ty.name())` is the identity.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+/// Builtin type names a struct may not reuse.
+pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit"];
+
+/// One shared copy of every struct name seen so far, so `Ty` can stay `Copy`.
+/// The set only grows by distinct names, which are few and short.
+pub fn intern(name: &str) -> &'static str {
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&known) = names.get(name) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
+fn is_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Elem {
     I64,
@@ -45,6 +75,8 @@ pub enum Ty {
     /// `&[T]` / `&mut [T]` (the flag is mutability): a borrow of an array that
     /// lives in a caller's frame. Only parameters have this type.
     Slice(Elem, bool),
+    /// A struct, by name. Whether the name is declared is for the checker to say.
+    Struct(&'static str),
     /// What the builtin `len` accepts: an array, a slice or text. Never the
     /// type of a value.
     Seq,
@@ -60,6 +92,7 @@ impl Ty {
             Ty::Arr(e, n) => format!("[{}; {n}]", e.name()),
             Ty::Slice(e, true) => format!("&mut [{}]", e.name()),
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
+            Ty::Struct(name) => name.to_string(),
             Ty::Seq => "an array, slice or text".to_string(),
         }
     }
@@ -79,8 +112,11 @@ impl Ty {
         if let Some(inner) = s.strip_prefix("&mut [").and_then(|r| r.strip_suffix(']')) {
             return Some(Ty::Slice(Elem::parse(inner)?, true));
         }
-        let inner = s.strip_prefix("&[")?.strip_suffix(']')?;
-        Some(Ty::Slice(Elem::parse(inner)?, false))
+        if let Some(inner) = s.strip_prefix("&[") {
+            let inner = inner.strip_suffix(']')?;
+            return Some(Ty::Slice(Elem::parse(inner)?, false));
+        }
+        is_name(s).then(|| Ty::Struct(intern(s)))
     }
 
     /// Plain values that can be compared, added up and passed around freely.
@@ -112,13 +148,17 @@ mod tests {
             Ty::Arr(Elem::Bool, 4096),
             Ty::Slice(Elem::I64, false),
             Ty::Slice(Elem::Bool, true),
+            Ty::Struct(intern("Pt")),
         ];
         for t in all {
             assert_eq!(Ty::parse(&t.name()), Some(t), "{}", t.name());
         }
+        assert_eq!(intern("Pt").as_ptr(), intern("Pt").as_ptr());
         for bad in [
             "",
-            "f64",
+            "a.b",
+            "1x",
+            "[Pt; 2]",
             "[i64]",
             "[i64; x]",
             "[text; 2]",
