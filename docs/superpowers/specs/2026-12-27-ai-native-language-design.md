@@ -210,7 +210,45 @@ Không nâng giới hạn ngăn xếp thì `big_frames_survive…` (21 tầng ×
 - Kiểm thử đột biến backend ELF: 15 đột biến (nâng ngăn xếp, dấu và độ dài của `print`, mã bẫy, địa chỉ dữ liệu/mã, chung trang code–data, đoạn code ghi được, ngăn xếp thực thi được, điểm vào, kích thước file, `memsz`, mã thoát) đều bị bắt; ví dụ bỏ `setrlimit` bị bắt bởi e2e chạy trên Linux. Một đột biến cố ý bỏ qua: bỏ vòng lặp trong `print_text` là tương đương với mọi test, vì `write` chặn vào file hay pipe luôn ghi hết (chỉ khác khi tín hiệu cắt giữa chừng).
 - Trên máy chủ Linux thật (WSL, `cargo` 1.98 chạy trong Linux): `cargo build`, `clippy -D warnings` và toàn bộ test qua, gồm `Session::build` ra ELF chạy được. Lần chạy này bắt được một lỗi thật: `Session::build` ghi ELF không có quyền thực thi nên IDE "Run" sẽ hỏng trên Linux; nay cả CLI lẫn phiên dùng `link::write_executable`.
 
-**Giới hạn đã biết.** Chỉ x86-64; chưa có macOS (Mach-O). Địa chỉ nạp cố định (`ET_EXEC`, không PIE/ASLR cho ảnh); không có đoạn BSS hay heap. Chạy ELF từ `/mnt/<ổ>` của WSL chậm hơn đĩa Linux gốc, nên test chép sang `/tmp` của WSL trước khi chạy. IDE trong trình duyệt chưa được thử trên máy chủ Linux: mới có CLI cùng các test của `Session` và `serve` (5 test chạy được trên Linux, 3 test còn lại cần Windows).
+**Giới hạn đã biết.** Chỉ x86-64; chưa có macOS (Mach-O). Địa chỉ nạp cố định (`ET_EXEC`, không PIE/ASLR cho ảnh); không có đoạn BSS (heap xuất hiện ở mốc 4, ánh xạ bằng `mmap`). Chạy ELF từ `/mnt/<ổ>` của WSL chậm hơn đĩa Linux gốc, nên test chép sang `/tmp` của WSL trước khi chạy. IDE trong trình duyệt chưa được thử trên máy chủ Linux: mới có CLI cùng các test của `Session` và `serve` (5 test chạy được trên Linux, 3 test còn lại cần Windows).
+
+## Mốc 4: heap, `vec`, `string` và tầng release
+
+Kế hoạch: `plans/261227-2110-structs-link-elf-heap-release/`. Ví dụ chạy được: `samples/bench-calls.gft`, `samples/bench-tail.gft`.
+
+**Heap theo ngữ nghĩa giá trị, một chủ sở hữu (quyết định của người dùng: "theo khuyến nghị").** `vec` (dãy `i64` co giãn) và `string` (dãy byte co giãn) luôn có đúng một chủ. Gán hoặc truyền vào hàm là *chuyển* giá trị; `&string` là mượn chỉ-đọc, chỉ ở tham số. Không có tham chiếu nằm trong giá trị nên không cần vòng đời. `src/ownership.rs` đi qua từng hàm và báo E0601–E0608: giá trị tạo ra mà không gắn vào đâu (E0601), dùng sau khi đã chuyển (E0602), gán đè lên biến còn giữ một `vec` (E0603), chuyển ở một nhánh `if` mà nhánh kia không (E0604), chuyển trong vòng lặp để vòng sau dùng lại (E0605), `let` che một `vec` còn sống (E0606), giá trị tạo tại chỗ bị chỉ đọc nên sẽ bị bỏ lại (E0607), và giá trị đang được đọc tại chỗ (`&v`, hoặc `len`/`byte_at`/`print_text`) bị đối số khác của cùng lời gọi chuyển đi (E0608). Bộ nhớ được giải phóng bằng `__drop` ở cuối phạm vi và trước mỗi `return`.
+
+**Bộ cấp phát viết bằng chính Graft** (`src/prelude.gft`): lớp kích thước lũy thừa của 2 từ 32 byte, tiêu đề 8 byte, đoạn 1 MiB, khối trên 64 KiB được ánh xạ riêng; chỉ cần hai intrinsic `__map`/`__unmap` cho mỗi hệ điều hành. Khối `vec`/`string` là `{cap ở ptr-8, len ở ptr, phần tử/byte phía sau}`. `heap_live()` trả số khối đang sống, nên test kiểm tra được "không rò" ngay cả trên Windows, nơi bộ nhớ trả về không đo được từ ngoài.
+
+**`string`** có `string_new`, `string_from(text)`, `string_push(s, b)` (giữ 8 bit thấp), `string_append(s, text|string)`; `len`, `byte_at`, `print_text` đọc tại chỗ không chuyển. Bảng hàm dựng sẵn nằm ở `src/builtins.rs`; phân loại lời gọi nằm ở `src/codegen/names.rs`.
+
+**Tầng release (người dùng chọn: tự viết bộ tối ưu, không phụ thuộc ngoài).** `graft build --release` viết lại cây đã kiểm tra trước khi sinh mã (`src/optimize.rs`, `optimize/fold.rs`, `optimize/inline.rs`):
+- gấp hằng số với số học bọc quanh; bỏ phép đồng nhất (`x+0`, `x*1`, `x/1`); `x*0`, `x%1` chỉ bỏ khi `x` không gọi hàm và không bẫy; bỏ nhánh `if`/`while` không bao giờ chạy;
+- inline hàm chỉ gồm một câu `return` biểu thức thuần (tối đa 24 nút), chỉ khi việc dời đối số không đổi được thứ chương trình quan sát: đầu ra của lời gọi, thứ tự của chúng, và việc có bẫy hay không. Đối số đọc nhiều lần phải rẻ; đối số không đọc hoặc chỉ đọc sau `&&`/`||` phải không gọi, không bẫy; tối đa một đối số có lời gọi;
+- bỏ hàm mà `main` không với tới.
+
+Inline làm mã của hàm phụ thuộc vào hàm được gọi, nên chỉ chạy ở `build --release`, không chạy trong `serve` tăng dần.
+
+**Gọi đuôi luôn bật, ở mọi bản dựng.** `return f(...)` trong chính `f` thành lệnh nhảy về đầu hàm (`src/codegen/tail.rs`); đệ quy đuôi sâu 300 triệu tầng chạy với ngăn xếp phẳng. Tham số được thay theo thứ tự mà không đối số nào thấy giá trị đã bị thay (thuận, hoặc ngược khi không có lời gọi trong đối số), nếu không có thứ tự như vậy thì đẩy hết vào ngăn xếp rồi lấy ra. Lời gọi truyền con trỏ vào khung hiện tại (mượn `&mảng` cục bộ, mảng dựng tại chỗ) vẫn là lời gọi thật, vì lệnh nhảy dùng lại khung. Hàm đệ quy đuôi được tính trọng số như vòng lặp khi chia thanh ghi.
+
+**Số đo (Windows, nhỏ nhất của 5 lần chạy, máy nhiễu).**
+
+| Chương trình | Trước | Sau |
+|---|---|---|
+| `bench-calls` (hàm nhỏ trong vòng lặp nóng) | 1965 ms (debug) | 1436 ms (`--release`, −27%) |
+| `bench-tail` (`sum_to(300000000, 0)`) | 494 ms (lời gọi) | 291 ms (nhảy), vòng `while` tương đương 334 ms |
+| `bench-fib`, `bench-loop` | — | không đổi (không có gì để inline) |
+
+`fib(38)` mất khoảng 216 ms; gcc -O0 khoảng 151 ms, gcc -O2 khoảng 44 ms. Chưa có IR SSA hay cấp phát thanh ghi thật, nên không có chuyện ngang gcc -O2.
+
+**Kiểm chứng.**
+- Hai bản dựng (debug và `--release`) của mỗi chương trình ngẫu nhiên đều được so với trình thông dịch tham chiếu, trên cả Windows và Linux: 3.000/3.000 khớp mỗi bên (479 chương trình kết thúc bằng bẫy). Bộ sinh nay tạo hàm thuần `h*`/`hb*` (để inline) và hàm đệ quy đuôi `r*`; thống kê trong test đòi tối thiểu 60% chương trình có hàm thuần, 20% có hàm thuần kiểu `bool`, 25% có đệ quy đuôi và 30% có ít nhất một lời gọi hàm thuần bị inline (lần chạy 3.000 seed: 2.393, 1.331, 1.297 và 1.890).
+- `tests/optimize.rs` (17 test, chạy cả trên Linux): gấp hằng ở biên (`i64::MIN / -1`, bọc quanh, chia 0 vẫn bẫy), từ chối inline từng trường hợp nguy hiểm, đệ quy đuôi 5 triệu tầng, hoán vị/xoay tham số, tham số thứ 5 trở đi trên ngăn xếp, lời gọi đuôi truyền `&mảng` cục bộ.
+- Đột biến tầng release (34 đột biến: gấp hằng, phép đồng nhất, từng điều kiện inline, bỏ hàm thừa, từng bước chọn thứ tự thay tham số của gọi đuôi): 29 bị bắt, 5 tương đương. Hai đột biến sống sót lúc đầu là lỗ hổng thật (so sánh hai hằng bằng nhau, và `lời_gọi * 0`) và đã được lấp bằng test. Năm tương đương: một bảo vệ thừa trong `never_runs` (khi nó chạy thì `branch` đã thay mọi `if false … else`), hai điều kiện của inline mà vòng kiểm tra đối số phía sau đã bao (đã bỏ khỏi mã), và cặp quy tắc "con trỏ vào khung" của gọi đuôi che nhau (`&mảng_cục_bộ` vừa là `Ref` vừa chứa một `Var` mảng; bỏ cả hai thì bị bắt).
+- Đột biến heap/ownership: 31/31 bị bắt; `string`: 23/25 bị bắt, 3 đột biến tương đương (chỉ byte thấp được dùng; byte thừa rơi vào phần dư của lớp kích thước ≥ 8 byte). Hai đột biến sống sót lúc đầu là lỗ hổng thật và đã được lấp bằng test checksum.
+
+**Giới hạn đã biết.** Giải phóng bộ nhớ trên Windows chỉ đo được qua `heap_live`. Không có chuỗi chứa trong struct hay mảng. Chỉ hàm `return` một biểu thức vô hướng mới được inline. Gọi đuôi chỉ cho đệ quy trực tiếp vào chính hàm đó (không phải đệ quy tương hỗ).
+
 ## Thứ tự xây
 
 lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩn đoán JSON, patch, asm+codegen, link PE, CLI, e2e, benchmark.
@@ -218,8 +256,8 @@ lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩ
 ## Để lại cho người xây sau / câu hỏi mở
 
 - Hash 64-bit đủ cho mốc 1; cần hash 128-bit khi hash thành khóa cache liên máy.
-- Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; struct đã có ở mốc 2b (cả `Session`, `patch` và IDE nay biết mục cấp cao có hai loại); còn thiếu chuỗi động và heap.
-- Tầng release và chiến lược gói/module chưa quyết; macOS (Mach-O) chưa có.
+- Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; struct đã có ở mốc 2b (cả `Session`, `patch` và IDE nay biết mục cấp cao có hai loại); chuỗi động, `vec` và heap đã có ở mốc 4. Còn thiếu: chuỗi/vec nằm trong struct hoặc mảng, và bản đồ/tập hợp.
+- Tầng release đã có bản đầu (gấp hằng, inline, bỏ hàm thừa, gọi đuôi); chưa có IR SSA hay cấp phát thanh ghi thật. Chiến lược gói/module chưa quyết; macOS (Mach-O) chưa có.
 - Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
 - Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.
 - `graft ide` là cửa sổ làm việc, không phải trình soạn thảo đầy đủ: mỗi lần chỉ sửa một hàm, một cửa sổ cho một phiên (hai tab cùng sửa một dự án sẽ gặp hash cũ và tự đọc lại), chưa có tìm kiếm toàn dự án, chưa có đổi tên có cập nhật người gọi, chưa có debugger.

@@ -91,10 +91,44 @@ fn a_division_that_traps_is_not_folded_away() {
         print(0 * (5 / z));\n\
     }\n";
     assert_eq!(same_both_ways(kept), (String::new(), 101));
+    let kept_right = "fn main() uses io {\n\
+        let z = 0;\n\
+        print((5 / z) * 0);\n\
+    }\n";
+    assert_eq!(same_both_ways(kept_right), (String::new(), 101));
     let loud = format!(
-        "{SHOUT}fn main() uses io {{\n    print(0 * shout(4));\n    print(shout(9) % 1);\n}}\n"
+        "{SHOUT}fn main() uses io {{\n    print(0 * shout(4));\n    print(shout(9) % 1);\n    print(shout(5) * 0);\n}}\n"
     );
-    assert_eq!(same_both_ways(&loud), ("4\n0\n9\n0\n".to_string(), 0));
+    assert_eq!(same_both_ways(&loud), ("4\n0\n9\n0\n5\n0\n".to_string(), 0));
+}
+
+#[test]
+fn comparisons_of_literals_fold_like_the_machine() {
+    let mut body = String::new();
+    let mut want = String::new();
+    for (a, b) in [(2, 3), (3, 3), (4, 3)] {
+        for op in ["==", "!=", "<", "<=", ">", ">="] {
+            body += &format!("    if {a} {op} {b} {{\n        print(1);\n    }} else {{\n        print(0);\n    }}\n");
+            let holds = match op {
+                "==" => a == b,
+                "!=" => a != b,
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                _ => a >= b,
+            };
+            want += if holds { "1\n" } else { "0\n" };
+        }
+    }
+    let src = format!("fn main() uses io {{\n{body}}}\n");
+    let text = optimized(&src);
+    for op in ["==", "!=", "<", "<=", ">", ">="] {
+        assert!(
+            !text.contains(&format!(" {op} ")),
+            "{op} should be folded:\n{text}"
+        );
+    }
+    assert_eq!(same_both_ways(&src), (want, 0));
 }
 
 #[test]

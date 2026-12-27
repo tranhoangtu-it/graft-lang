@@ -153,9 +153,10 @@ impl Candidate {
         match calling[..] {
             [] => {}
             [i] => {
-                let r = self.reads[i];
+                // Read once and unconditionally is what the loop below demands of an
+                // argument that calls: it is neither simple nor cheap.
                 let others_quiet = args.iter().enumerate().all(|(j, a)| j == i || is_simple(a));
-                if r.count != 1 || r.conditional || self.traps || !others_quiet {
+                if self.traps || !others_quiet {
                     return None;
                 }
             }
