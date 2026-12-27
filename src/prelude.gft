@@ -114,7 +114,7 @@ fn __drop(v: i64) {
 // of `text`, so the address of a string can be read as text.
 
 fn __string_new() -> i64 {
-    let p = __alloc(40);
+    let p = __alloc(48);
     __poke(p, 32);
     __poke(p + 8, 0);
     return p + 8;

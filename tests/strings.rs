@@ -64,6 +64,65 @@ fn a_string_grows_is_read_through_a_borrow_and_freed() {
     assert_eq!(out(&src), "5000\n193\n104\n0\n0\n");
 }
 
+const CHECKSUM: &str = "fn checksum(s: &string) -> i64 {\n\
+    let mut sum = 0;\n\
+    let mut i = 0;\n\
+    while i < len(s) { sum = sum + byte_at(s, i) * (i + 1); i = i + 1; }\n\
+    return sum;\n\
+}\n";
+
+/// What `checksum` computes, for the bytes a program is expected to hold.
+fn checksum_of(bytes: &[u8]) -> i64 {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| i64::from(b) * (i as i64 + 1))
+        .sum()
+}
+
+#[test]
+fn every_byte_survives_the_string_growing() {
+    // 300 pushes cross three doublings (32, 64, 128, 256 bytes).
+    let src = format!(
+        "{CHECKSUM}\
+         fn main() uses io {{\n\
+             let mut s = string_new();\n\
+             let mut i = 0;\n\
+             while i < 300 {{ s = string_push(s, 1 + (i * 7) % 250); i = i + 1; }}\n\
+             print(checksum(&s));\n\
+             print(len(s));\n\
+         }}\n"
+    );
+    let bytes: Vec<u8> = (0..300).map(|i| (1 + (i * 7) % 250) as u8).collect();
+    assert_eq!(out(&src), format!("{}\n300\n", checksum_of(&bytes)));
+}
+
+#[test]
+fn a_long_text_appended_to_a_short_string_gets_all_the_room_it_needs() {
+    // 150 bytes onto an empty string of 32: the block must grow past 128 at once,
+    // and a string grown right after it must not land on top of it.
+    let long: String = (0..150u8).map(|i| char::from(b'a' + i % 26)).collect();
+    let src = format!(
+        "{HELPERS}{CHECKSUM}\
+         fn main() uses io {{\n\
+             let big = string_from(\"{long}\");\n\
+             let other = build(200);\n\
+             print(checksum(&big));\n\
+             print(checksum(&other));\n\
+             print(len(big) + len(other));\n\
+         }}\n"
+    );
+    let other: Vec<u8> = (0..200u8).map(|i| b'a' + i % 26).collect();
+    assert_eq!(
+        out(&src),
+        format!(
+            "{}\n{}\n350\n",
+            checksum_of(long.as_bytes()),
+            checksum_of(&other)
+        )
+    );
+}
+
 #[test]
 fn text_is_copied_and_appended_in_order() {
     let src = "fn main() uses io {\n\
