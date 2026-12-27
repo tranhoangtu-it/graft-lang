@@ -9,9 +9,17 @@
 //! registers `rbx`, `r12`-`r15`, which the runtime stubs never touch; the rest
 //! live in `[rbp-8*(slot+1)]`. Used registers are saved in the first frame slots.
 //!
+//! Arrays and text are objects `{len: i64, elems}` (8 bytes per array element, one
+//! byte per text byte). An array lives in the frame of the function that declares
+//! it, text in read-only data; both are passed around as the address of the
+//! object. Indexing compares the index with `len` as unsigned (so negative
+//! indices fail too) and traps on failure.
+//!
 //! Code shape: operands (literals, variables) are used in place instead of
 //! going through a push/pop pair, and comparisons feed conditional jumps
 //! directly instead of materialising a 0/1 first.
+
+use std::collections::HashMap;
 
 use crate::asm::{Alu, Asm, Cc, Label, Opd, Reg, Reloc, Rt};
 use crate::ast::{Kind, Node};
@@ -20,6 +28,8 @@ pub struct FnCode {
     pub name: String,
     pub code: Vec<u8>,
     pub relocs: Vec<Reloc>,
+    /// Read-only data this function refers to (text objects), 8-byte aligned pieces.
+    pub data: Vec<u8>,
 }
 
 /// Registers handed to variables: callee-saved on Windows x64 and untouched by
@@ -30,19 +40,27 @@ const REG_MIN_WEIGHT: u64 = 6;
 /// Each enclosing loop multiplies the weight of a use by this, up to `MAX_LOOP_LEVELS` levels.
 const LOOP_WEIGHT: u64 = 8;
 const MAX_LOOP_LEVELS: u32 = 3;
+/// Arrays up to this length are filled with one store per element, longer ones with a loop.
+const UNROLLED_FILL_MAX: usize = 8;
+const PAGE: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loc {
     Reg(Reg),
     /// `[rbp+disp]`
     Mem(i32),
+    /// An array object in this frame, its length word at `[rbp+disp]`.
+    Arr(i32),
 }
 
 impl Loc {
-    fn opd(self) -> Opd {
+    /// The location as an instruction operand; `None` for an array object, which
+    /// is not a value but a place whose address is taken.
+    fn opd(self) -> Option<Opd> {
         match self {
-            Loc::Reg(r) => Opd::Reg(r),
-            Loc::Mem(d) => Opd::Mem(d),
+            Loc::Reg(r) => Some(Opd::Reg(r)),
+            Loc::Mem(d) => Some(Opd::Mem(d)),
+            Loc::Arr(_) => None,
         }
     }
 }
@@ -61,19 +79,38 @@ fn param_disp(i: usize) -> i32 {
 /// parameters first, then every `let`.
 struct Plan {
     regs: Vec<Option<Reg>>,
-    /// `let`s that stay in memory.
-    memory_lets: usize,
+    /// Frame slots taken by `let`s that stay in memory (an array takes its length word too).
+    memory_slots: usize,
 }
 
 struct Usage {
     scopes: Vec<Vec<(String, usize)>>,
     weights: Vec<u64>,
+    /// Frame slots each declaration needs: 1, or `len + 1` for an array.
+    sizes: Vec<usize>,
+}
+
+/// Frame slots a `let` with this initializer needs.
+fn slots_for(init: &Node) -> usize {
+    match init.kind {
+        Kind::ArrayLit => init.kids.len() + 1,
+        Kind::ArrayRepeat => array_len(init) + 1,
+        _ => 1,
+    }
+}
+
+fn array_len(init: &Node) -> usize {
+    match init.kind {
+        Kind::ArrayRepeat => init.kids[1].val.parse().unwrap_or(0),
+        _ => init.kids.len(),
+    }
 }
 
 impl Usage {
-    fn declare(&mut self, name: &str) {
+    fn declare(&mut self, name: &str, slots: usize) {
         let id = self.weights.len();
         self.weights.push(0);
+        self.sizes.push(slots);
         if let Some(scope) = self.scopes.last_mut() {
             scope.push((name.to_string(), id));
         }
@@ -103,10 +140,16 @@ impl Usage {
         match s.kind {
             Kind::Let | Kind::LetMut => {
                 self.expr(&s.kids[1], loops);
-                self.declare(&s.val);
+                self.declare(&s.val, slots_for(&s.kids[1]));
             }
             Kind::Assign => {
                 self.expr(&s.kids[0], loops);
+                self.used(&s.val, loops);
+            }
+            Kind::AssignIndex => {
+                for k in &s.kids {
+                    self.expr(k, loops);
+                }
                 self.used(&s.val, loops);
             }
             Kind::If => {
@@ -132,7 +175,7 @@ impl Usage {
     }
 
     fn expr(&mut self, n: &Node, loops: u32) {
-        if n.kind == Kind::Var {
+        if matches!(n.kind, Kind::Var | Kind::Index) {
             self.used(&n.val, loops);
         }
         for k in &n.kids {
@@ -146,21 +189,25 @@ fn plan(f: &Node) -> Plan {
     let mut usage = Usage {
         scopes: vec![Vec::new()],
         weights: Vec::new(),
+        sizes: Vec::new(),
     };
     for p in params {
-        usage.declare(&p.val);
+        usage.declare(&p.val, 1);
     }
     usage.block(&f.kids[3], 0);
     let mut order: Vec<usize> = (0..usage.weights.len())
-        .filter(|&i| usage.weights[i] >= REG_MIN_WEIGHT)
+        .filter(|&i| usage.sizes[i] == 1 && usage.weights[i] >= REG_MIN_WEIGHT)
         .collect();
     order.sort_by(|&a, &b| usage.weights[b].cmp(&usage.weights[a]).then(a.cmp(&b)));
     let mut regs = vec![None; usage.weights.len()];
     for (&decl, &reg) in order.iter().zip(VAR_REGS.iter()) {
         regs[decl] = Some(reg);
     }
-    let memory_lets = regs[params.len()..].iter().filter(|r| r.is_none()).count();
-    Plan { regs, memory_lets }
+    let memory_slots = (params.len()..regs.len())
+        .filter(|&i| regs[i].is_none())
+        .map(|i| usage.sizes[i])
+        .sum();
+    Plan { regs, memory_slots }
 }
 
 // ---- division by constants --------------------------------------------------
@@ -207,23 +254,34 @@ struct Gen {
     next_decl: usize,
     next_slot: usize,
     epilogue: Label,
+    /// Where a failed bounds check lands; created on first use.
+    bounds_trap: Option<Label>,
+    data: Vec<u8>,
+    /// Offset in `data` of each text object already emitted.
+    texts: HashMap<String, usize>,
 }
 
 type Res = Result<(), String>;
 
 pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
-    let Plan { regs, memory_lets } = plan(f);
+    let Plan { regs, memory_slots } = plan(f);
     let saved: Vec<Reg> = VAR_REGS
         .iter()
         .copied()
         .filter(|r| regs.contains(&Some(*r)))
         .collect();
-    let frame_slots = saved.len() + memory_lets;
+    let frame_slots = saved.len() + memory_slots;
+    let frame_bytes = 8 * frame_slots;
     let mut a = Asm::new();
     let epilogue = a.new_label();
     a.prologue();
+    // Windows commits stack one guard page at a time: touch every page of a big
+    // frame in order before using it.
+    for page in 1..=frame_bytes / PAGE {
+        a.probe_rsp(-((page * PAGE) as i32));
+    }
     if frame_slots > 0 {
-        a.sub_rsp((8 * frame_slots) as i32);
+        a.sub_rsp(frame_bytes as i32);
     }
     for (i, r) in saved.iter().enumerate() {
         a.store(slot_disp(i), *r);
@@ -246,6 +304,9 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         regs,
         next_slot: saved.len(),
         epilogue,
+        bounds_trap: None,
+        data: Vec::new(),
+        texts: HashMap::new(),
     };
     g.function_body(&f.kids[3])?;
     g.a.bind(epilogue);
@@ -253,11 +314,16 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         g.a.load(*r, slot_disp(i));
     }
     g.a.epilogue();
+    if let Some(trap) = g.bounds_trap {
+        g.a.bind(trap);
+        g.a.call_rt(Rt::Trap);
+    }
     let (code, relocs) = g.a.finish()?;
     Ok(FnCode {
         name: f.val.clone(),
         code,
         relocs,
+        data: g.data,
     })
 }
 
@@ -302,9 +368,49 @@ impl Gen {
             return i32::try_from(v).ok().map(Opd::Imm);
         }
         if n.kind == Kind::Var {
-            return self.find(&n.val).ok().map(Loc::opd);
+            return self.find(&n.val).ok().and_then(Loc::opd);
         }
         None
+    }
+
+    /// Loads the address of the array or text object named `name` into `dst`.
+    fn object_address(&mut self, name: &str, dst: Reg) -> Res {
+        match self.find(name)? {
+            Loc::Arr(disp) => self.a.lea_rbp(dst, disp),
+            Loc::Reg(r) => self.a.mov_rr(dst, r),
+            Loc::Mem(disp) => self.a.load(dst, disp),
+        }
+        Ok(())
+    }
+
+    fn bounds_trap(&mut self) -> Label {
+        match self.bounds_trap {
+            Some(l) => l,
+            None => {
+                let l = self.a.new_label();
+                self.bounds_trap = Some(l);
+                l
+            }
+        }
+    }
+
+    /// Address of the text object for `text` in rax, emitting it on first use.
+    fn text_literal(&mut self, text: &str) {
+        let offset = match self.texts.get(text) {
+            Some(&o) => o,
+            None => {
+                let o = self.data.len();
+                self.data
+                    .extend_from_slice(&(text.len() as u64).to_le_bytes());
+                self.data.extend_from_slice(text.as_bytes());
+                while !self.data.len().is_multiple_of(8) {
+                    self.data.push(0);
+                }
+                self.texts.insert(text.to_string(), o);
+                o
+            }
+        };
+        self.a.lea_data(Reg::Rax, offset);
     }
 
     /// Reserves the location of the next `let`; the name is bound separately,
@@ -361,6 +467,7 @@ impl Gen {
                 self.expr(value)?;
                 self.a.store(d, Reg::Rax);
             }
+            Loc::Arr(_) => return Err("internal error: assignment to an array".to_string()),
         }
         Ok(())
     }
@@ -393,12 +500,19 @@ impl Gen {
     fn stmt(&mut self, s: &Node) -> Res {
         match s.kind {
             Kind::Let | Kind::LetMut => {
-                let loc = self.new_loc();
-                self.store_value(loc, &s.kids[1])?;
+                let init = &s.kids[1];
+                let loc = if matches!(init.kind, Kind::ArrayLit | Kind::ArrayRepeat) {
+                    self.array_object(init)?
+                } else {
+                    let loc = self.new_loc();
+                    self.store_value(loc, init)?;
+                    loc
+                };
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.push((s.val.clone(), loc));
                 }
             }
+            Kind::AssignIndex => self.assign_index(s)?,
             Kind::Assign => {
                 let loc = self.find(&s.val)?;
                 if let Loc::Reg(r) = loc {
@@ -532,9 +646,23 @@ impl Gen {
                 Some(v) => self.a.mov_imm(Reg::Rax, v),
                 None => return Err(format!("internal error: bad literal `{}`", n.val)),
             },
-            Kind::Var => {
-                let loc = self.find(&n.val)?;
-                self.a.mov_opd(Reg::Rax, loc.opd());
+            Kind::Var => match self.find(&n.val)? {
+                Loc::Arr(disp) => self.a.lea_rbp(Reg::Rax, disp),
+                loc => {
+                    if let Some(o) = loc.opd() {
+                        self.a.mov_opd(Reg::Rax, o);
+                    }
+                }
+            },
+            Kind::Str => self.text_literal(&n.val),
+            Kind::Ref => self.object_address(&n.kids[0].val, Reg::Rax)?,
+            Kind::Index => {
+                self.expr(&n.kids[0])?;
+                self.object_address(&n.val, Reg::Rcx)?;
+                self.a.cmp_rax_len_rcx();
+                let trap = self.bounds_trap();
+                self.a.jcc(Cc::Ae, trap);
+                self.a.load_elem();
             }
             Kind::Unary => match const_int(n) {
                 Some(v) => self.a.mov_imm(Reg::Rax, v),
@@ -560,6 +688,15 @@ impl Gen {
     }
 
     fn call(&mut self, n: &Node) -> Res {
+        match n.val.as_str() {
+            "len" => {
+                self.expr(&n.kids[0])?;
+                self.a.load_len_rax();
+                return Ok(());
+            }
+            "byte_at" => return self.byte_at(&n.kids[0], &n.kids[1]),
+            _ => {}
+        }
         let k = n.kids.len();
         let bytes = (8 * k) as i32;
         match k {
@@ -584,14 +721,103 @@ impl Gen {
                 }
             }
         }
-        if n.val == "print" {
-            self.a.call_rt(Rt::Print);
-        } else {
-            self.a.call_func(&n.val);
+        match n.val.as_str() {
+            "print" => self.a.call_rt(Rt::Print),
+            "print_text" => self.a.call_rt(Rt::PrintText),
+            name => self.a.call_func(name),
         }
         if k > 0 {
             self.a.add_rsp(bytes);
         }
+        Ok(())
+    }
+
+    /// Reserves the frame slots of an array declared by a `let`, fills it, and
+    /// returns where it lives. The elements are stored in source order.
+    fn array_object(&mut self, init: &Node) -> Result<Loc, String> {
+        let len = array_len(init);
+        let base = slot_disp(self.next_slot + len);
+        self.next_slot += len + 1;
+        self.next_decl += 1;
+        self.a.store_imm(base, len as i32);
+        let elem = |i: usize| base + 8 + 8 * i as i32;
+        if init.kind == Kind::ArrayLit {
+            for (i, e) in init.kids.iter().enumerate() {
+                match self.operand(e) {
+                    Some(Opd::Imm(v)) => self.a.store_imm(elem(i), v),
+                    Some(Opd::Reg(r)) => self.a.store(elem(i), r),
+                    _ => {
+                        self.expr(e)?;
+                        self.a.store(elem(i), Reg::Rax);
+                    }
+                }
+            }
+        } else {
+            match self.operand(&init.kids[0]) {
+                Some(o) => self.a.mov_opd(Reg::Rax, o),
+                None => self.expr(&init.kids[0])?,
+            }
+            if len <= UNROLLED_FILL_MAX {
+                for i in 0..len {
+                    self.a.store(elem(i), Reg::Rax);
+                }
+            } else {
+                let top = self.a.new_label();
+                self.a.mov_imm(Reg::Rcx, len as i64);
+                self.a.lea_rbp(Reg::Rdx, elem(0));
+                self.a.bind(top);
+                self.a.store_rax_at_rdx();
+                self.a.alu_opd(Alu::Add, Reg::Rdx, Opd::Imm(8));
+                self.a.alu_opd(Alu::Sub, Reg::Rcx, Opd::Imm(1));
+                self.a.jcc(Cc::Ne, top);
+            }
+        }
+        Ok(Loc::Arr(base))
+    }
+
+    /// `name[index] = value;`: the index is evaluated first, then the value, then
+    /// the bounds check decides whether the store happens.
+    fn assign_index(&mut self, s: &Node) -> Res {
+        let (index, value) = (&s.kids[0], &s.kids[1]);
+        match self.operand(index) {
+            Some(o) => {
+                self.expr(value)?;
+                self.a.mov_opd(Reg::Rdx, o);
+            }
+            None => {
+                self.expr(index)?;
+                self.a.push_rax();
+                self.expr(value)?;
+                self.a.pop_rdx();
+            }
+        }
+        self.object_address(&s.val, Reg::Rcx)?;
+        self.a.cmp_rdx_len_rcx();
+        let trap = self.bounds_trap();
+        self.a.jcc(Cc::Ae, trap);
+        self.a.store_elem();
+        Ok(())
+    }
+
+    /// `byte_at(text, index)`: the byte as an `i64`, trapping when out of range.
+    fn byte_at(&mut self, text: &Node, index: &Node) -> Res {
+        match self.operand(index) {
+            Some(o) => {
+                self.expr(text)?;
+                self.a.mov_rr(Reg::Rcx, Reg::Rax);
+                self.a.mov_opd(Reg::Rax, o);
+            }
+            None => {
+                self.expr(text)?;
+                self.a.push_rax();
+                self.expr(index)?;
+                self.a.pop_rcx();
+            }
+        }
+        self.a.cmp_rax_len_rcx();
+        let trap = self.bounds_trap();
+        self.a.jcc(Cc::Ae, trap);
+        self.a.load_byte_elem();
         Ok(())
     }
 

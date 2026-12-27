@@ -12,6 +12,7 @@ pub enum Imp {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Rt {
     Print,
+    PrintText,
     Trap,
 }
 
@@ -20,6 +21,9 @@ pub enum Target {
     Func(String),
     Rt(Rt),
     Imp(Imp),
+    /// Offset into read-only data. Each function counts from its own start; the
+    /// linker moves it to the right place.
+    Data(usize),
 }
 
 /// A 32-bit field at `at` that the linker fills in (rel32 or RIP-relative disp32).
@@ -42,6 +46,10 @@ pub enum Cc {
     G = 0xF,
     S = 0x8,
     Ns = 0x9,
+    /// Unsigned below (carry set).
+    B = 0x2,
+    /// Unsigned above or equal.
+    Ae = 0x3,
 }
 
 impl Cc {
@@ -56,6 +64,8 @@ impl Cc {
             Cc::G => Cc::Le,
             Cc::S => Cc::Ns,
             Cc::Ns => Cc::S,
+            Cc::B => Cc::Ae,
+            Cc::Ae => Cc::B,
         }
     }
 }
@@ -340,6 +350,83 @@ impl Asm {
                 self.imm32(disp);
             }
         }
+    }
+
+    /// lea dst, [rbp+disp]
+    pub fn lea_rbp(&mut self, dst: Reg, disp: i32) {
+        self.rex_w(dst as u8, 0);
+        self.raw(&[0x8D]);
+        self.modrm_rbp(dst as u8, disp);
+    }
+
+    /// lea dst, [rip+disp32] to read-only data; the linker fills the displacement.
+    pub fn lea_data(&mut self, dst: Reg, offset: usize) {
+        self.rex_w(dst as u8, 0);
+        self.raw(&[0x8D, 0x05 | ((dst as u8 & 7) << 3)]);
+        self.relocs.push(Reloc {
+            at: self.code.len(),
+            target: Target::Data(offset),
+        });
+        self.imm32(0);
+    }
+
+    /// mov qword [rbp+disp], imm32 (sign-extended)
+    pub fn store_imm(&mut self, disp: i32, v: i32) {
+        self.rex_w(0, 0);
+        self.raw(&[0xC7]);
+        self.modrm_rbp(0, disp);
+        self.imm32(v);
+    }
+
+    /// mov [rdx], rax
+    pub fn store_rax_at_rdx(&mut self) {
+        self.raw(&[0x48, 0x89, 0x02]);
+    }
+
+    /// pop rcx
+    pub fn pop_rcx(&mut self) {
+        self.raw(&[0x59]);
+    }
+
+    /// pop rdx
+    pub fn pop_rdx(&mut self) {
+        self.raw(&[0x5A]);
+    }
+
+    /// mov rax, [rax]: the length word of an array or text object
+    pub fn load_len_rax(&mut self) {
+        self.raw(&[0x48, 0x8B, 0x00]);
+    }
+
+    /// cmp rax, [rcx]: index against the length word of the object in rcx
+    pub fn cmp_rax_len_rcx(&mut self) {
+        self.raw(&[0x48, 0x3B, 0x01]);
+    }
+
+    /// cmp rdx, [rcx]
+    pub fn cmp_rdx_len_rcx(&mut self) {
+        self.raw(&[0x48, 0x3B, 0x11]);
+    }
+
+    /// mov rax, [rcx+rax*8+8]: element rax of the array object in rcx
+    pub fn load_elem(&mut self) {
+        self.raw(&[0x48, 0x8B, 0x44, 0xC1, 0x08]);
+    }
+
+    /// mov [rcx+rdx*8+8], rax
+    pub fn store_elem(&mut self) {
+        self.raw(&[0x48, 0x89, 0x44, 0xD1, 0x08]);
+    }
+
+    /// movzx eax, byte [rcx+rax+8]: byte rax of the text object in rcx
+    pub fn load_byte_elem(&mut self) {
+        self.raw(&[0x0F, 0xB6, 0x44, 0x01, 0x08]);
+    }
+
+    /// test [rsp+disp32], eax: touches a stack page so Windows commits it in order
+    pub fn probe_rsp(&mut self, disp: i32) {
+        self.raw(&[0x85, 0x84, 0x24]);
+        self.imm32(disp);
     }
 
     /// mov dst, src

@@ -1,0 +1,55 @@
+// Sieve of Eratosthenes, bubble sort and text output.
+fn count_primes(limit: i64) -> i64 {
+    let mut composite = [false; 100];
+    let mut count = 0;
+    let mut n = 2;
+    while n < limit {
+        if !composite[n] {
+            count = count + 1;
+            let mut m = n * n;
+            while m < limit {
+                composite[m] = true;
+                m = m + n;
+            }
+        }
+        n = n + 1;
+    }
+    return count;
+}
+
+fn sort(a: &mut [i64]) {
+    let mut i = 0;
+    while i < len(a) {
+        let mut j = 0;
+        while j + 1 < len(a) - i {
+            if a[j] > a[j + 1] {
+                let t = a[j];
+                a[j] = a[j + 1];
+                a[j + 1] = t;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn show(a: &[i64]) uses io {
+    let mut i = 0;
+    while i < len(a) {
+        print(a[i]);
+        i = i + 1;
+    }
+}
+
+fn main() uses io {
+    print_text("primes below 100: ");
+    print(count_primes(100));
+    let mut xs = [5, 2, 9, -1, 7, 3];
+    sort(&mut xs);
+    print_text("sorted:\n");
+    show(&xs);
+    let word = "graft";
+    print_text(word);
+    print_text("\n");
+    print(len(word) * 100 + byte_at(word, 0));
+}
