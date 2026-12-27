@@ -5,9 +5,9 @@ pub mod interp;
 pub mod random_program;
 
 use graft::check;
-use graft::codegen;
 use graft::diag::Diagnostic;
 use graft::link;
+use graft::lower;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
 
@@ -51,9 +51,10 @@ pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     if !diags.is_empty() {
         return Err(diags);
     }
+    let sigs = check::signatures(&proj.items);
     let mut codes = Vec::new();
     for f in &proj.items {
-        codes.push(codegen::gen_fn(f).expect("codegen"));
+        codes.extend(lower::compile_item(f, &sigs).expect("codegen"));
     }
     Ok(link::link(&codes).expect("link"))
 }

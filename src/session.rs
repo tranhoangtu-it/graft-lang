@@ -8,10 +8,11 @@ use std::path::Path;
 
 use crate::ast::{self, Kind, Node};
 use crate::check::{self, Signatures};
-use crate::codegen::{self, FnCode};
+use crate::codegen::FnCode;
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::{to_hex, Hasher};
 use crate::link;
+use crate::lower;
 use crate::parser::parse_file;
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
@@ -306,6 +307,10 @@ struct Touched {
     names: BTreeSet<String>,
     /// Positions shifted, or some name now means something else.
     moved: bool,
+    /// A struct was edited, added or removed. Structs reach other functions
+    /// through types and layouts, not only through names, so everything is
+    /// checked and compiled again.
+    structs: bool,
 }
 
 /// One function as `Session::outline` lists it.
@@ -522,7 +527,12 @@ impl Session {
                 return Err(format!("op {n} ({} at `{}`): {e}", op.op, op.at));
             }
         }
-        let rechecked = if touched.moved {
+        let rechecked = if touched.structs {
+            for slot in &mut self.slots {
+                slot.code = None;
+            }
+            self.recheck_all()
+        } else if touched.moved {
             self.recheck_moved(&touched)
         } else {
             self.recheck_in_place(touched)
@@ -583,6 +593,11 @@ impl Session {
         }
         work.sort_unstable();
         work.dedup();
+        // Code depends on the signatures of what it calls (struct arguments and
+        // results are spread over scalars), so what was checked again is rebuilt.
+        for &i in &work {
+            self.slots[i].code = None;
+        }
         self.recheck(&work);
         work.len()
     }
@@ -606,6 +621,7 @@ impl Session {
                     return Err("internal: edited a function that was not indexed".to_string());
                 };
                 let new = &self.project.items[i];
+                touched.structs |= old.kind == Kind::Struct || new.kind == Kind::Struct;
                 if old.val != new.val {
                     self.names.rename(&old.val, &new.val, i);
                     touched.names.insert(old.val.clone());
@@ -632,6 +648,7 @@ impl Session {
                 self.next_id += 1;
                 self.slots.insert(i, Slot::new(file, id));
                 let name = self.project.items[i].val.clone();
+                touched.structs |= self.project.items[i].kind == Kind::Struct;
                 let at_end = i + 1 == self.project.items.len();
                 let appended =
                     at_end && !check::is_builtin(&name) && self.names.first(&name).is_none();
@@ -647,6 +664,7 @@ impl Session {
             }
             Change::Removed(i) => {
                 let node = before.ok_or("internal: removed a function that was not indexed")?;
+                touched.structs |= node.kind == Kind::Struct;
                 let was_last = i == self.project.items.len();
                 self.names.remove_function(&node.val, i, was_last);
                 touched.names.insert(node.val.clone());
@@ -732,13 +750,14 @@ impl Session {
             return Err(BuildError::Diagnostics(vec![d]));
         }
         let missing: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| self.slots[i].code.is_none())
+            .filter(|&i| self.project.items[i].kind == Kind::Fn && self.slots[i].code.is_none())
             .collect();
         let items = &self.project.items;
-        let generated = map_work(&missing, |&i| codegen::gen_fn(&items[i]));
+        let sigs = &self.sigs;
+        let generated = map_work(&missing, |&i| lower::compile_item(&items[i], sigs));
         for (&i, code) in missing.iter().zip(generated) {
             let code = code.map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
-            self.slots[i].code = Some(code);
+            self.slots[i].code = code;
         }
         let codes: Vec<&FnCode> = self.slots.iter().filter_map(|s| s.code.as_ref()).collect();
         let exe =

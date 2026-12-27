@@ -253,3 +253,147 @@ fn changing_a_struct_changes_its_signature_hash() {
     assert_ne!(base, hash("struct Pt { y: i64, x: i64 }"));
     assert_ne!(base, hash("fn Pt(x: i64, y: i64) {}"));
 }
+
+fn expect_output(src: &str, want: &str) {
+    let (out, code) = common::run(src);
+    assert_eq!(code, 0, "exit code\n{src}");
+    assert_eq!(out, want, "output\n{src}");
+}
+
+#[test]
+fn structs_nest_copy_and_pass_by_value() {
+    let src = "struct Pt { x: i64, y: i64 }\n\
+        struct Seg { a: Pt, b: Pt, on: bool }\n\
+        fn mk(x: i64, y: i64) -> Pt { return Pt { x: x, y: y }; }\n\
+        fn swap(p: Pt) -> Pt { return Pt { x: p.y, y: p.x }; }\n\
+        fn len2(p: Pt) -> i64 { return p.x * p.x + p.y * p.y; }\n\
+        fn span(s: Seg) -> i64 {\n\
+            if s.on { return len2(s.b) - len2(s.a); }\n\
+            return 0;\n\
+        }\n\
+        fn flip(s: Seg) -> Seg {\n\
+            let mut t = s;\n\
+            t.on = !s.on;\n\
+            t.a = s.b;\n\
+            t.b = s.a;\n\
+            return t;\n\
+        }\n\
+        fn main() uses io {\n\
+            let mut p = mk(3, 4);\n\
+            print(p.x);\n\
+            print(p.y);\n\
+            p = Pt { x: p.y, y: p.x };\n\
+            print(p.x);\n\
+            print(p.y);\n\
+            let q = swap(p);\n\
+            print(q.x * 10 + q.y);\n\
+            let mut s = Seg { a: p, b: Pt { x: 1, y: 2 }, on: true };\n\
+            print(span(s));\n\
+            s = flip(s);\n\
+            print(s.a.x);\n\
+            print(s.b.x);\n\
+            print(span(s));\n\
+            if s.on { print(1); } else { print(0); }\n\
+            s.b = mk(7, 8);\n\
+            print(s.b.y);\n\
+            p.x = len2(s.b);\n\
+            print(p.x);\n\
+        }\n";
+    expect_output(src, "3\n4\n4\n3\n34\n-20\n1\n4\n0\n0\n8\n113\n");
+}
+
+#[test]
+fn struct_fields_and_arguments_are_evaluated_in_written_order() {
+    let src = "struct Pt { x: i64, y: i64 }\n\
+        struct Seg { a: Pt, b: Pt, on: bool }\n\
+        fn tick(n: i64) -> i64 uses io { print(n); return n; }\n\
+        fn len2(p: Pt) -> i64 { return p.x * p.x + p.y * p.y; }\n\
+        fn main() uses io {\n\
+            let t = Pt { x: tick(1), y: tick(2) };\n\
+            let u = Seg { a: Pt { x: tick(3), y: tick(4) }, b: Pt { x: tick(5), y: tick(6) }, on: tick(7) > 0 };\n\
+            let n = len2(Pt { x: tick(8), y: tick(9) });\n\
+            print(100 + t.x + u.b.y + n);\n\
+        }\n";
+    expect_output(src, "1\n2\n3\n4\n5\n6\n7\n8\n9\n252\n");
+}
+
+#[test]
+fn text_and_bool_fields_travel_through_results_and_parameters() {
+    let src = "struct Tag { name: text, on: bool, id: i64 }\n\
+        fn tag(id: i64) -> Tag { return Tag { name: \"tag\", on: id > 1, id: id }; }\n\
+        fn show(t: Tag) uses io {\n\
+            print_text(t.name);\n\
+            if t.on { print(t.id); } else { print(0 - t.id); }\n\
+        }\n\
+        fn main() uses io {\n\
+            let a = tag(5);\n\
+            let b = tag(1);\n\
+            show(a);\n\
+            show(b);\n\
+            print(len(a.name));\n\
+            print(byte_at(b.name, 1));\n\
+        }\n";
+    expect_output(src, "tag5\ntag-1\n3\n97\n");
+}
+
+#[test]
+fn assigning_a_struct_that_reads_itself_is_exact() {
+    let src = "struct Pt { x: i64, y: i64 }\n\
+        struct Seg { a: Pt, b: Pt }\n\
+        fn main() uses io {\n\
+            let mut p = Pt { x: 1, y: 2 };\n\
+            p = Pt { x: p.y, y: p.x };\n\
+            print(p.x);\n\
+            print(p.y);\n\
+            let p = Pt { x: p.y + 10, y: p.x + 20 };\n\
+            print(p.x);\n\
+            print(p.y);\n\
+            let mut s = Seg { a: Pt { x: 1, y: 2 }, b: Pt { x: 3, y: 4 } };\n\
+            s = Seg { a: s.b, b: s.a };\n\
+            print(s.a.x);\n\
+            print(s.b.y);\n\
+            s.a = s.b;\n\
+            print(s.a.y);\n\
+            s.b = Pt { x: s.a.y, y: s.a.x };\n\
+            print(s.b.x);\n\
+            print(s.b.y);\n\
+            if true {\n\
+                let p = Pt { x: 100, y: 200 };\n\
+                print(p.x);\n\
+            }\n\
+            print(p.x);\n\
+        }\n";
+    expect_output(src, "2\n1\n11\n22\n3\n2\n2\n2\n1\n100\n11\n");
+}
+
+#[test]
+fn struct_results_work_in_loops_and_recursion() {
+    let src = "struct Pair { a: i64, b: i64 }\n\
+        fn step(p: Pair) -> Pair { return Pair { a: p.b, b: p.a + p.b }; }\n\
+        fn fib(n: i64) -> i64 {\n\
+            let mut p = Pair { a: 0, b: 1 };\n\
+            let mut i = 0;\n\
+            while i < n { p = step(p); i = i + 1; }\n\
+            return p.a;\n\
+        }\n\
+        fn twice(p: Pair) -> Pair {\n\
+            let q = step(p);\n\
+            return step(q);\n\
+        }\n\
+        fn rec(n: i64) -> Pair {\n\
+            if n == 0 { return Pair { a: 0, b: 1 }; }\n\
+            let p = rec(n - 1);\n\
+            return step(p);\n\
+        }\n\
+        fn main() uses io {\n\
+            print(fib(10));\n\
+            print(fib(50));\n\
+            let t = twice(Pair { a: 0, b: 1 });\n\
+            print(t.a);\n\
+            print(t.b);\n\
+            let r = rec(10);\n\
+            print(r.a);\n\
+            step(r);\n\
+        }\n";
+    expect_output(src, "55\n12586269025\n1\n2\n55\n");
+}

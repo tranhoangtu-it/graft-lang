@@ -9,7 +9,7 @@ use std::time::Instant;
 use graft::diag::{report_human, report_json, Diagnostic};
 use graft::hash::to_hex;
 use graft::json::escape;
-use graft::{ast, bench_gen, check, codegen, link, parser, patch, printer, project, serve};
+use graft::{ast, bench_gen, check, link, lower, parser, patch, printer, project, serve};
 
 const USAGE: &str = "\
 graft - an AI-first systems language, milestone 1
@@ -183,10 +183,12 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     }
     let t_check = t0.elapsed();
+    let sigs = check::signatures(&proj.items);
     let mut codes = Vec::with_capacity(proj.items.len());
     for f in &proj.items {
-        match codegen::gen_fn(f) {
-            Ok(c) => codes.push(c),
+        match lower::compile_item(f, &sigs) {
+            Ok(Some(c)) => codes.push(c),
+            Ok(None) => {}
             Err(e) => return fail(&format!("codegen failed: {e}")),
         }
     }

@@ -17,6 +17,7 @@ pub mod ide;
 pub mod json;
 pub mod lexer;
 pub mod link;
+pub mod lower;
 pub mod par;
 pub mod parser;
 pub mod patch;
