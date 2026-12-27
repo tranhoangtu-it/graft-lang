@@ -6,7 +6,7 @@ Status: in progress (branch `worktree-text-arrays-oracle`). Order follows depend
 | # | Phase | Verifiable by | Status |
 |---|-------|---------------|--------|
 | 1 | Structs (2b): by-value structs lowered to scalars | differential vs interpreter, e2e, serve property run, real IDE | done (6,000 differential programs, 21/22 mutants caught + 1 equivalent, real IDE run) |
-| 2 | Incremental link + on-disk cache | `serve_bench` numbers, byte-identical exe vs full link | todo |
+| 2 | Linker speed (stateless rewrite); stateful incremental link + disk cache evaluated and declined | `serve_bench` numbers, SHA-256 identical exes | done: link 9.6 -> 3.0 ms at 50k fns, build after edit 13.8 -> 6.5 ms |
 | 3 | Linux ELF backend | run the produced ELF in WSL Ubuntu (available), same differential programs | todo |
 | 4 | Heap + dynamic text/vectors | needs an ownership design decision first | design only |
 | 5 | Release tier | needs a dependency decision (LLVM/Cranelift vs own optimizer) | decision |

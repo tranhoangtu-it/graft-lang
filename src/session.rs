@@ -339,6 +339,8 @@ pub struct Session {
     sigs: Signatures,
     /// Positions of the slots that have errors.
     bad: BTreeSet<usize>,
+    /// The last image written by `build`, kept so the next link reuses its memory.
+    image: Vec<u8>,
 }
 
 impl Session {
@@ -398,6 +400,7 @@ impl Session {
             next_id,
             sigs: check::signatures(&[]),
             bad: BTreeSet::new(),
+            image: Vec::new(),
         };
         session.recheck_all();
         Ok(session)
@@ -763,12 +766,12 @@ impl Session {
             self.slots[i].code = code;
         }
         let codes: Vec<&FnCode> = self.slots.iter().filter_map(|s| s.code.as_ref()).collect();
-        let exe =
-            link::link(&codes).map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
-        fs::write(out, &exe)
+        link::link_into(&codes, &mut self.image)
+            .map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
+        fs::write(out, &self.image)
             .map_err(|e| BuildError::Failed(format!("cannot write `{}`: {e}", out.display())))?;
         Ok(BuildReport {
-            bytes: exe.len(),
+            bytes: self.image.len(),
             regenerated: missing.len(),
         })
     }

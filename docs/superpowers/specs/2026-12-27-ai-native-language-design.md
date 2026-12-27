@@ -111,10 +111,14 @@ Vòng sửa–kiểm tra (`cargo run --release --example serve_bench -- <số h�
 | `serve`: xóa hàm vừa thêm ở cuối | 29 µs (≈400×) | 0,20 ms (≈670×) |
 | `serve`: xóa một hàm giữa dự án, người gọi nó báo lỗi | 0,34 ms (≈36×; trước đây 2,0 ms) | 9,5 ms (≈14×; trước đây 60 ms) |
 | `serve`: đặt hàm đó lại, người gọi hết lỗi | 61 µs (≈200×) | 0,68 ms (≈200×) |
-| `serve`: build sau sửa một hàm, ra file `.exe` mới | 0,66 ms (23× so với `graft build` 15,3 ms) | 12,6 ms (22× so với 276 ms) |
-| `serve`: build đè lên `.exe` cũ | 8,5 ms | 12,8 ms |
+| `serve`: build sau sửa một hàm, ra file `.exe` mới | 0,48 ms (38× so với `graft build` 18,3 ms) | 6,5 ms (50× so với 325 ms) |
+| `serve`: build đè lên `.exe` cũ | 8,7 ms | 6,1 ms |
 
-Build đè lên `.exe` đã có chậm hơn nhiều ở 2.000 hàm là chi phí của Windows khi cắt ngắn một file thực thi đã tồn tại (đổi tên đè cũng chậm như vậy), không phải của compiler.
+Build đè lên `.exe` đã có chậm hơn nhiều ở 2.000 hàm là chi phí của Windows (Defender quét file thực thi vừa được chạy), không phải của compiler: ghi đè một `.exe` chưa từng chạy chỉ tốn 0,28 ms, bằng ghi file mới.
+
+**Bộ liên kết (mốc 2b, sau struct).** `link.rs` trước đây tốn 9,6 ms ở 50.000 hàm (8,2 MB mã): `Vec` không dự trữ dung lượng nên cấp phát lại nhiều lần, mỗi tham chiếu hàm nhân bản một `String`, và cả `.text` bị chép thêm một lần vào ảnh. Giờ bố cục được tính trước, mã ghi thẳng vào ảnh (một lần cấp phát, `Session` giữ lại bộ đệm cho lần nối sau) và mọi độ dời được vá tại chỗ; bảng tên hàm dùng băm FNV-1a. Kết quả: `link()` 3,0 ms ở 50.000 hàm (0,06 ms ở 2.000); build sau một lần sửa 13,8 → 6,5 ms. Đầu ra giống từng byte (SHA-256 của 6 exe trước và sau, gồm dự án 3.000 hàm và chương trình có `text`); 5 đột biến của bộ nối đều bị test bắt (`tests/link.rs`, e2e).
+
+**Đã cân nhắc và không làm.** Link tăng dần có trạng thái (giữ ảnh cũ, dịch phần đuôi, vá độ dời các lời gọi vắt qua hàm đổi) chỉ còn lợi vài ms và chỉ ở quy mô trên chục nghìn hàm, vì ghi file (1,3 ms) và gom mã đã chiếm phần còn lại; không đáng độ phức tạp, và dễ làm hỏng tính chất "giống từng byte với link từ đầu". Cache đĩa của mã máy cũng không làm: vòng sửa–build nằm trong `serve`/IDE vốn đã giữ mã trong bộ nhớ, và `graft serve` mở dự án 50.000 hàm mất 135 ms trong đó sinh mã chỉ 27–35 ms (chạy song song). Cả hai nên làm lại nếu có dự án thật cho thấy điểm nghẽn.
 
 Độ tin cậy: kiểm thử thuộc tính của `serve` (`tests/serve.rs`) áp dụng chuỗi patch ngẫu nhiên (thêm/xóa/thay hàm, đổi chữ ký, hash cũ, nhiều op một patch, áp dụng chính `fix` của chẩn đoán) và sau mỗi bước so sánh chẩn đoán tăng dần với `check_project` chạy lại từ file canonical đã lưu; so luôn từng byte của `.exe` build tăng dần với build từ đầu. Lần chạy 1.500 seed (sau khi thêm chỉ mục người gọi và địa chỉ hàm theo vị trí): 38.311 patch áp dụng, 4.925 bị từ chối (phải hoàn tác sạch), 21.776 trạng thái có lỗi, 3.778 lần so build, không lệch lần nào. Chèn cố ý 6 lỗi vào logic tăng dần (đợt trước) và 10 lỗi vào chỉ mục người gọi, địa chỉ `#N`, `outline` và máy chủ IDE: tất cả đều bị test bắt.
 
@@ -194,6 +198,6 @@ lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩ
 - Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
 - Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.
 - `graft ide` là cửa sổ làm việc, không phải trình soạn thảo đầy đủ: mỗi lần chỉ sửa một hàm, một cửa sổ cho một phiên (hai tab cùng sửa một dự án sẽ gặp hash cũ và tự đọc lại), chưa có tìm kiếm toàn dự án, chưa có đổi tên có cập nhật người gọi, chưa có debugger.
-- `build` của `serve` vẫn nối (link) lại toàn bộ mã mỗi lần, O(tổng kích thước mã); cần link tăng dần nếu muốn dưới 1 ms ở 50.000 hàm.
+- `build` của `serve` vẫn nối lại toàn bộ mã mỗi lần, O(tổng kích thước mã), nhưng đã rẻ (3 ms ở 50.000 hàm, xem phần số đo); link tăng dần có trạng thái và cache đĩa đã được cân nhắc và để lại.
 - Gọi hàm còn chậm hơn gcc 3,3×: chưa có inlining, chưa truyền đối số bằng thanh ghi.
 - `serve` mới chạy trên Windows x86-64 như phần còn lại; chưa có ELF/Linux.

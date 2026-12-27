@@ -5,6 +5,7 @@
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::asm::{Asm, Cc, Imp, Reloc, Rt, Target};
 use crate::codegen::FnCode;
@@ -137,31 +138,63 @@ fn runtime_print_text() -> Asm {
     a
 }
 
-/// Appends `code` at a 16-byte boundary and returns its offset. Relocations are
-/// rebased; data references are moved by `data_base`, where the function's own
-/// data starts in `.rdata`.
-fn place(
-    text: &mut Vec<u8>,
-    relocs: &mut Vec<Reloc>,
-    code: &[u8],
-    rs: &[Reloc],
-    data_base: usize,
-) -> usize {
-    while !text.len().is_multiple_of(16) {
-        text.push(0xCC);
+/// FNV-1a: function names are short and come from the user's own sources, so a
+/// fast hash beats a collision-resistant one for the name table.
+#[derive(Default)]
+struct NameHasher(u64);
+
+impl Hasher for NameHasher {
+    fn finish(&self) -> u64 {
+        self.0
     }
-    let base = text.len();
-    text.extend_from_slice(code);
-    relocs.extend(rs.iter().map(|r| Reloc {
-        at: r.at + base,
-        target: match &r.target {
-            Target::Data(offset) => Target::Data(offset + data_base),
-            other => other.clone(),
-        },
-    }));
-    base
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = h;
+    }
 }
 
+/// One piece of code in `.text`: the runtime stubs and the user functions.
+struct Unit<'a> {
+    code: &'a [u8],
+    relocs: &'a [Reloc],
+    /// Where the code starts in `.text`.
+    offset: usize,
+    /// Where this unit's own read-only data starts in `.rdata`.
+    data_base: usize,
+}
+
+/// Where everything goes, worked out before any byte is written so the image
+/// can be allocated once and filled in place.
+#[derive(Default)]
+struct Layout<'a> {
+    units: Vec<Unit<'a>>,
+    text_len: usize,
+    rdata_len: usize,
+}
+
+impl<'a> Layout<'a> {
+    /// Places `code` at the next 16-byte boundary; returns its offset in `.text`.
+    fn add(&mut self, code: &'a [u8], relocs: &'a [Reloc], data_len: usize) -> usize {
+        let offset = align(self.text_len, 16);
+        self.units.push(Unit {
+            code,
+            relocs,
+            offset,
+            data_base: self.rdata_len,
+        });
+        self.text_len = offset + code.len();
+        self.rdata_len += data_len;
+        offset
+    }
+}
 fn build_idata(rva: usize) -> Vec<u8> {
     let mut names: Vec<u8> = Vec::new();
     let mut name_offs = Vec::new();
@@ -195,84 +228,40 @@ fn build_idata(rva: usize) -> Vec<u8> {
     w
 }
 
-/// Links runtime and user functions into a complete `.exe` image.
-pub fn link<F: Borrow<FnCode>>(fns: &[F]) -> Result<Vec<u8>, String> {
-    let (entry_code, entry_relocs) = runtime_entry().finish()?;
-    let (print_code, print_relocs) = runtime_print().finish()?;
-    let (print_text_code, print_text_relocs) = runtime_print_text().finish()?;
-    let (trap_code, trap_relocs) = runtime_trap().finish()?;
+/// Offsets, sizes and addresses the PE headers describe.
+struct Sizes {
+    text_len: usize,
+    text_raw: usize,
+    rdata_len: usize,
+    rdata_raw: usize,
+    idata_len: usize,
+    idata_raw: usize,
+    rdata_rva: usize,
+    idata_rva: usize,
+    size_of_image: usize,
+}
 
-    let mut text: Vec<u8> = Vec::new();
-    let mut relocs: Vec<Reloc> = Vec::new();
-    place(&mut text, &mut relocs, &entry_code, &entry_relocs, 0); // offset 0 = entry point
-    let print_off = place(&mut text, &mut relocs, &print_code, &print_relocs, 0);
-    let print_text_off = place(
-        &mut text,
-        &mut relocs,
-        &print_text_code,
-        &print_text_relocs,
-        0,
-    );
-    let trap_off = place(&mut text, &mut relocs, &trap_code, &trap_relocs, 0);
-    let mut func_off: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
-    let mut rdata: Vec<u8> = Vec::new();
-    for f in fns {
-        let f: &FnCode = f.borrow();
-        let data_base = rdata.len();
-        rdata.extend_from_slice(&f.data);
-        let off = place(&mut text, &mut relocs, &f.code, &f.relocs, data_base);
-        func_off.insert(f.name.as_str(), off);
-    }
-    if rdata.is_empty() {
-        rdata.extend_from_slice(&[0; 8]); // a section cannot be empty
-    }
+/// File offset of `.text`; the headers fill the first `FILE_ALIGN` bytes.
+const TEXT_FO: usize = 0x200;
 
-    let mut import_calls: Vec<(usize, Imp)> = Vec::new();
-    let mut data_refs: Vec<(usize, usize)> = Vec::new();
-    for r in &relocs {
-        let dest = match &r.target {
-            Target::Imp(i) => {
-                import_calls.push((r.at, *i));
-                continue;
-            }
-            Target::Data(offset) => {
-                data_refs.push((r.at, *offset));
-                continue;
-            }
-            Target::Func(n) => *func_off
-                .get(n.as_str())
-                .ok_or_else(|| format!("undefined function `{n}`"))?,
-            Target::Rt(Rt::Print) => print_off,
-            Target::Rt(Rt::PrintText) => print_text_off,
-            Target::Rt(Rt::Trap) => trap_off,
-        };
-        let rel = (dest as i64 - (r.at as i64 + 4)) as i32;
-        text[r.at..r.at + 4].copy_from_slice(&rel.to_le_bytes());
-    }
-
-    let rdata_rva = align(TEXT_RVA + text.len(), SECTION_ALIGN);
-    for (at, offset) in data_refs {
-        let disp = ((rdata_rva + offset) as i64 - (TEXT_RVA as i64 + at as i64 + 4)) as i32;
-        text[at..at + 4].copy_from_slice(&disp.to_le_bytes());
-    }
-    let idata_rva = align(rdata_rva + rdata.len(), SECTION_ALIGN);
-    for (at, imp) in import_calls {
-        let iat_rva = idata_rva + IAT_OFF + 8 * import_index(imp);
-        let disp = (iat_rva as i64 - (TEXT_RVA as i64 + at as i64 + 4)) as i32;
-        text[at..at + 4].copy_from_slice(&disp.to_le_bytes());
-    }
-    let idata = build_idata(idata_rva);
-
-    let text_raw = align(text.len(), FILE_ALIGN);
-    let rdata_raw = align(rdata.len(), FILE_ALIGN);
-    let idata_raw = align(idata.len(), FILE_ALIGN);
-    let text_fo = 0x200usize;
+/// The DOS, COFF and optional headers and the three section headers, padded
+/// to `TEXT_FO`.
+fn headers(s: &Sizes) -> Vec<u8> {
+    let Sizes {
+        text_len,
+        text_raw,
+        rdata_len,
+        rdata_raw,
+        idata_len,
+        idata_raw,
+        rdata_rva,
+        idata_rva,
+        size_of_image,
+    } = *s;
+    let text_fo = TEXT_FO;
     let rdata_fo = text_fo + text_raw;
     let idata_fo = rdata_fo + rdata_raw;
-    let size_of_image = idata_rva + align(idata.len(), SECTION_ALIGN);
-
-    let mut out: Vec<u8> = Vec::with_capacity(idata_fo + idata_raw);
-    // DOS header: only "MZ" and the offset of the PE header matter.
+    let mut out: Vec<u8> = Vec::with_capacity(text_fo); // DOS header: only "MZ" and the offset of the PE header matter.
     out.extend_from_slice(b"MZ");
     out.resize(0x3C, 0);
     put32(&mut out, 0x40);
@@ -341,7 +330,7 @@ pub fn link<F: Borrow<FnCode>>(fns: &[F]) -> Result<Vec<u8>, String> {
     section(
         &mut out,
         b".text\0\0\0",
-        text.len(),
+        text_len,
         TEXT_RVA,
         text_raw,
         text_fo,
@@ -350,7 +339,7 @@ pub fn link<F: Borrow<FnCode>>(fns: &[F]) -> Result<Vec<u8>, String> {
     section(
         &mut out,
         b".rdata\0\0",
-        rdata.len(),
+        rdata_len,
         rdata_rva,
         rdata_raw,
         rdata_fo,
@@ -359,18 +348,113 @@ pub fn link<F: Borrow<FnCode>>(fns: &[F]) -> Result<Vec<u8>, String> {
     section(
         &mut out,
         b".idata\0\0",
-        idata.len(),
+        idata_len,
         idata_rva,
         idata_raw,
         idata_fo,
         0xC000_0040,
     );
     out.resize(text_fo, 0);
-    out.extend_from_slice(&text);
+    out
+}
+
+/// Links runtime and user functions into a complete `.exe` image.
+pub fn link<F: Borrow<FnCode>>(fns: &[F]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    link_into(fns, &mut out)?;
+    Ok(out)
+}
+
+/// Like [`link`], but writes the image into `out` (cleared first), so a caller
+/// that links again and again keeps the buffer and its pages instead of
+/// asking the system for fresh ones each time.
+pub fn link_into<F: Borrow<FnCode>>(fns: &[F], out: &mut Vec<u8>) -> Result<(), String> {
+    let (entry_code, entry_relocs) = runtime_entry().finish()?;
+    let (print_code, print_relocs) = runtime_print().finish()?;
+    let (print_text_code, print_text_relocs) = runtime_print_text().finish()?;
+    let (trap_code, trap_relocs) = runtime_trap().finish()?;
+
+    let mut layout = Layout {
+        units: Vec::with_capacity(fns.len() + 4),
+        ..Layout::default()
+    };
+    layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
+    let print_off = layout.add(&print_code, &print_relocs, 0);
+    let print_text_off = layout.add(&print_text_code, &print_text_relocs, 0);
+    let trap_off = layout.add(&trap_code, &trap_relocs, 0);
+    let mut func_off: HashMap<&str, usize, BuildHasherDefault<NameHasher>> =
+        HashMap::with_capacity_and_hasher(fns.len(), BuildHasherDefault::default());
+    for f in fns {
+        let f: &FnCode = f.borrow();
+        let off = layout.add(&f.code, &f.relocs, f.data.len());
+        func_off.insert(f.name.as_str(), off);
+    }
+
+    let text_len = layout.text_len;
+    let rdata_len = if layout.rdata_len == 0 {
+        8
+    } else {
+        layout.rdata_len
+    }; // a section cannot be empty
+    let rdata_rva = align(TEXT_RVA + text_len, SECTION_ALIGN);
+    let idata_rva = align(rdata_rva + rdata_len, SECTION_ALIGN);
+    let idata = build_idata(idata_rva);
+    let sizes = Sizes {
+        text_len,
+        text_raw: align(text_len, FILE_ALIGN),
+        rdata_len,
+        rdata_raw: align(rdata_len, FILE_ALIGN),
+        idata_len: idata.len(),
+        idata_raw: align(idata.len(), FILE_ALIGN),
+        rdata_rva,
+        idata_rva,
+        size_of_image: idata_rva + align(idata.len(), SECTION_ALIGN),
+    };
+    let rdata_fo = TEXT_FO + sizes.text_raw;
+    let idata_fo = rdata_fo + sizes.rdata_raw;
+
+    // One allocation: headers, then `.text` written where it will stay, with
+    // every displacement patched in place.
+    out.clear();
+    out.reserve(idata_fo + sizes.idata_raw);
+    out.extend_from_slice(&headers(&sizes));
+    for u in &layout.units {
+        out.resize(TEXT_FO + u.offset, 0xCC);
+        out.extend_from_slice(u.code);
+    }
+    for u in &layout.units {
+        for r in u.relocs {
+            let at = u.offset + r.at; // in `.text`
+            let disp = match &r.target {
+                Target::Imp(i) => {
+                    let iat_rva = idata_rva + IAT_OFF + 8 * import_index(*i);
+                    iat_rva as i64 - (TEXT_RVA as i64 + at as i64 + 4)
+                }
+                Target::Data(offset) => {
+                    (rdata_rva + u.data_base + offset) as i64 - (TEXT_RVA as i64 + at as i64 + 4)
+                }
+                Target::Func(n) => {
+                    let dest = *func_off
+                        .get(n.as_str())
+                        .ok_or_else(|| format!("undefined function `{n}`"))?;
+                    dest as i64 - (at as i64 + 4)
+                }
+                Target::Rt(Rt::Print) => print_off as i64 - (at as i64 + 4),
+                Target::Rt(Rt::PrintText) => print_text_off as i64 - (at as i64 + 4),
+                Target::Rt(Rt::Trap) => trap_off as i64 - (at as i64 + 4),
+            };
+            let at = TEXT_FO + at;
+            out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+        }
+    }
     out.resize(rdata_fo, 0);
-    out.extend_from_slice(&rdata);
+    for f in fns {
+        let f: &FnCode = f.borrow();
+        out.extend_from_slice(&f.data);
+    }
+    out.resize(rdata_fo + rdata_len, 0); // the empty-section filler, when there was no data
     out.resize(idata_fo, 0);
     out.extend_from_slice(&idata);
-    out.resize(idata_fo + idata_raw, 0);
-    Ok(out)
+    out.resize(idata_fo + sizes.idata_raw, 0);
+    Ok(())
 }
