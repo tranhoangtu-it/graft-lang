@@ -7,11 +7,11 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use common::random_program::{program, Rng};
-use graft::check::{check_main, check_project};
-use graft::codegen::gen_fn;
+use graft::check::{check_main, check_project, signatures};
 use graft::diag::Diagnostic;
 use graft::json::{self, Json};
 use graft::link::link;
+use graft::lower::compile_item;
 use graft::parser::parse_file;
 use graft::patch::PatchOp;
 use graft::printer;
@@ -448,10 +448,11 @@ fn incremental_results_equal_checking_the_saved_files_from_scratch() {
                 if check_main(&project).is_some() {
                     continue;
                 }
+                let sigs = signatures(&project.items);
                 let codes: Vec<_> = project
                     .items
                     .iter()
-                    .map(|f| gen_fn(f).expect("codegen"))
+                    .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
                     .collect();
                 let expected = link(&codes).expect("link");
                 s.build(&out)
@@ -791,4 +792,80 @@ fn run_builds_runs_and_keeps_a_runaway_program_in_check() {
     ]);
     assert_eq!(chatty[1].get("truncated"), Some(&Json::Bool(true)));
     assert!(text(&chatty[1], "stdout").len() <= 64 * 1024);
+}
+
+fn run_exe(path: &std::path::Path) -> String {
+    let out = std::process::Command::new(path).output().expect("run exe");
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+fn exe_from_scratch(session: &Session) -> Vec<u8> {
+    let project = reload(&session.canonical_files());
+    let sigs = signatures(&project.items);
+    let codes: Vec<_> = project
+        .items
+        .iter()
+        .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
+        .collect();
+    link(&codes).expect("link")
+}
+
+#[cfg(windows)]
+#[test]
+fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
+    let source = "struct Pt {\n    x: i64,\n    y: i64,\n}\n\n\
+        fn mk(a: i64, b: i64) -> Pt {\n    return Pt { x: a, y: b };\n}\n\n\
+        fn first(p: Pt) -> i64 {\n    return p.x;\n}\n\n\
+        fn main() uses io {\n    let p = mk(1, 2);\n    print(first(p));\n    print(p.y);\n}\n";
+    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    assert!(s.diagnostics().is_empty());
+    let out = temp_dir("struct-layout").join("p.exe");
+
+    s.build(&out).map_err(|_| "build refused").expect("builds");
+    assert_eq!(run_exe(&out), "1\n2\n");
+    assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
+    let again = s.build(&out).map_err(|_| "build refused").expect("builds");
+    assert_eq!(again.regenerated, 0, "nothing changed, nothing is compiled");
+
+    // Reorder the fields: `first` keeps its text but now reads `p.x` from a
+    // different position, so its cached code must not survive.
+    let hash = |s: &Session, name: &str| s.tree(name).expect("item")[0].hash.clone();
+    let ops = [
+        op(
+            "replace",
+            "Pt",
+            Some(&hash(&s, "Pt")),
+            None,
+            Some("struct Pt {\n    y: i64,\n    x: i64,\n}\n"),
+        ),
+        op(
+            "replace",
+            "mk",
+            Some(&hash(&s, "mk")),
+            None,
+            Some("fn mk(a: i64, b: i64) -> Pt {\n    return Pt { y: b, x: a };\n}\n"),
+        ),
+    ];
+    s.patch(&ops).expect("patch applies");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let rebuilt = s.build(&out).map_err(|_| "build refused").expect("builds");
+    assert_eq!(rebuilt.regenerated, 3, "every function sees the new layout");
+    assert_eq!(run_exe(&out), "1\n2\n");
+    assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
+
+    // A struct edit that breaks a literal is an error, not a stale build.
+    let hash_pt = hash(&s, "Pt");
+    s.patch(&[op(
+        "replace",
+        "Pt",
+        Some(&hash_pt),
+        None,
+        Some("struct Pt {\n    x: i64,\n    y: i64,\n}\n"),
+    )])
+    .expect("patch applies");
+    assert!(
+        !s.diagnostics().is_empty(),
+        "the literal in `mk` is now out of order"
+    );
+    assert!(s.build(&out).is_err(), "a project with errors is not built");
 }
