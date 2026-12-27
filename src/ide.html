@@ -81,7 +81,7 @@ input:focus { border-color: var(--accent); }
 #ta::selection { background: rgba(122,162,247,.35); }
 #ta:disabled { cursor: default; }
 .k { color: var(--purple); } .t { color: var(--cyan); } .n { color: var(--orange); }
-.c { color: #565f89; font-style: italic; } .f { color: var(--accent); font-weight: 700; }
+.s { color: var(--green); } .c { color: #565f89; font-style: italic; } .f { color: var(--accent); font-weight: 700; }
 .call { color: #9db8f5; }
 .err { text-decoration: underline wavy var(--red); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
 .lens { color: var(--red); opacity: .85; font-style: italic; padding-left: 28px; }
@@ -243,12 +243,13 @@ const TYPES = new Set(['i64', 'bool', 'unit', 'text']);
 // One class letter per character of the line.
 function classify(line) {
   const out = new Array(line.length).fill('');
-  const re = /\/\/.*$|[A-Za-z_][A-Za-z0-9_]*|\d+/g;
+  const re = /\/\/.*$|"(?:[^"\\]|\\.)*"?|[A-Za-z_][A-Za-z0-9_]*|\d+/g;
   let m, prev = '';
   while ((m = re.exec(line))) {
     const w = m[0], s = m.index, e = s + w.length;
     let c = '';
     if (w.startsWith('//')) c = 'c';
+    else if (w[0] === '"') c = 's';
     else if (/^\d/.test(w)) c = 'n';
     else if (KEYWORDS.has(w)) c = 'k';
     else if (TYPES.has(w) || prev === 'uses') c = 't';

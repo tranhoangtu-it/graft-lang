@@ -129,6 +129,31 @@ Cửa sổ trình duyệt do chính binary `graft` phục vụ (không phụ thu
 - An toàn: chỉ nghe 127.0.0.1; yêu cầu phải có `Host` là địa chỉ này (chống DNS rebinding), `Origin` nếu có phải là chính trang, và token ngẫu nhiên trang được cấp (chống trang khác gọi vào cổng local). Trang không chọn được nơi ghi `.exe` và không mở được dự án khác. Chương trình chạy có giới hạn 5 giây và 64 KiB đầu ra.
 - Ảnh chụp thật từ Chrome điều khiển qua giao thức DevTools: `docs/ide/`.
 
+## Mốc 2a: chuỗi, mảng cố định, mượn lát cắt
+
+Kế hoạch ngắn: `plans/261227-1950-text-and-arrays/plan.md`. Nhánh `feat/structs-and-text`.
+
+**Vì sao không làm struct trước.** Struct cần khai báo kiểu ở cấp dự án, nhưng `Session`, `patch` và IDE đều giả định mọi mục cấp cao là một hàm. Đổi giả định đó là một đợt tái cấu trúc riêng (mốc 2b). Chuỗi và mảng không cần khai báo nên mở khóa chương trình thật ngay.
+
+**Mô hình bộ nhớ (quyết định của tôi, an toàn từ cấu trúc).** Mọi giá trị nằm trong khung ngăn xếp hoặc dữ liệu chỉ-đọc. Không có heap, không có con trỏ trong ngôn ngữ, nên không cần vòng đời (lifetime) và không có tham chiếu treo.
+
+| Thứ | Quy tắc |
+|---|---|
+| `text` | bất biến, chỉ có từ literal `"..."`; đối tượng `{len: i64, bytes}` nằm trong `.rdata`; truyền/gán/trả về được (chỉ là địa chỉ) |
+| `[T; N]` | `T` là `i64` hoặc `bool`, `1 <= N <= 4096`; chỉ là biến cục bộ, không sao chép, không trả về, không là tham số; đối tượng `{len, N ô 8 byte}` trong khung |
+| `&[T]`, `&mut [T]` | chỉ làm kiểu tham số; chỗ gọi viết `f(&a)` / `f(&mut a)`; mượn chỉ hợp lệ làm đối số trực tiếp nên không thể lưu, trả về hay lồng, tức không bao giờ treo; một biến bị mượn hai lần trong một lời gọi mà có `&mut` thì bị từ chối |
+| chỉ số | `a[i]` kiểm tra biên bằng so sánh không dấu với độ dài; ngoài biên (kể cả âm) thì trap, mã thoát 101 như chia cho 0; chỉ số được tính trước giá trị khi gán `a[i] = v` |
+
+Dựng sẵn mới: `print_text(text) uses io` (không tự thêm xuống dòng), `len(mảng | lát cắt | text) -> i64`, `byte_at(text, i64) -> i64`. `text` không dùng `[]`; dùng `byte_at`. Literal: escape `\n \t \r \0 \\ \" \xHH` (HH < 0x80), tối đa 65.536 byte, không chứa ký tự điều khiển hay xuống dòng thô.
+
+**Mã chẩn đoán mới.** Cú pháp: E0007 (literal sai), E0008 (độ dài mảng ngoài 1..=4096). Ngữ nghĩa: E0401 (kiểu không được phép ở đây: mảng làm tham số/kết quả, lát cắt trong `let`), E0402 (literal mảng ngoài `let`, sao chép mảng, gán cả mảng), E0403 (mượn lạc chỗ), E0404 (mượn hai lần có `&mut`), E0405 (sai loại mượn `&` / `&mut`), E0406 (ghi hoặc mượn `&mut` qua lát cắt chia sẻ), E0407 (index/mượn thứ không phải mảng), E0408 (phần tử mảng không phải `i64`/`bool`), E0409 (một hàm khai báo quá 65.536 phần tử mảng). Hầu hết có fix máy áp dụng được: đổi `&` thành `&mut`, thêm `let mut`, đổi tham số mảng thành `&[T]`, sửa tên sai.
+
+**Backend.** Mảng là khối `N+1` ô liên tiếp trong khung (ô thấp nhất giữ độ dài, phần tử `i` ở `base+8+8i`); `let a = [v; N]` điền bằng chuỗi lệnh `mov` khi `N <= 8`, còn lại bằng một vòng ngắn. Chỉ số đọc/ghi: `cmp idx,[obj]` + `jae` tới nhãn bẫy riêng của hàm. Khung lớn hơn một trang được "thăm dò" từng trang 4 KiB trước `sub rsp` để Windows cam kết trang theo thứ tự (không thì khung 512 KiB đã nhảy qua trang bảo vệ và chết). Linker thêm phần `.rdata` (cờ chỉ-đọc), literal được loại trùng trong từng hàm, tham chiếu dữ liệu là `lea reg,[rip+disp]` có tái định vị; thêm stub `print_text` (một lệnh `WriteFile`, vẫn chỉ ba import kernel32).
+
+**Kiểm chứng.** Trình thông dịch tham chiếu hiểu mảng (ô chia sẻ, đúng nghĩa của mượn), chuỗi, bẫy biên; bộ sinh ngẫu nhiên thêm mảng `i64`/`bool`, hàm nhận lát cắt (`sum_arr`, `fill_arr`, `rev_arr`, `at`), literal chuỗi có ký tự đặc biệt và UTF-8, và chỉ số cố ý ngoài biên. 6.000 chương trình ngẫu nhiên khớp (306.268 dòng đầu ra; 5.859 chương trình dùng mảng, 4.345 dùng chuỗi, 2.277 mượn mảng, 1.315 kết thúc bằng bẫy). Thêm 9 test e2e (sàng nguyên tố, sắp xếp nổi bọt, mọi đường ra ngoài biên cho mã 101 sau đầu ra trước đó, thứ tự tính chỉ số/giá trị, khung 512 KiB x 20 tầng đệ quy, literal dài đúng giới hạn) và 14 test checker (`tests/memory.rs`). Ví dụ chạy được: `samples/arrays.gft`.
+
+**Giới hạn đã biết.** Chưa có struct, mảng lồng, lát cắt của chuỗi, nối chuỗi, mảng trả về hay sao chép. Đệ quy sâu với khung lớn vẫn có thể tràn ngăn xếp 16 MiB (đã thử: đệ quy vô hạn với mảng 4096 phần tử chết bằng mã hệ điều hành 0xC00000FD, không phải trap 101). Chỉ Windows x86-64.
+
 ## Thứ tự xây
 
 lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩn đoán JSON, patch, asm+codegen, link PE, CLI, e2e, benchmark.
@@ -136,7 +161,7 @@ lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩ
 ## Để lại cho người xây sau / câu hỏi mở
 
 - Hash 64-bit đủ cho mốc 1; cần hash 128-bit khi hash thành khóa cache liên máy.
-- Mô hình bộ nhớ và kiểu phức hợp: bước thiết kế kế tiếp.
+- Mô hình bộ nhớ cho chuỗi và mảng đã có ở mốc 2a; còn thiếu struct (mốc 2b, cần khai báo kiểu cấp dự án và sửa giả định "mục = hàm" của `Session`/`patch`/IDE), chuỗi động và heap.
 - Tầng release, ELF/Linux, và chiến lược gói/module chưa quyết.
 - Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
 - Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.

@@ -1,6 +1,6 @@
 # Milestone 2a: text, fixed arrays, borrowed slices
 
-Status: in progress (branch `feat/structs-and-text`).
+Status: backend, oracle and docs done; see the design doc for the summary (branch `feat/structs-and-text`).
 
 ## Why not structs first
 Structs need project-level type declarations. `Session` slots, `patch` and the IDE all

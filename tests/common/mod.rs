@@ -74,10 +74,48 @@ pub fn run(src: &str) -> (String, i32) {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("t{}.exe", COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, exe).expect("write exe");
-    let out = std::process::Command::new(&path).output().expect("run exe");
+    let outcome = run_with_deadline(&path);
     let _ = std::fs::remove_file(&path);
-    (
-        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
-        out.status.code().unwrap_or(-1),
-    )
+    match outcome {
+        Some((stdout, code)) => (String::from_utf8_lossy(&stdout).replace("\r\n", "\n"), code),
+        None => panic!("the compiled program did not finish within {DEADLINE:?}"),
+    }
+}
+
+/// A compiled program that loops forever must fail its test, not hang the suite.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `exe` and returns its stdout and exit code, or `None` when it is killed
+/// at the deadline.
+#[cfg(windows)]
+fn run_with_deadline(exe: &std::path::Path) -> Option<(Vec<u8>, i32)> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let mut child = Command::new(exe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run exe");
+    let mut pipe = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait().expect("poll exe") {
+            Some(status) => break Some(status),
+            None if started.elapsed() > DEADLINE => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    };
+    let stdout = reader.join().expect("stdout reader");
+    status.map(|s| (stdout, s.code().unwrap_or(-1)))
 }
