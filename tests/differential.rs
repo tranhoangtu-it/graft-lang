@@ -21,6 +21,9 @@ struct Stats {
     with_structs: u64,
     with_struct_results: u64,
     with_struct_aliasing: u64,
+    with_vecs: u64,
+    with_vec_moves: u64,
+    with_vec_branch_moves: u64,
 }
 
 /// Whether a program has at least one struct local that the random code made.
@@ -30,6 +33,15 @@ fn declares_struct_local(src: &str) -> bool {
         ["let s", "let mut s", "let g", "let mut g"]
             .iter()
             .any(|p| l.starts_with(p) && l[p.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// Whether a program has at least one vec local that the random code made.
+fn declares_vec_local(src: &str) -> bool {
+    src.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("let mut w")
+            && l["let mut w".len()..].starts_with(|c: char| c.is_ascii_digit())
     })
 }
 
@@ -57,7 +69,15 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     stats.trapped += u64::from(want.1 == 101);
     stats.with_arrays += u64::from(src.contains("let a") || src.contains("let mut a"));
     stats.with_text += u64::from(src.contains("print_text(\"") || src.contains("byte_at(\""));
-    stats.with_borrows += u64::from(src.contains("(&a") || src.contains("(&mut a"));
+    stats.with_borrows += u64::from(
+        ["(&a", "(&mut a", "(&w", "(&mut w"]
+            .iter()
+            .any(|b| src.contains(b)),
+    );
+    stats.with_vecs += u64::from(declares_vec_local(&src));
+    stats.with_vec_moves +=
+        u64::from(src.contains("(w") && (src.contains("eat_vec(w") || src.contains("= grow(w")));
+    stats.with_vec_branch_moves += u64::from(src.contains("{\nprint(eat_vec(w"));
     stats.with_structs += u64::from(declares_struct_local(&src));
     stats.with_struct_results += u64::from(
         [
@@ -135,10 +155,13 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.with_structs += s.with_structs;
         total.with_struct_results += s.with_struct_results;
         total.with_struct_aliasing += s.with_struct_aliasing;
+        total.with_vecs += s.with_vecs;
+        total.with_vec_moves += s.with_vec_moves;
+        total.with_vec_branch_moves += s.with_vec_branch_moves;
         failures.extend(f);
     }
     println!(
-        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays, {} declare structs, {} bind struct results, {} read structs they assign",
+        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays, {} declare structs, {} bind struct results, {} read structs they assign; {} declare vecs, {} move them, {} move them on both sides of an if",
         total.compared,
         total.skipped_slow,
         total.trapped,
@@ -148,7 +171,10 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.with_borrows,
         total.with_structs,
         total.with_struct_results,
-        total.with_struct_aliasing
+        total.with_struct_aliasing,
+        total.with_vecs,
+        total.with_vec_moves,
+        total.with_vec_branch_moves
     );
     assert!(
         failures.is_empty(),
@@ -175,6 +201,12 @@ fn compiled_code_matches_the_reference_interpreter() {
             && total.with_struct_results * 10 >= total.compared * 3
             && total.with_struct_aliasing * 10 >= total.compared,
         "the generator no longer exercises structs"
+    );
+    assert!(
+        total.with_vecs * 10 >= total.compared * 5
+            && total.with_vec_moves * 100 >= total.compared * 15
+            && total.with_vec_branch_moves * 100 >= total.compared * 4,
+        "the generator no longer exercises vecs and their moves"
     );
     assert!(
         total.printed_lines >= total.compared * 3,

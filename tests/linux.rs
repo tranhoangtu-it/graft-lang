@@ -371,18 +371,20 @@ fn freed_memory_goes_back_and_a_leak_would_not_fit() {
             let mut total = 0;\n\
             let mut i = 0;\n\
             while i < 200000 {{\n\
-                let v = fill(8);\n\
-                total = total + v[7];\n\
+                let a = fill(8);\n\
+                let b = fill(8);\n\
+                let c = fill(8);\n\
+                total = total + a[7] + b[6] + c[5];\n\
                 i = i + 1;\n\
             }}\n\
             print(total);\n\
         }}\n"
     );
-    // 200,000 rounds of two blocks each would be tens of megabytes without reuse.
+    // 200,000 rounds of six blocks each would be far over the cap without reuse.
     let (text, code) = linux::run_one_limited(&elf(&small_rounds), 16 * 1024);
     assert_eq!(
         (text.as_str(), code),
-        ("1400000\n", 0),
+        ("3600000\n", 0),
         "small blocks are reused"
     );
 }

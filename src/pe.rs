@@ -63,9 +63,11 @@ fn runtime_map() -> Asm {
 }
 
 /// `unmap(address, bytes)`: `VirtualFree` with `MEM_RELEASE`, which wants the
-/// size as 0 and the address that `map` returned.
+/// size as 0 and the address that `map` returned. A call the system refuses
+/// traps: memory that silently stays mapped would be a leak nothing reports.
 fn runtime_unmap() -> Asm {
     let mut a = Asm::new();
+    let ok = a.new_label();
     a.prologue();
     a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space)
     a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
@@ -73,6 +75,10 @@ fn runtime_unmap() -> Asm {
     a.raw(&[0x31, 0xD2]); // xor edx, edx
     a.raw(&[0x41, 0xB8, 0x00, 0x80, 0x00, 0x00]); // mov r8d, MEM_RELEASE
     a.call_imp(Imp::VirtualFree);
+    a.raw(&[0x85, 0xC0]); // test eax, eax (a BOOL: zero is failure)
+    a.jcc(Cc::Ne, ok);
+    a.call_rt(Rt::Trap);
+    a.bind(ok);
     a.epilogue();
     a
 }

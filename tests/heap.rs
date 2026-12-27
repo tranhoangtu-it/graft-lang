@@ -224,6 +224,12 @@ fn a_vec_cannot_be_dropped_on_the_floor_or_overwritten() {
 }
 
 #[test]
+fn a_vec_made_on_the_spot_cannot_only_be_looked_at() {
+    let src = "fn main() uses io {\n    print(len(vec_new()));\n}\n";
+    assert_eq!(codes(src), ["E0607"]);
+}
+
+#[test]
 fn the_runtime_names_belong_to_the_runtime() {
     assert_eq!(
         codes("fn __alloc() {}\nfn main() uses io {\n    print(1);\n}\n"),
@@ -240,4 +246,49 @@ fn the_prelude_itself_checks_and_compiles() {
     let project = graft::prelude::project().expect("parses");
     let diags = check_project(&project);
     assert!(diags.is_empty(), "{}", diags[0].to_human());
+}
+
+#[test]
+fn many_live_blocks_span_several_chunks() {
+    // Each frame holds a 64 KiB block, so 40 frames need more than two
+    // 1 MiB chunks, and everything is given back on the way out.
+    let src = format!(
+        "{FILL}\
+         fn deep(n: i64) -> i64 {{\n\
+             let v = fill(3000);\n\
+             if n == 0 {{ return sum(&v); }}\n\
+             return sum(&v) + deep(n - 1);\n\
+         }}\n\
+         fn main() uses io {{\n\
+             print(deep(40));\n\
+             print(heap_live());\n\
+             print(deep(40));\n\
+             print(heap_live());\n\
+         }}\n"
+    );
+    let one = 3 * 3000 * 2999 / 2;
+    let want = format!("{}\n0\n{}\n0\n", 41 * one, 41 * one);
+    assert_eq!(out(&src), want);
+}
+
+#[test]
+fn a_branch_that_returns_may_move_what_the_others_keep() {
+    let src = "fn eat(v: vec) -> i64 { return len(v) + 100; }\n\
+        fn pick(n: i64) -> i64 {\n\
+            let mut v = vec_new();\n\
+            v = vec_push(v, 5);\n\
+            v = vec_push(v, 6);\n\
+            if n > 0 {\n\
+                return eat(v);\n\
+            }\n\
+            v = vec_push(v, 7);\n\
+            return len(v);\n\
+        }\n\
+        fn main() uses io {\n\
+            print(pick(1));\n\
+            print(heap_live());\n\
+            print(pick(0));\n\
+            print(heap_live());\n\
+        }\n";
+    assert_eq!(out(src), "102\n0\n3\n0\n");
 }

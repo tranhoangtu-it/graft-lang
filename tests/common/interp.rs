@@ -5,6 +5,12 @@
 //!
 //! Arrays are shared cells: a borrow (`&a`, `&mut a`) hands the callee the same
 //! cell, which is exactly what passing the address of the caller's array does.
+//!
+//! A `vec` has one owner at a time. Reading the variable that holds it moves it
+//! out (the variable becomes `Moved`), and whatever a scope still holds when it
+//! ends is dropped, which is counted. The compiler gets its drops from a rewrite
+//! of the tree; counting them here, from the scopes alone, is what makes
+//! `heap_live()` an independent check on that rewrite.
 #![allow(dead_code)]
 
 use std::cell::RefCell;
@@ -30,6 +36,10 @@ enum Val {
     Int(i64),
     Text(Rc<str>),
     Arr(Rc<RefCell<Vec<i64>>>),
+    /// An owned vec: the only handle that is counted and dropped.
+    Vec(Rc<RefCell<Vec<i64>>>),
+    /// What a variable holds after its vec moved away.
+    Moved,
     /// A struct is a plain value: reading it copies the fields.
     Struct(Vec<(String, Val)>),
 }
@@ -98,6 +108,8 @@ struct Machine<'a> {
     fns: HashMap<&'a str, &'a Node>,
     out: String,
     steps: u64,
+    /// Vecs created and not yet dropped.
+    live: i64,
 }
 
 /// Returns (stdout, exit code), or `None` when the program runs past the step limit.
@@ -107,6 +119,7 @@ pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
         fns,
         out: String::new(),
         steps: 0,
+        live: 0,
     };
     match m.call("main", &[], 0) {
         Ok(_) => Some((m.out, 0)),
@@ -151,11 +164,23 @@ impl<'a> Machine<'a> {
             "len" => {
                 let n = match &args[0] {
                     Val::Text(t) => t.len(),
-                    Val::Arr(a) => a.borrow().len(),
+                    Val::Arr(a) | Val::Vec(a) => a.borrow().len(),
                     _ => panic!("interpreter: len of a non-sequence"),
                 };
                 return Ok(Val::Int(n as i64));
             }
+            "vec_new" => {
+                self.live += 1;
+                return Ok(Val::Vec(Rc::new(RefCell::new(Vec::new()))));
+            }
+            "vec_push" => {
+                let Val::Vec(cells) = &args[0] else {
+                    panic!("interpreter: vec_push needs a vec")
+                };
+                cells.borrow_mut().push(args[1].int());
+                return Ok(args[0].clone());
+            }
+            "heap_live" => return Ok(Val::Int(self.live)),
             "byte_at" => {
                 let Val::Text(t) = &args[0] else {
                     panic!("interpreter: byte_at needs text")
@@ -178,21 +203,32 @@ impl<'a> Machine<'a> {
         let mut frame = Frame {
             scopes: vec![params],
         };
-        match self.block(&f.kids[3], &mut frame, depth)? {
+        let flow = self.block(&f.kids[3], &mut frame, depth)?;
+        self.leave_scope(&mut frame);
+        match flow {
             Flow::Return(v) => Ok(v),
             Flow::Next => Ok(Val::Int(0)),
         }
+    }
+
+    /// Closes the innermost scope, dropping the vecs it still owns.
+    fn leave_scope(&mut self, frame: &mut Frame) {
+        let scope = frame.scopes.pop().unwrap_or_default();
+        self.live -= scope
+            .iter()
+            .filter(|(_, v)| matches!(v, Val::Vec(_)))
+            .count() as i64;
     }
 
     fn block(&mut self, b: &Node, frame: &mut Frame, depth: usize) -> R<Flow> {
         frame.scopes.push(Vec::new());
         for s in &b.kids {
             if let Flow::Return(v) = self.stmt(s, frame, depth)? {
-                frame.scopes.pop();
+                self.leave_scope(frame);
                 return Ok(Flow::Return(v));
             }
         }
-        frame.scopes.pop();
+        self.leave_scope(frame);
         Ok(Flow::Next)
     }
 
@@ -214,7 +250,7 @@ impl<'a> Machine<'a> {
             Kind::AssignIndex => {
                 let index = self.eval(&s.kids[0], frame, depth)?.int();
                 let value = self.eval(&s.kids[1], frame, depth)?.int();
-                let Val::Arr(cells) = frame.find(&s.val).clone() else {
+                let (Val::Arr(cells) | Val::Vec(cells)) = frame.find(&s.val).clone() else {
                     panic!("interpreter: `{}` is not an array", s.val)
                 };
                 let mut cells = cells.borrow_mut();
@@ -261,7 +297,13 @@ impl<'a> Machine<'a> {
             Kind::Int => Ok(Val::Int(n.val.parse::<u64>().expect("literal") as i64)),
             Kind::Bool => Ok(Val::Int(i64::from(n.val == "true"))),
             Kind::Str => Ok(Val::Text(Rc::from(n.val.as_str()))),
-            Kind::Var => Ok(frame.read(&n.val)),
+            Kind::Var => {
+                let v = frame.read(&n.val);
+                if matches!(v, Val::Vec(_)) {
+                    *frame.find(&n.val) = Val::Moved;
+                }
+                Ok(v)
+            }
             Kind::StructLit => {
                 let mut fields = Vec::with_capacity(n.kids.len());
                 for init in &n.kids {
@@ -270,10 +312,13 @@ impl<'a> Machine<'a> {
                 }
                 Ok(Val::Struct(fields))
             }
-            Kind::Ref => Ok(frame.find(&n.kids[0].val).clone()),
+            Kind::Ref => Ok(match frame.find(&n.kids[0].val).clone() {
+                Val::Vec(cells) => Val::Arr(cells),
+                other => other,
+            }),
             Kind::Index => {
                 let index = self.eval(&n.kids[0], frame, depth)?.int();
-                let Val::Arr(cells) = frame.find(&n.val).clone() else {
+                let (Val::Arr(cells) | Val::Vec(cells)) = frame.find(&n.val).clone() else {
                     panic!("interpreter: `{}` is not an array", n.val)
                 };
                 let cells = cells.borrow();
@@ -302,8 +347,13 @@ impl<'a> Machine<'a> {
             }
             Kind::Call => {
                 let mut args = Vec::with_capacity(n.kids.len());
+                let looks = matches!(n.val.as_str(), "len" | "byte_at");
                 for a in &n.kids {
-                    args.push(self.eval(a, frame, depth)?);
+                    if looks && a.kind == Kind::Var {
+                        args.push(frame.read(&a.val));
+                    } else {
+                        args.push(self.eval(a, frame, depth)?);
+                    }
                 }
                 self.call(&n.val, &args, depth + 1)
             }

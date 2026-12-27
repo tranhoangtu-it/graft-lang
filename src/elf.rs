@@ -68,13 +68,19 @@ fn runtime_map() -> Asm {
     a
 }
 
-/// `unmap(address, bytes)`: `munmap`.
+/// `unmap(address, bytes)`: `munmap`. A call the kernel refuses traps: memory
+/// that silently stays mapped would be a leak nothing reports.
 fn runtime_unmap() -> Asm {
     let mut a = Asm::new();
+    let ok = a.new_label();
     a.prologue();
     a.raw(&[0x48, 0x8B, 0x7D, 0x10]); // mov rdi, [rbp+16] (address)
     a.raw(&[0x48, 0x8B, 0x75, 0x18]); // mov rsi, [rbp+24] (bytes)
     syscall(&mut a, SYS_MUNMAP);
+    a.test_rax_rax();
+    a.jcc(Cc::E, ok);
+    a.call_rt(Rt::Trap);
+    a.bind(ok);
     a.epilogue();
     a
 }

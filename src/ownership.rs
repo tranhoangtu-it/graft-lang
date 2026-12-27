@@ -223,8 +223,12 @@ impl Walker<'_> {
         for (i, arg) in n.kids.iter().enumerate() {
             if looks && arg.kind == Kind::Var {
                 self.use_var(&arg.val, arg.span, false);
-            } else {
-                self.sub(n, i);
+            } else if self.sub(n, i) && looks {
+                let msg = format!(
+                    "`{}` only looks at a vec, so one made on the spot would be left behind; bind it with `let` first",
+                    n.val
+                );
+                self.fault("E0607", msg, arg.span);
             }
         }
         self.sigs

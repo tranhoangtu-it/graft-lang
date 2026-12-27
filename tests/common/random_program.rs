@@ -3,7 +3,10 @@
 //! so nothing recurses or runs forever. Edge-value literals and divisors are
 //! over-represented on purpose: they are where code generators go wrong.
 //! Arrays (`i64` and `bool`), borrowed slices and text appear too, with the
-//! occasional out-of-range index to exercise the bounds trap.
+//! occasional out-of-range index to exercise the bounds trap. So do owned vecs:
+//! the generator tracks which ones it has moved, so every program obeys the
+//! ownership rules, and `main` prints the heap's live count after each call,
+//! which must be zero because every function frees what it allocated.
 #![allow(dead_code)]
 
 use std::collections::HashSet;
@@ -124,6 +127,26 @@ fn tlen(t: text) -> i64 {
     return len(t);
 }
 
+fn mk_vec(k: i64) -> vec {
+    let mut v = vec_new();
+    let mut i = 0;
+    while i < k {
+        v = vec_push(v, i * 7 + 1);
+        i = i + 1;
+    }
+    return v;
+}
+
+fn grow(v: vec, x: i64) -> vec {
+    let mut w = v;
+    w = vec_push(w, x);
+    return w;
+}
+
+fn eat_vec(v: vec) -> i64 {
+    return sum_arr(&v) + len(v);
+}
+
 fn banner() -> text {
     return \"== graft ==\\n\";
 }
@@ -220,6 +243,13 @@ struct ArrVar {
     boolean: bool,
 }
 
+/// A vec in scope. `min_len` is how many elements it had when it was declared;
+/// it only ever grows, so an index below it is always in range.
+struct VecVar {
+    name: String,
+    min_len: usize,
+}
+
 struct Var {
     name: String,
     assignable: bool,
@@ -253,6 +283,10 @@ struct Gen {
     scopes: Vec<Vec<Var>>,
     arrays: Vec<Vec<ArrVar>>,
     structs: Vec<Vec<StructVar>>,
+    vecs: Vec<Vec<VecVar>>,
+    /// A vec the expression being built must not read: the statement around it
+    /// moves that vec first.
+    hidden: Option<String>,
     next_id: usize,
     arities: Vec<usize>,
     /// Only functions declared `-> i64` may contain `return value;`.
@@ -265,6 +299,8 @@ pub fn program(seed: u64) -> String {
         scopes: Vec::new(),
         arrays: Vec::new(),
         structs: Vec::new(),
+        vecs: Vec::new(),
+        hidden: None,
         next_id: 0,
         arities: Vec::new(),
         returns_value: true,
@@ -275,6 +311,7 @@ pub fn program(seed: u64) -> String {
         let arity = g.rng.below(6);
         g.arrays = vec![Vec::new()];
         g.structs = vec![Vec::new()];
+        g.vecs = vec![Vec::new()];
         g.scopes = vec![(0..arity)
             .map(|k| Var {
                 name: format!("p{k}"),
@@ -294,11 +331,15 @@ pub fn program(seed: u64) -> String {
     g.scopes = vec![Vec::new()];
     g.arrays = vec![Vec::new()];
     g.structs = vec![Vec::new()];
+    g.vecs = vec![Vec::new()];
     g.returns_value = false;
     let mut calls = Vec::new();
     for j in 0..nf {
         let args: Vec<String> = (0..g.arities[j]).map(|_| g.literal()).collect();
-        calls.push(format!("print(f{j}({}));", args.join(", ")));
+        calls.push(format!(
+            "print(f{j}({}));\nprint(heap_live());",
+            args.join(", ")
+        ));
     }
     let count = 2 + g.rng.below(5);
     let body = g.body(2, count, Tail::None);
@@ -405,6 +446,7 @@ impl Gen {
         self.scopes.push(Vec::new());
         self.arrays.push(Vec::new());
         self.structs.push(Vec::new());
+        self.vecs.push(Vec::new());
         let mut lines: Vec<String> = (0..count).map(|_| self.stmt(depth)).collect();
         if tail == Tail::Always || (tail == Tail::Maybe && self.returns_value && self.rng.pct(15)) {
             lines.push(format!("return {};", self.int(3)));
@@ -412,21 +454,23 @@ impl Gen {
         self.scopes.pop();
         self.arrays.pop();
         self.structs.pop();
+        self.vecs.pop();
         lines.join("\n")
     }
 
     fn stmt(&mut self, depth: u32) -> String {
         match self.rng.below(100) {
-            0..=19 => self.let_stmt(),
-            20..=37 => match self.assign() {
+            0..=17 => self.let_stmt(),
+            18..=33 => match self.assign() {
                 Some(s) => s,
                 None => self.let_stmt(),
             },
-            38..=47 => self.array_stmt(),
-            48..=52 => self.text_stmt(),
-            53..=64 => self.struct_stmt(),
-            65..=84 if depth > 0 => self.if_stmt(depth),
-            85..=99 if depth > 0 => self.while_stmt(depth),
+            34..=42 => self.array_stmt(),
+            43..=46 => self.text_stmt(),
+            47..=57 => self.struct_stmt(),
+            58..=73 => self.vec_stmt(depth),
+            74..=86 if depth > 0 => self.if_stmt(depth),
+            87..=99 if depth > 0 => self.while_stmt(depth),
             _ => format!("print({});", self.int(3)),
         }
     }
@@ -621,12 +665,13 @@ impl Gen {
 
     /// An `i64` read from an array in scope, or a call that borrows one.
     fn array_value(&mut self) -> String {
-        let ints: Vec<(String, usize)> = self
+        let mut ints: Vec<(String, usize)> = self
             .arrays_in_scope()
             .into_iter()
             .filter(|a| !a.boolean)
             .map(|a| (a.name.clone(), a.len))
             .collect();
+        ints.extend(self.vecs_in_scope());
         if ints.is_empty() {
             return self.leaf();
         }
@@ -717,6 +762,127 @@ impl Gen {
                 self.index(len)
             ),
             _ => format!("print({name}[{}]);", self.index(len)),
+        }
+    }
+
+    fn vecs_in_scope(&self) -> Vec<(String, usize)> {
+        self.vecs
+            .iter()
+            .flatten()
+            .filter(|v| self.hidden.as_deref() != Some(v.name.as_str()))
+            .map(|v| (v.name.clone(), v.min_len))
+            .collect()
+    }
+
+    /// Builds an expression that must not read `name`.
+    fn hiding(&mut self, name: &str, make: impl FnOnce(&mut Gen) -> String) -> String {
+        let before = self.hidden.replace(name.to_string());
+        let out = make(self);
+        self.hidden = before;
+        out
+    }
+
+    /// A vec of the current block, moved away: nothing may name it afterwards.
+    fn forget_vec(&mut self, name: &str) {
+        if let Some(scope) = self.vecs.last_mut() {
+            scope.retain(|v| v.name != name);
+        }
+    }
+
+    fn remember_vec(&mut self, name: &str, min_len: usize) {
+        self.vecs.last_mut().expect("scope").push(VecVar {
+            name: name.to_string(),
+            min_len,
+        });
+    }
+
+    fn declare_vec(&mut self) -> String {
+        let name = self.fresh("w");
+        match self.rng.below(100) {
+            0..=34 => {
+                let k = 1 + self.rng.below(6);
+                self.remember_vec(&name, k);
+                format!("let mut {name} = mk_vec({k});")
+            }
+            35..=64 => {
+                let n = 1 + self.rng.below(4);
+                let mut lines = vec![format!("let mut {name} = vec_new();")];
+                for _ in 0..n {
+                    lines.push(format!("{name} = vec_push({name}, {});", self.int(2)));
+                }
+                self.remember_vec(&name, n);
+                lines.join("\n")
+            }
+            65..=79 => {
+                let first = self.int(2);
+                self.remember_vec(&name, 1);
+                format!("let mut {name} = vec_push(vec_new(), {first});")
+            }
+            _ => {
+                let here: Vec<(String, usize)> = self
+                    .vecs
+                    .last()
+                    .map(|s| s.iter().map(|v| (v.name.clone(), v.min_len)).collect())
+                    .unwrap_or_default();
+                let Some((from, len)) = here.first().cloned() else {
+                    self.remember_vec(&name, 2);
+                    return format!("let mut {name} = mk_vec(2);");
+                };
+                let value = self.hiding(&from, |g| g.int(2));
+                self.forget_vec(&from);
+                self.remember_vec(&name, len + 1);
+                format!("let mut {name} = grow({from}, {value});")
+            }
+        }
+    }
+
+    fn vec_stmt(&mut self, depth: u32) -> String {
+        let all = self.vecs_in_scope();
+        if all.is_empty() || (all.len() < 4 && self.rng.pct(30)) {
+            return self.declare_vec();
+        }
+        let (n, len) = all[self.rng.below(all.len())].clone();
+        let here = self
+            .vecs
+            .last()
+            .is_some_and(|s| s.iter().any(|v| v.name == n));
+        match self.rng.below(100) {
+            0..=12 => {
+                let value = self.hiding(&n, |g| g.int(2));
+                format!("{n} = vec_push({n}, {value});")
+            }
+            13..=20 => {
+                let value = self.hiding(&n, |g| g.int(2));
+                format!("{n} = grow({n}, {value});")
+            }
+            21..=33 => format!("{n}[{}] = {};", self.index(len), self.int(2)),
+            34..=40 => {
+                if self.rng.pct(50) {
+                    format!("fill_arr(&mut {n}, {});", self.int(1))
+                } else {
+                    format!("rev_arr(&mut {n});")
+                }
+            }
+            41..=46 => format!("print(sum_arr(&{n}));"),
+            47..=50 => format!("print(len({n}));"),
+            51..=55 => format!("print({n}[{}]);", self.index(len)),
+            56..=60 => "print(heap_live());".to_string(),
+            61..=72 if here => {
+                self.forget_vec(&n);
+                format!("print(eat_vec({n}));")
+            }
+            73..=88 if here && depth > 0 => {
+                let cond = self.boolean(2);
+                self.forget_vec(&n);
+                let then = self.branch(depth - 1);
+                let other = self.branch(depth - 1);
+                format!(
+                    "if {cond} {{\nprint(eat_vec({n}));\n{then}\n}} else {{\nprint(eat_vec({n}));\n{other}\n}}"
+                )
+            }
+            89..=94 => format!("print(eat_vec(mk_vec({})));", self.rng.below(7)),
+            95..=99 => format!("print(eat_vec(grow(mk_vec(2), {})));", self.int(2)),
+            _ => format!("print(sum_arr(&{n}));"),
         }
     }
 
