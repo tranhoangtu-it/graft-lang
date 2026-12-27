@@ -292,3 +292,40 @@ fn a_branch_that_returns_may_move_what_the_others_keep() {
         }\n";
     assert_eq!(out(src), "102\n0\n3\n0\n");
 }
+
+#[test]
+fn a_function_without_return_frees_the_vecs_it_was_given() {
+    let src = "fn show(v: vec) uses io { print(len(v)); }\n\
+        fn ignore(v: vec) { }\n\
+        fn main() uses io {\n\
+            let a = vec_push(vec_new(), 1);\n\
+            let b = vec_push(vec_push(vec_new(), 1), 2);\n\
+            show(a);\n\
+            print(heap_live());\n\
+            ignore(b);\n\
+            print(heap_live());\n\
+        }\n";
+    assert_eq!(out(src), "1\n1\n0\n");
+}
+
+#[test]
+fn an_else_branch_that_returns_may_move_what_the_then_branch_keeps() {
+    let src = "fn eat(v: vec) -> i64 { return len(v) + 100; }\n\
+        fn pick(n: i64) -> i64 {\n\
+            let mut v = vec_new();\n\
+            v = vec_push(v, 5);\n\
+            if n > 0 {\n\
+                v = vec_push(v, 6);\n\
+            } else {\n\
+                return eat(v);\n\
+            }\n\
+            return len(v);\n\
+        }\n\
+        fn main() uses io {\n\
+            print(pick(1));\n\
+            print(heap_live());\n\
+            print(pick(0));\n\
+            print(heap_live());\n\
+        }\n";
+    assert_eq!(out(src), "2\n0\n101\n0\n");
+}

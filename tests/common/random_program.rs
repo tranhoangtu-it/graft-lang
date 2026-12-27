@@ -147,6 +147,10 @@ fn eat_vec(v: vec) -> i64 {
     return sum_arr(&v) + len(v);
 }
 
+fn show_vec(v: vec) uses io {
+    print(sum_arr(&v));
+}
+
 fn banner() -> text {
     return \"== graft ==\\n\";
 }
@@ -869,16 +873,23 @@ impl Gen {
             56..=60 => "print(heap_live());".to_string(),
             61..=72 if here => {
                 self.forget_vec(&n);
-                format!("print(eat_vec({n}));")
+                if self.rng.pct(40) {
+                    format!("show_vec({n});")
+                } else {
+                    format!("print(eat_vec({n}));")
+                }
             }
             73..=88 if here && depth > 0 => {
                 let cond = self.boolean(2);
                 self.forget_vec(&n);
                 let then = self.branch(depth - 1);
                 let other = self.branch(depth - 1);
-                format!(
-                    "if {cond} {{\nprint(eat_vec({n}));\n{then}\n}} else {{\nprint(eat_vec({n}));\n{other}\n}}"
-                )
+                let (first, second) = if self.rng.pct(30) {
+                    (format!("show_vec({n});"), format!("print(eat_vec({n}));"))
+                } else {
+                    (format!("print(eat_vec({n}));"), format!("show_vec({n});"))
+                };
+                format!("if {cond} {{\n{first}\n{then}\n}} else {{\n{second}\n{other}\n}}")
             }
             89..=94 => format!("print(eat_vec(mk_vec({})));", self.rng.below(7)),
             95..=99 => format!("print(eat_vec(grow(mk_vec(2), {})));", self.int(2)),
