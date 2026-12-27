@@ -1,0 +1,26 @@
+//! Graft: an AI-first systems language, milestone 1.
+//!
+//! Pipeline: text -> lexer -> parser -> uniform tree -> checker / codegen / printer.
+//! The tree has stable content hashes and addressable paths so an agent can edit
+//! with structured patches instead of rewriting text.
+
+pub mod asm;
+pub mod ast;
+pub mod bench_gen;
+pub mod check;
+pub mod codegen;
+pub mod diag;
+pub mod hash;
+pub mod ide;
+pub mod json;
+pub mod lexer;
+pub mod link;
+pub mod par;
+pub mod parser;
+pub mod patch;
+pub mod printer;
+pub mod project;
+pub mod runner;
+pub mod serve;
+pub mod session;
+mod suggest;

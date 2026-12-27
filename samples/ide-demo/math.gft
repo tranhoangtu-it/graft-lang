@@ -1,0 +1,18 @@
+fn square(x: i64) -> i64 {
+    return x * x;
+}
+
+// 1 + 2 + ... + n
+fn sum_to(n: i64) -> i64 {
+    let mut acc: i64 = 0;
+    let mut k: i64 = 1;
+    while k <= n {
+        acc = acc + k;
+        k = k + 1;
+    }
+    return acc;
+}
+
+fn is_even(n: i64) -> bool {
+    return n % 2 == 0;
+}

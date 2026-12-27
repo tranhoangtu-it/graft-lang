@@ -1,0 +1,15 @@
+// Squares, a sum, and a parity check, using the helpers in math.gft.
+fn main() uses io {
+    let mut i: i64 = 1;
+    while i <= 10 {
+        print(square(i));
+        i = i + 1;
+    }
+    let total: i64 = sum_to(100);
+    print(total);
+    if is_even(total) {
+        print(1);
+    } else {
+        print(0);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "graft"
+version = "0.0.1"
+edition = "2021"
+description = "Graft: AI-first systems language, milestone 1"
+
+[lib]
+name = "graft"
+path = "src/lib.rs"
+
+[[bin]]
+name = "graft"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "abort"

@@ -1,0 +1,216 @@
+//! Property: `parse(print(tree)) == tree` and printing is idempotent, checked on
+//! thousands of random trees (deterministic generator, no external crates).
+
+use graft::ast::{Kind, Node};
+use graft::parser::parse_file;
+use graft::printer::print_file;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+}
+
+const NAMES: &[&str] = &["a", "b", "c", "foo", "bar", "x1", "_t"];
+const FN_NAMES: &[&str] = &["f", "g", "h", "main", "helper"];
+const BIN_OPS: &[&str] = &[
+    "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%",
+];
+const COMMENTS: &[&str] = &["note", "TODO: later", "", "a + b == c", "ünïcode ok"];
+
+fn node(kind: Kind, val: impl Into<String>, kids: Vec<Node>) -> Node {
+    Node::new(kind, val, kids)
+}
+
+fn name(r: &mut Rng) -> &'static str {
+    NAMES[r.below(NAMES.len())]
+}
+
+fn comments(r: &mut Rng) -> Vec<String> {
+    if !r.chance(20) {
+        return Vec::new();
+    }
+    (0..=r.below(2))
+        .map(|_| COMMENTS[r.below(COMMENTS.len())].to_string())
+        .collect()
+}
+
+fn expr(r: &mut Rng, depth: u32) -> Node {
+    let pick = if depth == 0 { r.below(3) } else { r.below(6) };
+    match pick {
+        0 => node(Kind::Int, r.below(1000).to_string(), vec![]),
+        1 => node(
+            Kind::Bool,
+            if r.chance(50) { "true" } else { "false" },
+            vec![],
+        ),
+        2 => node(Kind::Var, name(r), vec![]),
+        3 => {
+            let op = if r.chance(50) { "-" } else { "!" };
+            node(Kind::Unary, op, vec![expr(r, depth - 1)])
+        }
+        4 => {
+            let op = BIN_OPS[r.below(BIN_OPS.len())];
+            node(
+                Kind::Binary,
+                op,
+                vec![expr(r, depth - 1), expr(r, depth - 1)],
+            )
+        }
+        _ => {
+            let argc = r.below(4);
+            let args = (0..argc).map(|_| expr(r, depth - 1)).collect();
+            node(Kind::Call, name(r), args)
+        }
+    }
+}
+
+fn block(r: &mut Rng, depth: u32) -> Node {
+    let n = r.below(4);
+    let stmts = (0..n).map(|_| stmt(r, depth)).collect();
+    node(Kind::Block, "", stmts).with_end_comments(comments(r))
+}
+
+/// An `if` without leading comments: the form that can follow `else`.
+fn bare_if(r: &mut Rng, depth: u32) -> Node {
+    let mut kids = vec![expr(r, 2), block(r, depth)];
+    match r.below(3) {
+        0 => {}
+        1 => kids.push(block(r, depth)),
+        _ => kids.push(bare_if(r, depth)),
+    }
+    node(Kind::If, "", kids)
+}
+
+fn stmt(r: &mut Rng, depth: u32) -> Node {
+    let pick = if depth == 0 { r.below(4) } else { r.below(6) };
+    let n = match pick {
+        0 => {
+            let ty = ["_", "i64", "bool"][r.below(3)];
+            let kind = if r.chance(50) {
+                Kind::Let
+            } else {
+                Kind::LetMut
+            };
+            node(
+                kind,
+                name(r),
+                vec![node(Kind::Type, ty, vec![]), expr(r, 2)],
+            )
+        }
+        1 => node(Kind::Assign, name(r), vec![expr(r, 2)]),
+        2 => {
+            let kids = if r.chance(50) {
+                vec![]
+            } else {
+                vec![expr(r, 2)]
+            };
+            node(Kind::Return, "", kids)
+        }
+        3 => node(Kind::ExprStmt, "", vec![expr(r, 2)]),
+        4 => bare_if(r, depth - 1),
+        _ => node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]),
+    };
+    n.with_comments(comments(r))
+}
+
+fn function(r: &mut Rng) -> Node {
+    let params = (0..r.below(4))
+        .map(|i| {
+            let ty = if r.chance(50) { "i64" } else { "bool" };
+            node(
+                Kind::Param,
+                format!("p{i}"),
+                vec![node(Kind::Type, ty, vec![])],
+            )
+        })
+        .collect();
+    let ret = ["unit", "i64", "bool"][r.below(3)];
+    let effects = (0..r.below(3))
+        .map(|_| node(Kind::Effect, ["io", "net"][r.below(2)], vec![]))
+        .collect();
+    let body = block(r, 2);
+    node(
+        Kind::Fn,
+        FN_NAMES[r.below(FN_NAMES.len())],
+        vec![
+            node(Kind::Params, "", params),
+            node(Kind::Type, ret, vec![]),
+            node(Kind::Effects, "", effects),
+            body,
+        ],
+    )
+    .with_comments(comments(r))
+}
+
+#[test]
+fn parse_of_print_is_the_same_tree_and_printing_is_idempotent() {
+    let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+    for case in 0..2000 {
+        let items: Vec<Node> = (0..=r.below(3)).map(|_| function(&mut r)).collect();
+        let end_comments = comments(&mut r);
+        let text = print_file(&items, &end_comments);
+        let parsed = match parse_file(&text, 0) {
+            Ok(p) => p,
+            Err(e) => panic!(
+                "case {case}: printed text does not parse ({}): {}\n{text}",
+                e.code, e.msg
+            ),
+        };
+        assert_eq!(
+            parsed.items.len(),
+            items.len(),
+            "case {case}: function count\n{text}"
+        );
+        for (a, b) in items.iter().zip(&parsed.items) {
+            assert!(
+                a.same_tree(b),
+                "case {case}: tree changed after print+parse\n{text}"
+            );
+        }
+        assert_eq!(
+            parsed.end_comments, end_comments,
+            "case {case}: end comments\n{text}"
+        );
+        assert_eq!(
+            print_file(&parsed.items, &parsed.end_comments),
+            text,
+            "case {case}: not idempotent"
+        );
+    }
+}
+
+#[test]
+fn hash_ignores_comments_and_spans_but_not_content() {
+    let plain = parse_file("fn f() { let a: i64 = 1; }\n", 0).expect("parses");
+    let noisy = parse_file(
+        "// doc\nfn f() {\n    // why\n    let   a : i64 = 1 ;\n}\n",
+        0,
+    )
+    .expect("parses");
+    let other = parse_file("fn f() { let a: i64 = 2; }\n", 0).expect("parses");
+    assert_eq!(plain.items[0].hash(), noisy.items[0].hash());
+    assert_ne!(plain.items[0].hash(), other.items[0].hash());
+}
+
+#[test]
+fn comments_in_odd_places_are_rejected_not_dropped() {
+    let err =
+        parse_file("fn f() {\n    let a: i64 = 1 + // oops\n 2;\n}\n", 0).expect_err("must reject");
+    assert_eq!(err.code, "E0004");
+}

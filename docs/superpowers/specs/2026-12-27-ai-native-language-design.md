@@ -1,0 +1,146 @@
+# Graft — ngôn ngữ lập trình cho AI viết code
+
+Ngày: 2026-12-27. Trạng thái: thiết kế mốc 1. Người dùng giao quyền chọn hướng xây ("tự chọn cái tốt nhất và làm đi"), nên không có bước duyệt riêng cho tài liệu này.
+
+## Ý định và lý do
+
+Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Nỗi đau gốc: Rust chạy nhanh nhưng build chậm. Rattle (Anthropic, 12/2026) build nhanh hơn về mục tiêu nhưng bắt chứng minh hình thức, build đầu tiên rất chậm, chỉ chạy x86-64 Linux, không registry, không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
+
+"Tốt nhất cho tất cả" là hướng dài hạn. Mũi nhọn đầu tiên là vòng lặp của agent.
+
+## Mục tiêu, không phải mục tiêu, phản mục tiêu
+
+Mục tiêu:
+- Kiểm tra gia tăng mili giây, build debug ra file chạy dưới 1 giây.
+- Lỗi là dữ liệu có cấu trúc (JSON), có mã ổn định, trỏ đúng node, kèm bản sửa áp dụng được bằng máy.
+- Hiệu ứng (io, ...) khai báo trong chữ ký hàm, để agent biết hàm làm được gì mà không cần chạy.
+- Ngữ nghĩa xác định: không hành vi không xác định. Tràn số học là wrap, chia cho 0 là trap có mã thoát 101.
+
+Không phải mục tiêu của mốc 1: mô hình bộ nhớ, kiểu dữ liệu phức hợp, module, generics, thư viện chuẩn, tầng release tối ưu, Linux/macOS, chứng minh hình thức.
+
+Phản mục tiêu (thất bại dù kỹ thuật đúng): build đầu tiên chậm vì bắt chứng minh toàn bộ; code AI viết ra mà người không đọc được; phụ thuộc linker hoặc LLVM ở tầng debug.
+
+## Quyết định của người dùng
+
+- AI là người viết code (không phải thứ chạy trên ngôn ngữ). Tính toán GPU/tensor để sau, như một backend riêng.
+- Hình dạng "cách 3": văn bản cho người, cây cho máy, chuyển qua lại hai chiều.
+  - Text trong git là bản lưu. Cây là dẫn xuất.
+  - Một printer chuẩn duy nhất, không cấu hình. Comment gắn vào node.
+  - AI sửa bằng text hoặc bằng patch cấu trúc; hai đường ra cùng một cây.
+  - Quy tắc kiểm chứng: `parse(print(cây)) == cây`.
+
+## Các hướng xây đã cân nhắc
+
+| | Hướng | Được | Mất |
+|---|---|---|---|
+| A | Compiler Rust không dependency, tự phát mã x86-64 + ghi PE cho tầng debug | Không phụ thuộc linker/LLVM, đo được build thật | Tự viết bộ phát mã và PE, mã chạy chậm |
+| B | Go, dịch sang C rồi gọi clang | Nhanh nhất để có sản phẩm | Tốc độ build bị khóa vào clang, không chứng minh được cam kết cốt lõi |
+| C | Rust + Cranelift | Mã tối ưu thật | Cây thư viện nặng, vẫn cần linker ngoài |
+
+**Chọn A** (lựa chọn của Claude theo ủy quyền, không phải do người dùng chọn). Phần mới của dự án là front-end; A cho file `.exe` thật chạy được trên máy phát triển để kiểm chứng. Backend là tầng thay thế được: tầng release (LLVM hoặc Cranelift) cắm sau.
+
+Các lựa chọn nhỏ do Claude quyết: Windows x86-64 (PE) trước, ELF sau; bộ nhớ hoãn, hướng dài hạn là value semantics kiểu Hylo (`let/inout/sink`); tên Graft (người dùng chọn), lệnh `graft`, đuôi `.gft`.
+
+## Kiến trúc mốc 1
+
+```
+text ─▶ lexer ─▶ parser ─▶ CÂY (kind, val, kids, span, comments)
+                              │  ├─ hash nội dung (FNV-1a 64) cho từng node
+                              │  ├─ đường dẫn node: `fn/body/1/cond`
+                              │  └─ patch: replace | insert | delete (kèm expect_hash)
+                              ├─▶ checker (tên, kiểu, hiệu ứng, return) ─▶ chẩn đoán JSON + fix
+                              ├─▶ codegen (thanh ghi + toán hạng trực tiếp → x86-64) ─▶ link ─▶ .exe (PE64)
+                              ├─▶ printer chuẩn ─▶ text
+                              └─▶ serve: giữ cây + kết quả kiểm tra từng hàm trong bộ nhớ, JSON theo dòng
+```
+
+- **Cây thống nhất**: mọi node cùng một kiểu `Node{kind,val,kids}`; nhãn con theo `kind` (ví dụ `If`: `cond`, `then`, `else`; `Block`, `Call`: chỉ số). Nhờ vậy đường dẫn, hash, patch dùng chung một mã.
+- **Đường dẫn**: đoạn đầu là tên hàm, các đoạn sau là nhãn hoặc chỉ số. Đường dẫn chỉ ổn định trong một phiên bản của cây; patch chống lệch bằng `expect_hash` (hash node tại thời điểm agent đọc). Lệch thì patch bị từ chối kèm hash thật.
+- **Comment**: dòng `//` đứng riêng trước câu lệnh, hàm hoặc `}`. Comment ở chỗ khác bị từ chối (E0004) thay vì mất âm thầm. Hash bỏ qua comment.
+- **Hiệu ứng**: `uses io`. Gọi hàm có hiệu ứng mà không khai báo là lỗi E0301, fix là patch thay node `effects`.
+- **Backend**: biến dùng nhiều (trọng số = số lần dùng × 8^độ sâu vòng lặp) nằm trong thanh ghi callee-saved `rbx, r12–r15`; còn lại ở `[rbp-8k]`. Toán hạng hằng/thanh ghi/ô nhớ được dùng trực tiếp thay vì `push/pop`; so sánh hợp nhất với nhảy; vòng `while` đảo điều kiện xuống cuối; chia cho hằng số bằng nhân số ma thuật (Hacker's Delight), chia cho giá trị không phải hằng vẫn dùng `idiv` có kiểm tra. Runtime: `print` ghi stdout qua `WriteFile`, `trap` thoát với mã 101. Chỉ import `GetStdHandle`, `WriteFile`, `ExitProcess` của kernel32.
+- **Ngữ nghĩa bắt buộc cho mọi backend**: số học bọc vòng (wraparound); chia/lấy dư cho 0 thì trap (mã 101); `MIN / -1 = MIN`, `MIN % -1 = 0`; `&&`/`||` đoản mạch; **đối số của lời gọi được tính từ trái sang phải** (phát hiện nhờ kiểm thử vi sai: bản đầu tính từ phải sang trái, lệch với trình thông dịch tham chiếu khi đối số có `print`).
+- **Kiểm thử vi sai**: trình thông dịch tham chiếu độc lập với codegen (`tests/common/interp.rs`) và bộ sinh chương trình ngẫu nhiên có kiểu đúng, kết thúc chắc chắn (`tests/common/random_program.rs`); so sánh stdout + mã thoát của exe thật. Đã chạy 8.000 + 3.000 chương trình (4,4 triệu dòng đầu ra) khớp hoàn toàn, và 4 lỗi codegen cố ý chèn vào đều bị bắt.
+- **`graft serve`** (`src/serve.rs`): một tiến trình sống lâu, giao thức JSON mỗi dòng một yêu cầu (`open`, `check`, `patch`, `tree`, `print`, `build`, `save`, `shutdown`). Mỗi hàm có một ô (slot) giữ chẩn đoán, số dòng canonical và mã máy đã sinh. Sửa thân một hàm chỉ kiểm tra lại hàm đó; thêm hàm tên mới ở cuối chỉ kiểm tra hàm mới và các hàm đang có lỗi; đổi tên/chữ ký hoặc xóa/chèn giữa danh sách thì kiểm tra lại tất cả (song song). Patch nguyên tử: áp dụng tại chỗ có nhật ký hoàn tác, lỗi ở op nào thì cả patch bị rút lại. Mọi hàm sau patch phải in ra rồi parse lại ra đúng cây cũ (E0910) để `save` không bao giờ ghi file có nghĩa khác. Vị trí trong chẩn đoán luôn tính trên dạng canonical (cái `save`/`graft fmt` ghi ra).
+- **Tính xác định của chẩn đoán**: gợi ý "did you mean" khi hai tên cách đều thì chọn tên nhỏ hơn theo thứ tự chữ; bản trước phụ thuộc thứ tự duyệt `HashMap`, nên cùng một chương trình có thể cho gợi ý khác nhau giữa hai lần chạy.
+- **Cache bền vững vẫn hoãn có chủ đích**: bộ nhớ của `serve` đã giải quyết vòng sửa–kiểm tra; mỗi lần khởi động mới vẫn đọc và kiểm tra cả dự án (130 ms ở 50.000 hàm). Hash đã sẵn sàng làm khóa cache; chỉ thêm khi số đo cho thấy khởi động nguội là nút thắt.
+
+## Ngôn ngữ mốc 1
+
+```
+// ghi chú
+fn fib(n: i64) -> i64 {
+    if n < 2 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() uses io {
+    let mut i: i64 = 0;
+    while i < 10 { print(fib(i)); i = i + 1; }
+}
+```
+
+Kiểu: `i64`, `bool`, `unit` (không viết được, là kiểu mặc định khi không có `->`). Câu lệnh: `let`, `let mut`, gán, `if/else`, `while`, `return`, biểu thức. Toán tử: `|| && == != < <= > >= + - * / % - !`. Dựng sẵn: `print(i64)` với hiệu ứng `io`. Chương trình là một thư mục các file `.gft`, một không gian tên chung, bắt buộc có `fn main()`.
+
+## Tiêu chí nghiệm thu mốc 1 (đo được)
+
+1. `graft check` trên dự án tổng hợp 2.000 hàm, sau khi sửa một hàm: dưới 50 ms (tính cả khởi động process). Báo cả số ở 20.000 và 50.000 hàm để biết khi nào cần cache.
+2. `graft build` ví dụ fib ra `.exe` dưới 1 giây, chạy ra đúng kết quả.
+3. Lỗi JSON có mã ổn định, node, vị trí, fix. Fix của E0301 khi áp dụng bằng `graft patch` thì chương trình biên dịch được.
+4. `graft patch` từ chối patch lệch hash; `graft fmt` idempotent; kiểm tra tính chất `parse(print(cây)) == cây` trên cây sinh ngẫu nhiên.
+
+## Số đo sau đợt tăng tốc (máy phát triển, Windows 11, bản release)
+
+Thời gian chạy của chương trình biên dịch (tốt nhất trong 5 lần, ms; gcc chỉ để đối chiếu):
+
+| bài | Graft mốc 1 | Graft hiện tại | gcc -O0 | gcc -O2 |
+|---|---|---|---|---|
+| `fib(38)` đệ quy | 435 | 278 (1,56×) | 205 | 83 |
+| vòng lặp 400 triệu lần, có chia/lấy dư hằng | 1959 | 853 (2,30×) | 1034 | 783 |
+
+Trần của tốc độ chạy là khoảng gcc -O2 (vài lần, không phải nghìn lần); đây là bài toán gọi hàm còn thua gcc 3,3×.
+
+Vòng sửa–kiểm tra (`cargo run --release --example serve_bench -- <số hàm> <số vòng>`; thời gian khứ hồi qua pipe thật, trung vị):
+
+| bước | 2.000 hàm | 50.000 hàm |
+|---|---|---|
+| `graft check` một tiến trình (đối chứng) | 11,6 ms | 130 ms |
+| `serve`: sửa một hàm, dự án sạch | 32 µs (≈370×) | 31 µs (≈4.200×) |
+| `serve`: sửa gây lỗi, trả chẩn đoán | 42 µs (≈270×) | 86 µs (≈1.500×) |
+| `serve`: thêm hàm cuối danh sách | 33 µs (≈350×) | 83 µs (≈1.600×) |
+| `serve`: xóa hàm vừa thêm ở cuối | 29 µs (≈400×) | 0,20 ms (≈670×) |
+| `serve`: xóa một hàm giữa dự án, người gọi nó báo lỗi | 0,34 ms (≈36×; trước đây 2,0 ms) | 9,5 ms (≈14×; trước đây 60 ms) |
+| `serve`: đặt hàm đó lại, người gọi hết lỗi | 61 µs (≈200×) | 0,68 ms (≈200×) |
+| `serve`: build sau sửa một hàm, ra file `.exe` mới | 0,66 ms (23× so với `graft build` 15,3 ms) | 12,6 ms (22× so với 276 ms) |
+| `serve`: build đè lên `.exe` cũ | 8,5 ms | 12,8 ms |
+
+Build đè lên `.exe` đã có chậm hơn nhiều ở 2.000 hàm là chi phí của Windows khi cắt ngắn một file thực thi đã tồn tại (đổi tên đè cũng chậm như vậy), không phải của compiler.
+
+Độ tin cậy: kiểm thử thuộc tính của `serve` (`tests/serve.rs`) áp dụng chuỗi patch ngẫu nhiên (thêm/xóa/thay hàm, đổi chữ ký, hash cũ, nhiều op một patch, áp dụng chính `fix` của chẩn đoán) và sau mỗi bước so sánh chẩn đoán tăng dần với `check_project` chạy lại từ file canonical đã lưu; so luôn từng byte của `.exe` build tăng dần với build từ đầu. Lần chạy 1.500 seed (sau khi thêm chỉ mục người gọi và địa chỉ hàm theo vị trí): 38.311 patch áp dụng, 4.925 bị từ chối (phải hoàn tác sạch), 21.776 trạng thái có lỗi, 3.778 lần so build, không lệch lần nào. Chèn cố ý 6 lỗi vào logic tăng dần (đợt trước) và 10 lỗi vào chỉ mục người gọi, địa chỉ `#N`, `outline` và máy chủ IDE: tất cả đều bị test bắt.
+
+## IDE riêng: `graft ide <dự án>`
+
+Cửa sổ trình duyệt do chính binary `graft` phục vụ (không phụ thuộc thư viện ngoài: máy chủ HTTP/1.1 viết tay trên `std::net`, trang HTML nhúng sẵn). Chọn web thay vì giao diện Win32 gốc vì chạy nhanh để làm, nhìn như nhau trên mọi máy, và dùng lại đúng giao thức của `graft serve`, nên mọi thứ IDE làm được thì agent cũng làm được.
+
+- Một hàm một lần soạn: gõ là gửi `patch` thay cả hàm với hash vừa đọc (sau 120 ms ngừng gõ); văn bản không phân tích được thì không áp dụng, vẫn gạch chân đúng chỗ lỗi cú pháp (lệnh `parse`); phân tích được thì project kiểm tra lại trong chục µs và trả chẩn đoán cho cả dự án.
+- Sau khi ngừng gõ 450 ms, văn bản được đưa về dạng chuẩn của bộ in (con trỏ giữ đúng chỗ); chỉ khi đó mới vẽ gạch chân lỗi, vì vị trí chẩn đoán tính theo văn bản chuẩn.
+- Thanh bên (hàm theo file, huy hiệu lỗi), bảng Problems với nút sửa theo `fix` của chẩn đoán, bảng Tree (đường dẫn node và hash), bảng Output (Run, Build), Save ghi lại file ở dạng chuẩn. Chip ⚡ cho thấy thời gian compiler dùng cho lần sửa cuối.
+- Hàm được gọi theo vị trí (`#3`), không theo tên: khi gõ tên hàm trùng một hàm khác, địa chỉ theo tên sẽ trỏ nhầm sang hàm kia và ghi đè nó. Cũng vì thế giao thức nhận `#N` ở mọi chỗ nhận tên hàm.
+- An toàn: chỉ nghe 127.0.0.1; yêu cầu phải có `Host` là địa chỉ này (chống DNS rebinding), `Origin` nếu có phải là chính trang, và token ngẫu nhiên trang được cấp (chống trang khác gọi vào cổng local). Trang không chọn được nơi ghi `.exe` và không mở được dự án khác. Chương trình chạy có giới hạn 5 giây và 64 KiB đầu ra.
+- Ảnh chụp thật từ Chrome điều khiển qua giao thức DevTools: `docs/ide/`.
+
+## Thứ tự xây
+
+lexer, ast+hash+đường dẫn, parser, printer, test round-trip, checker+chẩn đoán JSON, patch, asm+codegen, link PE, CLI, e2e, benchmark.
+
+## Để lại cho người xây sau / câu hỏi mở
+
+- Hash 64-bit đủ cho mốc 1; cần hash 128-bit khi hash thành khóa cache liên máy.
+- Mô hình bộ nhớ và kiểu phức hợp: bước thiết kế kế tiếp.
+- Tầng release, ELF/Linux, và chiến lược gói/module chưa quyết.
+- Đo thật độ trễ phía agent (đọc JSON, vòng sửa) khi có agent dùng thử.
+- Chỉ mục người gọi đã có (mỗi hàm giữ băm tên các hàm nó gọi; sau đổi tên, đổi chữ ký, xóa hay chèn giữa chỉ kiểm tra lại: hàm bị sửa, người gọi tên bị đổi, mọi hàm đang có lỗi, và các hàm trùng tên). Còn lại ở 50.000 hàm là 9,5 ms khi xóa hàm làm người gọi báo lỗi: phần lớn là gợi ý "did you mean" quét toàn bộ tên hàm; có thể lập chỉ mục tên theo độ dài/ký tự nếu cần dưới 1 ms.
+- `graft ide` là cửa sổ làm việc, không phải trình soạn thảo đầy đủ: mỗi lần chỉ sửa một hàm, một cửa sổ cho một phiên (hai tab cùng sửa một dự án sẽ gặp hash cũ và tự đọc lại), chưa có tìm kiếm toàn dự án, chưa có đổi tên có cập nhật người gọi, chưa có debugger.
+- `build` của `serve` vẫn nối (link) lại toàn bộ mã mỗi lần, O(tổng kích thước mã); cần link tăng dần nếu muốn dưới 1 ms ở 50.000 hàm.
+- Gọi hàm còn chậm hơn gcc 3,3×: chưa có inlining, chưa truyền đối số bằng thanh ghi.
+- `serve` mới chạy trên Windows x86-64 như phần còn lại; chưa có ELF/Linux.

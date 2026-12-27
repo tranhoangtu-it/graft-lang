@@ -1,0 +1,13 @@
+fn work(n: i64) -> i64 {
+    let mut i: i64 = 0;
+    let mut acc: i64 = 0;
+    while i < n {
+        acc = acc + i * i % 7 - (i / 3) % 5;
+        i = i + 1;
+    }
+    return acc;
+}
+
+fn main() uses io {
+    print(work(400000000));
+}

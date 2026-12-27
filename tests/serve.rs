@@ -1,0 +1,794 @@
+//! The server keeps check results between edits. Whatever it caches must never
+//! disagree with checking the saved files from scratch.
+
+mod common;
+
+use std::io::Cursor;
+use std::path::PathBuf;
+
+use common::random_program::{program, Rng};
+use graft::check::{check_main, check_project};
+use graft::codegen::gen_fn;
+use graft::diag::Diagnostic;
+use graft::json::{self, Json};
+use graft::link::link;
+use graft::parser::parse_file;
+use graft::patch::PatchOp;
+use graft::printer;
+use graft::project::{Project, SourceFile};
+use graft::serve::{serve, Session, TreeNode};
+
+fn reload(files: &[(String, String)]) -> Project {
+    let mut sources = Vec::new();
+    let mut items = Vec::new();
+    for (k, (path, text)) in files.iter().enumerate() {
+        let parsed = parse_file(text, k as u32).expect("canonical text must parse");
+        assert_eq!(
+            &printer::print_file(&parsed.items, &parsed.end_comments),
+            text,
+            "canonical text must print back to itself"
+        );
+        sources.push(SourceFile {
+            path: path.clone(),
+            text: text.clone(),
+        });
+        items.extend(parsed.items);
+    }
+    Project {
+        files: sources,
+        items,
+    }
+}
+
+fn json_of(diags: &[Diagnostic]) -> Vec<String> {
+    diags.iter().map(Diagnostic::to_json).collect()
+}
+
+fn from_scratch(files: &[(String, String)]) -> Vec<String> {
+    json_of(&check_project(&reload(files)))
+}
+
+const EXPRS: &[&str] = &[
+    "0", "1 + 2", "7 % 3", "(-5)", "100", "true", "zz", "nope(3)", "(1 < 2)", "1 + true", "!1",
+    "g1(1)", "g2(1)", "g3(1, 2)",
+];
+const STMTS: &[&str] = &[
+    "let zz: i64 = 1;",
+    "print(1);",
+    "return;",
+    "return 1;",
+    "zz = 2;",
+    "let aa: bool = 1;",
+    "let mut mm: i64 = 3;",
+    "if true { return; }",
+    "while 1 { }",
+];
+const TYPES: &[&str] = &["i64", "bool", "unit", "text"];
+const EFFECTS: &[&str] = &["uses io", "uses net"];
+const PARAMS: &[&str] = &["q: bool", "q: i64", "q: unit"];
+
+fn is_expr(kind: &str) -> bool {
+    matches!(kind, "int" | "bool" | "var" | "unary" | "binary" | "call")
+}
+
+fn is_stmt(kind: &str) -> bool {
+    matches!(
+        kind,
+        "let" | "let_mut" | "assign" | "if" | "while" | "return" | "expr_stmt"
+    )
+}
+
+fn pick<'a, T>(rng: &mut Rng, xs: &'a [T]) -> &'a T {
+    &xs[rng.below(xs.len())]
+}
+
+fn pick_node<'a>(
+    rng: &mut Rng,
+    nodes: &'a [TreeNode],
+    want: &dyn Fn(&str) -> bool,
+) -> Option<&'a TreeNode> {
+    let hits: Vec<&TreeNode> = nodes.iter().filter(|n| want(n.kind)).collect();
+    (!hits.is_empty()).then(|| hits[rng.below(hits.len())])
+}
+
+fn op(
+    kind: &str,
+    at: &str,
+    hash: Option<&str>,
+    index: Option<usize>,
+    with: Option<&str>,
+) -> PatchOp {
+    PatchOp {
+        op: kind.to_string(),
+        at: at.to_string(),
+        expect_hash: hash.map(str::to_string),
+        index,
+        with: with.map(str::to_string),
+    }
+}
+
+fn function_text(rng: &mut Rng, name: &str) -> String {
+    match rng.below(6) {
+        0 => format!("fn {name}(a: i64) -> i64 {{\n    return a + 1;\n}}\n"),
+        1 => format!("fn {name}() uses io {{\n    print(1);\n}}\n"),
+        2 => format!("fn {name}(a: bool) -> bool {{\n    return !a;\n}}\n"),
+        3 => format!(
+            "fn {name}(a: i64, b: i64) -> i64 {{\n    let zz: i64 = a * b;\n    return zz;\n}}\n"
+        ),
+        4 => format!("fn {name}() -> i64 {{\n    print(1);\n}}\n"),
+        _ => format!("fn {name}(a: i64) {{\n    // note\n    let x: i64 = a;\n}}\n"),
+    }
+}
+
+/// Functions that may be edited now, as (how a patch names it, its name): by
+/// name, or by position, which also reaches the second of two equal names.
+fn candidates(rng: &mut Rng, s: &Session, avoid: &[String]) -> Vec<(String, String)> {
+    s.names()
+        .enumerate()
+        .map(|(i, n)| {
+            let by = if rng.pct(30) {
+                format!("#{i}")
+            } else {
+                n.to_string()
+            };
+            (by, n.to_string())
+        })
+        .filter(|(by, _)| !avoid.contains(by))
+        .collect()
+}
+
+/// `tree` writes paths from the function's name; make them start with `by`.
+fn retarget(mut op: PatchOp, name: &str, by: &str) -> PatchOp {
+    if let Some(rest) = op.at.strip_prefix(name) {
+        if rest.is_empty() || rest.starts_with('/') {
+            op.at = format!("{by}{rest}");
+        }
+    }
+    op
+}
+
+/// One random edit built from the current trees, so its hashes are fresh.
+fn random_edit(
+    rng: &mut Rng,
+    s: &Session,
+    avoid: &mut Vec<String>,
+    fresh: &mut usize,
+) -> Option<PatchOp> {
+    let cands = candidates(rng, s, avoid);
+    let add_function = rng.below(10) < 2 || cands.is_empty();
+    if add_function {
+        let name = match rng.below(4) {
+            0 => "print".to_string(),
+            1 if !cands.is_empty() => pick(rng, &cands).1.clone(),
+            _ => {
+                *fresh += 1;
+                format!("g{fresh}")
+            }
+        };
+        let text = function_text(rng, &name);
+        let index = rng.pct(40).then(|| rng.below(s.functions() + 1));
+        return Some(op("insert", "", None, index, Some(&text)));
+    }
+    let (by, f) = pick(rng, &cands).clone();
+    avoid.push(by.clone());
+    let nodes = s.tree(&by)?;
+    let stale = rng.pct(4);
+    let hash = |n: &TreeNode| {
+        Some(if stale {
+            "0000000000000000".to_string()
+        } else {
+            n.hash.clone()
+        })
+    };
+    let h = |n: &TreeNode| hash(n);
+    let edit = match rng.below(14) {
+        0..=3 => {
+            let n = pick_node(rng, &nodes, &is_expr)?;
+            Some(op(
+                "replace",
+                &n.path,
+                h(n).as_deref(),
+                None,
+                Some(pick(rng, EXPRS)),
+            ))
+        }
+        4 | 5 => {
+            let n = pick_node(rng, &nodes, &is_stmt)?;
+            Some(op(
+                "replace",
+                &n.path,
+                h(n).as_deref(),
+                None,
+                Some(pick(rng, STMTS)),
+            ))
+        }
+        6 => {
+            let n = pick_node(rng, &nodes, &is_stmt)?;
+            Some(op("delete", &n.path, h(n).as_deref(), None, None))
+        }
+        7 | 8 => {
+            let n = pick_node(rng, &nodes, &|k| k == "block")?;
+            let index = rng.pct(60).then(|| rng.below(3));
+            Some(op(
+                "insert",
+                &n.path,
+                h(n).as_deref(),
+                index,
+                Some(pick(rng, STMTS)),
+            ))
+        }
+        9 => {
+            let n = pick_node(rng, &nodes, &|k| k == "type")?;
+            Some(op(
+                "replace",
+                &n.path,
+                h(n).as_deref(),
+                None,
+                Some(pick(rng, TYPES)),
+            ))
+        }
+        10 => {
+            let n = pick_node(rng, &nodes, &|k| k == "effects")?;
+            Some(op(
+                "replace",
+                &n.path,
+                h(n).as_deref(),
+                None,
+                Some(pick(rng, EFFECTS)),
+            ))
+        }
+        11 => {
+            let n = pick_node(rng, &nodes, &|k| k == "param")?;
+            Some(op(
+                "replace",
+                &n.path,
+                h(n).as_deref(),
+                None,
+                Some(pick(rng, PARAMS)),
+            ))
+        }
+        12 => Some(op("delete", &f, h(&nodes[0]).as_deref(), None, None)),
+        _ => {
+            let name = if rng.pct(25) {
+                *fresh += 1;
+                format!("g{fresh}")
+            } else {
+                f.clone()
+            };
+            let text = function_text(rng, &name);
+            Some(op(
+                "replace",
+                &f,
+                h(&nodes[0]).as_deref(),
+                None,
+                Some(&text),
+            ))
+        }
+    };
+    edit.map(|o| retarget(o, &f, &by))
+}
+
+/// Edits that keep a well-typed program well-typed, so the project stays
+/// clean long enough to build between them.
+fn valid_edit(
+    rng: &mut Rng,
+    s: &Session,
+    avoid: &mut Vec<String>,
+    fresh: &mut usize,
+) -> Option<PatchOp> {
+    let cands = candidates(rng, s, avoid);
+    let own: Vec<&(String, String)> = cands.iter().filter(|c| c.1.starts_with('g')).collect();
+    if rng.below(10) < 3 || cands.is_empty() {
+        *fresh += 1;
+        let name = format!("g{fresh}");
+        let text = function_text(rng, &name);
+        let text = if text.contains("print(1)") || text.contains("-> i64 {\n    print") {
+            format!("fn {name}(a: i64) -> i64 {{\n    return a + 1;\n}}\n")
+        } else {
+            text
+        };
+        let index = rng.pct(40).then(|| rng.below(s.functions() + 1));
+        return Some(op("insert", "", None, index, Some(&text)));
+    }
+    if rng.pct(15) && !own.is_empty() {
+        let (by, _) = (*pick(rng, &own)).clone();
+        avoid.push(by.clone());
+        let nodes = s.tree(&by)?;
+        return Some(op("delete", &by, Some(&nodes[0].hash), None, None));
+    }
+    let (by, f) = pick(rng, &cands).clone();
+    avoid.push(by.clone());
+    let nodes = s.tree(&by)?;
+    let edit = match rng.below(10) {
+        0..=4 => {
+            let n = pick_node(rng, &nodes, &|k| k == "int")?;
+            Some(op(
+                "replace",
+                &n.path,
+                Some(&n.hash),
+                None,
+                Some(pick(rng, &["0", "7", "(-5)", "100"])),
+            ))
+        }
+        5 | 6 => {
+            let n = pick_node(rng, &nodes, &|k| k == "bool")?;
+            Some(op(
+                "replace",
+                &n.path,
+                Some(&n.hash),
+                None,
+                Some(pick(rng, &["true", "false"])),
+            ))
+        }
+        _ => {
+            let n = pick_node(rng, &nodes, &|k| k == "block")?;
+            let index = rng.pct(50).then(|| rng.below(2));
+            Some(op(
+                "insert",
+                &n.path,
+                Some(&n.hash),
+                index,
+                Some("let zq: i64 = 1;"),
+            ))
+        }
+    };
+    edit.map(|o| retarget(o, &f, &by))
+}
+
+/// The outline says where each function sits in the canonical text of its
+/// file and how many errors it has: the lines it names must be the function's
+/// own text, and the error counts must add up to the diagnostics.
+fn assert_outline_matches(s: &mut Session, files: &[(String, String)], errors: usize, label: &str) {
+    let paths: Vec<String> = s.file_paths().into_iter().map(str::to_string).collect();
+    let outline = s.outline();
+    for (i, f) in outline.iter().enumerate() {
+        let (_, file_text) = files
+            .iter()
+            .find(|(path, _)| *path == paths[f.file])
+            .expect("the file of an outlined function");
+        let lines: Vec<&str> = file_text.lines().collect();
+        let mut own = lines[f.line - 1..f.line - 1 + f.lines].join("\n");
+        own.push('\n');
+        assert_eq!(
+            Some(own),
+            s.text(&format!("#{i}")),
+            "outline of `{}` at line {}; {label}",
+            f.name,
+            f.line
+        );
+    }
+    let counted: usize = outline.iter().map(|f| f.errors).sum();
+    assert_eq!(counted, errors, "outline error counts; {label}");
+}
+
+fn start(seed: u64) -> Session {
+    let a = program(seed);
+    let b = "fn helper(x: i64) -> i64 {\n    return x + 1;\n}\n\nfn flag(x: i64) -> bool {\n    return x > 3;\n}\n\n// the end\n";
+    Session::from_sources(&[("a.gft", &a), ("b.gft", b)]).expect("generated program parses")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "graft-serve-{tag}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+#[test]
+fn incremental_results_equal_checking_the_saved_files_from_scratch() {
+    let cases: u64 = std::env::var("GRAFT_SERVE_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(150);
+    let out = temp_dir("props").join("p.exe");
+    let (mut applied, mut refused, mut with_errors, mut built) = (0u64, 0u64, 0u64, 0u64);
+    for seed in 0..cases {
+        let mut s = start(seed);
+        let mut rng = Rng::new(seed ^ 0xA5A5);
+        let mut fresh = 0;
+        assert_eq!(
+            json_of(&s.diagnostics()),
+            from_scratch(&s.canonical_files()),
+            "seed {seed} at open"
+        );
+        for step in 0..30 {
+            let before_files = s.canonical_files();
+            let before_diags = json_of(&s.diagnostics());
+            let mut avoid = Vec::new();
+            let count = 1 + rng.below(3);
+            let fixes: Vec<Vec<PatchOp>> = s
+                .diagnostics()
+                .iter()
+                .filter_map(|d| d.fix.as_ref().map(|f| f.patch.clone()))
+                .collect();
+            // Like an agent: often apply the repair a diagnostic offers.
+            let ops: Vec<PatchOp> = if seed % 2 == 0 {
+                (0..count)
+                    .filter_map(|_| valid_edit(&mut rng, &s, &mut avoid, &mut fresh))
+                    .collect()
+            } else if !fixes.is_empty() && rng.pct(35) {
+                pick(&mut rng, &fixes).clone()
+            } else {
+                (0..count)
+                    .filter_map(|_| random_edit(&mut rng, &s, &mut avoid, &mut fresh))
+                    .collect()
+            };
+            if ops.is_empty() {
+                continue;
+            }
+            let label = format!("seed {seed} step {step}: {ops:?}");
+            match s.patch(&ops) {
+                Ok(_) => applied += 1,
+                Err(e) => {
+                    refused += 1;
+                    assert_eq!(
+                        s.canonical_files(),
+                        before_files,
+                        "refused patch changed the files; {label}: {e}"
+                    );
+                    assert_eq!(
+                        json_of(&s.diagnostics()),
+                        before_diags,
+                        "refused patch changed the errors; {label}: {e}"
+                    );
+                }
+            }
+            let files = s.canonical_files();
+            let now = json_of(&s.diagnostics());
+            assert_eq!(now, from_scratch(&files), "{label}");
+            assert_outline_matches(&mut s, &files, now.len(), &label);
+            with_errors += u64::from(!now.is_empty());
+            if now.is_empty() && step % 6 == 0 {
+                let project = reload(&files);
+                if check_main(&project).is_some() {
+                    continue;
+                }
+                let codes: Vec<_> = project
+                    .items
+                    .iter()
+                    .map(|f| gen_fn(f).expect("codegen"))
+                    .collect();
+                let expected = link(&codes).expect("link");
+                s.build(&out)
+                    .map_err(|_| "build refused")
+                    .expect("a clean project builds");
+                assert_eq!(std::fs::read(&out).expect("exe"), expected, "{label}");
+                built += 1;
+            }
+        }
+    }
+    println!("applied {applied}, refused {refused}, states with errors {with_errors}, builds compared {built}");
+    assert!(applied > cases * 5, "too few patches applied: {applied}");
+    assert!(
+        refused > cases / 2,
+        "too few refusals to trust the rollback test: {refused}"
+    );
+    assert!(
+        with_errors > cases * 3,
+        "too few erroneous states: {with_errors}"
+    );
+    assert!(built > cases / 2, "too few builds compared: {built}");
+}
+
+fn ask(session_lines: &[String]) -> Vec<Json> {
+    let mut out = Vec::new();
+    serve(Cursor::new(session_lines.join("\n")), &mut out).expect("serve");
+    String::from_utf8(out)
+        .expect("utf8")
+        .lines()
+        .map(|l| json::parse(l).expect("each reply is one JSON object"))
+        .collect()
+}
+
+fn text<'a>(j: &'a Json, key: &str) -> &'a str {
+    j.get(key)
+        .and_then(Json::as_str)
+        .unwrap_or_else(|| panic!("no `{key}` in {j:?}"))
+}
+
+fn diagnostics(j: &Json) -> &[Json] {
+    j.get("diagnostics")
+        .and_then(Json::as_arr)
+        .expect("diagnostics")
+}
+
+#[cfg(windows)]
+#[test]
+fn an_agent_can_break_fix_build_and_run_through_the_protocol() {
+    let dir = temp_dir("loop");
+    let source = "fn main() uses io {\n    let total: i64 = 40 + 2;\n    print(total);\n}\n";
+    std::fs::write(dir.join("main.gft"), source).expect("write source");
+    let path = dir
+        .join("main.gft")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let exe = dir
+        .join("main.exe")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+
+    // Read the hash of the body, then add an assignment to an immutable variable.
+    let first = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        "{\"cmd\":\"tree\",\"fn\":\"main\"}".to_string(),
+    ]);
+    assert_eq!(first[0].get("ok"), Some(&Json::Bool(true)));
+    let body_hash = first[1]
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .and_then(|nodes| nodes.iter().find(|n| text(n, "path") == "main/body"))
+        .map(|n| text(n, "hash").to_string())
+        .expect("body node");
+    let break_it = format!(
+        "{{\"cmd\":\"patch\",\"patch\":[{{\"op\":\"insert\",\"at\":\"main/body\",\"expect_hash\":\"{body_hash}\",\"index\":1,\"with\":\"total = 5;\"}}]}}"
+    );
+    let broken = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        break_it.clone(),
+    ]);
+    assert_eq!(
+        broken[1].get("ok"),
+        Some(&Json::Bool(true)),
+        "{:?}",
+        broken[1]
+    );
+    assert_eq!(broken[1].get("rechecked"), Some(&Json::Num(1.0)));
+    let diag = &diagnostics(&broken[1])[0];
+    assert!(
+        diag.get("fix").is_some(),
+        "the error carries a fix: {diag:?}"
+    );
+
+    // Apply the diagnostic's own fix in the same session, then build and run.
+    let fix = graft::patch::ops_from_json(diag).expect("fix ops");
+    let fix_json: Vec<String> = fix.iter().map(PatchOp::to_json).collect();
+    let session = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        break_it,
+        format!("{{\"cmd\":\"patch\",\"patch\":[{}]}}", fix_json.join(",")),
+        "{\"cmd\":\"check\"}".to_string(),
+        format!("{{\"cmd\":\"build\",\"out\":\"{exe}\"}}"),
+        format!("{{\"cmd\":\"build\",\"out\":\"{exe}\"}}"),
+        "{\"cmd\":\"save\"}".to_string(),
+        "{\"cmd\":\"shutdown\"}".to_string(),
+    ]);
+    assert_eq!(
+        session[2].get("ok"),
+        Some(&Json::Bool(true)),
+        "{:?}",
+        session[2]
+    );
+    assert!(
+        diagnostics(&session[2]).is_empty(),
+        "the fix settles the error: {:?}",
+        session[2]
+    );
+    assert_eq!(session[3].get("ok"), Some(&Json::Bool(true)));
+    assert_eq!(
+        session[4].get("ok"),
+        Some(&Json::Bool(true)),
+        "{:?}",
+        session[4]
+    );
+    assert_eq!(session[4].get("regenerated"), Some(&Json::Num(1.0)));
+    assert_eq!(
+        session[5].get("regenerated"),
+        Some(&Json::Num(0.0)),
+        "unchanged functions are not compiled again"
+    );
+    assert_eq!(session[6].get("ok"), Some(&Json::Bool(true)));
+
+    let run = std::process::Command::new(dir.join("main.exe"))
+        .output()
+        .expect("run exe");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "5\n"
+    );
+    let saved = std::fs::read_to_string(dir.join("main.gft")).expect("saved source");
+    assert!(
+        saved.contains("let mut total: i64 = 40 + 2;") && saved.contains("total = 5;"),
+        "{saved}"
+    );
+}
+
+#[test]
+fn a_stale_hash_is_refused_and_the_session_keeps_working() {
+    let dir = temp_dir("stale");
+    std::fs::write(dir.join("a.gft"), "fn one() -> i64 {\n    return 1;\n}\n").expect("write");
+    let path = dir
+        .join("a.gft")
+        .display()
+        .to_string()
+        .replace('\\', "\\\\");
+    let replies = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        "{\"cmd\":\"patch\",\"patch\":[{\"op\":\"replace\",\"at\":\"one/body/0/value\",\"expect_hash\":\"0000000000000000\",\"with\":\"2\"}]}".to_string(),
+        "{\"cmd\":\"print\",\"fn\":\"one\"}".to_string(),
+        "not json".to_string(),
+        "{\"cmd\":\"tree\",\"fn\":\"missing\"}".to_string(),
+    ]);
+    assert_eq!(replies[1].get("ok"), Some(&Json::Bool(false)));
+    assert!(
+        text(&replies[1], "error").contains("E0902"),
+        "{:?}",
+        replies[1]
+    );
+    assert_eq!(
+        text(&replies[2], "text"),
+        "fn one() -> i64 {\n    return 1;\n}\n"
+    );
+    assert_eq!(replies[3].get("ok"), Some(&Json::Bool(false)));
+    assert_eq!(replies[4].get("ok"), Some(&Json::Bool(false)));
+}
+
+#[test]
+fn a_function_can_be_reached_by_position_when_two_share_a_name() {
+    let mut s = Session::from_sources(&[(
+        "a.gft",
+        "fn a() -> i64 {\n    return 1;\n}\n\nfn a() -> i64 {\n    return 2;\n}\n",
+    )])
+    .expect("parses");
+    assert_eq!(s.diagnostics().len(), 1, "the second one is a duplicate");
+    assert_eq!(
+        s.text("a").as_deref(),
+        Some("fn a() -> i64 {\n    return 1;\n}\n")
+    );
+    assert_eq!(
+        s.text("#1").as_deref(),
+        Some("fn a() -> i64 {\n    return 2;\n}\n")
+    );
+    assert_eq!(s.text("#2"), None, "past the end");
+    assert!(s.tree("#7").is_none());
+
+    // Renaming the second one through its position leaves the first alone.
+    let nodes = s.tree("#1").expect("tree");
+    let rename = PatchOp {
+        op: "replace".to_string(),
+        at: "#1".to_string(),
+        expect_hash: Some(nodes[0].hash.clone()),
+        index: None,
+        with: Some("fn b() -> i64 {\n    return 2;\n}\n".to_string()),
+    };
+    s.patch(&[rename]).expect("renamed");
+    assert!(s.diagnostics().is_empty(), "no duplicate any more");
+    assert_eq!(
+        s.text("a").as_deref(),
+        Some("fn a() -> i64 {\n    return 1;\n}\n")
+    );
+    assert_eq!(
+        s.text("b").as_deref(),
+        Some("fn b() -> i64 {\n    return 2;\n}\n")
+    );
+
+    // A reference past the end is refused and changes nothing.
+    let bad = PatchOp {
+        op: "delete".to_string(),
+        at: "#9".to_string(),
+        expect_hash: Some("0000000000000000".to_string()),
+        index: None,
+        with: None,
+    };
+    assert!(s.patch(&[bad]).is_err());
+    assert_eq!(s.functions(), 2);
+}
+
+#[test]
+fn the_outline_and_the_syntax_check_answer_without_touching_the_project() {
+    let dir = temp_dir("outline");
+    std::fs::write(
+        dir.join("a.gft"),
+        "fn one() -> i64 {\n    return 1;\n}\n\n// two\nfn two() -> i64 {\n    return one() + zzz;\n}\n",
+    )
+    .expect("write");
+    let path = dir.display().to_string().replace('\\', "\\\\");
+    let r = ask(&[
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}"),
+        "{\"cmd\":\"outline\"}".to_string(),
+        "{\"cmd\":\"parse\",\"text\":\"fn f( {\"}".to_string(),
+        "{\"cmd\":\"parse\",\"text\":\"fn f() {\\n}\"}".to_string(),
+        "{\"cmd\":\"parse\",\"text\":\"fn f() {\\n    let x = ;\\n}\"}".to_string(),
+    ]);
+    let fns = r[1]
+        .get("functions")
+        .and_then(Json::as_arr)
+        .expect("functions");
+    assert_eq!(fns.len(), 2);
+    let num = |j: &Json, k: &str| j.get(k).and_then(Json::as_usize).expect("number");
+    assert_eq!((num(&fns[0], "line"), num(&fns[0], "lines")), (1, 3));
+    assert_eq!(text(&fns[1], "name"), "two");
+    assert_eq!(
+        (
+            num(&fns[1], "line"),
+            num(&fns[1], "lines"),
+            num(&fns[1], "errors")
+        ),
+        (5, 4, 1),
+        "the comment belongs to the function, and the error is counted"
+    );
+    assert_eq!(fns[1].get("duplicate"), Some(&Json::Bool(false)));
+
+    assert_eq!(r[2].get("ok"), Some(&Json::Bool(false)));
+    assert_eq!(text(&r[2], "code"), "E0002");
+    let start = r[2].get("span").and_then(|s| s.get("start")).expect("span");
+    assert_eq!((num(start, "line"), num(start, "col")), (1, 7));
+    assert_eq!(r[3].get("ok"), Some(&Json::Bool(true)));
+    let start = r[4].get("span").and_then(|s| s.get("start")).expect("span");
+    assert_eq!(
+        num(start, "line"),
+        2,
+        "positions are relative to the snippet"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn run_builds_runs_and_keeps_a_runaway_program_in_check() {
+    let dir = temp_dir("run");
+    let open = |src: &str| {
+        std::fs::write(dir.join("main.gft"), src).expect("write");
+        let path = dir
+            .join("main.gft")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        format!("{{\"cmd\":\"open\",\"path\":\"{path}\"}}")
+    };
+    let num = |j: &Json, k: &str| j.get(k).and_then(Json::as_usize);
+
+    let ok = ask(&[
+        open("fn main() uses io {\n    print(40 + 2);\n}\n"),
+        "{\"cmd\":\"run\"}".to_string(),
+    ]);
+    assert_eq!(ok[1].get("ok"), Some(&Json::Bool(true)), "{:?}", ok[1]);
+    assert_eq!(text(&ok[1], "stdout").replace("\r\n", "\n"), "42\n");
+    assert_eq!(ok[1].get("exit"), Some(&Json::Num(0.0)));
+    assert_eq!(ok[1].get("timed_out"), Some(&Json::Bool(false)));
+
+    let trap = ask(&[
+        open("fn f(a: i64) -> i64 {\n    return 1 / a;\n}\n\nfn main() uses io {\n    print(f(0));\n}\n"),
+        "{\"cmd\":\"run\"}".to_string(),
+    ]);
+    assert_eq!(
+        trap[1].get("exit"),
+        Some(&Json::Num(101.0)),
+        "a trap is reported, not hidden"
+    );
+
+    let broken = ask(&[
+        open("fn main() uses io {\n    print(nope);\n}\n"),
+        "{\"cmd\":\"run\"}".to_string(),
+    ]);
+    assert_eq!(broken[1].get("ok"), Some(&Json::Bool(false)));
+    assert_eq!(
+        num(&broken[1], "errors"),
+        Some(1),
+        "nothing runs while there are errors"
+    );
+
+    let forever = ask(&[
+        open("fn main() uses io {\n    while true {\n    }\n}\n"),
+        "{\"cmd\":\"run\",\"timeout_ms\":300}".to_string(),
+    ]);
+    assert_eq!(
+        forever[1].get("timed_out"),
+        Some(&Json::Bool(true)),
+        "{:?}",
+        forever[1]
+    );
+    assert_eq!(forever[1].get("exit"), Some(&Json::Null));
+
+    let chatty = ask(&[
+        open("fn main() uses io {\n    while true {\n        print(1234567);\n    }\n}\n"),
+        "{\"cmd\":\"run\",\"timeout_ms\":500}".to_string(),
+    ]);
+    assert_eq!(chatty[1].get("truncated"), Some(&Json::Bool(true)));
+    assert!(text(&chatty[1], "stdout").len() <= 64 * 1024);
+}
