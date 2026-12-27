@@ -128,6 +128,57 @@ fn banner() -> text {
     return \"== graft ==\\n\";
 }
 
+struct Pt {
+    x: i64,
+    y: i64,
+}
+
+struct Seg {
+    a: Pt,
+    b: Pt,
+    on: bool,
+    tag: text,
+}
+
+fn mk_pt(x: i64, y: i64) -> Pt {
+    return Pt { x: x, y: y };
+}
+
+fn swap_pt(p: Pt) -> Pt {
+    return Pt { x: p.y, y: p.x };
+}
+
+fn add_pt(p: Pt, q: Pt) -> Pt {
+    return Pt { x: p.x + q.x, y: p.y + q.y };
+}
+
+fn len2(p: Pt) -> i64 {
+    return p.x * p.x + p.y * p.y;
+}
+
+fn mk_seg(a: Pt, b: Pt) -> Seg {
+    return Seg { a: a, b: b, on: len2(a) < len2(b), tag: \"seg\" };
+}
+
+fn flip(s: Seg) -> Seg {
+    let mut t = s;
+    t.on = !s.on;
+    t.a = s.b;
+    t.b = s.a;
+    return t;
+}
+
+fn span(s: Seg) -> i64 {
+    if s.on {
+        return len2(s.b) - len2(s.a);
+    }
+    return len2(s.a) + 1;
+}
+
+fn tag_len(s: Seg) -> i64 {
+    return len(s.tag);
+}
+
 ";
 
 /// Decoded text literals the generator draws from (no carriage returns: the
@@ -177,6 +228,20 @@ struct Var {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Pt,
+    Seg,
+}
+
+/// A struct local in scope.
+#[derive(Clone)]
+struct StructVar {
+    name: String,
+    shape: Shape,
+    mutable: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Tail {
     None,
     Maybe,
@@ -187,6 +252,7 @@ struct Gen {
     rng: Rng,
     scopes: Vec<Vec<Var>>,
     arrays: Vec<Vec<ArrVar>>,
+    structs: Vec<Vec<StructVar>>,
     next_id: usize,
     arities: Vec<usize>,
     /// Only functions declared `-> i64` may contain `return value;`.
@@ -198,6 +264,7 @@ pub fn program(seed: u64) -> String {
         rng: Rng::new(seed),
         scopes: Vec::new(),
         arrays: Vec::new(),
+        structs: Vec::new(),
         next_id: 0,
         arities: Vec::new(),
         returns_value: true,
@@ -207,6 +274,7 @@ pub fn program(seed: u64) -> String {
     for i in 0..nf {
         let arity = g.rng.below(4);
         g.arrays = vec![Vec::new()];
+        g.structs = vec![Vec::new()];
         g.scopes = vec![(0..arity)
             .map(|k| Var {
                 name: format!("p{k}"),
@@ -225,6 +293,7 @@ pub fn program(seed: u64) -> String {
     }
     g.scopes = vec![Vec::new()];
     g.arrays = vec![Vec::new()];
+    g.structs = vec![Vec::new()];
     g.returns_value = false;
     let mut calls = Vec::new();
     for j in 0..nf {
@@ -279,6 +348,7 @@ impl Gen {
             35..=39 => format!("(-{})", self.int(d - 1)),
             40..=84 => self.binary(d),
             85..=91 => self.array_value(),
+            92..=96 => self.struct_int(d),
             _ => self.call(d),
         }
     }
@@ -324,7 +394,8 @@ impl Gen {
             }
             75..=84 => format!("(!{})", self.boolean(d - 1)),
             85..=92 => self.rng.pick(&["true", "false"]).to_string(),
-            93..=96 => self.bool_element().unwrap_or_else(|| self.compare(d)),
+            93..=95 => self.bool_element().unwrap_or_else(|| self.compare(d)),
+            96..=98 => self.seg_flag().unwrap_or_else(|| self.compare(d)),
             _ => self.compare(d),
         }
     }
@@ -333,27 +404,202 @@ impl Gen {
     fn body(&mut self, depth: u32, count: usize, tail: Tail) -> String {
         self.scopes.push(Vec::new());
         self.arrays.push(Vec::new());
+        self.structs.push(Vec::new());
         let mut lines: Vec<String> = (0..count).map(|_| self.stmt(depth)).collect();
         if tail == Tail::Always || (tail == Tail::Maybe && self.returns_value && self.rng.pct(15)) {
             lines.push(format!("return {};", self.int(3)));
         }
         self.scopes.pop();
         self.arrays.pop();
+        self.structs.pop();
         lines.join("\n")
     }
 
     fn stmt(&mut self, depth: u32) -> String {
         match self.rng.below(100) {
-            0..=24 => self.let_stmt(),
-            25..=44 => match self.assign() {
+            0..=19 => self.let_stmt(),
+            20..=37 => match self.assign() {
                 Some(s) => s,
                 None => self.let_stmt(),
             },
-            45..=56 => self.array_stmt(),
-            57..=61 => self.text_stmt(),
+            38..=47 => self.array_stmt(),
+            48..=52 => self.text_stmt(),
+            53..=64 => self.struct_stmt(),
             65..=84 if depth > 0 => self.if_stmt(depth),
             85..=99 if depth > 0 => self.while_stmt(depth),
             _ => format!("print({});", self.int(3)),
+        }
+    }
+
+    /// Struct locals that can be named now: the innermost declaration of a name wins.
+    fn structs_in_scope(&self) -> Vec<StructVar> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for scope in self.structs.iter().rev() {
+            for v in scope.iter().rev() {
+                if seen.insert(v.name.clone()) {
+                    out.push(v.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn pick_struct(&mut self, shape: Shape) -> Option<StructVar> {
+        let all: Vec<StructVar> = self
+            .structs_in_scope()
+            .into_iter()
+            .filter(|v| v.shape == shape)
+            .collect();
+        (!all.is_empty()).then(|| all[self.rng.below(all.len())].clone())
+    }
+
+    /// A `Pt` that needs no call: a variable, a field of a `Seg`, or a literal.
+    fn pt_value(&mut self, d: u32) -> String {
+        let d = d.saturating_sub(1);
+        match self.rng.below(100) {
+            0..=39 => match self.pick_struct(Shape::Pt) {
+                Some(v) => v.name,
+                None => self.pt_literal(d),
+            },
+            40..=59 => match self.pick_struct(Shape::Seg) {
+                Some(v) => format!("{}.{}", v.name, if self.rng.pct(50) { "a" } else { "b" }),
+                None => self.pt_literal(d),
+            },
+            _ => self.pt_literal(d),
+        }
+    }
+
+    fn pt_literal(&mut self, d: u32) -> String {
+        let x = self.int(d);
+        let y = self.int(d);
+        format!("Pt {{ x: {x}, y: {y} }}")
+    }
+
+    /// A `Pt` for a `let` or an assignment, where a struct-returning call may stand.
+    fn pt_any(&mut self, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=44 => self.pt_value(d),
+            45..=59 => {
+                let (x, y) = (self.int(d.saturating_sub(1)), self.int(d.saturating_sub(1)));
+                format!("mk_pt({x}, {y})")
+            }
+            60..=79 => format!("swap_pt({})", self.pt_value(d)),
+            _ => format!("add_pt({}, {})", self.pt_value(d), self.pt_value(d)),
+        }
+    }
+
+    /// A `Seg` that needs no call: a variable or a literal.
+    fn seg_value(&mut self, d: u32) -> String {
+        if self.rng.pct(45) {
+            if let Some(v) = self.pick_struct(Shape::Seg) {
+                return v.name;
+            }
+        }
+        let (a, b) = (self.pt_value(d), self.pt_value(d));
+        let on = self.boolean(d.saturating_sub(1).min(1));
+        let tag = quoted(TEXTS[self.rng.below(TEXTS.len())]);
+        format!("Seg {{ a: {a}, b: {b}, on: {on}, tag: {tag} }}")
+    }
+
+    fn seg_any(&mut self, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=49 => self.seg_value(d),
+            50..=74 => format!("mk_seg({}, {})", self.pt_value(d), self.pt_value(d)),
+            _ => format!("flip({})", self.seg_value(d)),
+        }
+    }
+
+    /// An `i64` computed from structs.
+    fn struct_int(&mut self, d: u32) -> String {
+        let d = d.saturating_sub(1);
+        match self.rng.below(100) {
+            0..=34 => {
+                if let Some(v) = self.pick_struct(Shape::Pt) {
+                    return format!("{}.{}", v.name, if self.rng.pct(50) { "x" } else { "y" });
+                }
+                format!("len2({})", self.pt_value(d))
+            }
+            35..=54 => match self.pick_struct(Shape::Seg) {
+                Some(v) => {
+                    let side = if self.rng.pct(50) { "a" } else { "b" };
+                    let coord = if self.rng.pct(50) { "x" } else { "y" };
+                    format!("{}.{side}.{coord}", v.name)
+                }
+                None => format!("len2({})", self.pt_value(d)),
+            },
+            55..=79 => format!("len2({})", self.pt_value(d)),
+            80..=92 => format!("span({})", self.seg_value(d)),
+            _ => format!("tag_len({})", self.seg_value(d)),
+        }
+    }
+
+    /// The `on` flag of a `Seg` in scope.
+    fn seg_flag(&mut self) -> Option<String> {
+        self.pick_struct(Shape::Seg)
+            .map(|v| format!("{}.on", v.name))
+    }
+
+    fn declare_struct(&mut self) -> String {
+        let seg = self.rng.pct(40);
+        let mutable = self.rng.pct(70);
+        let init = if seg { self.seg_any(2) } else { self.pt_any(2) };
+        let name = self.fresh(if seg { "g" } else { "s" });
+        self.structs.last_mut().expect("scope").push(StructVar {
+            name: name.clone(),
+            shape: if seg { Shape::Seg } else { Shape::Pt },
+            mutable,
+        });
+        format!("let {}{name} = {init};", if mutable { "mut " } else { "" })
+    }
+
+    fn struct_stmt(&mut self) -> String {
+        let all = self.structs_in_scope();
+        if all.is_empty() || (all.len() < 5 && self.rng.pct(30)) {
+            return self.declare_struct();
+        }
+        let v = all[self.rng.below(all.len())].clone();
+        let n = &v.name;
+        let coord = if self.rng.pct(50) { "x" } else { "y" };
+        match v.shape {
+            Shape::Pt => match self.rng.below(100) {
+                0..=19 if v.mutable => format!("{n}.{coord} = {};", self.int(2)),
+                20..=34 if v.mutable => format!("{n} = {};", self.pt_any(2)),
+                35..=44 if v.mutable => format!("{n} = Pt {{ x: {n}.y, y: {n}.x }};"),
+                45..=54 => format!("print({n}.{coord});"),
+                55..=64 => format!("print(len2({n}));"),
+                65..=74 => {
+                    // Shadows itself: the new value is computed from the old one.
+                    self.structs.last_mut().expect("scope").push(StructVar {
+                        name: n.clone(),
+                        shape: Shape::Pt,
+                        mutable: false,
+                    });
+                    format!("let {n} = Pt {{ x: {n}.y + 1, y: {n}.x }};")
+                }
+                _ => self.declare_struct(),
+            },
+            Shape::Seg => match self.rng.below(100) {
+                0..=11 if v.mutable => format!("{n}.a.{coord} = {};", self.int(2)),
+                12..=21 if v.mutable => {
+                    let side = if self.rng.pct(50) { "a" } else { "b" };
+                    format!("{n}.{side} = {};", self.pt_any(2))
+                }
+                22..=29 if v.mutable => format!("{n}.on = {};", self.boolean(1)),
+                30..=35 if v.mutable => format!("{n} = {};", self.seg_any(2)),
+                36..=41 if v.mutable => format!("{n}.a = {n}.b;"),
+                42..=46 if v.mutable => {
+                    format!("{n} = Seg {{ a: {n}.b, b: {n}.a, on: !{n}.on, tag: {n}.tag }};")
+                }
+                47..=50 if v.mutable => {
+                    format!("{n}.tag = {};", quoted(TEXTS[self.rng.below(TEXTS.len())]))
+                }
+                51..=60 => format!("print(span({n}));"),
+                61..=68 => format!("print_text({n}.tag);"),
+                69..=74 => format!("print(tag_len({n}));"),
+                75..=84 => format!("if {n}.on {{ print(1); }} else {{ print(0); }}"),
+                _ => self.declare_struct(),
+            },
         }
     }
 

@@ -30,6 +30,8 @@ enum Val {
     Int(i64),
     Text(Rc<str>),
     Arr(Rc<RefCell<Vec<i64>>>),
+    /// A struct is a plain value: reading it copies the fields.
+    Struct(Vec<(String, Val)>),
 }
 
 impl Val {
@@ -53,6 +55,39 @@ impl Frame {
             }
         }
         panic!("interpreter: unresolved variable `{name}`");
+    }
+
+    /// Reads a name or a field path such as `p.a.x`.
+    fn read(&mut self, path: &str) -> Val {
+        let mut parts = path.split('.');
+        let mut current = self.find(parts.next().expect("name")).clone();
+        for field in parts {
+            let Val::Struct(fields) = current else {
+                panic!("interpreter: `{path}` reads a field of a non-struct")
+            };
+            current = fields
+                .into_iter()
+                .find(|(n, _)| n == field)
+                .map(|(_, v)| v)
+                .unwrap_or_else(|| panic!("interpreter: no field `{field}`"));
+        }
+        current
+    }
+
+    fn write(&mut self, path: &str, value: Val) {
+        let mut parts = path.split('.');
+        let mut slot = self.find(parts.next().expect("name"));
+        for field in parts {
+            let Val::Struct(fields) = slot else {
+                panic!("interpreter: `{path}` writes a field of a non-struct")
+            };
+            slot = &mut fields
+                .iter_mut()
+                .find(|(n, _)| n == field)
+                .unwrap_or_else(|| panic!("interpreter: no field `{field}`"))
+                .1;
+        }
+        *slot = value;
     }
 }
 
@@ -117,7 +152,7 @@ impl<'a> Machine<'a> {
                 let n = match &args[0] {
                     Val::Text(t) => t.len(),
                     Val::Arr(a) => a.borrow().len(),
-                    Val::Int(_) => panic!("interpreter: len of an integer"),
+                    _ => panic!("interpreter: len of a non-sequence"),
                 };
                 return Ok(Val::Int(n as i64));
             }
@@ -174,7 +209,7 @@ impl<'a> Machine<'a> {
             }
             Kind::Assign => {
                 let v = self.eval(&s.kids[0], frame, depth)?;
-                *frame.find(&s.val) = v;
+                frame.write(&s.val, v);
             }
             Kind::AssignIndex => {
                 let index = self.eval(&s.kids[0], frame, depth)?.int();
@@ -226,7 +261,15 @@ impl<'a> Machine<'a> {
             Kind::Int => Ok(Val::Int(n.val.parse::<u64>().expect("literal") as i64)),
             Kind::Bool => Ok(Val::Int(i64::from(n.val == "true"))),
             Kind::Str => Ok(Val::Text(Rc::from(n.val.as_str()))),
-            Kind::Var => Ok(frame.find(&n.val).clone()),
+            Kind::Var => Ok(frame.read(&n.val)),
+            Kind::StructLit => {
+                let mut fields = Vec::with_capacity(n.kids.len());
+                for init in &n.kids {
+                    let v = self.eval(&init.kids[0], frame, depth)?;
+                    fields.push((init.val.clone(), v));
+                }
+                Ok(Val::Struct(fields))
+            }
             Kind::Ref => Ok(frame.find(&n.kids[0].val).clone()),
             Kind::Index => {
                 let index = self.eval(&n.kids[0], frame, depth)?.int();

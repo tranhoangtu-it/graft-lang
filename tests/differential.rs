@@ -18,6 +18,19 @@ struct Stats {
     with_arrays: u64,
     with_text: u64,
     with_borrows: u64,
+    with_structs: u64,
+    with_struct_results: u64,
+    with_struct_aliasing: u64,
+}
+
+/// Whether a program has at least one struct local that the random code made.
+fn declares_struct_local(src: &str) -> bool {
+    src.lines().any(|l| {
+        let l = l.trim_start();
+        ["let s", "let mut s", "let g", "let mut g"]
+            .iter()
+            .any(|p| l.starts_with(p) && l[p.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
@@ -45,6 +58,19 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     stats.with_arrays += u64::from(src.contains("let a") || src.contains("let mut a"));
     stats.with_text += u64::from(src.contains("print_text(\"") || src.contains("byte_at(\""));
     stats.with_borrows += u64::from(src.contains("(&a") || src.contains("(&mut a"));
+    stats.with_structs += u64::from(declares_struct_local(&src));
+    stats.with_struct_results += u64::from(
+        [
+            "= mk_pt(",
+            "= swap_pt(",
+            "= add_pt(",
+            "= mk_seg(",
+            "= flip(",
+        ]
+        .iter()
+        .any(|c| src.contains(c)),
+    );
+    stats.with_struct_aliasing += u64::from(src.contains("{ x: s") || src.contains("a: g"));
     stats.printed_lines += want.0.lines().count() as u64;
     if got == want {
         Ok(())
@@ -106,17 +132,23 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.with_arrays += s.with_arrays;
         total.with_text += s.with_text;
         total.with_borrows += s.with_borrows;
+        total.with_structs += s.with_structs;
+        total.with_struct_results += s.with_struct_results;
+        total.with_struct_aliasing += s.with_struct_aliasing;
         failures.extend(f);
     }
     println!(
-        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays",
+        "differential: {} compared, {} too slow to interpret, {} ended in a trap, {} lines compared; {} use arrays, {} use text, {} borrow arrays, {} declare structs, {} bind struct results, {} read structs they assign",
         total.compared,
         total.skipped_slow,
         total.trapped,
         total.printed_lines,
         total.with_arrays,
         total.with_text,
-        total.with_borrows
+        total.with_borrows,
+        total.with_structs,
+        total.with_struct_results,
+        total.with_struct_aliasing
     );
     assert!(
         failures.is_empty(),
@@ -137,6 +169,12 @@ fn compiled_code_matches_the_reference_interpreter() {
             && total.with_text * 10 >= total.compared * 3
             && total.with_borrows * 10 >= total.compared * 2,
         "the generator no longer exercises arrays, text and borrows"
+    );
+    assert!(
+        total.with_structs * 10 >= total.compared * 6
+            && total.with_struct_results * 10 >= total.compared * 3
+            && total.with_struct_aliasing * 10 >= total.compared,
+        "the generator no longer exercises structs"
     );
     assert!(
         total.printed_lines >= total.compared * 3,
