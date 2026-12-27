@@ -6,6 +6,8 @@ pub enum Imp {
     GetStdHandle,
     WriteFile,
     ExitProcess,
+    VirtualAlloc,
+    VirtualFree,
 }
 
 /// Runtime routines emitted by the linker.
@@ -14,6 +16,12 @@ pub enum Rt {
     Print,
     PrintText,
     Trap,
+    /// `map(bytes)`: fresh zeroed pages from the system, or a trap.
+    Map,
+    /// `unmap(address, bytes)`: gives pages from `map` back.
+    Unmap,
+    /// `heap()`: address of the writable, zeroed words the heap keeps its state in.
+    Heap,
 }
 
 #[derive(Clone, Debug)]
@@ -24,6 +32,8 @@ pub enum Target {
     /// Offset into read-only data. Each function counts from its own start; the
     /// linker moves it to the right place.
     Data(usize),
+    /// Offset into the writable, zero-filled data every program has.
+    Bss(usize),
 }
 
 /// A 32-bit field at `at` that the linker fills in (rel32 or RIP-relative disp32).
@@ -390,6 +400,22 @@ impl Asm {
             target: Target::Data(offset),
         });
         self.imm32(0);
+    }
+
+    /// lea dst, [rip+bss+offset]
+    pub fn lea_bss(&mut self, dst: Reg, offset: usize) {
+        self.rex_w(dst as u8, 0);
+        self.raw(&[0x8D, 0x05 | ((dst as u8 & 7) << 3)]);
+        self.relocs.push(Reloc {
+            at: self.code.len(),
+            target: Target::Bss(offset),
+        });
+        self.imm32(0);
+    }
+
+    /// mov [rax], rcx
+    pub fn store_rcx_at_rax(&mut self) {
+        self.raw(&[0x48, 0x89, 0x08]);
     }
 
     /// mov qword [rbp+disp], imm32 (sign-extended)

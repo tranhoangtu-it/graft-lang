@@ -37,6 +37,8 @@ pub struct FnCode {
     pub relocs: Vec<Reloc>,
     /// Read-only data this function refers to (text objects), 8-byte aligned pieces.
     pub data: Vec<u8>,
+    /// Calls routines of the prelude (the heap), which the linker must add.
+    pub uses_prelude: bool,
 }
 
 const PAGE: usize = 4096;
@@ -119,6 +121,7 @@ struct Gen {
     data: Vec<u8>,
     /// Offset in `data` of each text object already emitted.
     texts: HashMap<String, usize>,
+    uses_prelude: bool,
 }
 
 type Res = Result<(), String>;
@@ -179,6 +182,7 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         bounds_trap: None,
         data: Vec::new(),
         texts: HashMap::new(),
+        uses_prelude: false,
     };
     g.function_body(&f.kids[3])?;
     g.a.bind(epilogue);
@@ -196,6 +200,7 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
         code,
         relocs,
         data: g.data,
+        uses_prelude: g.uses_prelude,
     })
 }
 
@@ -221,6 +226,29 @@ fn const_int(n: &Node) -> Option<i64> {
         Kind::Int => n.val.parse::<u64>().ok().map(|v| v as i64),
         Kind::Bool => Some(i64::from(n.val == "true")),
         Kind::Unary if n.val == "-" => const_int(&n.kids[0]).map(i64::wrapping_neg),
+        _ => None,
+    }
+}
+
+/// The runtime routine a call to `name` goes to, if it is one. These take their
+/// arguments on the stack, like the stubs themselves expect.
+fn runtime_routine(name: &str) -> Option<Rt> {
+    match name {
+        "print" => Some(Rt::Print),
+        "print_text" => Some(Rt::PrintText),
+        "__map" => Some(Rt::Map),
+        "__unmap" => Some(Rt::Unmap),
+        "__heap" => Some(Rt::Heap),
+        _ => None,
+    }
+}
+
+/// The prelude function a builtin of the language is implemented by.
+fn prelude_name(name: &str) -> Option<&'static str> {
+    match name {
+        "vec_new" => Some("__vec_new"),
+        "vec_push" => Some("__vec_push"),
+        "heap_live" => Some("__heap_live"),
         _ => None,
     }
 }
@@ -534,10 +562,22 @@ impl Gen {
                 return Ok(());
             }
             "byte_at" => return self.byte_at(&n.kids[0], &n.kids[1]),
+            "__peek" => {
+                self.expr(&n.kids[0])?;
+                self.a.load_len_rax();
+                return Ok(());
+            }
+            "__poke" => {
+                let value = self.eval_pair(&n.kids[0], &n.kids[1])?;
+                self.a.mov_opd(Reg::Rcx, value);
+                self.a.store_rcx_at_rax();
+                return Ok(());
+            }
             _ => {}
         }
         let k = n.kids.len();
-        if register_args(k) && !matches!(n.val.as_str(), "print" | "print_text") {
+        let routine = runtime_routine(&n.val);
+        if register_args(k) && routine.is_none() {
             return self.call_with_registers(n);
         }
         let bytes = (8 * k) as i32;
@@ -563,10 +603,9 @@ impl Gen {
                 }
             }
         }
-        match n.val.as_str() {
-            "print" => self.a.call_rt(Rt::Print),
-            "print_text" => self.a.call_rt(Rt::PrintText),
-            name => self.a.call_func(name),
+        match routine {
+            Some(rt) => self.a.call_rt(rt),
+            None => self.call_function(&n.val),
         }
         if k > 0 {
             self.a.add_rsp(bytes);
@@ -601,8 +640,16 @@ impl Gen {
                 }
             }
         }
-        self.a.call_func(&n.val);
+        self.call_function(&n.val);
         Ok(())
+    }
+
+    /// Calls the function a name in the source stands for: a user function, or
+    /// a builtin that is a routine of the prelude.
+    fn call_function(&mut self, name: &str) {
+        let target = prelude_name(name).unwrap_or(name);
+        self.uses_prelude |= target.starts_with("__");
+        self.a.call_func(target);
     }
 
     fn binary(&mut self, n: &Node) -> Res {

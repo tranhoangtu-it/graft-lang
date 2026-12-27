@@ -1,0 +1,111 @@
+// The heap, written in Graft. A program that uses `vec` links these functions in;
+// nothing else does. They work on raw addresses held in `i64`, through the
+// `__` builtins only this file may call:
+//   __peek(a)       the word at address a
+//   __poke(a, w)    store the word w at address a
+//   __map(n)        n bytes of fresh zeroed pages from the system (traps when out of memory)
+//   __unmap(a, n)   give those pages back
+//   __heap()        address of the words below, zero at start
+//
+// Heap words (offsets in bytes):
+//   8 * k   head of the free list of blocks of 2^k bytes, for k in 5..=16
+//   224     next free byte of the current chunk
+//   232     end of the current chunk
+//   240     number of blocks in use
+//
+// A block of up to 64 KiB is a power of two in size and comes from a 1 MiB
+// chunk; a larger one is mapped on its own and returned to the system when it
+// is freed. The first word of every block is its size. The address a caller
+// gets is the second word.
+
+fn __alloc(n: i64) -> i64 {
+    let need = n + 8;
+    let h = __heap();
+    if need > 65536 {
+        let bytes = (need + 4095) / 4096 * 4096;
+        let big = __map(bytes);
+        __poke(big, bytes);
+        __poke(h + 240, __peek(h + 240) + 1);
+        return big + 8;
+    }
+    let mut size = 32;
+    let mut k = 5;
+    while size < need {
+        size = size * 2;
+        k = k + 1;
+    }
+    let mut p = __peek(h + k * 8);
+    if p != 0 {
+        __poke(h + k * 8, __peek(p));
+    } else {
+        if __peek(h + 224) + size > __peek(h + 232) {
+            let chunk = __map(1048576);
+            __poke(h + 224, chunk);
+            __poke(h + 232, chunk + 1048576);
+        }
+        p = __peek(h + 224);
+        __poke(h + 224, p + size);
+    }
+    __poke(p, size);
+    __poke(h + 240, __peek(h + 240) + 1);
+    return p + 8;
+}
+
+fn __free(q: i64) {
+    let p = q - 8;
+    let size = __peek(p);
+    let h = __heap();
+    __poke(h + 240, __peek(h + 240) - 1);
+    if size > 65536 {
+        __unmap(p, size);
+        return;
+    }
+    let mut s = 32;
+    let mut k = 5;
+    while s < size {
+        s = s * 2;
+        k = k + 1;
+    }
+    __poke(p, __peek(h + k * 8));
+    __poke(h + k * 8, p);
+}
+
+// A vec is the address of its length word; the capacity sits just before it and
+// the elements just after, so the address is also a slice of its elements.
+
+fn __vec_new() -> i64 {
+    let p = __alloc(48);
+    __poke(p, 4);
+    __poke(p + 8, 0);
+    return p + 8;
+}
+
+fn __vec_push(v: i64, x: i64) -> i64 {
+    let len = __peek(v);
+    let cap = __peek(v - 8);
+    let mut w = v;
+    if len == cap {
+        let bigger = cap * 2;
+        let p = __alloc(16 + bigger * 8);
+        __poke(p, bigger);
+        __poke(p + 8, len);
+        let mut i = 0;
+        while i < len {
+            __poke(p + 16 + i * 8, __peek(v + 8 + i * 8));
+            i = i + 1;
+        }
+        __free(v - 8);
+        w = p + 8;
+    }
+    __poke(w + 8 + len * 8, x);
+    __poke(w, len + 1);
+    return w;
+}
+
+fn __vec_free(v: i64) {
+    __free(v - 8);
+}
+
+fn __heap_live() -> i64 {
+    return __peek(__heap() + 240);
+}

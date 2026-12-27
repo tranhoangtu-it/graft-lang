@@ -16,6 +16,7 @@ src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 cp "$src"/*.elf "$work"/
 cd "$work"
+__LIMIT__
 for f in *.elf; do
   name=${f%.elf}
   chmod +x "$f"
@@ -88,6 +89,13 @@ fn scratch_dir() -> PathBuf {
 /// Runs every image as a Linux program; returns each one's stdout and exit
 /// code, in order. A program killed by a signal reports 128 plus the signal.
 pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
+    run_all_limited(images, None)
+}
+
+/// Like `run_all`, with the address space of each program capped at `kib`
+/// kibibytes when given. A program that outgrows the cap fails to map more
+/// memory, which the runtime reports as a trap.
+pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32)> {
     let dir = scratch_dir();
     for (i, image) in images.iter().enumerate() {
         std::fs::write(dir.join(format!("t{i}.elf")), image).expect("write elf");
@@ -95,7 +103,12 @@ pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
     let script = dir.join("run.sh");
     std::fs::write(
         &script,
-        RUN_SCRIPT.replace("__SECONDS__", &PROGRAM_SECONDS.to_string()),
+        RUN_SCRIPT
+            .replace("__SECONDS__", &PROGRAM_SECONDS.to_string())
+            .replace(
+                "__LIMIT__",
+                &kib.map(|k| format!("ulimit -v {k}")).unwrap_or_default(),
+            ),
     )
     .expect("write script");
     let status = shell()
@@ -121,4 +134,9 @@ pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
 /// Runs one image.
 pub fn run_one(image: &[u8]) -> (String, i32) {
     run_all(&[image.to_vec()]).remove(0)
+}
+
+/// Runs one image with its address space capped at `kib` kibibytes.
+pub fn run_one_limited(image: &[u8], kib: u64) -> (String, i32) {
+    run_all_limited(&[image.to_vec()], Some(kib)).remove(0)
 }

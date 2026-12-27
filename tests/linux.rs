@@ -68,7 +68,7 @@ fn the_elf_header_names_a_static_x86_64_executable() {
     assert_eq!(image[5], 1, "little endian");
     assert_eq!(u16_at(&image, 16), 2, "ET_EXEC: no relocation needed");
     assert_eq!(u16_at(&image, 18), 0x3E, "x86-64");
-    assert_eq!(u16_at(&image, 56), 3, "two loads and the stack note");
+    assert_eq!(u16_at(&image, 56), 4, "three loads and the stack note");
     let entry = u64_at(&image, 24);
     let first = &segments(&image)[0];
     assert!(
@@ -88,7 +88,7 @@ fn the_segments_are_loadable_and_do_not_overlap() {
     let image = elf(GREETING);
     let segs = segments(&image);
     let loads: Vec<&Segment> = segs.iter().filter(|s| s.kind == 1).collect();
-    assert_eq!(loads.len(), 2);
+    assert_eq!(loads.len(), 3);
     for s in &loads {
         assert_eq!(
             s.offset % s.align,
@@ -98,21 +98,27 @@ fn the_segments_are_loadable_and_do_not_overlap() {
         assert_eq!(s.file_size, s.mem_size, "no zero-filled tail");
         assert!(s.offset + s.file_size <= image.len(), "inside the file");
     }
-    let (code, data) = (loads[0], loads[1]);
+    let (code, data, heap) = (loads[0], loads[1], loads[2]);
     assert_eq!(code.flags, 5, "code is read + execute, never writable");
     assert_eq!(data.flags, 4, "data is read-only");
-    assert!(
-        code.vaddr + code.mem_size <= data.vaddr,
-        "the code segment ends before the data segment starts"
+    assert_eq!(
+        heap.flags, 6,
+        "the heap's words are read + write, never executable"
     );
+    for (before, after) in [(code, data), (data, heap)] {
+        assert!(
+            (before.vaddr + before.mem_size).div_ceil(0x1000) <= after.vaddr / 0x1000,
+            "no page is shared between segments with different permissions"
+        );
+    }
     assert!(
-        (code.vaddr + code.mem_size).div_ceil(0x1000) <= data.vaddr / 0x1000,
-        "no page is shared between the executable and the read-only mapping"
+        heap.file_size >= 4096 && image[heap.offset..].iter().all(|&b| b == 0),
+        "the heap's words start out zero"
     );
     assert_eq!(
         image.len(),
-        data.offset + data.file_size,
-        "nothing trails the data"
+        heap.offset + heap.file_size,
+        "nothing trails the heap's words"
     );
     let literal = b"hello, loader\n";
     assert!(
@@ -138,7 +144,7 @@ fn a_program_without_text_still_gets_a_data_segment() {
         .nth(1)
         .expect("data load");
     assert!(data.file_size >= 8, "a segment is never empty");
-    assert_eq!(image.len(), data.offset + data.file_size);
+    assert!(data.offset + data.file_size <= image.len());
 }
 
 fn skip_without_linux() -> bool {
@@ -324,4 +330,76 @@ fn random_programs_match_the_interpreter_on_linux() {
         prepared.len(),
         mismatches[0]
     );
+}
+
+const FILL_AND_SUM: &str = "fn fill(n: i64) -> vec {\n\
+    let mut v = vec_new();\n\
+    let mut i = 0;\n\
+    while i < n { v = vec_push(v, i); i = i + 1; }\n\
+    return v;\n\
+}\n";
+
+/// The heap's own counter cannot show that memory goes back to the system, so
+/// these runs cap the address space: a program that leaked would not fit.
+#[test]
+fn freed_memory_goes_back_and_a_leak_would_not_fit() {
+    if skip_without_linux() {
+        return;
+    }
+    let big_rounds = format!(
+        "{FILL_AND_SUM}fn main() uses io {{\n\
+            let mut total = 0;\n\
+            let mut i = 0;\n\
+            while i < 400 {{\n\
+                let v = fill(100000);\n\
+                total = total + v[99999];\n\
+                i = i + 1;\n\
+            }}\n\
+            print(total);\n\
+        }}\n"
+    );
+    // 400 rounds of 800 KB would be 320 MB if nothing were unmapped.
+    let (text, code) = linux::run_one_limited(&elf(&big_rounds), 64 * 1024);
+    assert_eq!(
+        (text.as_str(), code),
+        ("39999600\n", 0),
+        "big blocks are unmapped"
+    );
+
+    let small_rounds = format!(
+        "{FILL_AND_SUM}fn main() uses io {{\n\
+            let mut total = 0;\n\
+            let mut i = 0;\n\
+            while i < 200000 {{\n\
+                let v = fill(8);\n\
+                total = total + v[7];\n\
+                i = i + 1;\n\
+            }}\n\
+            print(total);\n\
+        }}\n"
+    );
+    // 200,000 rounds of two blocks each would be tens of megabytes without reuse.
+    let (text, code) = linux::run_one_limited(&elf(&small_rounds), 16 * 1024);
+    assert_eq!(
+        (text.as_str(), code),
+        ("1400000\n", 0),
+        "small blocks are reused"
+    );
+}
+
+#[test]
+fn running_out_of_memory_is_a_trap_not_a_crash() {
+    if skip_without_linux() {
+        return;
+    }
+    let src = format!(
+        "{FILL_AND_SUM}fn main() uses io {{\n\
+            print(1);\n\
+            let v = fill(50000000);\n\
+            print(len(v));\n\
+        }}\n"
+    );
+    // 50 million elements need 400 MB, far above the cap.
+    let (text, code) = linux::run_one_limited(&elf(&src), 64 * 1024);
+    assert_eq!((text.as_str(), code), ("1\n", 101));
 }

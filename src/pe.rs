@@ -1,25 +1,29 @@
 //! The Windows target: runtime stubs over kernel32 and the PE32+ headers of a
-//! console executable that imports only `GetStdHandle`, `WriteFile` and
-//! `ExitProcess`.
+//! console executable that imports only `GetStdHandle`, `WriteFile`,
+//! `ExitProcess`, `VirtualAlloc` and `VirtualFree`.
 
-use crate::asm::{Asm, Cc, Imp};
-use crate::link::{align, put16, put32, put64, ImagePlan, Runtime};
+use crate::asm::{Asm, Cc, Imp, Reg, Rt};
+use crate::link::{align, put16, put32, put64, ImagePlan, Runtime, BSS_LEN};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
 const SECTION_ALIGN: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
 const TEXT_RVA: usize = 0x1000;
 
-const IMPORTS: [(Imp, &str); 3] = [
+const IMPORTS: [(Imp, &str); 5] = [
     (Imp::GetStdHandle, "GetStdHandle"),
     (Imp::WriteFile, "WriteFile"),
     (Imp::ExitProcess, "ExitProcess"),
+    (Imp::VirtualAlloc, "VirtualAlloc"),
+    (Imp::VirtualFree, "VirtualFree"),
 ];
 
-// Layout of `.idata`: import descriptors (2 x 20), lookup table, address table, names.
+// Layout of `.idata`: import descriptors (2 x 20), lookup table, address table,
+// names. Each table ends with a zero entry.
+const TABLE_LEN: usize = 8 * (IMPORTS.len() + 1);
 const ILT_OFF: usize = 40;
-const IAT_OFF: usize = 72;
-const NAMES_OFF: usize = 104;
+const IAT_OFF: usize = ILT_OFF + TABLE_LEN;
+const NAMES_OFF: usize = IAT_OFF + TABLE_LEN;
 
 pub(crate) fn import_index(i: Imp) -> usize {
     IMPORTS.iter().position(|(x, _)| *x == i).unwrap_or(0)
@@ -31,7 +35,55 @@ pub(crate) fn runtime() -> Runtime {
         print: runtime_print(),
         print_text: runtime_print_text(),
         trap: runtime_trap(),
+        map: runtime_map(),
+        unmap: runtime_unmap(),
+        heap: runtime_heap(),
     }
+}
+
+/// `map(bytes)`: `VirtualAlloc` committed read-write pages (zeroed by the
+/// system). Running out of memory traps instead of returning.
+fn runtime_map() -> Asm {
+    let mut a = Asm::new();
+    let ok = a.new_label();
+    a.prologue();
+    a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space)
+    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    a.raw(&[0x31, 0xC9]); // xor ecx, ecx (any address)
+    a.raw(&[0x48, 0x8B, 0x55, 0x10]); // mov rdx, [rbp+16] (bytes)
+    a.raw(&[0x41, 0xB8, 0x00, 0x30, 0x00, 0x00]); // mov r8d, MEM_COMMIT | MEM_RESERVE
+    a.raw(&[0x41, 0xB9, 0x04, 0x00, 0x00, 0x00]); // mov r9d, PAGE_READWRITE
+    a.call_imp(Imp::VirtualAlloc);
+    a.test_rax_rax();
+    a.jcc(Cc::Ne, ok);
+    a.call_rt(Rt::Trap);
+    a.bind(ok);
+    a.epilogue();
+    a
+}
+
+/// `unmap(address, bytes)`: `VirtualFree` with `MEM_RELEASE`, which wants the
+/// size as 0 and the address that `map` returned.
+fn runtime_unmap() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space)
+    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    a.raw(&[0x48, 0x8B, 0x4D, 0x10]); // mov rcx, [rbp+16] (address)
+    a.raw(&[0x31, 0xD2]); // xor edx, edx
+    a.raw(&[0x41, 0xB8, 0x00, 0x80, 0x00, 0x00]); // mov r8d, MEM_RELEASE
+    a.call_imp(Imp::VirtualFree);
+    a.epilogue();
+    a
+}
+
+/// `heap()`: the address of the heap's state words.
+fn runtime_heap() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.lea_bss(Reg::Rax, 0);
+    a.epilogue();
+    a
 }
 
 /// Process entry: align the stack, call `main`, exit with code 0.
@@ -169,8 +221,12 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
     let idata_rva = align(rdata_rva + rdata_len, SECTION_ALIGN);
     let idata = build_idata(idata_rva);
     let (idata_len, idata_raw) = (idata.len(), align(idata.len(), FILE_ALIGN));
+    // The loader zero-fills what a section's virtual size has beyond its file
+    // bytes, and `.idata` is writable: the heap's words go there.
+    let bss_off = align(idata_len, 16);
+    let idata_vsize = bss_off + BSS_LEN;
     let (text_raw, rdata_raw) = (align(text_len, FILE_ALIGN), align(rdata_len, FILE_ALIGN));
-    let size_of_image = idata_rva + align(idata_len, SECTION_ALIGN);
+    let size_of_image = idata_rva + align(idata_vsize, SECTION_ALIGN);
     let text_fo = TEXT_FO;
     let rdata_fo = text_fo + text_raw;
     let idata_fo = rdata_fo + rdata_raw;
@@ -216,7 +272,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
     put32(&mut out, 16); // data directories
     let mut dirs = [(0u32, 0u32); 16];
     dirs[1] = (idata_rva as u32, 40); // import table
-    dirs[12] = ((idata_rva + IAT_OFF) as u32, 32); // import address table
+    dirs[12] = ((idata_rva + IAT_OFF) as u32, TABLE_LEN as u32); // import address table
     for (rva, size) in dirs {
         put32(&mut out, rva);
         put32(&mut out, size);
@@ -261,7 +317,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
     section(
         &mut out,
         b".idata\0\0",
-        idata_len,
+        idata_vsize,
         idata_rva,
         idata_raw,
         idata_fo,
@@ -274,6 +330,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
         text_va: TEXT_RVA,
         rdata_fo,
         rdata_va: rdata_rva,
+        bss_va: idata_rva + bss_off,
         import_table_va: Some(idata_rva + IAT_OFF),
         tail_fo: idata_fo,
         tail: idata,

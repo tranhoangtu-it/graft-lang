@@ -11,7 +11,7 @@ use std::path::Path;
 
 use crate::asm::{Asm, Reloc, Rt, Target};
 use crate::codegen::FnCode;
-use crate::{elf, pe};
+use crate::{elf, pe, prelude};
 
 /// The operating system an executable is built for. Both targets are x86-64.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,14 +65,21 @@ pub(crate) fn put64(v: &mut Vec<u8>, x: u64) {
     v.extend_from_slice(&x.to_le_bytes());
 }
 
-/// The four routines every program links with. `entry` must come first: it is
+/// The routines every program links with. `entry` must come first: it is
 /// placed at the start of `.text`, where the headers point.
 pub(crate) struct Runtime {
     pub entry: Asm,
     pub print: Asm,
     pub print_text: Asm,
     pub trap: Asm,
+    pub map: Asm,
+    pub unmap: Asm,
+    pub heap: Asm,
 }
+
+/// Bytes of writable, zero-filled data every image carries: the words the heap
+/// keeps its state in.
+pub(crate) const BSS_LEN: usize = 4096;
 
 /// What a target decides once it knows how big `.text` and the read-only data
 /// are: the headers, where each part sits in the file and in memory, and any
@@ -86,6 +93,8 @@ pub(crate) struct ImagePlan {
     pub text_va: usize,
     pub rdata_fo: usize,
     pub rdata_va: usize,
+    /// Address of the first of `BSS_LEN` writable bytes that start out zero.
+    pub bss_va: usize,
     /// Address of the first import slot; `None` when the target has no imports.
     pub import_table_va: Option<usize>,
     /// Bytes after the read-only data, starting at file offset `tail_fo`.
@@ -184,19 +193,30 @@ pub fn link_into<F: Borrow<FnCode>>(os: Os, fns: &[F], out: &mut Vec<u8>) -> Res
     let (print_code, print_relocs) = rt.print.finish()?;
     let (print_text_code, print_text_relocs) = rt.print_text.finish()?;
     let (trap_code, trap_relocs) = rt.trap.finish()?;
+    let (map_code, map_relocs) = rt.map.finish()?;
+    let (unmap_code, unmap_relocs) = rt.unmap.finish()?;
+    let (heap_code, heap_relocs) = rt.heap.finish()?;
+    // Code that talks to the heap lives in the prelude, linked only when used.
+    let prelude: &[FnCode] = if fns.iter().any(|f| f.borrow().uses_prelude) {
+        prelude::functions()?
+    } else {
+        &[]
+    };
 
     let mut layout = Layout {
-        units: Vec::with_capacity(fns.len() + 4),
+        units: Vec::with_capacity(fns.len() + prelude.len() + 7),
         ..Layout::default()
     };
     layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
     let print_off = layout.add(&print_code, &print_relocs, 0);
     let print_text_off = layout.add(&print_text_code, &print_text_relocs, 0);
     let trap_off = layout.add(&trap_code, &trap_relocs, 0);
+    let map_off = layout.add(&map_code, &map_relocs, 0);
+    let unmap_off = layout.add(&unmap_code, &unmap_relocs, 0);
+    let heap_off = layout.add(&heap_code, &heap_relocs, 0);
     let mut func_off: HashMap<&str, usize, BuildHasherDefault<NameHasher>> =
-        HashMap::with_capacity_and_hasher(fns.len(), BuildHasherDefault::default());
-    for f in fns {
-        let f: &FnCode = f.borrow();
+        HashMap::with_capacity_and_hasher(fns.len() + prelude.len(), BuildHasherDefault::default());
+    for f in fns.iter().map(Borrow::borrow).chain(prelude) {
         let off = layout.add(&f.code, &f.relocs, f.data.len());
         func_off.insert(f.name.as_str(), off);
     }
@@ -244,14 +264,17 @@ pub fn link_into<F: Borrow<FnCode>>(os: Os, fns: &[F], out: &mut Vec<u8>) -> Res
                 Target::Rt(Rt::Print) => print_off as i64 - next as i64,
                 Target::Rt(Rt::PrintText) => print_text_off as i64 - next as i64,
                 Target::Rt(Rt::Trap) => trap_off as i64 - next as i64,
+                Target::Rt(Rt::Map) => map_off as i64 - next as i64,
+                Target::Rt(Rt::Unmap) => unmap_off as i64 - next as i64,
+                Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
+                Target::Bss(offset) => (plan.bss_va + offset) as i64 - (plan.text_va + next) as i64,
             };
             let at = plan.text_fo + at;
             out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
         }
     }
     out.resize(plan.rdata_fo, 0);
-    for f in fns {
-        let f: &FnCode = f.borrow();
+    for f in fns.iter().map(Borrow::borrow).chain(prelude) {
         out.extend_from_slice(&f.data);
     }
     out.resize(plan.rdata_fo + rdata_len, 0); // the empty-section filler, when there was no data

@@ -1,21 +1,22 @@
 //! The Linux target: runtime stubs over raw system calls and the headers of a
 //! static ELF64 executable. It links against nothing and imports nothing.
 //!
-//! Two loadable segments: the headers and `.text` (read, execute), then the
-//! read-only data on a page of its own (read). The file and memory layouts match,
-//! so an address is the image base plus the file offset.
+//! Three loadable segments: the headers and `.text` (read, execute), the
+//! read-only data on a page of its own (read), and a page of writable zeros for
+//! the heap's state. The file and memory layouts match, so an address is the
+//! image base plus the file offset.
 
-use crate::asm::{Asm, Cc};
-use crate::link::{align, put16, put32, put64, ImagePlan, Runtime};
+use crate::asm::{Asm, Cc, Reg, Rt};
+use crate::link::{align, put16, put32, put64, ImagePlan, Runtime, BSS_LEN};
 
 const IMAGE_BASE: usize = 0x40_0000;
 const PAGE: usize = 0x1000;
-/// File offset of `.text`: the ELF header and three program headers come first.
-const TEXT_FO: usize = 0x100;
+/// File offset of `.text`: the ELF header and four program headers come first.
+const TEXT_FO: usize = 0x120;
 
 const ELF_HEADER_LEN: usize = 64;
 const PROGRAM_HEADER_LEN: usize = 56;
-const PROGRAM_HEADERS: usize = 3;
+const PROGRAM_HEADERS: usize = 4;
 
 const PT_LOAD: u32 = 1;
 const PT_GNU_STACK: u32 = 0x6474_e551;
@@ -24,6 +25,8 @@ const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 
 const SYS_WRITE: u8 = 1;
+const SYS_MMAP: u8 = 9;
+const SYS_MUNMAP: u8 = 11;
 const SYS_EXIT: u8 = 60;
 const SYS_GETRLIMIT: u8 = 97;
 const SYS_SETRLIMIT: u8 = 160;
@@ -38,7 +41,51 @@ pub(crate) fn runtime() -> Runtime {
         print: runtime_print(),
         print_text: runtime_print_text(),
         trap: runtime_trap(),
+        map: runtime_map(),
+        unmap: runtime_unmap(),
+        heap: runtime_heap(),
     }
+}
+
+/// `map(bytes)`: `mmap` of anonymous read-write pages (zeroed by the kernel). The
+/// kernel reports failure as one of the top 4095 values; that traps.
+fn runtime_map() -> Asm {
+    let mut a = Asm::new();
+    let ok = a.new_label();
+    a.prologue();
+    a.raw(&[0x48, 0x8B, 0x75, 0x10]); // mov rsi, [rbp+16] (bytes)
+    a.raw(&[0x31, 0xFF]); // xor edi, edi (any address)
+    a.raw(&[0xBA, 0x03, 0, 0, 0]); // mov edx, PROT_READ | PROT_WRITE
+    a.raw(&[0x41, 0xBA, 0x22, 0, 0, 0]); // mov r10d, MAP_PRIVATE | MAP_ANONYMOUS
+    a.raw(&[0x49, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF]); // mov r8, -1 (no file)
+    a.raw(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
+    syscall(&mut a, SYS_MMAP);
+    a.raw(&[0x48, 0x3D, 0x00, 0xF0, 0xFF, 0xFF]); // cmp rax, -4096
+    a.jcc(Cc::B, ok);
+    a.call_rt(Rt::Trap);
+    a.bind(ok);
+    a.epilogue();
+    a
+}
+
+/// `unmap(address, bytes)`: `munmap`.
+fn runtime_unmap() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.raw(&[0x48, 0x8B, 0x7D, 0x10]); // mov rdi, [rbp+16] (address)
+    a.raw(&[0x48, 0x8B, 0x75, 0x18]); // mov rsi, [rbp+24] (bytes)
+    syscall(&mut a, SYS_MUNMAP);
+    a.epilogue();
+    a
+}
+
+/// `heap()`: the address of the heap's state words.
+fn runtime_heap() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.lea_bss(Reg::Rax, 0);
+    a.epilogue();
+    a
 }
 
 /// `mov eax, SYS_*; syscall`. The kernel keeps every register but `rax`, `rcx`
@@ -169,7 +216,8 @@ fn runtime_print_text() -> Asm {
 pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
     let text_end = TEXT_FO + text_len;
     let rdata_fo = align(text_end, PAGE);
-    let file_len = rdata_fo + rdata_len;
+    let bss_fo = align(rdata_fo + rdata_len, PAGE);
+    let file_len = bss_fo + BSS_LEN;
     let entry = IMAGE_BASE + TEXT_FO;
 
     let mut h: Vec<u8> = Vec::with_capacity(TEXT_FO);
@@ -207,6 +255,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
         };
     segment(&mut h, PT_LOAD, PF_R | PF_X, 0, text_end, PAGE as u64);
     segment(&mut h, PT_LOAD, PF_R, rdata_fo, rdata_len, PAGE as u64);
+    segment(&mut h, PT_LOAD, PF_R | PF_W, bss_fo, BSS_LEN, PAGE as u64);
     segment(&mut h, PT_GNU_STACK, PF_R | PF_W, 0, 0, 16);
     h.resize(TEXT_FO, 0);
 
@@ -216,6 +265,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
         text_va: IMAGE_BASE + TEXT_FO,
         rdata_fo,
         rdata_va: IMAGE_BASE + rdata_fo,
+        bss_va: IMAGE_BASE + bss_fo,
         import_table_va: None,
         tail_fo: file_len,
         tail: Vec::new(),

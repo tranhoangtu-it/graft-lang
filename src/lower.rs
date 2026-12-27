@@ -29,7 +29,8 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> Result<Option<FnCode>, St
     if item.kind != Kind::Fn {
         return Ok(None);
     }
-    let lowered = lower_fn(item, sigs)?;
+    let owned = crate::ownership::elaborate(item, sigs);
+    let lowered = lower_fn(&owned, sigs)?;
     codegen::gen_fn(&lowered).map(Some)
 }
 

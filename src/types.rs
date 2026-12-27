@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 /// Builtin type names a struct may not reuse.
-pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit"];
+pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit", "vec"];
 
 /// One shared copy of every struct name seen so far, so `Ty` can stay `Copy`.
 /// The set only grows by distinct names, which are few and short.
@@ -77,6 +77,10 @@ pub enum Ty {
     Slice(Elem, bool),
     /// A struct, by name. Whether the name is declared is for the checker to say.
     Struct(&'static str),
+    /// `vec`: a growable array of `i64` on the heap, owned by one variable at a
+    /// time. The value is the address of an object `{len, elems}`, so a borrow of
+    /// it is the very same value as a slice.
+    Vec,
     /// What the builtin `len` accepts: an array, a slice or text. Never the
     /// type of a value.
     Seq,
@@ -93,7 +97,8 @@ impl Ty {
             Ty::Slice(e, true) => format!("&mut [{}]", e.name()),
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Struct(name) => name.to_string(),
-            Ty::Seq => "an array, slice or text".to_string(),
+            Ty::Vec => "vec".to_string(),
+            Ty::Seq => "an array, slice, vec or text".to_string(),
         }
     }
 
@@ -103,6 +108,7 @@ impl Ty {
             "bool" => return Some(Ty::Bool),
             "unit" => return Some(Ty::Unit),
             "text" => return Some(Ty::Text),
+            "vec" => return Some(Ty::Vec),
             _ => {}
         }
         if let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
@@ -124,10 +130,11 @@ impl Ty {
         matches!(self, Ty::I64 | Ty::Bool)
     }
 
-    /// Element type of an array or slice.
+    /// Element type of an array, slice or vec.
     pub fn element(self) -> Option<Elem> {
         match self {
             Ty::Arr(e, _) | Ty::Slice(e, _) => Some(e),
+            Ty::Vec => Some(Elem::I64),
             _ => None,
         }
     }
@@ -144,6 +151,7 @@ mod tests {
             Ty::Bool,
             Ty::Unit,
             Ty::Text,
+            Ty::Vec,
             Ty::Arr(Elem::I64, 1),
             Ty::Arr(Elem::Bool, 4096),
             Ty::Slice(Elem::I64, false),

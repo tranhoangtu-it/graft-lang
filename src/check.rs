@@ -16,10 +16,22 @@ use crate::types::{Ty, BUILTIN_TYPES};
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
 
 /// Functions the language provides. User functions cannot reuse these names.
-pub const BUILTINS: &[&str] = &["print", "print_text", "len", "byte_at"];
+pub const BUILTINS: &[&str] = &[
+    "print",
+    "print_text",
+    "len",
+    "byte_at",
+    "vec_new",
+    "vec_push",
+    "heap_live",
+];
+
+/// Names that start with this belong to the runtime: only the prelude may
+/// define or call them.
+const RESERVED_PREFIX: &str = "__";
 
 pub fn is_builtin(name: &str) -> bool {
-    BUILTINS.contains(&name)
+    BUILTINS.contains(&name) || name.starts_with(RESERVED_PREFIX)
 }
 
 pub(crate) struct Sig {
@@ -100,7 +112,15 @@ impl Signatures {
 
 /// The signature table of `items`: builtins plus the first item of each name.
 pub fn signatures(items: &[Node]) -> Signatures {
-    build_sigs(items).0
+    build_sigs(items, false).0
+}
+
+/// Whether the project is the prelude, the one place `__` names are allowed.
+fn is_prelude(project: &Project) -> bool {
+    project
+        .files
+        .first()
+        .is_some_and(|f| f.path == crate::prelude::PATH)
 }
 
 /// Checks one item (a function or a struct) against the signature table.
@@ -218,7 +238,9 @@ fn make_diag(
 
 /// The diagnostic for an item whose name is already taken.
 pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
-    let what = if is_builtin(&f.val) {
+    let what = if f.val.starts_with(RESERVED_PREFIX) {
+        "is reserved for the runtime: names starting with `__` are not available"
+    } else if is_builtin(&f.val) {
         "is a builtin"
     } else if f.kind == Kind::Struct && BUILTIN_TYPES.contains(&f.val.as_str()) {
         "is a builtin type"
@@ -236,7 +258,7 @@ pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
 
 /// Builds the signature table (including the builtins) and reports duplicate names.
 fn collect_sigs(project: &Project) -> (Signatures, Vec<Diagnostic>) {
-    let (sigs, dups) = build_sigs(&project.items);
+    let (sigs, dups) = build_sigs(&project.items, is_prelude(project));
     let diags = dups
         .into_iter()
         .map(|i| duplicate_diag(project, &project.items[i]))
@@ -244,7 +266,7 @@ fn collect_sigs(project: &Project) -> (Signatures, Vec<Diagnostic>) {
     (sigs, diags)
 }
 
-fn build_sigs(items: &[Node]) -> (Signatures, Vec<usize>) {
+fn build_sigs(items: &[Node], runtime: bool) -> (Signatures, Vec<usize>) {
     let mut sigs = Signatures {
         fns: HashMap::with_capacity(items.len() + 1),
         structs: HashMap::new(),
@@ -266,10 +288,30 @@ fn build_sigs(items: &[Node]) -> (Signatures, Vec<usize>) {
         "byte_at".to_string(),
         builtin(vec![Ty::Text, Ty::I64], Ty::I64, false),
     );
+    sigs.fns
+        .insert("vec_new".to_string(), builtin(vec![], Ty::Vec, false));
+    sigs.fns.insert(
+        "vec_push".to_string(),
+        builtin(vec![Ty::Vec, Ty::I64], Ty::Vec, false),
+    );
+    sigs.fns
+        .insert("heap_live".to_string(), builtin(vec![], Ty::I64, false));
+    // What the prelude builds the heap from: raw memory, and the pages under it.
+    for (name, params, ret) in [
+        ("__peek", vec![Ty::I64], Ty::I64),
+        ("__poke", vec![Ty::I64, Ty::I64], Ty::Unit),
+        ("__map", vec![Ty::I64], Ty::I64),
+        ("__unmap", vec![Ty::I64, Ty::I64], Ty::Unit),
+        ("__heap", vec![], Ty::I64),
+    ] {
+        sigs.fns
+            .insert(name.to_string(), builtin(params, ret, false));
+    }
     let mut dups = Vec::new();
     for (i, f) in items.iter().enumerate() {
         let taken = sigs.fns.contains_key(&f.val)
             || sigs.structs.contains_key(&f.val)
+            || (!runtime && f.val.starts_with(RESERVED_PREFIX))
             || (f.kind == Kind::Struct && BUILTIN_TYPES.contains(&f.val.as_str()));
         if taken {
             dups.push(i);
@@ -336,7 +378,7 @@ fn block_returns(b: &Node) -> bool {
     b.kids.iter().any(stmt_returns)
 }
 
-fn stmt_returns(s: &Node) -> bool {
+pub(crate) fn stmt_returns(s: &Node) -> bool {
     match s.kind {
         Kind::Return => true,
         Kind::If => {
@@ -412,6 +454,11 @@ impl Checker<'_> {
         cx.path.push(child_label(Kind::Fn, 3));
         self.block(&f.kids[3], &mut cx);
         cx.path.pop();
+        if crate::ownership::uses_vecs(f, self.sigs) {
+            for fault in crate::ownership::analyze(f, self.sigs).faults {
+                self.emit(fault.code, fault.message, fault.span, fault.path, None);
+            }
+        }
         if ret != Ty::Unit && !block_returns(&f.kids[3]) {
             let msg = format!(
                 "function `{}` can reach its end without returning a `{}`",
@@ -712,10 +759,12 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, n: &Node, call_ok: bool, cx: &mut FnCx<'_>) -> Option<Ty> {
+        let runtime_name = n.val.starts_with(RESERVED_PREFIX) && !is_prelude(self.project);
         let sig = self
             .sigs
             .fns
             .get(&n.val)
+            .filter(|_| !runtime_name)
             .map(|s| (s.params.clone(), s.ret, s.effects.clone()));
         let Some((params, ret, effects)) = sig else {
             for i in 0..n.kids.len() {
@@ -759,9 +808,9 @@ impl Checker<'_> {
                 }
                 Some(&Ty::Seq) => {
                     if let Some(got) = self.sub(n, i, cx) {
-                        if !matches!(got, Ty::Arr(..) | Ty::Slice(..) | Ty::Text) {
+                        if !matches!(got, Ty::Arr(..) | Ty::Slice(..) | Ty::Text | Ty::Vec) {
                             let msg = format!(
-                                "{what}: expected an array, slice or text, found `{}`",
+                                "{what}: expected an array, slice, vec or text, found `{}`",
                                 got.name()
                             );
                             self.error_at_child(cx, n, i, "E0201", msg);
