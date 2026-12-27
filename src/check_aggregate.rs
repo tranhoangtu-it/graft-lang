@@ -4,14 +4,17 @@
 //! for the duration of one call, so nothing can dangle.
 
 use crate::ast::{child_label, Kind, Node};
-use crate::check::{make_mutable_fix, Checker, FnCx};
+use crate::check::{make_mutable_fix, Checker, FnCx, Signatures};
+use crate::check_struct::scalar_count;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::suggest::suggest;
 use crate::types::{Elem, Ty};
 
-/// Most array elements one function may declare, summed over its `let`s.
+/// Most array elements one function may declare, summed over its `let`s, plus the
+/// scalars of every struct result its calls produce (each call site has a temporary
+/// array for them).
 pub const MAX_FRAME_ELEMS: u64 = 65_536;
 
 /// Array elements a `let` of this node declares, 0 if it declares none.
@@ -27,8 +30,21 @@ fn declared_elems(n: &Node) -> u64 {
     }
 }
 
-fn total_elems(n: &Node) -> u64 {
-    declared_elems(n) + n.kids.iter().map(total_elems).sum::<u64>()
+/// Scalars of the struct a call to a struct-returning function leaves in its
+/// temporary array, 0 for any other node.
+fn result_elems(n: &Node, sigs: &Signatures) -> u64 {
+    match (n.kind, sigs.fn_types(&n.val)) {
+        (Kind::Call, Some((_, Ty::Struct(name)))) => {
+            scalar_count(&sigs.structs, name).unwrap_or(0) as u64
+        }
+        _ => 0,
+    }
+}
+
+fn total_elems(n: &Node, sigs: &Signatures) -> u64 {
+    declared_elems(n)
+        + result_elems(n, sigs)
+        + n.kids.iter().map(|k| total_elems(k, sigs)).sum::<u64>()
 }
 
 fn elem_of(t: Ty) -> Option<Elem> {
@@ -74,10 +90,10 @@ impl Checker<'_> {
     }
 
     pub(crate) fn check_frame_size(&mut self, f: &Node) {
-        let total = total_elems(&f.kids[3]);
+        let total = total_elems(&f.kids[3], self.sigs);
         if total > MAX_FRAME_ELEMS {
             let msg = format!(
-                "function `{}` declares {total} array elements in total; the limit is {MAX_FRAME_ELEMS}",
+                "function `{}` declares {total} array elements in total (struct results count their scalars); the limit is {MAX_FRAME_ELEMS}",
                 f.val
             );
             self.emit("E0409", msg, f.span, f.val.clone(), None);

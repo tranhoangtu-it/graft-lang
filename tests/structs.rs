@@ -7,8 +7,9 @@ mod common;
 use common::{diag_codes, project_from};
 use graft::check;
 use graft::parser;
-use graft::patch;
+use graft::patch::{self, PatchOp};
 use graft::printer;
+use graft::serve::Session;
 
 const POINTS: &str = "struct Pt { x: i64, y: i64 }\n";
 
@@ -396,4 +397,89 @@ fn struct_results_work_in_loops_and_recursion() {
             step(r);\n\
         }\n";
     expect_output(src, "55\n12586269025\n1\n2\n55\n");
+}
+
+/// A struct of 64 `i64` fields (the most one may have), a function returning it
+/// and a `main` that calls it `calls` times, dropping each result.
+fn wide_results(calls: usize) -> String {
+    let fields: Vec<String> = (0..64).map(|i| format!("f{i}: i64")).collect();
+    let values: Vec<String> = (0..64).map(|i| format!("f{i}: x")).collect();
+    format!(
+        "struct Wide {{ {} }}\n\
+         fn wide(x: i64) -> Wide {{ return Wide {{ {} }}; }}\n\
+         fn main() uses io {{\n{}    print(7);\n}}\n",
+        fields.join(", "),
+        values.join(", "),
+        "    wide(0);\n".repeat(calls)
+    )
+}
+
+#[test]
+fn struct_results_count_toward_the_frame_limit() {
+    // 1024 results of 64 scalars fill the 65,536-element limit exactly.
+    assert!(codes(&wide_results(1024)).is_empty());
+    assert_eq!(codes(&wide_results(1025)), ["E0409"]);
+}
+
+#[test]
+fn a_frame_full_of_struct_results_still_runs() {
+    expect_output(&wide_results(1024), "7\n");
+}
+
+#[test]
+fn lowering_refuses_more_temporaries_than_the_limit_even_unchecked() {
+    let build = |calls: usize| {
+        let proj = project_from(&wide_results(calls)).expect("parses");
+        let sigs = check::signatures(&proj.items);
+        let main = proj.items.iter().find(|f| f.val == "main").expect("main");
+        graft::lower::compile_item(main, &sigs)
+    };
+    assert!(build(1024).is_ok());
+    assert!(build(1025).is_err());
+}
+
+#[test]
+fn a_struct_shadowed_by_a_scalar_in_a_block_is_the_struct_again_after_it() {
+    let src = "struct Pt { x: i64, y: i64 }\n\
+        fn main() uses io {\n\
+            let p = Pt { x: 1, y: 2 };\n\
+            if true {\n\
+                let p = 5;\n\
+                print(p);\n\
+            }\n\
+            let q = p;\n\
+            print(q.x + q.y * 10);\n\
+        }\n";
+    expect_output(src, "5\n21\n");
+}
+
+#[test]
+fn a_result_type_swapped_under_an_unchanged_caller_is_compiled_again() {
+    let source = "struct Pt {\n    x: i64,\n    y: i64,\n}\n\n\
+        struct Wide {\n    x: i64,\n    y: i64,\n    z: i64,\n}\n\n\
+        fn make() -> Pt {\n    return Pt { x: 1, y: 2 };\n}\n\n\
+        fn main() uses io {\n    let p = make();\n    print(p.x);\n}\n";
+    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    assert!(s.diagnostics().is_empty());
+    let out = std::env::temp_dir().join(format!("graft-wide-{}.exe", std::process::id()));
+    s.build(&out).map_err(|_| "build refused").expect("builds");
+    let hash = s.tree("make").expect("make")[0].hash.clone();
+    let new_make = "fn make() -> Wide {\n    return Wide { x: 1, y: 2, z: 3 };\n}\n";
+    let replace = PatchOp {
+        op: "replace".to_string(),
+        at: "make".to_string(),
+        expect_hash: Some(hash),
+        index: None,
+        with: Some(new_make.to_string()),
+    };
+    s.patch(&[replace]).expect("patch applies");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    s.build(&out).map_err(|_| "build refused").expect("builds");
+    let run = std::process::Command::new(&out).output().expect("run exe");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+        "1\n"
+    );
+    assert_eq!(run.status.code(), Some(0));
+    let _ = std::fs::remove_file(&out);
 }
