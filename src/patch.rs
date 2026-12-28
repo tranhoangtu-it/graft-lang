@@ -158,7 +158,7 @@ fn check_hash(node: &Node, op: &PatchOp) -> Result<(), String> {
     if want == have {
         Ok(())
     } else {
-        Err(format!("E0902 stale patch: expect_hash is {want} but the node hash is {have}; re-read the tree"))
+        Err(format!("E0902 stale patch: expect_hash is {want} but the node hash is {have}; re-read the tree (to apply several fixes that change the same code use `graft fix`)"))
     }
 }
 

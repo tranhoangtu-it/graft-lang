@@ -1,0 +1,85 @@
+// Counts lines, words and bytes of the files it is given, or of its input, and
+// shows the words that come up most:
+//
+//     graft run samples/wordcount.gft README.md
+struct Count {
+    lines: i64,
+    words: i64,
+    bytes: i64,
+}
+
+struct Entry {
+    word: string,
+    times: i64,
+}
+
+const SHOWN: i64 = 10;
+
+fn is_letter(byte: i64) -> bool {
+    return byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte >= 128;
+}
+
+// Counts one text and adds its words to `seen`.
+fn count(text: &string, seen: &mut map<string, i64>) -> Count {
+    let mut total = Count { lines: 0, words: 0, bytes: len(text) };
+    let mut word = "";
+    for byte in to_lower(text) {
+        if is_letter(byte) {
+            push(&mut word, byte);
+            continue;
+        }
+        if byte == '\n' {
+            total.lines += 1;
+        }
+        if !is_empty(word) {
+            total.words += 1;
+            seen[word] = get_or(seen, word, 0) + 1;
+            word = "";
+        }
+    }
+    if !is_empty(word) {
+        total.words += 1;
+        seen[word] = get_or(seen, word, 0) + 1;
+    }
+    return total;
+}
+
+// Whether `a` comes before `b`: more often used, or first in the alphabet.
+fn before(a: &Entry, b: &Entry) -> bool {
+    return a.times > b.times || a.times == b.times && a.word < b.word;
+}
+
+fn show(name: &string, c: &Count) uses io {
+    print("{:>8} {:>8} {:>8}  {}", c.lines, c.words, c.bytes, name);
+}
+
+fn main() -> result<unit, string> uses io {
+    let mut seen: map<string, i64> = new_map();
+    let files = args();
+    if is_empty(files) {
+        let text = read_input();
+        show("(input)", count(text, &mut seen));
+    }
+    for file in files {
+        let text = read_file(file)?;
+        show(file, count(text, &mut seen));
+    }
+    let mut entries: vec<Entry> = [];
+    for word, times in seen {
+        push(&mut entries, Entry { word: clone(word), times });
+    }
+    sort_by(&mut entries, before);
+    truncate(&mut entries, SHOWN);
+    for e in entries {
+        print("{:>8}  {}", e.times, e.word);
+    }
+    return ok();
+}
+
+fn test_words_are_counted_whatever_their_case() {
+    let mut seen: map<string, i64> = new_map();
+    let c = count("The cat and the hat.\nThe end", &mut seen);
+    assert_eq(c, Count { lines: 1, words: 7, bytes: 28 });
+    assert_eq(seen["the"], 3);
+    assert_eq(len(seen), 5);
+}

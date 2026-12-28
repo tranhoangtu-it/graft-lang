@@ -274,7 +274,7 @@ fn fields_may_come_in_any_order_and_run_in_the_written_one() {
 #[test]
 fn a_field_of_a_literal_can_be_patched_by_itself() {
     let src = with_points("fn f() -> Pt {\n    return Pt { x: 1 };\n}\n");
-    let mut s = Session::from_sources(&[("a.gft", src.as_str())]).expect("parses");
+    let mut s = Session::from_sources(&[("main.gft", src.as_str())]).expect("parses");
     let hash = |s: &Session, path: &str| {
         let nodes = s.tree("f").expect("f");
         let node = nodes.iter().find(|n| n.path == path);
@@ -499,7 +499,7 @@ fn a_result_type_swapped_under_an_unchanged_caller_is_compiled_again() {
         struct Wide {\n    x: i64,\n    y: i64,\n    z: i64,\n}\n\n\
         fn make() -> Pt {\n    return Pt { x: 1, y: 2 };\n}\n\n\
         fn main() uses io {\n    let p = make();\n    print(p.x);\n}\n";
-    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    let mut s = Session::from_sources(&[("main.gft", source)]).expect("parses");
     assert!(s.diagnostics().is_empty());
     let out = std::env::temp_dir().join(format!("graft-wide-{}.exe", std::process::id()));
     s.build(&out).map_err(|_| "build refused").expect("builds");

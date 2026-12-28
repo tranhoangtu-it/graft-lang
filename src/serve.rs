@@ -9,6 +9,7 @@
 //! | `{"cmd":"open","path":"dir or file"}`     | `functions`, `errors`, `diagnostics`          |
 //! | `{"cmd":"check"}`                         | same as `graft check`                         |
 //! | `{"cmd":"patch","patch":[ops]}`           | `applied`, `rechecked`, `errors`, `diagnostics` |
+//! | `{"cmd":"fix"}`                           | applies every fix the diagnostics offer until none is left: `fixed`, `errors`, `diagnostics` |
 //! | `{"cmd":"tree","fn":"name"}`              | `nodes`: path, kind, value, hash              |
 //! | `{"cmd":"print","fn":"name"}`             | `text`: canonical source of the function      |
 //! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, kind (`fn`, `struct`, `enum`, `const`), file, line, lines, errors, duplicate |
@@ -33,6 +34,7 @@ use crate::diag::{line_col, Diagnostic};
 use crate::json::{self, escape, Json};
 use crate::parser::parse_snippet;
 use crate::patch;
+use crate::repair::{repair, Repaired};
 use crate::runner;
 pub use crate::session::{
     BuildError, BuildReport, OpenError, OutlineEntry, PatchReport, Session, TreeNode,
@@ -44,7 +46,7 @@ const RUN_OUTPUT_CAP: usize = 64 * 1024;
 const RUN_TIMEOUT_MS: usize = 5_000;
 const RUN_TIMEOUT_MAX_MS: usize = 60_000;
 
-fn diagnostics_json(diags: &[Diagnostic]) -> String {
+pub fn diagnostics_json(diags: &[Diagnostic]) -> String {
     let items: Vec<String> = diags.iter().map(Diagnostic::to_json).collect();
     format!(
         "\"errors\":{},\"diagnostics\":[{}]",
@@ -243,6 +245,14 @@ fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> Str
                 }
                 Err(e) => error_reply(&e),
             }
+        }
+        "fix" => {
+            let fixed: Vec<String> = repair(s).iter().map(Repaired::to_json).collect();
+            stamp(format!(
+                "\"ok\":true,\"fixed\":[{}],{}",
+                fixed.join(","),
+                diagnostics_json(&s.diagnostics())
+            ))
         }
         "tree" => match str_field(req, "fn") {
             Err(e) => error_reply(&e),

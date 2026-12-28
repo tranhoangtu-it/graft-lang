@@ -24,7 +24,7 @@ use crate::diag::{line_col, Diagnostic, Fix, Pos};
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{Project, SourceFile};
-use crate::suggest::suggest;
+use crate::suggest::{elsewhere, suggest};
 use crate::types::{Ty, BUILTIN_TYPES};
 
 use context::{Cx, Var};
@@ -196,7 +196,7 @@ pub fn check_main(project: &Project) -> Option<Diagnostic> {
         .find(|f| f.kind == Kind::Fn && f.val == "main");
     let Some(m) = main else {
         return Some(make(
-            "no `fn main()` found; the program needs an entry point",
+            "no `fn main()` found; the program needs an entry point, in `main.gft` when it has several files",
             "",
         ));
     };
@@ -489,10 +489,21 @@ impl<'s> Checker<'s> {
         names: impl Iterator<Item = &'n str>,
         rename: impl Fn(&str) -> String,
     ) -> Option<Fix> {
-        let best = suggest(name, names)?;
+        let names: Vec<&str> = names.collect();
+        let best = elsewhere(name, &names).or_else(|| suggest(name, names.into_iter()))?;
         let mut renamed = n.clone();
         renamed.val = rename(&best);
         Some(self.swap(cx, n, &renamed, format!("did you mean `{best}`?")))
+    }
+
+    /// What to say about an unknown name whose module does not exist.
+    fn no_module(&self, name: &str) -> String {
+        match name.split_once("::") {
+            Some((module, _)) if !self.sigs.has_module(module) => format!(
+                "; there is no module `{module}`, which would be a file `{module}.gft` or a folder `{module}` beside `main.gft`"
+            ),
+            _ => String::new(),
+        }
     }
 
     /// The function needs an effect it does not declare.

@@ -2,15 +2,17 @@
 //! Exit codes: 0 ok, 1 the program has errors, 2 usage or I/O problem.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use graft::diag::{report_human, report_json, Diagnostic};
 use graft::hash::to_hex;
 use graft::json::escape;
+use graft::parser::ParsedFile;
+use graft::repair::{repair, Repaired};
+use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
-use graft::{ast, bench_gen, build, check, link, optimize, parser, patch, printer, project, serve};
+use graft::{ast, bench_gen, build, check, link, optimize, patch, printer, project, serve};
 
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
@@ -24,9 +26,12 @@ usage:
   graft run <file|dir> [args..]                   build and run at once
   graft test <file|dir> [name] [--human]          run every `test_..` function, or those whose
                                                   name contains `name`
-  graft fmt <file> [--write|--check]              canonical text (stdout by default)
-  graft tree <file>                               node paths, kinds, values and hashes
-  graft patch <file> <patch.json|-> [--dry-run]   apply a structured patch (replace|insert|delete)
+  graft fmt <file|dir> [--write|--check]          canonical text (stdout by default)
+  graft tree <file|dir>                           node paths, kinds, values and hashes
+  graft patch <file|dir> <patch.json|-> [--dry-run]
+                                                  apply a structured patch (replace|insert|delete)
+  graft fix <file|dir> [--dry-run] [--human]      apply the fixes `graft check` offers until none
+                                                  is left, then report what remains
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
@@ -95,6 +100,7 @@ fn run(args: &[String]) -> i32 {
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("tree") => cmd_tree(&args[1..]),
         Some("patch") => cmd_patch(&args[1..]),
+        Some("fix") => cmd_fix(&args[1..]),
         Some("serve") => cmd_serve(),
         Some("ide") => cmd_ide(&args[1..]),
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
@@ -333,68 +339,92 @@ fn cmd_test(args: &[String]) -> i32 {
     }
 }
 
-fn read_source(path: &str) -> Result<String, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
-    Ok(raw.trim_start_matches('\u{feff}').to_string())
+/// Every file of a file or folder with its tree, unless one has a syntax error.
+fn load_trees(path: &str, human: bool) -> Result<Vec<(project::SourceFile, ParsedFile)>, i32> {
+    let project::Loaded { files, parsed } =
+        project::read_and_parse(Path::new(path)).map_err(|e| fail(&e))?;
+    let mut trees = Vec::with_capacity(files.len());
+    let mut diags = Vec::new();
+    for (file, result) in files.into_iter().zip(parsed) {
+        match result {
+            Ok(tree) => trees.push((file, tree)),
+            Err(e) => diags.push(project::syntax_diag(&file.path, &file.text, &e)),
+        }
+    }
+    if diags.is_empty() {
+        return Ok(trees);
+    }
+    print_diags(&diags, human);
+    Err(1)
 }
 
-fn parse_source(path: &str, text: &str) -> Result<parser::ParsedFile, Box<Diagnostic>> {
-    parser::parse_file(text, 0).map_err(|e| Box::new(project::syntax_diag(path, text, &e)))
+fn write_file(path: &str, text: &str) -> Result<(), i32> {
+    fs::write(path, text).map_err(|e| fail(&format!("cannot write `{path}`: {e}")))
+}
+
+/// Prints the files, with their names when there may be several.
+fn print_files(files: &[(String, String)], is_folder: bool) {
+    for (path, text) in files {
+        if is_folder {
+            println!("// {path}");
+        }
+        print!("{text}");
+    }
+}
+
+fn done(result: Result<i32, i32>) -> i32 {
+    result.unwrap_or_else(|code| code)
 }
 
 fn cmd_fmt(args: &[String]) -> i32 {
     let a = Args::parse(args);
-    let path = match first_path(&a, "graft fmt <file> [--write|--check]") {
+    let path = match first_path(&a, "graft fmt <file|dir> [--write|--check]") {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let text = match read_source(path) {
-        Ok(t) => t,
-        Err(e) => return fail(&e),
-    };
-    let parsed = match parse_source(path, &text) {
-        Ok(p) => p,
-        Err(d) => {
-            print_diags(&[*d], a.has("--human"));
-            return 1;
-        }
-    };
-    let canonical = printer::print_file(&parsed.items, &parsed.end_comments);
-    if a.has("--check") {
-        return i32::from(canonical != text);
+    done(format_files(path, &a))
+}
+
+fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
+    let trees = load_trees(path, a.has("--human"))?;
+    let canonical = trees.iter().map(|(file, tree)| {
+        let text = printer::print_file(&tree.items, &tree.end_comments);
+        (file, text)
+    });
+    if !a.has("--check") && !a.has("--write") {
+        let files: Vec<_> = canonical.map(|(f, text)| (f.path.clone(), text)).collect();
+        print_files(&files, Path::new(path).is_dir());
+        return Ok(0);
     }
-    if a.has("--write") {
-        if canonical != text {
-            if let Err(e) = fs::write(path, &canonical) {
-                return fail(&format!("cannot write `{path}`: {e}"));
-            }
+    let mut changed = Vec::new();
+    for (file, text) in canonical {
+        // Read again, because a byte-order mark or a `\r` is a difference too.
+        if fs::read_to_string(&file.path).is_ok_and(|now| now == text) {
+            continue;
         }
-        return 0;
+        if a.has("--write") {
+            write_file(&file.path, &text)?;
+        }
+        changed.push(escape(&file.path));
     }
-    print!("{canonical}");
-    0
+    let ok = a.has("--write") || changed.is_empty();
+    println!("{{\"ok\":{ok},\"changed\":[{}]}}", changed.join(","));
+    Ok(i32::from(!ok))
 }
 
 fn cmd_tree(args: &[String]) -> i32 {
     let a = Args::parse(args);
-    let path = match first_path(&a, "graft tree <file>") {
+    let path = match first_path(&a, "graft tree <file|dir>") {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let text = match read_source(path) {
+    let trees = match load_trees(path, false) {
         Ok(t) => t,
-        Err(e) => return fail(&e),
-    };
-    let parsed = match parse_source(path, &text) {
-        Ok(p) => p,
-        Err(d) => {
-            print_diags(&[*d], false);
-            return 1;
-        }
+        Err(code) => return code,
     };
     let mut out = String::from("path\tkind\tvalue\thash\n");
-    for f in &parsed.items {
-        ast::walk(f, &f.val, &mut |path, n| {
+    for item in trees.iter().flat_map(|(_, tree)| &tree.items) {
+        ast::walk(item, &item.val, &mut |path, n| {
             out.push_str(&format!(
                 "{path}\t{}\t{}\t{}\n",
                 n.kind.name(),
@@ -410,57 +440,107 @@ fn cmd_tree(args: &[String]) -> i32 {
 fn cmd_patch(args: &[String]) -> i32 {
     let a = Args::parse(args);
     let (Some(path), Some(patch_src)) = (a.positional.first(), a.positional.get(1)) else {
-        eprintln!("usage: graft patch <file> <patch.json|-> [--dry-run]");
+        eprintln!("usage: graft patch <file|dir> <patch.json|-> [--dry-run]");
         return 2;
     };
-    let text = match read_source(path) {
-        Ok(t) => t,
-        Err(e) => return fail(&e),
-    };
-    let patch_text = if patch_src == "-" {
-        let mut s = String::new();
-        if let Err(e) = std::io::stdin().read_to_string(&mut s) {
-            return fail(&format!("cannot read stdin: {e}"));
-        }
-        s
+    done(patch_files(path, patch_src, a.has("--dry-run")))
+}
+
+/// Applies a patch and writes the files it changes.
+fn patch_files(path: &str, patch_src: &str, dry_run: bool) -> Result<i32, i32> {
+    let text = if patch_src == "-" {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| format!("cannot read stdin: {e}"))
     } else {
-        match fs::read_to_string(patch_src) {
-            Ok(s) => s,
-            Err(e) => return fail(&format!("cannot read `{patch_src}`: {e}")),
-        }
+        fs::read_to_string(patch_src).map_err(|e| format!("cannot read `{patch_src}`: {e}"))
     };
-    let parsed = match parse_source(path, &text) {
-        Ok(p) => p,
-        Err(d) => {
-            print_diags(&[*d], false);
-            return 1;
-        }
-    };
-    let ops = match patch::parse_patch(&patch_text) {
-        Ok(o) => o,
-        Err(e) => return fail(&e),
-    };
-    let items = match patch::apply_all(&parsed.items, &ops) {
-        Ok(i) => i,
-        Err(e) => {
-            println!("{{\"ok\":false,\"error\":{}}}", escape(&e));
-            return 1;
-        }
-    };
-    let canonical = printer::print_file(&items, &parsed.end_comments);
-    if a.has("--dry-run") {
-        print!("{canonical}");
-        return 0;
+    let ops = text
+        .and_then(|t| patch::parse_patch(&t))
+        .map_err(|e| fail(&e))?;
+    let mut session = open_session(path, false)?;
+    let before = session.canonical_files();
+    if let Err(e) = session.patch(&ops) {
+        fail(&e);
+        return Err(1);
     }
-    if let Err(e) = fs::write(path, &canonical) {
-        return fail(&format!("cannot write `{path}`: {e}"));
+    let changed = changed_files(&session, &before);
+    if dry_run {
+        print_files(&changed, Path::new(path).is_dir());
+        return Ok(0);
     }
     println!(
-        "{{\"ok\":true,\"applied\":{},\"file\":{}}}",
+        "{{\"ok\":true,\"applied\":{},\"files\":[{}]}}",
         ops.len(),
-        escape(path)
+        write_all(&changed)?
     );
-    0
+    Ok(0)
+}
+
+fn open_session(path: &str, human: bool) -> Result<Session, i32> {
+    Session::open(Path::new(path)).map_err(|e| match e {
+        OpenError::Io(e) => fail(&e),
+        OpenError::Syntax(diags) => {
+            print_diags(&diags, human);
+            1
+        }
+    })
+}
+
+/// The files that are not as they were `before`, with their new text.
+fn changed_files(session: &Session, before: &[(String, String)]) -> Vec<(String, String)> {
+    session
+        .canonical_files()
+        .into_iter()
+        .zip(before)
+        .filter_map(|(now, old)| (now != *old).then_some(now))
+        .collect()
+}
+
+/// Writes the files and returns their names as JSON strings.
+fn write_all(files: &[(String, String)]) -> Result<String, i32> {
+    for (path, text) in files {
+        write_file(path, text)?;
+    }
+    let names: Vec<String> = files.iter().map(|(path, _)| escape(path)).collect();
+    Ok(names.join(","))
+}
+
+fn cmd_fix(args: &[String]) -> i32 {
+    let a = Args::parse(args);
+    let path = match first_path(&a, "graft fix <file|dir> [--dry-run] [--human]") {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    done(fix_files(path, a.has("--dry-run"), a.has("--human")))
+}
+
+/// Applies the fixes that the errors offer and reports the errors that remain.
+fn fix_files(path: &str, dry_run: bool, human: bool) -> Result<i32, i32> {
+    let mut session = open_session(path, human)?;
+    let before = session.canonical_files();
+    let fixed = repair(&mut session);
+    let changed = changed_files(&session, &before);
+    let left = session.diagnostics();
+    if dry_run {
+        print_files(&changed, Path::new(path).is_dir());
+        return Ok(i32::from(!left.is_empty()));
+    }
+    let files = write_all(&changed)?;
+    if human {
+        for f in &fixed {
+            let d = &f.diagnostic;
+            println!("fixed [{}] {}: {}", d.code, d.node, f.description);
+        }
+        println!("{}", report_human(&left));
+    } else {
+        let fixed: Vec<String> = fixed.iter().map(Repaired::to_json).collect();
+        println!(
+            "{{\"ok\":{},\"fixed\":[{}],\"files\":[{files}],{}}}",
+            left.is_empty(),
+            fixed.join(","),
+            serve::diagnostics_json(&left)
+        );
+    }
+    Ok(i32::from(!left.is_empty()))
 }
 
 fn cmd_serve() -> i32 {

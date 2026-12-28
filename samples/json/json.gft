@@ -1,0 +1,307 @@
+// Reads and writes JSON.
+enum Value {
+    Null,
+    Bool(bool),
+    // As it is written, so that long ones keep all their digits.
+    Number(string),
+    Text(string),
+    List(vec<Value>),
+    Object(map<string, Value>),
+}
+
+// Where the reader is in the text.
+struct Reader {
+    text: string,
+    at: i64,
+}
+
+// Reads one value and nothing after it.
+fn parse(text: &string) -> result<Value, string> {
+    let mut r = Reader { text: clone(text), at: 0 };
+    let value = read_value(&mut r)?;
+    skip_space(&mut r);
+    if r.at < len(r.text) {
+        return fail(r, "nothing more");
+    }
+    return ok(value);
+}
+
+fn fail<T>(r: &Reader, wanted: &string) -> result<T, string> {
+    let mut line = 1;
+    let mut column = 1;
+    for i in 0..r.at {
+        if r.text[i] == '\n' {
+            line += 1;
+            column = 0;
+        }
+        column += 1;
+    }
+    let found = if r.at < len(r.text) {
+        format("`{}`", slice(r.text, r.at, r.at + 1))
+    } else {
+        "the end"
+    };
+    return err(format("line {}, column {}: expected {}, found {}", line, column, wanted, found));
+}
+
+// The next byte, or -1 at the end.
+fn peek(r: &Reader) -> i64 {
+    if r.at < len(r.text) {
+        return r.text[r.at];
+    } else {
+        return -1;
+    }
+}
+
+fn skip_space(r: &mut Reader) {
+    while true {
+        match peek(r) {
+            ' ' | '\t' | '\n' | '\r' => r.at += 1,
+            _ => return,
+        }
+    }
+}
+
+// Goes past `byte` if it is next.
+fn eat(r: &mut Reader, byte: i64) -> bool {
+    skip_space(&mut r);
+    if peek(r) != byte {
+        return false;
+    }
+    r.at += 1;
+    return true;
+}
+
+fn read_value(r: &mut Reader) -> result<Value, string> {
+    skip_space(&mut r);
+    match peek(r) {
+        '{' => return read_object(&mut r),
+        '[' => return read_list(&mut r),
+        '"' => return ok(Value::Text(read_text(&mut r)?)),
+        't' => return read_word(&mut r, "true", Value::Bool(true)),
+        'f' => return read_word(&mut r, "false", Value::Bool(false)),
+        'n' => return read_word(&mut r, "null", Value::Null),
+        '-' | '0'..='9' => return read_number(&mut r),
+        _ => return fail(r, "a value"),
+    }
+}
+
+fn read_word(r: &mut Reader, word: &string, value: Value) -> result<Value, string> {
+    for byte in word {
+        if peek(r) != byte {
+            return fail(r, format("`{}`", word));
+        }
+        r.at += 1;
+    }
+    return ok(value);
+}
+
+fn read_number(r: &mut Reader) -> result<Value, string> {
+    let start = r.at;
+    while true {
+        match peek(r) {
+            '0'..='9' | '-' | '+' | '.' | 'e' | 'E' => r.at += 1,
+            _ => break,
+        }
+    }
+    let text = slice(r.text, start, r.at);
+    if is_none(parse_f64(text)) {
+        return fail(r, "a number");
+    }
+    return ok(Value::Number(text));
+}
+
+fn read_text(r: &mut Reader) -> result<string, string> {
+    if !eat(&mut r, '"') {
+        return fail(r, "a string");
+    }
+    let mut text = "";
+    while true {
+        let byte = peek(r);
+        if byte < ' ' {
+            return fail(r, "the end of the string");
+        }
+        r.at += 1;
+        match byte {
+            '"' => return ok(text),
+            '\\' => push_char(&mut text, read_escape(&mut r)?),
+            _ => push(&mut text, byte),
+        }
+    }
+}
+
+// The code point written after a backslash.
+fn read_escape(r: &mut Reader) -> result<i64, string> {
+    let byte = peek(r);
+    r.at += 1;
+    return ok(match byte {
+        '"' | '\\' | '/' => byte,
+        'b' => 8,
+        'f' => 12,
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'u' => {
+            let first = read_hex(&mut r)?;
+            // A pair of them stands for one code point past 0xFFFF.
+            if first >= 0xd800 && first < 0xdc00 && peek(r) == '\\' {
+                r.at += 2;
+                let second = read_hex(&mut r)?;
+                0x10000 + (first - 0xd800 << 10) + second - 0xdc00
+            } else {
+                first
+            }
+        }
+        _ => {
+            r.at -= 1;
+            return fail(r, "an escape such as `\\n`");
+        }
+    });
+}
+
+fn read_hex(r: &mut Reader) -> result<i64, string> {
+    let mut code = 0;
+    for _ in 0..4 {
+        let digit = match peek(r) {
+            '0'..='9' => peek(r) - '0',
+            'a'..='f' => peek(r) - 'a' + 10,
+            'A'..='F' => peek(r) - 'A' + 10,
+            _ => return fail(r, "a hexadecimal digit"),
+        };
+        code = code * 16 + digit;
+        r.at += 1;
+    }
+    return ok(code);
+}
+
+fn read_list(r: &mut Reader) -> result<Value, string> {
+    let mut items: vec<Value> = [];
+    r.at += 1;
+    if eat(&mut r, ']') {
+        return ok(Value::List(items));
+    }
+    while true {
+        push(&mut items, read_value(&mut r)?);
+        if eat(&mut r, ']') {
+            return ok(Value::List(items));
+        }
+        if !eat(&mut r, ',') {
+            return fail(r, "`,` or `]`");
+        }
+    }
+}
+
+fn read_object(r: &mut Reader) -> result<Value, string> {
+    let mut fields: map<string, Value> = new_map();
+    r.at += 1;
+    if eat(&mut r, '}') {
+        return ok(Value::Object(fields));
+    }
+    while true {
+        let name = read_text(&mut r)?;
+        if !eat(&mut r, ':') {
+            return fail(r, "`:`");
+        }
+        fields[name] = read_value(&mut r)?;
+        if eat(&mut r, '}') {
+            return ok(Value::Object(fields));
+        }
+        if !eat(&mut r, ',') {
+            return fail(r, "`,` or `}`");
+        }
+    }
+}
+
+// The value as JSON on several lines.
+fn write(value: &Value) -> string {
+    let mut out = "";
+    write_to(&mut out, value, 0);
+    return out;
+}
+
+fn new_line(out: &mut string, depth: i64) {
+    append(&mut out, "\n" + repeat("  ", depth));
+}
+
+fn write_to(out: &mut string, value: &Value, depth: i64) {
+    match value {
+        Value::Null => append(&mut out, "null"),
+        Value::Bool(b) => append(&mut out, to_string(b)),
+        Value::Number(n) => append(&mut out, n),
+        Value::Text(s) => write_text(&mut out, s),
+        Value::List(items) => {
+            push(&mut out, '[');
+            for i, item in items {
+                if i > 0 {
+                    push(&mut out, ',');
+                }
+                new_line(&mut out, depth + 1);
+                write_to(&mut out, item, depth + 1);
+            }
+            if len(items) > 0 {
+                new_line(&mut out, depth);
+            }
+            push(&mut out, ']');
+        }
+        Value::Object(fields) => {
+            push(&mut out, '{');
+            let mut first = true;
+            for name, field in fields {
+                if !first {
+                    push(&mut out, ',');
+                }
+                first = false;
+                new_line(&mut out, depth + 1);
+                write_text(&mut out, name);
+                append(&mut out, ": ");
+                write_to(&mut out, field, depth + 1);
+            }
+            if !first {
+                new_line(&mut out, depth);
+            }
+            push(&mut out, '}');
+        }
+    }
+}
+
+fn write_text(out: &mut string, text: &string) {
+    push(&mut out, '"');
+    for byte in text {
+        match byte {
+            '"' => append(&mut out, "\\\""),
+            '\\' => append(&mut out, "\\\\"),
+            '\n' => append(&mut out, "\\n"),
+            '\t' => append(&mut out, "\\t"),
+            '\r' => append(&mut out, "\\r"),
+            0..=31 => append(&mut out, format("\\u{:04x}", byte)),
+            _ => push(&mut out, byte),
+        }
+    }
+    push(&mut out, '"');
+}
+
+fn test_what_is_written_reads_back_the_same() -> result<unit, string> {
+    let text = "{\"a\": [1, -2.5, true, null, \"x\\n\\\"y\\\"\"], \"b\": {}, \"c\": [], \"d\": 18446744073709551615}";
+    let value = parse(text)?;
+    assert_eq(parse(write(value))?, value);
+    return ok();
+}
+
+fn test_escapes_are_code_points() -> result<unit, string> {
+    assert_eq(parse("\"\\u00e9\\ud83d\\ude00\\/\"")?, Value::Text("é😀/"));
+    return ok();
+}
+
+fn test_errors_say_where_and_what() {
+    let cases = [
+        ["[1, 2", "line 1, column 6: expected `,` or `]`, found the end"],
+        ["{\n  \"a\" 1}", "line 2, column 7: expected `:`, found `1`"],
+        ["[1] 2", "line 1, column 5: expected nothing more, found `2`"],
+        ["nul", "line 1, column 4: expected `null`, found the end"],
+        ["\"\\x\"", "line 1, column 3: expected an escape such as `\\n`, found `x`"],
+        ["", "line 1, column 1: expected a value, found the end"],
+    ];
+    for case in cases {
+        assert_eq(unwrap_err(parse(case[0])), case[1]);
+    }
+}

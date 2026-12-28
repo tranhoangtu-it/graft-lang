@@ -20,7 +20,7 @@ use crate::lower;
 use crate::parser::parse_in;
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
-use crate::project::{self, Loaded, Project, SourceFile};
+use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
 
 /// Below this many functions the thread start-up costs more than it saves.
 const PARALLEL_MIN: usize = 512;
@@ -361,10 +361,15 @@ impl Session {
         Session::from_loaded(loaded).map_err(OpenError::Syntax)
     }
 
+    /// A project of files with paths from its root. One that cannot be a module by
+    /// its name belongs to the root.
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Session, Vec<Diagnostic>> {
         let files: Vec<SourceFile> = sources
             .iter()
-            .map(|(path, text)| SourceFile::new(*path, *text))
+            .map(|(path, text)| SourceFile {
+                module: module_of_path(path).unwrap_or_default(),
+                ..SourceFile::new(*path, *text)
+            })
             .collect();
         let parsed = files
             .iter()

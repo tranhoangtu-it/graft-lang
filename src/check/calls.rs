@@ -185,15 +185,18 @@ impl<'s> Checker<'s> {
         }
         let vars: Vec<&str> = cx.names().filter(|v| cx.callable(v).is_some()).collect();
         let known = self.sigs.function_names(cx.module);
-        let names = known.into_iter().chain(vars);
+        let variants = self.sigs.variant_names(cx.module);
+        let variants = variants.iter().map(String::as_str);
+        let names = known.into_iter().chain(vars).chain(variants);
         let fix = self.did_you_mean(cx, n, name, names, written);
         let owner = name.split_once("::").map(|(owner, _)| owner);
         let hint = match owner {
             Some(t) if self.sigs.find_type(t, cx.module).is_some() => {
-                "; a type has no functions of its own, functions stand by themselves"
+                "; a type has no functions of its own, functions stand by themselves".to_string()
             }
-            _ if method => "; `a.f(b)` calls the function `f(a, b)`",
-            _ => "",
+            _ if method => "; `a.f(b)` calls the function `f(a, b)`".to_string(),
+            _ if fix.is_none() => self.no_module(name),
+            _ => String::new(),
         };
         let msg = format!("unknown function `{name}`{hint}");
         self.error(cx, "E0102", n, msg, fix);

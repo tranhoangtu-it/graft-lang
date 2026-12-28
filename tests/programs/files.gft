@@ -12,6 +12,10 @@ fn work() -> result<unit, string> uses io {
     write_file(dir + "/big.txt", big)?;
     print(read_file(dir + "/big.txt")? == big);
     print("{} {} {}", is_dir(dir), is_dir(path), list_dir(dir)?);
+    let named = dir + "/việt é 😀.txt";
+    write_file(named, "ở đây")?;
+    print("{} {}", list_dir(dir)?, read_file(named)?);
+    remove_file(named)?;
     remove_file(path)?;
     remove_file(dir + "/big.txt")?;
     print(exists(path));
@@ -35,6 +39,7 @@ fn main() -> result<unit, string> uses io {
 //> 15 ["one", "two", "thrée"]
 //> true
 //> true false ["a.txt", "big.txt"]
+//> ["a.txt", "big.txt", "việt é 😀.txt"] ở đây
 //> false
 //> cannot read `graft-files-test/a.txt`: no such file or folder
 //> cannot read `nowhere/at all`: no such file or folder

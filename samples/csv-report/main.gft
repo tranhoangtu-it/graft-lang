@@ -1,0 +1,92 @@
+// Adds up one column of a CSV file for every value of another one:
+//
+//     graft run samples/csv-report sales.csv --by city --sum sold --out report.txt
+struct Options {
+    file: string,
+    by: string,
+    sum: string,
+    out: option<string>,
+}
+
+const USAGE: string = "usage: csv-report <file.csv> --by <column> --sum <column> [--out <file>]";
+
+fn read_options(given: &[string]) -> result<Options, string> {
+    let mut file: option<string> = none;
+    let mut named: map<string, string> = new_map();
+    let mut i = 0;
+    while i < given.len() {
+        let word = clone(given[i]);
+        i += 1;
+        if !word.starts_with("--") {
+            file = some(word);
+            continue;
+        }
+        if !["--by", "--sum", "--out"].contains(word) {
+            return err(format("unknown option `{}`\n{}", word, USAGE));
+        }
+        if i == given.len() {
+            return err(format("`{}` needs a value\n{}", word, USAGE));
+        }
+        named[word] = clone(given[i]);
+        i += 1;
+    }
+    return ok(Options {
+        file: file.ok_or(USAGE)?,
+        by: named.get("--by").ok_or(USAGE)?,
+        sum: named.get("--sum").ok_or(USAGE)?,
+        out: named.get("--out"),
+    });
+}
+
+fn report(text: &string, options: &Options) -> result<string, string> {
+    let data = csv::parse(text)?;
+    let by = csv::column(data, options.by)?;
+    let of = csv::column(data, options.sum)?;
+    let mut rows: vec<vec<string>> = [];
+    let mut total = 0.0;
+    for g in stats::groups(data, by, of)? {
+        rows.push([
+            clone(g.name),
+            to_string(g.count),
+            format("{:.2}", g.sum),
+            format("{:.2}", stats::mean(g)),
+            format("{:.2}", g.low),
+            format("{:.2}", g.high),
+        ]);
+        total += g.sum;
+    }
+    let titles = [clone(options.by), "rows", "sum", "mean", "low", "high"];
+    return ok(table::render(titles, rows) + format("total {:.2}\n", total));
+}
+
+fn main() -> result<unit, string> uses io {
+    let options = read_options(args())?;
+    let text = report(read_file(options.file)?, options)?;
+    match options.out {
+        some(file) => {
+            write_file(file, text)?;
+            print("wrote {}", file);
+        }
+        none => print_text(text),
+    }
+    return ok();
+}
+
+fn test_options_may_come_in_any_order() -> result<unit, string> {
+    let o = read_options(["--sum", "sold", "a.csv", "--by", "city"])?;
+    assert_eq(o, Options { file: "a.csv", by: "city", sum: "sold", out: none });
+    assert(read_options(["a.csv", "--by"]).unwrap_err().starts_with("`--by` needs a value"));
+    assert(read_options(["a.csv", "--top", "3"]).unwrap_err().starts_with("unknown option `--top`"));
+    assert_eq(read_options([]).unwrap_err(), USAGE);
+    return ok();
+}
+
+fn test_a_report_has_a_line_for_every_group() -> result<unit, string> {
+    let o = read_options(["-", "--by", "city", "--sum", "sold"])?;
+    let text = report("city,sold\nHue,2\nHanoi,10.5\nHue,4\n", o)?;
+    let lines = text.lines();
+    assert_eq(lines.len(), 5);
+    assert_eq(lines[2], "Hanoi     1  10.50  10.50  10.50  10.50");
+    assert_eq(lines[4], "total 16.50");
+    return ok();
+}

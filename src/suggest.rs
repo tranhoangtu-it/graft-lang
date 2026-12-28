@@ -72,6 +72,22 @@ pub(crate) fn suggest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>)
     best.map(|(_, c)| c.to_string())
 }
 
+/// The one candidate that names the same thing in another module: `json::parse` for
+/// `parse`, or the other way round.
+pub(crate) fn elsewhere(name: &str, candidates: &[&str]) -> Option<String> {
+    let parts = |n: &str| n.rsplit("::").map(str::to_string).collect::<Vec<_>>();
+    let wanted = parts(name);
+    let shared = |c: &str| {
+        let same = |(a, b): &(&String, &String)| a == b;
+        parts(c).iter().zip(&wanted).take_while(same).count()
+    };
+    let others = || candidates.iter().filter(|c| **c != name);
+    let most = others().map(|c| shared(c)).max().filter(|n| *n > 0)?;
+    let mut best = others().filter(|c| shared(c) == most);
+    let found = best.next()?;
+    best.all(|c| c == found).then(|| (*found).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::suggest;

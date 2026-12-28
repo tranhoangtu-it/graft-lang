@@ -12,7 +12,7 @@ struct Segment {
 }
 
 fn mk(x: i64, y: i64) -> Pt {
-    return Pt { x: x, y: y };
+    return Pt { x, y };
 }
 
 fn swap(p: Pt) -> Pt {

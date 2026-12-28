@@ -369,6 +369,24 @@ fn word_end(src: &str, start: usize) -> usize {
     }
 }
 
+/// What a comment says, without the marks of a documentation comment. Spaces past the
+/// first one are part of it, as in an example.
+fn comment_text(after_slashes: &str) -> String {
+    let text = after_slashes.trim_start_matches('/');
+    let text = text.strip_prefix("! ").unwrap_or(text);
+    text.strip_prefix(' ')
+        .unwrap_or(text)
+        .trim_end()
+        .to_string()
+}
+
+/// Whether `word` is one name of a variable, a field or a module.
+pub(crate) fn is_name(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && T::keyword(word).is_none()
+}
+
 fn push(toks: &mut Vec<Token>, pending: &mut Vec<String>, t: T, s: usize, e: usize) {
     toks.push(Token {
         t,
@@ -394,7 +412,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
                 while e < b.len() && b[e] != b'\n' {
                     e += 1;
                 }
-                pending.push(src[s..e].trim().to_string());
+                pending.push(comment_text(&src[s..e]));
                 i = e;
             }
             b'"' => {

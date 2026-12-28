@@ -3,7 +3,7 @@
 //! it owns something on the heap.
 
 use crate::ast::{Kind, Node};
-use crate::defs::{last_part, RESERVED_PREFIX};
+use crate::defs::RESERVED_PREFIX;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer::print_snippet;
@@ -141,6 +141,10 @@ impl<'s> Checker<'s> {
         if !self.sigs.is_owned(ty) {
             return;
         }
+        if spot.writable == Writable::Constant && spot.movable == Movable::Borrowed {
+            // Every use of a constant is a value of its own, like a literal.
+            return;
+        }
         if spot.movable != Movable::Yes {
             // A type that is still open may turn out to be one that is copied.
             if ty.is_open() {
@@ -270,20 +274,17 @@ impl<'s> Checker<'s> {
     ) -> Option<Looked> {
         let hidden = root.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
         if let Some((full, c)) = self.sigs.find_constant(root, cx.module) {
-            let ty = c.ty;
-            if fields.is_empty() {
-                cx.note_target(n, &full, &[]);
-                return Some(Looked {
-                    ty,
-                    spot: Some(Spot {
-                        var: None,
-                        path: String::new(),
-                        writable: Writable::Constant,
-                        movable: Movable::Borrowed,
-                    }),
-                });
-            }
-            self.fields(n, root, ty, fields, cx)?;
+            let ty = self.fields(n, root, c.ty, fields, cx)?;
+            cx.note_target(n, &full, &[]);
+            return Some(Looked {
+                ty,
+                spot: Some(Spot {
+                    var: None,
+                    path: String::new(),
+                    writable: Writable::Constant,
+                    movable: Movable::Borrowed,
+                }),
+            });
         }
         if fields.is_empty() && !hidden {
             if let Some(ty) = self.variant_value(n, cx) {
@@ -306,12 +307,19 @@ impl<'s> Checker<'s> {
             );
             return None;
         }
-        let names: Vec<&str> = cx.names().collect();
-        let consts = self.sigs.consts.keys().map(|k| last_part(k));
-        let fix = self.did_you_mean(cx, n, root, names.into_iter().chain(consts), |best| {
+        let mut names: Vec<&str> = cx.names().collect();
+        names.extend(self.sigs.constant_names(cx.module));
+        let variants = self.sigs.variant_names(cx.module);
+        names.extend(variants.iter().map(String::as_str));
+        let fix = self.did_you_mean(cx, n, root, names.into_iter(), |best| {
             format!("{best}{}", &n.val[root.len()..])
         });
-        self.error(cx, "E0101", n, format!("unknown variable `{root}`"), fix);
+        let hint = match &fix {
+            None => self.no_module(root),
+            Some(_) => String::new(),
+        };
+        let msg = format!("unknown variable `{root}`{hint}");
+        self.error(cx, "E0101", n, msg, fix);
         None
     }
 

@@ -62,15 +62,19 @@ impl<'s> Checker<'s> {
         let Some(subject) = self.subject(n, &looked, cx) else {
             return;
         };
-        if subject.mode == Mode::Take && looked.spot.is_some() {
+        let before = cx.flow.clone();
+        let takes = subject.mode == Mode::Take && looked.spot.is_some();
+        if takes {
             self.child(n, 0, cx, |c, x, cx| c.consume(x, &looked, cx));
         }
-        let before = cx.flow.clone();
+        let taken = cx.flow.clone();
         let mut after = before.clone();
         after.reachable = false;
         let mut covered = Covered::default();
         for i in 1..n.kids.len() {
-            cx.flow = before.clone();
+            // An arm that takes nothing leaves the value where it is.
+            let gone = takes && self.binds_owned(&n.kids[i], subject.ty, subject.def, cx);
+            cx.flow = if gone { &taken } else { &before }.clone();
             let scope = cx.scope.len();
             self.child(n, i, cx, |c, arm, cx| {
                 let holds = c.arm(arm, &subject, &looked, &mut covered, cx);
@@ -136,8 +140,8 @@ impl<'s> Checker<'s> {
                 .spot
                 .as_ref()
                 .is_some_and(|s| s.movable == Movable::Yes);
-            let takes = !lent && movable && self.binds_owned(n, ty, def, cx);
-            if takes {
+            let takes = |arm: &Node| self.binds_owned(arm, ty, def, cx);
+            if !lent && movable && n.kids[1..].iter().any(takes) {
                 Mode::Take
             } else {
                 Mode::Look
@@ -151,19 +155,15 @@ impl<'s> Checker<'s> {
         })
     }
 
-    /// Whether an arm binds something that has one owner at a time.
+    /// Whether the arm binds something that has one owner at a time.
     fn binds_owned(
         &self,
-        n: &Node,
+        arm: &Node,
         ty: Ty,
         def: Option<(&'static str, &'s TypeDef, &'static [Ty])>,
         cx: &Cx<'_>,
     ) -> bool {
-        let patterns = n.kids[1..]
-            .iter()
-            .flat_map(|arm| &arm.kids[..arm.kids.len() - 1])
-            .filter(|p| p.kind == Kind::Pattern);
-        for p in patterns {
+        for p in arm.kids.iter().filter(|p| p.kind == Kind::Pattern) {
             let variant = def.and_then(|(_, d, args)| {
                 let at = d.position(last_part(&p.val))?;
                 Some((&d.members[at], d, args))
@@ -382,8 +382,12 @@ impl<'s> Checker<'s> {
             return;
         }
         if !self.is_new_name(p, cx) || !p.kids.is_empty() {
+            let variants = self.sigs.variant_names(cx.module);
+            let mut names = self.sigs.constant_names(cx.module);
+            names.extend(variants.iter().map(String::as_str));
+            let fix = self.did_you_mean(cx, p, &p.val, names.into_iter(), str::to_string);
             let msg = format!("unknown constant or variant `{}`", p.val);
-            self.error(cx, "E0104", p, msg, None);
+            self.error(cx, "E0104", p, msg, fix);
             return;
         }
         // Any other name is a variable that stands for the whole value.

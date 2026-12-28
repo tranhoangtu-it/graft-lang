@@ -39,7 +39,10 @@ impl<'s> Checker<'s> {
             Kind::Int | Kind::Char => Some(Ty::I64),
             Kind::Float => Some(Ty::F64),
             Kind::Bool => Some(Ty::Bool),
-            Kind::Str => Some(Ty::String),
+            Kind::Str => {
+                self.no_template(n, cx);
+                Some(Ty::String)
+            }
             Kind::Unary => self.unary(n, want, cx),
             Kind::Binary => self.binary(n, want, cx),
             Kind::Call => self.call(n, want, cx),
@@ -269,13 +272,18 @@ impl<'s> Checker<'s> {
         let sigs = self.sigs;
         let found = sigs.find_type(&n.val, cx.module);
         let Some((name, def)) = found.and_then(|f| Some((f, sigs.type_def(f)?))) else {
-            let structs = sigs
-                .types
-                .iter()
-                .filter(|(_, d)| !d.is_enum)
-                .map(|(k, _)| k.as_str());
+            let is_struct = |name: &&str| {
+                let full = sigs.find_type(name, cx.module);
+                full.and_then(|f| sigs.type_def(f))
+                    .is_some_and(|d| !d.is_enum)
+            };
+            let structs = sigs.type_names(cx.module).into_iter().filter(is_struct);
             let fix = self.did_you_mean(cx, n, &n.val, structs, str::to_string);
-            let msg = format!("unknown struct `{}`", n.val);
+            let hint = match &fix {
+                None => self.no_module(&n.val),
+                Some(_) => String::new(),
+            };
+            let msg = format!("unknown struct `{}`{hint}", n.val);
             self.error(cx, "E0504", n, msg, fix);
             return None;
         };

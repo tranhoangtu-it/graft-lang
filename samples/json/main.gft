@@ -1,0 +1,50 @@
+// Checks a JSON file and prints it with one item a line, or prints one part of it:
+//
+//     graft run samples/json package.json scripts.build
+fn part(value: json::Value, path: &string) -> result<json::Value, string> {
+    let mut at = value;
+    for name in split(path, ".") {
+        at = match at {
+            json::Value::Object(fields) => {
+                match get(fields, name) {
+                    some(field) => field,
+                    none => return err(format("there is no `{}`; there are {}", name, keys(fields))),
+                }
+            }
+            json::Value::List(items) => {
+                match parse_i64(name) {
+                    some(i) => {
+                        if i < 0 || i >= len(items) {
+                            return err(format("there is no item {} in a list of {}", i, len(items)));
+                        }
+                        clone(items[i])
+                    }
+                    none => return err(format("`{}` is not a position in a list", name)),
+                }
+            }
+            _ => return err(format("there is nothing in `{}` to look for `{}`", at, name)),
+        };
+    }
+    return ok(at);
+}
+
+fn main() -> result<unit, string> uses io {
+    let given = args();
+    if is_empty(given) {
+        return err("give the name of a JSON file");
+    }
+    let mut value = json::parse(read_file(given[0])?)?;
+    if len(given) > 1 {
+        value = part(value, given[1])?;
+    }
+    print(json::write(value));
+    return ok();
+}
+
+fn test_a_path_leads_into_objects_and_lists() -> result<unit, string> {
+    let value = json::parse("{\"a\": [{\"b\": 7}]}")?;
+    assert_eq(part(clone(value), "a.0.b")?, json::Value::Number("7"));
+    assert_eq(unwrap_err(part(clone(value), "a.1")), "there is no item 1 in a list of 1");
+    assert_eq(unwrap_err(part(value, "x")), "there is no `x`; there are [\"a\"]");
+    return ok();
+}

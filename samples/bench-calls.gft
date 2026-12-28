@@ -15,7 +15,7 @@ fn work(n: i64) -> i64 {
     let mut i: i64 = 0;
     while i < n {
         acc = mix(acc, square(i % 1000) + seconds_per_day());
-        i = i + 1;
+        i += 1;
     }
     return acc;
 }

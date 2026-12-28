@@ -143,7 +143,7 @@ fn __widen(from: i64, n: i64, to: i64) -> i64 {
         let mut code = 0xFFFD;
         if more == 0 {
             code = c;
-        } else if i + more <= n {
+        } else if more < 4 && i + more <= n {
             code = c & 63 >> more;
             for k in 0..more {
                 code = code << 6 | __peek8(from + i + k) & 63;
@@ -181,7 +181,7 @@ fn __narrow(from: i64, units: i64, to: i64) -> i64 {
         }
         let more = if code < 0x800 { 1 } else if code < 0x10000 { 2 } else { 3 };
         // As many bits are set at the start as the character has bytes.
-        __poke8(out, 0xF00 >> more | code >> more * 6);
+        __poke8(out, 0xF00 >> more + 1 | code >> more * 6);
         for k in 1..more + 1 {
             __poke8(out + k, 0x80 | code >> (more - k) * 6 & 63);
         }

@@ -6,6 +6,12 @@
 //! characters wide, `{:<8}` and `{:>8}` with the value at the left or the right,
 //! `{:08}` filled up with zeros, `{:.2}` with two digits after the point, `{:x}` as
 //! a hexadecimal number. `{:?}` is the same as `{}`.
+//!
+//! `{name}` and `{point.x}` are read as well. In the tree, and so in the canonical
+//! text, the value stands after the template like any other.
+
+use crate::ast::{Kind, Node};
+use crate::lexer::is_name;
 
 /// How to write one value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +129,7 @@ pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
         .map(|raw| match raw {
             Raw::Text(t) => Ok(Piece::Text(t)),
             Raw::Hole(name, _) if !name.is_empty() => Err(format!(
-                "a placeholder is `{{}}`, with its value after the template; `{{{name}}}` names one"
+                "a placeholder is `{{}}`, with its value after the template, or the name of a variable; `{{{name}}}` is neither"
             )),
             Raw::Hole(_, s) => spec(&s).map(Piece::Value).ok_or_else(|| {
                 format!(
@@ -134,6 +140,90 @@ pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
         .collect()
 }
 
+/// Which argument of the builtin `function` is a template, if it is a literal.
+fn template_of(function: &str) -> Option<usize> {
+    match function {
+        "print" | "eprint" | "format" | "panic" => Some(0),
+        "assert" => Some(1),
+        "assert_eq" => Some(2),
+        _ => None,
+    }
+}
+
+/// `"{name}"` is short for `"{}"` with `name` among the values: puts it there.
+pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
+    let Some(at) = template_of(function).filter(|at| *at < args.len()) else {
+        return;
+    };
+    let template = &args[at];
+    if template.kind != Kind::Str || !template.val.contains('{') {
+        return;
+    }
+    let raw = split(&template.val).unwrap_or_default();
+    let is_path = |name: &str| name.split('.').all(is_name);
+    let named = |r: &Raw| matches!(r, Raw::Hole(name, _) if is_path(name));
+    if !raw.iter().any(named) {
+        return;
+    }
+    let mut text = String::new();
+    let mut values = Vec::new();
+    let mut given = args[at + 1..].iter();
+    for r in &raw {
+        let (name, spec) = match r {
+            Raw::Text(t) => {
+                text.push_str(&escape(t));
+                continue;
+            }
+            Raw::Hole(name, spec) => (name, spec),
+        };
+        if is_path(name) {
+            values.push(Node::new(Kind::Var, name.clone(), vec![]).at(template.span));
+        } else if name.is_empty() {
+            let Some(value) = given.next() else {
+                return;
+            };
+            values.push(value.clone());
+        } else {
+            return;
+        }
+        text.push_str(&match spec.as_str() {
+            "" => "{}".to_string(),
+            spec => format!("{{:{spec}}}"),
+        });
+    }
+    values.extend(given.cloned());
+    args.truncate(at + 1);
+    args[at].val = text;
+    args.extend(values);
+}
+
+/// The template and the names in it when `text`, which is none, seems to be meant as
+/// one: it holds `{name}` for a name that `is_known`. Braces that hold anything else
+/// are doubled. A text that is nothing but `{name}` is one to search for.
+pub(crate) fn meant(text: &str, is_known: impl Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
+    let mut template = String::new();
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let (before, from) = rest.split_at(open);
+        template.push_str(&escape(before));
+        let name = from[1..].split_once('}').map(|(name, _)| name);
+        match name.filter(|n| n.split('.').all(is_name) && is_known(n)) {
+            Some(name) => {
+                template.push_str("{}");
+                names.push(name.to_string());
+                rest = &from[name.len() + 2..];
+            }
+            None => {
+                template.push_str("{{");
+                rest = &from[1..];
+            }
+        }
+    }
+    template.push_str(&escape(rest));
+    (!names.is_empty() && template != "{}").then_some((template, names))
+}
+
 /// The template that stands for `text` itself.
 pub(crate) fn escape(text: &str) -> String {
     text.replace('{', "{{").replace('}', "}}")
@@ -142,6 +232,20 @@ pub(crate) fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_that_names_variables_is_meant_as_a_template() {
+        let known = |n: &str| ["word", "p.x"].contains(&n);
+        let found = |t: &str| meant(t, known).map(|(t, names)| (t, names.join(" ")));
+        let is = |t: &str, names: &str| Some((t.to_string(), names.to_string()));
+        assert_eq!(
+            found("no `{word}` at {p.x}"),
+            is("no `{}` at {}", "word p.x")
+        );
+        assert_eq!(found("{\"id\": {word}}"), is("{{\"id\": {}}}", "word"));
+        assert_eq!(found("{word}"), None);
+        assert_eq!(found("{other} {} {"), None);
+    }
 
     #[test]
     fn placeholders_and_braces_are_told_apart() {

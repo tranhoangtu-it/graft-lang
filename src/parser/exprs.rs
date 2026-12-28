@@ -2,6 +2,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::lexer::{SyntaxError, T};
+use crate::template;
 
 use super::{Parser, MAX_HEIGHT, R};
 
@@ -264,6 +265,7 @@ impl Parser {
                 }
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
+                template::take_names_out(&name, &mut args);
                 Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
@@ -278,7 +280,7 @@ impl Parser {
                 let msg = "a `loop` has no value; declare a variable before it and set that inside";
                 self.err("E0002", msg.to_string())
             }
-            // In a header `name {` starts the block, unless `field:` follows.
+            // In a header `name {` starts the block, unless a field follows.
             T::LBrace if !self.header || self.field_follows() => {
                 if name.contains('.') {
                     return Err(SyntaxError {
@@ -294,10 +296,10 @@ impl Parser {
         }
     }
 
-    /// Whether `{ name :` comes next.
+    /// Whether `{ name:` or `{ name,` comes next, which no block starts with.
     fn field_follows(&self) -> bool {
         let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
-        matches!(at(1), Some(T::Ident(_))) && at(2) == Some(&T::Colon)
+        matches!(at(1), Some(T::Ident(_))) && matches!(at(2), Some(T::Colon | T::Comma))
     }
 
     /// `Name { field: value, .. }`, with the name already read. A field written

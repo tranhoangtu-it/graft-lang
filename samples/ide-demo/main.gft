@@ -2,12 +2,12 @@
 fn main() uses io {
     let mut i: i64 = 1;
     while i <= 10 {
-        print(square(i));
-        i = i + 1;
+        print(math::square(i));
+        i += 1;
     }
-    let total: i64 = sum_to(100);
+    let total: i64 = math::sum_to(100);
     print(total);
-    if is_even(total) {
+    if math::is_even(total) {
         print(1);
     } else {
         print(0);

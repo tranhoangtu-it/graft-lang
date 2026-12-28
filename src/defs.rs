@@ -52,6 +52,18 @@ pub fn module_of(name: &str) -> &str {
     name.rsplit_once("::").map_or("", |(module, _)| module)
 }
 
+/// How the full name is written in `module`.
+fn written_in<'n>(full: &'n str, module: &str) -> &'n str {
+    let owner = module_of(full);
+    if owner.is_empty() || owner == module {
+        return last_part(full);
+    }
+    let in_library = full
+        .strip_prefix(LIBRARY)
+        .and_then(|n| n.strip_prefix("::"));
+    in_library.unwrap_or(full)
+}
+
 /// A full name without its module.
 pub fn last_part(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, last)| last)
@@ -338,26 +350,60 @@ impl Signatures {
         }
     }
 
+    /// This table and those below it.
+    fn tables(&self) -> impl Iterator<Item = &Signatures> {
+        std::iter::successors(Some(self), |t| t.base)
+    }
+
+    /// Whether anything is declared in `module` or in a module inside it.
+    pub(crate) fn has_module(&self, module: &str) -> bool {
+        let names = self
+            .fns
+            .keys()
+            .chain(self.types.keys())
+            .chain(self.consts.keys());
+        names
+            .filter_map(|n| n.strip_prefix(module))
+            .any(|rest| rest.starts_with("::"))
+    }
+
     /// Every function name a program in `module` could mean, for suggestions.
     pub(crate) fn function_names(&self, module: &str) -> Vec<&str> {
-        let visible = |full: &'_ str| -> bool {
-            let owner = module_of(full);
-            owner.is_empty() || owner == module || owner.split("::").next() == Some(LIBRARY)
-        };
+        let library = |full: &str| full.split("::").next() == Some(LIBRARY);
         let mut names: Vec<&str> = BUILTINS.to_vec();
-        let mut table = Some(self);
-        while let Some(t) = table {
-            for full in t.fns.keys() {
-                if visible(full) {
-                    names.push(last_part(full));
-                } else {
-                    names.push(full);
-                }
-            }
-            table = t.base;
+        for full in self.tables().flat_map(|t| t.fns.keys()) {
+            // `sqrt(x)` finds the function of the library by the type of `x`.
+            names.push(match library(full) {
+                true => last_part(full),
+                false => written_in(full, module),
+            });
         }
         names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
         names
+    }
+
+    /// The names of all types as they are written in `module`.
+    pub(crate) fn type_names(&self, module: &str) -> Vec<&str> {
+        let all = self.tables().flat_map(|t| t.types.keys());
+        all.map(|full| written_in(full, module)).collect()
+    }
+
+    pub(crate) fn constant_names(&self, module: &str) -> Vec<&str> {
+        let all = self.tables().flat_map(|t| t.consts.keys());
+        all.map(|full| written_in(full, module))
+            .filter(|n| self.runtime || !n.starts_with(RESERVED_PREFIX))
+            .collect()
+    }
+
+    /// The names of all variants as they are written in `module`.
+    pub(crate) fn variant_names(&self, module: &str) -> Vec<String> {
+        let enums = self.types.iter().filter(|(_, d)| d.is_enum);
+        enums
+            .flat_map(|(full, d)| {
+                let owner = written_in(full, module);
+                d.names().map(move |v| format!("{owner}::{v}"))
+            })
+            .collect()
     }
 
     // ---- recursive types --------------------------------------------------

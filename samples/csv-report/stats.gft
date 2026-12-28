@@ -1,0 +1,59 @@
+// Puts rows into groups and adds up what they hold.
+struct Group {
+    name: string,
+    count: i64,
+    sum: f64,
+    low: f64,
+    high: f64,
+}
+
+// One group for every different value of column `by`, with the numbers of column
+// `of`. They come in the order of their sums, the largest first.
+fn groups(table: &csv::Table, by: i64, of: i64) -> result<vec<Group>, string> {
+    let mut found: vec<Group> = [];
+    let mut position: map<string, i64> = new_map();
+    for i, row in table.rows {
+        let number = match row[of].trim().parse_f64() {
+            some(n) => n,
+            none => {
+                let line = i + 2;
+                return err(format("row {}: `{}` is not a number", line, row[of]));
+            }
+        };
+        if !position.contains(row[by]) {
+            position[clone(row[by])] = found.len();
+            found.push(Group { name: clone(row[by]), count: 0, sum: 0, low: number, high: number });
+        }
+        let at = position[row[by]];
+        found[at].count += 1;
+        found[at].sum += number;
+        found[at].low = min(found[at].low, number);
+        found[at].high = max(found[at].high, number);
+    }
+    found.sort_by(larger);
+    return ok(found);
+}
+
+fn larger(a: &Group, b: &Group) -> bool {
+    return a.sum > b.sum;
+}
+
+fn mean(g: &Group) -> f64 {
+    return g.sum / to_f64(g.count);
+}
+
+fn test_groups_are_added_up() -> result<unit, string> {
+    let table = csv::parse("city,sold\nHue,2\nHanoi,10.5\nHue, 4\n")?;
+    let g = groups(table, 0, 1)?;
+    assert_eq(g.len(), 2);
+    assert_eq(g[0].name, "Hanoi");
+    assert_eq(g[1], Group { name: "Hue", count: 2, sum: 6, low: 2, high: 4 });
+    assert_eq(mean(g[1]), 3.0);
+    return ok();
+}
+
+fn test_a_text_is_not_added_up() -> result<unit, string> {
+    let table = csv::parse("city,sold\nHue,2\nHue,many\n")?;
+    assert_eq(groups(table, 0, 1).unwrap_err(), "row 3: `many` is not a number");
+    return ok();
+}

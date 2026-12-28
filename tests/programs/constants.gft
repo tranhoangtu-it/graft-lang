@@ -1,0 +1,100 @@
+// Constants as values, names in templates, and arms that leave a variable alone.
+struct Size { w: i64, h: i64 }
+struct Theme { name: string, sizes: vec<Size>, best: Size }
+enum Shape { Dot, Box(Size), Label(string), Many(vec<Shape>) }
+
+const TITLE: string = "graft";
+const LIMIT: i64 = 3;
+const RATE: f64 = 0.125;
+const WORDS: vec<string> = ["one", "two"];
+const THEME: Theme = Theme { name: "dark", sizes: [Size { w: 1, h: 2 }, Size { w: 3, h: 4 }], best: Size { w: 5, h: 6 } };
+
+fn take(s: string) -> string { s + "!" }
+fn shout(words: vec<string>) -> string {
+    let mut out = "";
+    for w in words { out += to_upper(w) + " "; }
+    out
+}
+
+fn constants() uses io {
+    let mut mine = TITLE;
+    mine += "ed";
+    print("{} {}", mine, TITLE);
+    let mut words = WORDS;
+    words.push("three");
+    words[0] += "!";
+    print("{} {}", words, WORDS);
+    print("{}{}", shout(WORDS), take(TITLE));
+    let mut theme = THEME;
+    theme.name = take(theme.name);
+    theme.sizes[1].w = 30;
+    print(theme);
+    print("{} {} {}", THEME.name, THEME.sizes[1].w, THEME.best.h);
+    let name = THEME.name;
+    let sizes = THEME.sizes;
+    print("{} {} {}", name, len(sizes), WORDS[LIMIT - 2]);
+    match TITLE {
+        "graft" => print("a pattern can be any constant"),
+        _ => print("no"),
+    }
+}
+
+fn templates() uses io {
+    let name = "a";
+    let count = 7;
+    let size = Size { w: 640, h: 480 };
+    print("{name}={count} {size.w}x{size.h} {LIMIT} {RATE}");
+    print("[{name:>4}] [{count:<4}] [{count:04}] [{size.w:x}] [{RATE:.2}]");
+    print("{{name}} {} {name} {}", 1, 2);
+    let text = format("{name}{name}");
+    assert(count == 7, "count is {count}");
+    assert_eq(text, "aa", "{name} twice");
+    print(text);
+}
+
+// `s` belongs to the arm that takes a part of it, and to nobody else.
+fn describe(s: Shape) -> string {
+    match s {
+        Shape::Label(text) => text,
+        Shape::Many(all) => {
+            let mut out = "";
+            for one in all { out += describe(one) + ";"; }
+            out
+        }
+        Shape::Box(size) => format("{} of {}", s, size.w * size.h),
+        Shape::Dot => format("just {s}"),
+    }
+}
+
+fn or_else(found: option<string>, other: string) -> string uses io {
+    match found {
+        some(text) => text,
+        none => {
+            print(found);
+            other
+        }
+    }
+}
+
+fn main() uses io {
+    constants();
+    templates();
+    print(describe(Shape::Many([Shape::Dot, Shape::Box(Size { w: 2, h: 3 }), Shape::Label("x")])));
+    print(or_else(some("here"), "there") + or_else(none, "there"));
+    print(heap_live());
+}
+//> grafted graft
+//> ["one!", "two", "three"] ["one", "two"]
+//> ONE TWO graft!
+//> Theme { name: "dark!", sizes: [Size { w: 1, h: 2 }, Size { w: 30, h: 4 }], best: Size { w: 5, h: 6 } }
+//> dark 3 6
+//> dark 2 two
+//> a pattern can be any constant
+//> a=7 640x480 3 0.125
+//> [   a] [7   ] [0007] [280] [0.12]
+//> {name} 1 a 2
+//> aa
+//> just Dot;Box(Size { w: 2, h: 3 }) of 6;x;
+//> none
+//> herethere
+//> 0

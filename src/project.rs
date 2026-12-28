@@ -1,6 +1,6 @@
-//! A project is a file or a directory of `.gft` files. The files of one directory
-//! share a namespace. A directory in it is a module: what its files declare is
-//! called `json::parse` from outside.
+//! A project is a file, or a directory with a `main.gft`. Every other file beside
+//! that is a module: what `json.gft` declares is called `json::parse` from outside.
+//! So is a directory, all its files together.
 
 use std::fs;
 use std::io;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::Node;
 use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
-use crate::lexer::SyntaxError;
+use crate::lexer::{is_name, SyntaxError};
 use crate::parser::{parse_in, ParsedFile};
 
 pub struct SourceFile {
@@ -51,16 +51,35 @@ pub fn file_names(files: &[SourceFile]) -> Vec<String> {
     paths.iter().map(|p| p[skip..].to_string()).collect()
 }
 
-/// Whether a directory can be a module: its name has to be one in the language.
-fn is_module_name(name: &str) -> bool {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && name.chars().all(word)
+/// The module of a file by its path from the root of the project, with `/` between
+/// the parts: `main.gft` is the root itself, every other file beside it is a module
+/// of its own, and all files of a folder together are one.
+pub fn module_of_path(path: &str) -> Result<String, String> {
+    let (folders, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let names: Vec<&str> = match folders {
+        "" => vec![file.strip_suffix(".gft").unwrap_or(file)],
+        folders => folders.split('/').collect(),
+    };
+    if folders.is_empty() && names == ["main"] {
+        return Ok(String::new());
+    }
+    let wrong = names
+        .iter()
+        .enumerate()
+        .find(|(i, n)| !is_name(n) || (*i == 0 && **n == LIBRARY));
+    match wrong {
+        None => Ok(names.join("::")),
+        Some((_, name)) => Err(format!(
+            "`{path}` belongs to a module by the name of its {}, but `{name}` cannot be one; use letters, digits and `_`, and not `{LIBRARY}`",
+            if folders.is_empty() { "file" } else { "folder" }
+        )),
+    }
 }
 
-/// Adds the source files in `folder` and below it, each with its module.
+/// Adds the source files in `folder` and below it, each with its path from the root.
 fn collect_folder(
     folder: &Path,
-    module: &str,
+    from_root: &str,
     out: &mut Vec<(PathBuf, String)>,
 ) -> Result<(), String> {
     let failed = |e: io::Error| format!("cannot read `{}`: {e}", folder.display());
@@ -69,29 +88,21 @@ fn collect_folder(
     for entry in fs::read_dir(folder).map_err(failed)? {
         let entry = entry.map_err(failed)?;
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
         // A link to a folder is not followed: it could lead back to where we are.
         if entry.file_type().map_err(failed)?.is_dir() {
-            folders.push((path, entry.file_name().to_string_lossy().into_owned()));
+            if !name.starts_with('.') {
+                folders.push((path, format!("{from_root}{name}/")));
+            }
         } else if path.extension().is_some_and(|x| x == "gft") {
-            files.push(path);
+            files.push((path, format!("{from_root}{name}")));
         }
     }
     files.sort();
     folders.sort();
-    out.extend(files.into_iter().map(|p| (p, module.to_string())));
-    for (path, name) in folders.into_iter().filter(|(_, n)| !n.starts_with('.')) {
-        let inner = match module {
-            "" => name.clone(),
-            outer => format!("{outer}::{name}"),
-        };
-        let before = out.len();
+    out.extend(files);
+    for (path, inner) in folders {
         collect_folder(&path, &inner, out)?;
-        if out.len() > before && (!is_module_name(&name) || inner == LIBRARY) {
-            return Err(format!(
-                "the folder `{}` holds .gft files, so it is a module, but `{name}` cannot be the name of one; use letters, digits and `_`, and not `{LIBRARY}`",
-                path.display()
-            ));
-        }
     }
     Ok(())
 }
@@ -108,7 +119,9 @@ fn collect_paths(path: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     if out.is_empty() {
         return Err(format!("no .gft files in `{}`", path.display()));
     }
-    Ok(out)
+    out.into_iter()
+        .map(|(path, from_root)| Ok((path, module_of_path(&from_root)?)))
+        .collect()
 }
 
 pub fn syntax_diag(file: &str, text: &str, e: &SyntaxError) -> Diagnostic {
@@ -165,4 +178,28 @@ pub fn load(path: &Path) -> Result<(Project, Vec<Diagnostic>), String> {
         }
     }
     Ok((Project { files, items }, diags))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::module_of_path;
+
+    #[test]
+    fn files_and_folders_beside_main_are_modules() {
+        let module = |p: &str| module_of_path(p).expect("a module");
+        assert_eq!(module("main.gft"), "");
+        assert_eq!(module("json.gft"), "json");
+        assert_eq!(module("json/parse.gft"), "json");
+        assert_eq!(module("json/main.gft"), "json");
+        assert_eq!(module("net/http/get.gft"), "net::http");
+        for wrong in [
+            "word-count.gft",
+            "match.gft",
+            "std.gft",
+            "std/a.gft",
+            "a b/c.gft",
+        ] {
+            assert!(module_of_path(wrong).is_err(), "{wrong}");
+        }
+    }
 }

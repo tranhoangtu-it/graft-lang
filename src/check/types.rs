@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::defs::{last_part, written_type, Member, Signatures};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::suggest::suggest;
+use crate::suggest::{elsewhere, suggest};
 use crate::types::{intern, Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
@@ -94,12 +94,18 @@ impl Checker<'_> {
                 patch: vec![PatchOp::replace(cx.path_str(), n.hash(), better)],
             }),
             None => {
-                let declared = self.sigs.types.keys().map(|k| last_part(k));
-                let known = BUILTIN_TYPES.iter().copied().chain(declared);
-                suggest(name, known).map(replace)
+                let mut known = BUILTIN_TYPES.to_vec();
+                known.extend(self.sigs.type_names(cx.module));
+                elsewhere(name, &known)
+                    .or_else(|| suggest(name, known.into_iter()))
+                    .map(replace)
             }
         };
-        let msg = format!("unknown type `{name}`");
+        let hint = match &fix {
+            None => self.no_module(name),
+            Some(_) => String::new(),
+        };
+        let msg = format!("unknown type `{name}`{hint}");
         self.error(cx, "E0504", n, msg, fix);
         false
     }

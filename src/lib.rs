@@ -31,6 +31,7 @@ mod pe;
 pub mod prelude;
 pub mod printer;
 pub mod project;
+pub mod repair;
 pub mod runner;
 pub mod serve;
 pub mod session;

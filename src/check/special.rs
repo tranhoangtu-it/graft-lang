@@ -2,7 +2,7 @@
 //! the raw operations the library is built from.
 
 use crate::ast::{Kind, Node};
-use crate::template::{self, Piece, Raw};
+use crate::template::{self, Piece};
 use crate::types::Ty;
 
 use super::context::Cx;
@@ -239,7 +239,7 @@ impl<'s> Checker<'s> {
             }
             return;
         }
-        self.child(n, from, cx, |c, a, cx| c.look(a, None, cx));
+        cx.note(first, Ty::String);
         let types = self.all_shown(n, from + 1, cx);
         let pieces = match template::parse(&first.val) {
             Ok(p) => p,
@@ -281,50 +281,38 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// The call with every `{name}` of its template turned into `{}` and a value, or
-    /// with the braces doubled when they are no placeholders at all.
+    /// Only the builtins that write text fill in `{name}`. Anywhere else it would
+    /// stay as it is without a word about it.
+    pub(super) fn no_template(&mut self, n: &Node, cx: &Cx<'_>) {
+        if !n.val.contains('{') {
+            return;
+        }
+        let is_known = |path: &str| {
+            let root = path.split('.').next().unwrap_or(path);
+            cx.lookup(root).is_some() || self.sigs.find_constant(root, cx.module).is_some()
+        };
+        let Some((template, names)) = template::meant(&n.val, is_known) else {
+            return;
+        };
+        let msg = format!(
+            "`{{{}}}` is not filled in here, only in what `format`, `print`, `eprint`, `panic` and `assert` are given; braces that are meant to stay are doubled in a `format`",
+            names[0]
+        );
+        let values = names.into_iter().map(|v| Node::new(Kind::Var, v, vec![]));
+        let args = std::iter::once(Node::new(Kind::Str, template, vec![])).chain(values);
+        let call = Node::new(Kind::Call, "format", args.collect());
+        let fix = self.swap(cx, n, &call, "make the text with `format`".to_string());
+        self.error(cx, "E0212", n, msg, Some(fix));
+    }
+
+    /// The call with the braces of its template doubled, for one that has no values.
     fn template_fix(&self, n: &Node, from: usize, cx: &Cx<'_>) -> Option<crate::diag::Fix> {
-        let mut fixed = n.clone();
-        let template = &n.kids[from].val;
-        let mut given = n.kids[from + 1..].iter();
-        let named = |name: &str| {
-            let root = name.split('.').next().unwrap_or(name);
-            cx.lookup(root).is_some()
-        };
-        let mut text = String::new();
-        let mut values = Vec::new();
-        let raw = template::split(template).unwrap_or_default();
-        let fits = raw.iter().all(|r| match r {
-            Raw::Text(t) => {
-                text.push_str(&template::escape(t));
-                true
-            }
-            Raw::Hole(name, spec) => {
-                text.push_str(&if spec.is_empty() {
-                    "{}".to_string()
-                } else {
-                    format!("{{:{spec}}}")
-                });
-                if name.is_empty() {
-                    values.extend(given.next().cloned());
-                    return true;
-                }
-                values.push(Node::new(Kind::Var, name.clone(), vec![]));
-                named(name)
-            }
-        });
-        let description = if fits && !raw.is_empty() {
-            fixed.kids[from].val = text;
-            fixed.kids.truncate(from + 1);
-            fixed.kids.extend(values);
-            fixed.kids.extend(given.cloned());
-            "give the values after the template"
-        } else if n.kids.len() == from + 1 {
-            fixed.kids[from].val = template::escape(template);
-            "double the braces to print them as they are"
-        } else {
+        if n.kids.len() > from + 1 {
             return None;
-        };
+        }
+        let mut fixed = n.clone();
+        fixed.kids[from].val = template::escape(&n.kids[from].val);
+        let description = "double the braces to print them as they are";
         Some(self.swap(cx, n, &fixed, description.to_string()))
     }
 

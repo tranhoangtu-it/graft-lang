@@ -13,17 +13,19 @@ use graft::defs::Signatures;
 use graft::diag::Diagnostic;
 use graft::json::{self, Json};
 use graft::link::Os;
-use graft::parser::parse_file;
+use graft::parser::parse_in;
 use graft::patch::PatchOp;
 use graft::printer;
-use graft::project::{file_names, Project, SourceFile};
+use graft::project::{file_names, module_of_path, Project, SourceFile};
+use graft::repair::repair;
 use graft::serve::{serve, Session, TreeNode};
 
 fn reload(files: &[(String, String)]) -> Project {
     let mut sources = Vec::new();
     let mut items = Vec::new();
     for (k, (path, text)) in files.iter().enumerate() {
-        let parsed = parse_file(text, k as u32).expect("canonical text must parse");
+        let module = module_of_path(path).expect("a module");
+        let parsed = parse_in(text, k as u32, &module).expect("canonical text must parse");
         assert_eq!(
             &printer::print_file(&parsed.items, &parsed.end_comments),
             text,
@@ -60,6 +62,8 @@ const EXPRS: &[&str] = &[
     "true",
     "zz",
     "nope(3)",
+    "b::helper(4)",
+    "helper(5)",
     "(1 < 2)",
     "1 + true",
     "!1",
@@ -399,7 +403,7 @@ fn valid_edit(
                 &n.path,
                 Some(&n.hash),
                 None,
-                Some(pick(rng, &["0", "7", "(-5)", "100"])),
+                Some(pick(rng, &["0", "7", "(-5)", "100", "b::helper(2)"])),
             ))
         }
         5 | 6 => {
@@ -409,7 +413,7 @@ fn valid_edit(
                 &n.path,
                 Some(&n.hash),
                 None,
-                Some(pick(rng, &["true", "false"])),
+                Some(pick(rng, &["true", "false", "b::flag(4)"])),
             ))
         }
         _ => {
@@ -455,7 +459,7 @@ fn assert_outline_matches(s: &mut Session, files: &[(String, String)], errors: u
 fn start(seed: u64) -> Session {
     let a = program(seed);
     let b = "fn helper(x: i64) -> i64 {\n    return x + 1;\n}\n\nfn flag(x: i64) -> bool {\n    return x > 3;\n}\n\n// the end\n";
-    Session::from_sources(&[("a.gft", &a), ("b.gft", b)]).expect("generated program parses")
+    Session::from_sources(&[("main.gft", &a), ("b.gft", b)]).expect("generated program parses")
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -529,6 +533,16 @@ fn edit_at_random(seed: u64, out: &std::path::Path) -> Tally {
                 .collect()
         };
         if ops.is_empty() {
+            continue;
+        }
+        if !is_careful && rng.pct(5) {
+            repair(&mut s);
+            let label = format!("seed {seed} step {step}: every fix");
+            assert_same(
+                &json_of(&s.diagnostics()),
+                &from_scratch(&s.canonical_files()),
+                &label,
+            );
             continue;
         }
         let label = format!("seed {seed} step {step}: {ops:?}");
@@ -771,9 +785,13 @@ fn an_agent_can_break_fix_build_and_run_through_the_protocol() {
 #[test]
 fn a_stale_hash_is_refused_and_the_session_keeps_working() {
     let dir = temp_dir("stale");
-    std::fs::write(dir.join("a.gft"), "fn one() -> i64 {\n    return 1;\n}\n").expect("write");
+    std::fs::write(
+        dir.join("main.gft"),
+        "fn one() -> i64 {\n    return 1;\n}\n",
+    )
+    .expect("write");
     let path = dir
-        .join("a.gft")
+        .join("main.gft")
         .display()
         .to_string()
         .replace('\\', "\\\\");
@@ -801,7 +819,7 @@ fn a_stale_hash_is_refused_and_the_session_keeps_working() {
 #[test]
 fn a_function_can_be_reached_by_position_when_two_share_a_name() {
     let mut s = Session::from_sources(&[(
-        "a.gft",
+        "main.gft",
         "fn a() -> i64 {\n    return 1;\n}\n\nfn a() -> i64 {\n    return 2;\n}\n",
     )])
     .expect("parses");
@@ -853,7 +871,7 @@ fn a_function_can_be_reached_by_position_when_two_share_a_name() {
 fn the_outline_and_the_syntax_check_answer_without_touching_the_project() {
     let dir = temp_dir("outline");
     std::fs::write(
-        dir.join("a.gft"),
+        dir.join("main.gft"),
         "fn one() -> i64 {\n    return 1;\n}\n\n// two\nfn two() -> i64 {\n    return one() + zzz;\n}\n",
     )
     .expect("write");
@@ -982,7 +1000,7 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
         fn mk(a: i64, b: i64) -> Pt {\n    return Pt { x: a, y: b };\n}\n\n\
         fn first(p: Pt) -> i64 {\n    return p.x;\n}\n\n\
         fn main() uses io {\n    let p = mk(1, 2);\n    print(first(p));\n    print(p.y);\n}\n";
-    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    let mut s = Session::from_sources(&[("main.gft", source)]).expect("parses");
     assert!(s.diagnostics().is_empty());
     let out = temp_dir("struct-layout").join("p.exe");
 
@@ -1070,7 +1088,7 @@ fn a_function_sharing_a_struct_name_changes_what_the_name_means() {
     let source = "struct Pt {\n    x: i64,\n    y: i64,\n}\n\n\
         fn mk(a: i64) -> Pt {\n    return Pt { x: a, y: a };\n}\n\n\
         fn first(p: Pt) -> i64 {\n    return p.x;\n}\n";
-    let mut s = Session::from_sources(&[("a.gft", source)]).expect("parses");
+    let mut s = Session::from_sources(&[("main.gft", source)]).expect("parses");
     assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
     let agrees = |s: &mut Session, step: &str| {
         assert_eq!(
@@ -1140,7 +1158,7 @@ fn a_function_sharing_a_struct_name_changes_what_the_name_means() {
 fn the_outline_tells_structs_from_functions_and_keeps_their_lines() {
     let dir = temp_dir("outline-structs");
     std::fs::write(
-        dir.join("a.gft"),
+        dir.join("main.gft"),
         "// the point\nstruct Pt {\n    x: i64,\n    y: i64,\n}\n\nfn one() -> i64 {\n    return 1;\n}\n",
     )
     .expect("write");

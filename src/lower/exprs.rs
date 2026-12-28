@@ -44,6 +44,9 @@ impl<'a> Lowerer<'a> {
                 if let Some(spot) = self.variable(&n.val)? {
                     return Ok(spot);
                 }
+                if let Some(spot) = self.constant_spot(n)? {
+                    return Ok(spot);
+                }
             }
             Kind::Field => {
                 let base = self.spot(&n.kids[0])?;
@@ -252,7 +255,13 @@ impl<'a> Lowerer<'a> {
             Kind::Str => one(Expr::Text(n.val.clone())),
             Kind::Var => match self.variable(&n.val)? {
                 Some(spot) => self.take(spot),
-                None => self.name(n),
+                None => match self.constant_spot(n)? {
+                    Some(spot) => match &spot.place {
+                        Place::Words(w) if matches!(w[..], [Expr::Text(_)]) => Ok(w.clone()),
+                        _ => self.clone_of(spot.ty, spot.place),
+                    },
+                    None => self.name(n),
+                },
             },
             Kind::Field | Kind::Index => {
                 let spot = self.spot(n)?;
@@ -282,15 +291,32 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// A name that is no variable: a constant, a variant without values or a
+    /// The constant `n` names, or a field of one.
+    fn constant_spot(&mut self, n: &Node) -> R<Option<Spot>> {
+        let Some((full, _)) = self.target(n) else {
+            return Ok(None);
+        };
+        let Some(def) = self.sigs.constant(full) else {
+            return Ok(None);
+        };
+        let whole = Spot {
+            place: Place::Words(self.constant(full)?),
+            ty: def.ty,
+            owner: None,
+        };
+        let spot = match n.val.split_once('.') {
+            Some((_, fields)) => self.fields(whole, fields)?,
+            None => whole,
+        };
+        Ok(Some(spot))
+    }
+
+    /// A name that is no variable or constant: a variant without values or a
     /// function.
     fn name(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let Some((full, args)) = self.target(n) else {
             return internal(format!("`{}` was not looked up", n.val));
         };
-        if self.sigs.constant(full).is_some() {
-            return self.constant(full);
-        }
         if self.types.variant(full).is_some() {
             return self.variant(n, full, args);
         }
