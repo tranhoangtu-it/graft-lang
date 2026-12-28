@@ -10,7 +10,7 @@
 //! - Let/LetMut: type, init                  - Assign: value
 //! - AssignIndex: target, value              - If: cond, then, else
 //! - While: cond, body                       - Return: value
-//! - ForRange (`val` is the variable): from, to, body
+//! - ForRange (`val` is the variable): from, to, body; ForThrough is `a..=b`
 //! - ForEach (`val` is the variable, or two of them): items, body
 //! - Match: value, then its arms; Arm: its patterns, then a block
 //! - Pattern (`val` is a variant or `_`): Bind nodes; RangePattern: from, to
@@ -94,6 +94,8 @@ pub enum Kind {
     StructLit,
     /// One `field: value` of a struct literal.
     FieldInit,
+    /// `for i in a..=b`
+    ForThrough,
 }
 
 impl Kind {
@@ -156,6 +158,7 @@ impl Kind {
             Kind::Try => "try",
             Kind::StructLit => "struct_lit",
             Kind::FieldInit => "field_init",
+            Kind::ForThrough => "for_through",
         }
     }
 }
@@ -289,7 +292,7 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::Assign => &["value"],
         Kind::If => &["cond", "then", "else"],
         Kind::While => &["cond", "body"],
-        Kind::ForRange => &["from", "to", "body"],
+        Kind::ForRange | Kind::ForThrough => &["from", "to", "body"],
         Kind::ForEach => &["items", "body"],
         Kind::RangePattern => &["from", "to"],
         Kind::Match | Kind::Return | Kind::Try => &["value"],
@@ -371,6 +374,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Match
         | Kind::While
         | Kind::ForRange
+        | Kind::ForThrough
         | Kind::ForEach
         | Kind::Break
         | Kind::Continue

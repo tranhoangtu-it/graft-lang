@@ -23,7 +23,10 @@ const FOREIGN: &[(&str, &str)] = &[
         "import",
         "there are no imports: a function of module `json` is `json::name` everywhere",
     ),
-    ("mod", "a module is a directory: the files in `json/` make up module `json`"),
+    (
+        "mod",
+        "modules are not declared: the file `json.gft` or the folder `json` beside `main.gft` is module `json`",
+    ),
     ("static", "write `const NAME: type = value;`; there are no global variables"),
     ("type", "there are no type aliases; declare a `struct` or an `enum`"),
     ("class", "declare a `struct` and plain functions that take it"),

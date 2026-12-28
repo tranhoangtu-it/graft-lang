@@ -239,18 +239,19 @@ pub fn check_main(project: &Project) -> Option<Diagnostic> {
             "",
         ));
     };
-    let returns_fine = match defs::written_type(&m.kids[1]) {
+    (!can_start(m)).then(|| make(MAIN_SHAPE, "main"))
+}
+
+const MAIN_SHAPE: &str = "`main` must take no parameters and return nothing, or a `result<unit, E>`; the arguments of the program are in `args()`";
+
+/// Whether a program can start with this function.
+fn can_start(main: &Node) -> bool {
+    let returns_fine = match defs::written_type(&main.kids[1]) {
         Ty::Unit => true,
         Ty::Named("result", [ok, _]) => *ok == Ty::Unit,
         _ => false,
     };
-    if m.kids[0].kids.is_empty() && type_params(m).is_empty() && returns_fine {
-        return None;
-    }
-    Some(make(
-        "`main` must take no parameters and return nothing, or a `result<unit, E>`; the arguments of the program are in `args()`",
-        "main",
-    ))
+    main.kids[0].kids.is_empty() && type_params(main).is_empty() && returns_fine
 }
 
 /// Array elements the `let`s below a node declare.
@@ -387,6 +388,9 @@ impl<'s> Checker<'s> {
 
     fn check_fn(&mut self, f: &Node) {
         let before = self.diags.len();
+        if f.val == "main" && !can_start(f) {
+            self.emit("E0206", MAIN_SHAPE.to_string(), f.span, f.val.clone(), None);
+        }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
         for (i, p) in f.kids[0].kids.iter().enumerate() {

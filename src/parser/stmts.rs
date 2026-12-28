@@ -121,6 +121,15 @@ impl Parser {
             T::Assign => "",
             t => match compound(t) {
                 Some(op) => op,
+                // `not x`, `x and y` and the like.
+                None if matches!(&target.kind, Kind::Var)
+                    && matches!(target.val.as_str(), "not" | "and" | "or" | "elif") =>
+                {
+                    self.pos -= 1;
+                    self.toks[self.pos].t = T::Ident(target.val);
+                    let hint = self.slip().unwrap_or_default().to_string();
+                    return self.err("E0002", hint);
+                }
                 None => return Ok(target),
             },
         };
@@ -317,16 +326,14 @@ impl Parser {
             );
         }
         self.bump()?;
-        let mut to = self.header_expr()?;
-        if inclusive {
-            // `a..=b` runs up to `b + 1`.
-            let span = to.span;
-            let one = Node::new(Kind::Int, "1", vec![]).at(span);
-            to = Node::new(Kind::Binary, "+", vec![to, one]).at(span);
-        }
+        let to = self.header_expr()?;
         let body = self.block()?;
         let end = body.span.end;
-        Ok(Node::new(Kind::ForRange, names, vec![items, to, body]).at(self.span(start, end)))
+        let kind = match inclusive {
+            true => Kind::ForThrough,
+            false => Kind::ForRange,
+        };
+        Ok(Node::new(kind, names, vec![items, to, body]).at(self.span(start, end)))
     }
 
     /// `match value { pattern => { .. } .. }`, as a statement or a value.
@@ -450,6 +457,7 @@ impl Parser {
     fn literal(&mut self) -> R<Node> {
         let start = self.cur().start;
         let negative = self.eat(&T::Minus)?;
+        self.negated = negative;
         let fits = match self.peek() {
             T::Int(_) => true,
             T::Char(_) | T::Str(_) | T::True | T::False => !negative,

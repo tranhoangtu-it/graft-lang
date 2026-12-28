@@ -59,10 +59,19 @@ pub(super) fn variant(name: &str) -> Option<&'static str> {
 }
 
 /// A value under the name it has elsewhere.
-pub(super) fn variable(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "True" | "TRUE" => "true",
-        "False" | "FALSE" => "false",
+pub(super) fn variable(name: &str) -> Option<Node> {
+    let named = |name: &str| Node::new(Kind::Var, name, vec![]);
+    let truth = |value: &str| Node::new(Kind::Bool, value, vec![]);
+    let short = name.rsplit("consts::").next().unwrap_or(name);
+    Some(match short {
+        "True" | "TRUE" => truth("true"),
+        "False" | "FALSE" => truth("false"),
+        "f64::NEG_INFINITY" => Node::new(Kind::Unary, "-", vec![named("f64::INFINITY")]),
+        "PI" | "math::PI" | "math.pi" | "Math.PI" | "M_PI" => named("f64::PI"),
+        "math::E" | "math.e" | "Math.E" => named("f64::E"),
+        "f64::MAX_VALUE" => named("f64::MAX"),
+        "i64::MAX_VALUE" | "INT_MAX" | "usize::MAX" | "i32::MAX" | "u64::MAX" => named("i64::MAX"),
+        "i64::MIN_VALUE" | "INT_MIN" | "i32::MIN" => named("i64::MIN"),
         _ => return None,
     })
 }

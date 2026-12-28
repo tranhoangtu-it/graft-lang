@@ -121,7 +121,7 @@ fn a_windows_image_can_be_moved_and_says_where_it_holds_addresses() {
 
 #[test]
 fn a_function_nobody_defined_is_reported_by_name() {
-    let src = "fn helper() -> i64 { return 1; }\nfn main() { helper(); }\n";
+    let src = "fn helper() -> i64 { return 1; }\nfn main() { let _ = helper(); }\n";
     let whole = compiled(Os::host(), src);
     let program = whole.program(files());
     let without = |name: &str| Program {

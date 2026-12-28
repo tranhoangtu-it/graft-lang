@@ -394,10 +394,12 @@ impl<'a> Machine<'a> {
                     }
                 }
             }
-            Kind::ForRange => {
+            Kind::ForRange | Kind::ForThrough => {
                 let from = self.eval(&s.kids[0])?.int();
                 let to = self.eval(&s.kids[1])?.int();
-                for i in from..to {
+                // As wide as it takes to count one further than the last number.
+                let end = i128::from(to) + i128::from(s.kind == Kind::ForThrough);
+                for i in (i128::from(from)..end).map(|i| i as i64) {
                     self.tick()?;
                     let (slots, vars) = (self.slots.len(), self.vars.len());
                     self.declare(&s.val, Val::Int(i));

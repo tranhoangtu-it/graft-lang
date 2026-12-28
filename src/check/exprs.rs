@@ -5,6 +5,7 @@ use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::types::Ty;
 
+use super::calls::bytes_of_character;
 use super::context::Cx;
 use super::{foreign, Checker};
 
@@ -118,20 +119,35 @@ impl<'s> Checker<'s> {
             return Some(Ty::Bool);
         }
         let hint = want.filter(|t| *t == Ty::F64 && !is_comparison(op));
-        let (left, right);
-        if is_int_literal(&n.kids[0]) && !is_int_literal(&n.kids[1]) {
-            right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
-            let hint = right.as_ref().map(|r| cx.resolve(r.ty));
-            left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
-        } else {
-            left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
-            let first = left.as_ref().and_then(|l| l.operand(0, cx));
-            let hint = left.as_ref().map(|l| cx.resolve(l.ty));
-            right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
-            self.undisturbed(n, first.as_slice(), cx);
+        let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
+        let first = left.as_ref().and_then(|l| l.operand(0, cx));
+        let hint = left.as_ref().map(|l| cx.resolve(l.ty));
+        let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
+        self.undisturbed(n, first.as_slice(), cx);
+        let (mut left, right) = (left?, right?);
+        // A literal beside a number with a point is one as well.
+        let types = (cx.resolve(left.ty), cx.resolve(right.ty));
+        if types == (Ty::I64, Ty::F64) && is_int_literal(&n.kids[0]) {
+            left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(Ty::F64), cx))?;
         }
-        let (left, right) = (left?, right?);
+        if is_comparison(op) {
+            self.byte_and_character(&n.kids[0], &n.kids[1], n, cx);
+            self.byte_and_character(&n.kids[1], &n.kids[0], n, cx);
+        }
         self.operand_types(n, op, left.ty, right.ty, 1, cx)
+    }
+
+    /// Reports the comparison of a byte of a string with a character that no byte is.
+    pub(super) fn byte_and_character(&mut self, byte: &Node, c: &Node, n: &Node, cx: &Cx<'_>) {
+        let of_string = |b: &Node| b.kids[0].ty.get().map(Ty::target) == Some(Ty::String);
+        let is_byte = byte.kind == Kind::Index && of_string(byte);
+        if let Some(size) = bytes_of_character(c).filter(|_| is_byte) {
+            let msg = format!(
+                "`s[i]` is one byte of a string, and `'{}'` takes {size} of them; `codes(s)` gives the characters as numbers, `chars(s)` as strings",
+                c.val
+            );
+            self.error(cx, "E0201", n, msg, None);
+        }
     }
 
     /// The type of `left op right`. `at` is the child of `n` on the right side.

@@ -58,7 +58,17 @@ impl Parser {
             if strength < min {
                 break;
             }
-            self.bump()?;
+            let (_, _, end) = self.bump()?;
+            // `i++` and `i--`, which nothing can follow that would make sense of them.
+            let twice = matches!(op, "+" | "-")
+                && binary_operator(self.peek()) == Some(op)
+                && self.cur().start == end
+                && matches!(self.peek2(), T::Semi | T::RParen | T::RBrace | T::LBrace);
+            if twice {
+                let msg =
+                    format!("there is no `{op}{op}`; write `x {op}= 1` as a statement of its own");
+                return self.err("E0002", msg);
+            }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
             lhs = Node::new(Kind::Binary, op, vec![lhs, rhs]).at(span);
@@ -92,6 +102,7 @@ impl Parser {
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
+                self.negated = op == "-" && matches!(self.peek(), T::Int(_));
                 let operand = self.unary()?;
                 let span = self.span(start, operand.span.end);
                 Ok(Node::new(Kind::Unary, op, vec![operand]).at(span))
@@ -137,10 +148,12 @@ impl Parser {
                     self.bump()?;
                     self.conversion(n)?
                 }
-                T::LParen if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call) => {
+                T::LParen
+                    if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call | Kind::Var) =>
+                {
                     return self.err(
                         "E0009",
-                        "only a name can be called; bind the function to a variable first"
+                        "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`"
                             .to_string(),
                     );
                 }
@@ -206,6 +219,12 @@ impl Parser {
 
     pub(super) fn primary(&mut self) -> R<Node> {
         let start = self.cur().start;
+        let negated = std::mem::take(&mut self.negated);
+        // One more than the greatest number, which only its negative is.
+        if !negated && matches!(self.peek(), T::Int(d) if d == "9223372036854775808") {
+            let msg = "integer literal `9223372036854775808` is out of range for i64".to_string();
+            return self.err("E0003", msg);
+        }
         match self.peek() {
             T::If => return self.if_stmt(),
             T::Match => return self.match_expr(),
@@ -238,7 +257,11 @@ impl Parser {
                 )
             }
             other => {
-                let msg = format!("expected an expression, found {}", other.describe());
+                let found = other.describe();
+                let msg = match self.slip() {
+                    Some(hint) => format!("found {found}; {hint}"),
+                    None => format!("expected an expression, found {found}"),
+                };
                 return self.err("E0002", msg);
             }
         }
@@ -256,6 +279,14 @@ impl Parser {
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
         let (name, s, e) = self.path("a name")?;
+        if name == "not" && matches!(self.peek(), T::Ident(_) | T::True | T::False | T::Bang) {
+            return Err(SyntaxError {
+                code: "E0002",
+                msg: "`not a` is `!a`".to_string(),
+                start: s,
+                end: e,
+            });
+        }
         let var = |p: &Self, name: &str| Node::new(Kind::Var, name, vec![]).at(p.span(s, e));
         match self.peek() {
             T::LParen => {
@@ -271,7 +302,8 @@ impl Parser {
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
                 let instead = match name.as_str() {
                     "println" | "print" => "write `print(..)`, which ends the line",
-                    "vec" => "write `[a, b, c]` where a `vec` is expected",
+                    "vec" => "a list is `[a, b, c]` or `[value; count]`",
+                    "unreachable" | "todo" | "unimplemented" => "write `panic(\"..\")`",
                     _ => "write the function call without the `!`",
                 };
                 self.err("E0002", format!("there are no macros; {instead}"))

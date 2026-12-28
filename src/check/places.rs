@@ -375,10 +375,9 @@ impl<'s> Checker<'s> {
                 return ty.map(Looked::made);
             }
         }
-        if let Some(better) = foreign::variable(root) {
-            let mut renamed = n.clone();
-            renamed.val = better.to_string();
-            let fix = self.swap(cx, n, &renamed, format!("write `{better}`"));
+        if let Some(better) = foreign::variable(&n.val) {
+            let text = print_snippet(&better);
+            let fix = self.swap(cx, n, &better, format!("write `{text}`"));
             self.error(
                 cx,
                 "E0101",
@@ -582,7 +581,8 @@ impl<'s> Checker<'s> {
         match spot.writable {
             Writable::Yes => true,
             Writable::Fixed => {
-                if let Some(lender) = spot.var.and_then(|v| cx.vars[v].lender) {
+                let from = |v: usize| cx.vars[v].lender.or_else(|| cx.taken_from(v));
+                if let Some(lender) = spot.var.and_then(from) {
                     self.only_looks(n, name, lender, cx);
                     return false;
                 }
@@ -627,9 +627,7 @@ impl<'s> Checker<'s> {
         };
         let lent = Node::new(Kind::Ref, "&mut", vec![place.clone()]);
         let text = print_snippet(&lent);
-        let msg = format!(
-            "cannot change `{name}`: it is only looked at; to change it in place write `{text}`"
-        );
+        let msg = format!("cannot change `{name}` here; to change it in place write `{text}`");
         let fix = cx.path_of(lender).map(|path| {
             let what = format!("write `{text}`");
             Fix::new(what, PatchOp::replace(path, lender.hash(), text))

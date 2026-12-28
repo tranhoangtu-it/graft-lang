@@ -7,11 +7,11 @@
 //! `{:08}` filled up with zeros, `{:.2}` with two digits after the point, `{:x}` as
 //! a hexadecimal number. `{:?}` is the same as `{}`.
 //!
-//! `{name}` and `{point.x}` are read as well. In the tree, and so in the canonical
-//! text, the value stands after the template like any other.
+//! `{name}`, `{point.x}` and `{a + b}` are read as well. In the tree, and so in the
+//! canonical text, the value stands after the template like any other.
 
-use crate::ast::{Kind, Node};
-use crate::lexer::is_name;
+use crate::ast::{Category, Kind, Node};
+use crate::parser::parse_snippet;
 
 /// How to write one value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,7 +80,10 @@ pub(crate) fn split(template: &str) -> Result<Vec<Raw>, String> {
                 if !text.is_empty() {
                     out.push(Raw::Text(std::mem::take(&mut text)));
                 }
-                let (name, spec) = hole.split_once(':').unwrap_or((&hole, ""));
+                let (name, spec) = match format_start(&hole) {
+                    Some(at) => (&hole[..at], &hole[at + 1..]),
+                    None => (hole.as_str(), ""),
+                };
                 out.push(Raw::Hole(name.trim().to_string(), spec.to_string()));
             }
             c => text.push(c),
@@ -90,6 +93,48 @@ pub(crate) fn split(template: &str) -> Result<Vec<Raw>, String> {
         out.push(Raw::Text(text));
     }
     Ok(out)
+}
+
+/// Where the `:` is that ends the value of a placeholder: not one of `m::f`, and none
+/// inside of brackets or quotes.
+fn format_start(hole: &str) -> Option<usize> {
+    let b = hole.as_bytes();
+    let mut open = 0;
+    let mut quote = None;
+    let mut i = 0;
+    while i < b.len() {
+        match (quote, b[i]) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), b'\\') => i += 1,
+            (Some(_), _) => {}
+            (None, c @ (b'"' | b'\'')) => quote = Some(c),
+            (None, b'(' | b'[') => open += 1,
+            (None, b')' | b']') => open -= 1,
+            (None, b':') if b.get(i + 1) == Some(&b':') => i += 1,
+            (None, b':') if open == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The expression between the braces of a placeholder: anything but a literal, which
+/// would more likely be part of a text with braces.
+fn value_in(hole: &str) -> Option<Node> {
+    let value = parse_snippet(Category::Expr, hole).ok()?;
+    let is_value = matches!(
+        value.kind,
+        Kind::Var | Kind::Call | Kind::Index | Kind::Field | Kind::Binary | Kind::Unary
+    );
+    (is_value && value.comments.is_empty()).then_some(value)
+}
+
+/// Gives every node of a value taken out of a text the place of the text.
+fn placed(mut value: Node, text: &Node) -> Node {
+    value.span = text.span;
+    value.kids = value.kids.into_iter().map(|k| placed(k, text)).collect();
+    value
 }
 
 fn spec(s: &str) -> Option<Spec> {
@@ -129,7 +174,7 @@ pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
         .map(|raw| match raw {
             Raw::Text(t) => Ok(Piece::Text(t)),
             Raw::Hole(name, _) if !name.is_empty() => Err(format!(
-                "a placeholder is `{{}}`, with its value after the template, or the name of a variable; `{{{name}}}` is neither"
+                "a placeholder is `{{}}`, with its value after the template, or it holds the value itself; `{{{name}}}` is neither, and braces that are part of the text are doubled"
             )),
             Raw::Hole(_, s) => spec(&s).map(Piece::Value).ok_or_else(|| {
                 format!(
@@ -150,7 +195,8 @@ fn template_of(function: &str) -> Option<usize> {
     }
 }
 
-/// `"{name}"` is short for `"{}"` with `name` among the values: puts it there.
+/// `"{name}"` is short for `"{}"` with `name` among the values: puts it there. So is
+/// `"{a + b}"`.
 pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
     let Some(at) = template_of(function).filter(|at| *at < args.len()) else {
         return;
@@ -160,9 +206,8 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
         return;
     }
     let raw = split(&template.val).unwrap_or_default();
-    let is_path = |name: &str| name.split('.').all(is_name);
-    let named = |r: &Raw| matches!(r, Raw::Hole(name, _) if is_path(name));
-    if !raw.iter().any(named) {
+    let has_value = |r: &Raw| matches!(r, Raw::Hole(value, _) if !value.is_empty());
+    if !raw.iter().any(has_value) {
         return;
     }
     let mut text = String::new();
@@ -176,15 +221,16 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
             }
             Raw::Hole(name, spec) => (name, spec),
         };
-        if is_path(name) {
-            values.push(Node::new(Kind::Var, name.clone(), vec![]).at(template.span));
-        } else if name.is_empty() {
+        if name.is_empty() {
             let Some(value) = given.next() else {
                 return;
             };
             values.push(value.clone());
         } else {
-            return;
+            match value_in(name).filter(|_| self::spec(spec).is_some()) {
+                Some(value) => values.push(placed(value, template)),
+                None => return,
+            }
         }
         text.push_str(&match spec.as_str() {
             "" => "{}".to_string(),
@@ -197,31 +243,39 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
     args.extend(values);
 }
 
-/// The template and the names in it when `text`, which is none, seems to be meant as
-/// one: it holds `{name}` for a name that `is_known`. Braces that hold anything else
-/// are doubled. A text that is nothing but `{name}` is one to search for.
-pub(crate) fn meant(text: &str, is_known: impl Fn(&str) -> bool) -> Option<(String, Vec<String>)> {
+/// The template and the values in it when `text`, which is none, seems to be meant as
+/// one: it holds `{name}` or `{a + b}` with variables that are known. Braces that hold
+/// anything else are doubled. A text that is nothing but `{name}` is one to search for.
+pub(crate) fn meant(text: &str, is_known: impl Fn(&str) -> bool) -> Option<(String, Vec<Node>)> {
+    fn all_known(n: &Node, is_known: &dyn Fn(&str) -> bool) -> bool {
+        (n.kind != Kind::Var || is_known(&n.val)) && n.kids.iter().all(|k| all_known(k, is_known))
+    }
+    fn names_one(n: &Node) -> bool {
+        n.kind == Kind::Var || n.kids.iter().any(names_one)
+    }
     let mut template = String::new();
-    let mut names = Vec::new();
+    let mut values = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find('{') {
         let (before, from) = rest.split_at(open);
         template.push_str(&escape(before));
-        let name = from[1..].split_once('}').map(|(name, _)| name);
-        match name.filter(|n| n.split('.').all(is_name) && is_known(n)) {
-            Some(name) => {
+        let hole = from[1..].split_once('}').map(|(hole, _)| hole);
+        let value = hole.and_then(value_in);
+        let value = value.filter(|v| names_one(v) && all_known(v, &is_known));
+        match (hole, value) {
+            (Some(hole), Some(value)) => {
                 template.push_str("{}");
-                names.push(name.to_string());
-                rest = &from[name.len() + 2..];
+                values.push(value);
+                rest = &from[hole.len() + 2..];
             }
-            None => {
+            _ => {
                 template.push_str("{{");
                 rest = &from[1..];
             }
         }
     }
     template.push_str(&escape(rest));
-    (!names.is_empty() && template != "{}").then_some((template, names))
+    (!values.is_empty() && template != "{}").then_some((template, values))
 }
 
 /// The template that stands for `text` itself.
@@ -236,7 +290,11 @@ mod tests {
     #[test]
     fn a_text_that_names_variables_is_meant_as_a_template() {
         let known = |n: &str| ["word", "p.x"].contains(&n);
-        let found = |t: &str| meant(t, known).map(|(t, names)| (t, names.join(" ")));
+        let shown = |values: Vec<Node>| {
+            let texts = values.iter().map(crate::printer::print_snippet);
+            texts.collect::<Vec<_>>().join(" ")
+        };
+        let found = |t: &str| meant(t, known).map(|(t, values)| (t, shown(values)));
         let is = |t: &str, names: &str| Some((t.to_string(), names.to_string()));
         assert_eq!(
             found("no `{word}` at {p.x}"),
@@ -244,6 +302,11 @@ mod tests {
         );
         assert_eq!(found("{\"id\": {word}}"), is("{{\"id\": {}}}", "word"));
         assert_eq!(found("{word}"), None);
+        assert_eq!(found("{word + 1}, "), is("{}, ", "word + 1"));
+        assert_eq!(
+            found("a {len(word)} {1} {f()}"),
+            is("a {} {{1}} {{f()}}", "len(word)")
+        );
         assert_eq!(found("{other} {} {"), None);
     }
 
@@ -258,6 +321,13 @@ mod tests {
             ])
         );
         assert_eq!(parse(""), Ok(vec![]));
+        assert_eq!(
+            split("{m::f(a[\":\"]):>5}"),
+            Ok(vec![Raw::Hole(
+                "m::f(a[\":\"])".to_string(),
+                ">5".to_string()
+            )])
+        );
         for bad in ["{", "}", "{x}", "{:y}", "{:.1001}", "a } b", "{{}"] {
             assert!(parse(bad).is_err(), "{bad}");
         }

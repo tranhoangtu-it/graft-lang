@@ -57,6 +57,7 @@ impl<'s> Checker<'s> {
         let Some(looked) = looked else {
             // The arms cannot be understood without the type; nothing after them is
             // known to be reached.
+            cx.stop();
             return;
         };
         let Some(mut subject) = self.subject(n, &looked, cx) else {
@@ -83,6 +84,9 @@ impl<'s> Checker<'s> {
                 self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, taker, cx));
             }
             let scope = cx.scope.len();
+            for p in &n.kids[i].kids {
+                self.byte_and_character(&n.kids[0], p, p, cx);
+            }
             self.child(n, i, cx, |c, arm, cx| {
                 let holds = c.arm(arm, &subject, &looked, taker, &mut covered, cx);
                 let last = arm.kids.len() - 1;

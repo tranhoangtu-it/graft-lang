@@ -435,6 +435,11 @@ impl<'a> Cx<'a> {
         self.takers.len() - 1
     }
 
+    /// What the loop or the arm takes apart that a variable comes from.
+    pub(super) fn taken_from(&self, var: usize) -> Option<&'a Node> {
+        self.vars[var].taker.map(|t| self.takers[t].from)
+    }
+
     /// Notes that a taker binds a variable, whose type `node` notes.
     pub(super) fn bound_by(&mut self, taker: usize, var: usize, node: &'a Node) {
         self.vars[var].taker = Some(taker);

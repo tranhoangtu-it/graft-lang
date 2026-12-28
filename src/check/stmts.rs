@@ -1,6 +1,7 @@
 //! Statements, blocks and loops.
 
 use crate::ast::{is_value, Kind, Node};
+use crate::defs::last_part;
 use crate::types::Ty;
 
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
@@ -48,7 +49,7 @@ impl<'s> Checker<'s> {
             Kind::If => self.if_(s, None, cx),
             Kind::Match => self.match_(s, None, cx),
             Kind::While => self.while_(s, cx),
-            Kind::ForRange => self.for_range(s, cx),
+            Kind::ForRange | Kind::ForThrough => self.for_range(s, cx),
             Kind::ForEach => self.for_each(s, cx),
             Kind::Break | Kind::Continue => self.jump(s, cx),
             Kind::Return => self.return_(s, cx),
@@ -66,6 +67,41 @@ impl<'s> Checker<'s> {
             let msg = "this `result` may hold an error that nobody looks at; use `?`, `match` or `unwrap`, or drop it with `let _ = ..;`"
                 .to_string();
             self.error(cx, "E0213", e, msg, None);
+            return;
+        }
+        if self.does_nothing(e, &looked, cx) {
+            let what = match e.kind {
+                Kind::Call => "this call does nothing but give a value, which nobody uses; put it somewhere, or drop it with `let _ = ..;`",
+                _ => "nobody uses this value, and working it out does nothing else",
+            };
+            self.error(cx, "E0213", e, what.to_string(), None);
+        }
+    }
+
+    /// Whether an expression could as well be left out when nobody takes its value.
+    fn does_nothing(&self, e: &Node, looked: &Looked, cx: &Cx<'_>) -> bool {
+        let ty = cx.resolve(looked.ty);
+        // A raw operation of the runtime does what its number says.
+        if self.sigs.runtime || ty == Ty::Unit || matches!(ty, Ty::Infer(i) if cx.is_never(i)) {
+            return false;
+        }
+        match e.kind {
+            Kind::Try | Kind::If | Kind::Match => false,
+            Kind::Call => {
+                let called = match e.target.get() {
+                    Some(Ty::Named(name, _)) => name,
+                    // A function in a variable has no effects, or it could not be there.
+                    _ => return true,
+                };
+                let name = last_part(called);
+                let stops = matches!(name, "unwrap" | "expect" | "unwrap_err");
+                let acts = self.sigs.function(called).is_some_and(|f| {
+                    let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
+                    !f.effects.is_empty() || f.params.iter().any(changes)
+                });
+                !stops && !acts
+            }
+            _ => true,
         }
     }
 

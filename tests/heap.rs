@@ -276,7 +276,7 @@ fn a_vec_that_is_ignored_overwritten_or_shadowed_is_freed() {
     let src = format!(
         "{FILL}\
          fn main() uses io {{\n\
-             fill(3);\n\
+             let _ = fill(3);\n\
              print(heap_live());\n\
              let mut v = fill(4);\n\
              v = fill(5);\n\

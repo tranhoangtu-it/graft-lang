@@ -29,7 +29,7 @@ struct Reach<'a> {
 /// The variables a loop, or an arm of a `match`, declares.
 fn declares(n: &Node, name: &str) -> bool {
     match n.kind {
-        Kind::ForRange | Kind::ForEach => n.val.split(", ").any(|v| v == name),
+        Kind::ForRange | Kind::ForThrough | Kind::ForEach => n.val.split(", ").any(|v| v == name),
         Kind::Arm => n.kids.iter().any(|p| {
             let has_name = |b: &Node| b.val == name;
             p.kind == Kind::Pattern && (has_name(p) || p.kids.iter().any(has_name))

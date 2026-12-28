@@ -200,11 +200,22 @@ impl<'a> Lowerer<'a> {
                 to
             }
         };
-        self.out.push(Stmt::Loop {
-            cond: Expr::bin(Bin::Lt, Expr::Get(i), to),
-            body,
-            next: vec![Stmt::Set(i, add(Expr::Get(i), 1))],
-        });
+        let mut next = vec![Stmt::Set(i, add(Expr::Get(i), 1))];
+        let cond = match (s.kind, to) {
+            (Kind::ForRange, to) => Expr::bin(Bin::Lt, Expr::Get(i), to),
+            (_, Expr::Const(to)) if to < i64::MAX => {
+                Expr::bin(Bin::Lt, Expr::Get(i), Expr::Const(to + 1))
+            }
+            // One past the end may be no number any more.
+            (_, to) => {
+                let more = self.word_local();
+                self.set(more, Expr::bin(Bin::Le, Expr::Get(i), to.clone()));
+                let goes_on = Expr::bin(Bin::Lt, Expr::Get(i), to);
+                next.insert(0, Stmt::Set(more, goes_on));
+                Expr::Get(more)
+            }
+        };
+        self.out.push(Stmt::Loop { cond, body, next });
         self.leave_loop(true);
         Ok(())
     }

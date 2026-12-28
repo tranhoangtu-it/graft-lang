@@ -13,7 +13,7 @@ use crate::codegen::FnCode;
 use crate::defs::{is_generic, is_reserved};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
-use crate::parser::parse_in;
+use crate::parser::{parse_all, parse_in};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
@@ -289,7 +289,7 @@ impl Session {
         let parsed = files
             .iter()
             .enumerate()
-            .map(|(i, f)| parse_in(&f.text, i as u32, &f.module))
+            .map(|(i, f)| parse_all(&f.text, i as u32, &f.module))
             .collect();
         Session::from_loaded(Loaded { files, parsed })
     }
@@ -311,7 +311,7 @@ impl Session {
                     items.extend(p.items);
                     end_comments.push(p.end_comments);
                 }
-                Err(e) => syntax.push(project::syntax_diag(&file.path, &file.text, &e)),
+                Err(all) => syntax.extend(project::syntax_diags(file, &all)),
             }
         }
         if !syntax.is_empty() {

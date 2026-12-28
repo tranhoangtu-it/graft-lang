@@ -1,5 +1,6 @@
-//! Recursive-descent parser. Stops at the first syntax error: one precise
-//! error per run is a faster loop for an agent than a cascade.
+//! Recursive-descent parser. An item is given up at its first syntax error, and the
+//! next one that starts a line is read again: one precise error for each, and none that
+//! only follows from another.
 
 mod exprs;
 mod items;
@@ -10,7 +11,7 @@ mod types;
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
-use crate::lexer::{lex, Comment, SyntaxError, Token, T};
+use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 
 pub(crate) use exprs::{binary_strength, UNARY};
 pub use settle::settle;
@@ -18,6 +19,9 @@ pub use settle::settle;
 type R<X> = Result<X, SyntaxError>;
 
 static EOF_TOKEN: T = T::Eof;
+
+/// Words that are no names although they are not keywords everywhere.
+const RESERVED: [&str; 6] = ["as", "loop", "self", "async", "await", "yield"];
 
 /// Limits that keep every recursive walk (checker, codegen, printer) well inside
 /// the stack, so absurd input yields a diagnostic instead of a crash.
@@ -38,10 +42,40 @@ pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
 
 /// Parses a file whose items are in `module`: each bears its full name.
 pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
-    let mut p = Parser::new(lex(src)?, file);
+    parse_all(src, file, module).map_err(|mut errors| errors.swap_remove(0))
+}
+
+/// Most syntax errors reported for one file.
+const MAX_ERRORS: usize = 20;
+
+/// Like `parse_in`, with the errors of all items.
+pub(crate) fn parse_all(
+    src: &str,
+    file: u32,
+    module: &str,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    let mut errors = Vec::new();
+    let toks = lex_all(src, &mut errors);
+    if !errors.is_empty() {
+        errors.truncate(MAX_ERRORS);
+        return Err(errors);
+    }
+    let mut p = Parser::new(toks, file);
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
-        items.push(in_module(p.item()?, module));
+        match p.item() {
+            Ok(item) => items.push(in_module(item, module)),
+            Err(e) => {
+                errors.push(e);
+                if errors.len() == MAX_ERRORS {
+                    break;
+                }
+                p.next_item(src);
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
     }
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();
@@ -150,6 +184,8 @@ struct Parser {
     /// Comments inside of the current statement or item, where there is no place for
     /// them. They go above it.
     loose: Vec<String>,
+    /// The next token is the number after a `-`.
+    negated: bool,
 }
 
 impl Parser {
@@ -163,7 +199,26 @@ impl Parser {
             header: false,
             tails: false,
             loose: Vec::new(),
+            negated: false,
         }
+    }
+
+    /// Goes on to the next token that starts an item at the start of a line.
+    fn next_item(&mut self, src: &str) {
+        let starts = |t: &Token| {
+            let is_item = matches!(t.t, T::Fn | T::Struct | T::Enum | T::Const | T::Hash)
+                || matches!(&t.t, T::Ident(w) if w == "pub");
+            is_item && (t.start == 0 || src.as_bytes()[t.start as usize - 1] == b'\n')
+        };
+        let rest = &self.toks[self.pos + 1..];
+        self.pos = match rest.iter().position(starts) {
+            Some(i) => self.pos + 1 + i,
+            None => self.toks.len() - 1,
+        };
+        *self = Parser {
+            pos: self.pos,
+            ..Parser::new(mem::take(&mut self.toks), self.file)
+        };
     }
 
     fn too_deep<X>(&self) -> R<X> {
@@ -277,15 +332,41 @@ impl Parser {
             let (_, s, e) = self.bump()?;
             Ok((s, e))
         } else {
-            self.err(
-                "E0002",
-                format!(
-                    "expected {}, found {}",
-                    want.describe(),
-                    self.peek().describe()
-                ),
-            )
+            let found = self.peek().describe();
+            if let Some(hint) = self.slip() {
+                return self.err("E0002", format!("found {found}; {hint}"));
+            }
+            let msg = format!("expected {}, found {found}", want.describe());
+            // What is missing is missing here, not where the next line starts.
+            if want == T::Semi {
+                let end = self.last_end;
+                return Err(SyntaxError {
+                    code: "E0002",
+                    msg,
+                    start: end.saturating_sub(1),
+                    end,
+                });
+            }
+            self.err("E0002", msg)
         }
+    }
+
+    /// What to say when the current token is how other languages write something here.
+    pub(super) fn slip(&self) -> Option<&'static str> {
+        Some(match (self.peek(), self.peek2()) {
+            (T::Ident(w), _) => match w.as_str() {
+                "and" => "`a and b` is `a && b`",
+                "or" => "`a or b` is `a || b`",
+                "not" => "`not a` is `!a`",
+                "elif" | "elsif" | "elseif" => "write `else if`",
+                "where" => "there are no bounds: every type can be compared, ordered, cloned, hashed and printed",
+                "then" | "do" => "what belongs together stands between `{` and `}`",
+                _ => return None,
+            },
+            (T::Colon, T::Assign) => "a variable is declared with `let x = value;`",
+            (T::Colon, _) => "a block has no `:` before it, it stands between `{` and `}`",
+            _ => return None,
+        })
     }
 
     /// Consumes the current token if it is `t`.
@@ -324,6 +405,16 @@ impl Parser {
     /// A plain name: no field path (`p.x`) and no `::` allowed.
     fn ident(&mut self, what: &str) -> R<(String, u32, u32)> {
         let (name, s, e) = self.path(what)?;
+        if RESERVED.contains(&name.as_str()) {
+            return Err(SyntaxError {
+                code: "E0009",
+                msg: format!(
+                    "`{name}` is a word of the language, or may become one, and cannot be {what}"
+                ),
+                start: s,
+                end: e,
+            });
+        }
         if name.contains(['.', ':']) {
             let why = if name.contains('.') {
                 "is a field path"

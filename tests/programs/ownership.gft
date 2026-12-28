@@ -87,7 +87,7 @@ fn loops() uses io {
     let mut x = s(100);
     let mut n = 0;
     while n < 3 {
-        take(x);
+        let _ = take(x);
         x = s(n);
         n += 1;
     }
@@ -96,7 +96,7 @@ fn loops() uses io {
         n += 1;
         let t = s(n);
         if n > 5 { break; }
-        take(t);
+        let _ = take(t);
     }
     print(n);
 }
@@ -131,7 +131,7 @@ fn run() uses io {
     let nested: vec<option<vec<string>>> = [none, some(["x"]), some([])];
     print(nested);
     let _ = s(4);
-    s(5);
+    let _ = s(5);
 }
 
 fn let_len(o: option<string>) -> i64 {

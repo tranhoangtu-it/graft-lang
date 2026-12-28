@@ -11,6 +11,12 @@ use super::context::{overlap, Cx};
 use super::places::{Looked, Movable};
 use super::{foreign, Checker};
 
+/// How many bytes a character literal takes in a string, if it is more than one.
+pub(super) fn bytes_of_character(n: &Node) -> Option<usize> {
+    let c = n.val.chars().next().filter(|_| n.kind == Kind::Char)?;
+    Some(c.len_utf8()).filter(|size| *size > 1)
+}
+
 /// What a name such as `Shape::Circle` was found to be.
 #[derive(Clone, Copy)]
 pub(super) struct Variant {
@@ -247,6 +253,18 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
+        if callee.full == "std::string::push" {
+            if let Some(size) = bytes_of_character(&n.kids[1]) {
+                let c = &n.kids[1].val;
+                let mut better = n.clone();
+                better.val = n.val.replace("push", "push_char");
+                let what = format!("add `'{c}'` with `push_char`");
+                let fix = self.swap(cx, n, &better, what);
+                let msg = format!("`push` adds one byte, and `'{c}'` takes {size} of them; `push_char` adds a character");
+                self.error(cx, "E0201", n, msg, Some(fix));
+                return None;
+            }
+        }
         for effect in &sig.effects {
             self.need_effect(cx, n, name, effect);
         }

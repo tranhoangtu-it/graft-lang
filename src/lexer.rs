@@ -258,8 +258,34 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
     ))
 }
 
+/// Where the name ends that starts with the `'` at `start`, if it is that of a loop or a
+/// lifetime in Rust: `'outer: loop`, `break 'outer;`, `&'a str`, `<'a>`.
+fn label_end(src: &str, start: usize) -> Option<usize> {
+    let is_part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let after = &src.as_bytes()[start + 1..];
+    let size = after.iter().take_while(|b| is_part(b)).count();
+    if size == 0 || after.get(size) == Some(&b'\'') {
+        return None;
+    }
+    let before = src[..start].trim_end();
+    let marks = after.get(size) == Some(&b':') || before.ends_with(['&', '<']);
+    let leaves = before.ends_with("break") || before.ends_with("continue");
+    (marks || leaves).then_some(start + 1 + size)
+}
+
 /// A character literal: exactly one character.
 fn lex_char(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
+    if let Some(end) = label_end(src, start) {
+        return Err(SyntaxError {
+            code: "E0007",
+            msg: format!(
+                "`{}`: there are no labels and no lifetimes; leave several loops with a variable or a `return`, and write a borrow as `&T`",
+                &src[start..end]
+            ),
+            start: start as u32,
+            end: end as u32,
+        });
+    }
     let (text, end) = lex_quoted(src, start)?;
     if text.chars().count() == 1 {
         return Ok((text, end));
@@ -449,12 +475,33 @@ fn push(toks: &mut Vec<Token>, pending: &mut Vec<Comment>, t: T, s: usize, e: us
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
+    let mut errors = Vec::new();
+    let toks = lex_all(src, &mut errors);
+    match errors.into_iter().next() {
+        Some(first) => Err(first),
+        None => Ok(toks),
+    }
+}
+
+/// Like `lex`, but goes on after an error, with what comes on the lines after it.
+pub(crate) fn lex_all(src: &str, errors: &mut Vec<SyntaxError>) -> Vec<Token> {
+    let mut toks = Vec::with_capacity(src.len() / 3 + 1);
+    let mut at = 0;
+    while let Err(e) = lex_from(src, at, &mut toks) {
+        let end = e.end as usize;
+        errors.push(e);
+        at = src[end..].find('\n').map_or(src.len(), |i| end + i);
+    }
+    toks
+}
+
+/// Reads the tokens from the offset `at` on, and the end of the input.
+fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxError> {
     let b = src.as_bytes();
-    let mut i = 0usize;
-    let mut toks: Vec<Token> = Vec::with_capacity(b.len() / 3 + 1);
+    let mut i = at;
     let mut pending: Vec<Comment> = Vec::new();
     // Where the line starts that `i` is in.
-    let mut line = 0usize;
+    let mut line = at;
 
     while i < b.len() {
         let c = b[i];
@@ -500,24 +547,24 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
             }
             b'"' => {
                 let (text, end) = lex_quoted(src, i)?;
-                push(&mut toks, &mut pending, T::Str(text), i, end);
+                push(toks, &mut pending, T::Str(text), i, end);
                 i = end;
             }
             b'\'' => {
                 let (text, end) = lex_char(src, i)?;
-                push(&mut toks, &mut pending, T::Char(text), i, end);
+                push(toks, &mut pending, T::Char(text), i, end);
                 i = end;
             }
             b'0'..=b'9' => {
                 let (number, end) = lex_number(src, i)?;
-                push(&mut toks, &mut pending, number, i, end);
+                push(toks, &mut pending, number, i, end);
                 i = end;
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let end = word_end(src, i);
                 let word = &src[i..end];
                 let t = T::keyword(word).unwrap_or_else(|| T::Ident(word.to_string()));
-                push(&mut toks, &mut pending, t, i, end);
+                push(toks, &mut pending, t, i, end);
                 i = end;
             }
             _ => {
@@ -531,11 +578,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
                     });
                 };
                 let end = i + t.text().len();
-                push(&mut toks, &mut pending, t, i, end);
+                push(toks, &mut pending, t, i, end);
                 i = end;
             }
         }
     }
-    push(&mut toks, &mut pending, T::Eof, b.len(), b.len());
-    Ok(toks)
+    push(toks, &mut pending, T::Eof, b.len(), b.len());
+    Ok(())
 }

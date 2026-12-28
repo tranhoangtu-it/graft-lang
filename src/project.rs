@@ -10,7 +10,7 @@ use crate::ast::Node;
 use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
 use crate::lexer::{is_name, SyntaxError};
-use crate::parser::{parse_in, ParsedFile};
+use crate::parser::{parse_all, ParsedFile};
 
 pub struct SourceFile {
     pub path: String,
@@ -160,10 +160,15 @@ pub fn syntax_diag(file: &str, text: &str, e: &SyntaxError) -> Diagnostic {
     }
 }
 
+pub fn syntax_diags(file: &SourceFile, errors: &[SyntaxError]) -> Vec<Diagnostic> {
+    let diag = |e| syntax_diag(&file.path, &file.text, e);
+    errors.iter().map(diag).collect()
+}
+
 /// Files as read plus the parse result of each (kept per file, in file order).
 pub struct Loaded {
     pub files: Vec<SourceFile>,
-    pub parsed: Vec<Result<ParsedFile, SyntaxError>>,
+    pub parsed: Vec<Result<ParsedFile, Vec<SyntaxError>>>,
 }
 
 /// Reads a source file (a UTF-8 byte-order mark is dropped).
@@ -248,7 +253,7 @@ pub fn read_and_parse(path: &Path) -> Result<Loaded, String> {
         });
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
-    let parsed = crate::par::par_map(&indexed, |&(i, f)| parse_in(&f.text, i as u32, &f.module));
+    let parsed = crate::par::par_map(&indexed, |&(i, f)| parse_all(&f.text, i as u32, &f.module));
     Ok(Loaded { files, parsed })
 }
 
@@ -261,7 +266,7 @@ pub fn load(path: &Path) -> Result<(Project, Vec<Diagnostic>), String> {
     for (file, result) in files.iter().zip(parsed) {
         match result {
             Ok(p) => items.extend(p.items),
-            Err(e) => diags.push(syntax_diag(&file.path, &file.text, &e)),
+            Err(all) => diags.extend(syntax_diags(file, &all)),
         }
     }
     Ok((Project { files, items }, diags))

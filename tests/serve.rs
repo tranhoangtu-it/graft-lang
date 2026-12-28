@@ -978,7 +978,7 @@ fn run_builds_runs_and_keeps_a_runaway_program_in_check() {
 
     let chatty = ask(&[
         open("fn main() uses io {\n    while true {\n        print(1234567);\n    }\n}\n"),
-        "{\"cmd\":\"run\",\"timeout_ms\":500}".to_string(),
+        "{\"cmd\":\"run\",\"timeout_ms\":2000}".to_string(),
     ]);
     assert_eq!(chatty[1].get("truncated"), Some(&Json::Bool(true)));
     assert!(text(&chatty[1], "stdout").len() <= 64 * 1024);

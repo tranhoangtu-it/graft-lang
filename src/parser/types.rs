@@ -155,7 +155,7 @@ impl Parser {
             return self.err(
                 "E0002",
                 format!(
-                    "expected an array length, a number, found {}; an array whose length is only known when the program runs is a `vec<T>`",
+                    "an array length is written as a number, found {}; a list whose length a name says is a `vec<T>`",
                     self.peek().describe()
                 ),
             );

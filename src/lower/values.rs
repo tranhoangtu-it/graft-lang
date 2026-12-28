@@ -300,6 +300,8 @@ impl Lowerer<'_> {
                 }
                 Ok(Expr::Const(0))
             }
+            // Handed on, not copied: it can be as large as the expression in the source.
+            (Place::Words(mut words), 1) => Ok(words.swap_remove(0)),
             (place, 1) => Ok(place.word(0)),
             (Place::Words(words), _) => self.boxed(words)?.address(),
             (place, _) => place.address(),

@@ -300,14 +300,13 @@ impl<'s> Checker<'s> {
             let root = path.split('.').next().unwrap_or(path);
             cx.lookup(root).is_some() || self.sigs.find_constant(root, cx.module).is_some()
         };
-        let Some((template, names)) = template::meant(&n.val, is_known) else {
+        let Some((template, values)) = template::meant(&n.val, is_known) else {
             return;
         };
         let msg = format!(
             "`{{{}}}` is not filled in here, only in what `format`, `print`, `eprint`, `panic` and `assert` are given; braces that are meant to stay are doubled in a `format`",
-            names[0]
+            crate::printer::print_snippet(&values[0])
         );
-        let values = names.into_iter().map(|v| Node::new(Kind::Var, v, vec![]));
         let args = std::iter::once(Node::new(Kind::Str, template, vec![])).chain(values);
         let call = Node::new(Kind::Call, "format", args.collect());
         let fix = self.swap(cx, n, &call, "make the text with `format`".to_string());
@@ -322,7 +321,13 @@ impl<'s> Checker<'s> {
         let mut fixed = n.clone();
         fixed.kids[from].val = template::escape(&n.kids[from].val);
         let description = "double the braces to print them as they are";
-        Some(self.swap(cx, n, &fixed, description.to_string()))
+        let fix = self.swap(cx, n, &fixed, description.to_string());
+        // `{0}` is the first value in other languages.
+        let is_position = n.kids[from].val.split('{').any(|p| {
+            let digits = p.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && p[digits..].starts_with(['}', ':'])
+        });
+        Some(if is_position { fix.guess() } else { fix })
     }
 
     // ---- raw operations of the library ------------------------------------

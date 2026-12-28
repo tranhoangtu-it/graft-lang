@@ -51,7 +51,7 @@ fn a_well_formed_struct_program_has_no_errors() {
             let mut s = Seg { a: p, b: Pt { x: 1, y: 2 }, on: true, side: 1 };\n\
             s = flip(s);\n\
             s.b = p;\n\
-            mk(5, 6);\n\
+            let _ = mk(5, 6);\n\
             print(len2(s.a) + s.b.y);\n\
             print(s.side);\n\
         }\n";
@@ -193,7 +193,7 @@ fn the_result_of_a_call_is_used_where_it_is_made() {
     let ok = |body: &str| codes(&format!("{defs}fn f() -> Pt {{ {body} }}"));
     assert!(ok("return mk();").is_empty());
     assert!(ok("let p = mk(); return p;").is_empty());
-    assert!(ok("let mut p = mk(); p = mk(); mk(); return p;").is_empty());
+    assert!(ok("let mut p = mk(); p = mk(); let _ = mk(); return p;").is_empty());
     assert!(ok("let n = len2(mk()); return mk();").is_empty());
     let src = format!(
         "{defs}struct Pair {{ a: Pt, b: Pt }}\n\
@@ -455,7 +455,7 @@ fn struct_results_work_in_loops_and_recursion() {
             print(t.b);\n\
             let r = rec(10);\n\
             print(r.a);\n\
-            step(r);\n\
+            let _ = step(r);\n\
         }\n";
     expect_output(src, "55\n12586269025\n1\n2\n55\n");
 }
@@ -470,7 +470,7 @@ fn wide_results(calls: usize) -> String {
          fn main() uses io {{\n{}    print(7);\n}}\n",
         fields.join(", "),
         values.join(", "),
-        "    wide(0);\n".repeat(calls)
+        "    let _ = wide(0);\n".repeat(calls)
     )
 }
 

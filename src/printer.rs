@@ -464,12 +464,15 @@ impl Printer {
                 self.text(" ");
                 self.block(&s.kids[1], level, false);
             }
-            Kind::ForRange => {
+            Kind::ForRange | Kind::ForThrough => {
                 self.text("for ");
                 self.text(&s.val);
                 self.text(" in ");
                 self.expr(&s.kids[0], 0, level);
-                self.text("..");
+                self.text(match s.kind {
+                    Kind::ForRange => "..",
+                    _ => "..=",
+                });
                 self.expr(&s.kids[1], 0, level);
                 self.text(" ");
                 self.block(&s.kids[2], level, false);

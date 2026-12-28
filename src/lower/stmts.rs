@@ -123,7 +123,7 @@ impl<'a> Lowerer<'a> {
             Kind::If => return self.if_(s, None),
             Kind::Match => return self.match_(s, None),
             Kind::While => return self.while_(s),
-            Kind::ForRange => return self.for_range(s),
+            Kind::ForRange | Kind::ForThrough => return self.for_range(s),
             Kind::ForEach => return self.for_each(s),
             Kind::Break => return self.jump(Stmt::Break),
             Kind::Continue => return self.jump(Stmt::Continue),

@@ -19,7 +19,7 @@ graft - a compiled language for code that AI agents write
 
 usage:
   graft check <file|dir> [--human] [--time]       type/effect check, JSON diagnostics
-  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--time]
+  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--human] [--time]
                                                   check, compile and link an x86-64 executable;
                                                   --release folds constants, inlines small
                                                   functions and drops what main never calls
@@ -43,35 +43,69 @@ const MAIN: &str = "main";
 struct Args {
     positional: Vec<String>,
     flags: Vec<String>,
-    out: Option<String>,
-    target: Option<String>,
+    /// Options that take a value, with it.
+    values: Vec<(String, String)>,
 }
 
+/// The options that are followed by a value.
+const WITH_VALUE: [&str; 3] = ["-o", "--target", "--port"];
+
 impl Args {
-    fn parse(args: &[String]) -> Args {
+    /// Reads what follows a command. `usage` names the options there are, and `most` is
+    /// how many other arguments it takes at most; what is one too many or not known was
+    /// meant for something, so it is an error.
+    fn parse(args: &[String], usage: &str, most: usize) -> Result<Args, i32> {
+        let wrong = |what: String| {
+            eprintln!("{what}\nusage: {usage}");
+            Err(2)
+        };
+        let is_known = |flag: &str| {
+            let mut words = usage.split([' ', '[', ']', '|']);
+            words.any(|w| w == flag)
+        };
         let mut a = Args {
             positional: Vec::new(),
             flags: Vec::new(),
-            out: None,
-            target: None,
+            values: Vec::new(),
         };
         let mut it = args.iter();
         while let Some(x) = it.next() {
-            if x == "-o" {
-                a.out = it.next().cloned();
-            } else if x == "--target" {
-                a.target = it.next().cloned();
-            } else if x == "-" || !x.starts_with('-') {
+            if x == "-" || !x.starts_with('-') {
                 a.positional.push(x.clone());
-            } else {
-                a.flags.push(x.clone());
+                continue;
+            }
+            let (flag, given) = match x.split_once('=') {
+                Some((flag, value)) => (flag, Some(value.to_string())),
+                None => (x.as_str(), None),
+            };
+            if !is_known(flag) {
+                return wrong(format!("unknown option `{flag}`"));
+            }
+            if !WITH_VALUE.contains(&flag) {
+                if given.is_some() {
+                    return wrong(format!("`{flag}` takes no value"));
+                }
+                a.flags.push(flag.to_string());
+                continue;
+            }
+            match given.or_else(|| it.next().cloned()) {
+                Some(value) => a.values.push((flag.to_string(), value)),
+                None => return wrong(format!("`{flag}` needs a value")),
             }
         }
-        a
+        match a.positional.get(most) {
+            Some(extra) => wrong(format!("one argument too many: `{extra}`")),
+            None => Ok(a),
+        }
     }
 
     fn has(&self, flag: &str) -> bool {
         self.flags.iter().any(|f| f == flag)
+    }
+
+    fn value(&self, flag: &str) -> Option<&str> {
+        let mut given = self.values.iter().rev();
+        given.find(|(f, _)| f == flag).map(|(_, v)| v.as_str())
     }
 }
 
@@ -101,7 +135,10 @@ fn run(args: &[String]) -> i32 {
         Some("tree") => cmd_tree(&args[1..]),
         Some("patch") => cmd_patch(&args[1..]),
         Some("fix") => cmd_fix(&args[1..]),
-        Some("serve") => cmd_serve(),
+        Some("serve") => match Args::parse(&args[1..], "graft serve", 0) {
+            Ok(_) => cmd_serve(),
+            Err(code) => code,
+        },
         Some("ide") => cmd_ide(&args[1..]),
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
@@ -134,11 +171,16 @@ fn print_diags(diags: &[Diagnostic], human: bool) {
     }
 }
 
-fn first_path<'a>(a: &'a Args, usage: &str) -> Result<&'a String, i32> {
-    a.positional.first().ok_or_else(|| {
-        eprintln!("usage: {usage}");
-        2
-    })
+/// The arguments of a command that starts with a file or a folder, and that path.
+fn with_path(args: &[String], usage: &str, most: usize) -> Result<(Args, String), i32> {
+    let a = Args::parse(args, usage, most)?;
+    match a.positional.first().cloned() {
+        Some(path) => Ok((a, path)),
+        None => {
+            eprintln!("usage: {usage}");
+            Err(2)
+        }
+    }
 }
 
 /// Loads the project and runs the semantic check unless there are syntax errors.
@@ -151,13 +193,13 @@ fn load_and_check(path: &str) -> Result<(project::Project, Vec<Diagnostic>), Str
 }
 
 fn cmd_check(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(&a, "graft check <file|dir> [--human] [--time]") {
-        Ok(p) => p,
+    let usage = "graft check <file|dir> [--human] [--time]";
+    let (a, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
         Err(code) => return code,
     };
     let t0 = Instant::now();
-    let (proj, mut diags) = match project::load(Path::new(path)) {
+    let (proj, mut diags) = match project::load(Path::new(&path)) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
@@ -192,21 +234,19 @@ fn default_output(path: &Path, os: link::Os) -> PathBuf {
 }
 
 fn cmd_build(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(
-        &a,
-        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--time]",
-    ) {
-        Ok(p) => p,
+    let usage =
+        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--human] [--time]";
+    let (a, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
         Err(code) => return code,
     };
-    let os = match a.target.as_deref().map(link::Os::parse) {
+    let os = match a.value("--target").map(link::Os::parse) {
         None => link::Os::host(),
         Some(Some(os)) => os,
         Some(None) => return fail("unknown target: use `windows` or `linux`"),
     };
     let t0 = Instant::now();
-    let (proj, mut diags) = match load_and_check(path) {
+    let (proj, mut diags) = match load_and_check(&path) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
@@ -236,10 +276,9 @@ fn cmd_build(args: &[String]) -> i32 {
         Err(e) => return fail(&format!("link failed: {e}")),
     };
     let out_path = a
-        .out
-        .as_ref()
+        .value("-o")
         .map(PathBuf::from)
-        .unwrap_or_else(|| default_output(Path::new(path), os));
+        .unwrap_or_else(|| default_output(Path::new(&path), os));
     if let Err(e) = link::write_executable(&out_path, &exe, os) {
         return fail(&format!("cannot write `{}`: {e}", out_path.display()));
     }
@@ -272,7 +311,7 @@ fn load_to_run(path: &str) -> Result<project::Project, i32> {
 /// `graft run`: everything after the path belongs to the program, and its exit code
 /// is the one of the command.
 fn cmd_run(args: &[String]) -> i32 {
-    let Some((path, rest)) = args.split_first() else {
+    let Some((path, rest)) = args.split_first().filter(|(p, _)| !p.starts_with('-')) else {
         eprintln!("usage: graft run <file|dir> [args..]");
         return 2;
     };
@@ -309,13 +348,13 @@ fn cmd_run(args: &[String]) -> i32 {
 }
 
 fn cmd_test(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(&a, "graft test <file|dir> [name] [--human]") {
-        Ok(p) => p,
+    let usage = "graft test <file|dir> [name] [--human]";
+    let (a, path) = match with_path(args, usage, 2) {
+        Ok(x) => x,
         Err(code) => return code,
     };
     let human = a.has("--human");
-    let (proj, diags) = match load_and_check(path) {
+    let (proj, diags) = match load_and_check(&path) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
@@ -350,7 +389,7 @@ fn load_trees(path: &str, human: bool) -> Result<Vec<(project::SourceFile, Parse
     for (file, result) in files.into_iter().zip(parsed) {
         match result {
             Ok(tree) => trees.push((file, tree)),
-            Err(e) => diags.push(project::syntax_diag(&file.path, &file.text, &e)),
+            Err(all) => diags.extend(project::syntax_diags(&file, &all)),
         }
     }
     if diags.is_empty() {
@@ -380,12 +419,12 @@ fn done(result: Result<i32, i32>) -> i32 {
 }
 
 fn cmd_fmt(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(&a, "graft fmt <file|dir> [--write|--check]") {
-        Ok(p) => p,
+    let usage = "graft fmt <file|dir> [--write|--check]";
+    let (a, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
         Err(code) => return code,
     };
-    done(format_files(path, &a))
+    done(format_files(&path, &a))
 }
 
 fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
@@ -425,12 +464,12 @@ fn one_line(text: &str) -> String {
 }
 
 fn cmd_tree(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(&a, "graft tree <file|dir>") {
-        Ok(p) => p,
+    let usage = "graft tree <file|dir>";
+    let (_, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
         Err(code) => return code,
     };
-    let trees = match load_trees(path, false) {
+    let trees = match load_trees(&path, false) {
         Ok(t) => t,
         Err(code) => return code,
     };
@@ -459,9 +498,13 @@ fn cmd_tree(args: &[String]) -> i32 {
 }
 
 fn cmd_patch(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let (Some(path), Some(patch_src)) = (a.positional.first(), a.positional.get(1)) else {
-        eprintln!("usage: graft patch <file|dir> <patch.json|-> [--dry-run]");
+    let usage = "graft patch <file|dir> <patch.json|-> [--dry-run]";
+    let a = match Args::parse(args, usage, 2) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let [path, patch_src] = a.positional.as_slice() else {
+        eprintln!("usage: {usage}");
         return 2;
     };
     done(patch_files(path, patch_src, a.has("--dry-run")))
@@ -506,12 +549,12 @@ fn open_session(path: &str, human: bool) -> Result<Session, i32> {
 }
 
 fn cmd_fix(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let path = match first_path(&a, "graft fix <file|dir> [--dry-run] [--human]") {
-        Ok(p) => p,
+    let usage = "graft fix <file|dir> [--dry-run] [--human]";
+    let (a, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
         Err(code) => return code,
     };
-    done(fix_files(path, a.has("--dry-run"), a.has("--human")))
+    done(fix_files(&path, a.has("--dry-run"), a.has("--human")))
 }
 
 /// Applies the fixes that the errors are sure of and reports the errors that remain.
@@ -556,33 +599,20 @@ fn cmd_serve() -> i32 {
 }
 
 fn cmd_ide(args: &[String]) -> i32 {
-    let usage = "usage: graft ide <file|dir> [--port N] [--no-open]";
-    let mut path = None;
-    let mut port = 0u16;
-    let mut open = true;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--no-open" => open = false,
-            "--port" => match it.next().and_then(|p| p.parse().ok()) {
-                Some(p) => port = p,
-                None => {
-                    eprintln!("--port needs a number\n{usage}");
-                    return 2;
-                }
-            },
-            other if other.starts_with("--") => {
-                eprintln!("unknown flag `{other}`\n{usage}");
-                return 2;
-            }
-            other => path = Some(other),
-        }
-    }
-    let Some(path) = path else {
-        eprintln!("{usage}");
-        return 2;
+    let usage = "graft ide <file|dir> [--port N] [--no-open]";
+    let (a, path) = match with_path(args, usage, 1) {
+        Ok(x) => x,
+        Err(code) => return code,
     };
-    let ide = match graft::ide::Ide::bind(Path::new(path), port) {
+    let port = match a.value("--port").map(str::parse::<u16>) {
+        None => 0,
+        Some(Ok(port)) => port,
+        Some(Err(_)) => {
+            eprintln!("--port needs a number\nusage: {usage}");
+            return 2;
+        }
+    };
+    let ide = match graft::ide::Ide::bind(Path::new(&path), port) {
         Ok(ide) => ide,
         Err(e) => {
             eprintln!("ide: {e}");
@@ -591,7 +621,7 @@ fn cmd_ide(args: &[String]) -> i32 {
     };
     let url = ide.url();
     println!("graft ide: {url}  (Ctrl+C to stop)");
-    if open {
+    if !a.has("--no-open") {
         open_in_browser(&url);
     }
     match ide.serve() {
@@ -617,9 +647,13 @@ fn open_in_browser(url: &str) {
 }
 
 fn cmd_gen_bench(args: &[String]) -> i32 {
-    let a = Args::parse(args);
-    let (Some(n), Some(dir)) = (a.positional.first(), a.positional.get(1)) else {
-        eprintln!("usage: graft gen-bench <functions> <dir>");
+    let usage = "graft gen-bench <functions> <dir>";
+    let a = match Args::parse(args, usage, 2) {
+        Ok(a) => a,
+        Err(code) => return code,
+    };
+    let [n, dir] = a.positional.as_slice() else {
+        eprintln!("usage: {usage}");
         return 2;
     };
     let Ok(n) = n.parse::<usize>() else {
