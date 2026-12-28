@@ -70,7 +70,16 @@ pub(crate) struct Runtime {
     pub entry: Asm,
     pub system: Asm,
     pub heap: Asm,
+    /// What the system calls, by names no function can have.
+    pub called: Vec<(&'static str, Asm)>,
 }
+
+/// The runtime function that runs before `main`.
+pub(crate) const BEGIN: &str = "__begin";
+/// The one that looks at a program the system has stopped.
+pub(crate) const FAULT: &str = "__fault";
+/// The one that runs after `main`.
+pub(crate) const END: &str = "__end";
 
 /// A function and the place it is defined, which runtime errors mention.
 #[derive(Clone, Copy)]
@@ -111,6 +120,10 @@ const RUNTIME_FILE: &str = "<runtime>";
 /// keeps its state in.
 pub(crate) const BSS_LEN: usize = 4096;
 
+/// The stack of a program on both systems. Only what is used takes memory. Linux leaves
+/// at least twice as much room below the stack.
+pub(crate) const STACK_BYTES: u64 = 64 << 20;
+
 /// What a target decides once it knows how big `.text` and the read-only data
 /// are: the headers, where each part sits in the file and in memory, and any
 /// bytes that follow the read-only data.
@@ -118,13 +131,13 @@ pub(crate) struct ImagePlan {
     /// Exactly `text_fo` bytes; `.text` starts right after them.
     pub headers: Vec<u8>,
     pub text_fo: usize,
-    /// Addresses only matter relative to each other (displacements are
-    /// RIP-relative), so a target may count from its image base or from zero.
+    /// Addresses count from the start of the image, which the system puts where it
+    /// likes.
     pub text_va: usize,
     pub rdata_fo: usize,
     pub rdata_va: usize,
-    /// What has to be added to one of these addresses to get the one it has when
-    /// the program runs.
+    /// Where the headers say the image starts. Whoever moves it adds the difference to
+    /// every address in the data.
     pub base: u64,
     /// Address of the first of `BSS_LEN` writable bytes that start out zero.
     pub bss_va: usize,
@@ -253,11 +266,16 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
     let (heap_code, heap_relocs) = rt.heap.finish()?;
+    let called = rt
+        .called
+        .into_iter()
+        .map(|(name, asm)| Ok((name, asm.finish()?)))
+        .collect::<Result<Vec<_>, String>>()?;
     let functions = || program.functions.iter().copied();
     let count = program.functions.len();
 
     let mut layout = Layout {
-        units: Vec::with_capacity(count + 3),
+        units: Vec::with_capacity(count + 3 + called.len()),
         ..Layout::default()
     };
     layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
@@ -265,7 +283,17 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     let heap_off = layout.add(&heap_code, &heap_relocs, 0);
     let mut func_off: Offsets =
         HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
+    for (name, (code, relocs)) in &called {
+        func_off.insert(name, layout.add(code, relocs, 0));
+    }
+    let mut table_at: HashMap<&str, usize> = HashMap::new();
+    // The words of the read-only data that hold addresses.
+    let mut addresses: Vec<usize> = Vec::new();
     for f in functions() {
+        addresses.extend(f.code.pointers.iter().map(|(at, _)| layout.rdata_len + at));
+        if let Some(at) = f.code.table {
+            table_at.insert(f.code.name.as_str(), layout.rdata_len + at);
+        }
         let off = layout.add(&f.code.code, &f.code.relocs, f.code.data.len());
         func_off.insert(f.code.name.as_str(), off);
     }
@@ -279,10 +307,15 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         .collect();
 
     let text_len = layout.text_len;
-    let rdata_len = (layout.rdata_len + names.bytes.len()).max(8); // a section cannot be empty
+    let list_at = layout.rdata_len + names.bytes.len();
+    let list_len = match os {
+        Os::Windows => 0, // the headers have a list of their own
+        Os::Linux => elf::address_list_len(addresses.len()),
+    };
+    let rdata_len = (list_at + list_len).max(8); // a section cannot be empty
     let plan = match os {
-        Os::Windows => pe::plan(text_len, rdata_len),
-        Os::Linux => elf::plan(text_len, rdata_len),
+        Os::Windows => pe::plan(text_len, rdata_len, &addresses),
+        Os::Linux => elf::plan(text_len, rdata_len, !addresses.is_empty()),
     };
 
     // One allocation: headers, then `.text` written where it will stay, with
@@ -314,6 +347,14 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
                 Target::Rt(Rt::System) => system_off as i64 - next as i64,
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
                 Target::Bss(offset) => from_text(plan.bss_va + offset),
+                Target::Table(n) => {
+                    let at = table_at
+                        .get(n.as_str())
+                        .ok_or_else(|| format!("undefined constant `{n}`"))?;
+                    from_text(plan.rdata_va + at)
+                }
+                Target::Image => from_text(0),
+                Target::Addresses => from_text(plan.rdata_va + list_at),
             };
             let at = plan.text_fo + at;
             out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
@@ -338,6 +379,9 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         }
     }
     out.extend_from_slice(&names.bytes);
+    if os == Os::Linux {
+        elf::put_address_list(out, plan.rdata_va, rdata_len, &addresses);
+    }
     out.resize(plan.rdata_fo + rdata_len, 0); // the empty-section filler, when there was no data
     out.resize(plan.tail_fo, 0);
     out.extend_from_slice(&plan.tail);

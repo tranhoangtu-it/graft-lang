@@ -8,6 +8,40 @@ fn __exit(code: i64) {
     __system(231, code, 0, 0, 0, 0, 0, 0);
 }
 
+// What runs before `main`. The image lies at a random place, so the addresses in its
+// read-only data are only known now: `list` says how many there are, where the data is,
+// and the place of each, all from the start of the image. Then the system is asked to
+// call `handler` for an address the program cannot reach, on a stack of its own.
+fn __begin(handler: i64, after: i64, image: i64, list: i64) {
+    let count = __peek(list);
+    for i in 0..count {
+        let at = image + __peek(list + 24 + i * 8);
+        __poke(at, __peek(at) + image);
+    }
+    if count > 0 {
+        __system(10, image + __peek(list + 8), __peek(list + 16), 1, 0, 0, 0, 0);
+    }
+    let words = __heap() + 512;
+    __poke(words, __map(65536));
+    __poke(words + 8, 0);
+    __poke(words + 16, 65536);
+    __system(131, words, 0, 0, 0, 0, 0, 0);
+    __poke(words, handler);
+    // SA_ONSTACK, SA_SIGINFO, SA_RESTORER, SA_RESETHAND: the second time it is not called.
+    __poke(words + 8, 0x8C000004);
+    __poke(words + 16, after);
+    __poke(words + 24, 0);
+    __system(13, 11, words, 0, 8, 0, 0, 0);
+}
+
+// The program could not reach an address. Just below the stack that means there is no
+// more of it. Anything else happens again when this returns, and then ends the program.
+fn __fault(address: i64, stack: i64) {
+    if address > stack - 65536 && address < stack + 4096 {
+        __stack_full();
+    }
+}
+
 // Asks for the terminal settings, which only a terminal has.
 fn __is_console(stream: i64) -> bool {
     __system(16, stream, 21505, __heap() + 512, 0, 0, 0, 0) == 0

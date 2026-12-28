@@ -6,12 +6,16 @@ use super::{internal, Lowerer, R};
 use crate::ast::{int_value, Kind, Node};
 use crate::check::{self, evaluate, Value};
 use crate::defs::module_of;
+use crate::instance::Instance;
 use crate::ir::{Bin, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
 use crate::types::Ty;
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
+
+/// Words of a constant that every function which uses it may hold for itself.
+const MAX_REPEATED: usize = 64;
 
 /// The place an expression names, or where the value it makes was put.
 #[derive(Clone, Debug)]
@@ -326,7 +330,22 @@ impl<'a> Lowerer<'a> {
 
     // ---- constants --------------------------------------------------------
 
-    pub(super) fn constant(&mut self, full: &str) -> R<Vec<Expr>> {
+    pub(super) fn constant(&mut self, full: &'static str) -> R<Vec<Expr>> {
+        let cells = self.constant_cells(full)?;
+        Ok(cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| match c {
+                Cell::Word(v) => Expr::Const(v),
+                Cell::Text(t) => Expr::Text(t),
+                c if c.size() > MAX_REPEATED => Expr::Table(self.need(Instance::Table(full, i))),
+                c => Expr::Data(Box::new(c)),
+            })
+            .collect())
+    }
+
+    /// The words of a constant, not yet anywhere.
+    pub(super) fn constant_cells(&self, full: &str) -> R<Vec<Cell>> {
         let Some(def) = self.sigs.constant(full) else {
             return internal(format!("no constant `{full}`"));
         };
@@ -334,14 +353,7 @@ impl<'a> Lowerer<'a> {
             .map_err(|(_, why)| format!("internal error: constant `{full}`: {why}"))?;
         let mut cells = Vec::new();
         self.cells(&value, def.ty, &mut cells)?;
-        Ok(cells
-            .into_iter()
-            .map(|c| match c {
-                Cell::Word(v) => Expr::Const(v),
-                Cell::Text(t) => Expr::Text(t),
-                other => Expr::Data(Box::new(other)),
-            })
-            .collect())
+        Ok(cells)
     }
 
     /// Appends the words of a constant.

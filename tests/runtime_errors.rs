@@ -34,6 +34,64 @@ fn an_index_error_names_the_index_the_length_and_the_place() {
 }
 
 #[test]
+fn the_end_of_the_stack_is_an_error_like_others() {
+    let endless = "fn down(n: i64) -> i64 { return down(n + 1) + 1; }\n\
+        fn main() uses io { print(\"before\"); print(down(0)); }\n";
+    // Freeing a value goes as deep as the value.
+    let chain = "enum Chain { End, Link(i64, Chain) }\n\
+        fn main() uses io {\n\
+            let mut c = Chain::End;\n\
+            for i in 0..3000000 { c = Chain::Link(i, c); }\n\
+            print(\"before\");\n\
+        }\n";
+    // Every frame is larger than what the system watches below the stack.
+    let wide = "fn down(n: i64) -> i64 {\n\
+            let mut a = [n; 4096];\n\
+            a[n % 4096] = down(n + 1);\n\
+            return a[n % 7];\n\
+        }\n\
+        fn main() uses io { print(\"before\"); print(down(0)); }\n";
+    for src in [endless, chain, wide] {
+        for ran in common::run_everywhere("stack", src, "") {
+            let why = "error: the stack is full: calls inside of calls go too deep\n";
+            assert_eq!((ran.out.as_str(), ran.err.as_str()), ("before\n", why));
+            assert_eq!(ran.code, 101);
+        }
+    }
+}
+
+#[test]
+fn an_error_in_a_function_put_in_place_of_its_call_has_the_line_of_the_call() {
+    let src = "fn ratio(a: i64, b: i64) -> i64 {\n\
+        \x20   return a / b;\n\
+        }\n\
+        \n\
+        fn main() uses io {\n\
+        \x20   let z = len(args());\n\
+        \x20   print(1);\n\
+        \x20   print(ratio(3, z));\n\
+        }\n";
+    let ran = run_tier(src, true);
+    let place = "error: division by zero\n  at test.gft:8 in main\n";
+    assert_eq!((ran.err.as_str(), ran.code), (place, 101));
+}
+
+#[test]
+fn of_two_errors_the_first_one_is_reported_in_both_builds() {
+    let functions = "fn back(a: i64, b: i64) -> i64 { return b - a; }\n\
+        fn late(a: i64, b: i64) -> i64 { return 1 / a + b; }\n";
+    for call in ["back(list[z + 9], 5 / z)", "late(z, list[z + 9])"] {
+        let src = format!(
+            "{functions}fn main() uses io {{ let list = [1, 2]; let z = len(args()); print({call}); }}\n"
+        );
+        for release in [false, true] {
+            let ran = run_tier(&src, release);
+            assert!(ran.err.starts_with("error: index 9 is out"), "{}", ran.err);
+        }
+    }
+}
+
+#[test]
 fn a_negative_index_and_every_kind_of_sequence_are_reported() {
     for (code, reason) in [
         (

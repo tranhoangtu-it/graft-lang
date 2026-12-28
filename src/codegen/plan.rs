@@ -84,6 +84,7 @@ impl Usage {
             | Expr::FnAddr(_)
             | Expr::Text(_)
             | Expr::Data(_)
+            | Expr::Table(_)
             | Expr::Site => {}
             Expr::Get(l) => self.used(*l, loops),
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => self.expr(e, loops),

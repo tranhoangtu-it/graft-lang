@@ -6,12 +6,17 @@
 //! Three loadable segments: the headers and `.text` (read, execute), the
 //! read-only data on a page of its own (read), and a page of writable zeros for
 //! the heap's state. The file and memory layouts match, so an address is the
-//! image base plus the file offset.
+//! start of the image plus the file offset.
+//!
+//! The system puts the image at a random place, which makes it harder to use a mistake
+//! in a program for an attack. Nobody else writes the addresses the read-only data
+//! holds then, so `__begin` does, and takes the right to write away afterwards.
 
-use crate::asm::{Asm, Cc, Mem, Reg};
-use crate::link::{align, put16, put32, put64, ImagePlan, Runtime, BSS_LEN};
+use crate::asm::{Asm, Cc, Mem, Reg, Target};
+use crate::link::{
+    align, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT, STACK_BYTES,
+};
 
-const IMAGE_BASE: usize = 0x40_0000;
 const PAGE: usize = 0x1000;
 /// File offset of `.text`: the ELF header and four program headers come first.
 const TEXT_FO: usize = 0x120;
@@ -38,7 +43,33 @@ pub(crate) fn runtime(entry: &str) -> Runtime {
         entry: runtime_entry(entry),
         system: runtime_system(),
         heap: runtime_heap(),
+        called: vec![(HANDLER, runtime_handler()), (RETURN, runtime_return())],
     }
+}
+
+/// The routines the system calls for a signal and goes to afterwards.
+const HANDLER: &str = "signal handler";
+const RETURN: &str = "end of a signal";
+
+const SYS_RT_SIGRETURN: u8 = 15;
+
+/// `handler(signal, info, context)` as the system calls it, on a stack of its own: hands
+/// `__fault` the address that could not be reached and the stack pointer of the program.
+fn runtime_handler() -> Asm {
+    let mut a = Asm::new();
+    a.raw(&[0x48, 0x8B, 0x7E, 0x10]); // mov rdi, [rsi+16] (si_addr)
+    a.raw(&[0x48, 0x8B, 0xB2, 0xA0, 0, 0, 0]); // mov rsi, [rdx+160] (rsp in the context)
+    a.raw(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 8
+    a.call_func(FAULT);
+    a.raw(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 8
+    a.raw(&[0xC3]); // ret
+    a
+}
+
+fn runtime_return() -> Asm {
+    let mut a = Asm::new();
+    syscall(&mut a, SYS_RT_SIGRETURN);
+    a
 }
 
 /// `heap()`: the address of the runtime's state words.
@@ -58,12 +89,12 @@ fn syscall(a: &mut Asm, number: u8) {
 }
 
 /// Process entry: the kernel starts us with a 16-byte aligned stack. Raise the
-/// stack limit to what a Windows executable reserves, call the entry function,
-/// then `__end`, which does not come back.
+/// stack limit to what a Windows executable reserves, call `__begin`, the entry
+/// function, then `__end`, which does not come back.
 ///
 /// The main thread's stack grows on demand up to the soft `RLIMIT_STACK`
 /// (usually 8 MiB), and the kernel reads that limit at every fault, so raising
-/// it here is enough. Without it, programs that fit the 16 MiB of a Windows
+/// it here is enough. Without it, programs that fit the stack of a Windows
 /// build would crash on Linux. The hard limit caps the raise; if it is lower,
 /// the stack is simply as large as the system allows.
 fn runtime_entry(entry: &str) -> Asm {
@@ -77,7 +108,8 @@ fn runtime_entry(entry: &str) -> Asm {
     a.raw(&[0x48, 0x89, 0xE6]); // mov rsi, rsp
     syscall(&mut a, SYS_GETRLIMIT);
     a.raw(&[0x48, 0x8B, 0x04, 0x24]); // mov rax, [rsp] (soft limit)
-    a.raw(&[0xB9, 0x00, 0x00, 0x00, 0x01]); // mov ecx, STACK_BYTES (16 MiB)
+    a.raw(&[0xB9]); // mov ecx, STACK_BYTES
+    a.raw(&(STACK_BYTES as u32).to_le_bytes());
     a.raw(&[0x48, 0x39, 0xC8]); // cmp rax, rcx
     a.jcc(Cc::Ae, enough); // already large enough, or unlimited
     a.raw(&[0x48, 0x8B, 0x44, 0x24, 0x08]); // mov rax, [rsp+8] (hard limit)
@@ -89,8 +121,13 @@ fn runtime_entry(entry: &str) -> Asm {
     syscall(&mut a, SYS_SETRLIMIT);
     a.bind(enough);
     a.raw(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+    a.lea_func(Reg::Rdi, HANDLER);
+    a.lea_func(Reg::Rsi, RETURN);
+    a.lea_target(Reg::R8, Target::Image);
+    a.lea_target(Reg::R9, Target::Addresses);
+    a.call_func(BEGIN);
     a.call_func(entry);
-    a.call_func("__end");
+    a.call_func(END);
     a.raw(&[0xCC]);
     a
 }
@@ -112,23 +149,48 @@ fn runtime_system() -> Asm {
     a
 }
 
+/// Words in the list for `__begin` before the places of the addresses.
+const LIST_HEAD: usize = 3;
+
+/// The bytes of the list for `count` addresses.
+pub(crate) fn address_list_len(count: usize) -> usize {
+    8 * (LIST_HEAD + count)
+}
+
+/// Appends the list `__begin` reads: how many words of the read-only data hold addresses,
+/// where that data starts and how long it is, and the place of each word. `addresses`
+/// count from the start of the data, what is written from the start of the image.
+pub(crate) fn put_address_list(
+    out: &mut Vec<u8>,
+    rdata_va: usize,
+    rdata_len: usize,
+    addresses: &[usize],
+) {
+    for word in [addresses.len(), rdata_va, rdata_len] {
+        put64(out, word as u64);
+    }
+    for at in addresses {
+        put64(out, (rdata_va + at) as u64);
+    }
+}
+
 /// Where everything goes for a `.text` of `text_len` bytes and read-only data of
 /// `rdata_len` bytes, with the ELF header and program headers that load it.
-pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
+/// `has_addresses` says that `__begin` has to write to the data first.
+pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool) -> ImagePlan {
     let text_end = TEXT_FO + text_len;
     let rdata_fo = align(text_end, PAGE);
     let bss_fo = align(rdata_fo + rdata_len, PAGE);
     // The writable words start out zero, so the file does not hold them.
     let file_len = rdata_fo + rdata_len;
-    let entry = IMAGE_BASE + TEXT_FO;
 
     let mut h: Vec<u8> = Vec::with_capacity(TEXT_FO);
     h.extend_from_slice(&[0x7F, b'E', b'L', b'F', 2, 1, 1, 0]); // 64-bit, little endian, v1
     h.resize(16, 0);
-    put16(&mut h, 2); // ET_EXEC
+    put16(&mut h, 3); // ET_DYN: can be anywhere
     put16(&mut h, 0x3E); // x86-64
     put32(&mut h, 1);
-    put64(&mut h, entry as u64);
+    put64(&mut h, TEXT_FO as u64); // entry
     put64(&mut h, ELF_HEADER_LEN as u64); // program headers follow the ELF header
     put64(&mut h, 0); // no section headers
     put32(&mut h, 0);
@@ -144,19 +206,22 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
             put32(h, kind);
             put32(h, flags);
             put64(h, offset as u64);
-            let addr = if kind == PT_LOAD {
-                IMAGE_BASE + offset
-            } else {
-                0
-            };
-            put64(h, addr as u64); // virtual address
-            put64(h, addr as u64); // physical address
+            put64(h, offset as u64); // virtual address
+            put64(h, offset as u64); // physical address
             put64(h, len[0] as u64); // size in the file
             put64(h, len[1] as u64); // size in memory
             put64(h, align);
         };
     segment(&mut h, PT_LOAD, PF_R | PF_X, 0, [text_end; 2], PAGE as u64);
-    segment(&mut h, PT_LOAD, PF_R, rdata_fo, [rdata_len; 2], PAGE as u64);
+    let rights = if has_addresses { PF_R | PF_W } else { PF_R };
+    segment(
+        &mut h,
+        PT_LOAD,
+        rights,
+        rdata_fo,
+        [rdata_len; 2],
+        PAGE as u64,
+    );
     segment(
         &mut h,
         PT_LOAD,
@@ -171,11 +236,11 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
     ImagePlan {
         headers: h,
         text_fo: TEXT_FO,
-        text_va: IMAGE_BASE + TEXT_FO,
+        text_va: TEXT_FO,
         rdata_fo,
-        rdata_va: IMAGE_BASE + rdata_fo,
+        rdata_va: rdata_fo,
         base: 0,
-        bss_va: IMAGE_BASE + bss_fo,
+        bss_va: bss_fo,
         import_table_va: None,
         tail_fo: file_len,
         tail: Vec::new(),

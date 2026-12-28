@@ -59,6 +59,66 @@ fn a_reused_buffer_holds_exactly_the_new_image() {
     }
 }
 
+/// The number in `len` bytes at `at`.
+fn number(image: &[u8], at: usize, len: usize) -> usize {
+    let bytes = image[at..at + len].iter().rev();
+    bytes.fold(0, |n, b| n << 8 | usize::from(*b))
+}
+
+#[test]
+fn a_windows_image_can_be_moved_and_says_where_it_holds_addresses() {
+    let src = "const NAMES: vec<string> = [\"one\", \"two\", \"three\"];\n\
+        fn main() uses io { print(NAMES); }\n";
+    for (src, addresses) in [(src, 3), (SMALL, 0)] {
+        let image = link(Os::Windows, &compiled(Os::Windows, src).program(files())).expect("link");
+        let header = number(&image, 0x3C, 4);
+        let optional = header + 24;
+        assert_eq!(
+            number(&image, header + 22, 2) & 1,
+            0,
+            "relocations are there"
+        );
+        // High-entropy addresses, a random place, data that is not run.
+        assert_eq!(number(&image, optional + 70, 2) & 0x160, 0x160);
+        let directory = optional + 112 + 5 * 8;
+        let (rva, len) = (
+            number(&image, directory, 4),
+            number(&image, directory + 4, 4),
+        );
+        let sections = optional + number(&image, header + 20, 2);
+        let file_offset = |rva: usize| {
+            (0..number(&image, header + 6, 2))
+                .map(|i| sections + 40 * i)
+                .find(|s| {
+                    let start = number(&image, s + 12, 4);
+                    (start..start + number(&image, s + 16, 4)).contains(&rva)
+                })
+                .map(|s| rva - number(&image, s + 12, 4) + number(&image, s + 20, 4))
+                .expect("inside a section")
+        };
+        let base = number(&image, optional + 24, 8);
+        let mut at = file_offset(rva);
+        let end = at + len;
+        let mut found = 0;
+        while at < end {
+            let (page, size) = (number(&image, at, 4), number(&image, at + 4, 4));
+            for entry in (at + 8..at + size).step_by(2) {
+                let entry = number(&image, entry, 2);
+                if entry >> 12 == 10 {
+                    let held = number(&image, file_offset(page + (entry & 0xFFF)), 8);
+                    let text = file_offset(held - base);
+                    let len = number(&image, text, 8);
+                    let text = &image[text + 8..text + 8 + len];
+                    assert!([&b"one"[..], b"two", b"three"].contains(&text));
+                    found += 1;
+                }
+            }
+            at += size;
+        }
+        assert_eq!(found, addresses);
+    }
+}
+
 #[test]
 fn a_function_nobody_defined_is_reported_by_name() {
     let src = "fn helper() -> i64 { return 1; }\nfn main() { helper(); }\n";

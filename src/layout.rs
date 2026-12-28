@@ -17,6 +17,10 @@ use std::rc::Rc;
 use crate::defs::Signatures;
 use crate::types::Ty;
 
+/// Most words a value may take. Larger ones would not fit a stack of any use, and structs
+/// that hold each other twice over grow with every level.
+pub(crate) const MAX_WORDS: usize = 1 << 16;
+
 /// Deepest nesting of types that is followed. The declarations have no cycles
 /// without a heap cell in them, so this is never reached.
 const MAX_NESTING: usize = 256;
@@ -42,11 +46,14 @@ pub(crate) struct Shape {
     pub(crate) members: Vec<Vec<Part>>,
     /// The words that can hold the address of something the value owns.
     pub(crate) owners: Vec<usize>,
+    /// Whether there is a map among the words.
+    has_map: bool,
 }
 
 pub(crate) struct Layouts<'a> {
     sigs: &'a Signatures,
-    known: RefCell<HashMap<Ty, Rc<Shape>>>,
+    /// A type that has no layout is remembered as well.
+    known: RefCell<HashMap<Ty, R<Rc<Shape>>>>,
 }
 
 type R<X> = Result<X, String>;
@@ -87,10 +94,7 @@ impl<'a> Layouts<'a> {
     pub(crate) fn has_map(&self, ty: Ty) -> bool {
         match ty {
             Ty::Named("map", _) => true,
-            Ty::Named(..) => self.shape(ty).is_ok_and(|shape| {
-                let mut parts = shape.members.iter().flatten();
-                parts.any(|p| !p.in_cell && self.has_map(p.ty))
-            }),
+            Ty::Named(..) => self.shape(ty).is_ok_and(|shape| shape.has_map),
             _ => false,
         }
     }
@@ -110,8 +114,14 @@ impl<'a> Layouts<'a> {
 
     fn shape_at(&self, ty: Ty, depth: usize) -> R<Rc<Shape>> {
         if let Some(s) = self.known.borrow().get(&ty) {
-            return Ok(s.clone());
+            return s.clone();
         }
+        let shape = self.new_shape(ty, depth);
+        self.known.borrow_mut().insert(ty, shape.clone());
+        shape
+    }
+
+    fn new_shape(&self, ty: Ty, depth: usize) -> R<Rc<Shape>> {
         let Ty::Named(name, args) = ty else {
             return Err(format!("internal error: `{}` has no parts", ty.name()));
         };
@@ -147,17 +157,25 @@ impl<'a> Layouts<'a> {
                 at += words;
             }
             width = width.max(at);
+            if width > MAX_WORDS {
+                return Err(format!(
+                    "a value of type `{}` takes more than {} KiB; keep its parts in a `vec`",
+                    ty.name(),
+                    MAX_WORDS / 128
+                ));
+            }
             members.push(parts);
         }
+        let mut parts = members.iter().flatten();
+        let has_map = parts.any(|p: &Part| !p.in_cell && self.has_map(p.ty));
         owners.sort_unstable();
         owners.dedup();
-        let shape = Rc::new(Shape {
+        Ok(Rc::new(Shape {
             is_enum: def.is_enum,
             width,
             members,
             owners,
-        });
-        self.known.borrow_mut().insert(ty, shape.clone());
-        Ok(shape)
+            has_map,
+        }))
     }
 }

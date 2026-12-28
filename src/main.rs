@@ -288,17 +288,19 @@ fn cmd_run(args: &[String]) -> i32 {
     let sigs = check::signatures(&proj.items);
     let image = build::compile(os, &proj.items, &sigs, MAIN)
         .and_then(|c| c.link(project::file_names(&proj.files)));
-    let exe = testing::scratch_file("run");
     let written = image.and_then(|i| {
-        link::write_executable(&exe, &i, os)
-            .map_err(|e| format!("cannot write `{}`: {e}", exe.display()))
+        let scratch = testing::Scratch::new("run")?;
+        link::write_executable(&scratch.exe, &i, os)
+            .map_err(|e| format!("cannot write `{}`: {e}", scratch.exe.display()))?;
+        Ok(scratch)
     });
-    if let Err(e) = written {
-        return fail(&e);
-    }
+    let scratch = match written {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
+    let exe = scratch.exe.clone();
     let status = std::process::Command::new(&exe).args(rest).status();
-    // Best effort: it is in the folder for temporary files.
-    let _ = fs::remove_file(&exe);
+    drop(scratch);
     release_at_exit(proj);
     match status {
         Ok(s) => s.code().unwrap_or(2),

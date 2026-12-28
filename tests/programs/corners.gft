@@ -68,7 +68,7 @@ fn main() uses io {
 
     // The element is found again after its list moved.
     let mut v: vec<i64> = [1];
-    v[0] += fill(&mut v);
+    v[0] = v[0] + fill(&mut v);
     print("{} {}", v[0], len(v));
     v[0] = v[0] * 2 + fill(&mut v);
     print("{} {}", v[0], len(v));

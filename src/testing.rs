@@ -5,8 +5,9 @@
 //! with it.
 
 use std::fs;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ast::{type_params, Kind, Node};
 use crate::build;
@@ -116,29 +117,72 @@ pub fn run(mut project: Project, filter: &str) -> Result<Vec<Outcome>, TestError
     let image = build::compile(os, &project.items, &sigs, DRIVER)
         .and_then(|c| c.link(file_names(&project.files)))
         .map_err(failed)?;
-    let exe = scratch_file("test");
-    link::write_executable(&exe, &image, os)
+    let scratch = Scratch::new("test").map_err(failed)?;
+    let exe = &scratch.exe;
+    link::write_executable(exe, &image, os)
         .map_err(|e| TestError::Failed(format!("cannot write `{}`: {e}", exe.display())))?;
-    let outcomes = par_map(&names, |name| run_one(&exe, name));
-    // Best effort: it is in the folder for temporary files.
-    let _ = fs::remove_file(&exe);
+    let outcomes = par_map(&names, |name| run_one(exe, name));
     outcomes
         .into_iter()
         .collect::<Result<_, _>>()
         .map_err(failed)
 }
 
-/// A name for an executable that is run once and removed.
-pub fn scratch_file(what: &str) -> PathBuf {
-    let mut name = format!("graft-{what}-{}", std::process::id());
-    let ext = Os::host().exe_extension();
-    if !ext.is_empty() {
-        name = format!("{name}.{ext}");
-    }
-    std::env::temp_dir().join(name)
+/// An executable that is run once. It lies in a new folder of its own, which only this
+/// user can write to, so nobody can put another program in its place. The folder goes
+/// away with this value.
+pub struct Scratch {
+    folder: PathBuf,
+    pub exe: PathBuf,
 }
 
-fn run_one(exe: &std::path::Path, name: &str) -> Result<Outcome, String> {
+/// Folders that are tried before giving up: a name is only taken by chance or malice.
+const SCRATCH_TRIES: u32 = 100;
+
+/// Makes a folder that nobody else can write to. The temporary folder of Windows belongs
+/// to the user already.
+fn create_private(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(folder)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(folder)
+}
+
+impl Scratch {
+    pub fn new(what: &str) -> Result<Scratch, String> {
+        let base = std::env::temp_dir();
+        let failed = |e: io::Error| format!("cannot make a folder in `{}`: {e}", base.display());
+        for attempt in 0..SCRATCH_TRIES {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let name = format!("graft-{what}-{}-{now:x}-{attempt}", std::process::id());
+            let folder = base.join(name);
+            match create_private(&folder) {
+                Ok(()) => {
+                    let mut exe = folder.join("program");
+                    exe.set_extension(Os::host().exe_extension());
+                    return Ok(Scratch { folder, exe });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        Err(failed(io::ErrorKind::AlreadyExists.into()))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Best effort: it is in the folder for temporary files.
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn run_one(exe: &Path, name: &str) -> Result<Outcome, String> {
     let input = Input {
         args: vec![name.to_string()],
         ..Input::default()

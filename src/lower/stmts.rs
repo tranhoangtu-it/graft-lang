@@ -147,6 +147,7 @@ impl<'a> Lowerer<'a> {
             let width = self.layouts.width(spot.ty)?;
             let values = match spot.place {
                 Place::Words(words) => words,
+                Place::Memory { base, .. } if width == 0 => vec![base],
                 place => place.words(width.min(1)),
             };
             self.discard(values);
@@ -244,15 +245,11 @@ impl<'a> Lowerer<'a> {
         };
         let ty = self.ty(target)?;
         if !s.val.is_empty() {
-            let mut value = [self.lend(value, ty)?];
-            if value[0].has_call() {
-                self.hold(&mut value[0]);
-            }
-            let place = self.after(&mut value, |s| {
-                let spot = s.spot(target)?;
-                Ok(s.steady_place(spot.place))
-            })?;
-            let [value] = value;
+            // The place comes first, as in `x = x + value`. Nothing in the value changes
+            // what it is part of.
+            let spot = self.spot(target)?;
+            let place = self.steady_place(spot.place);
+            let value = self.lend(value, ty)?;
             let old = place.word(0);
             let new = if ty == Ty::String {
                 self.runtime("__add", vec![old, value])

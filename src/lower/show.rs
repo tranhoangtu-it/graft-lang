@@ -266,11 +266,11 @@ impl<'a> Lowerer<'a> {
                 lead = ", ".to_string();
             }
             let end = if shape.members.is_empty() {
-                lead.trim_end()
+                lead.trim_end().to_string() + "}"
             } else {
-                " }"
+                " }".to_string()
             };
-            self.show_text(out, end);
+            self.show_text(out, &end);
         } else {
             let tag = self.steady(place.word(0));
             for (i, (m, parts)) in def.members.iter().zip(&shape.members).enumerate() {

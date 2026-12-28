@@ -9,7 +9,11 @@
 //!   cannot call or trap, since the call used to evaluate it in every case, and
 //! - an argument that calls is the only effect left: the others cannot call or
 //!   trap, the call cannot change what they read, and the callee cannot trap, so
-//!   the call still happens once and in order.
+//!   the call still happens once and in order, and
+//! - of several arguments that can trap, the callee reads them in order and before it
+//!   can trap itself, so the program still stops at the same one.
+//!
+//! What traps in the place of a call is reported with the line of the call.
 
 use std::collections::HashMap;
 
@@ -25,14 +29,26 @@ struct Reads {
     count: usize,
     /// One of the reads sits where `&&` or `||` may skip it.
     conditional: bool,
+    /// How much of the body is evaluated before the last read.
+    at: usize,
 }
 
 pub(super) struct Candidate {
     params: Vec<String>,
     body: Node,
     reads: Vec<Reads>,
-    /// The body can divide by something that is not a non-zero constant.
-    traps: bool,
+    /// How much of the body is evaluated before it can trap, when it divides by
+    /// something that is not a non-zero constant.
+    traps_at: Option<usize>,
+}
+
+/// What `scan` finds out about a body.
+struct Scan<'a> {
+    names: &'a [String],
+    reads: Vec<Reads>,
+    /// Nodes evaluated so far.
+    size: usize,
+    traps_at: Option<usize>,
 }
 
 fn scalar(ty: &str) -> bool {
@@ -67,59 +83,64 @@ fn candidate(f: &Node) -> Option<Candidate> {
     }
     let body = &ret.kids[0];
     let names: Vec<String> = params.iter().map(|p| p.val.clone()).collect();
-    let mut reads = vec![Reads::default(); names.len()];
-    let mut size = 0;
-    if !scan(body, &names, false, &mut reads, &mut size) || size > MAX_BODY_NODES {
+    let mut scan = Scan {
+        reads: vec![Reads::default(); names.len()],
+        names: &names,
+        size: 0,
+        traps_at: None,
+    };
+    if !scan.expression(body, false) {
         return None;
     }
+    let Scan {
+        reads, traps_at, ..
+    } = scan;
     Some(Candidate {
-        traps: !is_trap_free(body),
+        traps_at,
         params: names,
         body: body.clone(),
         reads,
     })
 }
 
-/// Whether the expression is made of literals, parameters and operators only;
-/// counts the reads of each parameter and the nodes.
-fn scan(
-    n: &Node,
-    names: &[String],
-    skippable: bool,
-    reads: &mut [Reads],
-    size: &mut usize,
-) -> bool {
-    *size += 1;
-    if *size > MAX_BODY_NODES {
-        return false;
-    }
-    match n.kind {
-        Kind::Int | Kind::Bool | Kind::Char | Kind::Float => true,
-        Kind::Var => match names.iter().position(|p| *p == n.val) {
-            Some(i) => {
-                reads[i].count += 1;
-                reads[i].conditional |= skippable;
-                true
+impl Scan<'_> {
+    /// Whether the expression is made of literals, parameters and operators only, and
+    /// not too many. Looks at everything in the order of evaluation.
+    fn expression(&mut self, n: &Node, skippable: bool) -> bool {
+        let fine = match n.kind {
+            Kind::Int | Kind::Bool | Kind::Char | Kind::Float => true,
+            Kind::Var => match self.names.iter().position(|p| *p == n.val) {
+                Some(i) => {
+                    let read = &mut self.reads[i];
+                    read.count += 1;
+                    read.conditional |= skippable;
+                    read.at = self.size;
+                    true
+                }
+                None => false,
+            },
+            Kind::Unary => self.expression(&n.kids[0], skippable),
+            Kind::Binary => {
+                let short = matches!(n.val.as_str(), "&&" | "||");
+                self.expression(&n.kids[0], skippable)
+                    && self.expression(&n.kids[1], skippable || short)
             }
-            None => false,
-        },
-        Kind::Unary => scan(&n.kids[0], names, skippable, reads, size),
-        Kind::Binary => {
-            let short = matches!(n.val.as_str(), "&&" | "||");
-            scan(&n.kids[0], names, skippable, reads, size)
-                && scan(&n.kids[1], names, skippable || short, reads, size)
+            _ => false,
+        };
+        if can_trap(n) {
+            self.traps_at.get_or_insert(self.size);
         }
-        _ => false,
+        self.size += 1;
+        fine && self.size <= MAX_BODY_NODES
     }
 }
 
-/// No division by anything but a non-zero constant.
-fn is_trap_free(n: &Node) -> bool {
+/// Division by anything but a non-zero constant.
+fn can_trap(n: &Node) -> bool {
     let divides = matches!(n.val.as_str(), "/" | "%")
         && n.kind == Kind::Binary
         && n.ty.get() != Some(Ty::F64);
-    let safe = !divides || matches!(lit(&n.kids[1]), Some(Lit::Int(d)) if d != 0);
-    safe && n.kids.iter().all(is_trap_free)
+    divides && !matches!(lit(&n.kids[1]), Some(Lit::Int(d)) if d != 0)
 }
 
 /// Whether reading the expression again costs about nothing.
@@ -146,7 +167,7 @@ fn expand(n: &mut Node, candidates: &HashMap<String, Candidate>) -> bool {
             Some(Ty::Named(name, [])) => candidates.get(name),
             _ => None,
         };
-        if let Some(body) = callee.and_then(|c| c.instantiate(&n.kids)) {
+        if let Some(body) = callee.and_then(|c| c.instantiate(&n.kids, n.line.get())) {
             *n = body;
             changed = true;
         }
@@ -194,8 +215,8 @@ fn share_a_name(a: &Node, b: &Node) -> bool {
 
 impl Candidate {
     /// The body with `args` for the parameters, or `None` when that would change
-    /// what the program can observe.
-    fn instantiate(&self, args: &[Node]) -> Option<Node> {
+    /// what the program can observe. `line` is that of the call.
+    fn instantiate(&self, args: &[Node], line: u32) -> Option<Node> {
         if args.len() != self.params.len() || !args.iter().all(is_plain) {
             return None;
         }
@@ -209,7 +230,7 @@ impl Candidate {
                     .iter()
                     .enumerate()
                     .all(|(j, a)| j == i || is_simple(a) && !share_a_name(a, &args[i]));
-                if self.traps || !others_quiet {
+                if self.traps_at.is_some() || !others_quiet {
                     return None;
                 }
             }
@@ -225,15 +246,27 @@ impl Candidate {
                 return None;
             }
         }
-        Some(self.substitute(&self.body, args))
+        // Read once and unconditionally, those that can trap have one place in the order.
+        let mut before = None;
+        for (_, r) in args.iter().zip(&self.reads).filter(|(a, _)| !is_simple(a)) {
+            let in_order = before.is_none_or(|b| b < r.at);
+            if !in_order || self.traps_at.is_some_and(|t| t < r.at) {
+                return None;
+            }
+            before = Some(r.at);
+        }
+        Some(self.substitute(&self.body, args, line))
     }
 
-    fn substitute(&self, n: &Node, args: &[Node]) -> Node {
+    fn substitute(&self, n: &Node, args: &[Node], line: u32) -> Node {
         if n.kind == Kind::Var {
             if let Some(i) = self.params.iter().position(|p| *p == n.val) {
                 return args[i].clone();
             }
         }
-        n.with_kids(n.kids.iter().map(|k| self.substitute(k, args)).collect())
+        let kids = n.kids.iter().map(|k| self.substitute(k, args, line));
+        let made = n.with_kids(kids.collect());
+        made.line.set(line);
+        made
     }
 }

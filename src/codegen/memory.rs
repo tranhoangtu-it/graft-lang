@@ -1,9 +1,9 @@
 //! Addresses, loads and stores: elements of arrays and vecs with their bounds
-//! check, bytes of text, frame blocks, and text literals in read-only data.
+//! check, bytes of text, and frame blocks.
 
 use super::{ColdPath, Fault, Gen, Loc, Res};
 use crate::asm::{Alu, Cc, Mem, Opd, Reg};
-use crate::ir::{Cell, Expr, Local};
+use crate::ir::{Expr, Local};
 
 /// Blocks up to this many elements are filled with one store each, longer ones with a loop.
 const UNROLLED_FILL_MAX: usize = 8;
@@ -163,15 +163,20 @@ impl Gen<'_> {
         let first = object.plus(8);
         let size = 8 * stride as i32;
         match index {
-            Opd::Imm(v) => match v
-                .checked_mul(size)
-                .and_then(|by| first.disp.checked_add(by))
-                .filter(|_| v >= 0)
-            {
-                Some(disp) => Ok(Mem { disp, ..first }),
-                // Out of range for every object there can be: the check has left.
-                None => Ok(first),
-            },
+            Opd::Imm(v) => {
+                let from_first = i64::from(v) * i64::from(size);
+                // The words of the element have to be in reach as well.
+                let end = i64::from(first.disp) + from_first + i64::from(size);
+                if v >= 0 && i32::try_from(end).is_ok() {
+                    let disp = first.disp + from_first as i32;
+                    return Ok(Mem { disp, ..first });
+                }
+                self.a.mov_imm(scratch, from_first);
+                Ok(Mem {
+                    index: Some((scratch, 1)),
+                    ..first
+                })
+            }
             Opd::Reg(r) if stride == 1 => Ok(Mem {
                 index: Some((r, 8)),
                 ..first
@@ -192,16 +197,20 @@ impl Gen<'_> {
         let (object, index) = self.object_and_index(base, index, Reg::Rax)?;
         self.check_bounds(object, index, line);
         let first = object.plus(8);
+        let far = |r: Reg| Mem {
+            index: Some((r, 1)),
+            ..first
+        };
         let at = match index {
-            Opd::Imm(v) if v >= 0 => first
-                .disp
-                .checked_add(v)
-                .map_or(first, |disp| Mem { disp, ..first }),
-            Opd::Reg(r) => Mem {
-                index: Some((r, 1)),
-                ..first
+            Opd::Imm(v) => match first.disp.checked_add(v).filter(|_| v >= 0) {
+                Some(disp) => Mem { disp, ..first },
+                None => {
+                    self.a.mov_imm(Reg::Rax, i64::from(v));
+                    far(Reg::Rax)
+                }
             },
-            _ => first,
+            Opd::Reg(r) => far(r),
+            Opd::Mem(_) => unreachable!("an index in memory was loaded"),
         };
         self.a.load_byte_mem(Reg::Rax, at);
         Ok(())
@@ -292,67 +301,4 @@ impl Gen<'_> {
         self.a.jcc(Cc::Ne, top);
         Ok(())
     }
-
-    /// Offset in this function's data of the text object for `text`, emitted on
-    /// first use.
-    pub(super) fn text_object(&mut self, text: &str) -> usize {
-        if let Some(&at) = self.texts.get(text) {
-            return at;
-        }
-        // The word before it is the room a `string` has: none, so it is never
-        // written to.
-        self.data.extend_from_slice(&[0; 8]);
-        let at = self.data.len();
-        push_text(&mut self.data, text);
-        self.texts.insert(text.to_string(), at);
-        at
-    }
-
-    /// Offset in this function's data of what a cell is the address of, emitted
-    /// on first use.
-    pub(super) fn object(&mut self, cell: &Cell) -> usize {
-        if let Some(&at) = self.objects.get(cell) {
-            return at;
-        }
-        let at = match cell {
-            Cell::Text(t) => return self.text_object(t),
-            Cell::List(len, cells) => {
-                // Like a text it has no room, so nobody writes to it or frees it.
-                let head = [Cell::Word(0), Cell::Word(*len)];
-                self.words(&[&head, cells.as_slice()]) + 8
-            }
-            Cell::Words(cells) => self.words(&[cells]),
-            Cell::Word(v) => self.words(&[&[Cell::Word(*v)]]),
-        };
-        self.objects.insert(cell.clone(), at);
-        at
-    }
-
-    /// Emits words one after the other, after what they point to.
-    fn words(&mut self, parts: &[&[Cell]]) -> usize {
-        let words: Vec<Result<i64, usize>> = parts
-            .iter()
-            .flat_map(|p| p.iter())
-            .map(|c| match c {
-                Cell::Word(v) => Ok(*v),
-                other => Err(self.object(other)),
-            })
-            .collect();
-        let at = self.data.len();
-        for word in words {
-            if let Err(target) = word {
-                self.pointers.push((self.data.len(), target));
-            }
-            self.data
-                .extend_from_slice(&word.unwrap_or(0).to_le_bytes());
-        }
-        at
-    }
-}
-
-/// Appends a text object: the length, the bytes, zeros up to a multiple of 8.
-pub(crate) fn push_text(data: &mut Vec<u8>, text: &str) {
-    data.extend_from_slice(&(text.len() as u64).to_le_bytes());
-    data.extend_from_slice(text.as_bytes());
-    data.resize(data.len().next_multiple_of(8), 0);
 }

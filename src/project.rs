@@ -76,6 +76,27 @@ pub fn module_of_path(path: &str) -> Result<String, String> {
     }
 }
 
+/// Refuses a link to a file elsewhere: whoever made the project could have it read, shown
+/// in messages and written to. `from_root` is the way from the root to its folder.
+fn stays_inside(link: &Path, from_root: &str) -> Result<(), String> {
+    let steps = from_root.matches('/').count();
+    let root = link.ancestors().nth(steps + 1).unwrap_or(Path::new(""));
+    let root = if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    };
+    let real =
+        |p: &Path| fs::canonicalize(p).map_err(|e| format!("cannot read `{}`: {e}", p.display()));
+    if real(link)?.starts_with(real(root)?) {
+        return Ok(());
+    }
+    Err(format!(
+        "`{}` is a link to a file outside of the project",
+        link.display()
+    ))
+}
+
 /// Adds the source files in `folder` and below it, each with its path from the root.
 fn collect_folder(
     folder: &Path,
@@ -95,6 +116,9 @@ fn collect_folder(
                 folders.push((path, format!("{from_root}{name}/")));
             }
         } else if path.extension().is_some_and(|x| x == "gft") {
+            if entry.file_type().map_err(failed)?.is_symlink() {
+                stays_inside(&path, from_root)?;
+            }
             files.push((path, format!("{from_root}{name}")));
         }
     }

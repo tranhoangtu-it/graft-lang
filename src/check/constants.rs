@@ -1,5 +1,8 @@
 //! The values of constants, worked out when the program is compiled.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
 use crate::ast::{int_value, Kind, Node};
 use crate::defs::{module_of, Signatures};
 use crate::types::Ty;
@@ -18,29 +21,81 @@ pub(crate) enum Value {
 }
 
 /// How far constants may refer to other constants.
-const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = 256;
+
+/// The parts all values together may have that are worked out for one constant: numbers,
+/// fields, elements, and every eight bytes of a string.
+const MAX_WORK: usize = 1 << 20;
 
 type Found<'n> = Result<Value, (&'n Node, String)>;
 
 /// The value of the expression `n` of a constant of type `want` in `module`, or
 /// the node that has none and why.
 pub(crate) fn evaluate<'n>(sigs: &Signatures, module: &str, n: &'n Node, want: Ty) -> Found<'n> {
+    let shared = Shared::default();
     Evaluator {
         sigs,
         module,
-        depth: 0,
+        shared: &shared,
     }
     .value(n, Some(want))
+}
+
+#[derive(Default)]
+struct Shared {
+    /// The constants worked out so far, by full name.
+    known: RefCell<HashMap<String, Value>>,
+    /// Those being worked out, the outermost first.
+    open: RefCell<Vec<String>>,
+    work: Cell<usize>,
 }
 
 struct Evaluator<'s> {
     sigs: &'s Signatures,
     module: &'s str,
-    depth: usize,
+    shared: &'s Shared,
+}
+
+/// How many parts a value has, those of its parts not counted.
+fn parts_of(v: &Value) -> usize {
+    1 + match v {
+        Value::Text(s) => s.len() / 8,
+        Value::Group(parts) | Value::Variant(_, parts) => parts.len(),
+        _ => 0,
+    }
+}
+
+/// How many parts a value has in all.
+fn size_of(v: &Value) -> usize {
+    match v {
+        Value::Group(parts) | Value::Variant(_, parts) => {
+            1 + parts.iter().map(size_of).sum::<usize>()
+        }
+        _ => parts_of(v),
+    }
 }
 
 impl Evaluator<'_> {
     fn value<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let found = self.value_of(n, want)?;
+        self.count(n, parts_of(&found))?;
+        Ok(found)
+    }
+
+    /// Notes work, and refuses more than there may be.
+    fn count<'n>(&self, n: &'n Node, parts: usize) -> Result<(), (&'n Node, String)> {
+        let work = self.shared.work.get().saturating_add(parts);
+        self.shared.work.set(work);
+        if work > MAX_WORK {
+            return Err((
+                n,
+                "this constant is too large; build it in a function".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn value_of<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
         let refuse = |why: &str| Err((n, why.to_string()));
         match n.kind {
             Kind::Int => {
@@ -72,6 +127,7 @@ impl Evaluator<'_> {
                 let elem = want.and_then(Ty::element);
                 let one = self.value(&n.kids[0], elem)?;
                 let count = int_value(&n.kids[1].val).unwrap_or(0).max(0) as usize;
+                self.count(n, size_of(&one).saturating_mul(count))?;
                 Ok(Value::Group(vec![one; count]))
             }
             Kind::Var => self.name(n),
@@ -115,17 +171,29 @@ impl Evaluator<'_> {
         let Some((full, c)) = self.sigs.find_constant(&n.val, self.module) else {
             return Err((n, format!("`{}` is not a constant", n.val)));
         };
-        if self.depth == MAX_DEPTH {
+        let shared = self.shared;
+        if let Some(v) = shared.known.borrow().get(&full) {
+            self.count(n, size_of(v))?;
+            return Ok(v.clone());
+        }
+        if shared.open.borrow().contains(&full) {
             return Err((n, format!("`{}` depends on itself", n.val)));
         }
+        if shared.open.borrow().len() == MAX_DEPTH {
+            let why = "this refers to a constant through too many others";
+            return Err((n, why.to_string()));
+        }
+        shared.open.borrow_mut().push(full.clone());
         let inner = Evaluator {
             sigs: self.sigs,
             module: module_of(&full),
-            depth: self.depth + 1,
+            shared,
         };
-        inner
-            .value(&c.value, Some(c.ty))
-            .map_err(|(_, why)| (n, why))
+        let found = inner.value(&c.value, Some(c.ty));
+        shared.open.borrow_mut().pop();
+        let found = found.map_err(|(_, why)| (n, why))?;
+        shared.known.borrow_mut().insert(full, found.clone());
+        Ok(found)
     }
 
     fn variant<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
@@ -173,8 +241,8 @@ impl Evaluator<'_> {
         let mut right = self.value(&n.kids[1], hint)?;
         // A whole number next to one with a point is meant as one, too.
         match (&left, &right) {
-            (Value::Float(_), Value::Int(v)) => right = Value::Float(*v as f64),
-            (Value::Int(v), Value::Float(_)) => left = Value::Float(*v as f64),
+            (Value::Float(_), Value::Int(_)) => right = self.value(&n.kids[1], Some(Ty::F64))?,
+            (Value::Int(_), Value::Float(_)) => left = self.value(&n.kids[0], Some(Ty::F64))?,
             _ => {}
         }
         let found = match (&left, &right) {

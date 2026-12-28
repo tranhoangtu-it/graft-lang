@@ -22,6 +22,8 @@ pub(super) struct Var<'a> {
     pub(super) place: Place,
     /// The words that can own something. None for a borrow.
     pub(super) owners: Vec<usize>,
+    /// A parameter that is a borrow: what it stands for belongs to the caller.
+    pub(super) is_lent: bool,
     /// The rest of a list a loop takes apart: the words are the list and the first
     /// position that is still in it.
     pub(super) is_rest: bool,
@@ -35,6 +37,7 @@ impl<'a> Var<'a> {
             ty,
             place,
             owners: Vec::new(),
+            is_lent: false,
             is_rest: false,
         }
     }

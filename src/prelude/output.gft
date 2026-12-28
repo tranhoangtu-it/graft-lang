@@ -85,6 +85,11 @@ fn __print_text(t: i64) {
 
 // ---- how a program ends -----------------------------------------------------
 
+// The program has no stack left. This runs on what was kept for it.
+fn __stack_full() {
+    __fatal("error: the stack is full: calls inside of calls go too deep\n");
+}
+
 // What runs after `main`.
 fn __end() {
     __flush(1);

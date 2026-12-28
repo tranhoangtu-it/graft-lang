@@ -9,13 +9,17 @@ use crate::ast::Node;
 use crate::codegen::FnCode;
 use crate::defs::{written_type, Signatures};
 use crate::instance::{Glue, Instance};
-use crate::link::Os;
+use crate::link::{Os, BEGIN, END, FAULT};
 use crate::lower::{compile_instance, FindItem};
 use crate::par::par_map;
 use crate::types::Ty;
 
-/// What runs after the program.
-const END: Instance = Instance::Fn("__end", &[]);
+/// What runs before and after the program, and when the system stops it.
+const ALWAYS: [Instance; 3] = [
+    Instance::Fn(BEGIN, &[]),
+    Instance::Fn(FAULT, &[]),
+    Instance::Fn(END, &[]),
+];
 
 /// Instances of one program that were compiled before, for one system.
 pub type Compiled = HashMap<Instance, Arc<FnCode>>;
@@ -64,7 +68,7 @@ pub fn close(
     let mut found = Vec::new();
     let mut wave: Vec<Instance> = roots
         .into_iter()
-        .chain([END])
+        .chain(ALWAYS)
         .filter(|i| seen.insert(*i))
         .collect();
     while !wave.is_empty() {
@@ -86,6 +90,7 @@ pub fn close(
 fn too_large(instance: Instance) -> String {
     let (what, name) = match instance {
         Instance::Fn(name, _) => ("function", name),
+        Instance::Table(name, _) => ("constant", name),
         Instance::Glue(_, ty) => {
             let mut name = "vec";
             ty.any(&mut |t| match t {

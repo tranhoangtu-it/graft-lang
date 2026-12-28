@@ -9,6 +9,8 @@
 //  18 FindClose         19 GetEnvironmentVariableW
 //  20 GetSystemTimeAsFileTime
 //  21 QueryPerformanceCounter                 22 QueryPerformanceFrequency
+//  23 SetThreadStackGuarantee                 24 AddVectoredExceptionHandler
+//  25 GetFullPathNameW
 // Many of them answer with 32 bits and leave the upper half undefined.
 fn __is_true(answer: i64) -> bool {
     answer & 0xFFFFFFFF != 0
@@ -20,6 +22,19 @@ fn __last_error() -> i64 {
 
 fn __exit(code: i64) {
     __system(0, code, 0, 0, 0, 0, 0, 0);
+}
+
+// What runs before `main`: asks the system to call `handler` when something goes wrong,
+// and to keep enough of the stack for that.
+fn __begin(handler: i64) {
+    let kept = __heap() + 248;
+    __poke(kept, 65536);
+    __system(23, kept, 0, 0, 0, 0, 0, 0);
+    __system(24, 1, handler, 0, 0, 0, 0, 0);
+}
+
+fn __fault() {
+    __stack_full();
 }
 
 // Stream 0 is the input, 1 the output, 2 the errors.

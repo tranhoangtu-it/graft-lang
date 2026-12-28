@@ -107,6 +107,16 @@ pub(crate) fn compile_instance(
             code.file = usize::MAX as u32;
             Ok(code)
         }
+        Instance::Table(name, word) => {
+            let own = sigs.constant(name).is_some();
+            let sigs = if own {
+                sigs
+            } else {
+                &prelude::library(os)?.sigs
+            };
+            let cells = Lowerer::new(sigs, sigs, Ty::Unit).constant_cells(name)?;
+            Ok(codegen::gen_table(symbol, &cells[word]))
+        }
     }
 }
 
@@ -257,7 +267,10 @@ impl<'a> Lowerer<'a> {
             } else {
                 Place::Words(vec![Expr::Get(l)])
             };
-            self.vars.push(Var::plain(name, *inner, place));
+            self.vars.push(Var {
+                is_lent: true,
+                ..Var::plain(name, *inner, place)
+            });
             return Ok(());
         }
         let words = self.word_locals(self.layouts.width(ty)?);
@@ -269,6 +282,7 @@ impl<'a> Lowerer<'a> {
         let owners = self.layouts.owners(ty)?;
         self.vars.push(Var {
             owners,
+            is_lent: matches!(ty, Ty::Slice(..)),
             ..Var::plain(name, ty, Place::Words(values))
         });
         Ok(())

@@ -64,7 +64,12 @@ impl Place {
 fn is_steady(e: &Expr) -> bool {
     matches!(
         e,
-        Expr::Const(_) | Expr::Get(_) | Expr::Addr(..) | Expr::Text(_) | Expr::Data(_)
+        Expr::Const(_)
+            | Expr::Get(_)
+            | Expr::Addr(..)
+            | Expr::Text(_)
+            | Expr::Data(_)
+            | Expr::Table(_)
     )
 }
 
@@ -124,6 +129,7 @@ impl Lowerer<'_> {
             | Expr::FnAddr(_)
             | Expr::Text(_)
             | Expr::Data(_)
+            | Expr::Table(_)
             | Expr::Site => false,
             Expr::Get(l) => locals
                 .get_or_insert_with(|| {
@@ -204,6 +210,10 @@ impl Lowerer<'_> {
         let width = self.layouts.width(ty)?;
         Ok(match place {
             Place::Words(words) => words,
+            Place::Memory { base, .. } if width == 0 => {
+                self.reach(base);
+                Vec::new()
+            }
             place if width > 1 => self.steady_place(place).words(width),
             place => place.words(width),
         })
@@ -236,6 +246,7 @@ impl Lowerer<'_> {
                     self.set(l, v);
                 }
             }
+            Place::Memory { base, .. } if values.is_empty() => self.reach(base),
             Place::Memory { base, offset } => {
                 let base = if values.len() > 1 {
                     self.hold_calls(&mut values);
@@ -253,6 +264,12 @@ impl Lowerer<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Works out where a value without words is, although there is nothing to read or
+    /// write: an index may be out of range, and a key may be new to its map.
+    fn reach(&mut self, address: Expr) {
+        self.discard(vec![address]);
     }
 
     /// Evaluates now what stores between the values could affect.
@@ -277,7 +294,12 @@ impl Lowerer<'_> {
     /// value itself when it is one word, else its address.
     pub(super) fn borrowed(&mut self, place: Place, ty: Ty) -> R<Expr> {
         match (place, self.layouts.width(ty)?) {
-            (_, 0) => Ok(Expr::Const(0)),
+            (place, 0) => {
+                if let Place::Memory { base, .. } = place {
+                    self.reach(base);
+                }
+                Ok(Expr::Const(0))
+            }
             (place, 1) => Ok(place.word(0)),
             (Place::Words(words), _) => self.boxed(words)?.address(),
             (place, _) => place.address(),

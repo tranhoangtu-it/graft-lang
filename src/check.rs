@@ -21,6 +21,7 @@ mod types;
 use crate::ast::{members, type_params, Kind, Node, Span};
 use crate::defs;
 use crate::diag::{line_col, Diagnostic, Fix, Pos};
+use crate::layout::Layouts;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{Project, SourceFile};
@@ -386,6 +387,9 @@ impl<'s> Checker<'s> {
         }
         self.close_notes(self.diags.len() == before, &mut cx);
         self.check_frame_size(f);
+        if self.diags.len() == before {
+            self.check_value_sizes(f);
+        }
         // The function has its types noted now; see `ensure_typed`.
         f.ty.set(cx.ret);
     }
@@ -398,6 +402,26 @@ impl<'s> Checker<'s> {
                 f.val
             );
             self.emit("E0409", msg, f.span, f.val.clone(), None);
+        }
+    }
+
+    /// Reports the first value of a type that is too large. What depends on a type
+    /// parameter is known when the program is built.
+    fn check_value_sizes(&mut self, f: &Node) {
+        fn first<'n>(n: &'n Node, layouts: &Layouts<'_>) -> Option<(&'n Node, String)> {
+            let is_plain =
+                |t: &Ty| matches!(t, Ty::Named(..)) && !t.any(&mut |t| matches!(t, Ty::Param(_)));
+            // A type as it is written may still name a parameter as if it were declared.
+            let noted = n.ty.get().filter(|_| n.kind != Kind::Type);
+            if let Some(ty) = noted.map(Ty::target).filter(is_plain) {
+                if let Err(why) = layouts.width(ty) {
+                    return Some((n, why));
+                }
+            }
+            n.kids.iter().find_map(|k| first(k, layouts))
+        }
+        if let Some((n, why)) = first(f, &Layouts::new(self.sigs)) {
+            self.emit("E0409", why, n.span, f.val.clone(), None);
         }
     }
 

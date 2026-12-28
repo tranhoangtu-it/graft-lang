@@ -64,6 +64,7 @@ pub fn parse(src: &str) -> Result<Json, String> {
     let mut p = P {
         c: src.chars().collect(),
         i: 0,
+        depth: 0,
     };
     let v = p.value()?;
     p.ws();
@@ -73,9 +74,13 @@ pub fn parse(src: &str) -> Result<Json, String> {
     Ok(v)
 }
 
+/// Lists and objects inside of each other. Requests and patches need a handful.
+const MAX_DEPTH: usize = 128;
+
 struct P {
     c: Vec<char>,
     i: usize,
+    depth: usize,
 }
 
 impl P {
@@ -93,8 +98,8 @@ impl P {
         self.ws();
         match self.peek() {
             None => Err("unexpected end of JSON".to_string()),
-            Some('{') => self.object(),
-            Some('[') => self.array(),
+            Some('{') => self.nested(Self::object),
+            Some('[') => self.nested(Self::array),
             Some('"') => Ok(Json::Str(self.string()?)),
             Some('t') => self.lit("true", Json::Bool(true)),
             Some('f') => self.lit("false", Json::Bool(false)),
@@ -102,6 +107,19 @@ impl P {
             Some(ch) if ch == '-' || ch.is_ascii_digit() => self.number(),
             Some(ch) => Err(format!("unexpected `{ch}` in JSON at {}", self.i)),
         }
+    }
+
+    fn nested(&mut self, read: fn(&mut P) -> Result<Json, String>) -> Result<Json, String> {
+        if self.depth == MAX_DEPTH {
+            return Err(format!(
+                "JSON nested more than {MAX_DEPTH} deep at {}",
+                self.i
+            ));
+        }
+        self.depth += 1;
+        let read = read(self);
+        self.depth -= 1;
+        read
     }
 
     fn lit(&mut self, word: &str, v: Json) -> Result<Json, String> {

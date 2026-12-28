@@ -66,7 +66,7 @@ fn the_elf_header_names_a_static_x86_64_executable() {
     assert_eq!(&image[..4], b"\x7fELF");
     assert_eq!(image[4], 2, "64-bit");
     assert_eq!(image[5], 1, "little endian");
-    assert_eq!(u16_at(&image, 16), 2, "ET_EXEC: no relocation needed");
+    assert_eq!(u16_at(&image, 16), 3, "ET_DYN: it can lie anywhere");
     assert_eq!(u16_at(&image, 18), 0x3E, "x86-64");
     assert_eq!(u16_at(&image, 56), 4, "three loads and the stack note");
     let entry = u64_at(&image, 24);
@@ -80,6 +80,28 @@ fn the_elf_header_names_a_static_x86_64_executable() {
         &image[entry_offset..entry_offset + 3],
         &[0x48, 0x89, 0xE1],
         "execution starts at the runtime entry stub"
+    );
+}
+
+#[test]
+fn addresses_in_the_data_are_right_wherever_the_image_lies() {
+    let src = "const NAMES: vec<string> = [\"one\", \"two\", \"three\"];\n\
+        fn main() uses io {\n    print(NAMES);\n    print(NAMES[2]);\n}\n";
+    let image = elf(src);
+    let data = &segments(&image)[1];
+    assert_eq!(data.flags, 6, "written to once, before `main`");
+    if skip_without_linux() {
+        return;
+    }
+    let want = "[\"one\", \"two\", \"three\"]\nthree\n".to_string();
+    assert_eq!(run_linux(src), (want, 0));
+    // The first line of the map of its memory tells where the image is.
+    let place = "fn main() uses io {\n\
+        print(lines(read_file(\"/proc/self/maps\").unwrap())[0]);\n}\n";
+    let places: Vec<String> = (0..4).map(|_| run_linux(place).0).collect();
+    assert!(
+        places.iter().any(|p| *p != places[0]),
+        "always at {places:?}"
     );
 }
 
@@ -230,18 +252,18 @@ fn a_stack_between_the_linux_default_and_the_windows_reserve_is_available() {
     if skip_without_linux() {
         return;
     }
-    // 27 frames of 512 KiB: 13.5 MiB, more than the usual 8 MiB limit but within
-    // the 16 MiB a Windows build reserves, which the entry stub raises it to.
+    // 101 frames of 512 KiB: 50.5 MiB, more than the usual 8 MiB limit but within
+    // the 64 MiB a Windows build reserves, which the entry stub raises it to.
     let lets: String = (0..16)
         .map(|i| format!("    let mut b{i} = [{i}; 4096];\n"))
         .collect();
     let src = format!(
         "fn heavy(depth: i64) -> i64 {{\n{lets}    b15[4095] = depth;\n    if depth > 0 {{ return heavy(depth - 1) + b0[0] + b15[4095]; }}\n    return b7[100] + b15[4095];\n}}\n\
-         fn main() uses io {{\n    print(heavy(26));\n}}\n"
+         fn main() uses io {{\n    print(heavy(100));\n}}\n"
     );
     let (out, code) = run_linux(&src);
     assert_eq!(code, 0, "exit code (139 means the stack ran out)");
-    assert_eq!(out, format!("{}\n", 7 + (1..=26).sum::<i64>()));
+    assert_eq!(out, format!("{}\n", 7 + (1..=100).sum::<i64>()));
 }
 
 /// A random program the checker accepts and the interpreter finishes: its

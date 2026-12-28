@@ -16,18 +16,18 @@
 //! of materialising a 0/1 first, and what happens on a runtime error is moved out
 //! of the way, behind the function.
 
-use std::collections::HashMap;
-
-use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Shift, Sse};
+use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Rt, Shift, Sse, Target};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Func, Local, Stmt, Un};
 
+mod data;
 mod divide;
 mod memory;
 mod plan;
 mod tail;
 
-pub(crate) use memory::push_text;
+pub(crate) use data::push_text;
+use data::Data;
 use plan::{plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
@@ -46,6 +46,8 @@ pub struct FnCode {
     /// the line it starts on and the distance to the name of its file, both
     /// written by the linker, and its own name as a text.
     pub site: Option<usize>,
+    /// For a table, which has no code: where in `data` the address points.
+    pub table: Option<usize>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -97,12 +99,7 @@ struct Gen<'a> {
     /// Where `Break` and `Continue` go, innermost loop last.
     loops: Vec<(Label, Label)>,
     cold: Vec<ColdPath>,
-    data: Vec<u8>,
-    pointers: Vec<(usize, usize)>,
-    /// Offset in `data` of each text object already emitted.
-    texts: HashMap<String, usize>,
-    /// The same for lists and other words.
-    objects: HashMap<Cell, usize>,
+    data: Data,
     needs: Vec<Instance>,
     site: Option<usize>,
 }
@@ -112,19 +109,24 @@ type Res = Result<(), String>;
 /// The most words the variables of one function may take: 8 MiB, half of the stack.
 const MAX_FRAME_SLOTS: usize = 1 << 20;
 
+/// Moves the stack pointer down. Windows commits the stack one guard page at a time, so
+/// every page of a large piece is touched in order. The pointer moves along: older
+/// Linux kernels do not let a program touch the stack far below it.
+fn take_stack(a: &mut Asm, bytes: usize) {
+    for _ in 0..bytes / PAGE {
+        a.sub_rsp(PAGE as i32);
+        a.probe_rsp(0);
+    }
+    if bytes % PAGE > 0 {
+        a.sub_rsp((bytes % PAGE) as i32);
+    }
+}
+
 /// Emits the entry of the function and says where each local lives.
 fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
     let frame_slots = saved.len() + plan.memory_slots;
-    let frame_bytes = 8 * frame_slots;
     a.prologue();
-    // Windows commits stack one guard page at a time: touch every page of a big
-    // frame in order before using it.
-    for page in 1..=frame_bytes / PAGE {
-        a.probe_rsp(-((page * PAGE) as i32));
-    }
-    if frame_slots > 0 {
-        a.sub_rsp(frame_bytes as i32);
-    }
+    take_stack(a, 8 * frame_slots);
     for (i, r) in saved.iter().enumerate() {
         a.store(slot_disp(i), *r);
     }
@@ -175,10 +177,10 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
     let plan = plan(f);
     if plan.memory_slots > MAX_FRAME_SLOTS {
         return Err(format!(
-            "the variables of function `{}` take {} MiB of stack; the limit is {} MiB. A `vec` keeps its elements elsewhere",
+            "the variables of function `{}` take {} KiB of stack; the limit is {} KiB. A `vec` keeps its elements elsewhere",
             f.symbol,
-            plan.memory_slots >> 17,
-            MAX_FRAME_SLOTS >> 17
+            plan.memory_slots.div_ceil(128),
+            MAX_FRAME_SLOTS / 128
         ));
     }
     let saved: Vec<Reg> = VAR_REGS
@@ -199,10 +201,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         epilogue,
         loops: Vec::new(),
         cold: Vec::new(),
-        data: Vec::new(),
-        pointers: Vec::new(),
-        texts: HashMap::new(),
-        objects: HashMap::new(),
+        data: Data::default(),
         needs: f.needs.clone(),
         site: None,
     };
@@ -218,13 +217,32 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         name: f.symbol.clone(),
         code,
         relocs,
-        data: g.data,
-        pointers: g.pointers,
+        data: g.data.bytes,
+        pointers: g.data.pointers,
         needs: g.needs,
         site: g.site,
+        table: None,
         file: 0,
         line: 0,
     })
+}
+
+/// The data of a table that several functions use.
+pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
+    let mut data = Data::default();
+    let at = data.object(cell);
+    FnCode {
+        name: symbol,
+        code: Vec::new(),
+        relocs: Vec::new(),
+        data: data.bytes,
+        pointers: data.pointers,
+        needs: Vec::new(),
+        site: None,
+        table: Some(at),
+        file: u32::MAX,
+        line: 0,
+    }
 }
 
 /// The condition that makes an integer comparison true; `None` for other operators.
@@ -331,9 +349,10 @@ impl Gen<'_> {
     /// this is, added on first use.
     fn site(&mut self) -> usize {
         *self.site.get_or_insert_with(|| {
-            let at = self.data.len();
-            self.data.extend_from_slice(&[0; 16]);
-            push_text(&mut self.data, &self.func.title);
+            let data = &mut self.data.bytes;
+            let at = data.len();
+            data.extend_from_slice(&[0; 16]);
+            push_text(data, &self.func.title);
             at
         })
     }
@@ -618,7 +637,7 @@ impl Gen<'_> {
                 None => return Err(format!("internal error: value of block {l}")),
             },
             Expr::Text(text) => {
-                let at = self.text_object(text);
+                let at = self.data.text_object(text);
                 self.a.lea_data(Reg::Rax, at);
             }
             Expr::Site => {
@@ -626,8 +645,11 @@ impl Gen<'_> {
                 self.a.lea_data(Reg::Rax, at);
             }
             Expr::Data(cell) => {
-                let at = self.object(cell);
+                let at = self.data.object(cell);
                 self.a.lea_data(Reg::Rax, at);
+            }
+            Expr::Table(symbol) => {
+                self.a.lea_target(Reg::Rax, Target::Table(symbol.clone()));
             }
             Expr::FnAddr(symbol) => self.a.lea_func(Reg::Rax, symbol),
             Expr::Addr(..) | Expr::Elem { .. } => {
@@ -732,11 +754,16 @@ impl Gen<'_> {
     /// Runtime routines and functions of more than four parameters take their
     /// arguments on the stack, everything else in registers.
     fn call(&mut self, callee: &Callee, args: &[Expr]) -> Res {
+        if matches!(callee, Callee::Rt(Rt::Heap)) {
+            // Not worth a call: the linker knows the address.
+            self.a.lea_bss(Reg::Rax, 0);
+            return Ok(());
+        }
         if register_args(args.len()) && !matches!(callee, Callee::Rt(_)) {
             self.register_arguments(args)?;
             return self.call_target(callee);
         }
-        let bytes = (8 * args.len()) as i32;
+        let bytes = 8 * args.len();
         match args {
             [] => {}
             [arg] => {
@@ -744,7 +771,7 @@ impl Gen<'_> {
                 self.a.push_rax();
             }
             _ => {
-                self.a.sub_rsp(bytes);
+                take_stack(&mut self.a, bytes);
                 for (i, arg) in args.iter().enumerate() {
                     let disp = (8 * i) as i32;
                     match self.operand(arg) {
@@ -760,7 +787,7 @@ impl Gen<'_> {
         }
         self.call_target(callee)?;
         if bytes > 0 {
-            self.a.add_rsp(bytes);
+            self.a.add_rsp(bytes as i32);
         }
         Ok(())
     }

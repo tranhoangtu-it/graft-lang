@@ -29,6 +29,9 @@ pub enum Instance {
     /// A function by its full name, with its type arguments.
     Fn(&'static str, &'static [Ty]),
     Glue(Glue, Ty),
+    /// The read-only data that a word of a constant is the address of: a large list that
+    /// several functions use.
+    Table(&'static str, usize),
 }
 
 impl Instance {
@@ -37,6 +40,7 @@ impl Instance {
         match self {
             Instance::Fn(_, args) => args.iter().any(|a| a.is_larger_than(limit)),
             Instance::Glue(_, ty) => ty.is_larger_than(limit),
+            Instance::Table(..) => false,
         }
     }
 
@@ -62,6 +66,7 @@ impl Instance {
                 };
                 format!("{what} {}", ty.name())
             }
+            Instance::Table(name, word) => format!("table {word} of {name}"),
         }
     }
 
@@ -73,12 +78,13 @@ impl Instance {
                 &mut |t| matches!(t, Ty::Named(n, _) if !matches!(n, "map" | "option" | "result")),
             )
         };
+        let library = |name: &str| {
+            name.starts_with(crate::defs::RESERVED_PREFIX)
+                || name.split("::").next() == Some(crate::defs::LIBRARY)
+        };
         match self {
-            Instance::Fn(name, args) => {
-                let library = name.starts_with(crate::defs::RESERVED_PREFIX)
-                    || name.split("::").next() == Some(crate::defs::LIBRARY);
-                library && !args.iter().any(|a| own(*a))
-            }
+            Instance::Fn(name, args) => library(name) && !args.iter().any(|a| own(*a)),
+            Instance::Table(name, _) => library(name),
             Instance::Glue(Glue::Start(_), _) => false,
             Instance::Glue(_, ty) => !own(ty),
         }

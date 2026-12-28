@@ -21,6 +21,13 @@ pub enum Target {
     Data(usize),
     /// Offset into the writable, zero-filled data every program has.
     Bss(usize),
+    /// What a table is the address of, by its symbol.
+    Table(String),
+    /// The start of the image in memory.
+    Image,
+    /// The words that say where the image holds addresses, on targets that write
+    /// them when the program starts.
+    Addresses,
 }
 
 /// A 32-bit field at `at` that the linker fills in (rel32 or RIP-relative disp32).
@@ -405,11 +412,16 @@ impl Asm {
 
     /// lea dst, [rip+bss+offset]
     pub fn lea_bss(&mut self, dst: Reg, offset: usize) {
+        self.lea_target(dst, Target::Bss(offset));
+    }
+
+    /// lea dst, [rip+disp32] to something the linker knows the place of
+    pub fn lea_target(&mut self, dst: Reg, target: Target) {
         self.rex_w(dst as u8, 0);
         self.raw(&[0x8D, 0x05 | ((dst as u8 & 7) << 3)]);
         self.relocs.push(Reloc {
             at: self.code.len(),
-            target: Target::Bss(offset),
+            target,
         });
         self.imm32(0);
     }

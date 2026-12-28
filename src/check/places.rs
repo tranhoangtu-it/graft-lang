@@ -12,6 +12,9 @@ use crate::types::Ty;
 use super::context::{overlap, Cx, Moved};
 use super::{foreign, Checker};
 
+/// Types that one type may be made of. Two of a kind in every level double it each time.
+const MAX_TYPE_PARTS: usize = 1000;
+
 /// Whether a place can be written to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Writable {
@@ -124,6 +127,15 @@ impl<'s> Checker<'s> {
             Kind::Field | Kind::Index => self.place(n, cx)?,
             _ => Looked::made(self.compute(n, want, cx)?),
         };
+        if looked.ty.is_larger_than(MAX_TYPE_PARTS)
+            || cx.resolve(looked.ty).is_larger_than(MAX_TYPE_PARTS)
+        {
+            let msg = format!(
+                "the type of this is made of more than {MAX_TYPE_PARTS} types; declare a type without parameters for part of it"
+            );
+            self.error(cx, "E0409", n, msg, None);
+            return None;
+        }
         cx.note(n, looked.ty);
         if let Some(var) = looked.var() {
             cx.note_look(var);
@@ -378,6 +390,8 @@ impl<'s> Checker<'s> {
         for (i, field) in path.split('.').enumerate() {
             ty = cx.resolve(ty);
             let def = match ty {
+                // How a map is made up is for the library alone.
+                Ty::Named("map", _) if !self.sigs.runtime => None,
                 Ty::Named(name, _) => self.sigs.type_def(name).filter(|d| !d.is_enum),
                 _ => None,
             };
@@ -407,6 +421,9 @@ impl<'s> Checker<'s> {
 
     fn no_fields(&mut self, n: &Node, prefix: &str, ty: Ty, field: &str, cx: &Cx<'_>) {
         let hint = match ty {
+            Ty::Named("map", _) => {
+                "not a struct; there are `m[key]`, `get`, `keys(m)`, `values(m)` and `len(m)`"
+            }
             Ty::Named(name, _) if self.sigs.type_def(name).is_some() => {
                 "an enum, look inside with `match`"
             }
@@ -677,9 +694,14 @@ impl<'s> Checker<'s> {
         }
         if let (Some(var), Some(spot)) = (target.var(), &target.spot) {
             self.may_write(var, &spot.path, "changed", s, cx);
-            let moved_since =
-                cx.was_changed(mark..cx.mark(), var) && cx.flow.moved.iter().any(|m| m.var == var);
-            if moved_since {
+            let changed_since = cx.was_changed(mark..cx.mark(), var);
+            if changed_since && !s.val.is_empty() {
+                let msg = format!(
+                    "the value changes `{}`, which this adds to; work the value out first",
+                    cx.vars[var].name
+                );
+                self.error(cx, "E0404", s, msg, None);
+            } else if changed_since && cx.flow.moved.iter().any(|m| m.var == var) {
                 self.still_there(s, var, "", cx);
             }
             cx.note_write(var, None);

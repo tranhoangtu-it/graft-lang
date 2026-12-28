@@ -467,8 +467,17 @@ impl<'a> Machine<'a> {
     fn assign(&mut self, s: &'a Node) -> R<()> {
         let mark = self.slots.len();
         let target = &s.kids[0];
+        if !s.val.is_empty() {
+            let place = self.place(target)?;
+            let old = self.read(&place).clone();
+            let value = self.eval(&s.kids[1])?;
+            let new = self.operation(&s.val, old, value, s)?;
+            *self.at(&place) = new;
+            self.slots.truncate(mark);
+            return Ok(());
+        }
         let value = self.eval(&s.kids[1])?;
-        if s.val.is_empty() && target.kind == Kind::Index {
+        if target.kind == Kind::Index {
             let base = self.place(&target.kids[0])?;
             if matches!(self.read(&base), Val::Map(_)) {
                 let key = self.eval(&target.kids[1])?;
@@ -482,13 +491,7 @@ impl<'a> Machine<'a> {
             *self.at(&base.then(Step::Item(at))) = value;
         } else {
             let place = self.place(target)?;
-            let new = if s.val.is_empty() {
-                value
-            } else {
-                let old = self.read(&place).clone();
-                self.operation(&s.val, old, value, s)?
-            };
-            *self.at(&place) = new;
+            *self.at(&place) = value;
         }
         self.slots.truncate(mark);
         Ok(())

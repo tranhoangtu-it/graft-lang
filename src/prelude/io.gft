@@ -71,8 +71,21 @@ fn __file_error(what: &string, path: &string, code: i64) -> string {
     format("cannot {} `{}`: {}", what, path, __error_text(code))
 }
 
+// For the system a path ends at its first zero byte, so one with such a byte would name
+// another file than the program sees.
+fn __has_zero(path: &string) -> bool {
+    __find_part(path, "\0", 0) >= 0
+}
+
+fn __zero_error(what: &string, path: &string) -> string {
+    format("cannot {} `{}`: a path has no zero byte in it", what, path)
+}
+
 // The contents of a file.
 fn read_file(path: &string) -> result<string, string> uses io {
+    if __has_zero(path) {
+        return err(__zero_error("read", path));
+    }
     let file = __open(path, 0);
     if file < 0 {
         return err(__file_error("read", path, -file));
@@ -99,6 +112,9 @@ fn read_file(path: &string) -> result<string, string> uses io {
 }
 
 fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, string> {
+    if __has_zero(path) {
+        return err(__zero_error("write", path));
+    }
     let file = __open(path, mode);
     if file < 0 {
         return err(__file_error("write", path, -file));
@@ -130,15 +146,18 @@ fn append_file(path: &string, contents: &string) -> result<unit, string> uses io
 
 // Whether there is a file or a folder with this path.
 fn exists(path: &string) -> bool uses io {
-    __kind_of(path) != 0
+    !__has_zero(path) && __kind_of(path) != 0
 }
 
 fn is_dir(path: &string) -> bool uses io {
-    __kind_of(path) == 2
+    !__has_zero(path) && __kind_of(path) == 2
 }
 
 // The names of what is in a folder, in order.
 fn list_dir(path: &string) -> result<vec<string>, string> uses io {
+    if __has_zero(path) {
+        return err(__zero_error("list", path));
+    }
     let mut names: vec<string> = [];
     let code = __list_dir(path, &mut names);
     if code != 0 {
@@ -149,6 +168,9 @@ fn list_dir(path: &string) -> result<vec<string>, string> uses io {
 }
 
 fn create_dir(path: &string) -> result<unit, string> uses io {
+    if __has_zero(path) {
+        return err(__zero_error("create", path));
+    }
     let code = __create_dir(path);
     if code != 0 {
         return err(__file_error("create", path, code));
@@ -157,6 +179,9 @@ fn create_dir(path: &string) -> result<unit, string> uses io {
 }
 
 fn remove_file(path: &string) -> result<unit, string> uses io {
+    if __has_zero(path) {
+        return err(__zero_error("remove", path));
+    }
     let code = __remove_file(path);
     if code != 0 {
         return err(__file_error("remove", path, code));

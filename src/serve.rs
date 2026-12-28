@@ -115,10 +115,18 @@ fn outline_reply(s: &mut Session, stamp: &dyn Fn(String) -> String) -> String {
 /// Builds, runs what was built and reports how it went. Without `out` the
 /// program goes to a scratch file that is removed afterwards.
 fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> String {
-    let scratch = req.get("out").is_none();
-    let out: PathBuf = match str_field(req, "out") {
-        Ok(p) => PathBuf::from(p),
-        Err(_) => testing::scratch_file("run"),
+    // Removed at the end of this function.
+    let scratch = match req.get("out") {
+        Some(_) => None,
+        None => match testing::Scratch::new("run") {
+            Ok(s) => Some(s),
+            Err(e) => return error_reply(&e),
+        },
+    };
+    let out = match (&scratch, str_field(req, "out")) {
+        (Some(s), _) => s.exe.clone(),
+        (None, Ok(p)) => PathBuf::from(p),
+        (None, Err(e)) => return error_reply(&e),
     };
     let input = runner::Input {
         args: req
@@ -145,10 +153,7 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     };
     let limit = Duration::from_millis(limit_ms as u64);
     let ran = runner::run(&out, &input, limit, RUN_OUTPUT_CAP);
-    if scratch {
-        // Best effort: the next run overwrites the file anyway.
-        let _ = std::fs::remove_file(&out);
-    }
+    drop(scratch);
     match ran {
         Err(e) => error_reply(&format!("cannot run `{}`: {e}", out.display())),
         Ok(r) => stamp(format!(

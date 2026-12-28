@@ -83,6 +83,8 @@ pub enum Expr {
     Text(String),
     /// The address of a list or of plain words in read-only data.
     Data(Box<Cell>),
+    /// The address of a table that belongs to no single function, by its symbol.
+    Table(String),
     /// The address of the record that says which function this is, for the
     /// message of a runtime error.
     Site,
@@ -129,6 +131,19 @@ pub enum Cell {
     List(i64, Vec<Cell>),
     /// The address of the first of these words.
     Words(Vec<Cell>),
+}
+
+impl Cell {
+    /// How many words it takes, with those it points to.
+    pub fn size(&self) -> usize {
+        match self {
+            Cell::Word(_) => 1,
+            Cell::Text(t) => 2 + t.len() / 8,
+            Cell::List(_, cells) | Cell::Words(cells) => {
+                2 + cells.iter().map(Cell::size).sum::<usize>()
+            }
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -241,6 +256,7 @@ impl Expr {
             | Expr::FnAddr(_)
             | Expr::Text(_)
             | Expr::Data(_)
+            | Expr::Table(_)
             | Expr::Site => false,
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.has_call(),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
@@ -255,7 +271,12 @@ impl Expr {
     /// Calls `f` on every local this reads, writes or takes the address of.
     pub fn locals(&self, f: &mut dyn FnMut(Local)) {
         match self {
-            Expr::Const(_) | Expr::FnAddr(_) | Expr::Text(_) | Expr::Data(_) | Expr::Site => {}
+            Expr::Const(_)
+            | Expr::FnAddr(_)
+            | Expr::Text(_)
+            | Expr::Data(_)
+            | Expr::Table(_)
+            | Expr::Site => {}
             Expr::Get(l) | Expr::Addr(l, _) => f(*l),
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.locals(f),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {

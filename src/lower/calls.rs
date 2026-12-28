@@ -48,11 +48,12 @@ impl<'a> Lowerer<'a> {
         let Ty::Fn(params, ret) = spot.ty else {
             return internal(format!("`{}` is no function", n.val));
         };
-        let local = match self.steady(spot.place.word(0)) {
-            Expr::Get(l) => l,
-            _ => return internal("a function in no local"),
+        // The variable is read first, whatever the arguments do to it.
+        let mut function = [self.steady(spot.place.word(0))];
+        let args = self.after(&mut function, |s| s.arguments(n, params))?;
+        let [Expr::Get(local)] = function else {
+            return internal("a function in no local");
         };
-        let args = self.arguments(n, params)?;
         self.invoke(Callee::Local(local), args, *ret)
     }
 
@@ -191,9 +192,9 @@ impl<'a> Lowerer<'a> {
         }
         let sigs = self.sigs;
         let borrows = sigs.function(name).is_some_and(|sig| {
-            sig.params
-                .iter()
-                .any(|p| matches!(p, Ty::Ref(..) | Ty::Slice(..)))
+            let lent = |p: &Ty| matches!(p, Ty::Ref(..) | Ty::Slice(..));
+            let mut params = sig.params.iter().zip(&e.kids);
+            params.any(|(p, a)| lent(p) && !self.outlives(a))
         });
         let (callee, mut args, ret) = self.prepared(e, name, types)?;
         let stays = !args.back.is_empty()
@@ -212,6 +213,19 @@ impl<'a> Lowerer<'a> {
         }
         self.flow.stopped = true;
         Ok(true)
+    }
+
+    /// Whether an argument is, or is part of, what this function was lent itself, so that
+    /// it stays when everything the function owns is freed.
+    fn outlives(&self, a: &Node) -> bool {
+        match a.kind {
+            Kind::Ref => self.outlives(&a.kids[0]),
+            Kind::Var => {
+                let root = a.val.split('.').next().unwrap_or(&a.val);
+                self.find(root).is_some_and(|v| self.vars[v].is_lent)
+            }
+            _ => false,
+        }
     }
 
     // ---- what the compiler knows by name ------------------------------------

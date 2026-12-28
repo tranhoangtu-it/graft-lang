@@ -128,7 +128,9 @@ fn __copy_up(from: i64, to: i64, n: i64) {
 // A list of no elements with room for at least `count`, which is not 0: a list with
 // no room is never freed.
 fn __new_list(count: i64, step: i64) -> i64 {
-    if count > 1 << 45 {
+    // A small count times any size there is stays far below the largest number; the
+    // rest, and what became negative on the way here, is looked at closely.
+    if count >> 24 != 0 && (count < 0 || count > (1 << 46) / step) {
         __fatal("error: out of memory\n");
     }
     let block = __alloc(16 + count * step);

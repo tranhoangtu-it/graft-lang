@@ -46,13 +46,29 @@ pub fn line_col(src: &str, off: usize) -> Pos {
     Pos { line, col }
 }
 
+/// Characters of a message that are shown. A name or a number in the source can be of any
+/// length, and who reads this may pay for every character.
+const MAX_MESSAGE: usize = 1000;
+
+/// A message without its middle, if it is too long.
+fn shortened(message: &str) -> String {
+    let count = message.chars().count();
+    if count <= MAX_MESSAGE {
+        return message.to_string();
+    }
+    let head: String = message.chars().take(MAX_MESSAGE / 2).collect();
+    let tail: String = message.chars().skip(count - MAX_MESSAGE / 4).collect();
+    let left_out = count - MAX_MESSAGE / 2 - MAX_MESSAGE / 4;
+    format!("{head} [.. {left_out} characters ..] {tail}")
+}
+
 impl Diagnostic {
     pub fn to_json(&self) -> String {
         let mut s = format!(
             "{{\"code\":{},\"severity\":\"error\",\"message\":{},\"file\":{},\
              \"span\":{{\"start\":{{\"line\":{},\"col\":{}}},\"end\":{{\"line\":{},\"col\":{}}}}},\"node\":{}",
             escape(&self.code),
-            escape(&self.message),
+            escape(&shortened(&self.message)),
             escape(&self.file),
             self.start.line,
             self.start.col,
@@ -75,7 +91,11 @@ impl Diagnostic {
     pub fn to_human(&self) -> String {
         let mut s = format!(
             "error[{}]: {}\n  --> {}:{}:{}",
-            self.code, self.message, self.file, self.start.line, self.start.col
+            self.code,
+            shortened(&self.message),
+            self.file,
+            self.start.line,
+            self.start.col
         );
         if !self.node.is_empty() {
             s.push_str(&format!("  (node {})", self.node));
