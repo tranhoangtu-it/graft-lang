@@ -16,15 +16,17 @@
   <a href="docs/README.vi.md">Tiếng Việt</a>
 </p>
 
-Graft is a small compiled language for programs that are mostly written by AI agents. It
-started from a complaint about Rust: the programs are fast, but you wait a long time for them
-to build, and an agent has to wait after almost every change it makes.
+Graft is a small compiled language for programs that are mostly written by AI agents. An agent
+works in small steps: it changes something, checks whether the program still compiles, and
+tries again. Graft is an attempt to make each of those steps as short as possible.
 
-The compiler was designed to keep that wait short. If you change one function in a project of
-10,000, Graft can tell you about any errors within about 0.1 ms and have a new native
-executable ready after about 2 ms. Errors are printed as JSON, often together with a patch
-that fixes them. Graft generates the x86-64 code for Windows and Linux itself, so it doesn't
-need LLVM or a system linker.
+If you change one function in a project of 10,000, Graft can tell you about any errors within
+about 0.1 ms and have a new native executable ready after about 2 ms. Errors are printed as
+JSON, often together with a patch that fixes them. The compiler generates x86-64 code for
+Windows and Linux itself and has no dependencies.
+
+Graft owes a lot to Rust. The syntax is close to it, the ownership rules are a simplified
+version of the same idea, and the compiler is written in it.
 
 > [!NOTE]
 > This is version 0.0.1 of an experiment. There are no floating-point numbers, generics or
@@ -149,8 +151,8 @@ output.
 
 Memory is managed without a garbage collector. A `vec` or a `string` belongs to one variable
 and is freed when that variable goes out of scope. You can lend it to a function you are
-calling, but the borrow can't be stored or returned, and that is why Graft gets by without
-lifetime annotations.
+calling, but the borrow can't be stored or returned. Rust allows both by using lifetimes. Graft
+gives up that flexibility to keep the language small.
 
 Integers wrap around when they overflow. Dividing by zero or reading past the end of an array
 stops the program with exit code 101. There is also only one way to format the code, because
@@ -161,92 +163,73 @@ easy to include in a prompt.
 
 ## How it compares
 
-These were measured on 28 December 2026 on a Windows 11 PC with a Ryzen 7 7800X3D, using gcc
-15.2, clang 22.1, rustc 1.100 and Go 1.26. The script is
-[`benchmarks/compare.py`](benchmarks/compare.py) if you want to try it on your own machine.
+C, Go and Rust are mature languages that do far more than Graft, and Graft can only build
+quickly because it does so little. The numbers below show what it gains by staying small and
+what it gives up.
 
-### Rebuilding after a small change
+They were measured on 28 December 2026 on a Windows 11 PC with a Ryzen 7 7800X3D, using gcc
+15.2, clang 22.1, rustc 1.100 and Go 1.26. You can repeat them with
+[`benchmarks/compare.py`](benchmarks/compare.py).
 
-One function was changed in a project with 10,000 of them:
+### Running speed
 
-| | errors known | new executable |
-|---|---:|---:|
-| **Graft, `graft serve`** | **0.10 ms** | **2.1 ms** |
-| Graft, a new process each time | 36 ms | 132 ms |
-| C, gcc -O0, one file and link | 41 ms | 381 ms |
-| Rust, `cargo check` / `cargo build`, incremental | 829 ms | 1,743 ms |
-| Go, `go build` | – | 1,529 ms |
-
-The comparison isn't entirely fair, because `graft serve` keeps running between edits while
-the other tools start from the command line each time. A language server such as rust-analyzer
-would be a closer match for the first column, but it hasn't been measured yet.
-
-### Building from scratch
-
-| | `fib` | 1,000 functions | 10,000 functions | size of `fib` |
-|---|---:|---:|---:|---:|
-| **Graft** | **6 ms** | **37 ms** | **336 ms** | **2 KB** |
-| Graft `--release` | 6 ms | 42 ms | 333 ms | 2 KB |
-| C, gcc -O0, 16 files at a time | 93 ms | 393 ms | 961 ms | 52 KB |
-| C, gcc -O2, 16 files at a time | 119 ms | 1,366 ms | 3,228 ms | 53 KB |
-| Rust, debug | 120 ms | 532 ms | 3,732 ms | 132 KB |
-| Rust, `-O` | 134 ms | 853 ms | 4,263 ms | 128 KB |
-| Go | 419 ms | 531 ms | 1,585 ms | 2,405 KB |
-
-Bear in mind that the other compilers do a lot more work. They optimise better, support much
-larger languages and come with real standard libraries.
-
-The source files were rewritten before every run, which slows Graft down noticeably: the
-10,000-function build takes only 129 ms when the files haven't changed. The antivirus scanning
-new files is the likely reason. The other compilers were measured in the same way.
-
-### Running the programs
-
-This is where Graft falls behind. Its programs run about as fast as C compiled without
-optimisation, and in some cases up to 1.4 times slower. With optimisation turned on, C and
-Rust are between 1.2 and 4.7 times faster than Graft, so they are the better choice when
-running speed is what you care about.
+Programs built with C, Rust or Go run faster than the same programs in Graft, which takes
+between 1.2 and 4.7 times as long. Their optimisers are the result of many years of work, while
+Graft only folds constants and inlines very small functions.
 
 | | `fib(38)` | arithmetic loop | small calls in a loop | growing array + sieve |
 |---|---:|---:|---:|---:|
-| **Graft** | 211 ms | 795 ms | 1,036 ms | 56 ms |
-| **Graft `--release`** | 211 ms | 810 ms | 896 ms | 55 ms |
-| C, gcc -O0 | 152 ms | 825 ms | 870 ms | 43 ms |
 | C, gcc -O2 | 45 ms | 669 ms | 581 ms | 29 ms |
 | C, clang -O2 | 73 ms | 401 ms | 544 ms | 30 ms |
-| Rust, debug | 180 ms | 1,912 ms | 789 ms | 66 ms |
 | Rust, `-O` | 72 ms | 486 ms | 453 ms | 32 ms |
 | Go | 142 ms | 693 ms | 596 ms | 38 ms |
-| JavaScript, Node 24 | 328 ms | | | |
-| Python 3.14 | 4,286 ms | | | |
+| Graft `--release` | 211 ms | 810 ms | 896 ms | 55 ms |
 
-### Features
+### Build time
+
+This is what Graft gets in return. The test project consists of 10,000 tiny functions in a
+single package, which suits Graft well. Real projects in the other languages are divided into
+packages or crates, so that far less has to be rebuilt after a change.
+
+| 10,000 small functions | everything | after changing one function |
+|---|---:|---:|
+| Graft | 336 ms | 132 ms |
+| C, gcc -O0 | 961 ms | 381 ms |
+| Go | 1,585 ms | 1,529 ms |
+| Rust, debug | 3,732 ms | 1,743 ms |
+
+Every number in this table includes starting the compiler. The 2 ms mentioned at the top comes
+from `graft serve`, which stays in memory between edits, so it isn't comparable with these.
+The closest equivalents would be language servers such as rust-analyzer and gopls, and they
+haven't been measured.
+
+### Choosing a language
 
 | | Graft | Rust | Go | C |
 |---|---|---|---|---|
-| Errors for a program to read | JSON by default; fixes are patches tied to a tree node and its hash | JSON on request; suggestions as text spans | JSON on request | text; SARIF on request |
-| Input and output visible in the signature | yes, checked | no | no | no |
-| Memory | one owner, no lifetimes, no GC | ownership and lifetimes, no GC | garbage collected | manual |
-| Bad index | stops, exit code 101 | panics | panics | undefined |
-| Signed overflow | wraps | panics in debug, wraps in release | wraps | undefined |
-| Optimiser | constant folding, small inlining | LLVM | its own, mature | GCC or LLVM |
-| Platforms | x86-64 Windows and Linux | nearly all | nearly all | all |
-| Floats, generics, packages, libraries | not yet | yes | yes | no generics or package manager |
-| First stable release | none yet | 2015 | 2012 | 1970s |
+| Memory | one owner, borrowed only during a call | ownership and lifetimes | garbage collector | managed by the programmer |
+| Errors for tools | JSON with patches | JSON with suggestions | JSON | SARIF |
+| Optimiser | very simple | LLVM | its own | GCC or LLVM |
+| Platforms | Windows and Linux on x86-64 | almost all | almost all | practically all |
+| Libraries | none yet | crates.io | a large standard library and modules | decades of them |
+| Stable since | not yet | 2015 | 2012 | the 1970s |
+
+For almost any real project, one of the other three is the right choice. Rust gives you speed
+and memory safety together, Go is quick to learn and quick to build, and C runs
+practically everywhere. Graft is for experimenting with how a language and an AI agent can work
+together.
 
 ### Similar projects
 
-A few other projects are also looking at how AI should write code. This is how they described
-themselves in December 2026:
+Several other projects are exploring how AI and programming languages fit together, and they
+are worth a look:
 
-- [Rattle](https://github.com/anthropics/rattle), from Anthropic, focuses on correctness. You
-  can prove that a program does what it should, all the way down to the machine code. Graft
-  only checks types, effects and ownership.
-- [zerolang](https://github.com/vercel-labs/zerolang), from Vercel Labs, is a toolchain rather
-  than a language. The agent writes machine code directly from a description, and the tool
-  checks the result. With Graft you still have source code that a person can read.
-- [MoonBit](https://www.moonbitlang.com) is a general-purpose language with AI tooling. It also
-  compiles to WebAssembly and JavaScript, and it is much more mature than Graft.
+- [Rattle](https://github.com/anthropics/rattle), from Anthropic, lets you prove that a program
+  does what it should, all the way down to the machine code.
+- [zerolang](https://github.com/vercel-labs/zerolang), from Vercel Labs, is a toolchain with
+  which an agent writes machine code directly from a description and has it checked.
+- [MoonBit](https://www.moonbitlang.com) is a general-purpose language with AI tooling that
+  compiles to WebAssembly, JavaScript and native code. It is much more mature than Graft.
 
 ## Testing
 

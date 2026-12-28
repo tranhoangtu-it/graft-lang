@@ -4,7 +4,7 @@ Ngày: 2026-12-27. Trạng thái: thiết kế mốc 1. Người dùng giao quy�
 
 ## Ý định và lý do
 
-Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Nỗi đau gốc: Rust chạy nhanh nhưng build chậm. Rattle (Anthropic, 12/2026) cũng đặt mục tiêu build nhanh, nhưng trọng tâm là chứng minh hình thức đến tận mã máy; theo README của nó, đây là bản xem trước nghiên cứu, chỉ hỗ trợ x86-64 Linux và không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
+Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Điểm xuất phát: rút ngắn thời gian chờ build và kiểm tra sau mỗi lần sửa. Rattle (Anthropic, 12/2026) cũng đặt mục tiêu build nhanh, nhưng trọng tâm là chứng minh hình thức đến tận mã máy; theo README của nó, đây là bản xem trước nghiên cứu, chỉ hỗ trợ x86-64 Linux và không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
 
 "Tốt nhất cho tất cả" là hướng dài hạn. Mũi nhọn đầu tiên là vòng lặp của agent.
 

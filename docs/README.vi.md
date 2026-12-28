@@ -2,14 +2,16 @@
 
 [English](../README.md) · [Mô tả ngôn ngữ (tiếng Anh)](language.md) · [Tài liệu thiết kế](superpowers/specs/2026-12-27-ai-native-language-design.md)
 
-Graft là một ngôn ngữ lập trình biên dịch, dành cho những chương trình phần lớn do AI viết. Ý tưởng
-bắt đầu từ một điều khó chịu ở Rust: chương trình chạy rất nhanh nhưng build lại lâu, trong khi AI
-gần như sửa chỗ nào cũng phải build lại để xem đã đúng chưa.
+Graft là một ngôn ngữ lập trình biên dịch, dành cho những chương trình phần lớn do AI viết. AI
+thường làm việc theo từng bước nhỏ: sửa một chỗ, xem chương trình còn biên dịch được không, rồi sửa
+tiếp. Graft là một thử nghiệm nhằm rút ngắn từng bước đó.
 
-Vì thế Graft được thiết kế để thời gian chờ đó ngắn nhất có thể. Khi sửa một hàm trong dự án có
-10.000 hàm, chỉ khoảng 0,1 ms sau là biết có lỗi hay không, và khoảng 2 ms là có file chạy mới. Lỗi
-được trả về dưới dạng JSON, nhiều lỗi có sẵn bản vá để AI áp dụng luôn. Graft tự sinh mã máy x86-64
-cho Windows và Linux nên không cần đến LLVM hay linker của hệ thống.
+Khi sửa một hàm trong dự án có 10.000 hàm, chỉ khoảng 0,1 ms sau là biết có lỗi hay không, và khoảng
+2 ms là có file chạy mới. Lỗi được trả về dưới dạng JSON, nhiều lỗi có sẵn bản vá để AI áp dụng luôn.
+Compiler tự sinh mã máy x86-64 cho Windows và Linux, không phụ thuộc thư viện ngoài nào.
+
+Graft học được rất nhiều từ Rust. Cú pháp gần giống Rust, quy tắc sở hữu là bản đơn giản hóa của cùng
+một ý tưởng, và chính compiler cũng được viết bằng Rust.
 
 > [!NOTE]
 > Đây mới là phiên bản thử nghiệm 0.0.1. Graft chưa có số thực, generics hay module, nên bạn có thể
@@ -61,32 +63,42 @@ gọi đến nó cũng vậy. Nhờ thế chỉ cần đọc dòng đầu là bi
 
 Graft không có bộ gom rác. Mỗi `vec` hoặc `string` thuộc về một biến và được giải phóng khi biến đó
 hết phạm vi. Bạn có thể cho hàm khác mượn trong lúc gọi, nhưng hàm đó không được giữ lại hay trả về
-phần đã mượn, vì vậy không cần khai báo lifetime như trong Rust.
+phần đã mượn. Rust làm được cả hai việc này nhờ lifetime; Graft bỏ bớt để ngôn ngữ được gọn.
 
 Số nguyên khi tràn sẽ quay vòng. Nếu chia cho 0 hoặc truy cập ngoài mảng, chương trình dừng lại với
 mã thoát 101.
 
 ## So với các ngôn ngữ khác
 
-Các số dưới đây được đo ngày 28/12/2026 trên máy Windows 11 dùng Ryzen 7 7800X3D. Bạn có thể tự đo
-lại bằng `benchmarks/compare.py`. Bảng đầy đủ và cách đo có trong
-[README tiếng Anh](../README.md#how-it-compares).
+C, Go và Rust là những ngôn ngữ đã trưởng thành và làm được nhiều hơn Graft rất nhiều. Graft build
+nhanh được chính là vì nó còn nhỏ và làm ít việc. Các số dưới đây cho thấy Graft được gì và mất gì
+khi giữ mình nhỏ gọn như vậy.
 
-| | Sửa 1 trong 10.000 hàm, ra file chạy mới | Dựng 10.000 hàm từ đầu | Chạy `fib(38)` |
+Số liệu đo ngày 28/12/2026 trên máy Windows 11 dùng Ryzen 7 7800X3D. Bạn có thể tự đo lại bằng
+`benchmarks/compare.py`; bảng đầy đủ hơn nằm trong [README tiếng Anh](../README.md#how-it-compares).
+
+| | Chạy `fib(38)` | Build 10.000 hàm nhỏ | Build lại sau khi sửa một hàm |
 |---|---:|---:|---:|
-| **Graft** | **2,1 ms** (`graft serve`) | **336 ms** | 211 ms |
-| C, gcc -O0 | 381 ms | 961 ms | 152 ms |
-| C, gcc -O2 | | 3.228 ms | 45 ms |
-| Rust, debug | 1.743 ms | 3.732 ms | 180 ms |
-| Rust, `-O` | | 4.263 ms | 72 ms |
-| Go | 1.529 ms | 1.585 ms | 142 ms |
+| C (gcc) | 45 ms | 961 ms | 381 ms |
+| Rust | 72 ms | 3.732 ms | 1.743 ms |
+| Go | 142 ms | 1.585 ms | 1.529 ms |
+| Graft | 211 ms | 336 ms | 132 ms |
 
-Graft nhanh hơn hẳn ở khâu build, nhất là khi chỉ sửa một chỗ nhỏ. Một phần là nhờ `graft serve` chạy
-thường trực và giữ sẵn dự án trong bộ nhớ; nếu mỗi lần lại mở một tiến trình mới thì mất 132 ms.
+Cột đầu đo bản build có tối ưu, hai cột sau đo bản build thường ngày, không tối ưu (Go chỉ có một
+chế độ).
 
-Đổi lại, chương trình build ra chạy chậm hơn. Tốc độ của nó ngang với C không tối ưu, có trường hợp
-chậm hơn đến 1,4 lần, còn C và Rust khi bật tối ưu thì nhanh hơn Graft từ 1,2 đến 4,7 lần. Nếu bạn cần
-chương trình chạy thật nhanh, hai ngôn ngữ đó vẫn là lựa chọn tốt hơn.
+Về tốc độ chạy, C, Rust và Go đều nhanh hơn: cùng một bài toán, Graft mất thời gian gấp 1,2 đến 4,7
+lần. Bộ tối ưu của các ngôn ngữ đó là thành quả của nhiều năm phát triển, còn Graft mới chỉ có vài
+phép tối ưu đơn giản.
+
+Về thời gian build, bài đo gồm toàn hàm rất nhỏ nằm chung một gói nên có lợi cho Graft. Dự án thật ở
+các ngôn ngữ khác được chia thành nhiều gói, nhờ vậy sau mỗi lần sửa phải build lại ít hơn nhiều. Con
+số 2 ms ở đầu trang là của `graft serve`, một tiến trình luôn chạy sẵn, nên không đem so với bảng này
+được.
+
+Với hầu hết dự án thật, bạn nên chọn một trong ba ngôn ngữ kia. Rust vừa nhanh vừa an toàn bộ nhớ, Go
+dễ học và build cũng nhanh, còn C chạy được gần như ở mọi nơi. Graft dành cho việc thử nghiệm
+xem một ngôn ngữ và AI có thể phối hợp với nhau ra sao.
 
 ## Những gì còn thiếu
 
