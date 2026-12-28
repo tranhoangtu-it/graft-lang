@@ -1,17 +1,24 @@
 # Graft
 
-[English](../README.md) · [Ngôn ngữ trong một trang (tiếng Anh)](language.md) · [Tài liệu thiết kế](superpowers/specs/2026-12-27-ai-native-language-design.md)
+[English](../README.md) · [Mô tả ngôn ngữ (tiếng Anh)](language.md) · [Tài liệu thiết kế](superpowers/specs/2026-12-27-ai-native-language-design.md)
 
-**Graft là một ngôn ngữ lập trình hệ thống nhỏ, xây quanh một vòng lặp: AI sửa code, compiler
-trả lời, AI sửa tiếp.** Lỗi trả về dạng JSON kèm bản vá áp dụng được ngay. Sửa một hàm trong dự án
-10.000 hàm thì khoảng 0,1 ms là biết lỗi và khoảng 2 ms là có file chạy mới. Compiler tự sinh mã máy
-x86-64 cho Windows và Linux, không cần LLVM, linker hay thư viện ngoài nào.
+Graft là một ngôn ngữ lập trình biên dịch, dành cho những chương trình phần lớn do AI viết. Ý tưởng
+bắt đầu từ một điều khó chịu ở Rust: chương trình chạy rất nhanh nhưng build lại lâu, trong khi AI
+gần như sửa chỗ nào cũng phải build lại để xem đã đúng chưa.
 
-> **Trạng thái: thử nghiệm, phiên bản 0.0.1.** Chưa có số thực, generics, module hay gói.
+Vì thế Graft được thiết kế để thời gian chờ đó ngắn nhất có thể. Khi sửa một hàm trong dự án có
+10.000 hàm, chỉ khoảng 0,1 ms sau là biết có lỗi hay không, và khoảng 2 ms là có file chạy mới. Lỗi
+được trả về dưới dạng JSON, nhiều lỗi có sẵn bản vá để AI áp dụng luôn. Graft tự sinh mã máy x86-64
+cho Windows và Linux nên không cần đến LLVM hay linker của hệ thống.
 
-## Thử ngay
+> [!NOTE]
+> Đây mới là phiên bản thử nghiệm 0.0.1. Graft chưa có số thực, generics hay module, nên bạn có thể
+> dùng thử cho biết, còn làm dự án thật thì chưa được.
 
-Cần [Rust](https://rustup.rs) để dựng compiler.
+## Cài đặt
+
+Hiện chưa có bản dựng sẵn, bạn cần cài [Rust](https://rustup.rs) để build compiler. Build xong thì
+không cần đến Rust nữa.
 
 ```console
 $ cargo install --git https://github.com/tranhoangtu-it/graft-lang
@@ -20,7 +27,14 @@ $ graft build samples/structs.gft -o structs.exe
 $ graft ide samples/ide-demo
 ```
 
-## Trông như thế nào
+Lệnh cuối mở một trình soạn thảo nhỏ ngay trong trình duyệt. Nó kiểm tra code trong lúc bạn gõ, và
+khi có lỗi sửa được tự động thì hiện nút để sửa luôn:
+
+![Graft IDE gạch chân một tên hàm gõ sai và gợi ý cách sửa](ide/error-and-fix.png)
+
+## Ngôn ngữ
+
+Nếu từng xem qua code Rust, bạn sẽ thấy khá quen:
 
 ```rust
 fn even_squares(n: i64) -> vec {
@@ -42,18 +56,21 @@ fn main() uses io {
 }
 ```
 
-- **Chỉ một cách viết.** Một bộ định dạng, không tùy chọn. Văn bản trong git và cây cú pháp chuyển
-  qua lại không mất gì.
-- **Hiệu ứng nằm trong chữ ký.** `uses io` được kiểm tra; hàm không khai báo thì không in được gì.
-- **Một chủ sở hữu, không GC, không lifetime.** `vec` và `string` được giải phóng khi chủ của nó hết
-  phạm vi. Mượn chỉ tồn tại ở tham số nên không có tham chiếu treo.
-- **Số học và chỉ số không có hành vi bất định.** Số nguyên bọc vòng; chia cho 0 và chỉ số sai làm
-  chương trình dừng với mã 101.
+Điểm khác rõ nhất là `uses io`. Hàm nào in ra màn hình đều phải ghi điều đó ở dòng khai báo, và hàm
+gọi đến nó cũng vậy. Nhờ thế chỉ cần đọc dòng đầu là biết một hàm có in gì hay không.
 
-## So sánh ngắn
+Graft không có bộ gom rác. Mỗi `vec` hoặc `string` thuộc về một biến và được giải phóng khi biến đó
+hết phạm vi. Bạn có thể cho hàm khác mượn trong lúc gọi, nhưng hàm đó không được giữ lại hay trả về
+phần đã mượn, vì vậy không cần khai báo lifetime như trong Rust.
 
-Đo ngày 2026-12-28 trên Windows 11, Ryzen 7 7800X3D. Bảng đầy đủ, cách đo và các lưu ý ở
-[README tiếng Anh](../README.md#compared-with-other-languages); chạy lại bằng `benchmarks/compare.py`.
+Số nguyên khi tràn sẽ quay vòng. Nếu chia cho 0 hoặc truy cập ngoài mảng, chương trình dừng lại với
+mã thoát 101.
+
+## So với các ngôn ngữ khác
+
+Các số dưới đây được đo ngày 28/12/2026 trên máy Windows 11 dùng Ryzen 7 7800X3D. Bạn có thể tự đo
+lại bằng `benchmarks/compare.py`. Bảng đầy đủ và cách đo có trong
+[README tiếng Anh](../README.md#how-it-compares).
 
 | | Sửa 1 trong 10.000 hàm, ra file chạy mới | Dựng 10.000 hàm từ đầu | Chạy `fib(38)` |
 |---|---:|---:|---:|
@@ -64,5 +81,18 @@ fn main() uses io {
 | Rust, `-O` | | 4.263 ms | 72 ms |
 | Go | 1.529 ms | 1.585 ms | 142 ms |
 
-Graft nhanh nhất ở vòng sửa và dựng. Chương trình dựng ra chạy ngang C không tối ưu hoặc chậm hơn tới 1,4 lần; C hoặc Rust có tối
-ưu nhanh hơn từ 1,2 đến 4,7 lần. Nếu tốc độ chạy là quan trọng nhất, hãy dùng chúng.
+Graft nhanh hơn hẳn ở khâu build, nhất là khi chỉ sửa một chỗ nhỏ. Một phần là nhờ `graft serve` chạy
+thường trực và giữ sẵn dự án trong bộ nhớ; nếu mỗi lần lại mở một tiến trình mới thì mất 132 ms.
+
+Đổi lại, chương trình build ra chạy chậm hơn. Tốc độ của nó ngang với C không tối ưu, có trường hợp
+chậm hơn đến 1,4 lần, còn C và Rust khi bật tối ưu thì nhanh hơn Graft từ 1,2 đến 4,7 lần. Nếu bạn cần
+chương trình chạy thật nhanh, hai ngôn ngữ đó vẫn là lựa chọn tốt hơn.
+
+## Những gì còn thiếu
+
+Graft chưa có số thực, các kiểu số nguyên khác ngoài 64 bit, generics, enum, module và hệ thống gói.
+Chương trình chưa đọc được file hay dữ liệu nhập vào, chưa chạy được nhiều luồng, và chưa đặt được
+`vec` hay `string` vào trong struct. macOS và ARM cũng chưa được hỗ trợ.
+
+Graft được thiết kế và viết bằng Claude Code, dưới sự định hướng của
+[Trần Hoàng Tú](https://github.com/tranhoangtu-it), và phát hành theo [giấy phép MIT](../LICENSE).

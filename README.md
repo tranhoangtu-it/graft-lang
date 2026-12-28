@@ -10,25 +10,31 @@
 </p>
 
 <p align="center">
-  <a href="docs/language.md">Language on one page</a> ·
-  <a href="#compared-with-other-languages">Comparison</a> ·
-  <a href="#try-it">Try it</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="docs/language.md">Language reference</a> ·
+  <a href="#how-it-compares">Benchmarks</a> ·
   <a href="docs/README.vi.md">Tiếng Việt</a>
 </p>
 
-**Graft is a small systems programming language built around one loop: an AI agent edits
-code, the compiler answers, the agent repairs.** Errors come back as JSON with a fix the
-agent can apply. An edit to a 10,000-function project is checked in about 0.1 ms and becomes a
-new native executable in about 2 ms. The compiler writes x86-64 machine code itself, with
-no LLVM, no external linker and no other dependency.
+Graft is a small compiled language for programs that are mostly written by AI agents. It
+started from a complaint about Rust: the programs are fast, but you wait a long time for them
+to build, and an agent has to wait after almost every change it makes.
 
-> **Status: experimental, version 0.0.1.** Good for reading, trying and arguing about. There
-> are no floats, generics, modules or packages yet. [What is missing](#what-is-missing).
+The compiler was designed to keep that wait short. If you change one function in a project of
+10,000, Graft can tell you about any errors within about 0.1 ms and have a new native
+executable ready after about 2 ms. Errors are printed as JSON, often together with a patch
+that fixes them. Graft generates the x86-64 code for Windows and Linux itself, so it doesn't
+need LLVM or a system linker.
 
-## The loop
+> [!NOTE]
+> This is version 0.0.1 of an experiment. There are no floating-point numbers, generics or
+> modules yet, so it's fun to try out but not ready for real projects. See
+> [what is missing](#what-is-missing).
 
-A function prints without saying so. The compiler names the problem, the place in the
-syntax tree, and the repair:
+## An example
+
+This program has a mistake in it. The function `greet` prints a number, and in Graft a
+function that prints has to say so in its signature:
 
 ```console
 $ cat hello.gft
@@ -49,7 +55,8 @@ $ graft check hello.gft
         "patch":[{"op":"replace","at":"greet/effects","expect_hash":"c08bf1ac4d2a8f20","with":"uses io"}]}}]}
 ```
 
-The fix is already a patch, so it goes straight back in:
+The `patch` at the end of the error is the repair. Save it as `fix.json`, hand it back to
+Graft, and the program builds:
 
 ```console
 $ graft patch hello.gft fix.json
@@ -60,8 +67,8 @@ $ graft build hello.gft && ./hello
 7
 ```
 
-`expect_hash` is the hash of the code the agent last read. If that code has changed since,
-the patch is refused instead of landing in the wrong place:
+A patch also carries a hash of the code it was written for. If that code has changed in the
+meantime, Graft refuses to apply it, which is what happens when you send the same patch twice:
 
 ```console
 $ graft patch hello.gft fix.json
@@ -69,12 +76,14 @@ $ graft patch hello.gft fix.json
  c08bf1ac4d2a8f20 but the node hash is ea4bad68b1bdaf31; re-read the tree"}
 ```
 
-`graft serve` keeps a project in memory and speaks the same JSON over stdin and stdout, one
-line per message. That is what makes the loop fast.
+Starting a new process for every step would take longer than the work itself, so agents can
+use `graft serve` instead. It keeps the project in memory and takes its commands as lines of
+JSON on standard input. The times quoted above were measured this way.
 
-## Try it
+## Getting started
 
-You need [Rust](https://rustup.rs) to build the compiler. After that, `graft` needs nothing else.
+There are no prebuilt binaries yet. You need [Rust](https://rustup.rs) to build the compiler,
+but not to use it afterwards.
 
 ```console
 $ cargo install --git https://github.com/tranhoangtu-it/graft-lang
@@ -85,11 +94,16 @@ $ graft build samples/structs.gft --target linux    # a static ELF, from Windows
 $ graft ide samples/ide-demo                        # edit, check and run in the browser
 ```
 
+The last command opens a small editor in your browser. It checks the code while you type and
+offers the same fixes an agent would get:
+
 <p align="center">
   <img src="docs/ide/error-and-fix.png" alt="Graft IDE: a misspelt function name underlined, with a one-click fix" width="85%">
 </p>
 
-## What it looks like
+## The language
+
+If you have seen Rust before, most of this will look familiar:
 
 ```rust
 struct Stats {
@@ -129,25 +143,31 @@ fn main() uses io {
 }
 ```
 
-- **One way to write it.** There is one formatter and it has no options. The text in git and the
-  tree the compiler edits convert into each other without loss.
-- **Effects in the signature.** `uses io` is checked. A function without it does no input or output.
-- **One owner, no garbage collector, no lifetimes.** A `vec` or `string` has one owner and is
-  freed when that owner goes. Borrows exist only as parameters, so nothing can dangle.
-- **No undefined behaviour in arithmetic or indexing.** Integers wrap. Division by zero and a
-  bad index stop the program with exit code 101.
+The biggest difference is `uses io`. A function that prints needs it, and so does every
+function that calls one, so you can tell from the signature alone whether something produces
+output.
 
-[The whole language fits on one page](docs/language.md), short enough to give to an agent.
+Memory is managed without a garbage collector. A `vec` or a `string` belongs to one variable
+and is freed when that variable goes out of scope. You can lend it to a function you are
+calling, but the borrow can't be stored or returned, and that is why Graft gets by without
+lifetime annotations.
 
-## Compared with other languages
+Integers wrap around when they overflow. Dividing by zero or reading past the end of an array
+stops the program with exit code 101. There is also only one way to format the code, because
+`graft fmt` has no options.
 
-All numbers come from [`benchmarks/compare.py`](benchmarks/compare.py), which you can run
-yourself. Measured on 2026-12-28 with Windows 11, a Ryzen 7 7800X3D, gcc 15.2, clang 22.1,
-rustc 1.100 and Go 1.26. Lower is better.
+The [language reference](docs/language.md) covers everything on a single page, which makes it
+easy to include in a prompt.
 
-### After an edit: where Graft is ahead
+## How it compares
 
-One function changed in a project of 10,000:
+These were measured on 28 December 2026 on a Windows 11 PC with a Ryzen 7 7800X3D, using gcc
+15.2, clang 22.1, rustc 1.100 and Go 1.26. The script is
+[`benchmarks/compare.py`](benchmarks/compare.py) if you want to try it on your own machine.
+
+### Rebuilding after a small change
+
+One function was changed in a project with 10,000 of them:
 
 | | errors known | new executable |
 |---|---:|---:|
@@ -157,10 +177,11 @@ One function changed in a project of 10,000:
 | Rust, `cargo check` / `cargo build`, incremental | 829 ms | 1,743 ms |
 | Go, `go build` | – | 1,529 ms |
 
-`graft serve` is a process that stays alive, so the closest relatives elsewhere are language
-servers, which are not measured here.
+The comparison isn't entirely fair, because `graft serve` keeps running between edits while
+the other tools start from the command line each time. A language server such as rust-analyzer
+would be a closer match for the first column, but it hasn't been measured yet.
 
-### Building from scratch: also ahead
+### Building from scratch
 
 | | `fib` | 1,000 functions | 10,000 functions | size of `fib` |
 |---|---:|---:|---:|---:|
@@ -172,12 +193,19 @@ servers, which are not measured here.
 | Rust, `-O` | 134 ms | 853 ms | 4,263 ms | 128 KB |
 | Go | 419 ms | 531 ms | 1,585 ms | 2,405 KB |
 
-The other compilers do far more work here: better code, bigger languages, real standard
-libraries. The sources are rewritten before each run, and that costs Graft about 200 of its
-336 ms (it takes 129 ms when they have not changed), most likely the antivirus scanning new
-files. The other rows are measured the same way.
+Bear in mind that the other compilers do a lot more work. They optimise better, support much
+larger languages and come with real standard libraries.
 
-### Running the program: where Graft is behind
+The source files were rewritten before every run, which slows Graft down noticeably: the
+10,000-function build takes only 129 ms when the files haven't changed. The antivirus scanning
+new files is the likely reason. The other compilers were measured in the same way.
+
+### Running the programs
+
+This is where Graft falls behind. Its programs run about as fast as C compiled without
+optimisation, and in some cases up to 1.4 times slower. With optimisation turned on, C and
+Rust are between 1.2 and 4.7 times faster than Graft, so they are the better choice when
+running speed is what you care about.
 
 | | `fib(38)` | arithmetic loop | small calls in a loop | growing array + sieve |
 |---|---:|---:|---:|---:|
@@ -192,10 +220,7 @@ files. The other rows are measured the same way.
 | JavaScript, Node 24 | 328 ms | | | |
 | Python 3.14 | 4,286 ms | | | |
 
-Graft's code runs at the speed of unoptimised C or up to 1.4 times slower. An optimising C or Rust compiler is
-1.2 to 4.7 times faster. If run time matters most, use one of those.
-
-### By design
+### Features
 
 | | Graft | Rust | Go | C |
 |---|---|---|---|---|
@@ -209,44 +234,51 @@ Graft's code runs at the speed of unoptimised C or up to 1.4 times slower. An op
 | Floats, generics, packages, libraries | not yet | yes | yes | no generics or package manager |
 | First stable release | none yet | 2015 | 2012 | 1970s |
 
-### Other projects for AI-written code
+### Similar projects
 
-These have different answers to the same question. Descriptions follow each project's own
-pages as of 2026-12-28.
+A few other projects are also looking at how AI should write code. This is how they described
+themselves in December 2026:
 
-- [**Rattle**](https://github.com/anthropics/rattle) (Anthropic) proves programs correct down to
-  the bytes of the executable. Choose it when being right matters more than anything. Graft
-  proves nothing: it checks types, effects and ownership, and aims for a short loop.
-- [**zerolang**](https://github.com/vercel-labs/zerolang) (Vercel Labs) is a toolchain, not a language: the
-  agent writes machine code directly from a description in `intent.md`, and `zero` checks the bytes.
-  In Graft the source stays text that a person can read and review.
-- [**MoonBit**](https://www.moonbitlang.com) is a general-purpose language with AI tooling and
-  WebAssembly, JavaScript and native back ends. It is much further along than Graft.
+- [Rattle](https://github.com/anthropics/rattle), from Anthropic, focuses on correctness. You
+  can prove that a program does what it should, all the way down to the machine code. Graft
+  only checks types, effects and ownership.
+- [zerolang](https://github.com/vercel-labs/zerolang), from Vercel Labs, is a toolchain rather
+  than a language. The agent writes machine code directly from a description, and the tool
+  checks the result. With Graft you still have source code that a person can read.
+- [MoonBit](https://www.moonbitlang.com) is a general-purpose language with AI tooling. It also
+  compiles to WebAssembly and JavaScript, and it is much more mature than Graft.
 
-## How it is tested
+## Testing
 
-A compiler that is fast and wrong is useless, so correctness gets most of the work:
+The most important test compares the compiler with a second, much simpler implementation of the
+language: an interpreter. Random programs are generated, compiled and run, and their output and
+exit code have to match what the interpreter says. The last long run covered 3,000 programs on
+each of Windows and Linux, with and without `--release`, and found no differences.
 
-- **An independent interpreter is the referee.** Random programs are compiled, run for real, and
-  compared with it on every line printed and on the exit code. The last large run was 3,000
-  programs on Windows and 3,000 on Linux, each built with and without `--release`: no differences.
-- **An incremental build must equal a full build, byte for byte**, after random sequences of patches.
-- **The tests are tested.** Bugs are planted in the compiler on purpose to see whether a test
-  notices. Of the last 34 in the optimiser, 29 were caught and the other 5 do not change behaviour.
-- About 150 tests run on each of [Windows and Linux](.github/workflows/ci.yml) for every push. They
-  also compile the examples in the documentation.
+Another test applies random patches to a project and checks that the incremental build produces
+exactly the same bytes as a full one. To find out whether the tests would notice a real bug, the
+compiler was also broken on purpose. In the optimiser, 29 of the 34 bugs were caught, and the
+other five turned out not to change how any program behaves.
+
+About 150 tests run on [Windows and Linux](.github/workflows/ci.yml) whenever `main` changes.
+They also compile the example programs in this README and in the language reference.
 
 ## What is missing
 
-Floating point, other integer sizes, generics, enums, modules and packages, reading files or
-input, threads, a `vec` or `string` inside a struct, macOS, ARM. Speed of the compiled code
-needs an SSA form and real register allocation, which is the largest piece of work ahead.
+Quite a lot. Graft has no floating-point numbers, no integers other than 64-bit ones, and no
+generics, enums, modules or packages. Programs can't read files or input, and they can't use
+threads. You can't put a `vec` or a `string` inside a struct yet, and macOS and ARM aren't
+supported.
 
-## Read more
+The largest piece of work is making the compiled programs faster. That needs a proper
+intermediate representation (SSA) and a real register allocator.
 
-- [The language on one page](docs/language.md)
-- [Design document](docs/superpowers/specs/2026-12-27-ai-native-language-design.md): decisions, protocol, measurements (in Vietnamese)
-- [Contributing](CONTRIBUTING.md)
+## More information
 
-Graft was designed and written with Claude Code, under the direction of
-[Trần Hoàng Tú](https://github.com/tranhoangtu-it). [MIT license](LICENSE).
+The [design document](docs/superpowers/specs/2026-12-27-ai-native-language-design.md) explains
+the decisions behind the language and the protocol. It is written in Vietnamese. If you would
+like to help, start with the [contributing guide](CONTRIBUTING.md).
+
+Graft was designed and written with Claude Code, directed by
+[Trần Hoàng Tú](https://github.com/tranhoangtu-it), and is available under the
+[MIT license](LICENSE).
