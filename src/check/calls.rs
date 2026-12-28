@@ -77,7 +77,7 @@ impl<'s> Checker<'s> {
         let name = n.val.trim_start_matches('.');
         if !method {
             if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
-                cx.note_look(var);
+                cx.note_look(var, "");
                 self.count(n, name, params.len(), cx)?;
                 self.arguments(n, params, None, cx);
                 return Some(*ret);
@@ -206,7 +206,7 @@ impl<'s> Checker<'s> {
             suggest(name, names.into_iter().filter(|n| !n.contains("::")))
         });
         let known = match &near {
-            Some(best) => vec![best.as_str()],
+            Some(best) => vec![best.name.as_str()],
             None => self.sigs.function_names(cx.module),
         };
         let variants = self.sigs.variant_names(cx.module);
@@ -310,7 +310,7 @@ impl<'s> Checker<'s> {
         marks.push(cx.mark());
         self.lent_apart(n, &lent, &marks, cx);
         for l in lent.iter().filter(|l| l.mutable) {
-            cx.note_write(l.var, None);
+            cx.note_write(l.var, &l.path, None);
         }
     }
 
@@ -330,13 +330,11 @@ impl<'s> Checker<'s> {
                 cx.path.pop();
                 return;
             }
-            let changed = marks
-                .windows(2)
-                .enumerate()
-                .any(|(i, w)| i != l.arg && cx.was_changed(w[0]..w[1], l.var));
-            if changed {
+            // The arguments before it are over when it is borrowed.
+            let end = marks[marks.len() - 1];
+            if cx.was_changed(marks[l.arg + 1]..end, l.var, &l.path) {
                 let msg = format!(
-                    "`{name}` is borrowed for this call while another argument changes or takes it; work that argument out first"
+                    "`{name}` is borrowed for this call while an argument after it changes or takes it; work that argument out first"
                 );
                 self.error(cx, "E0404", n, msg, None);
                 return;

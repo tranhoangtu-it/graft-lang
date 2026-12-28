@@ -80,19 +80,22 @@ fn types_are_only_allowed_where_the_memory_model_can_honour_them() {
     );
     assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }")[0], "E0401");
     assert_eq!(codes("fn main() { let a: &[i64] = [1]; }"), ["E0401"]);
+    assert_eq!(codes("struct S { a: &string }"), ["E0401"]);
 }
 
 #[test]
 fn arrays_are_neither_copied_nor_reassigned() {
-    assert_eq!(codes("fn main() { let a = [1, 2]; let b = a; }"), ["E0402"]);
-    assert_eq!(
-        codes("fn main() { let mut a = [1, 2]; a = [3, 4]; }"),
-        ["E0402"]
-    );
-    assert_eq!(
-        codes("fn main() { let mut a = [1]; let mut b = [2]; a = b; }"),
-        ["E0402"]
-    );
+    let two = "let mut a: [i64; 2] = [1, 2];";
+    for rest in [
+        "let b = a;",
+        "a = [3, 4];",
+        "let mut b: [i64; 2] = [2, 2]; a = b;",
+    ] {
+        assert_eq!(codes(&format!("fn main() {{ {two} {rest} }}")), ["E0402"]);
+    }
+    // A list that is not declared as an array is a `vec`.
+    let list = "fn main() { let mut a = [1, 2]; let b = a; a = [3, 4]; a.push(5); }";
+    assert_eq!(codes(list), Vec::<String>::new());
 }
 
 #[test]
@@ -104,11 +107,48 @@ fn a_list_written_on_the_spot_can_be_lent_and_nested() {
 }
 
 #[test]
-fn a_borrow_exists_only_as_a_call_argument() {
-    assert_eq!(codes("fn main() { let a = [1]; let b = &a; }"), ["E0403"]);
+fn a_borrow_has_no_place_inside_of_a_value() {
+    assert_eq!(codes("fn main() { let a = [1]; let b = [&a]; }"), ["E0403"]);
+    let made = "fn f() -> string { return \"a\"; }\nfn main() { let b = &f(); }";
+    assert_eq!(codes(made), ["E0403"]);
     assert_eq!(
         codes("struct S { n: i64 }\nfn main() { let a = 1; let s = S { n: &a }; }"),
         ["E0403"]
+    );
+}
+
+#[test]
+fn a_place_is_borrowed_until_the_last_mention_of_the_variable() {
+    let main = |rest: &str| {
+        codes(&format!(
+            "fn main() uses io {{ let mut v = [[\"a\"]]; {rest} }}"
+        ))
+    };
+    for fine in [
+        "let r = &v[0]; print(r); v.clear();",
+        "let r = &mut v; r.clear(); let r = &mut v; r.clear(); print(v);",
+        "let r = &mut v[0]; r.push(\"b\"); let s = &mut r[0]; s += \"c\"; r.clear(); print(v);",
+        "for i in 0..2 { let r = &mut v[0]; r.push(\"b\"); }",
+        "let r = &v[0]; if len(r) > 0 { v.clear(); }",
+    ] {
+        assert_eq!(main(fine), Vec::<String>::new(), "{fine}");
+    }
+    for wrong in [
+        "let r = &v[0]; v.clear(); print(r);",
+        "let r = &mut v[0]; print(v); r.clear();",
+        "let r = &v; let w = v; print(r);",
+        "let r = &v[0]; for i in 0..2 { print(r); v.clear(); }",
+        "let r = &mut v[0]; let s = &mut r[0]; v.clear(); s += \"b\";",
+        "let r = &mut v[0]; let s = &mut r[0]; r.clear(); s += \"b\";",
+        "let r = &v[0]; match r[0] { \"b\" => {} x => { v.clear(); print(x); } }",
+    ] {
+        assert_eq!(main(wrong), ["E0404"], "{wrong}");
+    }
+    assert_eq!(main("let r = &v[0]; r.clear();"), ["E0406"]);
+    assert_eq!(main("let r = &v[0]; let s = r;"), ["E0604"]);
+    assert_eq!(
+        codes("fn main() { let v = [1]; let r = &mut v; }"),
+        ["E0203"]
     );
 }
 
@@ -160,11 +200,12 @@ fn numbers_can_be_neither_indexed_nor_lent_as_a_list() {
 #[test]
 fn an_array_has_a_length_and_a_list_as_many_elements_as_it_needs() {
     let zeros = |n: usize| vec!["0"; n].join(", ");
-    assert_eq!(codes("fn main() { let a = [0; 0]; }"), ["E0008"]);
-    assert_eq!(codes("fn main() { let a = [0; 4097]; }"), ["E0008"]);
-    let long = format!("fn main() {{ let a = [{}]; }}", zeros(4097));
-    assert_eq!(codes(&long), ["E0008"]);
-    let list = long.replace("let a =", "let a: vec<i64> =");
+    let array = |n: usize, value: &str| format!("fn main() {{ let a: [i64; {n}] = {value}; }}");
+    assert_eq!(codes(&array(0, "[0; 0]")), ["E0008"]);
+    assert_eq!(codes(&array(4097, "[0; 4097]")), ["E0008"]);
+    let long = format!("[{}]", zeros(4097));
+    assert_eq!(codes(&array(4097, &long)), ["E0008"]);
+    let list = format!("fn main() {{ let a = {long}; let b = [0; 0]; }}");
     assert_eq!(codes(&list), Vec::<String>::new());
 }
 
@@ -215,7 +256,7 @@ fn unknown_names_in_index_and_borrow_positions_are_reported() {
 fn a_function_cannot_declare_more_array_than_its_frame_allows() {
     let lets = |n: usize| {
         let body: String = (0..n)
-            .map(|i| format!("    let a{i} = [0; 4096];\n"))
+            .map(|i| format!("    let a{i}: [i64; 4096] = [0; 4096];\n"))
             .collect();
         format!("fn main() {{\n{body}}}\n")
     };

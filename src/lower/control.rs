@@ -5,6 +5,7 @@ use super::stmts::Want;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::check::TAKEN;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::types::Ty;
 
@@ -280,7 +281,8 @@ impl<'a> Lowerer<'a> {
             self.for_entries(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
-        let takes = spot.ty.element().is_some() && self.layouts.is_owned(noted);
+        let is_taken = matches!(self.target(s), Some((TAKEN, _)));
+        let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let step = match spot.ty.element() {
             Some(e) => 8 * self.layouts.stride(e)? as i64,
             None => 1,

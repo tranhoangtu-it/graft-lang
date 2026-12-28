@@ -159,8 +159,12 @@ fn main() uses io {
     let ran = folder.graft(&["run", "."]);
     assert_eq!(stdout(&ran), "q=2 own 1\nr=3\n");
 
-    let slip = main.replace("it.show()", "it.shw()");
-    let folder = Folder::new("methods", &[("main.gft", &slip), ("item.gft", ITEM)]);
+    let slip = main
+        .replace("show", "describe")
+        .replace("it.describe()", "it.descrbe()");
+    let item = ITEM.replace("show", "describe");
+    let main = main.replace("show", "describe");
+    let folder = Folder::new("methods", &[("main.gft", &slip), ("item.gft", &item)]);
     folder.reply(&["fix", "."]);
     assert_eq!(folder.read("main.gft"), main);
 }
@@ -259,6 +263,7 @@ fn a_whole_folder_is_formatted_and_patched() {
     let hash = tree
         .lines()
         .find_map(|l| l.strip_prefix("item::two/body/0/value\tint\t2\t"))
+        .map(str::trim_end)
         .expect("the node");
     let patch = format!(
         "[{{\"op\":\"replace\",\"at\":\"item::two/body/0/value\",\"expect_hash\":\"{hash}\",\"with\":\"2 + 2\"}}]"

@@ -34,12 +34,19 @@ const FOREIGN: &[(&str, &str)] = &[
 
 impl Parser {
     pub(super) fn item(&mut self) -> R<Node> {
-        let comments = self.take_comments();
+        let above = self.take_spaced_comments();
+        self.gather(above, Self::bare_item)
+    }
+
+    fn bare_item(&mut self) -> R<Node> {
+        while *self.peek() == T::Hash {
+            self.attribute()?;
+        }
         // Everything is visible everywhere, so `pub` says nothing.
         if self.is_word("pub") && self.peek2() != &T::Eof {
             self.bump()?;
         }
-        let item = match self.peek() {
+        match self.peek() {
             T::Fn => self.fn_item(),
             T::Struct => self.struct_item(),
             T::Enum => self.enum_item(),
@@ -58,8 +65,34 @@ impl Parser {
                 };
                 self.err("E0002", msg)
             }
-        }?;
-        Ok(item.with_comments(comments))
+        }
+    }
+
+    /// `#[derive(..)]` and others that ask for what is so anyway. They are left out.
+    fn attribute(&mut self) -> R<()> {
+        self.bump()?;
+        self.eat(&T::Bang)?;
+        self.expect(T::LBracket)?;
+        let is_empty = ["derive", "inline", "allow", "must_use", "warn"]
+            .iter()
+            .any(|w| self.is_word(w));
+        if !is_empty {
+            return self.err(
+                "E0002",
+                "there are no attributes; a test is a function whose name starts with `test_`"
+                    .to_string(),
+            );
+        }
+        let mut open = 1;
+        while open > 0 {
+            match self.bump()?.0 {
+                T::LBracket => open += 1,
+                T::RBracket => open -= 1,
+                T::Eof => return self.expect(T::RBracket).map(|_| ()),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// `<T, U>` after the name of an item. A bound such as `T: Ord` is accepted and
@@ -181,12 +214,16 @@ impl Parser {
                     format!("expected `}}` to close the {what}, found end of input"),
                 );
             }
-            let comments = self.take_comments();
-            if self.is_word("pub") {
-                self.bump()?;
-            }
-            members.push(member(self)?.with_comments(comments));
-            if !self.eat(&T::Comma)? {
+            let mut goes_on = false;
+            members.push(self.commented(|p| {
+                if p.is_word("pub") {
+                    p.bump()?;
+                }
+                let m = member(p)?;
+                goes_on = p.eat(&T::Comma)?;
+                Ok(m)
+            })?);
+            if !goes_on {
                 break;
             }
         }
@@ -248,6 +285,8 @@ impl Parser {
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
         let (_, end) = self.expect(T::Semi)?;
-        Ok(Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end)))
+        let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
+        settle(&mut item);
+        Ok(item)
     }
 }

@@ -183,6 +183,7 @@ fn op(
         op: kind.to_string(),
         at: at.to_string(),
         expect_hash: hash.map(str::to_string),
+        expect_item: None,
         index,
         with: with.map(str::to_string),
     }
@@ -841,6 +842,7 @@ fn a_function_can_be_reached_by_position_when_two_share_a_name() {
         op: "replace".to_string(),
         at: "#1".to_string(),
         expect_hash: Some(nodes[0].hash.clone()),
+        expect_item: None,
         index: None,
         with: Some("fn b() -> i64 {\n    return 2;\n}\n".to_string()),
     };
@@ -860,6 +862,7 @@ fn a_function_can_be_reached_by_position_when_two_share_a_name() {
         op: "delete".to_string(),
         at: "#9".to_string(),
         expect_hash: Some("0000000000000000".to_string()),
+        expect_item: None,
         index: None,
         with: None,
     };

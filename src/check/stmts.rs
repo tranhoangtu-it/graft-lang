@@ -17,6 +17,7 @@ impl<'s> Checker<'s> {
     /// A block; with `result`, its last child is a value of that type.
     pub(super) fn block_with<'a>(&mut self, b: &'a Node, result: Option<Ty>, cx: &mut Cx<'a>) {
         let scope = cx.scope.len();
+        let held = cx.held.len();
         let mut yields = false;
         for i in 0..b.kids.len() {
             self.child(b, i, cx, |c, s, cx| {
@@ -36,6 +37,7 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0208", b, msg, None);
         }
         cx.scope.truncate(scope);
+        cx.held.truncate(held);
     }
 
     pub(super) fn stmt<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
@@ -67,7 +69,83 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// `let r = &place;` and `let r = &mut place;`: another name for the place, up to its
+    /// last mention.
+    fn let_borrow<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let x = &s.kids[1];
+        let mutable = x.val == "&mut";
+        let want = match s.kids[0].val.as_str() {
+            "_" => None,
+            _ => self.child(s, 0, cx, |c, t, cx| {
+                c.check_type(t, Position::Parameter, cx)
+            }),
+        };
+        let ty = self.child(s, 1, cx, |c, x, cx| {
+            let looked = c.peel(x, want.map(Ty::target), cx)?;
+            let got = cx.resolve(looked.ty);
+            let Some(spot) = &looked.spot else {
+                let fix = c.swap(cx, x, &x.kids[0], "leave out the `&`".to_string());
+                let msg = "this value is made on the spot and lies nowhere, so there is nothing to borrow it from".to_string();
+                c.error(cx, "E0403", x, msg, Some(fix));
+                return Some((got, None));
+            };
+            if mutable && !c.writable(x, Some(spot), cx) {
+                return None;
+            }
+            let fits = match want {
+                Some(Ty::Slice(e, _)) => got.element().is_some_and(|g| cx.unify(*e, g)),
+                Some(want) => cx.unify(want.target(), got),
+                None => true,
+            };
+            if !fits {
+                let want = want.map_or(String::new(), Ty::name);
+                let msg = format!("initial value: expected `{want}`, found `{}`", got.name());
+                c.error(cx, "E0201", x, msg, None);
+                return None;
+            }
+            // What is copied is copied, unless it is to be changed where it is.
+            let is_list = matches!(got, Ty::Arr(..) | Ty::Slice(..));
+            let ty = match got {
+                Ty::Slice(e, m) => Ty::Slice(e, m && mutable),
+                _ if mutable || is_list || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
+                _ => got,
+            };
+            let lent = looked.var_and_path().filter(|_| ty != got || is_list);
+            if let Some((var, path)) = lent.filter(|_| mutable) {
+                c.may_write(var, path, "borrowed to be changed", x, cx);
+            }
+            Some((ty, lent.map(|(var, path)| (var, path.to_string()))))
+        });
+        if let Some((Some((var, path)), at)) = ty.clone().map(|(_, l)| l).zip(cx.path.last()) {
+            cx.held.push(Held {
+                var,
+                path,
+                mutable,
+                by: format!("`{}`", s.val),
+                taker: None,
+                names: Some(vec![&s.val]),
+                depth: cx.path.len() - 1,
+                since: at.1 + 1,
+            });
+        }
+        let ty = ty.map(|(t, _)| t);
+        if let Some(t) = ty {
+            cx.note(s, t);
+        }
+        cx.declare(Var {
+            name: &s.val,
+            ty,
+            mutable: false,
+            decl: None,
+            lender: Some(x),
+            taker: None,
+        });
+    }
+
     fn let_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        if s.kids[1].kind == Kind::Ref && s.val != "_" {
+            return self.let_borrow(s, cx);
+        }
         let written = s.kids[0].val != "_";
         let want = if written {
             self.child(s, 0, cx, |c, t, cx| c.check_type(t, Position::Variable, cx))
@@ -75,7 +153,7 @@ impl<'s> Checker<'s> {
             None
         };
         let got = self.child(s, 1, cx, |c, x, cx| match x.kind {
-            Kind::ArrayLit | Kind::ArrayRepeat => {
+            Kind::ArrayLit | Kind::ArrayRepeat if s.val != "_" => {
                 let ty = c.array(x, want, true, cx)?;
                 cx.note(x, ty);
                 Some(ty)
@@ -249,7 +327,8 @@ impl<'s> Checker<'s> {
                     .uses
                     .iter()
                     .any(|(var, path)| *var == m.var && overlap(path, &m.path));
-                if needed && !cx.look_instead(m.taker) {
+                let is_moved = self.sigs.is_owned(cx.resolve(m.ty));
+                if needed && is_moved && !cx.look_instead(m.taker) {
                     self.moved_in_loop(&m, cx);
                     // Said once, it need not be said again after the loop.
                     back.moved.retain(|o| o.var != m.var);
@@ -342,8 +421,11 @@ impl<'s> Checker<'s> {
                 var,
                 path: path.to_string(),
                 mutable: matches!(elements.value, Ty::Ref(_, true)),
-                by: "loop",
+                by: "the loop around this".to_string(),
                 taker,
+                names: None,
+                depth: 0,
+                since: 0,
             });
             // One name over a map stands for its keys.
             if first.is_none() && elements.is_map {
@@ -351,19 +433,23 @@ impl<'s> Checker<'s> {
             }
             if let (Some(k), Some(v)) = (key_ty, value_ty) {
                 cx.note(s, v);
-                cx.note_target(s, "", &[k]);
+                // Lowering goes by this word, not by what the elements turn out to be.
+                let how = if elements.taken { TAKEN } else { "" };
+                cx.note_target(s, how, &[k]);
             }
         }
         let before = cx.flow.clone();
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         let holds = held.is_some();
-        let lender = (holds && taker.is_none()).then_some(items);
+        // The position, the key and the bytes of a string cannot be changed in any case.
+        let is_list = shape.is_some_and(|(l, _)| cx.resolve(l.ty).element().is_some());
+        let lender = (holds && taker.is_none() && is_list).then_some(items);
         cx.held.extend(held);
-        for (name, ty) in first
-            .map(|f| (f, key_ty))
+        for (name, ty, lender) in first
+            .map(|f| (f, key_ty, None))
             .into_iter()
-            .chain([(second, value_ty)])
+            .chain([(second, value_ty, lender)])
         {
             cx.declare(Var {
                 name,
@@ -478,6 +564,9 @@ impl<'s> Checker<'s> {
         }
     }
 }
+
+/// The note on a loop that takes over the list it goes through.
+pub(crate) const TAKEN: &str = "taken";
 
 struct Elements {
     /// The position, or the key in a map.

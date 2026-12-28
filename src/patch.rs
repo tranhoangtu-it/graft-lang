@@ -1,6 +1,8 @@
 //! Structured patches: `replace`, `insert`, `delete` addressed by node path.
 //! Every edit of an existing node must carry `expect_hash`, the hash the agent
-//! read, so a patch made against stale code is rejected instead of misapplied.
+//! read, so a patch made against stale code is rejected instead of misapplied. With
+//! `expect_item`, the hash of the whole item, a path cannot have come to mean another
+//! node that looks the same either.
 
 use crate::ast::{
     category, locate_with, members, node_at, node_at_mut, Category, ItemFinder, Kind, Node,
@@ -15,6 +17,8 @@ pub struct PatchOp {
     pub op: String,
     pub at: String,
     pub expect_hash: Option<String>,
+    /// The hash the item around the node had before the patch.
+    pub expect_item: Option<String>,
     pub index: Option<usize>,
     pub with: Option<String>,
 }
@@ -25,6 +29,7 @@ impl PatchOp {
             op: "replace".to_string(),
             at,
             expect_hash: Some(to_hex(hash)),
+            expect_item: None,
             index: None,
             with: Some(with),
         }
@@ -34,6 +39,9 @@ impl PatchOp {
         let mut s = format!("{{\"op\":{},\"at\":{}", escape(&self.op), escape(&self.at));
         if let Some(h) = &self.expect_hash {
             s.push_str(&format!(",\"expect_hash\":{}", escape(h)));
+        }
+        if let Some(h) = &self.expect_item {
+            s.push_str(&format!(",\"expect_item\":{}", escape(h)));
         }
         if let Some(i) = self.index {
             s.push_str(&format!(",\"index\":{i}"));
@@ -46,32 +54,67 @@ impl PatchOp {
     }
 
     fn from_json(j: &Json) -> Result<PatchOp, String> {
-        let op = j
-            .get("op")
-            .and_then(Json::as_str)
-            .ok_or("patch op needs a string `op`")?;
-        let at = j
-            .get("at")
-            .and_then(Json::as_str)
-            .ok_or("patch op needs a string `at`")?;
+        const KEYS: [&str; 6] = ["op", "at", "expect_hash", "expect_item", "index", "with"];
+        if let Json::Obj(members) = j {
+            if let Some((key, _)) = members.iter().find(|(k, _)| !KEYS.contains(&k.as_str())) {
+                return Err(format!(
+                    "a patch op has no `{key}`; it has `{}`",
+                    KEYS.join("`, `")
+                ));
+            }
+        }
+        let text = |key: &str| match j.get(key) {
+            None | Some(Json::Null) => Ok(None),
+            Some(Json::Str(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("`{key}` of a patch op is a string")),
+        };
+        let needed =
+            |key: &str| text(key)?.ok_or_else(|| format!("a patch op needs a string `{key}`"));
+        let index = match j.get("index") {
+            None | Some(Json::Null) => None,
+            Some(n) => Some(
+                n.as_usize()
+                    .ok_or("`index` of a patch op is a number from 0")?,
+            ),
+        };
         Ok(PatchOp {
-            op: op.to_string(),
-            at: at.to_string(),
-            expect_hash: j
-                .get("expect_hash")
-                .and_then(Json::as_str)
-                .map(str::to_string),
-            index: j.get("index").and_then(Json::as_usize),
-            with: j.get("with").and_then(Json::as_str).map(str::to_string),
+            op: needed("op")?,
+            at: needed("at")?,
+            expect_hash: text("expect_hash")?,
+            expect_item: text("expect_item")?,
+            index,
+            with: text("with")?,
         })
     }
+
+    /// Whether it adds an item and not a part of one.
+    pub(crate) fn adds_item(&self) -> bool {
+        self.op == "insert" && (matches!(self.at.as_str(), "" | "/") || self.at.ends_with("::"))
+    }
+
+    /// Checks that `item`, the one around the node as it was before the patch, is the
+    /// one the op was made for.
+    pub(crate) fn fits_item(&self, item: &Node) -> Result<(), String> {
+        let have = to_hex(item.hash());
+        match &self.expect_item {
+            Some(want) if *want != have => Err(format!(
+                "E0902 stale patch: `{}` changed since this was made for it: its hash is {have}, not {want}; {READ_AGAIN}",
+                item.val
+            )),
+            _ => Ok(()),
+        }
+    }
 }
+
+/// What to do about a patch that was made for something else.
+const READ_AGAIN: &str =
+    "check or read the tree again, and send several fixes of one check in one patch";
 
 /// Accepts a bare array of ops, one op object, `{"patch":[...]}`, one diagnostic
 /// (`{"fix":{"patch":[...]}}`), or the whole `graft check` report (the first
 /// diagnostic that has a fix is used), so output can be piped back as is.
 pub fn parse_patch(src: &str) -> Result<Vec<PatchOp>, String> {
-    ops_from_json(&json::parse(src)?)
+    ops_from_json(&json::parse(src.trim_start_matches('\u{feff}'))?)
 }
 
 /// Same as `parse_patch` for JSON that is already parsed.
@@ -115,20 +158,18 @@ pub enum Change {
 /// Applies the ops in order and returns the new item list. Nothing is mutated:
 /// on any error the caller still has the original.
 pub fn apply_all(items: &[Node], ops: &[PatchOp]) -> Result<Vec<Node>, String> {
-    let mut cur = items.to_vec();
-    for (i, op) in ops.iter().enumerate() {
-        cur = apply(&cur, op).map_err(|e| format!("op {i} ({} at `{}`): {e}", op.op, op.at))?;
-    }
-    Ok(cur)
-}
-
-pub fn apply(items: &[Node], op: &PatchOp) -> Result<Vec<Node>, String> {
-    let mut cur = items.to_vec();
-    apply_in_place(&mut cur, op, &|items, name| {
-        // A file read by itself does not know its module, a path into it may.
+    // A file read by itself does not know its module, a path into it may.
+    let find = |items: &[Node], name: &str| {
         let named = |name: &str| items.iter().position(|n| n.val == name);
         named(name).or_else(|| named(last_part(name)))
-    })?;
+    };
+    let mut cur = items.to_vec();
+    for (i, op) in ops.iter().enumerate() {
+        let item = find(items, op.at.split('/').next().unwrap_or(""));
+        item.map_or(Ok(()), |i| op.fits_item(&items[i]))
+            .and_then(|()| apply_in_place(&mut cur, op, &find))
+            .map_err(|e| format!("op {i} ({} at `{}`): {e}", op.op, op.at))?;
+    }
     Ok(cur)
 }
 
@@ -158,7 +199,7 @@ fn check_hash(node: &Node, op: &PatchOp) -> Result<(), String> {
     if want == have {
         Ok(())
     } else {
-        Err(format!("E0902 stale patch: expect_hash is {want} but the node hash is {have}; re-read the tree (to apply several fixes that change the same code use `graft fix`)"))
+        Err(format!("E0902 stale patch: expect_hash is {want} but the node hash is {have}; {READ_AGAIN}, or let `graft fix` do it"))
     }
 }
 
@@ -172,19 +213,22 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
     check_hash(target, op)?;
-    let cat = category(target.kind).ok_or_else(|| {
-        format!(
-            "E0904 `{}` nodes cannot be replaced directly; replace their parent",
-            target.kind.name()
-        )
-    })?;
-    // An `if` or a `match` is a value unless it stands in a block.
-    let in_block = |i: &[usize]| node_at(items, i).kind == Kind::Block;
-    let is_value = cat == Category::Stmt && idx.len() >= 2 && !in_block(&idx[..idx.len() - 1]);
-    let is_else = is_value && {
-        let parent = node_at(items, &idx[..idx.len() - 1]);
-        parent.kind == Kind::If && idx[idx.len() - 1] == 2
+    let parent = (idx.len() >= 2).then(|| node_at(items, &idx[..idx.len() - 1]));
+    let last = idx[idx.len() - 1];
+    let is_pattern = parent.is_some_and(|p| p.kind == Kind::Arm && last + 1 < p.kids.len());
+    let cat = match category(target.kind) {
+        _ if is_pattern => Category::Pattern,
+        Some(c) => c,
+        None => {
+            return Err(format!(
+                "E0904 `{}` nodes cannot be replaced directly; replace their parent",
+                target.kind.name()
+            ))
+        }
     };
+    // An `if` or a `match` is a value unless it stands in a block.
+    let is_value = cat == Category::Stmt && parent.is_some_and(|p| p.kind != Kind::Block);
+    let is_else = is_value && parent.is_some_and(|p| p.kind == Kind::If && last == 2);
     let cat = if is_value && !is_else {
         Category::Expr
     } else {
@@ -197,6 +241,10 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
     }
     if cat == Category::Item {
         new = in_module(new, module_of(&target.val));
+    }
+    // What is said about something stays, unless there is something new to say.
+    if new.comments.is_empty() {
+        new.comments.clone_from(&target.comments);
     }
     *node_at_mut(items, &idx) = new;
     settle(&mut items[idx[0]]);
@@ -217,26 +265,36 @@ fn list_of(kind: Kind) -> Option<(Category, usize, &'static str)> {
     }
 }
 
+/// Adds the item of `op` at `at`, as part of `module`.
+pub(crate) fn insert_item(
+    items: &mut Vec<Node>,
+    op: &PatchOp,
+    at: usize,
+    module: &str,
+) -> Result<Change, String> {
+    let node = parse_snippet(Category::Item, snippet(op)?)
+        .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
+    if at > items.len() {
+        return Err(format!(
+            "E0908 index {at} is past the end ({} items)",
+            items.len()
+        ));
+    }
+    let mut node = in_module(node, module);
+    settle(&mut node);
+    items.insert(at, node);
+    Ok(Change::Added(at))
+}
+
 fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
-    let snip = snippet(op)?;
-    if op.at.is_empty() || op.at == "/" {
-        let node = parse_snippet(Category::Item, snip)
-            .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
+    if op.adds_item() {
         let at = op.index.unwrap_or(items.len());
-        if at > items.len() {
-            return Err(format!(
-                "E0908 index {at} is past the end ({} items)",
-                items.len()
-            ));
-        }
         // It goes to the file of the item before it, and so to its module.
         let neighbor = items.get(at.saturating_sub(1));
         let module = neighbor.map_or("", |n| module_of(&n.val)).to_string();
-        let mut node = in_module(node, &module);
-        settle(&mut node);
-        items.insert(at, node);
-        return Ok(Change::Added(at));
+        return insert_item(items, op, at, &module);
     }
+    let snip = snippet(op)?;
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
     let Some((what, first, plural)) = list_of(target.kind) else {
@@ -246,8 +304,13 @@ fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
         );
     };
     check_hash(target, op)?;
-    let node = parse_snippet(what, snip)
+    let mut node = parse_snippet(what, snip)
         .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
+    // Parameters stand on the line of the function.
+    let above = match target.kind {
+        Kind::Params => std::mem::take(&mut node.comments),
+        _ => Vec::new(),
+    };
     let end = match target.kind {
         Kind::Struct | Kind::Enum => members(target).len(),
         _ => target.kids.len(),
@@ -259,6 +322,7 @@ fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
         ));
     }
     node_at_mut(items, &idx).kids.insert(at, node);
+    items[idx[0]].comments.extend(above);
     settle(&mut items[idx[0]]);
     Ok(Change::Item(idx[0]))
 }

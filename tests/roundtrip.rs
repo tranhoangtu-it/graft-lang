@@ -449,10 +449,107 @@ fn hash_ignores_comments_and_spans_but_not_content() {
 }
 
 #[test]
-fn comments_in_odd_places_are_rejected_not_dropped() {
-    let err =
-        parse_file("fn f() {\n    let a: i64 = 1 + // oops\n 2;\n}\n", 0).expect_err("must reject");
-    assert_eq!(err.code, "E0004");
+fn a_comment_goes_above_what_it_is_about() {
+    let formatted = |src: &str| {
+        let parsed = parse_file(src, 0).expect("parses");
+        print_file(&parsed.items, &parsed.end_comments)
+    };
+    let written = "\
+// What this file is about.
+
+/* The size,
+ * in cells. */
+const N: i64 = 5; // five
+
+#[derive(Debug, Clone)]
+struct P { // a point
+    x: i64, // left
+    y: i64,
+    // no more
+}
+
+fn add(
+    a: i64, // the first
+    // about b
+    b: i64,
+) -> i64 {
+    a + b // the sum
+}
+
+fn main() uses io { // starts
+    let p = P { // made here
+        x: 1,
+        y: 2,
+    }; // done
+    if p.x > 1 { // big
+        print(p.x); // shown
+    } // end of if
+    // otherwise
+    else {
+        // nothing
+    }
+    match p.y {
+        1 => print(1), // one
+        _ => {}
+        // the end
+    } // match done
+    // before the brace
+}
+// The end.
+";
+    let canonical = "\
+// What this file is about.
+
+// The size,
+// in cells.
+// five
+const N: i64 = 5;
+
+struct P {
+    // a point
+    // left
+    x: i64,
+    y: i64,
+    // no more
+}
+
+// the first
+// about b
+fn add(a: i64, b: i64) -> i64 {
+    // the sum
+    return a + b;
+}
+
+fn main() uses io {
+    // starts
+    // made here
+    // done
+    let p = P { x: 1, y: 2 };
+    // end of if
+    // otherwise
+    if p.x > 1 {
+        // big
+        // shown
+        print(p.x);
+    } else {
+        // nothing
+    }
+    // match done
+    match p.y {
+        // one
+        1 => print(1),
+        _ => {}
+        // the end
+    }
+    // before the brace
+}
+
+// The end.
+";
+    assert_eq!(formatted(written), canonical);
+    assert_eq!(formatted(canonical), canonical);
+    let open = parse_file("fn f() {} /* no end", 0).expect_err("must reject");
+    assert_eq!(open.code, "E0007");
 }
 
 #[test]

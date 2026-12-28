@@ -1,7 +1,7 @@
 //! Canonical printer: the one and only text form of a tree. No options, so two
 //! programs with the same tree always print byte-identical text.
 
-use crate::ast::{category, is_value, members, type_params, Category, Kind, Node};
+use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
 use crate::defs::last_part;
 use crate::parser::{binary_strength, UNARY};
 
@@ -74,6 +74,7 @@ pub fn print_snippet(n: &Node) -> String {
         Some(Category::Arm) => p.arm(n, 0, true),
         Some(Category::Variant) => p.variant(n),
         Some(Category::FieldInit) => p.field_init(n, 0, true),
+        Some(Category::Pattern) => p.pattern(n),
         None => {}
     }
     p.out.trim_end_matches('\n').to_string()
@@ -234,6 +235,10 @@ impl Printer {
 
     fn comments(&mut self, comments: &[String], level: usize) {
         for c in comments {
+            if c == EMPTY_LINE {
+                self.newline();
+                continue;
+            }
             self.pad(level);
             self.text("//");
             if !c.is_empty() {
@@ -559,6 +564,7 @@ impl Printer {
             self.arm(arm, level + 1, has_value);
             self.newline();
         }
+        self.comments(&n.end_comments, level + 1);
         self.pad(level);
         self.text("}");
     }

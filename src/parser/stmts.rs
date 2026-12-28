@@ -49,7 +49,10 @@ impl Parser {
     /// One statement. The expression a block ends in without `;` is returned as it
     /// is, see `settle`.
     pub(super) fn stmt(&mut self) -> R<Node> {
-        let comments = self.take_comments();
+        self.commented(Self::bare_stmt)
+    }
+
+    fn bare_stmt(&mut self) -> R<Node> {
         let start = self.cur().start;
         let node = match self.peek() {
             T::Let => self.let_stmt(start)?,
@@ -71,7 +74,7 @@ impl Parser {
                 let is_whole = matches!(s.kind, Kind::If | Kind::Match);
                 if (crate::ast::is_value(&s) || is_whole) && ends_block {
                     self.tails = true;
-                    return Ok(s.with_comments(comments));
+                    return Ok(s);
                 }
                 let (_, end) = self.expect(T::Semi)?;
                 let s = if crate::ast::is_value(&s) {
@@ -79,14 +82,14 @@ impl Parser {
                 } else {
                     s
                 };
-                return Ok(s.at(self.span(start, end)).with_comments(comments));
+                return Ok(s.at(self.span(start, end)));
             }
         };
         // `if .. { } ;` and `match .. { } ;` are common enough; the `;` says nothing.
         if matches!(node.kind, Kind::If | Kind::Match) {
             self.eat(&T::Semi)?;
         }
-        Ok(node.with_comments(comments))
+        Ok(node)
     }
 
     /// The statements that end in `;`, up to it: an assignment, a jump, or an
@@ -335,6 +338,7 @@ impl Parser {
         let (start, _) = self.expect(T::Match)?;
         let mut kids = vec![self.header_expr()?];
         self.expect(T::LBrace)?;
+        let mut end_comments = Vec::new();
         let end = self.in_header(false, |p| {
             while *p.peek() != T::RBrace {
                 if *p.peek() == T::Eof {
@@ -345,15 +349,21 @@ impl Parser {
                 }
                 kids.push(p.arm()?);
             }
+            end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
         })?;
-        Ok(Node::new(Kind::Match, "", kids).at(self.span(start, end)))
+        Ok(Node::new(Kind::Match, "", kids)
+            .at(self.span(start, end))
+            .with_end_comments(end_comments))
     }
 
     /// `pattern | pattern => { .. }`; instead of a block an expression or a jump
     /// followed by a comma will do.
     pub(super) fn arm(&mut self) -> R<Node> {
-        let comments = self.take_comments();
+        self.commented(Self::bare_arm)
+    }
+
+    fn bare_arm(&mut self) -> R<Node> {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
         let mut kids = vec![self.pattern()?];
@@ -386,12 +396,10 @@ impl Parser {
         };
         let end = body.span.end;
         kids.push(body);
-        Ok(Node::new(Kind::Arm, "", kids)
-            .at(self.span(start, end))
-            .with_comments(comments))
+        Ok(Node::new(Kind::Arm, "", kids).at(self.span(start, end)))
     }
 
-    fn pattern(&mut self) -> R<Node> {
+    pub(super) fn pattern(&mut self) -> R<Node> {
         let start = self.cur().start;
         if let T::Ident(_) = self.peek() {
             let (name, _, mut end) = self.path("a pattern")?;

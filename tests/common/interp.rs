@@ -25,7 +25,7 @@ pub enum Stop {
     Trap(String),
     /// `exit`, or `main` returning an error.
     Exit(i32, String),
-    /// More steps or deeper calls than this interpreter is made for.
+    /// More steps, deeper calls or larger values than this interpreter is made for.
     Limit,
     Return(Val),
     Break,
@@ -43,6 +43,8 @@ pub enum Arg {
 
 const STEP_LIMIT: u64 = 2_000_000;
 const MAX_CALL_DEPTH: usize = 200;
+/// Parts of one value. Here copies share them, in a compiled program they do not.
+const MAX_PARTS: usize = 1 << 16;
 
 pub struct Machine<'a> {
     fns: HashMap<&'a str, &'a Node>,
@@ -141,6 +143,13 @@ impl<'a> Machine<'a> {
             return Err(Stop::Limit);
         }
         Ok(())
+    }
+
+    fn not_too_large(&self, v: &Val) -> R<()> {
+        match v.is_within(&mut { MAX_PARTS }) {
+            true => Ok(()),
+            false => Err(Stop::Limit),
+        }
     }
 
     // ---- places -----------------------------------------------------------
@@ -297,7 +306,18 @@ impl<'a> Machine<'a> {
             return Ok(v);
         }
         self.tick()?;
-        self.library(&target, args, n)
+        let changed = match args.first() {
+            Some(Arg::At(place)) => Some(place.clone()),
+            _ => None,
+        };
+        let result = self.library(&target, args, n)?;
+        if let Some(place) = changed.filter(|_| library::changes_first(&target)) {
+            self.not_too_large(self.read(&place))?;
+        }
+        if let Val::Str(_) = result {
+            self.not_too_large(&result)?;
+        }
+        Ok(result)
     }
 
     /// A value of an enum from the full name of its variant.
@@ -348,12 +368,19 @@ impl<'a> Machine<'a> {
     fn stmt(&mut self, s: &'a Node) -> R<Val> {
         self.tick()?;
         match s.kind {
+            // Another name for the place, or a copy when the checker says so.
+            Kind::Let | Kind::LetMut if matches!(s.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..))) => {
+                let place = self.place(&s.kids[1])?;
+                self.vars.push((s.val.clone(), place));
+            }
             Kind::Let | Kind::LetMut => {
                 let v = self.eval(&s.kids[1])?;
+                self.not_too_large(&v)?;
                 self.declare(&s.val, v);
             }
             Kind::Assign => {
                 let v = self.eval(&s.kids[0])?;
+                self.not_too_large(&v)?;
                 let place = self.variable(&s.val).expect("a variable");
                 *self.at(&place) = v;
             }
@@ -472,11 +499,13 @@ impl<'a> Machine<'a> {
             let old = self.read(&place).clone();
             let value = self.eval(&s.kids[1])?;
             let new = self.operation(&s.val, old, value, s)?;
+            self.not_too_large(&new)?;
             *self.at(&place) = new;
             self.slots.truncate(mark);
             return Ok(());
         }
         let value = self.eval(&s.kids[1])?;
+        self.not_too_large(&value)?;
         if target.kind == Kind::Index {
             let base = self.place(&target.kids[0])?;
             if matches!(self.read(&base), Val::Map(_)) {
@@ -530,6 +559,9 @@ impl<'a> Machine<'a> {
                 let count = self.eval(&n.kids[1])?.int();
                 if count < 0 {
                     return self.trap(&format!("a list cannot have {count} elements"), n);
+                }
+                if count as usize > MAX_PARTS {
+                    return Err(Stop::Limit);
                 }
                 Val::list(vec![value; count as usize])
             }
@@ -722,6 +754,7 @@ impl<'a> Machine<'a> {
                 other => panic!("interpreter: unknown operator {other}"),
             }),
             (Val::Str(mut l), Val::Str(r)) if op == "+" => {
+                self.not_too_large(&Val::Str(l.clone()))?;
                 Rc::make_mut(&mut l).extend_from_slice(&r);
                 Val::Str(l)
             }

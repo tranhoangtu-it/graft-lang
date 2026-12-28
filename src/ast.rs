@@ -167,6 +167,10 @@ pub struct Span {
     pub end: u32,
 }
 
+/// Stands among the comment lines above an item for an empty line, so that what a file
+/// says at its start stays apart from what is said about its first item.
+pub const EMPTY_LINE: &str = "\n";
+
 #[derive(Clone, Debug)]
 pub struct Node {
     pub kind: Kind,
@@ -174,9 +178,10 @@ pub struct Node {
     pub val: String,
     pub kids: Vec<Node>,
     pub span: Span,
-    /// Comment lines printed before this node (statements and functions only).
+    /// Comment lines printed above this node: an item, a member of a type, a statement
+    /// or an arm.
     pub comments: Vec<String>,
-    /// Comment lines printed before the closing `}` (blocks only).
+    /// Comment lines printed before the closing `}` of a block, a type or a `match`.
     pub end_comments: Vec<String>,
     /// The type of this expression, or of the variable a `let` declares. Written by
     /// the checker; no part of the tree's identity.
@@ -318,6 +323,18 @@ pub enum Category {
     Arm,
     Variant,
     FieldInit,
+    /// What an arm of a `match` starts with.
+    Pattern,
+}
+
+impl Category {
+    /// Whether it has lines of its own that comments can stand above.
+    pub fn has_comments(self) -> bool {
+        matches!(
+            self,
+            Category::Item | Category::Param | Category::Stmt | Category::Arm | Category::Variant
+        )
+    }
 }
 
 /// Whether a node is an expression in the place of a statement: the value of the
@@ -379,13 +396,8 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Try
         | Kind::StructLit
         | Kind::Ref => Some(Category::Expr),
-        Kind::Params
-        | Kind::Generics
-        | Kind::TypeParam
-        | Kind::Effect
-        | Kind::Pattern
-        | Kind::RangePattern
-        | Kind::Bind => None,
+        Kind::Pattern | Kind::RangePattern => Some(Category::Pattern),
+        Kind::Params | Kind::Generics | Kind::TypeParam | Kind::Effect | Kind::Bind => None,
     }
 }
 

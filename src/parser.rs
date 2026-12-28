@@ -9,8 +9,8 @@ mod types;
 
 use std::mem;
 
-use crate::ast::{Category, Node, Span};
-use crate::lexer::{lex, SyntaxError, Token, T};
+use crate::ast::{Category, Node, Span, EMPTY_LINE};
+use crate::lexer::{lex, Comment, SyntaxError, Token, T};
 
 pub(crate) use exprs::{binary_strength, UNARY};
 pub use settle::settle;
@@ -44,9 +44,13 @@ pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
         items.push(in_module(p.item()?, module));
     }
     number_lines(src, &items);
+    let mut end_comments = p.take_spaced_comments();
+    if end_comments.last().is_some_and(|c| c == EMPTY_LINE) {
+        end_comments.pop();
+    }
     Ok(ParsedFile {
         items,
-        end_comments: p.take_comments(),
+        end_comments,
     })
 }
 
@@ -98,17 +102,18 @@ fn number_lines(src: &str, items: &[Node]) {
 /// settled yet, since that depends on where it goes.
 pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
-    let node = match cat {
+    let mut node = match cat {
         Category::Item => p.item()?,
-        Category::Param => p.param()?,
+        Category::Param => p.commented(Parser::param)?,
         Category::Type => p.ty()?,
         Category::Effects => p.effects()?,
         Category::Block => p.block()?,
         Category::Stmt => p.stmt()?,
         Category::Expr => p.expr(0)?,
         Category::Arm => p.arm()?,
-        Category::Variant => p.variant()?,
+        Category::Variant => p.commented(Parser::variant)?,
         Category::FieldInit => p.field_init()?,
+        Category::Pattern => p.pattern()?,
     };
     if *p.peek() != T::Eof {
         return p.err(
@@ -116,11 +121,17 @@ pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
             format!("unexpected {} after the snippet", p.peek().describe()),
         );
     }
-    if !p.toks[p.pos].comments.is_empty() {
-        return p.err(
-            "E0004",
-            "comments after the end of a snippet are not allowed".to_string(),
-        );
+    // Comments around something that has no line of its own go with its statement.
+    let mut comments = mem::take(&mut p.loose);
+    comments.extend(p.take_comments());
+    if !comments.is_empty() {
+        if !cat.has_comments() {
+            return p.err(
+                "E0004",
+                "a comment stands above an item, a field, a variant, a statement or an arm; replace one of those to add it".to_string(),
+            );
+        }
+        node.comments.extend(comments);
     }
     Ok(node)
 }
@@ -136,6 +147,9 @@ struct Parser {
     header: bool,
     /// A block of the current item ends in an expression without `;`.
     tails: bool,
+    /// Comments inside of the current statement or item, where there is no place for
+    /// them. They go above it.
+    loose: Vec<String>,
 }
 
 impl Parser {
@@ -148,6 +162,7 @@ impl Parser {
             depth: 0,
             header: false,
             tails: false,
+            loose: Vec::new(),
         }
     }
 
@@ -200,19 +215,52 @@ impl Parser {
     }
 
     fn take_comments(&mut self) -> Vec<String> {
-        mem::take(&mut self.toks[self.pos].comments)
+        let taken = mem::take(&mut self.toks[self.pos].comments);
+        taken.into_iter().map(|c| c.text).collect()
     }
 
-    /// Consumes the current token. Comments still attached to it were not
-    /// claimed by a statement, function or block end, so they are rejected
-    /// instead of being silently lost.
-    fn bump(&mut self) -> R<(T, u32, u32)> {
-        if !self.toks[self.pos].comments.is_empty() {
-            return self.err(
-                "E0004",
-                "comments must be on their own line before a statement, a function or a closing `}`".to_string(),
-            );
+    /// The comments before the current token, with the empty lines after them.
+    fn take_spaced_comments(&mut self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for c in mem::take(&mut self.toks[self.pos].comments) {
+            lines.push(c.text);
+            if c.spaced {
+                lines.push(EMPTY_LINE.to_string());
+            }
         }
+        lines
+    }
+
+    /// Reads something that has lines of its own, with the comments above it, those
+    /// inside of it that belong to nothing smaller, and the one behind it.
+    fn commented(&mut self, read: impl FnOnce(&mut Self) -> R<Node>) -> R<Node> {
+        let above = self.take_comments();
+        self.gather(above, read)
+    }
+
+    /// Like `commented`, with the comments `above` it already read.
+    fn gather(&mut self, above: Vec<String>, read: impl FnOnce(&mut Self) -> R<Node>) -> R<Node> {
+        let around = mem::take(&mut self.loose);
+        let node = read(self)?;
+        let inside = mem::replace(&mut self.loose, around);
+        let mut comments = above;
+        comments.extend(inside);
+        comments.extend(self.take_trailing());
+        Ok(node.with_comments(comments))
+    }
+
+    /// The comments on the rest of the line that ends here.
+    fn take_trailing(&mut self) -> Vec<String> {
+        let comments: &mut Vec<Comment> = &mut self.toks[self.pos].comments;
+        let count = comments.iter().take_while(|c| c.trails).count();
+        comments.drain(..count).map(|c| c.text).collect()
+    }
+
+    /// Consumes the current token. Comments still attached to it have no place of their
+    /// own and go to the statement or the item around it.
+    fn bump(&mut self) -> R<(T, u32, u32)> {
+        let comments = self.take_comments();
+        self.loose.extend(comments);
         let tok = &mut self.toks[self.pos];
         let (s, e) = (tok.start, tok.end);
         if tok.t == T::Eof {

@@ -174,23 +174,44 @@ impl P {
                         't' => out.push('\t'),
                         'b' => out.push('\u{8}'),
                         'f' => out.push('\u{c}'),
-                        'u' => {
-                            let hex: String = self
-                                .c
-                                .get(self.i..self.i + 4)
-                                .map(|s| s.iter().collect())
-                                .unwrap_or_default();
-                            let cp = u32::from_str_radix(&hex, 16)
-                                .map_err(|_| "invalid \\u escape".to_string())?;
-                            out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
-                            self.i += 4;
-                        }
+                        'u' => out.push(self.unicode_escape()?),
                         other => return Err(format!("invalid JSON escape `\\{other}`")),
                     }
                 }
                 c => out.push(c),
             }
         }
+    }
+
+    /// The character after `\\u`. One past U+FFFF is written as two halves.
+    fn unicode_escape(&mut self) -> Result<char, String> {
+        let first = self.four_digits()?;
+        let code = match first {
+            0xD800..=0xDBFF => {
+                let has_second = self.c.get(self.i..self.i + 2) == Some(&['\\', 'u']);
+                if has_second {
+                    self.i += 2;
+                }
+                match has_second.then(|| self.four_digits()).transpose()? {
+                    Some(second @ 0xDC00..=0xDFFF) => {
+                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                    }
+                    _ => first,
+                }
+            }
+            _ => first,
+        };
+        char::from_u32(code).ok_or_else(|| format!("`\\u{first:04x}` is only half of a character"))
+    }
+
+    fn four_digits(&mut self) -> Result<u32, String> {
+        let digits = self.c.get(self.i..self.i + 4).unwrap_or_default();
+        if digits.len() < 4 || !digits.iter().all(char::is_ascii_hexdigit) {
+            return Err("invalid \\u escape: it takes four hexadecimal digits".to_string());
+        }
+        let hex: String = digits.iter().collect();
+        self.i += 4;
+        u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())
     }
 
     fn array(&mut self) -> Result<Json, String> {

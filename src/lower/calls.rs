@@ -426,7 +426,7 @@ impl<'a> Lowerer<'a> {
 
     fn assert_eq(&mut self, n: &'a Node) -> R<()> {
         let ty = self.ty(&n.kids[0])?;
-        let mut both = vec![self.lend(&n.kids[0], ty)?];
+        let mut both = vec![self.lend_apart(&n.kids[0], ty, &n.kids[1..])?];
         let right = self.after(&mut both, |s| s.lend(&n.kids[1], ty))?;
         both.push(right);
         self.hold_all(&mut both);

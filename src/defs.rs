@@ -235,13 +235,6 @@ impl Signatures {
         }
     }
 
-    /// Whether a function called like `full`, the full name of a new one, could be
-    /// meant already where that name is written without its module.
-    pub(crate) fn is_name_known(&self, full: &str) -> bool {
-        let name = last_part(full);
-        self.receivers(name).is_some() || self.find_function(name, module_of(full)).is_some()
-    }
-
     /// The type with this full name.
     pub fn type_def(&self, name: &str) -> Option<&TypeDef> {
         match self.types.get(name) {

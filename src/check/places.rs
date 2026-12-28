@@ -9,7 +9,7 @@ use crate::patch::PatchOp;
 use crate::printer::print_snippet;
 use crate::types::Ty;
 
-use super::context::{overlap, Cx, Moved};
+use super::context::{overlap, Cx, Held, Moved};
 use super::{foreign, Checker};
 
 /// Types that one type may be made of. Two of a kind in every level double it each time.
@@ -61,6 +61,7 @@ pub(super) struct Operand {
     /// The child of the expression it is.
     at: usize,
     var: usize,
+    path: String,
     ty: Ty,
     /// Where the part of the log starts that comes after it.
     mark: usize,
@@ -68,9 +69,11 @@ pub(super) struct Operand {
 
 impl Looked {
     pub(super) fn operand(&self, at: usize, cx: &Cx<'_>) -> Option<Operand> {
+        let (var, path) = self.var_and_path()?;
         Some(Operand {
             at,
-            var: self.var()?,
+            var,
+            path: path.to_string(),
             ty: self.ty,
             mark: cx.mark(),
         })
@@ -137,8 +140,8 @@ impl<'s> Checker<'s> {
             return None;
         }
         cx.note(n, looked.ty);
-        if let Some(var) = looked.var() {
-            cx.note_look(var);
+        if let Some((var, path)) = looked.var_and_path() {
+            cx.note_look(var, path);
         }
         Some(looked)
     }
@@ -176,10 +179,6 @@ impl<'s> Checker<'s> {
             return;
         }
         if spot.movable != Movable::Yes {
-            // A type that is still open may turn out to be one that is copied.
-            if ty.is_open() {
-                return;
-            }
             let why = match spot.movable {
                 Movable::Element => "an element stays in its container",
                 _ => "it is borrowed",
@@ -189,20 +188,40 @@ impl<'s> Checker<'s> {
                 ty.name()
             );
             let fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
-            self.error(cx, "E0604", n, msg, Some(fix));
+            self.error_if_owned(ty, "E0604", n, (cx.path_str(), msg), Some(fix), cx);
             return;
         }
         let Some(var) = spot.var else {
             return;
         };
         self.may_write(var, &spot.path, "moved", n, cx);
-        cx.note_write(var, taker);
+        cx.note_write(var, &spot.path, taker);
         cx.note_moved(Moved {
             var,
             path: spot.path.clone(),
             by: n,
             taker,
+            ty,
         });
+    }
+
+    /// Reports an error that is one only if `ty` owns something. What is not known yet is
+    /// looked at again at the end of the function.
+    fn error_if_owned(
+        &mut self,
+        ty: Ty,
+        code: &str,
+        n: &Node,
+        (path, msg): (String, String),
+        fix: Option<Fix>,
+        cx: &mut Cx<'_>,
+    ) {
+        if ty.is_open() {
+            let doubt = super::make_diag(self.project, code, msg, n.span, path, fix);
+            cx.doubts.push((ty, doubt));
+        } else {
+            self.emit(code, msg, n.span, path, fix);
+        }
     }
 
     /// Reports a change to a variable that a loop or a match around it looks into.
@@ -215,8 +234,13 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'_>,
     ) {
         if let Some(h) = cx.holder(var, path) {
+            // That it is in use may have been said already.
+            let here = cx.path_str();
+            if (self.diags.last()).is_some_and(|d| d.code == "E0404" && d.node == here) {
+                return;
+            }
             let msg = format!(
-                "`{}` cannot be {what} here: the {} around this looks into it",
+                "`{}` cannot be {what} here: {} looks into it",
                 cx.vars[var].name, h.by
             );
             let copy = "hand over a copy".to_string();
@@ -267,16 +291,22 @@ impl<'s> Checker<'s> {
 
     /// Reports the use of a value that was moved away.
     pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
-        if let Some(h) = cx.held.iter().find(|h| h.has(var, path) && h.mutable) {
+        let changes = |h: &&Held<'_>| h.mutable && h.has(var, path) && cx.is_needed(h);
+        if let Some(h) = cx.held.iter().find(changes) {
             let msg = format!(
-                "`{}` cannot be used here: the {} around this changes it",
+                "`{}` cannot be used here: {} can change it",
                 cx.vars[var].name, h.by
             );
             self.error(cx, "E0404", n, msg, None);
             return;
         }
         let m = loop {
-            let gone = |m: &&Moved<'_>| m.var == var && overlap(&m.path, path) && cx.is_away(m);
+            let gone = |m: &&Moved<'_>| {
+                m.var == var
+                    && overlap(&m.path, path)
+                    && cx.is_away(m)
+                    && self.sigs.is_owned(cx.resolve(m.ty))
+            };
             let Some(m) = cx.flow.moved.iter().find(gone).cloned() else {
                 return;
             };
@@ -299,18 +329,20 @@ impl<'s> Checker<'s> {
             ),
         };
         let fix = clone_where_moved(cx, &m, &whole);
-        self.error(cx, "E0602", n, msg, fix);
+        let ty = cx.resolve(m.ty);
+        self.error_if_owned(ty, "E0602", n, (cx.path_str(), msg), fix, cx);
     }
 
     /// Reports what a round of a loop moves away although the next one needs it.
-    pub(super) fn moved_in_loop(&mut self, m: &Moved<'_>, cx: &Cx<'_>) {
+    pub(super) fn moved_in_loop(&mut self, m: &Moved<'_>, cx: &mut Cx<'_>) {
         let whole = part_name(cx.vars[m.var].name, &m.path);
         let msg = format!(
             "`{whole}` is moved away here, and the next round of the loop needs it again; pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
         );
         let fix = clone_where_moved(cx, m, &whole);
         let path = cx.path_of(m.by).unwrap_or_default();
-        self.emit("E0605", msg, m.by.span, path, fix);
+        let ty = cx.resolve(m.ty);
+        self.error_if_owned(ty, "E0605", m.by, (path, msg), fix, cx);
     }
 
     /// A name that is no variable.
@@ -486,10 +518,10 @@ impl<'s> Checker<'s> {
 
     /// The index may not change what it indexes.
     fn index_kept(&mut self, n: &Node, base: Option<&Looked>, mark: usize, cx: &mut Cx<'_>) {
-        let Some(var) = base.and_then(Looked::var) else {
+        let Some((var, path)) = base.and_then(Looked::var_and_path) else {
             return;
         };
-        if cx.was_changed(mark..cx.mark(), var) {
+        if cx.was_changed(mark..cx.mark(), var, path) {
             let msg = format!(
                 "the index changes `{}` while it is being indexed; work the index out first",
                 cx.vars[var].name
@@ -507,7 +539,7 @@ impl<'s> Checker<'s> {
             if !self.sigs.is_owned(ty) && !matches!(ty, Ty::Arr(..) | Ty::Slice(..)) {
                 continue;
             }
-            if cx.was_changed(o.mark..cx.mark(), o.var) {
+            if cx.was_changed(o.mark..cx.mark(), o.var, &o.path) {
                 let msg = format!(
                     "`{}` is read here, but what follows in the same expression changes or takes it; work that out first",
                     cx.vars[o.var].name
@@ -569,10 +601,12 @@ impl<'s> Checker<'s> {
                     self.only_looks(n, name, lender, cx);
                     return false;
                 }
-                let msg = format!(
-                    "cannot change `{name}`: it is borrowed with `&`; the parameter has to be a `&mut`"
-                );
                 let fix = spot.var.and_then(|v| lend_mutably(cx.f, v));
+                let how = match &fix {
+                    Some(_) => "it is borrowed with `&`; the parameter has to be a `&mut`",
+                    None => "it is only looked at; change a copy, made with `clone`",
+                };
+                let msg = format!("cannot change `{name}`: {how}");
                 self.error(cx, "E0406", n, msg, fix);
                 false
             }
@@ -596,9 +630,9 @@ impl<'s> Checker<'s> {
         let msg = format!(
             "cannot change `{name}`: it is only looked at; to change it in place write `{text}`"
         );
-        let fix = cx.path_of(lender).map(|path| Fix {
-            description: format!("write `{text}`"),
-            patch: vec![PatchOp::replace(path, lender.hash(), text)],
+        let fix = cx.path_of(lender).map(|path| {
+            let what = format!("write `{text}`");
+            Fix::new(what, PatchOp::replace(path, lender.hash(), text))
         });
         self.error(cx, "E0406", n, msg, fix);
     }
@@ -640,7 +674,7 @@ impl<'s> Checker<'s> {
             return;
         };
         self.may_write(var, path, "changed", s, cx);
-        cx.note_write(var, None);
+        cx.note_write(var, path, None);
         // The variable has a value again; a field of something moved away has none.
         let inside = |m: &Moved<'_>| m.var == var && (path.is_empty() || m.path == path);
         cx.flow.moved.retain(|m| !inside(m));
@@ -662,6 +696,7 @@ impl<'s> Checker<'s> {
 
     /// `place[index] = value;`, `value.field = value;` and `place op= value;`
     pub(super) fn assign_place<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let start = cx.mark();
         let target = self.child(s, 0, cx, |c, t, cx| c.look(t, None, cx));
         let mark = cx.mark();
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
@@ -678,6 +713,17 @@ impl<'s> Checker<'s> {
             c.look(v, want.filter(|w| *w != Ty::String), cx)
                 .map(|l| l.ty)
         });
+        if s.val.is_empty() {
+            // The value is worked out before the place, which has to find everything it
+            // names where it was.
+            for seen in cx.logged(start..mark) {
+                if cx.was_changed(mark..cx.mark(), seen.var, &seen.path) {
+                    self.child(s, 0, cx, |c, t, cx| {
+                        c.still_there(t, seen.var, &seen.path, cx)
+                    });
+                }
+            }
+        }
         let (Some(target), Some(got)) = (target, got) else {
             return;
         };
@@ -694,17 +740,15 @@ impl<'s> Checker<'s> {
         }
         if let (Some(var), Some(spot)) = (target.var(), &target.spot) {
             self.may_write(var, &spot.path, "changed", s, cx);
-            let changed_since = cx.was_changed(mark..cx.mark(), var);
+            let changed_since = cx.was_changed(mark..cx.mark(), var, &spot.path);
             if changed_since && !s.val.is_empty() {
                 let msg = format!(
                     "the value changes `{}`, which this adds to; work the value out first",
                     cx.vars[var].name
                 );
                 self.error(cx, "E0404", s, msg, None);
-            } else if changed_since && cx.flow.moved.iter().any(|m| m.var == var) {
-                self.still_there(s, var, "", cx);
             }
-            cx.note_write(var, None);
+            cx.note_write(var, &spot.path, None);
         }
     }
 }
@@ -725,14 +769,10 @@ fn clone_where_moved(cx: &Cx<'_>, m: &Moved<'_>, whole: &str) -> Option<Fix> {
     }
     let borrow = Node::new(Kind::Ref, "&", vec![m.by.clone()]);
     let call = Node::new(Kind::Call, "clone", vec![borrow]);
-    Some(Fix {
-        description: format!("hand over a copy of `{whole}` there"),
-        patch: vec![PatchOp::replace(
-            cx.path_of(m.by)?,
-            m.by.hash(),
-            print_snippet(&call),
-        )],
-    })
+    Some(Fix::new(
+        format!("hand over a copy of `{whole}` there"),
+        PatchOp::replace(cx.path_of(m.by)?, m.by.hash(), print_snippet(&call)),
+    ))
 }
 
 /// An element of what `base` stands for.
@@ -760,8 +800,8 @@ fn lend_mutably(f: &Node, at: usize) -> Option<Fix> {
     let ty = f.kids[0].kids.get(at).map(|p| &p.kids[0])?;
     let better = format!("&mut {}", ty.val.strip_prefix('&')?);
     let path = format!("{}/params/{at}/type", f.val);
-    Some(Fix {
-        description: format!("make the parameter `{better}`"),
-        patch: vec![PatchOp::replace(path, ty.hash(), better)],
-    })
+    Some(Fix::new(
+        format!("make the parameter `{better}`"),
+        PatchOp::replace(path, ty.hash(), better),
+    ))
 }

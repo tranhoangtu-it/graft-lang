@@ -1,9 +1,10 @@
 //! What the checker knows at one point of a function: the variables in scope, the
 //! types worked out so far, which values have been moved away and which are
-//! borrowed by an enclosing loop or match.
+//! borrowed by an enclosing loop or match, or by another variable.
 
 use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
+use crate::diag::Diagnostic;
 use crate::types::Ty;
 
 pub(super) struct Var<'a> {
@@ -45,6 +46,9 @@ pub(super) struct Moved<'a> {
     pub(super) by: &'a Node,
     /// The loop or the arm it was taken apart for.
     pub(super) taker: Option<usize>,
+    /// Its type, which may not be known yet: if it turns out to be one that is copied,
+    /// nothing was moved.
+    pub(super) ty: Ty,
 }
 
 /// What holds on every way to the current point.
@@ -91,19 +95,28 @@ pub(super) struct Loop<'a> {
     pub(super) uses: Vec<(usize, String)>,
 }
 
-/// A variable that a loop or a match around the current point looks into.
-pub(super) struct Held {
+/// A variable that is looked into: by a loop or a match around the current point, or by
+/// another variable.
+pub(super) struct Held<'a> {
     pub(super) var: usize,
     /// The fields after the variable: only that part of it is looked into.
     pub(super) path: String,
     pub(super) mutable: bool,
-    pub(super) by: &'static str,
+    /// What does, for messages.
+    pub(super) by: String,
     /// Set for one that takes the variable apart. It is in nobody's way unless it
     /// comes to only look.
     pub(super) taker: Option<usize>,
+    /// The names it is looked into by, which matter as long as they are mentioned. None
+    /// for a loop, which goes on by itself.
+    pub(super) names: Option<Vec<&'a str>>,
+    /// How far down the current path the node is that has these names: an arm, or a block
+    /// with the statement that declares the name.
+    pub(super) depth: usize,
+    pub(super) since: usize,
 }
 
-impl Held {
+impl Held<'_> {
     /// Whether it looks into this part of a variable or into something around it.
     pub(super) fn has(&self, var: usize, path: &str) -> bool {
         self.var == var && overlap(&self.path, path)
@@ -111,9 +124,11 @@ impl Held {
 }
 
 /// One use of a variable that matters to a borrow made in the same expression.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Access {
-    var: usize,
+    pub(super) var: usize,
+    /// The fields after the variable.
+    pub(super) path: String,
     write: bool,
     /// The loop or the arm that takes the variable apart.
     taker: Option<usize>,
@@ -128,6 +143,94 @@ pub(super) fn overlap(a: &str, b: &str) -> bool {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     };
     within(a, b) || within(b, a)
+}
+
+/// Whether an expression or a statement mentions one of the variables.
+fn mentions(n: &Node, names: &[&str]) -> bool {
+    let is_name = matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign);
+    let root = n.val.split('.').next().unwrap_or(&n.val);
+    is_name && names.contains(&root) || n.kids.iter().any(|k| mentions(k, names))
+}
+
+/// The names an arm of a `match` gives to what it finds.
+fn bound_in(arm: &Node) -> impl Iterator<Item = &str> {
+    let patterns = arm.kids.iter().filter(|p| p.kind == Kind::Pattern);
+    patterns
+        .flat_map(|p| match p.kids.as_slice() {
+            [] => std::slice::from_ref(p).iter(),
+            names => names.iter(),
+        })
+        .map(|n| n.val.as_str())
+}
+
+/// Whether one of the statements mentions one of the names, before it gives that name to
+/// something else.
+fn any_mentions(statements: &[Node], names: &[&str]) -> bool {
+    let mut names = names.to_vec();
+    for s in statements {
+        if mentions(s, &names) {
+            return true;
+        }
+        renamed(s, &mut names);
+    }
+    false
+}
+
+/// Leaves out the name that a `let` gives to another variable.
+fn renamed(s: &Node, names: &mut Vec<&str>) {
+    if matches!(s.kind, Kind::Let | Kind::LetMut) {
+        names.retain(|n| *n != s.val);
+    }
+}
+
+/// Whether one of the names may still be used after the current point. The point is at
+/// the end of `path`, which leads down from `n`; the names are known in there from the
+/// statement after `since` on.
+fn is_used_later<'a>(
+    n: &'a Node,
+    since: usize,
+    path: &[(Kind, usize)],
+    mut names: Vec<&'a str>,
+) -> bool {
+    let mut n = n;
+    for (i, (_, on_the_way)) in path.iter().enumerate() {
+        let at = *on_the_way;
+        match n.kind {
+            Kind::Block => {
+                let from = if i == 0 { since } else { 0 };
+                for s in n.kids.get(from..at).unwrap_or_default() {
+                    // What borrows from a borrow counts with it.
+                    let borrows = matches!(s.kind, Kind::Let | Kind::LetMut)
+                        && s.kids[1].kind == Kind::Ref
+                        && mentions(&s.kids[1], &names);
+                    renamed(s, &mut names);
+                    if borrows {
+                        names.push(&s.val);
+                    }
+                }
+                let mut after = names.clone();
+                renamed(&n.kids[at], &mut after);
+                if any_mentions(&n.kids[at + 1..], &after) {
+                    return true;
+                }
+            }
+            // The condition is over by then, and only one of the branches runs.
+            Kind::If if at > 0 => {}
+            Kind::Match if at > 0 => {
+                if mentions(&n.kids[0], &names) {
+                    names.extend(bound_in(&n.kids[at]));
+                }
+            }
+            Kind::Arm => {}
+            _ => return mentions(n, &names),
+        }
+        n = &n.kids[at];
+        // An assignment writes when everything in it has been worked out.
+        if i + 1 == path.len() && matches!(n.kind, Kind::Assign | Kind::AssignIndex) {
+            return false;
+        }
+    }
+    mentions(n, &names)
 }
 
 pub(super) struct Cx<'a> {
@@ -151,11 +254,14 @@ pub(super) struct Cx<'a> {
     pub(super) open: Vec<&'a Node>,
     pub(super) flow: Flow<'a>,
     pub(super) loops: Vec<Loop<'a>>,
-    pub(super) held: Vec<Held>,
+    pub(super) held: Vec<Held<'a>>,
     takers: Vec<Taker<'a>>,
     /// The value a place is about to give away.
     pub(super) giving: Option<&'a Node>,
     log: Vec<Access>,
+    /// Errors about values of a type that was not known yet, which are none if it turns
+    /// out to be one that is copied.
+    pub(super) doubts: Vec<(Ty, Diagnostic)>,
 }
 
 impl<'a> Cx<'a> {
@@ -196,6 +302,7 @@ impl<'a> Cx<'a> {
             takers: Vec::new(),
             giving: None,
             log: Vec::new(),
+            doubts: Vec::new(),
         }
     }
 
@@ -276,28 +383,40 @@ impl<'a> Cx<'a> {
         self.log.len()
     }
 
-    pub(super) fn note_look(&mut self, var: usize) {
+    pub(super) fn note_look(&mut self, var: usize, path: &str) {
         self.log.push(Access {
             var,
+            path: path.to_string(),
             write: false,
             taker: None,
         });
     }
 
-    pub(super) fn note_write(&mut self, var: usize, taker: Option<usize>) {
+    pub(super) fn note_write(&mut self, var: usize, path: &str, taker: Option<usize>) {
         self.log.push(Access {
             var,
+            path: path.to_string(),
             write: true,
             taker,
         });
     }
 
-    /// Whether a variable was changed or taken between two marks. A taker that is in the
-    /// way comes to only look, if it can.
-    pub(super) fn was_changed(&mut self, marks: std::ops::Range<usize>, var: usize) -> bool {
+    /// What happened between two marks.
+    pub(super) fn logged(&self, marks: std::ops::Range<usize>) -> Vec<Access> {
+        self.log[marks].to_vec()
+    }
+
+    /// Whether part of a variable was changed or taken between two marks. A taker that is
+    /// in the way comes to only look, if it can.
+    pub(super) fn was_changed(
+        &mut self,
+        marks: std::ops::Range<usize>,
+        var: usize,
+        path: &str,
+    ) -> bool {
         let writes: Vec<Option<usize>> = self.log[marks]
             .iter()
-            .filter(|a| a.write && a.var == var)
+            .filter(|a| a.write && a.var == var && overlap(&a.path, path))
             .map(|a| a.taker)
             .collect();
         writes.into_iter().any(|t| !self.look_instead(t))
@@ -367,24 +486,42 @@ impl<'a> Cx<'a> {
         true
     }
 
-    /// Whether this point is inside of the loop or the arm.
-    pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
-        taker.is_some() && self.held.iter().any(|h| h.taker == taker)
-    }
-
-    /// The loop or the match around this point that looks into a variable.
-    pub(super) fn holder(&self, var: usize, path: &str) -> Option<&Held> {
-        self.held
+    /// Whether what looks into a variable still does after this point.
+    pub(super) fn is_needed(&self, h: &Held<'a>) -> bool {
+        let Some(names) = &h.names else {
+            return true;
+        };
+        let start = self.path[..h.depth]
             .iter()
-            .find(|h| h.has(var, path) && h.taker.is_none_or(|t| self.takers[t].looks))
+            .fold(self.f, |n, (_, i)| &n.kids[*i]);
+        is_used_later(start, h.since, &self.path[h.depth..], names.clone())
     }
 
-    /// Notes that a variable changes: who takes it apart cannot come to only look.
+    /// Whether this point is inside of the loop or the arm, and what that binds is used
+    /// after it.
+    pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
+        let mut holds = self.held.iter().filter(|h| h.taker == taker);
+        taker.is_some() && holds.any(|h| self.is_needed(h))
+    }
+
+    /// What looks into a variable at this point.
+    pub(super) fn holder(&self, var: usize, path: &str) -> Option<&Held<'a>> {
+        self.held.iter().find(|h| {
+            h.has(var, path) && h.taker.is_none_or(|t| self.takers[t].looks) && self.is_needed(h)
+        })
+    }
+
+    /// Notes that a variable changes: who takes it apart cannot come to only look, unless
+    /// it is done with what it found.
     pub(super) fn note_change(&mut self, var: usize, path: &str) {
-        for t in self.held.iter().filter(|h| h.has(var, path)) {
-            if let Some(t) = t.taker {
-                self.takers[t].is_stale = true;
-            }
+        let stale: Vec<usize> = self
+            .held
+            .iter()
+            .filter(|h| h.has(var, path) && self.is_needed(h))
+            .filter_map(|h| h.taker)
+            .collect();
+        for t in stale {
+            self.takers[t].is_stale = true;
         }
     }
 

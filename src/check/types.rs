@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::defs::{last_part, written_type, Member, Signatures};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::suggest::{elsewhere, suggest};
+use crate::suggest::closest;
 use crate::types::{intern, Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
@@ -36,11 +36,12 @@ impl Checker<'_> {
         if !self.names_exist(n, ty, cx) {
             return None;
         }
+        let write = |better: String| {
+            let what = format!("write `{better}`");
+            Fix::new(what, PatchOp::replace(cx.path_str(), n.hash(), better))
+        };
         if let Some((msg, better)) = misplaced(ty, at) {
-            let fix = better.map(|better| Fix {
-                description: format!("write `{better}`"),
-                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), better)],
-            });
+            let fix = better.map(write);
             self.error(cx, "E0401", n, msg, fix);
             return None;
         }
@@ -83,28 +84,38 @@ impl Checker<'_> {
                 }
                 _ => None,
             });
-            Fix {
-                description: format!("did you mean `{better}`?"),
-                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), fixed.name())],
-            }
+            Fix::new(
+                format!("did you mean `{better}`?"),
+                PatchOp::replace(cx.path_str(), n.hash(), fixed.name()),
+            )
         };
+        let mut hint = String::new();
         let fix = match foreign::type_name(ty, name) {
-            Some(better) => Some(Fix {
-                description: format!("write `{better}`"),
-                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), better)],
-            }),
+            // One that takes types and was not given any.
+            Some(better) if better == ty.name() => {
+                hint = "; `vec`, `map`, `option` and `result` are written with what they hold, as in `option<i64>`".to_string();
+                None
+            }
+            Some(better) => Some(Fix::new(
+                format!("write `{better}`"),
+                PatchOp::replace(cx.path_str(), n.hash(), better),
+            )),
             None => {
                 let mut known = BUILTIN_TYPES.to_vec();
                 known.extend(self.sigs.type_names(cx.module));
-                elsewhere(name, &known)
-                    .or_else(|| suggest(name, known.into_iter()))
-                    .map(replace)
+                closest(name, &known).map(|near| {
+                    let fix = replace(near.name);
+                    if near.sure {
+                        fix
+                    } else {
+                        fix.guess()
+                    }
+                })
             }
         };
-        let hint = match &fix {
-            None => self.no_module(name),
-            Some(_) => String::new(),
-        };
+        if fix.is_none() && hint.is_empty() {
+            hint = self.no_module(name);
+        }
         let msg = format!("unknown type `{name}`{hint}");
         self.error(cx, "E0504", n, msg, fix);
         false

@@ -53,9 +53,9 @@ impl<'a> Lowerer<'a> {
         let args = &n.kids[(from + usize::from(is_template)).min(n.kids.len())..];
         let mut types = Vec::with_capacity(args.len());
         let mut words = Vec::with_capacity(args.len());
-        for a in args {
+        for (i, a) in args.iter().enumerate() {
             let ty = self.ty(a)?;
-            let word = self.after(&mut words, |s| s.lend(a, ty))?;
+            let word = self.after(&mut words, |s| s.lend_apart(a, ty, &args[i + 1..]))?;
             types.push(ty);
             words.push(word);
         }

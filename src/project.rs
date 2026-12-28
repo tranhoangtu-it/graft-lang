@@ -173,6 +173,69 @@ pub fn read_text(path: &Path) -> Result<String, String> {
     Ok(raw.trim_start_matches('\u{feff}').to_string())
 }
 
+/// Replaces the text of all files or of none: what cannot be written shows before the
+/// first one is touched, and a crash leaves every file whole.
+pub fn write_all(files: &[(String, String)]) -> Result<(), String> {
+    struct Pending {
+        real: PathBuf,
+        new: PathBuf,
+        old: Option<Vec<u8>>,
+    }
+    fn prepare(path: &str, text: &str, pending: &mut Vec<Pending>) -> io::Result<()> {
+        // A link stays one: what it leads to is replaced.
+        let real = fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+        let known = fs::metadata(&real).ok().map(|m| m.permissions());
+        if known.as_ref().is_some_and(fs::Permissions::readonly) {
+            return Err(io::Error::other("it is read-only"));
+        }
+        let name = real.file_name().unwrap_or_default().to_string_lossy();
+        let new = real.with_file_name(format!(".{name}.{}.new", std::process::id()));
+        let old = fs::read(&real).ok();
+        pending.push(Pending {
+            real,
+            new: new.clone(),
+            old,
+        });
+        fs::write(&new, text)?;
+        match known {
+            Some(p) => fs::set_permissions(&new, p),
+            None => Ok(()),
+        }
+    }
+    let mut pending = Vec::with_capacity(files.len());
+    let mut result = Ok(());
+    for (path, text) in files {
+        result = prepare(path, text, &mut pending)
+            .map_err(|e| format!("cannot write `{path}`: {e}; nothing was written"));
+        if result.is_err() {
+            break;
+        }
+    }
+    let mut replaced = 0;
+    while result.is_ok() && replaced < pending.len() {
+        let p = &pending[replaced];
+        match fs::rename(&p.new, &p.real) {
+            Ok(()) => replaced += 1,
+            Err(e) => {
+                result = Err(format!("cannot write `{}`: {e}", p.real.display()));
+            }
+        }
+    }
+    if result.is_err() {
+        for (i, p) in pending.iter().enumerate() {
+            match &p.old {
+                Some(old) if i < replaced => {
+                    let _ = fs::write(&p.real, old);
+                }
+                _ => {
+                    let _ = fs::remove_file(&p.new);
+                }
+            }
+        }
+    }
+    result
+}
+
 /// Reads every file, then parses them in parallel (results keep file order).
 pub fn read_and_parse(path: &Path) -> Result<Loaded, String> {
     let paths = collect_paths(path)?;

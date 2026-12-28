@@ -18,14 +18,17 @@ mod special;
 mod stmts;
 mod types;
 
+use std::collections::HashSet;
+
 use crate::ast::{members, type_params, Kind, Node, Span};
 use crate::defs;
 use crate::diag::{line_col, Diagnostic, Fix, Pos};
+use crate::hash::to_hex;
 use crate::layout::Layouts;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{Project, SourceFile};
-use crate::suggest::{elsewhere, suggest};
+use crate::suggest::closest;
 use crate::types::{Ty, BUILTIN_TYPES};
 
 use context::{Cx, Var};
@@ -35,6 +38,7 @@ pub use crate::defs::{is_builtin, signature_hash, signatures, Signatures, BUILTI
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use matches::literal;
 pub(crate) use special::raw_op;
+pub(crate) use stmts::TAKEN;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
 
@@ -66,7 +70,21 @@ pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Dia
         diags: Vec::new(),
     };
     c.check_item(f);
+    guard_fixes(&mut c.diags, f);
     c.diags
+}
+
+/// Notes in the fixes for `item` which state of it they are for.
+fn guard_fixes(diags: &mut [Diagnostic], item: &Node) {
+    let mut ops = diags
+        .iter_mut()
+        .flat_map(|d| &mut d.fix)
+        .flat_map(|f| &mut f.patch)
+        .peekable();
+    if ops.peek().is_some() {
+        let hash = to_hex(item.hash());
+        ops.for_each(|op| op.expect_item = Some(hash.clone()));
+    }
 }
 
 /// Read-only view of the signature table plus a private diagnostics list, so
@@ -87,46 +105,66 @@ pub fn check_project(project: &Project) -> Vec<Diagnostic> {
 
 /// Checks the source of the library, which may use what programs cannot.
 pub fn check_library(project: &Project) -> Vec<Diagnostic> {
-    check_items(project, &defs::library_signatures(&project.items))
+    let sigs = defs::library_signatures(&project.items);
+    check_items(project, &sigs, &HashSet::new())
 }
 
 /// Checks every item of a project whose signature table is known.
 pub fn check_with(project: &Project, sigs: &Signatures) -> Vec<Diagnostic> {
-    let mut diags = duplicates(project);
-    diags.extend(check_items(project, sigs));
+    let later = later_of_a_name(project);
+    let mut diags: Vec<Diagnostic> = project
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(i, item)| defs::is_reserved(item) || later.contains(i))
+        .map(|(i, item)| {
+            let d = duplicate_diag(project, item);
+            match later.contains(&i) {
+                true => d.by_position(&item.val, i),
+                false => d,
+            }
+        })
+        .collect();
+    diags.extend(check_items(project, sigs, &later));
     diags
 }
 
-fn check_items(project: &Project, sigs: &Signatures) -> Vec<Diagnostic> {
-    let check_chunk = |part: &&[Node]| {
-        let mut c = Checker {
-            project,
-            sigs,
-            diags: Vec::new(),
-        };
-        for f in *part {
-            c.check_item(f);
+fn check_items(project: &Project, sigs: &Signatures, later: &HashSet<usize>) -> Vec<Diagnostic> {
+    let check_chunk = |&(first, part): &(usize, &[Node])| {
+        let mut diags = Vec::new();
+        for (i, f) in part.iter().enumerate() {
+            let found = check_function(project, sigs, f);
+            let at = first + i;
+            if later.contains(&at) {
+                diags.extend(found.into_iter().map(|d| d.by_position(&f.val, at)));
+            } else {
+                diags.extend(found);
+            }
         }
-        c.diags
+        diags
     };
     if project.items.len() < PARALLEL_MIN {
-        return check_chunk(&project.items.as_slice());
+        return check_chunk(&(0, &project.items));
     }
-    let chunks: Vec<&[Node]> = project.items.chunks(CHUNK).collect();
+    let chunks: Vec<(usize, &[Node])> = project
+        .items
+        .chunks(CHUNK)
+        .enumerate()
+        .map(|(k, part)| (k * CHUNK, part))
+        .collect();
     crate::par::par_map(&chunks, check_chunk)
         .into_iter()
         .flatten()
         .collect()
 }
 
-/// The items whose name is taken by an earlier one or by the language.
-fn duplicates(project: &Project) -> Vec<Diagnostic> {
-    let mut names = std::collections::HashSet::with_capacity(project.items.len());
-    project
-        .items
-        .iter()
-        .filter(|item| defs::is_reserved(item) || !names.insert(item.val.as_str()))
-        .map(|item| duplicate_diag(project, item))
+/// The positions of the items whose name an earlier one has.
+fn later_of_a_name(project: &Project) -> HashSet<usize> {
+    let mut names = HashSet::with_capacity(project.items.len());
+    let items = project.items.iter().enumerate();
+    items
+        .filter(|(_, item)| !names.insert(item.val.as_str()))
+        .map(|(i, _)| i)
         .collect()
 }
 
@@ -257,6 +295,12 @@ impl<'s> Checker<'s> {
     }
 
     fn check_item(&mut self, item: &Node) {
+        // What a name meant the last time it was checked may be no more.
+        fn forget(n: &Node) {
+            n.target.clear();
+            n.kids.iter().for_each(forget);
+        }
+        forget(item);
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
@@ -428,6 +472,14 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes(&mut self, is_clean: bool, cx: &mut Cx<'_>) {
+        for (open, mut doubt) in std::mem::take(&mut cx.doubts) {
+            let ty = cx.resolve(open);
+            if !ty.is_open() && self.sigs.is_owned(ty) {
+                let quoted = |t: Ty| format!("`{}`", t.name());
+                doubt.message = doubt.message.replace(&quoted(open), &quoted(ty));
+                self.diags.push(doubt);
+            }
+        }
         let mut reported = false;
         for n in std::mem::take(&mut cx.open) {
             for note in [&n.ty, &n.target] {
@@ -458,14 +510,11 @@ impl<'s> Checker<'s> {
 
     /// A fix that puts `new` in the place of the current node.
     fn swap(&self, cx: &Cx<'_>, old: &Node, new: &Node, description: String) -> Fix {
-        Fix {
+        let text = printer::print_snippet(new);
+        Fix::new(
             description,
-            patch: vec![PatchOp::replace(
-                cx.path_str(),
-                old.hash(),
-                printer::print_snippet(new),
-            )],
-        }
+            PatchOp::replace(cx.path_str(), old.hash(), text),
+        )
     }
 
     /// The type of the current node is not the one its place calls for.
@@ -476,13 +525,25 @@ impl<'s> Checker<'s> {
             let call = Node::new(Kind::Call, function, vec![arg]);
             Some(self.swap(cx, n, &call, format!("convert it with `{function}`")))
         };
+        let quoted = |kind: Kind, how: &str| {
+            let other = Node::new(kind, n.val.clone(), vec![]);
+            Some(self.swap(cx, n, &other, how.to_string()))
+        };
+        let is_compared = what.contains("side of `");
         let fix = match (want, got) {
             (Ty::F64, Ty::I64) => wrap("to_f64", n.clone()),
-            (Ty::I64, Ty::F64) => wrap("to_i64", n.clone()),
+            // It loses what stands after the point.
+            (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
+                wrap("to_i64", n.clone()).map(Fix::guess)
+            }
+            (Ty::String, Ty::I64) if n.kind == Kind::Char => {
+                quoted(Kind::Str, "write a string in double quotes")
+            }
             (Ty::String, Ty::I64 | Ty::F64 | Ty::Bool) => wrap("to_string", n.clone()),
-            (Ty::I64, Ty::String) if n.kind == Kind::Str && n.val.chars().count() == 1 => {
-                let c = Node::new(Kind::Char, n.val.clone(), vec![]);
-                Some(self.swap(cx, n, &c, "write a character in single quotes".to_string()))
+            (Ty::I64, Ty::String)
+                if is_compared && n.kind == Kind::Str && n.val.chars().count() == 1 =>
+            {
+                quoted(Kind::Char, "write a character in single quotes")
             }
             _ => None,
         };
@@ -494,14 +555,10 @@ impl<'s> Checker<'s> {
         let node = decl.filter(|d| d.kind == Kind::Let)?;
         let mut m = node.clone();
         m.kind = Kind::LetMut;
-        Some(Fix {
-            description: format!("declare `{}` with `let mut`", node.val),
-            patch: vec![PatchOp::replace(
-                cx.path_of(node)?,
-                node.hash(),
-                printer::print_snippet(&m),
-            )],
-        })
+        Some(Fix::new(
+            format!("declare `{}` with `let mut`", node.val),
+            PatchOp::replace(cx.path_of(node)?, node.hash(), printer::print_snippet(&m)),
+        ))
     }
 
     /// The fix for a name that looks like a slip: the current node under the
@@ -515,10 +572,11 @@ impl<'s> Checker<'s> {
         rename: impl Fn(&str) -> String,
     ) -> Option<Fix> {
         let names: Vec<&str> = names.collect();
-        let best = elsewhere(name, &names).or_else(|| suggest(name, names.into_iter()))?;
+        let near = closest(name, &names)?;
         let mut renamed = n.clone();
-        renamed.val = rename(&best);
-        Some(self.swap(cx, n, &renamed, format!("did you mean `{best}`?")))
+        renamed.val = rename(&near.name);
+        let fix = self.swap(cx, n, &renamed, format!("did you mean `{}`?", near.name));
+        Some(if near.sure { fix } else { fix.guess() })
     }
 
     /// What to say about an unknown name whose module does not exist.
@@ -543,14 +601,14 @@ impl<'s> Checker<'s> {
         let mut wanted = cx.effects.clone();
         wanted.push(effect);
         let name = &cx.f.val;
-        let fix = Fix {
-            description: format!("declare effect `{effect}` on `{name}`"),
-            patch: vec![PatchOp::replace(
+        let fix = Fix::new(
+            format!("declare effect `{effect}` on `{name}`"),
+            PatchOp::replace(
                 format!("{name}/effects"),
                 cx.f.kids[2].hash(),
                 format!("uses {}", wanted.join(", ")),
-            )],
-        };
+            ),
+        );
         let msg = format!(
             "`{name}` calls `{callee}` which has effect `{effect}`, but `{name}` does not declare it"
         );

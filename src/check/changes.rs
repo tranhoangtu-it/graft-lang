@@ -1,7 +1,9 @@
 //! Whether the code under a `match` or a loop changes what its pattern binds.
 
+use std::collections::HashSet;
+
 use crate::ast::{Kind, Node};
-use crate::defs::{last_part, LIBRARY};
+use crate::defs::{last_part, module_of, LIBRARY};
 use crate::types::Ty;
 
 use super::context::Cx;
@@ -17,23 +19,43 @@ fn root(n: &Node) -> Option<&str> {
     }
 }
 
+/// Where the functions are that code about some value can call.
+struct Reach<'a> {
+    module: &'a str,
+    /// The modules of the types the value is made of: `item.f()` finds what is there.
+    beside: Vec<&'static str>,
+}
+
+/// The variables a loop, or an arm of a `match`, declares.
+fn declares(n: &Node, name: &str) -> bool {
+    match n.kind {
+        Kind::ForRange | Kind::ForEach => n.val.split(", ").any(|v| v == name),
+        Kind::Arm => n.kids.iter().any(|p| {
+            let has_name = |b: &Node| b.val == name;
+            p.kind == Kind::Pattern && (has_name(p) || p.kids.iter().any(has_name))
+        }),
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
     /// Whether a function of this name may change its argument `at`.
-    fn may_change(&self, name: &str, at: usize, module: &str) -> bool {
+    fn may_change(&self, name: &str, at: usize, reach: &Reach<'_>) -> bool {
         let takes = |full: &str| {
             let param = self.sigs.function(full).and_then(|f| f.params.get(at));
             matches!(param, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
         };
         let kinds = self.sigs.receivers(name).unwrap_or_default();
-        takes(&format!("{module}::{name}"))
+        takes(&format!("{}::{name}", reach.module))
             || takes(name)
             || takes(&format!("{LIBRARY}::{name}"))
+            || reach.beside.iter().any(|m| takes(&format!("{m}::{name}")))
             || kinds
                 .iter()
                 .any(|kind| takes(&format!("{LIBRARY}::{kind}::{name}")))
     }
 
-    fn changes(&self, n: &Node, name: &str, module: &str) -> bool {
+    fn changes(&self, n: &Node, name: &str, reach: &Reach<'_>) -> bool {
         let is_in = |place: &Node| root(place) == Some(name);
         let here = match n.kind {
             Kind::Assign => n.val.split('.').next() == Some(name),
@@ -44,17 +66,30 @@ impl Checker<'_> {
                 n.kids
                     .iter()
                     .enumerate()
-                    .any(|(i, a)| is_in(a) && self.may_change(function, i, module))
+                    .any(|(i, a)| is_in(a) && self.may_change(function, i, reach))
             }
-            Kind::Match => is_in(&n.kids[0]) && self.arms_change(n, module),
-            Kind::ForEach => is_in(&n.kids[0]) && self.loop_changes(n, module),
+            Kind::Match => is_in(&n.kids[0]) && self.arms_change(n, reach),
+            Kind::ForEach => is_in(&n.kids[0]) && self.loop_changes(n, reach),
             _ => false,
         };
-        here || n.kids.iter().any(|k| self.changes(k, name, module))
+        if here {
+            return true;
+        }
+        let body = usize::from(declares(n, name));
+        for k in &n.kids[..n.kids.len() - body] {
+            if self.changes(k, name, reach) {
+                return true;
+            }
+            // From here on the name is that of another variable.
+            if matches!(k.kind, Kind::Let | Kind::LetMut) && k.val == name {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether an arm of a `match` changes what it binds.
-    fn arms_change(&self, n: &Node, module: &str) -> bool {
+    fn arms_change(&self, n: &Node, reach: &Reach<'_>) -> bool {
         n.kids[1..].iter().any(|arm| {
             let Some((body, patterns)) = arm.kids.split_last() else {
                 return false;
@@ -62,14 +97,39 @@ impl Checker<'_> {
             patterns
                 .iter()
                 .flat_map(|p| p.kids.iter().filter(|b| b.kind == Kind::Bind).chain([p]))
-                .any(|b| self.changes(body, &b.val, module))
+                .any(|b| self.changes(body, &b.val, reach))
         })
     }
 
     /// Whether the body of a loop changes the elements it is given.
-    fn loop_changes(&self, s: &Node, module: &str) -> bool {
+    fn loop_changes(&self, s: &Node, reach: &Reach<'_>) -> bool {
         let name = s.val.rsplit(", ").next().unwrap_or(&s.val);
-        self.changes(&s.kids[1], name, module)
+        self.changes(&s.kids[1], name, reach)
+    }
+
+    /// The modules of all types a value of type `ty` can have inside.
+    fn modules_in(&self, ty: Ty) -> Vec<&'static str> {
+        let mut modules = Vec::new();
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    let Some(def) = self.sigs.type_def(name).filter(|_| seen.insert(name)) else {
+                        continue;
+                    };
+                    let module = module_of(name);
+                    if !module.is_empty() && !modules.contains(&module) {
+                        modules.push(module);
+                    }
+                    pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                }
+                _ => {}
+            }
+        }
+        modules
     }
 
     /// Whether a `match` or a loop over something that is reached through a `&mut`
@@ -79,9 +139,16 @@ impl Checker<'_> {
             .var()
             .and_then(|v| cx.vars[v].ty)
             .is_some_and(|ty| matches!(ty, Ty::Ref(_, true) | Ty::Slice(_, true)));
-        lent && match n.kind {
-            Kind::Match => self.arms_change(n, cx.module),
-            _ => self.loop_changes(n, cx.module),
+        if !lent {
+            return false;
+        }
+        let reach = Reach {
+            module: cx.module,
+            beside: self.modules_in(cx.resolve(looked.ty)),
+        };
+        match n.kind {
+            Kind::Match => self.arms_change(n, &reach),
+            _ => self.loop_changes(n, &reach),
         }
     }
 }

@@ -12,7 +12,28 @@ pub struct Pos {
 #[derive(Clone, Debug)]
 pub struct Fix {
     pub description: String,
+    /// Whether it can only be what was meant. A guess is offered, and it is for the reader
+    /// to say whether it is right.
+    pub sure: bool,
     pub patch: Vec<PatchOp>,
+}
+
+impl Fix {
+    pub fn new(description: impl Into<String>, op: PatchOp) -> Fix {
+        Fix {
+            description: description.into(),
+            sure: true,
+            patch: vec![op],
+        }
+    }
+
+    /// The same fix as something that may have been meant.
+    pub fn guess(self) -> Fix {
+        Fix {
+            sure: false,
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +84,24 @@ fn shortened(message: &str) -> String {
 }
 
 impl Diagnostic {
+    /// The same diagnostic of an item that shares its `name` with one before it. The name
+    /// stands for the first of them, so its paths start with its position instead.
+    pub(crate) fn by_position(mut self, name: &str, at: usize) -> Diagnostic {
+        let renamed = |path: &str| {
+            let rest = path.strip_prefix(name)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| format!("#{at}{rest}"))
+        };
+        if let Some(path) = renamed(&self.node) {
+            self.node = path;
+        }
+        for op in self.fix.iter_mut().flat_map(|f| &mut f.patch) {
+            if let Some(path) = renamed(&op.at) {
+                op.at = path;
+            }
+        }
+        self
+    }
+
     pub fn to_json(&self) -> String {
         let mut s = format!(
             "{{\"code\":{},\"severity\":\"error\",\"message\":{},\"file\":{},\
@@ -79,8 +118,9 @@ impl Diagnostic {
         if let Some(fix) = &self.fix {
             let ops: Vec<String> = fix.patch.iter().map(PatchOp::to_json).collect();
             s.push_str(&format!(
-                ",\"fix\":{{\"description\":{},\"patch\":[{}]}}",
+                ",\"fix\":{{\"description\":{},\"sure\":{},\"patch\":[{}]}}",
                 escape(&fix.description),
+                fix.sure,
                 ops.join(",")
             ));
         }
@@ -101,7 +141,8 @@ impl Diagnostic {
             s.push_str(&format!("  (node {})", self.node));
         }
         if let Some(fix) = &self.fix {
-            s.push_str(&format!("\n  fix: {}", fix.description));
+            let how = if fix.sure { "fix" } else { "maybe" };
+            s.push_str(&format!("\n  {how}: {}", fix.description));
         }
         s
     }

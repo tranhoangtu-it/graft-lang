@@ -148,6 +148,26 @@ impl Val {
         }
     }
 
+    /// Counts the parts of the value down from `budget`, and says whether that is enough.
+    pub fn is_within(&self, budget: &mut usize) -> bool {
+        let own = match self {
+            Val::Str(b) => 1 + b.len() / 16,
+            _ => 1,
+        };
+        if own > *budget {
+            return false;
+        }
+        *budget -= own;
+        match self {
+            Val::List(v) | Val::Variant(_, _, v) => v.iter().all(|v| v.is_within(budget)),
+            Val::Struct(_, v) => v.iter().all(|(_, v)| v.is_within(budget)),
+            Val::Map(v) => v
+                .iter()
+                .all(|(k, v)| k.is_within(budget) && v.is_within(budget)),
+            _ => true,
+        }
+    }
+
     pub fn same(&self, other: &Val) -> bool {
         let all =
             |a: &[Val], b: &[Val]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y));
@@ -221,7 +241,7 @@ impl Val {
                 show_all(out, items);
                 put(out, "]");
             }
-            Val::Struct(name, fields) if fields.is_empty() => put(out, &format!("{name} {{")),
+            Val::Struct(name, fields) if fields.is_empty() => put(out, &format!("{name} {{}}")),
             Val::Struct(name, fields) => {
                 put(out, &format!("{name} {{ "));
                 for (i, (field, v)) in fields.iter().enumerate() {

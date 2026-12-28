@@ -1,0 +1,109 @@
+// Variables that are another name for a place.
+
+struct Item {
+    name: string,
+    count: i64,
+    tags: vec<string>,
+}
+
+struct Shelf {
+    items: vec<Item>,
+    by_name: map<string, Item>,
+}
+
+fn item(name: string, count: i64) -> Item {
+    return Item { name, count, tags: [] };
+}
+
+fn bump(it: &mut Item) {
+    it.count += 1;
+    it.tags.push("bumped");
+}
+
+fn in_a_list(s: &mut Shelf, i: i64) uses io {
+    let it = &mut s.items[i];
+    it.count += 10;
+    it.name += "!";
+    bump(it);
+    bump(&mut it);
+    // A borrow of what is borrowed.
+    let tags = &mut it.tags;
+    tags.push("last");
+    print("{} {}", it.name, it.count);
+    // Nothing mentions them any more, so the list can change again.
+    s.items.push(item("new", 0));
+    let first = &s.items[0];
+    let name = &first.name;
+    print("{} {} {}", name, first.count, len(s.items));
+}
+
+fn in_a_map(s: &mut Shelf) uses io {
+    s.by_name["k"] = item("m", 5);
+    let m = &mut s.by_name["k"];
+    m.count *= 2;
+    m.tags = ["one"];
+    let seen: &string = &s.by_name["k"].name;
+    print("{} {}", seen, s.by_name);
+}
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+fn in_variables() uses io {
+    let mut n = 5;
+    let r = &mut n;
+    r += 2;
+    r *= 2;
+    // What is copied stays as it is.
+    let before = &n;
+    n += 1;
+    print("{} {}", before, n);
+    let mut p = Point { x: 1, y: 2 };
+    let whole = &mut p;
+    whole.x = 7;
+    let part = &mut whole.y;
+    part += 5;
+    for k in 0..3 {
+        let x = &mut p.x;
+        x += k;
+        if k == 1 {
+            continue;
+        }
+    }
+    print(p);
+    let mut o = some("s");
+    let inside = &mut o;
+    match inside {
+        some(s) => s += "t",
+        none => {}
+    }
+    print(o);
+}
+
+fn main() uses io {
+    let mut s = Shelf { items: [item("a", 1), item("b", 2)], by_name: new_map() };
+    in_a_list(&mut s, 1);
+    in_a_map(&mut s);
+    in_variables();
+    let mut v = [1, 2, 3];
+    let all = &mut v;
+    all[0] = 9;
+    all.push(4);
+    for e in all {
+        e += 1;
+    }
+    let mut fixed: [i64; 2] = [1, 2];
+    let two = &mut fixed;
+    two[1] = 8;
+    print("{} {}", v, fixed);
+}
+
+//> b! 14
+//> a 1 3
+//> m {"k": Item { name: "m", count: 10, tags: ["one"] }}
+//> 14 15
+//> Point { x: 10, y: 7 }
+//> some("st")
+//> [10, 3, 4, 5] [1, 8]

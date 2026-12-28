@@ -284,6 +284,7 @@ fn a_field_of_a_literal_can_be_patched_by_itself() {
         op: op.to_string(),
         at: at.to_string(),
         expect_hash: Some(hash),
+        expect_item: None,
         index: None,
         with: with.map(str::to_string),
     };
@@ -509,6 +510,7 @@ fn a_result_type_swapped_under_an_unchanged_caller_is_compiled_again() {
         op: "replace".to_string(),
         at: "make".to_string(),
         expect_hash: Some(hash),
+        expect_item: None,
         index: None,
         with: Some(new_make.to_string()),
     };

@@ -104,3 +104,28 @@ Status: `[x]` fixed with a test, `[ ]` open, `[-]` decided against, with the rea
 - [ ] P-M9 a byte that is no UTF-8 ends `serve`
 - [ ] P-M10 `match` on a parameter of a type in a module: methods that change it
 - [ ] P-L comments before the `}` of a `match`; strings in `tree`; fixes without effect; BOM in patches; `us` in error replies; long sums are slow to build
+
+## Quyền sở hữu và kiểu (báo cáo về lúc 00:28)
+
+Chương trình lỗi ở `tmp\review\ownership\work\`, bản vá thử `patches.diff`, bộ sinh `ownfuzz.rs`.
+
+- [ ] O-C1 giá trị tạm chiếm biến rồi giải phóng giá trị mới của biến (`u4 t1 t2 t4`): `keep` phải chép từ sang ô mới
+- [ ] O-C2 nhánh sau lấy giá trị ra dù nhánh trước đã đổi vòng lặp thành chỉ nhìn (`a1b a2 h5`)
+- [ ] O-C3 kiểu chưa biết bị lấy ra khỏi danh sách, map, mượn mà không báo (`c1b a3 h3`): kiểm lại ở `close_notes`
+- [ ] O-C4 `match` trên trường trong ô heap làm rỗng trường dù nhánh chạy không lấy gì (`q4 a6c`)
+- [ ] O-C5 bộ kiểm tra xét chỗ gán trước giá trị, phần hạ mã làm ngược lại (`b4 b4b b9c`)
+- [ ] O-C6 struct sao chép được bị xem qua địa chỉ mà toán hạng sau đổi hoặc giải phóng (`a5b a5 c8`)
+- [ ] O-C7 vòng lặp đi trên danh sách đã giải phóng khi phần tử hóa ra là loại sao chép (`b7 h1`)
+- [x] O-C8 sửa được bên trong `map` (`b10b c2`)
+- [ ] O-C9 `[s; n]` đọc `s` sau khi biểu thức đếm thay nó (`b8b`)
+- [ ] O-H1 `match` trên hằng rồi đặt tên là lỗi nội bộ (`d2 d4 q2 q3`)
+- [ ] O-M1 rò rỉ: `let _ = [1, n];` (`d1`), `seen[key?] = ..` (`q1`)
+- [ ] O-M2 giữ giá trị tốt nhất bị từ chối khi không ghi kiểu (`n3 n2`)
+- [ ] O-M3 hai trường khác nhau của một biến bị coi là cả biến (`o1 e4 b14`)
+- [ ] O-M4 `show(next(&mut v), v)` bị từ chối (`e5`)
+- [ ] O-M5 che tên làm `changes.rs` nhầm (`m3`)
+- [ ] O-M6 cách sửa sai cho biến vị trí, khóa (`m2`)
+- [ ] O-L1 `may_change` bỏ sót mô-đun của kiểu (`mod1`)
+- [ ] O-L2 `f(if .. { f = ten; 0 } ..)` gọi `f` mới (`p1`) — đã sửa ở B11, kiểm lại
+- [ ] O-L3 giải phóng danh sách liên kết 400.000 nút tràn ngăn xếp (`r1`)
+- [ ] O-T đưa bộ sinh chèn câu lệnh bất kỳ vào `tests/`

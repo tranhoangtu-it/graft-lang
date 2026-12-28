@@ -305,7 +305,7 @@ fn __reduce_large(x: f64) -> __Angle {
     // The number is `digits << shift` times 2 to the power of `24 * from`.
     let from = (power + 48) / 24 - 2;
     let shift = power - from * 24;
-    let mut m = [0; 4];
+    let mut m: [i64; 4] = [0; 4];
     let mut sum = 0;
     for i in 0..3 {
         sum += (digits >> i * 24 & mask) << shift;
@@ -315,7 +315,7 @@ fn __reduce_large(x: f64) -> __Angle {
     m[3] = sum;
 
     // q[0] is in front of the point, the others behind it.
-    let mut q = [0; 9];
+    let mut q: [i64; 9] = [0; 9];
     sum = 0;
     for back in 0..9 {
         let place = 8 - back;
@@ -346,7 +346,7 @@ fn __reduce_large(x: f64) -> __Angle {
         start += 1;
     }
     // Times pi / 2.
-    let mut p = [0; 4];
+    let mut p: [i64; 4] = [0; 4];
     sum = 0;
     for back in 0..4 {
         let place = 3 - back;

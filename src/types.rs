@@ -238,6 +238,10 @@ impl TyNote {
             .store(std::ptr::from_ref(ty.leak()).cast_mut(), Ordering::Relaxed);
     }
 
+    pub fn clear(&self) {
+        self.0.store(std::ptr::null_mut(), Ordering::Relaxed);
+    }
+
     pub fn get(&self) -> Option<Ty> {
         let p = self.0.load(Ordering::Relaxed);
         // SAFETY: the pointer is null or came from `Ty::leak`, which returns

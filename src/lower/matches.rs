@@ -3,6 +3,7 @@
 use super::exprs::Spot;
 use super::flow::Var;
 use super::stmts::Want;
+use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check;
@@ -15,7 +16,8 @@ impl<'a> Lowerer<'a> {
         let value = &n.kids[0];
         let takes = value.kind != Kind::Ref && self.binds_owned(n)?;
         let mut spot = self.spot(value)?;
-        if takes && spot.owner.is_none() {
+        // What lies in a heap cell stays there until an arm takes it.
+        if takes && spot.owner.is_none() && matches!(spot.place, Place::Words(_)) {
             let ty = spot.ty;
             let values = self.take(spot)?;
             spot = self.kept(values, ty)?;
@@ -175,8 +177,14 @@ impl<'a> Lowerer<'a> {
                     self.drop_part(&subject.place, part)?;
                 }
             }
-            if let Some((var, first)) = subject.owner {
-                self.moved(var, first, shape.width);
+            match subject.owner {
+                Some((var, first)) => self.moved(var, first, shape.width),
+                None => {
+                    for word in &shape.owners {
+                        let word = subject.place.part(*word, 1);
+                        self.write(word, vec![Expr::Const(0)])?;
+                    }
+                }
             }
         }
         Ok(())

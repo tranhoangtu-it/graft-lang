@@ -3,7 +3,7 @@
 //! the work of the functions it can affect instead of the whole project.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::mem;
 use std::path::Path;
 
 use crate::ast::{self, Kind, Node};
@@ -144,18 +144,22 @@ fn map_work<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
         .collect()
 }
 
-/// The printed form of `f` must parse back to the same tree, or `save` would
-/// write a file that means something else.
-fn survives_print_and_parse(f: &Node, module: &str) -> Result<(), String> {
+/// Gives an item that was patched the form its text has, which is what `save` writes: a
+/// field of a name is one name in it, for example.
+fn read_back(f: &mut Node, module: &str) -> Result<(), String> {
     let text = printer::print_file(std::slice::from_ref(f), &[]);
-    match parse_in(&text, 0, module) {
-        Ok(p) if p.items.len() == 1 && p.items[0].hash() == f.hash() => Ok(()),
-        Ok(_) => Err("E0910 the patched function does not print and parse back to itself".into()),
-        Err(e) => Err(format!(
-            "E0910 the patched function does not parse back: {}",
-            e.msg
-        )),
+    let parsed = parse_in(&text, 0, module)
+        .map_err(|e| format!("E0910 the patched item is no valid text: {}", e.msg))?;
+    let [read] = <[Node; 1]>::try_from(parsed.items)
+        .map_err(|_| "E0910 the patched item is no single item any more".to_string())?;
+    if read.same_tree(f) {
+        return Ok(());
     }
+    if printer::print_file(std::slice::from_ref(&read), &[]) != text {
+        return Err("E0910 the patched item does not print and parse back to itself".into());
+    }
+    *f = read;
+    Ok(())
 }
 
 pub enum OpenError {
@@ -184,6 +188,9 @@ pub struct TreeNode {
     pub kind: &'static str,
     pub value: String,
     pub hash: String,
+    /// The comment lines above it, and those before its closing `}`.
+    pub comments: Vec<String>,
+    pub end_comments: Vec<String>,
 }
 
 /// What one applied op needs to be taken back.
@@ -202,6 +209,9 @@ struct Touched {
     appended: BTreeSet<usize>,
     /// Ids of every edited or added function.
     ids: Vec<u64>,
+    /// The items as they were before the first change, by their ids.
+    before: Vec<(u64, Node)>,
+    files: BTreeSet<usize>,
     /// Names whose definition may differ now: removed, added in the middle,
     /// renamed, or given another signature.
     names: BTreeSet<String>,
@@ -242,6 +252,10 @@ pub struct OutlineEntry {
 
 pub struct Session {
     project: Project,
+    /// The text of every file when it was read or written last.
+    on_disk: Vec<String>,
+    /// The files with changes that are not saved.
+    edited: BTreeSet<usize>,
     end_comments: Vec<Vec<String>>,
     slots: Vec<Slot>,
     names: Names,
@@ -303,12 +317,12 @@ impl Session {
         if !syntax.is_empty() {
             return Err(syntax);
         }
-        // The original text is never read again: positions come from canonical text.
-        for f in &mut files {
-            f.text = String::new();
-        }
+        // Positions come from canonical text, not from this one.
+        let on_disk = files.iter_mut().map(|f| mem::take(&mut f.text)).collect();
         let mut session = Session {
             project: Project { files, items },
+            on_disk,
+            edited: BTreeSet::new(),
             end_comments,
             slots,
             names: Names::default(),
@@ -408,13 +422,17 @@ impl Session {
         let mut offsets = vec![0usize; self.project.files.len()];
         let mut dups = Vec::new();
         let mut rest = Vec::new();
-        for slot in &self.slots[..=last] {
+        for (i, slot) in self.slots[..=last].iter().enumerate() {
             let off = offsets[slot.file];
+            let name = &self.project.items[i].val;
             let shifted = |d: &Diagnostic| {
                 let mut d = d.clone();
                 d.start.line += off;
                 d.end.line += off;
-                d
+                match slot.dup.is_some() && self.names.first(name) != Some(i) {
+                    true => d.by_position(name, i),
+                    false => d,
+                }
             };
             dups.extend(slot.dup.iter().map(|d| shifted(d)));
             rest.extend(slot.diags.iter().map(shifted));
@@ -435,6 +453,7 @@ impl Session {
                 return Err(format!("op {n} ({} at `{}`): {e}", op.op, op.at));
             }
         }
+        self.edited.extend(&touched.files);
         touched.broad |= self.names_a_type_bears(&touched);
         if touched.broad || touched.generic || touched.moved {
             self.instances.clear();
@@ -531,15 +550,20 @@ impl Session {
         undo: &mut Vec<Undo>,
         touched: &mut Touched,
     ) -> Result<(), String> {
+        if op.adds_item() {
+            return self.add_item(op, undo, touched);
+        }
         let first = op.at.split('/').next().unwrap_or("");
-        let modules: Vec<&str> = self
-            .project
-            .files
-            .iter()
-            .map(|f| f.module.as_str())
-            .collect();
-        let before = resolve(&self.names, self.project.items.len(), first)
-            .map(|i| self.project.items[i].clone());
+        let found = resolve(&self.names, self.project.items.len(), first);
+        let before = found.map(|i| self.project.items[i].clone());
+        if let Some((i, item)) = found.zip(before.as_ref()) {
+            let id = self.slots[i].id;
+            let at_first = touched.before.iter().find(|(other, _)| *other == id);
+            op.fits_item(at_first.map_or(item, |(_, item)| item))?;
+            if at_first.is_none() {
+                touched.before.push((id, item.clone()));
+            }
+        }
         let names = &self.names;
         let change = patch::apply_in_place(&mut self.project.items, op, &|items, name| {
             resolve(names, items.len(), name)
@@ -549,6 +573,9 @@ impl Session {
                 let Some(old) = before else {
                     return Err("internal: edited an item that was not indexed".to_string());
                 };
+                let file = self.slots[i].file;
+                let module = &self.project.files[file].module;
+                let read = read_back(&mut self.project.items[i], module);
                 let new = &self.project.items[i];
                 touched.note(&old);
                 touched.note(new);
@@ -566,38 +593,14 @@ impl Session {
                 slot.forget_derived();
                 touched.ids.push(slot.id);
                 touched.changed.insert(i);
-                survives_print_and_parse(&self.project.items[i], modules[slot.file])
+                touched.files.insert(file);
+                read
             }
-            Change::Added(i) => {
-                undo.push(Undo::Added(i));
-                let file = match i {
-                    0 => self.slots.first().map_or(0, |s| s.file),
-                    _ => self.slots[i - 1].file,
-                };
-                let id = self.next_id;
-                self.next_id += 1;
-                self.slots.insert(i, Slot::new(file, id));
-                let item = &self.project.items[i];
-                let name = item.val.clone();
-                touched.note(item);
-                let at_end = i + 1 == self.project.items.len();
-                let appended = at_end
-                    && !is_reserved(item)
-                    && self.names.first(&name).is_none()
-                    && !self.sigs.is_name_known(&name);
-                self.names.insert_function(&name, i, at_end);
-                touched.ids.push(id);
-                touched.names.insert(name);
-                if appended {
-                    touched.appended.insert(i);
-                } else {
-                    touched.moved = true;
-                }
-                survives_print_and_parse(&self.project.items[i], modules[file])
-            }
+            Change::Added(_) => Err("internal: an item was added on the way".to_string()),
             Change::Removed(i) => {
                 let node = before.ok_or("internal: removed an item that was not indexed")?;
                 touched.note(&node);
+                touched.files.insert(self.slots[i].file);
                 let was_last = i == self.project.items.len();
                 self.names.remove_function(&node.val, i, was_last);
                 touched.names.insert(node.val.clone());
@@ -606,6 +609,73 @@ impl Session {
                 Ok(())
             }
         }
+    }
+
+    /// Where an op adds an item: the position and the file. `util::` is behind everything
+    /// module `util` has, and the empty path the same for the root. With an index it is
+    /// that position among all items, in the file of the item before it.
+    fn place_of(&self, op: &PatchOp) -> Result<(usize, usize), String> {
+        let module = op.at.trim_end_matches("::").trim_end_matches('/');
+        if let Some(at) = op.index {
+            if !module.is_empty() {
+                return Err(
+                    "E0908 `index` counts the items of the whole project, so it goes with `at` \"\""
+                        .to_string(),
+                );
+            }
+            let file = match at {
+                0 => self.slots.first(),
+                _ => self.slots.get(at.min(self.slots.len()) - 1),
+            };
+            return Ok((at, file.map_or(0, |s| s.file)));
+        }
+        let files = &self.project.files;
+        let Some(file) = files.iter().rposition(|f| f.module == module) else {
+            return Err(match module {
+                "" => {
+                    "E0908 no file belongs to the root; name a module, as in `util::`".to_string()
+                }
+                _ => format!("E0908 there is no module `{module}`"),
+            });
+        };
+        Ok((self.slots.partition_point(|s| s.file <= file), file))
+    }
+
+    fn add_item(
+        &mut self,
+        op: &PatchOp,
+        undo: &mut Vec<Undo>,
+        touched: &mut Touched,
+    ) -> Result<(), String> {
+        let (i, file) = self.place_of(op)?;
+        let module = &self.project.files[file].module;
+        patch::insert_item(&mut self.project.items, op, i, module)?;
+        undo.push(Undo::Added(i));
+        let read = read_back(&mut self.project.items[i], module);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.slots.insert(i, Slot::new(file, id));
+        let item = &self.project.items[i];
+        let name = item.val.clone();
+        touched.note(item);
+        let at_end = i + 1 == self.project.items.len();
+        // What has errors is checked again anyway.
+        let hash = name_hash(&name);
+        let is_mentioned = |s: &Slot| !s.has_errors() && s.calls.binary_search(&hash).is_ok();
+        let appended = at_end
+            && !is_reserved(item)
+            && self.names.first(&name).is_none()
+            && !self.slots.iter().any(is_mentioned);
+        self.names.insert_function(&name, i, at_end);
+        touched.ids.push(id);
+        touched.names.insert(name);
+        touched.files.insert(file);
+        if appended {
+            touched.appended.insert(i);
+        } else {
+            touched.moved = true;
+        }
+        read
     }
 
     /// Takes applied ops back, newest first. Check results were not touched
@@ -630,13 +700,16 @@ impl Session {
 
     pub fn tree(&self, name: &str) -> Option<Vec<TreeNode>> {
         let f = &self.project.items[self.position(name)?];
+        let root = if name.starts_with('#') { name } else { &f.val };
         let mut nodes = Vec::new();
-        ast::walk(f, &f.val, &mut |path, n| {
+        ast::walk(f, root, &mut |path, n| {
             nodes.push(TreeNode {
                 path: path.to_string(),
                 kind: n.kind.name(),
                 value: n.val.clone(),
                 hash: to_hex(n.hash()),
+                comments: n.comments.clone(),
+                end_comments: n.end_comments.clone(),
             });
         });
         Some(nodes)
@@ -667,11 +740,33 @@ impl Session {
             .collect()
     }
 
-    pub fn save(&self) -> Result<usize, String> {
-        let files = self.canonical_files();
-        for (path, text) in &files {
-            fs::write(path, text).map_err(|e| format!("cannot write `{path}`: {e}"))?;
+    /// The files with changes that are not on disk, in canonical form.
+    pub fn unsaved(&self) -> Vec<(String, String)> {
+        let files = self.canonical_files().into_iter().enumerate();
+        files
+            .filter(|(k, _)| self.edited.contains(k))
+            .map(|(_, file)| file)
+            .collect()
+    }
+
+    /// Writes the files that were changed, all or none, and returns their paths. What
+    /// somebody else wrote meanwhile is not overwritten.
+    pub fn save(&mut self) -> Result<Vec<String>, String> {
+        let files = self.unsaved();
+        for (&k, (path, text)) in self.edited.iter().zip(&files) {
+            let now = project::read_text(Path::new(path))?;
+            if now != self.on_disk[k] && now != *text {
+                return Err(format!(
+                    "`{path}` was changed by somebody else since it was read; nothing was written. Open the project again to go on from what is there now"
+                ));
+            }
         }
-        Ok(files.len())
+        project::write_all(&files)?;
+        let mut paths = Vec::with_capacity(files.len());
+        for (k, (path, text)) in mem::take(&mut self.edited).into_iter().zip(files) {
+            self.on_disk[k] = text;
+            paths.push(path);
+        }
+        Ok(paths)
     }
 }

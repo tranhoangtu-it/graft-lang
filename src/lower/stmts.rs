@@ -163,6 +163,18 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         }
         let ty = self.ty(s)?;
+        if init.kind == Kind::Ref {
+            let spot = self.spot(init)?;
+            if !matches!(ty, Ty::Ref(..) | Ty::Slice(..)) {
+                let mut values = self.read(spot.place, ty)?;
+                self.leave_with(mark, &mut values)?;
+                return self.declare(&s.val, ty, values);
+            }
+            let place = self.steady_place(spot.place);
+            self.leave(mark)?;
+            self.vars.push(Var::plain(&s.val, spot.ty, place));
+            return Ok(());
+        }
         if let Ty::Arr(elem, len) = ty {
             return self.array(&s.val, init, *elem, len);
         }
@@ -259,6 +271,10 @@ impl<'a> Lowerer<'a> {
             return self.write(place, vec![new]);
         }
         let mut values = self.value_of(value, ty)?;
+        let mut guards = Vec::new();
+        if can_leave(target) {
+            self.guard(&mut values, ty, &mut guards)?;
+        }
         let into_map =
             target.kind == Kind::Index && matches!(self.ty(&target.kids[0])?, Ty::Named("map", _));
         let place = self.after(&mut values, |s| {
@@ -268,6 +284,7 @@ impl<'a> Lowerer<'a> {
             }
             Ok(s.spot(target)?.place)
         })?;
+        self.release(&guards)?;
         let place = self.replaced(place, ty, &mut values)?;
         self.write(place, values)
     }

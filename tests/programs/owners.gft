@@ -1,0 +1,272 @@
+// Who has a value when several things happen to it at once.
+
+struct Circle {
+    at: string,
+    size: i64,
+}
+
+enum Word {
+    One(string),
+    Two(string),
+}
+
+struct Tree {
+    kind: Kind,
+}
+
+enum Kind {
+    Leaf(string),
+    Fork(Tree, Tree),
+}
+
+struct Point {
+    x: i64,
+    y: i64,
+}
+
+struct Lexer {
+    text: string,
+    pos: i64,
+    done: vec<string>,
+}
+
+fn describe(c: &Circle) -> string {
+    return format("circle {} {}", c.at, c.size);
+}
+
+fn or_empty(s: option<string>) -> string {
+    return unwrap_or(s, "");
+}
+
+// The new value of a variable is made from a value that took the old one over.
+fn renewed() uses io {
+    let mut text = "a" + "b";
+    text = describe(Circle { at: text, size: 3 });
+    let other = "other" + " text";
+    print("{} {}", text, other);
+    text = or_empty(some(text));
+    print(text);
+}
+
+// An arm looks at the list the loop goes through, so no arm takes anything out of it.
+fn looked_at() uses io {
+    let list = [Word::One("a" + "1"), Word::Two("b" + "2")];
+    for w in list {
+        match w {
+            Word::One(s) => print("{} of {}", s, len(list)),
+            Word::Two(s) => print(s),
+        }
+    }
+    print(list);
+}
+
+// The arm that runs takes nothing, so the field keeps what it has.
+fn left_alone(leaf: bool) uses io {
+    let small = Tree { kind: Kind::Leaf("a" + "b") };
+    let mut t = Tree { kind: Kind::Fork(small, Tree { kind: Kind::Leaf("c" + "d") }) };
+    if leaf {
+        t = Tree { kind: Kind::Leaf("e" + "f") };
+    }
+    match t.kind {
+        Kind::Fork(l, _) => t.kind = l.kind,
+        Kind::Leaf(_) => {}
+    }
+    print(t);
+}
+
+fn grow(v: &mut vec<Point>) -> i64 {
+    for i in 0..100 {
+        v.push(Point { x: i, y: i });
+    }
+    return len(v);
+}
+
+// What is copied is read before what follows changes it.
+fn read_first() uses io {
+    let mut v = [Point { x: 1, y: 2 }];
+    print("{} {}", v[0], grow(&mut v));
+    let mut p = Point { x: 1, y: 2 };
+    let q = Point { x: 9, y: 9 };
+    print(
+        p
+            == (if len(v) > 1 {
+                p.x = 7;
+                q
+            } else {
+                q
+            }),
+    );
+    print(
+        v[1]
+            == (if len(v) > 1 {
+                v[1] = q;
+                Point { x: 0, y: 0 }
+            } else {
+                q
+            }),
+    );
+}
+
+fn twice<T>(list: vec<T>) -> vec<T> {
+    let mut v = list;
+    let mut out: vec<T> = [];
+    for x in v {
+        v = [];
+        out.push(clone(x));
+        out.push(x);
+    }
+    return out;
+}
+
+// The list belongs to the loop, whatever its elements turn out to be.
+fn taken() uses io {
+    print(twice([1, 2, 3, 4, 5, 6]));
+    print(twice(["1", "2", "3"]));
+    let mut queue = [];
+    let mut seen: vec<i64> = [];
+    for i in 0..4 {
+        for x in queue {
+            queue = [];
+            let more = [7, 7, 7];
+            seen.push(x + len(more));
+        }
+        queue = [i, i];
+    }
+    print(seen);
+}
+
+fn repeated() uses io {
+    let five = 5;
+    let mut s = repeat("a", five);
+    let v = [s; if five == 5 {
+        s = repeat("b", 5);
+        let t = repeat("c", 5);
+        len(t) - 3
+    } else {
+        s = "";
+        1
+    }];
+    print("{} {}", v, s);
+}
+
+fn named(word: string) -> string {
+    let fixed = "stop";
+    let known = match fixed {
+        "go" => "going",
+        other => other,
+    };
+    return match some("k0") {
+        some(k) => k + known + word,
+        none => word,
+    };
+}
+
+fn note(seen: &mut map<string, string>, key: option<string>) -> option<i64> {
+    seen[key?] = "a" + "b";
+    return some(1);
+}
+
+fn thrown_away() uses io {
+    let p = Point { x: 1, y: 1 };
+    let _ = [p; 2];
+    let _ = [1, p.x];
+    let mut seen: map<string, string> = new_map();
+    print("{} {}", note(&mut seen, none), note(&mut seen, some("k")));
+}
+
+// The variable has a new value when nothing looks into the old one any more.
+fn best() uses io {
+    let mut most = none;
+    for n in [3, 9, 4] {
+        match most {
+            some(b) => {
+                if n > b {
+                    most = some(n);
+                }
+            }
+            none => most = some(n),
+        }
+    }
+    let mut longest: option<string> = none;
+    for w in ["pear", "fig", "banana"] {
+        match longest {
+            some(b) => {
+                if len(w) > len(b) {
+                    longest = some(clone(w));
+                }
+            }
+            none => longest = some(clone(w)),
+        }
+    }
+    print("{} {}", most, longest);
+}
+
+fn skip(pos: &mut i64) -> i64 {
+    pos += 1;
+    return pos;
+}
+
+fn tail(text: string, done: &vec<string>) -> string {
+    return text + join(done, " ");
+}
+
+// Fields of one variable have nothing to do with each other.
+fn apart(l: Lexer) uses io {
+    let mut l = l;
+    print(l.text[skip(&mut l.pos)]);
+    print("{} {}", l.text, skip(&mut l.pos));
+    l.done[0] = tail(l.text, l.done);
+    print(l.done);
+}
+
+fn bump(o: &mut option<i64>) {
+    match o {
+        some(n) => {
+            let mut n = n;
+            n += 1;
+            o = some(n);
+        }
+        none => {}
+    }
+}
+
+fn main() uses io {
+    renewed();
+    looked_at();
+    left_alone(true);
+    left_alone(false);
+    read_first();
+    taken();
+    repeated();
+    print(named("!"));
+    thrown_away();
+    best();
+    apart(Lexer { text: "abc", pos: 0, done: ["d"] });
+    let mut o = some(5);
+    bump(&mut o);
+    print(o);
+    print(heap_live());
+}
+
+//> circle ab 3 other text
+//> circle ab 3
+//> a1 of 2
+//> b2
+//> [One("a1"), Two("b2")]
+//> Tree { kind: Leaf("ef") }
+//> Tree { kind: Leaf("ab") }
+//> Point { x: 1, y: 2 } 101
+//> false
+//> true
+//> [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+//> ["1", "1", "2", "2", "3", "3"]
+//> [3, 3, 4, 4, 5, 5]
+//> ["aaaaa", "aaaaa"] bbbbb
+//> k0stop!
+//> none some(1)
+//> some(9) some("banana")
+//> 98
+//> abc 2
+//> ["abcd"]
+//> some(6)
+//> 0

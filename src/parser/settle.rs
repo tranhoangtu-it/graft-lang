@@ -18,12 +18,15 @@ enum Tail {
 
 /// Gives every block of an item the one form its last expression has in the tree.
 pub fn settle(item: &mut Node) {
-    if item.kind != Kind::Fn {
-        return;
+    match item.kind {
+        Kind::Fn => {
+            let returns = item.kids[1].val != "unit";
+            let tail = if returns { Tail::Return } else { Tail::Nobody };
+            block(&mut item.kids[3], tail);
+        }
+        Kind::Const => expr(&mut item.kids[1]),
+        _ => {}
     }
-    let returns = item.kids[1].val != "unit";
-    let tail = if returns { Tail::Return } else { Tail::Nobody };
-    block(&mut item.kids[3], tail);
 }
 
 fn wrap(kind: Kind, mut value: Node) -> Node {

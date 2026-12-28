@@ -76,10 +76,15 @@ fn root(n: &Node) -> Option<&str> {
     }
 }
 
-/// Collects the variables that a `match` changes in place.
+/// Collects the variables that a `match`, or another variable, changes in place.
 pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
-    if n.kind == Kind::Match && n.kids[0].val == "&mut" {
-        names.extend(root(&n.kids[0]));
+    let lent = match n.kind {
+        Kind::Match => n.kids.first(),
+        Kind::Let | Kind::LetMut => n.kids.get(1),
+        _ => None,
+    };
+    if let Some(lent) = lent.filter(|l| l.kind == Kind::Ref && l.val == "&mut") {
+        names.extend(root(lent));
     }
     for k in &n.kids {
         changed_in_place(k, names);
@@ -149,10 +154,18 @@ impl<'a> Lowerer<'a> {
     /// Makes a variable without a name of a value that is only looked at, so that
     /// it is freed, and returns where it is.
     pub(super) fn keep(&mut self, mut values: Vec<Expr>, ty: Ty) -> R<Place> {
-        let place = match block_of(&values) {
+        let written_once = |p: &Place| match p {
+            Place::Memory { base, .. } => matches!(base, Expr::Addr(l, _) if self.frozen[*l]),
+            Place::Words(_) => false,
+        };
+        let place = match block_of(&values).filter(written_once) {
             Some(place) => place,
             None => {
-                self.hold_all(&mut values);
+                // In locals of its own: the variable the value came from may get another
+                // one before this is freed.
+                for v in &mut values {
+                    self.hold(v);
+                }
                 Place::Words(values)
             }
         };

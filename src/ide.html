@@ -362,9 +362,17 @@ function renderProblems() {
   $('#s-errors').className = n ? 'bad' : 'good';
   $('#s-errors').textContent = n ? '✖ ' + n + (n === 1 ? ' error' : ' errors') : '✔ no errors';
   if (S.syntax) box.append(problemRow({ code: 'syntax', message: S.syntax.message, span: { start: S.syntax, end: S.syntax }, file: '' }, true));
-  if (!n && !S.syntax) box.append(el('div', { class: 'muted' }, 'No problems.'));
-  const fixable = S.diags.filter((d) => d.fix).length;
-  if (fixable > 1) box.append(el('div', { class: 'problem' }, el('span', { class: 'msg' }, fixable + ' problems come with a fix'),
+  if (S.failed) {
+    const row = el('div', { class: 'problem' }, el('span', { class: 'msg' }, S.failed.conflict
+      ? 'This item was changed by somebody else meanwhile. What you typed is still in the editor.'
+      : 'What you typed is not part of the project yet.'));
+    if (S.failed.conflict) row.append(el('button', { title: 'put your text in the place of what is there now', onclick: keepMine }, 'Keep mine'));
+    row.append(el('button', { title: 'show what the project holds and drop what you typed', onclick: discard }, S.failed.conflict ? 'Take theirs' : 'Discard'));
+    box.append(row);
+  }
+  if (!n && !S.syntax && !S.failed) box.append(el('div', { class: 'muted' }, 'No problems.'));
+  const fixable = S.diags.filter((d) => d.fix && d.fix.sure).length;
+  if (fixable > 1) box.append(el('div', { class: 'problem' }, el('span', { class: 'msg' }, fixable + ' problems come with a sure fix'),
     el('button', { title: 'apply the fixes, check again, and go on until none is left', onclick: fixAll }, 'Fix all')));
   for (const d of S.diags) box.append(problemRow(d, false));
 }
@@ -374,7 +382,7 @@ function problemRow(d, local) {
   const row = el('div', { class: 'problem', onclick: () => gotoProblem(d, local) },
     el('span', { class: 'code' }, d.code), el('span', { class: 'msg' }, d.message), el('span', { class: 'loc' }, where));
   if (d.fix) {
-    row.append(el('button', { title: d.fix.description, onclick: (ev) => { ev.stopPropagation(); applyFix(d); } }, 'Fix: ' + d.fix.description));
+    row.append(el('button', { title: d.fix.description, onclick: (ev) => { ev.stopPropagation(); applyFix(d); } }, (d.fix.sure ? 'Fix: ' : 'Maybe: ') + d.fix.description));
   }
   return row;
 }
@@ -429,7 +437,8 @@ async function loadCurrent() {
   }
   const [p, t] = [await call({ cmd: 'print', fn: '#' + i }), await call({ cmd: 'tree', fn: '#' + i })];
   if (!p.ok || !t.ok) { status(p.error || t.error); return; }
-  S.canonical = p.text; S.tree = t.nodes; S.hash = t.nodes[0].hash; S.syntax = null;
+  S.canonical = p.text; S.tree = t.nodes; S.hash = t.nodes[0].hash; S.syntax = null; S.failed = null;
+  sentRev = rev;
   $('#empty').style.display = 'none';
   ta.disabled = false;
   ta.value = p.text;
@@ -449,7 +458,7 @@ function header() {
   $('#s-save').textContent = S.unsaved ? '● unsaved changes' : '';
 }
 async function openFn(id) {
-  await flush();
+  if (!await flush()) return;
   S.curId = id;
   await loadCurrent();
   ta.focus();
@@ -460,7 +469,7 @@ let editTimer = 0, formatTimer = 0, rev = 0, sentRev = 0, running = null;
 
 ta.addEventListener('input', () => {
   rev++;
-  S.syntax = null;
+  S.syntax = null; S.failed = null;
   clearTimeout(editTimer); clearTimeout(formatTimer);
   editTimer = setTimeout(commit, 120);
   renderCode();
@@ -476,19 +485,32 @@ function commit() {
   })();
   return running;
 }
-async function flush() { clearTimeout(editTimer); await commit(); }
+// Whether all that was typed is part of the project now. If not, what comes next would
+// go on without it, or lose it.
+async function flush() {
+  clearTimeout(editTimer);
+  await commit();
+  if (!S.failed) return true;
+  setTab('problems'); renderProblems();
+  status(S.failed.conflict ? 'not done: somebody else changed this item' : 'not done: the open item has an error');
+  return false;
+}
+async function discard() { await refreshOutline(); await loadCurrent(); status('showing what the project holds'); }
+async function keepMine() {
+  await refreshOutline();
+  const t = await call({ cmd: 'tree', fn: ref() });
+  if (!t.ok) { status(t.error); return; }
+  S.hash = t.nodes[0].hash; S.failed = null; rev++;
+  await commit();
+}
 
 async function commitOnce() {
   if (idx() < 0) return;
   const myRev = rev, text = ta.value;
-  let r = await call({ cmd: 'patch', patch: [{ op: 'replace', at: ref(), expect_hash: S.hash, with: text }] });
-  if (!r.ok && /E0902/.test(r.error || '')) {           // somebody else changed it: read it again and retry once
-    await refreshOutline();
-    const t = await call({ cmd: 'tree', fn: ref() });
-    if (t.ok) { S.hash = t.nodes[0].hash; r = await call({ cmd: 'patch', patch: [{ op: 'replace', at: ref(), expect_hash: S.hash, with: text }] }); }
-  }
+  const r = await call({ cmd: 'patch', patch: [{ op: 'replace', at: ref(), expect_hash: S.hash, with: text }] });
   speed(r);
   if (!r.ok) {
+    if (myRev === rev) S.failed = { conflict: /E0902/.test(r.error || '') };
     if (/E0905/.test(r.error || '')) {
       const p = await call({ cmd: 'parse', text });
       if (myRev === rev && p.ok === false && p.span) S.syntax = { line: p.span.start.line, col: p.span.start.col,
@@ -498,7 +520,7 @@ async function commitOnce() {
     renderProblems(); renderCode();
     return;
   }
-  S.unsaved = true; S.syntax = null;
+  S.unsaved = true; S.syntax = null; S.failed = null;
   takeDiags(r);
   status('checked in ' + us(r.us) + ' · ' + r.rechecked + (r.rechecked === 1 ? ' function' : ' functions') + ' rechecked · round trip ' + r.ms.toFixed(1) + ' ms');
   await refreshOutline();
@@ -554,7 +576,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- actions
 async function applyFix(d) {
-  await flush();
+  if (!await flush()) return;
   const r = await call({ cmd: 'patch', patch: d.fix.patch });
   speed(r);
   if (!r.ok) { status('fix not applied: ' + r.error); return; }
@@ -564,7 +586,7 @@ async function applyFix(d) {
   await loadCurrent();
 }
 async function fixAll() {
-  await flush();
+  if (!await flush()) return;
   const r = await call({ cmd: 'fix' });
   speed(r);
   if (!r.ok) { status('not fixed: ' + r.error); return; }
@@ -578,7 +600,7 @@ async function fixAll() {
   status('fixed ' + r.fixed.length + ', ' + (r.errors || 'no') + ' left');
 }
 async function runProgram() {
-  await flush();
+  if (!await flush()) return;
   $('#run').disabled = true;
   status('building and running…');
   const r = await call({ cmd: 'run', timeout_ms: 5000 });
@@ -592,7 +614,7 @@ async function runProgram() {
   status('ran: ' + note);
 }
 async function buildProgram() {
-  await flush();
+  if (!await flush()) return;
   const r = await call({ cmd: 'build' });
   speed(r);
   if (r.diagnostics) { takeDiags(r); renderProblems(); renderCode(); setTab('problems'); status('cannot build: ' + r.errors + ' error(s)'); return; }
@@ -601,7 +623,7 @@ async function buildProgram() {
   status('built ' + base(r.output));
 }
 async function save() {
-  await flush();
+  if (!await flush()) return;
   const r = await call({ cmd: 'save' });
   if (!r.ok) { log('save failed', r.error, true); return; }
   S.unsaved = false; header();
@@ -619,7 +641,8 @@ $('#delete').addEventListener('click', async () => {
     return;
   }
   clearTimeout(S.deleteArmed); S.deleteArmed = 0; b.classList.remove('armed'); b.textContent = 'Delete';
-  await flush();
+  // What was typed goes with the item. What somebody else did to it does not.
+  if (!await flush() && S.failed.conflict) return;
   const at = idx(); if (at < 0) return;
   const name = cur().name;
   const r = await call({ cmd: 'patch', patch: [{ op: 'delete', at: '#' + at, expect_hash: S.hash }] });
@@ -644,7 +667,7 @@ $('#newname').addEventListener('keydown', async (e) => {
   if (e.key !== 'Enter') return;
   const name = $('#newname').value.trim();
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) { $('#newmsg').textContent = 'a name is letters, digits and _'; return; }
-  await flush();
+  if (!await flush()) return;
   // Behind the open item, so in the same file and module.
   const at = idx() < 0 ? S.fns.length : idx() + 1;
   const r = await call({ cmd: 'patch', patch: [{ op: 'insert', at: '', index: at, with: 'fn ' + name + '() -> i64 {\n    return 0;\n}\n' }] });

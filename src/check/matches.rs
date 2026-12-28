@@ -59,15 +59,22 @@ impl<'s> Checker<'s> {
             // known to be reached.
             return;
         };
-        let Some(subject) = self.subject(n, &looked, cx) else {
+        let Some(mut subject) = self.subject(n, &looked, cx) else {
             return;
         };
         let before = cx.flow.clone();
-        let takes = subject.mode == Mode::Take && looked.spot.is_some();
+        let mut takes = subject.mode == Mode::Take && looked.spot.is_some();
         let mut after = before.clone();
         after.reachable = false;
         let mut covered = Covered::default();
         for i in 1..n.kids.len() {
+            // An arm above may have made what the value is in one that only looks.
+            let owner = looked.var().and_then(|v| cx.vars[v].ty);
+            if takes && matches!(owner, Some(Ty::Ref(..))) {
+                takes = false;
+                subject.mode = Mode::Look;
+                subject.lender = Some(&n.kids[0]);
+            }
             // An arm that takes nothing leaves the value where it is.
             let gone = takes && self.binds_owned(&n.kids[i], subject.ty, subject.def, cx);
             cx.flow = before.clone();
@@ -246,12 +253,16 @@ impl<'s> Checker<'s> {
         let Some((var, path)) = whole.filter(|_| borrows || taker.is_some()) else {
             return false;
         };
+        let names = cx.vars[first..].iter().map(|v| v.name).collect();
         cx.held.push(Held {
             var,
             path: path.to_string(),
             mutable: subject.mode == Mode::Change,
-            by: "match",
+            by: "the match around this".to_string(),
             taker,
+            names: Some(names),
+            depth: cx.path.len(),
+            since: 0,
         });
         true
     }
@@ -321,6 +332,14 @@ impl<'s> Checker<'s> {
         self.error(cx, "E0706", p, msg, fix);
     }
 
+    fn other_variant(&mut self, p: &Node, owner: &str, ty: Ty, cx: &Cx<'_>) {
+        let msg = format!(
+            "this is a variant of `{owner}`, but the value is a `{}`",
+            ty.name()
+        );
+        self.error(cx, "E0706", p, msg, None);
+    }
+
     /// A pattern that is a name: a variant, a constant or a new variable.
     fn name_pattern<'a>(
         &mut self,
@@ -348,24 +367,20 @@ impl<'s> Checker<'s> {
                     return;
                 }
                 Some(found) => {
-                    let msg = format!(
-                        "this is a variant of `{}`, but the value is a `{}`",
-                        found.owner,
-                        subject.ty.name()
-                    );
-                    self.error(cx, "E0706", p, msg, None);
+                    self.other_variant(p, found.owner, subject.ty, cx);
                     return;
                 }
                 None => {}
             }
             // The name of a variant without the enum before it, or a slip.
             let close = suggest(&p.val, def.names());
+            let is_sure = close.as_ref().is_none_or(|c| c.sure);
             if !self.is_new_name(p, cx) || close.is_some() || !p.kids.is_empty() {
                 let known = def.position(last_part(&p.val)).is_some();
                 let best = if known {
                     Some(last_part(&p.val).to_string())
                 } else {
-                    close
+                    close.map(|c| c.name)
                 };
                 let full = |v: &str| match owner {
                     "option" | "result" => v.to_string(),
@@ -374,7 +389,12 @@ impl<'s> Checker<'s> {
                 let fix = best.map(|b| {
                     let mut renamed = p.clone();
                     renamed.val = full(&b);
-                    self.swap(cx, p, &renamed, format!("write `{}`", full(&b)))
+                    let fix = self.swap(cx, p, &renamed, format!("write `{}`", full(&b)));
+                    if known || is_sure {
+                        fix
+                    } else {
+                        fix.guess()
+                    }
                 });
                 let names: Vec<String> = def.names().map(full).collect();
                 let msg = format!(
@@ -393,6 +413,13 @@ impl<'s> Checker<'s> {
             }
             cx.note_target(p, &full, &[]);
             self.cover(p, format!("const {full}"), covered, cx);
+            return;
+        }
+        if let Some(found) = self
+            .find_variant(&p.val, cx.module)
+            .filter(|f| f.at.is_some())
+        {
+            self.other_variant(p, found.owner, subject.ty, cx);
             return;
         }
         if !self.is_new_name(p, cx) || !p.kids.is_empty() {

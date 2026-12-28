@@ -23,7 +23,6 @@ fn syntax_errors_have_stable_codes() {
         codes("fn main() { let a: i64 = 9223372036854775809; }"),
         ["E0003"]
     );
-    assert_eq!(codes("fn main() { let a: i64 = 1 + // c\n 2; }"), ["E0004"]);
     assert_eq!(codes("fn main() { let a: [i64; n] = [1, 2]; }"), ["E0002"]);
 }
 
@@ -139,6 +138,7 @@ fn op(
         op: kind.into(),
         at: at.into(),
         expect_hash: hash,
+        expect_item: None,
         index,
         with: with.map(String::from),
     }

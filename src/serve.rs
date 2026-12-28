@@ -9,18 +9,19 @@
 //! | `{"cmd":"open","path":"dir or file"}`     | `functions`, `errors`, `diagnostics`          |
 //! | `{"cmd":"check"}`                         | same as `graft check`                         |
 //! | `{"cmd":"patch","patch":[ops]}`           | `applied`, `rechecked`, `errors`, `diagnostics` |
-//! | `{"cmd":"fix"}`                           | applies every fix the diagnostics offer until none is left: `fixed`, `errors`, `diagnostics` |
-//! | `{"cmd":"tree","fn":"name"}`              | `nodes`: path, kind, value, hash              |
+//! | `{"cmd":"fix"}`                           | applies every fix the diagnostics are sure of until none is left: `fixed`, `errors`, `diagnostics` |
+//! | `{"cmd":"tree","fn":"name"}`              | `nodes`: path, kind, value, hash, and `comments`, `end_comments` where there are some |
 //! | `{"cmd":"print","fn":"name"}`             | `text`: canonical source of the function      |
 //! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, kind (`fn`, `struct`, `enum`, `const`), file, line, lines, errors, duplicate |
 //! | `{"cmd":"parse","text":"fn f() {}"}`      | `ok`, or `code`, `message`, `span` of the syntax error |
 //! | `{"cmd":"build","out":"prog.exe"}`        | `bytes`, `regenerated`, or the diagnostics    |
 //! | `{"cmd":"run","timeout_ms":5000}`         | builds, runs: `exit`, `stdout`, `timed_out`, or the diagnostics; `args` (a list) and `stdin` (a string) are optional |
-//! | `{"cmd":"save"}`                          | writes every file back in canonical form      |
+//! | `{"cmd":"save"}`                          | writes the files that were changed, in canonical form: `files`, `written` |
 //! | `{"cmd":"shutdown"}`                      |                                               |
 //!
-//! A patch is all or nothing. Positions in diagnostics refer to the canonical
-//! form of each file, which is what `save` writes. A function is named by its
+//! A patch is all or nothing, and so is `save`, which refuses when somebody else changed
+//! one of the files meanwhile. Positions in diagnostics refer to the canonical form of
+//! each file, which is what `save` writes. A function is named by its
 //! name or, to reach the second of two with the same name, by position: `#3`
 //! (also as the first part of a node path, `#3/body/0`). Every reply carries
 //! `us`, the time the server spent on the request.
@@ -55,8 +56,9 @@ pub fn diagnostics_json(diags: &[Diagnostic]) -> String {
     )
 }
 
+/// What a reply says besides `us`.
 fn error_reply(message: &str) -> String {
-    format!("{{\"ok\":false,\"error\":{}}}", escape(message))
+    format!("\"ok\":false,\"error\":{}", escape(message))
 }
 
 fn str_field<'a>(req: &'a Json, key: &str) -> Result<&'a str, String> {
@@ -65,15 +67,15 @@ fn str_field<'a>(req: &'a Json, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("the request needs a string `{key}`"))
 }
 
-fn parse_reply(text: &str, stamp: &dyn Fn(String) -> String) -> String {
+fn parse_reply(text: &str) -> String {
     match parse_snippet(Category::Item, text) {
-        Ok(_) => stamp("\"ok\":true".to_string()),
+        Ok(_) => "\"ok\":true".to_string(),
         Err(e) => {
             let (start, end) = (
                 line_col(text, e.start as usize),
                 line_col(text, e.end as usize),
             );
-            stamp(format!(
+            format!(
                 "\"ok\":false,\"code\":{},\"message\":{},\"span\":{{\"start\":{{\"line\":{},\"col\":{}}},\"end\":{{\"line\":{},\"col\":{}}}}}",
                 escape(e.code),
                 escape(&e.msg),
@@ -81,12 +83,12 @@ fn parse_reply(text: &str, stamp: &dyn Fn(String) -> String) -> String {
                 start.col,
                 end.line,
                 end.col
-            ))
+            )
         }
     }
 }
 
-fn outline_reply(s: &mut Session, stamp: &dyn Fn(String) -> String) -> String {
+fn outline_reply(s: &mut Session) -> String {
     let files: Vec<String> = s.file_paths().into_iter().map(escape).collect();
     let functions: Vec<String> = s
         .outline()
@@ -105,16 +107,16 @@ fn outline_reply(s: &mut Session, stamp: &dyn Fn(String) -> String) -> String {
             )
         })
         .collect();
-    stamp(format!(
+    format!(
         "\"ok\":true,\"files\":[{}],\"functions\":[{}]",
         files.join(","),
         functions.join(",")
-    ))
+    )
 }
 
 /// Builds, runs what was built and reports how it went. Without `out` the
 /// program goes to a scratch file that is removed afterwards.
-fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> String {
+fn run_reply(s: &mut Session, req: &Json) -> String {
     // Removed at the end of this function.
     let scratch = match req.get("out") {
         Some(_) => None,
@@ -125,7 +127,8 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     };
     let out = match (&scratch, str_field(req, "out")) {
         (Some(s), _) => s.exe.clone(),
-        (None, Ok(p)) => PathBuf::from(p),
+        // Started by its bare name it would be looked for elsewhere.
+        (None, Ok(p)) => std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p)),
         (None, Err(e)) => return error_reply(&e),
     };
     let input = runner::Input {
@@ -147,7 +150,7 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     let built = match s.build(&out) {
         Ok(b) => b,
         Err(BuildError::Diagnostics(d)) => {
-            return stamp(format!("\"ok\":false,{}", diagnostics_json(&d)));
+            return format!("\"ok\":false,{}", diagnostics_json(&d));
         }
         Err(BuildError::Failed(e)) => return error_reply(&e),
     };
@@ -156,7 +159,7 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     drop(scratch);
     match ran {
         Err(e) => error_reply(&format!("cannot run `{}`: {e}", out.display())),
-        Ok(r) => stamp(format!(
+        Ok(r) => format!(
             "\"ok\":true,\"exit\":{},\"timed_out\":{},\"stdout\":{},\"stderr\":{},\"truncated\":{},\"run_us\":{},\"bytes\":{},\"regenerated\":{}",
             r.exit.map_or("null".to_string(), |c| c.to_string()),
             r.timed_out,
@@ -166,37 +169,37 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
             r.micros,
             built.bytes,
             built.regenerated
-        )),
+        ),
     }
 }
 
 /// Result of one request: the reply line, and whether the server should stop.
 pub(crate) fn handle(session: &mut Option<Session>, line: &str) -> (String, bool) {
     let started = Instant::now();
-    let req = match json::parse(line) {
-        Ok(r) => r,
-        Err(e) => return (error_reply(&format!("bad request: {e}")), false),
+    let (body, quit) = match json::parse(line) {
+        Err(e) => (error_reply(&format!("bad request: {e}")), false),
+        Ok(req) => match str_field(&req, "cmd") {
+            Err(e) => (error_reply(&e), false),
+            Ok("shutdown") => ("\"ok\":true".to_string(), true),
+            Ok(cmd) => (answer(session, cmd, &req), false),
+        },
     };
-    let cmd = match str_field(&req, "cmd") {
-        Ok(c) => c,
-        Err(e) => return (error_reply(&e), false),
-    };
-    let stamp = |body: String| format!("{{{body},\"us\":{}}}", started.elapsed().as_micros());
-    if cmd == "shutdown" {
-        return (stamp("\"ok\":true".to_string()), true);
-    }
+    let us = started.elapsed().as_micros();
+    (format!("{{{body},\"us\":{us}}}"), quit)
+}
+
+fn answer(session: &mut Option<Session>, cmd: &str, req: &Json) -> String {
     if cmd == "parse" {
-        let reply = match str_field(&req, "text") {
-            Ok(text) => parse_reply(text, &stamp),
+        return match str_field(req, "text") {
+            Ok(text) => parse_reply(text),
             Err(e) => error_reply(&e),
         };
-        return (reply, false);
     }
     if cmd == "open" {
-        let reply = match str_field(&req, "path").map(|p| Session::open(Path::new(p))) {
+        return match str_field(req, "path").map(|p| Session::open(Path::new(p))) {
             Err(e) | Ok(Err(OpenError::Io(e))) => error_reply(&e),
             Ok(Err(OpenError::Syntax(diags))) => {
-                stamp(format!("\"ok\":false,{}", diagnostics_json(&diags)))
+                format!("\"ok\":false,{}", diagnostics_json(&diags))
             }
             Ok(Ok(mut s)) => {
                 let diags = s.diagnostics();
@@ -206,29 +209,30 @@ pub(crate) fn handle(session: &mut Option<Session>, line: &str) -> (String, bool
                     diagnostics_json(&diags)
                 );
                 *session = Some(s);
-                stamp(body)
+                body
             }
         };
-        return (reply, false);
     }
-    let Some(s) = session.as_mut() else {
-        return (
-            error_reply("no project is open; send {\"cmd\":\"open\",\"path\":...} first"),
-            false,
-        );
-    };
-    (respond(s, cmd, &req, &stamp), false)
+    match session.as_mut() {
+        Some(s) => respond(s, cmd, req),
+        None => error_reply("no project is open; send {\"cmd\":\"open\",\"path\":...} first"),
+    }
 }
 
-fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> String) -> String {
+/// The comment lines of a node as a member of its object, if there are any.
+fn lines(key: &str, comments: &[String]) -> String {
+    if comments.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = comments.iter().map(|c| escape(c)).collect();
+    format!(",\"{key}\":[{}]", lines.join(","))
+}
+
+fn respond(s: &mut Session, cmd: &str, req: &Json) -> String {
     match cmd {
         "check" => {
             let diags = s.diagnostics();
-            stamp(format!(
-                "\"ok\":{},{}",
-                diags.is_empty(),
-                diagnostics_json(&diags)
-            ))
+            format!("\"ok\":{},{}", diags.is_empty(), diagnostics_json(&diags))
         }
         "patch" => {
             let Some(spec) = req.get("patch") else {
@@ -241,23 +245,23 @@ fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> Str
             match s.patch(&ops) {
                 Ok(r) => {
                     let diags = s.diagnostics();
-                    stamp(format!(
+                    format!(
                         "\"ok\":true,\"applied\":{},\"rechecked\":{},{}",
                         r.applied,
                         r.rechecked,
                         diagnostics_json(&diags)
-                    ))
+                    )
                 }
                 Err(e) => error_reply(&e),
             }
         }
         "fix" => {
             let fixed: Vec<String> = repair(s).iter().map(Repaired::to_json).collect();
-            stamp(format!(
+            format!(
                 "\"ok\":true,\"fixed\":[{}],{}",
                 fixed.join(","),
                 diagnostics_json(&s.diagnostics())
-            ))
+            )
         }
         "tree" => match str_field(req, "fn") {
             Err(e) => error_reply(&e),
@@ -268,15 +272,17 @@ fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> Str
                         .iter()
                         .map(|n| {
                             format!(
-                                "{{\"path\":{},\"kind\":{},\"value\":{},\"hash\":{}}}",
+                                "{{\"path\":{},\"kind\":{},\"value\":{},\"hash\":{}{}{}}}",
                                 escape(&n.path),
                                 escape(n.kind),
                                 escape(&n.value),
-                                escape(&n.hash)
+                                escape(&n.hash),
+                                lines("comments", &n.comments),
+                                lines("end_comments", &n.end_comments)
                             )
                         })
                         .collect();
-                    stamp(format!("\"ok\":true,\"nodes\":[{}]", items.join(",")))
+                    format!("\"ok\":true,\"nodes\":[{}]", items.join(","))
                 }
             },
         },
@@ -284,29 +290,36 @@ fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> Str
             Err(e) => error_reply(&e),
             Ok(name) => match s.text(name) {
                 None => error_reply(&format!("no function named `{name}`")),
-                Some(text) => stamp(format!("\"ok\":true,\"text\":{}", escape(&text))),
+                Some(text) => format!("\"ok\":true,\"text\":{}", escape(&text)),
             },
         },
         "build" => match str_field(req, "out") {
             Err(e) => error_reply(&e),
             Ok(out) => match s.build(Path::new(out)) {
-                Ok(r) => stamp(format!(
+                Ok(r) => format!(
                     "\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{},\"regenerated\":{}",
                     escape(out),
                     r.bytes,
                     s.functions(),
                     r.regenerated
-                )),
+                ),
                 Err(BuildError::Diagnostics(d)) => {
-                    stamp(format!("\"ok\":false,{}", diagnostics_json(&d)))
+                    format!("\"ok\":false,{}", diagnostics_json(&d))
                 }
                 Err(BuildError::Failed(e)) => error_reply(&e),
             },
         },
-        "outline" => outline_reply(s, stamp),
-        "run" => run_reply(s, req, stamp),
+        "outline" => outline_reply(s),
+        "run" => run_reply(s, req),
         "save" => match s.save() {
-            Ok(n) => stamp(format!("\"ok\":true,\"files\":{n}")),
+            Ok(files) => {
+                let paths: Vec<String> = files.iter().map(|p| escape(p)).collect();
+                format!(
+                    "\"ok\":true,\"files\":{},\"written\":[{}]",
+                    files.len(),
+                    paths.join(",")
+                )
+            }
             Err(e) => error_reply(&e),
         },
         other => error_reply(&format!("unknown command `{other}`")),
@@ -314,14 +327,26 @@ fn respond(s: &mut Session, cmd: &str, req: &Json, stamp: &dyn Fn(String) -> Str
 }
 
 /// Serves requests until `shutdown` or the end of the input.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     let mut session: Option<Session> = None;
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if input.read_until(b'\n', &mut bytes)? == 0 {
+            break;
         }
-        let (reply, quit) = handle(&mut session, &line);
+        // One bad line is no reason to lose the project that is open.
+        let (reply, quit) = match std::str::from_utf8(&bytes) {
+            Ok(line) if line.trim().is_empty() => continue,
+            Ok(line) => handle(&mut session, line.trim_start_matches('\u{feff}')),
+            Err(e) => (
+                format!(
+                    "{{{},\"us\":0}}",
+                    error_reply(&format!("bad request: a line that is no UTF-8: {e}"))
+                ),
+                false,
+            ),
+        };
         writeln!(output, "{reply}")?;
         output.flush()?;
         if quit {

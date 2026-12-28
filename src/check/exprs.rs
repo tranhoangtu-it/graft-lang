@@ -199,8 +199,8 @@ impl<'s> Checker<'s> {
         None
     }
 
-    /// `[a, b, c]` or `[value; count]`. In a `let` or a constant, where `in_place`
-    /// is set, it can be an array; everywhere else it is a `vec`.
+    /// `[a, b, c]` or `[value; count]`: a `vec`, or an array in a `let` or a constant, where
+    /// `in_place` is set, that is declared as one.
     pub(super) fn array<'a>(
         &mut self,
         n: &'a Node,
@@ -233,7 +233,6 @@ impl<'s> Checker<'s> {
                 })
                 .is_some();
         }
-        let fixed = !repeat || n.kids[1].kind == Kind::Int;
         if repeat {
             self.child(n, 1, cx, |c, x, cx| c.expect(x, Ty::I64, "count", cx));
         }
@@ -241,14 +240,8 @@ impl<'s> Checker<'s> {
             return None;
         }
         let elem = cx.resolve(elem);
-        let as_array = in_place
-            && fixed
-            && match want {
-                Some(Ty::Arr(..)) => true,
-                Some(Ty::Vec(_)) => false,
-                _ => !n.kids.is_empty() && !self.sigs.is_owned(elem),
-            };
-        if !as_array {
+        let fixed = !repeat || n.kids[1].kind == Kind::Int;
+        if !(in_place && fixed && matches!(want, Some(Ty::Arr(..)))) {
             return Some(Ty::Vec(elem.leak()));
         }
         let len = if repeat {
@@ -424,9 +417,9 @@ impl<'s> Checker<'s> {
         let node = decl?;
         let mut path = cx.path_of(node)?;
         path.push_str("/type");
-        Some(Fix {
-            description: format!("declare `{}` as `{}`", node.val, ty.name()),
-            patch: vec![PatchOp::replace(path, node.kids[0].hash(), ty.name())],
-        })
+        Some(Fix::new(
+            format!("declare `{}` as `{}`", node.val, ty.name()),
+            PatchOp::replace(path, node.kids[0].hash(), ty.name()),
+        ))
     }
 }

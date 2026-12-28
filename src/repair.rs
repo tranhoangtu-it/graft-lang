@@ -1,4 +1,4 @@
-//! Applies the fixes that diagnostics offer until none is left. One fix can change the
+//! Applies the fixes that diagnostics are sure of until none is left. One fix can change the
 //! code another one was written for, and can bring the next error to light, so the
 //! project is checked again in between.
 
@@ -38,7 +38,12 @@ pub fn repair(session: &mut Session) -> Vec<Repaired> {
     for _ in 0..MAX_CHECKS {
         let before = repaired.len();
         for diagnostic in session.diagnostics() {
-            let Some(Fix { description, patch }) = diagnostic.fix.clone() else {
+            let Some(Fix {
+                description,
+                sure: true,
+                patch,
+            }) = diagnostic.fix.clone()
+            else {
                 continue;
             };
             let key: Vec<String> = patch.iter().map(PatchOp::to_json).collect();

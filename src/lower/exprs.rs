@@ -208,6 +208,19 @@ impl<'a> Lowerer<'a> {
         self.borrowed(spot.place, ty)
     }
 
+    /// Like `lend`, for one that is still needed when `later` have been evaluated. The
+    /// checker saw to it that they leave alone what owns something; what is copied is
+    /// copied now, unless they can do nothing to it.
+    pub(super) fn lend_apart(&mut self, n: &'a Node, ty: Ty, later: &'a [Node]) -> R<Expr> {
+        let spot = self.spot(n)?;
+        let is_copied = !matches!(ty, Ty::Arr(..) | Ty::Slice(..)) && !self.layouts.is_owned(ty);
+        if is_copied && self.layouts.width(ty)? > 1 && later.iter().any(acts) {
+            let values = self.read(spot.place, ty)?;
+            return self.boxed(values)?.address();
+        }
+        self.borrowed(spot.place, ty)
+    }
+
     // ---- values -----------------------------------------------------------
 
     /// The words of a value that is one word.
@@ -435,7 +448,7 @@ impl<'a> Lowerer<'a> {
         if is_text(ty) && op == "+" {
             return self.join(left, right);
         }
-        let mut a = [self.lend(left, ty)?];
+        let mut a = [self.lend_apart(left, ty, std::slice::from_ref(right))?];
         // An array beside a `vec` reads the same.
         let b = self.after(&mut a, |s| s.lend(right, ty))?;
         let [a] = a;
@@ -661,7 +674,12 @@ impl<'a> Lowerer<'a> {
         let Some(elem) = self.ty(n)?.element() else {
             return internal("a list of no type");
         };
-        let mut words = vec![self.lend(&n.kids[0], elem)?];
+        let mut values = self.value_of(&n.kids[0], elem)?;
+        for v in &mut values {
+            self.hold(v);
+        }
+        let value = self.kept(values, elem)?;
+        let mut words = vec![self.borrowed(value.place, elem)?];
         let count = self.after(&mut words, |s| s.word(&n.kids[1]))?;
         words.push(count);
         words.extend(self.blame(n));
@@ -698,6 +716,11 @@ impl<'a> Lowerer<'a> {
         self.vars.push(super::Var::plain(name, ty, place));
         Ok(())
     }
+}
+
+/// Whether evaluating the node may change something.
+fn acts(n: &Node) -> bool {
+    matches!(n.kind, Kind::Call | Kind::Assign | Kind::AssignIndex) || n.kids.iter().any(acts)
 }
 
 /// Whether the node is made of literals only.

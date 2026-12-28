@@ -30,8 +30,8 @@ usage:
   graft tree <file|dir>                           node paths, kinds, values and hashes
   graft patch <file|dir> <patch.json|-> [--dry-run]
                                                   apply a structured patch (replace|insert|delete)
-  graft fix <file|dir> [--dry-run] [--human]      apply the fixes `graft check` offers until none
-                                                  is left, then report what remains
+  graft fix <file|dir> [--dry-run] [--human]      apply the fixes `graft check` is sure of until
+                                                  none is left, then report what remains
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
@@ -360,10 +360,6 @@ fn load_trees(path: &str, human: bool) -> Result<Vec<(project::SourceFile, Parse
     Err(1)
 }
 
-fn write_file(path: &str, text: &str) -> Result<(), i32> {
-    fs::write(path, text).map_err(|e| fail(&format!("cannot write `{path}`: {e}")))
-}
-
 /// Prints the files, with their names when there may be several.
 fn print_files(files: &[(String, String)], is_folder: bool) {
     for (path, text) in files {
@@ -372,6 +368,11 @@ fn print_files(files: &[(String, String)], is_folder: bool) {
         }
         print!("{text}");
     }
+}
+
+fn json_list<'a>(texts: impl Iterator<Item = &'a String>) -> String {
+    let texts: Vec<String> = texts.map(|t| escape(t)).collect();
+    texts.join(",")
 }
 
 fn done(result: Result<i32, i32>) -> i32 {
@@ -404,14 +405,23 @@ fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
         if fs::read_to_string(&file.path).is_ok_and(|now| now == text) {
             continue;
         }
-        if a.has("--write") {
-            write_file(&file.path, &text)?;
-        }
-        changed.push(escape(&file.path));
+        changed.push((file.path.clone(), text));
+    }
+    if a.has("--write") {
+        project::write_all(&changed).map_err(|e| fail(&e))?;
     }
     let ok = a.has("--write") || changed.is_empty();
-    println!("{{\"ok\":{ok},\"changed\":[{}]}}", changed.join(","));
+    let paths = changed.iter().map(|(path, _)| path);
+    println!("{{\"ok\":{ok},\"changed\":[{}]}}", json_list(paths));
     Ok(i32::from(!ok))
+}
+
+/// The text without what would end a column or a line of a table.
+fn one_line(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+        .replace('\r', "\\r")
 }
 
 fn cmd_tree(args: &[String]) -> i32 {
@@ -424,14 +434,23 @@ fn cmd_tree(args: &[String]) -> i32 {
         Ok(t) => t,
         Err(code) => return code,
     };
-    let mut out = String::from("path\tkind\tvalue\thash\n");
-    for item in trees.iter().flat_map(|(_, tree)| &tree.items) {
-        ast::walk(item, &item.val, &mut |path, n| {
+    let mut out = String::from("path\tkind\tvalue\thash\tcomments\n");
+    let mut names = std::collections::HashSet::new();
+    let items = trees.iter().flat_map(|(_, tree)| &tree.items);
+    for (i, item) in items.enumerate() {
+        // The name stands for the first item that has it.
+        let root = match names.insert(&item.val) {
+            true => item.val.clone(),
+            false => format!("#{i}"),
+        };
+        ast::walk(item, &root, &mut |path, n| {
+            let comments = [n.comments.as_slice(), &n.end_comments].concat().join("\n");
             out.push_str(&format!(
-                "{path}\t{}\t{}\t{}\n",
+                "{path}\t{}\t{}\t{}\t{}\n",
                 n.kind.name(),
-                n.val,
-                to_hex(n.hash())
+                one_line(&n.val),
+                to_hex(n.hash()),
+                one_line(&comments)
             ));
         });
     }
@@ -459,20 +478,19 @@ fn patch_files(path: &str, patch_src: &str, dry_run: bool) -> Result<i32, i32> {
         .and_then(|t| patch::parse_patch(&t))
         .map_err(|e| fail(&e))?;
     let mut session = open_session(path, false)?;
-    let before = session.canonical_files();
     if let Err(e) = session.patch(&ops) {
         fail(&e);
         return Err(1);
     }
-    let changed = changed_files(&session, &before);
     if dry_run {
-        print_files(&changed, Path::new(path).is_dir());
+        print_files(&session.unsaved(), Path::new(path).is_dir());
         return Ok(0);
     }
+    let files = session.save().map_err(|e| fail(&e))?;
     println!(
         "{{\"ok\":true,\"applied\":{},\"files\":[{}]}}",
         ops.len(),
-        write_all(&changed)?
+        json_list(files.iter())
     );
     Ok(0)
 }
@@ -487,25 +505,6 @@ fn open_session(path: &str, human: bool) -> Result<Session, i32> {
     })
 }
 
-/// The files that are not as they were `before`, with their new text.
-fn changed_files(session: &Session, before: &[(String, String)]) -> Vec<(String, String)> {
-    session
-        .canonical_files()
-        .into_iter()
-        .zip(before)
-        .filter_map(|(now, old)| (now != *old).then_some(now))
-        .collect()
-}
-
-/// Writes the files and returns their names as JSON strings.
-fn write_all(files: &[(String, String)]) -> Result<String, i32> {
-    for (path, text) in files {
-        write_file(path, text)?;
-    }
-    let names: Vec<String> = files.iter().map(|(path, _)| escape(path)).collect();
-    Ok(names.join(","))
-}
-
 fn cmd_fix(args: &[String]) -> i32 {
     let a = Args::parse(args);
     let path = match first_path(&a, "graft fix <file|dir> [--dry-run] [--human]") {
@@ -515,18 +514,17 @@ fn cmd_fix(args: &[String]) -> i32 {
     done(fix_files(path, a.has("--dry-run"), a.has("--human")))
 }
 
-/// Applies the fixes that the errors offer and reports the errors that remain.
+/// Applies the fixes that the errors are sure of and reports the errors that remain.
 fn fix_files(path: &str, dry_run: bool, human: bool) -> Result<i32, i32> {
     let mut session = open_session(path, human)?;
-    let before = session.canonical_files();
     let fixed = repair(&mut session);
-    let changed = changed_files(&session, &before);
     let left = session.diagnostics();
     if dry_run {
-        print_files(&changed, Path::new(path).is_dir());
+        print_files(&session.unsaved(), Path::new(path).is_dir());
         return Ok(i32::from(!left.is_empty()));
     }
-    let files = write_all(&changed)?;
+    let files = session.save().map_err(|e| fail(&e))?;
+    let files = json_list(files.iter());
     if human {
         for f in &fixed {
             let d = &f.diagnostic;

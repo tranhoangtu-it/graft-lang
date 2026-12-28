@@ -46,7 +46,7 @@ fn the_end_of_the_stack_is_an_error_like_others() {
         }\n";
     // Every frame is larger than what the system watches below the stack.
     let wide = "fn down(n: i64) -> i64 {\n\
-            let mut a = [n; 4096];\n\
+            let mut a: [i64; 4096] = [n; 4096];\n\
             a[n % 4096] = down(n + 1);\n\
             return a[n % 7];\n\
         }\n\

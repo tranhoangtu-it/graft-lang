@@ -126,8 +126,13 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
         "to_owned" | "to_vec" | "copy" | "deepcopy" if one => {
             (renamed("clone"), "a copy is made by `clone`")
         }
-        "exit" | "process::exit" | "std::process::exit" | "abort" => {
+        "exit" | "process::exit" | "std::process::exit" if one => {
             (renamed("exit"), "a program ends early with `exit(code)`")
+        }
+        "abort" if n.kids.is_empty() => {
+            let failed = vec![Node::new(Kind::Int, "1", vec![])];
+            let exit = Node::new(Kind::Call, "exit", failed);
+            (exit, "a program ends early with `exit(code)`")
         }
         "contains_key" | "has" | "includes" | "has_key" => (
             renamed("contains"),
@@ -155,7 +160,10 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
         "isspace" | "isSpace" | "is_whitespace" | "is_ascii_whitespace" if one => {
             (renamed("is_space"), "it is `is_space`")
         }
-        "isalnum" | "is_alnum" | "is_alphanumeric" | "is_ascii_alphanumeric" if one => {
+        // The argument stands there twice then, so it may do nothing but give its value.
+        "isalnum" | "is_alnum" | "is_alphanumeric" | "is_ascii_alphanumeric"
+            if one && peeled(&n.kids[0]).kind == Kind::Var =>
+        {
             let either = vec![renamed("is_letter"), renamed("is_digit")];
             let both = Node::new(Kind::Binary, "||", either);
             (both, "there are `is_letter` and `is_digit`")

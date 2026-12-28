@@ -1,5 +1,5 @@
 //! Lexer. `//` comments are not tokens: they are attached to the next token so
-//! the parser can hang them on the statement, function or block that follows.
+//! the parser can hang them on the statement, function or block they belong to.
 
 use std::mem;
 
@@ -40,7 +40,7 @@ fixed_tokens! {
     Break "break" Continue "continue" Return "return"
     True "true" False "false" Uses "uses"
     LParen "(" RParen ")" LBrace "{" RBrace "}" LBracket "[" RBracket "]"
-    Comma "," Colon ":" Semi ";" Dot "." DotDot ".." DotDotEq "..=" Question "?"
+    Hash "#" Comma "," Colon ":" Semi ";" Dot "." DotDot ".." DotDotEq "..=" Question "?"
     Arrow "->" FatArrow "=>"
     Plus "+" Minus "-" Star "*" Slash "/" Percent "%"
     Amp "&" Pipe "|" Caret "^" Shl "<<" Shr ">>"
@@ -107,6 +107,7 @@ impl T {
             (b'}', ..) => T::RBrace,
             (b'[', ..) => T::LBracket,
             (b']', ..) => T::RBracket,
+            (b'#', ..) => T::Hash,
             (b',', ..) => T::Comma,
             (b':', ..) => T::Colon,
             (b';', ..) => T::Semi,
@@ -145,8 +146,19 @@ pub struct Token {
     pub t: T,
     pub start: u32,
     pub end: u32,
-    /// Comment lines that appeared before this token (text after `//`, trimmed).
-    pub comments: Vec<String>,
+    /// The comments between the token before and this one.
+    pub comments: Vec<Comment>,
+}
+
+/// One comment line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comment {
+    /// What stands after `//`, without the space there.
+    pub text: String,
+    /// Whether it ends a line that something else starts.
+    pub trails: bool,
+    /// Whether an empty line comes after it.
+    pub spaced: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +392,46 @@ fn comment_text(after_slashes: &str) -> String {
         .to_string()
 }
 
+/// The index just past the `*/` that closes the `/*` at `start`; they can be nested.
+fn block_comment_end(src: &str, start: usize) -> Result<usize, SyntaxError> {
+    let b = src.as_bytes();
+    let mut open = 0;
+    let mut i = start;
+    while i + 1 < b.len() {
+        match &b[i..i + 2] {
+            b"/*" => open += 1,
+            b"*/" if open == 1 => return Ok(i + 2),
+            b"*/" => open -= 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    Err(SyntaxError {
+        code: "E0007",
+        msg: "this comment is not closed; expected `*/`".to_string(),
+        start: start as u32,
+        end: start as u32 + 2,
+    })
+}
+
+/// The lines of a `/* .. */` comment, without the `*` many people put before each.
+fn block_comment_lines(inside: &str) -> Vec<String> {
+    let line = |l: &str| {
+        let l = l.trim();
+        let l = l.strip_prefix('*').unwrap_or(l);
+        l.strip_prefix(' ').unwrap_or(l).trim_end().to_string()
+    };
+    let mut lines: Vec<String> = inside.trim_matches('*').lines().map(line).collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let first = lines.iter().take_while(|l| l.is_empty()).count();
+    lines.split_off(first)
+}
+
 /// Whether `word` is one name of a variable, a field or a module.
 pub(crate) fn is_name(word: &str) -> bool {
     word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -387,7 +439,7 @@ pub(crate) fn is_name(word: &str) -> bool {
         && T::keyword(word).is_none()
 }
 
-fn push(toks: &mut Vec<Token>, pending: &mut Vec<String>, t: T, s: usize, e: usize) {
+fn push(toks: &mut Vec<Token>, pending: &mut Vec<Comment>, t: T, s: usize, e: usize) {
     toks.push(Token {
         t,
         start: s as u32,
@@ -400,20 +452,51 @@ pub fn lex(src: &str) -> Result<Vec<Token>, SyntaxError> {
     let b = src.as_bytes();
     let mut i = 0usize;
     let mut toks: Vec<Token> = Vec::with_capacity(b.len() / 3 + 1);
-    let mut pending: Vec<String> = Vec::new();
+    let mut pending: Vec<Comment> = Vec::new();
+    // Where the line starts that `i` is in.
+    let mut line = 0usize;
 
     while i < b.len() {
         let c = b[i];
         match c {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'\n' => {
+                if let Some(c) = pending
+                    .last_mut()
+                    .filter(|_| src[line..i].trim().is_empty())
+                {
+                    c.spaced = true;
+                }
+                i += 1;
+                line = i;
+            }
+            b' ' | b'\t' | b'\r' => i += 1,
             b'/' if b.get(i + 1) == Some(&b'/') => {
                 let s = i + 2;
                 let mut e = s;
                 while e < b.len() && b[e] != b'\n' {
                     e += 1;
                 }
-                pending.push(comment_text(&src[s..e]));
+                pending.push(Comment {
+                    text: comment_text(&src[s..e]),
+                    trails: !src[line..i].trim().is_empty(),
+                    spaced: false,
+                });
                 i = e;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let end = block_comment_end(src, i)?;
+                let trails = !src[line..i].trim().is_empty();
+                for text in block_comment_lines(&src[i + 2..end - 2]) {
+                    pending.push(Comment {
+                        text,
+                        trails,
+                        spaced: false,
+                    });
+                }
+                if let Some(last) = src[i..end].rfind('\n') {
+                    line = i + last + 1;
+                }
+                i = end;
             }
             b'"' => {
                 let (text, end) = lex_quoted(src, i)?;
