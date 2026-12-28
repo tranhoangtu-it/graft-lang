@@ -2,7 +2,14 @@
 name = "graft"
 version = "0.0.1"
 edition = "2021"
-description = "Graft: AI-first systems language, milestone 1"
+description = "A compiled language for code that AI agents write"
+license = "MIT"
+repository = "https://github.com/tranhoangtu-it/graft-lang"
+readme = "README.md"
+keywords = ["programming-language", "compiler", "ai-agents", "llm", "x86-64"]
+categories = ["compilers", "development-tools"]
+# `graft` on crates.io is another project.
+publish = false
 
 [lib]
 name = "graft"

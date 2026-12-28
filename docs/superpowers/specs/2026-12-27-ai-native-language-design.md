@@ -4,7 +4,7 @@ Ngày: 2026-12-27. Trạng thái: thiết kế mốc 1. Người dùng giao quy�
 
 ## Ý định và lý do
 
-Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Nỗi đau gốc: Rust chạy nhanh nhưng build chậm. Rattle (Anthropic, 12/2026) build nhanh hơn về mục tiêu nhưng bắt chứng minh hình thức, build đầu tiên rất chậm, chỉ chạy x86-64 Linux, không registry, không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
+Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Nỗi đau gốc: Rust chạy nhanh nhưng build chậm. Rattle (Anthropic, 12/2026) cũng đặt mục tiêu build nhanh, nhưng trọng tâm là chứng minh hình thức đến tận mã máy; theo README của nó, đây là bản xem trước nghiên cứu, chỉ hỗ trợ x86-64 Linux và không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
 
 "Tốt nhất cho tất cả" là hướng dài hạn. Mũi nhọn đầu tiên là vòng lặp của agent.
 
@@ -245,7 +245,7 @@ Inline làm mã của hàm phụ thuộc vào hàm được gọi, nên chỉ ch
 - Hai bản dựng (debug và `--release`) của mỗi chương trình ngẫu nhiên đều được so với trình thông dịch tham chiếu, trên cả Windows và Linux: 3.000/3.000 khớp mỗi bên (479 chương trình kết thúc bằng bẫy). Bộ sinh nay tạo hàm thuần `h*`/`hb*` (để inline) và hàm đệ quy đuôi `r*`; thống kê trong test đòi tối thiểu 60% chương trình có hàm thuần, 20% có hàm thuần kiểu `bool`, 25% có đệ quy đuôi và 30% có ít nhất một lời gọi hàm thuần bị inline (lần chạy 3.000 seed: 2.393, 1.331, 1.297 và 1.890).
 - `tests/optimize.rs` (17 test, chạy cả trên Linux): gấp hằng ở biên (`i64::MIN / -1`, bọc quanh, chia 0 vẫn bẫy), từ chối inline từng trường hợp nguy hiểm, đệ quy đuôi 5 triệu tầng, hoán vị/xoay tham số, tham số thứ 5 trở đi trên ngăn xếp, lời gọi đuôi truyền `&mảng` cục bộ.
 - Đột biến tầng release (34 đột biến: gấp hằng, phép đồng nhất, từng điều kiện inline, bỏ hàm thừa, từng bước chọn thứ tự thay tham số của gọi đuôi): 29 bị bắt, 5 tương đương. Hai đột biến sống sót lúc đầu là lỗ hổng thật (so sánh hai hằng bằng nhau, và `lời_gọi * 0`) và đã được lấp bằng test. Năm tương đương: một bảo vệ thừa trong `never_runs` (khi nó chạy thì `branch` đã thay mọi `if false … else`), hai điều kiện của inline mà vòng kiểm tra đối số phía sau đã bao (đã bỏ khỏi mã), và cặp quy tắc "con trỏ vào khung" của gọi đuôi che nhau (`&mảng_cục_bộ` vừa là `Ref` vừa chứa một `Var` mảng; bỏ cả hai thì bị bắt).
-- Đột biến heap/ownership: 31/31 bị bắt; `string`: 23/25 bị bắt, 3 đột biến tương đương (chỉ byte thấp được dùng; byte thừa rơi vào phần dư của lớp kích thước ≥ 8 byte). Hai đột biến sống sót lúc đầu là lỗ hổng thật và đã được lấp bằng test checksum.
+- Đột biến heap/ownership: 31/31 bị bắt; `string`: 26 đột biến, 23 bị bắt, 3 tương đương (chỉ byte thấp được dùng; byte thừa rơi vào phần dư của lớp kích thước ≥ 8 byte). Hai đột biến sống sót lúc đầu là lỗ hổng thật và đã được lấp bằng test checksum.
 
 **Giới hạn đã biết.** Giải phóng bộ nhớ trên Windows chỉ đo được qua `heap_live`. Không có chuỗi chứa trong struct hay mảng. Chỉ hàm `return` một biểu thức vô hướng mới được inline. Gọi đuôi chỉ cho đệ quy trực tiếp vào chính hàm đó (không phải đệ quy tương hỗ).
 

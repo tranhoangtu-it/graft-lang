@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-labelledby="t d">
+  <title id="t">Graft</title>
+  <desc id="d">Graft, a compiled language for code that AI agents write. A branch is grafted onto a syntax tree.</desc>
+  <rect width="1280" height="360" rx="20" fill="#0f1720"/>
+  <g font-family="ui-sans-serif, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="80" y="168" font-size="104" font-weight="700" fill="#f3f7f4" letter-spacing="-3">Graft</text>
+    <text x="84" y="222" font-size="29" fill="#b9c7c0">A compiled language for code that AI agents write.</text>
+  </g>
+  <g font-family="ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace" font-size="20">
+    <text x="84" y="284" fill="#7fd69a">edit<tspan fill="#5d6f67"> → </tspan>errors with fixes<tspan fill="#5d6f67"> → </tspan>patch<tspan fill="#5d6f67"> → </tspan>native exe</text>
+  </g>
+  <!-- the tree -->
+  <g fill="none" stroke="#5d6f67" stroke-width="5" stroke-linecap="round">
+    <path d="M1010 66 L900 158"/>
+    <path d="M900 158 L842 254"/>
+    <path d="M900 158 L956 254"/>
+  </g>
+  <!-- the grafted branch -->
+  <g fill="none" stroke="#7fd69a" stroke-width="5" stroke-linecap="round">
+    <path d="M1010 66 L1058 106"/>
+    <path d="M1074 119 L1120 158"/>
+    <path d="M1120 158 L1066 254"/>
+    <path d="M1120 158 L1176 254"/>
+  </g>
+  <g transform="rotate(40 1066 112)">
+    <rect x="1052" y="97" width="28" height="30" rx="5" fill="#f2b84b"/>
+  </g>
+  <g fill="#0f1720" stroke="#8fa39a" stroke-width="5">
+    <circle cx="1010" cy="66" r="19"/>
+    <circle cx="900" cy="158" r="19"/>
+    <circle cx="842" cy="254" r="19"/>
+    <circle cx="956" cy="254" r="19"/>
+  </g>
+  <g fill="#7fd69a">
+    <circle cx="1120" cy="158" r="21"/>
+    <circle cx="1066" cy="254" r="21"/>
+    <circle cx="1176" cy="254" r="21"/>
+  </g>
+</svg>

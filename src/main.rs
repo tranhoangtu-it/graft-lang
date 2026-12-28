@@ -12,7 +12,7 @@ use graft::json::escape;
 use graft::{ast, bench_gen, check, link, lower, optimize, parser, patch, printer, project, serve};
 
 const USAGE: &str = "\
-graft - an AI-first systems language, milestone 1
+graft - a compiled language for code that AI agents write
 
 usage:
   graft check <file|dir> [--human] [--time]       type/effect check, JSON diagnostics

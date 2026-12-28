@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.png binary
+# GitHub does not know Graft; Rust highlighting is close.
+*.gft linguist-language=Rust
