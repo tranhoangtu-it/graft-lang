@@ -337,7 +337,7 @@ fn every_way_to_leave_an_array_traps_with_exit_code_101_after_earlier_output() {
 }
 
 #[test]
-fn index_and_value_are_evaluated_before_the_bounds_decide() {
+fn an_assignment_evaluates_its_value_then_the_index_and_checks_it_last() {
     let src = "fn noisy(v: i64) -> i64 uses io { print(v); return v; }\n\
         fn main() uses io {\n\
             let mut a = [0, 0];\n\
@@ -345,7 +345,7 @@ fn index_and_value_are_evaluated_before_the_bounds_decide() {
             print(99);\n\
         }\n";
     let (out, code) = run(src);
-    assert_eq!((out.as_str(), code), ("5\n6\n", 101));
+    assert_eq!((out.as_str(), code), ("6\n5\n", 101));
 }
 
 #[test]

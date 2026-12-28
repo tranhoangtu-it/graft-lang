@@ -18,6 +18,7 @@
 //! It is one `Var` (or the `val` of an `Assign`), never a node per field.
 
 use crate::hash::Hasher;
+use crate::types::{LineNote, Ty, TyNote};
 
 /// Longest array, in elements. Keeps one frame well inside the stack.
 pub const MAX_ARRAY_LEN: u64 = 4096;
@@ -57,6 +58,9 @@ pub enum Kind {
     StructLit,
     /// One `field: value` of a struct literal.
     FieldInit,
+    /// The end of the value a variable (`val`) owns. Ownership analysis adds these;
+    /// there is no way to write one.
+    Drop,
 }
 
 impl Kind {
@@ -96,6 +100,7 @@ impl Kind {
             Kind::Ref => "ref",
             Kind::StructLit => "struct_lit",
             Kind::FieldInit => "field_init",
+            Kind::Drop => "drop",
         }
     }
 }
@@ -118,6 +123,13 @@ pub struct Node {
     pub comments: Vec<String>,
     /// Comment lines printed before the closing `}` (blocks only).
     pub end_comments: Vec<String>,
+    /// The type of this expression, or of the variable a `let` declares. Written by
+    /// the checker; no part of the tree's identity.
+    pub ty: TyNote,
+    /// The line this node starts on. Only differences to the line of the item
+    /// matter: the parser counts from the start of the file, a session from the
+    /// start of the function as it prints it.
+    pub line: LineNote,
     /// Tree height at construction time. Only the parser relies on it (to cap
     /// recursion depth); edits made later by patches do not update it.
     pub height: u32,
@@ -133,6 +145,8 @@ impl Node {
             span: Span::default(),
             comments: Vec::new(),
             end_comments: Vec::new(),
+            ty: TyNote::default(),
+            line: LineNote::default(),
             height,
         }
     }
@@ -140,6 +154,22 @@ impl Node {
     pub fn at(mut self, span: Span) -> Node {
         self.span = span;
         self
+    }
+
+    /// The same node with its type and line already known, for nodes made after
+    /// the check.
+    pub fn typed(self, ty: Ty, line: u32) -> Node {
+        self.ty.set(ty);
+        self.line.set(line);
+        self
+    }
+
+    /// The same node over other children, keeping what is known about it.
+    pub fn with_kids(&self, kids: Vec<Node>) -> Node {
+        let mut node = Node::new(self.kind, self.val.clone(), kids).at(self.span);
+        node.ty = self.ty.clone();
+        node.line = self.line.clone();
+        node
     }
 
     pub fn with_comments(mut self, comments: Vec<String>) -> Node {
@@ -248,7 +278,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Index
         | Kind::StructLit
         | Kind::Ref => Some(Category::Expr),
-        Kind::Params | Kind::Effect | Kind::FieldInit => None,
+        Kind::Params | Kind::Effect | Kind::FieldInit | Kind::Drop => None,
     }
 }
 

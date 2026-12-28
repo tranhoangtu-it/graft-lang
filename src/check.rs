@@ -10,9 +10,9 @@ use crate::diag::{line_col, Diagnostic, Fix, Pos};
 use crate::hash::Hasher;
 use crate::patch::PatchOp;
 use crate::printer;
-use crate::project::Project;
+use crate::project::{Project, SourceFile};
 use crate::suggest::suggest;
-use crate::types::{Ty, BUILTIN_TYPES};
+use crate::types::{Ty, BUILTIN_TYPES, STR_REF};
 
 pub use crate::builtins::{is_builtin, BUILTINS};
 
@@ -99,12 +99,39 @@ pub fn signatures(items: &[Node]) -> Signatures {
     build_sigs(items, false).0
 }
 
+/// The signature table of the prelude, whose own names start with `__`.
+pub(crate) fn runtime_signatures(items: &[Node]) -> Signatures {
+    build_sigs(items, true).0
+}
+
 /// Whether the project is the prelude, the one place `__` names are allowed.
 fn is_prelude(project: &Project) -> bool {
     project
         .files
         .first()
         .is_some_and(|f| f.path == crate::prelude::PATH)
+}
+
+/// Makes sure the types the checker finds are noted in the function, for one that
+/// was not checked before it is compiled.
+pub(crate) fn ensure_typed(f: &Node, sigs: &Signatures) -> Result<(), String> {
+    if f.ty.get().is_some() {
+        return Ok(());
+    }
+    let files = (0..=f.span.file)
+        .map(|_| SourceFile {
+            path: String::new(),
+            text: String::new(),
+        })
+        .collect();
+    let project = Project {
+        files,
+        items: Vec::new(),
+    };
+    match check_function(&project, sigs, f).first() {
+        Some(d) => Err(d.to_human()),
+        None => Ok(()),
+    }
 }
 
 /// Checks one item (a function or a struct) against the signature table.
@@ -416,6 +443,8 @@ impl Checker<'_> {
             );
             self.emit("E0205", msg, f.kids[3].span, cx.child_path("body"), None);
         }
+        // The function has its types noted now; see `ensure_typed`.
+        f.ty.set(ret);
     }
 
     fn block(&mut self, b: &Node, cx: &mut FnCx<'_>) {
@@ -486,7 +515,7 @@ impl Checker<'_> {
                 } else {
                     Ty::parse(&s.kids[0].val)
                 };
-                if matches!(declared, Some(Ty::Slice(..) | Ty::StrRef)) {
+                if matches!(declared, Some(Ty::Slice(..) | Ty::Ref(..))) {
                     let msg =
                         "a borrow can only be a parameter type; declare an array `[T; N]` here"
                             .to_string();
@@ -527,6 +556,9 @@ impl Checker<'_> {
                     (Some(d), None) => Some(d),
                     (None, i) => i.filter(|t| *t != Ty::Unit),
                 };
+                if let Some(ty) = ty {
+                    s.ty.set(ty);
+                }
                 let info = VarInfo {
                     ty,
                     mutable: s.kind == Kind::LetMut,
@@ -633,7 +665,16 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks an expression and notes its type in the node.
     fn expr(&mut self, n: &Node, cx: &mut FnCx<'_>) -> Option<Ty> {
+        let ty = self.expr_type(n, cx);
+        if let Some(ty) = ty {
+            n.ty.set(ty);
+        }
+        ty
+    }
+
+    fn expr_type(&mut self, n: &Node, cx: &mut FnCx<'_>) -> Option<Ty> {
         let array_ok = std::mem::take(&mut cx.array_ok);
         let call_ok = std::mem::take(&mut cx.call_ok);
         match n.kind {
@@ -755,7 +796,7 @@ impl Checker<'_> {
                 Some(&want @ Ty::Slice(..)) => {
                     self.borrow_arg(n, i, want, cx);
                 }
-                Some(&Ty::StrRef) => {
+                Some(&STR_REF) => {
                     self.borrow_str_arg(n, i, cx);
                 }
                 Some(&want @ (Ty::Seq | Ty::Reader)) => {
@@ -766,11 +807,11 @@ impl Checker<'_> {
                                 Ty::Arr(..)
                                     | Ty::Slice(..)
                                     | Ty::Text
-                                    | Ty::Vec
+                                    | Ty::Vec(_)
                                     | Ty::String
-                                    | Ty::StrRef
+                                    | STR_REF
                             ),
-                            _ => matches!(got, Ty::Text | Ty::String | Ty::StrRef),
+                            _ => matches!(got, Ty::Text | Ty::String | STR_REF),
                         };
                         if !fits {
                             let msg =
@@ -808,7 +849,7 @@ impl Checker<'_> {
                 self.emit("E0301", msg, n.span, cx.path_str(), Some(fix));
             }
         }
-        if matches!(ret, Ty::Struct(_)) && !call_ok {
+        if matches!(ret, Ty::Named(..)) && !call_ok {
             let msg = format!(
                 "`{}` returns a struct; call it only as a whole `let` initializer, an assignment value, a `return` value or a statement, and use the bound value from there",
                 n.val

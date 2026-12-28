@@ -60,6 +60,10 @@ pub enum Cc {
     B = 0x2,
     /// Unsigned above or equal.
     Ae = 0x3,
+    /// Unsigned below or equal, or unordered after a float comparison.
+    Be = 0x6,
+    /// Unsigned above.
+    A = 0x7,
 }
 
 impl Cc {
@@ -76,6 +80,8 @@ impl Cc {
             Cc::Ns => Cc::S,
             Cc::B => Cc::Ae,
             Cc::Ae => Cc::B,
+            Cc::Be => Cc::A,
+            Cc::A => Cc::Be,
         }
     }
 }
@@ -89,6 +95,8 @@ pub enum Reg {
     Rcx = 1,
     Rdx = 2,
     Rbx = 3,
+    /// The frame pointer; only ever the base of an address.
+    Rbp = 5,
     Rsi = 6,
     Rdi = 7,
     R8 = 8,
@@ -107,12 +115,53 @@ pub enum Opd {
     Mem(i32),
 }
 
+/// A place in memory: `[base + index * scale + disp]`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mem {
+    pub base: Reg,
+    /// The index register and its scale, 1 or 8. Never `Rbp`.
+    pub index: Option<(Reg, u8)>,
+    pub disp: i32,
+}
+
+impl Mem {
+    pub fn at(base: Reg, disp: i32) -> Mem {
+        Mem {
+            base,
+            index: None,
+            disp,
+        }
+    }
+}
+
 /// Two-operand ALU instructions that share one encoding scheme.
 #[derive(Clone, Copy, Debug)]
 pub enum Alu {
     Add,
+    Or,
+    And,
     Sub,
+    Xor,
     Cmp,
+}
+
+/// Shift instructions, by the `/digit` of their encoding.
+#[derive(Clone, Copy, Debug)]
+pub enum Shift {
+    Left = 4,
+    /// Fills with zeros.
+    Right = 5,
+    /// Copies the sign.
+    RightSigned = 7,
+}
+
+/// Scalar double instructions `op xmm0, xmm1`, by opcode.
+#[derive(Clone, Copy, Debug)]
+pub enum Sse {
+    Add = 0x58,
+    Mul = 0x59,
+    Sub = 0x5C,
+    Div = 0x5E,
 }
 
 impl Alu {
@@ -120,7 +169,10 @@ impl Alu {
     fn rm_r(self) -> u8 {
         match self {
             Alu::Add => 0x01,
+            Alu::Or => 0x09,
+            Alu::And => 0x21,
             Alu::Sub => 0x29,
+            Alu::Xor => 0x31,
             Alu::Cmp => 0x39,
         }
     }
@@ -129,7 +181,10 @@ impl Alu {
     fn r_rm(self) -> u8 {
         match self {
             Alu::Add => 0x03,
+            Alu::Or => 0x0B,
+            Alu::And => 0x23,
             Alu::Sub => 0x2B,
+            Alu::Xor => 0x33,
             Alu::Cmp => 0x3B,
         }
     }
@@ -138,7 +193,10 @@ impl Alu {
     fn ext(self) -> u8 {
         match self {
             Alu::Add => 0,
+            Alu::Or => 1,
+            Alu::And => 4,
             Alu::Sub => 5,
+            Alu::Xor => 6,
             Alu::Cmp => 7,
         }
     }
@@ -253,23 +311,6 @@ impl Asm {
         self.imm32(disp);
     }
 
-    /// mov [rbp+disp32], rax
-    pub fn store_rbp(&mut self, disp: i32) {
-        self.raw(&[0x48, 0x89, 0x85]);
-        self.imm32(disp);
-    }
-
-    /// mov rax, imm (sign-extended imm32 when it fits, else imm64)
-    pub fn mov_rax_imm(&mut self, v: i64) {
-        if let Ok(small) = i32::try_from(v) {
-            self.raw(&[0x48, 0xC7, 0xC0]);
-            self.imm32(small);
-        } else {
-            self.raw(&[0x48, 0xB8]);
-            self.code.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-
     pub fn push_rax(&mut self) {
         self.raw(&[0x50]);
     }
@@ -295,18 +336,6 @@ impl Asm {
         self.raw(&[0x48, 0x89, 0xD0]);
     }
 
-    pub fn add_rax_rcx(&mut self) {
-        self.raw(&[0x48, 0x01, 0xC8]);
-    }
-
-    pub fn sub_rax_rcx(&mut self) {
-        self.raw(&[0x48, 0x29, 0xC8]);
-    }
-
-    pub fn imul_rax_rcx(&mut self) {
-        self.raw(&[0x48, 0x0F, 0xAF, 0xC1]);
-    }
-
     pub fn neg_rax(&mut self) {
         self.raw(&[0x48, 0xF7, 0xD8]);
     }
@@ -326,11 +355,6 @@ impl Asm {
 
     pub fn test_rcx_rcx(&mut self) {
         self.raw(&[0x48, 0x85, 0xC9]);
-    }
-
-    /// cmp rax, rcx
-    pub fn cmp_rax_rcx(&mut self) {
-        self.raw(&[0x48, 0x39, 0xC8]);
     }
 
     /// cmp rcx, -1
@@ -413,72 +437,14 @@ impl Asm {
         self.imm32(0);
     }
 
-    /// mov [rax], rcx
-    pub fn store_rcx_at_rax(&mut self) {
-        self.raw(&[0x48, 0x89, 0x08]);
-    }
-
-    /// mov qword [rbp+disp], imm32 (sign-extended)
-    pub fn store_imm(&mut self, disp: i32, v: i32) {
-        self.rex_w(0, 0);
-        self.raw(&[0xC7]);
-        self.modrm_rbp(0, disp);
-        self.imm32(v);
-    }
-
     /// mov [rdx], rax
     pub fn store_rax_at_rdx(&mut self) {
         self.raw(&[0x48, 0x89, 0x02]);
     }
 
-    /// pop rcx
-    pub fn pop_rcx(&mut self) {
-        self.raw(&[0x59]);
-    }
-
     /// pop rdx
     pub fn pop_rdx(&mut self) {
         self.raw(&[0x5A]);
-    }
-
-    /// mov rax, [rax]: the length word of an array or text object
-    pub fn load_len_rax(&mut self) {
-        self.raw(&[0x48, 0x8B, 0x00]);
-    }
-
-    /// movzx eax, byte [rax]
-    pub fn load_byte_rax(&mut self) {
-        self.raw(&[0x0F, 0xB6, 0x00]);
-    }
-
-    /// mov [rax], cl
-    pub fn store_cl_at_rax(&mut self) {
-        self.raw(&[0x88, 0x08]);
-    }
-
-    /// cmp rax, [rcx]: index against the length word of the object in rcx
-    pub fn cmp_rax_len_rcx(&mut self) {
-        self.raw(&[0x48, 0x3B, 0x01]);
-    }
-
-    /// cmp rdx, [rcx]
-    pub fn cmp_rdx_len_rcx(&mut self) {
-        self.raw(&[0x48, 0x3B, 0x11]);
-    }
-
-    /// mov rax, [rcx+rax*8+8]: element rax of the array object in rcx
-    pub fn load_elem(&mut self) {
-        self.raw(&[0x48, 0x8B, 0x44, 0xC1, 0x08]);
-    }
-
-    /// mov [rcx+rdx*8+8], rax
-    pub fn store_elem(&mut self) {
-        self.raw(&[0x48, 0x89, 0x44, 0xD1, 0x08]);
-    }
-
-    /// movzx eax, byte [rcx+rax+8]: byte rax of the text object in rcx
-    pub fn load_byte_elem(&mut self) {
-        self.raw(&[0x0F, 0xB6, 0x44, 0x01, 0x08]);
     }
 
     /// test [rsp+disp32], eax: touches a stack page so Windows commits it in order
@@ -639,6 +605,193 @@ impl Asm {
         self.raw(&[0xC1]);
         self.modrm_rr(5, dst as u8);
         self.raw(&[n]);
+    }
+
+    // ---- general addresses ------------------------------------------------
+
+    /// REX + opcode + ModRM (+ SIB + displacement) for `op reg, [mem]` or
+    /// `op [mem], reg`; `wide` selects 64-bit operands.
+    fn mem_op(&mut self, wide: bool, opcode: &[u8], reg: u8, m: Mem) {
+        let base = m.base as u8;
+        let index = m.index.map_or(0, |(r, _)| r as u8);
+        let rex = (u8::from(wide) << 3) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3);
+        // A byte store from sil or dil needs a REX prefix even when it is empty.
+        if rex != 0 || (!wide && (4..8).contains(&reg)) {
+            self.raw(&[0x40 | rex]);
+        }
+        self.raw(opcode);
+        let short = i8::try_from(m.disp).ok();
+        let mode = match short {
+            // rbp and r13 as a base always carry a displacement.
+            Some(0) if base & 7 != 5 => 0x00,
+            Some(_) => 0x40,
+            None => 0x80,
+        };
+        let sib = m.index.is_some() || base & 7 == 4;
+        let rm = if sib { 4 } else { base & 7 };
+        self.raw(&[mode | ((reg & 7) << 3) | rm]);
+        if sib {
+            let (index, scale) = m.index.map_or((4, 0), |(r, s)| {
+                ((r as u8) & 7, if s == 8 { 0xC0 } else { 0 })
+            });
+            self.raw(&[scale | (index << 3) | (base & 7)]);
+        }
+        match (mode, short) {
+            (0x40, Some(d)) => self.raw(&[d as u8]),
+            (0x80, _) => self.imm32(m.disp),
+            _ => {}
+        }
+    }
+
+    /// mov dst, [mem]
+    pub fn load_mem(&mut self, dst: Reg, m: Mem) {
+        self.mem_op(true, &[0x8B], dst as u8, m);
+    }
+
+    /// mov [mem], src
+    pub fn store_mem(&mut self, m: Mem, src: Reg) {
+        self.mem_op(true, &[0x89], src as u8, m);
+    }
+
+    /// mov qword [mem], imm32 (sign-extended)
+    pub fn store_mem_imm(&mut self, m: Mem, v: i32) {
+        self.mem_op(true, &[0xC7], 0, m);
+        self.imm32(v);
+    }
+
+    /// movzx dst, byte [mem]
+    pub fn load_byte_mem(&mut self, dst: Reg, m: Mem) {
+        self.mem_op(false, &[0x0F, 0xB6], dst as u8, m);
+    }
+
+    /// mov byte [mem], src
+    pub fn store_byte_mem(&mut self, m: Mem, src: Reg) {
+        self.mem_op(false, &[0x88], src as u8, m);
+    }
+
+    /// lea dst, [mem]
+    pub fn lea_mem(&mut self, dst: Reg, m: Mem) {
+        self.mem_op(true, &[0x8D], dst as u8, m);
+    }
+
+    /// cmp reg, [mem]
+    pub fn cmp_mem(&mut self, reg: Reg, m: Mem) {
+        self.mem_op(true, &[0x3B], reg as u8, m);
+    }
+
+    /// cmp qword [mem], imm (sign-extended)
+    pub fn cmp_mem_imm(&mut self, m: Mem, v: i32) {
+        match i8::try_from(v) {
+            Ok(v8) => {
+                self.mem_op(true, &[0x83], 7, m);
+                self.raw(&[v8 as u8]);
+            }
+            Err(_) => {
+                self.mem_op(true, &[0x81], 7, m);
+                self.imm32(v);
+            }
+        }
+    }
+
+    /// imul dst, src, imm32
+    pub fn imul_rri(&mut self, dst: Reg, src: Reg, v: i32) {
+        self.rex_w(dst as u8, src as u8);
+        self.raw(&[0x69]);
+        self.modrm_rr(dst as u8, src as u8);
+        self.imm32(v);
+    }
+
+    // ---- bits and floats --------------------------------------------------
+
+    /// not rax
+    pub fn not_rax(&mut self) {
+        self.raw(&[0x48, 0xF7, 0xD0]);
+    }
+
+    /// shl / shr / sar rax, n
+    pub fn shift_rax_imm(&mut self, op: Shift, n: u8) {
+        self.raw(&[0x48, 0xC1, 0xC0 | ((op as u8) << 3), n]);
+    }
+
+    /// shl / shr / sar rax, cl
+    pub fn shift_rax_cl(&mut self, op: Shift) {
+        self.raw(&[0x48, 0xD3, 0xC0 | ((op as u8) << 3)]);
+    }
+
+    /// movq xmm0, rax
+    pub fn xmm0_from_rax(&mut self) {
+        self.raw(&[0x66, 0x48, 0x0F, 0x6E, 0xC0]);
+    }
+
+    /// movq xmm1, rcx
+    pub fn xmm1_from_rcx(&mut self) {
+        self.raw(&[0x66, 0x48, 0x0F, 0x6E, 0xC9]);
+    }
+
+    /// movq rax, xmm0
+    pub fn rax_from_xmm0(&mut self) {
+        self.raw(&[0x66, 0x48, 0x0F, 0x7E, 0xC0]);
+    }
+
+    /// addsd / subsd / mulsd / divsd xmm0, xmm1
+    pub fn sse(&mut self, op: Sse) {
+        self.raw(&[0xF2, 0x0F, op as u8, 0xC1]);
+    }
+
+    /// ucomisd xmm0, xmm1
+    pub fn compare_xmm0_xmm1(&mut self) {
+        self.raw(&[0x66, 0x0F, 0x2E, 0xC1]);
+    }
+
+    /// ucomisd xmm1, xmm0
+    pub fn compare_xmm1_xmm0(&mut self) {
+        self.raw(&[0x66, 0x0F, 0x2E, 0xC8]);
+    }
+
+    /// setnp al; sete cl; and al, cl; movzx eax, al: equal and not unordered.
+    pub fn float_equal_to_rax(&mut self) {
+        self.raw(&[0x0F, 0x9B, 0xC0, 0x0F, 0x94, 0xC1]);
+        self.raw(&[0x20, 0xC8, 0x0F, 0xB6, 0xC0]);
+    }
+
+    /// cvtsi2sd xmm0, rax
+    pub fn float_from_int(&mut self) {
+        self.raw(&[0xF2, 0x48, 0x0F, 0x2A, 0xC0]);
+    }
+
+    /// cvttsd2si rax, xmm0
+    pub fn int_from_float(&mut self) {
+        self.raw(&[0xF2, 0x48, 0x0F, 0x2C, 0xC0]);
+    }
+
+    /// sqrtsd xmm0, xmm0
+    pub fn sqrt_xmm0(&mut self) {
+        self.raw(&[0xF2, 0x0F, 0x51, 0xC0]);
+    }
+
+    /// btc rax, 63: flips the sign bit
+    pub fn flip_sign_rax(&mut self) {
+        self.raw(&[0x48, 0x0F, 0xBA, 0xF8, 63]);
+    }
+
+    /// call reg
+    pub fn call_reg(&mut self, r: Reg) {
+        let n = r as u8;
+        if n >= 8 {
+            self.raw(&[0x41]);
+        }
+        self.raw(&[0xFF, 0xD0 | (n & 7)]);
+    }
+
+    /// lea dst, [rip+disp32] to a function; the linker fills the displacement.
+    pub fn lea_func(&mut self, dst: Reg, name: &str) {
+        self.rex_w(dst as u8, 0);
+        self.raw(&[0x8D, 0x05 | ((dst as u8 & 7) << 3)]);
+        self.relocs.push(Reloc {
+            at: self.code.len(),
+            target: Target::Func(name.to_string()),
+        });
+        self.imm32(0);
     }
 
     /// Resolves label jumps; returns the code and the relocations left for the linker.

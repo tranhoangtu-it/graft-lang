@@ -488,10 +488,7 @@ impl Session {
             .filter(|&i| self.slots[i].lines.is_none())
             .collect();
         let items = &self.project.items;
-        let counts = map_work(&missing, |&i| {
-            let text = printer::print_file(std::slice::from_ref(&items[i]), &[]);
-            text.matches('\n').count() as u32
-        });
+        let counts = map_work(&missing, |&i| printer::number_lines(&items[i]));
         for (&i, n) in missing.iter().zip(counts) {
             self.slots[i].lines = Some(n);
         }
@@ -776,7 +773,10 @@ impl Session {
             .collect();
         let items = &self.project.items;
         let sigs = &self.sigs;
-        let generated = map_work(&missing, |&i| lower::compile_item(&items[i], sigs));
+        let generated = map_work(&missing, |&i| {
+            printer::number_lines(&items[i]);
+            lower::compile_item(&items[i], sigs)
+        });
         for (&i, code) in missing.iter().zip(generated) {
             let code = code.map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
             self.slots[i].code = code;

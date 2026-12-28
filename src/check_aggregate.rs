@@ -10,7 +10,7 @@ use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::suggest::suggest;
-use crate::types::{Elem, Ty};
+use crate::types::{Ty, STR_REF};
 
 /// Most array elements one function may declare, summed over its `let`s, plus the
 /// scalars of every struct result its calls produce (each call site has a temporary
@@ -34,7 +34,7 @@ fn declared_elems(n: &Node) -> u64 {
 /// temporary array, 0 for any other node.
 fn result_elems(n: &Node, sigs: &Signatures) -> u64 {
     match (n.kind, sigs.fn_types(&n.val)) {
-        (Kind::Call, Some((_, Ty::Struct(name)))) => {
+        (Kind::Call, Some((_, Ty::Named(name, _)))) => {
             scalar_count(&sigs.structs, name).unwrap_or(0) as u64
         }
         _ => 0,
@@ -45,14 +45,6 @@ fn total_elems(n: &Node, sigs: &Signatures) -> u64 {
     declared_elems(n)
         + result_elems(n, sigs)
         + n.kids.iter().map(|k| total_elems(k, sigs)).sum::<u64>()
-}
-
-fn elem_of(t: Ty) -> Option<Elem> {
-    match t {
-        Ty::I64 => Some(Elem::I64),
-        Ty::Bool => Some(Elem::Bool),
-        _ => None,
-    }
 }
 
 impl Checker<'_> {
@@ -85,7 +77,7 @@ impl Checker<'_> {
         self.check_type_known(ret, format!("{}/ret", f.val));
         if matches!(
             Ty::parse(&ret.val),
-            Some(Ty::Arr(..) | Ty::Slice(..) | Ty::StrRef)
+            Some(Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..))
         ) {
             let msg = "a function cannot return an array or a borrow; keep the array in the caller and pass `&mut` to fill it".to_string();
             self.emit("E0401", msg, ret.span, format!("{}/ret", f.val), None);
@@ -115,14 +107,14 @@ impl Checker<'_> {
             .iter()
             .enumerate()
             .find_map(|(i, t)| t.map(|t| (i, t)))?;
-        let Some(elem) = elem_of(first) else {
+        if !first.is_scalar() {
             let msg = format!(
                 "array elements must be `i64` or `bool`, found `{}`",
                 first.name()
             );
             self.error_at_child(cx, n, first_at, "E0408", msg);
             return None;
-        };
+        }
         for (i, t) in types.iter().enumerate() {
             if let Some(t) = t {
                 if *t != first {
@@ -130,7 +122,7 @@ impl Checker<'_> {
                 }
             }
         }
-        Some(Ty::Arr(elem, len))
+        Some(Ty::Arr(first.leak(), len))
     }
 
     fn unknown_variable(&mut self, cx: &FnCx<'_>, at: &Node, name: &Node, path: String) {
@@ -173,7 +165,7 @@ impl Checker<'_> {
         };
         let ty = info?;
         match ty.element() {
-            Some(e) => Some(e.ty()),
+            Some(e) => Some(e),
             None => {
                 self.not_indexable(&n.val, ty, n, cx.path_str());
                 None
@@ -217,8 +209,8 @@ impl Checker<'_> {
             _ => {}
         }
         if let Some(v) = value {
-            if v != elem.ty() {
-                self.mismatch(cx, s, 1, elem.ty(), v, "assigned element");
+            if v != elem {
+                self.mismatch(cx, s, 1, elem, v, "assigned element");
             }
         }
     }
@@ -295,11 +287,12 @@ impl Checker<'_> {
             self.emit("E0407", msg, arg.span, path, None);
             return;
         };
-        if elem != want_elem {
+        arg.ty.set(want);
+        if elem != *want_elem {
             let msg = format!(
                 "{what}: expected `{}`, found `{}`",
                 want.name(),
-                Ty::Slice(elem, borrows_mut).name()
+                Ty::Slice(elem.leak(), borrows_mut).name()
             );
             self.emit("E0201", msg, arg.span, path.clone(), None);
         }
@@ -339,7 +332,7 @@ impl Checker<'_> {
             let Some(got) = self.sub(call, i, cx) else {
                 return;
             };
-            if got != Ty::StrRef {
+            if got != STR_REF {
                 let fix = (arg.kind == Kind::Var && got == Ty::String).then(|| Fix {
                     description: format!("borrow it: `&{}`", arg.val),
                     patch: vec![PatchOp::replace(
@@ -381,8 +374,9 @@ impl Checker<'_> {
             self.unknown_variable(cx, arg, target, path);
             return;
         };
+        arg.ty.set(STR_REF);
         if let Some(ty) = info {
-            if !matches!(ty, Ty::String | Ty::StrRef) {
+            if !matches!(ty, Ty::String | STR_REF) {
                 let msg = format!(
                     "cannot borrow `{}`: it is `{}`, not a string",
                     target.val,
@@ -417,7 +411,7 @@ impl Checker<'_> {
 }
 
 /// Patch that turns the shared borrow parameter `name` into a `&mut [T]`.
-fn mutable_borrow_fix(cx: &FnCx<'_>, name: &str, elem: Elem) -> Option<Fix> {
+fn mutable_borrow_fix(cx: &FnCx<'_>, name: &str, elem: Ty) -> Option<Fix> {
     let params = &cx.f.kids[0].kids;
     let at = params.iter().position(|p| p.val == name)?;
     let ty = &params[at].kids[0];

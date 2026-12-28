@@ -1,8 +1,8 @@
-//! Register planning: which declarations of a function live in callee-saved
+//! Register planning: which word locals of a function live in callee-saved
 //! registers, and how many frame slots the rest need.
 
 use crate::asm::Reg;
-use crate::ast::{Kind, Node};
+use crate::ir::{Callee, Expr, Func, Local, Stmt};
 
 /// Registers handed to variables: callee-saved on Windows x64 and untouched by
 /// the runtime stubs in `link.rs`.
@@ -27,159 +27,136 @@ const PARAM_MIN_WEIGHT: u64 = 3;
 const LOOP_WEIGHT: u64 = 8;
 const MAX_LOOP_LEVELS: u32 = 3;
 
-/// Which declarations get registers. Declarations are numbered in source order:
-/// parameters first, then every `let`.
+/// Which locals get registers.
 pub(super) struct Plan {
     pub(super) regs: Vec<Option<Reg>>,
-    /// Frame slots taken by `let`s that stay in memory (an array takes its length word too).
+    /// Frame slots taken by the locals that stay in memory.
     pub(super) memory_slots: usize,
 }
 
 struct Usage {
-    scopes: Vec<Vec<(String, usize)>>,
     weights: Vec<u64>,
-    /// Frame slots each declaration needs: 1, or `len + 1` for an array.
-    sizes: Vec<usize>,
-}
-
-/// Frame slots a `let` with this initializer needs.
-pub(super) fn slots_for(init: &Node) -> usize {
-    match init.kind {
-        Kind::ArrayLit => init.kids.len() + 1,
-        Kind::ArrayRepeat => array_len(init) + 1,
-        _ => 1,
-    }
-}
-
-pub(super) fn array_len(init: &Node) -> usize {
-    match init.kind {
-        Kind::ArrayRepeat => init.kids[1].val.parse().unwrap_or(0),
-        _ => init.kids.len(),
-    }
 }
 
 impl Usage {
-    fn declare(&mut self, name: &str, slots: usize) {
-        let id = self.weights.len();
-        self.weights.push(0);
-        self.sizes.push(slots);
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.push((name.to_string(), id));
-        }
+    fn used(&mut self, local: Local, loops: u32) {
+        let w = LOOP_WEIGHT.pow(loops.min(MAX_LOOP_LEVELS));
+        self.weights[local] = self.weights[local].saturating_add(w);
     }
 
-    fn used(&mut self, name: &str, loops: u32) {
-        let found = self
-            .scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.iter().rev().find(|(n, _)| n == name).map(|(_, id)| *id));
-        if let Some(id) = found {
-            let w = LOOP_WEIGHT.pow(loops.min(MAX_LOOP_LEVELS));
-            self.weights[id] = self.weights[id].saturating_add(w);
-        }
-    }
-
-    fn block(&mut self, b: &Node, loops: u32) {
-        self.scopes.push(Vec::new());
-        for s in &b.kids {
+    fn block(&mut self, b: &[Stmt], loops: u32) {
+        for s in b {
             self.stmt(s, loops);
         }
-        self.scopes.pop();
     }
 
-    fn stmt(&mut self, s: &Node, loops: u32) {
-        match s.kind {
-            Kind::Let | Kind::LetMut => {
-                self.expr(&s.kids[1], loops);
-                self.declare(&s.val, slots_for(&s.kids[1]));
+    fn stmt(&mut self, s: &Stmt, loops: u32) {
+        match s {
+            Stmt::Set(l, e) => {
+                self.expr(e, loops);
+                self.used(*l, loops);
             }
-            Kind::Assign => {
-                self.expr(&s.kids[0], loops);
-                self.used(&s.val, loops);
+            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
+                self.expr(value, loops);
+                self.expr(at, loops);
             }
-            Kind::AssignIndex => {
-                for k in &s.kids {
-                    self.expr(k, loops);
-                }
-                self.used(&s.val, loops);
+            Stmt::Fill { value, .. } | Stmt::Do(value) | Stmt::Return(Some(value)) => {
+                self.expr(value, loops);
             }
-            Kind::If => {
-                self.expr(&s.kids[0], loops);
-                self.block(&s.kids[1], loops);
-                match s.kids.get(2) {
-                    Some(e) if e.kind == Kind::If => self.stmt(e, loops),
-                    Some(e) => self.block(e, loops),
-                    None => {}
-                }
+            Stmt::If(c, a, b) => {
+                self.expr(c, loops);
+                self.block(a, loops);
+                self.block(b, loops);
             }
-            Kind::While => {
-                self.expr(&s.kids[0], loops + 1);
-                self.block(&s.kids[1], loops + 1);
+            Stmt::Loop { cond, body, next } => {
+                self.expr(cond, loops + 1);
+                self.block(body, loops + 1);
+                self.block(next, loops + 1);
             }
-            Kind::Return | Kind::ExprStmt => {
-                for k in &s.kids {
-                    self.expr(k, loops);
-                }
-            }
-            _ => {}
+            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
         }
     }
 
-    fn expr(&mut self, n: &Node, loops: u32) {
-        if matches!(n.kind, Kind::Var | Kind::Index) {
-            self.used(&n.val, loops);
-        }
-        for k in &n.kids {
-            self.expr(k, loops);
+    fn expr(&mut self, e: &Expr, loops: u32) {
+        match e {
+            Expr::Const(_) | Expr::Addr(..) | Expr::FnAddr(_) | Expr::Text(_) | Expr::Site => {}
+            Expr::Get(l) => self.used(*l, loops),
+            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => self.expr(e, loops),
+            Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
+                self.expr(base, loops);
+                self.expr(index, loops);
+            }
+            Expr::Bin(_, l, r) | Expr::All(l, r) | Expr::Any(l, r) => {
+                self.expr(l, loops);
+                self.expr(r, loops);
+            }
+            Expr::Div { lhs, rhs, .. } => {
+                self.expr(lhs, loops);
+                self.expr(rhs, loops);
+            }
+            Expr::Call(callee, args) => {
+                if let Callee::Local(l) = callee {
+                    self.used(*l, loops);
+                }
+                for a in args {
+                    self.expr(a, loops);
+                }
+            }
+            Expr::Seq(stmts, e) => {
+                self.block(stmts, loops);
+                self.expr(e, loops);
+            }
         }
     }
 }
 
-/// Whether a `return` anywhere in the block returns a call of `name` with `arity` arguments.
-fn returns_own_call(n: &Node, name: &str, arity: usize) -> bool {
-    let tail = n.kind == Kind::Return
-        && n.kids
-            .first()
-            .is_some_and(|v| v.kind == Kind::Call && v.val == name && v.kids.len() == arity);
-    tail || n.kids.iter().any(|k| returns_own_call(k, name, arity))
+/// Whether a `return` anywhere in the block returns a call of the function itself.
+fn returns_own_call(block: &[Stmt], symbol: &str, arity: usize) -> bool {
+    block.iter().any(|s| match s {
+        Stmt::Return(Some(Expr::Call(Callee::Fn(name), args))) => {
+            name == symbol && args.len() == arity
+        }
+        Stmt::If(_, a, b) => {
+            returns_own_call(a, symbol, arity) || returns_own_call(b, symbol, arity)
+        }
+        Stmt::Loop { body, .. } => returns_own_call(body, symbol, arity),
+        _ => false,
+    })
 }
 
-pub(super) fn plan(f: &Node) -> Plan {
-    let params = &f.kids[0].kids;
+pub(super) fn plan(f: &Func) -> Plan {
+    let count = f.locals.len();
     let mut usage = Usage {
-        scopes: vec![Vec::new()],
-        weights: Vec::new(),
-        sizes: Vec::new(),
+        weights: vec![0; count],
     };
-    for p in params {
-        usage.declare(&p.val, 1);
-    }
     // A function that returns a call of itself runs its body again and again.
-    let tail_loops = u32::from(returns_own_call(&f.kids[3], &f.val, params.len()));
-    usage.block(&f.kids[3], tail_loops);
-    let in_regs = register_args(params.len());
-    let min_weight = |i: usize| {
-        if in_regs && i < params.len() {
+    let tail_loops = u32::from(returns_own_call(&f.body, &f.symbol, f.params.len()));
+    usage.block(&f.body, tail_loops);
+    let in_regs = register_args(f.params.len());
+    let mut is_param = vec![false; count];
+    for &p in &f.params {
+        is_param[p] = true;
+    }
+    let min_weight = |l: Local| {
+        if in_regs && is_param[l] {
             PARAM_MIN_WEIGHT
         } else {
             REG_MIN_WEIGHT
         }
     };
-    let mut order: Vec<usize> = (0..usage.weights.len())
-        .filter(|&i| usage.sizes[i] == 1 && usage.weights[i] >= min_weight(i))
+    let mut order: Vec<Local> = (0..count)
+        .filter(|&l| f.locals[l] == 0 && usage.weights[l] >= min_weight(l))
         .collect();
     order.sort_by(|&a, &b| usage.weights[b].cmp(&usage.weights[a]).then(a.cmp(&b)));
-    let mut regs = vec![None; usage.weights.len()];
-    for (&decl, &reg) in order.iter().zip(VAR_REGS.iter()) {
-        regs[decl] = Some(reg);
+    let mut regs = vec![None; count];
+    for (&local, &reg) in order.iter().zip(VAR_REGS.iter()) {
+        regs[local] = Some(reg);
     }
     // Parameters that arrive on the stack already have a place; those that
     // arrive in registers need a slot when they get no variable register.
-    let first_slot_decl = if in_regs { 0 } else { params.len() };
-    let memory_slots = (first_slot_decl..regs.len())
-        .filter(|&i| regs[i].is_none())
-        .map(|i| usage.sizes[i])
+    let memory_slots = (0..count)
+        .filter(|&l| regs[l].is_none() && (in_regs || !is_param[l]))
+        .map(|l| f.locals[l].max(1))
         .sum();
     Plan { regs, memory_slots }
 }

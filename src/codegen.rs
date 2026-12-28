@@ -1,38 +1,31 @@
-//! Backend: AST -> x86-64. Single pass per function, no IR.
+//! Backend: IR -> x86-64, in a single pass per function.
 //!
-//! Conventions: expression values travel in `rax` (bools are 0/1); `rcx` and
-//! `rdx` are scratch. A function of one to four parameters gets them in
-//! `rdi`, `rsi`, `r8` and `r9` and moves each to its home on entry; with
-//! more, the arguments are evaluated left to right into the caller's outgoing
-//! area, so parameter `i` is at `[rbp+16+8*i]`, and the caller pops them. The
-//! runtime stubs keep the stack convention. Results come back in `rax`.
+//! Conventions: expression values travel in `rax`; `rcx` and `rdx` are scratch. A
+//! function of one to four parameters gets them in `rdi`, `rsi`, `r8` and `r9` and
+//! moves each to its home on entry; with more, the arguments are evaluated left to
+//! right into the caller's outgoing area, so parameter `i` is at `[rbp+16+8*i]`,
+//! and the caller pops them. The runtime stubs keep the stack convention. Results
+//! come back in `rax`.
 //!
 //! Variables: the hottest ones (uses weighted by loop depth) live in callee-saved
 //! registers `rbx`, `r12`-`r15`, which the runtime stubs never touch; the rest
 //! live in `[rbp-8*(slot+1)]`. Used registers are saved in the first frame slots.
 //!
-//! Arrays and text are objects `{len: i64, elems}` (8 bytes per array element, one
-//! byte per text byte). An array lives in the frame of the function that declares
-//! it, text in read-only data; both are passed around as the address of the
-//! object. Indexing compares the index with `len` as unsigned (so negative
-//! indices fail too) and traps on failure.
-//!
-//! Code shape: operands (literals, variables) are used in place instead of
-//! going through a push/pop pair, and comparisons feed conditional jumps
-//! directly instead of materialising a 0/1 first.
+//! Code shape: operands (constants, variables) are used in place instead of going
+//! through a push/pop pair, comparisons feed conditional jumps directly instead
+//! of materialising a 0/1 first, and what happens on a runtime error is moved out
+//! of the way, behind the function.
 
 use std::collections::HashMap;
 
-use crate::asm::{Alu, Asm, Cc, Label, Opd, Reg, Reloc, Rt};
-use crate::ast::{Kind, Node};
+use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Rt, Shift, Sse};
+use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt, Un};
 
-mod aggregate;
-mod names;
+mod memory;
 mod plan;
 mod tail;
 
-use names::{contains_call, prelude_name, runtime_routine};
-use plan::{array_len, plan, register_args, Plan, ARG_REGS, VAR_REGS};
+use plan::{plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
     pub name: String,
@@ -46,25 +39,14 @@ pub struct FnCode {
 
 const PAGE: usize = 4096;
 
+/// Where a local lives.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loc {
     Reg(Reg),
     /// `[rbp+disp]`
-    Mem(i32),
-    /// An array object in this frame, its length word at `[rbp+disp]`.
-    Arr(i32),
-}
-
-impl Loc {
-    /// The location as an instruction operand; `None` for an array object, which
-    /// is not a value but a place whose address is taken.
-    fn opd(self) -> Option<Opd> {
-        match self {
-            Loc::Reg(r) => Some(Opd::Reg(r)),
-            Loc::Mem(d) => Some(Opd::Mem(d)),
-            Loc::Arr(_) => None,
-        }
-    }
+    Slot(i32),
+    /// Several words, the first one at `[rbp+disp]`.
+    Block(i32),
 }
 
 fn slot_disp(slot: usize) -> i32 {
@@ -112,21 +94,34 @@ fn magic(d: i64) -> (i64, u32) {
 
 // ---- code generation ------------------------------------------------------
 
-struct Gen {
+/// Why a program stops, with the operands that say more about it.
+#[expect(dead_code)]
+enum Fault {
+    Index { object: Mem, index: Opd },
+    DivideByZero,
+}
+
+/// Code for a runtime error, emitted after the function.
+#[expect(dead_code)]
+struct ColdPath {
+    at: Label,
+    line: u32,
+    fault: Fault,
+}
+
+struct Gen<'a> {
     a: Asm,
-    scopes: Vec<Vec<(String, Loc)>>,
-    regs: Vec<Option<Reg>>,
-    next_decl: usize,
-    next_slot: usize,
-    epilogue: Label,
-    /// Where a failed bounds check lands; created on first use.
-    bounds_trap: Option<Label>,
-    /// The function being generated, and where its body starts: a call of itself
-    /// in tail position jumps there.
-    name: String,
+    func: &'a Func,
+    locs: Vec<Loc>,
+    /// Where the body starts: a call of the function itself in tail position jumps there.
     top: Label,
-    /// Where each parameter lives.
-    params: Vec<Loc>,
+    epilogue: Label,
+    /// Where `Break` and `Continue` go, innermost loop last.
+    loops: Vec<(Label, Label)>,
+    /// Statements are being run inside an expression, so values may be waiting on
+    /// the stack.
+    inside_expr: bool,
+    cold: Vec<ColdPath>,
     data: Vec<u8>,
     /// Offset in `data` of each text object already emitted.
     texts: HashMap<String, usize>,
@@ -135,17 +130,10 @@ struct Gen {
 
 type Res = Result<(), String>;
 
-pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
-    let Plan { regs, memory_slots } = plan(f);
-    let saved: Vec<Reg> = VAR_REGS
-        .iter()
-        .copied()
-        .filter(|r| regs.contains(&Some(*r)))
-        .collect();
-    let frame_slots = saved.len() + memory_slots;
+/// Emits the entry of the function and says where each local lives.
+fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
+    let frame_slots = saved.len() + plan.memory_slots;
     let frame_bytes = 8 * frame_slots;
-    let mut a = Asm::new();
-    let epilogue = a.new_label();
     a.prologue();
     // Windows commits stack one guard page at a time: touch every page of a big
     // frame in order before using it.
@@ -158,11 +146,11 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
     for (i, r) in saved.iter().enumerate() {
         a.store(slot_disp(i), *r);
     }
-    let in_regs = register_args(f.kids[0].kids.len());
+    let in_regs = register_args(f.params.len());
     let mut next_slot = saved.len();
-    let mut params = Vec::new();
-    for (i, p) in f.kids[0].kids.iter().enumerate() {
-        let loc = match (regs[i], in_regs) {
+    let mut locs = vec![Loc::Slot(0); f.locals.len()];
+    for (i, &l) in f.params.iter().enumerate() {
+        locs[l] = match (plan.regs[l], in_regs) {
             (Some(r), true) => {
                 a.mov_rr(r, ARG_REGS[i]);
                 Loc::Reg(r)
@@ -171,46 +159,71 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
                 let disp = slot_disp(next_slot);
                 next_slot += 1;
                 a.store(disp, ARG_REGS[i]);
-                Loc::Mem(disp)
+                Loc::Slot(disp)
             }
             (Some(r), false) => {
                 a.load(r, param_disp(i));
                 Loc::Reg(r)
             }
-            (None, false) => Loc::Mem(param_disp(i)),
+            (None, false) => Loc::Slot(param_disp(i)),
         };
-        params.push((p.val.clone(), loc));
     }
+    for (l, &words) in f.locals.iter().enumerate() {
+        if f.params.contains(&l) {
+            continue;
+        }
+        locs[l] = match plan.regs[l] {
+            Some(r) => Loc::Reg(r),
+            None => {
+                next_slot += words.max(1);
+                // Slots count downwards, so the last one taken has the lowest address.
+                let disp = slot_disp(next_slot - 1);
+                if words == 0 {
+                    Loc::Slot(disp)
+                } else {
+                    Loc::Block(disp)
+                }
+            }
+        };
+    }
+    locs
+}
+
+pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
+    let plan = plan(f);
+    let saved: Vec<Reg> = VAR_REGS
+        .iter()
+        .copied()
+        .filter(|r| plan.regs.contains(&Some(*r)))
+        .collect();
+    let mut a = Asm::new();
+    let locs = enter(&mut a, f, &plan, &saved);
+    let epilogue = a.new_label();
     let top = a.new_label();
     a.bind(top);
     let mut g = Gen {
-        name: f.val.clone(),
-        top,
-        params: params.iter().map(|(_, loc)| *loc).collect(),
         a,
-        next_decl: params.len(),
-        scopes: vec![params],
-        regs,
-        next_slot,
+        func: f,
+        locs,
+        top,
         epilogue,
-        bounds_trap: None,
+        loops: Vec::new(),
+        inside_expr: false,
+        cold: Vec::new(),
         data: Vec::new(),
         texts: HashMap::new(),
         uses_prelude: false,
     };
-    g.function_body(&f.kids[3])?;
+    g.function_body(&f.body)?;
     g.a.bind(epilogue);
     for (i, r) in saved.iter().enumerate() {
         g.a.load(*r, slot_disp(i));
     }
     g.a.epilogue();
-    if let Some(trap) = g.bounds_trap {
-        g.a.bind(trap);
-        g.a.call_rt(Rt::Trap);
-    }
+    g.cold_paths();
     let (code, relocs) = g.a.finish()?;
     Ok(FnCode {
-        name: f.val.clone(),
+        name: f.symbol.clone(),
         code,
         relocs,
         data: g.data,
@@ -218,123 +231,147 @@ pub fn gen_fn(f: &Node) -> Result<FnCode, String> {
     })
 }
 
-fn is_comparison(op: &str) -> bool {
-    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
-}
-
-fn comparison_cc(op: &str) -> Result<Cc, String> {
-    Ok(match op {
-        "==" => Cc::E,
-        "!=" => Cc::Ne,
-        "<" => Cc::L,
-        "<=" => Cc::Le,
-        ">" => Cc::G,
-        ">=" => Cc::Ge,
-        other => return Err(format!("internal error: unknown comparison `{other}`")),
+/// The condition that makes an integer comparison true; `None` for other operators.
+fn int_condition(op: Bin) -> Option<Cc> {
+    Some(match op {
+        Bin::Eq => Cc::E,
+        Bin::Ne => Cc::Ne,
+        Bin::Lt => Cc::L,
+        Bin::Le => Cc::Le,
+        Bin::Gt => Cc::G,
+        Bin::Ge => Cc::Ge,
+        _ => return None,
     })
 }
 
-/// Value of a literal (`-` applied to literals folds), with i64 wraparound.
-fn const_int(n: &Node) -> Option<i64> {
-    match n.kind {
-        Kind::Int => n.val.parse::<u64>().ok().map(|v| v as i64),
-        Kind::Bool => Some(i64::from(n.val == "true")),
-        Kind::Unary if n.val == "-" => const_int(&n.kids[0]).map(i64::wrapping_neg),
-        _ => None,
-    }
+fn alu_of(op: Bin) -> Option<Alu> {
+    Some(match op {
+        Bin::Add => Alu::Add,
+        Bin::Sub => Alu::Sub,
+        Bin::And => Alu::And,
+        Bin::Or => Alu::Or,
+        Bin::Xor => Alu::Xor,
+        _ => return None,
+    })
 }
 
-impl Gen {
-    fn find(&self, name: &str) -> Result<Loc, String> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.iter().rev().find(|(n, _)| n == name).map(|(_, l)| *l))
-            .ok_or_else(|| format!("internal error: unresolved variable `{name}`"))
+fn sse_of(op: Bin) -> Option<Sse> {
+    Some(match op {
+        Bin::FAdd => Sse::Add,
+        Bin::FSub => Sse::Sub,
+        Bin::FMul => Sse::Mul,
+        Bin::FDiv => Sse::Div,
+        _ => return None,
+    })
+}
+
+fn shift_of(op: Bin) -> Option<Shift> {
+    Some(match op {
+        Bin::Shl => Shift::Left,
+        Bin::Shr => Shift::RightSigned,
+        Bin::Ushr => Shift::Right,
+        _ => return None,
+    })
+}
+
+impl Gen<'_> {
+    /// Runtime errors all end the program the same way.
+    fn cold_paths(&mut self) {
+        let paths = std::mem::take(&mut self.cold);
+        if paths.is_empty() {
+            return;
+        }
+        for p in &paths {
+            self.a.bind(p.at);
+        }
+        self.a.call_rt(Rt::Trap);
     }
 
-    /// The node as an instruction operand, if it needs no code to produce.
-    fn operand(&self, n: &Node) -> Option<Opd> {
-        if let Some(v) = const_int(n) {
-            return i32::try_from(v).ok().map(Opd::Imm);
+    /// The value as an instruction operand, if it needs no code to produce. It
+    /// may be read after anything else in the same expression: statements inside
+    /// an expression only write locals of their own.
+    fn operand(&self, e: &Expr) -> Option<Opd> {
+        match e {
+            Expr::Const(v) => i32::try_from(*v).ok().map(Opd::Imm),
+            Expr::Get(l) => match self.locs[*l] {
+                Loc::Reg(r) => Some(Opd::Reg(r)),
+                Loc::Slot(d) => Some(Opd::Mem(d)),
+                Loc::Block(_) => None,
+            },
+            _ => None,
         }
-        if n.kind == Kind::Var {
-            return self.find(&n.val).ok().and_then(Loc::opd);
-        }
-        None
     }
 
-    /// Reserves the location of the next `let`; the name is bound separately,
-    /// after its initializer has been evaluated.
-    fn new_loc(&mut self) -> Loc {
-        let decl = self.next_decl;
-        self.next_decl += 1;
-        match self.regs[decl] {
-            Some(r) => Loc::Reg(r),
-            None => {
-                let slot = self.next_slot;
-                self.next_slot += 1;
-                Loc::Mem(slot_disp(slot))
+    /// Like `operand`, and also a word of a block in the frame when evaluating
+    /// `past` first cannot change it.
+    fn operand_past(&self, e: &Expr, past: &Expr) -> Option<Opd> {
+        if let Expr::Load(at, offset) = e {
+            if let Expr::Addr(l, first) = **at {
+                if let Loc::Block(d) = self.locs[l] {
+                    let calm = !past.has_call() && !past.has_seq();
+                    return calm.then(|| Opd::Mem(d + first + offset));
+                }
             }
         }
+        self.operand(e)
     }
 
-    fn function_body(&mut self, b: &Node) -> Res {
-        self.scopes.push(Vec::new());
-        for (i, s) in b.kids.iter().enumerate() {
-            if i + 1 == b.kids.len() && s.kind == Kind::Return {
-                // The last `return` falls through into the epilogue.
-                if let Some(v) = s.kids.first() {
-                    if !self.tail_call(v)? {
-                        self.expr(v)?;
+    fn function_body(&mut self, body: &[Stmt]) -> Res {
+        let Some((last, rest)) = body.split_last() else {
+            return Ok(());
+        };
+        self.block(rest)?;
+        match last {
+            // The last `return` falls through into the epilogue.
+            Stmt::Return(None) => Ok(()),
+            Stmt::Return(Some(v)) => {
+                if !self.tail_call(v)? {
+                    self.expr(v)?;
+                }
+                Ok(())
+            }
+            other => self.stmt(other),
+        }
+    }
+
+    fn block(&mut self, b: &[Stmt]) -> Res {
+        b.iter().try_for_each(|s| self.stmt(s))
+    }
+
+    /// Evaluates `value` into a word local.
+    fn set(&mut self, local: Local, value: &Expr) -> Res {
+        match self.locs[local] {
+            Loc::Reg(r) => {
+                if self.accumulate(local, r, value)? {
+                    return Ok(());
+                }
+                match self.operand(value) {
+                    Some(o) => self.a.mov_opd(r, o),
+                    None => {
+                        self.expr(value)?;
+                        self.a.mov_rr(r, Reg::Rax);
                     }
                 }
-            } else {
-                self.stmt(s)?;
             }
-        }
-        self.scopes.pop();
-        Ok(())
-    }
-
-    fn block(&mut self, b: &Node) -> Res {
-        self.scopes.push(Vec::new());
-        for s in &b.kids {
-            self.stmt(s)?;
-        }
-        self.scopes.pop();
-        Ok(())
-    }
-
-    /// Evaluates `value` into `loc`.
-    fn store_value(&mut self, loc: Loc, value: &Node) -> Res {
-        match loc {
-            Loc::Reg(r) => match self.operand(value) {
-                Some(o) => self.a.mov_opd(r, o),
-                None => {
-                    self.expr(value)?;
-                    self.a.mov_rr(r, Reg::Rax);
-                }
-            },
-            Loc::Mem(d) => {
+            Loc::Slot(d) => {
                 self.expr(value)?;
                 self.a.store(d, Reg::Rax);
             }
-            Loc::Arr(_) => return Err("internal error: assignment to an array".to_string()),
+            Loc::Block(_) => return Err("internal error: assignment to a block".to_string()),
         }
         Ok(())
     }
 
-    /// `x = x + e` (also `-`, `*`) on a register variable updates it in place.
-    fn accumulate(&mut self, reg: Reg, value: &Node) -> Result<bool, String> {
-        if value.kind != Kind::Binary || !matches!(value.val.as_str(), "+" | "-" | "*") {
+    /// `x = x + e` (also `-`, `*` and the bit operators) on a register variable
+    /// updates it in place.
+    fn accumulate(&mut self, local: Local, reg: Reg, value: &Expr) -> Result<bool, String> {
+        let Expr::Bin(op, lhs, rhs) = value else {
+            return Ok(false);
+        };
+        let alu = alu_of(*op);
+        if **lhs != Expr::Get(local) || (alu.is_none() && *op != Bin::Mul) {
             return Ok(false);
         }
-        let lhs = &value.kids[0];
-        if lhs.kind != Kind::Var || self.find(&lhs.val)? != Loc::Reg(reg) {
-            return Ok(false);
-        }
-        let rhs = &value.kids[1];
         let src = match self.operand(rhs) {
             Some(o) => o,
             None => {
@@ -342,133 +379,122 @@ impl Gen {
                 Opd::Reg(Reg::Rax)
             }
         };
-        match value.val.as_str() {
-            "+" => self.a.alu_opd(Alu::Add, reg, src),
-            "-" => self.a.alu_opd(Alu::Sub, reg, src),
-            _ => self.a.imul_opd(reg, src),
+        match alu {
+            Some(alu) => self.a.alu_opd(alu, reg, src),
+            None => self.a.imul_opd(reg, src),
         }
         Ok(true)
     }
 
-    fn stmt(&mut self, s: &Node) -> Res {
-        match s.kind {
-            Kind::Let | Kind::LetMut => {
-                let init = &s.kids[1];
-                let loc = if matches!(init.kind, Kind::ArrayLit | Kind::ArrayRepeat) {
-                    self.array_object(init)?
-                } else {
-                    let loc = self.new_loc();
-                    self.store_value(loc, init)?;
-                    loc
-                };
-                if let Some(scope) = self.scopes.last_mut() {
-                    scope.push((s.val.clone(), loc));
-                }
-            }
-            Kind::AssignIndex => self.assign_index(s)?,
-            Kind::Assign => {
-                let loc = self.find(&s.val)?;
-                if let Loc::Reg(r) = loc {
-                    if self.accumulate(r, &s.kids[0])? {
-                        return Ok(());
-                    }
-                }
-                self.store_value(loc, &s.kids[0])?;
-            }
-            Kind::If => {
+    fn stmt(&mut self, s: &Stmt) -> Res {
+        match s {
+            Stmt::Set(l, e) => self.set(*l, e)?,
+            Stmt::Store { at, offset, value } => self.store(at, *offset, value)?,
+            Stmt::StoreByte { at, value } => self.store_byte(at, value)?,
+            Stmt::Fill {
+                local,
+                offset,
+                count,
+                step,
+                value,
+            } => self.fill(*local, *offset, *count, *step, value)?,
+            Stmt::Do(e) => self.expr(e)?,
+            Stmt::If(cond, yes, no) => {
                 let else_l = self.a.new_label();
-                self.jump_if(&s.kids[0], false, else_l)?;
-                self.block(&s.kids[1])?;
-                match s.kids.get(2) {
-                    Some(e) => {
-                        let end_l = self.a.new_label();
-                        self.a.jmp(end_l);
-                        self.a.bind(else_l);
-                        if e.kind == Kind::If {
-                            self.stmt(e)?;
-                        } else {
-                            self.block(e)?;
-                        }
-                        self.a.bind(end_l);
-                    }
-                    None => self.a.bind(else_l),
+                self.jump_if(cond, false, else_l)?;
+                self.block(yes)?;
+                if no.is_empty() {
+                    self.a.bind(else_l);
+                } else {
+                    let end_l = self.a.new_label();
+                    self.a.jmp(end_l);
+                    self.a.bind(else_l);
+                    self.block(no)?;
+                    self.a.bind(end_l);
                 }
             }
-            Kind::While => {
-                // Condition at the bottom: one jump per iteration instead of two.
-                let body = self.a.new_label();
-                let cond = self.a.new_label();
-                self.a.jmp(cond);
-                self.a.bind(body);
-                self.block(&s.kids[1])?;
-                self.a.bind(cond);
-                self.jump_if(&s.kids[0], true, body)?;
+            Stmt::Loop { cond, body, next } => self.loop_(cond, body, next)?,
+            Stmt::Break | Stmt::Continue => {
+                let (end, next) = *self
+                    .loops
+                    .last()
+                    .ok_or("internal error: a jump outside a loop")?;
+                self.a.jmp(if *s == Stmt::Break { end } else { next });
             }
-            Kind::Return => {
-                match s.kids.first() {
+            Stmt::Return(value) => {
+                match value {
                     Some(v) if self.tail_call(v)? => return Ok(()),
                     Some(v) => self.expr(v)?,
                     None => {}
                 }
-                let epi = self.epilogue;
-                self.a.jmp(epi);
-            }
-            Kind::ExprStmt => self.expr(&s.kids[0])?,
-            other => {
-                return Err(format!(
-                    "internal error: unexpected statement `{}`",
-                    other.name()
-                ))
+                let epilogue = self.epilogue;
+                self.a.jmp(epilogue);
             }
         }
         Ok(())
     }
 
+    /// The condition sits at the bottom: one jump per iteration instead of two.
+    fn loop_(&mut self, cond: &Expr, body: &[Stmt], next: &[Stmt]) -> Res {
+        let top = self.a.new_label();
+        let next_l = self.a.new_label();
+        let cond_l = self.a.new_label();
+        let end = self.a.new_label();
+        self.a.jmp(cond_l);
+        self.a.bind(top);
+        self.loops.push((end, next_l));
+        self.block(body)?;
+        self.loops.pop();
+        self.a.bind(next_l);
+        self.block(next)?;
+        self.a.bind(cond_l);
+        self.jump_if(cond, true, top)?;
+        self.a.bind(end);
+        Ok(())
+    }
+
     /// Jumps to `target` when the condition evaluates to `want`, else falls through.
-    fn jump_if(&mut self, c: &Node, want: bool, target: Label) -> Res {
-        match (c.kind, c.val.as_str()) {
-            (Kind::Bool, v) => {
-                if (v == "true") == want {
+    fn jump_if(&mut self, c: &Expr, want: bool, target: Label) -> Res {
+        match c {
+            Expr::Const(v) => {
+                if (*v != 0) == want {
                     self.a.jmp(target);
                 }
             }
-            (Kind::Unary, "!") => self.jump_if(&c.kids[0], !want, target)?,
-            (Kind::Binary, "&&" | "||") => {
-                let is_and = c.val == "&&";
-                if is_and == want {
+            Expr::Un(Un::Not, e) => self.jump_if(e, !want, target)?,
+            Expr::All(l, r) | Expr::Any(l, r) => {
+                if matches!(c, Expr::All(..)) == want {
                     // `a && b` wanted true / `a || b` wanted false: the first side can veto.
                     let skip = self.a.new_label();
-                    self.jump_if(&c.kids[0], !want, skip)?;
-                    self.jump_if(&c.kids[1], want, target)?;
+                    self.jump_if(l, !want, skip)?;
+                    self.jump_if(r, want, target)?;
                     self.a.bind(skip);
                 } else {
                     // Either side alone decides.
-                    self.jump_if(&c.kids[0], want, target)?;
-                    self.jump_if(&c.kids[1], want, target)?;
+                    self.jump_if(l, want, target)?;
+                    self.jump_if(r, want, target)?;
                 }
             }
-            (Kind::Binary, op) if is_comparison(op) => {
-                let cc = self.compare(c)?;
-                self.a.jcc(if want { cc } else { cc.negate() }, target);
-            }
-            _ => {
-                self.expr(c)?;
-                self.a.test_rax_rax();
-                self.a.jcc(if want { Cc::Ne } else { Cc::E }, target);
-            }
+            _ => match self.condition(c)? {
+                Some(cc) => self.a.jcc(if want { cc } else { cc.negate() }, target),
+                None => {
+                    self.expr(c)?;
+                    self.a.test_rax_rax();
+                    self.a.jcc(if want { Cc::Ne } else { Cc::E }, target);
+                }
+            },
         }
         Ok(())
     }
 
     /// Leaves lhs in `rax` and returns where rhs is: an operand, or `rcx` when
-    /// it had to be computed. Operands have no side effects, so they are read
-    /// after the other side whatever the source order.
-    fn eval_pair(&mut self, l: &Node, r: &Node) -> Result<Opd, String> {
-        if let Some(ro) = self.operand(r) {
+    /// it had to be computed.
+    fn eval_pair(&mut self, l: &Expr, r: &Expr) -> Result<Opd, String> {
+        if let Some(ro) = self.operand_past(r, l) {
             self.expr(l)?;
             return Ok(ro);
         }
-        if let Some(lo) = self.operand(l) {
+        if let Some(lo) = self.operand_past(l, r) {
             self.expr(r)?;
             self.a.mov_rr(Reg::Rcx, Reg::Rax);
             self.a.mov_opd(Reg::Rax, lo);
@@ -482,114 +508,187 @@ impl Gen {
         Ok(Opd::Reg(Reg::Rcx))
     }
 
-    /// Emits the comparison and returns the condition that means "true".
-    fn compare(&mut self, n: &Node) -> Result<Cc, String> {
-        let (l, r) = (&n.kids[0], &n.kids[1]);
-        match (self.operand(l), self.operand(r)) {
-            (Some(Opd::Reg(lr)), Some(ro)) => self.a.alu_opd(Alu::Cmp, lr, ro),
-            _ => {
-                let o = self.eval_pair(l, r)?;
-                self.a.alu_opd(Alu::Cmp, Reg::Rax, o);
-            }
-        }
-        comparison_cc(&n.val)
+    /// Leaves lhs in `xmm0` and rhs in `xmm1`.
+    fn eval_float_pair(&mut self, l: &Expr, r: &Expr) -> Res {
+        let o = self.eval_pair(l, r)?;
+        self.a.mov_opd(Reg::Rcx, o);
+        self.a.xmm0_from_rax();
+        self.a.xmm1_from_rcx();
+        Ok(())
     }
 
-    fn expr(&mut self, n: &Node) -> Res {
-        match n.kind {
-            Kind::Int | Kind::Bool => match const_int(n) {
-                Some(v) => self.a.mov_imm(Reg::Rax, v),
-                None => return Err(format!("internal error: bad literal `{}`", n.val)),
-            },
-            Kind::Var => match self.find(&n.val)? {
-                Loc::Arr(disp) => self.a.lea_rbp(Reg::Rax, disp),
-                loc => {
-                    if let Some(o) = loc.opd() {
-                        self.a.mov_opd(Reg::Rax, o);
-                    }
+    /// Emits a comparison and returns the condition that means "true"; emits
+    /// nothing and returns `None` for anything a condition cannot express.
+    fn condition(&mut self, e: &Expr) -> Result<Option<Cc>, String> {
+        let Expr::Bin(op, l, r) = e else {
+            return Ok(None);
+        };
+        if let Some(cc) = int_condition(*op) {
+            match (self.operand(l), self.operand(r)) {
+                (Some(Opd::Reg(lr)), Some(ro)) => self.a.alu_opd(Alu::Cmp, lr, ro),
+                _ => {
+                    let o = self.eval_pair(l, r)?;
+                    self.a.alu_opd(Alu::Cmp, Reg::Rax, o);
                 }
-            },
-            Kind::Str => self.text_literal(&n.val),
-            Kind::Ref => self.object_address(&n.kids[0].val, Reg::Rax)?,
-            Kind::Index => {
-                self.expr(&n.kids[0])?;
-                self.object_address(&n.val, Reg::Rcx)?;
-                self.a.cmp_rax_len_rcx();
-                let trap = self.bounds_trap();
-                self.a.jcc(Cc::Ae, trap);
-                self.a.load_elem();
             }
-            Kind::Unary => match const_int(n) {
-                Some(v) => self.a.mov_imm(Reg::Rax, v),
-                None => {
-                    self.expr(&n.kids[0])?;
-                    if n.val == "-" {
-                        self.a.neg_rax();
-                    } else {
-                        self.a.xor_eax_1();
-                    }
-                }
+            return Ok(Some(cc));
+        }
+        // "Above" is false when either side is not a number, so the operands are
+        // swapped for the less-than comparisons.
+        let (swapped, cc) = match op {
+            Bin::FGt => (false, Cc::A),
+            Bin::FGe => (false, Cc::Ae),
+            Bin::FLt => (true, Cc::A),
+            Bin::FLe => (true, Cc::Ae),
+            _ => return Ok(None),
+        };
+        self.eval_float_pair(l, r)?;
+        if swapped {
+            self.a.compare_xmm1_xmm0();
+        } else {
+            self.a.compare_xmm0_xmm1();
+        }
+        Ok(Some(cc))
+    }
+
+    fn expr(&mut self, e: &Expr) -> Res {
+        match e {
+            Expr::Const(v) => self.a.mov_imm(Reg::Rax, *v),
+            Expr::Get(l) => match self.operand(e) {
+                Some(o) => self.a.mov_opd(Reg::Rax, o),
+                None => return Err(format!("internal error: value of block {l}")),
             },
-            Kind::Binary => self.binary(n)?,
-            Kind::Call => self.call(n)?,
-            other => {
-                return Err(format!(
-                    "internal error: unexpected expression `{}`",
-                    other.name()
-                ))
+            Expr::Text(text) => {
+                let at = self.text_object(text);
+                self.a.lea_data(Reg::Rax, at);
+            }
+            Expr::Site => return Err("internal error: no record of this function".to_string()),
+            Expr::FnAddr(symbol) => {
+                self.uses_prelude |= symbol.starts_with("__");
+                self.a.lea_func(Reg::Rax, symbol);
+            }
+            Expr::Addr(..) | Expr::Elem { .. } => {
+                let m = self.address(e)?;
+                self.a.lea_mem(Reg::Rax, m);
+            }
+            Expr::Load(at, offset) => {
+                let m = self.address(at)?;
+                self.a.load_mem(Reg::Rax, m.plus(*offset));
+            }
+            Expr::LoadByte(at, offset) => {
+                let m = self.address(at)?;
+                self.a.load_byte_mem(Reg::Rax, m.plus(*offset));
+            }
+            Expr::Byte { base, index, line } => self.byte(base, index, *line)?,
+            Expr::Un(op, x) => {
+                self.expr(x)?;
+                self.unary(*op);
+            }
+            Expr::Bin(op, l, r) => self.binary(e, *op, l, r)?,
+            Expr::Div {
+                remainder,
+                lhs,
+                rhs,
+                line,
+            } => self.divide(lhs, rhs, *remainder, *line)?,
+            Expr::All(l, r) | Expr::Any(l, r) => {
+                // The left value is already the result when it decides.
+                let end = self.a.new_label();
+                self.expr(l)?;
+                self.a.test_rax_rax();
+                let decided = if matches!(e, Expr::All(..)) {
+                    Cc::E
+                } else {
+                    Cc::Ne
+                };
+                self.a.jcc(decided, end);
+                self.expr(r)?;
+                self.a.bind(end);
+            }
+            Expr::Call(callee, args) => self.call(callee, args)?,
+            Expr::Seq(stmts, x) => {
+                let outer = std::mem::replace(&mut self.inside_expr, true);
+                self.block(stmts)?;
+                self.inside_expr = outer;
+                self.expr(x)?;
             }
         }
         Ok(())
     }
 
-    fn call(&mut self, n: &Node) -> Res {
-        match n.val.as_str() {
-            "len" => {
-                self.expr(&n.kids[0])?;
-                self.a.load_len_rax();
-                return Ok(());
+    fn unary(&mut self, op: Un) {
+        match op {
+            Un::Neg => self.a.neg_rax(),
+            Un::BitNot => self.a.not_rax(),
+            Un::Not => self.a.xor_eax_1(),
+            Un::FNeg => self.a.flip_sign_rax(),
+            Un::ToFloat => {
+                self.a.float_from_int();
+                self.a.rax_from_xmm0();
             }
-            "byte_at" => return self.byte_at(&n.kids[0], &n.kids[1]),
-            "__peek" => {
-                self.expr(&n.kids[0])?;
-                self.a.load_len_rax();
-                return Ok(());
+            Un::ToInt => {
+                self.a.xmm0_from_rax();
+                self.a.int_from_float();
             }
-            "__peek8" => {
-                self.expr(&n.kids[0])?;
-                self.a.load_byte_rax();
-                return Ok(());
+            Un::Sqrt => {
+                self.a.xmm0_from_rax();
+                self.a.sqrt_xmm0();
+                self.a.rax_from_xmm0();
             }
-            "__poke8" => {
-                let value = self.eval_pair(&n.kids[0], &n.kids[1])?;
-                self.a.mov_opd(Reg::Rcx, value);
-                self.a.store_cl_at_rax();
-                return Ok(());
-            }
-            "__poke" => {
-                let value = self.eval_pair(&n.kids[0], &n.kids[1])?;
-                self.a.mov_opd(Reg::Rcx, value);
-                self.a.store_rcx_at_rax();
-                return Ok(());
-            }
-            _ => {}
         }
-        let k = n.kids.len();
-        let routine = runtime_routine(&n.val);
-        if register_args(k) && routine.is_none() {
-            return self.call_with_registers(n);
+    }
+
+    fn binary(&mut self, e: &Expr, op: Bin, l: &Expr, r: &Expr) -> Res {
+        if let Some(alu) = alu_of(op) {
+            let o = self.eval_pair(l, r)?;
+            self.a.alu_opd(alu, Reg::Rax, o);
+        } else if op == Bin::Mul {
+            let o = self.eval_pair(l, r)?;
+            self.a.imul_opd(Reg::Rax, o);
+        } else if let Some(shift) = shift_of(op) {
+            if let Expr::Const(by) = r {
+                self.expr(l)?;
+                self.a.shift_rax_imm(shift, (by & 63) as u8);
+            } else {
+                let o = self.eval_pair(l, r)?;
+                self.a.mov_opd(Reg::Rcx, o);
+                self.a.shift_rax_cl(shift);
+            }
+        } else if let Some(sse) = sse_of(op) {
+            self.eval_float_pair(l, r)?;
+            self.a.sse(sse);
+            self.a.rax_from_xmm0();
+        } else if let Some(cc) = self.condition(e)? {
+            self.a.setcc_to_rax(cc);
+        } else {
+            // Equality of floats: two conditions at once, since NaN equals nothing.
+            self.eval_float_pair(l, r)?;
+            self.a.compare_xmm0_xmm1();
+            self.a.float_equal_to_rax();
+            if op == Bin::FNe {
+                self.a.xor_eax_1();
+            }
         }
-        let bytes = (8 * k) as i32;
-        match k {
-            0 => {}
-            1 => {
-                self.expr(&n.kids[0])?;
+        Ok(())
+    }
+
+    /// Runtime routines and functions of more than four parameters take their
+    /// arguments on the stack, everything else in registers.
+    fn call(&mut self, callee: &Callee, args: &[Expr]) -> Res {
+        if register_args(args.len()) && !matches!(callee, Callee::Rt(_)) {
+            self.register_arguments(args)?;
+            return self.call_target(callee);
+        }
+        let bytes = (8 * args.len()) as i32;
+        match args {
+            [] => {}
+            [arg] => {
+                self.expr(arg)?;
                 self.a.push_rax();
             }
             _ => {
-                // Left-to-right evaluation into the outgoing area.
                 self.a.sub_rsp(bytes);
-                for (i, arg) in n.kids.iter().enumerate() {
+                for (i, arg) in args.iter().enumerate() {
                     let disp = (8 * i) as i32;
                     match self.operand(arg) {
                         Some(Opd::Imm(v)) => self.a.store_rsp_imm(disp, v),
@@ -602,100 +701,78 @@ impl Gen {
                 }
             }
         }
-        match routine {
-            Some(rt) => self.a.call_rt(rt),
-            None => self.call_function(&n.val),
-        }
-        if k > 0 {
+        self.call_target(callee)?;
+        if bytes > 0 {
             self.a.add_rsp(bytes);
         }
         Ok(())
     }
 
-    /// A call to a user function whose arguments travel in registers.
+    /// Puts arguments into their registers.
     ///
     /// Without calls inside the arguments, each one is computed and moved
     /// straight into its register: evaluating an expression only touches `rax`,
     /// `rcx` and `rdx`, so the registers filled earlier stay intact. With a call
     /// inside some argument, which would overwrite them, every value is parked
     /// on the stack first and popped into its register just before the call.
-    fn call_with_registers(&mut self, n: &Node) -> Res {
-        if n.kids.iter().any(contains_call) {
-            for arg in &n.kids {
+    fn register_arguments(&mut self, args: &[Expr]) -> Res {
+        if args.iter().any(Expr::has_call) {
+            for arg in args {
                 self.expr(arg)?;
                 self.a.push_rax();
             }
-            for reg in ARG_REGS[..n.kids.len()].iter().rev() {
+            for reg in ARG_REGS[..args.len()].iter().rev() {
                 self.a.pop_reg(*reg);
             }
-        } else {
-            for (arg, reg) in n.kids.iter().zip(ARG_REGS) {
-                match self.operand(arg) {
-                    Some(o) => self.a.mov_opd(reg, o),
-                    None => {
-                        self.expr(arg)?;
-                        self.a.mov_rr(reg, Reg::Rax);
-                    }
-                }
-            }
+            return Ok(());
         }
-        self.call_function(&n.val);
-        Ok(())
-    }
-
-    /// Calls the function a name in the source stands for: a user function, or
-    /// a builtin that is a routine of the prelude.
-    fn call_function(&mut self, name: &str) {
-        let target = prelude_name(name).unwrap_or(name);
-        self.uses_prelude |= target.starts_with("__");
-        self.a.call_func(target);
-    }
-
-    fn binary(&mut self, n: &Node) -> Res {
-        let op = n.val.as_str();
-        match op {
-            "&&" | "||" => {
-                // Short-circuit: the left value is already the result when it decides.
-                let end = self.a.new_label();
-                self.expr(&n.kids[0])?;
-                self.a.test_rax_rax();
-                self.a.jcc(if op == "&&" { Cc::E } else { Cc::Ne }, end);
-                self.expr(&n.kids[1])?;
-                self.a.bind(end);
-            }
-            "+" | "-" | "*" => {
-                let o = self.eval_pair(&n.kids[0], &n.kids[1])?;
-                match op {
-                    "+" => self.a.alu_opd(Alu::Add, Reg::Rax, o),
-                    "-" => self.a.alu_opd(Alu::Sub, Reg::Rax, o),
-                    _ => self.a.imul_opd(Reg::Rax, o),
+        for (arg, reg) in args.iter().zip(ARG_REGS) {
+            match self.operand(arg) {
+                Some(o) => self.a.mov_opd(reg, o),
+                None => {
+                    self.expr(arg)?;
+                    self.a.mov_rr(reg, Reg::Rax);
                 }
-            }
-            "/" | "%" => self.divide(n, op == "%")?,
-            _ => {
-                let cc = self.compare(n)?;
-                self.a.setcc_to_rax(cc);
             }
         }
         Ok(())
     }
 
-    /// Division by zero traps (exit code 101); `i64::MIN / -1` wraps to
-    /// `i64::MIN` and `i64::MIN % -1` is 0.
-    fn divide(&mut self, n: &Node, remainder: bool) -> Res {
-        let (l, r) = (&n.kids[0], &n.kids[1]);
-        match const_int(r) {
-            Some(0) => {
+    fn call_target(&mut self, callee: &Callee) -> Res {
+        match callee {
+            Callee::Fn(symbol) => {
+                self.uses_prelude |= symbol.starts_with("__");
+                self.a.call_func(symbol);
+            }
+            Callee::Rt(rt) => self.a.call_rt(*rt),
+            Callee::Local(l) => match self.locs[*l] {
+                Loc::Reg(r) => self.a.call_reg(r),
+                Loc::Slot(d) => {
+                    self.a.load(Reg::Rax, d);
+                    self.a.call_reg(Reg::Rax);
+                }
+                Loc::Block(_) => return Err("internal error: call of a block".to_string()),
+            },
+        }
+        Ok(())
+    }
+
+    /// Division by zero is a runtime error; `i64::MIN / -1` wraps to `i64::MIN`
+    /// and `i64::MIN % -1` is 0.
+    fn divide(&mut self, l: &Expr, r: &Expr, remainder: bool, line: u32) -> Res {
+        match r {
+            Expr::Const(0) => {
                 self.expr(l)?;
-                self.a.call_rt(Rt::Trap);
+                let at = self.divide_fault(line);
+                self.a.jmp(at);
             }
-            Some(1) => {
+            Expr::Const(1) => {
                 self.expr(l)?;
                 if remainder {
                     self.a.xor_eax_eax();
                 }
             }
-            Some(-1) => {
+            Expr::Const(-1) => {
                 self.expr(l)?;
                 if remainder {
                     self.a.xor_eax_eax();
@@ -703,17 +780,27 @@ impl Gen {
                     self.a.neg_rax();
                 }
             }
-            Some(c) if c != i64::MIN => {
+            Expr::Const(c) if *c != i64::MIN => {
                 self.expr(l)?;
-                self.divide_by_constant(c, remainder);
+                self.divide_by_constant(*c, remainder);
             }
             _ => {
                 let o = self.eval_pair(l, r)?;
                 self.a.mov_opd(Reg::Rcx, o);
-                self.checked_divide(remainder);
+                self.checked_divide(remainder, line);
             }
         }
         Ok(())
+    }
+
+    fn divide_fault(&mut self, line: u32) -> Label {
+        let at = self.a.new_label();
+        self.cold.push(ColdPath {
+            at,
+            line,
+            fault: Fault::DivideByZero,
+        });
+        at
     }
 
     /// rax = rax / c (or % c) for a constant `c` with |c| >= 2: a high multiply by
@@ -748,14 +835,12 @@ impl Gen {
     }
 
     /// rax = lhs, rcx = rhs, with the zero and -1 cases handled at run time.
-    fn checked_divide(&mut self, remainder: bool) {
-        let nonzero = self.a.new_label();
+    fn checked_divide(&mut self, remainder: bool, line: u32) {
         let normal = self.a.new_label();
         let done = self.a.new_label();
+        let zero = self.divide_fault(line);
         self.a.test_rcx_rcx();
-        self.a.jcc(Cc::Ne, nonzero);
-        self.a.call_rt(Rt::Trap);
-        self.a.bind(nonzero);
+        self.a.jcc(Cc::E, zero);
         self.a.cmp_rcx_m1();
         self.a.jcc(Cc::Ne, normal);
         if remainder {

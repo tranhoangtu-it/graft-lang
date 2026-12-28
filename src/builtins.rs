@@ -37,6 +37,22 @@ pub fn only_looks(name: &str, arg: usize) -> bool {
     )
 }
 
+/// The prelude function behind a builtin, for the ones that have one.
+pub(crate) fn prelude_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "vec_new" => "__vec_new",
+        "vec_push" => "__vec_push",
+        "string_new" => "__string_new",
+        "string_from" => "__string_from",
+        "string_push" => "__string_push",
+        "string_append" => "__string_append",
+        "heap_live" => "__heap_live",
+        _ => return None,
+    })
+}
+
+const VEC: Ty = Ty::Vec(&Ty::I64);
+
 /// Enters the signature of every builtin, and of the raw memory operations the
 /// prelude builds the heap from, in `fns`.
 pub(crate) fn register(fns: &mut HashMap<String, Sig>) {
@@ -50,8 +66,8 @@ pub(crate) fn register(fns: &mut HashMap<String, Sig>) {
         ("print_text", vec![Ty::Reader], Ty::Unit, true),
         ("len", vec![Ty::Seq], Ty::I64, false),
         ("byte_at", vec![Ty::Reader, Ty::I64], Ty::I64, false),
-        ("vec_new", vec![], Ty::Vec, false),
-        ("vec_push", vec![Ty::Vec, Ty::I64], Ty::Vec, false),
+        ("vec_new", vec![], VEC, false),
+        ("vec_push", vec![VEC, Ty::I64], VEC, false),
         ("string_new", vec![], Ty::String, false),
         ("string_from", vec![Ty::Text], Ty::String, false),
         ("string_push", vec![Ty::String, Ty::I64], Ty::String, false),

@@ -1,485 +1,789 @@
-//! Lowers structs to scalars so the backend never sees one.
+//! Lowers the checked tree to words (`ir.rs`), one function at a time.
 //!
-//! A struct variable `p` of type `Pt { x, y }` becomes the scalar variables
-//! `p.x` and `p.y` (the dot makes the names impossible to write by hand, so they
-//! cannot clash). A by-value struct parameter becomes one parameter per scalar.
-//! A function that returns a struct takes one extra last parameter, a
-//! `&mut [i64]` named `.ret`, and stores the result there; the caller supplies a
-//! temporary array and reads the scalars back. Text travels through that array
-//! as the pointer it already is: code generation does not look at types.
+//! A value is one or more 64-bit words: a number, a bool, a text, a vec or a
+//! string is one, a struct is the words of its fields in declaration order. A
+//! variable is kept in one local per word, so the code generator can give each a
+//! register; an array is a block of the frame. A function that returns more than
+//! one word takes the address to store them at as an extra last argument.
 //!
-//! Runs after the checker, so the tree is known to be well typed.
+//! Evaluation order is the order of the source, and an assignment evaluates its
+//! value before its target. A value of several words is a list of expressions
+//! that are still to be evaluated; whatever has to run before them is pushed to a
+//! statement list first. Whenever more statements follow, the pending expressions
+//! that those statements could affect are moved into temporaries (`settle`).
+//!
+//! Runs after the checker, so the tree is known to be well typed and every
+//! expression carries its type.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
-
+use crate::asm::Rt;
 use crate::ast::{Kind, Node};
-use crate::check::Signatures;
-use crate::check_aggregate::MAX_FRAME_ELEMS;
+use crate::builtins::prelude_name;
+use crate::check::{self, Signatures};
 use crate::codegen::{self, FnCode};
-use crate::types::{intern, Ty};
+use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt, Un};
+use crate::par::par_map;
+use crate::types::Ty;
 
-/// The hidden parameter a struct-returning function stores its result in.
-const RET_PARAM: &str = ".ret";
+/// The prelude function that frees a vec or a string.
+const FREE: &str = "__drop";
 /// Deepest struct nesting the lowering follows; the checker rejects cycles.
 const MAX_NESTING: usize = 64;
 
+type R<X> = Result<X, String>;
+
 /// Machine code for one item: `None` for items that produce none (structs).
-pub fn compile_item(item: &Node, sigs: &Signatures) -> Result<Option<FnCode>, String> {
+pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     if item.kind != Kind::Fn {
         return Ok(None);
     }
+    check::ensure_typed(item, sigs)?;
     let owned = crate::ownership::elaborate(item, sigs);
-    let lowered = lower_fn(&owned, sigs)?;
-    codegen::gen_fn(&lowered).map(Some)
+    codegen::gen_fn(&function(&owned, sigs)?).map(Some)
 }
 
-/// The function with every struct replaced by scalars; borrowed as is when it
-/// uses none.
-pub fn lower_fn<'a>(f: &'a Node, sigs: &Signatures) -> Result<Cow<'a, Node>, String> {
-    if !uses_structs(f, sigs) {
-        return Ok(Cow::Borrowed(f));
+/// Functions per parallel work item.
+const CHUNK: usize = 128;
+
+/// Machine code for every function among `items`, in order.
+pub fn compile_items(items: &[Node], sigs: &Signatures) -> R<Vec<FnCode>> {
+    let chunks: Vec<&[Node]> = items.chunks(CHUNK).collect();
+    let compiled = par_map(&chunks, |part| {
+        part.iter()
+            .filter_map(|item| compile_item(item, sigs).transpose())
+            .collect::<R<Vec<FnCode>>>()
+    });
+    let mut codes = Vec::with_capacity(items.len());
+    for part in compiled {
+        codes.extend(part?);
     }
+    Ok(codes)
+}
+
+/// The words of one function.
+pub fn function(f: &Node, sigs: &Signatures) -> R<Func> {
     let mut lowerer = Lowerer {
         sigs,
+        first_line: f.line.get(),
         scopes: Vec::new(),
-        temps: 0,
-        temp_elems: 0,
-        ret_struct: None,
+        locals: Vec::new(),
+        frozen: Vec::new(),
+        ret: None,
     };
-    lowerer.function(f).map(Cow::Owned)
+    lowerer.function(f)
 }
 
-fn struct_of_type(spelling: &str) -> Option<&'static str> {
-    match Ty::parse(spelling) {
-        Some(Ty::Struct(name)) => Some(name),
-        _ => None,
-    }
+/// Where a variable is kept.
+#[derive(Clone)]
+enum Home {
+    /// One local per word.
+    Words(Vec<Local>),
+    /// A block of the frame.
+    Block(Local),
 }
 
-fn uses_structs(f: &Node, sigs: &Signatures) -> bool {
-    fn mentions(n: &Node, sigs: &Signatures) -> bool {
-        let returns_struct = |name: &str| {
-            sigs.fn_types(name)
-                .is_some_and(|(_, ret)| matches!(ret, Ty::Struct(_)))
-        };
-        match n.kind {
-            Kind::StructLit => true,
-            Kind::Call if returns_struct(&n.val) => true,
-            _ => n.kids.iter().any(|k| mentions(k, sigs)),
-        }
-    }
-    f.kids[0]
-        .kids
-        .iter()
-        .any(|p| struct_of_type(&p.kids[0].val).is_some())
-        || struct_of_type(&f.kids[1].val).is_some()
-        || mentions(&f.kids[3], sigs)
+struct Var {
+    ty: Ty,
+    home: Home,
 }
 
-fn type_node(spelling: &str) -> Node {
-    Node::new(Kind::Type, spelling, vec![])
-}
-
-fn var(name: &str) -> Node {
-    Node::new(Kind::Var, name, vec![])
-}
-
-fn int(n: usize) -> Node {
-    Node::new(Kind::Int, n.to_string(), vec![])
-}
-
-/// `array[at]` as a value.
-fn element(array: &str, at: usize) -> Node {
-    Node::new(Kind::Index, array, vec![int(at)])
-}
-
-/// Whether `n` reads the variable `root` or one of its fields.
-fn reads_root(n: &Node, root: &str) -> bool {
-    (n.kind == Kind::Var && n.val.split('.').next() == Some(root))
-        || n.kids.iter().any(|k| reads_root(k, root))
-}
-
-/// A temporary array a struct result is returned in.
-struct Temp {
-    name: String,
-    len: usize,
+/// Something that can be read and assigned.
+enum Place {
+    Words(Vec<Local>),
+    /// Consecutive words starting `offset` bytes after the address `base`.
+    Memory {
+        base: Expr,
+        offset: i32,
+    },
 }
 
 struct Lowerer<'a> {
     sigs: &'a Signatures,
-    /// Variables in scope; the value is the struct a variable holds, if it holds one.
-    scopes: Vec<HashMap<String, Option<&'static str>>>,
-    temps: usize,
-    temp_elems: usize,
-    /// The struct the function being lowered returns.
-    ret_struct: Option<&'static str>,
+    /// Line of the `fn` keyword; the lines handed on count from it.
+    first_line: u32,
+    /// Variables in scope, innermost block last.
+    scopes: Vec<Vec<(&'a str, Var)>>,
+    locals: Vec<usize>,
+    /// Blocks that are written once, by the statement that makes them.
+    frozen: Vec<bool>,
+    /// Holds the address a result of several words is stored at.
+    ret: Option<Local>,
 }
 
-impl Lowerer<'_> {
-    fn function(&mut self, f: &Node) -> Result<Node, String> {
-        let mut params = Vec::new();
-        let mut top = HashMap::new();
-        for p in &f.kids[0].kids {
-            match struct_of_type(&p.kids[0].val) {
-                Some(s) => {
-                    for (path, ty) in self.leaves(s)? {
-                        let name = format!("{}{path}", p.val);
-                        params.push(Node::new(Kind::Param, name, vec![type_node(&ty)]));
-                    }
-                    top.insert(p.val.clone(), Some(s));
-                }
-                None => {
-                    params.push(p.clone());
-                    top.insert(p.val.clone(), None);
-                }
+fn internal<X>(what: impl std::fmt::Display) -> R<X> {
+    Err(format!("internal error: {what}"))
+}
+
+/// The type the checker found for an expression or a `let`.
+fn type_of(n: &Node) -> R<Ty> {
+    match n.ty.get() {
+        Some(t) => Ok(t),
+        None => internal(format!("no type for `{}` ({})", n.val, n.kind.name())),
+    }
+}
+
+/// The words a type takes as a value.
+fn width_in(sigs: &Signatures, ty: Ty, depth: usize) -> R<usize> {
+    match ty {
+        Ty::Unit => Ok(0),
+        Ty::Named(name, _) => {
+            if depth > MAX_NESTING {
+                return internal(format!("struct `{name}` nests too deeply"));
+            }
+            match sigs.struct_fields(name) {
+                Some(fields) => fields
+                    .iter()
+                    .map(|(_, t)| width_in(sigs, *t, depth + 1))
+                    .sum(),
+                None => internal(format!("unknown struct `{name}`")),
             }
         }
-        let ret = match struct_of_type(&f.kids[1].val) {
-            Some(s) => {
-                self.ret_struct = Some(s);
-                params.push(Node::new(
-                    Kind::Param,
-                    RET_PARAM,
-                    vec![type_node("&mut [i64]")],
-                ));
-                type_node("unit")
-            }
-            None => f.kids[1].clone(),
-        };
-        self.scopes.push(top);
-        let body = self.block(&f.kids[3])?;
-        self.scopes.pop();
-        Ok(Node::new(
-            Kind::Fn,
-            f.val.clone(),
-            vec![
-                Node::new(Kind::Params, "", params),
-                ret,
-                f.kids[2].clone(),
-                body,
-            ],
-        )
-        .at(f.span))
+        _ => Ok(1),
+    }
+}
+
+/// The value of an integer literal; the magnitude of `i64::MIN` wraps to it.
+fn int_literal(text: &str) -> R<i64> {
+    match text.parse::<u64>() {
+        Ok(v) => Ok(v as i64),
+        Err(_) => internal(format!("bad literal `{text}`")),
+    }
+}
+
+fn binary_op(op: &str) -> R<Bin> {
+    Ok(match op {
+        "+" => Bin::Add,
+        "-" => Bin::Sub,
+        "*" => Bin::Mul,
+        "==" => Bin::Eq,
+        "!=" => Bin::Ne,
+        "<" => Bin::Lt,
+        "<=" => Bin::Le,
+        ">" => Bin::Gt,
+        ">=" => Bin::Ge,
+        other => return internal(format!("unknown operator `{other}`")),
+    })
+}
+
+impl<'a> Lowerer<'a> {
+    fn function(&mut self, f: &'a Node) -> R<Func> {
+        let mut params = Vec::new();
+        let mut scope = Vec::new();
+        for p in &f.kids[0].kids {
+            let Some(ty) = Ty::parse(&p.kids[0].val) else {
+                return internal(format!("bad type `{}`", p.kids[0].val));
+            };
+            let words = self.words(ty)?;
+            params.extend_from_slice(&words);
+            let home = Home::Words(words);
+            scope.push((p.val.as_str(), Var { ty, home }));
+        }
+        let ret = Ty::parse(&f.kids[1].val).unwrap_or(Ty::Unit);
+        if self.width(ret)? > 1 {
+            let at = self.word_local();
+            params.push(at);
+            self.ret = Some(at);
+        }
+        self.scopes.push(scope);
+        let mut body = Vec::new();
+        self.block(&f.kids[3], &mut body)?;
+        Ok(Func {
+            symbol: f.val.clone(),
+            title: f.val.clone(),
+            params,
+            locals: std::mem::take(&mut self.locals),
+            body,
+        })
     }
 
-    /// The scalars of struct `name` as (path from the struct, type), in layout order.
-    fn leaves(&self, name: &str) -> Result<Vec<(String, String)>, String> {
-        fn walk(
-            sigs: &Signatures,
-            name: &str,
-            prefix: &str,
-            depth: usize,
-            out: &mut Vec<(String, String)>,
-        ) -> Result<(), String> {
-            if depth > MAX_NESTING {
-                return Err(format!("internal error: struct `{name}` nests too deeply"));
-            }
-            let fields = sigs
-                .struct_fields(name)
-                .ok_or_else(|| format!("internal error: unknown struct `{name}`"))?;
-            for (field, ty) in fields {
-                let path = format!("{prefix}.{field}");
-                match ty {
-                    Ty::Struct(inner) => walk(sigs, inner, &path, depth + 1, out)?,
-                    scalar => out.push((path, scalar.name())),
-                }
-            }
-            Ok(())
+    // ---- locals and types -------------------------------------------------
+
+    fn local(&mut self, block_words: usize, frozen: bool) -> Local {
+        self.locals.push(block_words);
+        self.frozen.push(frozen);
+        self.locals.len() - 1
+    }
+
+    fn word_local(&mut self) -> Local {
+        self.local(0, false)
+    }
+
+    /// Fresh locals for a value of type `ty`.
+    fn words(&mut self, ty: Ty) -> R<Vec<Local>> {
+        let width = self.width(ty)?;
+        Ok((0..width).map(|_| self.word_local()).collect())
+    }
+
+    fn width(&self, ty: Ty) -> R<usize> {
+        match ty {
+            Ty::Named(..) => width_in(self.sigs, ty, 0),
+            Ty::Unit => Ok(0),
+            _ => Ok(1),
         }
+    }
+
+    /// Where the field `name` starts inside a value of type `ty`, in words, and
+    /// its type.
+    fn field(&self, ty: Ty, name: &str) -> R<(usize, Ty)> {
+        let Ty::Named(strukt, _) = ty else {
+            return internal(format!("`{}` has no fields", ty.name()));
+        };
+        let mut at = 0;
+        for (field, t) in self.sigs.struct_fields(strukt).unwrap_or(&[]) {
+            if field == name {
+                return Ok((at, *t));
+            }
+            at += self.width(*t)?;
+        }
+        internal(format!("struct `{strukt}` has no field `{name}`"))
+    }
+
+    fn line(&self, n: &Node) -> u32 {
+        n.line.get().saturating_sub(self.first_line)
+    }
+
+    // ---- places -----------------------------------------------------------
+
+    fn find(&self, name: &str) -> R<&Var> {
+        let found = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v));
+        match found {
+            Some(v) => Ok(v),
+            None => internal(format!("unresolved variable `{name}`")),
+        }
+    }
+
+    /// What a name, possibly followed by fields (`p.a.x`), stands for.
+    fn named_place(&self, path: &str) -> R<(Place, Ty)> {
+        let mut segments = path.split('.');
+        let var = self.find(segments.next().unwrap_or(path))?;
+        let (mut at, mut ty) = (0, var.ty);
+        for name in segments {
+            let (skip, t) = self.field(ty, name)?;
+            at += skip;
+            ty = t;
+        }
+        let place = match &var.home {
+            Home::Words(words) => {
+                let width = self.width(ty)?;
+                Place::Words(words[at..at + width].to_vec())
+            }
+            Home::Block(l) => Place::Memory {
+                base: Expr::Addr(*l, 0),
+                offset: 8 * at as i32,
+            },
+        };
+        Ok((place, ty))
+    }
+
+    /// The address of the object `{len, elements}` a variable is or points to.
+    fn object(&self, name: &str) -> R<(Expr, Ty)> {
+        let (place, ty) = self.named_place(name)?;
+        let address = match (ty, place) {
+            (Ty::Arr(..), Place::Memory { base, .. }) => base,
+            (_, Place::Words(words)) if words.len() == 1 => Expr::Get(words[0]),
+            (_, Place::Memory { base, offset }) => base.load(offset),
+            _ => return internal(format!("`{name}` is not an object")),
+        };
+        Ok((address, ty))
+    }
+
+    /// The value of a variable of one word; an array stands for its address.
+    fn variable_word(&self, path: &str) -> R<Expr> {
+        match self.named_place(path)? {
+            (_, Ty::Arr(..)) => Ok(self.object(path)?.0),
+            (place, _) => Self::read_word(place),
+        }
+    }
+
+    /// `name[index]`, checked against the length when the place is used.
+    fn element(&mut self, name: &str, index: &'a Node, line: u32) -> R<(Place, Ty)> {
+        let (base, ty) = self.object(name)?;
+        let Some(elem) = ty.element() else {
+            return internal(format!("`{name}` has no elements"));
+        };
+        let place = Place::Memory {
+            base: Expr::Elem {
+                base: Box::new(base),
+                index: Box::new(self.word(index)?),
+                stride: self.width(elem)? as u32,
+                line,
+            },
+            offset: 0,
+        };
+        Ok((place, elem))
+    }
+
+    /// Reads a place of one word.
+    fn read_word(place: Place) -> R<Expr> {
+        match place {
+            Place::Words(words) if words.len() == 1 => Ok(Expr::Get(words[0])),
+            Place::Words(_) => internal("a value of several words where one is expected"),
+            Place::Memory { base, offset } => Ok(base.load(offset)),
+        }
+    }
+
+    /// Reads a place of `width` words.
+    fn read(&mut self, place: Place, width: usize, out: &mut Vec<Stmt>) -> Vec<Expr> {
+        match place {
+            Place::Words(words) => words.into_iter().map(Expr::Get).collect(),
+            Place::Memory { base, offset } => {
+                let base = if width > 1 {
+                    self.reusable(base, out)
+                } else {
+                    base
+                };
+                (0..width as i32)
+                    .map(|i| base.clone().load(offset + 8 * i))
+                    .collect()
+            }
+        }
+    }
+
+    /// An address that can be used more than once: worked out once, into a
+    /// temporary, unless it costs nothing.
+    fn reusable(&mut self, base: Expr, out: &mut Vec<Stmt>) -> Expr {
+        if matches!(base, Expr::Addr(..) | Expr::Get(_)) {
+            return base;
+        }
+        let t = self.word_local();
+        out.push(Stmt::Set(t, base));
+        Expr::Get(t)
+    }
+
+    /// Stores a value in a place. The values are evaluated before the address.
+    fn assign(&mut self, place: Place, mut values: Vec<Expr>, out: &mut Vec<Stmt>) {
+        match place {
+            Place::Words(words) => {
+                let overlaps = values.iter().enumerate().any(|(i, v)| {
+                    let mut hit = false;
+                    v.locals(&mut |l| hit |= words[..i].contains(&l));
+                    hit
+                });
+                if overlaps {
+                    self.hold_all(&mut values, out);
+                }
+                out.extend(words.into_iter().zip(values).map(|(l, v)| Stmt::Set(l, v)));
+            }
+            Place::Memory { base, offset } => {
+                let base = if values.len() > 1 {
+                    self.settle(&mut values, out);
+                    self.reusable(base, out)
+                } else {
+                    base
+                };
+                out.extend(
+                    values
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, value)| Stmt::Store {
+                            at: base.clone(),
+                            offset: offset + 8 * i as i32,
+                            value,
+                        }),
+                );
+            }
+        }
+    }
+
+    // ---- pending values ---------------------------------------------------
+
+    /// Whether the expression means the same, and does nothing, no matter how
+    /// many statements of the same expression run before it.
+    fn is_fixed(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Const(_)
+            | Expr::Get(_)
+            | Expr::Addr(..)
+            | Expr::FnAddr(_)
+            | Expr::Text(_)
+            | Expr::Site => true,
+            Expr::Load(at, _) => matches!(**at, Expr::Addr(l, _) if self.frozen[l]),
+            Expr::Un(_, e) => self.is_fixed(e),
+            Expr::Bin(_, l, r) | Expr::All(l, r) | Expr::Any(l, r) => {
+                self.is_fixed(l) && self.is_fixed(r)
+            }
+            _ => false,
+        }
+    }
+
+    /// Evaluates now, in order, every value that a later statement could affect.
+    fn settle(&mut self, values: &mut [Expr], out: &mut Vec<Stmt>) {
+        for v in values {
+            if !self.is_fixed(v) {
+                self.hold(v, out);
+            }
+        }
+    }
+
+    fn hold_all(&mut self, values: &mut [Expr], out: &mut Vec<Stmt>) {
+        for v in values {
+            if !matches!(v, Expr::Const(_)) {
+                self.hold(v, out);
+            }
+        }
+    }
+
+    fn hold(&mut self, value: &mut Expr, out: &mut Vec<Stmt>) {
+        let t = self.word_local();
+        let value = std::mem::replace(value, Expr::Get(t));
+        out.push(Stmt::Set(t, value));
+    }
+
+    // ---- statements -------------------------------------------------------
+
+    fn block(&mut self, b: &'a Node, out: &mut Vec<Stmt>) -> R<()> {
+        self.scopes.push(Vec::new());
+        for s in &b.kids {
+            self.stmt(s, out)?;
+        }
+        self.scopes.pop();
+        Ok(())
+    }
+
+    fn nested_block(&mut self, b: &'a Node) -> R<Vec<Stmt>> {
         let mut out = Vec::new();
-        walk(self.sigs, name, "", 0, &mut out)?;
+        self.block(b, &mut out)?;
         Ok(out)
     }
 
-    fn lookup(&self, name: &str) -> Option<Option<&'static str>> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
-    }
-
-    fn declare(&mut self, name: &str, holds: Option<&'static str>) {
+    fn declare(&mut self, name: &'a str, var: Var) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), holds);
+            scope.push((name, var));
         }
     }
 
-    fn fresh(&mut self, prefix: &str) -> String {
-        self.temps += 1;
-        format!("{prefix}{}", self.temps)
-    }
-
-    /// The struct a name or field path stands for, `None` when it is a scalar.
-    fn path_struct(&self, path: &str) -> Option<&'static str> {
-        let mut parts = path.split('.');
-        let mut current = self.lookup(parts.next()?)??;
-        for field in parts {
-            let fields = self.sigs.struct_fields(current)?;
-            match fields.iter().find(|(name, _)| name == field)?.1 {
-                Ty::Struct(inner) => current = inner,
-                _ => return None,
-            }
-        }
-        Some(current)
-    }
-
-    /// The struct an expression evaluates to, `None` for scalars.
-    fn struct_of(&self, n: &Node) -> Option<&'static str> {
-        match n.kind {
-            Kind::Var => self.path_struct(&n.val),
-            Kind::StructLit => Some(intern(&n.val)),
-            Kind::Call => match self.sigs.fn_types(&n.val) {
-                Some((_, Ty::Struct(s))) => Some(s),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    fn block(&mut self, b: &Node) -> Result<Node, String> {
-        self.scopes.push(HashMap::new());
-        let mut stmts = Vec::new();
-        for s in &b.kids {
-            stmts.extend(self.stmt(s)?);
-        }
-        self.scopes.pop();
-        Ok(Node::new(Kind::Block, "", stmts).at(b.span))
-    }
-
-    fn stmt(&mut self, s: &Node) -> Result<Vec<Node>, String> {
+    fn stmt(&mut self, s: &'a Node, out: &mut Vec<Stmt>) -> R<()> {
         match s.kind {
-            Kind::Let | Kind::LetMut => self.let_stmt(s),
-            Kind::Assign => self.assign_stmt(s),
-            Kind::Return => self.return_stmt(s),
-            Kind::If => Ok(vec![self.if_stmt(s)?]),
-            Kind::While => {
-                let cond = self.expr(&s.kids[0])?;
-                let body = self.block(&s.kids[1])?;
-                Ok(vec![Node::new(Kind::While, "", vec![cond, body]).at(s.span)])
+            Kind::Let | Kind::LetMut => self.let_stmt(s, out)?,
+            Kind::Assign => {
+                let values = self.value(&s.kids[0], out)?;
+                let (place, _) = self.named_place(&s.val)?;
+                self.assign(place, values, out);
             }
             Kind::AssignIndex => {
-                let index = self.expr(&s.kids[0])?;
-                let value = self.expr(&s.kids[1])?;
-                Ok(vec![Node::new(
-                    Kind::AssignIndex,
-                    s.val.clone(),
-                    vec![index, value],
-                )
-                .at(s.span)])
+                let values = self.value(&s.kids[1], out)?;
+                let (place, _) = self.element(&s.val, &s.kids[0], self.line(s))?;
+                self.assign(place, values, out);
+            }
+            Kind::If => {
+                let cond = self.word(&s.kids[0])?;
+                let yes = self.nested_block(&s.kids[1])?;
+                let no = match s.kids.get(2) {
+                    Some(e) if e.kind == Kind::If => {
+                        let mut no = Vec::new();
+                        self.stmt(e, &mut no)?;
+                        no
+                    }
+                    Some(e) => self.nested_block(e)?,
+                    None => Vec::new(),
+                };
+                out.push(Stmt::If(cond, yes, no));
+            }
+            Kind::While => {
+                let cond = self.word(&s.kids[0])?;
+                let body = self.nested_block(&s.kids[1])?;
+                out.push(Stmt::Loop {
+                    cond,
+                    body,
+                    next: Vec::new(),
+                });
+            }
+            Kind::Return => self.return_stmt(s, out)?,
+            Kind::Drop => {
+                let owner = Self::read_word(self.named_place(&s.val)?.0)?;
+                out.push(Stmt::Do(Expr::call(FREE, vec![owner])));
             }
             Kind::ExprStmt => {
-                let e = &s.kids[0];
-                if e.kind == Kind::Call && self.struct_of(e).is_some() {
-                    // The result is dropped, but the callee still needs somewhere to put it.
-                    return Ok(self.call_into_temp(e)?.1);
-                }
-                let value = self.expr(e)?;
-                Ok(vec![Node::new(Kind::ExprStmt, "", vec![value]).at(s.span)])
-            }
-            _ => Ok(vec![s.clone()]),
-        }
-    }
-
-    fn if_stmt(&mut self, s: &Node) -> Result<Node, String> {
-        let cond = self.expr(&s.kids[0])?;
-        let then = self.block(&s.kids[1])?;
-        let mut kids = vec![cond, then];
-        if let Some(e) = s.kids.get(2) {
-            kids.push(if e.kind == Kind::If {
-                self.if_stmt(e)?
-            } else {
-                self.block(e)?
-            });
-        }
-        Ok(Node::new(Kind::If, "", kids).at(s.span))
-    }
-
-    fn let_stmt(&mut self, s: &Node) -> Result<Vec<Node>, String> {
-        let init = &s.kids[1];
-        let Some(strukt) = self.struct_of(init) else {
-            let value = self.expr(init)?;
-            self.declare(&s.val, None);
-            let kids = vec![s.kids[0].clone(), value];
-            return Ok(vec![Node::new(s.kind, s.val.clone(), kids).at(s.span)]);
-        };
-        let leaves = self.leaves(strukt)?;
-        let mut out = Vec::new();
-        let values = self.struct_values(init, &s.val, &mut out)?;
-        self.declare(&s.val, Some(strukt));
-        for ((path, ty), value) in leaves.into_iter().zip(values) {
-            let name = format!("{}{path}", s.val);
-            out.push(Node::new(s.kind, name, vec![type_node(&ty), value]));
-        }
-        Ok(out)
-    }
-
-    fn assign_stmt(&mut self, s: &Node) -> Result<Vec<Node>, String> {
-        let value = &s.kids[0];
-        let Some(strukt) = self.path_struct(&s.val) else {
-            let value = self.expr(value)?;
-            return Ok(vec![
-                Node::new(Kind::Assign, s.val.clone(), vec![value]).at(s.span)
-            ]);
-        };
-        let leaves = self.leaves(strukt)?;
-        let mut out = Vec::new();
-        let values = self.struct_values(value, &s.val, &mut out)?;
-        for ((path, _), value) in leaves.into_iter().zip(values) {
-            let name = format!("{}{path}", s.val);
-            out.push(Node::new(Kind::Assign, name, vec![value]));
-        }
-        Ok(out)
-    }
-
-    fn return_stmt(&mut self, s: &Node) -> Result<Vec<Node>, String> {
-        let Some(value) = s.kids.first() else {
-            return Ok(vec![s.clone()]);
-        };
-        if self.ret_struct.is_none() {
-            let value = self.expr(value)?;
-            return Ok(vec![Node::new(Kind::Return, "", vec![value]).at(s.span)]);
-        }
-        let mut out = Vec::new();
-        let values = self.struct_values(value, "", &mut out)?;
-        for (at, value) in values.into_iter().enumerate() {
-            out.push(Node::new(
-                Kind::AssignIndex,
-                RET_PARAM,
-                vec![int(at), value],
-            ));
-        }
-        out.push(Node::new(Kind::Return, "", vec![]).at(s.span));
-        Ok(out)
-    }
-
-    /// The scalar values of the struct expression `init`, in layout order, as
-    /// expressions that are still right after `target` has been written to.
-    /// Statements they need first (a call, spills) are pushed to `out`.
-    fn struct_values(
-        &mut self,
-        init: &Node,
-        target: &str,
-        out: &mut Vec<Node>,
-    ) -> Result<Vec<Node>, String> {
-        if init.kind == Kind::Call {
-            let (temp, stmts) = self.call_into_temp(init)?;
-            out.extend(stmts);
-            return Ok((0..temp.len).map(|at| element(&temp.name, at)).collect());
-        }
-        let values = self.flat(init)?;
-        let root = target.split('.').next().unwrap_or(target);
-        if !reads_root(init, root) {
-            return Ok(values);
-        }
-        // The value reads what it is about to overwrite: evaluate all of it first.
-        let mut spilled = Vec::with_capacity(values.len());
-        for value in values {
-            let name = self.fresh(".s");
-            out.push(Node::new(
-                Kind::Let,
-                name.clone(),
-                vec![type_node("_"), value],
-            ));
-            spilled.push(var(&name));
-        }
-        Ok(spilled)
-    }
-
-    /// Calls a struct-returning function, leaving the result in a fresh temporary
-    /// array that the returned statements declare.
-    fn call_into_temp(&mut self, call: &Node) -> Result<(Temp, Vec<Node>), String> {
-        let strukt = self
-            .struct_of(call)
-            .ok_or("internal error: not a struct-returning call")?;
-        let len = self.leaves(strukt)?.len();
-        self.temp_elems += len;
-        if self.temp_elems as u64 > MAX_FRAME_ELEMS {
-            return Err(format!(
-                "a function holds more than {MAX_FRAME_ELEMS} array elements once struct results are counted"
-            ));
-        }
-        let name = self.fresh(".t");
-        let storage = Node::new(Kind::ArrayRepeat, "", vec![int(0), int(len)]);
-        let declare = Node::new(Kind::LetMut, name.clone(), vec![type_node("_"), storage]);
-        let mut args = self.args(call)?;
-        args.push(Node::new(Kind::Ref, "&mut", vec![var(&name)]));
-        let invoke = Node::new(
-            Kind::ExprStmt,
-            "",
-            vec![Node::new(Kind::Call, call.val.clone(), args).at(call.span)],
-        );
-        Ok((Temp { name, len }, vec![declare, invoke]))
-    }
-
-    /// Arguments of a call: struct values become one argument per scalar.
-    fn args(&mut self, call: &Node) -> Result<Vec<Node>, String> {
-        let mut out = Vec::new();
-        for a in &call.kids {
-            if a.kind != Kind::Ref && self.struct_of(a).is_some() {
-                out.extend(self.flat(a)?);
-            } else {
-                out.push(self.expr(a)?);
-            }
-        }
-        Ok(out)
-    }
-
-    /// A struct-valued expression (not a call) as one expression per scalar.
-    fn flat(&mut self, n: &Node) -> Result<Vec<Node>, String> {
-        match n.kind {
-            Kind::Var => {
-                let strukt = self
-                    .path_struct(&n.val)
-                    .ok_or_else(|| format!("internal error: `{}` is not a struct", n.val))?;
-                Ok(self
-                    .leaves(strukt)?
-                    .into_iter()
-                    .map(|(path, _)| var(&format!("{}{path}", n.val)))
-                    .collect())
-            }
-            Kind::StructLit => {
-                let fields: Vec<Ty> = self
-                    .sigs
-                    .struct_fields(&n.val)
-                    .ok_or_else(|| format!("internal error: unknown struct `{}`", n.val))?
-                    .iter()
-                    .map(|(_, ty)| *ty)
-                    .collect();
-                let mut out = Vec::new();
-                for (init, ty) in n.kids.iter().zip(fields) {
-                    let value = &init.kids[0];
-                    match ty {
-                        Ty::Struct(_) => out.extend(self.flat(value)?),
-                        _ => out.push(self.expr(value)?),
+                for value in self.value(&s.kids[0], out)? {
+                    if !self.is_fixed(&value) {
+                        out.push(Stmt::Do(value));
                     }
                 }
-                Ok(out)
             }
-            _ => Err(
-                "internal error: a struct call is only valid as a whole statement value"
-                    .to_string(),
-            ),
+            other => return internal(format!("unexpected statement `{}`", other.name())),
+        }
+        Ok(())
+    }
+
+    fn let_stmt(&mut self, s: &'a Node, out: &mut Vec<Stmt>) -> R<()> {
+        let init = &s.kids[1];
+        let ty = type_of(s)?;
+        let home = if let Ty::Arr(elem, len) = ty {
+            Home::Block(self.array(init, *elem, len as usize, out)?)
+        } else {
+            let values = self.value(init, out)?;
+            let words = self.words(ty)?;
+            if words.len() != values.len() {
+                return internal(format!("`{}` does not fit its value", s.val));
+            }
+            out.extend(words.iter().zip(values).map(|(&l, v)| Stmt::Set(l, v)));
+            Home::Words(words)
+        };
+        self.declare(&s.val, Var { ty, home });
+        Ok(())
+    }
+
+    /// Builds the array object `[a, b, c]` or `[value; n]` in a fresh block.
+    fn array(&mut self, init: &'a Node, elem: Ty, len: usize, out: &mut Vec<Stmt>) -> R<Local> {
+        let width = self.width(elem)?;
+        let block = self.local(1 + len * width, false);
+        let store = |offset: usize, value: Expr| Stmt::Store {
+            at: Expr::Addr(block, 0),
+            offset: offset as i32,
+            value,
+        };
+        out.push(store(0, Expr::Const(len as i64)));
+        if init.kind == Kind::ArrayRepeat {
+            let mut values = self.value(&init.kids[0], out)?;
+            if width > 1 {
+                self.settle(&mut values, out);
+            }
+            for (i, value) in values.into_iter().enumerate() {
+                out.push(Stmt::Fill {
+                    local: block,
+                    offset: 8 * (1 + i) as i32,
+                    count: len,
+                    step: 8 * width as i32,
+                    value,
+                });
+            }
+            return Ok(block);
+        }
+        for (k, e) in init.kids.iter().enumerate() {
+            let values = self.value(e, out)?;
+            for (i, value) in values.into_iter().enumerate() {
+                out.push(store(8 * (1 + k * width + i), value));
+            }
+        }
+        Ok(block)
+    }
+
+    fn return_stmt(&mut self, s: &'a Node, out: &mut Vec<Stmt>) -> R<()> {
+        let Some(value) = s.kids.first() else {
+            out.push(Stmt::Return(None));
+            return Ok(());
+        };
+        let Some(at) = self.ret else {
+            let value = self.word(value)?;
+            out.push(Stmt::Return(Some(value)));
+            return Ok(());
+        };
+        if value.kind == Kind::Call {
+            // The callee stores the result where this function was told to.
+            let mut args = self.arguments(value, out)?;
+            args.push(Expr::Get(at));
+            out.push(Stmt::Return(Some(Expr::call(&value.val, args))));
+            return Ok(());
+        }
+        let values = self.value(value, out)?;
+        let place = Place::Memory {
+            base: Expr::Get(at),
+            offset: 0,
+        };
+        self.assign(place, values, out);
+        out.push(Stmt::Return(None));
+        Ok(())
+    }
+
+    // ---- expressions ------------------------------------------------------
+
+    /// An expression of one word.
+    fn word(&mut self, n: &'a Node) -> R<Expr> {
+        Ok(match n.kind {
+            Kind::Int => Expr::Const(int_literal(&n.val)?),
+            Kind::Bool => Expr::Const(i64::from(n.val == "true")),
+            Kind::Str => Expr::Text(n.val.clone()),
+            Kind::Var => self.variable_word(&n.val)?,
+            Kind::Index => {
+                let (place, _) = self.element(&n.val, &n.kids[0], self.line(n))?;
+                Self::read_word(place)?
+            }
+            Kind::Ref => self.object(&n.kids[0].val)?.0,
+            Kind::Unary => {
+                let x = self.word(&n.kids[0])?;
+                match (n.val.as_str(), x) {
+                    ("-", Expr::Const(v)) => Expr::Const(v.wrapping_neg()),
+                    ("-", x) => Expr::Un(Un::Neg, Box::new(x)),
+                    (_, x) => Expr::Un(Un::Not, Box::new(x)),
+                }
+            }
+            Kind::Binary => {
+                let l = Box::new(self.word(&n.kids[0])?);
+                let r = Box::new(self.word(&n.kids[1])?);
+                match n.val.as_str() {
+                    "&&" => Expr::All(l, r),
+                    "||" => Expr::Any(l, r),
+                    op @ ("/" | "%") => Expr::Div {
+                        remainder: op == "%",
+                        lhs: l,
+                        rhs: r,
+                        line: self.line(n),
+                    },
+                    op => Expr::Bin(binary_op(op)?, l, r),
+                }
+            }
+            _ => {
+                let mut before = Vec::new();
+                let mut values = self.value(n, &mut before)?;
+                match (values.pop(), values.is_empty()) {
+                    (Some(v), true) => v.after(before),
+                    _ => return internal(format!("`{}` is not one word", n.kind.name())),
+                }
+            }
+        })
+    }
+
+    /// Any expression, as one expression per word. Statements that have to run
+    /// before those are pushed to `out`.
+    fn value(&mut self, n: &'a Node, out: &mut Vec<Stmt>) -> R<Vec<Expr>> {
+        match n.kind {
+            Kind::Call => self.call(n, out),
+            Kind::StructLit => self.values(n.kids.iter().map(|f| &f.kids[0]), out),
+            Kind::Var => {
+                let (place, ty) = self.named_place(&n.val)?;
+                if let Ty::Arr(..) = ty {
+                    return Ok(vec![self.object(&n.val)?.0]);
+                }
+                let width = self.width(ty)?;
+                Ok(self.read(place, width, out))
+            }
+            Kind::Index => {
+                let (place, ty) = self.element(&n.val, &n.kids[0], self.line(n))?;
+                let width = self.width(ty)?;
+                Ok(self.read(place, width, out))
+            }
+            _ => Ok(vec![self.word(n)?]),
         }
     }
 
-    /// A scalar expression: struct arguments of calls are spread out.
-    fn expr(&mut self, n: &Node) -> Result<Node, String> {
-        match n.kind {
-            Kind::Var | Kind::Int | Kind::Bool | Kind::Str | Kind::Ref => Ok(n.clone()),
-            Kind::StructLit => Err("internal error: a struct literal is not a scalar".to_string()),
-            Kind::Call => {
-                if self.struct_of(n).is_some() {
-                    return Err("internal error: a struct call is not a scalar".to_string());
-                }
-                let args = self.args(n)?;
-                Ok(Node::new(Kind::Call, n.val.clone(), args).at(n.span))
+    /// Several expressions, evaluated in order, as the list of all their words.
+    fn values(
+        &mut self,
+        nodes: impl Iterator<Item = &'a Node>,
+        out: &mut Vec<Stmt>,
+    ) -> R<Vec<Expr>> {
+        let mut done: Vec<Expr> = Vec::new();
+        for n in nodes {
+            let mut before = Vec::new();
+            let words = self.value(n, &mut before)?;
+            if !before.is_empty() {
+                self.settle(&mut done, out);
+                out.append(&mut before);
             }
-            _ => {
-                let kids = n
-                    .kids
-                    .iter()
-                    .map(|k| self.expr(k))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Node::new(n.kind, n.val.clone(), kids).at(n.span))
+            done.extend(words);
+        }
+        Ok(done)
+    }
+
+    fn arguments(&mut self, call: &'a Node, out: &mut Vec<Stmt>) -> R<Vec<Expr>> {
+        self.values(call.kids.iter(), out)
+    }
+
+    fn call(&mut self, n: &'a Node, out: &mut Vec<Stmt>) -> R<Vec<Expr>> {
+        let Some((_, ret)) = self.sigs.fn_types(&n.val) else {
+            return internal(format!("unknown function `{}`", n.val));
+        };
+        let mut args = self.arguments(n, out)?;
+        if check::is_builtin(&n.val) {
+            return self.builtin(n, args, ret, out);
+        }
+        match self.width(ret)? {
+            0 => {
+                out.push(Stmt::Do(Expr::call(&n.val, args)));
+                Ok(Vec::new())
+            }
+            1 => Ok(vec![Expr::call(&n.val, args)]),
+            width => {
+                let block = self.local(width, true);
+                args.push(Expr::Addr(block, 0));
+                out.push(Stmt::Do(Expr::call(&n.val, args)));
+                Ok((0..width as i32)
+                    .map(|i| Expr::Addr(block, 0).load(8 * i))
+                    .collect())
             }
         }
     }
+
+    /// A function of the language: a few words of code in place, a routine of
+    /// the runtime stubs, or a function of the prelude.
+    fn builtin(
+        &mut self,
+        n: &'a Node,
+        mut args: Vec<Expr>,
+        ret: Ty,
+        out: &mut Vec<Stmt>,
+    ) -> R<Vec<Expr>> {
+        let mut next = || match args.is_empty() {
+            true => internal(format!("`{}` is missing an argument", n.val)),
+            false => Ok(args.remove(0)),
+        };
+        let result = match n.val.as_str() {
+            "len" | "__peek" => next()?.load(0),
+            "__peek8" => Expr::LoadByte(Box::new(next()?), 0),
+            "byte_at" => Expr::Byte {
+                base: Box::new(next()?),
+                index: Box::new(next()?),
+                line: self.line(n),
+            },
+            "__poke" => {
+                let Place::Memory { base, offset } = split_offset(next()?) else {
+                    return internal("not an address");
+                };
+                out.push(Stmt::Store {
+                    at: base,
+                    offset,
+                    value: next()?,
+                });
+                return Ok(Vec::new());
+            }
+            "__poke8" => {
+                out.push(Stmt::StoreByte {
+                    at: next()?,
+                    value: next()?,
+                });
+                return Ok(Vec::new());
+            }
+            name => {
+                let callee = match runtime_routine(name) {
+                    Some(rt) => Callee::Rt(rt),
+                    None => Callee::Fn(prelude_name(name).unwrap_or(name).to_string()),
+                };
+                Expr::Call(callee, args)
+            }
+        };
+        if ret == Ty::Unit {
+            out.push(Stmt::Do(result));
+            return Ok(Vec::new());
+        }
+        Ok(vec![result])
+    }
+}
+
+/// An address with a constant added to it as a base and an offset.
+fn split_offset(address: Expr) -> Place {
+    match address.load(0) {
+        Expr::Load(base, offset) => Place::Memory {
+            base: *base,
+            offset,
+        },
+        other => Place::Memory {
+            base: other,
+            offset: 0,
+        },
+    }
+}
+
+/// The builtins that are routines of the runtime stubs.
+fn runtime_routine(name: &str) -> Option<Rt> {
+    Some(match name {
+        "print" => Rt::Print,
+        "print_text" => Rt::PrintText,
+        "__map" => Rt::Map,
+        "__unmap" => Rt::Unmap,
+        "__heap" => Rt::Heap,
+        _ => return None,
+    })
 }

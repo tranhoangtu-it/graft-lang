@@ -284,8 +284,8 @@ impl<'a> Machine<'a> {
                 frame.write(&s.val, v);
             }
             Kind::AssignIndex => {
-                let index = self.eval(&s.kids[0], frame, depth)?.int();
                 let value = self.eval(&s.kids[1], frame, depth)?.int();
+                let index = self.eval(&s.kids[0], frame, depth)?.int();
                 let (Val::Arr(cells) | Val::Vec(cells)) = frame.find(&s.val).clone() else {
                     panic!("interpreter: `{}` is not an array", s.val)
                 };

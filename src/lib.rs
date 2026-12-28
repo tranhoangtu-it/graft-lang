@@ -16,6 +16,7 @@ pub mod diag;
 mod elf;
 pub mod hash;
 pub mod ide;
+pub mod ir;
 pub mod json;
 pub mod lexer;
 pub mod link;

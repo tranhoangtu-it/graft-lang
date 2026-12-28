@@ -41,7 +41,7 @@ fn build() -> Result<Vec<FnCode>, String> {
     if let Some(d) = check::check_project(&project).first() {
         return Err(format!("the prelude does not check: {}", d.to_human()));
     }
-    let sigs = check::signatures(&project.items);
+    let sigs = check::runtime_signatures(&project.items);
     let mut out = Vec::new();
     for item in &project.items {
         if let Some(code) = compile_item(item, &sigs)? {

@@ -5,7 +5,7 @@
 //! neither call a function nor trap (`is_simple`); otherwise the program would
 //! lose something it could observe.
 
-use crate::ast::{Kind, Node, Span};
+use crate::ast::{Kind, Node};
 
 /// What a literal expression stands for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,17 +41,20 @@ pub(super) fn lit(n: &Node) -> Option<Lit> {
 }
 
 /// The canonical node for a literal: a negative integer is `-` applied to its
-/// magnitude, the way the parser reads it.
-fn lit_node(l: Lit, span: Span) -> Node {
-    let node = match l {
+/// magnitude, the way the parser reads it. It takes the place of `old`.
+fn lit_node(l: Lit, old: &Node) -> Node {
+    let mut node = match l {
         Lit::Bool(b) => Node::new(Kind::Bool, b.to_string(), Vec::new()),
         Lit::Int(v) if v >= 0 => Node::new(Kind::Int, v.to_string(), Vec::new()),
         Lit::Int(v) => {
-            let magnitude = Node::new(Kind::Int, v.unsigned_abs().to_string(), Vec::new());
+            let mut magnitude = Node::new(Kind::Int, v.unsigned_abs().to_string(), Vec::new());
+            magnitude.ty = old.ty.clone();
             Node::new(Kind::Unary, "-", vec![magnitude])
         }
     };
-    node.at(span)
+    node.ty = old.ty.clone();
+    node.line = old.line.clone();
+    node.at(old.span)
 }
 
 /// Whether evaluating the expression calls a function.
@@ -96,7 +99,7 @@ fn unary(n: &mut Node) {
     let canonical = n.val == "-" && n.kids[0].kind == Kind::Int;
     if !canonical {
         if let Some(l) = lit(n) {
-            *n = lit_node(l, n.span);
+            *n = lit_node(l, n);
             return;
         }
     }
@@ -111,7 +114,7 @@ fn binary(n: &mut Node) {
     let (l, r) = (lit(&n.kids[0]), lit(&n.kids[1]));
     if let (Some(a), Some(b)) = (l, r) {
         if let Some(v) = apply(&n.val, a, b) {
-            *n = lit_node(v, n.span);
+            *n = lit_node(v, n);
             return;
         }
     }
@@ -150,7 +153,7 @@ fn short_circuit(n: &mut Node, l: Option<Lit>, r: Option<Lit>) {
     let is_and = n.val == "&&";
     match (l, r) {
         (Some(Lit::Bool(p)), _) if p == is_and => *n = n.kids.remove(1),
-        (Some(Lit::Bool(p)), _) => *n = lit_node(Lit::Bool(p), n.span),
+        (Some(Lit::Bool(p)), _) => *n = lit_node(Lit::Bool(p), n),
         (None, Some(Lit::Bool(q))) if q == is_and => *n = n.kids.remove(0),
         _ => {}
     }
@@ -179,7 +182,7 @@ fn identity(n: &mut Node, l: Option<Lit>, r: Option<Lit>) {
     } else if keep_right {
         *n = n.kids.remove(1);
     } else if zero {
-        *n = lit_node(Lit::Int(0), n.span);
+        *n = lit_node(Lit::Int(0), n);
     }
 }
 
@@ -206,7 +209,7 @@ fn branch(n: &mut Node) {
             if otherwise.kind == Kind::If {
                 *n = otherwise;
             } else {
-                n.kids = vec![lit_node(Lit::Bool(true), n.span), otherwise];
+                n.kids = vec![lit_node(Lit::Bool(true), &n.kids[0]), otherwise];
             }
         }
         _ => {}

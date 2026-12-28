@@ -19,9 +19,6 @@ use crate::builtins::only_looks;
 use crate::check::{stmt_returns, Signatures};
 use crate::types::Ty;
 
-/// The prelude routine that frees a vec or a string.
-const FREE: &str = "__drop";
-
 /// Whether a type spelled `name` has one owner that must free it.
 fn owns(name: &str) -> bool {
     Ty::parse(name).is_some_and(Ty::is_owned)
@@ -113,9 +110,7 @@ struct Walker<'a> {
 }
 
 fn free_stmt(name: &str, span: Span) -> Node {
-    let var = Node::new(Kind::Var, name, vec![]).at(span);
-    let call = Node::new(Kind::Call, FREE, vec![var]).at(span);
-    Node::new(Kind::ExprStmt, "", vec![call]).at(span)
+    Node::new(Kind::Drop, name, vec![]).at(span)
 }
 
 impl Walker<'_> {
@@ -373,7 +368,9 @@ impl Walker<'_> {
             let temp = format!("__r{}", self.temps);
             self.temps += 1;
             let kind = Node::new(Kind::Type, "_", vec![]);
-            out.push(Node::new(Kind::Let, temp.clone(), vec![kind, s.kids[0].clone()]).at(s.span));
+            let mut bind = Node::new(Kind::Let, temp.clone(), vec![kind, s.kids[0].clone()]);
+            bind.ty = s.kids[0].ty.clone();
+            out.push(bind.at(s.span));
             ret.kids = vec![Node::new(Kind::Var, temp, vec![]).at(s.span)];
         }
         out.extend(owned.iter().map(|name| free_stmt(name, s.span)));

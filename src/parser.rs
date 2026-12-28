@@ -28,10 +28,47 @@ pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
     while *p.peek() != T::Eof {
         items.push(p.item()?);
     }
+    number_lines(src, &items);
     Ok(ParsedFile {
         items,
         end_comments: p.take_comments(),
     })
+}
+
+/// Notes in every node the line it starts on, from 1.
+fn number_lines(src: &str, items: &[Node]) {
+    struct Lines {
+        /// Offset of the end of every line.
+        ends: Vec<u32>,
+        /// Lines that end before the last node looked at.
+        before: usize,
+    }
+    impl Lines {
+        fn visit(&mut self, n: &Node) {
+            let start = n.span.start;
+            // Nodes come nearly in the order of the text, so the line is close by.
+            while self.ends.get(self.before).is_some_and(|&e| e < start) {
+                self.before += 1;
+            }
+            while self.before > 0 && self.ends[self.before - 1] >= start {
+                self.before -= 1;
+            }
+            n.line.set(self.before as u32 + 1);
+            for k in &n.kids {
+                self.visit(k);
+            }
+        }
+    }
+    let ends = src
+        .bytes()
+        .enumerate()
+        .filter(|(_, b)| *b == b'\n')
+        .map(|(i, _)| i as u32)
+        .collect();
+    let mut lines = Lines { ends, before: 0 };
+    for item in items {
+        lines.visit(item);
+    }
 }
 
 /// Parses a patch snippet as one node of the given category.

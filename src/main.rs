@@ -204,19 +204,17 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     let t_check = t0.elapsed();
     let sigs = check::signatures(&proj.items);
+    let optimized;
     let items = if a.has("--release") {
-        optimize::program(&proj.items)
+        optimized = optimize::program(&proj.items);
+        &optimized
     } else {
-        proj.items.clone()
+        &proj.items
     };
-    let mut codes = Vec::with_capacity(items.len());
-    for f in &items {
-        match lower::compile_item(f, &sigs) {
-            Ok(Some(c)) => codes.push(c),
-            Ok(None) => {}
-            Err(e) => return fail(&format!("codegen failed: {e}")),
-        }
-    }
+    let codes = match lower::compile_items(items, &sigs) {
+        Ok(codes) => codes,
+        Err(e) => return fail(&format!("codegen failed: {e}")),
+    };
     let t_gen = t0.elapsed();
     let exe = match link::link(os, &codes) {
         Ok(x) => x,

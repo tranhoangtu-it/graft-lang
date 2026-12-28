@@ -181,7 +181,6 @@ impl Candidate {
                 return args[i].clone();
             }
         }
-        let kids = n.kids.iter().map(|k| self.substitute(k, args)).collect();
-        Node::new(n.kind, n.val.clone(), kids).at(n.span)
+        n.with_kids(n.kids.iter().map(|k| self.substitute(k, args)).collect())
     }
 }

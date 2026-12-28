@@ -66,6 +66,78 @@ pub fn print_snippet(n: &Node) -> String {
     out.trim_end_matches('\n').to_string()
 }
 
+/// Notes in every node the line it is on when the item is printed by itself,
+/// from 1, and returns how many lines that text has.
+pub fn number_lines(item: &Node) -> u32 {
+    let first = 1 + item.comments.len() as u32;
+    if item.kind == Kind::Struct {
+        item.line.set(first);
+        let mut next = first + 1;
+        for f in &item.kids {
+            next += f.comments.len() as u32;
+            on_line(f, next);
+            next += 1;
+        }
+        let empty = item.kids.is_empty() && item.end_comments.is_empty();
+        return if empty {
+            first
+        } else {
+            next + item.end_comments.len() as u32
+        };
+    }
+    item.line.set(first);
+    for part in &item.kids[..3] {
+        on_line(part, first);
+    }
+    block_lines(&item.kids[3], first)
+}
+
+/// Everything in `n` is on one line.
+fn on_line(n: &Node, line: u32) {
+    n.line.set(line);
+    for k in &n.kids {
+        on_line(k, line);
+    }
+}
+
+/// A block that opens on `line`; returns the line of its closing brace.
+fn block_lines(b: &Node, line: u32) -> u32 {
+    b.line.set(line);
+    if b.kids.is_empty() && b.end_comments.is_empty() {
+        return line;
+    }
+    let mut next = line + 1;
+    for s in &b.kids {
+        next += s.comments.len() as u32;
+        next = stmt_lines(s, next) + 1;
+    }
+    next + b.end_comments.len() as u32
+}
+
+/// A statement that starts on `line`; returns the line it ends on.
+fn stmt_lines(s: &Node, line: u32) -> u32 {
+    s.line.set(line);
+    match s.kind {
+        Kind::If => {
+            on_line(&s.kids[0], line);
+            let end = block_lines(&s.kids[1], line);
+            match s.kids.get(2) {
+                Some(e) if e.kind == Kind::If => stmt_lines(e, end),
+                Some(e) => block_lines(e, end),
+                None => end,
+            }
+        }
+        Kind::While => {
+            on_line(&s.kids[0], line);
+            block_lines(&s.kids[1], line)
+        }
+        _ => {
+            on_line(s, line);
+            line
+        }
+    }
+}
+
 fn param(out: &mut String, p: &Node) {
     out.push_str(&p.val);
     out.push_str(": ");

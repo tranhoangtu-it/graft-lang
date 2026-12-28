@@ -13,7 +13,7 @@ use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::suggest::suggest;
-use crate::types::{intern, Ty};
+use crate::types::Ty;
 
 /// Most scalars one struct may flatten to, nested structs included.
 pub const MAX_STRUCT_SCALARS: usize = 64;
@@ -55,7 +55,7 @@ pub(crate) fn scalar_count(structs: &StructTable, name: &str) -> Option<usize> {
         let mut total = 0;
         for (_, t) in &structs.get(name)?.fields {
             total += match t {
-                Ty::Struct(inner) => go(structs, inner, depth + 1)?,
+                Ty::Named(inner, _) => go(structs, inner, depth + 1)?,
                 _ => 1,
             };
             if total > MAX_STRUCT_SCALARS {
@@ -76,7 +76,7 @@ fn is_recursive(structs: &StructTable, name: &str) -> bool {
             continue;
         };
         for (_, t) in &def.fields {
-            if let Ty::Struct(inner) = t {
+            if let Ty::Named(inner, _) = t {
                 if *inner == name {
                     return true;
                 }
@@ -142,7 +142,7 @@ impl Checker<'_> {
             let Some(ty) = place.ty else {
                 return Ok(place);
             };
-            let Ty::Struct(strukt) = ty else {
+            let Ty::Named(strukt, _) = ty else {
                 return Err(Fault::NotAStruct { prefix, ty });
             };
             let Some(def) = self.sigs.structs.get(strukt) else {
@@ -242,7 +242,7 @@ impl Checker<'_> {
 
     /// Reports an undeclared struct used as a type. True when the type is usable.
     pub(crate) fn check_type_known(&mut self, ty: &Node, path: String) -> bool {
-        let Some(Ty::Struct(name)) = Ty::parse(&ty.val) else {
+        let Some(Ty::Named(name, _)) = Ty::parse(&ty.val) else {
             return true;
         };
         if name == "_" || self.sigs.structs.contains_key(name) {
@@ -283,7 +283,7 @@ impl Checker<'_> {
             let type_path = format!("{field_path}/type");
             match Ty::parse(&ty.val) {
                 Some(Ty::I64 | Ty::Bool | Ty::Text) => {}
-                Some(Ty::Struct(_)) => {
+                Some(Ty::Named(..)) => {
                     self.check_type_known(ty, type_path);
                 }
                 _ => {
@@ -420,6 +420,6 @@ impl Checker<'_> {
             );
             self.emit("E0511", msg, n.span, cx.path_str(), fix);
         }
-        Some(Ty::Struct(intern(&n.val)))
+        Some(Ty::named(&n.val))
     }
 }

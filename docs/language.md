@@ -49,7 +49,8 @@ declared `let mut`. Parameters are never reassigned.
 call on its own. `return` is always written out; a block has no value.
 
 `||  &&  == !=  < <= > >=  + -  * / %  - !` in the usual order of precedence.
-`&&` and `||` stop early. Arguments are evaluated left to right.
+`&&` and `||` stop early. Arguments are evaluated left to right, and
+an assignment evaluates its value before the index it stores to.
 
 There is no undefined behaviour in arithmetic:
 
