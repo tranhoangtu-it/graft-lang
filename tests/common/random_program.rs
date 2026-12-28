@@ -190,6 +190,8 @@ struct Pure {
 struct Gen {
     rng: Rng,
     types: Types,
+    /// The constants of the program: a name and what it holds.
+    constants: Vec<(String, T)>,
     scopes: Vec<Vec<Var>>,
     moved: HashSet<usize>,
     /// Variables the statement being built has read, which it cannot move any more.
@@ -215,6 +217,7 @@ pub fn program(seed: u64) -> String {
     let mut g = Gen {
         rng,
         types,
+        constants: Vec::new(),
         scopes: Vec::new(),
         moved: HashSet::new(),
         read: HashSet::new(),
@@ -228,7 +231,7 @@ pub fn program(seed: u64) -> String {
         small: false,
         out: String::new(),
     };
-    g.out = g.types.source();
+    g.out = g.constants() + &g.types.source();
     for _ in 0..g.rng.below(4) {
         g.pure();
     }
@@ -352,6 +355,50 @@ impl Gen {
         }
     }
 
+    fn constants(&mut self) -> String {
+        let mut out = String::new();
+        for i in 0..self.rng.below(5) {
+            let ty = [T::Int, T::Int, T::Str, T::Str, T::Float][self.rng.below(5)].clone();
+            let name = format!("K{i}");
+            let value = match &ty {
+                T::Str => self.text(),
+                T::Float => self.rng.pick(&FLOATS).to_string(),
+                _ => self.number(),
+            };
+            out += &format!("const {name}: {} = {value};\n\n", self.types.name(&ty));
+            self.constants.push((name, ty));
+        }
+        out
+    }
+
+    fn constant(&mut self, ty: &T) -> Option<String> {
+        let all: Vec<&String> = self
+            .constants
+            .iter()
+            .filter(|(_, t)| t == ty)
+            .map(|(name, _)| name)
+            .collect();
+        (!all.is_empty()).then(|| all[self.rng.below(all.len())].clone())
+    }
+
+    /// `f(x, ..)`, or `x.f(..)`, which means the same, where `x` is a name or a path.
+    fn apply(&mut self, f: &str, x: &str, rest: &[String]) -> String {
+        let place = x.trim_start_matches("&mut ").trim_start_matches('&');
+        let is_path = place.starts_with(|c: char| c.is_ascii_alphabetic())
+            && place
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.[]".contains(c));
+        let all = |first: &str| {
+            let mut all = vec![first.to_string()];
+            all.extend(rest.iter().cloned());
+            all.join(", ")
+        };
+        match is_path && self.rng.pct(35) {
+            true => format!("{place}.{f}({})", rest.join(", ")),
+            false => format!("{f}({})", all(x)),
+        }
+    }
+
     fn text(&mut self) -> String {
         quoted(TEXTS[self.rng.below(TEXTS.len())])
     }
@@ -363,7 +410,12 @@ impl Gen {
         }
         match self.rng.below(100) {
             0..=9 => self.leaf(ty),
-            10..=16 => self.choice(ty, d),
+            10..=12 => self.choice(ty, d),
+            13..=14 => {
+                let (a, b) = (self.expr(ty, d - 1), self.expr(ty, d - 1));
+                format!("either({a}, {b}, {})", self.expr(&T::Bool, d - 1))
+            }
+            15..=16 => self.tried(ty, d).unwrap_or_else(|| self.leaf(ty)),
             17..=21 => self.match_value(ty, d),
             22..=31 => self.call(ty, d).unwrap_or_else(|| self.leaf(ty)),
             32..=34 => {
@@ -382,6 +434,20 @@ impl Gen {
             }
             _ => self.own(ty, d),
         }
+    }
+
+    /// `value?` inside of something larger, where the function can pass on what went wrong.
+    fn tried(&mut self, ty: &T, d: u32) -> Option<String> {
+        let whole = match &self.ret {
+            T::Opt(_) => T::Opt(Box::new(ty.clone())),
+            T::Res(_) => T::Res(Box::new(ty.clone())),
+            _ => return None,
+        };
+        if !self.types.has(&whole) || self.small && self.types.can_grow(ty) {
+            return None;
+        }
+        let i = self.types.number(&whole);
+        Some(format!("pass{i}({})?", self.expr(&whole, d - 1)))
     }
 
     /// A variable, a part of one, or something small.
@@ -432,6 +498,11 @@ impl Gen {
 
     /// A value without variables.
     fn plain(&mut self, ty: &T) -> String {
+        if self.rng.pct(15) {
+            if let Some(name) = self.constant(ty) {
+                return name;
+            }
+        }
         match ty {
             T::Int => self.number(),
             T::Bool => self.rng.pick(&["true", "false"]).to_string(),
@@ -655,23 +726,50 @@ impl Gen {
                     .collect();
                 format!("[{}]", items.join(", "))
             }
-            55..=69 => match self.place(ty) {
-                Some(p) => format!("slice({p}, 0, len({p}) / 2)"),
+            55..=64 => match self.place(ty) {
+                Some(p) => {
+                    let (from, to) = match self.rng.below(3) {
+                        0 => ("0".to_string(), format!("len({p}) / 2")),
+                        1 => (format!("len({p}) / 2"), format!("len({p})")),
+                        _ => (format!("min(1, len({p}))"), format!("len({p})")),
+                    };
+                    self.apply("slice", &p, &[from, to])
+                }
                 None => self.leaf(ty),
             },
-            70..=79 => {
+            65..=69 => format!("doubled({})", self.look(e, d - 1)),
+            70..=74 => {
                 let map = self.choose(|v| matches!(&v.ty, T::Map(k, _) if **k == *e));
                 match map {
                     Some(m) if !self.small => {
                         self.read.insert(m.id);
-                        format!("keys({})", m.name)
+                        self.apply("keys", &m.name, &[])
                     }
                     _ => self.leaf(ty),
                 }
             }
-            80..=89 if *e == T::Str => {
+            75..=79 => {
+                let map = self.choose(|v| matches!(&v.ty, T::Map(_, x) if **x == *e));
+                match map {
+                    Some(m) if !self.small => {
+                        self.read.insert(m.id);
+                        self.apply("values", &m.name, &[])
+                    }
+                    _ => self.leaf(ty),
+                }
+            }
+            80..=92 if *e == T::Str => {
+                let text = self.look(&T::Str, d - 1);
+                if self.rng.pct(30) {
+                    let between = self.rng.pick(&["\",\"", "\"a\"", "\", \"", "\"\""]);
+                    return self.apply("split", &text, &[between.to_string()]);
+                }
                 let f = self.rng.pick(&["words", "lines", "chars"]);
-                format!("{f}({})", self.look(&T::Str, d - 1))
+                self.apply(f, &text, &[])
+            }
+            80..=89 if *e == T::Int => {
+                let text = self.look(&T::Str, d - 1);
+                self.apply("codes", &text, &[])
             }
             _ => self.leaf(ty),
         }
@@ -683,12 +781,21 @@ impl Gen {
             0..=39 => format!("some({})", self.expr(e, d - 1)),
             40..=49 => "none".to_string(),
             50..=69 => match self.place(&list) {
-                Some(p) => format!("{}({p})", self.rng.pick(&["first", "last"])),
+                Some(p) => {
+                    let f = self.rng.pick(&["first", "last"]);
+                    self.apply(f, &p, &[])
+                }
                 None => format!("some({})", self.leaf(e)),
             },
             70..=84 if *e == T::Int => {
                 let (whole, part) = (self.look(&T::Str, d - 1), self.look(&T::Str, 0));
-                format!("index_of({whole}, {part})")
+                match self.rng.pct(30) {
+                    true => {
+                        let from = (self.rng.below(12) as i64 - 3).to_string();
+                        self.apply("index_of_from", &whole, &[part, from])
+                    }
+                    false => self.apply("index_of", &whole, &[part]),
+                }
             }
             85..=89 if *e == T::Int => format!("parse_i64({})", self.look(&T::Str, d - 1)),
             70..=79 if *e == T::Float => format!("parse_f64({})", self.look(&T::Str, d - 1)),
@@ -747,11 +854,20 @@ impl Gen {
                     None => format!("len({})", self.expr(&T::Str, d - 1)),
                 }
             }
-            83..=86 => {
+            83..=84 => {
                 let f = self.rng.pick(&["min", "max"]);
                 let (a, b) = (self.expr(&T::Int, d - 1), self.expr(&T::Int, d - 1));
                 format!("{f}({a}, {b})")
             }
+            85 => {
+                let x = self.expr(&T::Int, d - 1);
+                format!("clamp({x}, {}, {})", self.number(), self.number())
+            }
+            86 => match self.place(&T::Str) {
+                // A byte of a text, if there is one.
+                Some(p) => format!("(if (len({p}) > 1) {{ {p}[1] }} else {{ 0 }})"),
+                None => self.leaf(&T::Int),
+            },
             87..=89 => format!("to_i64({} * 100.0)", self.expr(&T::Float, d - 1)),
             90..=92 => format!("abs({})", self.expr(&T::Int, d - 1)),
             _ => self.leaf(&T::Int),
@@ -773,6 +889,11 @@ impl Gen {
                     .pick(&["floor", "ceil", "round", "trunc", "abs", "sqrt"]);
                 format!("{f}({})", self.expr(&T::Float, d - 1))
             }
+            90..=93 => match self.place(&T::Float) {
+                // A whole number stands for one with a point here.
+                Some(p) => format!("({p} {} {})", self.rng.pick(&["+", "*"]), self.rng.below(9)),
+                None => self.leaf(&T::Float),
+            },
             _ => self.leaf(&T::Float),
         }
     }
@@ -821,12 +942,15 @@ impl Gen {
                 }
                 let f = self.rng.pick(&["starts_with", "ends_with", "contains"]);
                 let (a, b) = (self.look(&T::Str, d - 1), self.look(&T::Str, 0));
-                format!("{f}({a}, {b})")
+                self.apply(f, &a, &[b])
             }
             88..=93 => {
                 let ty = self.types.any(&mut self.rng);
                 match self.place(&T::Vec(Box::new(ty.clone()))) {
-                    Some(p) => format!("contains({p}, {})", self.look(&ty, d - 1)),
+                    Some(p) => {
+                        let x = self.look(&ty, d - 1);
+                        self.apply("contains", &p, &[x])
+                    }
                     None => self.leaf(&T::Bool),
                 }
             }
@@ -853,10 +977,12 @@ impl Gen {
                 let s = self.look(&T::Str, d - 1);
                 if self.rng.pct(25) {
                     let f = self.rng.pick(&["pad_start", "pad_end"]);
-                    return format!("{f}({s}, {})", self.rng.below(12));
+                    let width = self.rng.below(12).to_string();
+                    return self.apply(f, &s, &[width]);
                 }
-                let f = self.rng.pick(&["trim", "to_upper", "to_lower", "trim_end"]);
-                format!("{f}({s})")
+                let changes = ["trim", "to_upper", "to_lower", "trim_end", "trim_start"];
+                let f = self.rng.pick(&changes);
+                self.apply(f, &s, &[])
             }
             80..=84 => {
                 let s = self.look(&T::Str, d - 1);
@@ -871,6 +997,13 @@ impl Gen {
                 }
             }
             90..=93 => format!("repeat({}, {})", self.look(&T::Str, 0), self.rng.below(4)),
+            94..=96 => match self.place(&T::Str) {
+                Some(p) => {
+                    let part = [format!("len({p}) / 3"), format!("len({p})")];
+                    self.apply("slice", &p, &part)
+                }
+                None => self.leaf(&T::Str),
+            },
             _ => self.leaf(&T::Str),
         }
     }
@@ -931,16 +1064,59 @@ impl Gen {
             25..=36 => self.assign().unwrap_or_else(|| self.let_stmt()),
             37..=51 => self.change().unwrap_or_else(|| self.let_stmt()),
             52..=59 => format!("print({});", self.template(2)),
-            60..=64 => {
+            60..=62 => {
                 let ty = self.types.any(&mut self.rng);
                 let i = self.types.number(&ty);
                 format!("show{i}({});", self.look(&ty, 2))
             }
+            63..=64 => self.borrow(depth).unwrap_or_else(|| self.let_stmt()),
             65..=77 if depth > 0 => self.if_stmt(depth),
             78..=90 if depth > 0 => self.loop_stmt(depth),
             91..=96 if depth > 0 => self.match_stmt(depth),
             _ => self.question().unwrap_or_else(|| self.let_stmt()),
         }
+    }
+
+    /// Another name for a place, for a few statements.
+    fn borrow(&mut self, depth: u32) -> Option<String> {
+        let v = self.choose(|v| !matches!(v.ty, T::Arr(..)))?;
+        let is_open = v.mutable || v.hold == Hold::Change;
+        let hold = match is_open && self.rng.pct(70) {
+            true => Hold::Change,
+            false => Hold::Look,
+        };
+        let (mut path, mut ty) = (v.name.clone(), v.ty.clone());
+        if let (T::Struct(s), true) = (&v.ty, self.rng.pct(60)) {
+            let fields = &self.types.structs[*s];
+            let (f, t) = fields[self.rng.below(fields.len())].clone();
+            (path, ty) = (format!("{path}.{f}"), t);
+        } else if let (T::Vec(e), true) = (&v.ty, v.min_len > 0) {
+            ty = (**e).clone();
+            path = format!("{path}[{}]", self.index(v.min_len));
+        }
+        let cond = self.expr(&T::Bool, 1);
+        self.read.clear();
+        let before = self.moved.clone();
+        self.keep(&v, hold);
+        // It counts as declared outside of any loop, so nothing makes it larger each round.
+        let outer = std::mem::replace(&mut self.small, true);
+        self.scopes.push(Vec::new());
+        let name = self.fresh("w");
+        self.declare(&name, &ty, hold, false, 0);
+        let mark = if hold == Hold::Change { "&mut " } else { "&" };
+        let mut lines = vec![format!("let {name} = {mark}{path};")];
+        for _ in 0..1 + self.rng.below(2) {
+            lines.push(self.stmt(depth.min(1).saturating_sub(1)));
+        }
+        if hold == Hold::Change {
+            lines.push(format!("mod{}({name}, 3);", self.types.number(&ty)));
+        }
+        lines.push(format!("print(\"{{}}\", {name});"));
+        self.scopes.pop();
+        self.small = outer;
+        self.let_go(&v, hold);
+        self.moved.extend(before);
+        Some(format!("if ({cond} || true) {{\n{}\n}}", lines.join("\n")))
     }
 
     fn let_stmt(&mut self) -> String {
@@ -975,7 +1151,8 @@ impl Gen {
                 .iter()
                 .flatten()
                 .map(|v| v.name.clone())
-                .filter(|n| !counters.contains(&n))
+                // `borrow` still needs the name of its place at the end.
+                .filter(|n| !counters.contains(&n) && !n.starts_with('w'))
                 .collect();
             if !names.is_empty() {
                 return names[self.rng.below(names.len())].clone();
@@ -997,7 +1174,12 @@ impl Gen {
         let name = self.fresh("a");
         let ty = T::Arr(Box::new(e), len);
         self.declare(&name, &ty, Hold::Own, mutable, len);
-        format!("let {}{name} = {value};", if mutable { "mut " } else { "" })
+        let mutable = if mutable { "mut " } else { "" };
+        // Without a type it is a `vec`, which can do all that is done with an array here.
+        match self.rng.pct(60) {
+            true => format!("let {mutable}{name}: {} = {value};", self.types.name(&ty)),
+            false => format!("let {mutable}{name} = {value};"),
+        }
     }
 
     /// Whether assigning to a variable in a loop can make it larger every round.
@@ -1125,13 +1307,34 @@ impl Gen {
                 format!("sort_by({lent}, less{});", self.types.number(e))
             }
             (T::Vec(e), 55..=62) => {
-                format!("insert({lent}, 0, {});", self.expr(e, 1))
+                let at = match v.min_len {
+                    0 => 0,
+                    n => self.rng.below(n + 1),
+                };
+                let x = self.expr(e, 1);
+                self.apply("insert", lent, &[at.to_string(), x]) + ";"
             }
             (T::Vec(e), 63..=69) if v.min_len > 0 && self.loops.is_empty() => {
                 self.shrink(v.id);
                 let i = self.types.number(e);
                 let f = self.rng.pick(&["remove", "swap_remove"]);
-                format!("print(eat{i}({f}({lent}, 0)));")
+                let at = self.rng.below(v.min_len).to_string();
+                format!("print(eat{i}({}));", self.apply(f, lent, &[at]))
+            }
+            (T::Vec(_), 78..=80) if v.min_len > 0 => {
+                let (a, b) = (self.rng.below(v.min_len), self.rng.below(v.min_len));
+                self.apply("swap", lent, &[a.to_string(), b.to_string()]) + ";"
+            }
+            (T::Vec(_), 81..=83) if self.loops.is_empty() => {
+                self.shrink(v.id);
+                let len = self.rng.below(5).to_string();
+                self.apply("truncate", lent, &[len]) + ";"
+            }
+            (T::Vec(e), 84..=94) if self.loops.is_empty() => {
+                self.shrink(v.id);
+                let i = self.types.number(e);
+                let place = lent.trim_start_matches("&mut ");
+                format!("while let some(last) = pop(&mut {place}) {{\nshow{i}(last);\n}}")
             }
             (T::Vec(_), 70..=77) if self.loops.is_empty() => {
                 self.shrink(v.id);
@@ -1149,6 +1352,11 @@ impl Gen {
                 format!("print(\"{{}}\", remove({lent}, {}));", self.look(k, 1))
             }
             (T::Map(..), 50..=54) => format!("clear({lent});"),
+            (T::Map(k, x), 55..=69) => {
+                let (key, other) = (self.look(k, 1), self.expr(x, 1));
+                let map = lent.trim_start_matches("&mut ");
+                format!("print(\"{{}}\", get_or({map}, {key}, {other}));")
+            }
             _ => {
                 let i = self.types.number(&v.ty);
                 format!("mod{i}({lent}, {});", self.rng.below(20))
@@ -1173,6 +1381,16 @@ impl Gen {
             .map(|_| self.stmt(depth))
             .collect();
         self.read.clear();
+        if self.rng.below(200) == 0 {
+            // The program may end here.
+            let cond = self.expr(&T::Bool, 2);
+            lines.push(match self.rng.below(3) {
+                0 => format!("if ({cond}) {{ panic(\"on purpose\"); }}"),
+                1 => format!("if ({cond}) {{ exit(3); }}"),
+                _ => format!("assert({cond}, \"not {{}}\", {});", self.rng.below(9)),
+            });
+            self.read.clear();
+        }
         match self.rng.below(100) {
             0..=7 => {
                 let ret = self.ret.clone();
@@ -1279,11 +1497,28 @@ impl Gen {
 
     /// A `match` over whole numbers with ranges and several values in an arm.
     fn match_number(&mut self, depth: u32) -> String {
-        let value = self.expr(&T::Int, 2);
+        // Now and then over a text, with a constant if there is one.
+        let texts = ["\"hi\"", "\"\" | \"x\"", "_"].map(str::to_string);
+        let numbers = ["0", "1 | 3 | -5", "4..=9", "_"].map(str::to_string);
+        let (value, mut patterns) = match self.rng.pct(30) {
+            true => (self.expr(&T::Str, 2), texts.to_vec()),
+            false => {
+                let value = self.expr(&T::Int, 2);
+                (format!("({value} % 16)"), numbers.to_vec())
+            }
+        };
+        let of = if value.ends_with("% 16)") {
+            T::Int
+        } else {
+            T::Str
+        };
+        if let Some(name) = self.constant(&of) {
+            patterns.insert(1, name);
+        }
         let before = self.moved.clone();
         let mut after = before.clone();
-        let mut out = format!("match ({value} % 16) {{\n");
-        for pattern in ["0", "1 | 3 | -5", "4..=9", "_"] {
+        let mut out = format!("match ({value}) {{\n");
+        for pattern in patterns {
             self.moved = before.clone();
             out += &format!("{pattern} => {{\n{}\n}}\n", self.branch(depth - 1));
             after.extend(std::mem::take(&mut self.moved));
@@ -1297,7 +1532,11 @@ impl Gen {
         let out = match self.rng.below(100) {
             0..=24 => self.while_loop(depth),
             25..=54 => {
-                let (from, to) = (self.rng.below(4), 1 + self.rng.below(6));
+                let from = self.rng.below(4);
+                let to = match self.rng.pct(30) {
+                    true => format!("({} & 7)", self.expr(&T::Int, 1)),
+                    false => (1 + self.rng.below(6)).to_string(),
+                };
                 let name = self.fresh("i");
                 self.loops.push(None);
                 self.scopes.push(Vec::new());
@@ -1305,7 +1544,8 @@ impl Gen {
                 let body = self.branch(depth - 1);
                 self.scopes.pop();
                 self.loops.pop();
-                format!("for {name} in {from}..{to} {{\n{body}\n}}")
+                let dots = self.rng.pick(&["..", "..", "..="]);
+                format!("for {name} in {from}{dots}{to} {{\n{body}\n}}")
             }
             _ => self.for_each(depth),
         };

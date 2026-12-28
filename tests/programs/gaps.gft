@@ -1,0 +1,187 @@
+// Cases that no other test holds: each function below fails with one fault in the compiler
+// or the library that the rest of the suite does not notice.
+struct Node { name: string, next: option<Node> }
+struct Named { a: string, b: i64 }
+struct Prefix { n: vec<string>, name: string }
+struct Pair { x: i64, y: i64 }
+struct Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, j: i64 }
+struct Keyed { key: i64, at: i64 }
+
+enum Kind { Two(string, string), None }
+enum Shape { Text(string), Nothing }
+
+fn say(n: i64) -> i64 uses io { print("say {}", n); n }
+fn no_text() -> option<string> { none }
+fn no_number() -> option<i64> { none }
+
+// What was made before a `?` that leaves is freed.
+fn joined(a: string) -> option<string> { some((a + "b") + no_text()?) }
+fn built(a: string) -> option<Named> { some(Named { a: a + "b", b: no_number()? }) }
+fn listed(a: string) -> option<i64> {
+    let v: vec<string> = [a + "b", no_text()?];
+    some(len(v))
+}
+fn both(a: string, b: string) -> i64 { len(a) + len(b) }
+fn handed(a: string) -> option<i64> { some(both(a + "b", no_text()?)) }
+
+fn rest(n: Node) -> option<Node> { n.next }
+fn first_of(k: Kind) -> string {
+    match k { Kind::Two(a, _) => a, Kind::None => "none" }
+}
+fn eat(s: string) -> i64 { len(s) }
+
+fn taken() uses io {
+    print("{} {} {} {}", joined("a"), built("a"), listed("a"), handed("a"));
+    print(rest(Node { name: "a" + "b", next: some(Node { name: "c" + "d", next: none }) }));
+    print(first_of(Kind::Two("a" + "b", "c" + "d")));
+    let mut s = "a" + "b";
+    for i in 0..3 {
+        while eat(s) < 5 {
+            if i == 1 {
+                s = "abcd" + "e";
+                continue;
+            }
+            s = "abc" + "defg";
+        }
+        s = "x" + to_string(i);
+    }
+    print(s);
+}
+
+// A call of itself that lends something of its own needs a frame of its own.
+fn total(v: &vec<string>, n: i64) -> i64 {
+    if n == 0 { return len(v[0]) + len(v[1]); }
+    let own = [v[0] + "x", v[1] + "y"];
+    return total(own, n - 1);
+}
+
+fn change(b: &mut Big) -> i64 { b.a = 100; 1 }
+fn swapped(a: i64, b: i64) -> i64 { return b * 1000 + a; }
+fn hundred(x: &mut i64) -> i64 { x = 100; 1 }
+
+// Loops inside of each other over the same value, and next to a field of a similar name.
+fn nested() uses io {
+    let v = ["a" + "b", "c" + "d"];
+    for x in v { for y in v { print_text(x + y + " "); } }
+    let shape = Shape::Text("x" + "y");
+    match &shape {
+        Shape::Text(all) => match shape { Shape::Text(t) => print("{} {}", t, all), Shape::Nothing => {} },
+        Shape::Nothing => {}
+    }
+    let mut p = Prefix { n: ["a" + "b"], name: "x" };
+    for x in p.n { p.name += x; }
+    print(p.name);
+}
+
+fn order() uses io {
+    print("value {}", say(5));
+    let mut b = Big { a: 5, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0 };
+    print(b.a - change(&mut b));
+    let mut x = 5;
+    print(swapped(x, hundred(&mut x)));
+    let mut n = 6;
+    let mut rounds = 0;
+    for i in 0..n {
+        n -= 1;
+        rounds += 1;
+    }
+    print("{} {}", rounds, n);
+    let mut sum = 0;
+    for i in 1..=4 { sum = sum * 10 + i; }
+    print("{} {}", sum, 6 ^ 2 | 4);
+    let last = to_i64(3.5);
+    for i in 1..=last { print_text(to_string(i) + ","); }
+    for i in last..=last - 1 { print(i); }
+    print("");
+}
+
+fn less(a: &Keyed, b: &Keyed) -> bool { a.key < b.key }
+
+fn lists() uses io {
+    let pairs: [Pair; 10] = [Pair { x: 1, y: 2 }; 10];
+    let mut sum = 0;
+    for p in pairs { sum += p.x * 100 + p.y; }
+    print("{} {}", sum, pairs[9]);
+    let mut a: vec<string> = [];
+    let mut b: vec<string> = [];
+    for i in 0..6 {
+        a.push("x" + to_string(i));
+        if i < 4 { b.push("x" + to_string(i)); }
+    }
+    print("{} {} {}", a < b, a > b, b < a);
+    // Two lists that fill their blocks, side by side.
+    let mut c = [0 * eat("x"), 1, 2, 3].clone();
+    let d = [10 * eat("x"), 11, 12, 13].clone();
+    c.insert(3, 99);
+    print("{} {}", c, d);
+    let mut e = [0 * eat("x"), 1, 2, 3, 4].clone();
+    let f = [10 * eat("x"), 11, 12, 13, 14].clone();
+    e.remove(4);
+    print("{} {}", e, f);
+    let mut keyed: vec<Keyed> = [];
+    for i in 0..40 { keyed.push(Keyed { key: i % 3, at: i }); }
+    keyed.sort_by(less);
+    let mut kept = true;
+    for i in 1..40 { kept = kept && (keyed[i].key > keyed[i - 1].key || keyed[i].at > keyed[i - 1].at); }
+    print(kept);
+}
+
+fn numbers() uses io {
+    let nan = 0.0 / 0.0;
+    print("{} {} {} {}", nan <= 1.0, 1.0 <= nan, nan >= 1.0, nan < 1.0);
+    let whole: f64 = 7 / 2;
+    print(whole);
+    let mut x = 1.0;
+    let mut long = 0;
+    for i in 0..1000 {
+        x = x / 2.0;
+        if len(to_string(x)) > 24 || parse_f64(to_string(x)) != some(x) { long += 1; }
+    }
+    print(long);
+    print("{} {}", parse_f64("9007199254740993"), parse_f64("9007199254740995"));
+}
+
+fn texts() uses io {
+    print(split("a, b, c", ", "));
+    print("{} {}", index_of_from("ab", "", -9), index_of_from("abcabc", "c", 3));
+    print("[{}]", trim_start(" \t a "));
+}
+
+fn main() uses io {
+    taken();
+    print(total(["a", "b"], 3));
+    nested();
+    order();
+    lists();
+    numbers();
+    texts();
+    print(heap_live());
+}
+
+//> none none none none
+//> some(Node { name: "cd", next: none })
+//> ab
+//> x2
+//> 8
+//> abab abcd cdab cdcd xy xy
+//> xab
+//> say 5
+//> value 5
+//> 4
+//> 1005
+//> 6 0
+//> 1234 4
+//> 1,2,3,
+//> 1020 Pair { x: 1, y: 2 }
+//> false true true
+//> [0, 1, 2, 99, 3] [10, 11, 12, 13]
+//> [0, 1, 2, 3] [10, 11, 12, 13, 14]
+//> true
+//> false false false false
+//> 3.5
+//> 0
+//> some(9007199254740992.0) some(9007199254740996.0)
+//> ["a", "b", "c"]
+//> some(0) some(5)
+//> [a ]
+//> 0

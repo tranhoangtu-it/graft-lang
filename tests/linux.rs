@@ -300,14 +300,8 @@ fn random_programs_match_the_interpreter_on_linux() {
     if skip_without_linux() {
         return;
     }
-    let cases: u64 = std::env::var("GRAFT_FUZZ_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(300);
-    let first: u64 = std::env::var("GRAFT_FUZZ_FIRST_SEED")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let cases = common::setting("GRAFT_FUZZ_CASES", 300);
+    let first = common::first_seed();
     let next = AtomicU64::new(0);
     let mut prepared: Vec<_> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..8)

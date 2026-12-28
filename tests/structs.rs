@@ -523,5 +523,15 @@ fn a_result_type_swapped_under_an_unchanged_caller_is_compiled_again() {
         "1\n"
     );
     assert_eq!(run.status.code(), Some(0));
+    // Old code could print the same, so the program has to be the one that a new session builds.
+    let files = s.canonical_files();
+    let mut anew = Session::from_sources(&[("main.gft", &files[0].1)]).expect("parses");
+    let other = out.with_extension("anew.exe");
+    anew.build(&other)
+        .map_err(|_| "build refused")
+        .expect("builds");
+    let bytes = |path| std::fs::read(path).expect("the program");
+    assert!(bytes(&out) == bytes(&other), "`main` kept its old code");
     let _ = std::fs::remove_file(&out);
+    let _ = std::fs::remove_file(&other);
 }

@@ -9,6 +9,7 @@ use graft::check::check_project;
 use graft::printer;
 
 const LANGUAGE: &str = include_str!("../docs/language.md");
+const PROTOCOL: &str = include_str!("../docs/protocol.md");
 const README: &str = include_str!("../README.md");
 const README_VI: &str = include_str!("../docs/README.vi.md");
 
@@ -57,4 +58,76 @@ fn the_programs_of_the_language_page_print_what_they_should() {
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();
     assert_eq!(printed, want);
+}
+
+/// The requests and the answers of the session on the protocol page.
+fn session() -> (Vec<String>, Vec<String>) {
+    let page = PROTOCOL.replace("\r\n", "\n");
+    let block = page.rsplit("```console\n").next().expect("a session");
+    let block = block.split("```").next().expect("its end");
+    let (mut asked, mut answered) = (Vec::new(), Vec::new());
+    let mut is_request = true;
+    for line in block.lines() {
+        if let Some(new) = line.strip_prefix("> ") {
+            is_request = true;
+            asked.push(new.to_string());
+        } else if let Some(new) = line.strip_prefix("< ") {
+            is_request = false;
+            answered.push(new.to_string());
+        } else {
+            let last = if is_request {
+                asked.last_mut()
+            } else {
+                answered.last_mut()
+            };
+            last.expect("the start of the line")
+                .push_str(line.trim_start());
+        }
+    }
+    (asked, answered)
+}
+
+/// The answer without the numbers that are others each time, or on each system.
+fn steady(answer: &str) -> String {
+    let mut out = answer.to_string();
+    for key in ["\"us\":", "\"run_us\":", "\"bytes\":"] {
+        if let Some(at) = out.find(key) {
+            let from = at + key.len();
+            let digits = out[from..].bytes().take_while(u8::is_ascii_digit).count();
+            out.replace_range(from..from + digits, "0");
+        }
+    }
+    out
+}
+
+#[test]
+fn the_session_of_the_protocol_page_goes_as_it_says() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let (asked, answered) = session();
+    assert!(asked.len() > 4 && asked.len() == answered.len());
+    let dir = common::scratch_dir("protocol-page");
+    let hello = "fn greet(n: i64) {\n    print(n);\n}\n\nfn main() uses io {\n    greet(7);\n}\n";
+    assert!(
+        README.replace("\r\n", "\n").contains(hello),
+        "the README has the same program"
+    );
+    std::fs::write(dir.join("hello.gft"), hello).expect("written");
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_graft"))
+        .arg("serve")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starts");
+    let mut input = serve.stdin.take().expect("an input");
+    input
+        .write_all((asked.join("\n") + "\n").as_bytes())
+        .expect("asked");
+    drop(input);
+    let out = serve.wait_with_output().expect("ends").stdout;
+    let got: Vec<String> = String::from_utf8_lossy(&out).lines().map(steady).collect();
+    let want: Vec<String> = answered.iter().map(|a| steady(a)).collect();
+    assert_eq!(got, want);
+    std::fs::remove_dir_all(&dir).expect("removed");
 }

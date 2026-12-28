@@ -434,15 +434,10 @@ fn run(seed: u64, out: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-fn number(name: &str, other: u64) -> u64 {
-    let given = std::env::var(name).ok();
-    given.and_then(|v| v.parse().ok()).unwrap_or(other)
-}
-
 #[test]
 fn a_session_agrees_with_a_new_check_whatever_names_stand_for() {
-    let cases = number("GRAFT_SESSION_CASES", 40);
-    let next = std::sync::atomic::AtomicU64::new(number("GRAFT_SESSION_FIRST", 0));
+    let cases = common::setting("GRAFT_SESSION_CASES", 40);
+    let next = std::sync::atomic::AtomicU64::new(common::first_seed());
     let end = next.load(std::sync::atomic::Ordering::Relaxed) + cases;
     let dir = common::scratch_dir("session-names");
     let wrong = std::sync::Mutex::new(Vec::new());

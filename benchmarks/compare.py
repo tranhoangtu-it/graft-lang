@@ -243,9 +243,10 @@ def part_edit(work: Path) -> dict:
     sh([out])
     serve.ask({"cmd": "shutdown"})
     serve.proc.wait(timeout=10)
+    # Without a session the whole project is built again each time.
     results["Graft, one process per step"] = {
-        "check": best(lambda _: sh([GRAFT, "check", str(folder)])),
-        "build": best(lambda _: sh([GRAFT, "build", str(folder), "-o", out])),
+        "check": edited_builds(folder, "gft", n, lambda: sh([GRAFT, "check", str(folder)])),
+        "build": edited_builds(folder, "gft", n, lambda: sh([GRAFT, "build", str(folder), "-o", out])),
     }
 
     if have("cargo"):

@@ -1191,20 +1191,13 @@ fn shrink(mut f: Fun) -> (Fun, String) {
     }
 }
 
-fn number(name: &str, other: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(other)
-}
-
 #[test]
 fn what_the_checker_accepts_runs_as_it_should() {
-    let cases = number("OWN_CASES", 40);
-    let first = number("OWN_FIRST", 0);
-    let steps = number("OWN_STEPS", 120);
+    let cases = common::setting("GRAFT_OWNERSHIP_CASES", 40);
+    let first = common::first_seed();
+    let steps = common::setting("GRAFT_OWNERSHIP_STEPS", 120);
     let dir = std::path::PathBuf::from(
-        std::env::var("OWN_OUT").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").into()),
+        std::env::var("GRAFT_OWNERSHIP_OUT").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").into()),
     );
     std::fs::create_dir_all(&dir).unwrap();
     std::panic::set_hook(Box::new(|_| {}));
@@ -1307,10 +1300,10 @@ fn useless_fix(src: &str) -> Option<String> {
 #[test]
 #[ignore]
 fn fixes_help() {
-    let cases = number("OWN_CASES", 40);
-    let first = number("OWN_FIRST", 0);
+    let cases = common::setting("GRAFT_OWNERSHIP_CASES", 40);
+    let first = common::first_seed();
     let dir = std::path::PathBuf::from(
-        std::env::var("OWN_OUT").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").into()),
+        std::env::var("GRAFT_OWNERSHIP_OUT").unwrap_or_else(|_| env!("CARGO_TARGET_TMPDIR").into()),
     );
     std::fs::create_dir_all(&dir).unwrap();
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();

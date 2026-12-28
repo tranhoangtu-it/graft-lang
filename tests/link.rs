@@ -120,6 +120,31 @@ fn a_windows_image_can_be_moved_and_says_where_it_holds_addresses() {
 }
 
 #[test]
+fn nothing_in_a_windows_image_is_both_written_and_run() {
+    const RUN: usize = 0x2000_0000;
+    const WRITE: usize = 0x8000_0000;
+    let image = link(Os::Windows, &compiled(Os::Windows, &big()).program(files())).expect("link");
+    let header = number(&image, 0x3C, 4);
+    let sections = header + 24 + number(&image, header + 20, 2);
+    let count = number(&image, header + 6, 2);
+    let mut seen = Vec::new();
+    for at in (0..count).map(|i| sections + 40 * i) {
+        let name = String::from_utf8_lossy(&image[at..at + 8]).replace('\0', "");
+        let may = number(&image, at + 36, 4) & (RUN | WRITE);
+        let want = match name.as_str() {
+            ".text" => RUN,
+            ".bss" | ".data" => WRITE,
+            _ => 0,
+        };
+        assert_eq!(may, want, "{name}");
+        seen.push(name);
+    }
+    for name in [".text", ".rdata", ".idata"] {
+        assert!(seen.iter().any(|s| s == name), "no {name} in {seen:?}");
+    }
+}
+
+#[test]
 fn a_function_nobody_defined_is_reported_by_name() {
     let src = "fn helper() -> i64 { return 1; }\nfn main() { let _ = helper(); }\n";
     let whole = compiled(Os::host(), src);

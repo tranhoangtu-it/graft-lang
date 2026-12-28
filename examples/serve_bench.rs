@@ -133,6 +133,11 @@ fn replace(path: &str, hash: &str, with: &str) -> String {
     )
 }
 
+/// The functions of `gen-bench` stand in files of 500, and every file is a module.
+fn name_of(function: usize) -> String {
+    format!("m{:05}::f{function}", function / 500)
+}
+
 fn server_us(reply: &Json) -> Duration {
     Duration::from_micros(match reply.get("us") {
         Some(Json::Num(n)) => *n as u64,
@@ -186,10 +191,11 @@ fn main() {
     assert_eq!(open.get("errors"), Some(&Json::Num(0.0)), "{open:?}");
 
     // Node to edit: the `x + 7` in f7; 7 and 8 are both valid there.
-    let target = "f7/body/1/init/rhs";
-    let h7 = node_hash(&mut server, "f7", target);
+    let edited = name_of(7);
+    let target = &format!("{edited}/body/1/init/rhs");
+    let h7 = node_hash(&mut server, &edited, target);
     server.ask_ok(&replace(target, &h7, "8"));
-    let h8 = node_hash(&mut server, "f7", target);
+    let h8 = node_hash(&mut server, &edited, target);
     server.ask_ok(&replace(target, &h8, "7"));
 
     let mut rows = Vec::new();
@@ -207,7 +213,7 @@ fn main() {
 
     // 2. Break it (the reply carries the diagnostic), then repair it.
     server.ask_ok(&replace(target, &h7, "true"));
-    let h_true = node_hash(&mut server, "f7", target);
+    let h_true = node_hash(&mut server, &edited, target);
     server.ask_ok(&replace(target, &h_true, "7"));
     let (mut broke, mut fixed) = (Vec::new(), Vec::new());
     for _ in 0..iterations {
@@ -244,7 +250,7 @@ fn main() {
     // 3b. Remove a function from the middle: its caller now has an error, and
     //     putting the function back clears it.
     let middle = functions / 2 + 250; // inside a file, not at its edge
-    let name = format!("f{middle}");
+    let name = name_of(middle);
     let (printed, _) = server.ask_ok(&format!("{{\"cmd\":\"print\",\"fn\":\"{name}\"}}"));
     let source = printed
         .get("text")

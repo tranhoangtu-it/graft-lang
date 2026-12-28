@@ -1,6 +1,8 @@
 //! Every fix that is offered can be applied and takes the error away it is for, in
 //! programs that somebody spoiled.
 
+mod common;
+
 use graft::diag::Diagnostic;
 use graft::patch::PatchOp;
 use graft::repair::repair;
@@ -306,12 +308,12 @@ fn no_good(files: &[(String, String)], d: &Diagnostic, before: &[Diagnostic]) ->
 
 #[test]
 fn every_fix_can_be_applied_and_takes_its_error_away() {
-    let cases = std::env::var("GRAFT_FIX_CASES").ok();
-    let cases = cases.and_then(|v| v.parse().ok()).unwrap_or(25u64);
+    let cases = common::setting("GRAFT_FIX_CASES", 25);
+    let first = common::first_seed();
     let mut offered = 0;
     for (name, files) in sources() {
         let base = open(&files).canonical_files();
-        for case in 1..=cases {
+        for case in first + 1..=first + cases {
             let mut r = Rng(case.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ name.len() as u64);
             let mut s = open(&base);
             let names: Vec<String> = s.names().map(str::to_string).collect();

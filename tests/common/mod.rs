@@ -103,6 +103,17 @@ impl Ran {
     }
 }
 
+/// A number from the environment, such as how many cases a random test tries.
+pub fn setting(name: &str, otherwise: u64) -> u64 {
+    let given = std::env::var(name).ok();
+    given.and_then(|v| v.parse().ok()).unwrap_or(otherwise)
+}
+
+/// The number the random tests start to count from. Each number gives one case, always the same.
+pub fn first_seed() -> u64 {
+    setting("GRAFT_FIRST_SEED", 0)
+}
+
 /// Builds and runs the program; returns (stdout, exit code).
 pub fn run(src: &str) -> (String, i32) {
     let ran = run_tier(src, false);

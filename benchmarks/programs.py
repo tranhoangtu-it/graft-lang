@@ -284,7 +284,170 @@ func main() { v := ones(5000000); fmt.Println(sieve(v)) }
 """,
 }
 
-PROGRAMS = {"fib": FIB, "loop": LOOP, "calls": CALLS, "sieve": SIEVE}
+# Which points stay near zero: nothing but numbers with a point.
+MANDEL = {
+    "gft": """fn escape(cx: f64, cy: f64) -> i64 {
+    let mut x: f64 = 0.0;
+    let mut y: f64 = 0.0;
+    let mut i = 0;
+    while i < 200 {
+        let xx = x * x;
+        let yy = y * y;
+        if xx + yy > 4.0 {
+            return i;
+        }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+        i += 1;
+    }
+    return i;
+}
+
+fn main() uses io {
+    let mut sum = 0;
+    let mut j = 0;
+    while j < 1000 {
+        let mut i = 0;
+        while i < 1000 {
+            sum += escape(to_f64(i) / 400.0 - 2.0, to_f64(j) / 400.0 - 1.25);
+            i += 1;
+        }
+        j += 1;
+    }
+    print(sum);
+}
+""",
+    "c": """#include <stdint.h>
+#include <stdio.h>
+#include <inttypes.h>
+static int64_t escape(double cx, double cy) {
+    double x = 0.0, y = 0.0;
+    int64_t i = 0;
+    while (i < 200) {
+        double xx = x * x, yy = y * y;
+        if (xx + yy > 4.0) { return i; }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+        i++;
+    }
+    return i;
+}
+int main(void) {
+    int64_t sum = 0;
+    for (int64_t j = 0; j < 1000; j++)
+        for (int64_t i = 0; i < 1000; i++)
+            sum += escape((double)i / 400.0 - 2.0, (double)j / 400.0 - 1.25);
+    printf("%" PRId64 "\\n", sum);
+    return 0;
+}
+""",
+    "rs": """fn escape(cx: f64, cy: f64) -> i64 {
+    let (mut x, mut y) = (0.0f64, 0.0f64);
+    let mut i = 0i64;
+    while i < 200 {
+        let (xx, yy) = (x * x, y * y);
+        if xx + yy > 4.0 { return i; }
+        y = 2.0 * x * y + cy;
+        x = xx - yy + cx;
+        i += 1;
+    }
+    i
+}
+fn main() {
+    let mut sum = 0i64;
+    for j in 0..1000i64 { for i in 0..1000i64 { sum += escape(i as f64 / 400.0 - 2.0, j as f64 / 400.0 - 1.25); } }
+    println!("{}", sum);
+}
+""",
+    "go": """package main
+
+import "fmt"
+
+func escape(cx, cy float64) int64 {
+	x, y := 0.0, 0.0
+	i := int64(0)
+	for i < 200 {
+		xx, yy := x*x, y*y
+		if xx+yy > 4.0 {
+			return i
+		}
+		y = 2.0*x*y + cy
+		x = xx - yy + cx
+		i++
+	}
+	return i
+}
+
+func main() {
+	var sum int64
+	for j := int64(0); j < 1000; j++ {
+		for i := int64(0); i < 1000; i++ {
+			sum += escape(float64(i)/400.0-2.0, float64(j)/400.0-1.25)
+		}
+	}
+	fmt.Println(sum)
+}
+""",
+}
+
+# Two million numbers in a list are sorted and counted in a map. C has neither in its
+# library, so it is left out here.
+SORTED = {
+    "gft": """fn main() uses io {
+    let mut v: vec<i64> = [];
+    let mut x = 12345;
+    for i in 0..2000000 {
+        x = (x * 1103515245 + 12345) & 0x7FFFFFFF;
+        v.push(x);
+    }
+    v.sort();
+    let mut m: map<i64, i64> = new_map();
+    for n in v {
+        let k = n % 100000;
+        m[k] = m.get_or(k, 0) + 1;
+    }
+    print("{} {} {}", v[0], v[1000000], len(m));
+}
+""",
+    "rs": """use std::collections::HashMap;
+fn main() {
+    let mut v: Vec<i64> = Vec::new();
+    let mut x: i64 = 12345;
+    for _ in 0..2000000 {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345) & 0x7FFFFFFF;
+        v.push(x);
+    }
+    v.sort();
+    let mut m: HashMap<i64, i64> = HashMap::new();
+    for n in &v { *m.entry(n % 100000).or_insert(0) += 1; }
+    println!("{} {} {}", v[0], v[1000000], m.len());
+}
+""",
+    "go": """package main
+
+import (
+	"fmt"
+	"slices"
+)
+
+func main() {
+	var v []int64
+	x := int64(12345)
+	for i := 0; i < 2000000; i++ {
+		x = (x*1103515245 + 12345) & 0x7FFFFFFF
+		v = append(v, x)
+	}
+	slices.Sort(v)
+	m := map[int64]int64{}
+	for _, n := range v {
+		m[n%100000]++
+	}
+	fmt.Println(v[0], v[1000000], len(m))
+}
+""",
+}
+
+PROGRAMS = {"fib": FIB, "loop": LOOP, "calls": CALLS, "sieve": SIEVE, "mandel": MANDEL, "sorted": SORTED}
 
 FUNCTIONS_PER_FILE = 500
 # Each function can call the one before it, in chains of this length. `main` calls

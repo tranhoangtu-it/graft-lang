@@ -142,9 +142,9 @@ fn a_loop_that_allocates_every_round_does_not_grow_the_heap() {
 }
 
 #[test]
-fn big_vecs_are_returned_to_the_system() {
-    // 100,000 elements is 800 KB: past the size the allocator serves from its
-    // chunks, so each one is mapped and unmapped on its own.
+fn big_vecs_are_freed_and_their_memory_is_used_again() {
+    // 100,000 elements are 800 KB, more than a page of the heap holds, so each list has
+    // memory of its own.
     let src = format!(
         "{FILL}\
          fn main() uses io {{\n\

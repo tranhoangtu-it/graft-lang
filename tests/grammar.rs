@@ -496,12 +496,56 @@ fn wrong(src: &str) -> Option<String> {
 
 #[test]
 fn what_the_parser_accepts_is_printed_so_that_it_reads_the_same() {
-    let cases = std::env::var("GRAFT_GRAMMAR_CASES").ok();
-    let cases = cases.and_then(|v| v.parse().ok()).unwrap_or(10_000u64);
+    let cases = common::setting("GRAFT_GRAMMAR_CASES", 10_000);
+    let first = common::first_seed();
     let bad = common::on_big_stack(move || {
-        (1..=cases)
+        (first + 1..=first + cases)
             .filter_map(|case| wrong(&item(&mut R(case.wrapping_mul(0x9E37_79B9_7F4A_7C15)))))
             .min_by_key(String::len)
     });
     assert_eq!(bad, None, "{}", bad.as_deref().unwrap_or(""));
+}
+
+/// How strongly an operator binds, as it is in Rust, except that Rust wants parentheses for
+/// two comparisons in a row. The compiler and the interpreter share
+/// one parser, so running programs would not show a mistake in it.
+fn strength(op: &str) -> usize {
+    let from_weak_to_strong: [&[&str]; 10] = [
+        &["||"],
+        &["&&"],
+        &["==", "!="],
+        &["<", "<=", ">", ">="],
+        &["|"],
+        &["^"],
+        &["&"],
+        &["<<", ">>"],
+        &["+", "-"],
+        &["*", "/", "%"],
+    ];
+    let at = from_weak_to_strong.iter().position(|ops| ops.contains(&op));
+    at.expect("an operator")
+}
+
+#[test]
+fn operators_bind_as_strongly_as_in_rust() {
+    let ops = "|| && == != < <= > >= | ^ & << >> + - * / %";
+    let tree = |e: &str| {
+        let src = format!("fn f() {{\n    let x = {e};\n}}\n");
+        common::project_from(&src).map(|p| p.items)
+    };
+    for first in ops.split(' ') {
+        for second in ops.split(' ') {
+            let bare = tree(&format!("a {first} b {second} c"));
+            let bare = bare.unwrap_or_else(|d| panic!("{first} {second}: {}", d.message));
+            let clear = match strength(first) >= strength(second) {
+                true => format!("(a {first} b) {second} c"),
+                false => format!("a {first} (b {second} c)"),
+            };
+            let clear = tree(&clear).unwrap_or_else(|d| panic!("{first} {second}: {}", d.message));
+            assert!(bare[0].same_tree(&clear[0]), "a {first} b {second} c");
+        }
+        let unary = tree(&format!("-a {first} !b")).expect("parses");
+        let clear = tree(&format!("(-a) {first} (!b)")).expect("parses");
+        assert!(unary[0].same_tree(&clear[0]), "-a {first} !b");
+    }
 }

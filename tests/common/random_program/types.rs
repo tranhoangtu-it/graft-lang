@@ -56,6 +56,17 @@ fn fill(a: &mut [i64], v: i64) {
     }
 }
 
+fn either<T>(a: T, b: T, first: bool) -> T {
+    if first {
+        return a;
+    }
+    return b;
+}
+
+fn doubled<T>(x: &T) -> vec<T> {
+    return [clone(x), clone(x)];
+}
+
 ";
 
 impl Types {

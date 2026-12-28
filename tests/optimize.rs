@@ -251,7 +251,7 @@ fn functions_main_never_reaches_are_dropped() {
 
 #[test]
 fn a_tail_call_runs_in_constant_stack() {
-    // Five million frames would not fit in the 16 MiB stack.
+    // Five million frames would not fit in the 64 MiB stack.
     let src = "fn count(n: i64, acc: i64) -> i64 {\n\
         if n == 0 {\n        return acc;\n    }\n\
         return count(n - 1, acc + 1);\n}\n\n\

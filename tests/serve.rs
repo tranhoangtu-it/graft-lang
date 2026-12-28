@@ -365,6 +365,69 @@ fn random_edit(
     edit.map(|o| retarget(o, &f, &by))
 }
 
+/// What `b.gft` holds besides two small functions: items that others depend on, each in several
+/// forms that all fit together. A change of one of them has to reach the code of the others.
+const FORMS: &[(&str, &[&str])] = &[
+    ("b::STEP", &["const STEP: i64 = 1;\n", "const STEP: i64 = -7;\n"]),
+    (
+        "b::Pair",
+        &[
+            "struct Pair {\n    left: i64,\n    right: i64,\n}\n",
+            "struct Pair {\n    right: i64,\n    left: i64,\n}\n",
+        ],
+    ),
+    (
+        "b::Wide",
+        &[
+            "struct Wide {\n    name: string,\n    left: i64,\n}\n",
+            "struct Wide {\n    left: i64,\n    name: string,\n}\n",
+        ],
+    ),
+    (
+        "b::pair",
+        &[
+            "fn pair(n: i64) -> Pair {\n    return Pair { left: n, right: STEP };\n}\n",
+            "fn pair(n: i64) -> Wide {\n    return Wide { left: n, name: to_string(n) };\n}\n",
+        ],
+    ),
+    (
+        "b::twice",
+        &[
+            "fn twice<T>(x: T) -> vec<T> {\n    return [clone(x), x];\n}\n",
+            "fn twice<T>(x: T) -> vec<T> {\n    return [clone(x), clone(x), x];\n}\n",
+            "fn twice<T>(x: &T) -> vec<T> {\n    return [clone(x), clone(x)];\n}\n",
+        ],
+    ),
+    (
+        "b::scaled",
+        &[
+            "fn scaled(x: i64) -> i64 {\n    return x * 2;\n}\n",
+            "fn scaled(x: f64) -> i64 {\n    return to_i64(x * 2.0);\n}\n",
+            "fn scaled(x: &i64) -> i64 {\n    return x + 5;\n}\n",
+        ],
+    ),
+    (
+        "b::less",
+        &[
+            "fn less(a: &i64, b: &i64) -> bool {\n    return a < b;\n}\n",
+            "fn less(a: &i64, b: &i64) -> bool {\n    return a > b;\n}\n",
+        ],
+    ),
+    (
+        "b::around",
+        &[
+            "fn around<T>(x: T) -> i64 {\n    return scaled(3) + len(twice(x));\n}\n",
+            "fn around<T>(x: T) -> i64 {\n    return len(twice(x)) + scaled(4);\n}\n",
+        ],
+    ),
+    (
+        "b::all",
+        &[
+            "fn all(n: i64) -> i64 {\n    let p = pair(n);\n    let mut list = twice(p.left + STEP);\n    sort_by(&mut list, less);\n    return list[0] + scaled(3) + around(\"a\");\n}\n",
+        ],
+    ),
+];
+
 /// Edits that keep a well-typed program well-typed, so the project stays
 /// clean long enough to build between them.
 fn valid_edit(
@@ -373,7 +436,23 @@ fn valid_edit(
     avoid: &mut Vec<String>,
     fresh: &mut usize,
 ) -> Option<PatchOp> {
-    let cands = candidates(rng, s, avoid);
+    if rng.pct(30) {
+        let (name, forms) = pick(rng, FORMS);
+        let by = name.to_string();
+        if !avoid.contains(&by) {
+            avoid.push(by);
+            let hash = &s.tree(name)?[0].hash;
+            return Some(op(
+                "replace",
+                name,
+                Some(hash),
+                None,
+                Some(pick(rng, forms)),
+            ));
+        }
+    }
+    let mut cands = candidates(rng, s, avoid);
+    cands.retain(|c| !FORMS.iter().any(|(name, _)| *name == c.1));
     let own: Vec<&(String, String)> = cands.iter().filter(|c| c.1.starts_with('g')).collect();
     if rng.below(10) < 3 || cands.is_empty() {
         *fresh += 1;
@@ -458,9 +537,15 @@ fn assert_outline_matches(s: &mut Session, files: &[(String, String)], errors: u
 }
 
 fn start(seed: u64) -> Session {
-    let a = program(seed);
-    let b = "fn helper(x: i64) -> i64 {\n    return x + 1;\n}\n\nfn flag(x: i64) -> bool {\n    return x > 3;\n}\n\n// the end\n";
-    Session::from_sources(&[("main.gft", &a), ("b.gft", b)]).expect("generated program parses")
+    let a = program(seed).replacen(
+        "fn main() uses io {\n",
+        "fn main() uses io {\n    print(b::all(3));\n",
+        1,
+    );
+    let forms: Vec<&str> = FORMS.iter().map(|(_, forms)| forms[0]).collect();
+    let small = "fn helper(x: i64) -> i64 {\n    return x + 1;\n}\n\nfn flag(x: i64) -> bool {\n    return x > 3;\n}\n\n// the end\n";
+    let b = forms.join("\n") + "\n" + small;
+    Session::from_sources(&[("main.gft", &a), ("b.gft", &b)]).expect("generated program parses")
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -578,7 +663,7 @@ fn edit_at_random(seed: u64, out: &std::path::Path) -> Tally {
             }
             continue;
         }
-        if step % 6 == 0 {
+        if step % 3 == 0 {
             let project = reload(&files);
             if check_main(&project).is_none() {
                 let expected = built_from_scratch(&project, &signatures(&project.items));
@@ -598,11 +683,9 @@ fn edit_at_random(seed: u64, out: &std::path::Path) -> Tally {
 #[test]
 fn incremental_results_equal_checking_the_saved_files_from_scratch() {
     use std::sync::atomic::{AtomicU64, Ordering};
-    let cases: u64 = std::env::var("GRAFT_SERVE_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(150);
-    let next = AtomicU64::new(0);
+    let cases = common::setting("GRAFT_SERVE_CASES", 150);
+    let first = common::first_seed();
+    let next = AtomicU64::new(first);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
     let dir = temp_dir("props");
     let work = |worker: usize| {
@@ -610,7 +693,7 @@ fn incremental_results_equal_checking_the_saved_files_from_scratch() {
         let mut sum = Tally::default();
         loop {
             let seed = next.fetch_add(1, Ordering::Relaxed);
-            if seed >= cases {
+            if seed >= first + cases {
                 return sum;
             }
             let t = edit_at_random(seed, &out);
@@ -1005,12 +1088,17 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
         fn main() uses io {\n    let p = mk(1, 2);\n    print(first(p));\n    print(p.y);\n}\n";
     let mut s = Session::from_sources(&[("main.gft", source)]).expect("parses");
     assert!(s.diagnostics().is_empty());
-    let out = temp_dir("struct-layout").join("p.exe");
+    // A program that has just run may be in use by a scanner, so each has its own file.
+    let dir = temp_dir("struct-layout");
+    let out = dir.join("before.exe");
 
     s.build(&out).map_err(|_| "build refused").expect("builds");
     assert_eq!(run_exe(&out), "1\n2\n");
     assert_eq!(std::fs::read(&out).expect("exe"), exe_from_scratch(&s));
-    let again = s.build(&out).map_err(|_| "build refused").expect("builds");
+    let again = s
+        .build(&dir.join("again.exe"))
+        .map_err(|_| "build refused")
+        .expect("builds");
     assert_eq!(again.regenerated, 0, "nothing changed, nothing is compiled");
 
     // Reorder the fields: `first` keeps its text but now reads `p.x` from a
@@ -1034,6 +1122,7 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
     ];
     s.patch(&ops).expect("patch applies");
     assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let out = dir.join("after.exe");
     let rebuilt = s.build(&out).map_err(|_| "build refused").expect("builds");
     assert_eq!(rebuilt.regenerated, 3, "every function sees the new layout");
     assert_eq!(run_exe(&out), "1\n2\n");

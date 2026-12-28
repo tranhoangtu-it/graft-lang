@@ -8,11 +8,13 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{interp, on_big_stack, project_from, random_program, run_tier, Ran};
+use common::{
+    first_seed, interp, on_big_stack, project_from, random_program, run_tier, setting, Ran,
+};
 
 /// What the programs must keep on doing, by a piece of source that shows it, and how
 /// many in a hundred at least.
-const FEATURES: [(&str, usize); 21] = [
+const FEATURES: [(&str, usize); 30] = [
     ("(match ", 40),
     ("match ", 70),
     ("if let ", 5),
@@ -34,6 +36,15 @@ const FEATURES: [(&str, usize); 21] = [
     ("+= ", 60),
     ("fn r", 25),
     ("return h", 1),
+    ("= &mut ", 15),
+    ("= &v", 3),
+    ("..=", 10),
+    ("while let ", 1),
+    (")? ", 1),
+    ("either(", 40),
+    ("doubled(", 3),
+    ("K1", 15),
+    (": [i64;", 10),
 ];
 
 /// Most failures that are written out.
@@ -143,11 +154,6 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     Err(format!("seed {seed}: {why}\n    {}", file.display()))
 }
 
-fn number_from(variable: &str, otherwise: u64) -> u64 {
-    let given = std::env::var(variable).ok();
-    given.and_then(|v| v.parse().ok()).unwrap_or(otherwise)
-}
-
 #[test]
 fn compiled_code_matches_the_reference_interpreter() {
     // One program out of a file, for looking into a failure.
@@ -157,8 +163,8 @@ fn compiled_code_matches_the_reference_interpreter() {
         assert_eq!(said, Ok(()));
         return;
     }
-    let cases = number_from("GRAFT_FUZZ_CASES", 400);
-    let first = number_from("GRAFT_FUZZ_FIRST_SEED", 0);
+    let cases = setting("GRAFT_FUZZ_CASES", 400);
+    let first = first_seed();
     let next = std::sync::Arc::new(AtomicU64::new(0));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
     let workers: Vec<_> = (0..threads)

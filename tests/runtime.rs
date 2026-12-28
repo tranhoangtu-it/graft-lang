@@ -212,3 +212,95 @@ fn freed_memory_is_used_for_blocks_of_any_size() {
     let ran = linux::run_all_full(&[image], None).remove(0);
     assert_eq!(ran.out, "true true\n", "{}", ran.err);
 }
+
+#[test]
+fn the_clocks_say_something_sensible() {
+    let src = "fn main() uses io {\n\
+        let start = clock_ns(); let mut last = start; let mut fine = 0;\n\
+        while fine < 100 && last - start < 5000000000 {\n\
+        let now = clock_ns(); assert(now >= last, \"it went back\");\n\
+        if now % 1000000 != 0 { fine += 1; } last = now; }\n\
+        print(fine); print(now_ms()); }";
+    for ran in run_everywhere("clocks", src, "") {
+        let lines: Vec<&str> = ran.out.lines().collect();
+        assert_eq!((lines[0], ran.code), ("100", 0), "{ran:?}");
+        let said: i128 = lines[1].parse().expect("a number");
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let here = since.expect("after 1970").as_millis() as i128;
+        // The clock of another system on this machine can be a little off.
+        assert!((said - here).abs() < 24 * 3_600_000, "{said} and {here}");
+    }
+}
+
+#[test]
+fn a_line_of_the_input_can_be_long() {
+    let src = "fn main() uses io {\n\
+        for line in [read_line().unwrap(), read_line().unwrap()] {\n\
+        print(\"{} {}\", len(line), line.slice(len(line) - 3, len(line))); }\n\
+        print(read_line()); }";
+    let input = format!("{}end\nshort\n", "x".repeat(300_000));
+    for ran in run_everywhere("long-line", src, &input) {
+        assert_eq!(ran.out, "300003 end\n5 ort\nnone\n");
+    }
+}
+
+#[test]
+fn a_variable_of_the_environment_is_found_by_its_whole_name() {
+    let src =
+        "fn main() uses io { print(env(\"GRAFT_TEST_PART\")); print(env(\"GRAFT_TEST_PARTY\")); }";
+    let (dir, exe) = built("environment", src);
+    let done = Command::new(&exe)
+        .env("GRAFT_TEST_PARTY", "a=b")
+        .output()
+        .expect("runs");
+    assert_eq!(text(&done.stdout), "none\nsome(\"a=b\")\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// With a limit on the size of files, the system takes the first part of what is written and
+/// refuses the rest.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_the_system_takes_only_in_part_is_not_forgotten() {
+    let src = "fn main() uses io {\n\
+        let text = repeat(\"x\", 5000);\n\
+        match write_file(\"file\", text) { ok(_) => eprint(\"ok\"), err(e) => eprint(e) }\n\
+        print(text); }";
+    let (dir, exe) = built("in-part", src);
+    let done = Command::new("bash")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; \"$0\" > output"])
+        .arg(&exe)
+        .current_dir(&dir)
+        .output()
+        .expect("runs");
+    let said = text(&done.stderr);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(done.status.code(), Some(1), "{said}");
+    assert_ne!(lines[0], "ok");
+    assert!(
+        lines[1].starts_with("error: cannot write the output"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// More memory than this in all, but never more at once than the program may have.
+#[cfg(target_os = "linux")]
+#[test]
+fn large_blocks_go_back_to_the_system() {
+    let src = "fn main() uses io {\n\
+        let mut sum = 0;\n\
+        for i in 0..30 { sum += len(repeat(\"x\", 70000000 + i * 1000000)); }\n\
+        print(sum); }";
+    let (dir, exe) = built("large-blocks", src);
+    let done = Command::new("bash")
+        .args(["-c", "ulimit -v 700000; exec \"$0\""])
+        .arg(&exe)
+        .output()
+        .expect("runs");
+    assert_eq!(
+        (text(&done.stdout).as_str(), text(&done.stderr).as_str()),
+        ("2535000000\n", "")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
