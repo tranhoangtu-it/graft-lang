@@ -9,7 +9,8 @@ use std::time::Instant;
 use graft::diag::{report_human, report_json, Diagnostic};
 use graft::hash::to_hex;
 use graft::json::escape;
-use graft::{ast, bench_gen, check, link, lower, optimize, parser, patch, printer, project, serve};
+use graft::testing::{self, TestError};
+use graft::{ast, bench_gen, build, check, link, optimize, parser, patch, printer, project, serve};
 
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
@@ -20,6 +21,9 @@ usage:
                                                   check, compile and link an x86-64 executable;
                                                   --release folds constants, inlines small
                                                   functions and drops what main never calls
+  graft run <file|dir> [args..]                   build and run at once
+  graft test <file|dir> [name] [--human]          run every `test_..` function, or those whose
+                                                  name contains `name`
   graft fmt <file> [--write|--check]              canonical text (stdout by default)
   graft tree <file>                               node paths, kinds, values and hashes
   graft patch <file> <patch.json|-> [--dry-run]   apply a structured patch (replace|insert|delete)
@@ -27,6 +31,9 @@ usage:
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
 ";
+
+/// The function a program starts with.
+const MAIN: &str = "main";
 
 struct Args {
     positional: Vec<String>,
@@ -83,6 +90,8 @@ fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("check") => cmd_check(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
+        Some("run") => cmd_run(&args[1..]),
+        Some("test") => cmd_test(&args[1..]),
         Some("fmt") => cmd_fmt(&args[1..]),
         Some("tree") => cmd_tree(&args[1..]),
         Some("patch") => cmd_patch(&args[1..]),
@@ -206,18 +215,17 @@ fn cmd_build(args: &[String]) -> i32 {
     let sigs = check::signatures(&proj.items);
     let optimized;
     let items = if a.has("--release") {
-        optimized = optimize::program(&proj.items);
+        optimized = optimize::program(&proj.items, MAIN);
         &optimized
     } else {
         &proj.items
     };
-    let codes = match lower::compile_items(items, &sigs) {
-        Ok(codes) => codes,
+    let code = match build::compile(os, items, &sigs, MAIN) {
+        Ok(code) => code,
         Err(e) => return fail(&format!("codegen failed: {e}")),
     };
     let t_gen = t0.elapsed();
-    let program = link::Program::new(project::file_names(&proj.files), &codes);
-    let exe = match link::link(os, &program) {
+    let exe = match code.link(project::file_names(&proj.files)) {
         Ok(x) => x,
         Err(e) => return fail(&format!("link failed: {e}")),
     };
@@ -241,6 +249,88 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     release_at_exit(proj);
     0
+}
+
+/// Checks a project that is to be run, and hands on its errors.
+fn load_to_run(path: &str) -> Result<project::Project, i32> {
+    match load_and_check(path) {
+        Err(e) => Err(fail(&e)),
+        Ok((proj, diags)) if diags.is_empty() => Ok(proj),
+        Ok((_, diags)) => {
+            eprintln!("{}", report_human(&diags));
+            Err(1)
+        }
+    }
+}
+
+/// `graft run`: everything after the path belongs to the program, and its exit code
+/// is the one of the command.
+fn cmd_run(args: &[String]) -> i32 {
+    let Some((path, rest)) = args.split_first() else {
+        eprintln!("usage: graft run <file|dir> [args..]");
+        return 2;
+    };
+    let proj = match load_to_run(path) {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    if let Some(d) = check::check_main(&proj) {
+        eprintln!("{}", d.to_human());
+        return 1;
+    }
+    let os = link::Os::host();
+    let sigs = check::signatures(&proj.items);
+    let image = build::compile(os, &proj.items, &sigs, MAIN)
+        .and_then(|c| c.link(project::file_names(&proj.files)));
+    let exe = testing::scratch_file("run");
+    let written = image.and_then(|i| {
+        link::write_executable(&exe, &i, os)
+            .map_err(|e| format!("cannot write `{}`: {e}", exe.display()))
+    });
+    if let Err(e) = written {
+        return fail(&e);
+    }
+    let status = std::process::Command::new(&exe).args(rest).status();
+    // Best effort: it is in the folder for temporary files.
+    let _ = fs::remove_file(&exe);
+    release_at_exit(proj);
+    match status {
+        Ok(s) => s.code().unwrap_or(2),
+        Err(e) => fail(&format!("cannot run `{}`: {e}", exe.display())),
+    }
+}
+
+fn cmd_test(args: &[String]) -> i32 {
+    let a = Args::parse(args);
+    let path = match first_path(&a, "graft test <file|dir> [name] [--human]") {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let human = a.has("--human");
+    let (proj, diags) = match load_and_check(path) {
+        Ok(x) => x,
+        Err(e) => return fail(&e),
+    };
+    if !diags.is_empty() {
+        print_diags(&diags, human);
+        return 1;
+    }
+    let filter = a.positional.get(1).map_or("", String::as_str);
+    match testing::run(proj, filter) {
+        Ok(outcomes) if human => {
+            println!("{}", testing::report_human(&outcomes));
+            i32::from(outcomes.iter().any(|o| o.error.is_some()))
+        }
+        Ok(outcomes) => {
+            println!("{{{}}}", testing::report_json(&outcomes));
+            i32::from(outcomes.iter().any(|o| o.error.is_some()))
+        }
+        Err(TestError::Diagnostics(diags)) => {
+            print_diags(&diags, human);
+            1
+        }
+        Err(TestError::Failed(e)) => fail(&e),
+    }
 }
 
 fn read_source(path: &str) -> Result<String, String> {

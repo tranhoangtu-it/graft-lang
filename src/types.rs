@@ -1,7 +1,7 @@
 //! The types of Graft values and their canonical spelling.
 //!
 //! A type node in the tree stores its spelling as the node value, so equal types
-//! are equal strings and `Ty::parse(ty.name())` is the identity.
+//! are equal strings, and the type itself as its note.
 
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Type names the language defines, which a declaration may not reuse.
-pub const BUILTIN_TYPES: &[&str] = &["i64", "bool", "text", "unit", "vec", "string"];
+pub const BUILTIN_TYPES: &[&str] = &[
+    "i64", "f64", "bool", "unit", "vec", "string", "map", "option", "result",
+];
 
 /// The one shared copy of `value`, so `Ty` can stay `Copy`. The sets only grow
 /// by distinct names and types, which are few and small.
@@ -36,48 +38,45 @@ pub fn intern(name: &str) -> &'static str {
     shared(&NAMES, name, |n| Box::leak(n.to_string().into_boxed_str()))
 }
 
-fn is_name(s: &str) -> bool {
-    let mut chars = s.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ty {
     I64,
+    F64,
     Bool,
     Unit,
-    /// Immutable string; a pointer to `{len, bytes}` in read-only data.
-    Text,
+    /// Growable bytes with one owner at a time. The value is the address of an object
+    /// `{len, bytes}`, on the heap or, for a literal, in read-only data.
+    String,
     /// `[T; N]`: lives in the frame of the function that declares it.
     Arr(&'static Ty, u32),
     /// `&[T]` / `&mut [T]` (the flag is mutability): a borrow of the elements of
     /// an array or a vec that lives in a caller's frame. Only parameters have
     /// this type.
     Slice(&'static Ty, bool),
-    /// A declared type, by name. Whether the name exists is for the checker to say.
-    Named(&'static str, &'static [Ty]),
-    /// A growable array on the heap, owned by one variable at a time. The value
-    /// is the address of an object `{len, elems}`, so a borrow of its elements is
-    /// the very same value.
+    /// A growable array on the heap, with one owner at a time. The value is the
+    /// address of an object `{len, elems}`, so a borrow of its elements is the
+    /// very same value.
     Vec(&'static Ty),
-    /// `string`: owned, growable bytes on the heap, with one owner at a time.
-    /// The value is the address of an object `{len, bytes}`, the layout of `text`.
-    String,
+    /// A declared struct or enum, by name, with its type arguments. Whether the
+    /// name exists is for the checker to say.
+    Named(&'static str, &'static [Ty]),
     /// `&T` / `&mut T`: a borrow of one value.
     Ref(&'static Ty, bool),
-    /// What the builtin `len` accepts: an array, a slice, a vec, a string or
-    /// text. Never the type of a value.
-    Seq,
-    /// What `print_text` and `byte_at` accept: text, a string or a borrow of
-    /// one. Never the type of a value.
-    Reader,
+    /// `fn(A, B) -> C`: a function without effects.
+    Fn(&'static [Ty], &'static Ty),
+    /// A type parameter of the function or type being checked.
+    Param(&'static str),
+    /// A type the checker has not worked out yet. No finished tree contains one.
+    Infer(u32),
 }
 
 /// `&string`, the read-only borrow of a string.
 pub const STR_REF: Ty = Ty::Ref(&Ty::String, false);
+
+fn list(types: &[Ty]) -> String {
+    let names: Vec<String> = types.iter().map(|t| t.name()).collect();
+    names.join(", ")
+}
 
 impl Ty {
     /// The shared copy of this type, to build other types from.
@@ -85,9 +84,9 @@ impl Ty {
         static TYPES: OnceLock<Mutex<HashSet<&'static Ty>>> = OnceLock::new();
         match self {
             Ty::I64 => &Ty::I64,
+            Ty::F64 => &Ty::F64,
             Ty::Bool => &Ty::Bool,
             Ty::Unit => &Ty::Unit,
-            Ty::Text => &Ty::Text,
             Ty::String => &Ty::String,
             _ => shared(&TYPES, &self, |t| Box::leak(Box::new(*t))),
         }
@@ -107,64 +106,106 @@ impl Ty {
         Ty::Named(intern(name), &[])
     }
 
+    /// The declared type called `name` with the given type arguments.
+    pub fn with_args(name: &str, args: &[Ty]) -> Ty {
+        Ty::Named(intern(name), Ty::leak_all(args))
+    }
+
     pub fn name(self) -> String {
         match self {
             Ty::I64 => "i64".to_string(),
+            Ty::F64 => "f64".to_string(),
             Ty::Bool => "bool".to_string(),
             Ty::Unit => "unit".to_string(),
-            Ty::Text => "text".to_string(),
+            Ty::String => "string".to_string(),
             Ty::Arr(e, n) => format!("[{}; {n}]", e.name()),
             Ty::Slice(e, true) => format!("&mut [{}]", e.name()),
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Named(name, []) => name.to_string(),
-            Ty::Named(name, args) => {
-                let args: Vec<String> = args.iter().map(|a| a.name()).collect();
-                format!("{name}<{}>", args.join(", "))
-            }
-            Ty::Vec(_) => "vec".to_string(),
-            Ty::String => "string".to_string(),
+            Ty::Named(name, args) => format!("{name}<{}>", list(args)),
+            Ty::Vec(e) => format!("vec<{}>", e.name()),
             Ty::Ref(t, true) => format!("&mut {}", t.name()),
             Ty::Ref(t, false) => format!("&{}", t.name()),
-            Ty::Seq => "an array, slice, vec, string or text".to_string(),
-            Ty::Reader => "text or a string".to_string(),
+            Ty::Fn(params, &Ty::Unit) => format!("fn({})", list(params)),
+            Ty::Fn(params, ret) => format!("fn({}) -> {}", list(params), ret.name()),
+            Ty::Param(name) => name.to_string(),
+            Ty::Infer(_) => "_".to_string(),
         }
     }
 
+    /// The type with this spelling.
     pub fn parse(s: &str) -> Option<Ty> {
-        match s {
-            "i64" => return Some(Ty::I64),
-            "bool" => return Some(Ty::Bool),
-            "unit" => return Some(Ty::Unit),
-            "text" => return Some(Ty::Text),
-            "vec" => return Some(Ty::Vec(&Ty::I64)),
-            "string" => return Some(Ty::String),
-            "&string" => return Some(STR_REF),
-            _ => {}
-        }
-        let element = |s: &str| Ty::parse(s).filter(|t| t.is_scalar()).map(Ty::leak);
-        if let Some(inner) = s.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-            let (elem, len) = inner.split_once("; ")?;
-            return Some(Ty::Arr(element(elem)?, len.parse().ok()?));
-        }
-        if let Some(inner) = s.strip_prefix("&mut [").and_then(|r| r.strip_suffix(']')) {
-            return Some(Ty::Slice(element(inner)?, true));
-        }
-        if let Some(inner) = s.strip_prefix("&[") {
-            let inner = inner.strip_suffix(']')?;
-            return Some(Ty::Slice(element(inner)?, false));
-        }
-        is_name(s).then(|| Ty::named(s))
+        crate::parser::parse_snippet(crate::ast::Category::Type, s)
+            .ok()?
+            .ty
+            .get()
     }
 
-    /// Plain values that can be compared, added up and passed around freely.
+    /// The same type with every part that `change` answers for replaced. It is
+    /// asked about each part before the parts inside it.
+    pub fn map(self, change: &mut dyn FnMut(Ty) -> Option<Ty>) -> Ty {
+        if let Some(t) = change(self) {
+            return t;
+        }
+        let one = |t: &'static Ty, change: &mut dyn FnMut(Ty) -> Option<Ty>| t.map(change).leak();
+        let all = |ts: &'static [Ty], change: &mut dyn FnMut(Ty) -> Option<Ty>| {
+            let new: Vec<Ty> = ts.iter().map(|t| t.map(change)).collect();
+            Ty::leak_all(&new)
+        };
+        match self {
+            Ty::Arr(e, n) => Ty::Arr(one(e, change), n),
+            Ty::Slice(e, m) => Ty::Slice(one(e, change), m),
+            Ty::Vec(e) => Ty::Vec(one(e, change)),
+            Ty::Named(name, args) if !args.is_empty() => Ty::Named(name, all(args, change)),
+            Ty::Ref(t, m) => Ty::Ref(one(t, change), m),
+            Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),
+            _ => self,
+        }
+    }
+
+    /// The type with the type parameters `names` replaced by `args`.
+    pub fn subst(self, names: &[&'static str], args: &[Ty]) -> Ty {
+        if names.is_empty() {
+            return self;
+        }
+        self.map(&mut |t| match t {
+            Ty::Param(p) => names
+                .iter()
+                .position(|n| *n == p)
+                .and_then(|i| args.get(i))
+                .copied(),
+            _ => None,
+        })
+    }
+
+    /// Whether `found` holds for this type or any part of it.
+    pub fn any(self, found: &mut dyn FnMut(Ty) -> bool) -> bool {
+        found(self)
+            || match self {
+                Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Vec(t) | Ty::Ref(t, _) => t.any(found),
+                Ty::Named(_, args) => args.iter().any(|t| t.any(found)),
+                Ty::Fn(params, ret) => params.iter().any(|t| t.any(found)) || ret.any(found),
+                _ => false,
+            }
+    }
+
+    /// Whether it is made of more than `limit` types.
+    pub fn is_larger_than(self, limit: usize) -> bool {
+        let mut parts = 0;
+        self.any(&mut |_| {
+            parts += 1;
+            parts > limit
+        })
+    }
+
+    /// Whether part of the type is still to be worked out.
+    pub fn is_open(self) -> bool {
+        self.any(&mut |t| matches!(t, Ty::Infer(_)))
+    }
+
+    /// Plain values of one word that have no address of their own.
     pub fn is_scalar(self) -> bool {
-        matches!(self, Ty::I64 | Ty::Bool)
-    }
-
-    /// Values that have exactly one owner, which frees them: moving the variable
-    /// that holds one is how it is passed on.
-    pub fn is_owned(self) -> bool {
-        matches!(self, Ty::Vec(_) | Ty::String)
+        matches!(self, Ty::I64 | Ty::F64 | Ty::Bool)
     }
 
     /// Element type of an array, slice or vec.
@@ -172,6 +213,15 @@ impl Ty {
         match self {
             Ty::Arr(e, _) | Ty::Slice(e, _) | Ty::Vec(e) => Some(*e),
             _ => None,
+        }
+    }
+
+    /// The type a variable declared with this type stands for: a borrow stands
+    /// for what it borrows.
+    pub fn target(self) -> Ty {
+        match self {
+            Ty::Ref(t, _) => *t,
+            t => t,
         }
     }
 }
@@ -237,37 +287,45 @@ mod tests {
 
     #[test]
     fn names_parse_back_to_the_same_type() {
+        let pt = Ty::named("Pt");
         let all = [
             Ty::I64,
+            Ty::F64,
             Ty::Bool,
             Ty::Unit,
-            Ty::Text,
-            Ty::Vec(&Ty::I64),
+            Ty::Unit,
             Ty::String,
+            Ty::Vec(&Ty::I64),
+            Ty::Vec(Ty::Vec(&Ty::String).leak()),
             STR_REF,
+            Ty::Ref(pt.leak(), true),
             Ty::Arr(&Ty::I64, 1),
-            Ty::Arr(&Ty::Bool, 4096),
-            Ty::Slice(&Ty::I64, false),
+            Ty::Arr(pt.leak(), 4096),
+            Ty::Slice(&Ty::Bool, false),
             Ty::Slice(&Ty::Bool, true),
-            Ty::named("Pt"),
+            pt,
+            Ty::with_args("map", &[Ty::String, Ty::Vec(pt.leak())]),
+            Ty::named("json::Value"),
+            Ty::Fn(&[], &Ty::Unit),
+            Ty::Fn(Ty::leak_all(&[Ty::I64, STR_REF]), &Ty::Bool),
         ];
         for t in all {
             assert_eq!(Ty::parse(&t.name()), Some(t), "{}", t.name());
         }
         assert_eq!(intern("Pt").as_ptr(), intern("Pt").as_ptr());
         for bad in [
-            "",
-            "a.b",
-            "1x",
-            "[Pt; 2]",
-            "[i64]",
-            "[i64; x]",
-            "[text; 2]",
-            "&text",
-            "&mut [text]",
+            "", "a.b", "1x", "[i64]", "[i64; x]", "vec<", "vec<i64", "&", "fn",
         ] {
             assert_eq!(Ty::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn substitution_reaches_every_part() {
+        let pair = Ty::with_args("Pair", &[Ty::Param("A"), Ty::Vec(Ty::Param("B").leak())]);
+        let done = pair.subst(&["A", "B"], &[Ty::I64, Ty::String]);
+        assert_eq!(done.name(), "Pair<i64, vec<string>>");
+        assert!(!done.is_open() && Ty::Vec(&Ty::Infer(3)).is_open());
     }
 
     #[test]

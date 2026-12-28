@@ -350,10 +350,10 @@ fn random_programs_match_the_interpreter_on_linux() {
     );
 }
 
-const FILL_AND_SUM: &str = "fn fill(n: i64) -> vec {\n\
-    let mut v = vec_new();\n\
+const FILL_AND_SUM: &str = "fn fill(n: i64) -> vec<i64> {\n\
+    let mut v: vec<i64> = [];\n\
     let mut i = 0;\n\
-    while i < n { v = vec_push(v, i); i = i + 1; }\n\
+    while i < n { push(&mut v, i); i = i + 1; }\n\
     return v;\n\
 }\n";
 

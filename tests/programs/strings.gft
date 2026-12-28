@@ -1,0 +1,84 @@
+// Strings: building, searching, taking apart, numbers in and out.
+fn run() uses io {
+    let mut s: string = "abc";
+    s.push('d');
+    s += "ef";
+    s = s + "-" + to_string(12) + s;
+    print(s);
+    print("{} {} {}", s.len(), s[0], s.contains("f-1"));
+    print(split("a,b,,c", ","));
+    print(split("", ","));
+    print(lines("one\r\ntwo\n\nthree\n"));
+    print(words("  the quick\tbrown \n fox "));
+    print("[{}]", trim("  \t padded \n"));
+    print(join(["x", "y", "z"], ", "));
+    print(replace("a-b-c", "-", "+++"));
+    print(to_upper("Hello") + to_lower("WORLD"));
+    print("{} {}", index_of("hello", "l"), index_of("hello", "z"));
+    print("{} {}", starts_with("graft", "gr"), ends_with("graft", "ft"));
+    print(chars("aé€😀"));
+    print(slice("hello world", 6, 11));
+    print(repeat("ab", 3));
+    print("{} {} {}", parse_i64("42"), parse_i64("-9223372036854775808"), parse_i64("9223372036854775808"));
+    print("{} {} {}", parse_i64(""), parse_i64("+7"), parse_i64("1x"));
+    print("{} {} {}", "abc" < "abd", "abc" < "ab", "b" >= "a");
+    print("a" == s);
+    let t = clone(s);
+    print(t == s);
+    print("tab\t quote\" back\\ done");
+    print(["tab\t quote\" back\\ line\n"]);
+    let mut u: string = "";
+    push_char(&mut u, 0x20AC);
+    push_char(&mut u, 0x1F600);
+    push_char(&mut u, 233);
+    print(u);
+    print("{:>6}|{:<6}|{:06}|{:x}|{:>4}|{:.3}|{:8.2}|", "ab", "cd", -42, 255, 7, 3.14159, 2.5);
+    print("{{}} {}", 1);
+    print("{:5}|{:5}|", 42, "é");
+    let popped = pop(&mut u);
+    print("{} {}", popped, len(u));
+    let mut c: string = "literal";
+    pop(&mut c);
+    print(c);
+    print(format("{}{}", 1, 2) + "3");
+    print_text("no newline");
+    print("");
+    print("{}", -9223372036854775807 - 1);
+}
+
+fn main() uses io {
+    run();
+    print(heap_live());
+}
+//> abcdef-12abcdef
+//> 15 97 true
+//> ["a", "b", "", "c"]
+//> [""]
+//> ["one", "two", "", "three"]
+//> ["the", "quick", "brown", "fox"]
+//> [padded]
+//> x, y, z
+//> a+++b+++c
+//> HELLOworld
+//> some(2) none
+//> true true
+//> ["a", "é", "€", "😀"]
+//> world
+//> ababab
+//> some(42) some(-9223372036854775808) none
+//> none some(7) none
+//> true false true
+//> false
+//> true
+//> tab	 quote" back\ done
+//> ["tab\t quote\" back\\ line\n"]
+//> €😀é
+//>     ab|cd    |-00042|ff|   7|3.142|    2.50|
+//> {} 1
+//>    42|é    |
+//> some(169) 8
+//> litera
+//> 123
+//> no newline
+//> -9223372036854775808
+//> 0

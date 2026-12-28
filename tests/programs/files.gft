@@ -1,0 +1,43 @@
+// Files and folders.
+fn work() -> result<unit, string> uses io {
+    let dir = "graft-files-test";
+    if !exists(dir) { create_dir(dir)?; }
+    let path = dir + "/a.txt";
+    write_file(path, "one\ntwo\n")?;
+    append_file(path, "thrée\n")?;
+    let text = read_file(path)?;
+    print("{} {}", len(text), lines(text));
+    let mut big: string = "";
+    for i in 0..100000 { big += "0123456789"; }
+    write_file(dir + "/big.txt", big)?;
+    print(read_file(dir + "/big.txt")? == big);
+    print("{} {} {}", is_dir(dir), is_dir(path), list_dir(dir)?);
+    remove_file(path)?;
+    remove_file(dir + "/big.txt")?;
+    print(exists(path));
+    match read_file(path) {
+        ok(_) => print("still there"),
+        err(why) => print(why),
+    }
+    read_file("nowhere/at all")?;
+    print("not reached");
+    ok()
+}
+
+fn main() -> result<unit, string> uses io {
+    match work() {
+        ok(_) => print("no error"),
+        err(why) => print(why),
+    }
+    print(heap_live());
+    err("the end")
+}
+//> 15 ["one", "two", "thrée"]
+//> true
+//> true false ["a.txt", "big.txt"]
+//> false
+//> cannot read `graft-files-test/a.txt`: no such file or folder
+//> cannot read `nowhere/at all`: no such file or folder
+//> 0
+//! error: the end
+//= 1

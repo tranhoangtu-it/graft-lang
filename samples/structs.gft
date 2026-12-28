@@ -1,4 +1,5 @@
-// Structs are plain values: copying one copies its fields.
+// Structs of numbers are plain values: copying one copies its fields. One that owns
+// a string has a single owner at a time.
 struct Pt {
     x: i64,
     y: i64,
@@ -7,7 +8,7 @@ struct Pt {
 struct Segment {
     a: Pt,
     b: Pt,
-    name: text,
+    name: string,
 }
 
 fn mk(x: i64, y: i64) -> Pt {
@@ -24,7 +25,7 @@ fn len2(p: Pt) -> i64 {
     return dx * dx + dy * dy;
 }
 
-fn longer(s: Segment) -> i64 {
+fn longer(s: &Segment) -> i64 {
     return len2(s.b) - len2(s.a);
 }
 
@@ -35,7 +36,7 @@ fn main() uses io {
     p.x = 100;
     print_text(s.name);
     print_text(": ");
-    print(longer(s));
+    print(longer(&s));
     print(s.a.x);
     print(p.x);
 }

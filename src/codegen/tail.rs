@@ -3,7 +3,7 @@
 
 use super::{Gen, Loc, Res};
 use crate::asm::Reg;
-use crate::ir::{Callee, Expr, Local, Stmt};
+use crate::ir::{Callee, Expr, Local};
 
 impl Gen<'_> {
     /// Emits `return self(args)` as a jump when `value` is such a call; false
@@ -16,8 +16,7 @@ impl Gen<'_> {
         let Expr::Call(Callee::Fn(symbol), args) = value else {
             return Ok(false);
         };
-        if self.inside_expr
-            || *symbol != self.func.symbol
+        if *symbol != self.func.symbol
             || args.len() != self.func.params.len()
             || args.iter().any(points_into_frame)
         {
@@ -56,7 +55,7 @@ impl Gen<'_> {
         if forward {
             return Some((0..k).collect());
         }
-        let calm = !args.iter().any(|a| a.has_call() || a.has_seq());
+        let calm = !args.iter().any(Expr::has_call);
         let backward = (0..k).all(|j| (0..j).all(|i| !reads(&args[i], params[j])));
         (backward && calm).then(|| (0..k).rev().collect())
     }
@@ -86,12 +85,6 @@ fn points_into_frame(e: &Expr) -> bool {
         Expr::Addr(..) => true,
         Expr::Elem { base, .. } => points_into_frame(base),
         Expr::Bin(_, l, r) => points_into_frame(l) || points_into_frame(r),
-        Expr::Seq(stmts, e) => {
-            points_into_frame(e)
-                || stmts
-                    .iter()
-                    .any(|s| matches!(s, Stmt::Set(_, v) if points_into_frame(v)))
-        }
         _ => false,
     }
 }

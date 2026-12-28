@@ -1,0 +1,672 @@
+//! Expressions: places, literals, operators, and what puts values together.
+
+use super::flow::can_leave;
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::ast::{int_value, Kind, Node};
+use crate::check::{self, evaluate, Value};
+use crate::defs::module_of;
+use crate::ir::{Bin, Cell, Expr, Stmt, Un};
+use crate::layout::Part;
+use crate::types::Ty;
+
+/// A list of at least this many constants is copied from read-only data.
+const MIN_COPIED: usize = 4;
+
+/// The place an expression names, or where the value it makes was put.
+#[derive(Clone, Debug)]
+pub(super) struct Spot {
+    pub(super) place: Place,
+    pub(super) ty: Ty,
+    /// The variable that owns the value and the word in it where the value starts.
+    /// None for what is borrowed, and for what lies in a heap cell.
+    pub(super) owner: Option<(usize, usize)>,
+}
+
+fn is_text(ty: Ty) -> bool {
+    ty == Ty::String
+}
+
+/// Whether the expression names a place instead of making a value.
+pub(super) fn is_place(n: &Node) -> bool {
+    matches!(n.kind, Kind::Var | Kind::Field | Kind::Index)
+}
+
+impl<'a> Lowerer<'a> {
+    // ---- places -----------------------------------------------------------
+
+    /// Where the value of an expression is. What is made on the spot and owns
+    /// something is kept until the statement ends.
+    pub(super) fn spot(&mut self, n: &'a Node) -> R<Spot> {
+        match n.kind {
+            Kind::Ref => return self.spot(&n.kids[0]),
+            Kind::Var => {
+                if let Some(spot) = self.variable(&n.val)? {
+                    return Ok(spot);
+                }
+            }
+            Kind::Field => {
+                let base = self.spot(&n.kids[0])?;
+                return self.fields(base, &n.val);
+            }
+            Kind::Index => return self.element(n),
+            _ => {}
+        }
+        let ty = self.ty(n)?;
+        let values = self.value_of(n, ty)?;
+        self.kept(values, ty)
+    }
+
+    /// A value made on the spot as a place.
+    pub(super) fn kept(&mut self, values: Vec<Expr>, ty: Ty) -> R<Spot> {
+        if !self.layouts.is_owned(ty) {
+            return Ok(Spot {
+                place: Place::Words(values),
+                ty,
+                owner: None,
+            });
+        }
+        let var = self.vars.len();
+        Ok(Spot {
+            place: self.keep(values, ty)?,
+            ty,
+            owner: Some((var, 0)),
+        })
+    }
+
+    /// The variable or the part of one that `path` names. None when it is no
+    /// variable.
+    pub(super) fn variable(&mut self, path: &str) -> R<Option<Spot>> {
+        let (root, fields) = path.split_once('.').unwrap_or((path, ""));
+        let Some(var) = self.find(root) else {
+            return Ok(None);
+        };
+        let v = &self.vars[var];
+        let spot = Spot {
+            place: v.place.clone(),
+            ty: v.ty,
+            owner: (!v.owners.is_empty()).then_some((var, 0)),
+        };
+        if fields.is_empty() {
+            return Ok(Some(spot));
+        }
+        self.fields(spot, fields).map(Some)
+    }
+
+    fn fields(&mut self, mut spot: Spot, path: &str) -> R<Spot> {
+        if let Place::Words(words) = &mut spot.place {
+            // Only some of the words are read from here on.
+            if words.len() > 1 {
+                self.hold_all(words);
+            }
+        }
+        for name in path.split('.') {
+            let at = match spot.ty {
+                Ty::Named(t, _) => self.types.type_def(t).and_then(|d| d.position(name)),
+                _ => None,
+            };
+            let Some(at) = at else {
+                return internal(format!("no field `{name}` in `{}`", spot.ty.name()));
+            };
+            let part = self.layouts.shape(spot.ty)?.members[at][0];
+            spot = Spot {
+                place: self.part(&spot.place, &part),
+                ty: part.ty,
+                owner: spot
+                    .owner
+                    .filter(|_| !part.in_cell)
+                    .map(|(var, first)| (var, first + part.at)),
+            };
+        }
+        Ok(spot)
+    }
+
+    /// `base[index]`
+    fn element(&mut self, n: &'a Node) -> R<Spot> {
+        let base = self.spot(&n.kids[0])?;
+        let line = self.line(n);
+        if let Ty::Named("map", [key, value]) = base.ty {
+            let mut words = vec![self.borrowed(base.place, base.ty)?];
+            let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
+            words.push(at);
+            words.extend(self.blame(n));
+            let found = self.library("__map_at", Ty::leak_all(&[*key, *value]), words);
+            return Ok(Spot {
+                place: Place::at(found),
+                ty: *value,
+                owner: None,
+            });
+        }
+        let mut list = [base.place.word(0)];
+        let index = Box::new(self.after(&mut list, |s| s.word(&n.kids[1]))?);
+        let [list] = list;
+        let base_word = Box::new(list);
+        if is_text(base.ty) {
+            return Ok(Spot {
+                place: Place::Words(vec![Expr::Byte {
+                    base: base_word,
+                    index,
+                    line,
+                }]),
+                ty: Ty::I64,
+                owner: None,
+            });
+        }
+        let Some(ty) = base.ty.element() else {
+            return internal(format!("`{}` has no elements", base.ty.name()));
+        };
+        Ok(Spot {
+            place: Place::at(Expr::Elem {
+                base: base_word,
+                index,
+                stride: self.layouts.stride(ty)? as u32,
+                line,
+            }),
+            ty,
+            owner: None,
+        })
+    }
+
+    /// Takes the value out of a place: a copy, or the value itself.
+    pub(super) fn take(&mut self, spot: Spot) -> R<Vec<Expr>> {
+        let Spot { place, ty, owner } = spot;
+        if !self.layouts.is_owned(ty) {
+            return self.read(place, ty);
+        }
+        let width = self.layouts.width(ty)?;
+        if let Some((var, at)) = owner {
+            let values = self.read(place, ty)?;
+            self.moved(var, at, width);
+            return Ok(values);
+        }
+        if let Place::Words(words) = &place {
+            // A variable that stands for a literal owns nothing.
+            if matches!(words[..], [Expr::Text(_)]) {
+                return Ok(words.clone());
+            }
+        }
+        // In a heap cell: what is left there owns nothing any more.
+        let place = self.steady_place(place);
+        let mut values = place.words(width);
+        self.hold_all(&mut values);
+        for word in self.layouts.owners(ty)? {
+            self.write(place.part(word, 1), vec![Expr::Const(0)])?;
+        }
+        Ok(values)
+    }
+
+    /// The word that stands for a value that is only looked at, see `borrowed`.
+    pub(super) fn lend(&mut self, n: &'a Node, ty: Ty) -> R<Expr> {
+        let spot = self.spot(n)?;
+        self.borrowed(spot.place, ty)
+    }
+
+    // ---- values -----------------------------------------------------------
+
+    /// The words of a value that is one word.
+    pub(super) fn word(&mut self, n: &'a Node) -> R<Expr> {
+        let mut values = self.value(n)?;
+        match values.pop() {
+            Some(v) if values.is_empty() => Ok(v),
+            _ if self.flow.stopped => Ok(Expr::Const(0)),
+            _ => internal(format!("`{}` is not one word", n.kind.name())),
+        }
+    }
+
+    /// The words of a value of type `ty`, whatever they are when evaluating it
+    /// never ends.
+    pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        let mut values = self.value(n)?;
+        let width = self.layouts.width(ty)?;
+        if self.flow.stopped {
+            values.resize(width, Expr::Const(0));
+        }
+        if values.len() != width {
+            return internal(format!(
+                "a {} of {} words as `{}`",
+                n.kind.name(),
+                values.len(),
+                ty.name()
+            ));
+        }
+        Ok(values)
+    }
+
+    fn value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let one = |e| Ok(vec![e]);
+        match n.kind {
+            Kind::Int => {
+                let v = int_value(&n.val).unwrap_or(0);
+                one(Expr::Const(if self.ty(n)? == Ty::F64 {
+                    (v as f64).to_bits() as i64
+                } else {
+                    v
+                }))
+            }
+            Kind::Float => {
+                let v: f64 = n.val.parse().unwrap_or(0.0);
+                one(Expr::Const(v.to_bits() as i64))
+            }
+            Kind::Char => one(Expr::Const(check::literal(n).unwrap_or(0))),
+            Kind::Bool => one(Expr::Const(i64::from(n.val == "true"))),
+            Kind::Str => one(Expr::Text(n.val.clone())),
+            Kind::Var => match self.variable(&n.val)? {
+                Some(spot) => self.take(spot),
+                None => self.name(n),
+            },
+            Kind::Field | Kind::Index => {
+                let spot = self.spot(n)?;
+                self.take(spot)
+            }
+            Kind::Unary => one(self.unary(n)?),
+            Kind::Binary => one(self.binary(n)?),
+            Kind::Call => self.call(n),
+            Kind::ArrayLit => one(self.list(n)?),
+            Kind::ArrayRepeat => one(self.repeated(n)?),
+            Kind::StructLit => self.struct_literal(n),
+            Kind::Try => self.propagate(n),
+            Kind::If | Kind::Match => self.chosen(n),
+            _ => internal(format!("a {} is no value", n.kind.name())),
+        }
+    }
+
+    /// Evaluates what nobody takes.
+    pub(super) fn discard(&mut self, values: Vec<Expr>) {
+        for v in values {
+            if !matches!(
+                v,
+                Expr::Const(_) | Expr::Get(_) | Expr::Addr(..) | Expr::Text(_)
+            ) {
+                self.out.push(Stmt::Do(v));
+            }
+        }
+    }
+
+    /// A name that is no variable: a constant, a variant without values or a
+    /// function.
+    fn name(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let Some((full, args)) = self.target(n) else {
+            return internal(format!("`{}` was not looked up", n.val));
+        };
+        if self.sigs.constant(full).is_some() {
+            return self.constant(full);
+        }
+        if self.types.variant(full).is_some() {
+            return self.variant(n, full, args);
+        }
+        let symbol = self.symbol_of(full, args);
+        Ok(vec![Expr::FnAddr(symbol)])
+    }
+
+    // ---- constants --------------------------------------------------------
+
+    pub(super) fn constant(&mut self, full: &str) -> R<Vec<Expr>> {
+        let Some(def) = self.sigs.constant(full) else {
+            return internal(format!("no constant `{full}`"));
+        };
+        let value = evaluate(self.sigs, module_of(full), &def.value, def.ty)
+            .map_err(|(_, why)| format!("internal error: constant `{full}`: {why}"))?;
+        let mut cells = Vec::new();
+        self.cells(&value, def.ty, &mut cells)?;
+        Ok(cells
+            .into_iter()
+            .map(|c| match c {
+                Cell::Word(v) => Expr::Const(v),
+                Cell::Text(t) => Expr::Text(t),
+                other => Expr::Data(Box::new(other)),
+            })
+            .collect())
+    }
+
+    /// Appends the words of a constant.
+    fn cells(&self, value: &Value, ty: Ty, to: &mut Vec<Cell>) -> R<()> {
+        match (value, ty) {
+            (Value::Int(v), _) => to.push(Cell::Word(*v)),
+            (Value::Float(v), _) => to.push(Cell::Word(v.to_bits() as i64)),
+            (Value::Bool(v), _) => to.push(Cell::Word(i64::from(*v))),
+            (Value::Text(t), _) => to.push(Cell::Text(t.clone())),
+            (Value::Group(all), Ty::Named(..)) => {
+                let shape = self.layouts.shape(ty)?;
+                let parts: Vec<Part> = shape.members.iter().map(|m| m[0]).collect();
+                self.part_cells(all, &parts, to)?;
+            }
+            (Value::Variant(at, all), _) => {
+                let shape = self.layouts.shape(ty)?;
+                let end = to.len() + shape.width;
+                to.push(Cell::Word(*at as i64));
+                self.part_cells(all, &shape.members[*at], to)?;
+                to.resize(end, Cell::Word(0));
+            }
+            (Value::Group(all), _) => {
+                let Some(elem) = ty.element() else {
+                    return internal(format!("a constant list as `{}`", ty.name()));
+                };
+                let stride = self.layouts.stride(elem)?;
+                let mut inside = Vec::with_capacity(all.len() * stride);
+                for (i, v) in all.iter().enumerate() {
+                    self.cells(v, elem, &mut inside)?;
+                    inside.resize((i + 1) * stride, Cell::Word(0));
+                }
+                to.push(Cell::List(all.len() as i64, inside));
+            }
+        }
+        Ok(())
+    }
+
+    fn part_cells(&self, values: &[Value], parts: &[Part], to: &mut Vec<Cell>) -> R<()> {
+        for (v, part) in values.iter().zip(parts) {
+            if part.in_cell {
+                let mut inside = Vec::new();
+                self.cells(v, part.ty, &mut inside)?;
+                to.push(Cell::Words(inside));
+            } else {
+                self.cells(v, part.ty, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- operators --------------------------------------------------------
+
+    fn unary(&mut self, n: &'a Node) -> R<Expr> {
+        let ty = self.ty(&n.kids[0])?;
+        let value = self.word(&n.kids[0])?;
+        Ok(match (n.val.as_str(), ty) {
+            ("-", Ty::F64) => match value {
+                Expr::Const(v) => Expr::Const((-f64::from_bits(v as u64)).to_bits() as i64),
+                v => Expr::Un(Un::FNeg, Box::new(v)),
+            },
+            ("-", _) => match value {
+                Expr::Const(v) => Expr::Const(v.wrapping_neg()),
+                v => Expr::Un(Un::Neg, Box::new(v)),
+            },
+            (_, Ty::Bool) => value.negated(),
+            _ => Expr::Un(Un::BitNot, Box::new(value)),
+        })
+    }
+
+    fn binary(&mut self, n: &'a Node) -> R<Expr> {
+        let op = n.val.as_str();
+        let [left, right] = n.kids.as_slice() else {
+            return internal("an operator without two sides");
+        };
+        if matches!(op, "&&" | "||") {
+            return self.logic(n);
+        }
+        let ty = self.ty(left)?;
+        if is_text(ty) && op == "+" {
+            return self.join(left, right);
+        }
+        let mut a = [self.lend(left, ty)?];
+        // An array beside a `vec` reads the same.
+        let b = self.after(&mut a, |s| s.lend(right, ty))?;
+        let [a] = a;
+        let line = self.line(n);
+        self.operation(op, ty, a, b, line)
+    }
+
+    /// `a op b` for two words that stand for values of type `ty`.
+    pub(super) fn operation(&mut self, op: &str, ty: Ty, a: Expr, b: Expr, line: u32) -> R<Expr> {
+        let float = ty == Ty::F64;
+        let bin = match op {
+            "==" | "!=" => {
+                let same = self.equal(ty, a, b)?;
+                return Ok(match (op, same) {
+                    ("==", same) => same,
+                    (_, Expr::Bin(Bin::Eq, a, b)) => Expr::Bin(Bin::Ne, a, b),
+                    (_, Expr::Bin(Bin::FEq, a, b)) => Expr::Bin(Bin::FNe, a, b),
+                    (_, same) => same.negated(),
+                });
+            }
+            "<" | "<=" | ">" | ">=" => {
+                let (whole, point) = match op {
+                    "<" => (Bin::Lt, Bin::FLt),
+                    "<=" => (Bin::Le, Bin::FLe),
+                    ">" => (Bin::Gt, Bin::FGt),
+                    _ => (Bin::Ge, Bin::FGe),
+                };
+                return Ok(match ty {
+                    Ty::F64 => Expr::bin(point, a, b),
+                    Ty::I64 | Ty::Bool => Expr::bin(whole, a, b),
+                    _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
+                });
+            }
+            "/" | "%" if !float => {
+                return Ok(Expr::Div {
+                    remainder: op == "%",
+                    lhs: Box::new(a),
+                    rhs: Box::new(b),
+                    line,
+                })
+            }
+            "+" if float => Bin::FAdd,
+            "-" if float => Bin::FSub,
+            "*" if float => Bin::FMul,
+            "/" => Bin::FDiv,
+            "+" => Bin::Add,
+            "-" => Bin::Sub,
+            "*" => Bin::Mul,
+            "&" => Bin::And,
+            "|" => Bin::Or,
+            "^" => Bin::Xor,
+            "<<" => Bin::Shl,
+            ">>" => Bin::Shr,
+            _ => return internal(format!("no operator `{op}`")),
+        };
+        Ok(Expr::bin(bin, a, b))
+    }
+
+    /// `left + right` for strings. A string made on the spot takes the other in.
+    fn join(&mut self, left: &'a Node, right: &'a Node) -> R<Expr> {
+        let grows = self.ty(left)? == Ty::String && !is_place(left) && left.kind != Kind::Str;
+        let mut words = Vec::new();
+        let mut guards = Vec::new();
+        if grows {
+            words = self.value_of(left, Ty::String)?;
+            if can_leave(right) {
+                self.guard(&mut words, Ty::String, &mut guards)?;
+            }
+        } else {
+            words.push(self.lend(left, Ty::String)?);
+        }
+        let more = self.after(&mut words, |s| s.lend(right, Ty::String))?;
+        words.push(more);
+        self.release(&guards)?;
+        Ok(self.runtime(if grows { "__add" } else { "__join" }, words))
+    }
+
+    // ---- values made of values --------------------------------------------
+
+    /// Makes sure that values which are still pending are freed when evaluating
+    /// the next ones leaves the function.
+    pub(super) fn guard(&mut self, values: &mut [Expr], ty: Ty, guards: &mut Vec<usize>) -> R<()> {
+        if !self.layouts.is_owned(ty) {
+            return Ok(());
+        }
+        for v in values.iter_mut() {
+            self.hold(v);
+        }
+        guards.push(self.vars.len());
+        self.keep(values.to_vec(), ty)?;
+        Ok(())
+    }
+
+    /// Whoever the guarded values were for has them now.
+    pub(super) fn release(&mut self, guards: &[usize]) -> R<()> {
+        for var in guards {
+            let width = self.layouts.width(self.vars[*var].ty)?;
+            self.moved(*var, 0, width);
+        }
+        Ok(())
+    }
+
+    fn struct_literal(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let Some((name, args)) = self.target(n) else {
+            return internal(format!("no struct `{}`", n.val));
+        };
+        let ty = Ty::with_args(name, args);
+        let shape = self.layouts.shape(ty)?;
+        let def = self.types.type_def(name);
+        let mut fields = Vec::with_capacity(n.kids.len());
+        for init in &n.kids {
+            let Some(at) = def.and_then(|d| d.position(&init.val)) else {
+                return internal(format!("no field `{}` in `{name}`", init.val));
+            };
+            fields.push((shape.members[at][0], &init.kids[0]));
+        }
+        self.compose(vec![Expr::Const(0); shape.width], &fields)
+    }
+
+    /// A value of an enum.
+    pub(super) fn variant(&mut self, n: &'a Node, full: &str, args: &'static [Ty]) -> R<Vec<Expr>> {
+        let Some((_, owner, at)) = self.types.variant(full) else {
+            return internal(format!("no variant `{full}`"));
+        };
+        let shape = self.layouts.shape(Ty::with_args(owner, args))?;
+        let mut words = vec![Expr::Const(0); shape.width];
+        words[0] = Expr::Const(at as i64);
+        let fields: Vec<(Part, &'a Node)> =
+            shape.members[at].iter().copied().zip(&n.kids).collect();
+        self.compose(words, &fields)
+    }
+
+    /// Puts the values of the parts, given in the order they are written, into
+    /// `words`.
+    fn compose(&mut self, mut words: Vec<Expr>, fields: &[(Part, &'a Node)]) -> R<Vec<Expr>> {
+        let mut values = Vec::new();
+        let mut starts = Vec::with_capacity(fields.len());
+        let mut guards = Vec::new();
+        for (i, (part, n)) in fields.iter().enumerate() {
+            let leaves = fields[i + 1..].iter().any(|(_, n)| can_leave(n));
+            let more = self.after(&mut values, |s| {
+                let mut more = s.value_of(n, part.ty)?;
+                if leaves {
+                    s.guard(&mut more, part.ty, &mut guards)?;
+                }
+                Ok(more)
+            })?;
+            starts.push(values.len());
+            values.extend(more);
+        }
+        self.release(&guards)?;
+        let in_order = fields.windows(2).all(|w| w[0].0.at <= w[1].0.at);
+        if !in_order || fields.iter().any(|(p, _)| p.in_cell) {
+            self.hold_all(&mut values);
+        }
+        for (i, (part, _)) in fields.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(values.len());
+            let own = values[starts[i]..end].to_vec();
+            if part.in_cell {
+                words[part.at] = self.cell(own)?;
+                continue;
+            }
+            for (k, v) in own.into_iter().enumerate() {
+                words[part.at + k] = v;
+            }
+        }
+        Ok(words)
+    }
+
+    /// `[a, b, c]` as a `vec`.
+    fn list(&mut self, n: &'a Node) -> R<Expr> {
+        let Some(elem) = self.ty(n)?.element() else {
+            return internal("a list of no type");
+        };
+        if n.kids.is_empty() {
+            return Ok(Expr::Text(String::new()));
+        }
+        let count = n.kids.len();
+        let stride = self.layouts.stride(elem)?;
+        let step = Expr::Const(8 * stride as i64);
+        if count >= MIN_COPIED && n.kids.iter().all(is_literal) {
+            if let Ok(value) = evaluate(self.sigs, "", n, self.ty(n)?) {
+                let mut cells = Vec::new();
+                self.cells(&value, self.ty(n)?, &mut cells)?;
+                if let Some(cell) = cells.pop() {
+                    let data = Expr::Data(Box::new(cell));
+                    return Ok(self.runtime("__copy_list", vec![data, step]));
+                }
+            }
+        }
+        let leaves = n.kids.iter().any(can_leave);
+        let mut made = self.runtime("__new_list", vec![Expr::Const(count as i64), step]);
+        self.hold(&mut made);
+        let mut guards = Vec::new();
+        let length = |s: &mut Self, len: usize| {
+            s.out.push(Stmt::Store {
+                at: made.clone(),
+                offset: 0,
+                value: Expr::Const(len as i64),
+            });
+        };
+        if leaves {
+            length(self, 0);
+            guards.push(self.vars.len());
+            self.keep(vec![made.clone()], Ty::Vec(elem.leak()))?;
+        } else {
+            length(self, count);
+        }
+        for (i, k) in n.kids.iter().enumerate() {
+            let values = self.value_of(k, elem)?;
+            let at = Place::at(made.clone()).part(1 + i * stride, values.len());
+            self.write(at, values)?;
+            if leaves {
+                length(self, i + 1);
+            }
+        }
+        self.release(&guards)?;
+        Ok(made)
+    }
+
+    /// `[value; count]` as a `vec`.
+    fn repeated(&mut self, n: &'a Node) -> R<Expr> {
+        let Some(elem) = self.ty(n)?.element() else {
+            return internal("a list of no type");
+        };
+        let mut words = vec![self.lend(&n.kids[0], elem)?];
+        let count = self.after(&mut words, |s| s.word(&n.kids[1]))?;
+        words.push(count);
+        words.extend(self.blame(n));
+        Ok(self.library("__repeat", Ty::leak_all(&[elem]), words))
+    }
+
+    /// Declares `name` as an array of the frame.
+    pub(super) fn array(&mut self, name: &'a str, n: &'a Node, elem: Ty, len: u32) -> R<()> {
+        let stride = self.layouts.stride(elem)?;
+        let block = self.local(1 + len as usize * stride, false);
+        let array = Expr::Addr(block, 0);
+        let length = Expr::Const(i64::from(len));
+        self.write(Place::at(array.clone()), vec![length])?;
+        if n.kind == Kind::ArrayRepeat {
+            let values = self.value_of(&n.kids[0], elem)?;
+            for (k, value) in values.into_iter().enumerate() {
+                self.out.push(Stmt::Fill {
+                    local: block,
+                    offset: 8 + 8 * k as i32,
+                    count: len as usize,
+                    step: 8 * stride as i32,
+                    value,
+                });
+            }
+        } else {
+            for (i, k) in n.kids.iter().enumerate() {
+                let values = self.value_of(k, elem)?;
+                let at = Place::at(array.clone()).part(1 + i * stride, values.len());
+                self.write(at, values)?;
+            }
+        }
+        let place = Place::Words(vec![array]);
+        let ty = Ty::Arr(elem.leak(), len);
+        self.vars.push(super::Var::plain(name, ty, place));
+        Ok(())
+    }
+}
+
+/// Whether the node is made of literals only.
+fn is_literal(n: &Node) -> bool {
+    match n.kind {
+        Kind::Int | Kind::Float | Kind::Char | Kind::Bool | Kind::Str => true,
+        Kind::Unary => is_literal(&n.kids[0]),
+        _ => false,
+    }
+}

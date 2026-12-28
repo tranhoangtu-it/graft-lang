@@ -1,0 +1,165 @@
+// Input, files, and what a program was started with. What the system calls a file is
+// different on each one, see `windows.gft` and `linux.gft`.
+
+// ---- the standard input -------------------------------------------------------
+
+// Whether there is a byte to take from the input buffer, after reading more if
+// need be.
+fn __more_input() -> bool {
+    let h = __heap();
+    if __peek(h + 328) < __peek(h + 336) {
+        return true;
+    }
+    if __peek(h + 320) == 0 {
+        __poke(h + 320, __map(65536));
+    }
+    // What was printed so far may ask for this input.
+    __flush(1);
+    let n = __read_input(__peek(h + 320), 65536);
+    __poke(h + 328, 0);
+    __poke(h + 336, if n > 0 { n } else { 0 });
+    n > 0
+}
+
+// The next line of the input without its line break, or `none` at the end.
+fn read_line() -> option<string> uses io {
+    if !__more_input() {
+        return none;
+    }
+    let h = __heap();
+    let mut line = __word("");
+    loop {
+        let from = __peek(h + 320) + __peek(h + 328);
+        let end = __peek(h + 320) + __peek(h + 336);
+        let mut at = from;
+        while at < end && __peek8(at) != '\n' {
+            at += 1;
+        }
+        line = __add_bytes(line, from, at - from);
+        if at < end {
+            __poke(h + 328, at + 1 - __peek(h + 320));
+            break;
+        }
+        __poke(h + 328, __peek(h + 336));
+        if !__more_input() {
+            break;
+        }
+    }
+    let len = __peek(line);
+    if len > 0 && __peek8(line + 7 + len) == '\r' {
+        __poke(line, len - 1);
+    }
+    some(__own(line))
+}
+
+// All of the input that is left.
+fn read_input() -> string uses io {
+    let h = __heap();
+    let mut all = __word("");
+    while __more_input() {
+        let used = __peek(h + 328);
+        all = __add_bytes(all, __peek(h + 320) + used, __peek(h + 336) - used);
+        __poke(h + 328, __peek(h + 336));
+    }
+    __own(all)
+}
+
+// ---- files ----------------------------------------------------------------------
+
+// What `err` holds when something cannot be done with a file.
+fn __file_error(what: &string, path: &string, code: i64) -> string {
+    format("cannot {} `{}`: {}", what, path, __error_text(code))
+}
+
+// The contents of a file.
+fn read_file(path: &string) -> result<string, string> uses io {
+    let file = __open(path, 0);
+    if file < 0 {
+        return err(__file_error("read", path, -file));
+    }
+    let mut all = __new_list(4000, 1);
+    loop {
+        let len = __peek(all);
+        if __peek(all - 8) - len < 2000 {
+            all = __grow(all, 2000, 1);
+        }
+        let n = __read(file, all + 8 + len, __peek(all - 8) - len);
+        if n < 0 {
+            __close(file);
+            __drop_list(all);
+            return err(__file_error("read", path, -n));
+        }
+        if n == 0 {
+            break;
+        }
+        __poke(all, len + n);
+    }
+    __close(file);
+    ok(__own(all))
+}
+
+fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, string> {
+    let file = __open(path, mode);
+    if file < 0 {
+        return err(__file_error("write", path, -file));
+    }
+    let mut at = __word(contents) + 8;
+    let mut left = len(contents);
+    while left > 0 {
+        let n = __write_some(file, at, left);
+        if n <= 0 {
+            __close(file);
+            return err(__file_error("write", path, -n));
+        }
+        at += n;
+        left -= n;
+    }
+    __close(file);
+    ok()
+}
+
+// Makes a file with these contents, in place of the one that was there.
+fn write_file(path: &string, contents: &string) -> result<unit, string> uses io {
+    __write_all(path, contents, 1)
+}
+
+// Writes at the end of a file, which is made if there is none.
+fn append_file(path: &string, contents: &string) -> result<unit, string> uses io {
+    __write_all(path, contents, 2)
+}
+
+// Whether there is a file or a folder with this path.
+fn exists(path: &string) -> bool uses io {
+    __kind_of(path) != 0
+}
+
+fn is_dir(path: &string) -> bool uses io {
+    __kind_of(path) == 2
+}
+
+// The names of what is in a folder, in order.
+fn list_dir(path: &string) -> result<vec<string>, string> uses io {
+    let mut names: vec<string> = [];
+    let code = __list_dir(path, &mut names);
+    if code != 0 {
+        return err(__file_error("list", path, code));
+    }
+    sort(&mut names);
+    ok(names)
+}
+
+fn create_dir(path: &string) -> result<unit, string> uses io {
+    let code = __create_dir(path);
+    if code != 0 {
+        return err(__file_error("create", path, code));
+    }
+    ok()
+}
+
+fn remove_file(path: &string) -> result<unit, string> uses io {
+    let code = __remove_file(path);
+    if code != 0 {
+        return err(__file_error("remove", path, code));
+    }
+    ok()
+}

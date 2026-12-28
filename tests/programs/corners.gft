@@ -1,0 +1,92 @@
+// Small programs in one: shapes of code that are easy to compile wrongly.
+struct Big {
+    a: i64,
+    b: i64,
+    c: i64,
+    name: string,
+}
+
+fn pick(first: bool) -> i64 {
+    (if first {
+        1
+    } else {
+        2
+    }) + 10
+}
+
+fn named(n: i64) -> string {
+    (match n {
+        0 => "zero",
+        _ => "many",
+    })
+}
+
+fn swapped(b: &mut Big) -> Big {
+    b.a = b.a + 100;
+    return Big { a: 7, b: 8, c: 9, name: "other" };
+}
+
+fn fill(v: &mut vec<i64>) -> i64 {
+    for i in 0..100 {
+        push(&mut v, i);
+    }
+    return 7;
+}
+
+fn main() uses io {
+    // Nothing stands before the first match.
+    print(replace("aXbX", "a", ""));
+    print(replace("aab", "a", "x"));
+    print(replace("", "a", "x"));
+
+    print("{} {}", pick(true), pick(false));
+    print("{} {}", named(0), named(5));
+
+    // A variable that still is the literal it was given goes into a list.
+    let word = "literal";
+    let mut list: vec<string> = [];
+    list.push(word);
+    list.push("next");
+    list[0] += "!";
+    print(list);
+
+    // Copies of lists and maps without elements can grow.
+    let none_yet: vec<Big> = [];
+    let mut more = clone(&none_yet);
+    more.push(Big { a: 1, b: 2, c: 3, name: "one" });
+    more.push(Big { a: 4, b: 5, c: 6, name: "two" });
+    print("{} {}", len(none_yet), more);
+    let empty: map<string, Big> = new_map();
+    let mut filled = clone(&empty);
+    filled["k"] = Big { a: 1, b: 2, c: 3, name: "one" };
+    print("{} {}", len(empty), filled);
+
+    // Plain values are read before what follows changes them.
+    let mut big = Big { a: 1, b: 2, c: 3, name: "big" };
+    print("{} {} {}", big.a, swapped(&mut big).a, big.a);
+    print(big.a + swapped(&mut big).a + big.a);
+
+    // The element is found again after its list moved.
+    let mut v: vec<i64> = [1];
+    v[0] += fill(&mut v);
+    print("{} {}", v[0], len(v));
+    v[0] = v[0] * 2 + fill(&mut v);
+    print("{} {}", v[0], len(v));
+
+    // A keyword ends where the word ends.
+    print(true.to_string() + "!");
+}
+
+//> XbX
+//> xxb
+//>
+//> 11 12
+//> zero many
+//> ["literal!", "next"]
+//> 0 [Big { a: 1, b: 2, c: 3, name: "one" }, Big { a: 4, b: 5, c: 6, name: "two" }]
+//> 0 {"k": Big { a: 1, b: 2, c: 3, name: "one" }}
+//> 1 7 101
+//> 309
+//> 8 101
+//> 23 201
+//> true!

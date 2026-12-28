@@ -11,10 +11,10 @@
 //! | `{"cmd":"patch","patch":[ops]}`           | `applied`, `rechecked`, `errors`, `diagnostics` |
 //! | `{"cmd":"tree","fn":"name"}`              | `nodes`: path, kind, value, hash              |
 //! | `{"cmd":"print","fn":"name"}`             | `text`: canonical source of the function      |
-//! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, kind (`fn`/`struct`), file, line, lines, errors, duplicate |
+//! | `{"cmd":"outline"}`                       | `files`, `functions`: id, name, kind (`fn`, `struct`, `enum`, `const`), file, line, lines, errors, duplicate |
 //! | `{"cmd":"parse","text":"fn f() {}"}`      | `ok`, or `code`, `message`, `span` of the syntax error |
 //! | `{"cmd":"build","out":"prog.exe"}`        | `bytes`, `regenerated`, or the diagnostics    |
-//! | `{"cmd":"run","timeout_ms":5000}`         | builds, runs: `exit`, `stdout`, `timed_out`, or the diagnostics |
+//! | `{"cmd":"run","timeout_ms":5000}`         | builds, runs: `exit`, `stdout`, `timed_out`, or the diagnostics; `args` (a list) and `stdin` (a string) are optional |
 //! | `{"cmd":"save"}`                          | writes every file back in canonical form      |
 //! | `{"cmd":"shutdown"}`                      |                                               |
 //!
@@ -37,6 +37,7 @@ use crate::runner;
 pub use crate::session::{
     BuildError, BuildReport, OpenError, OutlineEntry, PatchReport, Session, TreeNode,
 };
+use crate::testing;
 
 /// Most output of a program `run` keeps.
 const RUN_OUTPUT_CAP: usize = 64 * 1024;
@@ -115,7 +116,18 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     let scratch = req.get("out").is_none();
     let out: PathBuf = match str_field(req, "out") {
         Ok(p) => PathBuf::from(p),
-        Err(_) => std::env::temp_dir().join(format!("graft-run-{}.exe", std::process::id())),
+        Err(_) => testing::scratch_file("run"),
+    };
+    let input = runner::Input {
+        args: req
+            .get("args")
+            .and_then(Json::as_arr)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|a| a.as_str().map(str::to_string))
+            .collect(),
+        stdin: str_field(req, "stdin").unwrap_or_default().to_string(),
+        folder: None,
     };
     let limit_ms = req
         .get("timeout_ms")
@@ -129,7 +141,8 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
         }
         Err(BuildError::Failed(e)) => return error_reply(&e),
     };
-    let ran = runner::run(&out, Duration::from_millis(limit_ms as u64), RUN_OUTPUT_CAP);
+    let limit = Duration::from_millis(limit_ms as u64);
+    let ran = runner::run(&out, &input, limit, RUN_OUTPUT_CAP);
     if scratch {
         // Best effort: the next run overwrites the file anyway.
         let _ = std::fs::remove_file(&out);

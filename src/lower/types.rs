@@ -1,0 +1,154 @@
+//! What can be done with a value of any type: compare, hash, copy and free it.
+//!
+//! These work on the word that stands for a value which is only looked at, see
+//! `Lowerer::borrowed`. What takes more than a few instructions is a function of
+//! its own for the type, see `glue.rs`.
+
+use super::values::Place;
+use super::{Lowerer, R};
+use crate::instance::{Glue, Instance};
+use crate::ir::{Bin, Callee, Expr, Stmt};
+use crate::layout::Part;
+use crate::types::Ty;
+
+/// The type whose functions serve this one: every list is looked at the same way.
+pub(super) fn looked_at(ty: Ty) -> Ty {
+    match ty {
+        Ty::Arr(e, _) | Ty::Slice(e, _) => Ty::Vec(e),
+        ty => ty,
+    }
+}
+
+impl Lowerer<'_> {
+    pub(super) fn glue_call(&mut self, glue: Glue, ty: Ty, args: Vec<Expr>) -> Expr {
+        let symbol = self.need(Instance::Glue(glue, ty));
+        Expr::call(&symbol, args)
+    }
+
+    /// Whether the values are numbers that say it all, such as those of an enum
+    /// that holds nothing.
+    fn is_number(&self, ty: Ty) -> R<bool> {
+        Ok(match ty {
+            Ty::I64 | Ty::Bool | Ty::Fn(..) => true,
+            Ty::Named(..) => {
+                let shape = self.layouts.shape(ty)?;
+                shape.is_enum && shape.width == 1
+            }
+            _ => false,
+        })
+    }
+
+    /// 1 when the values are equal, else 0.
+    pub(super) fn equal(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        if self.is_number(ty)? {
+            return Ok(Expr::bin(Bin::Eq, a, b));
+        }
+        Ok(match ty {
+            Ty::Unit => Expr::Const(1),
+            Ty::F64 => Expr::bin(Bin::FEq, a, b),
+            Ty::String => self.runtime("__same_text", vec![a, b]),
+            Ty::Named("map", types) => self.library("__same_map", types, vec![a, b]),
+            _ => self.glue_call(Glue::Equal, looked_at(ty), vec![a, b]),
+        })
+    }
+
+    /// Negative, 0 or positive as `a` is less than, the same as or more than `b`.
+    pub(super) fn order(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        if self.is_number(ty)? {
+            return Ok(self.sign(Bin::Lt, Bin::Gt, a, b));
+        }
+        Ok(match ty {
+            Ty::Unit => Expr::Const(0),
+            Ty::F64 => self.sign(Bin::FLt, Bin::FGt, a, b),
+            Ty::String => self.runtime("__order_text", vec![a, b]),
+            _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
+        })
+    }
+
+    pub(super) fn hash(&mut self, ty: Ty, a: Expr) -> R<Expr> {
+        if self.is_number(ty)? {
+            return Ok(self.runtime("__hash_word", vec![a]));
+        }
+        Ok(match ty {
+            Ty::Unit => Expr::Const(0),
+            Ty::F64 => self.runtime("__hash_float", vec![a]),
+            Ty::String => self.runtime("__hash_text", vec![a]),
+            Ty::Named("map", types) => self.library("__hash_map", types, vec![a]),
+            _ => self.glue_call(Glue::Hash, looked_at(ty), vec![a]),
+        })
+    }
+
+    /// The words of a copy that owns itself. A borrowed list is copied to a `vec`.
+    pub(super) fn clone_of(&mut self, ty: Ty, place: Place) -> R<Vec<Expr>> {
+        match ty {
+            Ty::String => {
+                let text = place.word(0);
+                return Ok(vec![self.runtime("__clone_text", vec![text])]);
+            }
+            Ty::Vec(e) | Ty::Arr(e, _) | Ty::Slice(e, _) => {
+                let list = place.word(0);
+                if self.layouts.is_owned(*e) {
+                    return Ok(vec![self.glue_call(Glue::Clone, Ty::Vec(e), vec![list])]);
+                }
+                let step = Expr::Const(8 * self.layouts.stride(*e)? as i64);
+                return Ok(vec![self.runtime("__copy_list", vec![list, step])]);
+            }
+            _ => {}
+        }
+        if !self.layouts.is_owned(ty) {
+            return self.read(place, ty);
+        }
+        let word = self.borrowed(place, ty)?;
+        let callee = Callee::Fn(self.need(Instance::Glue(Glue::Clone, ty)));
+        self.result_of(callee, vec![word], ty)
+    }
+
+    /// Frees everything a value owns. What was moved away reads as zero, and that
+    /// frees nothing.
+    pub(super) fn drop_value(&mut self, place: &Place, ty: Ty) -> R<()> {
+        let is_literal = matches!(place, Place::Words(w) if matches!(w[..], [Expr::Text(_)]));
+        if is_literal || !self.layouts.is_owned(ty) {
+            return Ok(());
+        }
+        let owned_elements = matches!(ty, Ty::Vec(e) if self.layouts.is_owned(*e));
+        if matches!(ty, Ty::String | Ty::Vec(_)) && !owned_elements {
+            let call = self.runtime("__drop_list", vec![place.word(0)]);
+            self.out.push(Stmt::Do(call));
+            return Ok(());
+        }
+        if let (Ty::Named(..), Place::Words(_)) = (ty, place) {
+            let shape = self.layouts.shape(ty)?;
+            if !shape.is_enum {
+                return self.drop_parts(place, &shape.members);
+            }
+        }
+        let word = self.borrowed(place.clone(), ty)?;
+        let call = self.glue_call(Glue::Drop, ty, vec![word]);
+        self.out.push(Stmt::Do(call));
+        Ok(())
+    }
+
+    pub(super) fn drop_parts(&mut self, whole: &Place, members: &[Vec<Part>]) -> R<()> {
+        for part in members.iter().flatten() {
+            self.drop_part(whole, part)?;
+        }
+        Ok(())
+    }
+
+    /// Frees what a part of a struct or a variant owns, and its heap cell.
+    pub(super) fn drop_part(&mut self, whole: &Place, part: &Part) -> R<()> {
+        if !part.in_cell {
+            let place = self.part(whole, part);
+            return self.drop_value(&place, part.ty);
+        }
+        let cell = self.steady(whole.word(part.at));
+        let stmts = self.aside(|s| {
+            s.drop_value(&Place::at(cell.clone()), part.ty)?;
+            let free = s.runtime("__free", vec![cell.clone()]);
+            s.out.push(Stmt::Do(free));
+            Ok(())
+        })?;
+        self.out.push(Stmt::If(cell, stmts, Vec::new()));
+        Ok(())
+    }
+}

@@ -1,0 +1,457 @@
+//! Statements, blocks and loops.
+
+use crate::ast::{is_value, Kind, Node};
+use crate::types::Ty;
+
+use super::context::{overlap, Cx, Flow, Held, Loop, Var};
+use super::places::{Looked, Movable};
+use super::types::Position;
+use super::Checker;
+
+impl<'s> Checker<'s> {
+    /// A block whose value nobody takes.
+    pub(super) fn block<'a>(&mut self, b: &'a Node, cx: &mut Cx<'a>) {
+        self.block_with(b, None, cx);
+    }
+
+    /// A block; with `result`, its last child is a value of that type.
+    pub(super) fn block_with<'a>(&mut self, b: &'a Node, result: Option<Ty>, cx: &mut Cx<'a>) {
+        let scope = cx.scope.len();
+        let mut yields = false;
+        for i in 0..b.kids.len() {
+            self.child(b, i, cx, |c, s, cx| {
+                let last = i + 1 == b.kids.len();
+                let value = is_value(s) || matches!(s.kind, Kind::If | Kind::Match);
+                match result {
+                    Some(want) if last && value => {
+                        yields = true;
+                        c.expect(s, want, "value of this block", cx);
+                    }
+                    _ => c.stmt(s, cx),
+                }
+            });
+        }
+        if result.is_some() && !yields && cx.flow.reachable {
+            let msg = "this block has to end in a value, an expression without `;`".to_string();
+            self.error(cx, "E0208", b, msg, None);
+        }
+        cx.scope.truncate(scope);
+    }
+
+    pub(super) fn stmt<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        match s.kind {
+            Kind::Let | Kind::LetMut => self.let_(s, cx),
+            Kind::Assign => self.assign(s, cx),
+            Kind::AssignIndex => self.assign_place(s, cx),
+            Kind::If => self.if_(s, None, cx),
+            Kind::Match => self.match_(s, None, cx),
+            Kind::While => self.while_(s, cx),
+            Kind::ForRange => self.for_range(s, cx),
+            Kind::ForEach => self.for_each(s, cx),
+            Kind::Break | Kind::Continue => self.jump(s, cx),
+            Kind::Return => self.return_(s, cx),
+            Kind::ExprStmt => self.child(s, 0, cx, |c, e, cx| c.effect_of(e, cx)),
+            _ => self.effect_of(s, cx),
+        }
+    }
+
+    /// An expression whose value is not used.
+    fn effect_of<'a>(&mut self, e: &'a Node, cx: &mut Cx<'a>) {
+        let Some(looked) = self.look(e, None, cx) else {
+            return;
+        };
+        if let (Ty::Named("result", _), None) = (cx.resolve(looked.ty), &looked.spot) {
+            let msg = "this `result` may hold an error that nobody looks at; use `?`, `match` or `unwrap`, or drop it with `let _ = ..;`"
+                .to_string();
+            self.error(cx, "E0213", e, msg, None);
+        }
+    }
+
+    fn let_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let written = s.kids[0].val != "_";
+        let want = if written {
+            self.child(s, 0, cx, |c, t, cx| c.check_type(t, Position::Variable, cx))
+        } else {
+            None
+        };
+        let got = self.child(s, 1, cx, |c, x, cx| match x.kind {
+            Kind::ArrayLit | Kind::ArrayRepeat => {
+                let ty = c.array(x, want, true, cx)?;
+                cx.note(x, ty);
+                Some(ty)
+            }
+            _ if s.val == "_" => c.look(x, want, cx).map(|l| l.ty),
+            _ => c.value(x, want, cx),
+        });
+        let mut ty = match (written, want, got) {
+            (true, Some(want), Some(got)) => {
+                if !cx.unify(want, got) {
+                    self.child(s, 1, cx, |c, x, cx| {
+                        c.mismatch(cx, x, want, got, "initial value");
+                    });
+                }
+                Some(want)
+            }
+            (true, want, _) => want,
+            (false, _, got) => got.map(|t| cx.resolve(t)),
+        };
+        if ty == Some(Ty::Unit) && s.val != "_" {
+            let msg = format!(
+                "`{}` would hold nothing: this value is of type `unit`",
+                s.val
+            );
+            self.error(cx, "E0207", s, msg, None);
+            ty = None;
+        }
+        if let Some(t) = ty {
+            cx.note(s, t);
+        }
+        cx.declare(Var {
+            name: &s.val,
+            ty,
+            mutable: s.kind == Kind::LetMut,
+            decl: Some(s),
+            lender: None,
+        });
+    }
+
+    fn return_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let ret = cx.ret;
+        if s.kids.is_empty() {
+            if ret != Ty::Unit {
+                let msg = format!("this function returns a `{}`", ret.name());
+                self.error(cx, "E0204", s, msg, None);
+            }
+        } else if ret == Ty::Unit {
+            let got = self.child(s, 0, cx, |c, x, cx| c.look(x, None, cx));
+            // `return f();` where `f` returns nothing either is fine.
+            if got.is_some_and(|l| !cx.unify(l.ty, Ty::Unit)) {
+                let msg = "this function returns nothing; declare what it returns with `-> type`"
+                    .to_string();
+                self.error(cx, "E0204", s, msg, None);
+            }
+        } else {
+            self.child(s, 0, cx, |c, x, cx| c.expect(x, ret, "returned value", cx));
+        }
+        cx.stop();
+    }
+
+    fn jump(&mut self, s: &Node, cx: &mut Cx<'_>) {
+        let flow = cx.flow.clone();
+        match cx.loops.last_mut() {
+            Some(l) if s.kind == Kind::Break => l.breaks.push(flow),
+            Some(l) => l.continues.push(flow),
+            None => {
+                let msg = format!("`{}` outside of a loop", s.kind.name());
+                self.error(cx, "E0209", s, msg, None);
+            }
+        }
+        cx.stop();
+    }
+
+    // ---- if ---------------------------------------------------------------
+
+    /// `if` as a statement, or with `result` as a value of that type.
+    pub(super) fn if_<'a>(&mut self, n: &'a Node, result: Option<Ty>, cx: &mut Cx<'a>) {
+        self.child(n, 0, cx, |c, x, cx| c.expect(x, Ty::Bool, "condition", cx));
+        let before = cx.flow.clone();
+        self.child(n, 1, cx, |c, b, cx| c.block_with(b, result, cx));
+        let after = std::mem::replace(&mut cx.flow, before);
+        if n.kids.len() == 3 {
+            self.child(n, 2, cx, |c, b, cx| match (b.kind, result) {
+                (Kind::If, Some(want)) => {
+                    c.expect(b, want, "value of this branch", cx);
+                }
+                (Kind::If, None) => c.if_(b, None, cx),
+                _ => c.block_with(b, result, cx),
+            });
+        } else if result.is_some() {
+            let msg = "an `if` that gives a value needs an `else`".to_string();
+            self.error(cx, "E0208", n, msg, None);
+        }
+        let other = std::mem::replace(&mut cx.flow, after);
+        cx.flow = cx.flow.clone().join(other);
+    }
+
+    /// The type of the value the branches of `n` end in.
+    pub(super) fn if_value<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        self.branches(want, cx, |c, result, cx| c.if_(n, Some(result), cx))
+    }
+
+    pub(super) fn match_value<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        self.branches(want, cx, |c, result, cx| c.match_(n, Some(result), cx))
+    }
+
+    fn branches<'a>(
+        &mut self,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+        check: impl FnOnce(&mut Self, Ty, &mut Cx<'a>),
+    ) -> Option<Ty> {
+        let result = match want {
+            Some(t) => t,
+            None => cx.fresh(),
+        };
+        let before = self.diags.len();
+        check(self, result, cx);
+        if !cx.flow.reachable {
+            let never = cx.fresh_never();
+            cx.unify(result, never);
+        }
+        let ty = cx.resolve(result);
+        // After an error in a branch the type may never become known.
+        (self.diags.len() == before || !ty.is_open()).then_some(ty)
+    }
+
+    // ---- loops ------------------------------------------------------------
+
+    fn enter_loop(cx: &mut Cx<'_>) {
+        cx.loops.push(Loop {
+            vars: cx.vars.len(),
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            uses: Vec::new(),
+        });
+    }
+
+    /// Joins every way out of the innermost loop. `before` is what held when the
+    /// loop was reached, and `skip` when it ends without a `break` after a check
+    /// that came first; `None` when it only ends by a `break`.
+    fn leave_loop<'a>(&mut self, before: &Flow<'a>, skip: Option<Flow<'a>>, cx: &mut Cx<'a>) {
+        let Some(l) = cx.loops.pop() else {
+            return;
+        };
+        let depth = cx.loops.len();
+        let back = l
+            .continues
+            .into_iter()
+            .fold(cx.flow.clone(), |a, b| a.join(b));
+        if back.reachable {
+            for m in back
+                .moved
+                .iter()
+                .filter(|m| m.var < l.vars && !before.has(m))
+            {
+                let needed = l
+                    .uses
+                    .iter()
+                    .any(|(var, path)| *var == m.var && overlap(path, &m.path));
+                if needed {
+                    self.moved_in_loop(m, cx);
+                }
+            }
+        }
+        let mut out = match skip {
+            Some(skip) => skip.join(back),
+            None => Flow {
+                reachable: false,
+                ..back
+            },
+        };
+        for b in l.breaks {
+            out = out.join(b);
+        }
+        out.renewed.retain(|(_, d)| *d < depth);
+        cx.flow = out;
+    }
+
+    fn while_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let before = cx.flow.clone();
+        Self::enter_loop(cx);
+        self.child(s, 0, cx, |c, x, cx| c.expect(x, Ty::Bool, "condition", cx));
+        let cond = &s.kids[0];
+        let forever = cond.kind == Kind::Bool && cond.val == "true";
+        let skip = (!forever).then(|| cx.flow.clone());
+        self.child(s, 1, cx, Self::block);
+        self.leave_loop(&before, skip, cx);
+    }
+
+    fn for_range<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        for i in 0..2 {
+            self.child(s, i, cx, |c, x, cx| {
+                c.expect(x, Ty::I64, "end of the range", cx)
+            });
+        }
+        let before = cx.flow.clone();
+        let scope = cx.scope.len();
+        Self::enter_loop(cx);
+        cx.declare(Var {
+            name: &s.val,
+            ty: Some(Ty::I64),
+            mutable: false,
+            decl: None,
+            lender: None,
+        });
+        self.child(s, 2, cx, Self::block);
+        cx.scope.truncate(scope);
+        self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
+    fn for_each<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let items = &s.kids[0];
+        let lent = items.kind == Kind::Ref;
+        let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
+        let (first, second) = match s.val.split_once(", ") {
+            Some((a, b)) => (Some(a), b),
+            None => (None, s.val.as_str()),
+        };
+        let mut held = None;
+        let (mut key_ty, mut value_ty) = (Some(Ty::I64), None);
+        if let Some((looked, elements)) = &shape {
+            (key_ty, value_ty) = (Some(elements.key), Some(elements.value));
+            if elements.taken {
+                self.child(s, 0, cx, |c, x, cx| c.consume(x, looked, cx));
+            } else if let Some(var) = looked.var() {
+                held = Some(Held {
+                    var,
+                    mutable: matches!(elements.value, Ty::Ref(_, true)),
+                    by: "loop",
+                });
+            }
+            // One name over a map stands for its keys.
+            if first.is_none() && elements.is_map {
+                value_ty = key_ty;
+            }
+            if let (Some(k), Some(v)) = (key_ty, value_ty) {
+                cx.note(s, v);
+                cx.note_target(s, "", &[k]);
+            }
+        }
+        let before = cx.flow.clone();
+        let scope = cx.scope.len();
+        Self::enter_loop(cx);
+        let holds = held.is_some();
+        let lender = holds.then_some(items);
+        cx.held.extend(held);
+        for (name, ty) in first
+            .map(|f| (f, key_ty))
+            .into_iter()
+            .chain([(second, value_ty)])
+        {
+            cx.declare(Var {
+                name,
+                ty,
+                mutable: false,
+                decl: None,
+                lender,
+            });
+        }
+        self.child(s, 1, cx, Self::block);
+        cx.scope.truncate(scope);
+        if holds {
+            cx.held.pop();
+        }
+        self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// What a loop over `items` gives in every round.
+    fn elements(
+        &mut self,
+        s: &Node,
+        lent: bool,
+        items: &Looked,
+        cx: &mut Cx<'_>,
+    ) -> Option<Elements> {
+        let ty = cx.resolve(items.ty);
+        let mutable = if lent {
+            s.kids[0].val == "&mut"
+        } else {
+            self.changes_lent(s, items, cx)
+        };
+        if mutable {
+            cx.path.push((Kind::ForEach, 0));
+            let fine = self.writable(&s.kids[0], items.spot.as_ref(), cx);
+            cx.path.pop();
+            if !fine {
+                return None;
+            }
+        }
+        // Without `&`, a list of this function hands its elements over; a value made
+        // on the spot always does.
+        let own = !lent
+            && items
+                .spot
+                .as_ref()
+                .is_none_or(|s| s.movable == Movable::Yes);
+        let on_the_spot = items.spot.is_none();
+        let view = |c: &Self, t: Ty| {
+            if mutable {
+                Ty::Ref(t.leak(), true)
+            } else if c.sigs.is_owned(t) {
+                Ty::Ref(t.leak(), false)
+            } else {
+                t
+            }
+        };
+        match ty {
+            Ty::Vec(e) => {
+                let e = *e;
+                let taken = (own || on_the_spot) && self.sigs.is_owned(e);
+                Some(Elements {
+                    key: Ty::I64,
+                    value: if taken { e } else { view(self, e) },
+                    taken,
+                    is_map: false,
+                })
+            }
+            Ty::Arr(e, _) | Ty::Slice(e, _) => Some(Elements {
+                key: Ty::I64,
+                value: view(self, *e),
+                taken: false,
+                is_map: false,
+            }),
+            Ty::String if !mutable => Some(Elements {
+                key: Ty::I64,
+                value: Ty::I64,
+                taken: false,
+                is_map: false,
+            }),
+            Ty::Named("map", [k, v]) => Some(Elements {
+                key: if self.sigs.is_owned(*k) {
+                    Ty::Ref(k, false)
+                } else {
+                    *k
+                },
+                value: view(self, *v),
+                taken: false,
+                is_map: true,
+            }),
+            _ => {
+                let hint = match ty {
+                    Ty::I64 => "; to count, write `for i in 0..n`",
+                    Ty::Named("option", _) => "; look inside with `match`",
+                    _ => "",
+                };
+                let msg = format!(
+                    "a loop goes over a `vec`, an array, a string or a `map`, found `{}`{hint}",
+                    ty.name()
+                );
+                cx.path.push((Kind::ForEach, 0));
+                self.error(cx, "E0407", &s.kids[0], msg, None);
+                cx.path.pop();
+                None
+            }
+        }
+    }
+}
+
+struct Elements {
+    /// The position, or the key in a map.
+    key: Ty,
+    value: Ty,
+    /// The loop takes the list over, element by element.
+    taken: bool,
+    is_map: bool,
+}

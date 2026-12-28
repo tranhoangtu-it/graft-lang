@@ -1,0 +1,523 @@
+// Floating point numbers from and to text, exact to the last bit: a number is
+// written with the fewest digits that read back as the same number, and read as the
+// number closest to what stands there. Most of them need a few operations on
+// `f64`; the rest is worked out with whole numbers of any size.
+
+// The powers of ten that an `f64` holds exactly.
+const __POWERS: [f64; 23] = [
+    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+// ---- whole numbers of any size ----------------------------------------------
+// The digits of a number in base 2^32, the lowest first and no zero at the end.
+
+fn __big(n: i64) -> vec<i64> {
+    let mut out: vec<i64> = [];
+    let mut left = n;
+    while left != 0 {
+        push(&mut out, left & 0xFFFFFFFF);
+        left = left >> 32;
+    }
+    out
+}
+
+// a = a * by + plus, for numbers below 2^31
+fn __big_scale(a: &mut vec<i64>, by: i64, plus: i64) {
+    let mut carry = plus;
+    for i in 0..len(a) {
+        let x = a[i] * by + carry;
+        a[i] = x & 0xFFFFFFFF;
+        carry = x >> 32;
+    }
+    if carry != 0 {
+        push(a, carry);
+    }
+}
+
+// a = a * 10^n
+fn __big_ten(a: &mut vec<i64>, n: i64) {
+    let mut left = n;
+    while left >= 9 {
+        __big_scale(a, 1000000000, 0);
+        left -= 9;
+    }
+    while left > 0 {
+        __big_scale(a, 10, 0);
+        left -= 1;
+    }
+}
+
+// a = a * 2^n
+fn __big_shift(a: &mut vec<i64>, n: i64) {
+    if n % 32 != 0 && len(a) > 0 {
+        __big_scale(a, 1 << n % 32 - 1, 0);
+        __big_scale(a, 2, 0);
+    }
+    if len(a) == 0 || n < 32 {
+        return;
+    }
+    let words = n / 32;
+    append(a, [0; words]);
+    __copy_up(__word(a) + 8, __word(a) + 8 + words * 8, (len(a) - words) * 8);
+    for i in 0..words {
+        a[i] = 0;
+    }
+}
+
+fn __big_bits(a: &vec<i64>) -> i64 {
+    let mut bits = len(a) * 32;
+    if bits == 0 {
+        return 0;
+    }
+    let mut top = a[len(a) - 1];
+    while top < 0x80000000 {
+        top = top * 2;
+        bits -= 1;
+    }
+    bits
+}
+
+fn __big_order(a: &vec<i64>, b: &vec<i64>) -> i64 {
+    if len(a) != len(b) {
+        return len(a) - len(b);
+    }
+    let mut i = len(a);
+    while i > 0 {
+        i -= 1;
+        if a[i] != b[i] {
+            return a[i] - b[i];
+        }
+    }
+    0
+}
+
+// a = a - b, which is not negative
+fn __big_subtract(a: &mut vec<i64>, b: &vec<i64>) {
+    let mut borrow = 0;
+    for i in 0..len(a) {
+        let mut x = a[i] - borrow;
+        if i < len(b) {
+            x -= b[i];
+        }
+        a[i] = x & 0xFFFFFFFF;
+        borrow = if x < 0 { 1 } else { 0 };
+    }
+    while len(a) > 0 && a[len(a) - 1] == 0 {
+        truncate(a, len(a) - 1);
+    }
+}
+
+// The order of a + b and c
+fn __big_order_sum(a: &vec<i64>, b: &vec<i64>, c: &vec<i64>) -> i64 {
+    let mut sum: vec<i64> = [];
+    let mut carry = 0;
+    let mut i = 0;
+    while i < len(a) || i < len(b) || carry != 0 {
+        if i < len(a) {
+            carry += a[i];
+        }
+        if i < len(b) {
+            carry += b[i];
+        }
+        push(&mut sum, carry & 0xFFFFFFFF);
+        carry = carry >> 32;
+        i += 1;
+    }
+    __big_order(sum, c)
+}
+
+// a = a / by, for a number below 2^31. Gives the rest.
+fn __big_divide(a: &mut vec<i64>, by: i64) -> i64 {
+    let mut rest = 0;
+    let mut i = len(a);
+    while i > 0 {
+        i -= 1;
+        let x = rest << 32 | a[i];
+        a[i] = x / by;
+        rest = x % by;
+    }
+    while len(a) > 0 && a[len(a) - 1] == 0 {
+        truncate(a, len(a) - 1);
+    }
+    rest
+}
+
+// ---- writing ----------------------------------------------------------------
+
+// A positive number is `__fraction(x)` * 2^`__exponent(x)`, both whole numbers.
+fn __fraction(x: f64) -> i64 {
+    let low = __word(x) & 0xFFFFFFFFFFFFF;
+    if __word(x) >> 52 & 2047 == 0 { low } else { low | 1 << 52 }
+}
+
+fn __exponent(x: f64) -> i64 {
+    let field = __word(x) >> 52 & 2047;
+    if field == 0 { -1074 } else { field - 1075 }
+}
+
+fn __show_float(out: i64, x: f64) -> i64 {
+    if x != x {
+        return __add(out, __word("NaN"));
+    }
+    let mut s = out;
+    let mut y = x;
+    if __word(x) < 0 {
+        s = __add_byte(s, '-');
+        y = -x;
+    }
+    if y == 0.0 {
+        return __add(s, __word("0.0"));
+    }
+    if y > 1.7976931348623157e308 {
+        return __add(s, __word("inf"));
+    }
+    // Up to 15 digits always read back as the number they came from.
+    let end = __heap() + 312;
+    for places in 0..23 {
+        let scaled = y * __POWERS[places];
+        if scaled >= 1e15 {
+            break;
+        }
+        let m = to_i64(scaled + 0.5);
+        if to_f64(m) / __POWERS[places] == y {
+            let at = __digits(m, end);
+            return __show_decimal(s, at, end - at, end - at - places);
+        }
+    }
+    let at = __heap() + 288;
+    let point = __shortest(y, at);
+    __show_decimal(s, at, __peek(__heap() + 248), point)
+}
+
+// Writes `count` digits with the point after the first `point` of them.
+fn __show_decimal(out: i64, at: i64, count: i64, point: i64) -> i64 {
+    if point < -4 || point > 16 {
+        let mut s = __add_bytes(out, at, 1);
+        if count > 1 {
+            s = __add_bytes(__add_byte(s, '.'), at + 1, count - 1);
+        }
+        return __show_int(__add_byte(s, 'e'), point - 1);
+    }
+    if point <= 0 {
+        return __add_bytes(__add_zeros(__add(out, __word("0.")), -point), at, count);
+    }
+    if count <= point {
+        let whole = __add_zeros(__add_bytes(out, at, count), point - count);
+        return __add(whole, __word(".0"));
+    }
+    __add_bytes(__add_byte(__add_bytes(out, at, point), '.'), at + point, count - point)
+}
+
+fn __add_zeros(out: i64, count: i64) -> i64 {
+    let mut s = out;
+    for i in 0..count {
+        s = __add_byte(s, '0');
+    }
+    s
+}
+
+// The fewest digits that say which number `x` is, as Steele and White find them:
+// digits are written until every number that starts with them is closer to `x`
+// than to its neighbours. Writes them to the address `at` and how many there are to
+// the scratch word 248. Gives how many stand before the point.
+fn __shortest(x: f64, at: i64) -> i64 {
+    let m = __fraction(x);
+    let e = __exponent(x);
+    // rest / unit is x, and below / unit and above / unit are half of the distances
+    // to its neighbours. The one below is closer when x is a power of two.
+    let uneven = if m == 1 << 52 && e > -1074 { 1 } else { 0 };
+    let up = if e > 0 { e } else { 0 };
+    let mut rest = __big(m);
+    __big_shift(&mut rest, up + 1 + uneven);
+    let mut unit = __big(1);
+    __big_shift(&mut unit, up - e + 1 + uneven);
+    let mut below = __big(1);
+    __big_shift(&mut below, up);
+    let mut above = __big(1);
+    __big_shift(&mut above, up + uneven);
+
+    let digits = to_f64(__big_bits(__big(m)) + e - 1) * 0.30102999566398114 - 1e-10;
+    let mut point = to_i64(digits);
+    if digits > to_f64(point) {
+        point += 1;
+    }
+    if point > 0 {
+        __big_ten(&mut unit, point);
+    } else {
+        __big_ten(&mut rest, -point);
+        __big_ten(&mut below, -point);
+        __big_ten(&mut above, -point);
+    }
+    // A neighbour itself is as good when x is even, since reading rounds to even.
+    let even = if m & 1 == 0 { 1 } else { 0 };
+    if __big_order_sum(rest, above, unit) + even > 0 {
+        point += 1;
+    } else {
+        __big_scale(&mut rest, 10, 0);
+        __big_scale(&mut below, 10, 0);
+        __big_scale(&mut above, 10, 0);
+    }
+    let mut count = 0;
+    loop {
+        let mut digit = 0;
+        while __big_order(rest, unit) >= 0 {
+            __big_subtract(&mut rest, unit);
+            digit += 1;
+        }
+        let down = __big_order(rest, below) < even;
+        let over = __big_order_sum(rest, above, unit) + even > 0;
+        if over && (!down || __big_order_sum(rest, rest, unit) >= 0) {
+            digit += 1;
+        }
+        __poke8(at + count, '0' + digit);
+        count += 1;
+        if down || over {
+            break;
+        }
+        __big_scale(&mut rest, 10, 0);
+        __big_scale(&mut below, 10, 0);
+        __big_scale(&mut above, 10, 0);
+    }
+    __poke(__heap() + 248, count);
+    point
+}
+
+// Writes a number with a fixed count of digits after the point. What lies exactly
+// between two such numbers goes to the even one.
+fn __show_fixed(out: i64, x: f64, places: i64) -> i64 {
+    if x != x || x - x != 0.0 {
+        return __show_float(out, x);
+    }
+    let s = if __word(x) < 0 { __add_byte(out, '-') } else { out };
+    let m = __fraction(x);
+    let e = __exponent(x);
+    let mut n = __big(m);
+    if e >= 0 {
+        __big_shift(&mut n, e);
+        return __show_big(s, &mut n, 0, places);
+    }
+    __big_ten(&mut n, places);
+    __big_halve(&mut n, -e);
+    __show_big(s, &mut n, places, places)
+}
+
+// a = a / 2^n, rounded to the closest number and to an even one from the middle
+fn __big_halve(a: &mut vec<i64>, n: i64) {
+    let words = n / 32;
+    let bits = n % 32;
+    if words > len(a) {
+        clear(a);
+        return;
+    }
+    // What is cut off, compared with a half: its highest bit, and the others.
+    let last = (n - 1) / 32;
+    let half = 1 << (n - 1) % 32;
+    let mut is_half = false;
+    let mut is_more = false;
+    for i in 0..last + 1 {
+        let part = if i < len(a) { a[i] } else { 0 };
+        if i < last {
+            is_more = is_more || part != 0;
+        } else {
+            is_half = part & half != 0;
+            is_more = is_more || part & half - 1 != 0;
+        }
+    }
+    let mut out: vec<i64> = [];
+    for i in words..len(a) {
+        let high = if i + 1 < len(a) { a[i + 1] } else { 0 };
+        push(&mut out, (high << 32 | a[i]) >> bits & 0xFFFFFFFF);
+    }
+    let odd = len(out) > 0 && out[0] & 1 != 0;
+    if is_half && (is_more || odd) {
+        let mut i = 0;
+        while i < len(out) && out[i] == 0xFFFFFFFF {
+            out[i] = 0;
+            i += 1;
+        }
+        if i < len(out) {
+            out[i] += 1;
+        } else {
+            push(&mut out, 1);
+        }
+    }
+    while len(out) > 0 && out[len(out) - 1] == 0 {
+        truncate(&mut out, len(out) - 1);
+    }
+    a = out;
+}
+
+// Writes n / 10^places with `shown` digits after the point.
+fn __show_big(out: i64, n: &mut vec<i64>, places: i64, shown: i64) -> i64 {
+    let mut digits: string = "";
+    while len(n) > 0 {
+        let mut nine = __big_divide(n, 1000000000);
+        for i in 0..9 {
+            push(&mut digits, '0' + nine % 10);
+            nine = nine / 10;
+        }
+    }
+    while len(digits) > places + 1 && digits[len(digits) - 1] == '0' {
+        pop(&mut digits);
+    }
+    while len(digits) <= places {
+        push(&mut digits, '0');
+    }
+    let mut s = out;
+    let mut i = len(digits);
+    while i > 0 {
+        if i == places {
+            s = __add_byte(s, '.');
+        }
+        i -= 1;
+        s = __add_byte(s, digits[i]);
+    }
+    if shown > places {
+        s = __add_zeros(__add_byte(s, '.'), shown);
+    }
+    s
+}
+
+// ---- reading ----------------------------------------------------------------
+
+// What `parse_f64` gives.
+fn __parse_float(s: &string) -> option<f64> {
+    let n = len(s);
+    let mut i = 0;
+    let negative = n > 0 && s[0] == '-';
+    if negative || n > 0 && s[0] == '+' {
+        i = 1;
+    }
+    if s == "inf" || s == "+inf" {
+        return some(1e308 * 10.0);
+    }
+    if s == "-inf" {
+        return some(-1e308 * 10.0);
+    }
+    if s == "NaN" {
+        return some(0.0 * (1e308 * 10.0));
+    }
+    // The first 18 digits as a number, all of them, and how much smaller the whole
+    // is than the digits say.
+    let mut m = 0;
+    let mut digits: vec<i64> = [];
+    let mut scale = 0;
+    let mut seen = 0;
+    let mut after_point = false;
+    while i < n {
+        let c = s[i];
+        if c == '.' && !after_point {
+            after_point = true;
+        } else if c >= '0' && c <= '9' {
+            seen += 1;
+            if after_point {
+                scale -= 1;
+            }
+            if len(digits) > 0 || c != '0' {
+                if len(digits) < 18 {
+                    m = m * 10 + c - '0';
+                }
+                if len(digits) < 800 {
+                    push(&mut digits, c - '0');
+                } else {
+                    // Nobody can tell what stands here, only that it is not nothing.
+                    scale += 1;
+                    if c != '0' {
+                        digits[799] = 1;
+                    }
+                }
+            }
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    if seen == 0 {
+        return none;
+    }
+    if i < n {
+        if s[i] != 'e' && s[i] != 'E' {
+            return none;
+        }
+        let e = parse_i64(slice(s, i + 1, n));
+        match e {
+            some(by) => {
+                let limit = 100000;
+                scale += if by > limit { limit } else if by < -limit { -limit } else { by };
+            }
+            none => return none,
+        }
+    }
+    let x = __closest(m, digits, scale);
+    some(if negative { -x } else { x })
+}
+
+// The number closest to digits * 10^scale; `m` is made of the first 18 digits.
+fn __closest(m: i64, digits: &vec<i64>, scale: i64) -> f64 {
+    let count = len(digits);
+    if count == 0 || count + scale < -330 {
+        return 0.0;
+    }
+    if count + scale > 310 {
+        return 1e308 * 10.0;
+    }
+    if count <= 18 && m <= 1 << 53 && scale >= -22 && scale <= 22 {
+        // Both numbers are exact, so only the last operation rounds.
+        return if scale < 0 {
+            to_f64(m) / __POWERS[-scale]
+        } else {
+            to_f64(m) * __POWERS[scale]
+        };
+    }
+    // The number is over / under * 2^e with 1 <= over / under < 2.
+    let mut over: vec<i64> = [];
+    for d in digits {
+        __big_scale(&mut over, 10, d);
+    }
+    let mut under = __big(1);
+    if scale > 0 {
+        __big_ten(&mut over, scale);
+    } else {
+        __big_ten(&mut under, -scale);
+    }
+    let mut e = __big_bits(over) - __big_bits(under);
+    if e > 0 {
+        __big_shift(&mut under, e);
+    } else {
+        __big_shift(&mut over, -e);
+    }
+    if __big_order(over, under) < 0 {
+        __big_shift(&mut over, 1);
+        e -= 1;
+    }
+    // One bit more than fits, by long division.
+    let mut q = 0;
+    for i in 0..54 {
+        q = q * 2;
+        if __big_order(over, under) >= 0 {
+            __big_subtract(&mut over, under);
+            q += 1;
+        }
+        __big_shift(&mut over, 1);
+    }
+    // Numbers below 2^-1022 have fewer bits.
+    let cut = if e < -1022 { -1021 - e } else { 1 };
+    if cut > 54 {
+        return 0.0;
+    }
+    let mut bits = q >> cut;
+    let rest = q & (1 << cut) - 1;
+    let half = 1 << cut - 1;
+    if rest > half || rest == half && (len(over) > 0 || bits & 1 != 0) {
+        bits += 1;
+    }
+    if e >= -1022 {
+        // The highest bit is not stored, it counts as one more in the exponent.
+        bits += e + 1022 << 52;
+    }
+    if e > 1023 {
+        bits = 2047 << 52;
+    }
+    __own(bits)
+}

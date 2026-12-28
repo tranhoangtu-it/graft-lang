@@ -1,12 +1,22 @@
-// The heap. These functions work on raw addresses held in `i64`, through the `__`
-// builtins only the runtime may call:
-//   __peek(a)       the word at address a
-//   __poke(a, w)    store the word w at address a
-//   __peek8(a)      the byte at address a
-//   __poke8(a, b)   store the low byte of b at address a
-//   __word(x)       the word a text, vec or string is made of: the address of its length
-//   __system(k, ..) function k of the system, see `windows.gft` and `linux.gft`
-//   __heap()        address of the words below, zero at start
+// The heap, and lists in it. These functions work on raw addresses held in `i64`,
+// through operations only the library may use:
+//   __peek(a)         the word at address a
+//   __poke(a, w)      store the word w at address a
+//   __peek8(a)        the byte at address a
+//   __poke8(a, b)     store the low byte of b at address a
+//   __word(x)         the word a value of one word is; for a list its address
+//   __at(x)           the address of a variable that was borrowed to be changed
+//   __own(w)          the word w as a value of the type its place calls for
+//   __stride(v)       bytes from one element of a list to the next
+//   __owns(v)         whether the elements of a list have to be freed
+//   __put_value(a, x)  moves a value into memory
+//   __take_value(a)   moves a value out of memory
+//   __drop_at(a, v)   frees what the element of the list v at address a owns
+//   __forget(x)       takes a value and does not free it
+//   __hash(x)         a number that is the same for equal values
+//   __show(s, x)      writes a value at the end of the string s, gives its new address
+//   __system(k, ..)   function k of the system, see `windows.gft` and `linux.gft`
+//   __heap()          address of the words below, zero at start
 //
 // Heap words (offsets in bytes):
 //   8 * k   head of the free list of blocks of 2^k bytes, for k in 5..=16
@@ -17,13 +27,13 @@
 //   256     address of the output buffer, 264 bytes in it, 272 whether it is a console
 //   280     what the process was started with (Linux: the initial stack pointer)
 //   288     scratch for the digits of a number, up to 312
+//   320     address of the input buffer, 328 next byte in it, 336 bytes in it
 //   512     scratch for larger answers of the system
 //
 // A block of up to 64 KiB is a power of two in size and comes from a 1 MiB
 // chunk; a larger one is mapped on its own and returned to the system when it
 // is freed. The first word of every block is its size. The address a caller
 // gets is the second word.
-
 fn __alloc(n: i64) -> i64 {
     let need = n + 8;
     let h = __heap();
@@ -54,7 +64,7 @@ fn __alloc(n: i64) -> i64 {
     }
     __poke(p, size);
     __poke(h + 240, __peek(h + 240) + 1);
-    return p + 8;
+    p + 8
 }
 
 fn __free(q: i64) {
@@ -76,73 +86,12 @@ fn __free(q: i64) {
     __poke(h + k * 8, p);
 }
 
-// A vec is the address of its length word; the capacity sits just before it and
-// the elements just after, so the address is also a slice of its elements.
-
-fn __vec_new() -> i64 {
-    let p = __alloc(48);
-    __poke(p, 4);
-    __poke(p + 8, 0);
-    return p + 8;
+// How many blocks of the heap are in use.
+fn heap_live() -> i64 {
+    __peek(__heap() + 240)
 }
 
-fn __vec_push(v: i64, x: i64) -> i64 {
-    let len = __peek(v);
-    let cap = __peek(v - 8);
-    let mut w = v;
-    if len == cap {
-        let bigger = cap * 2;
-        let p = __alloc(16 + bigger * 8);
-        __poke(p, bigger);
-        __poke(p + 8, len);
-        let mut i = 0;
-        while i < len {
-            __poke(p + 16 + i * 8, __peek(v + 8 + i * 8));
-            i = i + 1;
-        }
-        __free(v - 8);
-        w = p + 8;
-    }
-    __poke(w + 8 + len * 8, x);
-    __poke(w, len + 1);
-    return w;
-}
-
-// What the end of a scope calls for a vec or a string it still owns.
-fn __drop(v: i64) {
-    __free(v - 8);
-}
-
-// A string is a block like a vec: its capacity in bytes sits just before the
-// address, the length at the address and the bytes after it, which is the layout
-// of `text`, so the address of a string can be read as text.
-
-fn __string_new() -> i64 {
-    let p = __alloc(48);
-    __poke(p, 32);
-    __poke(p + 8, 0);
-    return p + 8;
-}
-
-// The string at s, moved to a bigger block if it cannot hold `extra` more bytes.
-fn __string_room(s: i64, extra: i64) -> i64 {
-    let len = __peek(s);
-    let cap = __peek(s - 8);
-    if len + extra <= cap {
-        return s;
-    }
-    let mut bigger = cap * 2;
-    while bigger < len + extra {
-        bigger = bigger * 2;
-    }
-    let p = __alloc(16 + bigger);
-    __poke(p, bigger);
-    __poke(p + 8, len);
-    __copy(s + 8, p + 16, len);
-    __free(s - 8);
-    return p + 8;
-}
-
+// Copies bytes that do not overlap, or that move down.
 fn __copy(from: i64, to: i64, n: i64) {
     let mut i = 0;
     while i + 8 <= n {
@@ -155,27 +104,238 @@ fn __copy(from: i64, to: i64, n: i64) {
     }
 }
 
-fn __string_push(s: i64, b: i64) -> i64 {
-    let w = __string_room(s, 1);
-    let len = __peek(w);
-    __poke8(w + 8 + len, b);
-    __poke(w, len + 1);
-    return w;
+// Copies bytes that move up, from the last to the first.
+fn __copy_up(from: i64, to: i64, n: i64) {
+    let mut left = n;
+    if to - from >= 8 {
+        while left >= 8 {
+            left = left - 8;
+            __poke(to + left, __peek(from + left));
+        }
+    }
+    while left > 0 {
+        left = left - 1;
+        __poke8(to + left, __peek8(from + left));
+    }
 }
 
-fn __string_append(s: i64, t: i64) -> i64 {
+// A list is the address of its length word. The number of elements it has room for
+// stands just before it and the elements just after, so the address of a `vec` is
+// also a slice of its elements. A string is a list of bytes. A list without any
+// room lies in read-only memory: a literal, or an empty list. It is copied before it
+// changes and never freed.
+
+// A list of no elements with room for at least `count`, which is not 0: a list with
+// no room is never freed.
+fn __new_list(count: i64, step: i64) -> i64 {
+    if count > 1 << 45 {
+        __fatal("error: out of memory\n");
+    }
+    let block = __alloc(16 + count * step);
+    let bytes = __peek(block - 8) - 24;
+    __poke(block, if step == 8 { bytes >> 3 } else if step == 1 { bytes } else { bytes / step });
+    __poke(block + 8, 0);
+    block + 8
+}
+
+fn __drop_list(list: i64) {
+    if list != 0 {
+        if __peek(list - 8) != 0 {
+            __free(list - 8);
+        }
+    }
+}
+
+// The list with room for `extra` more elements, in a new place.
+fn __grow(list: i64, extra: i64, step: i64) -> i64 {
+    let len = __peek(list);
+    let mut want = __peek(list - 8) * 2;
+    if want < len + extra {
+        want = len + extra;
+    }
+    if want < 4 {
+        want = 4;
+    }
+    let at = __new_list(want, step);
+    __copy(list + 8, at + 8, len * step);
+    __poke(at, len);
+    __drop_list(list);
+    at
+}
+
+// A copy of a list whose elements own nothing.
+fn __copy_list(list: i64, step: i64) -> i64 {
+    let len = __peek(list);
+    if len == 0 {
+        return __word("");
+    }
+    let at = __new_list(len, step);
+    __copy(list + 8, at + 8, len * step);
+    __poke(at, len);
+    at
+}
+
+// The value of `[value; count]`.
+fn __repeat<T>(value: &T, count: i64, __line: i64, __site: i64) -> vec<T> {
+    if count < 0 {
+        panic("a list cannot have {} elements", count);
+    }
+    if count == 0 {
+        return [];
+    }
+    let like: vec<T> = [];
+    let step = __stride(like);
+    let list = __new_list(count, step);
+    let mut at = list + 8;
+    for i in 0..count {
+        __put_value(at, clone(value));
+        at += step;
+    }
+    __poke(list, count);
+    __own(list)
+}
+
+// ---- strings ----------------------------------------------------------------
+
+// Writes `n` bytes at the end of a string. Gives the string in its new place.
+fn __add_bytes(s: i64, from: i64, n: i64) -> i64 {
+    // Not even the length may be written then: `s` can be a literal.
+    if n == 0 {
+        return s;
+    }
+    let len = __peek(s);
+    if len + n <= __peek(s - 8) {
+        __copy(from, s + 8 + len, n);
+        __poke(s, len + n);
+        return s;
+    }
+    let mut want = len * 2;
+    if want < len + n {
+        want = len + n;
+    }
+    let at = __new_list(want, 1);
+    __copy(s + 8, at + 8, len);
+    // The bytes may be part of the string itself, so it goes last.
+    __copy(from, at + 8 + len, n);
+    __poke(at, len + n);
+    __drop_list(s);
+    at
+}
+
+fn __add(s: i64, t: i64) -> i64 {
+    __add_bytes(s, t + 8, __peek(t))
+}
+
+fn __add_byte(s: i64, byte: i64) -> i64 {
+    let len = __peek(s);
+    let at = if len < __peek(s - 8) { s } else { __grow(s, 1, 1) };
+    __poke8(at + 8 + len, byte);
+    __poke(at, len + 1);
+    at
+}
+
+// A new string of two others.
+fn __join(a: i64, b: i64) -> i64 {
+    let first = __peek(a);
+    let second = __peek(b);
+    let at = __new_list(first + second, 1);
+    __copy(a + 8, at + 8, first);
+    __copy(b + 8, at + 8 + first, second);
+    __poke(at, first + second);
+    at
+}
+
+// A string of `n` bytes somewhere in memory.
+fn __string_of(from: i64, n: i64) -> i64 {
+    if n <= 0 {
+        return __word("");
+    }
+    let at = __new_list(n, 1);
+    __copy(from, at + 8, n);
+    __poke(at, n);
+    at
+}
+
+fn __clone_text(t: i64) -> i64 {
+    if __peek(t - 8) == 0 {
+        return t;
+    }
+    __string_of(t + 8, __peek(t))
+}
+
+// ---- comparing and hashing --------------------------------------------------
+
+fn __same_text(a: i64, b: i64) -> bool {
+    let n = __peek(a);
+    if n != __peek(b) {
+        return false;
+    }
+    __same_bytes(a + 8, b + 8, n)
+}
+
+fn __same_bytes(a: i64, b: i64, n: i64) -> bool {
+    let mut i = 0;
+    while i + 8 <= n {
+        if __peek(a + i) != __peek(b + i) {
+            return false;
+        }
+        i = i + 8;
+    }
+    while i < n {
+        if __peek8(a + i) != __peek8(b + i) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+// Orders texts by their bytes, which for UTF-8 is the order of the characters.
+fn __order_text(a: i64, b: i64) -> i64 {
+    let first = __peek(a);
+    let second = __peek(b);
+    let n = if first < second { first } else { second };
+    let mut i = 8;
+    while i + 8 <= n + 8 && __peek(a + i) == __peek(b + i) {
+        i = i + 8;
+    }
+    while i < n + 8 {
+        let d = __peek8(a + i) - __peek8(b + i);
+        if d != 0 {
+            return d;
+        }
+        i = i + 1;
+    }
+    first - second
+}
+
+fn __mix(sum: i64, part: i64) -> i64 {
+    let h = (sum ^ part) * 0x9E3779B97F4A7C15;
+    h ^ (h >> 32)
+}
+
+fn __hash_word(x: i64) -> i64 {
+    __mix(0, x)
+}
+
+// The two zeros are equal, so they hash alike.
+fn __hash_float(x: f64) -> i64 {
+    if x == 0.0 { 0 } else { __mix(0, __word(x)) }
+}
+
+fn __hash_text(t: i64) -> i64 {
     let n = __peek(t);
-    let w = __string_room(s, n);
-    let len = __peek(w);
-    __copy(t + 8, w + 8 + len, n);
-    __poke(w, len + n);
-    return w;
-}
-
-fn __string_from(t: i64) -> i64 {
-    return __string_append(__string_new(), t);
-}
-
-fn __heap_live() -> i64 {
-    return __peek(__heap() + 240);
+    let from = t + 8;
+    let mut h = n;
+    let mut i = 0;
+    while i + 8 <= n {
+        h = __mix(h, __peek(from + i));
+        i = i + 8;
+    }
+    let mut rest = 0;
+    while i < n {
+        rest = rest << 8 | __peek8(from + i);
+        i = i + 1;
+    }
+    __mix(h, rest)
 }

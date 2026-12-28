@@ -1,0 +1,314 @@
+//! Statements and blocks.
+
+use super::exprs::is_place;
+use super::flow::{can_leave, Var};
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::ast::{Kind, Node};
+use crate::ir::{Expr, Local, Stmt};
+use crate::types::Ty;
+
+/// Where the value of an `if` or a `match` goes.
+pub(super) struct Want {
+    pub(super) ty: Ty,
+    pub(super) locals: Vec<Local>,
+}
+
+/// What a `string` variable has added to it by an assignment such as
+/// `s = s + a + b;`, when none of that needs the variable itself.
+fn added(s: &Node) -> Option<Vec<&Node>> {
+    fn mentions(n: &Node, name: &str) -> bool {
+        (matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign)
+            && n.val.split('.').next() == Some(name))
+            || n.kids.iter().any(|k| mentions(k, name))
+    }
+    let root = s.val.split('.').next()?;
+    let mut parts = Vec::new();
+    let mut n = &s.kids[0];
+    while n.kind == Kind::Binary && n.val == "+" {
+        parts.push(&n.kids[1]);
+        n = &n.kids[0];
+    }
+    let fits = n.kind == Kind::Var
+        && n.val == s.val
+        && !parts.is_empty()
+        && !parts.iter().any(|p| can_leave(p) || mentions(p, root));
+    parts.reverse();
+    fits.then_some(parts)
+}
+
+impl<'a> Lowerer<'a> {
+    /// A block whose value nobody takes.
+    pub(super) fn block(&mut self, b: &'a Node) -> R<()> {
+        let mark = self.vars.len();
+        for s in &b.kids {
+            if self.flow.stopped {
+                break;
+            }
+            self.stmt(s)?;
+        }
+        self.leave(mark)
+    }
+
+    /// The value a block ends in.
+    fn block_value(&mut self, b: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        let mark = self.vars.len();
+        let Some((last, before)) = b.kids.split_last() else {
+            return internal("a block without a value");
+        };
+        for s in before {
+            if self.flow.stopped {
+                break;
+            }
+            self.stmt(s)?;
+        }
+        let ends = matches!(last.kind, Kind::If | Kind::Match) || crate::ast::is_value(last);
+        let mut values = Vec::new();
+        if !self.flow.stopped {
+            if ends {
+                values = self.value_of(last, ty)?;
+            } else {
+                self.stmt(last)?;
+            }
+        }
+        if self.flow.stopped {
+            values = vec![Expr::Const(0); self.layouts.width(ty)?];
+        }
+        self.leave_with(mark, &mut values)?;
+        Ok(values)
+    }
+
+    /// A branch of an `if` or an arm of a `match`: a block, or another `if`.
+    pub(super) fn branch(&mut self, b: &'a Node, want: Option<&Want>) -> R<()> {
+        let Some(want) = want else {
+            return if b.kind == Kind::If {
+                self.stmt(b)
+            } else {
+                self.block(b)
+            };
+        };
+        let values = if b.kind == Kind::If {
+            self.value_of(b, want.ty)?
+        } else {
+            self.block_value(b, want.ty)?
+        };
+        if self.flow.stopped {
+            return Ok(());
+        }
+        let locals = want.locals.iter().map(|l| Expr::Get(*l)).collect();
+        self.write(Place::Words(locals), values)
+    }
+
+    /// The value of an `if` or a `match`.
+    pub(super) fn chosen(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let ty = self.ty(n)?;
+        let want = Want {
+            ty,
+            locals: {
+                let width = self.layouts.width(ty)?;
+                self.word_locals(width)
+            },
+        };
+        if n.kind == Kind::If {
+            self.if_(n, Some(&want))?;
+        } else {
+            self.match_(n, Some(&want))?;
+        }
+        Ok(want.locals.into_iter().map(Expr::Get).collect())
+    }
+
+    pub(super) fn stmt(&mut self, s: &'a Node) -> R<()> {
+        match s.kind {
+            Kind::Let | Kind::LetMut => return self.let_(s),
+            Kind::If => return self.if_(s, None),
+            Kind::Match => return self.match_(s, None),
+            Kind::While => return self.while_(s),
+            Kind::ForRange => return self.for_range(s),
+            Kind::ForEach => return self.for_each(s),
+            Kind::Break => return self.jump(Stmt::Break),
+            Kind::Continue => return self.jump(Stmt::Continue),
+            Kind::Return => return self.return_(s),
+            _ => {}
+        }
+        let mark = self.vars.len();
+        match s.kind {
+            Kind::Assign => self.assign(s)?,
+            Kind::AssignIndex => self.assign_place(s)?,
+            Kind::ExprStmt => self.run(&s.kids[0])?,
+            _ => self.run(s)?,
+        }
+        self.leave(mark)
+    }
+
+    /// Evaluates an expression for what it does.
+    fn run(&mut self, e: &'a Node) -> R<()> {
+        let spot = self.spot(e)?;
+        if let (None, false) = (spot.owner, self.flow.stopped) {
+            let width = self.layouts.width(spot.ty)?;
+            let values = match spot.place {
+                Place::Words(words) => words,
+                place => place.words(width.min(1)),
+            };
+            self.discard(values);
+        }
+        Ok(())
+    }
+
+    fn let_(&mut self, s: &'a Node) -> R<()> {
+        let mark = self.vars.len();
+        let init = &s.kids[1];
+        if s.val == "_" {
+            self.run(init)?;
+            return self.leave(mark);
+        }
+        let ty = self.ty(s)?;
+        if let Ty::Arr(elem, len) = ty {
+            return self.array(&s.val, init, *elem, len);
+        }
+        if s.kind == Kind::Let && init.kind == Kind::Str {
+            // A literal owns nothing, and this one stays what it is.
+            let place = Place::Words(vec![Expr::Text(init.val.clone())]);
+            self.vars.push(Var::plain(&s.val, ty, place));
+            return Ok(());
+        }
+        let mut values = self.value_of(init, ty)?;
+        self.leave_with(mark, &mut values)?;
+        self.declare(&s.val, ty, values)
+    }
+
+    // ---- assignment -------------------------------------------------------
+
+    /// `name = value;`, where the name may be a path of fields.
+    fn assign(&mut self, s: &'a Node) -> R<()> {
+        let ty = self.ty(s)?;
+        if ty == Ty::String {
+            if let Some(parts) = added(s) {
+                return self.add_to(s, &parts);
+            }
+        }
+        let mut values = self.value_of(&s.kids[0], ty)?;
+        let Some(target) = self.variable(&s.val)? else {
+            return internal(format!("no variable `{}`", s.val));
+        };
+        let width = self.layouts.width(ty)?;
+        let place = match target.owner {
+            Some((var, at)) => {
+                let place = target.place;
+                self.after(&mut values, |s| s.free_part(var, at, &place, ty))?;
+                self.renewed(var, at, width);
+                place
+            }
+            None => self.replaced(target.place, ty, &mut values)?,
+        };
+        self.write(place, values)
+    }
+
+    /// Frees what is in a place that belongs to no variable, before `values` go
+    /// there.
+    fn replaced(&mut self, place: Place, ty: Ty, values: &mut [Expr]) -> R<Place> {
+        if !self.layouts.is_owned(ty) {
+            return Ok(place);
+        }
+        self.after(values, |s| {
+            let place = s.steady_place(place);
+            s.drop_value(&place, ty)?;
+            Ok(place)
+        })
+    }
+
+    /// `s = s + a + b;` adds to the string where it is.
+    fn add_to(&mut self, s: &'a Node, parts: &[&'a Node]) -> R<()> {
+        let mut texts = Vec::with_capacity(parts.len());
+        for p in parts {
+            let more = self.after(&mut texts, |s| s.lend(p, Ty::String))?;
+            texts.push(more);
+        }
+        let Some(target) = self.variable(&s.val)? else {
+            return internal(format!("no variable `{}`", s.val));
+        };
+        if texts.len() > 1 {
+            self.hold_all(&mut texts);
+        }
+        let place = self.steady_place(target.place);
+        let mut sum = place.word(0);
+        for t in texts {
+            sum = self.runtime("__add", vec![sum, t]);
+        }
+        self.write(place, vec![sum])
+    }
+
+    /// `place[index] = value;`, `value.field = value;` and `place op= value;`
+    fn assign_place(&mut self, s: &'a Node) -> R<()> {
+        let [target, value] = s.kids.as_slice() else {
+            return internal("an assignment without two sides");
+        };
+        let ty = self.ty(target)?;
+        if !s.val.is_empty() {
+            let mut value = [self.lend(value, ty)?];
+            if value[0].has_call() {
+                self.hold(&mut value[0]);
+            }
+            let place = self.after(&mut value, |s| {
+                let spot = s.spot(target)?;
+                Ok(s.steady_place(spot.place))
+            })?;
+            let [value] = value;
+            let old = place.word(0);
+            let new = if ty == Ty::String {
+                self.runtime("__add", vec![old, value])
+            } else {
+                self.operation(&s.val, ty, old, value, self.line(s))?
+            };
+            return self.write(place, vec![new]);
+        }
+        let mut values = self.value_of(value, ty)?;
+        let into_map =
+            target.kind == Kind::Index && matches!(self.ty(&target.kids[0])?, Ty::Named("map", _));
+        let place = self.after(&mut values, |s| {
+            if into_map {
+                let base = s.spot(&target.kids[0])?;
+                return Ok(Place::at(s.map_slot(target, base)?));
+            }
+            Ok(s.spot(target)?.place)
+        })?;
+        let place = self.replaced(place, ty, &mut values)?;
+        self.write(place, values)
+    }
+
+    // ---- leaving the function ---------------------------------------------
+
+    fn return_(&mut self, s: &'a Node) -> R<()> {
+        let mut values = Vec::new();
+        if let Some(e) = s.kids.first() {
+            if !is_place(e) && self.return_own_call(e)? {
+                return Ok(());
+            }
+            values = self.value_of(e, self.ret)?;
+        }
+        if self.flow.stopped {
+            return Ok(());
+        }
+        self.after(&mut values, |s| s.free_down_to(0))?;
+        self.give(values)?;
+        self.flow.stopped = true;
+        Ok(())
+    }
+
+    /// Returns the words of the result.
+    pub(super) fn give(&mut self, mut values: Vec<Expr>) -> R<()> {
+        if let Some(at) = self.ret_at {
+            self.write(Place::at(Expr::Get(at)), values)?;
+            self.out.push(Stmt::Return(None));
+            return Ok(());
+        }
+        // The code generator jumps back to the start for a call of the function
+        // itself, which must not find an address of this round.
+        if let [Expr::Call(_, args)] = values.as_slice() {
+            if args.iter().any(|a| self.in_frame(a)) {
+                self.hold(&mut values[0]);
+            }
+        }
+        self.out.push(Stmt::Return(values.pop()));
+        Ok(())
+    }
+}

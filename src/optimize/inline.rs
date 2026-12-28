@@ -8,12 +8,14 @@
 //! - a parameter read only when `&&`/`||` lets it be gets an argument that
 //!   cannot call or trap, since the call used to evaluate it in every case, and
 //! - an argument that calls is the only effect left: the others cannot call or
-//!   trap and the callee cannot trap, so the call still happens once and in order.
+//!   trap, the call cannot change what they read, and the callee cannot trap, so
+//!   the call still happens once and in order.
 
 use std::collections::HashMap;
 
 use super::fold::{has_call, is_simple, lit, Lit};
-use crate::ast::{Kind, Node};
+use crate::ast::{type_params, Kind, Node};
+use crate::types::Ty;
 
 /// Most nodes in an expression worth copying into every caller.
 const MAX_BODY_NODES: usize = 24;
@@ -34,7 +36,7 @@ pub(super) struct Candidate {
 }
 
 fn scalar(ty: &str) -> bool {
-    matches!(ty, "i64" | "bool")
+    matches!(ty, "i64" | "bool" | "f64")
 }
 
 /// The functions that can be inlined, by name.
@@ -46,7 +48,11 @@ pub(super) fn candidates(items: &[Node]) -> HashMap<String, Candidate> {
 }
 
 fn candidate(f: &Node) -> Option<Candidate> {
-    if f.kind != Kind::Fn || f.val == "main" || !f.kids[2].kids.is_empty() {
+    if f.kind != Kind::Fn
+        || f.val == "main"
+        || !f.kids[2].kids.is_empty()
+        || !type_params(f).is_empty()
+    {
         return None;
     }
     let params = &f.kids[0].kids;
@@ -88,7 +94,7 @@ fn scan(
         return false;
     }
     match n.kind {
-        Kind::Int | Kind::Bool => true,
+        Kind::Int | Kind::Bool | Kind::Char | Kind::Float => true,
         Kind::Var => match names.iter().position(|p| *p == n.val) {
             Some(i) => {
                 reads[i].count += 1;
@@ -109,7 +115,9 @@ fn scan(
 
 /// No division by anything but a non-zero constant.
 fn is_trap_free(n: &Node) -> bool {
-    let divides = matches!(n.val.as_str(), "/" | "%") && n.kind == Kind::Binary;
+    let divides = matches!(n.val.as_str(), "/" | "%")
+        && n.kind == Kind::Binary
+        && n.ty.get() != Some(Ty::F64);
     let safe = !divides || matches!(lit(&n.kids[1]), Some(Lit::Int(d)) if d != 0);
     safe && n.kids.iter().all(is_trap_free)
 }
@@ -117,7 +125,7 @@ fn is_trap_free(n: &Node) -> bool {
 /// Whether reading the expression again costs about nothing.
 fn is_cheap(n: &Node) -> bool {
     match n.kind {
-        Kind::Int | Kind::Bool | Kind::Var => true,
+        Kind::Int | Kind::Bool | Kind::Char | Kind::Float | Kind::Var => true,
         Kind::Unary => is_cheap(&n.kids[0]),
         _ => false,
     }
@@ -134,7 +142,11 @@ fn expand(n: &mut Node, candidates: &HashMap<String, Candidate>) -> bool {
         changed |= expand(k, candidates);
     }
     if n.kind == Kind::Call {
-        if let Some(body) = candidates.get(&n.val).and_then(|c| c.instantiate(&n.kids)) {
+        let callee = match n.target.get() {
+            Some(Ty::Named(name, [])) => candidates.get(name),
+            _ => None,
+        };
+        if let Some(body) = callee.and_then(|c| c.instantiate(&n.kids)) {
             *n = body;
             changed = true;
         }
@@ -142,11 +154,49 @@ fn expand(n: &mut Node, candidates: &HashMap<String, Candidate>) -> bool {
     changed
 }
 
+/// Whether the expression is made of operators, places and calls only, so that it
+/// changes nothing but through its calls.
+fn is_plain(n: &Node) -> bool {
+    let plain = matches!(
+        n.kind,
+        Kind::Int
+            | Kind::Bool
+            | Kind::Char
+            | Kind::Float
+            | Kind::Str
+            | Kind::Var
+            | Kind::Unary
+            | Kind::Binary
+            | Kind::Call
+            | Kind::Index
+            | Kind::Field
+            | Kind::Ref
+    );
+    plain && n.kids.iter().all(is_plain)
+}
+
+/// The variables an expression names.
+fn names<'n>(n: &'n Node, out: &mut Vec<&'n str>) {
+    if n.kind == Kind::Var {
+        out.push(n.val.split('.').next().unwrap_or(&n.val));
+    }
+    for k in &n.kids {
+        names(k, out);
+    }
+}
+
+fn share_a_name(a: &Node, b: &Node) -> bool {
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    names(a, &mut left);
+    names(b, &mut right);
+    left.iter().any(|x| right.contains(x))
+}
+
 impl Candidate {
     /// The body with `args` for the parameters, or `None` when that would change
     /// what the program can observe.
     fn instantiate(&self, args: &[Node]) -> Option<Node> {
-        if args.len() != self.params.len() {
+        if args.len() != self.params.len() || !args.iter().all(is_plain) {
             return None;
         }
         let calling: Vec<usize> = (0..args.len()).filter(|&i| has_call(&args[i])).collect();
@@ -155,7 +205,10 @@ impl Candidate {
             [i] => {
                 // Read once and unconditionally is what the loop below demands of an
                 // argument that calls: it is neither simple nor cheap.
-                let others_quiet = args.iter().enumerate().all(|(j, a)| j == i || is_simple(a));
+                let others_quiet = args
+                    .iter()
+                    .enumerate()
+                    .all(|(j, a)| j == i || is_simple(a) && !share_a_name(a, &args[i]));
                 if self.traps || !others_quiet {
                     return None;
                 }

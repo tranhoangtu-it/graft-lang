@@ -1,0 +1,93 @@
+// Control flow, constants, whole numbers and the order things happen in.
+const LIMIT: i64 = 3;
+const NAMES: vec<string> = ["zero", "one", "two"];
+const MASK: i64 = (1 << 4) - 1;
+const ORIGIN: Point = Point { x: 0, y: LIMIT * 2 };
+const LEVEL: Level = Level::High;
+
+struct Point { x: i64, y: i64 }
+enum Level { Low, Middle, High }
+
+fn say(n: i64) -> i64 uses io { print_text(to_string(n) + " "); n }
+fn yes(n: i64) -> bool uses io { say(n); true }
+
+fn grade(n: i64) -> string {
+    match n {
+        0 => "none",
+        1..=9 => "some",
+        10 | 20 | 30 => "round",
+        LIMIT => "never",
+        _ => "many",
+    }
+}
+
+fn name(l: Level) -> string {
+    match l { Level::Low => "low", Level::Middle | Level::High => "not low" }
+}
+
+fn collatz(n: i64) -> i64 {
+    let mut steps = 0;
+    let mut x = n;
+    while x != 1 {
+        x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 };
+        steps += 1;
+    }
+    steps
+}
+
+fn main() uses io {
+    for i in 0..LIMIT { print_text(NAMES[i] + " "); }
+    print("");
+    print("{} {} {}", MASK, ORIGIN, LEVEL == Level::High);
+    print("{} {}", Level::Low < Level::High, name(LEVEL));
+    print("{} {} {} {}", grade(0), grade(5), grade(20), grade(99));
+    print(collatz(27));
+    print("{} {} {} {}", 7 / 2, -7 / 2, -7 % 3, 7 % -3);
+    print("{} {} {} {}", 6 & 3, 6 | 3, 6 ^ 3, !6);
+    print("{} {} {}", 1 << 10, -16 >> 2, 0xFF);
+    print("{} {}", 9223372036854775807 + 1, 1 << 64);
+    print(say(1) + say(2) * say(3));
+    print(say(1) < 0 && yes(2));
+    print(say(1) > 0 || yes(2));
+    let v = [say(4), say(5), say(6)];
+    print(v);
+    print(say(7) - say(8) * 2);
+    let mut total = 0;
+    for i in 0..10 {
+        for j in i..10 {
+            if j % 2 == 0 { continue; }
+            if j > 7 { break; }
+            total += j;
+        }
+        if i == 8 { break; }
+    }
+    print(total);
+    let big = if total > 100 { "big" } else if total > 10 { "middling" } else { "small" };
+    print(big);
+    print("{} {} {}", abs(-5), pow(3, 4), clamp(12, 0, 10));
+    print("{} {} {}", min(2, 1), max("a", "b"), min(1.5, 2));
+    print("{} {}", 'a', '\n');
+    print("{} {}", i64::MAX, f64::PI);
+    print((-5 - 3) * 2 - -4);
+}
+//> zero one two 
+//> 15 Point { x: 0, y: 6 } true
+//> true not low
+//> none some round many
+//> 111
+//> 3 -3 -1 1
+//> 2 7 5 -7
+//> 1024 -4 255
+//> -9223372036854775808 1
+//> 1 2 3 7
+//> 1 false
+//> 1 true
+//> 4 5 6 [4, 5, 6]
+//> 7 8 -9
+//> 100
+//> middling
+//> 5 81 10
+//> 1 b 1.5
+//> 97 10
+//> 9223372036854775807 3.141592653589793
+//> -12

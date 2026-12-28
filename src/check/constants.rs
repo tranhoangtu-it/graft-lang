@@ -1,0 +1,224 @@
+//! The values of constants, worked out when the program is compiled.
+
+use crate::ast::{int_value, Kind, Node};
+use crate::defs::{module_of, Signatures};
+use crate::types::Ty;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Text(String),
+    /// The elements of an array or the fields of a struct in the order of its
+    /// declaration.
+    Group(Vec<Value>),
+    /// A variant by its position, and what it holds.
+    Variant(usize, Vec<Value>),
+}
+
+/// How far constants may refer to other constants.
+const MAX_DEPTH: usize = 64;
+
+type Found<'n> = Result<Value, (&'n Node, String)>;
+
+/// The value of the expression `n` of a constant of type `want` in `module`, or
+/// the node that has none and why.
+pub(crate) fn evaluate<'n>(sigs: &Signatures, module: &str, n: &'n Node, want: Ty) -> Found<'n> {
+    Evaluator {
+        sigs,
+        module,
+        depth: 0,
+    }
+    .value(n, Some(want))
+}
+
+struct Evaluator<'s> {
+    sigs: &'s Signatures,
+    module: &'s str,
+    depth: usize,
+}
+
+impl Evaluator<'_> {
+    fn value<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let refuse = |why: &str| Err((n, why.to_string()));
+        match n.kind {
+            Kind::Int => {
+                let v = int_value(&n.val).unwrap_or(0);
+                Ok(if want == Some(Ty::F64) {
+                    Value::Float(v as f64)
+                } else {
+                    Value::Int(v)
+                })
+            }
+            Kind::Float => Ok(Value::Float(n.val.parse().unwrap_or(0.0))),
+            Kind::Char => Ok(Value::Int(super::matches::literal(n).unwrap_or(0))),
+            Kind::Bool => Ok(Value::Bool(n.val == "true")),
+            Kind::Str => Ok(Value::Text(n.val.clone())),
+            Kind::Unary => match (n.val.as_str(), self.value(&n.kids[0], want)?) {
+                ("-", Value::Int(v)) => Ok(Value::Int(v.wrapping_neg())),
+                ("-", Value::Float(v)) => Ok(Value::Float(-v)),
+                ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
+                ("!", Value::Int(v)) => Ok(Value::Int(!v)),
+                _ => refuse("this operator does not fit its operand"),
+            },
+            Kind::Binary => self.binary(n, want),
+            Kind::ArrayLit => {
+                let elem = want.and_then(Ty::element);
+                self.all(n.kids.iter().map(|k| (k, elem)))
+                    .map(Value::Group)
+            }
+            Kind::ArrayRepeat => {
+                let elem = want.and_then(Ty::element);
+                let one = self.value(&n.kids[0], elem)?;
+                let count = int_value(&n.kids[1].val).unwrap_or(0).max(0) as usize;
+                Ok(Value::Group(vec![one; count]))
+            }
+            Kind::Var => self.name(n),
+            Kind::Call if self.sigs.variant(&self.full(&n.val)).is_some() => {
+                self.variant(n, want)
+            }
+            Kind::StructLit => self.structure(n, want),
+            Kind::Call => refuse(
+                "a constant is worked out when the program is compiled, so it cannot call functions",
+            ),
+            _ => refuse("this cannot be part of a constant"),
+        }
+    }
+
+    fn all<'n>(
+        &self,
+        parts: impl Iterator<Item = (&'n Node, Option<Ty>)>,
+    ) -> Result<Vec<Value>, (&'n Node, String)> {
+        parts.map(|(k, t)| self.value(k, t)).collect()
+    }
+
+    /// The full name of a variant as it is written in this module.
+    fn full(&self, name: &str) -> String {
+        match name {
+            "some" | "none" => format!("option::{name}"),
+            "ok" | "err" => format!("result::{name}"),
+            _ => match name.rsplit_once("::") {
+                Some((owner, variant)) => match self.sigs.find_type(owner, self.module) {
+                    Some(owner) => format!("{owner}::{variant}"),
+                    None => name.to_string(),
+                },
+                None => name.to_string(),
+            },
+        }
+    }
+
+    fn name<'n>(&self, n: &'n Node) -> Found<'n> {
+        if let Some((_, _, at)) = self.sigs.variant(&self.full(&n.val)) {
+            return Ok(Value::Variant(at, Vec::new()));
+        }
+        let Some((full, c)) = self.sigs.find_constant(&n.val, self.module) else {
+            return Err((n, format!("`{}` is not a constant", n.val)));
+        };
+        if self.depth == MAX_DEPTH {
+            return Err((n, format!("`{}` depends on itself", n.val)));
+        }
+        let inner = Evaluator {
+            sigs: self.sigs,
+            module: module_of(&full),
+            depth: self.depth + 1,
+        };
+        inner
+            .value(&c.value, Some(c.ty))
+            .map_err(|(_, why)| (n, why))
+    }
+
+    fn variant<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let full = self.full(&n.val);
+        let Some((def, _, at)) = self.sigs.variant(&full) else {
+            return Err((n, format!("`{}` is not a variant", n.val)));
+        };
+        let args: &[Ty] = match want {
+            Some(Ty::Named(_, args)) => args,
+            _ => &[],
+        };
+        let slots = def.members[at].slots.iter();
+        let types = slots.map(|s| Some(s.ty.subst(&def.generics, args)));
+        let parts = self.all(n.kids.iter().zip(types))?;
+        Ok(Value::Variant(at, parts))
+    }
+
+    fn structure<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let def = self
+            .sigs
+            .find_type(&n.val, self.module)
+            .and_then(|name| self.sigs.type_def(name));
+        let Some(def) = def else {
+            return Err((n, format!("`{}` is not a struct", n.val)));
+        };
+        let args: &[Ty] = match want {
+            Some(Ty::Named(_, args)) => args,
+            _ => &[],
+        };
+        let mut fields = Vec::with_capacity(def.members.len());
+        for m in &def.members {
+            let Some(init) = n.kids.iter().find(|i| i.val == m.name) else {
+                return Err((n, format!("field `{}` is missing", m.name)));
+            };
+            let ty = m.slots[0].ty.subst(&def.generics, args);
+            fields.push(self.value(&init.kids[0], Some(ty))?);
+        }
+        Ok(Value::Group(fields))
+    }
+
+    fn binary<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let op = n.val.as_str();
+        let hint = want.filter(|t| *t == Ty::F64);
+        let mut left = self.value(&n.kids[0], hint)?;
+        let mut right = self.value(&n.kids[1], hint)?;
+        // A whole number next to one with a point is meant as one, too.
+        match (&left, &right) {
+            (Value::Float(_), Value::Int(v)) => right = Value::Float(*v as f64),
+            (Value::Int(v), Value::Float(_)) => left = Value::Float(*v as f64),
+            _ => {}
+        }
+        let found = match (&left, &right) {
+            (Value::Int(a), Value::Int(b)) => {
+                if *b == 0 && matches!(op, "/" | "%") {
+                    return Err((n, "division by zero".to_string()));
+                }
+                crate::optimize::int_op(op, *a, *b).map(|v| match op {
+                    "==" | "!=" | "<" | "<=" | ">" | ">=" => Value::Bool(v != 0),
+                    _ => Value::Int(v),
+                })
+            }
+            (Value::Float(a), Value::Float(b)) => match op {
+                "+" => Some(Value::Float(a + b)),
+                "-" => Some(Value::Float(a - b)),
+                "*" => Some(Value::Float(a * b)),
+                "/" => Some(Value::Float(a / b)),
+                _ => compared(op, a.partial_cmp(b)).map(Value::Bool),
+            },
+            (Value::Bool(a), Value::Bool(b)) => match op {
+                "&&" => Some(Value::Bool(*a && *b)),
+                "||" => Some(Value::Bool(*a || *b)),
+                _ => compared(op, Some(a.cmp(b))).map(Value::Bool),
+            },
+            (Value::Text(a), Value::Text(b)) => match op {
+                "+" => Some(Value::Text(format!("{a}{b}"))),
+                _ => compared(op, Some(a.as_bytes().cmp(b.as_bytes()))).map(Value::Bool),
+            },
+            _ => None,
+        };
+        found.ok_or_else(|| (n, format!("`{op}` cannot be worked out here")))
+    }
+}
+
+/// What a comparison says about two values in the given order.
+fn compared(op: &str, order: Option<std::cmp::Ordering>) -> Option<bool> {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    Some(match op {
+        "==" => order == Some(Equal),
+        "!=" => order != Some(Equal),
+        "<" => order == Some(Less),
+        "<=" => matches!(order, Some(Less | Equal)),
+        ">" => order == Some(Greater),
+        ">=" => matches!(order, Some(Greater | Equal)),
+        _ => return None,
+    })
+}

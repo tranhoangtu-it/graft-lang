@@ -3,7 +3,7 @@
 
 use super::{ColdPath, Fault, Gen, Loc, Res};
 use crate::asm::{Alu, Cc, Mem, Opd, Reg};
-use crate::ir::{Expr, Local};
+use crate::ir::{Cell, Expr, Local};
 
 /// Blocks up to this many elements are filled with one store each, longer ones with a loop.
 const UNROLLED_FILL_MAX: usize = 8;
@@ -90,12 +90,21 @@ impl Gen<'_> {
             self.expr(base)?;
             self.a.mov_rr(Reg::Rcx, Reg::Rax);
             (Mem::at(Reg::Rcx, 0), o)
+        } else if let (Expr::Load(at, offset), false) = (base, index.has_call()) {
+            // Without a call the index cannot change what the load finds, and the
+            // load itself cannot fail, so the index can go first.
+            if Self::is_simple_address(at) {
+                self.expr(index)?;
+                let object = self
+                    .simple_address(at)?
+                    .ok_or("internal error: not a simple address")?;
+                self.a.load_mem(Reg::Rcx, object.plus(*offset));
+                (Mem::at(Reg::Rcx, 0), Opd::Reg(Reg::Rax))
+            } else {
+                self.stacked_object(base, index)?
+            }
         } else {
-            self.expr(base)?;
-            self.a.push_rax();
-            self.expr(index)?;
-            self.a.pop_reg(Reg::Rcx);
-            (Mem::at(Reg::Rcx, 0), Opd::Reg(Reg::Rax))
+            self.stacked_object(base, index)?
         };
         let index = match index {
             Opd::Mem(d) => {
@@ -105,6 +114,15 @@ impl Gen<'_> {
             other => other,
         };
         Ok((object, index))
+    }
+
+    /// The object in `rcx` and the index in `rax`, whatever they take to compute.
+    fn stacked_object(&mut self, base: &Expr, index: &Expr) -> Result<(Mem, Opd), String> {
+        self.expr(base)?;
+        self.a.push_rax();
+        self.expr(index)?;
+        self.a.pop_reg(Reg::Rcx);
+        Ok((Mem::at(Reg::Rcx, 0), Opd::Reg(Reg::Rax)))
     }
 
     /// Compares the index with the length word as unsigned numbers, so a negative
@@ -204,7 +222,7 @@ impl Gen<'_> {
     pub(super) fn store(&mut self, at: &Expr, offset: i32, value: &Expr) -> Res {
         let ready = self
             .operand(value)
-            .filter(|o| !matches!(o, Opd::Mem(_)) || !(at.has_call() || at.has_seq()));
+            .filter(|o| !matches!(o, Opd::Mem(_)) || !at.has_call());
         if let Some(o) = ready {
             let m = self.address(at)?.plus(offset);
             match o {
@@ -281,9 +299,53 @@ impl Gen<'_> {
         if let Some(&at) = self.texts.get(text) {
             return at;
         }
+        // The word before it is the room a `string` has: none, so it is never
+        // written to.
+        self.data.extend_from_slice(&[0; 8]);
         let at = self.data.len();
         push_text(&mut self.data, text);
         self.texts.insert(text.to_string(), at);
+        at
+    }
+
+    /// Offset in this function's data of what a cell is the address of, emitted
+    /// on first use.
+    pub(super) fn object(&mut self, cell: &Cell) -> usize {
+        if let Some(&at) = self.objects.get(cell) {
+            return at;
+        }
+        let at = match cell {
+            Cell::Text(t) => return self.text_object(t),
+            Cell::List(len, cells) => {
+                // Like a text it has no room, so nobody writes to it or frees it.
+                let head = [Cell::Word(0), Cell::Word(*len)];
+                self.words(&[&head, cells.as_slice()]) + 8
+            }
+            Cell::Words(cells) => self.words(&[cells]),
+            Cell::Word(v) => self.words(&[&[Cell::Word(*v)]]),
+        };
+        self.objects.insert(cell.clone(), at);
+        at
+    }
+
+    /// Emits words one after the other, after what they point to.
+    fn words(&mut self, parts: &[&[Cell]]) -> usize {
+        let words: Vec<Result<i64, usize>> = parts
+            .iter()
+            .flat_map(|p| p.iter())
+            .map(|c| match c {
+                Cell::Word(v) => Ok(*v),
+                other => Err(self.object(other)),
+            })
+            .collect();
+        let at = self.data.len();
+        for word in words {
+            if let Err(target) = word {
+                self.pointers.push((self.data.len(), target));
+            }
+            self.data
+                .extend_from_slice(&word.unwrap_or(0).to_le_bytes());
+        }
         at
     }
 }

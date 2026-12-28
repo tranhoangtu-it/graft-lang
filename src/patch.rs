@@ -2,10 +2,13 @@
 //! Every edit of an existing node must carry `expect_hash`, the hash the agent
 //! read, so a patch made against stale code is rejected instead of misapplied.
 
-use crate::ast::{category, locate_with, node_at, node_at_mut, Category, ItemFinder, Kind, Node};
+use crate::ast::{
+    category, locate_with, members, node_at, node_at_mut, Category, ItemFinder, Kind, Node,
+};
+use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
 use crate::json::{self, escape, Json};
-use crate::parser::parse_snippet;
+use crate::parser::{in_module, parse_snippet, settle};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchOp {
@@ -101,11 +104,11 @@ pub fn ops_from_json(j: &Json) -> Result<Vec<PatchOp>, String> {
 /// What an applied op changed in the item list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// The contents of `items[i]` changed (a body edit, or the whole function replaced).
+    /// The contents of `items[i]` changed (a body edit, or the whole item replaced).
     Item(usize),
-    /// A function was inserted at `items[i]`.
+    /// An item was inserted at `items[i]`.
     Added(usize),
-    /// The function that was at `items[i]` was removed.
+    /// The item that was at `items[i]` was removed.
     Removed(usize),
 }
 
@@ -122,7 +125,9 @@ pub fn apply_all(items: &[Node], ops: &[PatchOp]) -> Result<Vec<Node>, String> {
 pub fn apply(items: &[Node], op: &PatchOp) -> Result<Vec<Node>, String> {
     let mut cur = items.to_vec();
     apply_in_place(&mut cur, op, &|items, name| {
-        items.iter().position(|n| n.kind.is_item() && n.val == name)
+        // A file read by itself does not know its module, a path into it may.
+        let named = |name: &str| items.iter().position(|n| n.val == name);
+        named(name).or_else(|| named(last_part(name)))
     })?;
     Ok(cur)
 }
@@ -173,17 +178,43 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
             target.kind.name()
         )
     })?;
-    let new = parse_snippet(cat, snippet(op)?)
-        .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
-    if idx.len() >= 2 {
+    // An `if` or a `match` is a value unless it stands in a block.
+    let in_block = |i: &[usize]| node_at(items, i).kind == Kind::Block;
+    let is_value = cat == Category::Stmt && idx.len() >= 2 && !in_block(&idx[..idx.len() - 1]);
+    let is_else = is_value && {
         let parent = node_at(items, &idx[..idx.len() - 1]);
-        let is_else_slot = parent.kind == Kind::If && idx[idx.len() - 1] == 2;
-        if is_else_slot && !matches!(new.kind, Kind::Block | Kind::If) {
-            return Err("E0909 the `else` part must be a block or an `if`".to_string());
-        }
+        parent.kind == Kind::If && idx[idx.len() - 1] == 2
+    };
+    let cat = if is_value && !is_else {
+        Category::Expr
+    } else {
+        cat
+    };
+    let mut new = parse_snippet(cat, snippet(op)?)
+        .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
+    if is_else && !matches!(new.kind, Kind::Block | Kind::If) {
+        return Err("E0909 the `else` part must be a block or an `if`".to_string());
+    }
+    if cat == Category::Item {
+        new = in_module(new, module_of(&target.val));
     }
     *node_at_mut(items, &idx) = new;
+    settle(&mut items[idx[0]]);
     Ok(Change::Item(idx[0]))
+}
+
+/// What a node has a list of, for the nodes that something can be added to or taken
+/// from, and how many children come before it.
+fn list_of(kind: Kind) -> Option<(Category, usize, &'static str)> {
+    match kind {
+        Kind::Block => Some((Category::Stmt, 0, "statements")),
+        Kind::Match => Some((Category::Arm, 1, "arms")),
+        Kind::Struct => Some((Category::Param, 0, "fields")),
+        Kind::Enum => Some((Category::Variant, 0, "variants")),
+        Kind::Params => Some((Category::Param, 0, "parameters")),
+        Kind::StructLit => Some((Category::FieldInit, 0, "fields")),
+        _ => None,
+    }
 }
 
 fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
@@ -194,29 +225,41 @@ fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
         let at = op.index.unwrap_or(items.len());
         if at > items.len() {
             return Err(format!(
-                "E0908 index {at} is past the end ({} functions)",
+                "E0908 index {at} is past the end ({} items)",
                 items.len()
             ));
         }
+        // It goes to the file of the item before it, and so to its module.
+        let neighbor = items.get(at.saturating_sub(1));
+        let module = neighbor.map_or("", |n| module_of(&n.val)).to_string();
+        let mut node = in_module(node, &module);
+        settle(&mut node);
         items.insert(at, node);
         return Ok(Change::Added(at));
     }
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
-    if target.kind != Kind::Block {
-        return Err("E0906 insert target must be a block (or \"\" to add a function)".to_string());
-    }
+    let Some((what, first, plural)) = list_of(target.kind) else {
+        return Err(
+            "E0906 insert target must be a block, a `match`, a struct, a struct literal, an enum or `params` (or \"\" to add an item)"
+                .to_string(),
+        );
+    };
     check_hash(target, op)?;
-    let stmt = parse_snippet(Category::Stmt, snip)
+    let node = parse_snippet(what, snip)
         .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
-    let at = op.index.unwrap_or(target.kids.len());
-    if at > target.kids.len() {
+    let end = match target.kind {
+        Kind::Struct | Kind::Enum => members(target).len(),
+        _ => target.kids.len(),
+    };
+    let at = op.index.unwrap_or(end);
+    if at < first || at > end {
         return Err(format!(
-            "E0908 index {at} is past the end ({} statements)",
-            target.kids.len()
+            "E0908 index {at} is not between {first} and {end}, the places among the {plural}"
         ));
     }
-    node_at_mut(items, &idx).kids.insert(at, stmt);
+    node_at_mut(items, &idx).kids.insert(at, node);
+    settle(&mut items[idx[0]]);
     Ok(Change::Item(idx[0]))
 }
 
@@ -230,9 +273,17 @@ fn delete(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
     }
     let parent_idx = &idx[..idx.len() - 1];
     let child = idx[idx.len() - 1];
-    if node_at(items, parent_idx).kind != Kind::Block {
-        return Err("E0907 only statements and whole functions can be deleted".to_string());
+    let parent = node_at(items, parent_idx);
+    let is_listed = list_of(parent.kind).is_some_and(|(what, first, _)| {
+        child >= first && category(target.kind).is_some_and(|c| c == what)
+    });
+    if !is_listed {
+        return Err(
+            "E0907 only items, statements, arms, fields, variants and parameters can be deleted"
+                .to_string(),
+        );
     }
     node_at_mut(items, parent_idx).kids.remove(child);
+    settle(&mut items[idx[0]]);
     Ok(Change::Item(idx[0]))
 }

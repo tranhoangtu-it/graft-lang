@@ -37,21 +37,18 @@ fn an_index_error_names_the_index_the_length_and_the_place() {
 fn a_negative_index_and_every_kind_of_sequence_are_reported() {
     for (code, reason) in [
         (
-            "let v = vec_push(vec_new(), 5); print(v[-3]);",
+            "let mut v: vec<i64> = []; push(&mut v, 5); print(v[-3]);",
             "index -3 is out of range for length 1",
         ),
         (
-            "let v = vec_new(); print(v[0]);",
+            "let v: vec<i64> = []; print(v[0]);",
             "index 0 is out of range for length 0",
         ),
         (
             "let mut a = [0; 9]; let i = 9; a[i] = 1; print(a[0]);",
             "index 9 is out of range for length 9",
         ),
-        (
-            "print(byte_at(\"abc\", 3));",
-            "index 3 is out of range for length 3",
-        ),
+        ("print(\"abc\"[3]);", "index 3 is out of range for length 3"),
         (
             "let i = 0 - 9223372036854775807 - 1; let a = [1]; print(a[i]);",
             "index -9223372036854775808 is out of range for length 1",
@@ -145,10 +142,7 @@ fn file_names_leave_out_what_all_files_share() {
     let names = |paths: &[&str]| {
         let files: Vec<SourceFile> = paths
             .iter()
-            .map(|p| SourceFile {
-                path: (*p).to_string(),
-                text: String::new(),
-            })
+            .map(|p| SourceFile::new((*p).to_string(), String::new()))
             .collect();
         file_names(&files)
     };

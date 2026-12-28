@@ -1,0 +1,102 @@
+//! Code that exists because a program uses it: functions of the library, functions
+//! with type parameters for the types they are used with, and what the compiler
+//! writes for a type itself, such as how to free or compare its values.
+
+use crate::types::Ty;
+
+/// What the compiler writes for a type.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Glue {
+    /// Frees everything a value owns.
+    Drop,
+    /// Frees the elements of a `vec` from an address on, and the list itself.
+    DropRest,
+    Clone,
+    /// 1 when two values are equal.
+    Equal,
+    /// Negative, 0 or positive, for two values in order.
+    Order,
+    Hash,
+    /// Writes a value the way `print` does at the end of a string.
+    Show,
+    /// Runs a function that returns a `result<unit, E>` for this `E` and ends the
+    /// program with the error, if there is one.
+    Start(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Instance {
+    /// A function by its full name, with its type arguments.
+    Fn(&'static str, &'static [Ty]),
+    Glue(Glue, Ty),
+}
+
+impl Instance {
+    /// Whether one of its types is made of more than `limit` types.
+    pub fn is_larger_than(self, limit: usize) -> bool {
+        match self {
+            Instance::Fn(_, args) => args.iter().any(|a| a.is_larger_than(limit)),
+            Instance::Glue(_, ty) => ty.is_larger_than(limit),
+        }
+    }
+
+    /// The name the linker knows it by. No function of a program can have one like
+    /// it: a name is followed by its type arguments, glue has a space in it.
+    pub fn symbol(self) -> String {
+        match self {
+            Instance::Fn(name, []) => name.to_string(),
+            Instance::Fn(name, args) => {
+                let args: Vec<String> = args.iter().map(|a| a.name()).collect();
+                format!("{name}<{}>", args.join(", "))
+            }
+            Instance::Glue(glue, ty) => {
+                let what = match glue {
+                    Glue::Drop => "drop",
+                    Glue::DropRest => "drop the rest of",
+                    Glue::Clone => "clone",
+                    Glue::Equal => "equal",
+                    Glue::Order => "order",
+                    Glue::Hash => "hash",
+                    Glue::Show => "show",
+                    Glue::Start(f) => return format!("start {f} {}", ty.name()),
+                };
+                format!("{what} {}", ty.name())
+            }
+        }
+    }
+
+    /// Whether it is the same in every program: it belongs to the library and
+    /// mentions none of the types a program declares.
+    pub fn is_shared(self) -> bool {
+        let own = |t: Ty| {
+            t.any(
+                &mut |t| matches!(t, Ty::Named(n, _) if !matches!(n, "map" | "option" | "result")),
+            )
+        };
+        match self {
+            Instance::Fn(name, args) => {
+                let library = name.starts_with(crate::defs::RESERVED_PREFIX)
+                    || name.split("::").next() == Some(crate::defs::LIBRARY);
+                library && !args.iter().any(|a| own(*a))
+            }
+            Instance::Glue(Glue::Start(_), _) => false,
+            Instance::Glue(_, ty) => !own(ty),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbols_tell_instances_apart() {
+        let push = Instance::Fn("std::vec::push", Ty::leak_all(&[Ty::Vec(&Ty::I64)]));
+        assert_eq!(push.symbol(), "std::vec::push<vec<i64>>");
+        assert_eq!(Instance::Fn("__end", &[]).symbol(), "__end");
+        let own = Ty::named("Pt");
+        assert_eq!(Instance::Glue(Glue::Drop, own).symbol(), "drop Pt");
+        assert!(push.is_shared() && !Instance::Glue(Glue::Show, Ty::Vec(own.leak())).is_shared());
+        assert!(!Instance::Fn("largest", Ty::leak_all(&[Ty::I64])).is_shared());
+    }
+}

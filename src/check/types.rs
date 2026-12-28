@@ -1,0 +1,217 @@
+//! Which types may stand where, and types that do not exist.
+
+use crate::ast::Node;
+use std::collections::HashSet;
+
+use crate::defs::{last_part, written_type, Member, Signatures};
+use crate::diag::Fix;
+use crate::patch::PatchOp;
+use crate::suggest::suggest;
+use crate::types::{intern, Ty, BUILTIN_TYPES};
+
+use super::context::Cx;
+use super::{foreign, Checker};
+
+/// Where a type is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Position {
+    Parameter,
+    Result,
+    Variable,
+    Constant,
+    /// A field or a value of a variant.
+    Stored,
+}
+
+impl Checker<'_> {
+    /// Checks the type node at the end of `cx.path` and returns its type with all
+    /// names resolved, `None` when something is wrong with it.
+    pub(super) fn check_type(&mut self, n: &Node, at: Position, cx: &Cx<'_>) -> Option<Ty> {
+        let ty = self
+            .sigs
+            .resolve_type(written_type(n), cx.module, &cx.generics);
+        if ty.is_scalar() {
+            return Some(ty);
+        }
+        if !self.names_exist(n, ty, cx) {
+            return None;
+        }
+        if let Some((msg, better)) = misplaced(ty, at) {
+            let fix = better.map(|better| Fix {
+                description: format!("write `{better}`"),
+                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), better)],
+            });
+            self.error(cx, "E0401", n, msg, fix);
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// Every name in the type is declared and has the right number of arguments.
+    fn names_exist(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
+        let mut wrong = None;
+        let sigs = self.sigs;
+        ty.any(&mut |t| {
+            let Ty::Named(name, args) = t else {
+                return false;
+            };
+            wrong = match sigs.type_def(name) {
+                None => Some((name, None)),
+                Some(def) if def.generics.len() != args.len() => {
+                    Some((name, Some((def.generics.len(), args.len()))))
+                }
+                _ => None,
+            };
+            wrong.is_some()
+        });
+        let Some((name, arity)) = wrong else {
+            return true;
+        };
+        if let Some((takes, given)) = arity {
+            let msg = format!("type `{name}` takes {takes} type argument(s), found {given}");
+            self.error(cx, "E0505", n, msg, None);
+            return false;
+        }
+        let replace = |better: String| {
+            let written = written_type(n);
+            let fixed = written.map(&mut |t| match t {
+                Ty::Named(m, args) if last_part(m) == last_part(name) => {
+                    Ty::parse(&better).map(|b| match b {
+                        Ty::Named(b, _) => Ty::with_args(b, args),
+                        b => b,
+                    })
+                }
+                _ => None,
+            });
+            Fix {
+                description: format!("did you mean `{better}`?"),
+                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), fixed.name())],
+            }
+        };
+        let fix = match foreign::type_name(ty, name) {
+            Some(better) => Some(Fix {
+                description: format!("write `{better}`"),
+                patch: vec![PatchOp::replace(cx.path_str(), n.hash(), better)],
+            }),
+            None => {
+                let declared = self.sigs.types.keys().map(|k| last_part(k));
+                let known = BUILTIN_TYPES.iter().copied().chain(declared);
+                suggest(name, known).map(replace)
+            }
+        };
+        let msg = format!("unknown type `{name}`");
+        self.error(cx, "E0504", n, msg, fix);
+        false
+    }
+}
+
+/// Why a type cannot stand where it does, and what to write instead.
+fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
+    match (ty, at) {
+        (Ty::Arr(e, _), Position::Parameter) => {
+            if let Some(found) = misplaced(*e, Position::Stored) {
+                return Some(found);
+            }
+            let better = format!("&[{}]", e.name());
+            Some((
+                format!(
+                    "a parameter cannot be an array; take a borrow `{better}` or `&mut [{}]`",
+                    e.name()
+                ),
+                Some(better),
+            ))
+        }
+        (Ty::Arr(e, _), Position::Variable | Position::Constant) => {
+            if matches!(*e, Ty::Arr(..) | Ty::Vec(_) | Ty::String) {
+                let better = format!("vec<{}>", e.name());
+                return Some((
+                    format!("array elements are plain values; use `{better}`"),
+                    Some(better),
+                ));
+            }
+            misplaced(*e, Position::Stored)
+        }
+        (Ty::Arr(e, _), _) => {
+            let better = format!("vec<{}>", e.name());
+            Some((
+                format!("an array stays in the function that declares it; use `{better}` here"),
+                Some(better),
+            ))
+        }
+        (Ty::Ref(t, _), Position::Parameter) => match *t {
+            Ty::Ref(..) | Ty::Slice(..) | Ty::Unit | Ty::Infer(_) => {
+                Some((format!("`{}` borrows a borrow", ty.name()), None))
+            }
+            Ty::Arr(e, _) => {
+                let better = ty.name().replace(&t.name(), &format!("[{}]", e.name()));
+                Some((
+                    format!("a borrowed array is written without its length: `{better}`"),
+                    Some(better),
+                ))
+            }
+            inner => misplaced(inner, Position::Stored),
+        },
+        (Ty::Slice(e, _), Position::Parameter) => misplaced(*e, Position::Stored),
+        (Ty::Ref(..) | Ty::Slice(..), _) => {
+            let what = match at {
+                Position::Result => "a function cannot return a borrow; return the value itself, made with `clone` if need be, or a position",
+                Position::Variable => "a borrow can only be a parameter; declare the value itself here",
+                _ => "a borrow can only be a parameter; store the value itself here",
+            };
+            Some((format!("`{}`: {what}", ty.name()), None))
+        }
+        (Ty::Unit, Position::Result) => None,
+        (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
+        (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
+        (Ty::Named(_, args), _) => args
+            .iter()
+            .filter(|t| **t != Ty::Unit)
+            .find_map(|t| misplaced(*t, Position::Stored)),
+        (Ty::Fn(params, ret), _) => params
+            .iter()
+            .find_map(|t| misplaced(*t, Position::Parameter))
+            .or_else(|| misplaced(*ret, Position::Result)),
+        _ => None,
+    }
+}
+
+/// Whether there can be a value of the declared type `name` at all. There is none
+/// when making one always takes another one first.
+pub(super) fn can_be_made(sigs: &Signatures, name: &str) -> bool {
+    // A type that needs itself on the way there is no help in making it, so the
+    // types on the way count as impossible.
+    fn made(sigs: &Signatures, ty: Ty, way: &mut Vec<Ty>, known: &mut HashSet<Ty>) -> bool {
+        let Ty::Named(name, args) = ty else {
+            return true;
+        };
+        if known.contains(&ty) || way.len() > 64 {
+            return true;
+        }
+        let Some(def) = sigs.type_def(name) else {
+            return true;
+        };
+        if way.contains(&ty) {
+            return false;
+        }
+        way.push(ty);
+        let mut slots_made = |m: &Member| {
+            m.slots
+                .iter()
+                .all(|s| made(sigs, s.ty.subst(&def.generics, args), way, known))
+        };
+        let is_made = if def.is_enum {
+            def.members.is_empty() || def.members.iter().any(&mut slots_made)
+        } else {
+            def.members.iter().all(&mut slots_made)
+        };
+        way.pop();
+        if is_made {
+            known.insert(ty);
+        }
+        is_made
+    }
+    let generics = sigs.type_def(name).map_or(&[][..], |d| &d.generics);
+    let args: Vec<Ty> = generics.iter().map(|g| Ty::Param(g)).collect();
+    let ty = Ty::with_args(intern(name), &args);
+    made(sigs, ty, &mut Vec::new(), &mut HashSet::new())
+}

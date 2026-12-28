@@ -1,0 +1,699 @@
+//! Expressions that name a place: a variable, a field, an element. Looking at a
+//! place leaves its value there; using it as a value copies it, or moves it when
+//! it owns something on the heap.
+
+use crate::ast::{Kind, Node};
+use crate::defs::{last_part, RESERVED_PREFIX};
+use crate::diag::Fix;
+use crate::patch::PatchOp;
+use crate::printer::print_snippet;
+use crate::types::Ty;
+
+use super::context::{overlap, Access, Cx, Moved};
+use super::{foreign, Checker};
+
+/// Whether a place can be written to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Writable {
+    Yes,
+    /// The variable was not declared with `let mut`.
+    Fixed,
+    /// It is reached through a `&` borrow.
+    Shared,
+    Constant,
+    /// It belongs to a value made on the spot.
+    Temporary,
+}
+
+/// Whether the value can be taken out of its place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Movable {
+    /// A variable of this function, or a field of one.
+    Yes,
+    Borrowed,
+    Element,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Spot {
+    /// The variable the place is part of; `None` for a constant or a value made
+    /// on the spot.
+    pub(super) var: Option<usize>,
+    /// The fields after the variable, up to the first index.
+    pub(super) path: String,
+    pub(super) writable: Writable,
+    pub(super) movable: Movable,
+}
+
+/// An expression that was looked at.
+#[derive(Debug)]
+pub(super) struct Looked {
+    pub(super) ty: Ty,
+    /// `None` for a value made on the spot.
+    pub(super) spot: Option<Spot>,
+}
+
+/// A part of a variable that one operand of an expression looks at.
+pub(super) struct Operand {
+    /// The child of the expression it is.
+    at: usize,
+    var: usize,
+    ty: Ty,
+    /// Where the part of the log starts that comes after it.
+    mark: usize,
+}
+
+impl Looked {
+    pub(super) fn operand(&self, at: usize, cx: &Cx<'_>) -> Option<Operand> {
+        Some(Operand {
+            at,
+            var: self.var()?,
+            ty: self.ty,
+            mark: cx.log.len(),
+        })
+    }
+
+    pub(super) fn made(ty: Ty) -> Looked {
+        Looked { ty, spot: None }
+    }
+
+    pub(super) fn var(&self) -> Option<usize> {
+        self.spot.as_ref().and_then(|s| s.var)
+    }
+}
+
+/// `clone(&place)`
+fn cloned(place: &Node) -> Node {
+    let borrow = match place.kind {
+        Kind::Ref => place.clone(),
+        _ => Node::new(Kind::Ref, "&", vec![place.clone()]),
+    };
+    Node::new(Kind::Call, "clone", vec![borrow])
+}
+
+impl<'s> Checker<'s> {
+    /// Checks an expression as a value: a place is copied or moved from.
+    pub(super) fn value<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let looked = self.look(n, want, cx)?;
+        self.consume(n, &looked, cx);
+        Some(looked.ty)
+    }
+
+    /// Checks an expression without taking its value away, and notes its type.
+    /// `want` is the type its place calls for, a hint that need not come true.
+    pub(super) fn look<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let looked = match n.kind {
+            Kind::Var => self.named(n, false, cx)?,
+            Kind::Field | Kind::Index => self.place(n, cx)?,
+            _ => Looked::made(self.compute(n, want, cx)?),
+        };
+        cx.note(n, looked.ty);
+        if let Some(var) = looked.var() {
+            cx.log.push(Access { var, write: false });
+        }
+        Some(looked)
+    }
+
+    /// Takes the value of a place that was looked at: a copy, or the value
+    /// itself, which then is no longer there.
+    pub(super) fn consume<'a>(&mut self, n: &'a Node, looked: &Looked, cx: &mut Cx<'a>) {
+        let ty = cx.resolve(looked.ty);
+        let Some(spot) = &looked.spot else {
+            return;
+        };
+        if let Ty::Arr(..) | Ty::Slice(..) = ty {
+            let msg =
+                "arrays are not copied; pass `&name` to borrow it, or keep the values in a `vec`"
+                    .to_string();
+            self.error(cx, "E0402", n, msg, None);
+            return;
+        }
+        if !self.sigs.is_owned(ty) {
+            return;
+        }
+        if spot.movable != Movable::Yes {
+            // A type that is still open may turn out to be one that is copied.
+            if ty.is_open() {
+                return;
+            }
+            let why = match spot.movable {
+                Movable::Element => "an element stays in its container",
+                _ => "it is borrowed",
+            };
+            let msg = format!(
+                "cannot take a `{}` out of here: {why}; copy it with `clone`, or borrow it",
+                ty.name()
+            );
+            let fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
+            self.error(cx, "E0604", n, msg, Some(fix));
+            return;
+        }
+        let Some(var) = spot.var else {
+            return;
+        };
+        self.may_write(var, "moved", n, cx);
+        cx.log.push(Access { var, write: true });
+        cx.flow.moved.push(Moved {
+            var,
+            path: spot.path.clone(),
+            by: n,
+        });
+    }
+
+    /// Reports a change to a variable that a loop or a match around it looks into.
+    pub(super) fn may_write(&mut self, var: usize, what: &str, n: &Node, cx: &Cx<'_>) {
+        if let Some(h) = cx.held.iter().find(|h| h.var == var) {
+            let msg = format!(
+                "`{}` cannot be {what} here: the {} around this looks into it",
+                cx.vars[var].name, h.by
+            );
+            self.error(cx, "E0404", n, msg, None);
+        }
+    }
+
+    /// What a name stands for: a variable or a part of one, a constant, a variant
+    /// or a function. `assigning` allows a variable whose value was moved away.
+    pub(super) fn named<'a>(
+        &mut self,
+        n: &'a Node,
+        assigning: bool,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let (root, fields) = match n.val.split_once('.') {
+            Some((root, fields)) => (root, fields),
+            None => (n.val.as_str(), ""),
+        };
+        let Some(var) = cx.lookup(root) else {
+            return self.not_a_variable(n, root, fields, cx);
+        };
+        let info = &cx.vars[var];
+        let declared = cx.resolve(info.ty?);
+        let (writable, movable) = match declared {
+            Ty::Ref(_, true) | Ty::Slice(_, true) => (Writable::Yes, Movable::Borrowed),
+            Ty::Ref(..) | Ty::Slice(..) => (Writable::Shared, Movable::Borrowed),
+            _ if info.mutable => (Writable::Yes, Movable::Yes),
+            _ => (Writable::Fixed, Movable::Yes),
+        };
+        let ty = self.fields(n, root, declared.target(), fields, cx)?;
+        if !assigning {
+            self.still_there(n, var, fields, cx);
+            cx.note_use(var, fields);
+        }
+        Some(Looked {
+            ty,
+            spot: Some(Spot {
+                var: Some(var),
+                path: fields.to_string(),
+                writable,
+                movable,
+            }),
+        })
+    }
+
+    /// Reports the use of a value that was moved away.
+    pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
+        if let Some(h) = cx.held.iter().find(|h| h.var == var && h.mutable) {
+            let msg = format!(
+                "`{}` cannot be used here: the {} around this changes it",
+                cx.vars[var].name, h.by
+            );
+            self.error(cx, "E0404", n, msg, None);
+            return;
+        }
+        let gone = cx
+            .flow
+            .moved
+            .iter()
+            .find(|m| m.var == var && overlap(&m.path, path));
+        let Some(m) = gone.cloned() else {
+            return;
+        };
+        // Said once, it need not be said for every later use.
+        cx.flow.moved.retain(|x| x.var != var);
+        let name = cx.vars[var].name;
+        let whole = part_name(name, &m.path);
+        let msg = format!(
+            "`{whole}` was moved away before this; a value has one owner, so pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
+        );
+        let fix = clone_where_moved(cx, &m, &whole);
+        self.error(cx, "E0602", n, msg, fix);
+    }
+
+    /// Reports what a round of a loop moves away although the next one needs it.
+    pub(super) fn moved_in_loop(&mut self, m: &Moved<'_>, cx: &Cx<'_>) {
+        let whole = part_name(cx.vars[m.var].name, &m.path);
+        let msg = format!(
+            "`{whole}` is moved away here, and the next round of the loop needs it again; pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
+        );
+        let fix = clone_where_moved(cx, m, &whole);
+        let path = cx.path_of(m.by).unwrap_or_default();
+        self.emit("E0605", msg, m.by.span, path, fix);
+    }
+
+    /// A name that is no variable.
+    fn not_a_variable<'a>(
+        &mut self,
+        n: &'a Node,
+        root: &str,
+        fields: &str,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let hidden = root.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
+        if let Some((full, c)) = self.sigs.find_constant(root, cx.module) {
+            let ty = c.ty;
+            if fields.is_empty() {
+                cx.note_target(n, &full, &[]);
+                return Some(Looked {
+                    ty,
+                    spot: Some(Spot {
+                        var: None,
+                        path: String::new(),
+                        writable: Writable::Constant,
+                        movable: Movable::Borrowed,
+                    }),
+                });
+            }
+            self.fields(n, root, ty, fields, cx)?;
+        }
+        if fields.is_empty() && !hidden {
+            if let Some(ty) = self.variant_value(n, cx) {
+                return ty.map(Looked::made);
+            }
+            if let Some(ty) = self.function_value(n, cx) {
+                return ty.map(Looked::made);
+            }
+        }
+        if let Some(better) = foreign::variable(root) {
+            let mut renamed = n.clone();
+            renamed.val = better.to_string();
+            let fix = self.swap(cx, n, &renamed, format!("write `{better}`"));
+            self.error(
+                cx,
+                "E0101",
+                n,
+                format!("unknown variable `{root}`"),
+                Some(fix),
+            );
+            return None;
+        }
+        let names: Vec<&str> = cx.names().collect();
+        let consts = self.sigs.consts.keys().map(|k| last_part(k));
+        let fix = self.did_you_mean(cx, n, root, names.into_iter().chain(consts), |best| {
+            format!("{best}{}", &n.val[root.len()..])
+        });
+        self.error(cx, "E0101", n, format!("unknown variable `{root}`"), fix);
+        None
+    }
+
+    /// Follows a path of fields from a value of type `ty`. `before` is what the
+    /// path belongs to, for messages.
+    pub(super) fn fields(
+        &mut self,
+        n: &Node,
+        before: &str,
+        ty: Ty,
+        path: &str,
+        cx: &mut Cx<'_>,
+    ) -> Option<Ty> {
+        let mut ty = ty;
+        if path.is_empty() {
+            return Some(ty);
+        }
+        let mut prefix = before.to_string();
+        for (i, field) in path.split('.').enumerate() {
+            ty = cx.resolve(ty);
+            let def = match ty {
+                Ty::Named(name, _) => self.sigs.type_def(name).filter(|d| !d.is_enum),
+                _ => None,
+            };
+            let (Some(def), Ty::Named(name, args)) = (def, ty) else {
+                self.no_fields(n, &prefix, ty, field, cx);
+                return None;
+            };
+            let Some(at) = def.position(field) else {
+                let names: Vec<&str> = def.names().collect();
+                let list = names.join(", ");
+                let fix = self.did_you_mean(cx, n, field, names.into_iter(), |best| {
+                    let mut parts: Vec<&str> = path.split('.').collect();
+                    parts[i] = best;
+                    let head = &n.val[..n.val.len() - path.len()];
+                    format!("{head}{}", parts.join("."))
+                });
+                let msg = format!("struct `{name}` has no field `{field}`; its fields are {list}");
+                self.error(cx, "E0512", n, msg, fix);
+                return None;
+            };
+            ty = def.members[at].slots[0].ty.subst(&def.generics, args);
+            prefix.push('.');
+            prefix.push_str(field);
+        }
+        Some(ty)
+    }
+
+    fn no_fields(&mut self, n: &Node, prefix: &str, ty: Ty, field: &str, cx: &Cx<'_>) {
+        let hint = match ty {
+            Ty::Named(name, _) if self.sigs.type_def(name).is_some() => {
+                "an enum, look inside with `match`"
+            }
+            _ if matches!(field, "len" | "length" | "size") => {
+                "not a struct; its length is `len(..)`"
+            }
+            _ => "not a struct",
+        };
+        let msg = format!(
+            "cannot read field `{field}` of `{prefix}`: it is `{}`, {hint}",
+            ty.name()
+        );
+        self.error(cx, "E0513", n, msg, None);
+    }
+
+    /// `base.field` and `base[index]`.
+    fn place<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Looked> {
+        let base = self.child(n, 0, cx, |c, b, cx| c.look(b, None, cx));
+        if n.kind == Kind::Field {
+            let base = base?;
+            let ty = self.fields(n, "this value", base.ty, &n.val, cx)?;
+            return Some(Looked {
+                ty,
+                spot: base.spot,
+            });
+        }
+        let mark = cx.log.len();
+        let container = base.as_ref().map(|b| cx.resolve(b.ty));
+        if let Some(Ty::Named("map", [key, value])) = container {
+            self.child(n, 1, cx, |c, k, cx| c.key(k, *key, cx));
+            self.index_kept(n, base.as_ref(), mark, cx);
+            return Some(element(base?, *value));
+        }
+        self.child(n, 1, cx, |c, i, cx| c.expect(i, Ty::I64, "index", cx));
+        self.index_kept(n, base.as_ref(), mark, cx);
+        let (base, container) = (base?, container?);
+        match container {
+            // A byte of a string is a plain number, not a place.
+            Ty::String => Some(Looked::made(Ty::I64)),
+            _ => match container.element() {
+                Some(e) => Some(element(base, e)),
+                None => {
+                    let msg = format!("cannot index a value of type `{}`", container.name());
+                    self.error(cx, "E0407", n, msg, None);
+                    None
+                }
+            },
+        }
+    }
+
+    /// The key of a map, which is only looked at.
+    fn key<'a>(&mut self, k: &'a Node, key: Ty, cx: &mut Cx<'a>) {
+        let key = cx.resolve(key);
+        if let Some(got) = self.look(k, Some(key), cx) {
+            if !cx.unify(key, got.ty) {
+                self.mismatch(cx, k, key, got.ty, "key");
+            }
+        }
+    }
+
+    /// The index may not change what it indexes.
+    fn index_kept(&mut self, n: &Node, base: Option<&Looked>, mark: usize, cx: &Cx<'_>) {
+        let Some(var) = base.and_then(Looked::var) else {
+            return;
+        };
+        if cx.log[mark..].iter().any(|a| a.write && a.var == var) {
+            let msg = format!(
+                "the index changes `{}` while it is being indexed; work the index out first",
+                cx.vars[var].name
+            );
+            self.error(cx, "E0404", n, msg, None);
+        }
+    }
+
+    /// What was looked at must still be there, and be the same, when it is read
+    /// after the operands that follow it. `mark` is where the log about those starts.
+    pub(super) fn undisturbed(&mut self, n: &Node, operands: &[Operand], cx: &mut Cx<'_>) {
+        for o in operands {
+            let ty = cx.resolve(o.ty);
+            // Everything else is copied right away.
+            if !self.sigs.is_owned(ty) && !matches!(ty, Ty::Arr(..) | Ty::Slice(..)) {
+                continue;
+            }
+            if cx.log[o.mark..].iter().any(|a| a.write && a.var == o.var) {
+                let msg = format!(
+                    "`{}` is read here, but what follows in the same expression changes or takes it; work that out first",
+                    cx.vars[o.var].name
+                );
+                let operand = &n.kids[o.at];
+                cx.path.push((n.kind, o.at));
+                let fix = self.swap(cx, operand, &cloned(operand), "copy it first".to_string());
+                self.error(cx, "E0404", operand, msg, Some(fix));
+                cx.path.pop();
+                return;
+            }
+        }
+    }
+
+    /// Checks an expression as a value of exactly the type `want`.
+    pub(super) fn expect<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Ty,
+        what: &str,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let got = self.value(n, Some(want), cx)?;
+        if !cx.unify(want, got) {
+            self.mismatch(cx, n, want, got, what);
+        }
+        Some(got)
+    }
+
+    // ---- assignment -------------------------------------------------------
+
+    /// Reports that a place cannot be written to; true when it can.
+    pub(super) fn writable(&mut self, n: &Node, spot: Option<&Spot>, cx: &Cx<'_>) -> bool {
+        let Some(spot) = spot else {
+            let msg = "this value is made on the spot; there is nothing to change".to_string();
+            self.error(cx, "E0203", n, msg, None);
+            return false;
+        };
+        let name = spot.var.map_or("", |v| cx.vars[v].name);
+        match spot.writable {
+            Writable::Yes => true,
+            Writable::Fixed => {
+                if let Some(lender) = spot.var.and_then(|v| cx.vars[v].lender) {
+                    self.only_looks(n, name, lender, cx);
+                    return false;
+                }
+                let decl = spot.var.and_then(|v| cx.vars[v].decl);
+                let fix = self.make_mutable(cx, decl);
+                let msg = if decl.is_some() {
+                    format!("cannot change `{name}`: it was not declared with `let mut`")
+                } else {
+                    format!("cannot change `{name}`; copy it into a `let mut` variable first")
+                };
+                self.error(cx, "E0203", n, msg, fix);
+                false
+            }
+            Writable::Shared => {
+                if let Some(lender) = spot.var.and_then(|v| cx.vars[v].lender) {
+                    self.only_looks(n, name, lender, cx);
+                    return false;
+                }
+                let msg = format!(
+                    "cannot change `{name}`: it is borrowed with `&`; the parameter has to be a `&mut`"
+                );
+                let fix = spot.var.and_then(|v| lend_mutably(cx.f, v));
+                self.error(cx, "E0406", n, msg, fix);
+                false
+            }
+            Writable::Constant => {
+                let msg = "a constant cannot change".to_string();
+                self.error(cx, "E0203", n, msg, None);
+                false
+            }
+            Writable::Temporary => true,
+        }
+    }
+
+    /// Reports a change of something that a `match` or a loop only looks at.
+    fn only_looks(&mut self, n: &Node, name: &str, lender: &Node, cx: &Cx<'_>) {
+        let place = match lender.kind {
+            Kind::Ref => &lender.kids[0],
+            _ => lender,
+        };
+        let lent = Node::new(Kind::Ref, "&mut", vec![place.clone()]);
+        let text = print_snippet(&lent);
+        let msg = format!(
+            "cannot change `{name}`: it is only looked at; to change it in place write `{text}`"
+        );
+        let fix = cx.path_of(lender).map(|path| Fix {
+            description: format!("write `{text}`"),
+            patch: vec![PatchOp::replace(path, lender.hash(), text)],
+        });
+        self.error(cx, "E0406", n, msg, fix);
+    }
+
+    /// `name = value;`, where the name may be a path of fields.
+    pub(super) fn assign<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let target = self.named(s, true, cx);
+        let want = target.as_ref().map(|t| cx.resolve(t.ty));
+        if matches!(want, Some(Ty::Arr(..) | Ty::Slice(..))) {
+            let msg = format!(
+                "cannot assign a whole array to `{}`; assign its elements one by one",
+                s.val
+            );
+            self.error(cx, "E0402", s, msg, None);
+            return;
+        }
+        let got = self.child(s, 0, cx, |c, v, cx| {
+            let got = c.value(v, want, cx)?;
+            if let Some(want) = want {
+                if !cx.unify(want, got) {
+                    c.mismatch(cx, v, want, got, "assigned value");
+                }
+            }
+            Some(got)
+        });
+        let Some(target) = target else {
+            return;
+        };
+        if got == Some(Ty::Unit) {
+            let msg = "this value holds nothing that could be assigned".to_string();
+            self.error(cx, "E0207", s, msg, None);
+        }
+        cx.note(s, target.ty);
+        let spot = target.spot.as_ref();
+        if !self.writable(s, spot, cx) {
+            return;
+        }
+        let Some((var, path)) = spot.and_then(|s| Some((s.var?, s.path.as_str()))) else {
+            return;
+        };
+        self.may_write(var, "changed", s, cx);
+        cx.log.push(Access { var, write: true });
+        // The variable has a value again; a field of something moved away has none.
+        let inside = |m: &Moved<'_>| m.var == var && (path.is_empty() || m.path == path);
+        cx.flow.moved.retain(|m| !inside(m));
+        if path.is_empty() {
+            cx.note_renewed(var);
+        } else {
+            cx.note_use(var, path);
+            let gone =
+                |m: &Moved<'_>| m.var == var && overlap(&m.path, path) && m.path.len() < path.len();
+            if cx.flow.moved.iter().any(gone) {
+                self.still_there(s, var, path, cx);
+            }
+            cx.flow
+                .moved
+                .retain(|m| m.var != var || !m.path.starts_with(&format!("{path}.")));
+        }
+    }
+
+    /// `place[index] = value;`, `value.field = value;` and `place op= value;`
+    pub(super) fn assign_place<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let target = self.child(s, 0, cx, |c, t, cx| c.look(t, None, cx));
+        let mark = cx.log.len();
+        let want = target.as_ref().map(|t| cx.resolve(t.ty));
+        let got = self.child(s, 1, cx, |c, v, cx| {
+            if s.val.is_empty() {
+                let got = c.value(v, want, cx)?;
+                if let Some(want) = want {
+                    if !cx.unify(want, got) {
+                        c.mismatch(cx, v, want, got, "assigned value");
+                    }
+                }
+                return Some(got);
+            }
+            c.look(v, want.filter(|w| *w != Ty::String), cx)
+                .map(|l| l.ty)
+        });
+        let (Some(target), Some(got)) = (target, got) else {
+            return;
+        };
+        if !s.val.is_empty() {
+            self.operand_types(s, &s.val, target.ty, got, 1, cx);
+        }
+        if s.kids[0].kind == Kind::Index && target.spot.is_none() {
+            let msg = "a byte of a string cannot be assigned; build a new string".to_string();
+            self.error(cx, "E0407", s, msg, None);
+            return;
+        }
+        if !self.writable(s, target.spot.as_ref(), cx) {
+            return;
+        }
+        if let Some(var) = target.var() {
+            self.may_write(var, "changed", s, cx);
+            let moved_since = cx.log[mark..].iter().any(|a| a.write && a.var == var)
+                && cx.flow.moved.iter().any(|m| m.var == var);
+            if moved_since {
+                self.still_there(s, var, "", cx);
+            }
+            cx.log.push(Access { var, write: true });
+        }
+    }
+}
+
+fn part_name(name: &str, path: &str) -> String {
+    if path.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}.{path}")
+    }
+}
+
+/// A fix that hands over a copy where a value was moved away, which works when a
+/// plain name was handed over there.
+fn clone_where_moved(cx: &Cx<'_>, m: &Moved<'_>, whole: &str) -> Option<Fix> {
+    if m.by.kind != Kind::Var {
+        return None;
+    }
+    let borrow = Node::new(Kind::Ref, "&", vec![m.by.clone()]);
+    let call = Node::new(Kind::Call, "clone", vec![borrow]);
+    Some(Fix {
+        description: format!("hand over a copy of `{whole}` there"),
+        patch: vec![PatchOp::replace(
+            cx.path_of(m.by)?,
+            m.by.hash(),
+            print_snippet(&call),
+        )],
+    })
+}
+
+/// An element of what `base` stands for.
+fn element(base: Looked, ty: Ty) -> Looked {
+    let spot = match base.spot {
+        Some(s) => Spot {
+            movable: Movable::Element,
+            ..s
+        },
+        None => Spot {
+            var: None,
+            path: String::new(),
+            writable: Writable::Temporary,
+            movable: Movable::Element,
+        },
+    };
+    Looked {
+        ty,
+        spot: Some(spot),
+    }
+}
+
+/// A fix that lets the function change what its parameter `at` borrows.
+fn lend_mutably(f: &Node, at: usize) -> Option<Fix> {
+    let ty = f.kids[0].kids.get(at).map(|p| &p.kids[0])?;
+    let better = format!("&mut {}", ty.val.strip_prefix('&')?);
+    let path = format!("{}/params/{at}/type", f.val);
+    Some(Fix {
+        description: format!("make the parameter `{better}`"),
+        patch: vec![PatchOp::replace(path, ty.hash(), better)],
+    })
+}

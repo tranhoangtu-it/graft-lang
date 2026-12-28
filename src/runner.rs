@@ -2,14 +2,23 @@
 //! time limit and a cap on the output kept: a program that loops forever or
 //! prints without end must not take the caller down with it.
 
-use std::io::{self, Read};
-use std::path::Path;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long to wait between checks on a running program.
 const POLL: Duration = Duration::from_millis(1);
+
+/// What the program is given.
+#[derive(Default)]
+pub struct Input {
+    pub args: Vec<String>,
+    pub stdin: String,
+    /// The folder it starts in; the one of the caller if not given.
+    pub folder: Option<PathBuf>,
+}
 
 pub struct RunReport {
     /// `None` when the program was stopped for taking too long.
@@ -41,16 +50,32 @@ fn collect(mut pipe: impl Read, cap: usize) -> (Vec<u8>, bool) {
     (kept, truncated)
 }
 
-pub fn run(exe: &Path, limit: Duration, cap: usize) -> io::Result<RunReport> {
+pub fn run(exe: &Path, input: &Input, limit: Duration, cap: usize) -> io::Result<RunReport> {
     let started = Instant::now();
-    let mut child = Command::new(exe)
-        .stdin(Stdio::null())
+    let has_input = !input.stdin.is_empty();
+    let mut command = Command::new(exe);
+    if let Some(folder) = &input.folder {
+        command.current_dir(folder);
+    }
+    let mut child = command
+        .args(&input.args)
+        .stdin(if has_input {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let no_pipe = || io::Error::other("the program has no pipe to read from");
     let out = child.stdout.take().ok_or_else(no_pipe)?;
     let err = child.stderr.take().ok_or_else(no_pipe)?;
+    if let Some(mut pipe) = child.stdin.take() {
+        let text = input.stdin.clone();
+        // A program may end without reading all of it, which is no error. Nobody
+        // waits for this thread: the pipe breaks when the program is gone.
+        thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
     let out = thread::spawn(move || collect(out, cap));
     let err = thread::spawn(move || collect(err, cap));
     let (exit, timed_out) = loop {

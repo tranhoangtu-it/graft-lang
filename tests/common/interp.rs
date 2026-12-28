@@ -1,123 +1,60 @@
-//! Reference interpreter: runs the tree directly with the documented semantics
-//! (wrapping i64 arithmetic, division by zero and out-of-range indexing trap with
-//! exit code 101, left-to-right evaluation, short-circuit `&&` / `||`). Compiled
-//! code is tested against it as an independent oracle.
+//! Reference interpreter: runs the checked tree directly with the documented
+//! semantics. Compiled code is tested against it as an independent oracle: it shares
+//! the parser and the checker with the compiler, but nothing of what comes after
+//! them, and has its own version of every library function.
 //!
-//! Arrays are shared cells: a borrow (`&a`, `&mut a`) hands the callee the same
-//! cell, which is exactly what passing the address of the caller's array does.
-//!
-//! A `string` is owned the same way, and `&s` hands a callee a read-only view
-//! of its bytes. A `vec` has one owner at a time. Reading the variable that holds it moves it
-//! out (the variable becomes `Moved`), and whatever a scope still holds when it
-//! ends is dropped, which is counted. The compiler gets its drops from a rewrite
-//! of the tree; counting them here, from the scopes alone, is what makes
-//! `heap_live()` an independent check on that rewrite.
+//! A borrow is the place of the value it borrows. Everything else is a value of its
+//! own, so moving and copying are the same thing here, and nothing is ever freed.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
+mod library;
+mod values;
+
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use graft::ast::{Kind, Node};
+use graft::ast::{is_value, members, Kind, Node};
+use graft::types::Ty;
 
 use super::Ran;
+use values::{Place, Step, Val};
 
-enum Stop {
-    /// A runtime error, with the message the program reports.
+/// Why the normal order of things ends.
+pub enum Stop {
+    /// A runtime error, with everything the program reports.
     Trap(String),
+    /// `exit`, or `main` returning an error.
+    Exit(i32, String),
+    /// More steps or deeper calls than this interpreter is made for.
     Limit,
+    Return(Val),
+    Break,
+    Continue,
 }
 
 type R<T> = Result<T, Stop>;
 
-enum Flow {
-    Next,
-    Return(Val),
-}
-
+/// An argument: a value, or the place of what is borrowed.
 #[derive(Clone)]
-enum Val {
-    Int(i64),
-    Text(Rc<str>),
-    Arr(Rc<RefCell<Vec<i64>>>),
-    /// An owned vec: the only handle that is counted and dropped.
-    Vec(Rc<RefCell<Vec<i64>>>),
-    /// An owned string, counted and dropped like a vec.
-    Str(Rc<RefCell<Vec<u8>>>),
-    /// `&s`: a view of a string's bytes.
-    Bytes(Rc<RefCell<Vec<u8>>>),
-    /// What a variable holds after its vec moved away.
-    Moved,
-    /// A struct is a plain value: reading it copies the fields.
-    Struct(Vec<(String, Val)>),
+pub enum Arg {
+    Val(Val),
+    At(Place),
 }
 
-impl Val {
-    fn int(&self) -> i64 {
-        match self {
-            Val::Int(v) => *v,
-            _ => panic!("interpreter: expected an integer"),
-        }
-    }
-}
-
-struct Frame {
-    scopes: Vec<Vec<(String, Val)>>,
-}
-
-impl Frame {
-    fn find(&mut self, name: &str) -> &mut Val {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some((_, v)) = scope.iter_mut().rev().find(|(n, _)| n == name) {
-                return v;
-            }
-        }
-        panic!("interpreter: unresolved variable `{name}`");
-    }
-
-    /// Reads a name or a field path such as `p.a.x`.
-    fn read(&mut self, path: &str) -> Val {
-        let mut parts = path.split('.');
-        let mut current = self.find(parts.next().expect("name")).clone();
-        for field in parts {
-            let Val::Struct(fields) = current else {
-                panic!("interpreter: `{path}` reads a field of a non-struct")
-            };
-            current = fields
-                .into_iter()
-                .find(|(n, _)| n == field)
-                .map(|(_, v)| v)
-                .unwrap_or_else(|| panic!("interpreter: no field `{field}`"));
-        }
-        current
-    }
-
-    fn write(&mut self, path: &str, value: Val) {
-        let mut parts = path.split('.');
-        let mut slot = self.find(parts.next().expect("name"));
-        for field in parts {
-            let Val::Struct(fields) = slot else {
-                panic!("interpreter: `{path}` writes a field of a non-struct")
-            };
-            slot = &mut fields
-                .iter_mut()
-                .find(|(n, _)| n == field)
-                .unwrap_or_else(|| panic!("interpreter: no field `{field}`"))
-                .1;
-        }
-        *slot = value;
-    }
-}
-
-const STEP_LIMIT: u64 = 3_000_000;
+const STEP_LIMIT: u64 = 2_000_000;
 const MAX_CALL_DEPTH: usize = 200;
 
-struct Machine<'a> {
+pub struct Machine<'a> {
     fns: HashMap<&'a str, &'a Node>,
+    consts: HashMap<&'a str, &'a Node>,
+    structs: HashMap<&'a str, &'a Node>,
+    enums: HashMap<&'a str, &'a Node>,
+    slots: Vec<Val>,
+    /// The variables of the running function, the innermost last.
+    vars: Vec<(String, Place)>,
     out: Vec<u8>,
+    err: String,
     steps: u64,
-    /// Vecs created and not yet dropped.
-    live: i64,
     /// Names of the functions being run, the current one last.
     running: Vec<&'a str>,
 }
@@ -130,45 +67,57 @@ pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
 /// Like `interpret`, with what the program reports as errors. The lines are the
 /// ones the parser noted, in a file called `test.gft`.
 pub fn interpret_full(items: &[Node]) -> Option<Ran> {
-    let fns = items.iter().map(|f| (f.val.as_str(), f)).collect();
+    let of = |kind: Kind| -> HashMap<&str, &Node> {
+        let items = items.iter().filter(|i| i.kind == kind);
+        items.map(|i| (i.val.as_str(), i)).collect()
+    };
     let mut m = Machine {
-        fns,
+        fns: of(Kind::Fn),
+        consts: of(Kind::Const),
+        structs: of(Kind::Struct),
+        enums: of(Kind::Enum),
+        slots: Vec::new(),
+        vars: Vec::new(),
         out: Vec::new(),
+        err: String::new(),
         steps: 0,
-        live: 0,
         running: Vec::new(),
     };
-    match m.call("main", &[], 0, None) {
-        Ok(_) => Some(Ran {
-            out: lossy(&m.out),
-            err: String::new(),
-            code: 0,
-        }),
-        Err(Stop::Trap(err)) => Some(Ran {
-            out: lossy(&m.out),
-            err,
-            code: 101,
-        }),
-        Err(Stop::Limit) => None,
-    }
+    let main = m.fns["main"];
+    let (more, code) = match m.call(main, Vec::new()) {
+        Ok(Val::Variant(name, _, holds)) if &*name == "err" => {
+            let mut why = b"error: ".to_vec();
+            holds[0].show(&mut why, false);
+            (String::from_utf8_lossy(&why).into_owned() + "\n", 1)
+        }
+        Ok(_) => (String::new(), 0),
+        Err(Stop::Trap(err)) => (err, 101),
+        Err(Stop::Exit(code, err)) => (err, code),
+        Err(Stop::Limit) => return None,
+        Err(_) => panic!("interpreter: a jump out of `main`"),
+    };
+    Some(Ran {
+        out: String::from_utf8_lossy(&m.out).into_owned(),
+        err: m.err + &more,
+        code,
+    })
 }
 
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+fn last_part(name: &str) -> &str {
+    name.rsplit("::").next().unwrap_or(name)
 }
 
-/// The bytes behind text, a string or a view of one.
-fn bytes_of(v: &Val) -> Vec<u8> {
-    match v {
-        Val::Text(t) => t.as_bytes().to_vec(),
-        Val::Str(b) | Val::Bytes(b) => b.borrow().clone(),
-        _ => panic!("interpreter: expected text or a string"),
-    }
+fn whole_number(text: &str) -> i64 {
+    let digits = match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => text.parse(),
+    };
+    digits.expect("a whole number") as i64
 }
 
 impl<'a> Machine<'a> {
     /// A runtime error at the line of `n`.
-    fn trap<T>(&self, reason: String, n: &Node) -> R<T> {
+    fn trap<T>(&self, reason: &str, n: &Node) -> R<T> {
         let function = self.running.last().expect("a running function");
         Err(Stop::Trap(format!(
             "error: {reason}\n  at test.gft:{} in {function}\n",
@@ -176,293 +125,604 @@ impl<'a> Machine<'a> {
         )))
     }
 
-    /// An index that is negative or past the end traps, like the compiled
-    /// unsigned comparison against the length.
     fn in_range(&self, index: i64, len: usize, n: &Node) -> R<usize> {
         match usize::try_from(index).ok().filter(|&i| i < len) {
             Some(i) => Ok(i),
-            None => self.trap(format!("index {index} is out of range for length {len}"), n),
+            None => self.trap(
+                &format!("index {index} is out of range for length {len}"),
+                n,
+            ),
         }
     }
 
     fn tick(&mut self) -> R<()> {
         self.steps += 1;
         if self.steps > STEP_LIMIT {
-            Err(Stop::Limit)
-        } else {
-            Ok(())
+            return Err(Stop::Limit);
+        }
+        Ok(())
+    }
+
+    // ---- places -----------------------------------------------------------
+
+    fn new_place(&mut self, v: Val) -> Place {
+        self.slots.push(v);
+        Place {
+            slot: self.slots.len() - 1,
+            path: Vec::new(),
         }
     }
 
-    /// `at` is the call itself; the start of the program has none.
-    fn call(&mut self, name: &str, args: &[Val], depth: usize, at: Option<&Node>) -> R<Val> {
-        self.tick()?;
-        match name {
-            "print" => {
-                self.out
-                    .extend_from_slice(format!("{}\n", args[0].int()).as_bytes());
-                return Ok(Val::Int(0));
+    pub fn read(&self, p: &Place) -> &Val {
+        p.path
+            .iter()
+            .fold(&self.slots[p.slot], |v, step| v.step(step))
+    }
+
+    pub fn at(&mut self, p: &Place) -> &mut Val {
+        p.path
+            .iter()
+            .fold(&mut self.slots[p.slot], |v, step| v.step_mut(step))
+    }
+
+    /// The place a path such as `p.a.x` names, if it starts with a variable.
+    fn variable(&self, path: &str) -> Option<Place> {
+        let mut parts = path.split('.');
+        let name = parts.next()?;
+        let (_, start) = self.vars.iter().rev().find(|(n, _)| n == name)?;
+        Some(parts.fold(start.clone(), |p, f| p.then(Step::Field(f.to_string()))))
+    }
+
+    /// Where the value of an expression is; one that is nowhere yet gets a slot.
+    fn place(&mut self, n: &'a Node) -> R<Place> {
+        match n.kind {
+            Kind::Ref => return self.place(&n.kids[0]),
+            Kind::Var => {
+                if let Some(p) = self.variable(&n.val) {
+                    return Ok(p);
+                }
+                if let Some((constant, fields)) = n.val.split_once('.') {
+                    if n.target.get().is_some() {
+                        let value = self.named(n, constant)?;
+                        let start = self.new_place(value);
+                        let fields = fields.split('.').map(|f| Step::Field(f.to_string()));
+                        return Ok(fields.fold(start, |p, step| p.then(step)));
+                    }
+                }
             }
-            "print_text" => {
-                self.out.extend_from_slice(&bytes_of(&args[0]));
-                return Ok(Val::Int(0));
+            Kind::Field => {
+                let base = self.place(&n.kids[0])?;
+                let fields = n.val.split('.').map(|f| Step::Field(f.to_string()));
+                return Ok(fields.fold(base, |p, step| p.then(step)));
             }
-            "len" => {
-                let n = match &args[0] {
-                    Val::Arr(a) | Val::Vec(a) => a.borrow().len(),
-                    other => bytes_of(other).len(),
+            Kind::Index => {
+                let base = self.place(&n.kids[0])?;
+                let index = self.eval(&n.kids[1])?;
+                return match self.read(&base) {
+                    Val::Str(b) => {
+                        let at = self.in_range(index.int(), b.len(), n)?;
+                        let byte = Val::Int(i64::from(b[at]));
+                        Ok(self.new_place(byte))
+                    }
+                    Val::Map(m) => match m.iter().position(|(k, _)| k.same(&index)) {
+                        Some(i) => Ok(base.then(Step::Value(i))),
+                        None => {
+                            let mut key = Vec::new();
+                            index.show(&mut key, true);
+                            let key = String::from_utf8_lossy(&key).into_owned();
+                            self.trap(&library::missing_key(&key), n)
+                        }
+                    },
+                    list => {
+                        let at = self.in_range(index.int(), list.items().len(), n)?;
+                        Ok(base.then(Step::Item(at)))
+                    }
                 };
-                return Ok(Val::Int(n as i64));
-            }
-            "string_new" => {
-                self.live += 1;
-                return Ok(Val::Str(Rc::new(RefCell::new(Vec::new()))));
-            }
-            "string_from" => {
-                self.live += 1;
-                return Ok(Val::Str(Rc::new(RefCell::new(bytes_of(&args[0])))));
-            }
-            "string_push" => {
-                let Val::Str(bytes) = &args[0] else {
-                    panic!("interpreter: string_push needs a string")
-                };
-                bytes.borrow_mut().push(args[1].int() as u8);
-                return Ok(args[0].clone());
-            }
-            "string_append" => {
-                let Val::Str(bytes) = &args[0] else {
-                    panic!("interpreter: string_append needs a string")
-                };
-                let more = bytes_of(&args[1]);
-                bytes.borrow_mut().extend_from_slice(&more);
-                return Ok(args[0].clone());
-            }
-            "vec_new" => {
-                self.live += 1;
-                return Ok(Val::Vec(Rc::new(RefCell::new(Vec::new()))));
-            }
-            "vec_push" => {
-                let Val::Vec(cells) = &args[0] else {
-                    panic!("interpreter: vec_push needs a vec")
-                };
-                cells.borrow_mut().push(args[1].int());
-                return Ok(args[0].clone());
-            }
-            "heap_live" => return Ok(Val::Int(self.live)),
-            "byte_at" => {
-                let bytes = bytes_of(&args[0]);
-                let at = at.expect("a call");
-                let i = self.in_range(args[1].int(), bytes.len(), at)?;
-                return Ok(Val::Int(i64::from(bytes[i])));
             }
             _ => {}
         }
-        if depth >= MAX_CALL_DEPTH {
+        let value = self.eval(n)?;
+        Ok(self.new_place(value))
+    }
+
+    // ---- calls ------------------------------------------------------------
+
+    fn call(&mut self, f: &'a Node, args: Vec<Arg>) -> R<Val> {
+        self.tick()?;
+        if self.running.len() >= MAX_CALL_DEPTH {
             return Err(Stop::Limit);
         }
-        let f = self.fns[name];
-        let params = f.kids[0]
-            .kids
-            .iter()
-            .zip(args)
-            .map(|(p, a)| (p.val.clone(), a.clone()))
-            .collect();
-        let mut frame = Frame {
-            scopes: vec![params],
-        };
+        let mark = self.slots.len();
+        let mut vars = Vec::with_capacity(args.len());
+        for (p, a) in f.kids[0].kids.iter().zip(args) {
+            let place = match a {
+                Arg::Val(v) => self.new_place(v),
+                Arg::At(place) => place,
+            };
+            vars.push((p.val.clone(), place));
+        }
+        let outer = std::mem::replace(&mut self.vars, vars);
         self.running.push(&f.val);
-        let flow = self.block(&f.kids[3], &mut frame, depth)?;
+        let result = match self.block(&f.kids[3]) {
+            Ok(_) => Val::Unit,
+            Err(Stop::Return(v)) => v,
+            Err(stop) => return Err(stop),
+        };
         self.running.pop();
-        self.leave_scope(&mut frame);
-        match flow {
-            Flow::Return(v) => Ok(v),
-            Flow::Next => Ok(Val::Int(0)),
+        self.vars = outer;
+        self.slots.truncate(mark);
+        Ok(result)
+    }
+
+    /// Calls a function by its full name with values, as the library does with the
+    /// functions it is given.
+    fn call_value(&mut self, name: &str, args: Vec<Val>) -> R<Val> {
+        let f = self.fns[name];
+        let args = args.into_iter().map(Arg::Val).collect();
+        self.call(f, args)
+    }
+
+    fn call_node(&mut self, n: &'a Node) -> R<Val> {
+        let written = n.val.trim_start_matches('.');
+        // A function value, unless it is a method that is called like a variable.
+        let value = match self.variable(&n.val) {
+            Some(p) => match self.read(&p) {
+                Val::Fn(name) => Some(name.clone()),
+                _ => None,
+            },
+            None => None,
+        };
+        let target = match (value, n.target.get()) {
+            (Some(name), _) => name,
+            (None, Some(Ty::Named(name, _))) => name.to_string(),
+            _ => written.to_string(),
+        };
+        let user = self.fns.get(target.as_str()).copied();
+        let mut args = Vec::with_capacity(n.kids.len());
+        for (i, a) in n.kids.iter().enumerate() {
+            let borrowed = match user {
+                Some(f) => f.kids[0].kids[i].kids[0].val.starts_with('&'),
+                None => a.kind == Kind::Ref || i == 0 && library::changes_first(&target),
+            };
+            args.push(if borrowed {
+                Arg::At(self.place(a)?)
+            } else {
+                Arg::Val(self.eval(a)?)
+            });
         }
+        if let Some(f) = user {
+            return self.call(f, args);
+        }
+        if let Some(v) = self.variant(&target, &args) {
+            return Ok(v);
+        }
+        self.tick()?;
+        self.library(&target, args, n)
     }
 
-    /// Closes the innermost scope, dropping the vecs it still owns.
-    fn leave_scope(&mut self, frame: &mut Frame) {
-        let scope = frame.scopes.pop().unwrap_or_default();
-        self.live -= scope
-            .iter()
-            .filter(|(_, v)| matches!(v, Val::Vec(_) | Val::Str(_)))
-            .count() as i64;
-    }
-
-    fn block(&mut self, b: &Node, frame: &mut Frame, depth: usize) -> R<Flow> {
-        frame.scopes.push(Vec::new());
-        for s in &b.kids {
-            if let Flow::Return(v) = self.stmt(s, frame, depth)? {
-                self.leave_scope(frame);
-                return Ok(Flow::Return(v));
+    /// A value of an enum from the full name of its variant.
+    fn variant(&self, full: &str, args: &[Arg]) -> Option<Val> {
+        let (owner, name) = full.rsplit_once("::")?;
+        let holds = || args.iter().map(|a| self.value(a)).collect::<Vec<_>>();
+        let at = match (owner, name) {
+            ("option", "none") | ("result", "ok") => 0,
+            ("option", "some") | ("result", "err") => 1,
+            _ => {
+                let variants = members(self.enums.get(owner)?);
+                variants.iter().position(|v| v.val == name)?
             }
+        };
+        let mut holds = holds();
+        if full == "result::ok" && holds.is_empty() {
+            holds.push(Val::Unit);
         }
-        self.leave_scope(frame);
-        Ok(Flow::Next)
+        Some(Val::variant(name, at, holds))
     }
 
-    fn stmt(&mut self, s: &Node, frame: &mut Frame, depth: usize) -> R<Flow> {
+    fn value(&self, a: &Arg) -> Val {
+        match a {
+            Arg::Val(v) => v.clone(),
+            Arg::At(p) => self.read(p).clone(),
+        }
+    }
+
+    // ---- statements -------------------------------------------------------
+
+    /// Runs a block and gives its value, if it has one.
+    fn block(&mut self, b: &'a Node) -> R<Val> {
+        let (slots, vars) = (self.slots.len(), self.vars.len());
+        let mut last = Val::Unit;
+        for s in &b.kids {
+            last = self.stmt(s)?;
+        }
+        self.slots.truncate(slots);
+        self.vars.truncate(vars);
+        Ok(last)
+    }
+
+    fn declare(&mut self, name: &str, v: Val) {
+        let place = self.new_place(v);
+        self.vars.push((name.to_string(), place));
+    }
+
+    fn stmt(&mut self, s: &'a Node) -> R<Val> {
         self.tick()?;
         match s.kind {
             Kind::Let | Kind::LetMut => {
-                let v = self.eval(&s.kids[1], frame, depth)?;
-                frame
-                    .scopes
-                    .last_mut()
-                    .expect("scope")
-                    .push((s.val.clone(), v));
+                let v = self.eval(&s.kids[1])?;
+                self.declare(&s.val, v);
             }
             Kind::Assign => {
-                let v = self.eval(&s.kids[0], frame, depth)?;
-                frame.write(&s.val, v);
+                let v = self.eval(&s.kids[0])?;
+                let place = self.variable(&s.val).expect("a variable");
+                *self.at(&place) = v;
             }
-            Kind::AssignIndex => {
-                let value = self.eval(&s.kids[1], frame, depth)?.int();
-                let index = self.eval(&s.kids[0], frame, depth)?.int();
-                let (Val::Arr(cells) | Val::Vec(cells)) = frame.find(&s.val).clone() else {
-                    panic!("interpreter: `{}` is not an array", s.val)
-                };
-                let mut cells = cells.borrow_mut();
-                let at = self.in_range(index, cells.len(), s)?;
-                cells[at] = value;
-            }
-            Kind::If => {
-                if self.eval(&s.kids[0], frame, depth)?.int() != 0 {
-                    return self.block(&s.kids[1], frame, depth);
-                }
-                if let Some(e) = s.kids.get(2) {
-                    return if e.kind == Kind::If {
-                        self.stmt(e, frame, depth)
-                    } else {
-                        self.block(e, frame, depth)
-                    };
-                }
-            }
+            Kind::AssignIndex => self.assign(s)?,
+            Kind::If | Kind::Match => return self.eval(s),
             Kind::While => {
-                while self.eval(&s.kids[0], frame, depth)?.int() != 0 {
+                while self.eval(&s.kids[0])?.truth() {
                     self.tick()?;
-                    if let Flow::Return(v) = self.block(&s.kids[1], frame, depth)? {
-                        return Ok(Flow::Return(v));
+                    if !self.round(&s.kids[1])? {
+                        break;
                     }
                 }
             }
+            Kind::ForRange => {
+                let from = self.eval(&s.kids[0])?.int();
+                let to = self.eval(&s.kids[1])?.int();
+                for i in from..to {
+                    self.tick()?;
+                    let (slots, vars) = (self.slots.len(), self.vars.len());
+                    self.declare(&s.val, Val::Int(i));
+                    let more = self.round(&s.kids[2])?;
+                    self.slots.truncate(slots);
+                    self.vars.truncate(vars);
+                    if !more {
+                        break;
+                    }
+                }
+            }
+            Kind::ForEach => self.for_each(s)?,
+            Kind::Break => return Err(Stop::Break),
+            Kind::Continue => return Err(Stop::Continue),
             Kind::Return => {
                 let v = match s.kids.first() {
-                    Some(e) => self.eval(e, frame, depth)?,
-                    None => Val::Int(0),
+                    Some(e) => self.eval(e)?,
+                    None => Val::Unit,
                 };
-                return Ok(Flow::Return(v));
+                return Err(Stop::Return(v));
             }
             Kind::ExprStmt => {
-                self.eval(&s.kids[0], frame, depth)?;
+                let slots = self.slots.len();
+                self.eval(&s.kids[0])?;
+                self.slots.truncate(slots);
             }
+            _ if is_value(s) => return self.eval(s),
             other => panic!("interpreter: unexpected statement {}", other.name()),
         }
-        Ok(Flow::Next)
+        Ok(Val::Unit)
     }
 
-    fn eval(&mut self, n: &Node, frame: &mut Frame, depth: usize) -> R<Val> {
-        match n.kind {
-            Kind::Int => Ok(Val::Int(n.val.parse::<u64>().expect("literal") as i64)),
-            Kind::Bool => Ok(Val::Int(i64::from(n.val == "true"))),
-            Kind::Str => Ok(Val::Text(Rc::from(n.val.as_str()))),
-            Kind::Var => {
-                let v = frame.read(&n.val);
-                if matches!(v, Val::Vec(_) | Val::Str(_)) {
-                    *frame.find(&n.val) = Val::Moved;
-                }
-                Ok(v)
-            }
-            Kind::StructLit => {
-                let mut fields = Vec::with_capacity(n.kids.len());
-                for init in &n.kids {
-                    let v = self.eval(&init.kids[0], frame, depth)?;
-                    fields.push((init.val.clone(), v));
-                }
-                Ok(Val::Struct(fields))
-            }
-            Kind::Ref => Ok(match frame.find(&n.kids[0].val).clone() {
-                Val::Vec(cells) => Val::Arr(cells),
-                Val::Str(bytes) => Val::Bytes(bytes),
-                other => other,
-            }),
-            Kind::Index => {
-                let index = self.eval(&n.kids[0], frame, depth)?.int();
-                let (Val::Arr(cells) | Val::Vec(cells)) = frame.find(&n.val).clone() else {
-                    panic!("interpreter: `{}` is not an array", n.val)
+    /// Runs the body of a loop once and says whether the loop goes on.
+    fn round(&mut self, body: &'a Node) -> R<bool> {
+        let (slots, vars) = (self.slots.len(), self.vars.len());
+        let go_on = match self.block(body) {
+            Ok(_) | Err(Stop::Continue) => true,
+            Err(Stop::Break) => false,
+            Err(stop) => return Err(stop),
+        };
+        self.slots.truncate(slots);
+        self.vars.truncate(vars);
+        Ok(go_on)
+    }
+
+    fn for_each(&mut self, s: &'a Node) -> R<()> {
+        let mark = self.slots.len();
+        let items = self.place(&s.kids[0])?;
+        let is_map = matches!(self.read(&items), Val::Map(_));
+        let count = match self.read(&items) {
+            Val::Map(m) => m.len(),
+            Val::Str(b) => b.len(),
+            list => list.items().len(),
+        };
+        let names: Vec<&str> = s.val.split(',').map(str::trim).collect();
+        for i in 0..count {
+            self.tick()?;
+            let (slots, vars) = (self.slots.len(), self.vars.len());
+            let byte = match self.read(&items) {
+                Val::Str(b) => Some(Val::Int(i64::from(b[i]))),
+                _ => None,
+            };
+            let element = match byte {
+                Some(byte) => self.new_place(byte),
+                None if is_map => items.then(Step::Key(i)),
+                None => items.then(Step::Item(i)),
+            };
+            if let [first, second] = names[..] {
+                let (first_place, second_place) = if is_map {
+                    (element, items.then(Step::Value(i)))
+                } else {
+                    (self.new_place(Val::Int(i as i64)), element)
                 };
-                let cells = cells.borrow();
-                let at = self.in_range(index, cells.len(), n)?;
-                Ok(Val::Int(cells[at]))
+                self.vars.push((first.to_string(), first_place));
+                self.vars.push((second.to_string(), second_place));
+            } else {
+                self.vars.push((names[0].to_string(), element));
             }
+            let more = self.round(&s.kids[1])?;
+            self.slots.truncate(slots);
+            self.vars.truncate(vars);
+            if !more {
+                break;
+            }
+        }
+        self.slots.truncate(mark);
+        Ok(())
+    }
+
+    /// `place = value;` and `place op= value;`: the value comes first.
+    fn assign(&mut self, s: &'a Node) -> R<()> {
+        let mark = self.slots.len();
+        let target = &s.kids[0];
+        let value = self.eval(&s.kids[1])?;
+        if s.val.is_empty() && target.kind == Kind::Index {
+            let base = self.place(&target.kids[0])?;
+            if matches!(self.read(&base), Val::Map(_)) {
+                let key = self.eval(&target.kids[1])?;
+                self.set_entry(&base, key, value);
+                self.slots.truncate(mark);
+                return Ok(());
+            }
+            let index = self.eval(&target.kids[1])?.int();
+            let len = self.read(&base).items().len();
+            let at = self.in_range(index, len, target)?;
+            *self.at(&base.then(Step::Item(at))) = value;
+        } else {
+            let place = self.place(target)?;
+            let new = if s.val.is_empty() {
+                value
+            } else {
+                let old = self.read(&place).clone();
+                self.operation(&s.val, old, value, s)?
+            };
+            *self.at(&place) = new;
+        }
+        self.slots.truncate(mark);
+        Ok(())
+    }
+
+    // ---- expressions ------------------------------------------------------
+
+    fn eval(&mut self, n: &'a Node) -> R<Val> {
+        let v = match n.kind {
+            Kind::Int if n.ty.get() == Some(Ty::F64) => Val::Float(whole_number(&n.val) as f64),
+            Kind::Int => Val::Int(whole_number(&n.val)),
+            Kind::Float => Val::Float(n.val.parse().expect("a number")),
+            Kind::Char => Val::Int(n.val.chars().next().map_or(0, |c| i64::from(u32::from(c)))),
+            Kind::Bool => Val::Bool(n.val == "true"),
+            Kind::Str => Val::text(&n.val),
+            Kind::Var if self.variable(&n.val).is_none() && !n.val.contains('.') => {
+                self.named(n, &n.val)?
+            }
+            Kind::Var | Kind::Ref | Kind::Index | Kind::Field => {
+                let mark = self.slots.len();
+                let place = self.place(n)?;
+                let v = self.read(&place).clone();
+                self.slots.truncate(mark);
+                v
+            }
+            Kind::StructLit => self.struct_value(n)?,
             Kind::ArrayLit => {
-                let mut cells = Vec::with_capacity(n.kids.len());
+                let mut items = Vec::with_capacity(n.kids.len());
                 for e in &n.kids {
-                    cells.push(self.eval(e, frame, depth)?.int());
+                    items.push(self.eval(e)?);
                 }
-                Ok(Val::Arr(Rc::new(RefCell::new(cells))))
+                Val::list(items)
             }
             Kind::ArrayRepeat => {
-                let value = self.eval(&n.kids[0], frame, depth)?.int();
-                let len: usize = n.kids[1].val.parse().expect("array length");
-                Ok(Val::Arr(Rc::new(RefCell::new(vec![value; len]))))
-            }
-            Kind::Unary => {
-                let v = self.eval(&n.kids[0], frame, depth)?.int();
-                Ok(Val::Int(if n.val == "-" {
-                    v.wrapping_neg()
-                } else {
-                    v ^ 1
-                }))
-            }
-            Kind::Call => {
-                let mut args = Vec::with_capacity(n.kids.len());
-                for (i, a) in n.kids.iter().enumerate() {
-                    if graft::builtins::only_looks(&n.val, i) && a.kind == Kind::Var {
-                        args.push(frame.read(&a.val));
-                    } else {
-                        args.push(self.eval(a, frame, depth)?);
-                    }
+                let value = self.eval(&n.kids[0])?;
+                let count = self.eval(&n.kids[1])?.int();
+                if count < 0 {
+                    return self.trap(&format!("a list cannot have {count} elements"), n);
                 }
-                self.call(&n.val, &args, depth + 1, Some(n))
+                Val::list(vec![value; count as usize])
             }
-            Kind::Binary => self.binary(n, frame, depth).map(Val::Int),
+            Kind::Unary => match (n.val.as_str(), self.eval(&n.kids[0])?) {
+                ("-", Val::Int(v)) => Val::Int(v.wrapping_neg()),
+                ("-", Val::Float(v)) => Val::Float(-v),
+                ("!", Val::Int(v)) => Val::Int(!v),
+                (_, v) => Val::Bool(!v.truth()),
+            },
+            Kind::Call => {
+                let mark = self.slots.len();
+                let v = self.call_node(n)?;
+                self.slots.truncate(mark);
+                v
+            }
+            Kind::Try => match self.eval(&n.kids[0])? {
+                Val::Variant(name, _, holds) if matches!(&*name, "some" | "ok") => holds[0].clone(),
+                other => return Err(Stop::Return(other)),
+            },
+            Kind::Binary => self.binary(n)?,
+            Kind::If => {
+                if self.eval(&n.kids[0])?.truth() {
+                    return self.block(&n.kids[1]);
+                }
+                match n.kids.get(2) {
+                    Some(e) if e.kind == Kind::If => return self.eval(e),
+                    Some(e) => return self.block(e),
+                    None => Val::Unit,
+                }
+            }
+            Kind::Match => {
+                let (slots, vars) = (self.slots.len(), self.vars.len());
+                let v = self.match_(n)?;
+                self.slots.truncate(slots);
+                self.vars.truncate(vars);
+                v
+            }
             other => panic!("interpreter: unexpected expression {}", other.name()),
-        }
+        };
+        Ok(v)
     }
 
-    fn binary(&mut self, n: &Node, frame: &mut Frame, depth: usize) -> R<i64> {
-        let op = n.val.as_str();
-        let l = self.eval(&n.kids[0], frame, depth)?.int();
-        if op == "&&" {
-            return if l == 0 {
-                Ok(0)
-            } else {
-                Ok(self.eval(&n.kids[1], frame, depth)?.int())
-            };
+    /// What a name that is no variable stands for.
+    fn named(&mut self, n: &'a Node, name: &str) -> R<Val> {
+        let full = match n.target.get() {
+            Some(Ty::Named(full, _)) => full.to_string(),
+            _ => name.to_string(),
+        };
+        if let Some(c) = self.consts.get(full.as_str()).copied() {
+            let outer = std::mem::take(&mut self.vars);
+            let v = self.eval(&c.kids[1]);
+            self.vars = outer;
+            return v;
         }
-        if op == "||" {
-            return if l != 0 {
-                Ok(1)
-            } else {
-                Ok(self.eval(&n.kids[1], frame, depth)?.int())
-            };
+        if let Some(v) = self.variant(&full, &[]) {
+            return Ok(v);
         }
-        let r = self.eval(&n.kids[1], frame, depth)?.int();
-        Ok(match op {
-            "+" => l.wrapping_add(r),
-            "-" => l.wrapping_sub(r),
-            "*" => l.wrapping_mul(r),
-            "/" | "%" if r == 0 => return self.trap("division by zero".to_string(), n),
-            "/" => l.wrapping_div(r),
-            "%" => l.wrapping_rem(r),
-            "==" => i64::from(l == r),
-            "!=" => i64::from(l != r),
-            "<" => i64::from(l < r),
-            "<=" => i64::from(l <= r),
-            ">" => i64::from(l > r),
-            ">=" => i64::from(l >= r),
-            other => panic!("interpreter: unknown operator {other}"),
+        if let Some(v) = library::constant(&full) {
+            return Ok(v);
+        }
+        if self.fns.contains_key(full.as_str()) {
+            return Ok(Val::Fn(full));
+        }
+        panic!("interpreter: unresolved name `{full}`")
+    }
+
+    fn struct_value(&mut self, n: &'a Node) -> R<Val> {
+        let mut given = Vec::with_capacity(n.kids.len());
+        for init in &n.kids {
+            let v = self.eval(&init.kids[0])?;
+            given.push((init.val.clone(), v));
+        }
+        let full = match n.target.get().or(n.ty.get()) {
+            Some(Ty::Named(full, _)) => full.to_string(),
+            _ => n.val.clone(),
+        };
+        let fields = members(self.structs[full.as_str()])
+            .iter()
+            .map(|f| {
+                let found = given.iter().find(|(name, _)| *name == f.val);
+                found.cloned().expect("every field has a value")
+            })
+            .collect();
+        Ok(Val::Struct(Rc::from(last_part(&full)), Rc::new(fields)))
+    }
+
+    fn match_(&mut self, n: &'a Node) -> R<Val> {
+        let subject = self.place(&n.kids[0])?;
+        for arm in &n.kids[1..] {
+            let (body, patterns) = arm.kids.split_last().expect("an arm has a body");
+            for p in patterns {
+                if self.fits(&subject, p)? {
+                    return self.block(body);
+                }
+            }
+        }
+        panic!("interpreter: no arm fits {:?}", self.read(&subject))
+    }
+
+    /// Whether a value fits a pattern, whose variables are declared if so.
+    fn fits(&mut self, subject: &Place, p: &'a Node) -> R<bool> {
+        match p.kind {
+            Kind::Pattern if p.val == "_" => return Ok(true),
+            Kind::Pattern => {}
+            Kind::RangePattern => {
+                let (from, to) = (self.eval(&p.kids[0])?.int(), self.eval(&p.kids[1])?.int());
+                return Ok((from..=to).contains(&self.read(subject).int()));
+            }
+            _ => {
+                let v = self.eval(p)?;
+                return Ok(self.read(subject).same(&v));
+            }
+        }
+        let Some(Ty::Named(full, _)) = p.target.get() else {
+            self.vars.push((p.val.clone(), subject.clone()));
+            return Ok(true);
+        };
+        if let Some(c) = self.consts.get(full).copied() {
+            let v = self.eval(&c.kids[1])?;
+            return Ok(self.read(subject).same(&v));
+        }
+        let Val::Variant(name, ..) = self.read(subject) else {
+            panic!(
+                "interpreter: a variant as the pattern of {:?}",
+                self.read(subject)
+            )
+        };
+        if &**name != last_part(full) {
+            return Ok(false);
+        }
+        for (i, b) in p.kids.iter().enumerate() {
+            if b.val != "_" {
+                let place = subject.then(Step::Item(i));
+                self.vars.push((b.val.clone(), place));
+            }
+        }
+        Ok(true)
+    }
+
+    fn binary(&mut self, n: &'a Node) -> R<Val> {
+        let left = self.eval(&n.kids[0])?;
+        match n.val.as_str() {
+            "&&" if !left.truth() => return Ok(left),
+            "||" if left.truth() => return Ok(left),
+            "&&" | "||" => return self.eval(&n.kids[1]),
+            _ => {}
+        }
+        let right = self.eval(&n.kids[1])?;
+        self.operation(&n.val, left, right, n)
+    }
+
+    fn operation(&self, op: &str, left: Val, right: Val, n: &Node) -> R<Val> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let order = |fits: &[std::cmp::Ordering]| {
+            let found = left.order(&right);
+            Ok(Val::Bool(found.is_some_and(|o| fits.contains(&o))))
+        };
+        match op {
+            "==" => return Ok(Val::Bool(left.same(&right))),
+            "!=" => return Ok(Val::Bool(!left.same(&right))),
+            "<" => return order(&[Less]),
+            "<=" => return order(&[Less, Equal]),
+            ">" => return order(&[Greater]),
+            ">=" => return order(&[Greater, Equal]),
+            _ => {}
+        }
+        Ok(match (left, right) {
+            (Val::Int(l), Val::Int(r)) => Val::Int(match op {
+                "+" => l.wrapping_add(r),
+                "-" => l.wrapping_sub(r),
+                "*" => l.wrapping_mul(r),
+                "/" | "%" if r == 0 => return self.trap("division by zero", n),
+                "/" => l.wrapping_div(r),
+                "%" => l.wrapping_rem(r),
+                "&" => l & r,
+                "|" => l | r,
+                "^" => l ^ r,
+                "<<" => l.wrapping_shl((r & 63) as u32),
+                ">>" => l.wrapping_shr((r & 63) as u32),
+                other => panic!("interpreter: unknown operator {other}"),
+            }),
+            (Val::Float(l), Val::Float(r)) => Val::Float(match op {
+                "+" => l + r,
+                "-" => l - r,
+                "*" => l * r,
+                "/" => l / r,
+                other => panic!("interpreter: unknown operator {other}"),
+            }),
+            (Val::Str(mut l), Val::Str(r)) if op == "+" => {
+                Rc::make_mut(&mut l).extend_from_slice(&r);
+                Val::Str(l)
+            }
+            (Val::Bool(l), Val::Bool(r)) => Val::Bool(match op {
+                "&" => l & r,
+                "|" => l | r,
+                "^" => l ^ r,
+                other => panic!("interpreter: unknown operator {other}"),
+            }),
+            (l, r) => panic!("interpreter: {l:?} {op} {r:?}"),
         })
     }
 }

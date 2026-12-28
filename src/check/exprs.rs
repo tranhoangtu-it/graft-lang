@@ -1,0 +1,424 @@
+//! Expressions that make a value: literals, operators, struct literals, arrays, `?`.
+
+use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
+use crate::diag::Fix;
+use crate::patch::PatchOp;
+use crate::types::Ty;
+
+use super::context::Cx;
+use super::{foreign, Checker};
+
+/// Whether the node is made of integer literals only, so that it can stand for a
+/// floating point number as well.
+pub(super) fn is_int_literal(n: &Node) -> bool {
+    match n.kind {
+        Kind::Int => true,
+        Kind::Unary => n.val == "-" && is_int_literal(&n.kids[0]),
+        Kind::Binary => {
+            matches!(n.val.as_str(), "+" | "-" | "*" | "/") && n.kids.iter().all(is_int_literal)
+        }
+        _ => false,
+    }
+}
+
+fn is_comparison(op: &str) -> bool {
+    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+}
+
+impl<'s> Checker<'s> {
+    /// The type of an expression that makes its value on the spot.
+    pub(super) fn compute<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let want = want.map(|t| cx.resolve(t));
+        match n.kind {
+            Kind::Int if want == Some(Ty::F64) => Some(Ty::F64),
+            Kind::Int | Kind::Char => Some(Ty::I64),
+            Kind::Float => Some(Ty::F64),
+            Kind::Bool => Some(Ty::Bool),
+            Kind::Str => Some(Ty::String),
+            Kind::Unary => self.unary(n, want, cx),
+            Kind::Binary => self.binary(n, want, cx),
+            Kind::Call => self.call(n, want, cx),
+            Kind::ArrayLit | Kind::ArrayRepeat => self.array(n, want, false, cx),
+            Kind::StructLit => self.struct_literal(n, want, cx),
+            Kind::Try => self.propagate(n, want, cx),
+            Kind::If => self.if_value(n, want, cx),
+            Kind::Match => self.match_value(n, want, cx),
+            Kind::Ref => {
+                self.stray_borrow(n, cx);
+                None
+            }
+            _ => {
+                let msg = format!("a {} is not a value", n.kind.name());
+                self.error(cx, "E0002", n, msg, None);
+                None
+            }
+        }
+    }
+
+    /// `&x` where no borrow can be.
+    fn stray_borrow<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) {
+        let inner = &n.kids[0];
+        let found = self.child(n, 0, cx, |c, t, cx| c.look(t, None, cx));
+        let owned = found.is_some_and(|l| l.spot.is_some() && self.sigs.is_owned(cx.resolve(l.ty)));
+        let new = if owned {
+            Node::new(Kind::Call, "clone", vec![n.clone()])
+        } else {
+            inner.clone()
+        };
+        let what = if owned {
+            "copy it with `clone`"
+        } else {
+            "use the value itself"
+        };
+        let fix = self.swap(cx, n, &new, what.to_string());
+        let msg = format!(
+            "a borrow such as `{}x` can only be an argument of a call, or what `match` and `for` look into",
+            n.val.replace("mut", "mut ")
+        );
+        self.error(cx, "E0403", n, msg, Some(fix));
+    }
+
+    fn unary<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let hint = want.filter(|t| t.is_scalar());
+        let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx))?;
+        let ty = cx.resolve(looked.ty);
+        let fits = match n.val.as_str() {
+            "-" => matches!(ty, Ty::I64 | Ty::F64),
+            _ => matches!(ty, Ty::I64 | Ty::Bool),
+        };
+        if fits {
+            return Some(ty);
+        }
+        let takes = if n.val == "-" {
+            "a number"
+        } else {
+            "a `bool` or an `i64`"
+        };
+        let msg = format!("`{}` takes {takes}, found `{}`", n.val, ty.name());
+        self.error(cx, "E0201", n, msg, None);
+        None
+    }
+
+    fn binary<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let op = n.val.as_str();
+        if matches!(op, "&&" | "||") {
+            self.child(n, 0, cx, |c, x, cx| c.expect(x, Ty::Bool, "operand", cx));
+            // The right side runs only sometimes.
+            let without = cx.flow.clone();
+            self.child(n, 1, cx, |c, x, cx| c.expect(x, Ty::Bool, "operand", cx));
+            cx.flow = without.join(cx.flow.clone());
+            return Some(Ty::Bool);
+        }
+        let hint = want.filter(|t| *t == Ty::F64 && !is_comparison(op));
+        let (left, right);
+        if is_int_literal(&n.kids[0]) && !is_int_literal(&n.kids[1]) {
+            right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
+            let hint = right.as_ref().map(|r| cx.resolve(r.ty));
+            left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
+        } else {
+            left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
+            let first = left.as_ref().and_then(|l| l.operand(0, cx));
+            let hint = left.as_ref().map(|l| cx.resolve(l.ty));
+            right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
+            self.undisturbed(n, first.as_slice(), cx);
+        }
+        let (left, right) = (left?, right?);
+        self.operand_types(n, op, left.ty, right.ty, 1, cx)
+    }
+
+    /// The type of `left op right`. `at` is the child of `n` on the right side.
+    pub(super) fn operand_types<'a>(
+        &mut self,
+        n: &'a Node,
+        op: &str,
+        left: Ty,
+        right: Ty,
+        at: usize,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let (left, right) = (cx.resolve(left), cx.resolve(right));
+        let lists = match (left.element(), right.element()) {
+            (Some(a), Some(b)) => cx.unify(a, b),
+            _ => false,
+        };
+        if !lists && !cx.unify(left, right) {
+            // Converting to `f64` loses nothing, so that side gets the fix.
+            if left == Ty::I64 && right == Ty::F64 && n.kind == Kind::Binary {
+                self.child(n, 0, cx, |c, x, cx| {
+                    c.mismatch(cx, x, right, left, &format!("left side of `{op}`"));
+                });
+            } else {
+                self.child(n, at, cx, |c, x, cx| {
+                    c.mismatch(cx, x, left, right, &format!("right side of `{op}`"));
+                });
+            }
+            return None;
+        }
+        let ty = cx.resolve(left);
+        if is_comparison(op) {
+            if matches!(ty, Ty::Fn(..)) {
+                let msg = "functions cannot be compared".to_string();
+                self.error(cx, "E0201", n, msg, None);
+            }
+            return Some(Ty::Bool);
+        }
+        let result = match op {
+            "+" if ty == Ty::String => true,
+            "+" | "-" | "*" | "/" => matches!(ty, Ty::I64 | Ty::F64),
+            _ => ty == Ty::I64,
+        };
+        if result {
+            return Some(ty);
+        }
+        let hint = match (ty, op) {
+            (Ty::Bool, "&") => "; between `bool`s write `&&`",
+            (Ty::Bool, "|") => "; between `bool`s write `||`",
+            (Ty::Bool, "^") => "; between `bool`s write `!=`",
+            (Ty::Vec(_), "+") => "; `append` adds the elements of one `vec` to another",
+            (Ty::Param(_), _) => {
+                "; a value of a type parameter can be compared, cloned, hashed and printed"
+            }
+            (Ty::Infer(_), _) => "; its type is not known here, declare it with one",
+            _ => "",
+        };
+        let takes = if matches!(op, "+" | "-" | "*" | "/") {
+            "numbers"
+        } else {
+            "`i64`s"
+        };
+        let msg = format!("`{op}` takes {takes}, found `{}`{hint}", ty.name());
+        self.error(cx, "E0201", n, msg, None);
+        None
+    }
+
+    /// `[a, b, c]` or `[value; count]`. In a `let` or a constant, where `in_place`
+    /// is set, it can be an array; everywhere else it is a `vec`.
+    pub(super) fn array<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        in_place: bool,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let want = want.map(|t| cx.resolve(t));
+        let repeat = n.kind == Kind::ArrayRepeat;
+        let elem = match want.and_then(Ty::element) {
+            Some(e) => e,
+            None => cx.fresh(),
+        };
+        let mut fine = true;
+        let values = if repeat { 1 } else { n.kids.len() };
+        for i in 0..values {
+            let hint = cx.resolve(elem);
+            fine &= self
+                .child(n, i, cx, |c, x, cx| {
+                    let got = c.value(x, Some(hint), cx)?;
+                    if got == Ty::Unit {
+                        c.error(cx, "E0207", x, "this holds no value".to_string(), None);
+                        return None;
+                    }
+                    if !cx.unify(elem, got) {
+                        c.mismatch(cx, x, elem, got, "element");
+                        return None;
+                    }
+                    Some(got)
+                })
+                .is_some();
+        }
+        let fixed = !repeat || n.kids[1].kind == Kind::Int;
+        if repeat {
+            self.child(n, 1, cx, |c, x, cx| c.expect(x, Ty::I64, "count", cx));
+        }
+        if !fine {
+            return None;
+        }
+        let elem = cx.resolve(elem);
+        let as_array = in_place
+            && fixed
+            && match want {
+                Some(Ty::Arr(..)) => true,
+                Some(Ty::Vec(_)) => false,
+                _ => !n.kids.is_empty() && !self.sigs.is_owned(elem),
+            };
+        if !as_array {
+            return Some(Ty::Vec(elem.leak()));
+        }
+        let len = if repeat {
+            n.kids[1].val.parse().unwrap_or(u64::MAX)
+        } else {
+            n.kids.len() as u64
+        };
+        if len == 0 || len > MAX_ARRAY_LEN {
+            let msg = format!(
+                "an array has between 1 and {MAX_ARRAY_LEN} elements; declare it as a `vec<{}>` for {len}",
+                elem.name()
+            );
+            self.error(cx, "E0008", n, msg, None);
+            return None;
+        }
+        Some(Ty::Arr(elem.leak(), len as u32))
+    }
+
+    /// `Name { field: value, .. }`
+    fn struct_literal<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let sigs = self.sigs;
+        let found = sigs.find_type(&n.val, cx.module);
+        let Some((name, def)) = found.and_then(|f| Some((f, sigs.type_def(f)?))) else {
+            let structs = sigs
+                .types
+                .iter()
+                .filter(|(_, d)| !d.is_enum)
+                .map(|(k, _)| k.as_str());
+            let fix = self.did_you_mean(cx, n, &n.val, structs, str::to_string);
+            let msg = format!("unknown struct `{}`", n.val);
+            self.error(cx, "E0504", n, msg, fix);
+            return None;
+        };
+        if def.is_enum || (name == "map" && !sigs.runtime) {
+            let msg = format!("`{name}` is not a struct; it cannot be built with fields");
+            self.error(cx, "E0504", n, msg, None);
+            return None;
+        }
+        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        let ty = Ty::with_args(name, &args);
+        self.adopt(ty, want, cx);
+        cx.note_target(n, name, &args);
+        let mut given = vec![false; def.members.len()];
+        let mut has_unknown = false;
+        for (i, init) in n.kids.iter().enumerate() {
+            cx.path.push((Kind::StructLit, i));
+            match def.position(&init.val) {
+                Some(at) => {
+                    if std::mem::replace(&mut given[at], true) {
+                        let msg = format!("field `{}` is given twice", init.val);
+                        self.error(cx, "E0510", init, msg, None);
+                    }
+                    let want = def.members[at].slots[0].ty.subst(&def.generics, &args);
+                    let what = format!("field `{}`", init.val);
+                    self.child(init, 0, cx, |c, v, cx| c.expect(v, want, &what, cx));
+                }
+                None => {
+                    self.child(init, 0, cx, |c, v, cx| c.look(v, None, cx));
+                    let names: Vec<&str> = def.names().collect();
+                    let list = names.join(", ");
+                    let fix =
+                        self.did_you_mean(cx, init, &init.val, names.into_iter(), str::to_string);
+                    let msg = format!(
+                        "struct `{name}` has no field `{}`; its fields are {list}",
+                        init.val
+                    );
+                    self.error(cx, "E0512", init, msg, fix);
+                    has_unknown = true;
+                }
+            }
+            cx.path.pop();
+        }
+        let missing: Vec<String> = def
+            .names()
+            .zip(&given)
+            .filter(|(_, g)| !**g)
+            .map(|(f, _)| format!("`{f}`"))
+            .collect();
+        // The unknown field is most likely the missing one.
+        if !missing.is_empty() && !has_unknown {
+            let msg = format!("missing in `{name}`: {}", missing.join(", "));
+            self.error(cx, "E0510", n, msg, None);
+        }
+        Some(ty)
+    }
+
+    /// Takes over what the place of a value says about the type arguments of its
+    /// type, before the parts of the value are looked at.
+    pub(super) fn adopt(&mut self, ty: Ty, want: Option<Ty>, cx: &mut Cx<'_>) {
+        let same = match (ty, want.map(|t| cx.resolve(t))) {
+            (Ty::Named(a, _), Some(Ty::Named(b, _))) => a == b,
+            (Ty::Vec(_), Some(Ty::Vec(_))) => true,
+            _ => false,
+        };
+        if let (true, Some(want)) = (same, want) {
+            cx.unify(ty, want);
+        }
+    }
+
+    /// `value?`: what an `option` or a `result` holds, or an early return.
+    fn propagate<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let _ = want;
+        let got = self.child(n, 0, cx, |c, x, cx| c.value(x, None, cx))?;
+        let got = cx.resolve(got);
+        let (inner, error) = match got {
+            Ty::Named("option", [t]) => (*t, None),
+            Ty::Named("result", [t, e]) => (*t, Some(*e)),
+            _ => {
+                let msg = format!(
+                    "`?` takes an `option` or a `result`, found `{}`",
+                    got.name()
+                );
+                self.error(cx, "E0801", n, msg, None);
+                return None;
+            }
+        };
+        let ret = cx.ret;
+        let fits = match (ret, error) {
+            (Ty::Named("option", _), None) => true,
+            (Ty::Named("result", [_, wanted]), Some(e)) => {
+                if !cx.unify(*wanted, e) {
+                    let msg = format!(
+                        "`?` would return the error `{}`, but the function returns `{}`; turn it into a `{}` first, with `match`",
+                        cx.resolve(e).name(),
+                        ret.name(),
+                        wanted.name()
+                    );
+                    self.error(cx, "E0802", n, msg, None);
+                }
+                true
+            }
+            _ => false,
+        };
+        if !fits {
+            let needs = match error {
+                Some(e) => format!("result<.., {}>", cx.resolve(e).name()),
+                None => "option<..>".to_string(),
+            };
+            let msg = format!(
+                "`?` returns early with what is missing, so the function has to return a `{needs}`, not `{}`",
+                ret.name()
+            );
+            self.error(cx, "E0802", n, msg, None);
+        }
+        Some(inner)
+    }
+
+    /// A name that stands for a variant without values, such as `none`. `None` when
+    /// it is not one, `Some(None)` when it is and something is wrong.
+    pub(super) fn variant_value<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Option<Ty>> {
+        let found = match self.find_variant(&n.val, cx.module) {
+            Some(f) => f,
+            None => {
+                let better = foreign::variant(&n.val)?;
+                let mut renamed = n.clone();
+                renamed.val = better.to_string();
+                let fix = self.swap(cx, n, &renamed, format!("write `{better}`"));
+                let msg = format!("unknown variable `{}`", n.val);
+                self.error(cx, "E0101", n, msg, Some(fix));
+                return Some(None);
+            }
+        };
+        Some(self.make_variant(n, found, None, cx))
+    }
+
+    /// A fix that writes the type `ty` into the `let` that declares a variable.
+    pub(super) fn declare_as(&self, cx: &Cx<'_>, decl: Option<&Node>, ty: Ty) -> Option<Fix> {
+        let node = decl?;
+        let mut path = cx.path_of(node)?;
+        path.push_str("/type");
+        Some(Fix {
+            description: format!("declare `{}` as `{}`", node.val, ty.name()),
+            patch: vec![PatchOp::replace(path, node.kids[0].hash(), ty.name())],
+        })
+    }
+}

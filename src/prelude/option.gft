@@ -1,0 +1,42 @@
+// Functions of `option`.
+fn is_some<T>(o: &option<T>) -> bool {
+    match o {
+        some(_) => true,
+        none => false,
+    }
+}
+
+fn is_none<T>(o: &option<T>) -> bool {
+    !is_some(o)
+}
+
+// The value inside; it is a mistake of the program if there is none.
+fn unwrap<T>(o: option<T>, __line: i64, __site: i64) -> T {
+    match o {
+        some(x) => x,
+        none => panic("`unwrap` of `none`"),
+    }
+}
+
+// The value inside; `why` says what is wrong if there is none.
+fn expect<T>(o: option<T>, why: &string, __line: i64, __site: i64) -> T {
+    match o {
+        some(x) => x,
+        none => panic(why),
+    }
+}
+
+fn unwrap_or<T>(o: option<T>, other: T) -> T {
+    match o {
+        some(x) => x,
+        none => other,
+    }
+}
+
+// The value as a `result`, with an error for when there is none.
+fn ok_or<T, E>(o: option<T>, error: E) -> result<T, E> {
+    match o {
+        some(x) => ok(x),
+        none => err(error),
+    }
+}

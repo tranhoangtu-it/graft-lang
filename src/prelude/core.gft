@@ -1,0 +1,51 @@
+// The types every program has without declaring them, and what works on any value.
+
+// A value that may be missing.
+enum option<T> {
+    none,
+    some(T),
+}
+
+// What went right, or what went wrong.
+enum result<T, E> {
+    ok(T),
+    err(E),
+}
+
+// Values by key. The entries lie in `keys` and `values` in the order they were
+// added; `slots` is a hash table of positions in them, see `map.gft`.
+struct map<K, V> {
+    keys: vec<K>,
+    values: vec<V>,
+    hashes: vec<i64>,
+    slots: vec<i64>,
+}
+
+fn new_map<K, V>() -> map<K, V> {
+    map { keys: [], values: [], hashes: [], slots: [] }
+}
+
+fn min<T>(a: T, b: T) -> T {
+    if b < a { b } else { a }
+}
+
+fn max<T>(a: T, b: T) -> T {
+    if b > a { b } else { a }
+}
+
+// The value, or the bound it is beyond.
+fn clamp<T>(x: T, low: T, high: T) -> T {
+    if x < low { low } else if x > high { high } else { x }
+}
+
+// A number that is the same for equal values.
+fn hash<T>(x: &T) -> i64 {
+    __hash(x)
+}
+
+// Puts a value into a place and gives what was there.
+fn replace<T>(place: &mut T, value: T) -> T {
+    let old: T = __take_value(__at(place));
+    __put_value(__at(place), value);
+    old
+}

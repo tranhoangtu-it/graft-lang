@@ -1,30 +1,40 @@
-//! The runtime: Graft source that is part of the compiler. A function of it is
-//! checked and compiled the first time a program needs it, once per process, and
-//! only the functions a program needs are linked into it.
+//! The library: Graft source that is part of the compiler. A function of it is
+//! checked and compiled the first time a program needs it, and only the functions a
+//! program needs are linked into it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use crate::ast::Node;
-use crate::check::{self, Signatures};
-use crate::codegen::FnCode;
+use crate::check;
+use crate::defs::{self, Signatures, LIBRARY, RESERVED_PREFIX};
 use crate::link::Os;
-use crate::lower::compile_item;
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
 
-/// The path the runtime's diagnostics carry. A project whose first file has this
-/// path may use the `__` builtins and define `__` functions; no user file can.
-pub const PATH: &str = "<prelude>";
+/// The path the diagnostics of the library carry.
+pub const PATH: &str = "<library>";
 
-const SHARED: [&str; 2] = [
-    include_str!("prelude/heap.gft"),
-    include_str!("prelude/output.gft"),
+/// The files of the library: the module below `std` their functions are in, and
+/// the source. Types and names starting with `__` are in no module.
+const SHARED: &[(&str, &str)] = &[
+    ("", include_str!("prelude/core.gft")),
+    ("", include_str!("prelude/heap.gft")),
+    ("", include_str!("prelude/output.gft")),
+    ("", include_str!("prelude/number.gft")),
+    ("", include_str!("prelude/io.gft")),
+    ("i64", include_str!("prelude/i64.gft")),
+    ("f64", include_str!("prelude/f64.gft")),
+    ("option", include_str!("prelude/option.gft")),
+    ("result", include_str!("prelude/result.gft")),
+    ("vec", include_str!("prelude/vec.gft")),
+    ("string", include_str!("prelude/string.gft")),
+    ("map", include_str!("prelude/map.gft")),
 ];
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
 
-/// The runtime for `os` as a project, to check or inspect.
+/// The library for `os` as a project, to check or inspect.
 pub fn project(os: Os) -> Result<Project, String> {
     let system = match os {
         Os::Windows => WINDOWS,
@@ -32,88 +42,70 @@ pub fn project(os: Os) -> Result<Project, String> {
     };
     let mut files = Vec::new();
     let mut items = Vec::new();
-    for text in SHARED.into_iter().chain([system]) {
+    for (module, text) in SHARED.iter().copied().chain([("", system)]) {
         let parsed = parse_file(text, files.len() as u32)
-            .map_err(|e| format!("the prelude does not parse: {e:?}"))?;
-        items.extend(parsed.items);
-        files.push(SourceFile {
-            path: PATH.to_string(),
-            text: text.to_string(),
-        });
+            .map_err(|e| format!("the library does not parse: {e:?}"))?;
+        for mut item in parsed.items {
+            if !item.kind.is_type_item() && !item.val.starts_with(RESERVED_PREFIX) {
+                item.val = match module {
+                    "" => format!("{LIBRARY}::{}", item.val),
+                    m => format!("{LIBRARY}::{m}::{}", item.val),
+                };
+            }
+            items.push(item);
+        }
+        files.push(SourceFile::new(PATH, text));
     }
     Ok(Project { files, items })
 }
 
-struct Prelude {
+/// The library for one system.
+pub(crate) struct Library {
     items: HashMap<String, Node>,
-    sigs: Signatures,
-    compiled: Mutex<HashMap<String, Arc<FnCode>>>,
+    pub(crate) sigs: Signatures,
+    /// The functions whose types are noted in their trees.
+    checked: Mutex<HashSet<String>>,
 }
 
-fn prelude(os: Os) -> Result<&'static Prelude, String> {
-    static WINDOWS: OnceLock<Result<Prelude, String>> = OnceLock::new();
-    static LINUX: OnceLock<Result<Prelude, String>> = OnceLock::new();
+pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
+    static WINDOWS: OnceLock<Result<Library, String>> = OnceLock::new();
+    static LINUX: OnceLock<Result<Library, String>> = OnceLock::new();
     let cell = match os {
         Os::Windows => &WINDOWS,
         Os::Linux => &LINUX,
     };
     let load = || {
         let items = project(os)?.items;
-        Ok(Prelude {
-            sigs: check::runtime_signatures(&items),
+        Ok(Library {
+            sigs: defs::library_signatures(&items),
             items: items.into_iter().map(|f| (f.val.clone(), f)).collect(),
-            compiled: Mutex::new(HashMap::new()),
+            checked: Mutex::new(HashSet::new()),
         })
     };
     cell.get_or_init(load).as_ref().map_err(Clone::clone)
 }
 
-impl Prelude {
-    fn function(&self, symbol: &str) -> Result<Arc<FnCode>, String> {
-        let known = |compiled: &HashMap<String, Arc<FnCode>>| compiled.get(symbol).cloned();
-        let lock = || {
-            self.compiled
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        };
-        if let Some(code) = known(&lock()) {
-            return Ok(code);
-        }
-        let item = self
-            .items
-            .get(symbol)
-            .ok_or_else(|| format!("undefined function `{symbol}`"))?;
-        let code = compile_item(item, &self.sigs)?
-            .map(Arc::new)
-            .ok_or_else(|| format!("`{symbol}` is not a function"))?;
-        lock().insert(symbol.to_string(), Arc::clone(&code));
-        Ok(code)
-    }
+/// The declarations programs see. They are the same on every system: what differs
+/// are functions no program can call.
+pub(crate) fn signatures() -> Option<&'static Signatures> {
+    library(Os::Windows).ok().map(|l| &l.sigs)
 }
 
-/// The runtime functions `roots` names, and everything those need in turn.
-pub(crate) fn closure<'a>(
-    os: Os,
-    roots: impl Iterator<Item = &'a str>,
-) -> Result<Vec<Arc<FnCode>>, String> {
-    let prelude = prelude(os)?;
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut found: Vec<Arc<FnCode>> = Vec::new();
-    for symbol in roots {
-        if !seen.contains(symbol) {
-            seen.insert(symbol.to_string());
-            found.push(prelude.function(symbol)?);
+impl Library {
+    /// The function with this full name, checked, so that its tree has all notes.
+    pub(crate) fn function(&self, name: &str) -> Result<Option<&Node>, String> {
+        let Some(item) = self.items.get(name) else {
+            return Ok(None);
+        };
+        // One thread at a time writes notes, and nobody reads them before.
+        let mut checked = self
+            .checked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !checked.contains(name) {
+            check::ensure_typed(item, &self.sigs)?;
+            checked.insert(name.to_string());
         }
+        Ok(Some(item))
     }
-    let mut next = 0;
-    while next < found.len() {
-        let code = Arc::clone(&found[next]);
-        for symbol in &code.needs {
-            if seen.insert(symbol.clone()) {
-                found.push(prelude.function(symbol)?);
-            }
-        }
-        next += 1;
-    }
-    Ok(found)
 }

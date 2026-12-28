@@ -124,7 +124,7 @@ fn arrays_text_and_borrows_travel_as_arguments() {
              while i < n { s = s + a[i] * b[i]; i = i + 1; }\n\
              return s;\n\
          }\n\
-         fn pick(t: text, i: i64, j: i64) -> i64 { return byte_at(t, i) * 1000 + byte_at(t, j); }\n\
+         fn pick(t: string, i: i64, j: i64) -> i64 { return t[i] * 1000 + t[j]; }\n\
          fn fill(a: &mut [i64], v: i64, w: i64) {\n\
              let mut i = 0;\n\
              while i < len(a) { a[i] = v + w * i; i = i + 1; }\n\
@@ -135,7 +135,7 @@ fn arrays_text_and_borrows_travel_as_arguments() {
              fill(&mut x, 1, 2);\n\
              fill(&mut y, 3, -1);\n\
              print(dot(&x, &y, len(x)));\n\
-             print(pick(\"graft\", len(x) - 5, byte_at(\"abc\", 0) - 96));\n\
+             print(pick(\"graft\", len(x) - 5, \"abc\"[0] - 96));\n\
          }\n",
     );
 }

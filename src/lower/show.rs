@@ -1,0 +1,318 @@
+//! Writing values for a reader: `print`, `format` and their templates.
+//!
+//! A text is built by handing a string on from call to call: each one takes the
+//! word of the string and returns the word it has afterwards.
+
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::ast::{Kind, Node};
+use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::template::{self, Piece, Side, Spec};
+use crate::types::Ty;
+
+/// Something to write: a fixed text or a value, by the word that stands for it.
+enum Shown {
+    Text(String),
+    Value(Ty, Expr, Spec),
+}
+
+impl<'a> Lowerer<'a> {
+    /// The string `out` with a value written at its end. Inside of another value
+    /// strings stand in quotes.
+    pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
+        Ok(match ty {
+            Ty::I64 => self.runtime("__show_int", vec![out, value]),
+            Ty::F64 => self.runtime("__show_float", vec![out, value]),
+            Ty::Bool => self.runtime("__show_bool", vec![out, value]),
+            Ty::String if inside => self.runtime("__show_quoted", vec![out, value]),
+            Ty::String => self.runtime("__add", vec![out, value]),
+            Ty::Unit => out,
+            Ty::Fn(..) => {
+                self.discard(vec![value]);
+                self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
+            }
+            _ => {
+                let symbol = self.show_symbol(ty);
+                Expr::call(&symbol, vec![out, value])
+            }
+        })
+    }
+
+    // ---- templates --------------------------------------------------------
+
+    /// What the arguments from `from` on say, followed by `ending`. The values are
+    /// evaluated, in order.
+    fn pieces(&mut self, n: &'a Node, from: usize, ending: &str) -> R<Vec<Shown>> {
+        let mut out = Vec::new();
+        let template = match n.kids.get(from) {
+            None => Vec::new(),
+            Some(first) if first.kind == Kind::Str => template::parse(&first.val)?,
+            Some(_) => vec![Piece::Value(Spec::default())],
+        };
+        let is_template = n.kids.get(from).is_some_and(|k| k.kind == Kind::Str);
+        let args = &n.kids[(from + usize::from(is_template)).min(n.kids.len())..];
+        let mut types = Vec::with_capacity(args.len());
+        let mut words = Vec::with_capacity(args.len());
+        for a in args {
+            let ty = self.ty(a)?;
+            let word = self.after(&mut words, |s| s.lend(a, ty))?;
+            types.push(ty);
+            words.push(word);
+        }
+        let count = template.len();
+        if words.len() > 1 || count > 1 && matches!(template[0], Piece::Text(_)) {
+            self.hold_all(&mut words);
+        }
+        let mut values = types.into_iter().zip(words);
+        for piece in template {
+            out.push(match piece {
+                Piece::Text(t) => Shown::Text(t),
+                Piece::Value(spec) => match values.next() {
+                    Some((ty, word)) => Shown::Value(ty, word, spec),
+                    None => return internal("a template with too few values"),
+                },
+            });
+        }
+        if !ending.is_empty() {
+            match out.last_mut() {
+                Some(Shown::Text(t)) => t.push_str(ending),
+                _ => out.push(Shown::Text(ending.to_string())),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The text a message makes, and whether it was built and has to be freed.
+    pub(super) fn message(&mut self, n: &'a Node, from: usize, ending: &str) -> R<(Expr, bool)> {
+        let mut pieces = self.pieces(n, from, ending)?;
+        if let [Shown::Value(Ty::String, word, spec)] = pieces.as_slice() {
+            if *spec == Spec::default() {
+                return Ok((word.clone(), false));
+            }
+        }
+        // A literal at the start is where the string starts.
+        let start = match pieces.first_mut() {
+            Some(Shown::Text(t)) => std::mem::take(t),
+            _ => String::new(),
+        };
+        let mut out = Expr::Text(start);
+        let mut built = false;
+        for piece in pieces {
+            out = match piece {
+                Shown::Text(t) if t.is_empty() => continue,
+                Shown::Text(t) => self.runtime("__add", vec![out, Expr::Text(t)]),
+                Shown::Value(ty, word, spec) => self.shown_as(out, ty, word, spec)?,
+            };
+            self.hold(&mut out);
+            built = true;
+        }
+        Ok((out, built))
+    }
+
+    /// The string `out` with a value written the way `spec` says.
+    fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec) -> R<Expr> {
+        let aligned = spec.width > 0;
+        let mut out = out;
+        let mut start = Expr::Const(0);
+        let mut word = word;
+        if aligned {
+            self.hold_all(std::slice::from_mut(&mut word));
+            out = self.steady(out);
+            start = out.clone().load(0);
+            self.hold(&mut start);
+        }
+        out = match (ty, spec.digits, spec.hex) {
+            (Ty::F64, Some(digits), _) => {
+                let digits = Expr::Const(i64::from(digits));
+                self.runtime("__show_fixed", vec![out, word, digits])
+            }
+            (Ty::I64, _, true) => self.runtime("__show_hex", vec![out, word]),
+            _ => self.shown(out, ty, word, false)?,
+        };
+        if aligned {
+            let numeric = matches!(ty, Ty::I64 | Ty::F64);
+            let side = match spec.side {
+                Side::Left => 0,
+                Side::Natural if !numeric => 0,
+                Side::Natural | Side::Right => 1,
+                Side::Zeros => 2,
+            };
+            let width = Expr::Const(i64::from(spec.width));
+            out = self.runtime("__pad", vec![out, start, width, Expr::Const(side)]);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn formatted(&mut self, n: &'a Node) -> R<Expr> {
+        let (text, built) = self.message(n, 0, "")?;
+        if built {
+            return Ok(text);
+        }
+        Ok(self.runtime("__clone_text", vec![text]))
+    }
+
+    /// `to_string(value)`
+    pub(super) fn string_of(&mut self, a: &'a Node) -> R<Expr> {
+        let ty = self.ty(a)?;
+        let word = self.lend(a, ty)?;
+        if ty == Ty::String {
+            return Ok(self.runtime("__clone_text", vec![word]));
+        }
+        self.shown(Expr::Text(String::new()), ty, word, false)
+    }
+
+    pub(super) fn panic(&mut self, n: &'a Node, from: usize) -> R<()> {
+        let (text, _) = self.message(n, from, "")?;
+        self.panic_with(n, text);
+        Ok(())
+    }
+
+    /// `print` writes the parts one by one instead of building a string.
+    pub(super) fn print(&mut self, n: &'a Node) -> R<()> {
+        let mut pieces = self.pieces(n, 0, "\n")?;
+        if let [Shown::Value(Ty::I64, word, spec), Shown::Text(end)] = pieces.as_slice() {
+            if *spec == Spec::default() && end == "\n" {
+                let call = self.runtime("__print", vec![word.clone()]);
+                self.out.push(Stmt::Do(call));
+                return Ok(());
+            }
+        }
+        if let [Shown::Text(all)] = pieces.as_mut_slice() {
+            let text = Expr::Text(std::mem::take(all));
+            let call = self.runtime("__print_text", vec![text]);
+            self.out.push(Stmt::Do(call));
+            return Ok(());
+        }
+        for piece in pieces {
+            let (put, word) = match piece {
+                Shown::Text(t) => ("__put_text", Expr::Text(t)),
+                Shown::Value(Ty::I64, word, spec) if spec == Spec::default() => ("__put_int", word),
+                Shown::Value(Ty::String, word, spec) if spec == Spec::default() => {
+                    ("__put_text", word)
+                }
+                Shown::Value(ty, word, spec) => {
+                    let empty = Expr::Text(String::new());
+                    let text = self.shown_as(empty, ty, word, spec)?;
+                    self.say("__put_text", text, true);
+                    continue;
+                }
+            };
+            let call = self.runtime(put, vec![word]);
+            self.out.push(Stmt::Do(call));
+        }
+        let call = self.runtime("__printed", Vec::new());
+        self.out.push(Stmt::Do(call));
+        Ok(())
+    }
+
+    // ---- the function for one type ------------------------------------------
+
+    fn show_text(&mut self, out: Local, text: &str) {
+        let all = vec![Expr::Get(out), Expr::Text(text.to_string())];
+        let more = self.runtime("__add", all);
+        self.set(out, more);
+    }
+
+    fn show_at(&mut self, out: Local, ty: Ty, at: Place) -> R<()> {
+        let word = self.borrowed(at, ty)?;
+        let more = self.shown(Expr::Get(out), ty, word, true)?;
+        self.set(out, more);
+        Ok(())
+    }
+
+    /// Writes `, ` before everything but the first.
+    fn show_comma(&mut self, out: Local, is_later: Local) -> R<()> {
+        let stmts = self.aside(|s| {
+            s.show_text(out, ", ");
+            Ok(())
+        })?;
+        self.out
+            .push(Stmt::If(Expr::Get(is_later), stmts, Vec::new()));
+        self.set(is_later, Expr::Const(1));
+        Ok(())
+    }
+
+    pub(super) fn show_glue(&mut self, ty: Ty, out: Local, value: Expr) -> R<()> {
+        let name = match ty {
+            Ty::Named("map", [key, value_ty]) => {
+                return self.show_map(*key, *value_ty, out, value);
+            }
+            Ty::Vec(e) => {
+                self.show_text(out, "[");
+                let later = self.word_local();
+                self.set(later, Expr::Const(0));
+                self.for_elements(value, *e, |s, at| {
+                    s.show_comma(out, later)?;
+                    s.show_at(out, *e, Place::at(at))
+                })?;
+                self.show_text(out, "]");
+                self.out.push(Stmt::Return(Some(Expr::Get(out))));
+                return Ok(());
+            }
+            Ty::Named(name, _) => name,
+            _ => return internal(format!("no way to write `{}`", ty.name())),
+        };
+        let Some(def) = self.types.type_def(name) else {
+            return internal(format!("no type `{name}`"));
+        };
+        let shape = self.layouts.shape(ty)?;
+        let place = self.lent(value, ty)?;
+        if !shape.is_enum {
+            let mut lead = format!("{} {{ ", crate::defs::last_part(name));
+            for (m, parts) in def.members.iter().zip(&shape.members) {
+                self.show_text(out, &format!("{lead}{}: ", m.name));
+                let at = self.part(&place, &parts[0]);
+                self.show_at(out, parts[0].ty, at)?;
+                lead = ", ".to_string();
+            }
+            let end = if shape.members.is_empty() {
+                lead.trim_end()
+            } else {
+                " }"
+            };
+            self.show_text(out, end);
+        } else {
+            let tag = self.steady(place.word(0));
+            for (i, (m, parts)) in def.members.iter().zip(&shape.members).enumerate() {
+                let stmts = self.aside(|s| {
+                    let mut lead = format!("{}(", m.name);
+                    let mut any = false;
+                    for p in parts.iter().filter(|p| p.ty != Ty::Unit) {
+                        s.show_text(out, &lead);
+                        let at = s.part(&place, p);
+                        s.show_at(out, p.ty, at)?;
+                        lead = ", ".to_string();
+                        any = true;
+                    }
+                    s.show_text(out, if any { ")" } else { &m.name });
+                    Ok(())
+                })?;
+                let fits = Expr::bin(Bin::Eq, tag.clone(), Expr::Const(i as i64));
+                self.out.push(Stmt::If(fits, stmts, Vec::new()));
+            }
+        }
+        self.out.push(Stmt::Return(Some(Expr::Get(out))));
+        Ok(())
+    }
+
+    fn show_map(&mut self, key: Ty, value_ty: Ty, out: Local, map: Expr) -> R<()> {
+        self.show_text(out, "{");
+        let later = self.word_local();
+        self.set(later, Expr::Const(0));
+        let step = 8 * self.layouts.stride(value_ty)? as i64;
+        let values = self.word_local();
+        self.set(values, super::add(map.clone().load(8), 8));
+        self.for_elements(map.load(0), key, |s, at| {
+            s.show_comma(out, later)?;
+            s.show_at(out, key, Place::at(at))?;
+            s.show_text(out, ": ");
+            s.show_at(out, value_ty, Place::at(Expr::Get(values)))?;
+            s.out
+                .push(Stmt::Set(values, super::add(Expr::Get(values), step)));
+            Ok(())
+        })?;
+        self.show_text(out, "}");
+        self.out.push(Stmt::Return(Some(Expr::Get(out))));
+        Ok(())
+    }
+}

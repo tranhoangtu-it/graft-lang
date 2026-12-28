@@ -12,7 +12,7 @@ const TEXT_RVA: usize = 0x1000;
 
 /// The functions of kernel32 a program can call. `prelude/windows.gft` refers to
 /// them by their place in this list.
-const IMPORTS: [&str; 13] = [
+const IMPORTS: [&str; 23] = [
     "ExitProcess",
     "GetStdHandle",
     "WriteFile",
@@ -25,7 +25,17 @@ const IMPORTS: [&str; 13] = [
     "GetLastError",
     "GetCommandLineW",
     "WriteConsoleW",
-    "GetTickCount64",
+    "ReadConsoleW",
+    "GetFileAttributesW",
+    "CreateDirectoryW",
+    "DeleteFileW",
+    "FindFirstFileW",
+    "FindNextFileW",
+    "FindClose",
+    "GetEnvironmentVariableW",
+    "GetSystemTimeAsFileTime",
+    "QueryPerformanceCounter",
+    "QueryPerformanceFrequency",
 ];
 
 // Layout of `.idata`: import descriptors (2 x 20), lookup table, address table,
@@ -239,6 +249,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
         text_va: TEXT_RVA,
         rdata_fo,
         rdata_va: rdata_rva,
+        base: IMAGE_BASE,
         bss_va: idata_rva + bss_off,
         import_table_va: Some(idata_rva + IAT_OFF),
         tail_fo: idata_fo,

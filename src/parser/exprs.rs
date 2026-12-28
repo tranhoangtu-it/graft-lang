@@ -1,0 +1,368 @@
+//! Expressions.
+
+use crate::ast::{Kind, Node};
+use crate::lexer::{SyntaxError, T};
+
+use super::{Parser, MAX_HEIGHT, R};
+
+/// Binding strength of unary operators, above every binary one.
+pub(crate) const UNARY: u8 = 11;
+
+/// Binding strength of a binary operator; all of them are left-associative.
+pub(crate) fn binary_strength(op: &str) -> u8 {
+    match op {
+        "||" => 1,
+        "&&" => 2,
+        "==" | "!=" => 3,
+        "<" | "<=" | ">" | ">=" => 4,
+        "|" => 5,
+        "^" => 6,
+        "&" => 7,
+        "<<" | ">>" => 8,
+        "+" | "-" => 9,
+        _ => 10,
+    }
+}
+
+fn binary_operator(t: &T) -> Option<&'static str> {
+    Some(match t {
+        T::OrOr => "||",
+        T::AndAnd => "&&",
+        T::EqEq => "==",
+        T::NotEq => "!=",
+        T::Lt => "<",
+        T::Le => "<=",
+        T::Gt => ">",
+        T::Ge => ">=",
+        T::Pipe => "|",
+        T::Caret => "^",
+        T::Amp => "&",
+        T::Shl => "<<",
+        T::Shr => ">>",
+        T::Plus => "+",
+        T::Minus => "-",
+        T::Star => "*",
+        T::Slash => "/",
+        T::Percent => "%",
+        _ => return None,
+    })
+}
+
+impl Parser {
+    /// Precedence climbing.
+    pub(super) fn expr(&mut self, min: u8) -> R<Node> {
+        let mut lhs = self.unary()?;
+        while let Some(op) = binary_operator(self.peek()) {
+            let strength = binary_strength(op);
+            if strength < min {
+                break;
+            }
+            self.bump()?;
+            let rhs = self.expr(strength + 1)?;
+            let span = self.span(lhs.span.start, rhs.span.end);
+            lhs = Node::new(Kind::Binary, op, vec![lhs, rhs]).at(span);
+            if lhs.height > MAX_HEIGHT {
+                return self.too_deep();
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> R<Node> {
+        self.nested(Self::unary_inner)
+    }
+
+    fn unary_inner(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        match self.peek() {
+            T::Amp => {
+                self.bump()?;
+                let val = if self.eat(&T::Mut)? { "&mut" } else { "&" };
+                let target = self.unary()?;
+                let span = self.span(start, target.span.end);
+                Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
+            }
+            // A borrowed variable stands for the value it borrows, so there is
+            // nothing for `*` to say.
+            T::Star => {
+                self.bump()?;
+                self.unary()
+            }
+            T::Minus | T::Bang => {
+                let op = if *self.peek() == T::Minus { "-" } else { "!" };
+                self.bump()?;
+                let operand = self.unary()?;
+                let span = self.span(start, operand.span.end);
+                Ok(Node::new(Kind::Unary, op, vec![operand]).at(span))
+            }
+            _ => self.postfix(),
+        }
+    }
+
+    /// A value followed by any number of `.field`, `.function(..)`, `[index]`, `?`
+    /// and `as type`.
+    fn postfix(&mut self) -> R<Node> {
+        let mut n = self.primary()?;
+        loop {
+            let start = n.span.start;
+            n = match self.peek() {
+                T::LBracket => {
+                    self.bump()?;
+                    let index = self.in_header(false, |p| p.expr(0))?;
+                    if matches!(self.peek(), T::DotDot | T::DotDotEq) {
+                        return self.err(
+                            "E0002",
+                            "there are no slice expressions; write `slice(x, from, to)` for a copy of part of it".to_string(),
+                        );
+                    }
+                    let (_, end) = self.expect(T::RBracket)?;
+                    Node::new(Kind::Index, "", vec![n, index]).at(self.span(start, end))
+                }
+                T::Question => {
+                    let (_, _, end) = self.bump()?;
+                    Node::new(Kind::Try, "", vec![n]).at(self.span(start, end))
+                }
+                T::Dot => {
+                    self.bump()?;
+                    let (path, _, end) = self.path("a field or a function")?;
+                    if *self.peek() == T::LParen {
+                        self.method(n, &path, end)?
+                    } else {
+                        let span = self.span(start, end);
+                        field(n, &path).at(span)
+                    }
+                }
+                T::Ident(w) if w == "as" => {
+                    self.bump()?;
+                    self.conversion(n)?
+                }
+                T::LParen if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call) => {
+                    return self.err(
+                        "E0009",
+                        "only a name can be called; bind the function to a variable first"
+                            .to_string(),
+                    );
+                }
+                _ => return Ok(n),
+            };
+            if n.height > MAX_HEIGHT {
+                return self.too_deep();
+            }
+        }
+    }
+
+    /// `x as f64` is `to_f64(x)`.
+    fn conversion(&mut self, value: Node) -> R<Node> {
+        let (name, s, e) = self.path("a type")?;
+        let function = match name.as_str() {
+            "i64" => "to_i64",
+            "f64" => "to_f64",
+            _ => {
+                return Err(SyntaxError {
+                    code: "E0002",
+                    msg: format!("cannot convert to `{name}`: numbers are `i64` (whole) and `f64`"),
+                    start: s,
+                    end: e,
+                })
+            }
+        };
+        let span = self.span(value.span.start, e);
+        Ok(Node::new(Kind::Call, function, vec![value]).at(span))
+    }
+
+    /// `receiver.path(args)`: the last part of the path is the function, the parts
+    /// before it are fields.
+    fn method(&mut self, receiver: Node, path: &str, end: u32) -> R<Node> {
+        let (receiver, name) = match path.rsplit_once('.') {
+            Some((fields, name)) => {
+                let span = self.span(receiver.span.start, end);
+                (field(receiver, fields).at(span), name)
+            }
+            None => (receiver, path),
+        };
+        let start = receiver.span.start;
+        let mut kids = vec![receiver];
+        let end = self.arguments(&mut kids)?;
+        Ok(Node::new(Kind::Call, format!(".{name}"), kids).at(self.span(start, end)))
+    }
+
+    /// `(a, b)`; returns where it ends.
+    fn arguments(&mut self, args: &mut Vec<Node>) -> R<u32> {
+        self.expect(T::LParen)?;
+        self.in_header(false, |p| {
+            p.list(&T::RParen, |p| {
+                // `ok(())` hands over nothing.
+                if *p.peek() == T::LParen && *p.peek2() == T::RParen {
+                    p.bump()?;
+                    p.bump()?;
+                } else {
+                    args.push(p.expr(0)?);
+                }
+                Ok(())
+            })
+        })
+    }
+
+    pub(super) fn primary(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        match self.peek() {
+            T::If => return self.if_stmt(),
+            T::Match => return self.match_expr(),
+            T::LBracket => return self.array_literal(),
+            T::Ident(_) => return self.name(),
+            T::LParen => {
+                self.bump()?;
+                let inner = self.in_header(false, |p| p.expr(0))?;
+                if *self.peek() == T::Comma {
+                    return self.err(
+                        "E0002",
+                        "there are no tuples; declare a struct for values that belong together"
+                            .to_string(),
+                    );
+                }
+                self.expect(T::RParen)?;
+                return Ok(inner);
+            }
+            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::True | T::False => {}
+            T::Pipe | T::OrOr => {
+                return self.err(
+                    "E0002",
+                    "there are no closures; write a function and pass its name".to_string(),
+                )
+            }
+            T::LBrace => {
+                return self.err(
+                    "E0002",
+                    "a block stands only after `if`, `else`, `while`, `for`, `loop` or `=>`; write what is in it without the braces".to_string(),
+                )
+            }
+            other => {
+                let msg = format!("expected an expression, found {}", other.describe());
+                return self.err("E0002", msg);
+            }
+        }
+        let (t, _, end) = self.bump()?;
+        let (kind, val) = match t {
+            T::Int(d) => (Kind::Int, d),
+            T::Float(d) => (Kind::Float, d),
+            T::Char(c) => (Kind::Char, c),
+            T::Str(text) => (Kind::Str, text),
+            t => (Kind::Bool, (t == T::True).to_string()),
+        };
+        Ok(Node::new(kind, val, vec![]).at(self.span(start, end)))
+    }
+
+    /// What starts with a name: a variable, a call or a struct literal.
+    fn name(&mut self) -> R<Node> {
+        let (name, s, e) = self.path("a name")?;
+        let var = |p: &Self, name: &str| Node::new(Kind::Var, name, vec![]).at(p.span(s, e));
+        match self.peek() {
+            T::LParen => {
+                if let Some((receiver, function)) = name.rsplit_once('.') {
+                    let receiver = var(self, receiver);
+                    return self.method(receiver, function, e);
+                }
+                let mut args = Vec::new();
+                let end = self.arguments(&mut args)?;
+                Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
+            }
+            T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
+                let instead = match name.as_str() {
+                    "println" | "print" => "write `print(..)`, which ends the line",
+                    "vec" => "write `[a, b, c]` where a `vec` is expected",
+                    _ => "write the function call without the `!`",
+                };
+                self.err("E0002", format!("there are no macros; {instead}"))
+            }
+            T::LBrace if name == "loop" && !self.header => {
+                let msg = "a `loop` has no value; declare a variable before it and set that inside";
+                self.err("E0002", msg.to_string())
+            }
+            // In a header `name {` starts the block, unless `field:` follows.
+            T::LBrace if !self.header || self.field_follows() => {
+                if name.contains('.') {
+                    return Err(SyntaxError {
+                        code: "E0009",
+                        msg: format!("`{name}` is a field path: it cannot be built"),
+                        start: s,
+                        end: e,
+                    });
+                }
+                self.struct_literal(name, s)
+            }
+            _ => Ok(var(self, &name)),
+        }
+    }
+
+    /// Whether `{ name :` comes next.
+    fn field_follows(&self) -> bool {
+        let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        matches!(at(1), Some(T::Ident(_))) && at(2) == Some(&T::Colon)
+    }
+
+    /// `Name { field: value, .. }`, with the name already read. A field written
+    /// without a value takes the variable of the same name.
+    fn struct_literal(&mut self, name: String, start: u32) -> R<Node> {
+        self.expect(T::LBrace)?;
+        let mut inits = Vec::new();
+        let end = self.in_header(false, |p| {
+            p.list(&T::RBrace, |p| {
+                inits.push(p.field_init()?);
+                Ok(())
+            })
+        })?;
+        Ok(Node::new(Kind::StructLit, name, inits).at(self.span(start, end)))
+    }
+
+    pub(super) fn field_init(&mut self) -> R<Node> {
+        if *self.peek() == T::DotDot {
+            return self.err(
+                "E0002",
+                "a struct literal gives every field; there is no `..`".to_string(),
+            );
+        }
+        let (field, start, end) = self.ident("a field name")?;
+        let value = if self.eat(&T::Colon)? {
+            self.expr(0)?
+        } else {
+            Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
+        };
+        let end = value.span.end;
+        Ok(Node::new(Kind::FieldInit, field, vec![value]).at(self.span(start, end)))
+    }
+
+    /// `[a, b, c]` or `[value; count]`.
+    fn array_literal(&mut self) -> R<Node> {
+        let (start, _) = self.expect(T::LBracket)?;
+        self.in_header(false, |p| {
+            let mut elems = Vec::new();
+            if *p.peek() != T::RBracket {
+                elems.push(p.expr(0)?);
+            }
+            if elems.len() == 1 && p.eat(&T::Semi)? {
+                elems.push(p.expr(0)?);
+                let (_, end) = p.expect(T::RBracket)?;
+                return Ok(Node::new(Kind::ArrayRepeat, "", elems).at(p.span(start, end)));
+            }
+            if elems.is_empty() || p.eat(&T::Comma)? {
+                p.list(&T::RBracket, |p| {
+                    elems.push(p.expr(0)?);
+                    Ok(())
+                })?;
+            } else {
+                p.expect(T::RBracket)?;
+            }
+            let end = p.last_end;
+            Ok(Node::new(Kind::ArrayLit, "", elems).at(p.span(start, end)))
+        })
+    }
+}
+
+/// `base.path`, joined to the name or the field path that `base` ends in.
+fn field(base: Node, path: &str) -> Node {
+    match base.kind {
+        Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),
+        Kind::Field => Node::new(Kind::Field, format!("{}.{path}", base.val), base.kids),
+        _ => Node::new(Kind::Field, path, vec![base]),
+    }
+}

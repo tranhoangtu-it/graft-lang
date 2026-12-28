@@ -210,8 +210,8 @@ fn text_output_decodes_escapes_and_does_not_add_a_newline() {
         print_text(\"\");\n\
         print_text(\"ünï ✓\\n\");\n\
         print(len(\"ünï ✓\"));\n\
-        print(byte_at(\"\\x41\\0\", 0));\n\
-        print(byte_at(\"\\x41\\0\", 1));\n\
+        print(\"\\x41\\0\"[0]);\n\
+        print(\"\\x41\\0\"[1]);\n\
     }\n";
     let (out, code) = run(src);
     assert_eq!(code, 0);
@@ -231,11 +231,11 @@ fn the_sieve_and_the_sort_from_the_sample_run_correctly() {
 
 #[test]
 fn text_travels_through_variables_parameters_and_results() {
-    let src = "fn pick(first: bool) -> text {\n\
+    let src = "fn pick(first: bool) -> string {\n\
             if first { return \"one\\n\"; }\n\
             return \"two\\n\";\n\
         }\n\
-        fn twice(t: text) uses io { print_text(t); print_text(t); }\n\
+        fn twice(t: &string) uses io { print_text(t); print_text(t); }\n\
         fn main() uses io {\n\
             let a = pick(true);\n\
             let mut b = pick(false);\n\
@@ -310,8 +310,8 @@ fn every_way_to_leave_an_array_traps_with_exit_code_101_after_earlier_output() {
             "let mut a = [1, 2, 3]; a[0 - 1] = 9;",
             "store a negative index",
         ),
-        ("print(byte_at(\"abc\", 3));", "byte_at past the end"),
-        ("print(byte_at(\"abc\", 0 - 1));", "byte_at negative"),
+        ("print(\"abc\"[3]);", "byte_at past the end"),
+        ("print(\"abc\"[0 - 1]);", "byte_at negative"),
         (
             "let a = [1, 2]; print(first_of(&a, 2));",
             "read through a borrow",
@@ -368,7 +368,7 @@ fn a_literal_of_the_longest_allowed_length_is_stored_whole() {
     let longest = graft::lexer::MAX_TEXT_BYTES;
     let text = "ab".repeat(longest / 2);
     let src = format!(
-        "fn main() uses io {{\n    let t = \"{text}\";\n    print(len(t));\n    print(byte_at(t, {last}));\n    print_text(\"\\n\");\n}}\n",
+        "fn main() uses io {{\n    let t = \"{text}\";\n    print(len(t));\n    print(t[{last}]);\n    print_text(\"\\n\");\n}}\n",
         last = longest - 1
     );
     let (out, code) = run(&src);

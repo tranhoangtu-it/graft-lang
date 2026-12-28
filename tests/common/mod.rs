@@ -5,13 +5,14 @@ pub mod interp;
 pub mod linux;
 pub mod random_program;
 
+use graft::build;
 use graft::check;
 use graft::diag::Diagnostic;
-use graft::link::{self, Os};
-use graft::lower;
+use graft::link::Os;
 use graft::optimize;
 use graft::parser;
 use graft::project::{syntax_diag, Project, SourceFile};
+use graft::runner::{self, Input};
 
 /// Runs `f` on a stack as large as the CLI's, for tests that recurse deeply.
 pub fn on_big_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -27,10 +28,7 @@ pub fn project_from(src: &str) -> Result<Project, Box<Diagnostic>> {
     let parsed =
         parser::parse_file(src, 0).map_err(|e| Box::new(syntax_diag("test.gft", src, &e)))?;
     Ok(Project {
-        files: vec![SourceFile {
-            path: "test.gft".into(),
-            text: src.into(),
-        }],
+        files: vec![SourceFile::new("test.gft", src)],
         items: parsed.items,
     })
 }
@@ -80,16 +78,12 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     }
     let sigs = check::signatures(&proj.items);
     let items = if release {
-        optimize::program(&proj.items)
+        optimize::program(&proj.items, "main")
     } else {
         proj.items.clone()
     };
-    let mut codes = Vec::new();
-    for f in &items {
-        codes.extend(lower::compile_item(f, &sigs).expect("codegen"));
-    }
-    let program = link::Program::new(vec!["test.gft".to_string()], &codes);
-    Ok(link::link(os, &program).expect("link"))
+    let code = build::compile(os, &items, &sigs, "main").expect("codegen");
+    Ok(code.link(vec!["test.gft".to_string()]).expect("link"))
 }
 
 /// What a program printed, what it reported as errors, and its exit code.
@@ -160,59 +154,34 @@ fn run_windows_image(exe: Vec<u8>) -> Ran {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("t{}.exe", COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, exe).expect("write exe");
-    let outcome = run_with_deadline(&path);
+    let ran = run_exe(&path, &Input::default());
     let _ = std::fs::remove_file(&path);
-    match outcome {
-        Some(ran) => ran,
-        None => panic!("the compiled program did not finish within {DEADLINE:?}"),
-    }
+    ran
+}
+
+/// A new folder for the files of one test.
+pub fn scratch_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("graft-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
 }
 
 /// A compiled program that loops forever must fail its test, not hang the suite.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Runs `exe`; `None` when it is killed at the deadline.
-#[cfg(windows)]
-fn run_with_deadline(exe: &std::path::Path) -> Option<Ran> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::Instant;
+/// Most output of one program that is kept.
+const OUTPUT_CAP: usize = 64 << 20;
 
-    let mut child = Command::new(exe)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("run exe");
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let mut stderr = child.stderr.take().expect("piped stderr");
-    let errors = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.read_to_end(&mut bytes);
-        bytes
-    });
-    let output = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        bytes
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait().expect("poll exe") {
-            Some(status) => break Some(status),
-            None if started.elapsed() > DEADLINE => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            None => std::thread::sleep(std::time::Duration::from_millis(2)),
-        }
-    };
-    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    let out = text(output.join().expect("stdout reader"));
-    let err = text(errors.join().expect("stderr reader"));
-    status.map(|s| Ran {
-        out,
-        err,
-        code: s.code().unwrap_or(-1),
-    })
+pub fn run_exe(exe: &std::path::Path, input: &Input) -> Ran {
+    let r = runner::run(exe, input, DEADLINE, OUTPUT_CAP).expect("run exe");
+    assert!(
+        !r.timed_out,
+        "the compiled program did not finish within {DEADLINE:?}"
+    );
+    Ran {
+        out: r.stdout,
+        err: r.stderr,
+        code: r.exit.unwrap_or(-1),
+    }
 }

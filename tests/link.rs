@@ -3,21 +3,17 @@
 
 mod common;
 
-use common::project_from;
-use graft::codegen::FnCode;
-use graft::link::{link, link_into, Os, Program};
+use graft::build::Compilation;
+use graft::link::{link, link_into, Os, Placed, Program};
 
-fn program(codes: &[FnCode]) -> Program<'_> {
-    Program::new(vec!["test.gft".to_string()], codes)
+fn compiled(os: Os, src: &str) -> Compilation {
+    let proj = common::project_from(src).expect("parses");
+    let sigs = graft::check::signatures(&proj.items);
+    graft::build::compile(os, &proj.items, &sigs, "main").expect("compiles")
 }
 
-fn codes(src: &str) -> Vec<FnCode> {
-    let proj = project_from(src).expect("parses");
-    let sigs = graft::check::signatures(&proj.items);
-    proj.items
-        .iter()
-        .filter_map(|f| graft::lower::compile_item(f, &sigs).expect("codegen"))
-        .collect()
+fn files() -> Vec<String> {
+    vec!["test.gft".to_string()]
 }
 
 /// Large enough to need more pages than `SMALL`: images grow by whole pages, so
@@ -41,9 +37,9 @@ const SMALL: &str = "fn main() uses io { print(7); }\n";
 
 #[test]
 fn a_reused_buffer_holds_exactly_the_new_image() {
-    let (big, small) = (codes(&big()), codes(SMALL));
-    let (big, small) = (program(&big), program(&small));
     for os in [Os::Windows, Os::Linux] {
+        let (big, small) = (compiled(os, &big()), compiled(os, SMALL));
+        let (big, small) = (big.program(files()), small.program(files()));
         let fresh_big = link(os, &big).expect("link");
         let fresh_small = link(os, &small).expect("link");
         assert!(
@@ -65,10 +61,20 @@ fn a_reused_buffer_holds_exactly_the_new_image() {
 
 #[test]
 fn a_function_nobody_defined_is_reported_by_name() {
-    let mut only_main =
-        codes("fn helper() -> i64 { return 1; }\nfn main() uses io { print(helper()); }\n");
-    only_main.retain(|f| f.name == "main");
-    let err = link(Os::host(), &program(&only_main)).expect_err("helper is missing");
+    let src = "fn helper() -> i64 { return 1; }\nfn main() { helper(); }\n";
+    let whole = compiled(Os::host(), src);
+    let program = whole.program(files());
+    let without = |name: &str| Program {
+        files: files(),
+        functions: program
+            .functions
+            .iter()
+            .copied()
+            .filter(|p: &Placed| p.code.name != name)
+            .collect(),
+        entry: program.entry.clone(),
+    };
+    let err = link(Os::host(), &without("helper")).expect_err("helper is missing");
     assert_eq!(err, "undefined function `helper`");
 }
 

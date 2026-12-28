@@ -7,11 +7,12 @@ use std::io::Cursor;
 use std::path::PathBuf;
 
 use common::random_program::{program, Rng};
+use graft::build;
 use graft::check::{check_main, check_project, signatures};
+use graft::defs::Signatures;
 use graft::diag::Diagnostic;
 use graft::json::{self, Json};
-use graft::link::{link, Os, Program};
-use graft::lower::compile_item;
+use graft::link::Os;
 use graft::parser::parse_file;
 use graft::patch::PatchOp;
 use graft::printer;
@@ -28,16 +29,18 @@ fn reload(files: &[(String, String)]) -> Project {
             text,
             "canonical text must print back to itself"
         );
-        sources.push(SourceFile {
-            path: path.clone(),
-            text: text.clone(),
-        });
+        sources.push(SourceFile::new(path.clone(), text.clone()));
         items.extend(parsed.items);
     }
     Project {
         files: sources,
         items,
     }
+}
+
+fn built_from_scratch(project: &Project, sigs: &Signatures) -> Vec<u8> {
+    let built = build::compile(Os::host(), &project.items, sigs, "main").expect("compiles");
+    built.link(file_names(&project.files)).expect("links")
 }
 
 fn json_of(diags: &[Diagnostic]) -> Vec<String> {
@@ -49,8 +52,32 @@ fn from_scratch(files: &[(String, String)]) -> Vec<String> {
 }
 
 const EXPRS: &[&str] = &[
-    "0", "1 + 2", "7 % 3", "(-5)", "100", "true", "zz", "nope(3)", "(1 < 2)", "1 + true", "!1",
-    "g1(1)", "g2(1)", "g3(1, 2)",
+    "0",
+    "1 + 2",
+    "7 % 3",
+    "(-5)",
+    "100",
+    "true",
+    "zz",
+    "nope(3)",
+    "(1 < 2)",
+    "1 + true",
+    "!1",
+    "g1(1)",
+    "g2(1)",
+    "g3(1, 2)",
+    "\"some text\"",
+    "1.5",
+    "none",
+    "some(1)",
+    "[1, 2]",
+    "len(p0)",
+    "E0::V0",
+    "p1.a0",
+    "p2[0]",
+    "mk3(4)",
+    "format(\"{}\", 1)",
+    "if true { 1 } else { 2 }",
 ];
 const STMTS: &[&str] = &[
     "let zz: i64 = 1;",
@@ -62,19 +89,69 @@ const STMTS: &[&str] = &[
     "let mut mm: i64 = 3;",
     "if true { return; }",
     "while 1 { }",
+    "for i in 0..3 { print(i); }",
+    "for x in p0 { print(\"{}\", x); }",
+    "match p0 { some(x) => print(\"{}\", x), none => {} }",
+    "p0 = p0;",
+    "break;",
+    "let ss: string = mk3(2) + \"!\";",
 ];
-const TYPES: &[&str] = &["i64", "bool", "unit", "text"];
+const VARIANTS: &[&str] = &["V9", "V9(i64)", "V0", "V9(string, nope)"];
+const ARMS: &[&str] = &[
+    "_ => {}",
+    "none => 1",
+    "E0::V0 => { return; }",
+    "3 => print(3)",
+];
+const TYPES: &[&str] = &[
+    "i64",
+    "bool",
+    "unit",
+    "string",
+    "f64",
+    "vec<i64>",
+    "option<string>",
+    "S0",
+    "E0",
+    "nope",
+];
 const EFFECTS: &[&str] = &["uses io", "uses net"];
 const PARAMS: &[&str] = &["q: bool", "q: i64", "q: unit"];
 
 fn is_expr(kind: &str) -> bool {
-    matches!(kind, "int" | "bool" | "var" | "unary" | "binary" | "call")
+    matches!(
+        kind,
+        "int"
+            | "float"
+            | "bool"
+            | "str"
+            | "var"
+            | "unary"
+            | "binary"
+            | "call"
+            | "index"
+            | "field"
+            | "array"
+            | "struct_lit"
+            | "ref"
+    )
 }
 
 fn is_stmt(kind: &str) -> bool {
     matches!(
         kind,
-        "let" | "let_mut" | "assign" | "if" | "while" | "return" | "expr_stmt"
+        "let"
+            | "let_mut"
+            | "assign"
+            | "assign_index"
+            | "if"
+            | "match"
+            | "while"
+            | "for_range"
+            | "for_each"
+            | "break"
+            | "return"
+            | "expr_stmt"
     )
 }
 
@@ -181,7 +258,22 @@ fn random_edit(
         })
     };
     let h = |n: &TreeNode| hash(n);
-    let edit = match rng.below(14) {
+    let edit = match rng.below(17) {
+        13 => {
+            // Into a list of fields, variants or arms.
+            let n = pick_node(rng, &nodes, &|k| matches!(k, "struct" | "enum" | "match"))?;
+            let with = match n.kind {
+                "struct" => pick(rng, PARAMS),
+                "enum" => pick(rng, VARIANTS),
+                _ => pick(rng, ARMS),
+            };
+            let index = rng.pct(60).then(|| rng.below(3));
+            Some(op("insert", &n.path, h(n).as_deref(), index, Some(with)))
+        }
+        14 => {
+            let n = pick_node(rng, &nodes, &|k| matches!(k, "arm" | "variant" | "param"))?;
+            Some(op("delete", &n.path, h(n).as_deref(), None, None))
+        }
         0..=3 => {
             let n = pick_node(rng, &nodes, &is_expr)?;
             Some(op(
@@ -322,12 +414,11 @@ fn valid_edit(
         }
         _ => {
             let n = pick_node(rng, &nodes, &|k| k == "block")?;
-            let index = rng.pct(50).then(|| rng.below(2));
             Some(op(
                 "insert",
                 &n.path,
                 Some(&n.hash),
-                index,
+                Some(0),
                 Some("let zq: i64 = 1;"),
             ))
         }
@@ -379,91 +470,166 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// The lists are long, so only what differs is worth showing.
+fn assert_same(kept: &[String], fresh: &[String], label: &str) {
+    let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|d| !b.contains(d)).cloned().collect()
+    };
+    assert!(
+        kept == fresh,
+        "{label}\nonly kept: {:#?}\nonly from scratch: {:#?}",
+        only_in(kept, fresh),
+        only_in(fresh, kept)
+    );
+}
+
+/// How often things happened while editing at random.
+#[derive(Default)]
+struct Tally {
+    applied: u64,
+    refused: u64,
+    with_errors: u64,
+    built: u64,
+}
+
+/// Edits one program at random and compares with starting over after every step.
+fn edit_at_random(seed: u64, out: &std::path::Path) -> Tally {
+    let mut tally = Tally::default();
+    let mut s = start(seed);
+    let mut rng = Rng::new(seed ^ 0xA5A5);
+    let mut fresh = 0;
+    // An agent that makes no mistakes, whose project is built now and then.
+    let is_careful = seed.is_multiple_of(2);
+    let mut clean = s.canonical_files();
+    assert_eq!(
+        json_of(&s.diagnostics()),
+        from_scratch(&clean),
+        "seed {seed} at open"
+    );
+    for step in 0..30 {
+        let before_files = s.canonical_files();
+        let before_diags = json_of(&s.diagnostics());
+        let mut avoid = Vec::new();
+        let count = 1 + rng.below(3);
+        let fixes: Vec<Vec<PatchOp>> = s
+            .diagnostics()
+            .iter()
+            .filter_map(|d| d.fix.as_ref().map(|f| f.patch.clone()))
+            .collect();
+        // Like an agent: often apply the repair a diagnostic offers.
+        let ops: Vec<PatchOp> = if is_careful {
+            (0..count)
+                .filter_map(|_| valid_edit(&mut rng, &s, &mut avoid, &mut fresh))
+                .collect()
+        } else if !fixes.is_empty() && rng.pct(35) {
+            pick(&mut rng, &fixes).clone()
+        } else {
+            (0..count)
+                .filter_map(|_| random_edit(&mut rng, &s, &mut avoid, &mut fresh))
+                .collect()
+        };
+        if ops.is_empty() {
+            continue;
+        }
+        let label = format!("seed {seed} step {step}: {ops:?}");
+        match s.patch(&ops) {
+            Ok(_) => tally.applied += 1,
+            Err(e) => {
+                tally.refused += 1;
+                assert_eq!(
+                    s.canonical_files(),
+                    before_files,
+                    "refused patch changed the files; {label}: {e}"
+                );
+                assert_eq!(
+                    json_of(&s.diagnostics()),
+                    before_diags,
+                    "refused patch changed the errors; {label}: {e}"
+                );
+            }
+        }
+        let files = s.canonical_files();
+        let now = json_of(&s.diagnostics());
+        assert_same(&now, &from_scratch(&files), &label);
+        assert_outline_matches(&mut s, &files, now.len(), &label);
+        if !now.is_empty() {
+            tally.with_errors += 1;
+            if is_careful {
+                let sources: Vec<(&str, &str)> = clean
+                    .iter()
+                    .map(|(path, text)| (path.as_str(), text.as_str()))
+                    .collect();
+                s = Session::from_sources(&sources).expect("it parsed before");
+            }
+            continue;
+        }
+        if step % 6 == 0 {
+            let project = reload(&files);
+            if check_main(&project).is_none() {
+                let expected = built_from_scratch(&project, &signatures(&project.items));
+                s.build(out)
+                    .map_err(|_| "build refused")
+                    .expect("a clean project builds");
+                let got = std::fs::read(out).expect("exe");
+                assert!(got == expected, "the executables differ; {label}");
+                tally.built += 1;
+            }
+        }
+        clean = files;
+    }
+    tally
+}
+
 #[test]
 fn incremental_results_equal_checking_the_saved_files_from_scratch() {
+    use std::sync::atomic::{AtomicU64, Ordering};
     let cases: u64 = std::env::var("GRAFT_SERVE_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(150);
-    let out = temp_dir("props").join("p.exe");
-    let (mut applied, mut refused, mut with_errors, mut built) = (0u64, 0u64, 0u64, 0u64);
-    for seed in 0..cases {
-        let mut s = start(seed);
-        let mut rng = Rng::new(seed ^ 0xA5A5);
-        let mut fresh = 0;
-        assert_eq!(
-            json_of(&s.diagnostics()),
-            from_scratch(&s.canonical_files()),
-            "seed {seed} at open"
-        );
-        for step in 0..30 {
-            let before_files = s.canonical_files();
-            let before_diags = json_of(&s.diagnostics());
-            let mut avoid = Vec::new();
-            let count = 1 + rng.below(3);
-            let fixes: Vec<Vec<PatchOp>> = s
-                .diagnostics()
-                .iter()
-                .filter_map(|d| d.fix.as_ref().map(|f| f.patch.clone()))
-                .collect();
-            // Like an agent: often apply the repair a diagnostic offers.
-            let ops: Vec<PatchOp> = if seed % 2 == 0 {
-                (0..count)
-                    .filter_map(|_| valid_edit(&mut rng, &s, &mut avoid, &mut fresh))
-                    .collect()
-            } else if !fixes.is_empty() && rng.pct(35) {
-                pick(&mut rng, &fixes).clone()
-            } else {
-                (0..count)
-                    .filter_map(|_| random_edit(&mut rng, &s, &mut avoid, &mut fresh))
-                    .collect()
-            };
-            if ops.is_empty() {
-                continue;
+    let next = AtomicU64::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+    let dir = temp_dir("props");
+    let work = |worker: usize| {
+        let out = dir.join(format!("p{worker}.exe"));
+        let mut sum = Tally::default();
+        loop {
+            let seed = next.fetch_add(1, Ordering::Relaxed);
+            if seed >= cases {
+                return sum;
             }
-            let label = format!("seed {seed} step {step}: {ops:?}");
-            match s.patch(&ops) {
-                Ok(_) => applied += 1,
-                Err(e) => {
-                    refused += 1;
-                    assert_eq!(
-                        s.canonical_files(),
-                        before_files,
-                        "refused patch changed the files; {label}: {e}"
-                    );
-                    assert_eq!(
-                        json_of(&s.diagnostics()),
-                        before_diags,
-                        "refused patch changed the errors; {label}: {e}"
-                    );
-                }
-            }
-            let files = s.canonical_files();
-            let now = json_of(&s.diagnostics());
-            assert_eq!(now, from_scratch(&files), "{label}");
-            assert_outline_matches(&mut s, &files, now.len(), &label);
-            with_errors += u64::from(!now.is_empty());
-            if now.is_empty() && step % 6 == 0 {
-                let project = reload(&files);
-                if check_main(&project).is_some() {
-                    continue;
-                }
-                let sigs = signatures(&project.items);
-                let codes: Vec<_> = project
-                    .items
-                    .iter()
-                    .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
-                    .collect();
-                let names = file_names(&project.files);
-                let expected = link(Os::host(), &Program::new(names, &codes)).expect("link");
-                s.build(&out)
-                    .map_err(|_| "build refused")
-                    .expect("a clean project builds");
-                assert_eq!(std::fs::read(&out).expect("exe"), expected, "{label}");
-                built += 1;
-            }
+            let t = edit_at_random(seed, &out);
+            sum.applied += t.applied;
+            sum.refused += t.refused;
+            sum.with_errors += t.with_errors;
+            sum.built += t.built;
         }
-    }
+    };
+    let mut total = Tally::default();
+    std::thread::scope(|scope| {
+        let work = &work;
+        let workers: Vec<_> = (0..threads)
+            .map(|i| {
+                std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn_scoped(scope, move || work(i))
+                    .expect("spawn")
+            })
+            .collect();
+        for worker in workers {
+            let t = worker.join().expect("a worker found a difference");
+            total.applied += t.applied;
+            total.refused += t.refused;
+            total.with_errors += t.with_errors;
+            total.built += t.built;
+        }
+    });
+    let Tally {
+        applied,
+        refused,
+        with_errors,
+        built,
+    } = total;
     println!("applied {applied}, refused {refused}, states with errors {with_errors}, builds compared {built}");
     assert!(applied > cases * 5, "too few patches applied: {applied}");
     assert!(
@@ -806,14 +972,7 @@ fn run_exe(path: &std::path::Path) -> String {
 #[cfg(windows)]
 fn exe_from_scratch(session: &Session) -> Vec<u8> {
     let project = reload(&session.canonical_files());
-    let sigs = signatures(&project.items);
-    let codes: Vec<_> = project
-        .items
-        .iter()
-        .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
-        .collect();
-    let names = file_names(&project.files);
-    link(Os::host(), &Program::new(names, &codes)).expect("link")
+    built_from_scratch(&project, &signatures(&project.items))
 }
 
 #[cfg(windows)]
@@ -866,12 +1025,12 @@ fn changing_a_struct_recompiles_functions_whose_text_did_not_change() {
         "Pt",
         Some(&hash_pt),
         None,
-        Some("struct Pt {\n    x: i64,\n    y: i64,\n}\n"),
+        Some("struct Pt {\n    x: i64,\n    y: i64,\n    z: i64,\n}\n"),
     )])
     .expect("patch applies");
     assert!(
         !s.diagnostics().is_empty(),
-        "the literal in `mk` is now out of order"
+        "the literal in `mk` lacks a field now"
     );
     assert!(s.build(&out).is_err(), "a project with errors is not built");
 

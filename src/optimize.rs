@@ -17,12 +17,39 @@ mod inline;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
+use crate::types::Ty;
+
+/// What `a op b` is for whole numbers: they wrap, and a shift counts modulo 64. A
+/// comparison is 0 or 1. `None` for a division by zero and other operators.
+pub(crate) fn int_op(op: &str, a: i64, b: i64) -> Option<i64> {
+    let shift = (b & 63) as u32;
+    Some(match op {
+        "+" => a.wrapping_add(b),
+        "-" => a.wrapping_sub(b),
+        "*" => a.wrapping_mul(b),
+        "/" if b != 0 => a.wrapping_div(b),
+        "%" if b != 0 => a.wrapping_rem(b),
+        "&" => a & b,
+        "|" => a | b,
+        "^" => a ^ b,
+        "<<" => a.wrapping_shl(shift),
+        ">>" => a.wrapping_shr(shift),
+        "==" => i64::from(a == b),
+        "!=" => i64::from(a != b),
+        "<" => i64::from(a < b),
+        "<=" => i64::from(a <= b),
+        ">" => i64::from(a > b),
+        ">=" => i64::from(a >= b),
+        _ => return None,
+    })
+}
 
 /// A call that is inlined can make its caller small enough to be inlined too.
 const INLINE_ROUNDS: usize = 4;
 
-/// The items of a project rewritten for a release build.
-pub fn program(items: &[Node]) -> Vec<Node> {
+/// The items of a checked project rewritten for a release build of the program that
+/// starts with `entry`.
+pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
     let mut items = items.to_vec();
     for f in items.iter_mut().filter(|n| n.kind == Kind::Fn) {
         fold::function(f);
@@ -43,37 +70,37 @@ pub fn program(items: &[Node]) -> Vec<Node> {
             break;
         }
     }
-    drop_unreachable(items)
+    drop_unreachable(items, entry)
 }
 
-fn calls<'a>(n: &'a Node, out: &mut Vec<&'a str>) {
-    if n.kind == Kind::Call {
-        out.push(&n.val);
+/// The functions the code of `n` names.
+fn calls(n: &Node, out: &mut Vec<&'static str>) {
+    if let Some(Ty::Named(name, _)) = n.target.get() {
+        out.push(name);
     }
     for k in &n.kids {
         calls(k, out);
     }
 }
 
-/// The items without the functions no call chain from `main` reaches.
-fn drop_unreachable(items: Vec<Node>) -> Vec<Node> {
+/// The items without the functions no call chain from `entry` reaches.
+fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     let index: HashMap<&str, usize> = items
         .iter()
         .enumerate()
         .filter(|(_, n)| n.kind == Kind::Fn)
         .map(|(i, n)| (n.val.as_str(), i))
         .collect();
-    if !index.contains_key("main") {
+    let Some(&start) = index.get(entry) else {
         return items;
-    }
+    };
     let mut reached = HashSet::new();
-    let mut pending = vec!["main"];
-    while let Some(name) = pending.pop() {
-        let Some(&i) = index.get(name) else {
-            continue;
-        };
+    let mut pending = vec![start];
+    while let Some(i) = pending.pop() {
         if reached.insert(i) {
-            calls(&items[i], &mut pending);
+            let mut names = Vec::new();
+            calls(&items[i], &mut names);
+            pending.extend(names.iter().filter_map(|n| index.get(n)));
         }
     }
     items

@@ -10,10 +10,10 @@ use std::path::Path;
 
 use crate::asm::{Asm, Reloc, Rt, Target};
 use crate::codegen::{push_text, FnCode};
-use crate::{elf, pe, prelude};
+use crate::{elf, pe};
 
 /// The operating system an executable is built for. Both targets are x86-64.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Os {
     /// A PE32+ console executable over kernel32.
     Windows,
@@ -86,32 +86,23 @@ pub struct Placed<'a> {
 pub struct Program<'a> {
     /// The names of the source files, as runtime errors show them.
     pub files: Vec<String>,
+    /// Every function, those of the library included.
     pub functions: Vec<Placed<'a>>,
-    /// The function the program starts with.
-    pub entry: &'a str,
+    /// The symbol of the function the program starts with.
+    pub entry: String,
 }
 
-impl<'a> Program<'a> {
-    /// The functions at the places they were compiled from, starting at `main`.
-    pub fn new(files: Vec<String>, codes: &'a [FnCode]) -> Program<'a> {
-        let functions = codes
-            .iter()
-            .map(|code| Placed {
-                code,
-                file: code.file as usize,
-                line: code.line,
-            })
-            .collect();
-        Program {
-            files,
-            functions,
-            entry: "main",
+impl<'a> Placed<'a> {
+    /// A function at the place it was compiled from.
+    pub fn new(code: &'a FnCode) -> Placed<'a> {
+        Placed {
+            code,
+            file: code.file as usize,
+            line: code.line,
         }
     }
 }
 
-/// Functions of the runtime every program calls.
-const ALWAYS_NEEDED: &str = "__end";
 /// What the record of a runtime function gives as its file. None of them fails
 /// where it stands, so nobody should ever read it.
 const RUNTIME_FILE: &str = "<runtime>";
@@ -132,6 +123,9 @@ pub(crate) struct ImagePlan {
     pub text_va: usize,
     pub rdata_fo: usize,
     pub rdata_va: usize,
+    /// What has to be added to one of these addresses to get the one it has when
+    /// the program runs.
+    pub base: u64,
     /// Address of the first of `BSS_LEN` writable bytes that start out zero.
     pub bss_va: usize,
     /// Address of the first import slot; `None` when the target has no imports.
@@ -253,23 +247,14 @@ impl FileNames {
 /// asking the system for fresh ones each time.
 pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), String> {
     let rt = match os {
-        Os::Windows => pe::runtime(program.entry),
-        Os::Linux => elf::runtime(program.entry),
+        Os::Windows => pe::runtime(&program.entry),
+        Os::Linux => elf::runtime(&program.entry),
     };
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
     let (heap_code, heap_relocs) = rt.heap.finish()?;
-    let needs = program.functions.iter().flat_map(|f| &f.code.needs);
-    let runtime = prelude::closure(os, needs.map(String::as_str).chain([ALWAYS_NEEDED]))?;
-    let functions = || {
-        let of_runtime = runtime.iter().map(|code| Placed {
-            code: code.as_ref(),
-            file: usize::MAX,
-            line: 0,
-        });
-        program.functions.iter().copied().chain(of_runtime)
-    };
-    let count = program.functions.len() + runtime.len();
+    let functions = || program.functions.iter().copied();
+    let count = program.functions.len();
 
     let mut layout = Layout {
         units: Vec::with_capacity(count + 3),
@@ -338,6 +323,11 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     for (f, name) in functions().zip(sites) {
         let base = out.len() - plan.rdata_fo;
         out.extend_from_slice(&f.code.data);
+        for (word, target) in &f.code.pointers {
+            let at = plan.rdata_fo + base + word;
+            let address = plan.base + (plan.rdata_va + base + target) as u64;
+            out[at..at + 8].copy_from_slice(&address.to_le_bytes());
+        }
         if let (Some(site), Some(name)) = (f.code.site, name) {
             write_record(
                 out,

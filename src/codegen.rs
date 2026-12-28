@@ -19,7 +19,8 @@
 use std::collections::HashMap;
 
 use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Shift, Sse};
-use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt, Un};
+use crate::instance::Instance;
+use crate::ir::{Bin, Callee, Cell, Expr, Func, Local, Stmt, Un};
 
 mod memory;
 mod plan;
@@ -32,10 +33,14 @@ pub struct FnCode {
     pub name: String,
     pub code: Vec<u8>,
     pub relocs: Vec<Reloc>,
-    /// Read-only data this function refers to (text objects), 8-byte aligned pieces.
+    /// Read-only data this function refers to (text objects and tables), 8-byte
+    /// aligned pieces.
     pub data: Vec<u8>,
-    /// The functions of the runtime it uses, which the linker must add.
-    pub needs: Vec<String>,
+    /// Words in `data` that hold addresses, and how far into `data` they point. The
+    /// linker writes them.
+    pub pointers: Vec<(usize, usize)>,
+    /// What it uses that is not a plain function of the program.
+    pub needs: Vec<Instance>,
     /// Where its record for runtime errors is in `data`, if it can have one:
     /// the line it starts on and the distance to the name of its file, both
     /// written by the linker, and its own name as a text.
@@ -127,18 +132,21 @@ struct Gen<'a> {
     epilogue: Label,
     /// Where `Break` and `Continue` go, innermost loop last.
     loops: Vec<(Label, Label)>,
-    /// Statements are being run inside an expression, so values may be waiting on
-    /// the stack.
-    inside_expr: bool,
     cold: Vec<ColdPath>,
     data: Vec<u8>,
+    pointers: Vec<(usize, usize)>,
     /// Offset in `data` of each text object already emitted.
     texts: HashMap<String, usize>,
-    needs: Vec<String>,
+    /// The same for lists and other words.
+    objects: HashMap<Cell, usize>,
+    needs: Vec<Instance>,
     site: Option<usize>,
 }
 
 type Res = Result<(), String>;
+
+/// The most words the variables of one function may take: 8 MiB, half of the stack.
+const MAX_FRAME_SLOTS: usize = 1 << 20;
 
 /// Emits the entry of the function and says where each local lives.
 fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
@@ -201,6 +209,14 @@ fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
 
 pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
     let plan = plan(f);
+    if plan.memory_slots > MAX_FRAME_SLOTS {
+        return Err(format!(
+            "the variables of function `{}` take {} MiB of stack; the limit is {} MiB. A `vec` keeps its elements elsewhere",
+            f.symbol,
+            plan.memory_slots >> 17,
+            MAX_FRAME_SLOTS >> 17
+        ));
+    }
     let saved: Vec<Reg> = VAR_REGS
         .iter()
         .copied()
@@ -218,11 +234,12 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         top,
         epilogue,
         loops: Vec::new(),
-        inside_expr: false,
         cold: Vec::new(),
         data: Vec::new(),
+        pointers: Vec::new(),
         texts: HashMap::new(),
-        needs: Vec::new(),
+        objects: HashMap::new(),
+        needs: f.needs.clone(),
         site: None,
     };
     g.function_body(&f.body)?;
@@ -238,6 +255,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         code,
         relocs,
         data: g.data,
+        pointers: g.pointers,
         needs: g.needs,
         site: g.site,
         file: 0,
@@ -302,31 +320,47 @@ impl Gen<'_> {
     }
 
     /// `site` is the register for the record of the function, the last argument.
-    fn report(&mut self, paths: &[ColdPath], reporter: &str, site: Reg) {
+    fn report(&mut self, paths: &[ColdPath], reporter: &'static str, site: Reg) {
         let Some(last) = paths.len().checked_sub(1) else {
             return;
         };
         let shared = self.a.new_label();
         for (i, p) in paths.iter().enumerate() {
             self.a.bind(p.at);
-            match p.fault {
+            let line = match p.fault {
                 Fault::Index { object, index } => {
                     // Neither operand is ever in an argument register.
                     self.a.mov_opd(Reg::Rdi, index);
                     self.a.load_mem(Reg::Rsi, object);
-                    self.a.mov_imm(Reg::R8, i64::from(p.line));
+                    Reg::R8
                 }
-                Fault::DivideByZero => self.a.mov_imm(Reg::Rdi, i64::from(p.line)),
+                Fault::DivideByZero => Reg::Rdi,
+            };
+            match self.func.place {
+                Some((l, _)) => self.load_local(line, l),
+                None => self.a.mov_imm(line, i64::from(p.line)),
             }
             if i < last {
                 self.a.jmp(shared);
             }
         }
         self.a.bind(shared);
-        let record = self.site();
-        self.a.lea_data(site, record);
-        self.need(reporter);
+        match self.func.place {
+            Some((_, l)) => self.load_local(site, l),
+            None => {
+                let record = self.site();
+                self.a.lea_data(site, record);
+            }
+        }
+        self.need(Instance::Fn(reporter, &[]));
         self.a.call_func(reporter);
+    }
+
+    fn load_local(&mut self, to: Reg, local: Local) {
+        match self.locs[local] {
+            Loc::Reg(r) => self.a.mov_rr(to, r),
+            Loc::Slot(d) | Loc::Block(d) => self.a.load(to, d),
+        }
     }
 
     /// Offset in this function's data of the record that says which function
@@ -341,15 +375,15 @@ impl Gen<'_> {
     }
 
     /// Notes that the linker has to add a function of the runtime.
-    fn need(&mut self, symbol: &str) {
-        if symbol.starts_with("__") && !self.needs.iter().any(|n| n == symbol) {
-            self.needs.push(symbol.to_string());
+    fn need(&mut self, what: Instance) {
+        if !self.needs.contains(&what) {
+            self.needs.push(what);
         }
     }
 
     /// The value as an instruction operand, if it needs no code to produce. It
-    /// may be read after anything else in the same expression: statements inside
-    /// an expression only write locals of their own.
+    /// may be read after anything else in the same expression, since nothing in an
+    /// expression changes a word local.
     fn operand(&self, e: &Expr) -> Option<Opd> {
         match e {
             Expr::Const(v) => i32::try_from(*v).ok().map(Opd::Imm),
@@ -368,8 +402,7 @@ impl Gen<'_> {
         if let Expr::Load(at, offset) = e {
             if let Expr::Addr(l, first) = **at {
                 if let Loc::Block(d) = self.locs[l] {
-                    let calm = !past.has_call() && !past.has_seq();
-                    return calm.then(|| Opd::Mem(d + first + offset));
+                    return (!past.has_call()).then(|| Opd::Mem(d + first + offset));
                 }
             }
         }
@@ -500,7 +533,9 @@ impl Gen<'_> {
         let next_l = self.a.new_label();
         let cond_l = self.a.new_label();
         let end = self.a.new_label();
-        self.a.jmp(cond_l);
+        if !matches!(cond, Expr::Const(v) if *v != 0) {
+            self.a.jmp(cond_l);
+        }
         self.a.bind(top);
         self.loops.push((end, next_l));
         self.block(body)?;
@@ -626,10 +661,11 @@ impl Gen<'_> {
                 let at = self.site();
                 self.a.lea_data(Reg::Rax, at);
             }
-            Expr::FnAddr(symbol) => {
-                self.need(symbol);
-                self.a.lea_func(Reg::Rax, symbol);
+            Expr::Data(cell) => {
+                let at = self.object(cell);
+                self.a.lea_data(Reg::Rax, at);
             }
+            Expr::FnAddr(symbol) => self.a.lea_func(Reg::Rax, symbol),
             Expr::Addr(..) | Expr::Elem { .. } => {
                 let m = self.address(e)?;
                 self.a.lea_mem(Reg::Rax, m);
@@ -669,12 +705,6 @@ impl Gen<'_> {
                 self.a.bind(end);
             }
             Expr::Call(callee, args) => self.call(callee, args)?,
-            Expr::Seq(stmts, x) => {
-                let outer = std::mem::replace(&mut self.inside_expr, true);
-                self.block(stmts)?;
-                self.inside_expr = outer;
-                self.expr(x)?;
-            }
         }
         Ok(())
     }
@@ -803,10 +833,7 @@ impl Gen<'_> {
 
     fn call_target(&mut self, callee: &Callee) -> Res {
         match callee {
-            Callee::Fn(symbol) => {
-                self.need(symbol);
-                self.a.call_func(symbol);
-            }
+            Callee::Fn(symbol) => self.a.call_func(symbol),
             Callee::Rt(rt) => self.a.call_rt(*rt),
             Callee::Local(l) => match self.locs[*l] {
                 Loc::Reg(r) => self.a.call_reg(r),

@@ -1,0 +1,158 @@
+//! Names from other languages, with what they are called here. Whoever writes
+//! Graft for the first time knows the others better, and a precise answer to a
+//! familiar slip saves a round.
+
+use crate::ast::{Kind, Node};
+use crate::types::Ty;
+
+/// The type `name<args>` stands for in other languages.
+fn known_type(name: &str, args: &[Ty]) -> Option<Ty> {
+    let arg = |i: usize| args.get(i).copied();
+    Some(match name {
+        "usize" | "isize" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "int" | "Int"
+        | "integer" | "long" | "byte" | "char" | "rune" | "uint" | "number" => Ty::I64,
+        "f32" | "float" | "Float" | "double" | "float64" => Ty::F64,
+        "boolean" | "Bool" | "Boolean" => Ty::Bool,
+        "void" | "None" | "Unit" => Ty::Unit,
+        "String" | "str" | "text" => Ty::String,
+        "Vec" | "list" | "List" | "Array" | "array" | "VecDeque" => Ty::Vec(arg(0)?.leak()),
+        "Option" | "Optional" => Ty::with_args("option", &[arg(0)?]),
+        "Result" => {
+            let error = arg(1).unwrap_or(Ty::String);
+            Ty::with_args("result", &[arg(0)?, error])
+        }
+        "HashMap" | "BTreeMap" | "Map" | "dict" | "Dict" => {
+            Ty::with_args("map", &[arg(0)?, arg(1)?])
+        }
+        "HashSet" | "BTreeSet" | "Set" | "set" => Ty::with_args("map", &[arg(0)?, Ty::Bool]),
+        "Box" | "Rc" | "Arc" => arg(0)?,
+        _ => return None,
+    })
+}
+
+/// The spelling of `ty` with every type of another language replaced, when `name`
+/// is one.
+pub(super) fn type_name(ty: Ty, name: &str) -> Option<String> {
+    fn replace(t: Ty) -> Option<Ty> {
+        let Ty::Named(name, args) = t else {
+            return None;
+        };
+        let args: Vec<Ty> = args.iter().map(|a| a.map(&mut replace)).collect();
+        known_type(name, &args).or_else(|| Some(Ty::with_args(name, &args)))
+    }
+    let Ty::Named(..) = Ty::named(name) else {
+        return None;
+    };
+    known_type(name, &[Ty::I64, Ty::I64])?;
+    Some(ty.map(&mut replace).name())
+}
+
+/// A variant under the name it has elsewhere.
+pub(super) fn variant(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "None" | "null" | "NULL" | "nil" | "nullptr" | "Option::None" => "none",
+        "Some" | "Option::Some" => "some",
+        "Ok" | "Result::Ok" => "ok",
+        "Err" | "Result::Err" => "err",
+        _ => return None,
+    })
+}
+
+/// A value under the name it has elsewhere.
+pub(super) fn variable(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "True" | "TRUE" => "true",
+        "False" | "FALSE" => "false",
+        _ => return None,
+    })
+}
+
+/// What to write for a call of a function that has another name here, and why.
+pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
+    let method = n.val.starts_with('.');
+    let renamed = |new: &str| {
+        let mut m = n.clone();
+        m.val = if method {
+            format!(".{new}")
+        } else {
+            new.to_string()
+        };
+        m
+    };
+    if let Some(v) = variant(name) {
+        return Some((renamed(v), "constructors are lower-case here"));
+    }
+    let empty = |kind: Kind| Node::new(kind, "", vec![]);
+    let one = n.kids.len() == 1;
+    Some(match name {
+        "println" | "printf" | "console.log" | "puts" | "fmt::Println" => {
+            (renamed("print"), "`print` ends the line")
+        }
+        "eprintln" => (renamed("eprint"), "`eprint` ends the line"),
+        "str" | "String::from" | "itoa" | "string_from" | "repr" if one => (
+            renamed("to_string"),
+            "`to_string` makes a string of any value",
+        ),
+        "vec_new" | "Vec::new" | "vec::new" | "Vec::with_capacity" | "new_vec" => {
+            (empty(Kind::ArrayLit), "an empty `vec` is `[]`")
+        }
+        "string_new" | "String::new" | "string::new" | "new_string" => {
+            (empty(Kind::Str), "an empty string is `\"\"`")
+        }
+        "HashMap::new" | "BTreeMap::new" | "map::new" | "Map::new" | "map_new" | "dict"
+        | "HashSet::new" => (
+            Node::new(Kind::Call, "new_map", vec![]),
+            "an empty `map` is `new_map()`",
+        ),
+        "vec_push" | "string_push" => (
+            renamed("push"),
+            "`push` changes its first argument in place: `push(&mut v, x)`",
+        ),
+        "push_str" | "string_append" | "extend" | "extend_from_slice" | "concat" => (
+            renamed("append"),
+            "`append` adds one string or `vec` to another in place",
+        ),
+        "size" | "length" | "strlen" | "count" if one => (renamed("len"), "the length is `len`"),
+        "byte_at" | "char_at" | "charAt" | "get_unchecked" if n.kids.len() == 2 => (
+            Node::new(Kind::Index, "", vec![peeled(&n.kids[0]), n.kids[1].clone()]),
+            "a byte of a string is `s[i]`",
+        ),
+        "iter" | "iter_mut" | "into_iter" | "as_str" | "as_ref" | "as_mut" | "as_slice"
+        | "as_bytes" | "bytes" | "borrow" | "into" | "collect" | "copied" | "cloned" | "deref"
+            if one =>
+        {
+            (peeled(&n.kids[0]), "the value itself does")
+        }
+        "to_owned" | "to_vec" | "copy" | "deepcopy" if one => {
+            (renamed("clone"), "a copy is made by `clone`")
+        }
+        "exit" | "process::exit" | "std::process::exit" | "abort" => {
+            (renamed("exit"), "a program ends early with `exit(code)`")
+        }
+        "contains_key" | "has" | "includes" | "has_key" => (
+            renamed("contains"),
+            "`contains` works for strings, `vec`s and `map`s",
+        ),
+        "to_uppercase" | "toUpperCase" | "upper" => (renamed("to_upper"), "it is `to_upper`"),
+        "to_lowercase" | "toLowerCase" | "lower" => (renamed("to_lower"), "it is `to_lower`"),
+        "strip" => (renamed("trim"), "it is `trim`"),
+        "startswith" | "startsWith" | "has_prefix" => {
+            (renamed("starts_with"), "it is `starts_with`")
+        }
+        "endswith" | "endsWith" | "has_suffix" => (renamed("ends_with"), "it is `ends_with`"),
+        "indexOf" | "position" | "find" => (
+            renamed("index_of"),
+            "`index_of` gives the first position as an `option`",
+        ),
+        _ => return None,
+    })
+}
+
+/// An argument without its `&`.
+fn peeled(n: &Node) -> Node {
+    if n.kind == Kind::Ref {
+        n.kids[0].clone()
+    } else {
+        n.clone()
+    }
+}

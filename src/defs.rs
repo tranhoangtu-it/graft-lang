@@ -1,0 +1,513 @@
+//! What a program declares, by full name: functions, types and constants, with
+//! every type name in them resolved. The table of a project falls back to the
+//! table of the library.
+//!
+//! A full name is the name inside its module: `json::parse` for the function
+//! `parse` of module `json`, plain `main` at the root, `std::sort` in the library.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::{members, type_params, Kind, Node};
+use crate::hash::Hasher;
+use crate::types::{intern, Ty, BUILTIN_TYPES};
+
+/// The module the functions of the library live in.
+pub const LIBRARY: &str = "std";
+
+/// Names that start with this belong to the runtime: only the library may define
+/// or use them.
+pub const RESERVED_PREFIX: &str = "__";
+
+/// Functions the compiler knows by name. A program cannot define its own.
+pub const BUILTINS: &[&str] = &[
+    "print",
+    "print_text",
+    "eprint",
+    "format",
+    "panic",
+    "assert",
+    "assert_eq",
+    "len",
+    "clone",
+    "to_string",
+    "to_f64",
+    "to_i64",
+    "exit",
+    "some",
+    "none",
+    "ok",
+    "err",
+];
+
+/// Last parameters of the library functions that can fail: the place in the
+/// program to blame. The compiler passes them; nobody else sees them.
+pub(crate) const PLACE_PARAMS: [&str; 2] = ["__line", "__site"];
+
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name) || name.starts_with(RESERVED_PREFIX)
+}
+
+/// The module of a full name, empty at the root.
+pub fn module_of(name: &str) -> &str {
+    name.rsplit_once("::").map_or("", |(module, _)| module)
+}
+
+/// A full name without its module.
+pub fn last_part(name: &str) -> &str {
+    name.rsplit_once("::").map_or(name, |(_, last)| last)
+}
+
+#[derive(Debug)]
+pub struct FnSig {
+    pub generics: Vec<&'static str>,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub effects: Vec<String>,
+    /// Takes the place of the call as well, see `PLACE_PARAMS`.
+    pub(crate) wants_place: bool,
+}
+
+/// One value inside a struct or a variant.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    pub ty: Ty,
+    /// The type contains the declared type itself, so the value is kept in a heap
+    /// cell of its own and the slot holds its address.
+    pub indirect: bool,
+}
+
+/// A field, which has one slot, or a variant.
+#[derive(Debug)]
+pub struct Member {
+    pub name: String,
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Debug)]
+pub struct TypeDef {
+    pub generics: Vec<&'static str>,
+    pub is_enum: bool,
+    pub members: Vec<Member>,
+}
+
+impl TypeDef {
+    /// Position of the field or variant called `name`.
+    pub fn position(&self, name: &str) -> Option<usize> {
+        self.members.iter().position(|m| m.name == name)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.members.iter().map(|m| m.name.as_str())
+    }
+}
+
+#[derive(Debug)]
+pub struct ConstDef {
+    pub ty: Ty,
+    pub value: Node,
+}
+
+/// The declarations of a project, or of the library.
+#[derive(Default)]
+pub struct Signatures {
+    pub(crate) fns: HashMap<String, FnSig>,
+    pub(crate) types: HashMap<String, TypeDef>,
+    pub(crate) consts: HashMap<String, ConstDef>,
+    /// The kinds of value the library has a function of some name for, from the
+    /// names of its modules: `contains` is there for `map`, `string` and `vec`.
+    receivers: HashMap<String, Vec<String>>,
+    /// Where to look for what this table does not have.
+    base: Option<&'static Signatures>,
+    /// The table of the library, which may use `__` names.
+    pub(crate) runtime: bool,
+}
+
+/// The names of the type parameters of an item.
+pub(crate) fn generic_names(item: &Node) -> Vec<&'static str> {
+    type_params(item).iter().map(|p| intern(&p.val)).collect()
+}
+
+/// The type written in a type node, with names as written.
+pub(crate) fn written_type(n: &Node) -> Ty {
+    n.ty.get().or_else(|| Ty::parse(&n.val)).unwrap_or(Ty::Unit)
+}
+
+/// Everything the checker lets other items observe about `f`: for a function its
+/// name, types and effects, for anything else the whole declaration. Equal hashes
+/// mean dependents need no recheck.
+pub fn signature_hash(f: &Node) -> u64 {
+    let mut h = Hasher::new();
+    if f.kind != Kind::Fn {
+        h.write_u64(f.hash());
+        return h.finish();
+    }
+    h.write_str(&f.val);
+    for p in type_params(f) {
+        h.write_str(&p.val);
+    }
+    h.write_u64(f.kids[0].kids.len() as u64);
+    for p in &f.kids[0].kids {
+        h.write_str(&p.kids[0].val);
+    }
+    h.write_str(&f.kids[1].val);
+    h.write_u64(f.kids[2].kids.len() as u64);
+    for e in &f.kids[2].kids {
+        h.write_str(&e.val);
+    }
+    h.finish()
+}
+
+/// Whether an item is a function with type parameters, which is compiled for the
+/// types it is used with.
+pub(crate) fn is_generic(item: &Node) -> bool {
+    item.kind == Kind::Fn && !type_params(item).is_empty()
+}
+
+impl Signatures {
+    /// Enters `item`, replacing whatever had the same name. Types are entered by
+    /// `signatures` only, since all others depend on them.
+    pub fn set(&mut self, item: &Node) {
+        self.remove(&item.val);
+        let module = module_of(&item.val);
+        match item.kind {
+            Kind::Fn => {
+                let sig = self.sig_of(item, module);
+                self.fns.insert(item.val.clone(), sig);
+            }
+            Kind::Const => {
+                let ty = self.resolve_type(written_type(&item.kids[0]), module, &[]);
+                let value = item.kids[1].clone();
+                self.consts.insert(item.val.clone(), ConstDef { ty, value });
+            }
+            _ => {}
+        }
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.fns.remove(name);
+        self.types.remove(name);
+        self.consts.remove(name);
+    }
+
+    fn sig_of(&self, f: &Node, module: &str) -> FnSig {
+        let generics = generic_names(f);
+        let resolve = |n: &Node| self.resolve_type(written_type(n), module, &generics);
+        let mut params: Vec<Ty> = f.kids[0].kids.iter().map(|p| resolve(&p.kids[0])).collect();
+        let wants_place = self.runtime
+            && f.kids[0]
+                .kids
+                .last()
+                .is_some_and(|p| p.val == PLACE_PARAMS[1]);
+        if wants_place {
+            params.truncate(params.len() - PLACE_PARAMS.len());
+        }
+        FnSig {
+            params,
+            ret: resolve(&f.kids[1]),
+            effects: f.kids[2].kids.iter().map(|e| e.val.clone()).collect(),
+            generics,
+            wants_place,
+        }
+    }
+
+    /// Parameter and result types of the function `name`.
+    pub fn fn_types(&self, name: &str) -> Option<(&[Ty], Ty)> {
+        self.function(name).map(|s| (s.params.as_slice(), s.ret))
+    }
+
+    /// The function with this full name.
+    pub fn function(&self, name: &str) -> Option<&FnSig> {
+        match self.fns.get(name) {
+            Some(f) => Some(f),
+            None => self.base.and_then(|b| b.function(name)),
+        }
+    }
+
+    /// Whether a function called like `full`, the full name of a new one, could be
+    /// meant already where that name is written without its module.
+    pub(crate) fn is_name_known(&self, full: &str) -> bool {
+        let name = last_part(full);
+        self.receivers(name).is_some() || self.find_function(name, module_of(full)).is_some()
+    }
+
+    /// The type with this full name.
+    pub fn type_def(&self, name: &str) -> Option<&TypeDef> {
+        match self.types.get(name) {
+            Some(t) => Some(t),
+            None => self.base.and_then(|b| b.type_def(name)),
+        }
+    }
+
+    /// The kinds of value the library has a function called `name` for.
+    pub(crate) fn receivers(&self, name: &str) -> Option<&[String]> {
+        match self.receivers.get(name) {
+            Some(r) => Some(r),
+            None => self.base.and_then(|b| b.receivers(name)),
+        }
+    }
+
+    pub fn constant(&self, name: &str) -> Option<&ConstDef> {
+        match self.consts.get(name) {
+            Some(c) => Some(c),
+            None => self.base.and_then(|b| b.constant(name)),
+        }
+    }
+
+    /// The enum and the position of the variant a full name such as
+    /// `Shape::Circle` stands for.
+    pub fn variant(&self, name: &str) -> Option<(&TypeDef, &'static str, usize)> {
+        let (owner, variant) = name.rsplit_once("::")?;
+        let def = self.type_def(owner).filter(|d| d.is_enum)?;
+        Some((def, intern(owner), def.position(variant)?))
+    }
+
+    /// The full names `name` can mean in `module`, best first.
+    pub(crate) fn candidates(name: &str, module: &str) -> [Option<String>; 3] {
+        let inside = (!module.is_empty()).then(|| format!("{module}::{name}"));
+        let library = Some(format!("{LIBRARY}::{name}"));
+        [inside, Some(name.to_string()), library]
+    }
+
+    /// The function `name` means in `module`.
+    pub(crate) fn find_function(&self, name: &str, module: &str) -> Option<(String, &FnSig)> {
+        if module.is_empty() {
+            if let Some((full, f)) = self.fns.get_key_value(name) {
+                return Some((full.clone(), f));
+            }
+        }
+        Self::candidates(name, module)
+            .into_iter()
+            .flatten()
+            .find_map(|full| self.function(&full).map(|f| (full, f)))
+    }
+
+    pub(crate) fn find_constant(&self, name: &str, module: &str) -> Option<(String, &ConstDef)> {
+        Self::candidates(name, module)
+            .into_iter()
+            .flatten()
+            .find_map(|full| self.constant(&full).map(|c| (full, c)))
+    }
+
+    /// The full name of the type `name` means in `module`.
+    pub(crate) fn find_type(&self, name: &str, module: &str) -> Option<&'static str> {
+        if !module.is_empty() {
+            let inside = format!("{module}::{name}");
+            if self.types.contains_key(&inside) {
+                return Some(intern(&inside));
+            }
+        }
+        self.type_def(name).map(|_| intern(name))
+    }
+
+    /// The type with every name in it replaced by its full name, or by the type
+    /// parameter it is. Unknown names stay as they are.
+    pub(crate) fn resolve_type(&self, ty: Ty, module: &str, generics: &[&'static str]) -> Ty {
+        let named = ty.any(&mut |t| matches!(t, Ty::Named(..)));
+        if !named {
+            return ty;
+        }
+        ty.map(&mut |t| {
+            let Ty::Named(name, args) = t else {
+                return None;
+            };
+            if args.is_empty() && generics.contains(&name) {
+                return Some(Ty::Param(name));
+            }
+            let full = self.find_type(name, module).unwrap_or(name);
+            let args: Vec<Ty> = args
+                .iter()
+                .map(|a| self.resolve_type(*a, module, generics))
+                .collect();
+            Some(Ty::with_args(full, &args))
+        })
+    }
+
+    /// Whether a value of this type owns something on the heap, so that it has one
+    /// owner at a time and is moved, not copied. A type parameter may stand for
+    /// such a type, and so may a type that is still unknown.
+    pub fn is_owned(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::String | Ty::Vec(_) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
+                def.members
+                    .iter()
+                    .flat_map(|m| &m.slots)
+                    .any(|s| s.indirect || self.is_owned(s.ty.subst(&def.generics, args)))
+            }),
+            _ => false,
+        }
+    }
+
+    /// Every function name a program in `module` could mean, for suggestions.
+    pub(crate) fn function_names(&self, module: &str) -> Vec<&str> {
+        let visible = |full: &'_ str| -> bool {
+            let owner = module_of(full);
+            owner.is_empty() || owner == module || owner.split("::").next() == Some(LIBRARY)
+        };
+        let mut names: Vec<&str> = BUILTINS.to_vec();
+        let mut table = Some(self);
+        while let Some(t) = table {
+            for full in t.fns.keys() {
+                if visible(full) {
+                    names.push(last_part(full));
+                } else {
+                    names.push(full);
+                }
+            }
+            table = t.base;
+        }
+        names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
+        names
+    }
+
+    // ---- recursive types --------------------------------------------------
+
+    /// Marks the slots of the types in this table that contain their own type.
+    fn mark_indirect(&mut self) {
+        let mut marks: Vec<(String, Vec<Vec<bool>>)> = Vec::new();
+        for (name, def) in &self.types {
+            let found: Vec<Vec<bool>> = def
+                .members
+                .iter()
+                .map(|m| {
+                    m.slots
+                        .iter()
+                        .map(|s| self.contains_type(s.ty, name))
+                        .collect()
+                })
+                .collect();
+            if found.iter().flatten().any(|b| *b) {
+                marks.push((name.clone(), found));
+            }
+        }
+        for (name, found) in marks {
+            let Some(def) = self.types.get_mut(&name) else {
+                continue;
+            };
+            for (member, flags) in def.members.iter_mut().zip(found) {
+                for (slot, indirect) in member.slots.iter_mut().zip(flags) {
+                    slot.indirect = indirect;
+                }
+            }
+        }
+    }
+
+    /// Whether a value of type `ty` has a value of the declared type `name` inside
+    /// it. What a vec, a string or a map holds is on the heap already. The
+    /// arguments of other types count as if they were inside, which at worst
+    /// costs a cell that was not needed.
+    fn contains_type(&self, ty: Ty, name: &str) -> bool {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            let Ty::Named(other, args) = t else {
+                continue;
+            };
+            if other == name {
+                return true;
+            }
+            if other == "map" {
+                continue;
+            }
+            pending.extend_from_slice(args);
+            if seen.insert(other) {
+                if let Some(def) = self.type_def(other) {
+                    pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The declarations of `items` on top of the library: the first item of each name.
+pub fn signatures(items: &[Node]) -> Signatures {
+    build(items, crate::prelude::signatures()).0
+}
+
+/// The declarations of the library itself.
+pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
+    build(items, None).0
+}
+
+/// Whether an item may not have the name it has, whatever else is declared.
+pub(crate) fn is_reserved(item: &Node) -> bool {
+    let name = last_part(&item.val);
+    is_builtin(name)
+        || (item.kind.is_type_item() && BUILTIN_TYPES.contains(&name))
+        || module_of(&item.val).split("::").next() == Some(LIBRARY)
+}
+
+/// The table of `items`, and the positions of those whose name is taken.
+pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signatures, Vec<usize>) {
+    let runtime = base.is_none();
+    let mut sigs = Signatures {
+        fns: HashMap::with_capacity(items.len()),
+        base,
+        runtime,
+        ..Signatures::default()
+    };
+    let mut names: HashSet<&str> = HashSet::with_capacity(items.len());
+    let mut taken = Vec::new();
+    let mut first = vec![false; items.len()];
+    for (i, item) in items.iter().enumerate() {
+        first[i] = (runtime || !is_reserved(item)) && names.insert(&item.val);
+        if !first[i] {
+            taken.push(i);
+        }
+    }
+    let kept = || {
+        items
+            .iter()
+            .zip(&first)
+            .filter(|(_, f)| **f)
+            .map(|(n, _)| n)
+    };
+    // All type names first: types may refer to each other in any order.
+    for item in kept().filter(|n| n.kind.is_type_item()) {
+        let def = TypeDef {
+            generics: generic_names(item),
+            is_enum: item.kind == Kind::Enum,
+            members: Vec::new(),
+        };
+        sigs.types.insert(item.val.clone(), def);
+    }
+    for item in kept().filter(|n| n.kind.is_type_item()) {
+        let found = type_members(&sigs, item);
+        if let Some(def) = sigs.types.get_mut(&item.val) {
+            def.members = found;
+        }
+    }
+    sigs.mark_indirect();
+    for item in kept().filter(|n| !n.kind.is_type_item()) {
+        sigs.set(item);
+        if let Some(("std", kind)) = module_of(&item.val).split_once("::") {
+            let kinds = sigs
+                .receivers
+                .entry(last_part(&item.val).to_string())
+                .or_default();
+            kinds.push(kind.to_string());
+            kinds.sort();
+        }
+    }
+    (sigs, taken)
+}
+
+fn type_members(sigs: &Signatures, item: &Node) -> Vec<Member> {
+    let generics = generic_names(item);
+    let module = module_of(&item.val);
+    members(item)
+        .iter()
+        .map(|m| Member {
+            name: m.val.clone(),
+            slots: m
+                .kids
+                .iter()
+                .map(|t| Slot {
+                    ty: sigs.resolve_type(written_type(t), module, &generics),
+                    indirect: false,
+                })
+                .collect(),
+        })
+        .collect()
+}

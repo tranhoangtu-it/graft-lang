@@ -1,0 +1,384 @@
+//! Variables, and who frees what they own.
+//!
+//! A word that owns something is either dead, when what it held was moved away on
+//! every way to the current point, or it holds a value or zero, and freeing zero
+//! does nothing. Where ways meet that do not agree, the word is set to zero on
+//! those where it is dead.
+
+use std::collections::HashSet;
+
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::ast::{Kind, Node};
+use crate::instance::Glue;
+use crate::ir::{Expr, Stmt};
+use crate::types::Ty;
+
+pub(super) struct Var<'a> {
+    /// Empty for a value without a name.
+    pub(super) name: &'a str,
+    /// The type of the value; for a borrow, of what it borrows.
+    pub(super) ty: Ty,
+    pub(super) place: Place,
+    /// The words that can own something. None for a borrow.
+    pub(super) owners: Vec<usize>,
+    /// The rest of a list a loop takes apart: the words are the list and the first
+    /// position that is still in it.
+    pub(super) is_rest: bool,
+}
+
+impl<'a> Var<'a> {
+    /// A variable that owns nothing.
+    pub(super) fn plain(name: &'a str, ty: Ty, place: Place) -> Var<'a> {
+        Var {
+            name,
+            ty,
+            place,
+            owners: Vec::new(),
+            is_rest: false,
+        }
+    }
+}
+
+/// An owning word: the variable and the word in it.
+type Owner = (usize, usize);
+
+/// What holds at the current point.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Flow {
+    pub(super) dead: Vec<Owner>,
+    /// Nothing gets here.
+    pub(super) stopped: bool,
+}
+
+pub(super) struct Loop {
+    /// How many variables there are outside of it.
+    vars: usize,
+    /// What is dead whenever a round starts.
+    dead: Vec<Owner>,
+    /// Whether a `break` leaves it.
+    pub(super) broken: bool,
+}
+
+/// One of several ways: its statements and what holds after them.
+pub(super) type Way = (Vec<Stmt>, Flow);
+
+/// The variable an expression names a field of. An element of a list has an
+/// address whatever holds the list.
+fn root(n: &Node) -> Option<&str> {
+    match n.kind {
+        Kind::Var => Some(n.val.split('.').next().unwrap_or(&n.val)),
+        Kind::Field | Kind::Ref => root(&n.kids[0]),
+        _ => None,
+    }
+}
+
+/// Collects the variables that a `match` changes in place.
+pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
+    if n.kind == Kind::Match && n.kids[0].val == "&mut" {
+        names.extend(root(&n.kids[0]));
+    }
+    for k in &n.kids {
+        changed_in_place(k, names);
+    }
+}
+
+/// Whether a variable called `name` gets a new value somewhere below `n`.
+fn assigns(n: &Node, name: &str) -> bool {
+    (n.kind == Kind::Assign && n.val.split('.').next() == Some(name))
+        || n.kids.iter().any(|k| assigns(k, name))
+}
+
+/// Whether evaluating the expression can leave the block it is in.
+pub(super) fn can_leave(n: &Node) -> bool {
+    matches!(
+        n.kind,
+        Kind::Try | Kind::Return | Kind::Break | Kind::Continue
+    ) || n.kids.iter().any(can_leave)
+}
+
+impl<'a> Lowerer<'a> {
+    // ---- variables --------------------------------------------------------
+
+    pub(super) fn find(&self, name: &str) -> Option<usize> {
+        self.vars.iter().rposition(|v| v.name == name)
+    }
+
+    /// Whether a variable is better kept in the frame than in locals of its own.
+    pub(super) fn wants_memory(&self, name: &str, ty: Ty) -> bool {
+        const MAX_LOCALS: usize = 8;
+        let has_map = |t: Ty| t.any(&mut |t| matches!(t, Ty::Named("map", _)));
+        match ty {
+            Ty::Named(..) => {
+                self.in_memory.contains(name)
+                    || has_map(ty)
+                    || self.layouts.width(ty).is_ok_and(|w| w > MAX_LOCALS)
+            }
+            _ => self.in_memory.contains(name),
+        }
+    }
+
+    /// Declares a variable that takes over the value.
+    pub(super) fn declare(&mut self, name: &'a str, ty: Ty, values: Vec<Expr>) -> R<()> {
+        let width = self.layouts.width(ty)?;
+        if values.len() != width {
+            return internal(format!("`{name}` does not fit its value"));
+        }
+        let place = if self.wants_memory(name, ty) {
+            let block = self.local(width, false);
+            let place = Place::at(Expr::Addr(block, 0));
+            self.write(place.clone(), values)?;
+            place
+        } else {
+            let locals = self.word_locals(width);
+            for (l, v) in locals.iter().zip(values) {
+                self.set(*l, v);
+            }
+            Place::Words(locals.into_iter().map(Expr::Get).collect())
+        };
+        let owners = self.layouts.owners(ty)?;
+        self.vars.push(Var {
+            owners,
+            ..Var::plain(name, ty, place)
+        });
+        Ok(())
+    }
+
+    /// Makes a variable without a name of a value that is only looked at, so that
+    /// it is freed, and returns where it is.
+    pub(super) fn keep(&mut self, mut values: Vec<Expr>, ty: Ty) -> R<Place> {
+        let place = match block_of(&values) {
+            Some(place) => place,
+            None => {
+                self.hold_all(&mut values);
+                Place::Words(values)
+            }
+        };
+        let owners = self.layouts.owners(ty)?;
+        self.vars.push(Var {
+            owners,
+            ..Var::plain("", ty, place.clone())
+        });
+        Ok(place)
+    }
+
+    // ---- owning words -----------------------------------------------------
+
+    fn is_dead(&self, owner: Owner) -> bool {
+        self.flow.dead.contains(&owner)
+    }
+
+    /// The owning words of variable `var` in `width` words from `at` on.
+    fn owners(&self, var: usize, at: usize, width: usize) -> Vec<Owner> {
+        self.vars[var]
+            .owners
+            .iter()
+            .filter(|o| (at..at + width).contains(o))
+            .map(|o| (var, *o))
+            .collect()
+    }
+
+    /// Notes that a value was moved out of a variable.
+    pub(super) fn moved(&mut self, var: usize, at: usize, width: usize) {
+        for o in self.owners(var, at, width) {
+            if !self.is_dead(o) {
+                self.flow.dead.push(o);
+            }
+        }
+    }
+
+    /// Notes that part of a variable has a value again. True when there was none
+    /// before.
+    pub(super) fn renewed(&mut self, var: usize, at: usize, width: usize) -> bool {
+        let owners = self.owners(var, at, width);
+        let empty = owners.iter().all(|o| self.is_dead(*o));
+        self.flow.dead.retain(|d| !owners.contains(d));
+        empty
+    }
+
+    fn clear(&mut self, (var, word): Owner) -> R<()> {
+        let place = self.vars[var].place.part(word, 1);
+        self.write(place, vec![Expr::Const(0)])
+    }
+
+    // ---- freeing ----------------------------------------------------------
+
+    fn free_var(&mut self, var: usize) -> R<()> {
+        let v = &self.vars[var];
+        if v.owners.is_empty() {
+            return Ok(());
+        }
+        let (ty, place) = (v.ty, v.place.clone());
+        if v.is_rest {
+            let args = place.words(2);
+            let call = self.glue_call(Glue::DropRest, ty, args);
+            self.out.push(Stmt::Do(call));
+            return Ok(());
+        }
+        self.free_part(var, 0, &place, ty)
+    }
+
+    /// Frees the part of a variable that starts at word `at`, except for what was
+    /// moved out of it.
+    pub(super) fn free_part(&mut self, var: usize, at: usize, place: &Place, ty: Ty) -> R<()> {
+        let owners = self.owners(var, at, self.layouts.width(ty)?);
+        let dead = owners.iter().filter(|o| self.is_dead(**o)).count();
+        if dead == owners.len() {
+            return Ok(());
+        }
+        if dead == 0 {
+            return self.drop_value(place, ty);
+        }
+        let shape = self.layouts.shape(ty)?;
+        for part in shape.members.iter().flatten() {
+            if part.in_cell {
+                if !self.is_dead((var, at + part.at)) {
+                    self.drop_part(place, part)?;
+                }
+            } else {
+                let inner = self.part(place, part);
+                self.free_part(var, at + part.at, &inner, part.ty)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether leaving the variables from `mark` on frees anything.
+    pub(super) fn frees(&self, mark: usize) -> bool {
+        (mark..self.vars.len()).any(|v| {
+            let owners = &self.vars[v].owners;
+            owners.iter().any(|o| !self.is_dead((v, *o)))
+        })
+    }
+
+    /// Frees what the variables from `mark` on hold, for a jump out of their scope.
+    pub(super) fn free_down_to(&mut self, mark: usize) -> R<()> {
+        for v in (mark..self.vars.len()).rev() {
+            self.free_var(v)?;
+        }
+        Ok(())
+    }
+
+    /// The end of the scope of the variables from `mark` on.
+    pub(super) fn leave(&mut self, mark: usize) -> R<()> {
+        if !self.flow.stopped {
+            self.free_down_to(mark)?;
+        }
+        self.vars.truncate(mark);
+        self.flow.dead.retain(|(v, _)| *v < mark);
+        Ok(())
+    }
+
+    /// The same with values that are still needed afterwards.
+    pub(super) fn leave_with(&mut self, mark: usize, values: &mut [Expr]) -> R<()> {
+        self.after(values, |s| s.leave(mark))
+    }
+
+    // ---- ways that meet ---------------------------------------------------
+
+    /// Lowers one of several ways, all of which start at the current point.
+    pub(super) fn way(&mut self, lower: impl FnOnce(&mut Self) -> R<()>) -> R<Way> {
+        let flow = self.flow.clone();
+        let stmts = self.aside(lower);
+        let after = std::mem::replace(&mut self.flow, flow);
+        Ok((stmts?, after))
+    }
+
+    /// The point where all the ways meet.
+    pub(super) fn meet(&mut self, ways: &mut [Way]) -> R<()> {
+        let mut open = ways.iter().filter(|(_, f)| !f.stopped);
+        let Some((_, first)) = open.next() else {
+            self.flow.stopped = true;
+            return Ok(());
+        };
+        let mut dead = first.dead.clone();
+        for (_, f) in open {
+            dead.retain(|d| f.dead.contains(d));
+        }
+        for (stmts, f) in ways.iter_mut().filter(|(_, f)| !f.stopped) {
+            for d in f.dead.iter().filter(|d| !dead.contains(d)) {
+                stmts.extend(self.aside(|s| s.clear(*d))?);
+            }
+        }
+        self.flow = Flow {
+            dead,
+            stopped: false,
+        };
+        Ok(())
+    }
+
+    // ---- loops ------------------------------------------------------------
+
+    /// Starts a loop over the nodes: what they give a new value may be dead now but
+    /// not when the second round starts.
+    pub(super) fn enter_loop(&mut self, nodes: &[Node]) -> R<()> {
+        for d in self.flow.dead.clone() {
+            let name = self.vars[d.0].name;
+            if nodes.iter().any(|n| assigns(n, name)) {
+                self.clear(d)?;
+                self.flow.dead.retain(|x| *x != d);
+            }
+        }
+        self.loops.push(Loop {
+            vars: self.vars.len(),
+            dead: self.flow.dead.clone(),
+            broken: false,
+        });
+        Ok(())
+    }
+
+    /// Sets to zero what was moved away since the round started, for the next one.
+    pub(super) fn end_round(&mut self) -> R<()> {
+        let Some(l) = self.loops.last() else {
+            return internal("the end of no loop");
+        };
+        let (vars, dead) = (l.vars, l.dead.clone());
+        for d in self.flow.dead.clone() {
+            if d.0 < vars && !dead.contains(&d) {
+                self.clear(d)?;
+                self.flow.dead.retain(|x| *x != d);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn leave_loop(&mut self, ends: bool) {
+        if let Some(l) = self.loops.pop() {
+            self.flow = Flow {
+                dead: l.dead,
+                stopped: !ends && !l.broken,
+            };
+        }
+    }
+
+    pub(super) fn jump(&mut self, to: Stmt) -> R<()> {
+        let Some(l) = self.loops.last_mut() else {
+            return internal("a jump outside of a loop");
+        };
+        l.broken |= to == Stmt::Break;
+        let vars = l.vars;
+        self.free_down_to(vars)?;
+        self.end_round()?;
+        self.out.push(to);
+        self.flow.stopped = true;
+        Ok(())
+    }
+}
+
+/// The block of the frame the values are read from, when they are all the words of
+/// one, in order.
+fn block_of(values: &[Expr]) -> Option<Place> {
+    let at = |e: &Expr| match e {
+        Expr::Load(at, offset) => match **at {
+            Expr::Addr(l, first) => Some((l, first + offset)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (block, first) = at(values.first()?)?;
+    let consecutive = values
+        .iter()
+        .enumerate()
+        .all(|(i, v)| at(v) == Some((block, first + 8 * i as i32)));
+    consecutive.then(|| Place::at(Expr::Addr(block, first)))
+}

@@ -2,20 +2,32 @@
 //! come from `child_label`, so paths, hashes and patches share one code path.
 //!
 //! Child layouts (index -> label):
-//! - Fn: params, ret, effects, body        - Param: type
-//! - Let/LetMut: type, init                - Assign: value
-//! - If: cond, then, else                  - While: cond, body
-//! - Return: value                         - ExprStmt: expr
-//! - Unary: operand                        - Binary: lhs, rhs
-//! - Index: index (`val` is the array)       - AssignIndex: index, value (`val` is the array)
-//! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
+//! - Fn: params, ret, effects, body, and `generics` when it has type parameters
 //! - Struct (item, `val` is the name): its fields as Param nodes, numeric indices
-//! - StructLit (`val` is the struct): FieldInit nodes, numeric indices
-//! - FieldInit (`val` is the field): value
-//! - Params, Effects, Block, Call, ArrayLit: numeric indices
+//! - Enum (item): its Variant nodes; Variant: the types of its values
+//!   (a struct or an enum with type parameters has them as a last child, Generics)
+//! - Const (item): type, value               - Param: type
+//! - Let/LetMut: type, init                  - Assign: value
+//! - AssignIndex: target, value              - If: cond, then, else
+//! - While: cond, body                       - Return: value
+//! - ForRange (`val` is the variable): from, to, body
+//! - ForEach (`val` is the variable, or two of them): items, body
+//! - Match: value, then its arms; Arm: its patterns, then a block
+//! - Pattern (`val` is a variant or `_`): Bind nodes; RangePattern: from, to
+//! - ExprStmt: expr                          - Unary: operand
+//! - Binary: lhs, rhs                        - Index: base, index
+//! - Field (`val` is the field): base        - Try: value
+//! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
+//! - StructLit (`val` is the struct): FieldInit nodes; FieldInit: value
+//! - Params, Effects, Generics, Block, Call, ArrayLit: numeric indices
 //!
 //! A name may be a dotted path (`p.a.x`): a variable followed by field names.
-//! It is one `Var` (or the `val` of an `Assign`), never a node per field.
+//! It is one `Var`, or the `val` of an `Assign` or a `Field`, never a node per field.
+//!
+//! `If` and `Match` are statements or values. As a value, the last child of each
+//! of their blocks is an expression instead of a statement.
+//!
+//! A `Call` whose `val` starts with `.` was written `a.f(b)`; `a` is its first child.
 
 use crate::hash::Hasher;
 use crate::types::{LineNote, Ty, TyNote};
@@ -28,6 +40,13 @@ pub enum Kind {
     Fn,
     /// Struct declaration; the fields are `Param` nodes.
     Struct,
+    Enum,
+    /// One variant of an enum.
+    Variant,
+    Const,
+    Generics,
+    /// The name of a type parameter.
+    TypeParam,
     Params,
     Param,
     Type,
@@ -37,11 +56,26 @@ pub enum Kind {
     Let,
     LetMut,
     Assign,
+    AssignIndex,
     If,
     While,
+    ForRange,
+    ForEach,
+    Break,
+    Continue,
+    Match,
+    Arm,
+    Pattern,
+    /// `'0'..='9'` in an arm.
+    RangePattern,
+    /// A variable a pattern binds.
+    Bind,
     Return,
     ExprStmt,
     Int,
+    Float,
+    /// Character literal; `val` holds the character, its value is the code point.
+    Char,
     Bool,
     Var,
     Unary,
@@ -52,27 +86,36 @@ pub enum Kind {
     ArrayLit,
     ArrayRepeat,
     Index,
-    AssignIndex,
+    Field,
     Ref,
+    /// `value?`
+    Try,
     /// `Name { field: value, .. }`; `val` is the struct name.
     StructLit,
     /// One `field: value` of a struct literal.
     FieldInit,
-    /// The end of the value a variable (`val`) owns. Ownership analysis adds these;
-    /// there is no way to write one.
-    Drop,
 }
 
 impl Kind {
     /// Declaration items: what a project is made of.
     pub fn is_item(self) -> bool {
-        matches!(self, Kind::Fn | Kind::Struct)
+        matches!(self, Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const)
+    }
+
+    /// Items that declare a type.
+    pub fn is_type_item(self) -> bool {
+        matches!(self, Kind::Struct | Kind::Enum)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Fn => "fn",
             Kind::Struct => "struct",
+            Kind::Enum => "enum",
+            Kind::Variant => "variant",
+            Kind::Const => "const",
+            Kind::Generics => "generics",
+            Kind::TypeParam => "type_param",
             Kind::Params => "params",
             Kind::Param => "param",
             Kind::Type => "type",
@@ -82,11 +125,23 @@ impl Kind {
             Kind::Let => "let",
             Kind::LetMut => "let_mut",
             Kind::Assign => "assign",
+            Kind::AssignIndex => "assign_index",
             Kind::If => "if",
             Kind::While => "while",
+            Kind::ForRange => "for_range",
+            Kind::ForEach => "for_each",
+            Kind::Break => "break",
+            Kind::Continue => "continue",
+            Kind::Match => "match",
+            Kind::Arm => "arm",
+            Kind::Pattern => "pattern",
+            Kind::RangePattern => "range_pattern",
+            Kind::Bind => "bind",
             Kind::Return => "return",
             Kind::ExprStmt => "expr_stmt",
             Kind::Int => "int",
+            Kind::Float => "float",
+            Kind::Char => "char",
             Kind::Bool => "bool",
             Kind::Var => "var",
             Kind::Unary => "unary",
@@ -96,11 +151,11 @@ impl Kind {
             Kind::ArrayLit => "array",
             Kind::ArrayRepeat => "array_repeat",
             Kind::Index => "index",
-            Kind::AssignIndex => "assign_index",
+            Kind::Field => "field",
             Kind::Ref => "ref",
+            Kind::Try => "try",
             Kind::StructLit => "struct_lit",
             Kind::FieldInit => "field_init",
-            Kind::Drop => "drop",
         }
     }
 }
@@ -126,6 +181,10 @@ pub struct Node {
     /// The type of this expression, or of the variable a `let` declares. Written by
     /// the checker; no part of the tree's identity.
     pub ty: TyNote,
+    /// What a name in an expression refers to when it is not a variable: the
+    /// function a call goes to, a constant or a variant, by its full name and with
+    /// the type arguments the checker found. Written like `ty`.
+    pub target: TyNote,
     /// The line this node starts on. Only differences to the line of the item
     /// matter: the parser counts from the start of the file, a session from the
     /// start of the function as it prints it.
@@ -146,6 +205,7 @@ impl Node {
             comments: Vec::new(),
             end_comments: Vec::new(),
             ty: TyNote::default(),
+            target: TyNote::default(),
             line: LineNote::default(),
             height,
         }
@@ -168,6 +228,7 @@ impl Node {
     pub fn with_kids(&self, kids: Vec<Node>) -> Node {
         let mut node = Node::new(self.kind, self.val.clone(), kids).at(self.span);
         node.ty = self.ty.clone();
+        node.target = self.target.clone();
         node.line = self.line.clone();
         node
     }
@@ -216,18 +277,23 @@ impl Node {
 
 pub fn child_label(kind: Kind, idx: usize) -> String {
     let fixed: &[&str] = match kind {
-        Kind::Fn => &["params", "ret", "effects", "body"],
+        Kind::Fn => &["params", "ret", "effects", "body", "generics"],
+        Kind::Const => &["type", "value"],
         Kind::Param => &["type"],
         Kind::Let | Kind::LetMut => &["type", "init"],
         Kind::Assign => &["value"],
         Kind::If => &["cond", "then", "else"],
         Kind::While => &["cond", "body"],
-        Kind::Return => &["value"],
+        Kind::ForRange => &["from", "to", "body"],
+        Kind::ForEach => &["items", "body"],
+        Kind::RangePattern => &["from", "to"],
+        Kind::Match | Kind::Return | Kind::Try => &["value"],
         Kind::ExprStmt => &["expr"],
         Kind::Unary => &["operand"],
         Kind::Binary => &["lhs", "rhs"],
-        Kind::Index => &["index"],
-        Kind::AssignIndex => &["index", "value"],
+        Kind::Index => &["base", "index"],
+        Kind::Field => &["base"],
+        Kind::AssignIndex => &["target", "value"],
         Kind::ArrayRepeat => &["value", "count"],
         Kind::Ref => &["target"],
         Kind::FieldInit => &["value"],
@@ -249,11 +315,34 @@ pub enum Category {
     Block,
     Stmt,
     Expr,
+    Arm,
+    Variant,
+    FieldInit,
+}
+
+/// Whether a node is an expression in the place of a statement: the value of the
+/// block it ends. `If` and `Match` can be either and count as statements.
+pub fn is_value(n: &Node) -> bool {
+    category(n.kind) == Some(Category::Expr)
+}
+
+/// The type parameters an item declares.
+pub fn type_params(item: &Node) -> &[Node] {
+    match item.kids.last() {
+        Some(g) if g.kind == Kind::Generics => &g.kids,
+        _ => &[],
+    }
+}
+
+/// The fields of a struct or the variants of an enum, without its type parameters.
+pub fn members(item: &Node) -> &[Node] {
+    let generic = usize::from(!type_params(item).is_empty());
+    &item.kids[..item.kids.len() - generic]
 }
 
 pub fn category(kind: Kind) -> Option<Category> {
     match kind {
-        Kind::Fn | Kind::Struct => Some(Category::Item),
+        Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const => Some(Category::Item),
         Kind::Param => Some(Category::Param),
         Kind::Type => Some(Category::Type),
         Kind::Effects => Some(Category::Effects),
@@ -262,11 +351,21 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::LetMut
         | Kind::Assign
         | Kind::If
+        | Kind::Match
         | Kind::While
+        | Kind::ForRange
+        | Kind::ForEach
+        | Kind::Break
+        | Kind::Continue
         | Kind::Return
         | Kind::ExprStmt
         | Kind::AssignIndex => Some(Category::Stmt),
+        Kind::Arm => Some(Category::Arm),
+        Kind::Variant => Some(Category::Variant),
+        Kind::FieldInit => Some(Category::FieldInit),
         Kind::Int
+        | Kind::Float
+        | Kind::Char
         | Kind::Bool
         | Kind::Var
         | Kind::Unary
@@ -276,10 +375,27 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::ArrayLit
         | Kind::ArrayRepeat
         | Kind::Index
+        | Kind::Field
+        | Kind::Try
         | Kind::StructLit
         | Kind::Ref => Some(Category::Expr),
-        Kind::Params | Kind::Effect | Kind::FieldInit | Kind::Drop => None,
+        Kind::Params
+        | Kind::Generics
+        | Kind::TypeParam
+        | Kind::Effect
+        | Kind::Pattern
+        | Kind::RangePattern
+        | Kind::Bind => None,
     }
+}
+
+/// The number an integer literal stands for, decimal or `0x..`.
+pub fn int_value(text: &str) -> Option<i64> {
+    let digits = match text.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16),
+        None => text.parse::<u64>(),
+    };
+    digits.ok().map(|v| v as i64)
 }
 
 fn labels(node: &Node) -> String {
@@ -289,7 +405,7 @@ fn labels(node: &Node) -> String {
         .join(", ")
 }
 
-/// Finds the item index of the function or struct called `name`.
+/// Finds the index of the item called `name`.
 pub type ItemFinder<'a> = &'a dyn Fn(&[Node], &str) -> Option<usize>;
 
 fn scan_for_function(items: &[Node], name: &str) -> Option<usize> {
@@ -309,8 +425,8 @@ pub fn locate_with(items: &[Node], path: &str, find: ItemFinder<'_>) -> Result<V
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "empty node path".to_string())?;
-    let item_idx =
-        find(items, first).ok_or_else(|| format!("no function or struct named `{first}`"))?;
+    let item_idx = find(items, first)
+        .ok_or_else(|| format!("no function, type or constant named `{first}`"))?;
     let mut idx = vec![item_idx];
     let mut cur = &items[item_idx];
     for seg in segs {

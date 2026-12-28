@@ -11,7 +11,9 @@ use graft::{optimize, printer};
 /// The program after the release tier's rewrites, as canonical text.
 fn optimized(src: &str) -> String {
     let proj = project_from(src).expect("parses");
-    printer::print_file(&optimize::program(&proj.items), &[])
+    let diags = graft::check::check_project(&proj);
+    assert!(diags.is_empty(), "{}", diags[0].to_human());
+    printer::print_file(&optimize::program(&proj.items, "main"), &[])
 }
 
 /// Runs the program built both ways, requires the same result, and returns it.

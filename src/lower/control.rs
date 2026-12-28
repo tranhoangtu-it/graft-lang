@@ -1,0 +1,413 @@
+//! `if`, `&&` and `||`, `?` and loops.
+
+use super::flow::Var;
+use super::stmts::Want;
+use super::values::Place;
+use super::{add, internal, Lowerer, R};
+use crate::ast::{Kind, Node};
+use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::types::Ty;
+
+/// The rounds of a loop over neighbouring values in memory.
+struct Walk {
+    /// Holds the address of the value of this round.
+    at: Local,
+    /// The first address after the last value.
+    end: Expr,
+    step: i64,
+}
+
+impl Walk {
+    fn cond(&self) -> Expr {
+        Expr::bin(Bin::Ne, Expr::Get(self.at), self.end.clone())
+    }
+
+    fn next(&self) -> Stmt {
+        Stmt::Set(self.at, add(Expr::Get(self.at), self.step))
+    }
+}
+
+fn is_written(stmts: &[Stmt], local: Local) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Set(l, _) => *l == local,
+        Stmt::If(_, a, b) => is_written(a, local) || is_written(b, local),
+        Stmt::Loop { body, next, .. } => is_written(body, local) || is_written(next, local),
+        _ => false,
+    })
+}
+
+impl<'a> Lowerer<'a> {
+    // ---- conditions -------------------------------------------------------
+
+    /// A condition, with what was made for it freed again.
+    fn condition(&mut self, n: &'a Node) -> R<Expr> {
+        let mark = self.vars.len();
+        let mut cond = [self.word(n)?];
+        self.leave_with(mark, &mut cond)?;
+        let [cond] = cond;
+        Ok(cond)
+    }
+
+    pub(super) fn if_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
+        let cond = self.condition(&n.kids[0])?;
+        let yes = self.way(|s| s.branch(&n.kids[1], want))?;
+        let no = match n.kids.get(2) {
+            Some(b) => self.way(|s| s.branch(b, want))?,
+            None => (Vec::new(), self.flow.clone()),
+        };
+        let mut ways = [yes, no];
+        self.meet(&mut ways)?;
+        let [(yes, _), (no, _)] = ways;
+        match cond {
+            // Known in a function with type parameters, for these types.
+            Expr::Const(0) => self.out.extend(no),
+            Expr::Const(_) => self.out.extend(yes),
+            cond => self.out.push(Stmt::If(cond, yes, no)),
+        }
+        Ok(())
+    }
+
+    /// `a && b` and `a || b`: the right side is evaluated only if it matters.
+    pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
+        let all = n.val == "&&";
+        let left = self.word(&n.kids[0])?;
+        let mut right = Expr::Const(0);
+        let result = self.word_local();
+        let (mut stmts, flow) = self.way(|s| {
+            right = s.condition(&n.kids[1])?;
+            Ok(())
+        })?;
+        if stmts.is_empty() && flow == self.flow {
+            let (left, right) = (Box::new(left), Box::new(right));
+            return Ok(if all {
+                Expr::All(left, right)
+            } else {
+                Expr::Any(left, right)
+            });
+        }
+        if !flow.stopped {
+            stmts.push(Stmt::Set(result, right));
+        }
+        let mut ways = [(stmts, flow), (Vec::new(), self.flow.clone())];
+        self.meet(&mut ways)?;
+        let [(then, _), (other, _)] = ways;
+        self.set(result, left);
+        self.out.push(if all {
+            Stmt::If(Expr::Get(result), then, other)
+        } else {
+            Stmt::If(Expr::Get(result), other, then)
+        });
+        Ok(Expr::Get(result))
+    }
+
+    /// `value?`
+    pub(super) fn propagate(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let from = self.ty(&n.kids[0])?;
+        let mut values = self.value_of(&n.kids[0], from)?;
+        self.hold_all(&mut values);
+        // `none` comes before `some`, and `ok` before `err`.
+        let is_option = matches!(from, Ty::Named("option", _));
+        let (good, bad) = if is_option { (1, 0) } else { (0, 1) };
+        let ret = self.ret;
+        let failed = Expr::bin(Bin::Eq, values[0].clone(), Expr::Const(bad as i64));
+        let source = self.layouts.shape(from)?;
+        let (stmts, _) = self.way(|s| {
+            let target = s.layouts.shape(ret)?;
+            let mut words = vec![Expr::Const(0); target.width];
+            words[0] = Expr::Const(bad as i64);
+            for (a, b) in source.members[bad].iter().zip(&target.members[bad]) {
+                for k in 0..a.width {
+                    words[b.at + k] = values[a.at + k].clone();
+                }
+            }
+            s.after(&mut words, |s| s.free_down_to(0))?;
+            s.give(words)?;
+            s.flow.stopped = true;
+            Ok(())
+        })?;
+        self.out.push(Stmt::If(failed, stmts, Vec::new()));
+        Ok(match source.members[good].first() {
+            Some(p) => values[p.at..p.at + p.width].to_vec(),
+            None => Vec::new(),
+        })
+    }
+
+    // ---- loops ------------------------------------------------------------
+
+    pub(super) fn while_(&mut self, s: &'a Node) -> R<()> {
+        self.enter_loop(&s.kids)?;
+        let mut cond = [Expr::Const(0)];
+        let mut body = self.aside(|l| {
+            cond = [l.condition(&s.kids[0])?];
+            // What the condition took away is not there for the next round.
+            l.after(&mut cond, Lowerer::end_round)
+        })?;
+        let [cond] = cond;
+        let forever = matches!(cond, Expr::Const(c) if c != 0);
+        let simple = body.is_empty();
+        if !simple && !forever {
+            body.push(Stmt::If(
+                cond.clone().negated(),
+                vec![Stmt::Break],
+                Vec::new(),
+            ));
+        }
+        let flow = self.flow.clone();
+        body.extend(self.aside(|l| l.round(&s.kids[1]))?);
+        self.flow = flow;
+        self.out.push(Stmt::Loop {
+            cond: if simple { cond } else { Expr::Const(1) },
+            body,
+            next: Vec::new(),
+        });
+        self.leave_loop(!forever);
+        Ok(())
+    }
+
+    /// The body of a loop.
+    fn round(&mut self, body: &'a Node) -> R<()> {
+        self.block(body)?;
+        if !self.flow.stopped {
+            self.end_round()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn for_range(&mut self, s: &'a Node) -> R<()> {
+        let mark = self.vars.len();
+        let mut ends = [self.word(&s.kids[0])?, Expr::Const(0)];
+        let to = self.after(&mut ends[..1], |l| l.word(&s.kids[1]))?;
+        ends[1] = to;
+        self.leave_with(mark, &mut ends)?;
+        let [from, to] = ends;
+        let i = self.word_local();
+        self.set(i, from);
+        self.enter_loop(&s.kids[2..])?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let place = Place::Words(vec![Expr::Get(i)]);
+            l.vars.push(Var::plain(&s.val, Ty::I64, place));
+            l.round(&s.kids[2])?;
+            l.vars.truncate(mark);
+            Ok(())
+        })?;
+        let to = match to {
+            Expr::Const(_) => to,
+            Expr::Get(l) if !is_written(&body, l) => to,
+            mut to => {
+                self.hold(&mut to);
+                to
+            }
+        };
+        self.out.push(Stmt::Loop {
+            cond: Expr::bin(Bin::Lt, Expr::Get(i), to),
+            body,
+            next: vec![Stmt::Set(i, add(Expr::Get(i), 1))],
+        });
+        self.leave_loop(true);
+        Ok(())
+    }
+
+    /// The values that follow the length word at `list`, `step` bytes apart.
+    fn walk(&mut self, list: Expr, step: i64) -> Walk {
+        let list = self.steady(list);
+        let at = self.word_local();
+        let end = self.word_local();
+        let bytes = Expr::bin(Bin::Mul, list.clone().load(0), Expr::Const(step));
+        self.set(at, add(list, 8));
+        self.set(end, Expr::bin(Bin::Add, Expr::Get(at), bytes));
+        Walk {
+            at,
+            end: Expr::Get(end),
+            step,
+        }
+    }
+
+    /// Runs `each` with the address of every element of a list of `elem`.
+    pub(super) fn for_elements(
+        &mut self,
+        list: Expr,
+        elem: Ty,
+        each: impl FnOnce(&mut Self, Expr) -> R<()>,
+    ) -> R<()> {
+        let step = 8 * self.layouts.stride(elem)? as i64;
+        let walk = self.walk(list, step);
+        let body = self.aside(|s| each(s, Expr::Get(walk.at)))?;
+        self.out.push(Stmt::Loop {
+            cond: walk.cond(),
+            body,
+            next: vec![walk.next()],
+        });
+        Ok(())
+    }
+
+    /// Declares the variable of a loop for the value at an address. `noted` is what
+    /// the checker declared it as.
+    fn loop_var(&mut self, name: &'a str, noted: Ty, at: Expr) -> R<()> {
+        if name == "_" {
+            return Ok(());
+        }
+        let (ty, place) = match noted {
+            Ty::Ref(t, true) => (*t, Place::at(at)),
+            Ty::Ref(t, false) => (*t, Place::at(at)),
+            t => (t, Place::at(at)),
+        };
+        let one = self.layouts.width(ty)? == 1;
+        let place = match (noted, place) {
+            // One word that does not change during the round is read once.
+            (Ty::Ref(_, true), place) => place,
+            (_, place) if one => self.steady_place(Place::Words(place.words(1))),
+            (_, place) => place,
+        };
+        self.vars.push(Var::plain(name, ty, place));
+        Ok(())
+    }
+
+    /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
+    pub(super) fn for_each(&mut self, s: &'a Node) -> R<()> {
+        let mark = self.vars.len();
+        let (first, second) = match s.val.split_once(", ") {
+            Some((a, b)) => (Some(a), b),
+            None => (None, s.val.as_str()),
+        };
+        let items = match s.kids[0].kind {
+            Kind::Ref => &s.kids[0].kids[0],
+            _ => &s.kids[0],
+        };
+        let noted = self.ty(s)?;
+        let spot = self.spot(items)?;
+        if let Ty::Named("map", _) = spot.ty {
+            self.for_entries(s, spot.place, first, second, noted)?;
+            return self.leave(mark);
+        }
+        let takes = spot.ty.element().is_some() && self.layouts.is_owned(noted);
+        let step = match spot.ty.element() {
+            Some(e) => 8 * self.layouts.stride(e)? as i64,
+            None => 1,
+        };
+        let is_text = spot.ty.element().is_none();
+        let list = if takes {
+            let ty = spot.ty;
+            let mut values = self.take(spot)?;
+            self.hold_all(&mut values);
+            let list = values.remove(0);
+            let walk = self.walk(list.clone(), step);
+            // Until the loop is over, what is left of the list belongs to it.
+            self.vars.push(Var {
+                owners: vec![0],
+                is_rest: true,
+                ..Var::plain("", ty, Place::Words(vec![list, Expr::Get(walk.at)]))
+            });
+            walk
+        } else {
+            self.walk(spot.place.word(0), step)
+        };
+        let i = match first {
+            Some(name) if name != "_" => {
+                let i = self.word_local();
+                self.set(i, Expr::Const(0));
+                Some((name, i))
+            }
+            _ => None,
+        };
+        self.enter_loop(&s.kids[1..])?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            if let Some((name, i)) = i {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            let at = Expr::Get(list.at);
+            if takes {
+                let mut values = l.read(Place::at(at), noted)?;
+                l.hold_all(&mut values);
+                l.out.push(list.next());
+                l.declare(second, noted, values)?;
+            } else if is_text {
+                let byte = l.steady(Expr::LoadByte(Box::new(at), 0));
+                let place = Place::Words(vec![byte]);
+                l.vars.push(Var::plain(second, Ty::I64, place));
+            } else {
+                l.loop_var(second, noted, at)?;
+            }
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        let mut next: Vec<Stmt> = Vec::new();
+        if !takes {
+            next.push(list.next());
+        }
+        if let Some((_, i)) = i {
+            next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
+        }
+        self.out.push(Stmt::Loop {
+            cond: list.cond(),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        self.leave(mark)
+    }
+
+    /// A loop over the entries of a map, which lie in two lists.
+    fn for_entries(
+        &mut self,
+        s: &'a Node,
+        map: Place,
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let map = self.steady_place(map);
+        let key_ty = match s.target.get().map(|t| self.concrete(t)) {
+            Some(Ty::Named(_, [k])) => *k,
+            _ => return internal("a loop over a map without keys"),
+        };
+        let step = |l: &Self, t: Ty| -> R<i64> { Ok(8 * l.layouts.stride(t.target())? as i64) };
+        let keys = {
+            let step = step(self, key_ty)?;
+            self.walk(map.word(0), step)
+        };
+        let values = match first {
+            Some(_) => {
+                let step = step(self, noted)?;
+                let at = self.word_local();
+                self.set(at, add(map.word(1), 8));
+                Some(Walk {
+                    at,
+                    end: Expr::Const(0),
+                    step,
+                })
+            }
+            None => None,
+        };
+        self.enter_loop(&s.kids[1..])?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let (key, value) = match first {
+                Some(key) => (key, Some(second)),
+                None => (second, None),
+            };
+            l.loop_var(key, key_ty, Expr::Get(keys.at))?;
+            if let (Some(value), Some(walk)) = (value, &values) {
+                l.loop_var(value, noted, Expr::Get(walk.at))?;
+            }
+            l.round(&s.kids[1])?;
+            l.vars.truncate(mark);
+            Ok(())
+        })?;
+        let mut next = vec![keys.next()];
+        next.extend(values.iter().map(Walk::next));
+        self.out.push(Stmt::Loop {
+            cond: keys.cond(),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
+    }
+}

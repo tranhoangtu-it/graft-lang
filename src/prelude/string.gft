@@ -1,0 +1,307 @@
+// Functions of `string`. A string is a list of bytes in UTF-8, and positions in it
+// count bytes.
+
+// Adds one byte.
+fn push(s: &mut string, byte: i64) {
+    __poke(__at(s), __add_byte(__word(s), byte));
+}
+
+// Takes away the last byte.
+fn pop(s: &mut string) -> option<i64> {
+    let last = len(s) - 1;
+    if last < 0 {
+        return none;
+    }
+    let byte = s[last];
+    // A literal is not changed in place.
+    let at = if __peek(__word(s) - 8) == 0 { __grow(__word(s), 0, 1) } else { __word(s) };
+    __poke(at, last);
+    __poke(__at(s), at);
+    some(byte)
+}
+
+// Adds the character with a number, such as 0x1F600.
+fn push_char(s: &mut string, code: i64) {
+    if code < 0x80 {
+        push(s, code);
+    } else if code < 0x800 {
+        push(s, 0xC0 | code >> 6);
+        push(s, 0x80 | code & 63);
+    } else if code < 0x10000 {
+        push(s, 0xE0 | code >> 12);
+        push(s, 0x80 | code >> 6 & 63);
+        push(s, 0x80 | code & 63);
+    } else {
+        push(s, 0xF0 | code >> 18);
+        push(s, 0x80 | code >> 12 & 63);
+        push(s, 0x80 | code >> 6 & 63);
+        push(s, 0x80 | code & 63);
+    }
+}
+
+fn append(s: &mut string, more: &string) {
+    __poke(__at(s), __add(__word(s), __word(more)));
+}
+
+fn clear(s: &mut string) {
+    *s = "";
+}
+
+fn is_empty(s: &string) -> bool {
+    len(s) == 0
+}
+
+// The bytes from `from` up to but without `to`.
+fn slice(s: &string, from: i64, to: i64, __line: i64, __site: i64) -> string {
+    let len = len(s);
+    if to < 0 || to > len {
+        __index_error(to, len, __line, __site);
+    }
+    if from < 0 || from > to {
+        __index_error(from, to, __line, __site);
+    }
+    __part(s, from, to)
+}
+
+fn __part(s: &string, from: i64, to: i64) -> string {
+    __own(__string_of(__word(s) + 8 + from, to - from))
+}
+
+// ---- searching --------------------------------------------------------------
+
+fn starts_with(s: &string, part: &string) -> bool {
+    let n = len(part);
+    len(s) >= n && __same_bytes(__word(s) + 8, __word(part) + 8, n)
+}
+
+fn ends_with(s: &string, part: &string) -> bool {
+    let n = len(part);
+    let from = len(s) - n;
+    from >= 0 && __same_bytes(__word(s) + 8 + from, __word(part) + 8, n)
+}
+
+// Where `part` starts the first time at or after `from`, or -1.
+fn __find_part(s: &string, part: &string, from: i64) -> i64 {
+    let n = len(part);
+    if n == 0 {
+        return if from <= len(s) { from } else { -1 };
+    }
+    let base = __word(s) + 8;
+    let wanted = __word(part) + 8;
+    let first = __peek8(wanted);
+    for i in from..len(s) - n + 1 {
+        if __peek8(base + i) == first {
+            if __same_bytes(base + i, wanted, n) {
+                return i;
+            }
+        }
+    }
+    -1
+}
+
+fn index_of(s: &string, part: &string) -> option<i64> {
+    let at = __find_part(s, part, 0);
+    if at < 0 { none } else { some(at) }
+}
+
+// Like `index_of`, but starts looking at `from`.
+fn index_of_from(s: &string, part: &string, from: i64) -> option<i64> {
+    let at = __find_part(s, part, if from < 0 { 0 } else { from });
+    if at < 0 { none } else { some(at) }
+}
+
+fn contains(s: &string, part: &string) -> bool {
+    __find_part(s, part, 0) >= 0
+}
+
+// ---- taking apart -----------------------------------------------------------
+
+// Whether a byte is a space, a tab or part of a line break.
+fn __is_space(byte: i64) -> bool {
+    byte == ' ' || byte >= 9 && byte <= 13
+}
+
+// Without spaces and line breaks at both ends.
+fn trim(s: &string) -> string {
+    let mut from = 0;
+    let mut to = len(s);
+    while from < to && __is_space(s[from]) {
+        from += 1;
+    }
+    while from < to && __is_space(s[to - 1]) {
+        to -= 1;
+    }
+    __part(s, from, to)
+}
+
+fn trim_start(s: &string) -> string {
+    let mut from = 0;
+    while from < len(s) && __is_space(s[from]) {
+        from += 1;
+    }
+    __part(s, from, len(s))
+}
+
+fn trim_end(s: &string) -> string {
+    let mut to = len(s);
+    while to > 0 && __is_space(s[to - 1]) {
+        to -= 1;
+    }
+    __part(s, 0, to)
+}
+
+// The parts between the places where `at` stands. There is always at least one.
+fn split(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
+    if len(at) == 0 {
+        panic("cannot split a string at an empty one; `chars` gives its characters");
+    }
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    loop {
+        let to = __find_part(s, at, from);
+        if to < 0 {
+            push(&mut out, __part(s, from, len(s)));
+            return out;
+        }
+        push(&mut out, __part(s, from, to));
+        from = to + len(at);
+    }
+}
+
+// The lines without their line breaks. A line break at the end starts no new line.
+fn lines(s: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    while from < len(s) {
+        let mut to = __find_part(s, "\n", from);
+        if to < 0 {
+            to = len(s);
+        }
+        let end = if to > from && s[to - 1] == '\r' { to - 1 } else { to };
+        push(&mut out, __part(s, from, end));
+        from = to + 1;
+    }
+    out
+}
+
+// The parts between spaces and line breaks.
+fn words(s: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut at = 0;
+    loop {
+        while at < len(s) && __is_space(s[at]) {
+            at += 1;
+        }
+        if at == len(s) {
+            return out;
+        }
+        let from = at;
+        while at < len(s) && !__is_space(s[at]) {
+            at += 1;
+        }
+        push(&mut out, __part(s, from, at));
+    }
+}
+
+// The characters, each as a string.
+fn chars(s: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for i in 1..len(s) + 1 {
+        // The bytes of a character after its first one start with the bits 10.
+        if i == len(s) || s[i] & 192 != 128 {
+            push(&mut out, __part(s, from, i));
+            from = i;
+        }
+    }
+    out
+}
+
+// ---- making others ----------------------------------------------------------
+
+fn replace(s: &string, old: &string, new: &string) -> string {
+    if len(old) == 0 {
+        return clone(s);
+    }
+    let mut out = __word("");
+    let mut from = 0;
+    loop {
+        let to = __find_part(s, old, from);
+        let end = if to < 0 { len(s) } else { to };
+        out = __add_bytes(out, __word(s) + 8 + from, end - from);
+        if to < 0 {
+            return __own(out);
+        }
+        out = __add(out, __word(new));
+        from = to + len(old);
+    }
+}
+
+fn repeat(s: &string, count: i64) -> string {
+    let mut out: string = "";
+    for i in 0..count {
+        out += s;
+    }
+    out
+}
+
+// With the letters a to z in upper case. Other characters stay as they are.
+fn to_upper(s: &string) -> string {
+    __shift_letters(s, 'a', -32)
+}
+
+// With the letters A to Z in lower case. Other characters stay as they are.
+fn to_lower(s: &string) -> string {
+    __shift_letters(s, 'A', 32)
+}
+
+fn __shift_letters(s: &string, first: i64, by: i64) -> string {
+    let n = len(s);
+    if n == 0 {
+        return "";
+    }
+    let at = __new_list(n, 1);
+    for i in 0..n {
+        let c = s[i];
+        __poke8(at + 8 + i, if c >= first && c < first + 26 { c + by } else { c });
+    }
+    __poke(at, n);
+    __own(at)
+}
+
+// ---- numbers ----------------------------------------------------------------
+
+// The number a string is, with an optional sign and nothing else around it.
+fn parse_i64(s: &string) -> option<i64> {
+    let n = len(s);
+    if n == 0 {
+        return none;
+    }
+    let signed = s[0] == '-' || s[0] == '+';
+    let mut i = if signed { 1 } else { 0 };
+    if i == n {
+        return none;
+    }
+    // Counts on the negative side, which has room for the smallest number.
+    let mut sum = 0;
+    while i < n {
+        let digit = s[i] - '0';
+        if digit < 0 || digit > 9 || sum < -922337203685477580 {
+            return none;
+        }
+        sum = sum * 10 - digit;
+        if sum > 0 {
+            return none;
+        }
+        i += 1;
+    }
+    if s[0] == '-' {
+        return some(sum);
+    }
+    if sum == -9223372036854775807 - 1 { none } else { some(-sum) }
+}
+
+// The number a string is, such as `-1.5e3`, with nothing else around it.
+fn parse_f64(s: &string) -> option<f64> {
+    __parse_float(s)
+}

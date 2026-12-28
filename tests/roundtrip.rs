@@ -28,27 +28,39 @@ impl Rng {
 
 const NAMES: &[&str] = &["a", "b", "c", "foo", "bar", "x1", "_t"];
 const FN_NAMES: &[&str] = &["f", "g", "h", "main", "helper"];
+const CALLED: &[&str] = &["f", "print", "json::parse", "some", "Shape::Circle"];
 const BIN_OPS: &[&str] = &[
-    "||", "&&", "==", "!=", "<", "<=", ">", ">=", "+", "-", "*", "/", "%",
+    "||", "&&", "==", "!=", "<", "<=", ">", ">=", "|", "^", "&", "<<", ">>", "+", "-", "*", "/",
+    "%",
 ];
 const TYPES: &[&str] = &[
     "i64",
+    "f64",
     "bool",
-    "text",
+    "string",
     "[i64; 4]",
     "[bool; 4096]",
     "&[i64]",
     "&mut [bool]",
+    "&string",
+    "&mut vec<Pt>",
+    "vec<i64>",
+    "map<string, vec<option<T>>>",
+    "result<unit, string>",
+    "json::Value",
     "Pt",
 ];
 const STRUCT_NAMES: &[&str] = &["Pt", "Seg", "Big_One"];
 const PATHS: &[&str] = &["a.b", "foo.bar.x1", "_t.a", "p.p.p.p"];
+const FLOATS: &[&str] = &["0.5", "3.25", "100.0", "0.001"];
+const CHARS: &[&str] = &["a", "'", "\"", "\\", "\n", "ư"];
 const TEXTS: &[&str] = &[
     "",
     "hi",
     "tab\there",
     "line\nbreak",
     "quote \" and slash \\",
+    "it's",
     "nul\0byte",
     "bell\x07 del\x7f",
     "ünïcode // not a comment",
@@ -60,8 +72,12 @@ fn node(kind: Kind, val: impl Into<String>, kids: Vec<Node>) -> Node {
     Node::new(kind, val, kids)
 }
 
+fn pick(r: &mut Rng, from: &[&'static str]) -> &'static str {
+    from[r.below(from.len())]
+}
+
 fn name(r: &mut Rng) -> &'static str {
-    NAMES[r.below(NAMES.len())]
+    pick(r, NAMES)
 }
 
 fn comments(r: &mut Rng) -> Vec<String> {
@@ -69,7 +85,7 @@ fn comments(r: &mut Rng) -> Vec<String> {
         return Vec::new();
     }
     (0..=r.below(2))
-        .map(|_| COMMENTS[r.below(COMMENTS.len())].to_string())
+        .map(|_| pick(r, COMMENTS).to_string())
         .collect()
 }
 
@@ -78,62 +94,133 @@ fn array_expr(r: &mut Rng, depth: u32) -> Node {
         let count = node(Kind::Int, (1 + r.below(4096)).to_string(), vec![]);
         node(Kind::ArrayRepeat, "", vec![expr(r, depth), count])
     } else {
-        let elems = (0..=r.below(3)).map(|_| expr(r, depth)).collect();
+        let elems = (0..r.below(4)).map(|_| expr(r, depth)).collect();
         node(Kind::ArrayLit, "", elems)
     }
 }
 
 fn struct_expr(r: &mut Rng, depth: u32) -> Node {
-    let fields = (0..=r.below(3))
+    let fields = (0..r.below(4))
         .map(|_| {
             let value = expr(r, depth);
             node(Kind::FieldInit, name(r), vec![value])
         })
         .collect();
-    node(
-        Kind::StructLit,
-        STRUCT_NAMES[r.below(STRUCT_NAMES.len())],
-        fields,
-    )
+    node(Kind::StructLit, pick(r, STRUCT_NAMES), fields)
+}
+
+/// A number, a character, a text or a truth value.
+fn literal(r: &mut Rng) -> Node {
+    match r.below(5) {
+        0 => node(Kind::Int, r.below(1000).to_string(), vec![]),
+        1 => node(Kind::Float, pick(r, FLOATS), vec![]),
+        2 => node(Kind::Char, pick(r, CHARS), vec![]),
+        3 => node(Kind::Str, pick(r, TEXTS), vec![]),
+        _ => node(Kind::Bool, pick(r, &["true", "false"]), vec![]),
+    }
 }
 
 fn expr(r: &mut Rng, depth: u32) -> Node {
-    let pick = if depth == 0 { r.below(3) } else { r.below(12) };
-    match pick {
-        0 => node(Kind::Int, r.below(1000).to_string(), vec![]),
-        1 => node(
-            Kind::Bool,
-            if r.chance(50) { "true" } else { "false" },
-            vec![],
-        ),
-        2 => node(Kind::Var, name(r), vec![]),
-        3 => {
-            let op = if r.chance(50) { "-" } else { "!" };
-            node(Kind::Unary, op, vec![expr(r, depth - 1)])
-        }
-        4 => {
-            let op = BIN_OPS[r.below(BIN_OPS.len())];
-            node(
-                Kind::Binary,
-                op,
-                vec![expr(r, depth - 1), expr(r, depth - 1)],
-            )
+    if depth == 0 {
+        return match r.below(3) {
+            0 => literal(r),
+            1 => node(Kind::Var, name(r), vec![]),
+            _ => node(Kind::Var, pick(r, PATHS), vec![]),
+        };
+    }
+    let depth = depth - 1;
+    match r.below(16) {
+        0 | 1 => expr(r, 0),
+        2 => node(Kind::Unary, pick(r, &["-", "!"]), vec![expr(r, depth)]),
+        3 | 4 => {
+            let op = pick(r, BIN_OPS);
+            node(Kind::Binary, op, vec![expr(r, depth), expr(r, depth)])
         }
         5 => {
-            let argc = r.below(4);
-            let args = (0..argc).map(|_| expr(r, depth - 1)).collect();
-            node(Kind::Call, name(r), args)
+            let args = (0..r.below(4)).map(|_| expr(r, depth)).collect();
+            node(Kind::Call, pick(r, CALLED), args)
         }
-        6 => node(Kind::Str, TEXTS[r.below(TEXTS.len())], vec![]),
-        7 => node(Kind::Index, name(r), vec![expr(r, depth - 1)]),
-        8 => array_expr(r, depth - 1),
-        9 => node(Kind::Var, PATHS[r.below(PATHS.len())], vec![]),
-        10 => struct_expr(r, depth - 1),
+        6 => {
+            let args = (0..=r.below(3)).map(|_| expr(r, depth)).collect();
+            node(Kind::Call, format!(".{}", name(r)), args)
+        }
+        7 => node(Kind::Index, "", vec![expr(r, depth), expr(r, depth)]),
+        8 => array_expr(r, depth),
+        9 => {
+            // After a variable a field is part of its path.
+            let base = match r.below(3) {
+                0 => node(Kind::Call, "f", vec![expr(r, depth)]),
+                1 => node(Kind::Index, "", vec![expr(r, depth), expr(r, depth)]),
+                _ => node(Kind::Try, "", vec![expr(r, depth)]),
+            };
+            node(Kind::Field, pick(r, &["x", "x.y", "a.b.c"]), vec![base])
+        }
+        10 => struct_expr(r, depth),
+        11 => node(Kind::Try, "", vec![expr(r, depth)]),
+        12 => if_value(r, depth),
+        13 => {
+            let mut kids = vec![expr(r, depth)];
+            kids.extend((0..=r.below(2)).map(|_| arm(r, depth, true)));
+            node(Kind::Match, "", kids)
+        }
+        _ => node(Kind::Ref, pick(r, &["&", "&mut"]), vec![expr(r, depth)]),
+    }
+}
+
+/// A block whose last expression is its value.
+fn value_block(r: &mut Rng, depth: u32) -> Node {
+    let mut stmts: Vec<Node> = Vec::new();
+    if r.chance(30) {
+        stmts.push(stmt(r, 0));
+    }
+    stmts.push(expr(r, depth).with_comments(comments(r)));
+    node(Kind::Block, "", stmts).with_end_comments(comments(r))
+}
+
+fn if_value(r: &mut Rng, depth: u32) -> Node {
+    let last = if r.chance(30) && depth > 0 {
+        if_value(r, depth - 1)
+    } else {
+        value_block(r, depth)
+    };
+    node(
+        Kind::If,
+        "",
+        vec![expr(r, depth), value_block(r, depth), last],
+    )
+}
+
+fn pattern(r: &mut Rng) -> Node {
+    let int = |r: &mut Rng| {
+        let n = node(Kind::Int, r.below(1000).to_string(), vec![]);
+        if r.chance(30) {
+            node(Kind::Unary, "-", vec![n])
+        } else {
+            n
+        }
+    };
+    match r.below(5) {
+        0 => int(r),
+        1 => node(Kind::RangePattern, "", vec![int(r), int(r)]),
+        2 => node(Kind::Str, pick(r, TEXTS), vec![]),
+        3 => node(Kind::Pattern, "_", vec![]),
         _ => {
-            let kw = if r.chance(50) { "&" } else { "&mut" };
-            node(Kind::Ref, kw, vec![node(Kind::Var, name(r), vec![])])
+            let binds = (0..r.below(3))
+                .map(|_| node(Kind::Bind, pick(r, &["a", "b", "_"]), vec![]))
+                .collect();
+            node(Kind::Pattern, pick(r, &["some", "Shape::Circle"]), binds)
         }
     }
+}
+
+fn arm(r: &mut Rng, depth: u32, is_value: bool) -> Node {
+    let mut kids: Vec<Node> = (0..=r.below(2)).map(|_| pattern(r)).collect();
+    kids.push(if is_value {
+        value_block(r, depth)
+    } else {
+        block(r, depth)
+    });
+    node(Kind::Arm, "", kids).with_comments(comments(r))
 }
 
 fn block(r: &mut Rng, depth: u32) -> Node {
@@ -153,15 +240,22 @@ fn bare_if(r: &mut Rng, depth: u32) -> Node {
     node(Kind::If, "", kids)
 }
 
+/// Something with an index or a call in it that a value can be stored in.
+fn place(r: &mut Rng) -> Node {
+    let base = node(Kind::Var, pick(r, PATHS), vec![]);
+    let element = node(Kind::Index, "", vec![base, expr(r, 1)]);
+    match r.below(3) {
+        0 => element,
+        1 => node(Kind::Index, "", vec![element, expr(r, 1)]),
+        _ => node(Kind::Field, "x.y", vec![element]),
+    }
+}
+
 fn stmt(r: &mut Rng, depth: u32) -> Node {
-    let pick = if depth == 0 { r.below(5) } else { r.below(7) };
-    let n = match pick {
+    let choice = if depth == 0 { r.below(6) } else { r.below(11) };
+    let n = match choice {
         0 => {
-            let ty = if r.chance(25) {
-                "_"
-            } else {
-                TYPES[r.below(TYPES.len())]
-            };
+            let ty = if r.chance(25) { "_" } else { pick(r, TYPES) };
             let kind = if r.chance(50) {
                 Kind::Let
             } else {
@@ -175,7 +269,7 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
         }
         1 => {
             let target = if r.chance(30) {
-                PATHS[r.below(PATHS.len())]
+                pick(r, PATHS)
             } else {
                 name(r)
             };
@@ -189,77 +283,125 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
             };
             node(Kind::Return, "", kids)
         }
-        3 => node(Kind::ExprStmt, "", vec![expr(r, 2)]),
-        4 => node(Kind::AssignIndex, name(r), vec![expr(r, 2), expr(r, 2)]),
-        5 => bare_if(r, depth - 1),
-        _ => node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]),
+        3 => {
+            // An `if` or a `match` there is a statement of its own.
+            let value = match expr(r, 2) {
+                v if matches!(v.kind, Kind::If | Kind::Match) => node(Kind::Try, "", vec![v]),
+                v => v,
+            };
+            node(Kind::ExprStmt, "", vec![value])
+        }
+        4 => {
+            let op = pick(r, &["", "+", "-", "*", "/", "%"]);
+            node(Kind::AssignIndex, op, vec![place(r), expr(r, 2)])
+        }
+        5 if r.chance(50) => node(Kind::Break, "", vec![]),
+        5 => node(Kind::Continue, "", vec![]),
+        6 => bare_if(r, depth - 1),
+        7 => node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]),
+        8 => {
+            let kids = vec![expr(r, 2), expr(r, 2), block(r, depth - 1)];
+            node(Kind::ForRange, name(r), kids)
+        }
+        9 => {
+            let vars = pick(r, &["x", "k, v"]);
+            node(Kind::ForEach, vars, vec![expr(r, 2), block(r, depth - 1)])
+        }
+        _ => {
+            let mut kids = vec![expr(r, 2)];
+            kids.extend((0..r.below(4)).map(|_| arm(r, depth - 1, false)));
+            node(Kind::Match, "", kids)
+        }
     };
     n.with_comments(comments(r))
 }
 
+fn typed(r: &mut Rng, kind: Kind, name: String) -> Node {
+    let ty = pick(r, TYPES);
+    node(kind, name, vec![node(Kind::Type, ty, vec![])])
+}
+
+/// The type parameters of an item, if it gets some, as its last child.
+fn generics(r: &mut Rng, kids: &mut Vec<Node>) {
+    if r.chance(25) {
+        let params = ["T", "U"][..=r.below(2)]
+            .iter()
+            .map(|t| node(Kind::TypeParam, *t, vec![]))
+            .collect();
+        kids.push(node(Kind::Generics, "", params));
+    }
+}
+
 fn function(r: &mut Rng) -> Node {
     let params = (0..r.below(4))
-        .map(|i| {
-            let ty = TYPES[r.below(TYPES.len())];
-            node(
-                Kind::Param,
-                format!("p{i}"),
-                vec![node(Kind::Type, ty, vec![])],
-            )
-        })
+        .map(|i| typed(r, Kind::Param, format!("p{i}")))
         .collect();
-    let ret = ["unit", "i64", "bool", "text"][r.below(4)];
+    let ret = pick(r, &["unit", "i64", "bool", "vec<string>"]);
     let effects = (0..r.below(3))
-        .map(|_| node(Kind::Effect, ["io", "net"][r.below(2)], vec![]))
+        .map(|_| node(Kind::Effect, pick(r, &["io", "net"]), vec![]))
         .collect();
-    let body = block(r, 2);
-    node(
-        Kind::Fn,
-        FN_NAMES[r.below(FN_NAMES.len())],
-        vec![
-            node(Kind::Params, "", params),
-            node(Kind::Type, ret, vec![]),
-            node(Kind::Effects, "", effects),
-            body,
-        ],
-    )
-    .with_comments(comments(r))
+    let mut kids = vec![
+        node(Kind::Params, "", params),
+        node(Kind::Type, ret, vec![]),
+        node(Kind::Effects, "", effects),
+        block(r, 2),
+    ];
+    generics(r, &mut kids);
+    node(Kind::Fn, pick(r, FN_NAMES), kids).with_comments(comments(r))
 }
 
 fn struct_decl(r: &mut Rng) -> Node {
-    let fields = (0..r.below(4))
+    let mut kids: Vec<Node> = (0..r.below(4))
+        .map(|i| typed(r, Kind::Param, format!("f{i}")).with_comments(comments(r)))
+        .collect();
+    generics(r, &mut kids);
+    node(Kind::Struct, pick(r, STRUCT_NAMES), kids)
+        .with_comments(comments(r))
+        .with_end_comments(comments(r))
+}
+
+fn enum_decl(r: &mut Rng) -> Node {
+    let mut kids: Vec<Node> = (0..r.below(4))
         .map(|i| {
-            let ty = TYPES[r.below(TYPES.len())];
-            node(
-                Kind::Param,
-                format!("f{i}"),
-                vec![node(Kind::Type, ty, vec![])],
-            )
-            .with_comments(comments(r))
+            let types = (0..r.below(3))
+                .map(|_| node(Kind::Type, pick(r, TYPES), vec![]))
+                .collect();
+            node(Kind::Variant, format!("V{i}"), types).with_comments(comments(r))
         })
         .collect();
-    node(
-        Kind::Struct,
-        STRUCT_NAMES[r.below(STRUCT_NAMES.len())],
-        fields,
-    )
-    .with_comments(comments(r))
-    .with_end_comments(comments(r))
+    generics(r, &mut kids);
+    node(Kind::Enum, "Shape", kids)
+        .with_comments(comments(r))
+        .with_end_comments(comments(r))
+}
+
+fn item(r: &mut Rng) -> Node {
+    match r.below(10) {
+        0 | 1 => struct_decl(r),
+        2 => enum_decl(r),
+        3 => {
+            let kids = vec![node(Kind::Type, pick(r, TYPES), vec![]), expr(r, 2)];
+            node(Kind::Const, "LIMIT", kids).with_comments(comments(r))
+        }
+        _ => function(r),
+    }
+}
+
+/// The first place where two trees differ.
+fn difference(a: &Node, b: &Node) -> String {
+    let is_same = a.kind == b.kind && a.val == b.val && a.kids.len() == b.kids.len();
+    let deeper = a.kids.iter().zip(&b.kids).find(|(x, y)| !x.same_tree(y));
+    match deeper {
+        Some((x, y)) if is_same => difference(x, y),
+        _ => format!("made: {a:?}\nread: {b:?}"),
+    }
 }
 
 #[test]
 fn parse_of_print_is_the_same_tree_and_printing_is_idempotent() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     for case in 0..2000 {
-        let items: Vec<Node> = (0..=r.below(3))
-            .map(|_| {
-                if r.chance(30) {
-                    struct_decl(&mut r)
-                } else {
-                    function(&mut r)
-                }
-            })
-            .collect();
+        let items: Vec<Node> = (0..=r.below(3)).map(|_| item(&mut r)).collect();
         let end_comments = comments(&mut r);
         let text = print_file(&items, &end_comments);
         let parsed = match parse_file(&text, 0) {
@@ -277,7 +419,8 @@ fn parse_of_print_is_the_same_tree_and_printing_is_idempotent() {
         for (a, b) in items.iter().zip(&parsed.items) {
             assert!(
                 a.same_tree(b),
-                "case {case}: tree changed after print+parse\n{text}"
+                "case {case}: tree changed after print+parse\n{text}\n{}",
+                difference(a, b)
             );
         }
         assert_eq!(
@@ -338,18 +481,14 @@ fn bad_string_literals_and_array_syntax_are_rejected_with_a_code() {
     assert_eq!(code("let a = \"bad \\x9z\";"), "E0007");
     assert_eq!(code("let a = \"high \\xff\";"), "E0007");
     assert_eq!(code("let a = \"raw\ttab\";"), "E0007");
-    assert_eq!(code("let a = [0; 0];"), "E0008");
-    assert_eq!(code("let a = [0; 4097];"), "E0008");
     assert_eq!(code("let a: [i64; 0] = [1];"), "E0008");
-    assert_eq!(code("let a: [text; 2] = [1];"), "E0005");
+    assert_eq!(code("let a: [i64] = [1];"), "E0005");
+    assert_eq!(code("let a: vec = [1];"), "E0005");
+    assert_eq!(code("let a = 'ab';"), "E0007");
     assert_eq!(code("let a.b = 1;"), "E0009");
-    assert_eq!(code("a.b[0] = 1;"), "E0009");
-    assert_eq!(code("a.b(1);"), "E0009");
+    assert_eq!(code("a[0](1);"), "E0009");
     assert_eq!(code("let a = p.x { x: 1 };"), "E0009");
-    assert_eq!(code("let a = [];"), "E0002");
-    assert_eq!(code("let a = [1; n];"), "E0002");
-    let too_long = vec!["0"; 4097].join(", ");
-    assert_eq!(code(&format!("let a = [{too_long}];")), "E0008");
+    assert_eq!(code("let a = [1 2];"), "E0002");
     let too_long_text = "x".repeat(graft::lexer::MAX_TEXT_BYTES + 1);
     assert_eq!(code(&format!("let a = \"{too_long_text}\";")), "E0007");
 }

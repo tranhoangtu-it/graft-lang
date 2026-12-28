@@ -1,0 +1,588 @@
+//! Calls: which function a name means for its arguments, what the parameters
+//! take, and that no borrow made for a call can be disturbed by its other
+//! arguments.
+
+use crate::ast::{Kind, Node};
+use crate::defs::{is_builtin, last_part, FnSig, Signatures, RESERVED_PREFIX};
+use crate::types::Ty;
+
+use super::context::{overlap, Access, Cx};
+use super::places::{Looked, Movable};
+use super::{foreign, Checker};
+
+/// What a name such as `Shape::Circle` was found to be.
+#[derive(Clone, Copy)]
+pub(super) struct Variant {
+    pub(super) owner: &'static str,
+    /// `None` when the enum has no variant of that name.
+    pub(super) at: Option<usize>,
+}
+
+/// A borrow of part of a variable that was made for the current call.
+struct Lent {
+    arg: usize,
+    var: usize,
+    path: String,
+    mutable: bool,
+}
+
+/// What the parameters of the function being called are.
+struct Callee<'s> {
+    full: String,
+    sig: &'s FnSig,
+}
+
+/// The library keeps functions for one kind of value in a module named after it.
+fn receiver_module(ty: Ty) -> Option<&'static str> {
+    Some(match ty {
+        Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
+        Ty::String => "string",
+        Ty::I64 => "i64",
+        Ty::F64 => "f64",
+        Ty::Named(name @ ("map" | "option" | "result"), _) => name,
+        _ => return None,
+    })
+}
+
+/// Whether a value of type `got` could be handed to a parameter of type `param`,
+/// going by the outermost part only.
+fn could_take(param: Ty, got: Ty) -> bool {
+    match (param.target(), got) {
+        (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
+        (Ty::Slice(..), g) => g.element().is_some(),
+        (Ty::F64, Ty::I64) => true,
+        (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
+        (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
+        (a, b) => a == b,
+    }
+}
+
+impl<'s> Checker<'s> {
+    pub(super) fn call<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let method = n.val.starts_with('.');
+        let name = n.val.trim_start_matches('.');
+        if !method {
+            if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
+                cx.log.push(Access { var, write: false });
+                self.count(n, name, params.len(), cx)?;
+                self.arguments(n, params, None, cx);
+                return Some(*ret);
+            }
+        }
+        if is_builtin(name) {
+            if let Some(result) = self.special(n, name, want, cx) {
+                return result;
+            }
+        }
+        if !method {
+            if let Some(found) = self.find_variant(name, cx.module) {
+                return self.make_variant(n, found, want, cx);
+            }
+        }
+        // The first argument decides between functions of the same name.
+        let first = if n.kids.is_empty() || !self.is_overloaded(name) {
+            None
+        } else {
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
+            Some(looked?)
+        };
+        let Some(callee) = self.resolve_callee(n, name, first.as_ref(), cx) else {
+            self.unknown_function(n, name, method, first.as_ref(), cx);
+            return None;
+        };
+        self.call_function(n, name, callee, first, want, cx)
+    }
+
+    /// Looks at the value of an argument, under its `&` if there is one.
+    pub(super) fn peel<'a>(
+        &mut self,
+        a: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        if a.kind != Kind::Ref {
+            return self.look(a, want, cx);
+        }
+        let looked = self.child(a, 0, cx, |c, x, cx| c.look(x, want, cx))?;
+        cx.note(a, looked.ty);
+        Some(looked)
+    }
+
+    /// Whether the library has a function of this name for some kind of value.
+    fn is_overloaded(&self, name: &str) -> bool {
+        self.sigs.receivers(name).is_some()
+    }
+
+    fn resolve_callee(
+        &self,
+        n: &Node,
+        name: &str,
+        first: Option<&Looked>,
+        cx: &Cx<'_>,
+    ) -> Option<Callee<'s>> {
+        let sigs: &'s Signatures = self.sigs;
+        if name.starts_with(RESERVED_PREFIX) && !sigs.runtime {
+            return None;
+        }
+        let got = first.map(|l| cx.resolve(l.ty));
+        let special = got
+            .and_then(receiver_module)
+            .map(|m| format!("{}::{m}::{name}", crate::defs::LIBRARY));
+        let [inside, plain, library] = Signatures::candidates(name, cx.module);
+        let known: Vec<Callee<'s>> = [inside, plain, special, library]
+            .into_iter()
+            .flatten()
+            .filter_map(|full| sigs.function(&full).map(|sig| Callee { full, sig }))
+            .collect();
+        let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
+            (Some(p), Some(g)) => c.sig.params.len() == n.kids.len() && could_take(*p, g),
+            _ => true,
+        };
+        let best = known.iter().position(fits).unwrap_or(0);
+        known.into_iter().nth(best)
+    }
+
+    fn unknown_function<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        method: bool,
+        first: Option<&Looked>,
+        cx: &mut Cx<'a>,
+    ) {
+        // The arguments may hold mistakes of their own.
+        let from = usize::from(first.is_some());
+        for i in from..n.kids.len() {
+            self.child(n, i, cx, |c, a, cx| c.peel(a, None, cx));
+        }
+        if let Some(l) = first {
+            let ty = cx.resolve(l.ty);
+            let kinds = self.sigs.receivers(name).unwrap_or(&[]).join("`, `");
+            let msg = format!(
+                "there is no `{name}` for `{}`, only for `{kinds}`",
+                ty.name()
+            );
+            self.error(cx, "E0102", n, msg, None);
+            return;
+        }
+        let written = |new: &str| {
+            if method {
+                format!(".{new}")
+            } else {
+                new.to_string()
+            }
+        };
+        if let Some((new, why)) = foreign::call(n, name) {
+            let fix = self.swap(cx, n, &new, why.to_string());
+            let msg = format!("unknown function `{name}`; {why}");
+            self.error(cx, "E0102", n, msg, Some(fix));
+            return;
+        }
+        let vars: Vec<&str> = cx.names().filter(|v| cx.callable(v).is_some()).collect();
+        let known = self.sigs.function_names(cx.module);
+        let names = known.into_iter().chain(vars);
+        let fix = self.did_you_mean(cx, n, name, names, written);
+        let owner = name.split_once("::").map(|(owner, _)| owner);
+        let hint = match owner {
+            Some(t) if self.sigs.find_type(t, cx.module).is_some() => {
+                "; a type has no functions of its own, functions stand by themselves"
+            }
+            _ if method => "; `a.f(b)` calls the function `f(a, b)`",
+            _ => "",
+        };
+        let msg = format!("unknown function `{name}`{hint}");
+        self.error(cx, "E0102", n, msg, fix);
+    }
+
+    /// Reports a wrong number of arguments.
+    fn count<'a>(&mut self, n: &'a Node, name: &str, takes: usize, cx: &mut Cx<'a>) -> Option<()> {
+        if n.kids.len() == takes {
+            return Some(());
+        }
+        let msg = format!("`{name}` takes {takes} argument(s), found {}", n.kids.len());
+        self.error(cx, "E0202", n, msg, None);
+        None
+    }
+
+    fn call_function<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        callee: Callee<'s>,
+        first: Option<Looked>,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let sig = callee.sig;
+        self.count(n, name, sig.params.len(), cx)?;
+        for effect in &sig.effects {
+            self.need_effect(cx, n, name, effect);
+        }
+        if sig.generics.is_empty() {
+            cx.note_target(n, &callee.full, &[]);
+            self.arguments(n, &sig.params, first, cx);
+            return Some(sig.ret);
+        }
+        let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+        let params: Vec<Ty> = sig
+            .params
+            .iter()
+            .map(|p| p.subst(&sig.generics, &args))
+            .collect();
+        let ret = sig.ret.subst(&sig.generics, &args);
+        self.adopt(ret, want, cx);
+        cx.note_target(n, &callee.full, &args);
+        self.arguments(n, &params, first, cx);
+        for a in &args {
+            if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
+                let msg = format!(
+                    "`{name}` works on any type of value, but not on the borrowed list `{}`; `clone` makes a `vec` of it",
+                    ty.name()
+                );
+                self.error(cx, "E0401", n, msg, None);
+            }
+        }
+        Some(ret)
+    }
+
+    /// Checks the arguments of a call against the parameter types. `first` is what
+    /// looking at the first one found, if that was done already.
+    fn arguments<'a>(
+        &mut self,
+        n: &'a Node,
+        params: &[Ty],
+        first: Option<Looked>,
+        cx: &mut Cx<'a>,
+    ) {
+        let start = cx.log.len();
+        let mut lent: Vec<Lent> = Vec::new();
+        // Where the part of the log about each argument starts.
+        let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
+        let mut first = first;
+        for (i, param) in params.iter().enumerate() {
+            marks.push(if i == 0 { start } else { cx.log.len() });
+            let known = if i == 0 { first.take() } else { None };
+            let receiver = i == 0 && n.val.starts_with('.');
+            let found = self.child(n, i, cx, |c, a, cx| {
+                c.argument(a, *param, receiver, known, cx)
+            });
+            if let Some((var, path, mutable)) = found {
+                lent.push(Lent {
+                    arg: i,
+                    var,
+                    path,
+                    mutable,
+                });
+            }
+        }
+        marks.push(cx.log.len());
+        self.lent_apart(n, &lent, &marks, cx);
+        for l in lent.iter().filter(|l| l.mutable) {
+            cx.log.push(Access {
+                var: l.var,
+                write: true,
+            });
+        }
+    }
+
+    /// The borrows made for one call must not disturb each other.
+    fn lent_apart(&mut self, n: &Node, lent: &[Lent], marks: &[usize], cx: &mut Cx<'_>) {
+        for (k, l) in lent.iter().enumerate() {
+            let name = cx.vars[l.var].name;
+            let twice = lent[k + 1..]
+                .iter()
+                .find(|o| o.var == l.var && (o.mutable || l.mutable) && overlap(&o.path, &l.path));
+            if let Some(o) = twice {
+                let msg = format!(
+                    "`{name}` is borrowed twice for one call, and one of the borrows can change it"
+                );
+                cx.path.push((Kind::Call, o.arg));
+                self.error(cx, "E0404", &n.kids[o.arg], msg, None);
+                cx.path.pop();
+                return;
+            }
+            let changed = marks.windows(2).enumerate().any(|(i, w)| {
+                i != l.arg && cx.log[w[0]..w[1]].iter().any(|a| a.write && a.var == l.var)
+            });
+            if changed {
+                let msg = format!(
+                    "`{name}` is borrowed for this call while another argument changes or takes it; work that argument out first"
+                );
+                self.error(cx, "E0404", n, msg, None);
+                return;
+            }
+        }
+    }
+
+    /// One argument for a parameter of type `param`. Returns what it borrows, if it
+    /// borrows from a variable.
+    fn argument<'a>(
+        &mut self,
+        a: &'a Node,
+        param: Ty,
+        receiver: bool,
+        known: Option<Looked>,
+        cx: &mut Cx<'a>,
+    ) -> Option<(usize, String, bool)> {
+        let param = cx.resolve(param);
+        let (target, mutable) = match param {
+            Ty::Ref(t, m) => (*t, m),
+            Ty::Slice(_, m) => (param, m),
+            _ => {
+                self.handed_over(a, param, known, cx);
+                return None;
+            }
+        };
+        let looked = match known {
+            Some(l) => l,
+            None => {
+                let hint = match target {
+                    Ty::Slice(e, _) => Some(Ty::Vec(e)),
+                    t => Some(t),
+                };
+                self.peel(a, hint, cx)?
+            }
+        };
+        let got = cx.resolve(looked.ty);
+        let fits = match target {
+            Ty::Slice(e, _) => got.element().is_some_and(|g| cx.unify(*e, g)),
+            _ => cx.unify(target, got),
+        };
+        if !fits {
+            self.wrong_argument(a, param, got, &looked, cx);
+            return None;
+        }
+        cx.note(a, if a.kind == Kind::Ref { param } else { got });
+        let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
+        // A parameter that is a `&mut` already is handed on by its name.
+        let passed_on = looked.is_lent_whole(&cx.vars);
+        let wrong_kind = match (a.kind == Kind::Ref, a.val == "&mut") {
+            (true, is_mut) => is_mut != mutable,
+            _ => mutable && !receiver && !passed_on,
+        };
+        if wrong_kind {
+            let marker = if mutable { "&mut" } else { "&" };
+            let better = Node::new(Kind::Ref, marker, vec![inner.clone()]);
+            let why = if mutable {
+                "the function changes this argument"
+            } else {
+                "the function only looks at this argument"
+            };
+            let fix = self.swap(cx, a, &better, format!("pass it with `{marker}`"));
+            self.error(
+                cx,
+                "E0405",
+                a,
+                format!("{why}; pass it with `{marker}`"),
+                Some(fix),
+            );
+            return None;
+        }
+        let spot = looked.spot.as_ref();
+        if mutable {
+            if !self.writable(a, spot, cx) {
+                return None;
+            }
+            if let Some(var) = looked.var() {
+                self.may_write(var, "changed", a, cx);
+            }
+        }
+        let spot = spot?;
+        Some((spot.var?, spot.path.clone(), mutable))
+    }
+
+    /// An argument that is handed over as a value.
+    fn handed_over<'a>(&mut self, a: &'a Node, param: Ty, known: Option<Looked>, cx: &mut Cx<'a>) {
+        let looked = match known {
+            Some(l) => Some(l),
+            None => self.peel(a, Some(param), cx),
+        };
+        let Some(looked) = looked else {
+            return;
+        };
+        let mut got = cx.resolve(looked.ty);
+        // Known before the parameter was: a literal still takes its type.
+        if param == Ty::F64 && got == Ty::I64 && super::exprs::is_int_literal(a) {
+            if let Some(l) = self.look(a, Some(Ty::F64), cx) {
+                got = l.ty;
+            }
+        }
+        if !cx.unify(param, got) {
+            self.wrong_argument(a, param, got, &looked, cx);
+            return;
+        }
+        if a.kind == Kind::Ref {
+            let inner = &a.kids[0];
+            let owned = looked.spot.is_some() && self.sigs.is_owned(cx.resolve(got));
+            let (better, how) = if owned {
+                let call = Node::new(Kind::Call, "clone", vec![a.clone()]);
+                (
+                    call,
+                    "hand over a copy, or the value itself without the `&`",
+                )
+            } else {
+                (inner.clone(), "leave out the `&`")
+            };
+            let fix = self.swap(cx, a, &better, how.to_string());
+            let msg = format!("the function takes the value itself, not a borrow of it; {how}");
+            self.error(cx, "E0405", a, msg, Some(fix));
+            return;
+        }
+        self.consume(a, &looked, cx);
+    }
+
+    fn wrong_argument(&mut self, a: &Node, param: Ty, got: Ty, looked: &Looked, cx: &mut Cx<'_>) {
+        let param = cx.resolve(param);
+        // An array where only a `vec` will do: say so where it is declared.
+        if let (Ty::Vec(e) | Ty::Ref(&Ty::Vec(e), _), Ty::Arr(g, _)) = (param, got) {
+            if cx.unify(*e, *g) {
+                let vec = Ty::Vec(g);
+                let decl = looked.var().and_then(|v| cx.vars[v].decl);
+                let fix = self.declare_as(cx, decl, vec);
+                let msg = format!("an array has a fixed length; this takes a `{}`", vec.name());
+                self.error(cx, "E0201", a, msg, fix);
+                return;
+            }
+        }
+        // A borrowed parameter is not converted by a call around it.
+        if let Ty::Ref(..) | Ty::Slice(..) = param {
+            let msg = format!(
+                "argument: expected `{}`, found `{}`",
+                param.name(),
+                got.name()
+            );
+            self.error(cx, "E0201", a, msg, None);
+            return;
+        }
+        self.mismatch(cx, a, param, got, "argument");
+    }
+
+    // ---- variants and functions as values ---------------------------------
+
+    /// The variant a name stands for: `Shape::Circle`, or one of `some`, `none`,
+    /// `ok` and `err`. `None` when it is no name of a variant.
+    pub(super) fn find_variant(&self, name: &str, module: &str) -> Option<Variant> {
+        let (owner, variant) = match name {
+            "some" | "none" => ("option", name),
+            "ok" | "err" => ("result", name),
+            _ => {
+                let (owner, variant) = name.rsplit_once("::")?;
+                (self.sigs.find_type(owner, module)?, variant)
+            }
+        };
+        let def = self.sigs.type_def(owner).filter(|d| d.is_enum)?;
+        Some(Variant {
+            owner,
+            at: def.position(variant),
+        })
+    }
+
+    pub(super) fn unknown_variant(&mut self, n: &Node, owner: &str, cx: &Cx<'_>) {
+        let names: Vec<&str> = self
+            .sigs
+            .type_def(owner)
+            .map(|d| d.names().collect())
+            .unwrap_or_default();
+        let variant = last_part(&n.val);
+        let head = &n.val[..n.val.len() - variant.len()];
+        let list = names.join(", ");
+        let fix = self.did_you_mean(cx, n, variant, names.into_iter(), |best| {
+            format!("{head}{best}")
+        });
+        let msg = format!("enum `{owner}` has no variant `{variant}`; it has {list}");
+        self.error(cx, "E0104", n, msg, fix);
+    }
+
+    /// A value of an enum: the variant and what it holds.
+    pub(super) fn make_variant<'a>(
+        &mut self,
+        n: &'a Node,
+        found: Variant,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let sigs = self.sigs;
+        let def = sigs.type_def(found.owner)?;
+        let Some(at) = found.at else {
+            self.unknown_variant(n, found.owner, cx);
+            return None;
+        };
+        let member = &def.members[at];
+        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        let ty = Ty::with_args(found.owner, &args);
+        self.adopt(ty, want, cx);
+        cx.note_target(n, &format!("{}::{}", found.owner, member.name), &args);
+        let slots: Vec<Ty> = member
+            .slots
+            .iter()
+            .map(|s| s.ty.subst(&def.generics, &args))
+            .collect();
+        // `ok()` holds nothing, which is what `unit` is.
+        if n.kids.is_empty()
+            && !slots.is_empty()
+            && n.kind == Kind::Call
+            && slots.iter().all(|s| cx.unify(*s, Ty::Unit))
+        {
+            return Some(ty);
+        }
+        if n.kids.len() != slots.len() {
+            let msg = format!(
+                "`{}` holds {} value(s), found {}",
+                n.val,
+                slots.len(),
+                n.kids.len()
+            );
+            self.error(cx, "E0202", n, msg, None);
+            return None;
+        }
+        for (i, slot) in slots.iter().enumerate() {
+            self.child(n, i, cx, |c, a, cx| c.handed_over(a, *slot, None, cx));
+        }
+        Some(ty)
+    }
+
+    /// A function name used as a value. `None` when there is no such function.
+    pub(super) fn function_value<'a>(
+        &mut self,
+        n: &'a Node,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Ty>> {
+        let (full, sig) = self.sigs.find_function(&n.val, cx.module)?;
+        let refuse = if sig.wants_place {
+            Some("has to know where it is called")
+        } else if !sig.effects.is_empty() {
+            Some("has effects, which the type of a function value cannot say")
+        } else {
+            None
+        };
+        if let Some(why) = refuse {
+            let msg = format!("`{}` {why}, so it can only be called", n.val);
+            self.error(cx, "E0303", n, msg, None);
+            return Some(None);
+        }
+        let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+        let fill = |t: &Ty| t.subst(&sig.generics, &args);
+        let params: Vec<Ty> = sig.params.iter().map(fill).collect();
+        let ret = fill(&sig.ret);
+        cx.note_target(n, &full, &args);
+        Some(Some(Ty::Fn(Ty::leak_all(&params), ret.leak())))
+    }
+}
+
+impl Looked {
+    /// The whole of a parameter that is a `&mut` borrow.
+    fn is_lent_whole(&self, vars: &[super::context::Var<'_>]) -> bool {
+        self.spot.as_ref().is_some_and(|s| {
+            s.path.is_empty()
+                && s.movable == Movable::Borrowed
+                && s.var.is_some_and(|v| {
+                    matches!(vars[v].ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
+                })
+        })
+    }
+}

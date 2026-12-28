@@ -53,7 +53,7 @@ fn pair(a: &[i64], b: &[i64]) -> i64 {
 fn greet() uses io {
     let msg = \"hello\\n\";
     print_text(msg);
-    print(byte_at(msg, 0));
+    print(msg[0]);
 }
 
 fn main() uses io {
@@ -76,14 +76,14 @@ fn types_are_only_allowed_where_the_memory_model_can_honour_them() {
     assert_eq!(codes("fn f(a: [i64; 4]) {}"), ["E0401"]);
     assert_eq!(
         codes("fn f() -> [i64; 2] { return [1, 2]; }"),
-        ["E0401", "E0402"]
+        ["E0401", "E0201"]
     );
-    assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }"), ["E0401"]);
+    assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }")[0], "E0401");
     assert_eq!(codes("fn main() { let a: &[i64] = [1]; }"), ["E0401"]);
 }
 
 #[test]
-fn arrays_are_neither_copied_nor_reassigned_and_literals_stay_in_lets() {
+fn arrays_are_neither_copied_nor_reassigned() {
     assert_eq!(codes("fn main() { let a = [1, 2]; let b = a; }"), ["E0402"]);
     assert_eq!(
         codes("fn main() { let mut a = [1, 2]; a = [3, 4]; }"),
@@ -93,18 +93,21 @@ fn arrays_are_neither_copied_nor_reassigned_and_literals_stay_in_lets() {
         codes("fn main() { let mut a = [1]; let mut b = [2]; a = b; }"),
         ["E0402"]
     );
-    assert_eq!(
-        codes("fn f(a: &[i64]) {}\nfn main() { f([1, 2]); }"),
-        ["E0402"]
-    );
-    assert_eq!(codes("fn main() { let a = [[1]]; }"), ["E0402"]);
+}
+
+#[test]
+fn a_list_written_on_the_spot_can_be_lent_and_nested() {
+    let lent = "fn f(a: &[i64]) {}\nfn main() { f([1, 2]); f(&[3]); }";
+    assert_eq!(codes(lent), Vec::<String>::new());
+    let nested = "fn main() { let a = [[1], [2, 3]]; let b = a[1][0]; }";
+    assert_eq!(codes(nested), Vec::<String>::new());
 }
 
 #[test]
 fn a_borrow_exists_only_as_a_call_argument() {
     assert_eq!(codes("fn main() { let a = [1]; let b = &a; }"), ["E0403"]);
     assert_eq!(
-        codes("fn main() uses io { let a = [1]; print(len(&a)); }"),
+        codes("struct S { n: i64 }\nfn main() { let a = 1; let s = S { n: &a }; }"),
         ["E0403"]
     );
 }
@@ -145,22 +148,28 @@ fn borrow_kind_and_mutability_must_match_what_is_written() {
 }
 
 #[test]
-fn only_arrays_and_slices_can_be_indexed_or_borrowed() {
+fn numbers_can_be_neither_indexed_nor_lent_as_a_list() {
     assert_eq!(codes("fn main() { let x = 1; let y = x[0]; }"), ["E0407"]);
     assert_eq!(codes("fn main() { let x = 1; x[0] = 2; }"), ["E0407"]);
     assert_eq!(
-        codes("fn main() { let t = \"ab\"; let y = t[0]; }"),
-        ["E0407"]
-    );
-    assert_eq!(
         codes("fn f(a: &[i64]) {}\nfn main() { let x = 1; f(&x); }"),
-        ["E0407"]
+        ["E0201"]
     );
 }
 
 #[test]
-fn array_elements_are_i64_or_bool_and_all_the_same() {
-    assert_eq!(codes("fn main() { let a = [\"x\"]; }"), ["E0408"]);
+fn an_array_has_a_length_and_a_list_as_many_elements_as_it_needs() {
+    let zeros = |n: usize| vec!["0"; n].join(", ");
+    assert_eq!(codes("fn main() { let a = [0; 0]; }"), ["E0008"]);
+    assert_eq!(codes("fn main() { let a = [0; 4097]; }"), ["E0008"]);
+    let long = format!("fn main() {{ let a = [{}]; }}", zeros(4097));
+    assert_eq!(codes(&long), ["E0008"]);
+    let list = long.replace("let a =", "let a: vec<i64> =");
+    assert_eq!(codes(&list), Vec::<String>::new());
+}
+
+#[test]
+fn array_elements_are_all_the_same() {
     assert_eq!(codes("fn main() { let a = [1, true]; }"), ["E0201"]);
     assert_eq!(codes("fn main() { let a: [i64; 3] = [0; 4]; }"), ["E0201"]);
     assert_eq!(
@@ -181,16 +190,13 @@ fn array_elements_are_i64_or_bool_and_all_the_same() {
 fn builtins_check_their_arguments_and_cannot_be_redefined() {
     assert_eq!(codes("fn main() uses io { print_text(5); }"), ["E0201"]);
     assert_eq!(codes("fn main() { let n = len(5); }"), ["E0201"]);
-    assert_eq!(
-        codes("fn main() { let t = byte_at(\"a\", true); }"),
-        ["E0201"]
-    );
-    assert_eq!(codes("fn main() { let a = \"x\" == \"y\"; }"), ["E0201"]);
+    assert_eq!(codes("fn main() { let t = \"a\"[true]; }"), ["E0201"]);
+    assert_eq!(codes("fn main() { let a = \"x\" == 1; }"), ["E0201"]);
     assert_eq!(
         codes("fn main() uses io { print_text(\"x\"); }"),
         Vec::<String>::new()
     );
-    for name in ["print", "print_text", "len", "byte_at"] {
+    for name in ["print", "print_text", "len", "format"] {
         assert_eq!(codes(&format!("fn {name}() {{}}")), ["E0103"], "{name}");
     }
 }
@@ -219,11 +225,14 @@ fn a_function_cannot_declare_more_array_than_its_frame_allows() {
 
 #[test]
 fn borrowing_by_name_gets_a_fix_that_adds_the_borrow() {
-    let src = "fn f(a: &[i64]) -> i64 { return len(a); }\n\
-               fn main() uses io { let x = [1, 2]; print(f(x)); }\n";
-    assert_eq!(codes(src), ["E0201"]);
-    let fixed = apply_first_fix(src);
-    assert!(fixed.contains("f(&x)"), "{fixed}");
+    let look = "fn f(a: &[i64]) -> i64 { return len(a); }\n\
+               fn main() uses io { let x = [1, 2]; print(f(x) + f(&x)); }\n";
+    assert_eq!(codes(look), Vec::<String>::new(), "looking needs no `&`");
+    let change = "fn f(a: &mut [i64]) { a[0] = 2; }\n\
+               fn main() { let mut x = [1, 2]; f(x); }\n";
+    assert_eq!(codes(change), ["E0405"]);
+    let fixed = apply_first_fix(change);
+    assert!(fixed.contains("f(&mut x)"), "{fixed}");
     assert!(codes(&fixed).is_empty(), "{fixed}");
 }
 

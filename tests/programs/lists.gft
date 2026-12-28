@@ -1,0 +1,100 @@
+// Lists: every function of `vec`, on plain and on owned elements.
+struct Item { id: i64, name: string }
+
+fn by_id(a: &Item, b: &Item) -> bool { a.id < b.id }
+fn down(a: &i64, b: &i64) -> bool { a > b }
+
+fn run() uses io {
+    let mut v: vec<i64> = [];
+    for i in 0..10 { v.push(i * 7 % 10); }
+    print(v);
+    sort(&mut v);
+    print(v);
+    sort_by(&mut v, down);
+    print(v);
+    reverse(&mut v);
+    print("{} {}", pop(&mut v), v);
+    insert(&mut v, 0, 100);
+    insert(&mut v, 10, 200);
+    print(v);
+    print("{} {}", remove(&mut v, 1), v);
+    print("{} {}", swap_remove(&mut v, 0), v);
+    truncate(&mut v, 4);
+    print(v);
+    append(&mut v, [7, 8]);
+    print("{} {} {}", v, contains(v, 8), index_of(v, 9));
+    swap(&mut v, 0, 5);
+    print(slice(v, 1, 4));
+    print("{} {}", first(v), last(v));
+    clear(&mut v);
+    print("{} {}", v, is_empty(v));
+    print(pop(&mut v));
+
+    let mut items: vec<Item> = [];
+    for i in 0..30 { push(&mut items, Item { id: i * 17 % 30, name: format("item {}", i) }); }
+    sort_by(&mut items, by_id);
+    let mut good = true;
+    for i in 0..30 { good = good && items[i].id == i; }
+    print("{} {}", good, items[29].name);
+    let item = remove(&mut items, 3);
+    print(item);
+    truncate(&mut items, 2);
+    append(&mut items, clone(items));
+    print(items);
+    let part = slice(items, 1, 3);
+    print(len(part));
+    let mut names: vec<string> = ["pear", "fig", "apple", "fig"];
+    sort(&mut names);
+    print(names);
+    let grid = [[0; 3]; 2];
+    print(grid);
+    let mut rows: vec<vec<string>> = [["a"; 2]; 3];
+    rows[1][0] = "b";
+    print(rows);
+    let n = 4;
+    let zeros = [0.5; n];
+    print(zeros);
+    let fixed = [3, 1, 2];
+    print("{} {}", fixed[0] + len(fixed), fixed);
+    let mut sum = 0;
+    for x in fixed { sum += x; }
+    for i, x in fixed { sum += i * x; }
+    print(sum);
+    let mut big: vec<i64> = [];
+    let mut seed = 1;
+    for i in 0..5000 { seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF; push(&mut big, seed); }
+    sort(&mut big);
+    let mut ordered = true;
+    for i in 1..5000 { if big[i] < big[i - 1] { ordered = false; } }
+    print(ordered);
+}
+
+fn main() uses io {
+    run();
+    print(heap_live());
+}
+//> [0, 7, 4, 1, 8, 5, 2, 9, 6, 3]
+//> [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+//> [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
+//> some(9) [0, 1, 2, 3, 4, 5, 6, 7, 8]
+//> [100, 0, 1, 2, 3, 4, 5, 6, 7, 8, 200]
+//> 0 [100, 1, 2, 3, 4, 5, 6, 7, 8, 200]
+//> 100 [200, 1, 2, 3, 4, 5, 6, 7, 8]
+//> [200, 1, 2, 3]
+//> [200, 1, 2, 3, 7, 8] true none
+//> [1, 2, 3]
+//> some(8) some(200)
+//> [] true
+//> none
+//> true item 7
+//> Item { id: 3, name: "item 9" }
+//> [Item { id: 0, name: "item 0" }, Item { id: 1, name: "item 23" }, Item { id: 0, name: "item 0" }, Item { id: 1, name: "item 23" }]
+//> 2
+//> ["apple", "fig", "fig", "pear"]
+//> [[0, 0, 0], [0, 0, 0]]
+//> [["a", "a"], ["b", "a"], ["a", "a"]]
+//> [0.5, 0.5, 0.5, 0.5]
+//> 6 [3, 1, 2]
+//> 11
+//> true
+//> 0

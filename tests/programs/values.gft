@@ -1,0 +1,85 @@
+// Values in and out of structs, enums, lists and maps, and what is freed when.
+struct Point { x: i64, y: i64 }
+struct Named { name: string, at: Point, tags: vec<string> }
+
+enum Shape {
+    Empty,
+    Circle(Point, f64),
+    Path(vec<Point>),
+    Label(string),
+}
+
+fn area(s: &Shape) -> f64 {
+    match s {
+        Shape::Empty => 0.0,
+        Shape::Circle(_, r) => r * r * 3.0,
+        Shape::Path(points) => to_f64(len(points)),
+        Shape::Label(text) => to_f64(len(text)) / 2.0,
+    }
+}
+
+fn make(i: i64) -> Named {
+    Named { name: format("n{}", i), at: Point { x: i, y: i * i }, tags: ["a", "b"] }
+}
+
+fn rename(n: &mut Named, to: string) {
+    n.name = to;
+    n.at.x += 100;
+    push(&mut n.tags, "renamed");
+}
+
+fn longest(names: &[Named]) -> i64 {
+    let mut best = 0;
+    for n in names {
+        if len(n.name) > best { best = len(n.name); }
+    }
+    best
+}
+
+fn run() uses io {
+    let mut all: vec<Named> = [];
+    for i in 0..5 { push(&mut all, make(i)); }
+    rename(&mut all[2], "second to none");
+    print(all[2]);
+    print(longest(all));
+    let taken = remove(&mut all, 0);
+    print("{} {}", taken.name, len(all));
+    all[0].name += "!";
+    print(all[0].name);
+    let copy = clone(all);
+    all[1].tags[0] = "changed";
+    print("{} {}", copy[1].tags[0], all[1].tags[0]);
+    print(copy == all);
+    let Same = 3;
+    let shapes: vec<Shape> = [
+        Shape::Empty,
+        Shape::Circle(Point { x: 1, y: 2 }, 2.0),
+        Shape::Path([Point { x: 0, y: 0 }, Point { x: 1, y: 1 }]),
+        Shape::Label("hello" + " you"),
+    ];
+    for s in shapes { print("{} {}", area(s), s); }
+    let mut n = make(7);
+    n = make(8);
+    let moved = n;
+    print(moved.at);
+    let t = if Same > 2 { clone(moved.name) } else { "x" };
+    print(t);
+}
+
+fn main() uses io {
+    run();
+    print(heap_live());
+}
+//> Named { name: "second to none", at: Point { x: 102, y: 4 }, tags: ["a", "b", "renamed"] }
+//> 14
+//> n0 4
+//> n1!
+//> a changed
+//> false
+//> 0.0 Empty
+//> 12.0 Circle(Point { x: 1, y: 2 }, 2.0)
+//> 2.0 Path([Point { x: 0, y: 0 }, Point { x: 1, y: 1 }])
+//> 4.5 Label("hello you")
+//> Point { x: 8, y: 64 }
+//> n8
+//> 0

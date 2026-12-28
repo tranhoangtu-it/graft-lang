@@ -1,0 +1,405 @@
+//! The functions the compiler knows by name, which take values of any type, and
+//! the raw operations the library is built from.
+
+use crate::ast::{Kind, Node};
+use crate::template::{self, Piece, Raw};
+use crate::types::Ty;
+
+use super::context::Cx;
+use super::places::Looked;
+use super::Checker;
+
+/// A raw operation on words: what it takes and what it gives.
+pub(crate) struct RawOp {
+    pub(crate) params: &'static [Ty],
+    pub(crate) ret: Ty,
+}
+
+const WORD: Ty = Ty::I64;
+
+/// The raw operations of the library that have fixed types.
+pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
+    let (params, ret): (&'static [Ty], Ty) = match name {
+        "__peek" | "__peek8" => (&[WORD], WORD),
+        "__poke" | "__poke8" => (&[WORD, WORD], Ty::Unit),
+        "__system" => (&[WORD; 8], WORD),
+        "__heap" => (&[], WORD),
+        "__sqrt" => (&[Ty::F64], Ty::F64),
+        _ => return None,
+    };
+    Some(RawOp { params, ret })
+}
+
+impl<'s> Checker<'s> {
+    /// A call of a function the compiler knows. `None` when `name` is not one after
+    /// all.
+    pub(super) fn special<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Ty>> {
+        let result = match name {
+            "some" | "none" | "ok" | "err" => return None,
+            "print" | "eprint" => {
+                self.need_effect(cx, n, name, "io");
+                if !n.kids.is_empty() {
+                    self.message(n, 0, cx);
+                }
+                Some(Ty::Unit)
+            }
+            "print_text" => {
+                self.need_effect(cx, n, name, "io");
+                self.takes(n, name, 1, cx).and_then(|()| {
+                    let l = self.lend(n, 0, None, cx)?;
+                    let ty = cx.resolve(l.ty);
+                    if ty != Ty::String {
+                        self.child(n, 0, cx, |c, a, cx| {
+                            c.mismatch(cx, a, Ty::String, ty, "argument");
+                        });
+                    }
+                    Some(Ty::Unit)
+                })
+            }
+            "format" => self.at_least(n, name, 1, cx).map(|()| {
+                self.message(n, 0, cx);
+                Ty::String
+            }),
+            "to_string" => self.takes(n, name, 1, cx).map(|()| {
+                self.shown(n, 0, cx);
+                Ty::String
+            }),
+            "panic" => self.at_least(n, name, 1, cx).map(|()| {
+                self.message(n, 0, cx);
+                cx.stop();
+                cx.fresh_never()
+            }),
+            "exit" => {
+                self.need_effect(cx, n, name, "io");
+                self.takes(n, name, 1, cx).map(|()| {
+                    self.child(n, 0, cx, |c, a, cx| c.expect(a, Ty::I64, "exit code", cx));
+                    cx.stop();
+                    cx.fresh_never()
+                })
+            }
+            "assert" => self.at_least(n, name, 1, cx).map(|()| {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, Ty::Bool, "condition", cx));
+                if n.kids.len() > 1 {
+                    self.message(n, 1, cx);
+                }
+                Ty::Unit
+            }),
+            "assert_eq" => self.at_least(n, name, 2, cx).map(|()| {
+                self.same_values(n, cx);
+                if n.kids.len() > 2 {
+                    self.message(n, 2, cx);
+                }
+                Ty::Unit
+            }),
+            "len" => self.takes(n, name, 1, cx).and_then(|()| self.length(n, cx)),
+            "clone" => self.takes(n, name, 1, cx).and_then(|()| {
+                let looked = self.lend(n, 0, want, cx)?;
+                let ty = cx.resolve(looked.ty);
+                Some(match ty.element() {
+                    Some(e) => Ty::Vec(e.leak()),
+                    None => ty,
+                })
+            }),
+            "to_f64" | "to_i64" => self
+                .takes(n, name, 1, cx)
+                .and_then(|()| self.conversion(n, name, cx)),
+            _ => return self.raw(n, name, want, cx),
+        };
+        if result.is_some() {
+            cx.note_target(n, name, &[]);
+        }
+        Some(result)
+    }
+
+    fn takes(&mut self, n: &Node, name: &str, count: usize, cx: &Cx<'_>) -> Option<()> {
+        if n.kids.len() == count {
+            return Some(());
+        }
+        let msg = format!("`{name}` takes {count} argument(s), found {}", n.kids.len());
+        self.error(cx, "E0202", n, msg, None);
+        None
+    }
+
+    fn at_least(&mut self, n: &Node, name: &str, count: usize, cx: &Cx<'_>) -> Option<()> {
+        if n.kids.len() >= count {
+            return Some(());
+        }
+        let msg = format!(
+            "`{name}` takes at least {count} argument(s), found {}",
+            n.kids.len()
+        );
+        self.error(cx, "E0202", n, msg, None);
+        None
+    }
+
+    /// Looks at an argument, with or without `&` in front of it.
+    fn lend<'a>(
+        &mut self,
+        n: &'a Node,
+        i: usize,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        self.child(n, i, cx, |c, a, cx| c.peel(a, want, cx))
+    }
+
+    /// An argument that is written out for a reader.
+    fn shown<'a>(&mut self, n: &'a Node, i: usize, cx: &mut Cx<'a>) -> Option<Looked> {
+        let looked = self.lend(n, i, None, cx)?;
+        let ty = cx.resolve(looked.ty);
+        if matches!(ty, Ty::Unit | Ty::Fn(..)) {
+            let msg = format!("a value of type `{}` cannot be printed", ty.name());
+            cx.path.push((n.kind, i));
+            self.error(cx, "E0207", &n.kids[i], msg, None);
+            cx.path.pop();
+            return None;
+        }
+        Some(Looked { ty, ..looked })
+    }
+
+    /// The types of all arguments from `from` on, which are written out together.
+    fn all_shown<'a>(&mut self, n: &'a Node, from: usize, cx: &mut Cx<'a>) -> Vec<Option<Ty>> {
+        let mut operands = Vec::new();
+        let types = (from..n.kids.len())
+            .map(|i| {
+                let looked = self.shown(n, i, cx)?;
+                operands.extend(looked.operand(i, cx));
+                Some(looked.ty)
+            })
+            .collect();
+        self.undisturbed(n, &operands, cx);
+        types
+    }
+
+    fn length<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
+        let looked = self.lend(n, 0, None, cx)?;
+        let ty = cx.resolve(looked.ty);
+        let has_length = ty.element().is_some() || matches!(ty, Ty::String | Ty::Named("map", _));
+        if !has_length {
+            let msg = format!(
+                "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
+                ty.name()
+            );
+            self.error(cx, "E0201", n, msg, None);
+            return None;
+        }
+        Some(Ty::I64)
+    }
+
+    fn conversion<'a>(&mut self, n: &'a Node, name: &str, cx: &mut Cx<'a>) -> Option<Ty> {
+        let looked = self.lend(n, 0, None, cx)?;
+        let ty = cx.resolve(looked.ty);
+        let to = if name == "to_f64" { Ty::F64 } else { Ty::I64 };
+        if ty.is_scalar() && !(to == Ty::F64 && ty == Ty::Bool) {
+            return Some(to);
+        }
+        let hint = match ty {
+            Ty::String if to == Ty::I64 => {
+                "; `parse_i64` reads a number from a string, and `s[i]` is a byte of it"
+            }
+            Ty::String => "; `parse_f64` reads a number from a string",
+            _ => "",
+        };
+        let msg = format!("`{name}` takes a number, found `{}`{hint}", ty.name());
+        self.error(cx, "E0201", n, msg, None);
+        None
+    }
+
+    /// The two values of `assert_eq`.
+    fn same_values<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) {
+        let left = self.lend(n, 0, None, cx);
+        let first = left.as_ref().and_then(|l| l.operand(0, cx));
+        let left = left.map(|l| cx.resolve(l.ty));
+        let right = self.lend(n, 1, left, cx).map(|l| l.ty);
+        self.undisturbed(n, first.as_slice(), cx);
+        if let (Some(l), Some(r)) = (left, right) {
+            self.operand_types(n, "==", l, r, 1, cx);
+        }
+    }
+
+    // ---- templates --------------------------------------------------------
+
+    /// What `print`, `format`, `panic` and `assert` say: a template and its values,
+    /// or one value of any type.
+    fn message<'a>(&mut self, n: &'a Node, from: usize, cx: &mut Cx<'a>) {
+        let first = &n.kids[from];
+        let values = n.kids.len() - from - 1;
+        if first.kind != Kind::Str {
+            self.all_shown(n, from, cx);
+            if values > 0 {
+                let msg = "to print several values, start with a template such as `\"{} {}\"`"
+                    .to_string();
+                self.error(cx, "E0212", n, msg, None);
+            }
+            return;
+        }
+        self.child(n, from, cx, |c, a, cx| c.look(a, None, cx));
+        let types = self.all_shown(n, from + 1, cx);
+        let pieces = match template::parse(&first.val) {
+            Ok(p) => p,
+            Err(msg) => {
+                let fix = self.template_fix(n, from, cx);
+                self.error(cx, "E0212", n, msg, fix);
+                return;
+            }
+        };
+        let specs: Vec<template::Spec> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                Piece::Value(s) => Some(*s),
+                Piece::Text(_) => None,
+            })
+            .collect();
+        if specs.len() != values {
+            let msg = format!(
+                "the template has {} placeholder(s) `{{}}` for {values} value(s)",
+                specs.len()
+            );
+            self.error(cx, "E0212", n, msg, None);
+            return;
+        }
+        for (i, (spec, ty)) in specs.iter().zip(types).enumerate() {
+            let wrong = match ty {
+                Some(Ty::Infer(_)) | None => None,
+                Some(ty) if spec.digits.is_some() && ty != Ty::F64 => Some(("{:.2}", "f64", ty)),
+                Some(ty) if spec.hex && ty != Ty::I64 => Some(("{:x}", "i64", ty)),
+                _ => None,
+            };
+            if let Some((what, takes, ty)) = wrong {
+                let at = from + 1 + i;
+                let msg = format!("`{what}` writes an `{takes}`, found `{}`", ty.name());
+                cx.path.push((n.kind, at));
+                self.error(cx, "E0212", &n.kids[at], msg, None);
+                cx.path.pop();
+            }
+        }
+    }
+
+    /// The call with every `{name}` of its template turned into `{}` and a value, or
+    /// with the braces doubled when they are no placeholders at all.
+    fn template_fix(&self, n: &Node, from: usize, cx: &Cx<'_>) -> Option<crate::diag::Fix> {
+        let mut fixed = n.clone();
+        let template = &n.kids[from].val;
+        let mut given = n.kids[from + 1..].iter();
+        let named = |name: &str| {
+            let root = name.split('.').next().unwrap_or(name);
+            cx.lookup(root).is_some()
+        };
+        let mut text = String::new();
+        let mut values = Vec::new();
+        let raw = template::split(template).unwrap_or_default();
+        let fits = raw.iter().all(|r| match r {
+            Raw::Text(t) => {
+                text.push_str(&template::escape(t));
+                true
+            }
+            Raw::Hole(name, spec) => {
+                text.push_str(&if spec.is_empty() {
+                    "{}".to_string()
+                } else {
+                    format!("{{:{spec}}}")
+                });
+                if name.is_empty() {
+                    values.extend(given.next().cloned());
+                    return true;
+                }
+                values.push(Node::new(Kind::Var, name.clone(), vec![]));
+                named(name)
+            }
+        });
+        let description = if fits && !raw.is_empty() {
+            fixed.kids[from].val = text;
+            fixed.kids.truncate(from + 1);
+            fixed.kids.extend(values);
+            fixed.kids.extend(given.cloned());
+            "give the values after the template"
+        } else if n.kids.len() == from + 1 {
+            fixed.kids[from].val = template::escape(template);
+            "double the braces to print them as they are"
+        } else {
+            return None;
+        };
+        Some(self.swap(cx, n, &fixed, description.to_string()))
+    }
+
+    // ---- raw operations of the library ------------------------------------
+
+    fn raw<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Ty>> {
+        if !self.sigs.runtime {
+            return None;
+        }
+        if let Some(op) = raw_op(name) {
+            if n.kids.len() != op.params.len() {
+                self.takes(n, name, op.params.len(), cx);
+                return Some(None);
+            }
+            for (i, want) in op.params.iter().enumerate() {
+                self.child(n, i, cx, |c, a, cx| c.expect(a, *want, "argument", cx));
+            }
+            cx.note_target(n, name, &[]);
+            return Some(Some(op.ret));
+        }
+        let ret = match name {
+            // The word a value of one word is, whatever its type; where a value that
+            // was borrowed to be changed lies; the bytes from one element of a list
+            // to the next.
+            "__word" | "__at" | "__stride" | "__hash" => {
+                self.lend(n, 0, None, cx);
+                Ty::I64
+            }
+            // Whether the elements of a list, or else the value itself, have to be
+            // freed.
+            "__owns" => {
+                self.lend(n, 0, None, cx);
+                Ty::Bool
+            }
+            // Writes a value the way `print` does, at the end of a string, and gives
+            // the word the string has then.
+            "__show" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
+                self.lend(n, 1, None, cx);
+                Ty::I64
+            }
+            // Frees what an element of the list owns that lies at an address.
+            "__drop_at" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "address", cx));
+                self.lend(n, 1, None, cx);
+                Ty::Unit
+            }
+            // Moves a value into memory.
+            "__put_value" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "address", cx));
+                self.child(n, 1, cx, |c, a, cx| c.value(a, None, cx));
+                Ty::Unit
+            }
+            "__forget" => {
+                self.child(n, 0, cx, |c, a, cx| c.value(a, None, cx));
+                Ty::Unit
+            }
+            // Moves a value out of memory, and makes a word a value. Their type is
+            // what their place calls for.
+            "__take_value" | "__own" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "address", cx));
+                match want {
+                    Some(t) => t,
+                    None => cx.fresh(),
+                }
+            }
+            _ => return None,
+        };
+        cx.note_target(n, name, &[]);
+        Some(Some(ret))
+    }
+}

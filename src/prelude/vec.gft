@@ -1,0 +1,302 @@
+// Functions of `vec`. Those that only look take any list: an array, a `vec`, or a
+// slice. A list is laid out as `heap.gft` says.
+fn push<T>(v: &mut vec<T>, x: T) {
+    let mut list = __word(v);
+    let len = __peek(list);
+    if len == __peek(list - 8) {
+        list = __grow(list, 1, __stride(v));
+        __poke(__at(v), list);
+    }
+    __put_value(list + 8 + len * __stride(v), x);
+    __poke(list, len + 1);
+}
+
+fn pop<T>(v: &mut vec<T>) -> option<T> {
+    let list = __word(v);
+    let last = __peek(list) - 1;
+    if last < 0 {
+        return none;
+    }
+    __poke(list, last);
+    some(__take_value(list + 8 + last * __stride(v)))
+}
+
+// Puts `x` before the element at `i`, or at the end if `i` is the length.
+fn insert<T>(v: &mut vec<T>, i: i64, x: T, __line: i64, __site: i64) {
+    let len = len(v);
+    if i < 0 || i > len {
+        __index_error(i, len, __line, __site);
+    }
+    let step = __stride(v);
+    let mut list = __word(v);
+    if len == __peek(list - 8) {
+        list = __grow(list, 1, step);
+        __poke(__at(v), list);
+    }
+    let at = list + 8 + i * step;
+    __copy_up(at, at + step, (len - i) * step);
+    __put_value(at, x);
+    __poke(list, len + 1);
+}
+
+// Takes out the element at `i`; those after it move up.
+fn remove<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> T {
+    let len = len(v);
+    if i < 0 || i >= len {
+        __index_error(i, len, __line, __site);
+    }
+    let step = __stride(v);
+    let list = __word(v);
+    let at = list + 8 + i * step;
+    let x: T = __take_value(at);
+    __copy(at + step, at, (len - 1 - i) * step);
+    __poke(list, len - 1);
+    x
+}
+
+// Takes out the element at `i` and puts the last one in its place.
+fn swap_remove<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> T {
+    let last = len(v) - 1;
+    if i < 0 || i > last {
+        __index_error(i, last + 1, __line, __site);
+    }
+    let step = __stride(v);
+    let list = __word(v);
+    let at = list + 8 + i * step;
+    let x: T = __take_value(at);
+    if i != last {
+        __copy(list + 8 + last * step, at, step);
+    }
+    __poke(list, last);
+    x
+}
+
+// Drops everything from the element at `count` on.
+fn truncate<T>(v: &mut vec<T>, count: i64) {
+    let list = __word(v);
+    let len = __peek(list);
+    let kept = if count < 0 { 0 } else { count };
+    if kept < len {
+        if __owns(v) {
+            for i in kept..len {
+                __drop_at(list + 8 + i * __stride(v), v);
+            }
+        }
+        __poke(list, kept);
+    }
+}
+
+fn clear<T>(v: &mut vec<T>) {
+    truncate(v, 0);
+}
+
+// Adds copies of all elements of another list.
+fn append<T>(v: &mut vec<T>, more: &[T]) {
+    let step = __stride(v);
+    let count = len(more);
+    let mut list = __word(v);
+    let len = __peek(list);
+    if len + count > __peek(list - 8) {
+        list = __grow(list, count, step);
+        __poke(__at(v), list);
+    }
+    if count > 0 {
+        let to = list + 8 + len * step;
+        if __owns(v) {
+            for i in 0..count {
+                __put_value(to + i * step, clone(more[i]));
+            }
+        } else {
+            __copy(__word(more) + 8, to, count * step);
+        }
+        __poke(list, len + count);
+    }
+}
+
+// Copies of the elements from `from` up to but without `to`.
+fn slice<T>(v: &[T], from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
+    let len = len(v);
+    if to < 0 || to > len {
+        __index_error(to, len, __line, __site);
+    }
+    if from < 0 || from > to {
+        __index_error(from, to, __line, __site);
+    }
+    let like: vec<T> = [];
+    if from == to {
+        return like;
+    }
+    let step = __stride(like);
+    let list = __new_list(to - from, step);
+    if __owns(like) {
+        for i in from..to {
+            __put_value(list + 8 + (i - from) * step, clone(v[i]));
+        }
+    } else {
+        __copy(__word(v) + 8 + from * step, list + 8, (to - from) * step);
+    }
+    __poke(list, to - from);
+    __own(list)
+}
+
+fn first<T>(v: &[T]) -> option<T> {
+    if len(v) == 0 { none } else { some(clone(v[0])) }
+}
+
+fn last<T>(v: &[T]) -> option<T> {
+    if len(v) == 0 { none } else { some(clone(v[len(v) - 1])) }
+}
+
+fn is_empty<T>(v: &[T]) -> bool {
+    len(v) == 0
+}
+
+fn index_of<T>(v: &[T], x: &T) -> option<i64> {
+    for i in 0..len(v) {
+        if v[i] == x {
+            return some(i);
+        }
+    }
+    none
+}
+
+fn contains<T>(v: &[T], x: &T) -> bool {
+    for y in v {
+        if y == x {
+            return true;
+        }
+    }
+    false
+}
+
+fn swap<T>(v: &mut [T], i: i64, j: i64, __line: i64, __site: i64) {
+    let len = len(v);
+    if i < 0 || i >= len {
+        __index_error(i, len, __line, __site);
+    }
+    if j < 0 || j >= len {
+        __index_error(j, len, __line, __site);
+    }
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    __swap(base + i * step, base + j * step, step);
+}
+
+fn __swap(a: i64, b: i64, bytes: i64) {
+    let mut i = 0;
+    while i < bytes {
+        let word = __peek(a + i);
+        __poke(a + i, __peek(b + i));
+        __poke(b + i, word);
+        i += 8;
+    }
+}
+
+fn reverse<T>(v: &mut [T]) {
+    let step = __stride(v);
+    let mut low = __word(v) + 8;
+    let mut high = low + (len(v) - 1) * step;
+    while low < high {
+        __swap(low, high, step);
+        low += step;
+        high -= step;
+    }
+}
+
+// The strings one after the other, with `between` between them.
+fn join(v: &[string], between: &string) -> string {
+    let mut out: string = "";
+    for i in 0..len(v) {
+        if i > 0 {
+            out += between;
+        }
+        out += v[i];
+    }
+    out
+}
+
+// ---- sorting ----------------------------------------------------------------
+
+// Sorts from the least to the greatest. Equal elements keep their order.
+fn sort<T>(v: &mut [T]) {
+    __sort(v, __own(0), true);
+}
+
+// Sorts so that `less(a, b)` holds for no `a` that comes after `b`. Equal elements
+// keep their order.
+fn sort_by<T>(v: &mut [T], less: fn(&T, &T) -> bool) {
+    __sort(v, less, false);
+}
+
+// Sorts runs of eight in place, then merges runs from the list to a second one and
+// back, twice as long each time. `natural` is for `<` instead of `less`.
+fn __sort<T>(v: &mut [T], less: fn(&T, &T) -> bool, natural: bool) {
+    let n = len(v);
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    for i in 1..n {
+        let mut j = i;
+        while j & 7 != 0 {
+            let wrong = if natural { v[j] < v[j - 1] } else { less(v[j], v[j - 1]) };
+            if !wrong {
+                break;
+            }
+            __swap(base + j * step, base + (j - 1) * step, step);
+            j -= 1;
+        }
+    }
+    if n <= 8 {
+        return;
+    }
+    let spare = __new_list(n, step);
+    __poke(spare, n);
+    let other: vec<T> = __own(spare);
+    let mut run = 8;
+    let mut in_place = true;
+    while run < n {
+        if in_place {
+            __merge(v, spare + 8, run, less, natural);
+        } else {
+            __merge(other, base, run, less, natural);
+        }
+        in_place = !in_place;
+        run = run * 2;
+    }
+    if !in_place {
+        __copy(spare + 8, base, n * step);
+    }
+    // Its elements are those of the list, so only its memory goes.
+    __forget(other);
+    __drop_list(spare);
+}
+
+// Merges each two sorted runs of a list into one at the address `to`.
+fn __merge<T>(v: &[T], to: i64, run: i64, less: fn(&T, &T) -> bool, natural: bool) {
+    let n = len(v);
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    let mut out = to;
+    let mut start = 0;
+    while start < n {
+        let middle = if start + run < n { start + run } else { n };
+        let end = if middle + run < n { middle + run } else { n };
+        let mut i = start;
+        let mut j = middle;
+        while i < middle && j < end {
+            let second = if natural { v[j] < v[i] } else { less(v[j], v[i]) };
+            let from = if second { j } else { i };
+            __copy(base + from * step, out, step);
+            out += step;
+            if second {
+                j += 1;
+            } else {
+                i += 1;
+            }
+        }
+        __copy(base + i * step, out, (middle - i) * step);
+        out += (middle - i) * step;
+        __copy(base + j * step, out, (end - j) * step);
+        out += (end - j) * step;
+        start = end;
+    }
+}

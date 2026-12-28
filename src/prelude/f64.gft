@@ -1,0 +1,61 @@
+// Functions of `f64`. The ones without an exact answer follow fdlibm, the library of
+// Sun Microsystems, and are off by less than one unit in the last place.
+const MAX: f64 = 1.7976931348623157e308;
+const MIN: f64 = -1.7976931348623157e308;
+const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
+const EPSILON: f64 = 2.220446049250313e-16;
+const INFINITY: f64 = 1e308 * 10.0;
+const NAN: f64 = 0.0 * (1e308 * 10.0);
+const PI: f64 = 3.141592653589793;
+const E: f64 = 2.718281828459045;
+
+// The 64 bits a number is stored as, and back.
+fn to_bits(x: f64) -> i64 {
+    __word(x)
+}
+
+fn is_nan(x: f64) -> bool {
+    x != x
+}
+
+fn is_finite(x: f64) -> bool {
+    x - x == 0.0
+}
+
+fn abs(x: f64) -> f64 {
+    __own(__word(x) & 0x7FFFFFFFFFFFFFFF)
+}
+
+fn sqrt(x: f64) -> f64 {
+    __sqrt(x)
+}
+
+// `x` with the sign of `like`.
+fn __with_sign(x: f64, like: f64) -> f64 {
+    __own(__word(x) & 0x7FFFFFFFFFFFFFFF | __word(like) & 1 << 63)
+}
+
+// Without what stands after the point.
+fn trunc(x: f64) -> f64 {
+    // From 2^52 on every number is whole.
+    if !(abs(x) < 4503599627370496.0) {
+        return x;
+    }
+    __with_sign(to_f64(to_i64(x)), x)
+}
+
+fn floor(x: f64) -> f64 {
+    let t = trunc(x);
+    if t > x { t - 1.0 } else { t }
+}
+
+fn ceil(x: f64) -> f64 {
+    let t = trunc(x);
+    if t < x { t + 1.0 } else { t }
+}
+
+// The closest whole number, and away from zero from the middle.
+fn round(x: f64) -> f64 {
+    let t = trunc(x);
+    if abs(x - t) >= 0.5 { t + __with_sign(1.0, x) } else { t }
+}

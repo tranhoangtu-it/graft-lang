@@ -1,0 +1,27 @@
+// Reads the input by lines, then all of the rest.
+fn main() uses io {
+    print_text("name? ");
+    let name = unwrap_or(read_line(), "nobody");
+    print("hello {}", name);
+    let count = read_line().unwrap().parse_i64().unwrap();
+    let mut sum = 0;
+    for i in 0..count {
+        for w in words(unwrap(read_line())) { sum += unwrap(parse_i64(w)); }
+    }
+    print(sum);
+    let rest = read_input();
+    print("{} {}", len(rest), lines(rest));
+    print(read_line());
+    eprint("to the errors: {}", sum);
+}
+//< Tú
+//< 2
+//< 1 2 3
+//< 40 50
+//< and the
+//< rest of it
+//> name? hello Tú
+//> 96
+//> 19 ["and the", "rest of it"]
+//> none
+//! to the errors: 96

@@ -1,0 +1,477 @@
+//! Calls of functions, and of what the compiler knows by name.
+
+use super::exprs::Spot;
+use super::flow::can_leave;
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::asm::Rt;
+use crate::ast::{Kind, Node};
+use crate::check;
+use crate::defs::{LIBRARY, RESERVED_PREFIX};
+use crate::instance::Instance;
+use crate::ir::{Bin, Callee, Expr, Stmt, Un};
+use crate::types::Ty;
+
+/// The arguments of a call.
+struct Args {
+    words: Vec<Expr>,
+    /// Variables kept in locals that the function changes: it gets the address of a
+    /// block of the frame, and the words are read back from there afterwards.
+    back: Vec<(Place, Place)>,
+}
+
+/// Whether a function is part of the library.
+fn is_library(name: &str) -> bool {
+    name.starts_with(RESERVED_PREFIX) || name.split("::").next() == Some(LIBRARY)
+}
+
+impl<'a> Lowerer<'a> {
+    pub(super) fn call(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let Some((name, types)) = self.target(n) else {
+            return self.call_value(n);
+        };
+        if self.types.variant(name).is_some() {
+            return self.variant(n, name, types);
+        }
+        if self.sigs.function(name).is_none() {
+            return self.special(n, name);
+        }
+        let (callee, args, ret) = self.prepared(n, name, types)?;
+        self.invoke(callee, args, ret)
+    }
+
+    /// A call through a variable that holds a function.
+    fn call_value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let Some(spot) = self.variable(&n.val)? else {
+            return internal(format!("`{}` was not looked up", n.val));
+        };
+        let Ty::Fn(params, ret) = spot.ty else {
+            return internal(format!("`{}` is no function", n.val));
+        };
+        let local = match self.steady(spot.place.word(0)) {
+            Expr::Get(l) => l,
+            _ => return internal("a function in no local"),
+        };
+        let args = self.arguments(n, params)?;
+        self.invoke(Callee::Local(local), args, *ret)
+    }
+
+    /// The symbol of a function, noted as needed when nothing else brings it in.
+    pub(super) fn symbol_of(&mut self, name: &'static str, types: &'static [Ty]) -> String {
+        if types.is_empty() && !is_library(name) {
+            return name.to_string();
+        }
+        self.need(Instance::Fn(name, types))
+    }
+
+    fn prepared(
+        &mut self,
+        n: &'a Node,
+        name: &'static str,
+        types: &'static [Ty],
+    ) -> R<(Callee, Args, Ty)> {
+        let sigs = self.sigs;
+        let Some(sig) = sigs.function(name) else {
+            return internal(format!("no signature of `{name}`"));
+        };
+        let params: Vec<Ty> = sig
+            .params
+            .iter()
+            .map(|p| p.subst(&sig.generics, types))
+            .collect();
+        let ret = sig.ret.subst(&sig.generics, types);
+        let symbol = self.symbol_of(name, types);
+        let mut args = self.arguments(n, &params)?;
+        if sig.wants_place {
+            args.words.extend(self.blame(n));
+        }
+        Ok((Callee::Fn(symbol), args, ret))
+    }
+
+    fn arguments(&mut self, n: &'a Node, params: &[Ty]) -> R<Args> {
+        let mut args = Args {
+            words: Vec::new(),
+            back: Vec::new(),
+        };
+        let mut guards = Vec::new();
+        for (i, (a, param)) in n.kids.iter().zip(params).enumerate() {
+            let leaves = n.kids[i + 1..].iter().any(can_leave);
+            let back = &mut args.back;
+            let guards = &mut guards;
+            let more = self.after(&mut args.words, |s| {
+                s.argument(a, *param, leaves, back, guards)
+            })?;
+            args.words.extend(more);
+        }
+        self.release(&guards)?;
+        Ok(args)
+    }
+
+    fn argument(
+        &mut self,
+        a: &'a Node,
+        param: Ty,
+        leaves: bool,
+        back: &mut Vec<(Place, Place)>,
+        guards: &mut Vec<usize>,
+    ) -> R<Vec<Expr>> {
+        match param {
+            Ty::Ref(t, false) => Ok(vec![self.lend(a, *t)?]),
+            Ty::Slice(..) => Ok(vec![self.spot(a)?.place.word(0)]),
+            Ty::Ref(t, true) => {
+                let spot = self.spot(a)?;
+                let width = self.layouts.width(*t)?;
+                match spot.place {
+                    Place::Words(words) => {
+                        let block = self.local(width.max(1), false);
+                        let there = Place::at(Expr::Addr(block, 0));
+                        self.write(there.clone(), words.clone())?;
+                        back.push((Place::Words(words), there.clone()));
+                        Ok(vec![there.address()?])
+                    }
+                    place => Ok(vec![place.address()?]),
+                }
+            }
+            _ => {
+                let mut values = self.value_of(a, param)?;
+                if leaves {
+                    self.guard(&mut values, param, guards)?;
+                }
+                Ok(values)
+            }
+        }
+    }
+
+    fn invoke(&mut self, callee: Callee, args: Args, ret: Ty) -> R<Vec<Expr>> {
+        let mut result = self.result_of(callee, args.words, ret)?;
+        if !args.back.is_empty() {
+            self.hold_all(&mut result);
+            for (words, block) in args.back {
+                let Place::Words(all) = &words else {
+                    return internal("nothing to read back into");
+                };
+                let values = block.words(all.len());
+                self.write(words, values)?;
+            }
+        }
+        Ok(result)
+    }
+
+    /// The words a call returns.
+    pub(super) fn result_of(
+        &mut self,
+        callee: Callee,
+        mut args: Vec<Expr>,
+        ret: Ty,
+    ) -> R<Vec<Expr>> {
+        let width = self.layouts.width(ret)?;
+        match width {
+            0 => {
+                self.out.push(Stmt::Do(Expr::Call(callee, args)));
+                Ok(Vec::new())
+            }
+            1 => Ok(vec![Expr::Call(callee, args)]),
+            _ => {
+                let block = self.local(width, true);
+                args.push(Expr::Addr(block, 0));
+                self.out.push(Stmt::Do(Expr::Call(callee, args)));
+                Ok(Place::at(Expr::Addr(block, 0)).words(width))
+            }
+        }
+    }
+
+    /// `return f(..);` in `f` itself, which needs no new frame when nothing of this
+    /// one is needed any more. False when it is anything else.
+    pub(super) fn return_own_call(&mut self, e: &'a Node) -> R<bool> {
+        let Some((name, types)) = self.target(e).filter(|_| e.kind == Kind::Call) else {
+            return Ok(false);
+        };
+        if self.sigs.function(name).is_none() || Instance::Fn(name, types).symbol() != self.symbol {
+            return Ok(false);
+        }
+        let sigs = self.sigs;
+        let borrows = sigs.function(name).is_some_and(|sig| {
+            sig.params
+                .iter()
+                .any(|p| matches!(p, Ty::Ref(..) | Ty::Slice(..)))
+        });
+        let (callee, mut args, ret) = self.prepared(e, name, types)?;
+        let stays = !args.back.is_empty()
+            || (borrows && self.frees(0))
+            || args.words.iter().any(|w| self.in_frame(w));
+        if stays {
+            let mut values = self.invoke(callee, args, ret)?;
+            self.after(&mut values, |s| s.free_down_to(0))?;
+            self.hold_all(&mut values);
+            self.give(values)?;
+        } else {
+            self.after(&mut args.words, |s| s.free_down_to(0))?;
+            args.words.extend(self.ret_at.map(Expr::Get));
+            let call = Expr::Call(callee, args.words);
+            self.out.push(Stmt::Return(Some(call)));
+        }
+        self.flow.stopped = true;
+        Ok(true)
+    }
+
+    // ---- what the compiler knows by name ------------------------------------
+
+    fn special(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        let first = n.kids.first();
+        let arg = || first.ok_or_else(|| format!("internal error: `{name}` of nothing"));
+        match name {
+            "print" => self.print(n)?,
+            "eprint" => {
+                let (text, owned) = self.message(n, 0, "\n")?;
+                self.say("__complain", text, owned);
+            }
+            "print_text" => {
+                let text = self.lend(arg()?, Ty::String)?;
+                let call = self.runtime("__print_text", vec![text]);
+                self.out.push(Stmt::Do(call));
+            }
+            "format" => return Ok(vec![self.formatted(n)?]),
+            "to_string" => return Ok(vec![self.string_of(arg()?)?]),
+            "panic" => self.panic(n, 0)?,
+            "exit" => {
+                let code = self.word(arg()?)?;
+                let call = self.runtime("__quit", vec![code]);
+                self.out.push(Stmt::Do(call));
+                self.flow.stopped = true;
+            }
+            "assert" => self.assert(n)?,
+            "assert_eq" => self.assert_eq(n)?,
+            "len" => return Ok(vec![self.length(arg()?)?]),
+            "clone" => {
+                let spot = self.spot(arg()?)?;
+                return self.clone_of(spot.ty, spot.place);
+            }
+            "to_f64" | "to_i64" => {
+                let arg = arg()?;
+                let from = self.ty(arg)?;
+                let value = self.lend(arg, from)?;
+                return Ok(vec![match (name, from) {
+                    ("to_f64", Ty::I64) => Expr::Un(Un::ToFloat, Box::new(value)),
+                    ("to_i64", Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
+                    _ => value,
+                }]);
+            }
+            _ => return self.raw(n, name),
+        }
+        Ok(Vec::new())
+    }
+
+    fn length(&mut self, a: &'a Node) -> R<Expr> {
+        let spot = self.spot(a)?;
+        if let Ty::Arr(_, len) = spot.ty {
+            return Ok(Expr::Const(i64::from(len)));
+        }
+        // The first word of a map is its list of keys.
+        Ok(spot.place.word(0).load(0))
+    }
+
+    /// The raw operations the library is made of.
+    fn raw(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        if check::raw_op(name).is_some() {
+            let mut words = Vec::with_capacity(n.kids.len());
+            for k in &n.kids {
+                let more = self.after(&mut words, |s| s.word(k))?;
+                words.push(more);
+            }
+            return self.raw_words(name, words);
+        }
+        let Some(a) = n.kids.first() else {
+            return internal(format!("`{name}` of nothing"));
+        };
+        match name {
+            "__word" => Ok(vec![self.spot(a)?.place.word(0)]),
+            "__at" => {
+                let spot = self.spot(a)?;
+                Ok(vec![spot.place.address()?])
+            }
+            "__stride" => {
+                let elem = self.ty(a)?.element().unwrap_or(Ty::I64);
+                Ok(vec![Expr::Const(8 * self.layouts.stride(elem)? as i64)])
+            }
+            "__owns" => {
+                let ty = self.ty(a)?;
+                let ty = ty.element().unwrap_or(ty);
+                Ok(vec![Expr::Const(i64::from(self.layouts.is_owned(ty)))])
+            }
+            "__hash" => {
+                let ty = self.ty(a)?;
+                let word = self.lend(a, ty)?;
+                Ok(vec![self.hash(ty, word)?])
+            }
+            "__show" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?;
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let [out] = out;
+                Ok(vec![self.shown(out, ty, word, true)?])
+            }
+            "__put_value" => {
+                let mut at = [self.word(a)?];
+                let ty = self.ty(&n.kids[1])?;
+                let values = self.after(&mut at, |s| s.value_of(&n.kids[1], ty))?;
+                let [at] = at;
+                self.write(Place::at(at), values)?;
+                Ok(Vec::new())
+            }
+            "__forget" => {
+                let ty = self.ty(a)?;
+                let values = self.value_of(a, ty)?;
+                self.discard(values);
+                Ok(Vec::new())
+            }
+            "__take_value" => {
+                let at = self.word(a)?;
+                let ty = self.ty(n)?;
+                let mut values = self.read(Place::at(at), ty)?;
+                // What is written there next does not change what was taken.
+                self.hold_all(&mut values);
+                Ok(values)
+            }
+            "__own" => Ok(vec![self.word(a)?]),
+            "__drop_at" => {
+                // The type is that of the elements of the list in the second place.
+                let mut at = [self.word(a)?];
+                let list = self.ty(&n.kids[1])?;
+                self.after(&mut at, |s| {
+                    let list = s.spot(&n.kids[1])?;
+                    s.discard(vec![list.place.word(0)]);
+                    Ok(())
+                })?;
+                let [at] = at;
+                let elem = list.element().unwrap_or(list);
+                let place = self.steady_place(Place::at(at));
+                self.drop_value(&place, elem)?;
+                Ok(Vec::new())
+            }
+            _ => internal(format!("no operation `{name}`")),
+        }
+    }
+
+    fn raw_words(&mut self, name: &str, words: Vec<Expr>) -> R<Vec<Expr>> {
+        let mut words = words.into_iter();
+        let mut next = || {
+            words
+                .next()
+                .ok_or_else(|| format!("internal error: too few words for `{name}`"))
+        };
+        let result = match name {
+            "__peek" => next()?.load(0),
+            "__peek8" => match next()?.load(0) {
+                Expr::Load(at, offset) => Expr::LoadByte(at, offset),
+                other => other,
+            },
+            "__poke" | "__poke8" => {
+                let (at, value) = (next()?, next()?);
+                self.out.push(match (name, at.load(0)) {
+                    ("__poke", Expr::Load(at, offset)) => Stmt::Store {
+                        at: *at,
+                        offset,
+                        value,
+                    },
+                    (_, Expr::Load(at, offset)) => Stmt::StoreByte {
+                        at: super::add(*at, i64::from(offset)),
+                        value,
+                    },
+                    _ => return internal("a store to nowhere"),
+                });
+                return Ok(Vec::new());
+            }
+            "__system" => Expr::Call(Callee::Rt(Rt::System), words.collect()),
+            "__heap" => Expr::Call(Callee::Rt(Rt::Heap), Vec::new()),
+            "__sqrt" => Expr::Un(Un::Sqrt, Box::new(next()?)),
+            _ => return internal(format!("no operation `{name}`")),
+        };
+        Ok(vec![result])
+    }
+
+    /// Runs `failing` when `fine` is 0, which has to end the program.
+    fn unless(&mut self, fine: Expr, failing: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+        let mark = self.vars.len();
+        let (stmts, _) = self.way(failing)?;
+        self.vars.truncate(mark);
+        self.out.push(Stmt::If(fine, Vec::new(), stmts));
+        Ok(())
+    }
+
+    fn assert(&mut self, n: &'a Node) -> R<()> {
+        let fine = self.word(&n.kids[0])?;
+        self.unless(fine, |s| {
+            if n.kids.len() > 1 {
+                return s.panic(n, 1);
+            }
+            s.panic_with(n, Expr::Text("assertion failed".to_string()));
+            Ok(())
+        })
+    }
+
+    fn assert_eq(&mut self, n: &'a Node) -> R<()> {
+        let ty = self.ty(&n.kids[0])?;
+        let mut both = vec![self.lend(&n.kids[0], ty)?];
+        let right = self.after(&mut both, |s| s.lend(&n.kids[1], ty))?;
+        both.push(right);
+        self.hold_all(&mut both);
+        let same = self.equal(ty, both[0].clone(), both[1].clone())?;
+        self.unless(same, |s| {
+            let mut out = Expr::Text(String::new());
+            if n.kids.len() > 2 {
+                (out, _) = s.message(n, 2, ": ")?;
+            }
+            for (what, value) in ["left is ", ", right is "].iter().zip(both) {
+                out = s.runtime("__add", vec![out, Expr::Text((*what).to_string())]);
+                out = s.shown(out, ty, value, true)?;
+            }
+            s.panic_with(n, out);
+            Ok(())
+        })
+    }
+
+    pub(super) fn panic_with(&mut self, n: &Node, message: Expr) {
+        let mut words = vec![message];
+        words.extend(self.blame(n));
+        let call = self.runtime("__panic", words);
+        self.out.push(Stmt::Do(call));
+        self.flow.stopped = true;
+    }
+
+    /// Hands a text to a function of the runtime, and frees it if it was built.
+    pub(super) fn say(&mut self, function: &'static str, mut text: Expr, owned: bool) {
+        if owned {
+            text = self.steady(text);
+        }
+        let call = self.runtime(function, vec![text.clone()]);
+        self.out.push(Stmt::Do(call));
+        if owned {
+            let free = self.runtime("__drop_list", vec![text]);
+            self.out.push(Stmt::Do(free));
+        }
+    }
+
+    /// The address of the value of a map under a key, which is added if need be.
+    pub(super) fn map_slot(&mut self, n: &'a Node, base: Spot) -> R<Expr> {
+        let Ty::Named("map", types @ [key, _]) = base.ty else {
+            return internal("this is no map");
+        };
+        let mut words = vec![base.place.address()?];
+        let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
+        words.push(at);
+        Ok(self.library("__map_slot", types, words))
+    }
+
+    /// `-1`, 0 or 1 for two words in order.
+    pub(super) fn sign(&mut self, less: Bin, greater: Bin, a: Expr, b: Expr) -> Expr {
+        let (a, b) = {
+            let mut both = [a, b];
+            self.hold_all(&mut both);
+            let [a, b] = both;
+            (a, b)
+        };
+        let above = Expr::bin(greater, a.clone(), b.clone());
+        Expr::bin(Bin::Sub, above, Expr::bin(less, a, b))
+    }
+}

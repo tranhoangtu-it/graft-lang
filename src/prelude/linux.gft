@@ -1,8 +1,7 @@
 // The system under the runtime on Linux. `__system(n, ..)` is system call n; an
 // answer from -4095 to -1 is an error number.
-
 fn __is_error(answer: i64) -> bool {
-    return answer < 0 && answer > -4096;
+    answer < 0 && answer > -4096
 }
 
 fn __exit(code: i64) {
@@ -11,7 +10,18 @@ fn __exit(code: i64) {
 
 // Asks for the terminal settings, which only a terminal has.
 fn __is_console(stream: i64) -> bool {
-    return __system(16, stream, 21505, __heap() + 512, 0, 0, 0, 0) == 0;
+    __system(16, stream, 21505, __heap() + 512, 0, 0, 0, 0) == 0
+}
+
+// Writes some of the bytes and says how many, or a negative error number.
+fn __write_some(file: i64, address: i64, bytes: i64) -> i64 {
+    loop {
+        let n = __system(1, file, address, bytes, 0, 0, 0, 0);
+        // -4 says that a signal came in between.
+        if n != -4 {
+            return n;
+        }
+    }
 }
 
 // Gives up quietly when nobody reads the stream any more.
@@ -19,15 +29,27 @@ fn __write(stream: i64, address: i64, bytes: i64) {
     let mut at = address;
     let mut left = bytes;
     while left > 0 {
-        let n = __system(1, stream, at, left, 0, 0, 0, 0);
-        if n <= 0 && n != -4 {
+        let n = __write_some(stream, at, left);
+        if n <= 0 {
             return;
         }
-        if n > 0 {
-            at = at + n;
-            left = left - n;
+        at = at + n;
+        left = left - n;
+    }
+}
+
+// Reads some bytes and says how many, 0 at the end, or a negative error number.
+fn __read(file: i64, address: i64, bytes: i64) -> i64 {
+    loop {
+        let n = __system(0, file, address, bytes, 0, 0, 0, 0);
+        if n != -4 {
+            return n;
         }
     }
+}
+
+fn __read_input(address: i64, bytes: i64) -> i64 {
+    __read(0, address, bytes)
 }
 
 // Zeroed pages, readable and writable.
@@ -36,11 +58,165 @@ fn __map(bytes: i64) -> i64 {
     if __is_error(p) {
         __fatal("error: out of memory\n");
     }
-    return p;
+    p
 }
 
 fn __unmap(address: i64, bytes: i64) {
     if __system(11, address, bytes, 0, 0, 0, 0, 0) != 0 {
         __fatal("error: the system refused to take memory back\n");
     }
+}
+
+// ---- files --------------------------------------------------------------------
+
+// The bytes of a path with a zero behind them, in a block of its own.
+fn __c_path(path: &string) -> i64 {
+    let block = __alloc(len(path) + 1);
+    __copy(__word(path) + 8, block, len(path));
+    __poke8(block + len(path), 0);
+    block
+}
+
+// Calls a function that takes a path first.
+fn __with_path(call: i64, path: &string, b: i64, c: i64) -> i64 {
+    let block = __c_path(path);
+    let answer = __system(call, block, b, c, 0, 0, 0, 0);
+    __free(block);
+    answer
+}
+
+// Opens a file to read it (0), to write it from the start (1), or to write at its
+// end (2). Gives its number, or a negative error number.
+fn __open(path: &string, mode: i64) -> i64 {
+    // O_CLOEXEC with O_RDONLY, O_WRONLY|O_CREAT|O_TRUNC, O_WRONLY|O_CREAT|O_APPEND
+    let flags = 524288 | match mode {
+        0 => 0,
+        1 => 577,
+        _ => 1089,
+    };
+    __with_path(2, path, flags, 438)
+}
+
+fn __close(file: i64) {
+    __system(3, file, 0, 0, 0, 0, 0, 0);
+}
+
+// 0 when there is nothing with this path, 1 for a file, 2 for a folder.
+fn __kind_of(path: &string) -> i64 {
+    let status = __heap() + 512;
+    if __with_path(4, path, status, 0) != 0 {
+        return 0;
+    }
+    if __peek(status + 24) & 61440 == 16384 { 2 } else { 1 }
+}
+
+fn __create_dir(path: &string) -> i64 {
+    -__with_path(83, path, 511, 0)
+}
+
+fn __remove_file(path: &string) -> i64 {
+    -__with_path(87, path, 0, 0)
+}
+
+// Adds the names in a folder to a list. Gives an error number, 0 for none.
+fn __list_dir(path: &string, names: &mut vec<string>) -> i64 {
+    // O_DIRECTORY|O_CLOEXEC
+    let file = __with_path(2, path, 589824, 0);
+    if file < 0 {
+        return -file;
+    }
+    let buffer = __alloc(32000);
+    let mut code = 0;
+    loop {
+        let bytes = __system(217, file, buffer, 32000, 0, 0, 0, 0);
+        if bytes <= 0 {
+            code = -bytes;
+            break;
+        }
+        let mut at = buffer;
+        while at < buffer + bytes {
+            // Each entry has its size in two bytes at 16 and its name from 19 on.
+            let name = __c_string(at + 19);
+            if name != "." && name != ".." {
+                push(names, name);
+            }
+            at += __peek8(at + 16) | __peek8(at + 17) << 8;
+        }
+    }
+    __free(buffer);
+    __close(file);
+    code
+}
+
+fn __error_text(code: i64) -> string {
+    match code {
+        1 | 13 => "permission denied",
+        2 => "no such file or folder",
+        17 => "it exists already",
+        20 => "a part of the path is not a folder",
+        21 => "it is a folder",
+        28 => "the disk is full",
+        _ => format("system error {}", code),
+    }
+}
+
+// ---- how the program was started ------------------------------------------------
+
+// The bytes up to a zero as a string.
+fn __c_string(address: i64) -> string {
+    let mut n = 0;
+    while __peek8(address + n) != 0 {
+        n += 1;
+    }
+    __own(__string_of(address, n))
+}
+
+// What was written after the name of the program.
+fn args() -> vec<string> uses io {
+    let start = __peek(__heap() + 280);
+    let mut out: vec<string> = [];
+    for i in 1..__peek(start) {
+        push(&mut out, __c_string(__peek(start + 8 + i * 8)));
+    }
+    out
+}
+
+// The value of an environment variable.
+fn env(name: &string) -> option<string> uses io {
+    let start = __peek(__heap() + 280);
+    let mut at = start + 16 + __peek(start) * 8;
+    let n = len(name);
+    while __peek(at) != 0 {
+        let entry = __peek(at);
+        if __starts_with(entry, name) && __peek8(entry + n) == '=' {
+            return some(__c_string(entry + n + 1));
+        }
+        at += 8;
+    }
+    none
+}
+
+fn __starts_with(address: i64, name: &string) -> bool {
+    for i in 0..len(name) {
+        if __peek8(address + i) != name[i] {
+            return false;
+        }
+    }
+    true
+}
+
+// Milliseconds since the start of 1970.
+fn now_ms() -> i64 uses io {
+    __clock(0) / 1000000
+}
+
+// Nanoseconds since some moment, to tell how long something takes.
+fn clock_ns() -> i64 uses io {
+    __clock(1)
+}
+
+fn __clock(which: i64) -> i64 {
+    let answer = __heap() + 512;
+    __system(228, which, answer, 0, 0, 0, 0, 0);
+    __peek(answer) * 1000000000 + __peek(answer + 8)
 }

@@ -6,6 +6,8 @@
 //! lose something it could observe.
 
 use crate::ast::{Kind, Node};
+use crate::check::literal;
+use crate::types::Ty;
 
 /// What a literal expression stands for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -14,27 +16,20 @@ pub(super) enum Lit {
     Bool(bool),
 }
 
-impl Lit {
-    fn value(self) -> i64 {
-        match self {
-            Lit::Int(v) => v,
-            Lit::Bool(b) => i64::from(b),
-        }
-    }
-}
-
-/// The value of a literal, a negated literal or a negated boolean literal.
+/// The value of a literal, a negated literal or an inverted one. A whole number
+/// that stands for an `f64` is not one of them.
 pub(super) fn lit(n: &Node) -> Option<Lit> {
+    if n.ty.get() == Some(Ty::F64) {
+        return None;
+    }
     match (n.kind, n.val.as_str()) {
-        (Kind::Int, text) => text.parse::<u64>().ok().map(|v| Lit::Int(v as i64)),
+        (Kind::Int | Kind::Char, _) => literal(n).map(Lit::Int),
         (Kind::Bool, text) => Some(Lit::Bool(text == "true")),
-        (Kind::Unary, "-") => match lit(&n.kids[0])? {
-            Lit::Int(v) => Some(Lit::Int(v.wrapping_neg())),
-            Lit::Bool(_) => None,
-        },
-        (Kind::Unary, "!") => match lit(&n.kids[0])? {
-            Lit::Bool(b) => Some(Lit::Bool(!b)),
-            Lit::Int(_) => None,
+        (Kind::Unary, op) => match (op, lit(&n.kids[0])?) {
+            ("-", Lit::Int(v)) => Some(Lit::Int(v.wrapping_neg())),
+            ("!", Lit::Int(v)) => Some(Lit::Int(!v)),
+            ("!", Lit::Bool(b)) => Some(Lit::Bool(!b)),
+            _ => None,
         },
         _ => None,
     }
@@ -66,7 +61,7 @@ pub(super) fn has_call(n: &Node) -> bool {
 /// once or not at all cannot be seen.
 pub(super) fn is_simple(n: &Node) -> bool {
     match n.kind {
-        Kind::Int | Kind::Bool | Kind::Var => true,
+        Kind::Int | Kind::Bool | Kind::Char | Kind::Float | Kind::Var => true,
         Kind::Unary => is_simple(&n.kids[0]),
         Kind::Binary => {
             let divides = matches!(n.val.as_str(), "/" | "%");
@@ -125,26 +120,27 @@ fn binary(n: &mut Node) {
 }
 
 fn apply(op: &str, a: Lit, b: Lit) -> Option<Lit> {
-    let (x, y) = (a.value(), b.value());
-    let ints = matches!((a, b), (Lit::Int(_), Lit::Int(_)));
-    Some(match op {
-        "&&" | "||" => match (a, b) {
-            (Lit::Bool(p), Lit::Bool(q)) => Lit::Bool(if op == "&&" { p && q } else { p || q }),
-            _ => return None,
+    let compares = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
+    match (a, b) {
+        (Lit::Int(x), Lit::Int(y)) => {
+            let v = super::int_op(op, x, y)?;
+            Some(if compares {
+                Lit::Bool(v != 0)
+            } else {
+                Lit::Int(v)
+            })
+        }
+        (Lit::Bool(p), Lit::Bool(q)) => match op {
+            "&&" => Some(Lit::Bool(p && q)),
+            "||" => Some(Lit::Bool(p || q)),
+            _ if compares => {
+                let v = super::int_op(op, i64::from(p), i64::from(q))?;
+                Some(Lit::Bool(v != 0))
+            }
+            _ => None,
         },
-        "+" if ints => Lit::Int(x.wrapping_add(y)),
-        "-" if ints => Lit::Int(x.wrapping_sub(y)),
-        "*" if ints => Lit::Int(x.wrapping_mul(y)),
-        "/" if ints && y != 0 => Lit::Int(x.wrapping_div(y)),
-        "%" if ints && y != 0 => Lit::Int(x.wrapping_rem(y)),
-        "==" => Lit::Bool(x == y),
-        "!=" => Lit::Bool(x != y),
-        "<" => Lit::Bool(x < y),
-        "<=" => Lit::Bool(x <= y),
-        ">" => Lit::Bool(x > y),
-        ">=" => Lit::Bool(x >= y),
-        _ => return None,
-    })
+        _ => None,
+    }
 }
 
 /// `a && b` and `a || b` when one side is a literal. The left side is always
@@ -197,8 +193,12 @@ fn never_runs(s: &Node) -> bool {
     }
 }
 
-/// An `if` on a literal keeps only the side that runs.
+/// An `if` on a literal keeps only the side that runs. One that is a value needs
+/// both sides in the tree.
 fn branch(n: &mut Node) {
+    if n.ty.get().is_some_and(|ty| ty != Ty::Unit) {
+        return;
+    }
     if n.kids.len() == 3 && never_runs(&n.kids[2]) {
         n.kids.pop();
     }

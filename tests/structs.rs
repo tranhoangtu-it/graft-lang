@@ -37,7 +37,7 @@ fn fixed(src: &str) -> String {
 #[test]
 fn a_well_formed_struct_program_has_no_errors() {
     let src = "struct Pt { x: i64, y: i64 }\n\
-        struct Seg { a: Pt, b: Pt, on: bool, name: text }\n\
+        struct Seg { a: Pt, b: Pt, on: bool, side: i64 }\n\
         fn mk(x: i64, y: i64) -> Pt { return Pt { x: x, y: y }; }\n\
         fn flip(s: Seg) -> Seg {\n\
             let mut t = s;\n\
@@ -48,12 +48,12 @@ fn a_well_formed_struct_program_has_no_errors() {
         fn len2(p: Pt) -> i64 { return p.x * p.x + p.y * p.y; }\n\
         fn main() uses io {\n\
             let p = mk(3, 4);\n\
-            let mut s = Seg { a: p, b: Pt { x: 1, y: 2 }, on: true, name: \"seg\" };\n\
+            let mut s = Seg { a: p, b: Pt { x: 1, y: 2 }, on: true, side: 1 };\n\
             s = flip(s);\n\
             s.b = p;\n\
             mk(5, 6);\n\
             print(len2(s.a) + s.b.y);\n\
-            print_text(s.name);\n\
+            print(s.side);\n\
         }\n";
     assert_eq!(codes(src), Vec::<String>::new());
 }
@@ -61,15 +61,14 @@ fn a_well_formed_struct_program_has_no_errors() {
 #[test]
 fn declaration_errors_have_stable_codes() {
     assert_eq!(codes("struct A { x: i64, x: bool }"), ["E0501"]);
-    assert_eq!(codes("struct A { a: [i64; 2] }"), ["E0502"]);
-    assert_eq!(codes("struct A { r: &[i64] }"), ["E0502"]);
+    assert_eq!(codes("struct A { a: [i64; 2] }"), ["E0401"]);
+    assert_eq!(codes("struct A { r: &[i64] }"), ["E0401"]);
     assert_eq!(codes("struct A { a: A }"), ["E0503"]);
     assert_eq!(
         codes("struct A { b: B }\nstruct B { a: A }"),
         ["E0503", "E0503"]
     );
     assert_eq!(codes("struct A { b: Missing }"), ["E0504"]);
-    assert_eq!(codes("struct A {}"), ["E0506"]);
     assert_eq!(codes("struct A { x: i64 }\nfn A() {}"), ["E0103"]);
     assert_eq!(codes("struct A { x: i64 }\nstruct A { y: i64 }"), ["E0103"]);
     assert_eq!(codes("struct i64 { x: i64 }"), ["E0103"]);
@@ -77,7 +76,25 @@ fn declaration_errors_have_stable_codes() {
 }
 
 #[test]
-fn a_struct_may_not_outgrow_the_scalar_limit() {
+fn only_types_that_can_have_a_value_may_hold_themselves() {
+    for fine in [
+        "struct A { next: option<A>, n: i64 }",
+        "struct A { below: vec<A> }",
+        "enum List { End, Cell(i64, List) }",
+        "struct A { b: B }\nenum B { None, Some(A) }",
+        "struct Box<T> { value: T }\nstruct A { n: Box<i64>, next: option<Box<A>> }",
+    ] {
+        assert_eq!(codes(fine), Vec::<String>::new(), "{fine}");
+    }
+    assert_eq!(codes("enum List { Cell(i64, List) }"), ["E0503"]);
+    assert_eq!(
+        codes("struct Box<T> { value: T }\nstruct A { b: Box<A> }"),
+        ["E0503"]
+    );
+}
+
+#[test]
+fn a_struct_has_as_many_fields_as_it_needs() {
     let fields = |prefix: &str, n: usize| {
         (0..n)
             .map(|i| format!("{prefix}{i}: i64"))
@@ -86,13 +103,21 @@ fn a_struct_may_not_outgrow_the_scalar_limit() {
     };
     let sixty_four = format!("struct A {{ {} }}", fields("f", 64));
     assert_eq!(codes(&sixty_four), Vec::<String>::new());
-    let sixty_five = format!("struct A {{ {} }}", fields("f", 65));
-    assert_eq!(codes(&sixty_five), ["E0505"]);
+    // 200 fields, and a struct that holds two of those.
+    let values: Vec<String> = (0..200).map(|i| format!("f{i}: n + {i}")).collect();
     let nested = format!(
-        "struct A {{ {} }}\nstruct B {{ x: A, y: A }}",
-        fields("f", 40)
+        "struct A {{ {} }}\nstruct B {{ x: A, y: A }}\n\
+         fn make(n: i64) -> A {{ return A {{ {} }}; }}\n\
+         fn main() uses io {{\n\
+             let mut b = B {{ x: make(1), y: make(1000) }};\n\
+             b.x.f7 = b.y.f199;\n\
+             let c = b;\n\
+             print(c.x.f0);\n    print(c.x.f7);\n    print(c.x.f199);\n    print(c.y.f0);\n\
+         }}\n",
+        fields("f", 200),
+        values.join(", ")
     );
-    assert_eq!(codes(&nested), ["E0505"]);
+    expect_output(&nested, "1\n1199\n200\n1000\n");
 }
 
 #[test]
@@ -112,7 +137,7 @@ fn literal_errors_have_stable_codes() {
     let lit = |body: &str| with_points(&format!("fn main() {{ let p = {body}; }}"));
     assert_eq!(codes(&lit("Pt { x: 1 }")), ["E0510"]);
     assert_eq!(codes(&lit("Pt { x: 1, x: 2, y: 3 }")), ["E0510"]);
-    assert_eq!(codes(&lit("Pt { y: 2, x: 1 }")), ["E0511"]);
+    assert_eq!(codes(&lit("Pt { y: 2, x: 1 }")), Vec::<String>::new());
     assert_eq!(codes(&lit("Pt { x: 1, z: 2, y: 3 }")), ["E0512"]);
     assert_eq!(codes(&lit("Pt { x: true, y: 1 }")), ["E0201"]);
 }
@@ -131,11 +156,7 @@ fn field_path_errors_have_stable_codes() {
     );
     assert_eq!(codes(&body("print(q.x);")), ["E0101"]);
     assert_eq!(
-        codes(&body("let p = Pt { x: 1, y: 2 }; if p == p { print(1); }")),
-        ["E0201"]
-    );
-    assert_eq!(
-        codes(&body("let p = Pt { x: 1, y: 2 }; print(p);")),
+        codes(&body("let p = Pt { x: 1, y: 2 }; if p == 1 { print(1); }")),
         ["E0201"]
     );
     assert_eq!(
@@ -165,7 +186,7 @@ fn only_variables_declared_mutable_have_assignable_fields() {
 }
 
 #[test]
-fn a_struct_returning_call_must_be_bound_before_it_is_used() {
+fn the_result_of_a_call_is_used_where_it_is_made() {
     let defs = with_points(
         "fn mk() -> Pt { return Pt { x: 1, y: 2 }; }\nfn len2(p: Pt) -> i64 { return p.x; }\n",
     );
@@ -173,19 +194,33 @@ fn a_struct_returning_call_must_be_bound_before_it_is_used() {
     assert!(ok("return mk();").is_empty());
     assert!(ok("let p = mk(); return p;").is_empty());
     assert!(ok("let mut p = mk(); p = mk(); mk(); return p;").is_empty());
-    assert_eq!(ok("let n = len2(mk()); return mk();"), ["E0514"]);
-    assert_eq!(
-        codes(&format!(
-            "{defs}struct Pair {{ a: Pt, b: Pt }}\nfn g() -> Pair {{ return Pair {{ a: mk(), b: mk() }}; }}"
-        )),
-        ["E0514", "E0514"]
+    assert!(ok("let n = len2(mk()); return mk();").is_empty());
+    let src = format!(
+        "{defs}struct Pair {{ a: Pt, b: Pt }}\n\
+         fn g() -> Pair {{ return Pair {{ a: mk(), b: mk() }}; }}\n\
+         fn main() uses io {{ print(len2(g().b) + mk().y); }}\n"
     );
+    expect_output(&src, "3\n");
 }
 
 #[test]
-fn a_field_cannot_be_borrowed() {
+fn a_field_is_lent_like_a_variable() {
     let src = with_points("fn f(a: &[i64]) {}\nfn main() { let p = Pt { x: 1, y: 2 }; f(&p.x); }");
-    assert_eq!(codes(&src), ["E0515"]);
+    assert_eq!(codes(&src), ["E0201"], "a number is no list");
+    let src = with_points(
+        "struct Path { points: vec<Pt>, end: Pt }\n\
+         fn move_right(p: &mut Pt) { p.x = p.x + 10; }\n\
+         fn total(ps: &[Pt]) -> i64 { let mut s = 0; for p in ps { s = s + p.x; } return s; }\n\
+         fn main() uses io {\n\
+             let mut path = Path { points: [Pt { x: 1, y: 2 }], end: Pt { x: 3, y: 4 } };\n\
+             move_right(&mut path.end);\n\
+             push(&mut path.points, path.end);\n\
+             move_right(&mut path.points[0]);\n\
+             print(total(&path.points));\n\
+             print(path.end.x);\n\
+         }\n",
+    );
+    expect_output(&src, "24\n13\n");
 }
 
 #[test]
@@ -225,20 +260,45 @@ fn typo_fixes_repair_variable_field_and_literal_names() {
 }
 
 #[test]
-fn field_order_fix_applies_only_when_it_cannot_change_behavior() {
-    let src = with_points("fn main() {\n    let p = Pt { y: 2, x: 1 };\n}\n");
-    let repaired = fixed(&src);
-    assert!(repaired.contains("Pt { x: 1, y: 2 }"), "{repaired}");
-    assert!(codes(&repaired).is_empty(), "{repaired}");
-
-    let with_call = with_points(
-        "fn next() -> i64 { return 1; }\nfn main() {\n    let p = Pt { y: next(), x: 1 };\n}\n",
+fn fields_may_come_in_any_order_and_run_in_the_written_one() {
+    let src = with_points(
+        "fn show(n: i64) -> i64 uses io { print(n); return n; }\n\
+         fn main() uses io {\n\
+             let p = Pt { y: show(2), x: show(1) };\n\
+             print(p.x * 10 + p.y);\n\
+         }\n",
     );
-    let proj = project_from(&with_call).expect("parses");
-    let diags = check::check_project(&proj);
-    assert_eq!(diags.len(), 1, "{diags:?}");
-    assert_eq!(diags[0].code, "E0511");
-    assert!(diags[0].fix.is_none(), "a reorder could change call order");
+    expect_output(&src, "2\n1\n12\n");
+}
+
+#[test]
+fn a_field_of_a_literal_can_be_patched_by_itself() {
+    let src = with_points("fn f() -> Pt {\n    return Pt { x: 1 };\n}\n");
+    let mut s = Session::from_sources(&[("a.gft", src.as_str())]).expect("parses");
+    let hash = |s: &Session, path: &str| {
+        let nodes = s.tree("f").expect("f");
+        let node = nodes.iter().find(|n| n.path == path);
+        node.expect("the node").hash.clone()
+    };
+    let op = |op: &str, at: &str, hash: String, with: Option<&str>| PatchOp {
+        op: op.to_string(),
+        at: at.to_string(),
+        expect_hash: Some(hash),
+        index: None,
+        with: with.map(str::to_string),
+    };
+    let literal = "f/body/0/value";
+    let first = "f/body/0/value/0";
+    let add = op("insert", literal, hash(&s, literal), Some("y: 2"));
+    s.patch(&[add]).expect("a field is added");
+    assert!(s.diagnostics().is_empty(), "{:?}", s.diagnostics());
+    let change = op("replace", first, hash(&s, first), Some("x: 10 + 5"));
+    s.patch(&[change]).expect("a field is replaced");
+    let text = s.text("f").expect("f");
+    assert!(text.contains("Pt { x: 10 + 5, y: 2 }"), "{text}");
+    let remove = op("delete", first, hash(&s, first), None);
+    s.patch(&[remove]).expect("a field is removed");
+    assert_eq!(s.diagnostics()[0].code, "E0510", "`x` is missing now");
 }
 
 #[test]
@@ -320,7 +380,7 @@ fn struct_fields_and_arguments_are_evaluated_in_written_order() {
 
 #[test]
 fn text_and_bool_fields_travel_through_results_and_parameters() {
-    let src = "struct Tag { name: text, on: bool, id: i64 }\n\
+    let src = "struct Tag { name: string, on: bool, id: i64 }\n\
         fn tag(id: i64) -> Tag { return Tag { name: \"tag\", on: id > 1, id: id }; }\n\
         fn show(t: Tag) uses io {\n\
             print_text(t.name);\n\
@@ -329,10 +389,10 @@ fn text_and_bool_fields_travel_through_results_and_parameters() {
         fn main() uses io {\n\
             let a = tag(5);\n\
             let b = tag(1);\n\
-            show(a);\n\
-            show(b);\n\
+            show(clone(&a));\n\
+            show(clone(&b));\n\
             print(len(a.name));\n\
-            print(byte_at(b.name, 1));\n\
+            print(b.name[1]);\n\
         }\n";
     expect_output(src, "tag5\ntag-1\n3\n97\n");
 }
@@ -399,8 +459,7 @@ fn struct_results_work_in_loops_and_recursion() {
     expect_output(src, "55\n12586269025\n1\n2\n55\n");
 }
 
-/// A struct of 64 `i64` fields (the most one may have), a function returning it
-/// and a `main` that calls it `calls` times, dropping each result.
+/// A struct of 64 `i64` fields, a function returning it and a `main` that calls it `calls` times, dropping each result.
 fn wide_results(calls: usize) -> String {
     let fields: Vec<String> = (0..64).map(|i| format!("f{i}: i64")).collect();
     let values: Vec<String> = (0..64).map(|i| format!("f{i}: x")).collect();
@@ -415,27 +474,8 @@ fn wide_results(calls: usize) -> String {
 }
 
 #[test]
-fn struct_results_count_toward_the_frame_limit() {
-    // 1024 results of 64 scalars fill the 65,536-element limit exactly.
-    assert!(codes(&wide_results(1024)).is_empty());
-    assert_eq!(codes(&wide_results(1025)), ["E0409"]);
-}
-
-#[test]
-fn a_frame_full_of_struct_results_still_runs() {
-    expect_output(&wide_results(1024), "7\n");
-}
-
-#[test]
-fn lowering_refuses_more_temporaries_than_the_limit_even_unchecked() {
-    let build = |calls: usize| {
-        let proj = project_from(&wide_results(calls)).expect("parses");
-        let sigs = check::signatures(&proj.items);
-        let main = proj.items.iter().find(|f| f.val == "main").expect("main");
-        graft::lower::compile_item(main, &sigs)
-    };
-    assert!(build(1024).is_ok());
-    assert!(build(1025).is_err());
+fn a_big_frame_of_struct_results_runs() {
+    expect_output(&wide_results(3000), "7\n");
 }
 
 #[test]

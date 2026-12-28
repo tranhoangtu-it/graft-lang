@@ -1,15 +1,22 @@
-//! Random well-typed, terminating programs for differential testing. Functions
-//! only call lower-numbered functions and every loop is a bounded counter loop,
-//! so nothing recurses or runs forever. Edge-value literals and divisors are
-//! over-represented on purpose: they are where code generators go wrong.
-//! Arrays (`i64` and `bool`), borrowed slices and text appear too, with the
-//! occasional out-of-range index to exercise the bounds trap. So do owned vecs:
-//! the generator tracks which ones it has moved, so every program obeys the
-//! ownership rules, and `main` prints the heap's live count after each call,
-//! which must be zero because every function frees what it allocated.
+//! Random programs without errors that end, for differential testing.
+//!
+//! A program starts from a handful of random types: structs, enums, lists, maps and
+//! so on, nested in each other. Every type gets functions that make a value, look at
+//! one, change one and take one, and random functions then pass values of these types
+//! around. Functions only call those before them and every loop is bounded, so no
+//! program runs forever. The generator keeps track of who owns what, so every program
+//! obeys the rules the checker enforces, and `main` prints what is left on the heap
+//! after each part, which must be nothing.
+//!
+//! Numbers at the edges are used more often than others on purpose: they are where
+//! code generators go wrong.
 #![allow(dead_code)]
 
+mod types;
+
 use std::collections::HashSet;
+
+pub use types::{Types, T};
 
 pub struct Rng(u64);
 
@@ -35,12 +42,12 @@ impl Rng {
         self.below(100) < p
     }
 
-    fn pick(&mut self, xs: &[&'static str]) -> &'static str {
+    pub fn pick<'x>(&mut self, xs: &[&'x str]) -> &'x str {
         xs[self.below(xs.len())]
     }
 }
 
-const LITERALS: [&str; 26] = [
+const NUMBERS: [&str; 26] = [
     "0",
     "1",
     "2",
@@ -86,162 +93,25 @@ const DIVISORS: [&str; 14] = [
     "1000000007",
 ];
 
-/// Library functions every generated program starts with; the random code calls
-/// them to exercise borrowed slices and text parameters.
-const HELPERS: &str = "\
-fn sum_arr(a: &[i64]) -> i64 {
-    let mut total = 0;
-    let mut i = 0;
-    while i < len(a) {
-        total = total * 3 + a[i];
-        i = i + 1;
-    }
-    return total;
-}
+const FLOATS: [&str; 14] = [
+    "0.0",
+    "1.0",
+    "(-1.0)",
+    "0.5",
+    "2.25",
+    "0.1",
+    "1e10",
+    "1e-7",
+    "3.141592653589793",
+    "123456.789",
+    "1e300",
+    "(-1e-300)",
+    "7.0",
+    "1000000.0",
+];
 
-fn fill_arr(a: &mut [i64], v: i64) {
-    let mut i = 0;
-    while i < len(a) {
-        a[i] = v + i;
-        i = i + 1;
-    }
-}
-
-fn rev_arr(a: &mut [i64]) {
-    let mut i = 0;
-    let mut j = len(a) - 1;
-    while i < j {
-        let t = a[i];
-        a[i] = a[j];
-        a[j] = t;
-        i = i + 1;
-        j = j - 1;
-    }
-}
-
-fn at(a: &[i64], i: i64) -> i64 {
-    return a[i];
-}
-
-fn tlen(t: text) -> i64 {
-    return len(t);
-}
-
-fn mk_vec(k: i64) -> vec {
-    let mut v = vec_new();
-    let mut i = 0;
-    while i < k {
-        v = vec_push(v, i * 7 + 1);
-        i = i + 1;
-    }
-    return v;
-}
-
-fn grow(v: vec, x: i64) -> vec {
-    let mut w = v;
-    w = vec_push(w, x);
-    return w;
-}
-
-fn eat_vec(v: vec) -> i64 {
-    return sum_arr(&v) + len(v);
-}
-
-fn show_vec(v: vec) uses io {
-    print(sum_arr(&v));
-}
-
-fn slen(s: &string) -> i64 {
-    return len(s);
-}
-
-fn sbyte(s: &string, i: i64) -> i64 {
-    return byte_at(s, i);
-}
-
-fn mk_str(k: i64) -> string {
-    let mut s = string_new();
-    let mut i = 0;
-    while i < k {
-        s = string_push(s, 97 + i % 26);
-        i = i + 1;
-    }
-    return s;
-}
-
-fn eat_str(s: string) -> i64 {
-    if len(s) > 0 {
-        return byte_at(s, 0) + slen(&s) * 1000;
-    }
-    return 0;
-}
-
-fn show_str(s: string) uses io {
-    print_text(s);
-    print_text(banner());
-    print(len(s));
-}
-
-fn banner() -> text {
-    return \"== graft ==\\n\";
-}
-
-struct Pt {
-    x: i64,
-    y: i64,
-}
-
-struct Seg {
-    a: Pt,
-    b: Pt,
-    on: bool,
-    tag: text,
-}
-
-fn mk_pt(x: i64, y: i64) -> Pt {
-    return Pt { x: x, y: y };
-}
-
-fn swap_pt(p: Pt) -> Pt {
-    return Pt { x: p.y, y: p.x };
-}
-
-fn add_pt(p: Pt, q: Pt) -> Pt {
-    return Pt { x: p.x + q.x, y: p.y + q.y };
-}
-
-fn len2(p: Pt) -> i64 {
-    return p.x * p.x + p.y * p.y;
-}
-
-fn mk_seg(a: Pt, b: Pt) -> Seg {
-    return Seg { a: a, b: b, on: len2(a) < len2(b), tag: \"seg\" };
-}
-
-fn flip(s: Seg) -> Seg {
-    let mut t = s;
-    t.on = !s.on;
-    t.a = s.b;
-    t.b = s.a;
-    return t;
-}
-
-fn span(s: Seg) -> i64 {
-    if s.on {
-        return len2(s.b) - len2(s.a);
-    }
-    return len2(s.a) + 1;
-}
-
-fn tag_len(s: Seg) -> i64 {
-    return len(s.tag);
-}
-
-";
-
-/// Decoded text literals the generator draws from (no carriage returns: the
-/// test harness normalises line endings of the program's output only).
-const TEXTS: [&str; 9] = [
+/// Decoded string literals the generator draws from.
+const TEXTS: [&str; 12] = [
     "",
     "x",
     "hi",
@@ -251,10 +121,13 @@ const TEXTS: [&str; 9] = [
     "nul\0inside",
     "braces { } [ ] ;",
     "ünïcode ✓",
+    "one,two,,three",
+    "  padded ",
+    "-42",
 ];
 
 /// The source spelling of `text`, escaped the way the canonical printer does.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {
@@ -270,146 +143,105 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// An array in scope: `i64` elements, or `bool` when `boolean` is set.
-struct ArrVar {
-    name: String,
-    len: usize,
-    mutable: bool,
-    boolean: bool,
+/// What a variable has of its value.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Hold {
+    Own,
+    /// It is lent to be looked at.
+    Look,
+    /// It is lent to be changed.
+    Change,
 }
 
-/// A vec in scope. `min_len` is how many elements it had when it was declared;
-/// it only ever grows, so an index below it is always in range.
-struct VecVar {
+#[derive(Clone, Debug)]
+struct Var {
+    id: usize,
     name: String,
+    ty: T,
+    hold: Hold,
+    mutable: bool,
+    /// How many loops were around its declaration.
+    loops: usize,
+    /// Elements a list has for sure when it is declared.
     min_len: usize,
 }
 
-struct Var {
-    name: String,
-    assignable: bool,
-    /// Loop counters must never be shadowed or assigned by random statements.
-    shadowable: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Shape {
-    Pt,
-    Seg,
-}
-
-/// A struct local in scope.
+/// How a random function takes a parameter.
 #[derive(Clone)]
-struct StructVar {
-    name: String,
-    shape: Shape,
-    mutable: bool,
+struct Param {
+    ty: T,
+    hold: Hold,
 }
 
-/// A small function made of one `return`, with no effects: the shape a release
-/// build inlines.
+struct Function {
+    name: String,
+    params: Vec<Param>,
+    ret: T,
+}
+
+/// A function made of one expression over numbers: the shape a release build puts in
+/// the place of its calls.
 struct Pure {
     name: String,
-    arity: usize,
-    boolean: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Tail {
-    None,
-    Maybe,
-    Always,
+    params: Vec<T>,
+    ret: T,
 }
 
 struct Gen {
     rng: Rng,
+    types: Types,
     scopes: Vec<Vec<Var>>,
-    arrays: Vec<Vec<ArrVar>>,
-    structs: Vec<Vec<StructVar>>,
-    vecs: Vec<Vec<VecVar>>,
-    /// Strings in scope, tracked like vecs.
-    strs: Vec<Vec<VecVar>>,
-    /// A vec or string the expression being built must not read: the statement
-    /// around it moves that value first.
-    hidden: Option<String>,
+    moved: HashSet<usize>,
+    /// Variables the statement being built has read, which it cannot move any more.
+    read: HashSet<usize>,
+    /// Variables the expression being built must not name.
+    hidden: Vec<usize>,
+    /// For each loop around: the variable its `continue` has to count up first.
+    loops: Vec<Option<String>>,
     next_id: usize,
-    arities: Vec<usize>,
-    /// The name of each function `arities` counts: `f` for a plain one, `r` for one
-    /// that returns a call of itself.
-    names: Vec<String>,
+    functions: Vec<Function>,
     pures: Vec<Pure>,
-    /// Only functions declared `-> i64` may contain `return value;`.
-    returns_value: bool,
+    ret: T,
+    /// No variables that can grow: what is built is added to one in a loop.
+    small: bool,
+    out: String,
 }
 
 pub fn program(seed: u64) -> String {
+    let mut rng = Rng::new(seed);
+    let types = Types::random(&mut rng);
     let mut g = Gen {
-        rng: Rng::new(seed),
+        rng,
+        types,
         scopes: Vec::new(),
-        arrays: Vec::new(),
-        structs: Vec::new(),
-        vecs: Vec::new(),
-        strs: Vec::new(),
-        hidden: None,
+        moved: HashSet::new(),
+        read: HashSet::new(),
+        hidden: Vec::new(),
+        loops: Vec::new(),
         next_id: 0,
-        arities: Vec::new(),
-        names: Vec::new(),
+        functions: Vec::new(),
         pures: Vec::new(),
-        returns_value: true,
+        ret: T::Int,
+        small: false,
+        out: String::new(),
     };
-    let mut out = String::from(HELPERS);
-    for _ in 0..g.rng.below(5) {
-        out += &g.pure_helper();
+    g.out = g.types.source();
+    for _ in 0..g.rng.below(4) {
+        g.pure();
     }
-    let nf = 1 + g.rng.below(4);
-    for i in 0..nf {
-        let arity = g.rng.below(6);
-        g.arrays = vec![Vec::new()];
-        g.structs = vec![Vec::new()];
-        g.vecs = vec![Vec::new()];
-        g.strs = vec![Vec::new()];
-        g.scopes = vec![(0..arity)
-            .map(|k| Var {
-                name: format!("p{k}"),
-                assignable: false,
-                shadowable: true,
-            })
-            .collect()];
-        let params: Vec<String> = (0..arity).map(|k| format!("p{k}: i64")).collect();
-        let recursive = arity >= 1 && g.rng.pct(25);
-        let name = format!("{}{i}", if recursive { "r" } else { "f" });
-        let body = if recursive {
-            g.tail_body(&name, arity)
+    for i in 0..1 + g.rng.below(4) {
+        if g.rng.pct(20) {
+            g.tail_function(i);
         } else {
-            let count = 2 + g.rng.below(6);
-            g.body(2, count, Tail::Always)
-        };
-        out += &format!(
-            "fn {name}({}) -> i64 uses io {{\n{body}\n}}\n\n",
-            params.join(", ")
-        );
-        g.arities.push(arity);
-        g.names.push(name);
+            g.function(i);
+        }
     }
-    g.scopes = vec![Vec::new()];
-    g.arrays = vec![Vec::new()];
-    g.structs = vec![Vec::new()];
-    g.vecs = vec![Vec::new()];
-    g.strs = vec![Vec::new()];
-    g.returns_value = false;
-    let mut calls = Vec::new();
-    for j in 0..nf {
-        let args: Vec<String> = (0..g.arities[j]).map(|_| g.literal()).collect();
-        calls.push(format!(
-            "print({}({}));\nprint(heap_live());",
-            g.names[j],
-            args.join(", ")
-        ));
+    let mut main = String::from("fn main() uses io {\n");
+    for i in 0..g.functions.len() {
+        g.part(i);
+        main += &format!("part{i}();\nprint(heap_live());\n");
     }
-    let count = 2 + g.rng.below(5);
-    let body = g.body(2, count, Tail::None);
-    out += &format!("fn main() uses io {{\n{}\n{body}\n}}\n", calls.join("\n"));
-    out
+    g.out + &main + "}\n"
 }
 
 impl Gen {
@@ -418,975 +250,1279 @@ impl Gen {
         format!("{prefix}{}", self.next_id)
     }
 
-    fn literal(&mut self) -> String {
-        if self.rng.pct(25) {
-            self.rng.below(60).to_string()
-        } else {
-            self.rng.pick(&LITERALS).to_string()
-        }
-    }
+    // ---- variables --------------------------------------------------------
 
-    fn var(&mut self) -> Option<String> {
-        let all: Vec<&Var> = self.scopes.iter().flatten().collect();
-        if all.is_empty() {
-            None
-        } else {
-            Some(all[self.rng.below(all.len())].name.clone())
-        }
-    }
-
-    fn leaf(&mut self) -> String {
-        if self.rng.pct(55) {
-            if let Some(v) = self.var() {
-                return v;
-            }
-        }
-        self.literal()
-    }
-
-    fn int(&mut self, d: u32) -> String {
-        let r = self.rng.below(100);
-        if d == 0 || r < 20 {
-            return self.leaf();
-        }
-        match r {
-            20..=34 => self.leaf(),
-            35..=39 => format!("(-{})", self.int(d - 1)),
-            40..=84 => self.binary(d),
-            85..=91 => self.array_value(),
-            92..=96 => self.struct_int(d),
-            _ => self.call(d),
-        }
-    }
-
-    fn binary(&mut self, d: u32) -> String {
-        let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
-        let lhs = self.int(d - 1);
-        let rhs = if (op == "/" || op == "%") && self.rng.pct(88) {
-            self.rng.pick(&DIVISORS).to_string()
-        } else {
-            self.int(d - 1)
+    fn declare(&mut self, name: &str, ty: &T, hold: Hold, mutable: bool, min_len: usize) -> usize {
+        self.next_id += 1;
+        let id = self.next_id;
+        let var = Var {
+            id,
+            name: name.to_string(),
+            ty: ty.clone(),
+            hold,
+            mutable,
+            loops: self.loops.len(),
+            min_len,
         };
-        format!("({lhs} {op} {rhs})")
+        self.scopes.last_mut().expect("a scope").push(var);
+        id
     }
 
-    fn call(&mut self, d: u32) -> String {
-        if self.arities.is_empty() || self.rng.pct(45) {
-            if let Some(call) = self.pure_call_with(false, |g| g.int(d - 1)) {
-                return call;
-            }
-        }
-        if self.arities.is_empty() {
-            return self.leaf();
-        }
-        let j = self.rng.below(self.arities.len());
-        let args: Vec<String> = (0..self.arities[j]).map(|_| self.int(d - 1)).collect();
-        format!("{}({})", self.names[j], args.join(", "))
-    }
-
-    /// A call of one of the pure helpers that return a `bool` (or an `i64`), with
-    /// its arguments made by `arg`.
-    fn pure_call_with(
-        &mut self,
-        boolean: bool,
-        mut arg: impl FnMut(&mut Gen) -> String,
-    ) -> Option<String> {
-        let all: Vec<(String, usize)> = self
-            .pures
-            .iter()
-            .filter(|p| p.boolean == boolean)
-            .map(|p| (p.name.clone(), p.arity))
-            .collect();
-        if all.is_empty() {
-            return None;
-        }
-        let (name, arity) = all[self.rng.below(all.len())].clone();
-        let args: Vec<String> = (0..arity).map(|_| arg(self)).collect();
-        Some(format!("{name}({})", args.join(", ")))
-    }
-
-    /// A function that counts one parameter down to zero by returning a call of
-    /// itself, with the other arguments made of whatever the parameters hold. The
-    /// counter is cut off at 40 so no run is deep.
-    fn tail_body(&mut self, name: &str, arity: usize) -> String {
-        let counter = self.rng.below(arity);
-        let base = self.int(2);
-        let args: Vec<String> = (0..arity)
-            .map(|k| {
-                if k == counter {
-                    format!("(p{k} - 1)")
-                } else {
-                    self.int(2)
-                }
-            })
-            .collect();
-        let note = if self.rng.pct(40) {
-            format!("print({});\n", self.int(2))
-        } else {
-            String::new()
-        };
-        format!(
-            "if p{counter} <= 0 || p{counter} > 40 {{\nreturn {base};\n}}\n{note}return {name}({});",
-            args.join(", ")
-        )
-    }
-
-    fn pure_helper(&mut self) -> String {
-        let arity = self.rng.below(4);
-        let boolean = self.rng.pct(30);
-        let i = self.pures.len();
-        let name = format!("{}{i}", if boolean { "hb" } else { "h" });
-        let params: Vec<String> = (0..arity).map(|k| format!("p{k}: i64")).collect();
-        let (ret, expr) = if boolean {
-            ("bool", self.pure_bool(arity, 3))
-        } else {
-            ("i64", self.pure_int(arity, 3))
-        };
-        self.pures.push(Pure {
-            name: name.clone(),
-            arity,
-            boolean,
-        });
-        format!(
-            "fn {name}({}) -> {ret} {{\nreturn {expr};\n}}\n\n",
-            params.join(", ")
-        )
-    }
-
-    fn pure_leaf(&mut self, arity: usize) -> String {
-        if arity > 0 && self.rng.pct(65) {
-            format!("p{}", self.rng.below(arity))
-        } else {
-            self.literal()
-        }
-    }
-
-    fn pure_int(&mut self, arity: usize, d: u32) -> String {
-        let r = self.rng.below(100);
-        if d == 0 || r < 25 {
-            return self.pure_leaf(arity);
-        }
-        match r {
-            25..=34 => format!("(-{})", self.pure_int(arity, d - 1)),
-            35..=84 => {
-                let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
-                let lhs = self.pure_int(arity, d - 1);
-                let rhs = if (op == "/" || op == "%") && self.rng.pct(70) {
-                    self.rng.pick(&DIVISORS).to_string()
-                } else {
-                    self.pure_int(arity, d - 1)
-                };
-                format!("({lhs} {op} {rhs})")
-            }
-            _ => self
-                .pure_call_with(false, |g| g.pure_int(arity, d - 1))
-                .unwrap_or_else(|| self.pure_leaf(arity)),
-        }
-    }
-
-    fn pure_compare(&mut self, arity: usize, d: u32) -> String {
-        let op = self.rng.pick(&["==", "!=", "<", "<=", ">", ">="]);
-        let l = self.pure_int(arity, d.saturating_sub(1));
-        let r = self.pure_int(arity, d.saturating_sub(1));
-        format!("({l} {op} {r})")
-    }
-
-    fn pure_bool(&mut self, arity: usize, d: u32) -> String {
-        let r = self.rng.below(100);
-        if d == 0 || r < 45 {
-            return self.pure_compare(arity, d);
-        }
-        match r {
-            45..=69 => {
-                let op = self.rng.pick(&["&&", "||"]);
-                let l = self.pure_bool(arity, d - 1);
-                let r = self.pure_bool(arity, d - 1);
-                format!("({l} {op} {r})")
-            }
-            70..=79 => format!("(!{})", self.pure_bool(arity, d - 1)),
-            80..=89 => self.rng.pick(&["true", "false"]).to_string(),
-            _ => self
-                .pure_call_with(true, |g| g.pure_int(arity, d - 1))
-                .unwrap_or_else(|| self.pure_compare(arity, d)),
-        }
-    }
-
-    fn compare(&mut self, d: u32) -> String {
-        let op = self.rng.pick(&["==", "!=", "<", "<=", ">", ">="]);
-        let l = self.int(d.saturating_sub(1));
-        let r = self.int(d.saturating_sub(1));
-        format!("({l} {op} {r})")
-    }
-
-    fn boolean(&mut self, d: u32) -> String {
-        if d > 0 && self.rng.pct(8) {
-            if let Some(call) = self.pure_call_with(true, |g| g.int(d - 1)) {
-                return call;
-            }
-        }
-        let r = self.rng.below(100);
-        if d == 0 || r < 55 {
-            return self.compare(d);
-        }
-        match r {
-            55..=74 => {
-                let op = self.rng.pick(&["&&", "||"]);
-                let l = self.boolean(d - 1);
-                let r = self.boolean(d - 1);
-                format!("({l} {op} {r})")
-            }
-            75..=84 => format!("(!{})", self.boolean(d - 1)),
-            85..=92 => self.rng.pick(&["true", "false"]).to_string(),
-            93..=95 => self.bool_element().unwrap_or_else(|| self.compare(d)),
-            96..=98 => self.seg_flag().unwrap_or_else(|| self.compare(d)),
-            _ => self.compare(d),
-        }
-    }
-
-    /// Statements of one block; optionally ends with a `return`.
-    fn body(&mut self, depth: u32, count: usize, tail: Tail) -> String {
-        self.scopes.push(Vec::new());
-        self.arrays.push(Vec::new());
-        self.structs.push(Vec::new());
-        self.vecs.push(Vec::new());
-        self.strs.push(Vec::new());
-        let mut lines: Vec<String> = (0..count).map(|_| self.stmt(depth)).collect();
-        if tail == Tail::Always || (tail == Tail::Maybe && self.returns_value && self.rng.pct(15)) {
-            lines.push(format!("return {};", self.int(3)));
-        }
-        self.scopes.pop();
-        self.arrays.pop();
-        self.structs.pop();
-        self.vecs.pop();
-        self.strs.pop();
-        lines.join("\n")
-    }
-
-    fn stmt(&mut self, depth: u32) -> String {
-        match self.rng.below(100) {
-            0..=17 => self.let_stmt(),
-            18..=33 => match self.assign() {
-                Some(s) => s,
-                None => self.let_stmt(),
-            },
-            34..=42 => self.array_stmt(),
-            43..=46 => self.text_stmt(),
-            47..=57 => self.struct_stmt(),
-            58..=67 => self.vec_stmt(depth),
-            68..=75 => self.str_stmt(depth),
-            76..=87 if depth > 0 => self.if_stmt(depth),
-            88..=99 if depth > 0 => self.while_stmt(depth),
-            _ => format!("print({});", self.int(3)),
-        }
-    }
-
-    /// Struct locals that can be named now: the innermost declaration of a name wins.
-    fn structs_in_scope(&self) -> Vec<StructVar> {
+    /// The variables that can be named now: the innermost one of a name wins.
+    fn visible(&self) -> Vec<Var> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for scope in self.structs.iter().rev() {
-            for v in scope.iter().rev() {
-                if seen.insert(v.name.clone()) {
-                    out.push(v.clone());
-                }
+        for v in self.scopes.iter().rev().flat_map(|s| s.iter().rev()) {
+            if seen.insert(v.name.as_str())
+                && !self.moved.contains(&v.id)
+                && !self.hidden.contains(&v.id)
+            {
+                out.push(v.clone());
             }
         }
         out
     }
 
-    fn pick_struct(&mut self, shape: Shape) -> Option<StructVar> {
-        let all: Vec<StructVar> = self
-            .structs_in_scope()
-            .into_iter()
-            .filter(|v| v.shape == shape)
-            .collect();
+    fn choose(&mut self, fits: impl Fn(&Var) -> bool) -> Option<Var> {
+        let all: Vec<Var> = self.visible().into_iter().filter(|v| fits(v)).collect();
         (!all.is_empty()).then(|| all[self.rng.below(all.len())].clone())
     }
 
-    /// A `Pt` that needs no call: a variable, a field of a `Seg`, or a literal.
-    fn pt_value(&mut self, d: u32) -> String {
-        let d = d.saturating_sub(1);
-        match self.rng.below(100) {
-            0..=39 => match self.pick_struct(Shape::Pt) {
-                Some(v) => v.name,
-                None => self.pt_literal(d),
-            },
-            40..=59 => match self.pick_struct(Shape::Seg) {
-                Some(v) => format!("{}.{}", v.name, if self.rng.pct(50) { "a" } else { "b" }),
-                None => self.pt_literal(d),
-            },
-            _ => self.pt_literal(d),
+    fn can_move(&self, v: &Var) -> bool {
+        v.hold == Hold::Own && v.loops == self.loops.len() && !self.read.contains(&v.id)
+    }
+
+    /// The path to a value of type `ty` somewhere in a variable.
+    fn place(&mut self, ty: &T) -> Option<String> {
+        if self.small && self.types.can_grow(ty) {
+            return None;
         }
-    }
-
-    fn pt_literal(&mut self, d: u32) -> String {
-        let x = self.int(d);
-        let y = self.int(d);
-        format!("Pt {{ x: {x}, y: {y} }}")
-    }
-
-    /// A `Pt` for a `let` or an assignment, where a struct-returning call may stand.
-    fn pt_any(&mut self, d: u32) -> String {
-        match self.rng.below(100) {
-            0..=44 => self.pt_value(d),
-            45..=59 => {
-                let (x, y) = (self.int(d.saturating_sub(1)), self.int(d.saturating_sub(1)));
-                format!("mk_pt({x}, {y})")
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for v in self.visible() {
+            if v.ty == *ty {
+                found.push((v.id, v.name.clone()));
+                found.push((v.id, v.name.clone()));
             }
-            60..=79 => format!("swap_pt({})", self.pt_value(d)),
-            _ => format!("add_pt({}, {})", self.pt_value(d), self.pt_value(d)),
-        }
-    }
-
-    /// A `Seg` that needs no call: a variable or a literal.
-    fn seg_value(&mut self, d: u32) -> String {
-        if self.rng.pct(45) {
-            if let Some(v) = self.pick_struct(Shape::Seg) {
-                return v.name;
+            if let T::Struct(s) = v.ty {
+                for (f, t) in &self.types.structs[s] {
+                    if t == ty {
+                        found.push((v.id, format!("{}.{f}", v.name)));
+                    }
+                }
+            }
+            if v.ty.element() == Some(ty) && v.min_len > 0 {
+                let index = self.index(v.min_len);
+                found.push((v.id, format!("{}[{index}]", v.name)));
             }
         }
-        let (a, b) = (self.pt_value(d), self.pt_value(d));
-        let on = self.boolean(d.saturating_sub(1).min(1));
-        let tag = quoted(TEXTS[self.rng.below(TEXTS.len())]);
-        format!("Seg {{ a: {a}, b: {b}, on: {on}, tag: {tag} }}")
-    }
-
-    fn seg_any(&mut self, d: u32) -> String {
-        match self.rng.below(100) {
-            0..=49 => self.seg_value(d),
-            50..=74 => format!("mk_seg({}, {})", self.pt_value(d), self.pt_value(d)),
-            _ => format!("flip({})", self.seg_value(d)),
+        if found.is_empty() {
+            return None;
         }
+        let (id, path) = found.swap_remove(self.rng.below(found.len()));
+        self.read.insert(id);
+        Some(path)
     }
 
-    /// An `i64` computed from structs.
-    fn struct_int(&mut self, d: u32) -> String {
-        let d = d.saturating_sub(1);
-        match self.rng.below(100) {
-            0..=34 => {
-                if let Some(v) = self.pick_struct(Shape::Pt) {
-                    return format!("{}.{}", v.name, if self.rng.pct(50) { "x" } else { "y" });
-                }
-                format!("len2({})", self.pt_value(d))
-            }
-            35..=54 => match self.pick_struct(Shape::Seg) {
-                Some(v) => {
-                    let side = if self.rng.pct(50) { "a" } else { "b" };
-                    let coord = if self.rng.pct(50) { "x" } else { "y" };
-                    format!("{}.{side}.{coord}", v.name)
-                }
-                None => format!("len2({})", self.pt_value(d)),
-            },
-            55..=79 => format!("len2({})", self.pt_value(d)),
-            80..=92 => format!("span({})", self.seg_value(d)),
-            _ => format!("tag_len({})", self.seg_value(d)),
-        }
-    }
-
-    /// The `on` flag of a `Seg` in scope.
-    fn seg_flag(&mut self) -> Option<String> {
-        self.pick_struct(Shape::Seg)
-            .map(|v| format!("{}.on", v.name))
-    }
-
-    fn declare_struct(&mut self) -> String {
-        let seg = self.rng.pct(40);
-        let mutable = self.rng.pct(70);
-        let init = if seg { self.seg_any(2) } else { self.pt_any(2) };
-        let name = self.fresh(if seg { "g" } else { "s" });
-        self.structs.last_mut().expect("scope").push(StructVar {
-            name: name.clone(),
-            shape: if seg { Shape::Seg } else { Shape::Pt },
-            mutable,
-        });
-        format!("let {}{name} = {init};", if mutable { "mut " } else { "" })
-    }
-
-    fn struct_stmt(&mut self) -> String {
-        let all = self.structs_in_scope();
-        if all.is_empty() || (all.len() < 5 && self.rng.pct(30)) {
-            return self.declare_struct();
-        }
-        let v = all[self.rng.below(all.len())].clone();
-        let n = &v.name;
-        let coord = if self.rng.pct(50) { "x" } else { "y" };
-        match v.shape {
-            Shape::Pt => match self.rng.below(100) {
-                0..=19 if v.mutable => format!("{n}.{coord} = {};", self.int(2)),
-                20..=34 if v.mutable => format!("{n} = {};", self.pt_any(2)),
-                35..=44 if v.mutable => format!("{n} = Pt {{ x: {n}.y, y: {n}.x }};"),
-                45..=54 => format!("print({n}.{coord});"),
-                55..=64 => format!("print(len2({n}));"),
-                65..=74 => {
-                    // Shadows itself: the new value is computed from the old one.
-                    self.structs.last_mut().expect("scope").push(StructVar {
-                        name: n.clone(),
-                        shape: Shape::Pt,
-                        mutable: false,
-                    });
-                    format!("let {n} = Pt {{ x: {n}.y + 1, y: {n}.x }};")
-                }
-                _ => self.declare_struct(),
-            },
-            Shape::Seg => match self.rng.below(100) {
-                0..=11 if v.mutable => format!("{n}.a.{coord} = {};", self.int(2)),
-                12..=21 if v.mutable => {
-                    let side = if self.rng.pct(50) { "a" } else { "b" };
-                    format!("{n}.{side} = {};", self.pt_any(2))
-                }
-                22..=29 if v.mutable => format!("{n}.on = {};", self.boolean(1)),
-                30..=35 if v.mutable => format!("{n} = {};", self.seg_any(2)),
-                36..=41 if v.mutable => format!("{n}.a = {n}.b;"),
-                42..=46 if v.mutable => {
-                    format!("{n} = Seg {{ a: {n}.b, b: {n}.a, on: !{n}.on, tag: {n}.tag }};")
-                }
-                47..=50 if v.mutable => {
-                    format!("{n}.tag = {};", quoted(TEXTS[self.rng.below(TEXTS.len())]))
-                }
-                51..=60 => format!("print(span({n}));"),
-                61..=68 => format!("print_text({n}.tag);"),
-                69..=74 => format!("print(tag_len({n}));"),
-                75..=84 => format!("if {n}.on {{ print(1); }} else {{ print(0); }}"),
-                _ => self.declare_struct(),
-            },
-        }
-    }
-
-    fn arrays_in_scope(&self) -> Vec<&ArrVar> {
-        self.arrays.iter().flatten().collect()
-    }
-
-    /// An index into an array of `len`: almost always valid, sometimes just
-    /// outside it so the bounds trap gets exercised too.
+    /// An index into a list of at least `len`: almost always valid, sometimes just
+    /// outside so that errors happen too.
     fn index(&mut self, len: usize) -> String {
         match self.rng.below(100) {
-            0..=1 => len.to_string(),
-            2..=3 => "(-1)".to_string(),
-            4..=5 => self.int(1),
-            6..=14 => (len - 1).to_string(),
+            0 => (len + 40).to_string(),
+            1 => "(-1)".to_string(),
+            2..=12 => (len - 1).to_string(),
             _ => self.rng.below(len).to_string(),
         }
     }
 
-    /// An `i64` read from an array in scope, or a call that borrows one.
-    fn array_value(&mut self) -> String {
-        if self.rng.pct(25) {
-            if let Some(read) = self.str_value() {
-                return read;
-            }
-        }
-        let mut ints: Vec<(String, usize)> = self
-            .arrays_in_scope()
-            .into_iter()
-            .filter(|a| !a.boolean)
-            .map(|a| (a.name.clone(), a.len))
-            .collect();
-        ints.extend(self.vecs_in_scope());
-        if ints.is_empty() {
-            return self.leaf();
-        }
-        let (name, len) = ints[self.rng.below(ints.len())].clone();
-        match self.rng.below(100) {
-            0..=59 => format!("{name}[{}]", self.index(len)),
-            60..=74 => format!("at(&{name}, {})", self.index(len)),
-            75..=89 => format!("sum_arr(&{name})"),
-            _ => format!("len({name})"),
-        }
-    }
+    // ---- expressions ------------------------------------------------------
 
-    fn bool_element(&mut self) -> Option<String> {
-        let bools: Vec<(String, usize)> = self
-            .arrays_in_scope()
-            .into_iter()
-            .filter(|a| a.boolean)
-            .map(|a| (a.name.clone(), a.len))
-            .collect();
-        if bools.is_empty() {
-            return None;
-        }
-        let (name, len) = bools[self.rng.below(bools.len())].clone();
-        Some(format!("{name}[{}]", self.index(len)))
-    }
-
-    fn declare_array(&mut self) -> String {
-        let name = self.fresh("a");
-        let boolean = self.rng.pct(30);
-        let mutable = self.rng.pct(80);
-        let len = *[1usize, 2, 3, 5, 8, 9, 16, 33]
-            .get(self.rng.below(8))
-            .unwrap_or(&3);
-        let element = |g: &mut Gen| if boolean { g.boolean(1) } else { g.int(2) };
-        let init = if self.rng.pct(50) {
-            let n = len.min(6);
-            let items: Vec<String> = (0..n).map(|_| element(self)).collect();
-            self.arrays.last_mut().expect("scope").push(ArrVar {
-                name: name.clone(),
-                len: n,
-                mutable,
-                boolean,
-            });
-            format!("[{}]", items.join(", "))
+    fn number(&mut self) -> String {
+        if self.rng.pct(45) {
+            self.rng.below(60).to_string()
         } else {
-            let value = element(self);
-            self.arrays.last_mut().expect("scope").push(ArrVar {
-                name: name.clone(),
-                len,
-                mutable,
-                boolean,
-            });
-            format!("[{value}; {len}]")
-        };
-        format!("let {}{name} = {init};", if mutable { "mut " } else { "" })
+            self.rng.pick(&NUMBERS).to_string()
+        }
     }
 
-    fn array_stmt(&mut self) -> String {
-        let all: Vec<(String, usize, bool, bool)> = self
-            .arrays_in_scope()
-            .into_iter()
-            .map(|a| (a.name.clone(), a.len, a.mutable, a.boolean))
-            .collect();
-        if all.is_empty() || (all.len() < 4 && self.rng.pct(35)) {
-            return self.declare_array();
+    fn text(&mut self) -> String {
+        quoted(TEXTS[self.rng.below(TEXTS.len())])
+    }
+
+    /// A value of its own of any type.
+    fn expr(&mut self, ty: &T, d: u32) -> String {
+        if d == 0 {
+            return self.leaf(ty);
         }
-        let (name, len, mutable, boolean) = all[self.rng.below(all.len())].clone();
         match self.rng.below(100) {
-            0..=39 if mutable => {
-                let value = if boolean {
-                    self.boolean(1)
-                } else {
-                    self.int(2)
-                };
-                format!("{name}[{}] = {value};", self.index(len))
+            0..=9 => self.leaf(ty),
+            10..=16 => self.choice(ty, d),
+            17..=21 => self.match_value(ty, d),
+            22..=31 => self.call(ty, d).unwrap_or_else(|| self.leaf(ty)),
+            32..=34 => {
+                let i = self.types.number(ty);
+                format!("pass{i}({})", self.expr(ty, d - 1))
             }
-            40..=54 if mutable && !boolean => {
-                if self.rng.pct(50) {
-                    format!("fill_arr(&mut {name}, {});", self.int(1))
-                } else {
-                    format!("rev_arr(&mut {name});")
+            35..=37 => {
+                let option = T::Opt(Box::new(ty.clone()));
+                match self.place(&option) {
+                    Some(o) if self.types.is_owned(ty) => {
+                        format!("unwrap_or(clone({o}), {})", self.expr(ty, d - 1))
+                    }
+                    Some(o) => format!("unwrap_or({o}, {})", self.expr(ty, d - 1)),
+                    None => self.own(ty, d),
                 }
             }
-            55..=64 if !boolean => format!("print(sum_arr(&{name}));"),
-            65..=74 => format!("print(len({name}));"),
-            _ if boolean => format!(
-                "if {name}[{}] {{ print(1); }} else {{ print(0); }}",
-                self.index(len)
-            ),
-            _ => format!("print({name}[{}]);", self.index(len)),
+            _ => self.own(ty, d),
         }
     }
 
-    fn vecs_in_scope(&self) -> Vec<(String, usize)> {
-        self.vecs
-            .iter()
-            .flatten()
-            .filter(|v| self.hidden.as_deref() != Some(v.name.as_str()))
-            .map(|v| (v.name.clone(), v.min_len))
-            .collect()
+    /// A variable, a part of one, or something small.
+    fn leaf(&mut self, ty: &T) -> String {
+        if self.rng.pct(65) {
+            if !self.types.is_owned(ty) {
+                if let Some(p) = self.place(ty) {
+                    return p;
+                }
+            } else {
+                if self.rng.pct(50) {
+                    if let Some(v) = self.take(ty) {
+                        return v;
+                    }
+                }
+                if let Some(p) = self.place(ty) {
+                    return format!("clone({p})");
+                }
+            }
+        }
+        self.plain(ty)
     }
 
-    /// Builds an expression that must not read `name`.
-    fn hiding(&mut self, name: &str, make: impl FnOnce(&mut Gen) -> String) -> String {
-        let before = self.hidden.replace(name.to_string());
-        let out = make(self);
-        self.hidden = before;
+    /// Moves a variable, or a field out of one.
+    fn take(&mut self, ty: &T) -> Option<String> {
+        if self.small && self.types.can_grow(ty) {
+            return None;
+        }
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for v in self.visible().iter().filter(|v| self.can_move(v)) {
+            if v.ty == *ty {
+                found.push((v.id, v.name.clone()));
+            } else if let T::Struct(s) = v.ty {
+                for (f, t) in &self.types.structs[s] {
+                    if t == ty {
+                        found.push((v.id, format!("{}.{f}", v.name)));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return None;
+        }
+        let (id, path) = found.swap_remove(self.rng.below(found.len()));
+        self.moved.insert(id);
+        Some(path)
+    }
+
+    /// A value without variables.
+    fn plain(&mut self, ty: &T) -> String {
+        match ty {
+            T::Int => self.number(),
+            T::Bool => self.rng.pick(&["true", "false"]).to_string(),
+            T::Float => self.rng.pick(&FLOATS).to_string(),
+            T::Str if self.rng.pct(70) => self.text(),
+            _ => format!("mk{}({})", self.types.number(ty), self.rng.below(9)),
+        }
+    }
+
+    /// `if .. { a } else { b }`
+    fn choice(&mut self, ty: &T, d: u32) -> String {
+        let cond = self.expr(&T::Bool, d - 1);
+        let before = self.moved.clone();
+        let then = self.expr(ty, d - 1);
+        let after = std::mem::replace(&mut self.moved, before);
+        let other = self.expr(ty, d - 1);
+        self.moved.extend(after);
+        format!("(if ({cond}) {{ {then} }} else {{ {other} }})")
+    }
+
+    /// A `match` over a variable, used as a value.
+    fn match_value(&mut self, ty: &T, d: u32) -> String {
+        let Some(v) = self.choose(|v| v.ty.has_variants()) else {
+            return self.leaf(ty);
+        };
+        if self.small && self.types.can_grow(&v.ty) {
+            return self.leaf(ty);
+        }
+        let (head, hold) = self.subject(&v);
+        let ty = ty.clone();
+        self.hidden.push(v.id);
+        let arms = self.arms(&v.ty, hold, |g| format!("{},", g.expr(&ty, d - 1)));
+        self.hidden.pop();
+        format!("(match {head} {{\n{arms}}})")
+    }
+
+    /// How a `match` or a `for` names what it works on, and what the variables it
+    /// declares have of their values.
+    fn subject(&mut self, v: &Var) -> (String, Hold) {
+        if self.can_move(v) && self.types.is_owned(&v.ty) && self.rng.pct(50) {
+            self.moved.insert(v.id);
+            return (v.name.clone(), Hold::Own);
+        }
+        self.read.insert(v.id);
+        (format!("&{}", v.name), Hold::Look)
+    }
+
+    /// One arm for every variant, or a last one for the rest.
+    fn arms(&mut self, ty: &T, hold: Hold, mut body: impl FnMut(&mut Gen) -> String) -> String {
+        let variants = self.types.variants(ty);
+        let rest = self.rng.pct(20).then(|| self.rng.below(variants.len()));
+        let before = self.moved.clone();
+        let mut after = before.clone();
+        let mut out = String::new();
+        for (i, (name, slots)) in variants.iter().enumerate() {
+            self.moved = before.clone();
+            self.scopes.push(Vec::new());
+            let mut pattern = name.clone();
+            let is_rest = rest == Some(i);
+            if !slots.is_empty() && !is_rest {
+                let names: Vec<String> = slots
+                    .iter()
+                    .map(|slot| {
+                        if self.rng.pct(15) {
+                            return "_".to_string();
+                        }
+                        let name = self.fresh("b");
+                        self.declare(&name, slot, hold, false, 0);
+                        name
+                    })
+                    .collect();
+                pattern = format!("{name}({})", names.join(", "));
+            }
+            let body = body(self);
+            if is_rest {
+                pattern = "_".to_string();
+            }
+            out += &format!("{pattern} => {body}\n");
+            self.scopes.pop();
+            after.extend(std::mem::take(&mut self.moved));
+            if is_rest {
+                break;
+            }
+        }
+        self.moved = after;
         out
     }
 
-    /// A vec of the current block, moved away: nothing may name it afterwards.
-    fn forget_vec(&mut self, name: &str) {
-        for scopes in [&mut self.vecs, &mut self.strs] {
-            if let Some(scope) = scopes.last_mut() {
-                scope.retain(|v| v.name != name);
-            }
+    /// A call of one of the random functions that give a value of this type.
+    fn call(&mut self, ty: &T, d: u32) -> Option<String> {
+        let pures: Vec<usize> = (0..self.pures.len())
+            .filter(|&i| self.pures[i].ret == *ty)
+            .collect();
+        if !pures.is_empty() && self.rng.pct(60) {
+            let i = pures[self.rng.below(pures.len())];
+            let params = self.pures[i].params.clone();
+            let args: Vec<String> = params.iter().map(|t| self.expr(t, d - 1)).collect();
+            return Some(format!("{}({})", self.pures[i].name, args.join(", ")));
         }
-    }
-
-    fn remember_vec(&mut self, name: &str, min_len: usize) {
-        self.vecs.last_mut().expect("scope").push(VecVar {
-            name: name.to_string(),
-            min_len,
-        });
-    }
-
-    fn declare_vec(&mut self) -> String {
-        let name = self.fresh("w");
-        match self.rng.below(100) {
-            0..=34 => {
-                let k = 1 + self.rng.below(6);
-                self.remember_vec(&name, k);
-                format!("let mut {name} = mk_vec({k});")
-            }
-            35..=64 => {
-                let n = 1 + self.rng.below(4);
-                let mut lines = vec![format!("let mut {name} = vec_new();")];
-                for _ in 0..n {
-                    lines.push(format!("{name} = vec_push({name}, {});", self.int(2)));
-                }
-                self.remember_vec(&name, n);
-                lines.join("\n")
-            }
-            65..=79 => {
-                let first = self.int(2);
-                self.remember_vec(&name, 1);
-                format!("let mut {name} = vec_push(vec_new(), {first});")
-            }
-            _ => {
-                let here: Vec<(String, usize)> = self
-                    .vecs
-                    .last()
-                    .map(|s| s.iter().map(|v| (v.name.clone(), v.min_len)).collect())
-                    .unwrap_or_default();
-                let Some((from, len)) = here.first().cloned() else {
-                    self.remember_vec(&name, 2);
-                    return format!("let mut {name} = mk_vec(2);");
-                };
-                let value = self.hiding(&from, |g| g.int(2));
-                self.forget_vec(&from);
-                self.remember_vec(&name, len + 1);
-                format!("let mut {name} = grow({from}, {value});")
-            }
-        }
-    }
-
-    fn vec_stmt(&mut self, depth: u32) -> String {
-        let all = self.vecs_in_scope();
-        if all.is_empty() || (all.len() < 4 && self.rng.pct(30)) {
-            let declared = self.declare_vec();
-            // Most vecs are made to be used: follow the declaration with an operation.
-            return if self.rng.pct(60) {
-                format!("{declared}\n{}", self.vec_stmt(depth))
-            } else {
-                declared
-            };
-        }
-        let (n, len) = all[self.rng.below(all.len())].clone();
-        let here = self
-            .vecs
-            .last()
-            .is_some_and(|s| s.iter().any(|v| v.name == n));
-        match self.rng.below(100) {
-            0..=12 => {
-                let value = self.hiding(&n, |g| g.int(2));
-                format!("{n} = vec_push({n}, {value});")
-            }
-            13..=20 => {
-                let value = self.hiding(&n, |g| g.int(2));
-                format!("{n} = grow({n}, {value});")
-            }
-            21..=33 => format!("{n}[{}] = {};", self.index(len), self.int(2)),
-            34..=40 => {
-                if self.rng.pct(50) {
-                    format!("fill_arr(&mut {n}, {});", self.int(1))
-                } else {
-                    format!("rev_arr(&mut {n});")
-                }
-            }
-            41..=46 => format!("print(sum_arr(&{n}));"),
-            47..=50 => format!("print(len({n}));"),
-            51..=55 => format!("print({n}[{}]);", self.index(len)),
-            56..=60 => "print(heap_live());".to_string(),
-            61..=72 if here => {
-                self.forget_vec(&n);
-                if self.rng.pct(40) {
-                    format!("show_vec({n});")
-                } else {
-                    format!("print(eat_vec({n}));")
-                }
-            }
-            73..=88 if here && depth > 0 => {
-                let cond = self.boolean(2);
-                self.forget_vec(&n);
-                let then = self.branch(depth - 1);
-                let other = self.branch(depth - 1);
-                let (first, second) = if self.rng.pct(30) {
-                    (format!("show_vec({n});"), format!("print(eat_vec({n}));"))
-                } else {
-                    (format!("print(eat_vec({n}));"), format!("show_vec({n});"))
-                };
-                format!("if {cond} {{\n{first}\n{then}\n}} else {{\n{second}\n{other}\n}}")
-            }
-            89..=94 => format!("print(eat_vec(mk_vec({})));", self.rng.below(7)),
-            95..=99 => format!("print(eat_vec(grow(mk_vec(2), {})));", self.int(2)),
-            _ => format!("print(sum_arr(&{n}));"),
-        }
-    }
-
-    fn strs_in_scope(&self) -> Vec<(String, usize)> {
-        self.strs
-            .iter()
-            .flatten()
-            .filter(|v| self.hidden.as_deref() != Some(v.name.as_str()))
-            .map(|v| (v.name.clone(), v.min_len))
-            .collect()
-    }
-
-    /// A byte to push: mostly a letter or punctuation, sometimes a newline, and
-    /// sometimes a value past 255 that only its low eight bits survive.
-    fn byte_value(&mut self) -> String {
-        match self.rng.below(100) {
-            0..=59 => format!("(65 + ({} % 26))", self.int(1)),
-            60..=69 => "10".to_string(),
-            70..=79 => "321".to_string(),
-            80..=84 => "(-191)".to_string(),
-            _ => (32 + self.rng.below(90)).to_string(),
-        }
-    }
-
-    /// A text literal that is not empty.
-    fn nonempty_text(&mut self) -> &'static str {
-        let t = TEXTS[1 + self.rng.below(TEXTS.len() - 1)];
-        if t.is_empty() {
-            "x"
-        } else {
-            t
-        }
-    }
-
-    /// An `i64` read from a string in scope.
-    fn str_value(&mut self) -> Option<String> {
-        let all = self.strs_in_scope();
-        if all.is_empty() {
+        let fitting: Vec<usize> = (0..self.functions.len())
+            .filter(|&i| {
+                let f = &self.functions[i];
+                f.ret == *ty && f.params.iter().all(|p| p.hold != Hold::Change)
+            })
+            .collect();
+        if fitting.is_empty() || self.small {
             return None;
         }
-        let (n, len) = all[self.rng.below(all.len())].clone();
-        Some(match self.rng.below(100) {
-            0..=29 => format!("len({n})"),
-            30..=54 => format!("byte_at({n}, {})", self.index(len)),
-            55..=74 => format!("slen(&{n})"),
-            _ => format!("sbyte(&{n}, {})", self.index(len)),
-        })
+        let i = fitting[self.rng.below(fitting.len())];
+        let args = self.arguments(i, d);
+        Some(format!("{}({args})", self.functions[i].name))
     }
 
-    fn declare_str(&mut self) -> String {
-        let name = self.fresh("q");
+    fn arguments(&mut self, function: usize, d: u32) -> String {
+        let params = self.functions[function].params.clone();
+        let args: Vec<String> = params
+            .iter()
+            .map(|p| match p.hold {
+                Hold::Own => self.expr(&p.ty, d.saturating_sub(1)),
+                _ => self.look(&p.ty, d.saturating_sub(1)),
+            })
+            .collect();
+        args.join(", ")
+    }
+
+    /// Something to look at: a place, with or without `&`, or a value of its own.
+    fn look(&mut self, ty: &T, d: u32) -> String {
+        if self.rng.pct(70) {
+            if let Some(p) = self.place(ty) {
+                return format!("{}{p}", self.rng.pick(&["&", ""]));
+            }
+        }
+        self.expr(ty, d)
+    }
+
+    /// What only this type can be made of.
+    fn own(&mut self, ty: &T, d: u32) -> String {
+        match ty {
+            T::Int => self.int(d),
+            T::Bool => self.boolean(d),
+            T::Float => self.float(d),
+            T::Str => self.string(d),
+            T::Vec(e) => self.list(ty, e, d),
+            T::Opt(e) => self.option(e, d),
+            T::Res(e) => match self.rng.below(100) {
+                0..=59 => format!("ok({})", self.expr(e, d - 1)),
+                60..=79 => format!("err({})", self.expr(&T::Str, d - 1)),
+                _ => {
+                    let option = T::Opt(e.clone());
+                    if !self.types.has(&option) {
+                        return format!("ok({})", self.expr(e, d - 1));
+                    }
+                    let why = self.expr(&T::Str, d - 1);
+                    format!("ok_or({}, {why})", self.expr(&option, d - 1))
+                }
+            },
+            T::Struct(s) => {
+                let mut fields = self.types.structs[*s].clone();
+                if self.rng.pct(20) {
+                    fields.reverse();
+                }
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(f, t)| format!("{f}: {}", self.expr(t, d - 1)))
+                    .collect();
+                format!("S{s} {{ {} }}", fields.join(", "))
+            }
+            T::Enum(_) => {
+                let variants = self.types.variants(ty);
+                let (name, slots) = &variants[self.rng.below(variants.len())];
+                if slots.is_empty() {
+                    return name.clone();
+                }
+                let holds: Vec<String> = slots.iter().map(|t| self.expr(t, d - 1)).collect();
+                format!("{name}({})", holds.join(", "))
+            }
+            T::Map(..) | T::Arr(..) => self.leaf(ty),
+        }
+    }
+
+    fn list(&mut self, ty: &T, e: &T, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=54 => {
+                let items: Vec<String> = (0..self.rng.below(4))
+                    .map(|_| self.expr(e, d - 1))
+                    .collect();
+                format!("[{}]", items.join(", "))
+            }
+            55..=69 => match self.place(ty) {
+                Some(p) => format!("slice({p}, 0, len({p}) / 2)"),
+                None => self.leaf(ty),
+            },
+            70..=79 => {
+                let map = self.choose(|v| matches!(&v.ty, T::Map(k, _) if **k == *e));
+                match map {
+                    Some(m) if !self.small => {
+                        self.read.insert(m.id);
+                        format!("keys({})", m.name)
+                    }
+                    _ => self.leaf(ty),
+                }
+            }
+            80..=89 if *e == T::Str => {
+                let f = self.rng.pick(&["words", "lines", "chars"]);
+                format!("{f}({})", self.look(&T::Str, d - 1))
+            }
+            _ => self.leaf(ty),
+        }
+    }
+
+    fn option(&mut self, e: &T, d: u32) -> String {
+        let list = T::Vec(Box::new(e.clone()));
+        match self.rng.below(100) {
+            0..=39 => format!("some({})", self.expr(e, d - 1)),
+            40..=49 => "none".to_string(),
+            50..=69 => match self.place(&list) {
+                Some(p) => format!("{}({p})", self.rng.pick(&["first", "last"])),
+                None => format!("some({})", self.leaf(e)),
+            },
+            70..=84 if *e == T::Int => {
+                let (whole, part) = (self.look(&T::Str, d - 1), self.look(&T::Str, 0));
+                format!("index_of({whole}, {part})")
+            }
+            85..=89 if *e == T::Int => format!("parse_i64({})", self.look(&T::Str, d - 1)),
+            70..=79 if *e == T::Float => format!("parse_f64({})", self.look(&T::Str, d - 1)),
+            _ => {
+                let map = self.choose(|v| matches!(&v.ty, T::Map(_, x) if **x == *e));
+                let Some(m) = map.filter(|_| !self.small) else {
+                    return format!("some({})", self.leaf(e));
+                };
+                self.read.insert(m.id);
+                let T::Map(k, _) = &m.ty else {
+                    unreachable!("it is a map")
+                };
+                format!("get({}, {})", m.name, self.look(k, d - 1))
+            }
+        }
+    }
+
+    fn int(&mut self, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=44 => {
+                let ops = [
+                    "+", "+", "+", "-", "-", "*", "*", "/", "%", "&", "|", "^", "<<", ">>",
+                ];
+                let op = self.rng.pick(&ops);
+                let left = self.expr(&T::Int, d - 1);
+                let divides = op == "/" || op == "%";
+                let right = if divides && self.rng.pct(95) {
+                    self.rng.pick(&DIVISORS).to_string()
+                } else {
+                    self.expr(&T::Int, d - 1)
+                };
+                format!("({left} {op} {right})")
+            }
+            45..=49 => format!(
+                "({}{})",
+                self.rng.pick(&["-", "!"]),
+                self.expr(&T::Int, d - 1)
+            ),
+            50..=69 => {
+                let ty = self.types.any(&mut self.rng);
+                let i = self.types.number(&ty);
+                format!("see{i}({})", self.look(&ty, d - 1))
+            }
+            70..=76 => {
+                let ty = self.types.any(&mut self.rng);
+                let i = self.types.number(&ty);
+                format!("eat{i}({})", self.expr(&ty, d - 1))
+            }
+            77..=82 => {
+                let v = self.choose(|v| v.ty.has_length());
+                match v {
+                    Some(v) => {
+                        self.read.insert(v.id);
+                        format!("len({})", v.name)
+                    }
+                    None => format!("len({})", self.expr(&T::Str, d - 1)),
+                }
+            }
+            83..=86 => {
+                let f = self.rng.pick(&["min", "max"]);
+                let (a, b) = (self.expr(&T::Int, d - 1), self.expr(&T::Int, d - 1));
+                format!("{f}({a}, {b})")
+            }
+            87..=89 => format!("to_i64({} * 100.0)", self.expr(&T::Float, d - 1)),
+            90..=92 => format!("abs({})", self.expr(&T::Int, d - 1)),
+            _ => self.leaf(&T::Int),
+        }
+    }
+
+    fn float(&mut self, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=49 => {
+                let op = self.rng.pick(&["+", "-", "*", "/"]);
+                let (a, b) = (self.expr(&T::Float, d - 1), self.expr(&T::Float, d - 1));
+                format!("({a} {op} {b})")
+            }
+            50..=59 => format!("(-{})", self.expr(&T::Float, d - 1)),
+            60..=74 => format!("to_f64({})", self.expr(&T::Int, d - 1)),
+            75..=89 => {
+                let f = self
+                    .rng
+                    .pick(&["floor", "ceil", "round", "trunc", "abs", "sqrt"]);
+                format!("{f}({})", self.expr(&T::Float, d - 1))
+            }
+            _ => self.leaf(&T::Float),
+        }
+    }
+
+    fn boolean(&mut self, d: u32) -> String {
+        match self.rng.below(100) {
+            0..=39 => {
+                let ty = if self.rng.pct(20) { T::Float } else { T::Int };
+                let op = self.rng.pick(&["==", "!=", "<", "<=", ">", ">="]);
+                let (a, b) = (self.expr(&ty, d - 1), self.expr(&ty, d - 1));
+                format!("({a} {op} {b})")
+            }
+            40..=54 => {
+                // Values of any type, one of them in a variable so that its type is
+                // plain to see.
+                let ty = self.types.any(&mut self.rng);
+                let Some(a) = self.place(&ty) else {
+                    return self.leaf(&T::Bool);
+                };
+                let ops = ["==", "!=", "<", "<=", ">", ">="];
+                let count = if self.types.has_order(&ty) { 6 } else { 2 };
+                let op = self.rng.pick(&ops[..count]);
+                let b = self
+                    .place(&ty)
+                    .unwrap_or_else(|| format!("mk{}(3)", self.types.number(&ty)));
+                format!("({a} {op} {b})")
+            }
+            55..=69 => {
+                let op = self.rng.pick(&["&&", "||"]);
+                let a = self.expr(&T::Bool, d - 1);
+                // What stands at the right may not run, so it takes nothing along.
+                let before = self.moved.clone();
+                let b = self.expr(&T::Bool, d - 1);
+                self.moved.extend(before);
+                format!("({a} {op} {b})")
+            }
+            70..=79 => format!("(!{})", self.expr(&T::Bool, d - 1)),
+            80..=87 => {
+                let f = self.rng.pick(&["starts_with", "ends_with", "contains"]);
+                let (a, b) = (self.look(&T::Str, d - 1), self.look(&T::Str, 0));
+                format!("{f}({a}, {b})")
+            }
+            88..=93 => {
+                let ty = self.types.any(&mut self.rng);
+                match self.place(&T::Vec(Box::new(ty.clone()))) {
+                    Some(p) => format!("contains({p}, {})", self.look(&ty, d - 1)),
+                    None => self.leaf(&T::Bool),
+                }
+            }
+            _ => self.leaf(&T::Bool),
+        }
+    }
+
+    fn string(&mut self, d: u32) -> String {
         match self.rng.below(100) {
             0..=29 => {
-                let k = 1 + self.rng.below(6);
-                self.strs.last_mut().expect("scope").push(VecVar {
-                    name: name.clone(),
-                    min_len: k,
-                });
-                format!("let mut {name} = mk_str({k});")
-            }
-            30..=54 => {
-                let n = 1 + self.rng.below(4);
-                let mut lines = vec![format!("let mut {name} = string_new();")];
-                for _ in 0..n {
-                    lines.push(format!(
-                        "{name} = string_push({name}, {});",
-                        self.byte_value()
-                    ));
-                }
-                self.strs
-                    .last_mut()
-                    .expect("scope")
-                    .push(VecVar { name, min_len: n });
-                lines.join("\n")
-            }
-            55..=79 => {
-                let text = self.nonempty_text();
-                self.strs.last_mut().expect("scope").push(VecVar {
-                    name: name.clone(),
-                    min_len: text.len(),
-                });
-                format!("let mut {name} = string_from({});", quoted(text))
-            }
-            _ => {
-                let here: Vec<(String, usize)> = self
-                    .strs
-                    .last()
-                    .map(|s| s.iter().map(|v| (v.name.clone(), v.min_len)).collect())
-                    .unwrap_or_default();
-                let Some((from, len)) = here.first().cloned() else {
-                    self.strs.last_mut().expect("scope").push(VecVar {
-                        name: name.clone(),
-                        min_len: 2,
-                    });
-                    return format!("let mut {name} = mk_str(2);");
-                };
-                let text = self.nonempty_text();
-                self.forget_vec(&from);
-                self.strs.last_mut().expect("scope").push(VecVar {
-                    name: name.clone(),
-                    min_len: len + text.len(),
-                });
-                format!("let mut {name} = string_append({from}, {});", quoted(text))
-            }
-        }
-    }
-
-    fn str_stmt(&mut self, depth: u32) -> String {
-        let all = self.strs_in_scope();
-        if all.is_empty() || (all.len() < 4 && self.rng.pct(30)) {
-            let declared = self.declare_str();
-            return if self.rng.pct(60) {
-                format!("{declared}\n{}", self.str_stmt(depth))
-            } else {
-                declared
-            };
-        }
-        let (n, len) = all[self.rng.below(all.len())].clone();
-        let here = self
-            .strs
-            .last()
-            .is_some_and(|s| s.iter().any(|v| v.name == n));
-        match self.rng.below(100) {
-            0..=17 => {
-                let byte = self.hiding(&n, |g| g.byte_value());
-                format!("{n} = string_push({n}, {byte});")
-            }
-            18..=29 => format!(
-                "{n} = string_append({n}, {});",
-                quoted(TEXTS[self.rng.below(TEXTS.len())])
-            ),
-            30..=37 => {
-                let others: Vec<String> = all
-                    .iter()
-                    .map(|(m, _)| m.clone())
-                    .filter(|m| *m != n)
-                    .collect();
-                if others.is_empty() {
-                    format!("{n} = string_append({n}, banner());")
-                } else {
-                    let m = &others[self.rng.below(others.len())];
-                    format!("{n} = string_append({n}, {m});")
-                }
-            }
-            38..=45 => format!("{n} = string_append({n}, banner());"),
-            46..=52 => format!("print_text({n});"),
-            53..=58 => format!("print(len({n}));"),
-            59..=66 => format!("print(byte_at({n}, {}));", self.index(len)),
-            67..=71 => format!("print(slen(&{n}));"),
-            72..=75 => format!("print(sbyte(&{n}, {}));", self.index(len)),
-            76..=79 => "print(heap_live());".to_string(),
-            80..=87 if here => {
-                self.forget_vec(&n);
-                if self.rng.pct(50) {
-                    format!("show_str({n});")
-                } else {
-                    format!("print(eat_str({n}));")
-                }
-            }
-            88..=94 if here && depth > 0 => {
-                let cond = self.boolean(2);
-                self.forget_vec(&n);
-                let then = self.branch(depth - 1);
-                let other = self.branch(depth - 1);
+                let (a, b) = (self.look(&T::Str, d - 1), self.look(&T::Str, d - 1));
                 format!(
-                    "if {cond} {{\nshow_str({n});\n{then}\n}} else {{\nprint(eat_str({n}));\n{other}\n}}"
+                    "({} + {})",
+                    a.trim_start_matches('&'),
+                    b.trim_start_matches('&')
                 )
             }
-            95..=97 => format!("print(eat_str(mk_str({})));", self.rng.below(7)),
-            _ => {
-                let text = quoted(self.nonempty_text());
-                format!("print(eat_str(string_from({text})));")
+            30..=49 => {
+                let ty = self.types.any(&mut self.rng);
+                format!("to_string({})", self.shown(&ty, d - 1))
             }
+            50..=69 => format!("format({})", self.template(d)),
+            70..=79 => {
+                let f = self.rng.pick(&["trim", "to_upper", "to_lower", "trim_end"]);
+                format!("{f}({})", self.look(&T::Str, d - 1))
+            }
+            80..=84 => {
+                let s = self.look(&T::Str, d - 1);
+                let (a, b) = (self.rng.pick(&["\"a\"", "\"i\"", "\" \""]), self.text());
+                format!("replace({s}, {a}, {b})")
+            }
+            85..=89 => {
+                let list = T::Vec(Box::new(T::Str));
+                match self.place(&list) {
+                    Some(p) => format!("join({p}, \"-\")"),
+                    None => self.leaf(&T::Str),
+                }
+            }
+            90..=93 => format!("repeat({}, {})", self.look(&T::Str, 0), self.rng.below(4)),
+            _ => self.leaf(&T::Str),
         }
     }
 
-    fn text_stmt(&mut self) -> String {
-        let text = TEXTS[self.rng.below(TEXTS.len())];
-        let literal = quoted(text);
-        match self.rng.below(100) {
-            0..=34 => format!("print_text({literal});"),
-            35..=49 => format!("print(len({literal}));"),
-            50..=59 => format!("print(tlen({literal}));"),
-            60..=69 => "print_text(banner());".to_string(),
-            _ if text.is_empty() => format!("print(len({literal}));"),
-            _ => {
-                let k = if self.rng.pct(95) {
-                    self.rng.below(text.len())
-                } else {
-                    text.len() + self.rng.below(2)
-                };
-                format!("print(byte_at({literal}, {k}));")
+    /// Something to write out. Its type must be plain to see, so what is no variable
+    /// comes from a function.
+    fn shown(&mut self, ty: &T, d: u32) -> String {
+        let is_clear = matches!(ty, T::Int | T::Bool | T::Float | T::Str);
+        if !is_clear && self.rng.pct(60) {
+            if let Some(p) = self.place(ty) {
+                return p;
             }
+        }
+        if is_clear {
+            return self.expr(ty, d);
+        }
+        let i = self.types.number(ty);
+        format!("pass{i}({})", self.expr(ty, d))
+    }
+
+    /// The arguments of `print` or `format`: a template and its values.
+    fn template(&mut self, d: u32) -> String {
+        let mut text = String::from("\"");
+        let mut values = String::new();
+        for _ in 0..1 + self.rng.below(3) {
+            let ty = self.types.any(&mut self.rng);
+            text += self.rng.pick(&["", " ", "a: ", "{{", "}}", "é", "\\t"]);
+            text += match ty {
+                T::Int => self
+                    .rng
+                    .pick(&["{}", "{}", "{:6}", "{:<6}", "{:06}", "{:x}", "{:?}"]),
+                T::Float => self
+                    .rng
+                    .pick(&["{}", "{}", "{:.2}", "{:9.3}", "{:.0}", "{:<9}", "{:09.1}"]),
+                T::Str => self.rng.pick(&["{}", "{}", "{:8}", "{:>8}"]),
+                _ => self.rng.pick(&["{}", "{}", "{:?}", "{:12}"]),
+            };
+            values += ", ";
+            values += &self.shown(&ty, d.saturating_sub(1));
+        }
+        format!("{text}\"{values}")
+    }
+
+    // ---- statements -------------------------------------------------------
+
+    /// The statements of one block.
+    fn block(&mut self, depth: u32, count: usize) -> String {
+        self.scopes.push(Vec::new());
+        let lines: Vec<String> = (0..count).map(|_| self.stmt(depth)).collect();
+        self.scopes.pop();
+        lines.join("\n")
+    }
+
+    fn stmt(&mut self, depth: u32) -> String {
+        self.read.clear();
+        match self.rng.below(100) {
+            0..=24 => self.let_stmt(),
+            25..=36 => self.assign().unwrap_or_else(|| self.let_stmt()),
+            37..=51 => self.change().unwrap_or_else(|| self.let_stmt()),
+            52..=59 => format!("print({});", self.template(2)),
+            60..=64 => {
+                let ty = self.types.any(&mut self.rng);
+                let i = self.types.number(&ty);
+                format!("show{i}({});", self.look(&ty, 2))
+            }
+            65..=77 if depth > 0 => self.if_stmt(depth),
+            78..=90 if depth > 0 => self.loop_stmt(depth),
+            91..=96 if depth > 0 => self.match_stmt(depth),
+            _ => self.question().unwrap_or_else(|| self.let_stmt()),
         }
     }
 
     fn let_stmt(&mut self) -> String {
+        if self.rng.pct(12) {
+            return self.array();
+        }
+        let ty = self.types.any(&mut self.rng);
         let mutable = self.rng.pct(65);
-        let init = self.int(3);
-        let name = self.let_name();
-        self.scopes.last_mut().expect("scope").push(Var {
-            name: name.clone(),
-            assignable: mutable,
-            shadowable: true,
-        });
+        let is_list = matches!(ty, T::Vec(_)) && self.rng.pct(60);
+        let (value, min_len) = if let (T::Vec(e), true) = (&ty, is_list) {
+            let count = 1 + self.rng.below(4);
+            let items: Vec<String> = (0..count).map(|_| self.expr(e, 1)).collect();
+            (format!("[{}]", items.join(", ")), count)
+        } else {
+            (self.expr(&ty, 3), 0)
+        };
+        let name = self.name_for(&ty);
+        self.declare(&name, &ty, Hold::Own, mutable, min_len);
         format!(
-            "let {}{name}: i64 = {init};",
-            if mutable { "mut " } else { "" }
+            "let {}{name}: {} = {value};",
+            if mutable { "mut " } else { "" },
+            self.types.name(&ty)
         )
     }
 
-    /// Fresh name, or (sometimes) one from an outer scope to exercise shadowing.
-    fn let_name(&mut self) -> String {
-        if self.scopes.len() > 1 && self.rng.pct(20) {
-            let (outer, current) = self.scopes.split_at(self.scopes.len() - 1);
-            let names: Vec<&str> = outer
+    /// Fresh name, or (sometimes) one that is in use already.
+    fn name_for(&mut self, _ty: &T) -> String {
+        if self.rng.pct(8) {
+            let counters: Vec<&String> = self.loops.iter().flatten().collect();
+            let names: Vec<String> = self
+                .scopes
                 .iter()
                 .flatten()
-                .filter(|v| v.shadowable)
-                .map(|v| v.name.as_str())
-                .filter(|n| !current[0].iter().any(|v| v.name == *n))
+                .map(|v| v.name.clone())
+                .filter(|n| !counters.contains(&n))
                 .collect();
             if !names.is_empty() {
-                return names[self.rng.below(names.len())].to_string();
+                return names[self.rng.below(names.len())].clone();
             }
         }
         self.fresh("v")
     }
 
-    fn assign(&mut self) -> Option<String> {
-        let mut seen = HashSet::new();
-        let mut names = Vec::new();
-        for scope in self.scopes.iter().rev() {
-            for v in scope.iter().rev() {
-                if seen.insert(v.name.clone()) && v.assignable && v.shadowable {
-                    names.push(v.name.clone());
-                }
-            }
-        }
-        if names.is_empty() {
-            return None;
-        }
-        let name = names[self.rng.below(names.len())].clone();
-        Some(format!("{name} = {};", self.int(3)))
+    fn array(&mut self) -> String {
+        let e = [T::Int, T::Float, T::Bool][self.rng.below(3)].clone();
+        let len = [1, 2, 3, 5, 9, 33][self.rng.below(6)];
+        let mutable = self.rng.pct(80);
+        let value = if len <= 5 && self.rng.pct(60) {
+            let items: Vec<String> = (0..len).map(|_| self.expr(&e, 2)).collect();
+            format!("[{}]", items.join(", "))
+        } else {
+            format!("[{}; {len}]", self.expr(&e, 2))
+        };
+        let name = self.fresh("a");
+        let ty = T::Arr(Box::new(e), len);
+        self.declare(&name, &ty, Hold::Own, mutable, len);
+        format!("let {}{name} = {value};", if mutable { "mut " } else { "" })
     }
 
+    /// Whether assigning to a variable in a loop can make it larger every round.
+    fn grows_here(&self, v: &Var) -> bool {
+        v.loops < self.loops.len() || v.hold == Hold::Change
+    }
+
+    /// A new value for a variable, a field, an element or an entry of a map.
+    fn assign(&mut self) -> Option<String> {
+        let is_open = |v: &Var| v.mutable || v.hold == Hold::Change;
+        if self.rng.pct(20) {
+            return self.renew();
+        }
+        let v = self.choose(is_open)?;
+        // Moving the variable away while a part of it is assigned to is an error.
+        self.read.insert(v.id);
+        let grows = self.grows_here(&v);
+        let outer = std::mem::replace(&mut self.small, grows);
+        let name = v.name.clone();
+        let line = match &v.ty {
+            T::Struct(s) if self.rng.pct(70) => {
+                let fields = self.types.structs[*s].clone();
+                let (f, t) = &fields[self.rng.below(fields.len())];
+                self.store(&format!("{name}.{f}"), t)
+            }
+            T::Vec(e) | T::Arr(e, _) if v.min_len > 0 && self.rng.pct(80) => {
+                let index = self.index(v.min_len);
+                self.store(&format!("{name}[{index}]"), e)
+            }
+            T::Arr(..) => format!("print(len({name}));"),
+            T::Map(k, x) if self.rng.pct(80) => {
+                let value = self.expr(x, 2);
+                format!(
+                    "{name}[{}] = {value};",
+                    self.look(k, 1).trim_start_matches('&')
+                )
+            }
+            ty => {
+                let ty = ty.clone();
+                self.store(&name, &ty)
+            }
+        };
+        self.small = outer;
+        Some(line)
+    }
+
+    fn store(&mut self, place: &str, ty: &T) -> String {
+        let op = match ty {
+            T::Int => self
+                .rng
+                .pick(&["=", "=", "+=", "-=", "*=", "&=", "|=", "^="]),
+            T::Float => self.rng.pick(&["=", "+=", "*="]),
+            T::Str => self.rng.pick(&["=", "+=", "+="]),
+            _ => "=",
+        };
+        format!("{place} {op} {};", self.expr(ty, 2))
+    }
+
+    /// Gives a variable away and puts something else in its place, which is allowed
+    /// even in a loop.
+    fn renew(&mut self) -> Option<String> {
+        let v = self.choose(|v| v.mutable && v.hold == Hold::Own && !matches!(v.ty, T::Arr(..)))?;
+        let i = self.types.number(&v.ty);
+        let grows = self.grows_here(&v);
+        let outer = std::mem::replace(&mut self.small, grows);
+        self.hidden.push(v.id);
+        let first = format!("print(eat{i}({}));", v.name);
+        self.read.clear();
+        let second = format!("{} = {};", v.name, self.expr(&v.ty, 1));
+        self.hidden.pop();
+        self.small = outer;
+        Some(format!("{first}\n{second}"))
+    }
+
+    /// Changes a variable through a function that borrows it.
+    fn change(&mut self) -> Option<String> {
+        let is_open = |v: &Var| v.mutable || v.hold == Hold::Change;
+        let mut v = self.choose(is_open)?;
+        if self.rng.pct(40) {
+            let lists = |v: &Var| is_open(v) && matches!(v.ty, T::Vec(_));
+            v = self.choose(lists).unwrap_or(v);
+        }
+        let lent = match v.hold {
+            Hold::Change => format!("{}{}", self.rng.pick(&["&mut ", ""]), v.name),
+            _ => format!("&mut {}", v.name),
+        };
+        self.hidden.push(v.id);
+        let grows = self.grows_here(&v);
+        let outer = std::mem::replace(&mut self.small, grows);
+        let line = self.change_with(&v, &lent);
+        self.small = outer;
+        self.hidden.pop();
+        Some(line)
+    }
+
+    fn change_with(&mut self, v: &Var, lent: &str) -> String {
+        let list_of_numbers = matches!(&v.ty, T::Vec(e) | T::Arr(e, _) if **e == T::Int);
+        if list_of_numbers && self.rng.pct(40) {
+            return format!("fill({lent}, {});", self.expr(&T::Int, 1));
+        }
+        match (&v.ty, self.rng.below(100)) {
+            (T::Arr(e, _), _) if **e != T::Float => format!("sort({lent});"),
+            (T::Arr(..), _) => format!("reverse({lent});"),
+            (T::Vec(e), 0..=24) => format!("push({lent}, {});", self.expr(e, 2)),
+            (T::Vec(_), 25..=34) => format!("append({lent}, {});", self.expr(&v.ty, 1)),
+            (T::Vec(_), 35..=39) => format!("reverse({lent});"),
+            (T::Vec(e), 40..=47) if self.types.has_order(e) => format!("sort({lent});"),
+            (T::Vec(e), 48..=54) => {
+                format!("sort_by({lent}, less{});", self.types.number(e))
+            }
+            (T::Vec(e), 55..=62) => {
+                format!("insert({lent}, 0, {});", self.expr(e, 1))
+            }
+            (T::Vec(e), 63..=69) if v.min_len > 0 && self.loops.is_empty() => {
+                self.shrink(v.id);
+                let i = self.types.number(e);
+                let f = self.rng.pick(&["remove", "swap_remove"]);
+                format!("print(eat{i}({f}({lent}, 0)));")
+            }
+            (T::Vec(_), 70..=77) if self.loops.is_empty() => {
+                self.shrink(v.id);
+                format!("print(\"{{}}\", pop({lent}));")
+            }
+            (T::Str, 0..=19) => format!("push({lent}, {});", 32 + self.rng.below(90)),
+            (T::Str, 20..=34) => format!("append({lent}, {});", self.look(&T::Str, 1)),
+            (T::Str, 35..=39) => format!("print(\"{{}}\", pop({lent}));"),
+            (T::Str, 40..=44) => format!("push_char({lent}, 9733);"),
+            (T::Map(k, x), 0..=29) => {
+                let key = self.expr(k, 1);
+                format!("insert({lent}, {key}, {});", self.expr(x, 1))
+            }
+            (T::Map(k, _), 30..=49) => {
+                format!("print(\"{{}}\", remove({lent}, {}));", self.look(k, 1))
+            }
+            (T::Map(..), 50..=54) => format!("clear({lent});"),
+            _ => {
+                let i = self.types.number(&v.ty);
+                format!("mod{i}({lent}, {});", self.rng.below(20))
+            }
+        }
+    }
+
+    /// The list may be shorter from now on.
+    fn shrink(&mut self, id: usize) {
+        for v in self.scopes.iter_mut().flatten() {
+            if v.id == id {
+                v.min_len = 0;
+            }
+        }
+    }
+
+    /// A block of its own inside of a statement, which may leave the loop or the
+    /// function at its end.
     fn branch(&mut self, depth: u32) -> String {
-        let count = 1 + self.rng.below(3);
-        self.body(depth, count, Tail::Maybe)
+        self.scopes.push(Vec::new());
+        let mut lines: Vec<String> = (0..1 + self.rng.below(3))
+            .map(|_| self.stmt(depth))
+            .collect();
+        self.read.clear();
+        match self.rng.below(100) {
+            0..=7 => {
+                let ret = self.ret.clone();
+                lines.push(format!("return {};", self.expr(&ret, 2)));
+            }
+            8..=17 => match self.loops.last() {
+                Some(_) if self.rng.pct(50) => lines.push("break;".to_string()),
+                Some(counter) => {
+                    if let Some(c) = counter {
+                        lines.push(format!("{c} += 1;"));
+                    }
+                    lines.push("continue;".to_string());
+                }
+                None => {}
+            },
+            _ => {}
+        }
+        self.scopes.pop();
+        lines.join("\n")
     }
 
     fn if_stmt(&mut self, depth: u32) -> String {
-        let cond = self.boolean(2);
+        let cond = self.expr(&T::Bool, 2);
+        let before = self.moved.clone();
         let then = self.branch(depth - 1);
-        let mut s = format!("if {cond} {{\n{then}\n}}");
-        if self.rng.pct(30) {
-            let cond = self.boolean(2);
+        let mut after = self.moved.clone();
+        let mut out = format!("if ({cond}) {{\n{then}\n}}");
+        self.moved = before.clone();
+        if self.rng.pct(25) {
+            self.read.clear();
+            let cond = self.expr(&T::Bool, 2);
+            let entered = self.moved.clone();
             let block = self.branch(depth - 1);
-            s += &format!(" else if {cond} {{\n{block}\n}}");
+            after.extend(std::mem::replace(&mut self.moved, entered));
+            out += &format!(" else if ({cond}) {{\n{block}\n}}");
         }
         if self.rng.pct(50) {
             let block = self.branch(depth - 1);
-            s += &format!(" else {{\n{block}\n}}");
+            out += &format!(" else {{\n{block}\n}}");
         }
-        s
+        self.moved.extend(after);
+        out
     }
 
-    fn while_stmt(&mut self, depth: u32) -> String {
+    fn match_stmt(&mut self, depth: u32) -> String {
+        if self.rng.pct(30) {
+            return self.match_number(depth);
+        }
+        let Some(v) = self.choose(|v| v.ty.has_variants()) else {
+            return self.match_number(depth);
+        };
+        let (head, hold) = self.subject(&v);
+        if self.rng.pct(25) {
+            // Only one of the variants.
+            let variants = self.types.variants(&v.ty);
+            let (name, slots) = &variants[self.rng.below(variants.len())];
+            let before = self.moved.clone();
+            self.scopes.push(Vec::new());
+            let names: Vec<String> = slots
+                .iter()
+                .map(|slot| {
+                    let name = self.fresh("b");
+                    self.declare(&name, slot, hold, false, 0);
+                    name
+                })
+                .collect();
+            let pattern = match names.is_empty() {
+                true => name.clone(),
+                false => format!("{name}({})", names.join(", ")),
+            };
+            self.hidden.push(v.id);
+            let then = self.branch(depth - 1);
+            self.scopes.pop();
+            let after = std::mem::replace(&mut self.moved, before);
+            let other = self.branch(depth - 1);
+            self.hidden.pop();
+            self.moved.extend(after);
+            return format!("if let {pattern} = {head} {{\n{then}\n}} else {{\n{other}\n}}");
+        }
+        // What a `match` looks into must stay as it is.
+        self.hidden.push(v.id);
+        let arms = self.arms(&v.ty, hold, |g| format!("{{\n{}\n}}", g.branch(depth - 1)));
+        self.hidden.pop();
+        format!("match {head} {{\n{arms}}}")
+    }
+
+    /// A `match` over whole numbers with ranges and several values in an arm.
+    fn match_number(&mut self, depth: u32) -> String {
+        let value = self.expr(&T::Int, 2);
+        let before = self.moved.clone();
+        let mut after = before.clone();
+        let mut out = format!("match ({value} % 16) {{\n");
+        for pattern in ["0", "1 | 3 | -5", "4..=9", "_"] {
+            self.moved = before.clone();
+            out += &format!("{pattern} => {{\n{}\n}}\n", self.branch(depth - 1));
+            after.extend(std::mem::take(&mut self.moved));
+        }
+        self.moved = after;
+        out + "}"
+    }
+
+    fn loop_stmt(&mut self, depth: u32) -> String {
+        let before = self.moved.clone();
+        let out = match self.rng.below(100) {
+            0..=24 => self.while_loop(depth),
+            25..=54 => {
+                let (from, to) = (self.rng.below(4), 1 + self.rng.below(6));
+                let name = self.fresh("i");
+                self.loops.push(None);
+                self.scopes.push(Vec::new());
+                self.declare(&name, &T::Int, Hold::Look, false, 0);
+                let body = self.branch(depth - 1);
+                self.scopes.pop();
+                self.loops.pop();
+                format!("for {name} in {from}..{to} {{\n{body}\n}}")
+            }
+            _ => self.for_each(depth),
+        };
+        self.moved.extend(before);
+        out
+    }
+
+    fn while_loop(&mut self, depth: u32) -> String {
         let counter = self.fresh("c");
         let limit = 1 + self.rng.below(5);
-        self.scopes.last_mut().expect("scope").push(Var {
-            name: counter.clone(),
-            assignable: false,
-            shadowable: false,
+        self.declare(&counter, &T::Int, Hold::Look, false, 0);
+        self.loops.push(Some(counter.clone()));
+        let body = self.branch(depth - 1);
+        self.loops.pop();
+        // What ends the body for sure leaves no way to what would follow it.
+        let leaves = ["break;", "continue;"].iter().any(|e| body.ends_with(e))
+            || body
+                .lines()
+                .last()
+                .is_some_and(|l| l.starts_with("return "));
+        let count = match leaves {
+            true => String::new(),
+            false => format!("{counter} += 1;\n"),
+        };
+        if self.rng.pct(30) {
+            let head = format!("if ({counter} >= {limit}) {{ break; }}");
+            return format!("let mut {counter} = 0;\nloop {{\n{head}\n{body}\n{count}}}");
+        }
+        format!("let mut {counter} = 0;\nwhile ({counter} < {limit}) {{\n{body}\n{count}}}")
+    }
+
+    fn for_each(&mut self, depth: u32) -> String {
+        let many = |v: &Var| v.ty.has_length() && !(v.ty == T::Str && v.hold == Hold::Change);
+        let Some(v) = self.choose(many) else {
+            return self.while_loop(depth);
+        };
+        let is_map = matches!(v.ty, T::Map(..));
+        let (head, hold) = if is_map || v.ty == T::Str {
+            self.read.insert(v.id);
+            (v.name.clone(), Hold::Look)
+        } else if v.ty.element().is_some_and(|e| self.types.is_owned(e)) {
+            self.subject(&v)
+        } else {
+            self.read.insert(v.id);
+            (v.name.clone(), Hold::Look)
+        };
+        let types = match &v.ty {
+            T::Map(k, x) => vec![(**k).clone(), (**x).clone()],
+            T::Str => vec![T::Int, T::Int],
+            other => vec![T::Int, other.element().expect("a list").clone()],
+        };
+        // What the loop goes over must stay as it is.
+        self.hidden.push(v.id);
+        self.loops.push(None);
+        self.scopes.push(Vec::new());
+        let names = [self.fresh("k"), self.fresh("x")];
+        let both = self.rng.pct(40);
+        let shown = if both {
+            self.declare(&names[0], &types[0], Hold::Look, false, 0);
+            self.declare(&names[1], &types[1], hold, false, 0);
+            names.join(", ")
+        } else {
+            let ty = if is_map { &types[0] } else { &types[1] };
+            self.declare(&names[1], ty, hold, false, 0);
+            names[1].clone()
+        };
+        let body = self.branch(depth - 1);
+        self.scopes.pop();
+        self.loops.pop();
+        self.hidden.pop();
+        format!("for {shown} in {head} {{\n{body}\n}}")
+    }
+
+    /// `let x = value?;`, where the function can pass on what went wrong.
+    fn question(&mut self) -> Option<String> {
+        let ty = self.types.any(&mut self.rng);
+        let whole = match &self.ret {
+            T::Opt(_) => T::Opt(Box::new(ty.clone())),
+            T::Res(_) => T::Res(Box::new(ty.clone())),
+            _ => return None,
+        };
+        let value = match self.call(&whole, 2) {
+            Some(call) => call,
+            None if whole == self.ret => {
+                let i = self.types.number(&whole);
+                format!("pass{i}({})", self.expr(&whole, 2))
+            }
+            None => return None,
+        };
+        let name = self.fresh("v");
+        let mutable = self.rng.pct(50);
+        self.declare(&name, &ty, Hold::Own, mutable, 0);
+        let mutable = if mutable { "mut " } else { "" };
+        Some(format!(
+            "let {mutable}{name}: {} = {value}?;",
+            self.types.name(&ty)
+        ))
+    }
+
+    // ---- functions --------------------------------------------------------
+
+    fn start(&mut self, params: &[(String, Param)]) {
+        self.scopes = vec![Vec::new()];
+        self.moved.clear();
+        self.read.clear();
+        for (name, p) in params {
+            self.declare(name, &p.ty, p.hold, false, 0);
+        }
+        self.scopes.push(Vec::new());
+    }
+
+    fn header(&self, name: &str, params: &[(String, Param)], ret: &T) -> String {
+        let params: Vec<String> = params
+            .iter()
+            .map(|(n, p)| {
+                let borrow = match p.hold {
+                    Hold::Own => "",
+                    Hold::Look => "&",
+                    Hold::Change => "&mut ",
+                };
+                format!("{n}: {borrow}{}", self.types.name(&p.ty))
+            })
+            .collect();
+        let ret = self.types.name(ret);
+        format!("fn {name}({}) -> {ret} uses io {{\n", params.join(", "))
+    }
+
+    fn function(&mut self, i: usize) {
+        let params: Vec<(String, Param)> = (0..self.rng.below(6))
+            .map(|k| {
+                let ty = self.types.any(&mut self.rng);
+                let hold = match self.rng.below(100) {
+                    0..=59 => Hold::Own,
+                    60..=84 => Hold::Look,
+                    _ => Hold::Change,
+                };
+                (format!("p{k}"), Param { ty, hold })
+            })
+            .collect();
+        let mut ret = self.types.any(&mut self.rng);
+        if self.rng.pct(35) {
+            ret = self.types.fallible(&mut self.rng).unwrap_or(ret);
+        }
+        self.ret = ret.clone();
+        self.start(&params);
+        let count = 3 + self.rng.below(8);
+        let mut lines: Vec<String> = (0..count).map(|_| self.stmt(2)).collect();
+        self.read.clear();
+        let last = self.expr(&ret, 3);
+        lines.push(if self.rng.pct(50) {
+            format!("return {last};")
+        } else {
+            last
         });
-        let count = 1 + self.rng.below(3);
-        let inner = self.body(depth - 1, count, Tail::None);
-        format!(
-            "let mut {counter}: i64 = 0;\nwhile {counter} < {limit} {{\n{inner}\n{counter} = {counter} + 1;\n}}"
-        )
+        let name = format!("f{i}");
+        let head = self.header(&name, &params, &ret);
+        self.out += &format!("{head}{}\n}}\n\n", lines.join("\n"));
+        self.functions.push(Function {
+            name,
+            params: params.into_iter().map(|(_, p)| p).collect(),
+            ret,
+        });
+    }
+
+    /// A function that counts one parameter down to zero by returning a call of
+    /// itself, and hands on something it adds to. The counter is cut off at 40 so no
+    /// run is deep.
+    fn tail_function(&mut self, i: usize) {
+        let own = |ty: T| Param {
+            ty,
+            hold: Hold::Own,
+        };
+        let ret = self.types.any(&mut self.rng);
+        let mut params = vec![
+            ("p0".to_string(), own(ret.clone())),
+            ("p1".to_string(), own(T::Int)),
+            ("p2".to_string(), own(T::Int)),
+        ];
+        let at = self.rng.below(3);
+        params.swap(0, at);
+        let name = format!("r{i}");
+        let k = self.types.number(&ret);
+        self.ret = ret.clone();
+        self.start(&params);
+        let id = self.scopes[0].iter().find(|v| v.name == "p0").map(|v| v.id);
+        self.hidden.extend(id);
+        let note = match self.rng.pct(40) {
+            true => format!("print({});\n", self.expr(&T::Int, 2)),
+            false => String::new(),
+        };
+        let step = self.expr(&T::Int, 2);
+        self.hidden.clear();
+        let args: Vec<String> = params
+            .iter()
+            .map(|(n, _)| match n.as_str() {
+                "p0" => "acc".to_string(),
+                "p1" => "p1 - 1".to_string(),
+                _ => step.clone(),
+            })
+            .collect();
+        let head = self.header(&name, &params, &ret);
+        self.out += &format!(
+            "{head}if p1 <= 0 || p1 > 40 {{\nreturn p0;\n}}\n{note}let mut acc = p0;\n\
+             mod{k}(&mut acc, p1);\nreturn {name}({});\n}}\n\n",
+            args.join(", ")
+        );
+        self.functions.push(Function {
+            name,
+            params: params.into_iter().map(|(_, p)| p).collect(),
+            ret,
+        });
+    }
+
+    fn pure(&mut self) {
+        let numbers = [T::Int, T::Int, T::Bool, T::Float];
+        let params: Vec<T> = (0..self.rng.below(4))
+            .map(|_| numbers[self.rng.below(4)].clone())
+            .collect();
+        let ret = numbers[self.rng.below(4)].clone();
+        let named: Vec<(String, Param)> = params
+            .iter()
+            .enumerate()
+            .map(|(k, ty)| {
+                let param = Param {
+                    ty: ty.clone(),
+                    hold: Hold::Own,
+                };
+                (format!("p{k}"), param)
+            })
+            .collect();
+        self.start(&named);
+        let value = self.arithmetic(&ret, 3);
+        let name = format!("h{}", self.pures.len());
+        let head = self.header(&name, &named, &ret).replace(" uses io", "");
+        self.out += &format!("{head}return {value};\n}}\n\n");
+        self.pures.push(Pure { name, params, ret });
+    }
+
+    /// An expression over nothing but numbers.
+    fn arithmetic(&mut self, ty: &T, d: u32) -> String {
+        if d == 0 || self.rng.pct(20) {
+            return self.leaf(ty);
+        }
+        if self.rng.pct(12) {
+            if let Some(i) = (0..self.pures.len()).find(|&i| self.pures[i].ret == *ty) {
+                let params = self.pures[i].params.clone();
+                let args: Vec<String> = params.iter().map(|t| self.arithmetic(t, d - 1)).collect();
+                return format!("{}({})", self.pures[i].name, args.join(", "));
+            }
+        }
+        match ty {
+            T::Bool => match self.rng.below(100) {
+                0..=59 => {
+                    let of = [T::Int, T::Float][self.rng.below(2)].clone();
+                    let op = self.rng.pick(&["==", "!=", "<", "<=", ">", ">="]);
+                    let (a, b) = (self.arithmetic(&of, d - 1), self.arithmetic(&of, d - 1));
+                    format!("({a} {op} {b})")
+                }
+                60..=84 => {
+                    let op = self.rng.pick(&["&&", "||"]);
+                    let (a, b) = (self.arithmetic(ty, d - 1), self.arithmetic(ty, d - 1));
+                    format!("({a} {op} {b})")
+                }
+                _ => format!("(!{})", self.arithmetic(ty, d - 1)),
+            },
+            _ => {
+                let ops: &[&str] = match ty {
+                    T::Float => &["+", "-", "*", "/"],
+                    _ => &["+", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"],
+                };
+                let op = self.rng.pick(ops);
+                let a = self.arithmetic(ty, d - 1);
+                let b = if op == "%" || op == "/" && *ty == T::Int {
+                    self.rng.pick(&DIVISORS).to_string()
+                } else {
+                    self.arithmetic(ty, d - 1)
+                };
+                format!("({a} {op} {b})")
+            }
+        }
+    }
+
+    /// One part of `main`: it calls a function and shows what comes back.
+    fn part(&mut self, i: usize) {
+        self.start(&[]);
+        self.ret = T::Int;
+        let params = self.functions[i].params.clone();
+        let mut lines = Vec::new();
+        let mut args = Vec::new();
+        let mut later = Vec::new();
+        for p in &params {
+            let k = self.types.number(&p.ty);
+            if p.hold == Hold::Change {
+                let name = self.fresh("m");
+                let n = self.rng.below(9);
+                lines.push(format!("let mut {name} = mk{k}({n});"));
+                args.push(format!("&mut {name}"));
+                later.push(format!("print(\"{{}}\", {name});"));
+            } else {
+                let value = self.expr(&p.ty, 1);
+                args.push(value);
+            }
+        }
+        let name = self.functions[i].name.clone();
+        lines.push(format!("let answer = {name}({});", args.join(", ")));
+        lines.push("print(\"{}\", answer);".to_string());
+        lines.extend(later);
+        self.out += &format!("fn part{i}() uses io {{\n{}\n}}\n\n", lines.join("\n"));
     }
 }

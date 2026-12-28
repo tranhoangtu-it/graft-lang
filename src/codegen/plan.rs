@@ -79,7 +79,12 @@ impl Usage {
 
     fn expr(&mut self, e: &Expr, loops: u32) {
         match e {
-            Expr::Const(_) | Expr::Addr(..) | Expr::FnAddr(_) | Expr::Text(_) | Expr::Site => {}
+            Expr::Const(_)
+            | Expr::Addr(..)
+            | Expr::FnAddr(_)
+            | Expr::Text(_)
+            | Expr::Data(_)
+            | Expr::Site => {}
             Expr::Get(l) => self.used(*l, loops),
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => self.expr(e, loops),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
@@ -101,10 +106,6 @@ impl Usage {
                 for a in args {
                     self.expr(a, loops);
                 }
-            }
-            Expr::Seq(stmts, e) => {
-                self.block(stmts, loops);
-                self.expr(e, loops);
             }
         }
     }

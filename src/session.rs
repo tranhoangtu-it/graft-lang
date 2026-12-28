@@ -1,19 +1,23 @@
 //! The state `graft serve` keeps between requests: the project tree plus, for
-//! every function, the result of checking and compiling it. An edit then costs
+//! every item, the result of checking and compiling it. An edit then costs
 //! the work of the functions it can affect instead of the whole project.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::ast::{self, Kind, Node};
 use crate::check::{self, Signatures};
+use crate::closure::{self, Closed, Compiled};
 use crate::codegen::FnCode;
+use crate::defs::{is_generic, is_reserved, last_part};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::{to_hex, Hasher};
+use crate::instance::Instance;
 use crate::link;
 use crate::lower;
-use crate::parser::parse_file;
+use crate::parser::parse_in;
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 use crate::project::{self, Loaded, Project, SourceFile};
@@ -22,9 +26,9 @@ use crate::project::{self, Loaded, Project, SourceFile};
 const PARALLEL_MIN: usize = 512;
 const CHUNK: usize = 256;
 
-/// Cached state of one function; `Session::slots[i]` belongs to `items[i]`.
+/// Cached state of one item; `Session::slots[i]` belongs to `items[i]`.
 struct Slot {
-    /// Stable for the life of the function, whatever happens to its position.
+    /// Stable for the life of the item, whatever happens to its position.
     id: u64,
     file: usize,
     /// Set when the name is already taken by an earlier function or a builtin.
@@ -34,7 +38,8 @@ struct Slot {
     /// Lines of the canonical text, once known.
     lines: Option<u32>,
     code: Option<FnCode>,
-    /// Hashes of the names of the functions this one calls (sorted, no repeats).
+    /// Hashes of the names of the functions this one mentions, without their modules
+    /// (sorted, no repeats).
     calls: Vec<u64>,
 }
 
@@ -79,15 +84,17 @@ fn resolve(names: &Names, count: usize, name: &str) -> Option<usize> {
     }
 }
 
+/// The hash of a function name as it is written anywhere: `json::parse`, `parse` and
+/// `.parse` can all mean the same function.
 fn name_hash(name: &str) -> u64 {
     let mut h = Hasher::new();
-    h.write_str(name);
+    h.write_str(last_part(name.trim_start_matches('.')));
     h.finish()
 }
 
 fn called_names(f: &Node) -> Vec<u64> {
     fn walk(n: &Node, out: &mut Vec<u64>) {
-        if n.kind == Kind::Call {
+        if matches!(n.kind, Kind::Call | Kind::Var) {
             out.push(name_hash(&n.val));
         }
         for k in &n.kids {
@@ -106,12 +113,7 @@ fn called_names(f: &Node) -> Vec<u64> {
 /// this stands in for the real files (spans index into them).
 fn scratch_project(files: usize) -> Project {
     Project {
-        files: (0..files)
-            .map(|_| SourceFile {
-                path: String::new(),
-                text: String::new(),
-            })
-            .collect(),
+        files: (0..files).map(|_| SourceFile::new("", "")).collect(),
         items: Vec::new(),
     }
 }
@@ -124,7 +126,7 @@ fn diagnose(
     is_dup: bool,
     sigs: &Signatures,
     scratch: &Project,
-    file_path: &str,
+    file: &SourceFile,
 ) -> Verdict {
     let calls = called_names(f);
     if !is_dup && check::check_function(scratch, sigs, f).is_empty() {
@@ -134,7 +136,7 @@ fn diagnose(
         };
     }
     let text = printer::print_file(std::slice::from_ref(f), &[]);
-    let Some(g) = parse_file(&text, 0)
+    let Some(g) = parse_in(&text, 0, &file.module)
         .ok()
         .and_then(|p| p.items.into_iter().next())
     else {
@@ -145,7 +147,7 @@ fn diagnose(
             diags: vec![Diagnostic {
                 code: "E0910".to_string(),
                 message: "the function does not print and parse back".to_string(),
-                file: file_path.to_string(),
+                file: file.path.clone(),
                 start: at,
                 end: at,
                 node: f.val.clone(),
@@ -154,10 +156,7 @@ fn diagnose(
         };
     };
     let local = Project {
-        files: vec![SourceFile {
-            path: file_path.to_string(),
-            text,
-        }],
+        files: vec![SourceFile::new(file.path.as_str(), text)],
         items: Vec::new(),
     };
     Verdict {
@@ -246,9 +245,9 @@ impl Names {
 
 /// The printed form of `f` must parse back to the same tree, or `save` would
 /// write a file that means something else.
-fn survives_print_and_parse(f: &Node) -> Result<(), String> {
+fn survives_print_and_parse(f: &Node, module: &str) -> Result<(), String> {
     let text = printer::print_file(std::slice::from_ref(f), &[]);
-    match parse_file(&text, 0) {
+    match parse_in(&text, 0, module) {
         Ok(p) if p.items.len() == 1 && p.items[0].hash() == f.hash() => Ok(()),
         Ok(_) => Err("E0910 the patched function does not print and parse back to itself".into()),
         Err(e) => Err(format!(
@@ -307,22 +306,32 @@ struct Touched {
     names: BTreeSet<String>,
     /// Positions shifted, or some name now means something else.
     moved: bool,
-    /// A struct was edited, added or removed. Structs reach other functions
-    /// through types and layouts, not only through names, so everything is
+    /// A type or a constant was edited, added or removed. They reach functions
+    /// through layouts and values, not only through names, so everything is
     /// checked and compiled again.
-    structs: bool,
+    broad: bool,
+    /// A function with type parameters was edited, so that what was compiled of
+    /// it is out of date.
+    generic: bool,
 }
 
-/// One function or struct as `Session::outline` lists it.
+impl Touched {
+    fn note(&mut self, item: &Node) {
+        self.broad |= item.kind != Kind::Fn;
+        self.generic |= is_generic(item);
+    }
+}
+
+/// One item as `Session::outline` lists it.
 pub struct OutlineEntry {
     /// Stays the same for the life of the item, whatever happens around it.
     pub id: u64,
     pub name: String,
-    /// `fn` or `struct`.
+    /// `fn`, `struct`, `enum` or `const`.
     pub kind: &'static str,
     /// Index into `Session::file_paths`.
     pub file: usize,
-    /// First line of the function in the canonical text of its file (1-based).
+    /// First line of the item in the canonical text of its file (1-based).
     pub line: usize,
     pub lines: usize,
     pub errors: usize,
@@ -339,6 +348,9 @@ pub struct Session {
     sigs: Signatures,
     /// Positions of the slots that have errors.
     bad: BTreeSet<usize>,
+    /// Compiled functions with type parameters and the like, which belong to no one
+    /// item.
+    instances: Compiled,
     /// The last image written by `build`, kept so the next link reuses its memory.
     image: Vec<u8>,
 }
@@ -352,15 +364,12 @@ impl Session {
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Session, Vec<Diagnostic>> {
         let files: Vec<SourceFile> = sources
             .iter()
-            .map(|(path, text)| SourceFile {
-                path: (*path).to_string(),
-                text: (*text).to_string(),
-            })
+            .map(|(path, text)| SourceFile::new(*path, *text))
             .collect();
         let parsed = files
             .iter()
             .enumerate()
-            .map(|(i, f)| parse_file(&f.text, i as u32))
+            .map(|(i, f)| parse_in(&f.text, i as u32, &f.module))
             .collect();
         Session::from_loaded(Loaded { files, parsed })
     }
@@ -400,6 +409,7 @@ impl Session {
             next_id,
             sigs: check::signatures(&[]),
             bad: BTreeSet::new(),
+            instances: Compiled::default(),
             image: Vec::new(),
         };
         session.recheck_all();
@@ -435,7 +445,7 @@ impl Session {
                 line: offsets[slot.file] + 1,
                 lines,
                 errors: slot.diags.len() + usize::from(slot.dup.is_some()),
-                duplicate: check::is_builtin(&f.val) || self.names.first(&f.val) != Some(i),
+                duplicate: is_reserved(f) || self.names.first(&f.val) != Some(i),
             });
             offsets[slot.file] += lines + 1;
         }
@@ -467,8 +477,8 @@ impl Session {
         let scratch = scratch_project(files.len());
         let verdicts = map_work(work, |&i| {
             let f = &items[i];
-            let is_dup = check::is_builtin(&f.val) || names.first(&f.val) != Some(i);
-            diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file].path)
+            let is_dup = is_reserved(f) || names.first(&f.val) != Some(i);
+            diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file])
         });
         for (&i, v) in work.iter().zip(verdicts) {
             let slot = &mut self.slots[i];
@@ -494,20 +504,32 @@ impl Session {
         }
     }
 
-    /// Every compiled function with the line it starts on in the canonical text.
-    fn placed(&self) -> Vec<link::Placed<'_>> {
+    /// Every compiled function with the line it starts on in the canonical text, and
+    /// after them the `instances`.
+    fn placed<'s>(&'s self, instances: &'s [(Instance, Arc<FnCode>)]) -> Vec<link::Placed<'s>> {
         let mut offsets = vec![0u32; self.project.files.len()];
-        let mut out = Vec::with_capacity(self.slots.len());
+        let mut out = Vec::with_capacity(self.slots.len() + instances.len());
+        let mut generic: HashMap<&str, (usize, u32)> = HashMap::new();
         for (f, slot) in self.project.items.iter().zip(&self.slots) {
+            let file = slot.file;
+            let line = offsets[file] + f.comments.len() as u32 + 1;
             if let Some(code) = &slot.code {
-                out.push(link::Placed {
-                    code,
-                    file: slot.file,
-                    line: offsets[slot.file] + f.comments.len() as u32 + 1,
-                });
+                out.push(link::Placed { code, file, line });
+            } else if is_generic(f) {
+                generic.insert(&f.val, (file, line));
             }
-            offsets[slot.file] += slot.lines.unwrap_or(0) + 1;
+            offsets[file] += slot.lines.unwrap_or(0) + 1;
         }
+        out.extend(instances.iter().map(|(what, code)| {
+            let place = match what {
+                Instance::Fn(name, _) => generic.get(name),
+                Instance::Glue(..) => None,
+            };
+            match place {
+                Some(&(file, line)) => link::Placed { code, file, line },
+                None => link::Placed::new(code),
+            }
+        }));
         out
     }
 
@@ -547,10 +569,11 @@ impl Session {
                 return Err(format!("op {n} ({} at `{}`): {e}", op.op, op.at));
             }
         }
-        if !touched.structs {
-            touched.structs = self.names_a_struct_bears(&touched);
+        touched.broad |= self.names_a_type_bears(&touched);
+        if touched.broad || touched.generic || touched.moved {
+            self.instances.clear();
         }
-        let rechecked = if touched.structs {
+        let rechecked = if touched.broad {
             for slot in &mut self.slots {
                 slot.code = None;
             }
@@ -566,16 +589,16 @@ impl Session {
         })
     }
 
-    /// Whether a struct bears one of the names the ops touched. The first item
-    /// of a name is its definition, so a function added, removed or renamed
-    /// next to a struct of the same name changes which of the two the name
-    /// means, and every use of the struct's type notices.
-    fn names_a_struct_bears(&self, touched: &Touched) -> bool {
+    /// Whether a type or a constant bears one of the names the ops touched. The
+    /// first item of a name is its definition, so a function added, removed or
+    /// renamed next to a type of the same name changes which of the two the name
+    /// means, and every use of the type notices.
+    fn names_a_type_bears(&self, touched: &Touched) -> bool {
         touched.names.iter().any(|name| {
             self.names
                 .positions(name)
                 .iter()
-                .any(|&i| self.project.items[i].kind == Kind::Struct)
+                .any(|&i| self.project.items[i].kind != Kind::Fn)
         })
     }
 
@@ -607,11 +630,9 @@ impl Session {
         let mut hashes = Vec::with_capacity(touched.names.len());
         for name in &touched.names {
             hashes.push(name_hash(name));
-            if check::is_builtin(name) {
-                continue;
-            }
-            match self.names.first(name) {
-                Some(i) => self.sigs.set(&self.project.items[i]),
+            match self.names.first(name).map(|i| &self.project.items[i]) {
+                Some(item) if is_reserved(item) => {}
+                Some(item) => self.sigs.set(item),
                 None => self.sigs.remove(name),
             }
         }
@@ -629,8 +650,8 @@ impl Session {
         }
         work.sort_unstable();
         work.dedup();
-        // Code depends on the signatures of what it calls (struct arguments and
-        // results are spread over scalars), so what was checked again is rebuilt.
+        // Code depends on the signatures of what it calls (results of several words
+        // go through memory), so what was checked again is rebuilt.
         for &i in &work {
             self.slots[i].code = None;
         }
@@ -645,6 +666,12 @@ impl Session {
         touched: &mut Touched,
     ) -> Result<(), String> {
         let first = op.at.split('/').next().unwrap_or("");
+        let modules: Vec<&str> = self
+            .project
+            .files
+            .iter()
+            .map(|f| f.module.as_str())
+            .collect();
         let before = resolve(&self.names, self.project.items.len(), first)
             .map(|i| self.project.items[i].clone());
         let names = &self.names;
@@ -654,10 +681,11 @@ impl Session {
         match change {
             Change::Item(i) => {
                 let Some(old) = before else {
-                    return Err("internal: edited a function that was not indexed".to_string());
+                    return Err("internal: edited an item that was not indexed".to_string());
                 };
                 let new = &self.project.items[i];
-                touched.structs |= old.kind == Kind::Struct || new.kind == Kind::Struct;
+                touched.note(&old);
+                touched.note(new);
                 if old.val != new.val {
                     self.names.rename(&old.val, &new.val, i);
                     touched.names.insert(old.val.clone());
@@ -672,7 +700,7 @@ impl Session {
                 slot.forget_derived();
                 touched.ids.push(slot.id);
                 touched.changed.insert(i);
-                survives_print_and_parse(&self.project.items[i])
+                survives_print_and_parse(&self.project.items[i], modules[slot.file])
             }
             Change::Added(i) => {
                 undo.push(Undo::Added(i));
@@ -683,11 +711,14 @@ impl Session {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.slots.insert(i, Slot::new(file, id));
-                let name = self.project.items[i].val.clone();
-                touched.structs |= self.project.items[i].kind == Kind::Struct;
+                let item = &self.project.items[i];
+                let name = item.val.clone();
+                touched.note(item);
                 let at_end = i + 1 == self.project.items.len();
-                let appended =
-                    at_end && !check::is_builtin(&name) && self.names.first(&name).is_none();
+                let appended = at_end
+                    && !is_reserved(item)
+                    && self.names.first(&name).is_none()
+                    && !self.sigs.is_name_known(&name);
                 self.names.insert_function(&name, i, at_end);
                 touched.ids.push(id);
                 touched.names.insert(name);
@@ -696,11 +727,11 @@ impl Session {
                 } else {
                     touched.moved = true;
                 }
-                survives_print_and_parse(&self.project.items[i])
+                survives_print_and_parse(&self.project.items[i], modules[file])
             }
             Change::Removed(i) => {
-                let node = before.ok_or("internal: removed a function that was not indexed")?;
-                touched.structs |= node.kind == Kind::Struct;
+                let node = before.ok_or("internal: removed an item that was not indexed")?;
+                touched.note(&node);
                 let was_last = i == self.project.items.len();
                 self.names.remove_function(&node.val, i, was_last);
                 touched.names.insert(node.val.clone());
@@ -778,6 +809,30 @@ impl Session {
         Ok(files.len())
     }
 
+    /// What the compiled items need besides themselves, and the symbol the program
+    /// starts with.
+    fn instances(&mut self, os: link::Os) -> Result<(String, Closed), String> {
+        let items = &self.project.items;
+        let names = &self.names;
+        let find = |name: &str| names.first(name).map(|i| &items[i]);
+        let main = find("main").ok_or("internal: no `main`")?;
+        let start = closure::entry(main)?;
+        let needed = self
+            .slots
+            .iter()
+            .filter_map(|s| s.code.as_ref())
+            .flat_map(|c| c.needs.iter().copied());
+        let found = closure::close(
+            os,
+            &self.sigs,
+            &find,
+            needed.chain(start),
+            &mut self.instances,
+        )?;
+        let entry = start.map_or_else(|| "main".to_string(), Instance::symbol);
+        Ok((entry, found))
+    }
+
     pub fn build(&mut self, out: &Path) -> Result<BuildReport, BuildError> {
         if !self.bad.is_empty() {
             return Err(BuildError::Diagnostics(self.diagnostics()));
@@ -788,7 +843,10 @@ impl Session {
         // The lines runtime errors report are those of the canonical text.
         self.fill_lines();
         let missing: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| self.project.items[i].kind == Kind::Fn && self.slots[i].code.is_none())
+            .filter(|&i| {
+                let item = &self.project.items[i];
+                item.kind == Kind::Fn && self.slots[i].code.is_none() && !is_generic(item)
+            })
             .collect();
         let items = &self.project.items;
         let sigs = &self.sigs;
@@ -797,13 +855,16 @@ impl Session {
             let code = code.map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
             self.slots[i].code = code;
         }
+        let os = link::Os::host();
+        let (entry, instances) = self
+            .instances(os)
+            .map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
         let mut image = std::mem::take(&mut self.image);
         let program = link::Program {
             files: project::file_names(&self.project.files),
-            functions: self.placed(),
-            entry: "main",
+            functions: self.placed(&instances),
+            entry,
         };
-        let os = link::Os::host();
         link::link_into(os, &program, &mut image)
             .map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
         self.image = image;

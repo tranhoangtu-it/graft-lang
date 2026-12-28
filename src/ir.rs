@@ -4,8 +4,11 @@
 //! scopes left: a value is one or more words, a variable is a numbered local, and
 //! everything that lives in memory is reached through an explicit address.
 //!
-//! Expressions are evaluated left to right. Reading a word local has no effect,
-//! so the code generator may do it late; everything else happens in order.
+//! Expressions are evaluated left to right. They contain no statements, so nothing
+//! in an expression changes a word local, and the code generator may read one
+//! late; everything else happens in order.
+
+use crate::instance::Instance;
 
 /// Index into [`Func::locals`].
 pub type Local = usize;
@@ -52,7 +55,7 @@ pub enum Un {
     FNeg,
     /// `i64` to `f64`, rounding to nearest.
     ToFloat,
-    /// `f64` to `i64`, toward zero; the caller has checked the range.
+    /// `f64` to `i64`, toward zero. What does not fit gives the smallest `i64`.
     ToInt,
     Sqrt,
 }
@@ -78,6 +81,8 @@ pub enum Expr {
     FnAddr(String),
     /// The address of a text object in read-only data.
     Text(String),
+    /// The address of a list or of plain words in read-only data.
+    Data(Box<Cell>),
     /// The address of the record that says which function this is, for the
     /// message of a runtime error.
     Site,
@@ -112,8 +117,18 @@ pub enum Expr {
     All(Box<Expr>, Box<Expr>),
     Any(Box<Expr>, Box<Expr>),
     Call(Callee, Vec<Expr>),
-    /// Runs the statements, then evaluates the expression.
-    Seq(Vec<Stmt>, Box<Expr>),
+}
+
+/// A word of read-only data.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Cell {
+    Word(i64),
+    /// The address of a text object.
+    Text(String),
+    /// The address of the length word of a list, with the words of its elements.
+    List(i64, Vec<Cell>),
+    /// The address of the first of these words.
+    Words(Vec<Cell>),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -165,6 +180,11 @@ pub struct Func {
     /// block of `n` words in the frame.
     pub locals: Vec<usize>,
     pub body: Vec<Stmt>,
+    /// The locals that hold the line and the record to blame for runtime errors,
+    /// in a function that was told by its caller.
+    pub place: Option<(Local, Local)>,
+    /// What it calls that is not a plain function of the program.
+    pub needs: Vec<Instance>,
 }
 
 impl Expr {
@@ -185,21 +205,30 @@ impl Expr {
         }
     }
 
+    /// `lhs op rhs`, worked out right here where that is trivial.
     pub fn bin(op: Bin, lhs: Expr, rhs: Expr) -> Expr {
+        match (op, &lhs, &rhs) {
+            (Bin::Add, Expr::Const(a), Expr::Const(b)) => return Expr::Const(a.wrapping_add(*b)),
+            (Bin::Mul, Expr::Const(a), Expr::Const(b)) => return Expr::Const(a.wrapping_mul(*b)),
+            (Bin::Eq, Expr::Const(a), Expr::Const(b)) => return Expr::Const(i64::from(a == b)),
+            (Bin::Ne, Expr::Const(a), Expr::Const(b)) => return Expr::Const(i64::from(a != b)),
+            (Bin::Add | Bin::Sub, _, Expr::Const(0)) | (Bin::Mul, _, Expr::Const(1)) => return lhs,
+            (Bin::Mul, Expr::Const(1), _) => return rhs,
+            _ => {}
+        }
         Expr::Bin(op, Box::new(lhs), Box::new(rhs))
+    }
+
+    /// 1 for 0 and 0 for 1.
+    pub fn negated(self) -> Expr {
+        match self {
+            Expr::Const(v) => Expr::Const(i64::from(v == 0)),
+            other => Expr::Un(Un::Not, Box::new(other)),
+        }
     }
 
     pub fn call(symbol: &str, args: Vec<Expr>) -> Expr {
         Expr::Call(Callee::Fn(symbol.to_string()), args)
-    }
-
-    /// `stmts`, then this expression; the expression alone when there are none.
-    pub fn after(self, stmts: Vec<Stmt>) -> Expr {
-        if stmts.is_empty() {
-            self
-        } else {
-            Expr::Seq(stmts, Box::new(self))
-        }
     }
 
     /// Whether evaluating this calls a function, which overwrites the argument
@@ -211,6 +240,7 @@ impl Expr {
             | Expr::Addr(..)
             | Expr::FnAddr(_)
             | Expr::Text(_)
+            | Expr::Data(_)
             | Expr::Site => false,
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.has_call(),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
@@ -219,34 +249,13 @@ impl Expr {
             Expr::Bin(_, l, r) | Expr::All(l, r) | Expr::Any(l, r) => l.has_call() || r.has_call(),
             Expr::Div { lhs, rhs, .. } => lhs.has_call() || rhs.has_call(),
             Expr::Call(..) => true,
-            Expr::Seq(stmts, e) => stmts.iter().any(Stmt::has_call) || e.has_call(),
-        }
-    }
-
-    /// Whether evaluating this writes to a local or to memory without a call.
-    pub fn has_seq(&self) -> bool {
-        match self {
-            Expr::Const(_)
-            | Expr::Get(_)
-            | Expr::Addr(..)
-            | Expr::FnAddr(_)
-            | Expr::Text(_)
-            | Expr::Site => false,
-            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.has_seq(),
-            Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
-                base.has_seq() || index.has_seq()
-            }
-            Expr::Bin(_, l, r) | Expr::All(l, r) | Expr::Any(l, r) => l.has_seq() || r.has_seq(),
-            Expr::Div { lhs, rhs, .. } => lhs.has_seq() || rhs.has_seq(),
-            Expr::Call(_, args) => args.iter().any(Expr::has_seq),
-            Expr::Seq(..) => true,
         }
     }
 
     /// Calls `f` on every local this reads, writes or takes the address of.
     pub fn locals(&self, f: &mut dyn FnMut(Local)) {
         match self {
-            Expr::Const(_) | Expr::FnAddr(_) | Expr::Text(_) | Expr::Site => {}
+            Expr::Const(_) | Expr::FnAddr(_) | Expr::Text(_) | Expr::Data(_) | Expr::Site => {}
             Expr::Get(l) | Expr::Addr(l, _) => f(*l),
             Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.locals(f),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
@@ -266,58 +275,6 @@ impl Expr {
                     f(*l);
                 }
                 args.iter().for_each(|a| a.locals(f));
-            }
-            Expr::Seq(stmts, e) => {
-                stmts.iter().for_each(|s| s.locals(f));
-                e.locals(f);
-            }
-        }
-    }
-}
-
-impl Stmt {
-    fn has_call(&self) -> bool {
-        let block = |b: &[Stmt]| b.iter().any(Stmt::has_call);
-        match self {
-            Stmt::Set(_, e) | Stmt::Do(e) | Stmt::Fill { value: e, .. } => e.has_call(),
-            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
-                at.has_call() || value.has_call()
-            }
-            Stmt::If(c, a, b) => c.has_call() || block(a) || block(b),
-            Stmt::Loop { cond, body, next } => cond.has_call() || block(body) || block(next),
-            Stmt::Break | Stmt::Continue => false,
-            Stmt::Return(e) => e.as_ref().is_some_and(Expr::has_call),
-        }
-    }
-
-    fn locals(&self, f: &mut dyn FnMut(Local)) {
-        match self {
-            Stmt::Set(l, e) => {
-                f(*l);
-                e.locals(f);
-            }
-            Stmt::Do(e) => e.locals(f),
-            Stmt::Fill { local, value, .. } => {
-                f(*local);
-                value.locals(f);
-            }
-            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
-                value.locals(f);
-                at.locals(f);
-            }
-            Stmt::If(c, a, b) => {
-                c.locals(f);
-                a.iter().chain(b).for_each(|s| s.locals(f));
-            }
-            Stmt::Loop { cond, body, next } => {
-                cond.locals(f);
-                body.iter().chain(next).for_each(|s| s.locals(f));
-            }
-            Stmt::Break | Stmt::Continue => {}
-            Stmt::Return(e) => {
-                if let Some(e) = e {
-                    e.locals(f);
-                }
             }
         }
     }

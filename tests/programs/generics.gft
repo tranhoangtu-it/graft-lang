@@ -1,0 +1,132 @@
+// Recursive types, generics, results and `?`.
+enum Tree<T> {
+    Leaf,
+    Node(Tree<T>, T, Tree<T>),
+}
+
+fn add<T>(t: Tree<T>, x: T) -> Tree<T> {
+    match t {
+        Tree::Leaf => Tree::Node(Tree::Leaf, x, Tree::Leaf),
+        Tree::Node(l, y, r) => {
+            if x < y {
+                Tree::Node(add(l, x), y, r)
+            } else {
+                Tree::Node(l, y, add(r, x))
+            }
+        }
+    }
+}
+
+fn walk<T>(t: &Tree<T>, out: &mut vec<T>) {
+    match t {
+        Tree::Leaf => {}
+        Tree::Node(l, x, r) => {
+            walk(l, out);
+            push(out, clone(x));
+            walk(r, out);
+        }
+    }
+}
+
+fn depth<T>(t: &Tree<T>) -> i64 {
+    match t {
+        Tree::Leaf => 0,
+        Tree::Node(l, _, r) => 1 + max(depth(l), depth(r)),
+    }
+}
+
+enum Expr {
+    Num(i64),
+    Add(Expr, Expr),
+    Mul(Expr, Expr),
+    Div(Expr, Expr),
+}
+
+fn eval(e: &Expr) -> result<i64, string> {
+    match e {
+        Expr::Num(n) => ok(n),
+        Expr::Add(a, b) => ok(eval(a)? + eval(b)?),
+        Expr::Mul(a, b) => ok(eval(a)? * eval(b)?),
+        Expr::Div(a, b) => {
+            let below = eval(b)?;
+            if below == 0 { return err("division by zero in " + to_string(e)); }
+            ok(eval(a)? / below)
+        }
+    }
+}
+
+struct Pair<A, B> { first: A, second: B }
+
+fn flip<A, B>(p: Pair<A, B>) -> Pair<B, A> {
+    Pair { first: p.second, second: p.first }
+}
+
+struct List { value: i64, next: option<List> }
+
+fn sum(l: &List) -> i64 {
+    l.value + match l.next {
+        some(rest) => sum(rest),
+        none => 0,
+    }
+}
+
+fn head(v: &vec<string>) -> option<string> {
+    let x = first(v)?;
+    some(x + "!")
+}
+
+fn apply<T, U>(v: &[T], f: fn(&T) -> U) -> vec<U> {
+    let mut out: vec<U> = [];
+    for x in v { push(&mut out, f(x)); }
+    out
+}
+
+fn shout(s: &string) -> string { to_upper(s) }
+fn size(s: &string) -> i64 { len(s) }
+
+fn run() uses io {
+    let mut t: Tree<i64> = Tree::Leaf;
+    for x in [5, 2, 8, 1, 9, 3] { t = add(t, x); }
+    let mut out = [];
+    walk(t, &mut out);
+    print("{} {}", out, depth(t));
+    let mut names: Tree<string> = Tree::Leaf;
+    for x in ["m", "c", "x", "a"] { names = add(names, x); }
+    let mut sorted: vec<string> = [];
+    walk(names, &mut sorted);
+    print(sorted);
+    print(names == clone(names));
+    let e = Expr::Add(Expr::Num(2), Expr::Mul(Expr::Num(3), Expr::Num(4)));
+    print("{} = {}", e, eval(e));
+    let bad = Expr::Add(Expr::Num(1), Expr::Div(Expr::Num(1), Expr::Num(0)));
+    match eval(bad) {
+        ok(n) => print(n),
+        err(why) => print("error: {}", why),
+    }
+    let p = flip(Pair { first: "one", second: 1 });
+    print("{} {}", p.first, p.second);
+    let l = List { value: 1, next: some(List { value: 2, next: some(List { value: 3, next: none }) }) };
+    print("{} {}", sum(l), l);
+    print("{} {}", head(["a"]), head([]));
+    print("{} {}", apply(["ab", "c"], shout), apply(["ab", "c"], size));
+    let r: result<i64, string> = err("no");
+    print("{} {} {}", is_err(r), unwrap_or(r, 7), ok_or(some(3), "none"));
+    print(unwrap(some("inside")));
+}
+
+fn main() uses io {
+    run();
+    print(heap_live());
+}
+//> [1, 2, 3, 5, 8, 9] 3
+//> ["a", "c", "m", "x"]
+//> true
+//> Add(Num(2), Mul(Num(3), Num(4))) = ok(14)
+//> error: division by zero in Div(Num(1), Num(0))
+//> 1 one
+//> 6 List { value: 1, next: some(List { value: 2, next: some(List { value: 3, next: none }) }) }
+//> some("a!") none
+//> ["AB", "C"] [2, 1]
+//> true 7 ok(3)
+//> inside
+//> 0

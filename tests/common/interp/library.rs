@@ -1,0 +1,558 @@
+//! The library functions, written a second time in Rust.
+
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use graft::ast::{Kind, Node};
+use graft::template::{self, Piece, Side, Spec};
+
+use super::values::{Place, Val};
+use super::{last_part, Arg, Machine, Stop, R};
+
+/// Whether a library function changes its first argument.
+pub fn changes_first(name: &str) -> bool {
+    matches!(
+        last_part(name),
+        "push"
+            | "pop"
+            | "push_char"
+            | "insert"
+            | "remove"
+            | "swap_remove"
+            | "truncate"
+            | "clear"
+            | "append"
+            | "swap"
+            | "reverse"
+            | "sort"
+            | "sort_by"
+    )
+}
+
+/// What the program says about a key that is not there.
+pub fn missing_key(key: &str) -> String {
+    format!("the map has no key {key}")
+}
+
+/// The constants of the library.
+pub fn constant(full: &str) -> Option<Val> {
+    let short = full.strip_prefix("std::").unwrap_or(full);
+    Some(match short {
+        "i64::MAX" => Val::Int(i64::MAX),
+        "i64::MIN" => Val::Int(i64::MIN),
+        "f64::MAX" => Val::Float(f64::MAX),
+        "f64::MIN" => Val::Float(f64::MIN),
+        "f64::EPSILON" => Val::Float(f64::EPSILON),
+        "f64::INFINITY" => Val::Float(f64::INFINITY),
+        "f64::NAN" => Val::Float(f64::NAN),
+        "f64::PI" => Val::Float(std::f64::consts::PI),
+        "f64::E" => Val::Float(std::f64::consts::E),
+        _ => return None,
+    })
+}
+
+fn find(s: &[u8], part: &[u8], from: usize) -> Option<usize> {
+    if part.is_empty() {
+        return (from <= s.len()).then_some(from);
+    }
+    (from..s.len().saturating_sub(part.len() - 1)).find(|&i| s[i..].starts_with(part))
+}
+
+fn is_space(b: &u8) -> bool {
+    matches!(b, b' ' | 9..=13)
+}
+
+fn trim_start(s: &[u8]) -> &[u8] {
+    let from = s.iter().position(|b| !is_space(b)).unwrap_or(s.len());
+    &s[from..]
+}
+
+fn trim_end(s: &[u8]) -> &[u8] {
+    let to = s.iter().rposition(|b| !is_space(b)).map_or(0, |i| i + 1);
+    &s[..to]
+}
+
+fn split(s: &[u8], at: &[u8]) -> Vec<Val> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(to) = find(s, at, from) {
+        out.push(Val::bytes(s[from..to].to_vec()));
+        from = to + at.len();
+    }
+    out.push(Val::bytes(s[from..].to_vec()));
+    out
+}
+
+fn chars(s: &[u8]) -> Vec<Val> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for &b in s {
+        match out.last_mut() {
+            Some(last) if b & 0xC0 == 0x80 => last.push(b),
+            _ => out.push(vec![b]),
+        }
+    }
+    out.into_iter().map(Val::bytes).collect()
+}
+
+/// One value the way a template wants it.
+fn show_as(v: &Val, spec: &Spec) -> Vec<u8> {
+    let mut text = Vec::new();
+    match (v, spec.digits, spec.hex) {
+        (Val::Float(f), Some(digits), _) => {
+            text = format!("{f:.*}", digits as usize).into_bytes();
+        }
+        (Val::Int(i), _, true) => text = format!("{i:x}").into_bytes(),
+        _ => v.show(&mut text, false),
+    }
+    let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();
+    let missing = (spec.width as usize).saturating_sub(count);
+    let numeric = matches!(v, Val::Int(_) | Val::Float(_));
+    match spec.side {
+        Side::Left => text.extend(vec![b' '; missing]),
+        Side::Natural if !numeric => text.extend(vec![b' '; missing]),
+        Side::Natural | Side::Right => {
+            text.splice(0..0, vec![b' '; missing]);
+        }
+        Side::Zeros => {
+            let sign = usize::from(text.first() == Some(&b'-'));
+            text.splice(sign..sign, vec![b'0'; missing]);
+        }
+    }
+    text
+}
+
+impl<'a> Machine<'a> {
+    /// The text a template with its values makes; `first` is where they start.
+    fn message(&self, n: &Node, args: &[Arg], first: usize) -> Vec<u8> {
+        let Some(head) = n.kids.get(first) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if head.kind != Kind::Str {
+            self.value(&args[first]).show(&mut out, false);
+            return out;
+        }
+        let mut values = args[first + 1..].iter();
+        for piece in template::parse(&head.val).expect("a template") {
+            match piece {
+                Piece::Text(t) => out.extend_from_slice(t.as_bytes()),
+                Piece::Value(spec) => {
+                    let v = self.value(values.next().expect("a value for every placeholder"));
+                    out.extend(show_as(&v, &spec));
+                }
+            }
+        }
+        out
+    }
+
+    fn fail(&self, message: &[u8], n: &Node) -> R<Val> {
+        self.trap(&String::from_utf8_lossy(message), n)
+    }
+
+    pub(super) fn set_entry(&mut self, map: &Place, key: Val, value: Val) {
+        let Val::Map(m) = self.at(map) else {
+            panic!("interpreter: expected a map")
+        };
+        let m = Rc::make_mut(m);
+        match m.iter().position(|(k, _)| k.same(&key)) {
+            Some(i) => m[i].1 = value,
+            None => m.push((key, value)),
+        }
+    }
+
+    fn list_mut(&mut self, p: &Place) -> &mut Vec<Val> {
+        match self.at(p) {
+            Val::List(v) => Rc::make_mut(v),
+            other => panic!("interpreter: expected a list, found {other:?}"),
+        }
+    }
+
+    fn string_mut(&mut self, p: &Place) -> &mut Vec<u8> {
+        match self.at(p) {
+            Val::Str(v) => Rc::make_mut(v),
+            other => panic!("interpreter: expected a string, found {other:?}"),
+        }
+    }
+
+    pub(super) fn library(&mut self, full: &str, args: Vec<Arg>, n: &'a Node) -> R<Val> {
+        let name = last_part(full);
+        match name {
+            "print" | "eprint" => {
+                let mut text = self.message(n, &args, 0);
+                text.push(b'\n');
+                if name == "print" {
+                    self.out.extend(text);
+                } else {
+                    self.err += &String::from_utf8_lossy(&text);
+                }
+                return Ok(Val::Unit);
+            }
+            "print_text" => {
+                let text = self.value(&args[0]);
+                self.out.extend_from_slice(text.str());
+                return Ok(Val::Unit);
+            }
+            "format" => return Ok(Val::bytes(self.message(n, &args, 0))),
+            "panic" => {
+                let text = self.message(n, &args, 0);
+                return self.fail(&text, n);
+            }
+            "exit" => {
+                let code = self.value(&args[0]).int();
+                return Err(Stop::Exit(code as i32, String::new()));
+            }
+            "assert" => {
+                if self.value(&args[0]).truth() {
+                    return Ok(Val::Unit);
+                }
+                let text = match args.len() {
+                    1 => b"assertion failed".to_vec(),
+                    _ => self.message(n, &args, 1),
+                };
+                return self.fail(&text, n);
+            }
+            "assert_eq" => {
+                let (left, right) = (self.value(&args[0]), self.value(&args[1]));
+                if left.same(&right) {
+                    return Ok(Val::Unit);
+                }
+                let mut text = b"left is ".to_vec();
+                left.show(&mut text, true);
+                text.extend_from_slice(b", right is ");
+                right.show(&mut text, true);
+                if args.len() > 2 {
+                    text = [self.message(n, &args, 2), b": ".to_vec(), text].concat();
+                }
+                return self.fail(&text, n);
+            }
+            // Asked for only where everything has been dropped again.
+            "heap_live" => return Ok(Val::Int(0)),
+            _ => {}
+        }
+        if changes_first(name) {
+            let Arg::At(place) = args[0].clone() else {
+                panic!("interpreter: `{name}` needs a place")
+            };
+            let rest: Vec<Val> = args[1..].iter().map(|a| self.value(a)).collect();
+            return self.change(name, &place, &rest, n);
+        }
+        if name == "replace" && args.len() == 2 {
+            let Arg::At(place) = args[0].clone() else {
+                panic!("interpreter: `replace` needs a place")
+            };
+            let new = self.value(&args[1]);
+            return Ok(std::mem::replace(self.at(&place), new));
+        }
+        let given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
+        self.compute(name, &given, n)
+    }
+
+    /// The functions that change what their first argument lends them.
+    fn change(&mut self, name: &str, p: &Place, rest: &[Val], n: &'a Node) -> R<Val> {
+        let len = match self.read(p) {
+            Val::List(v) => v.len(),
+            Val::Str(s) => s.len(),
+            Val::Map(_) => return Ok(self.change_map(name, p, rest)),
+            other => panic!("interpreter: `{name}` of {other:?}"),
+        };
+        if let Val::Str(_) = self.read(p) {
+            let s = self.string_mut(p);
+            match name {
+                "push" => s.push(rest[0].int() as u8),
+                "pop" => return Ok(Val::option(s.pop().map(|b| Val::Int(i64::from(b))))),
+                "push_char" => {
+                    let c = char::from_u32(rest[0].int() as u32).expect("a character");
+                    s.extend_from_slice(c.to_string().as_bytes());
+                }
+                "append" => s.extend_from_slice(rest[0].str()),
+                "clear" => s.clear(),
+                _ => panic!("interpreter: no `{name}` of a string"),
+            }
+            return Ok(Val::Unit);
+        }
+        match name {
+            "push" => self.list_mut(p).push(rest[0].clone()),
+            "pop" => return Ok(Val::option(self.list_mut(p).pop())),
+            "insert" => {
+                let i = rest[0].int();
+                if i < 0 || i > len as i64 {
+                    let why = format!("index {i} is out of range for length {len}");
+                    return self.trap(&why, n);
+                }
+                self.list_mut(p).insert(i as usize, rest[1].clone());
+            }
+            "remove" => {
+                let i = self.in_range(rest[0].int(), len, n)?;
+                return Ok(self.list_mut(p).remove(i));
+            }
+            "swap_remove" => {
+                let i = self.in_range(rest[0].int(), len, n)?;
+                return Ok(self.list_mut(p).swap_remove(i));
+            }
+            "truncate" => self.list_mut(p).truncate(rest[0].int().max(0) as usize),
+            "clear" => self.list_mut(p).clear(),
+            "append" => self.list_mut(p).extend_from_slice(rest[0].items()),
+            "swap" => {
+                let i = self.in_range(rest[0].int(), len, n)?;
+                let j = self.in_range(rest[1].int(), len, n)?;
+                self.list_mut(p).swap(i, j);
+            }
+            "reverse" => self.list_mut(p).reverse(),
+            "sort" => self
+                .list_mut(p)
+                .sort_by(|a, b| a.order(b).unwrap_or(Ordering::Equal)),
+            "sort_by" => {
+                let Val::Fn(less) = &rest[0] else {
+                    panic!("interpreter: `sort_by` without a function")
+                };
+                // Insertion, which is slow and hard to get wrong.
+                let items = self.read(p).items().to_vec();
+                let mut sorted: Vec<Val> = Vec::with_capacity(items.len());
+                for x in items {
+                    let mut at = sorted.len();
+                    while at > 0 {
+                        let pair = vec![x.clone(), sorted[at - 1].clone()];
+                        if !self.call_value(less, pair)?.truth() {
+                            break;
+                        }
+                        at -= 1;
+                    }
+                    sorted.insert(at, x);
+                }
+                *self.list_mut(p) = sorted;
+            }
+            _ => panic!("interpreter: no `{name}` of a list"),
+        }
+        Ok(Val::Unit)
+    }
+
+    fn change_map(&mut self, name: &str, p: &Place, rest: &[Val]) -> Val {
+        if name == "insert" {
+            self.set_entry(p, rest[0].clone(), rest[1].clone());
+            return Val::Unit;
+        }
+        let Val::Map(m) = self.at(p) else {
+            panic!("interpreter: expected a map")
+        };
+        let m = Rc::make_mut(m);
+        match name {
+            "clear" => m.clear(),
+            "remove" => {
+                let at = m.iter().position(|(k, _)| k.same(&rest[0]));
+                return Val::option(at.map(|i| m.swap_remove(i).1));
+            }
+            _ => panic!("interpreter: no `{name}` of a map"),
+        }
+        Val::Unit
+    }
+
+    /// The functions that only look at what they are given.
+    fn compute(&mut self, name: &str, a: &[Val], n: &'a Node) -> R<Val> {
+        let position = |v: Option<usize>| Val::option(v.map(|i| Val::Int(i as i64)));
+        Ok(match (name, a) {
+            ("clone", [v]) => v.clone(),
+            ("to_string", [v]) => {
+                let mut text = Vec::new();
+                v.show(&mut text, false);
+                Val::bytes(text)
+            }
+            ("to_f64", [Val::Int(v)]) => Val::Float(*v as f64),
+            ("to_i64", [Val::Float(v)]) => {
+                // What does not fit gives the smallest number.
+                let fits = *v >= -9223372036854775808.0 && *v < 9223372036854775808.0;
+                Val::Int(if fits { *v as i64 } else { i64::MIN })
+            }
+            ("to_i64", [Val::Bool(v)]) => Val::Int(i64::from(*v)),
+            ("to_f64" | "to_i64", [v]) => v.clone(),
+            ("min", [x, y]) => if y.order(x) == Some(Ordering::Less) {
+                y
+            } else {
+                x
+            }
+            .clone(),
+            ("max", [x, y]) => if y.order(x) == Some(Ordering::Greater) {
+                y
+            } else {
+                x
+            }
+            .clone(),
+            ("clamp", [x, low, high]) => match (x.order(low), x.order(high)) {
+                (Some(Ordering::Less), _) => low.clone(),
+                (_, Some(Ordering::Greater)) => high.clone(),
+                _ => x.clone(),
+            },
+            ("new_map", []) => Val::Map(Rc::new(Vec::new())),
+            ("abs", [Val::Int(v)]) => Val::Int(v.wrapping_abs()),
+            ("pow", [Val::Int(base), Val::Int(exponent)]) => {
+                let mut out = 1i64;
+                let (mut square, mut left) = (*base, *exponent);
+                while left > 0 {
+                    if left & 1 != 0 {
+                        out = out.wrapping_mul(square);
+                    }
+                    square = square.wrapping_mul(square);
+                    left >>= 1;
+                }
+                Val::Int(out)
+            }
+            ("abs", [Val::Float(v)]) => Val::Float(v.abs()),
+            ("sqrt", [Val::Float(v)]) => Val::Float(v.sqrt()),
+            ("trunc", [Val::Float(v)]) => Val::Float(v.trunc()),
+            ("floor", [Val::Float(v)]) => Val::Float(v.floor()),
+            ("ceil", [Val::Float(v)]) => Val::Float(v.ceil()),
+            ("round", [Val::Float(v)]) => Val::Float(v.round()),
+            ("is_nan", [Val::Float(v)]) => Val::Bool(v.is_nan()),
+            ("is_finite", [Val::Float(v)]) => Val::Bool(v.is_finite()),
+            (_, [Val::Variant(variant, _, holds), rest @ ..]) => {
+                self.of_variant(name, variant, holds, rest, n)?
+            }
+            (_, [Val::Map(m), rest @ ..]) => {
+                let found = || m.iter().find(|(k, _)| k.same(&rest[0]));
+                match name {
+                    "len" => Val::Int(m.len() as i64),
+                    "is_empty" => Val::Bool(m.is_empty()),
+                    "contains" => Val::Bool(found().is_some()),
+                    "get" => Val::option(found().map(|(_, v)| v.clone())),
+                    "get_or" => found().map_or(&rest[1], |(_, v)| v).clone(),
+                    "keys" => Val::list(m.iter().map(|(k, _)| k.clone()).collect()),
+                    "values" => Val::list(m.iter().map(|(_, v)| v.clone()).collect()),
+                    _ => panic!("interpreter: no `{name}` of a map"),
+                }
+            }
+            (_, [Val::List(v), rest @ ..]) => match name {
+                "len" => Val::Int(v.len() as i64),
+                "is_empty" => Val::Bool(v.is_empty()),
+                "first" => Val::option(v.first().cloned()),
+                "last" => Val::option(v.last().cloned()),
+                "index_of" => position(v.iter().position(|x| x.same(&rest[0]))),
+                "contains" => Val::Bool(v.iter().any(|x| x.same(&rest[0]))),
+                "slice" => {
+                    let (from, to) = self.bounds(rest, v.len(), n)?;
+                    Val::list(v[from..to].to_vec())
+                }
+                "join" => {
+                    let parts: Vec<&[u8]> = v.iter().map(Val::str).collect();
+                    Val::bytes(parts.join(rest[0].str()))
+                }
+                _ => panic!("interpreter: no `{name}` of a list"),
+            },
+            (_, [Val::Str(s), rest @ ..]) => self.of_string(name, s, rest, n)?,
+            _ => panic!("interpreter: no function `{name}` for {a:?}"),
+        })
+    }
+
+    fn bounds(&self, rest: &[Val], len: usize, n: &Node) -> R<(usize, usize)> {
+        let (from, to) = (rest[0].int(), rest[1].int());
+        let refuse = |i: i64, len: usize| {
+            self.trap(&format!("index {i} is out of range for length {len}"), n)
+        };
+        if to < 0 || to > len as i64 {
+            return refuse(to, len);
+        }
+        if from < 0 || from > to {
+            return refuse(from, to as usize);
+        }
+        Ok((from as usize, to as usize))
+    }
+
+    fn of_string(&self, name: &str, s: &[u8], rest: &[Val], n: &Node) -> R<Val> {
+        let position = |v: Option<usize>| Val::option(v.map(|i| Val::Int(i as i64)));
+        let letters = |f: fn(&u8) -> u8| Val::bytes(s.iter().map(f).collect());
+        let text = || std::str::from_utf8(s).unwrap_or("?");
+        Ok(match name {
+            "len" => Val::Int(s.len() as i64),
+            "is_empty" => Val::Bool(s.is_empty()),
+            "slice" => {
+                let (from, to) = self.bounds(rest, s.len(), n)?;
+                Val::bytes(s[from..to].to_vec())
+            }
+            "starts_with" => Val::Bool(s.starts_with(rest[0].str())),
+            "ends_with" => Val::Bool(s.ends_with(rest[0].str())),
+            "contains" => Val::Bool(find(s, rest[0].str(), 0).is_some()),
+            "index_of" => position(find(s, rest[0].str(), 0)),
+            "index_of_from" => position(find(s, rest[0].str(), rest[1].int().max(0) as usize)),
+            "trim" => Val::bytes(trim_start(trim_end(s)).to_vec()),
+            "trim_start" => Val::bytes(trim_start(s).to_vec()),
+            "trim_end" => Val::bytes(trim_end(s).to_vec()),
+            "split" if rest[0].str().is_empty() => {
+                let why = "cannot split a string at an empty one; `chars` gives its characters";
+                return self.trap(why, n);
+            }
+            "split" => Val::list(split(s, rest[0].str())),
+            "lines" => {
+                let mut parts = split(s, b"\n");
+                if parts.last().is_some_and(|p| p.str().is_empty()) {
+                    parts.pop();
+                }
+                let without = |p: Val| {
+                    Val::bytes(
+                        p.str()
+                            .strip_suffix(b"\r")
+                            .map_or_else(|| p.str().to_vec(), <[u8]>::to_vec),
+                    )
+                };
+                Val::list(parts.into_iter().map(without).collect())
+            }
+            "words" => {
+                let parts = s.split(is_space).filter(|w| !w.is_empty());
+                Val::list(parts.map(|w| Val::bytes(w.to_vec())).collect())
+            }
+            "chars" => Val::list(chars(s)),
+            "replace" if rest[0].str().is_empty() => Val::bytes(s.to_vec()),
+            "replace" => {
+                let parts = split(s, rest[0].str());
+                let parts: Vec<&[u8]> = parts.iter().map(Val::str).collect();
+                Val::bytes(parts.join(rest[1].str()))
+            }
+            "repeat" => Val::bytes(s.repeat(rest[0].int().max(0) as usize)),
+            "to_upper" => letters(u8::to_ascii_uppercase),
+            "to_lower" => letters(u8::to_ascii_lowercase),
+            "parse_i64" => Val::option(text().parse().ok().map(Val::Int)),
+            "parse_f64" => {
+                let digits = s.iter().any(u8::is_ascii_digit);
+                let parsed = text().parse().ok().filter(|_| digits);
+                Val::option(parsed.map(Val::Float))
+            }
+            _ => panic!("interpreter: no `{name}` of a string"),
+        })
+    }
+
+    fn of_variant(
+        &self,
+        name: &str,
+        variant: &str,
+        holds: &[Val],
+        rest: &[Val],
+        n: &Node,
+    ) -> R<Val> {
+        let good = matches!(variant, "some" | "ok");
+        let shown = |v: &Val, inside: bool| {
+            let mut text = Vec::new();
+            v.show(&mut text, inside);
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        let fail = |why: String| self.trap(&why, n);
+        Ok(match (name, variant) {
+            ("is_some" | "is_ok", _) => Val::Bool(good),
+            ("is_none" | "is_err", _) => Val::Bool(!good),
+            ("unwrap" | "expect" | "unwrap_or", _) if good => holds[0].clone(),
+            ("unwrap_or", _) => rest[0].clone(),
+            ("unwrap", "none") => return fail("`unwrap` of `none`".to_string()),
+            ("unwrap", _) => {
+                let why = shown(&holds[0], false);
+                return fail(format!("`unwrap` of an error: {why}"));
+            }
+            ("expect", "none") => return fail(shown(&rest[0], false)),
+            ("expect", _) => {
+                let (what, why) = (shown(&rest[0], false), shown(&holds[0], false));
+                return fail(format!("{what}: {why}"));
+            }
+            ("unwrap_err", "err") => holds[0].clone(),
+            ("unwrap_err", _) => return fail("`unwrap_err` of `ok`".to_string()),
+            ("ok_or", _) if good => Val::variant("ok", 0, holds.to_vec()),
+            ("ok_or", _) => Val::variant("err", 1, rest.to_vec()),
+            ("ok_value", _) => Val::option(good.then(|| holds[0].clone())),
+            _ => panic!("interpreter: no `{name}` of `{variant}`"),
+        })
+    }
+}

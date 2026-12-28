@@ -1,13 +1,21 @@
 // The system under the runtime on Windows. `__system(k, ..)` calls function k of
 // the import table in `pe.rs`:
-//   0 ExitProcess      1 GetStdHandle     2 WriteFile         3 ReadFile
-//   4 VirtualAlloc     5 VirtualFree      6 GetConsoleMode    7 CreateFileW
-//   8 CloseHandle      9 GetLastError    10 GetCommandLineW  11 WriteConsoleW
-//  12 GetTickCount64
-// Many of them answer with a 32-bit BOOL and leave the upper half undefined.
-
+//   0 ExitProcess        1 GetStdHandle        2 WriteFile
+//   3 ReadFile           4 VirtualAlloc        5 VirtualFree
+//   6 GetConsoleMode     7 CreateFileW         8 CloseHandle
+//   9 GetLastError      10 GetCommandLineW    11 WriteConsoleW
+//  12 ReadConsoleW      13 GetFileAttributesW 14 CreateDirectoryW
+//  15 DeleteFileW       16 FindFirstFileW     17 FindNextFileW
+//  18 FindClose         19 GetEnvironmentVariableW
+//  20 GetSystemTimeAsFileTime
+//  21 QueryPerformanceCounter                 22 QueryPerformanceFrequency
+// Many of them answer with 32 bits and leave the upper half undefined.
 fn __is_true(answer: i64) -> bool {
-    return answer % 4294967296 != 0;
+    answer & 0xFFFFFFFF != 0
+}
+
+fn __last_error() -> i64 {
+    __system(9, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF
 }
 
 fn __exit(code: i64) {
@@ -16,29 +24,85 @@ fn __exit(code: i64) {
 
 // Stream 0 is the input, 1 the output, 2 the errors.
 fn __stream(stream: i64) -> i64 {
-    return __system(1, -10 - stream, 0, 0, 0, 0, 0, 0);
+    __system(1, -10 - stream, 0, 0, 0, 0, 0, 0)
 }
 
 fn __is_console(stream: i64) -> bool {
-    return __is_true(__system(6, __stream(stream), __heap() + 248, 0, 0, 0, 0, 0));
+    __is_true(__system(6, __stream(stream), __heap() + 248, 0, 0, 0, 0, 0))
+}
+
+// Writes some of the bytes and says how many, or a negative error number.
+fn __write_some(file: i64, address: i64, bytes: i64) -> i64 {
+    let written = __heap() + 248;
+    __poke(written, 0);
+    let count = if bytes > 1 << 30 { 1 << 30 } else { bytes };
+    if __is_true(__system(2, file, address, count, written, 0, 0, 0)) {
+        return __peek(written);
+    }
+    -__last_error()
 }
 
 // Gives up quietly when nobody reads the stream any more.
 fn __write(stream: i64, address: i64, bytes: i64) {
     let handle = __stream(stream);
-    let written = __heap() + 248;
     let mut at = address;
     let mut left = bytes;
+    // A console takes characters of 16 bits, whatever its code page is.
+    let wide = __is_console(stream);
     while left > 0 {
-        __poke(written, 0);
-        __system(2, handle, at, left, written, 0, 0, 0);
-        let n = __peek(written);
-        if n <= 0 {
-            return;
+        let mut n = left;
+        if wide {
+            if n > 8000 {
+                n = 8000;
+                // Not in the middle of a character.
+                while n > 7990 && __peek8(at + n) & 192 == 128 {
+                    n -= 1;
+                }
+            }
+            let text = __alloc(n * 2 + 2);
+            let units = __widen(at, n, text);
+            __system(11, handle, text, units, __heap() + 248, 0, 0, 0);
+            __free(text);
+        } else {
+            n = __write_some(handle, at, left);
+            if n <= 0 {
+                return;
+            }
         }
-        at = at + n;
-        left = left - n;
+        at += n;
+        left -= n;
     }
+}
+
+// Reads some bytes and says how many, 0 at the end, or a negative error number.
+fn __read(file: i64, address: i64, bytes: i64) -> i64 {
+    let done = __heap() + 248;
+    __poke(done, 0);
+    let count = if bytes > 1 << 30 { 1 << 30 } else { bytes };
+    if __is_true(__system(3, file, address, count, done, 0, 0, 0)) {
+        return __peek(done);
+    }
+    let code = __last_error();
+    // The other side of a pipe is gone, or never was there.
+    if code == 109 || code == 6 { 0 } else { -code }
+}
+
+fn __read_input(address: i64, bytes: i64) -> i64 {
+    let input = __stream(0);
+    if !__is_console(0) {
+        return __read(input, address, bytes);
+    }
+    // One character of 16 bits takes at most three bytes.
+    let units = bytes / 3;
+    let text = __alloc(units * 2);
+    let done = __heap() + 248;
+    __poke(done, 0);
+    __system(12, input, text, units, done, 0, 0, 0);
+    let count = __peek(done);
+    // Ctrl+Z at the start of a line ends the input.
+    let n = if count == 0 || __peek8(text) == 26 { 0 } else { __narrow(text, count, address) };
+    __free(text);
+    n
 }
 
 // Zeroed pages, readable and writable.
@@ -47,11 +111,283 @@ fn __map(bytes: i64) -> i64 {
     if p == 0 {
         __fatal("error: out of memory\n");
     }
-    return p;
+    p
 }
 
 fn __unmap(address: i64, bytes: i64) {
     if !__is_true(__system(5, address, 0, 32768, 0, 0, 0, 0)) {
         __fatal("error: the system refused to take memory back\n");
     }
+}
+
+// ---- characters of 16 bits --------------------------------------------------------
+
+fn __peek16(address: i64) -> i64 {
+    __peek8(address) | __peek8(address + 1) << 8
+}
+
+fn __poke16(address: i64, unit: i64) {
+    __poke8(address, unit);
+    __poke8(address + 1, unit >> 8);
+}
+
+// Writes `n` bytes of UTF-8 as UTF-16 to the address `to` and says how many units
+// that took. A byte that fits nowhere becomes the character for that.
+fn __widen(from: i64, n: i64, to: i64) -> i64 {
+    let mut out = to;
+    let mut i = 0;
+    while i < n {
+        let c = __peek8(from + i);
+        let more = if c < 0x80 { 0 } else if c < 0xC0 { 9 } else if c < 0xE0 { 1 } else if c < 0xF0 { 2 } else { 3 };
+        i += 1;
+        let mut code = 0xFFFD;
+        if more == 0 {
+            code = c;
+        } else if i + more <= n {
+            code = c & 63 >> more;
+            for k in 0..more {
+                code = code << 6 | __peek8(from + i + k) & 63;
+            }
+            i += more;
+        }
+        if code < 0x10000 {
+            __poke16(out, code);
+            out += 2;
+        } else {
+            __poke16(out, 0xD7C0 + (code >> 10));
+            __poke16(out + 2, 0xDC00 | code & 1023);
+            out += 4;
+        }
+    }
+    (out - to) / 2
+}
+
+// Writes `units` units of UTF-16 as UTF-8 to the address `to` and says how many
+// bytes that took.
+fn __narrow(from: i64, units: i64, to: i64) -> i64 {
+    let mut out = to;
+    let mut i = 0;
+    while i < units {
+        let mut code = __peek16(from + i * 2);
+        i += 1;
+        if code >> 10 == 54 && i < units {
+            code = 0x10000 + ((code & 1023) << 10 | __peek16(from + i * 2) & 1023);
+            i += 1;
+        }
+        if code < 0x80 {
+            __poke8(out, code);
+            out += 1;
+            continue;
+        }
+        let more = if code < 0x800 { 1 } else if code < 0x10000 { 2 } else { 3 };
+        // As many bits are set at the start as the character has bytes.
+        __poke8(out, 0xF00 >> more | code >> more * 6);
+        for k in 1..more + 1 {
+            __poke8(out + k, 0x80 | code >> (more - k) * 6 & 63);
+        }
+        out += more + 1;
+    }
+    out - to
+}
+
+// A string as UTF-16 with a zero behind it, in a block of its own.
+fn __wide(s: &string) -> i64 {
+    let block = __alloc(len(s) * 2 + 2);
+    let units = __widen(__word(s) + 8, len(s), block);
+    __poke16(block + units * 2, 0);
+    block
+}
+
+// The string that `units` units of UTF-16 are.
+fn __from_wide(address: i64, units: i64) -> string {
+    let list = __new_list(units * 3, 1);
+    __poke(list, __narrow(address, units, list + 8));
+    __own(list)
+}
+
+// How many units stand before the zero at the end.
+fn __wide_length(address: i64) -> i64 {
+    let mut n = 0;
+    while __peek16(address + n * 2) != 0 {
+        n += 1;
+    }
+    n
+}
+
+// ---- files --------------------------------------------------------------------
+
+// Calls a function that takes a path first.
+fn __with_path(call: i64, path: &string, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+    let block = __wide(path);
+    let answer = __system(call, block, b, c, d, e, f, 0);
+    // Freeing a large block could change what the last error was.
+    let code = __last_error();
+    __free(block);
+    __poke(__heap() + 504, code);
+    answer
+}
+
+// The error of the last call with a path.
+fn __path_error() -> i64 {
+    __peek(__heap() + 504)
+}
+
+// Opens a file to read it (0), to write it from the start (1), or to write at its
+// end (2). Gives its handle, or a negative error number.
+fn __open(path: &string, mode: i64) -> i64 {
+    // GENERIC_READ, GENERIC_WRITE or FILE_APPEND_DATA; what others may do meanwhile;
+    // OPEN_EXISTING, CREATE_ALWAYS or OPEN_ALWAYS.
+    let access = match mode {
+        0 => 0x80000000,
+        1 => 0x40000000,
+        _ => 4,
+    };
+    let how = match mode {
+        0 => 3,
+        1 => 2,
+        _ => 4,
+    };
+    let file = __with_path(7, path, access, if mode == 0 { 7 } else { 1 }, 0, how, 128);
+    if file == -1 { -__path_error() } else { file }
+}
+
+fn __close(file: i64) {
+    __system(8, file, 0, 0, 0, 0, 0, 0);
+}
+
+// 0 when there is nothing with this path, 1 for a file, 2 for a folder.
+fn __kind_of(path: &string) -> i64 {
+    let attributes = __with_path(13, path, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    if attributes == 0xFFFFFFFF { 0 } else if attributes & 16 != 0 { 2 } else { 1 }
+}
+
+fn __create_dir(path: &string) -> i64 {
+    if __is_true(__with_path(14, path, 0, 0, 0, 0, 0)) { 0 } else { __path_error() }
+}
+
+fn __remove_file(path: &string) -> i64 {
+    if __is_true(__with_path(15, path, 0, 0, 0, 0, 0)) { 0 } else { __path_error() }
+}
+
+// Adds the names in a folder to a list. Gives an error number, 0 for none.
+fn __list_dir(path: &string, names: &mut vec<string>) -> i64 {
+    // Room for a WIN32_FIND_DATAW, which has the name from byte 44 on.
+    let found = __alloc(600);
+    let search = __with_path(16, path + "\\*", found, 0, 0, 0, 0);
+    if search == -1 {
+        __free(found);
+        return __path_error();
+    }
+    loop {
+        let name = __from_wide(found + 44, __wide_length(found + 44));
+        if name != "." && name != ".." {
+            push(names, name);
+        }
+        if !__is_true(__system(17, search, found, 0, 0, 0, 0, 0)) {
+            break;
+        }
+    }
+    __system(18, search, 0, 0, 0, 0, 0, 0);
+    __free(found);
+    0
+}
+
+fn __error_text(code: i64) -> string {
+    match code {
+        2 | 3 | 123 => "no such file or folder",
+        5 => "permission denied",
+        32 => "another program is using it",
+        80 | 183 => "it exists already",
+        112 => "the disk is full",
+        267 => "it is not a folder",
+        _ => format("system error {}", code),
+    }
+}
+
+// ---- how the program was started ------------------------------------------------
+
+// What was written after the name of the program. The system hands over one line,
+// which is taken apart the way programs in C do: spaces separate, quotes hold
+// together, and a backslash only means something in front of a quote.
+fn args() -> vec<string> uses io {
+    let line = __system(10, 0, 0, 0, 0, 0, 0, 0);
+    let all = __from_wide(line, __wide_length(line));
+    let mut out: vec<string> = [];
+    let mut i = 0;
+    let mut quoted = false;
+    // The name of the program has no escapes.
+    while i < len(all) && (quoted || all[i] != ' ' && all[i] != '\t') {
+        if all[i] == '"' {
+            quoted = !quoted;
+        }
+        i += 1;
+    }
+    loop {
+        while i < len(all) && (all[i] == ' ' || all[i] == '\t') {
+            i += 1;
+        }
+        if i >= len(all) {
+            return out;
+        }
+        let mut arg: string = "";
+        quoted = false;
+        while i < len(all) && (quoted || all[i] != ' ' && all[i] != '\t') {
+            let mut slashes = 0;
+            while i < len(all) && all[i] == '\\' {
+                slashes += 1;
+                i += 1;
+            }
+            let at_quote = i < len(all) && all[i] == '"';
+            let kept = if at_quote { slashes / 2 } else { slashes };
+            for k in 0..kept {
+                push(&mut arg, '\\');
+            }
+            if at_quote {
+                if slashes % 2 == 1 {
+                    push(&mut arg, '"');
+                } else if quoted && i + 1 < len(all) && all[i + 1] == '"' {
+                    push(&mut arg, '"');
+                    i += 1;
+                } else {
+                    quoted = !quoted;
+                }
+                i += 1;
+            } else if i < len(all) && (quoted || all[i] != ' ' && all[i] != '\t') {
+                push(&mut arg, all[i]);
+                i += 1;
+            }
+        }
+        push(&mut out, arg);
+    }
+}
+
+// The value of an environment variable.
+fn env(name: &string) -> option<string> uses io {
+    let units = __with_path(19, name, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    if units == 0 {
+        return none;
+    }
+    let block = __alloc(units * 2);
+    let got = __with_path(19, name, block, units, 0, 0, 0) & 0xFFFFFFFF;
+    let value = __from_wide(block, got);
+    __free(block);
+    some(value)
+}
+
+// Milliseconds since the start of 1970.
+fn now_ms() -> i64 uses io {
+    let answer = __heap() + 248;
+    __system(20, answer, 0, 0, 0, 0, 0, 0);
+    // The system counts tenths of a microsecond since 1601.
+    __peek(answer) / 10000 - 11644473600000
+}
+
+// Nanoseconds since some moment, to tell how long something takes.
+fn clock_ns() -> i64 uses io {
+    let answer = __heap() + 248;
+    __system(22, answer, 0, 0, 0, 0, 0, 0);
+    let per_second = __peek(answer);
+    __system(21, answer, 0, 0, 0, 0, 0, 0);
+    let ticks = __peek(answer);
+    ticks / per_second * 1000000000 + ticks % per_second * 1000000000 / per_second
 }

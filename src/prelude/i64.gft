@@ -1,0 +1,22 @@
+// Functions of `i64`.
+const MAX: i64 = 9223372036854775807;
+const MIN: i64 = -9223372036854775807 - 1;
+
+fn abs(n: i64) -> i64 {
+    if n < 0 { -n } else { n }
+}
+
+// `base` multiplied `exponent` times.
+fn pow(base: i64, exponent: i64) -> i64 {
+    let mut out = 1;
+    let mut square = base;
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = out * square;
+        }
+        square = square * square;
+        left = left >> 1;
+    }
+    out
+}

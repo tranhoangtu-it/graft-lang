@@ -174,6 +174,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize) -> ImagePlan {
         text_va: IMAGE_BASE + TEXT_FO,
         rdata_fo,
         rdata_va: IMAGE_BASE + rdata_fo,
+        base: 0,
         bss_va: IMAGE_BASE + bss_fo,
         import_table_va: None,
         tail_fo: file_len,

@@ -1,0 +1,199 @@
+// Functions of `map`. The entries lie in `keys` and `values` in the order they were
+// added, and `hashes` has the hash of every key. `slots` finds them: its length is a
+// power of two, and the entry with number i has i + 1 in the first slot that was free
+// when it was added, counting from the slot its hash calls for. 0 is a free slot.
+
+// The number of the entry with a key, or -1.
+fn __find<K, V>(m: &map<K, V>, key: &K, hash: i64) -> i64 {
+    let mask = len(m.slots) - 1;
+    if mask < 0 {
+        return -1;
+    }
+    let slots = __word(m.slots) + 8;
+    let hashes = __word(m.hashes) + 8;
+    let mut at = hash & mask;
+    loop {
+        let i = __peek(slots + at * 8) - 1;
+        if i < 0 {
+            return -1;
+        }
+        if __peek(hashes + i * 8) == hash && m.keys[i] == key {
+            return i;
+        }
+        at = at + 1 & mask;
+    }
+}
+
+// Notes that the entry added next has this hash.
+fn __enter(hashes: &mut vec<i64>, slots: &mut vec<i64>, hash: i64) {
+    let count = len(hashes);
+    if count * 4 >= len(slots) * 3 {
+        // At least a quarter of the slots is free, so that searches end soon.
+        *slots = [0; if count < 6 { 8 } else { len(slots) * 2 }];
+        for i in 0..count {
+            __fill_slot(slots, hashes[i], i + 1);
+        }
+    }
+    __fill_slot(slots, hash, count + 1);
+    push(hashes, hash);
+}
+
+fn __fill_slot(slots: &mut vec<i64>, hash: i64, entry: i64) {
+    let mask = len(slots) - 1;
+    let mut at = hash & mask;
+    while slots[at] != 0 {
+        at = at + 1 & mask;
+    }
+    slots[at] = entry;
+}
+
+// The slot that holds `entry`, whose hash is `hash`.
+fn __slot_of(slots: &[i64], hash: i64, entry: i64) -> i64 {
+    let mask = len(slots) - 1;
+    let mut at = hash & mask;
+    while slots[at] != entry {
+        at = at + 1 & mask;
+    }
+    at
+}
+
+// Frees a slot, and moves up what stands after it because it was taken.
+fn __free_slot(slots: &mut vec<i64>, hashes: &[i64], slot: i64) {
+    let mask = len(slots) - 1;
+    let mut free = slot;
+    let mut at = slot + 1 & mask;
+    while slots[at] != 0 {
+        let home = hashes[slots[at] - 1] & mask;
+        // How far the entry is from where it wants to be, and from the free slot.
+        if (at - home & mask) >= (at - free & mask) {
+            slots[free] = slots[at];
+            free = at;
+        }
+        at = at + 1 & mask;
+    }
+    slots[free] = 0;
+}
+
+fn insert<K, V>(m: &mut map<K, V>, key: K, value: V) {
+    let hash = __hash(key);
+    let i = __find(m, key, hash);
+    if i >= 0 {
+        m.values[i] = value;
+        return;
+    }
+    __enter(&mut m.hashes, &mut m.slots, hash);
+    push(&mut m.keys, key);
+    push(&mut m.values, value);
+}
+
+// The address of the value under a key, for `m[key]`.
+fn __map_at<K, V>(m: &map<K, V>, key: &K, __line: i64, __site: i64) -> i64 {
+    let i = __find(m, key, __hash(key));
+    if i < 0 {
+        let message: string = __own(__show(__word("the map has no key "), key));
+        panic(message);
+    }
+    __word(m.values) + 8 + i * __stride(m.values)
+}
+
+// The address of the value under a key, for `m[key] = value`. A new one is all zeros,
+// which is what a value looks like that was moved away.
+fn __map_slot<K, V>(m: &mut map<K, V>, key: &K) -> i64 {
+    let hash = __hash(key);
+    let mut i = __find(m, key, hash);
+    let step = __stride(m.values);
+    if i < 0 {
+        i = len(m.keys);
+        __enter(&mut m.hashes, &mut m.slots, hash);
+        push(&mut m.keys, clone(key));
+        let mut list = __word(m.values);
+        if i == __peek(list - 8) {
+            list = __grow(list, 1, step);
+            __poke(__at(m.values), list);
+        }
+        for w in 0..step / 8 {
+            __poke(list + 8 + i * step + w * 8, 0);
+        }
+        __poke(list, i + 1);
+    }
+    __word(m.values) + 8 + i * step
+}
+
+// A copy of the value under a key.
+fn get<K, V>(m: &map<K, V>, key: &K) -> option<V> {
+    let i = __find(m, key, __hash(key));
+    if i < 0 { none } else { some(clone(m.values[i])) }
+}
+
+// A copy of the value under a key, or `other` if there is none.
+fn get_or<K, V>(m: &map<K, V>, key: &K, other: V) -> V {
+    let i = __find(m, key, __hash(key));
+    if i < 0 { other } else { clone(m.values[i]) }
+}
+
+fn contains<K, V>(m: &map<K, V>, key: &K) -> bool {
+    __find(m, key, __hash(key)) >= 0
+}
+
+// Takes out an entry and gives its value. The entry added last takes its place.
+fn remove<K, V>(m: &mut map<K, V>, key: &K) -> option<V> {
+    let hash = __hash(key);
+    let i = __find(m, key, hash);
+    if i < 0 {
+        return none;
+    }
+    let last = len(m.keys) - 1;
+    let slot = __slot_of(m.slots, hash, i + 1);
+    __free_slot(&mut m.slots, m.hashes, slot);
+    if i != last {
+        let moved = __slot_of(m.slots, m.hashes[last], last + 1);
+        m.slots[moved] = i + 1;
+    }
+    let old_hash = swap_remove(&mut m.hashes, i);
+    let old_key = swap_remove(&mut m.keys, i);
+    some(swap_remove(&mut m.values, i))
+}
+
+fn clear<K, V>(m: &mut map<K, V>) {
+    clear(&mut m.keys);
+    clear(&mut m.values);
+    clear(&mut m.hashes);
+    m.slots = [];
+}
+
+fn is_empty<K, V>(m: &map<K, V>) -> bool {
+    len(m) == 0
+}
+
+fn keys<K, V>(m: &map<K, V>) -> vec<K> {
+    clone(m.keys)
+}
+
+fn values<K, V>(m: &map<K, V>) -> vec<V> {
+    clone(m.values)
+}
+
+// Whether two maps have the same entries, in any order.
+fn __same_map<K, V>(a: &map<K, V>, b: &map<K, V>) -> bool {
+    if len(a) != len(b) {
+        return false;
+    }
+    for i in 0..len(a) {
+        let j = __find(b, a.keys[i], a.hashes[i]);
+        if j < 0 {
+            return false;
+        }
+        if a.values[i] != b.values[j] {
+            return false;
+        }
+    }
+    true
+}
+
+fn __hash_map<K, V>(m: &map<K, V>) -> i64 {
+    let mut sum = len(m);
+    for i in 0..len(m) {
+        sum += __mix(m.hashes[i], __hash(m.values[i]));
+    }
+    sum
+}

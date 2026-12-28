@@ -5,7 +5,7 @@
 mod common;
 
 use common::{project_from, run};
-use graft::check::check_project;
+use graft::check::{check_library, check_project, signatures};
 use graft::link::Os;
 
 fn out(src: &str) -> String {
@@ -19,10 +19,10 @@ fn codes(src: &str) -> Vec<String> {
     check_project(&proj).into_iter().map(|d| d.code).collect()
 }
 
-const FILL: &str = "fn fill(n: i64) -> vec {\n\
-    let mut v = vec_new();\n\
+const FILL: &str = "fn fill(n: i64) -> vec<i64> {\n\
+    let mut v: vec<i64> = [];\n\
     let mut i = 0;\n\
-    while i < n { v = vec_push(v, i * 3); i = i + 1; }\n\
+    while i < n { push(&mut v, i * 3); i = i + 1; }\n\
     return v;\n\
 }\n\
 fn sum(v: &[i64]) -> i64 {\n\
@@ -54,10 +54,10 @@ fn a_vec_grows_is_indexed_borrowed_and_freed() {
 fn elements_are_written_through_the_vec_and_through_a_borrow() {
     let src = "fn poke(a: &mut [i64], i: i64, x: i64) { a[i] = x; }\n\
         fn main() uses io {\n\
-            let mut v = vec_new();\n\
-            v = vec_push(v, 1);\n\
-            v = vec_push(v, 2);\n\
-            v = vec_push(v, 3);\n\
+            let mut v: vec<i64> = [];\n\
+            push(&mut v, 1);\n\
+            push(&mut v, 2);\n\
+            push(&mut v, 3);\n\
             v[0] = 10;\n\
             poke(&mut v, 2, 30);\n\
             print(v[0] + v[1] + v[2]);\n\
@@ -68,8 +68,8 @@ fn elements_are_written_through_the_vec_and_through_a_borrow() {
 #[test]
 fn indexing_a_vec_past_its_length_traps() {
     let src = "fn main() uses io {\n\
-        let mut v = vec_new();\n\
-        v = vec_push(v, 7);\n\
+        let mut v: vec<i64> = [];\n\
+        push(&mut v, 7);\n\
         print(v[0]);\n\
         print(v[1]);\n\
         print(99);\n\
@@ -80,12 +80,13 @@ fn indexing_a_vec_past_its_length_traps() {
 #[test]
 fn every_path_out_of_a_function_frees_what_it_owns() {
     let src = "fn pick(n: i64) -> i64 {\n\
-            let a = vec_push(vec_new(), n);\n\
+            let a = [n + 0, n];\n\
             if n > 5 {\n\
-                let b = vec_push(vec_new(), 1);\n\
+                let mut b: vec<i64> = [];\n\
+                push(&mut b, 1);\n\
                 return a[0] + b[0];\n\
             }\n\
-            let c = vec_push(vec_new(), 2);\n\
+            let c: vec<i64> = [2, n];\n\
             if n > 2 { return c[0]; }\n\
             return a[0];\n\
         }\n\
@@ -104,12 +105,12 @@ fn every_path_out_of_a_function_frees_what_it_owns() {
 fn vecs_move_between_variables_and_functions() {
     let src = format!(
         "{FILL}\
-         fn twice(v: vec) -> vec {{\n\
+         fn twice(v: vec<i64>) -> vec<i64> {{\n\
              let mut w = v;\n\
-             w = vec_push(w, 1000);\n\
+             push(&mut w, 1000);\n\
              return w;\n\
          }}\n\
-         fn consume(v: vec) -> i64 {{ return len(v); }}\n\
+         fn consume(v: vec<i64>) -> i64 {{ return len(v); }}\n\
          fn main() uses io {{\n\
              let a = fill(10);\n\
              let b = twice(a);\n\
@@ -163,9 +164,9 @@ fn big_vecs_are_returned_to_the_system() {
 
 #[test]
 fn using_a_moved_vec_is_an_error() {
-    let src = "fn eat(v: vec) -> i64 { return len(v); }\n\
+    let src = "fn eat(v: vec<i64>) -> i64 { return len(v); }\n\
         fn main() uses io {\n\
-            let v = vec_new();\n\
+            let v: vec<i64> = [];\n\
             let n = eat(v);\n\
             print(n + len(v));\n\
         }\n";
@@ -173,61 +174,65 @@ fn using_a_moved_vec_is_an_error() {
 }
 
 #[test]
-fn moving_on_one_path_only_is_an_error() {
-    let src = "fn eat(v: vec) -> i64 { return len(v); }\n\
-        fn main() uses io {\n\
-            let v = vec_new();\n\
-            if true { print(eat(v)); }\n\
-        }\n";
-    assert_eq!(codes(src), ["E0604"]);
-    let both = "fn eat(v: vec) -> i64 { return len(v); }\n\
-        fn main() uses io {\n\
-            let v = vec_new();\n\
-            if true { print(eat(v)); } else { print(eat(v)); }\n\
-        }\n";
-    assert!(codes(both).is_empty());
+fn what_moved_on_one_path_is_freed_on_the_other_and_gone_after_both() {
+    let program = |after: &str| {
+        format!(
+            "fn eat(v: vec<i64>) -> i64 {{ return len(v); }}\n\
+             fn f(n: i64) uses io {{\n\
+                 let mut v: vec<i64> = [];\n\
+                 push(&mut v, n);\n\
+                 if n > 1 {{ print(eat(v)); }}\n\
+                 {after}\n\
+             }}\n\
+             fn main() uses io {{ f(1); print(heap_live()); f(2); print(heap_live()); }}\n"
+        )
+    };
+    assert_eq!(out(&program("")), "0\n1\n0\n");
+    assert_eq!(codes(&program("print(len(v));")), ["E0602"]);
+    let renewed = "v = [];\n    print(len(v));";
+    assert_eq!(out(&program(renewed)), "0\n0\n1\n0\n0\n");
 }
 
 #[test]
 fn moving_inside_a_loop_is_an_error_unless_it_is_given_back() {
-    let bad = "fn eat(v: vec) -> i64 { return len(v); }\n\
+    let bad = "fn eat(v: vec<i64>) -> i64 { return len(v); }\n\
         fn main() uses io {\n\
-            let v = vec_new();\n\
+            let v: vec<i64> = [];\n\
             let mut i = 0;\n\
             while i < 3 { print(eat(v)); i = i + 1; }\n\
         }\n";
     assert_eq!(codes(bad), ["E0605"]);
     let good = "fn main() uses io {\n\
-            let mut v = vec_new();\n\
+            let mut v: vec<i64> = [];\n\
             let mut i = 0;\n\
-            while i < 3 { v = vec_push(v, i); i = i + 1; }\n\
+            while i < 3 { push(&mut v, i); i = i + 1; }\n\
             print(len(v));\n\
         }\n";
     assert!(codes(good).is_empty());
 }
 
 #[test]
-fn a_vec_cannot_be_dropped_on_the_floor_or_overwritten() {
-    let discarded = "fn main() uses io {\n    vec_new();\n}\n";
-    assert_eq!(codes(discarded), ["E0601"]);
-    let overwritten = "fn main() uses io {\n\
-        let mut v = vec_new();\n\
-        v = vec_new();\n\
-        print(len(v));\n\
-    }\n";
-    assert_eq!(codes(overwritten), ["E0603"]);
-    let hidden = "fn main() uses io {\n\
-        let v = vec_new();\n\
-        let v = 5;\n\
-        print(v);\n\
-    }\n";
-    assert_eq!(codes(hidden), ["E0606"]);
-}
-
-#[test]
-fn a_vec_made_on_the_spot_cannot_only_be_looked_at() {
-    let src = "fn main() uses io {\n    print(len(vec_new()));\n}\n";
-    assert_eq!(codes(src), ["E0607"]);
+fn a_vec_that_is_ignored_overwritten_or_shadowed_is_freed() {
+    let src = format!(
+        "{FILL}\
+         fn main() uses io {{\n\
+             fill(3);\n\
+             print(heap_live());\n\
+             let mut v = fill(4);\n\
+             v = fill(5);\n\
+             print(heap_live());\n\
+             let v = len(v);\n\
+             print(v);\n\
+             print(heap_live());\n\
+             print(len(fill(6)) + sum(fill(2)));\n\
+             print(heap_live());\n\
+         }}\n"
+    );
+    // The hidden `v` lives to the end of its block, the temporaries do not.
+    assert_eq!(out(&src), "0\n1\n5\n1\n9\n1\n");
+    // Nothing says what an empty list would hold.
+    let unknown = "fn main() uses io {\n    print(len([]));\n}\n";
+    assert_eq!(codes(unknown), ["E0210"]);
 }
 
 #[test]
@@ -246,7 +251,7 @@ fn the_runtime_names_belong_to_the_runtime() {
 fn the_prelude_itself_checks_and_compiles() {
     for os in [Os::Windows, Os::Linux] {
         let project = graft::prelude::project(os).expect("parses");
-        let diags = check_project(&project);
+        let diags = check_library(&project);
         assert!(diags.is_empty(), "{}", diags[0].to_human());
     }
 }
@@ -275,16 +280,81 @@ fn many_live_blocks_span_several_chunks() {
 }
 
 #[test]
+fn what_an_expression_reads_stays_as_it_is_until_it_is_read() {
+    let with = |body: &str| {
+        codes(&format!(
+            "fn renew(s: &mut string) -> string {{ s = \"new\" + \"one\"; return \"r\"; }}\n\
+             fn eat(s: string) -> string {{ return s; }}\n\
+             fn main() uses io {{ let mut s = \"a\" + \"b\"; let mut v = [\"c\" + \"d\"]; {body} }}\n"
+        ))
+    };
+    for reads_what_is_gone in [
+        "print(s == renew(&mut s));",
+        "print(s + renew(&mut s));",
+        "print(s < eat(s));",
+        "print(\"{} {}\", s, renew(&mut s));",
+        "print(\"{} {}\", s, eat(s));",
+        "print(\"{} {}\", v[0], renew(&mut v[0]));",
+        "assert_eq(s, renew(&mut s));",
+        "assert(false, \"{} {}\", s, eat(s));",
+        "s += renew(&mut s);",
+    ] {
+        assert_eq!(with(reads_what_is_gone), ["E0404"], "{reads_what_is_gone}");
+    }
+    for fine in [
+        "print(renew(&mut s) == s);",
+        "print(\"{} {}\", renew(&mut s), s);",
+        "print(\"{} {}\", len(s), renew(&mut s));",
+        "print(\"{} {}\", v[0], renew(&mut s));",
+        "print(s + s == s + s);",
+    ] {
+        assert_eq!(with(fine), Vec::<String>::new(), "{fine}");
+    }
+}
+
+#[test]
+fn a_type_that_grows_without_an_end_is_an_error() {
+    for (src, name) in [
+        (
+            "struct A<T> { x: T, a: option<A<vec<T>>> }\n\
+             fn main() uses io { let a: A<i64> = A { x: 1, a: none }; print(a); }\n",
+            "the type `A`",
+        ),
+        (
+            "fn f<T>(x: T, n: i64) -> i64 { let v: vec<T> = [x]; return f(v, n - 1); }\n\
+             fn main() uses io { print(f(1, 3)); }\n",
+            "the function `f`",
+        ),
+        (
+            "struct P<A, B> { a: A, b: B }\n\
+             fn f<T>(x: T, n: i64) -> i64 { return f(P { a: clone(&x), b: x }, n); }\n\
+             fn main() uses io { print(f(1, 3)); }\n",
+            "the function `f`",
+        ),
+    ] {
+        let project = project_from(src).expect("it parses");
+        assert_eq!(codes(src), Vec::<String>::new());
+        let sigs = signatures(&project.items);
+        let built = graft::build::compile(Os::Windows, &project.items, &sigs, "main");
+        let msg = built.err().expect("there is no end to it");
+        assert!(
+            msg.contains(name) && msg.contains("without an end"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
 fn a_branch_that_returns_may_move_what_the_others_keep() {
-    let src = "fn eat(v: vec) -> i64 { return len(v) + 100; }\n\
+    let src = "fn eat(v: vec<i64>) -> i64 { return len(v) + 100; }\n\
         fn pick(n: i64) -> i64 {\n\
-            let mut v = vec_new();\n\
-            v = vec_push(v, 5);\n\
-            v = vec_push(v, 6);\n\
+            let mut v: vec<i64> = [];\n\
+            push(&mut v, 5);\n\
+            push(&mut v, 6);\n\
             if n > 0 {\n\
                 return eat(v);\n\
             }\n\
-            v = vec_push(v, 7);\n\
+            push(&mut v, 7);\n\
             return len(v);\n\
         }\n\
         fn main() uses io {\n\
@@ -298,11 +368,13 @@ fn a_branch_that_returns_may_move_what_the_others_keep() {
 
 #[test]
 fn a_function_without_return_frees_the_vecs_it_was_given() {
-    let src = "fn show(v: vec) uses io { print(len(v)); }\n\
-        fn ignore(v: vec) { }\n\
+    let src = "fn show(v: vec<i64>) uses io { print(len(v)); }\n\
+        fn ignore(v: vec<i64>) { }\n\
         fn main() uses io {\n\
-            let a = vec_push(vec_new(), 1);\n\
-            let b = vec_push(vec_push(vec_new(), 1), 2);\n\
+            let mut a: vec<i64> = [];\n\
+            push(&mut a, 1);\n\
+            let mut b: vec<i64> = [];\n\
+            append(&mut b, &a);\n\
             show(a);\n\
             print(heap_live());\n\
             ignore(b);\n\
@@ -313,12 +385,12 @@ fn a_function_without_return_frees_the_vecs_it_was_given() {
 
 #[test]
 fn an_else_branch_that_returns_may_move_what_the_then_branch_keeps() {
-    let src = "fn eat(v: vec) -> i64 { return len(v) + 100; }\n\
+    let src = "fn eat(v: vec<i64>) -> i64 { return len(v) + 100; }\n\
         fn pick(n: i64) -> i64 {\n\
-            let mut v = vec_new();\n\
-            v = vec_push(v, 5);\n\
+            let mut v: vec<i64> = [];\n\
+            push(&mut v, 5);\n\
             if n > 0 {\n\
-                v = vec_push(v, 6);\n\
+                push(&mut v, 6);\n\
             } else {\n\
                 return eat(v);\n\
             }\n\

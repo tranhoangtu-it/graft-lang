@@ -21,7 +21,8 @@ cd "$work"
 for f in *.elf; do
   name=${f%.elf}
   chmod +x "$f"
-  timeout __SECONDS__ sh -c '__LIMIT__ exec "$1"' sh "./$f" > "$name.out" 2> "$name.err" < /dev/null
+  mkdir "$name.d"
+  (cd "$name.d" && timeout __SECONDS__ sh -c '__LIMIT__ exec "$1"' sh "../$f" > "../$name.out" 2> "../$name.err" < "$src/$name.in")
   echo $? > "$name.code"
 done
 cp "$work"/*.out "$work"/*.err "$work"/*.code "$src"/
@@ -100,14 +101,33 @@ pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32
         .collect()
 }
 
-/// Like `run_all` with everything a program wrote, and with the address space of each program capped at `kib`
-/// kibibytes when given. A program that outgrows the cap fails to map more
-/// memory, which the runtime reports as a trap. The cap covers only the program:
-/// tools such as `chmod` may need more than that to load the C library.
+/// Like `run_all_limited` with everything a program wrote.
 pub fn run_all_full(images: &[Vec<u8>], kib: Option<u64>) -> Vec<Ran> {
+    let jobs: Vec<Job> = images
+        .iter()
+        .map(|image| Job {
+            image: image.clone(),
+            stdin: String::new(),
+        })
+        .collect();
+    run_jobs(&jobs, kib)
+}
+
+/// A program and what it is given to read.
+pub struct Job {
+    pub image: Vec<u8>,
+    pub stdin: String,
+}
+
+/// Runs the programs, each in an empty folder of its own, with the address space of
+/// each one capped at `kib` kibibytes when given. A program that outgrows the cap
+/// fails to map more memory, which the runtime reports as a trap. The cap covers only
+/// the program: tools such as `chmod` may need more than that to load the C library.
+pub fn run_jobs(jobs: &[Job], kib: Option<u64>) -> Vec<Ran> {
     let dir = scratch_dir();
-    for (i, image) in images.iter().enumerate() {
-        std::fs::write(dir.join(format!("t{i}.elf")), image).expect("write elf");
+    for (i, job) in jobs.iter().enumerate() {
+        std::fs::write(dir.join(format!("t{i}.elf")), &job.image).expect("write elf");
+        std::fs::write(dir.join(format!("t{i}.in")), &job.stdin).expect("write input");
     }
     let script = dir.join("run.sh");
     std::fs::write(
@@ -125,7 +145,7 @@ pub fn run_all_full(images: &[Vec<u8>], kib: Option<u64>) -> Vec<Ran> {
         .status()
         .expect("start the Linux shell");
     assert!(status.success(), "the Linux runner script failed: {status}");
-    let results = (0..images.len())
+    let results = (0..jobs.len())
         .map(|i| {
             let text = |ext: &str| {
                 let bytes = std::fs::read(dir.join(format!("t{i}.{ext}"))).expect("program output");

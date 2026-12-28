@@ -1,7 +1,6 @@
 // Output, and how a program ends. What a program prints is collected in a buffer
-// and written when the buffer is full, when the program ends, and after every
-// print when the output is a console.
-
+// and written when the buffer is full, when the program ends, before it waits for
+// input, and after every print when the output is a console.
 fn __put(address: i64, bytes: i64) {
     let h = __heap();
     if __peek(h + 256) == 0 {
@@ -32,13 +31,13 @@ fn __flush(stream: i64) {
     }
 }
 
-fn __put_text(t: text) {
-    let at = __word(t);
-    __put(at + 8, __peek(at));
+fn __put_text(t: i64) {
+    __put(t + 8, __peek(t));
 }
 
-fn __put_int(n: i64) {
-    let end = __heap() + 312;
+// Writes the digits of a number so that they end at `end`, and gives the address of
+// the first character.
+fn __digits(n: i64, end: i64) -> i64 {
     let mut p = end;
     // Digits come from the negative side, which has room for the smallest number.
     let mut m = n;
@@ -58,6 +57,12 @@ fn __put_int(n: i64) {
         p = p - 1;
         __poke8(p, 45);
     }
+    p
+}
+
+fn __put_int(n: i64) {
+    let end = __heap() + 312;
+    let p = __digits(n, end);
     __put(p, end - p);
 }
 
@@ -69,14 +74,16 @@ fn __printed() {
 
 fn __print(n: i64) {
     __put_int(n);
-    __put_text("\n");
+    __put_text(__word("\n"));
     __printed();
 }
 
-fn __print_text(t: text) {
+fn __print_text(t: i64) {
     __put_text(t);
     __printed();
 }
+
+// ---- how a program ends -----------------------------------------------------
 
 // What runs after `main`.
 fn __end() {
@@ -84,42 +91,150 @@ fn __end() {
     __exit(0);
 }
 
-// Ends the program with a message that needs no memory.
-fn __fatal(message: text) {
+// The end a program asks for.
+fn __quit(code: i64) {
     __flush(1);
-    let at = __word(message);
-    __write(2, at + 8, __peek(at));
+    __exit(code);
+}
+
+// Writes a text to the errors, after what was printed so far.
+fn __complain(t: i64) {
+    __flush(1);
+    __write(2, t + 8, __peek(t));
+}
+
+// Ends the program with a message that needs no memory.
+fn __fatal(message: &string) {
+    __complain(__word(message));
     __exit(101);
+}
+
+// `main` returned an error.
+fn __fail(t: i64) {
+    __complain(__add_byte(t, 10));
+    __exit(1);
 }
 
 // The errors below are reported by compiled code. `site` is the record of the
 // function: the line it starts on, how far away the text with its file name is,
 // and its own name as a text. `line` counts from the start of the function.
-
 fn __index_error(index: i64, length: i64, line: i64, site: i64) {
     __flush(1);
-    __put_text("error: index ");
+    __put_text(__word("error: index "));
     __put_int(index);
-    __put_text(" is out of range for length ");
+    __put_text(__word(" is out of range for length "));
     __put_int(length);
     __stop(line, site);
 }
 
 fn __divide_error(line: i64, site: i64) {
     __flush(1);
-    __put_text("error: division by zero");
+    __put_text(__word("error: division by zero"));
     __stop(line, site);
 }
 
+fn __panic(message: i64, __line: i64, __site: i64) {
+    __flush(1);
+    __put_text(__word("error: "));
+    __put_text(message);
+    __stop(__line, __site);
+}
+
 fn __stop(line: i64, site: i64) {
-    __put_text("\n  at ");
-    let file = site + __peek(site + 8);
-    __put(file + 8, __peek(file));
-    __put_text(":");
+    __put_text(__word("\n  at "));
+    __put_text(site + __peek(site + 8));
+    __put_text(__word(":"));
     __put_int(__peek(site) + line);
-    __put_text(" in ");
+    __put_text(__word(" in "));
     __put(site + 24, __peek(site + 16));
-    __put_text("\n");
+    __put_text(__word("\n"));
     __flush(2);
     __exit(101);
+}
+
+// ---- values as text ---------------------------------------------------------
+// Each function writes at the end of the string `out` and gives its new address.
+
+fn __show_int(out: i64, n: i64) -> i64 {
+    let end = __heap() + 312;
+    let p = __digits(n, end);
+    __add_bytes(out, p, end - p)
+}
+
+fn __show_bool(out: i64, b: bool) -> i64 {
+    __add(out, if b { __word("true") } else { __word("false") })
+}
+
+// A text the way it is written in a program.
+fn __show_quoted(out: i64, t: i64) -> i64 {
+    let mut s = __add_byte(out, '"');
+    let end = t + 8 + __peek(t);
+    let mut start = t + 8;
+    let mut at = start;
+    while at < end {
+        let c = __peek8(at);
+        let escape = match c {
+            '"' | '\\' => c,
+            '\n' => 'n',
+            '\r' => 'r',
+            '\t' => 't',
+            0 => '0',
+            _ => 0,
+        };
+        at += 1;
+        if escape != 0 {
+            s = __add_bytes(s, start, at - 1 - start);
+            s = __add_byte(__add_byte(s, '\\'), escape);
+            start = at;
+        }
+    }
+    s = __add_bytes(s, start, end - start);
+    __add_byte(s, '"')
+}
+
+// A number in base 16, a negative one as the 64 bits it is made of.
+fn __show_hex(out: i64, n: i64) -> i64 {
+    let end = __heap() + 312;
+    let mut p = end;
+    let mut left = n;
+    loop {
+        let digit = left & 15;
+        p -= 1;
+        __poke8(p, if digit < 10 { '0' + digit } else { 'a' - 10 + digit });
+        left = left >> 4 & 0x0FFFFFFFFFFFFFFF;
+        if left == 0 {
+            break;
+        }
+    }
+    __add_bytes(out, p, end - p)
+}
+
+// Fills up what was written since `start` to `width` characters: on the right for
+// side 0, on the left for side 1, and with zeros after the sign for side 2.
+fn __pad(s: i64, start: i64, width: i64, side: i64) -> i64 {
+    let len = __peek(s);
+    let mut missing = width;
+    for i in start..len {
+        // Every character has one byte that does not start with the bits 10.
+        if __peek8(s + 8 + i) & 192 != 128 {
+            missing -= 1;
+        }
+    }
+    if missing <= 0 {
+        return s;
+    }
+    let at = if __peek(s - 8) < len + missing { __grow(s, missing, 1) } else { s };
+    let mut from = at + 8 + start;
+    let end = at + 8 + len;
+    if side == 0 {
+        from = end;
+    } else if side == 2 && from < end && __peek8(from) == '-' {
+        from += 1;
+    }
+    __copy_up(from, from + missing, end - from);
+    for i in 0..missing {
+        __poke8(from + i, if side == 2 { '0' } else { ' ' });
+    }
+    __poke(at, len + missing);
+    at
 }

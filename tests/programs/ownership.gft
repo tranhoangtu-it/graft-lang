@@ -1,0 +1,163 @@
+// Values that are moved on some ways only, and what is freed on the others.
+struct Two { a: string, b: string }
+
+enum Kind { One(string), Many(vec<string>), Nothing }
+
+fn s(n: i64) -> string { format("s{}", n) }
+fn take(x: string) -> i64 { len(x) }
+fn two(n: i64) -> Two { Two { a: s(n), b: s(n + 1) } }
+
+fn maybe(flag: bool) -> i64 {
+    let x = s(1);
+    if flag { return take(x); }
+    let y = s(22);
+    if len(y) == 3 { take(y) + 1 } else { 0 }
+}
+
+fn both(flag: bool) -> string {
+    let mut x = s(1);
+    let y = s(2);
+    if flag { x = y; } else { x += "!"; }
+    x
+}
+
+fn early(v: &vec<i64>) -> result<string, string> {
+    let mut out = s(5);
+    for x in v {
+        let t = s(x);
+        if x == 3 { return err(t + " is bad"); }
+        if x == 4 { continue; }
+        if x == 9 { break; }
+        out += t;
+    }
+    ok(out)
+}
+
+fn parts(flag: bool) -> string {
+    let t = two(3);
+    if flag { return t.b; }
+    let x = t.a;
+    x + t.b
+}
+
+fn chain(n: i64) -> result<i64, string> {
+    let t = two(n);
+    let r = early([n])?;
+    let more = [s(n), early([n, n])?, t.a];
+    ok(len(r) + len(more) + len(t.b))
+}
+
+fn pick(k: Kind) -> string {
+    match k {
+        Kind::One(x) => x,
+        Kind::Many(v) => {
+            let mut out: string = "";
+            for x in v {
+                if x == "stop" { break; }
+                out = x + out;
+            }
+            out
+        }
+        Kind::Nothing => "nothing",
+    }
+}
+
+fn change(k: &mut Kind) {
+    match k {
+        Kind::One(x) => x += "?",
+        Kind::Many(v) => { push(v, "new"); v[0] = "first"; }
+        Kind::Nothing => k = Kind::One("was nothing"),
+    }
+}
+
+fn grow(k: &mut Kind) {
+    if let Kind::Many(v) = k {
+        for x in v { x += "."; }
+    }
+}
+
+fn loops() uses io {
+    let mut keep: vec<string> = [];
+    let mut last = s(0);
+    for i in 0..6 {
+        let x = s(i);
+        if i % 2 == 0 { push(&mut keep, x); } else { last = x; }
+    }
+    print("{} {}", keep, last);
+    let mut x = s(100);
+    let mut n = 0;
+    while n < 3 {
+        take(x);
+        x = s(n);
+        n += 1;
+    }
+    print(x);
+    loop {
+        n += 1;
+        let t = s(n);
+        if n > 5 { break; }
+        take(t);
+    }
+    print(n);
+}
+
+fn run() uses io {
+    print("{} {}", maybe(true), maybe(false));
+    print("{} {}", both(true), both(false));
+    print("{} {} {}", early([1, 4, 2, 9, 3]), early([1, 3]), early([]));
+    print("{} {}", parts(true), parts(false));
+    print("{} {}", chain(1), chain(3));
+    let mut kinds = [Kind::One(s(1)), Kind::Many(["a", "b", "stop", "c"]), Kind::Nothing];
+    for k in &mut kinds { change(k); }
+    print(kinds);
+    for k in &mut kinds { grow(k); }
+    for k in kinds { print(pick(k)); }
+    loops();
+    let list = [s(1), s(2), s(3)];
+    for x in list { if x == "s2" { break; } }
+    let shadow = s(1);
+    let shadow = shadow + s(2);
+    if true { let shadow = 5; print(shadow); }
+    print(shadow);
+    let mut t = two(1);
+    t.a = "new a";
+    let taken = t.b;
+    t.b = taken + "+";
+    print("{} {}", t.a, t.b);
+    let old = replace(&mut t.a, "newer");
+    print("{} {}", old, t);
+    let o: option<string> = if len(old) > 3 { some(old) } else { none };
+    if let_len(o) == 5 { print("five"); }
+    let nested: vec<option<vec<string>>> = [none, some(["x"]), some([])];
+    print(nested);
+    let _ = s(4);
+    s(5);
+}
+
+fn let_len(o: option<string>) -> i64 {
+    match o { some(x) => len(x), none => 0 }
+}
+
+fn main() uses io {
+    run();
+    print(heap_live());
+}
+//> 2 4
+//> s2 s1!
+//> ok("s5s1s2") err("s3 is bad") ok("s5")
+//> s4 s3s4
+//> ok(9) err("s3 is bad")
+//> [One("s1?"), Many(["first", "b", "stop", "c", "new"]), One("was nothing")]
+//> s1?
+//> new.c.stop.b.first.
+//> was nothing
+//> ["s0", "s2", "s4"] s5
+//> s2
+//> 6
+//> 5
+//> s1s2
+//> new a s2+
+//> new a Two { a: "newer", b: "s2+" }
+//> five
+//> [none, some(["x"]), some([])]
+//> 0
