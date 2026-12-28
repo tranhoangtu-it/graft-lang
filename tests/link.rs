@@ -16,28 +16,46 @@ fn codes(src: &str) -> Vec<FnCode> {
         .collect()
 }
 
-const BIG: &str = "struct Pt { x: i64, y: i64 }\n\
-    fn mk(a: i64, b: i64) -> Pt { return Pt { x: a, y: b }; }\n\
-    fn greet() uses io { print_text(\"hello, linker\\n\"); }\n\
-    fn main() uses io { let p = mk(1, 2); greet(); print(p.x + p.y); }\n";
+/// Large enough to need more pages than `SMALL`: images grow by whole pages, so
+/// a few extra functions would leave an ELF file at the same length.
+fn big() -> String {
+    let mut src = String::from(
+        "struct Pt { x: i64, y: i64 }\n\
+         fn mk(a: i64, b: i64) -> Pt { return Pt { x: a, y: b }; }\n\
+         fn greet() uses io { print_text(\"hello, linker\\n\"); }\n",
+    );
+    for k in 0..300 {
+        src.push_str(&format!(
+            "fn f{k}(x: i64) -> i64 {{ return x * {k} + 1; }}\n"
+        ));
+    }
+    src.push_str("fn main() uses io { let p = mk(1, 2); greet(); print(p.x + p.y); }\n");
+    src
+}
 
 const SMALL: &str = "fn main() uses io { print(7); }\n";
 
 #[test]
 fn a_reused_buffer_holds_exactly_the_new_image() {
-    let (big, small) = (codes(BIG), codes(SMALL));
-    let fresh_small = link(Os::host(), &small).expect("link");
-    let mut buffer = Vec::new();
-    link_into(Os::host(), &big, &mut buffer).expect("link");
-    assert_eq!(buffer, link(Os::host(), &big).expect("link"));
-    assert!(
-        buffer.len() > fresh_small.len(),
-        "the first image is larger"
-    );
-    link_into(Os::host(), &small, &mut buffer).expect("link");
-    assert_eq!(buffer, fresh_small, "no byte of the larger image survives");
-    link_into(Os::host(), &big, &mut buffer).expect("link");
-    assert_eq!(buffer, link(Os::host(), &big).expect("link"));
+    let (big, small) = (codes(&big()), codes(SMALL));
+    for os in [Os::Windows, Os::Linux] {
+        let fresh_big = link(os, &big).expect("link");
+        let fresh_small = link(os, &small).expect("link");
+        assert!(
+            fresh_big.len() > fresh_small.len(),
+            "the first image is larger"
+        );
+        let mut buffer = Vec::new();
+        link_into(os, &big, &mut buffer).expect("link");
+        assert!(buffer == fresh_big, "the first image is whole");
+        link_into(os, &small, &mut buffer).expect("link");
+        assert!(
+            buffer == fresh_small,
+            "no byte of the larger image survives"
+        );
+        link_into(os, &big, &mut buffer).expect("link");
+        assert!(buffer == fresh_big, "the buffer grows again");
+    }
 }
 
 #[test]

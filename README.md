@@ -233,8 +233,8 @@ A compiler that is fast and wrong is useless, so correctness gets most of the wo
 - **An incremental build must equal a full build, byte for byte**, after random sequences of patches.
 - **The tests are tested.** Bugs are planted in the compiler on purpose to see whether a test
   notices. Of the last 34 in the optimiser, 29 were caught and the other 5 do not change behaviour.
-- About 170 tests run on [Windows and Linux](.github/workflows/ci.yml) for every push, and the
-  examples in the documentation are compiled among them.
+- About 150 tests run on each of [Windows and Linux](.github/workflows/ci.yml) for every push. They
+  also compile the examples in the documentation.
 
 ## What is missing
 

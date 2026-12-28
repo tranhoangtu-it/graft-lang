@@ -16,11 +16,10 @@ src=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 cp "$src"/*.elf "$work"/
 cd "$work"
-__LIMIT__
 for f in *.elf; do
   name=${f%.elf}
   chmod +x "$f"
-  timeout __SECONDS__ "./$f" > "$name.out" 2>/dev/null < /dev/null
+  timeout __SECONDS__ sh -c '__LIMIT__ exec "$1"' sh "./$f" > "$name.out" 2>/dev/null < /dev/null
   echo $? > "$name.code"
 done
 cp "$work"/*.out "$work"/*.code "$src"/
@@ -94,7 +93,8 @@ pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
 
 /// Like `run_all`, with the address space of each program capped at `kib`
 /// kibibytes when given. A program that outgrows the cap fails to map more
-/// memory, which the runtime reports as a trap.
+/// memory, which the runtime reports as a trap. The cap covers only the program:
+/// tools such as `chmod` may need more than that to load the C library.
 pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32)> {
     let dir = scratch_dir();
     for (i, image) in images.iter().enumerate() {
@@ -107,7 +107,7 @@ pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32
             .replace("__SECONDS__", &PROGRAM_SECONDS.to_string())
             .replace(
                 "__LIMIT__",
-                &kib.map(|k| format!("ulimit -v {k}")).unwrap_or_default(),
+                &kib.map(|k| format!("ulimit -v {k};")).unwrap_or_default(),
             ),
     )
     .expect("write script");
