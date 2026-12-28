@@ -1,0 +1,559 @@
+// Functions of `f64` without an exact answer. They follow fdlibm and are off by less
+// than one unit in the last place. Its notice:
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunSoft, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+
+// ---- parts of a number --------------------------------------------------------------
+
+// `x` with the lower half of its bits cleared, so that products of two are exact.
+fn __short(x: f64) -> f64 {
+    __own(__word(x) >> 32 << 32)
+}
+
+fn __power_of_two(k: i64) -> f64 {
+    __own(k + 1023 << 52)
+}
+
+// `x` times two to the power of `k`, for an `x` close to 1. Rounds once, also when the
+// answer is so small that it has fewer digits.
+fn __scale(x: f64, k: i64) -> f64 {
+    if k > 1023 {
+        return x * __power_of_two(k - 1) * 2.0;
+    }
+    if k < -1021 {
+        return x * __power_of_two(k + 1000) * __power_of_two(-1000);
+    }
+    x * __power_of_two(k)
+}
+
+// A number as two to the power of `k` times `1 + f`, with `1 + f` around 1.
+struct __Parts {
+    k: i64,
+    f: f64,
+}
+
+fn __parts(x: f64) -> __Parts {
+    let mut bits = __word(x);
+    let mut k = -1023;
+    if bits < 1 << 52 {
+        bits = __word(x * __power_of_two(54));
+        k -= 54;
+    }
+    let digits = bits & (1 << 52) - 1;
+    // Set when `1 + digits` is past the square root of 2.
+    let half = digits + (0x95F64 << 32) & 1 << 52;
+    k += (bits >> 52) + (half >> 52);
+    __Parts { k, f: __own(digits | half ^ 1023 << 52) - 1.0 }
+}
+
+// ---- powers and logarithms ----------------------------------------------------------
+
+// e to the power of `x`.
+fn exp(x: f64) -> f64 {
+    if !(abs(x) < 746.0) {
+        return if x > 0.0 { INFINITY } else if x < 0.0 { 0.0 } else { x };
+    }
+    let k = to_i64(1.44269504088896338700 * x + __with_sign(0.5, x));
+    let high = x - to_f64(k) * 6.93147180369123816490e-01;
+    let low = to_f64(k) * 1.90821492927058770002e-10;
+    let r = high - low;
+    let t = r * r;
+    let c = r - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03
+        + t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06
+        + t * 4.13813679705723846039e-08))));
+    // 1 + high + more, without losing what the first sum rounds away.
+    let more = r * c / (2.0 - c) - low;
+    let part = high + more;
+    let whole = 1.0 + part;
+    __scale(whole + (1.0 - whole + part + (high - part + more)), k)
+}
+
+// What is missing from `f - f * f / 2` to the logarithm of `1 + f`.
+fn __ln_rest(f: f64) -> f64 {
+    let s = f / (2.0 + f);
+    let z = s * s;
+    let w = z * z;
+    let even = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01
+        + w * 1.531383769920937332e-01));
+    let odd = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01
+        + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+    s * (0.5 * f * f + (odd + even))
+}
+
+// The logarithm of a number that is not positive and finite.
+fn __no_logarithm(x: f64) -> f64 {
+    if x == 0.0 { -f64::INFINITY } else if x > 0.0 { x } else { f64::NAN }
+}
+
+// The natural logarithm.
+fn ln(x: f64) -> f64 {
+    if !(x > 0.0 && x < INFINITY) {
+        return __no_logarithm(x);
+    }
+    let p = __parts(x);
+    let k = to_f64(p.k);
+    __ln_rest(p.f) + k * 1.90821492927058770002e-10 - 0.5 * p.f * p.f + p.f
+        + k * 6.93147180369123816490e-01
+}
+
+// The logarithm of `x` as `k` times `per_two` and the logarithm of the rest times
+// `per_e`, both given as a short number and what it lacks.
+fn __logarithm(x: f64, per_two: f64, two_rest: f64, per_e: f64, e_rest: f64) -> f64 {
+    let p = __parts(x);
+    let k = to_f64(p.k);
+    let square = 0.5 * p.f * p.f;
+    let high = __short(p.f - square);
+    let low = p.f - high - square + __ln_rest(p.f);
+    let main = high * per_e;
+    let twos = k * per_two;
+    let sum = twos + main;
+    k * two_rest + (low + high) * e_rest + low * per_e + (twos - sum + main) + sum
+}
+
+fn log2(x: f64) -> f64 {
+    if !(x > 0.0 && x < INFINITY) {
+        return __no_logarithm(x);
+    }
+    __logarithm(x, 1.0, 0.0, 1.44269504072144627571, 1.67517131648865118353e-10)
+}
+
+fn log10(x: f64) -> f64 {
+    if !(x > 0.0 && x < INFINITY) {
+        return __no_logarithm(x);
+    }
+    let rest = 3.69423907715893078616e-13;
+    __logarithm(x, 3.01029995663611771306e-01, rest, 4.34294481878168880939e-01, 2.50829467116452752298e-11)
+}
+
+// A sum of two numbers, the first of them short: more digits than one can hold.
+struct __Sum {
+    high: f64,
+    low: f64,
+}
+
+// The logarithm to base 2 of a positive number.
+fn __log2_sum(x: f64) -> __Sum {
+    let mut bits = __word(x);
+    let mut n = -1023;
+    if bits < 1 << 52 {
+        bits = __word(x * __power_of_two(53));
+        n -= 53;
+    }
+    n += bits >> 52;
+    let digits = bits & (1 << 52) - 1;
+    bits = digits | 1023 << 52;
+    // `x` is compared with 1 or 1.5, the closer one.
+    let k = if digits >> 32 > 0x3988E && digits >> 32 < 0xBB67A { 1 } else { 0 };
+    if digits >> 32 >= 0xBB67A {
+        n += 1;
+        bits -= 1 << 52;
+    }
+    let base = if k == 1 { 1.5 } else { 1.0 };
+    let base_high = if k == 1 { 5.84962487220764160156e-01 } else { 0.0 };
+    let base_low = if k == 1 { 1.35003920212974897128e-08 } else { 0.0 };
+    let a = __own(bits);
+    // s = (a - base) / (a + base), in two parts.
+    let u = a - base;
+    let v = 1.0 / (a + base);
+    let s = u * v;
+    let s_high = __short(s);
+    let t_high = __own((bits >> 33 | 0x20000000) + 0x80000 + (k << 18) << 32);
+    let t_low = a - (t_high - base);
+    let s_low = v * (u - s_high * t_high - s_high * t_low);
+    let z = s * s;
+    let r = z * z * (5.99999999999994648725e-01 + z * (4.28571428578550184252e-01
+        + z * (3.33333329818377432918e-01 + z * (2.72728123808534006489e-01
+        + z * (2.30660745775561754067e-01 + z * 2.06975017800338417784e-01)))))
+        + s_low * (s_high + s);
+    let square = s_high * s_high;
+    let c_high = __short(3.0 + square + r);
+    let c_low = r - (c_high - 3.0 - square);
+    let p = s_high * c_high;
+    let q = s_low * c_high + c_low * s;
+    let p_high = __short(p + q);
+    let p_low = q - (p_high - p);
+    // 2 / (3 ln 2) times that.
+    let z_high = 9.61796700954437255859e-01 * p_high;
+    let z_low = -7.02846165095275826516e-09 * p_high + p_low * 9.61796693925975554329e-01 + base_low;
+    let whole = to_f64(n);
+    let high = __short(z_high + z_low + base_high + whole);
+    __Sum { high, low: z_low - (high - whole - base_high - z_high) }
+}
+
+// The same for a number so close to 1 that a few terms are enough.
+fn __log2_sum_near_one(x: f64) -> __Sum {
+    let t = x - 1.0;
+    let w = t * t * (0.5 - t * (0.3333333333333333333333 - t * 0.25));
+    let u = 1.44269502162933349609 * t;
+    let v = t * 1.92596299112661746887e-08 - w * 1.44269504088896338700;
+    let high = __short(u + v);
+    __Sum { high, low: v - (high - u) }
+}
+
+// Two to the power of `high + low`.
+fn __exp2_sum(high: f64, low: f64) -> f64 {
+    let z = high + low;
+    if z > 1024.0 || z == 1024.0 && low + 8.0085662595372944372e-17 > z - high {
+        return f64::INFINITY;
+    }
+    if z < -1075.0 || z == -1075.0 && low <= z - high {
+        return 0.0;
+    }
+    let n = to_i64(f64::round(z));
+    let rest = high - to_f64(n);
+    let t = __short(low + rest);
+    let u = t * 6.93147182464599609375e-01;
+    let v = (low - (t - rest)) * 6.93147180559945286227e-01 + t * -1.90465429995776804525e-09;
+    let y = u + v;
+    let w = v - (y - u);
+    let s = y * y;
+    let c = y - s * (1.66666666666666019037e-01 + s * (-2.77777777770155933842e-03
+        + s * (6.61375632143793436117e-05 + s * (-1.65339022054652515390e-06
+        + s * 4.13813679705723846039e-08))));
+    __scale(1.0 - (y * c / (c - 2.0) - (w + y * w) - y), n)
+}
+
+// `x` to the power of `y`. A negative `x` has one when `y` is whole.
+fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 {
+        return 1.0;
+    }
+    if is_nan(x) || is_nan(y) {
+        return NAN;
+    }
+    let size = abs(x);
+    // From 2^53 on every number is even.
+    let is_whole = trunc(y) == y;
+    let is_odd = is_whole && abs(y) < 9007199254740992.0 && to_i64(y) & 1 == 1;
+    let sign = if is_odd { __with_sign(1.0, x) } else { 1.0 };
+    if size == 1.0 && abs(y) == INFINITY {
+        return 1.0;
+    }
+    if size == 0.0 || size == INFINITY || abs(y) == INFINITY {
+        return if size > 1.0 == y > 0.0 { sign * INFINITY } else { sign * 0.0 };
+    }
+    if x < 0.0 && !is_whole {
+        return NAN;
+    }
+    if size == 1.0 {
+        return sign;
+    }
+    let is_near_one = abs(size - 1.0) < 9.5367431640625e-07;
+    if abs(y) > 2147483648.0 && !is_near_one || abs(y) > 18446744073709551616.0 {
+        return if size > 1.0 == y > 0.0 { sign * INFINITY } else { sign * 0.0 };
+    }
+    let l = if abs(y) > 2147483648.0 { __log2_sum_near_one(size) } else { __log2_sum(size) };
+    let y_high = __short(y);
+    sign * __exp2_sum(y_high * l.high, (y - y_high) * l.high + y * l.low)
+}
+
+// ---- angles -------------------------------------------------------------------------
+
+// An angle as a number of right angles, of which only the last two bits count, and a
+// rest of at most half a one in two parts.
+struct __Angle {
+    turns: i64,
+    high: f64,
+    low: f64,
+}
+
+// The digits of 2 / pi and of pi / 2, 24 bits at a time.
+const __TWO_BY_PI: vec<i64> = [
+    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041,
+    0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C,
+    0xFE1DEB, 0x1CB129, 0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41,
+    0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F,
+    0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF, 0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D,
+    0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08,
+    0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20,
+];
+const __HALF_PI: vec<i64> = [1, 0x921FB5, 0x4442D1, 0x846989, 0x8CC517, 0x01B839];
+
+fn __reduce(x: f64) -> __Angle {
+    if f64::abs(x) <= 0.7853981633974483 {
+        return __Angle { turns: 0, high: x, low: 0.0 };
+    }
+    if f64::abs(x) >= 1000000.0 {
+        return __reduce_large(x);
+    }
+    let turns = to_i64(x * 6.36619772367581382433e-01 + __with_sign(0.5, x));
+    let n = to_f64(turns);
+    // Takes away pi / 2 in three steps, each with a part of its digits, because the
+    // rest can be tiny.
+    let first = x - n * 1.57079632673412561417;
+    let mut w = n * 6.07710050630396597660e-11;
+    let second = first - w;
+    w = n * 2.02226624871116645580e-21 - (first - second - w);
+    let third = second - w;
+    w = n * 8.47842766036889956997e-32 - (second - third - w);
+    let high = third - w;
+    __Angle { turns, high, low: third - high - w }
+}
+
+// The same for a number of any size, whose product with 2 / pi is worked out in whole
+// numbers of 24 bits. Whole turns are left out, so 9 of them are enough.
+fn __reduce_large(x: f64) -> __Angle {
+    let bits = f64::abs(x).to_bits();
+    let mask = 0xFFFFFF;
+    let digits = bits & (1 << 52) - 1 | 1 << 52;
+    let power = (bits >> 52) - 1075;
+    // The number is `digits << shift` times 2 to the power of `24 * from`.
+    let from = (power + 48) / 24 - 2;
+    let shift = power - from * 24;
+    let mut m = [0; 4];
+    let mut sum = 0;
+    for i in 0..3 {
+        sum += (digits >> i * 24 & mask) << shift;
+        m[i] = sum & mask;
+        sum = sum >> 24;
+    }
+    m[3] = sum;
+
+    // q[0] is in front of the point, the others behind it.
+    let mut q = [0; 9];
+    sum = 0;
+    for back in 0..9 {
+        let place = 8 - back;
+        for i in 0..4 {
+            let at = i + from - 1 + place;
+            if at >= 0 && at < len(__TWO_BY_PI) {
+                sum += m[i] * __TWO_BY_PI[at];
+            }
+        }
+        q[place] = sum & mask;
+        sum = sum >> 24;
+    }
+    let mut turns = q[0];
+    let is_above = q[1] >= 0x800000;
+    if is_above {
+        // The next right angle is closer: 1 minus what is behind the point.
+        turns += 1;
+        sum = 1;
+        for back in 0..8 {
+            sum += mask - q[8 - back];
+            q[8 - back] = sum & mask;
+            sum = sum >> 24;
+        }
+    }
+
+    let mut start = 1;
+    while start < 5 && q[start] == 0 {
+        start += 1;
+    }
+    // Times pi / 2.
+    let mut p = [0; 4];
+    sum = 0;
+    for back in 0..4 {
+        let place = 3 - back;
+        for i in 0..place + 1 {
+            sum += q[start + i] * __HALF_PI[place - i];
+        }
+        p[place] = sum & mask;
+        sum = sum >> 24;
+    }
+    let first = to_f64((sum << 24 | p[0]) << 24 | p[1]) * __power_of_two(-24 * (start + 1));
+    let second = to_f64(p[2] << 24 | p[3]) * __power_of_two(-24 * (start + 3));
+    let high = first + second;
+    let low = first - high + second;
+    if is_above != x < 0.0 {
+        return __Angle { turns: if x < 0.0 { -turns } else { turns }, high: -high, low: -low };
+    }
+    __Angle { turns: if x < 0.0 { -turns } else { turns }, high, low }
+}
+
+// The sine and the cosine of an angle of at most half a right angle.
+fn __sin_part(x: f64, rest: f64) -> f64 {
+    let z = x * x;
+    let v = z * x;
+    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04
+        + z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08
+        + z * 1.58969099521155010221e-10)));
+    x - (z * (0.5 * rest - v * r) - rest - v * -1.66666666666666324348e-01)
+}
+
+fn __cos_part(x: f64, rest: f64) -> f64 {
+    let z = x * x;
+    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03
+        + z * (2.48015872894767294178e-05 + z * (-2.75573143513906633035e-07
+        + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)))));
+    let half = 0.5 * z;
+    let w = 1.0 - half;
+    w + (1.0 - w - half + (z * r - x * rest))
+}
+
+// The sine of an angle that many right angles further.
+fn __sin_turned(x: f64, turns: i64) -> f64 {
+    let a = __reduce(x);
+    let t = a.turns + turns;
+    let value = if t & 1 == 0 { __sin_part(a.high, a.low) } else { __cos_part(a.high, a.low) };
+    if t & 2 == 0 { value } else { -value }
+}
+
+fn sin(x: f64) -> f64 {
+    if is_finite(x) { __sin_turned(x, 0) } else { NAN }
+}
+
+fn cos(x: f64) -> f64 {
+    if is_finite(x) { __sin_turned(x, 1) } else { NAN }
+}
+
+fn tan(x: f64) -> f64 {
+    if !is_finite(x) {
+        return NAN;
+    }
+    let angle = __reduce(x);
+    let is_odd = angle.turns & 1 == 1;
+    let mut a = angle.high;
+    let mut rest = angle.low;
+    let is_big = abs(a) >= 0.67434;
+    if is_big {
+        if angle.high < 0.0 {
+            a = -a;
+            rest = -rest;
+        }
+        a = 7.85398163397448278999e-01 - a + (3.06161699786838301793e-17 - rest);
+        rest = 0.0;
+    }
+    let z = a * a;
+    let w = z * z;
+    let r = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02
+        + w * (3.59207910759131235356e-03 + w * (5.88041240820264096874e-04
+        + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))));
+    let v = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03
+        + w * (1.45620945432529025516e-03 + w * (2.46463134818469906812e-04
+        + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))));
+    let s = z * a;
+    let more = rest + z * (s * (r + v) + rest) + s * 3.33333333333334091986e-01;
+    let t = a + more;
+    if is_big {
+        let sign = if is_odd { -1.0 } else { 1.0 };
+        let value = sign - 2.0 * (a + (more - t * t / (t + sign)));
+        return if angle.high < 0.0 { -value } else { value };
+    }
+    if !is_odd {
+        return t;
+    }
+    // -1 / t, with the digits that `t` lacks.
+    let short = __short(t);
+    let lacks = more - (short - a);
+    let inverse = -1.0 / t;
+    let start = __short(inverse);
+    start + inverse * (1.0 + start * short + start * lacks)
+}
+
+fn atan(x: f64) -> f64 {
+    let size = abs(x);
+    if is_nan(x) {
+        return x;
+    }
+    if size >= 73786976294838206464.0 {
+        return __with_sign(1.57079632679489655800, x);
+    }
+    // The angle is counted from one of four whose tangents are known.
+    let mut t = size;
+    let mut high = 0.0;
+    let mut low = 0.0;
+    if size >= 2.4375 {
+        t = -1.0 / size;
+        high = 1.57079632679489655800;
+        low = 6.12323399573676603587e-17;
+    } else if size >= 1.1875 {
+        t = (size - 1.5) / (1.0 + 1.5 * size);
+        high = 9.82793723247329054082e-01;
+        low = 1.39033110312309984516e-17;
+    } else if size >= 0.6875 {
+        t = (size - 1.0) / (size + 1.0);
+        high = 7.85398163397448278999e-01;
+        low = 3.06161699786838301793e-17;
+    } else if size >= 0.4375 {
+        t = (2.0 * size - 1.0) / (2.0 + size);
+        high = 4.63647609000806093515e-01;
+        low = 2.26987774529616870924e-17;
+    }
+    let z = t * t;
+    let w = z * z;
+    let odd = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01
+        + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02
+        + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+    let even = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01
+        + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02
+        + w * -3.65315727442169155270e-02))));
+    __with_sign(high - (t * (odd + even) - low - t), x)
+}
+
+// The angle of the point `x`, `y` seen from the origin, from -pi to pi.
+fn atan2(y: f64, x: f64) -> f64 {
+    if is_nan(x) || is_nan(y) {
+        return NAN;
+    }
+    let is_left = __word(x) < 0;
+    if y == 0.0 {
+        return if is_left { __with_sign(PI, y) } else { y };
+    }
+    if abs(y) == INFINITY && abs(x) == INFINITY {
+        return __with_sign(if is_left { 2.356194490192345 } else { 0.7853981633974483 }, y);
+    }
+    // A point below the axis has the angle of the one above it with another sign.
+    let above = if x == 0.0 { 1.5707963267948966 } else { atan(abs(y / x)) };
+    if is_left && x != 0.0 {
+        return __with_sign(PI - (above - 1.2246467991473531772e-16), y);
+    }
+    __with_sign(above, y)
+}
+
+fn __asin_rest(z: f64) -> f64 {
+    let p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01
+        + z * (2.01212532134862925881e-01 + z * (-4.00555345006794114027e-02
+        + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
+    let q = 1.0 + z * (-2.40339491173441421878 + z * (2.02094576023350569471
+        + z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02)));
+    p / q
+}
+
+fn asin(x: f64) -> f64 {
+    let size = abs(x);
+    if !(size <= 1.0) {
+        return NAN;
+    }
+    if size < 0.5 {
+        return x + x * __asin_rest(x * x);
+    }
+    let z = (1.0 - size) * 0.5;
+    let s = sqrt(z);
+    let r = __asin_rest(z);
+    if size > 0.975 {
+        return __with_sign(1.57079632679489655800 - (2.0 * (s + s * r) - 6.12323399573676603587e-17), x);
+    }
+    let short = __short(s);
+    let c = (z - short * short) / (s + short);
+    let quarter = 7.85398163397448278999e-01;
+    let rest = 2.0 * s * r - (6.12323399573676603587e-17 - 2.0 * c) - (quarter - 2.0 * short);
+    __with_sign(quarter - rest, x)
+}
+
+fn acos(x: f64) -> f64 {
+    if !(abs(x) <= 1.0) {
+        return NAN;
+    }
+    if abs(x) < 0.5 {
+        let rest = 6.12323399573676603587e-17 - x * __asin_rest(x * x);
+        return 1.57079632679489655800 - (x - rest);
+    }
+    let z = (1.0 - abs(x)) * 0.5;
+    let s = sqrt(z);
+    if x < 0.0 {
+        let w = __asin_rest(z) * s - 6.12323399573676603587e-17;
+        return 2.0 * (1.57079632679489655800 - (s + w));
+    }
+    if z == 0.0 {
+        return 0.0;
+    }
+    let short = __short(s);
+    let c = (z - short * short) / (s + short);
+    2.0 * (short + (__asin_rest(z) * s + c))
+}

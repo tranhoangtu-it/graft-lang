@@ -1,5 +1,4 @@
-// Functions of `f64`. The ones without an exact answer follow fdlibm, the library of
-// Sun Microsystems, and are off by less than one unit in the last place.
+// Functions of `f64` with an exact answer.
 const MAX: f64 = 1.7976931348623157e308;
 const MIN: f64 = -1.7976931348623157e308;
 const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
@@ -12,6 +11,10 @@ const E: f64 = 2.718281828459045;
 // The 64 bits a number is stored as, and back.
 fn to_bits(x: f64) -> i64 {
     __word(x)
+}
+
+fn from_bits(bits: i64) -> f64 {
+    __own(bits)
 }
 
 fn is_nan(x: f64) -> bool {

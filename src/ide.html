@@ -239,18 +239,19 @@ function status(msg) { $('#s-last').textContent = msg; }
 function speed(r) { $('#speed').textContent = r && r.us !== undefined ? '⚡ ' + us(r.us) : ''; }
 
 // ---------------------------------------------------------------- highlighting
-const KEYWORDS = new Set(['fn', 'struct', 'let', 'mut', 'if', 'else', 'while', 'return', 'uses', 'true', 'false']);
-const TYPES = new Set(['i64', 'bool', 'unit', 'text']);
+const KEYWORDS = new Set(['fn', 'struct', 'enum', 'const', 'let', 'mut', 'if', 'else', 'match', 'for', 'in', 'while', 'loop',
+  'break', 'continue', 'return', 'uses', 'true', 'false']);
+const TYPES = new Set(['i64', 'f64', 'bool', 'unit', 'string', 'vec', 'map', 'option', 'result']);
 // One class letter per character of the line.
 function classify(line) {
   const out = new Array(line.length).fill('');
-  const re = /\/\/.*$|"(?:[^"\\]|\\.)*"?|[A-Za-z_][A-Za-z0-9_]*|\d+/g;
+  const re = /\/\/.*$|"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|[A-Za-z_][A-Za-z0-9_]*|0[xb][0-9A-Fa-f_]+|\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?/g;
   let m, prev = '';
   while ((m = re.exec(line))) {
     const w = m[0], s = m.index, e = s + w.length;
     let c = '';
     if (w.startsWith('//')) c = 'c';
-    else if (w[0] === '"') c = 's';
+    else if (w[0] === '"' || w[0] === "'") c = 's';
     else if (/^\d/.test(w)) c = 'n';
     else if (KEYWORDS.has(w)) c = 'k';
     else if (TYPES.has(w) || prev === 'uses') c = 't';
@@ -334,12 +335,12 @@ function renderSidebar() {
       const row = el('div', { class: 'fn' + (f.id === S.curId ? ' cur' : ''), title: f.duplicate ? 'defined more than once' : '',
         onclick: () => openFn(f.id) },
         el('span', { class: f.errors ? 'ng' : 'ok' }), el('span', { class: 'nm' }, f.name),
-        f.kind === 'struct' ? el('span', { class: 'kind' }, 'struct') : '',
+        f.kind !== 'fn' ? el('span', { class: 'kind' }, f.kind) : '',
         f.duplicate ? el('span', { class: 'dup' }, 'dup') : '', f.errors ? el('span', { class: 'bad' }, String(f.errors)) : '');
       box.append(row);
     }
   });
-  $('#s-count').textContent = S.fns.length + ' functions';
+  $('#s-count').textContent = S.fns.length + ' items';
 }
 $('#filter').addEventListener('input', renderSidebar);
 
@@ -362,6 +363,9 @@ function renderProblems() {
   $('#s-errors').textContent = n ? '✖ ' + n + (n === 1 ? ' error' : ' errors') : '✔ no errors';
   if (S.syntax) box.append(problemRow({ code: 'syntax', message: S.syntax.message, span: { start: S.syntax, end: S.syntax }, file: '' }, true));
   if (!n && !S.syntax) box.append(el('div', { class: 'muted' }, 'No problems.'));
+  const fixable = S.diags.filter((d) => d.fix).length;
+  if (fixable > 1) box.append(el('div', { class: 'problem' }, el('span', { class: 'msg' }, fixable + ' problems come with a fix'),
+    el('button', { title: 'apply the fixes, check again, and go on until none is left', onclick: fixAll }, 'Fix all')));
   for (const d of S.diags) box.append(problemRow(d, false));
 }
 function problemRow(d, local) {
@@ -559,6 +563,20 @@ async function applyFix(d) {
   await refreshOutline();
   await loadCurrent();
 }
+async function fixAll() {
+  await flush();
+  const r = await call({ cmd: 'fix' });
+  speed(r);
+  if (!r.ok) { status('not fixed: ' + r.error); return; }
+  if (r.fixed.length) S.unsaved = true;
+  takeDiags(r);
+  log('fixed ' + r.fixed.length + ' in ' + us(r.us), r.fixed.map((f) => f.node + ': ' + f.fix).join('\n'));
+  await refreshOutline();
+  await loadCurrent();
+  renderProblems();
+  if (r.errors) setTab('problems');
+  status('fixed ' + r.fixed.length + ', ' + (r.errors || 'no') + ' left');
+}
 async function runProgram() {
   await flush();
   $('#run').disabled = true;
@@ -627,13 +645,15 @@ $('#newname').addEventListener('keydown', async (e) => {
   const name = $('#newname').value.trim();
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) { $('#newmsg').textContent = 'a name is letters, digits and _'; return; }
   await flush();
-  const r = await call({ cmd: 'patch', patch: [{ op: 'insert', at: '', with: 'fn ' + name + '() -> i64 {\n    return 0;\n}\n' }] });
+  // Behind the open item, so in the same file and module.
+  const at = idx() < 0 ? S.fns.length : idx() + 1;
+  const r = await call({ cmd: 'patch', patch: [{ op: 'insert', at: '', index: at, with: 'fn ' + name + '() -> i64 {\n    return 0;\n}\n' }] });
   speed(r);
   if (!r.ok) { $('#newmsg').textContent = r.error; return; }
   S.unsaved = true; takeDiags(r);
   $('#newname').value = ''; $('#newrow').style.display = 'none';
   await refreshOutline();
-  const made = S.fns.filter((f) => f.name === name).pop();
+  const made = S.fns[at];
   if (made) await openFn(made.id);
   status('added ' + name + ' · ' + us(r.us));
 });

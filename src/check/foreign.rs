@@ -135,6 +135,9 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
         ),
         "to_uppercase" | "toUpperCase" | "upper" => (renamed("to_upper"), "it is `to_upper`"),
         "to_lowercase" | "toLowerCase" | "lower" => (renamed("to_lower"), "it is `to_lower`"),
+        "powf" | "powi" | "math::pow" => (renamed("pow"), "it is `pow`"),
+        "log" | "math::log" if one => (renamed("ln"), "the natural logarithm is `ln`"),
+        "fabs" if one => (renamed("abs"), "it is `abs`"),
         "strip" => (renamed("trim"), "it is `trim`"),
         "startswith" | "startsWith" | "has_prefix" => {
             (renamed("starts_with"), "it is `starts_with`")
