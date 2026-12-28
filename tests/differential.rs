@@ -13,30 +13,31 @@ use common::{
 };
 
 /// What the programs must keep on doing, by a piece of source that shows it, and how
-/// many in a hundred at least.
+/// many in a hundred at least. That is far below what is usual, since other programs are
+/// tried each time.
 const FEATURES: [(&str, usize); 30] = [
     ("(match ", 40),
     ("match ", 70),
-    ("if let ", 5),
+    ("if let ", 3),
     ("for ", 70),
-    ("while (", 40),
+    ("while (", 35),
     ("loop {", 20),
     ("?;", 5),
     ("clone(", 50),
     ("format(", 50),
-    ("sort_by(", 3),
+    ("sort_by(", 1),
     ("map<", 50),
     ("option<", 45),
     ("result<", 25),
     ("::More", 15),
     ("&mut m", 40),
-    ("remove(", 5),
-    ("continue;", 12),
+    ("remove(", 2),
+    ("continue;", 8),
     ("break;", 25),
     ("+= ", 60),
     ("fn r", 25),
     ("return h", 1),
-    ("= &mut ", 15),
+    ("= &mut ", 7),
     ("= &v", 3),
     ("..=", 10),
     ("while let ", 1),

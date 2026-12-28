@@ -411,11 +411,11 @@ impl Gen {
         match self.rng.below(100) {
             0..=9 => self.leaf(ty),
             10..=12 => self.choice(ty, d),
-            13..=14 => {
+            13 => {
                 let (a, b) = (self.expr(ty, d - 1), self.expr(ty, d - 1));
                 format!("either({a}, {b}, {})", self.expr(&T::Bool, d - 1))
             }
-            15..=16 => self.tried(ty, d).unwrap_or_else(|| self.leaf(ty)),
+            14..=16 => self.tried(ty, d).unwrap_or_else(|| self.leaf(ty)),
             17..=21 => self.match_value(ty, d),
             22..=31 => self.call(ty, d).unwrap_or_else(|| self.leaf(ty)),
             32..=34 => {

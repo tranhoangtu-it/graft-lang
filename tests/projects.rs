@@ -456,3 +456,14 @@ total 17.75
         assert_eq!(ran, ("".into(), error.into(), Some(1)));
     }
 }
+
+#[test]
+fn the_compiler_says_which_version_it_is() {
+    let said = std::process::Command::new(env!("CARGO_BIN_EXE_graft"))
+        .arg("--version")
+        .output()
+        .expect("runs");
+    let want = format!("graft {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8_lossy(&said.stdout), want);
+    assert!(said.status.success());
+}

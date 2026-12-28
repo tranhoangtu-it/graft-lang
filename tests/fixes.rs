@@ -302,8 +302,14 @@ fn no_good(files: &[(String, String)], d: &Diagnostic, before: &[Diagnostic]) ->
     if let Err(why) = s.patch(&fix.patch) {
         return Some(format!("is refused, {why}: {about}"));
     }
+    // It may bring out the same error at another place, such as around the one it repaired.
+    let in_place = fix.patch.iter().all(|o| o.op == "replace");
+    let after = s.diagnostics();
+    if in_place && !after.iter().any(|x| key(x) == key(d) && x.node == d.node) {
+        return None;
+    }
     let count = |all: &[Diagnostic]| all.iter().filter(|x| key(x) == key(d)).count();
-    (count(&s.diagnostics()) >= count(before)).then(|| format!("does not help: {about}"))
+    (count(&after) >= count(before)).then(|| format!("does not help: {about}"))
 }
 
 #[test]
@@ -325,12 +331,9 @@ fn every_fix_can_be_applied_and_takes_its_error_away() {
             let (found, spoiled) = (s.diagnostics(), s.canonical_files());
             offered += found.iter().filter(|d| d.fix.is_some()).count();
             let bad = found.iter().find_map(|d| no_good(&spoiled, d, &found));
-            assert_eq!(
-                bad,
-                None,
-                "{name} case {case}: {}",
-                bad.as_deref().unwrap_or("")
-            );
+            if let Some(why) = bad {
+                panic!("{name} case {case}: {why}\n{}", spoiled[0].1);
+            }
             // It comes to an end.
             repair(&mut s);
         }

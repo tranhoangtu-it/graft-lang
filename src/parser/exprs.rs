@@ -52,7 +52,7 @@ fn binary_operator(t: &T) -> Option<&'static str> {
 impl Parser {
     /// Precedence climbing.
     pub(super) fn expr(&mut self, min: u8) -> R<Node> {
-        let mut lhs = self.unary()?;
+        let mut lhs = self.converted()?;
         while let Some(op) = binary_operator(self.peek()) {
             let strength = binary_strength(op);
             if strength < min {
@@ -77,6 +77,20 @@ impl Parser {
             }
         }
         Ok(lhs)
+    }
+
+    /// A value followed by any number of `as type`, which bind weaker than what stands
+    /// before the value: `-x as f64` converts `-x`.
+    fn converted(&mut self) -> R<Node> {
+        let mut n = self.unary()?;
+        while matches!(self.peek(), T::Ident(w) if w == "as") {
+            self.bump()?;
+            n = self.conversion(n)?;
+            if n.height > MAX_HEIGHT {
+                return self.too_deep();
+            }
+        }
+        Ok(n)
     }
 
     fn unary(&mut self) -> R<Node> {
@@ -111,8 +125,7 @@ impl Parser {
         }
     }
 
-    /// A value followed by any number of `.field`, `.function(..)`, `[index]`, `?`
-    /// and `as type`.
+    /// A value followed by any number of `.field`, `.function(..)`, `[index]` and `?`.
     fn postfix(&mut self) -> R<Node> {
         let mut n = self.primary()?;
         loop {
@@ -143,10 +156,6 @@ impl Parser {
                         let span = self.span(start, end);
                         field(n, &path).at(span)
                     }
-                }
-                T::Ident(w) if w == "as" => {
-                    self.bump()?;
-                    self.conversion(n)?
                 }
                 T::LParen
                     if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call | Kind::Var) =>

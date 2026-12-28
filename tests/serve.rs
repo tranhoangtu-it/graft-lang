@@ -41,7 +41,11 @@ fn reload(files: &[(String, String)]) -> Project {
 }
 
 fn built_from_scratch(project: &Project, sigs: &Signatures) -> Vec<u8> {
-    let built = build::compile(Os::host(), &project.items, sigs, "main").expect("compiles");
+    let built = build::compile(Os::host(), &project.items, sigs, "main");
+    let built = built.unwrap_or_else(|why| {
+        let texts: Vec<&str> = project.files.iter().map(|f| f.text.as_str()).collect();
+        panic!("{why}\n{}", texts.join("\n"))
+    });
     built.link(file_names(&project.files)).expect("links")
 }
 

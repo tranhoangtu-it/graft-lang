@@ -171,3 +171,20 @@ fn text_data_keeps_its_place_when_functions_share_the_image() {
     let (out, code) = common::run(src);
     assert_eq!((out.as_str(), code), ("second\nfirst\nsecond\n", 0));
 }
+
+/// `compile` makes the notes itself that a check would have left in the trees, and threads
+/// that compile one function for several types share its tree.
+#[test]
+fn a_function_nobody_checked_is_compiled_for_many_types_at_once() {
+    let values = "1 1.5 true \"a\" [1] [1.5] [true] [\"a\"] some(1) some(1.5) some(true) [[1]]";
+    let calls = values.split(' ').map(|x| format!("print(many({x}));\n"));
+    let clones = "out.push(clone(x));\n".repeat(40);
+    let src = format!(
+        "fn many<T>(x: T) -> i64 {{\nlet mut out: vec<T> = [];\n{clones}return len(out);\n}}\n\
+         fn main() uses io {{\n{}}}\n",
+        calls.collect::<String>()
+    );
+    for _ in 0..40 {
+        compiled(Os::host(), &src);
+    }
+}

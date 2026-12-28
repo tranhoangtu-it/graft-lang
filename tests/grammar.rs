@@ -544,6 +544,9 @@ fn operators_bind_as_strongly_as_in_rust() {
             let clear = tree(&clear).unwrap_or_else(|d| panic!("{first} {second}: {}", d.message));
             assert!(bare[0].same_tree(&clear[0]), "a {first} b {second} c");
         }
+        let cast = tree(&format!("a {first} -b as f64")).expect("parses");
+        let clear = tree(&format!("a {first} to_f64(-b)")).expect("parses");
+        assert!(cast[0].same_tree(&clear[0]), "a {first} -b as f64");
         let unary = tree(&format!("-a {first} !b")).expect("parses");
         let clear = tree(&format!("(-a) {first} (!b)")).expect("parses");
         assert!(unary[0].same_tree(&clear[0]), "-a {first} !b");

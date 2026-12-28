@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 
-use crate::ast::Node;
+use crate::ast::{Kind, Node};
+use crate::check;
 use crate::closure::{self, Closed, Compiled};
 use crate::codegen::FnCode;
 use crate::defs::{is_generic, Signatures};
@@ -19,7 +20,7 @@ pub struct Compilation {
 }
 
 /// Compiles the program that starts with the function called `entry`. The items must
-/// have passed the checker.
+/// be ones the checker finds nothing wrong with.
 pub fn compile(
     os: Os,
     items: &[Node],
@@ -37,6 +38,10 @@ pub fn compile(
         .filter(|i| is_generic(i))
         .map(|i| (i.val.as_str(), i))
         .collect();
+    // Threads that compile one of them for several types only read its tree.
+    for f in generic.values().filter(|i| i.kind == Kind::Fn) {
+        check::ensure_typed(f, sigs)?;
+    }
     let needed = functions.iter().flat_map(|c| c.needs.iter().copied());
     let instances = closure::close(
         os,
