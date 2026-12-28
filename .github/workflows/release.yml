@@ -1,0 +1,86 @@
+name: Release
+
+# A tag such as v0.1.0 builds the compiler and publishes it. Started by hand, it only builds.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            name: linux-x86_64
+    env:
+      # Nothing but the system is needed to run it.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - name: The tag is the version of the compiler
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          tr -d '\r' < Cargo.toml | grep -qx "version = \"${GITHUB_REF_NAME#v}\""
+          test -f "docs/release-notes/$GITHUB_REF_NAME.md"
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          exe=graft; if [ "$RUNNER_OS" = Windows ]; then exe=graft.exe; fi
+          mkdir -p dist/graft
+          cp target/${{ matrix.target }}/release/$exe dist/graft/
+          git archive HEAD LICENSE README.md docs samples | tar -x -C dist/graft
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -bso0 graft-${{ matrix.name }}.zip graft
+          else
+            tar -czf graft-${{ matrix.name }}.tar.gz graft
+          fi
+      - name: Try what was packed
+        shell: bash
+        run: |
+          mkdir try && cd try
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -bso0 ../dist/*.zip; else tar -xzf ../dist/*.tar.gz; fi
+          cd graft
+          ./graft --version
+          ./graft test samples/json
+          ./graft run samples/wordcount.gft README.md
+          ./graft build samples/json --release -o json.exe
+          echo '{"numbers": [1, 2]}' > numbers.json
+          ./json.exe numbers.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: graft-${{ matrix.name }}
+          path: dist/graft-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum graft-* | tee SHA256SUMS
+      - run: >
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag
+          --title "Graft ${GITHUB_REF_NAME#v}" --notes-file "docs/release-notes/$GITHUB_REF_NAME.md"
+        env:
+          GH_TOKEN: ${{ github.token }}

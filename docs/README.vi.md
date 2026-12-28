@@ -21,12 +21,15 @@ giản hơn, và trình biên dịch được viết bằng Rust.
 
 ## Cài đặt
 
-Hiện chưa có bản dựng sẵn, bạn cần cài [Rust](https://rustup.rs) để build trình biên dịch. Build xong
-thì không cần đến Rust nữa.
+Bạn tải trình biên dịch cho Windows hoặc Linux ở
+[trang phát hành](https://github.com/tranhoangtu-it/graft-lang/releases/latest) rồi giải nén. Tất cả nằm
+trong một file chạy, không cần cài thêm gì. File chưa được ký số nên lần đầu chạy Windows có thể hỏi lại.
+Nếu đã có [Rust](https://rustup.rs), bạn cũng có thể tự build bằng lệnh
+`cargo install --git https://github.com/tranhoangtu-it/graft-lang`.
+
+Các lệnh dưới đây chạy được ngay trong thư mục vừa giải nén:
 
 ```console
-$ cargo install --git https://github.com/tranhoangtu-it/graft-lang
-$ git clone https://github.com/tranhoangtu-it/graft-lang && cd graft-lang
 $ graft run samples/wordcount.gft README.md
 $ graft test samples/json
 $ graft build samples/json -o json.exe --release
@@ -170,8 +173,7 @@ tiếp một chương trình đã có, ba AI còn lại chỉ có trang mô tả
 
 Graft chưa có hệ thống gói, nên một chương trình chỉ gồm code của chính nó và thư viện đi kèm. Ngôn ngữ
 chưa có đa luồng, chưa có thư viện mạng, chưa có closure, và số nguyên chỉ có loại 64 bit. macOS và ARM
-chưa được hỗ trợ. Ngoài trình soạn thảo nhỏ đi kèm thì chưa có phần mở rộng cho các trình soạn thảo khác,
-và cũng chưa có trình biên dịch dựng sẵn để tải về.
+chưa được hỗ trợ. Ngoài trình soạn thảo nhỏ đi kèm thì chưa có phần mở rộng cho các trình soạn thảo khác.
 
 Graft được thiết kế và viết bằng Claude Code, dưới sự định hướng của
 [Trần Hoàng Tú](https://github.com/tranhoangtu-it), và phát hành theo [giấy phép MIT](../LICENSE).

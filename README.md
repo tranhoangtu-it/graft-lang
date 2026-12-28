@@ -93,13 +93,15 @@ JSON on standard input. The times quoted above were measured this way. The
 
 ## Getting started
 
-There are no prebuilt binaries yet. You need [Rust](https://rustup.rs) to build the compiler,
-but not to use it afterwards.
+Download the compiler for Windows or Linux from the
+[releases page](https://github.com/tranhoangtu-it/graft-lang/releases/latest) and unpack it. It is
+a single executable that needs nothing else to be installed. It isn't signed, so Windows may ask
+before it runs it for the first time. If you have [Rust](https://rustup.rs), you can also build it
+yourself with `cargo install --git https://github.com/tranhoangtu-it/graft-lang`.
+
+The commands below work in the unpacked folder, and in a clone of this repository:
 
 ```console
-$ cargo install --git https://github.com/tranhoangtu-it/graft-lang
-$ git clone https://github.com/tranhoangtu-it/graft-lang && cd graft-lang
-
 $ graft run samples/wordcount.gft README.md          # build and run in one step
 $ graft test samples/json                            # run the tests of a project
 $ graft build samples/json -o json.exe --release     # an executable, optimised
@@ -292,7 +294,7 @@ They also compile the example programs in this README and in the language refere
 Graft has no packages, so a program consists of its own code and the standard library. There are no
 threads and no network functions, no closures, and no integers other than 64-bit ones. macOS and
 ARM aren't supported. There is no plugin for editors yet, apart from the small editor that comes
-with it, and no prebuilt compiler to download.
+with it.
 
 The largest piece of work is making the compiled programs faster. That needs a proper
 intermediate representation (SSA) and a real register allocator.

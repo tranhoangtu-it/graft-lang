@@ -41,6 +41,13 @@ $ cargo test
   on these pages are run by the tests.
 - Speed claims need numbers from `benchmarks/compare.py`.
 
+## Releases
+
+A release is a tag with the version of `Cargo.toml`, such as `v0.0.1`, and a page with that name in
+`docs/release-notes/`. [`release.yml`](.github/workflows/release.yml) builds the compiler for both
+systems, tries what it packed and publishes it. Started by hand, it does all of that except
+publishing.
+
 ## Where things are
 
 | Path | What it does |

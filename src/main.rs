@@ -35,6 +35,7 @@ usage:
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
+  graft --version                                 the version of the compiler
 ";
 
 /// The function a program starts with.
@@ -143,6 +144,10 @@ fn run(args: &[String]) -> i32 {
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
+            0
+        }
+        Some("-V" | "--version" | "version") => {
+            println!("graft {}", env!("CARGO_PKG_VERSION"));
             0
         }
         Some(other) => {
