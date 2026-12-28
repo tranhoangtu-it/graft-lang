@@ -78,9 +78,11 @@ fn check_all(run: impl Fn(&Case, bool) -> Ran) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
-#[cfg(windows)]
 #[test]
 fn every_program_does_on_windows_what_it_says() {
+    if !cfg!(windows) {
+        return;
+    }
     let dir = common::scratch_dir("programs");
     check_all(|case, release| {
         let exe = dir.join(format!("{}-{release}.exe", case.name));
