@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-28",
+  "os": "Windows-11-10.0.26300-SP0",
+  "threads": 16,
+  "versions": {
+    "gcc": "gcc (x86_64-posix-seh-rev0, Built by MinGW-Builds project) 15.2.0",
+    "clang": "clang version 22.1.0 (https://github.com/llvm/llvm-project 4434dabb69916856b824f68a64b029c67175e532)",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25) host: x86_64-pc-windows-msvc",
+    "go": "go version go1.26.2 windows/amd64",
+    "node": "v24.15.0",
+    "python": "Python 3.14.4"
+  },
+  "milliseconds": {
+    "Graft, `graft serve`": {
+      "check": 0.09700001101009548,
+      "build": 2.1050000214017928
+    },
+    "Graft, one process per step": {
+      "check": 35.48130000126548,
+      "build": 132.20860000001267
+    },
+    "Rust, cargo incremental": {
+      "check": 829.4406000059098,
+      "build": 1742.5122000277042
+    },
+    "Go, go build": {
+      "check": null,
+      "build": 1529.3219999875873
+    },
+    "C, gcc -O0, one file and link": {
+      "check": 40.50149998511188,
+      "build": 380.80579999950714
+    }
+  }
+}
