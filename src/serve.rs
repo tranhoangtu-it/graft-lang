@@ -137,10 +137,11 @@ fn run_reply(s: &mut Session, req: &Json, stamp: &dyn Fn(String) -> String) -> S
     match ran {
         Err(e) => error_reply(&format!("cannot run `{}`: {e}", out.display())),
         Ok(r) => stamp(format!(
-            "\"ok\":true,\"exit\":{},\"timed_out\":{},\"stdout\":{},\"truncated\":{},\"run_us\":{},\"bytes\":{},\"regenerated\":{}",
+            "\"ok\":true,\"exit\":{},\"timed_out\":{},\"stdout\":{},\"stderr\":{},\"truncated\":{},\"run_us\":{},\"bytes\":{},\"regenerated\":{}",
             r.exit.map_or("null".to_string(), |c| c.to_string()),
             r.timed_out,
             escape(&r.stdout),
+            escape(&r.stderr),
             r.truncated,
             r.micros,
             built.bytes,

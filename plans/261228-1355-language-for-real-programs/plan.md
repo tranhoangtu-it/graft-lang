@@ -38,9 +38,11 @@ Code that depends on a type (`drop`, `clone`, instances of generic functions) is
 
 ## Phases
 
+Details of the design: [design.md](design.md).
+
 | # | Content | Done when | Status |
 |---|---|---|---|
-| 1 | Typed tree, words, IR; code generator on the IR | whole suite passes unchanged on both systems, build time not worse than 10 % | |
+| 1 | Typed tree, words, IR; code generator on the IR | whole suite passes unchanged on both systems, build time not worse than 10 % | done |
 | 2 | Runtime errors with reason and place; `for`, `break`, `continue`, bit operators, `+=`, `const`, text comparison, char and hex literals, `f64` | each in the interpreter and the random generator | |
 | 3 | `vec<T>`, owned values in structs, `&T`/`&mut T`, `push`/`pop`..., drop and clone per type | | |
 | 4 | `enum`, `match`, `option`, `result`, `?`, `for x in &v`, `box<T>` | | |

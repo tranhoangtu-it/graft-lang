@@ -8,6 +8,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
+use super::Ran;
+
 /// A program that runs longer than this many seconds is killed and reports 124.
 const PROGRAM_SECONDS: u32 = 30;
 
@@ -19,10 +21,10 @@ cd "$work"
 for f in *.elf; do
   name=${f%.elf}
   chmod +x "$f"
-  timeout __SECONDS__ sh -c '__LIMIT__ exec "$1"' sh "./$f" > "$name.out" 2>/dev/null < /dev/null
+  timeout __SECONDS__ sh -c '__LIMIT__ exec "$1"' sh "./$f" > "$name.out" 2> "$name.err" < /dev/null
   echo $? > "$name.code"
 done
-cp "$work"/*.out "$work"/*.code "$src"/
+cp "$work"/*.out "$work"/*.err "$work"/*.code "$src"/
 rm -rf "$work"
 "#;
 
@@ -91,11 +93,18 @@ pub fn run_all(images: &[Vec<u8>]) -> Vec<(String, i32)> {
     run_all_limited(images, None)
 }
 
-/// Like `run_all`, with the address space of each program capped at `kib`
+pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32)> {
+    run_all_full(images, kib)
+        .into_iter()
+        .map(|ran| (ran.out, ran.code))
+        .collect()
+}
+
+/// Like `run_all` with everything a program wrote, and with the address space of each program capped at `kib`
 /// kibibytes when given. A program that outgrows the cap fails to map more
 /// memory, which the runtime reports as a trap. The cap covers only the program:
 /// tools such as `chmod` may need more than that to load the C library.
-pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32)> {
+pub fn run_all_full(images: &[Vec<u8>], kib: Option<u64>) -> Vec<Ran> {
     let dir = scratch_dir();
     for (i, image) in images.iter().enumerate() {
         std::fs::write(dir.join(format!("t{i}.elf")), image).expect("write elf");
@@ -118,13 +127,20 @@ pub fn run_all_limited(images: &[Vec<u8>], kib: Option<u64>) -> Vec<(String, i32
     assert!(status.success(), "the Linux runner script failed: {status}");
     let results = (0..images.len())
         .map(|i| {
-            let out = std::fs::read(dir.join(format!("t{i}.out"))).expect("program output");
+            let text = |ext: &str| {
+                let bytes = std::fs::read(dir.join(format!("t{i}.{ext}"))).expect("program output");
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
             let code = std::fs::read_to_string(dir.join(format!("t{i}.code")))
                 .expect("program exit code")
                 .trim()
                 .parse()
                 .expect("numeric exit code");
-            (String::from_utf8_lossy(&out).into_owned(), code)
+            Ran {
+                out: text("out"),
+                err: text("err"),
+                code,
+            }
         })
         .collect();
     let _ = std::fs::remove_dir_all(&dir);

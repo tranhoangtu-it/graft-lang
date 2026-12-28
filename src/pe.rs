@@ -1,8 +1,8 @@
-//! The Windows target: runtime stubs over kernel32 and the PE32+ headers of a
-//! console executable that imports only `GetStdHandle`, `WriteFile`,
-//! `ExitProcess`, `VirtualAlloc` and `VirtualFree`.
+//! The Windows target: the entry of the process, one stub to call kernel32, and
+//! the PE32+ headers of a console executable. What the runtime does with the
+//! system is written in Graft, in `prelude/windows.gft`.
 
-use crate::asm::{Asm, Cc, Imp, Reg, Rt};
+use crate::asm::{Asm, Reg};
 use crate::link::{align, put16, put32, put64, ImagePlan, Runtime, BSS_LEN};
 
 const IMAGE_BASE: u64 = 0x1_4000_0000;
@@ -10,12 +10,22 @@ const SECTION_ALIGN: usize = 0x1000;
 const FILE_ALIGN: usize = 0x200;
 const TEXT_RVA: usize = 0x1000;
 
-const IMPORTS: [(Imp, &str); 5] = [
-    (Imp::GetStdHandle, "GetStdHandle"),
-    (Imp::WriteFile, "WriteFile"),
-    (Imp::ExitProcess, "ExitProcess"),
-    (Imp::VirtualAlloc, "VirtualAlloc"),
-    (Imp::VirtualFree, "VirtualFree"),
+/// The functions of kernel32 a program can call. `prelude/windows.gft` refers to
+/// them by their place in this list.
+const IMPORTS: [&str; 13] = [
+    "ExitProcess",
+    "GetStdHandle",
+    "WriteFile",
+    "ReadFile",
+    "VirtualAlloc",
+    "VirtualFree",
+    "GetConsoleMode",
+    "CreateFileW",
+    "CloseHandle",
+    "GetLastError",
+    "GetCommandLineW",
+    "WriteConsoleW",
+    "GetTickCount64",
 ];
 
 // Layout of `.idata`: import descriptors (2 x 20), lookup table, address table,
@@ -25,65 +35,50 @@ const ILT_OFF: usize = 40;
 const IAT_OFF: usize = ILT_OFF + TABLE_LEN;
 const NAMES_OFF: usize = IAT_OFF + TABLE_LEN;
 
-pub(crate) fn import_index(i: Imp) -> usize {
-    IMPORTS.iter().position(|(x, _)| *x == i).unwrap_or(0)
-}
-
-pub(crate) fn runtime() -> Runtime {
+pub(crate) fn runtime(entry: &str) -> Runtime {
     Runtime {
-        entry: runtime_entry(),
-        print: runtime_print(),
-        print_text: runtime_print_text(),
-        trap: runtime_trap(),
-        map: runtime_map(),
-        unmap: runtime_unmap(),
+        entry: runtime_entry(entry),
+        system: runtime_system(),
         heap: runtime_heap(),
     }
 }
 
-/// `map(bytes)`: `VirtualAlloc` committed read-write pages (zeroed by the
-/// system). Running out of memory traps instead of returning.
-fn runtime_map() -> Asm {
+/// Process entry: align the stack, call the entry function, then `__end`, which
+/// does not come back.
+fn runtime_entry(entry: &str) -> Asm {
     let mut a = Asm::new();
-    let ok = a.new_label();
+    a.raw(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 40 (aligns to 16, leaves shadow space)
+    a.call_func(entry);
+    a.call_func("__end");
+    a.raw(&[0xCC]);
+    a
+}
+
+/// `system(which, a, b, c, d, e, f, g)`: calls import number `which` the way
+/// Windows wants it: four arguments in registers, room for them on the stack, the
+/// others above that, and the stack aligned to 16 bytes. Arguments a function
+/// does not have do no harm.
+fn runtime_system() -> Asm {
+    let mut a = Asm::new();
     a.prologue();
-    a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space)
+    a.raw(&[0x48, 0x83, 0xEC, 0x40]); // sub rsp, 64
     a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
-    a.raw(&[0x31, 0xC9]); // xor ecx, ecx (any address)
-    a.raw(&[0x48, 0x8B, 0x55, 0x10]); // mov rdx, [rbp+16] (bytes)
-    a.raw(&[0x41, 0xB8, 0x00, 0x30, 0x00, 0x00]); // mov r8d, MEM_COMMIT | MEM_RESERVE
-    a.raw(&[0x41, 0xB9, 0x04, 0x00, 0x00, 0x00]); // mov r9d, PAGE_READWRITE
-    a.call_imp(Imp::VirtualAlloc);
-    a.test_rax_rax();
-    a.jcc(Cc::Ne, ok);
-    a.call_rt(Rt::Trap);
-    a.bind(ok);
+    a.load(Reg::Rcx, 24);
+    a.load(Reg::Rdx, 32);
+    a.load(Reg::R8, 40);
+    a.load(Reg::R9, 48);
+    for (from, to) in [(56, 32), (64, 40), (72, 48)] {
+        a.load(Reg::Rax, from);
+        a.store_rsp(to, Reg::Rax);
+    }
+    a.load(Reg::Rax, 16);
+    a.lea_r11_imports();
+    a.raw(&[0x41, 0xFF, 0x14, 0xC3]); // call [r11+rax*8]
     a.epilogue();
     a
 }
 
-/// `unmap(address, bytes)`: `VirtualFree` with `MEM_RELEASE`, which wants the
-/// size as 0 and the address that `map` returned. A call the system refuses
-/// traps: memory that silently stays mapped would be a leak nothing reports.
-fn runtime_unmap() -> Asm {
-    let mut a = Asm::new();
-    let ok = a.new_label();
-    a.prologue();
-    a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32 (shadow space)
-    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
-    a.raw(&[0x48, 0x8B, 0x4D, 0x10]); // mov rcx, [rbp+16] (address)
-    a.raw(&[0x31, 0xD2]); // xor edx, edx
-    a.raw(&[0x41, 0xB8, 0x00, 0x80, 0x00, 0x00]); // mov r8d, MEM_RELEASE
-    a.call_imp(Imp::VirtualFree);
-    a.raw(&[0x85, 0xC0]); // test eax, eax (a BOOL: zero is failure)
-    a.jcc(Cc::Ne, ok);
-    a.call_rt(Rt::Trap);
-    a.bind(ok);
-    a.epilogue();
-    a
-}
-
-/// `heap()`: the address of the heap's state words.
+/// `heap()`: the address of the runtime's state words.
 fn runtime_heap() -> Asm {
     let mut a = Asm::new();
     a.prologue();
@@ -92,102 +87,10 @@ fn runtime_heap() -> Asm {
     a
 }
 
-/// Process entry: align the stack, call `main`, exit with code 0.
-fn runtime_entry() -> Asm {
-    let mut a = Asm::new();
-    a.raw(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 40 (aligns to 16, leaves shadow space)
-    a.call_func("main");
-    a.raw(&[0x31, 0xC9]); // xor ecx, ecx
-    a.call_imp(Imp::ExitProcess);
-    a.raw(&[0xCC]);
-    a
-}
-
-/// Runtime trap (division by zero): exit with code 101.
-fn runtime_trap() -> Asm {
-    let mut a = Asm::new();
-    a.raw(&[0xB9, 0x65, 0x00, 0x00, 0x00]); // mov ecx, 101
-    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
-    a.raw(&[0x48, 0x83, 0xEC, 0x20]); // sub rsp, 32
-    a.call_imp(Imp::ExitProcess);
-    a.raw(&[0xCC]);
-    a
-}
-
-/// `print(i64)`: formats the argument at `[rbp+16]` as decimal plus newline and
-/// writes it to stdout. Re-aligns the stack itself so callers never have to.
-///
-/// Frame below the aligned rsp: [0,32) shadow, [32] 5th arg, [40] bytes written,
-/// [48,80) digit buffer (filled from the end).
-fn runtime_print() -> Asm {
-    let mut a = Asm::new();
-    let positive = a.new_label();
-    let digits = a.new_label();
-    let no_sign = a.new_label();
-    a.prologue();
-    a.raw(&[0x48, 0x83, 0xEC, 0x60]); // sub rsp, 96
-    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
-    a.load_rbp(16); // mov rax, [rbp+16]
-    a.raw(&[0x48, 0x8D, 0x74, 0x24, 0x4F]); // lea rsi, [rsp+79]
-    a.raw(&[0xC6, 0x06, 0x0A]); // mov byte [rsi], 10
-    a.raw(&[0x48, 0x89, 0xF7]); // mov rdi, rsi
-    a.mov_rcx_rax(); // keep the original for the sign test
-    a.test_rax_rax();
-    a.jcc(Cc::Ns, positive);
-    a.neg_rax(); // rax = unsigned magnitude (i64::MIN stays 2^63)
-    a.bind(positive);
-    a.raw(&[0x41, 0xB8, 0x0A, 0x00, 0x00, 0x00]); // mov r8d, 10
-    a.bind(digits);
-    a.raw(&[0x31, 0xD2]); // xor edx, edx
-    a.raw(&[0x49, 0xF7, 0xF0]); // div r8
-    a.raw(&[0x80, 0xC2, 0x30]); // add dl, '0'
-    a.raw(&[0x48, 0xFF, 0xCF]); // dec rdi
-    a.raw(&[0x88, 0x17]); // mov [rdi], dl
-    a.test_rax_rax();
-    a.jcc(Cc::Ne, digits);
-    a.test_rcx_rcx();
-    a.jcc(Cc::Ns, no_sign);
-    a.raw(&[0x48, 0xFF, 0xCF]); // dec rdi
-    a.raw(&[0xC6, 0x07, 0x2D]); // mov byte [rdi], '-'
-    a.bind(no_sign);
-    a.raw(&[0xB9, 0xF5, 0xFF, 0xFF, 0xFF]); // mov ecx, -11 (STD_OUTPUT_HANDLE)
-    a.call_imp(Imp::GetStdHandle);
-    a.mov_rcx_rax(); // handle
-    a.raw(&[0x48, 0x89, 0xFA]); // mov rdx, rdi (buffer)
-    a.raw(&[0x49, 0x89, 0xF0]); // mov r8, rsi
-    a.raw(&[0x49, 0x29, 0xF8]); // sub r8, rdi
-    a.raw(&[0x49, 0xFF, 0xC0]); // inc r8 (length)
-    a.raw(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // lea r9, [rsp+40] (bytes written)
-    a.raw(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]); // mov qword [rsp+32], 0
-    a.call_imp(Imp::WriteFile);
-    a.epilogue();
-    a
-}
-
-/// `print_text(text)`: writes the bytes of the text object whose address is at
-/// `[rbp+16]` to stdout, with no newline added.
-fn runtime_print_text() -> Asm {
-    let mut a = Asm::new();
-    a.prologue();
-    a.raw(&[0x48, 0x83, 0xEC, 0x60]); // sub rsp, 96
-    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
-    a.raw(&[0x48, 0x8B, 0x75, 0x10]); // mov rsi, [rbp+16] (kernel32 keeps rsi)
-    a.raw(&[0xB9, 0xF5, 0xFF, 0xFF, 0xFF]); // mov ecx, -11 (STD_OUTPUT_HANDLE)
-    a.call_imp(Imp::GetStdHandle);
-    a.mov_rcx_rax(); // handle
-    a.raw(&[0x48, 0x8D, 0x56, 0x08]); // lea rdx, [rsi+8] (the bytes)
-    a.raw(&[0x4C, 0x8B, 0x06]); // mov r8, [rsi] (length)
-    a.raw(&[0x4C, 0x8D, 0x4C, 0x24, 0x28]); // lea r9, [rsp+40] (bytes written)
-    a.raw(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]); // mov qword [rsp+32], 0
-    a.call_imp(Imp::WriteFile);
-    a.epilogue();
-    a
-}
-
 fn build_idata(rva: usize) -> Vec<u8> {
     let mut names: Vec<u8> = Vec::new();
     let mut name_offs = Vec::new();
-    for (_, name) in IMPORTS {
+    for name in IMPORTS {
         name_offs.push(NAMES_OFF + names.len());
         names.extend_from_slice(&[0, 0]); // hint
         names.extend_from_slice(name.as_bytes());

@@ -216,7 +216,8 @@ fn cmd_build(args: &[String]) -> i32 {
         Err(e) => return fail(&format!("codegen failed: {e}")),
     };
     let t_gen = t0.elapsed();
-    let exe = match link::link(os, &codes) {
+    let program = link::Program::new(project::file_names(&proj.files), &codes);
+    let exe = match link::link(os, &program) {
         Ok(x) => x,
         Err(e) => return fail(&format!("link failed: {e}")),
     };

@@ -40,6 +40,8 @@ pub fn only_looks(name: &str, arg: usize) -> bool {
 /// The prelude function behind a builtin, for the ones that have one.
 pub(crate) fn prelude_name(name: &str) -> Option<&'static str> {
     Some(match name {
+        "print" => "__print",
+        "print_text" => "__print_text",
         "vec_new" => "__vec_new",
         "vec_push" => "__vec_push",
         "string_new" => "__string_new",
@@ -54,7 +56,7 @@ pub(crate) fn prelude_name(name: &str) -> Option<&'static str> {
 const VEC: Ty = Ty::Vec(&Ty::I64);
 
 /// Enters the signature of every builtin, and of the raw memory operations the
-/// prelude builds the heap from, in `fns`.
+/// runtime is built from, in `fns`.
 pub(crate) fn register(fns: &mut HashMap<String, Sig>) {
     let builtin = |params: Vec<Ty>, ret: Ty, io: bool| Sig {
         params,
@@ -78,13 +80,13 @@ pub(crate) fn register(fns: &mut HashMap<String, Sig>) {
             false,
         ),
         ("heap_live", vec![], Ty::I64, false),
-        // What the prelude builds the heap from: raw memory, and the pages under it.
+        // What the runtime is built from: raw memory and the operating system.
         ("__peek", vec![Ty::I64], Ty::I64, false),
         ("__poke", vec![Ty::I64, Ty::I64], Ty::Unit, false),
         ("__peek8", vec![Ty::I64], Ty::I64, false),
         ("__poke8", vec![Ty::I64, Ty::I64], Ty::Unit, false),
-        ("__map", vec![Ty::I64], Ty::I64, false),
-        ("__unmap", vec![Ty::I64, Ty::I64], Ty::Unit, false),
+        ("__word", vec![Ty::Reader], Ty::I64, false),
+        ("__system", vec![Ty::I64; 8], Ty::I64, false),
         ("__heap", vec![], Ty::I64, false),
     ];
     for (name, params, ret, io) in table {

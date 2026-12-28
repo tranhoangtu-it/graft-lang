@@ -88,20 +88,45 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
     for f in &items {
         codes.extend(lower::compile_item(f, &sigs).expect("codegen"));
     }
-    Ok(link::link(os, &codes).expect("link"))
+    let program = link::Program::new(vec!["test.gft".to_string()], &codes);
+    Ok(link::link(os, &program).expect("link"))
 }
 
-/// Builds and runs the program; returns (stdout with `\n` newlines, exit code).
+/// What a program printed, what it reported as errors, and its exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ran {
+    pub out: String,
+    pub err: String,
+    pub code: i32,
+}
+
+impl Ran {
+    /// Whether two runs agree in everything but the line that says where an
+    /// error happened.
+    pub fn same_but_place(&self, other: &Ran) -> bool {
+        let reason = |r: &Ran| r.err.lines().next().map(str::to_string);
+        self.out == other.out && self.code == other.code && reason(self) == reason(other)
+    }
+}
+
+/// Builds and runs the program; returns (stdout, exit code).
 pub fn run(src: &str) -> (String, i32) {
-    run_tier(src, false)
+    let ran = run_tier(src, false);
+    (ran.out, ran.code)
 }
 
 /// Like `run`, for a program built with the release tier's rewrites.
 pub fn run_release(src: &str) -> (String, i32) {
-    run_tier(src, true)
+    let ran = run_tier(src, true);
+    (ran.out, ran.code)
 }
 
-fn run_tier(src: &str, release: bool) -> (String, i32) {
+/// Like `run`, with what the program wrote to its error stream.
+pub fn run_full(src: &str) -> Ran {
+    run_tier(src, false)
+}
+
+pub fn run_tier(src: &str, release: bool) -> Ran {
     let os = target();
     let image = match compile_tier(os, src, release) {
         Ok(b) => b,
@@ -116,19 +141,19 @@ fn run_tier(src: &str, release: bool) -> (String, i32) {
                 linux::available(),
                 "cannot run Linux programs here (no bash, or WSL on Windows)"
             );
-            linux::run_one(&image)
+            linux::run_all_full(&[image], None).remove(0)
         }
         Os::Windows => run_windows_image(image),
     }
 }
 
 #[cfg(not(windows))]
-fn run_windows_image(_image: Vec<u8>) -> (String, i32) {
+fn run_windows_image(_image: Vec<u8>) -> Ran {
     panic!("Windows executables can only run on Windows")
 }
 
 #[cfg(windows)]
-fn run_windows_image(exe: Vec<u8>) -> (String, i32) {
+fn run_windows_image(exe: Vec<u8>) -> Ran {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("graft-tests-{}", std::process::id()));
@@ -138,7 +163,7 @@ fn run_windows_image(exe: Vec<u8>) -> (String, i32) {
     let outcome = run_with_deadline(&path);
     let _ = std::fs::remove_file(&path);
     match outcome {
-        Some((stdout, code)) => (String::from_utf8_lossy(&stdout).replace("\r\n", "\n"), code),
+        Some(ran) => ran,
         None => panic!("the compiled program did not finish within {DEADLINE:?}"),
     }
 }
@@ -146,23 +171,28 @@ fn run_windows_image(exe: Vec<u8>) -> (String, i32) {
 /// A compiled program that loops forever must fail its test, not hang the suite.
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Runs `exe` and returns its stdout and exit code, or `None` when it is killed
-/// at the deadline.
+/// Runs `exe`; `None` when it is killed at the deadline.
 #[cfg(windows)]
-fn run_with_deadline(exe: &std::path::Path) -> Option<(Vec<u8>, i32)> {
+fn run_with_deadline(exe: &std::path::Path) -> Option<Ran> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
     let mut child = Command::new(exe)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("run exe");
-    let mut pipe = child.stdout.take().expect("piped stdout");
-    let reader = std::thread::spawn(move || {
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let errors = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let output = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
         bytes
     });
     let started = Instant::now();
@@ -177,6 +207,12 @@ fn run_with_deadline(exe: &std::path::Path) -> Option<(Vec<u8>, i32)> {
             None => std::thread::sleep(std::time::Duration::from_millis(2)),
         }
     };
-    let stdout = reader.join().expect("stdout reader");
-    status.map(|s| (stdout, s.code().unwrap_or(-1)))
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    let out = text(output.join().expect("stdout reader"));
+    let err = text(errors.join().expect("stderr reader"));
+    status.map(|s| Ran {
+        out,
+        err,
+        code: s.code().unwrap_or(-1),
+    })
 }

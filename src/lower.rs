@@ -38,7 +38,10 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     }
     check::ensure_typed(item, sigs)?;
     let owned = crate::ownership::elaborate(item, sigs);
-    codegen::gen_fn(&function(&owned, sigs)?).map(Some)
+    let mut code = codegen::gen_fn(&function(&owned, sigs)?)?;
+    code.file = item.span.file;
+    code.line = item.line.get();
+    Ok(Some(code))
 }
 
 /// Functions per parallel work item.
@@ -722,6 +725,8 @@ impl<'a> Lowerer<'a> {
         };
         let result = match n.val.as_str() {
             "len" | "__peek" => next()?.load(0),
+            // The word a one-word value is made of.
+            "__word" => next()?,
             "__peek8" => Expr::LoadByte(Box::new(next()?), 0),
             "byte_at" => Expr::Byte {
                 base: Box::new(next()?),
@@ -779,10 +784,7 @@ fn split_offset(address: Expr) -> Place {
 /// The builtins that are routines of the runtime stubs.
 fn runtime_routine(name: &str) -> Option<Rt> {
     Some(match name {
-        "print" => Rt::Print,
-        "print_text" => Rt::PrintText,
-        "__map" => Rt::Map,
-        "__unmap" => Rt::Unmap,
+        "__system" => Rt::System,
         "__heap" => Rt::Heap,
         _ => return None,
     })

@@ -7,7 +7,7 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{interp, project_from, random_program, run, run_release};
+use common::{interp, project_from, random_program, run_tier};
 
 #[derive(Default)]
 struct Stats {
@@ -75,12 +75,12 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
             "seed {seed}: generator made ill-typed code: {first}\n{src}"
         ));
     }
-    let Some(want) = interp::interpret(&proj.items) else {
+    let Some(want) = interp::interpret_full(&proj.items) else {
         stats.skipped_slow += 1;
         return Ok(());
     };
-    let got = run(&src);
-    let got_release = run_release(&src);
+    let got = run_tier(&src, false);
+    let got_release = run_tier(&src, true);
     stats.compared += 1;
     let before: usize = proj.items.iter().map(pure_helper_calls).sum();
     let after: usize = graft::optimize::program(&proj.items)
@@ -91,7 +91,7 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
     stats.with_pure_helpers += u64::from(src.contains("fn h0(") || src.contains("fn hb0("));
     stats.with_bool_helpers += u64::from(src.contains("fn hb"));
     stats.with_tail_calls += u64::from((0..4).any(|i| src.contains(&format!("fn r{i}("))));
-    stats.trapped += u64::from(want.1 == 101);
+    stats.trapped += u64::from(want.code == 101);
     stats.with_arrays += u64::from(src.contains("let a") || src.contains("let mut a"));
     stats.with_text += u64::from(src.contains("print_text(\"") || src.contains("byte_at(\""));
     stats.with_borrows += u64::from(
@@ -119,17 +119,17 @@ fn check_seed(seed: u64, stats: &mut Stats) -> Result<(), String> {
         .any(|c| src.contains(c)),
     );
     stats.with_struct_aliasing += u64::from(src.contains("{ x: s") || src.contains("a: g"));
-    stats.printed_lines += want.0.lines().count() as u64;
+    stats.printed_lines += want.out.lines().count() as u64;
     if got != want {
         return Err(format!(
-            "seed {seed}: compiled code printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{src}",
-            got.0, got.1, want.0, want.1
+            "seed {seed}: compiled code gave {got:?} but the interpreter says {want:?}\n{src}"
         ));
     }
-    if got_release != want {
+    // Inlining moves code, so a release build may name another function; the
+    // reason stays the same.
+    if !got_release.same_but_place(&want) {
         return Err(format!(
-            "seed {seed}: the release build printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{src}",
-            got_release.0, got_release.1, want.0, want.1
+            "seed {seed}: the release build gave {got_release:?} but the interpreter says {want:?}\n{src}"
         ));
     }
     Ok(())

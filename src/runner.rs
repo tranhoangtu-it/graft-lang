@@ -17,7 +17,9 @@ pub struct RunReport {
     pub timed_out: bool,
     /// What it printed, up to the cap, with invalid UTF-8 replaced.
     pub stdout: String,
-    /// More was printed than `stdout` holds.
+    /// What it reported as errors, such as the reason of a runtime error; same cap.
+    pub stderr: String,
+    /// More was printed than `stdout` or `stderr` holds.
     pub truncated: bool,
     pub micros: u128,
 }
@@ -44,13 +46,13 @@ pub fn run(exe: &Path, limit: Duration, cap: usize) -> io::Result<RunReport> {
     let mut child = Command::new(exe)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
-    let pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| io::Error::other("no stdout pipe"))?;
-    let reader = thread::spawn(move || collect(pipe, cap));
+    let no_pipe = || io::Error::other("the program has no pipe to read from");
+    let out = child.stdout.take().ok_or_else(no_pipe)?;
+    let err = child.stderr.take().ok_or_else(no_pipe)?;
+    let out = thread::spawn(move || collect(out, cap));
+    let err = thread::spawn(move || collect(err, cap));
     let (exit, timed_out) = loop {
         if let Some(status) = child.try_wait()? {
             break (status.code(), false);
@@ -62,14 +64,20 @@ pub fn run(exe: &Path, limit: Duration, cap: usize) -> io::Result<RunReport> {
         }
         thread::sleep(POLL);
     };
-    let (bytes, truncated) = reader
-        .join()
-        .map_err(|_| io::Error::other("output reader panicked"))?;
+    let kept = |reader: thread::JoinHandle<(Vec<u8>, bool)>| {
+        let (bytes, truncated) = reader
+            .join()
+            .map_err(|_| io::Error::other("output reader panicked"))?;
+        Ok::<_, io::Error>((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+    };
+    let (stdout, out_truncated) = kept(out)?;
+    let (stderr, err_truncated) = kept(err)?;
     Ok(RunReport {
         exit,
         timed_out,
-        stdout: String::from_utf8_lossy(&bytes).into_owned(),
-        truncated,
+        stdout,
+        stderr,
+        truncated: out_truncated || err_truncated,
         micros: started.elapsed().as_micros(),
     })
 }

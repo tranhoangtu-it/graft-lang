@@ -20,8 +20,11 @@ use std::rc::Rc;
 
 use graft::ast::{Kind, Node};
 
+use super::Ran;
+
 enum Stop {
-    Trap,
+    /// A runtime error, with the message the program reports.
+    Trap(String),
     Limit,
 }
 
@@ -115,20 +118,37 @@ struct Machine<'a> {
     steps: u64,
     /// Vecs created and not yet dropped.
     live: i64,
+    /// Names of the functions being run, the current one last.
+    running: Vec<&'a str>,
 }
 
 /// Returns (stdout, exit code), or `None` when the program runs past the step limit.
 pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
+    interpret_full(items).map(|ran| (ran.out, ran.code))
+}
+
+/// Like `interpret`, with what the program reports as errors. The lines are the
+/// ones the parser noted, in a file called `test.gft`.
+pub fn interpret_full(items: &[Node]) -> Option<Ran> {
     let fns = items.iter().map(|f| (f.val.as_str(), f)).collect();
     let mut m = Machine {
         fns,
         out: Vec::new(),
         steps: 0,
         live: 0,
+        running: Vec::new(),
     };
-    match m.call("main", &[], 0) {
-        Ok(_) => Some((lossy(&m.out), 0)),
-        Err(Stop::Trap) => Some((lossy(&m.out), 101)),
+    match m.call("main", &[], 0, None) {
+        Ok(_) => Some(Ran {
+            out: lossy(&m.out),
+            err: String::new(),
+            code: 0,
+        }),
+        Err(Stop::Trap(err)) => Some(Ran {
+            out: lossy(&m.out),
+            err,
+            code: 101,
+        }),
         Err(Stop::Limit) => None,
     }
 }
@@ -146,16 +166,25 @@ fn bytes_of(v: &Val) -> Vec<u8> {
     }
 }
 
-/// An index that is negative or past the end traps, like the compiled
-/// unsigned comparison against the length.
-fn in_range(index: i64, len: usize) -> R<usize> {
-    usize::try_from(index)
-        .ok()
-        .filter(|&i| i < len)
-        .ok_or(Stop::Trap)
-}
-
 impl<'a> Machine<'a> {
+    /// A runtime error at the line of `n`.
+    fn trap<T>(&self, reason: String, n: &Node) -> R<T> {
+        let function = self.running.last().expect("a running function");
+        Err(Stop::Trap(format!(
+            "error: {reason}\n  at test.gft:{} in {function}\n",
+            n.line.get()
+        )))
+    }
+
+    /// An index that is negative or past the end traps, like the compiled
+    /// unsigned comparison against the length.
+    fn in_range(&self, index: i64, len: usize, n: &Node) -> R<usize> {
+        match usize::try_from(index).ok().filter(|&i| i < len) {
+            Some(i) => Ok(i),
+            None => self.trap(format!("index {index} is out of range for length {len}"), n),
+        }
+    }
+
     fn tick(&mut self) -> R<()> {
         self.steps += 1;
         if self.steps > STEP_LIMIT {
@@ -165,7 +194,8 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn call(&mut self, name: &str, args: &[Val], depth: usize) -> R<Val> {
+    /// `at` is the call itself; the start of the program has none.
+    fn call(&mut self, name: &str, args: &[Val], depth: usize, at: Option<&Node>) -> R<Val> {
         self.tick()?;
         match name {
             "print" => {
@@ -221,7 +251,8 @@ impl<'a> Machine<'a> {
             "heap_live" => return Ok(Val::Int(self.live)),
             "byte_at" => {
                 let bytes = bytes_of(&args[0]);
-                let i = in_range(args[1].int(), bytes.len())?;
+                let at = at.expect("a call");
+                let i = self.in_range(args[1].int(), bytes.len(), at)?;
                 return Ok(Val::Int(i64::from(bytes[i])));
             }
             _ => {}
@@ -239,7 +270,9 @@ impl<'a> Machine<'a> {
         let mut frame = Frame {
             scopes: vec![params],
         };
+        self.running.push(&f.val);
         let flow = self.block(&f.kids[3], &mut frame, depth)?;
+        self.running.pop();
         self.leave_scope(&mut frame);
         match flow {
             Flow::Return(v) => Ok(v),
@@ -290,7 +323,7 @@ impl<'a> Machine<'a> {
                     panic!("interpreter: `{}` is not an array", s.val)
                 };
                 let mut cells = cells.borrow_mut();
-                let at = in_range(index, cells.len())?;
+                let at = self.in_range(index, cells.len(), s)?;
                 cells[at] = value;
             }
             Kind::If => {
@@ -359,7 +392,7 @@ impl<'a> Machine<'a> {
                     panic!("interpreter: `{}` is not an array", n.val)
                 };
                 let cells = cells.borrow();
-                let at = in_range(index, cells.len())?;
+                let at = self.in_range(index, cells.len(), n)?;
                 Ok(Val::Int(cells[at]))
             }
             Kind::ArrayLit => {
@@ -391,7 +424,7 @@ impl<'a> Machine<'a> {
                         args.push(self.eval(a, frame, depth)?);
                     }
                 }
-                self.call(&n.val, &args, depth + 1)
+                self.call(&n.val, &args, depth + 1, Some(n))
             }
             Kind::Binary => self.binary(n, frame, depth).map(Val::Int),
             other => panic!("interpreter: unexpected expression {}", other.name()),
@@ -420,9 +453,8 @@ impl<'a> Machine<'a> {
             "+" => l.wrapping_add(r),
             "-" => l.wrapping_sub(r),
             "*" => l.wrapping_mul(r),
-            "/" if r == 0 => return Err(Stop::Trap),
+            "/" | "%" if r == 0 => return self.trap("division by zero".to_string(), n),
             "/" => l.wrapping_div(r),
-            "%" if r == 0 => return Err(Stop::Trap),
             "%" => l.wrapping_rem(r),
             "==" => i64::from(l == r),
             "!=" => i64::from(l != r),

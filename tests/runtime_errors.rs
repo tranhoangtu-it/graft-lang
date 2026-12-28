@@ -1,0 +1,174 @@
+//! A program that fails says why and where: the reason, and the file, line and
+//! function on the error stream, after everything it had printed.
+
+mod common;
+
+use common::{run_full, run_tier, Ran};
+use graft::parser::parse_file;
+use graft::project::{file_names, SourceFile};
+
+fn fails(src: &str) -> (String, String) {
+    let Ran { out, err, code } = run_full(src);
+    assert_eq!(code, 101, "{src}\n{err}");
+    (out, err)
+}
+
+#[test]
+fn an_index_error_names_the_index_the_length_and_the_place() {
+    let src = "fn third(a: &[i64], i: i64) -> i64 {\n\
+        \x20   return a[i];\n\
+        }\n\
+        \n\
+        fn main() uses io {\n\
+        \x20   let a = [1, 2];\n\
+        \x20   print(third(&a, 1));\n\
+        \x20   print(third(&a, 2));\n\
+        }\n";
+    assert_eq!(
+        fails(src),
+        (
+            "2\n".to_string(),
+            "error: index 2 is out of range for length 2\n  at test.gft:2 in third\n".to_string()
+        )
+    );
+}
+
+#[test]
+fn a_negative_index_and_every_kind_of_sequence_are_reported() {
+    for (code, reason) in [
+        (
+            "let v = vec_push(vec_new(), 5); print(v[-3]);",
+            "index -3 is out of range for length 1",
+        ),
+        (
+            "let v = vec_new(); print(v[0]);",
+            "index 0 is out of range for length 0",
+        ),
+        (
+            "let mut a = [0; 9]; let i = 9; a[i] = 1; print(a[0]);",
+            "index 9 is out of range for length 9",
+        ),
+        (
+            "print(byte_at(\"abc\", 3));",
+            "index 3 is out of range for length 3",
+        ),
+        (
+            "let i = 0 - 9223372036854775807 - 1; let a = [1]; print(a[i]);",
+            "index -9223372036854775808 is out of range for length 1",
+        ),
+    ] {
+        let (_, err) = fails(&format!("fn main() uses io {{\n    {code}\n}}\n"));
+        assert_eq!(
+            err,
+            format!("error: {reason}\n  at test.gft:2 in main\n"),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn a_division_by_zero_is_reported_where_it_happens() {
+    let src = "fn main() uses io {\n\
+        \x20   let z = 0;\n\
+        \x20   print(10 / 2);\n\
+        \x20   print(1 +\n\
+        \x20       2 % z);\n\
+        }\n";
+    let (out, err) = fails(src);
+    assert_eq!(out, "5\n");
+    assert_eq!(err, "error: division by zero\n  at test.gft:5 in main\n");
+}
+
+#[test]
+fn each_failing_place_of_a_function_reports_its_own_line() {
+    let program = |which: i64| {
+        format!(
+            "fn main() uses io {{\n\
+            \x20   let a = [1, 2, 3];\n\
+            \x20   let k = {which};\n\
+            \x20   if k == 0 {{ print(a[k + 3]); }}\n\
+            \x20   if k == 1 {{ print(7 / (k - 1)); }}\n\
+            \x20   if k == 2 {{ print(a[k * 5]); }}\n\
+            \x20   if k == 3 {{ print(7 % (k - 3)); }}\n\
+            }}\n"
+        )
+    };
+    let reasons = [
+        "index 3 is out of range for length 3",
+        "division by zero",
+        "index 10 is out of range for length 3",
+        "division by zero",
+    ];
+    for (which, reason) in reasons.iter().enumerate() {
+        for release in [false, true] {
+            let ran = run_tier(&program(which as i64), release);
+            assert_eq!(
+                ran.err,
+                format!("error: {reason}\n  at test.gft:{} in main\n", which + 4)
+            );
+        }
+    }
+}
+
+#[test]
+fn everything_printed_before_the_error_arrives_first() {
+    // More than the output buffer holds, so part of it was written before.
+    let src = "fn main() uses io {\n\
+        \x20   let mut i = 0;\n\
+        \x20   while true {\n\
+        \x20       print(i);\n\
+        \x20       print(100000 / (20000 - i));\n\
+        \x20       i = i + 1;\n\
+        \x20   }\n\
+        }\n";
+    let (out, err) = fails(src);
+    let last = out.lines().last().expect("output");
+    assert_eq!(last, "20000");
+    assert_eq!(out.lines().count(), 40_001);
+    assert_eq!(err, "error: division by zero\n  at test.gft:5 in main\n");
+}
+
+#[test]
+fn a_text_longer_than_the_output_buffer_keeps_its_place() {
+    let long = "0123456789".repeat(6000);
+    let src = format!(
+        "fn main() uses io {{\n    print(1);\n    print_text(\"{long}\");\n    \
+         print_text(\"{long}\");\n    print(2);\n}}\n"
+    );
+    let ran = run_full(&src);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    assert!(ran.out == format!("1\n{long}{long}2\n"));
+}
+
+#[test]
+fn file_names_leave_out_what_all_files_share() {
+    let names = |paths: &[&str]| {
+        let files: Vec<SourceFile> = paths
+            .iter()
+            .map(|p| SourceFile {
+                path: (*p).to_string(),
+                text: String::new(),
+            })
+            .collect();
+        file_names(&files)
+    };
+    assert_eq!(names(&["C:\\work\\app\\main.gft"]), ["main.gft"]);
+    assert_eq!(
+        names(&["/a/app/main.gft", "/a/app/json/parse.gft"]),
+        ["main.gft", "json/parse.gft"]
+    );
+    assert_eq!(
+        names(&["one/a.gft", "two/a.gft"]),
+        ["one/a.gft", "two/a.gft"]
+    );
+    assert_eq!(names(&["main.gft"]), ["main.gft"]);
+    assert!(names(&[]).is_empty());
+}
+
+#[test]
+fn the_parser_notes_the_line_of_every_statement() {
+    let parsed = parse_file("// a note\nfn f() {\n    g();\n\n    h();\n}\n", 0).expect("parses");
+    let body = &parsed.items[0].kids[3];
+    let lines: Vec<u32> = body.kids.iter().map(|s| s.line.get()).collect();
+    assert_eq!(lines, [3, 5]);
+}

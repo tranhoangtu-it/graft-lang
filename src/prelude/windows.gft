@@ -1,0 +1,57 @@
+// The system under the runtime on Windows. `__system(k, ..)` calls function k of
+// the import table in `pe.rs`:
+//   0 ExitProcess      1 GetStdHandle     2 WriteFile         3 ReadFile
+//   4 VirtualAlloc     5 VirtualFree      6 GetConsoleMode    7 CreateFileW
+//   8 CloseHandle      9 GetLastError    10 GetCommandLineW  11 WriteConsoleW
+//  12 GetTickCount64
+// Many of them answer with a 32-bit BOOL and leave the upper half undefined.
+
+fn __is_true(answer: i64) -> bool {
+    return answer % 4294967296 != 0;
+}
+
+fn __exit(code: i64) {
+    __system(0, code, 0, 0, 0, 0, 0, 0);
+}
+
+// Stream 0 is the input, 1 the output, 2 the errors.
+fn __stream(stream: i64) -> i64 {
+    return __system(1, -10 - stream, 0, 0, 0, 0, 0, 0);
+}
+
+fn __is_console(stream: i64) -> bool {
+    return __is_true(__system(6, __stream(stream), __heap() + 248, 0, 0, 0, 0, 0));
+}
+
+// Gives up quietly when nobody reads the stream any more.
+fn __write(stream: i64, address: i64, bytes: i64) {
+    let handle = __stream(stream);
+    let written = __heap() + 248;
+    let mut at = address;
+    let mut left = bytes;
+    while left > 0 {
+        __poke(written, 0);
+        __system(2, handle, at, left, written, 0, 0, 0);
+        let n = __peek(written);
+        if n <= 0 {
+            return;
+        }
+        at = at + n;
+        left = left - n;
+    }
+}
+
+// Zeroed pages, readable and writable.
+fn __map(bytes: i64) -> i64 {
+    let p = __system(4, 0, bytes, 12288, 4, 0, 0, 0);
+    if p == 0 {
+        __fatal("error: out of memory\n");
+    }
+    return p;
+}
+
+fn __unmap(address: i64, bytes: i64) {
+    if !__is_true(__system(5, address, 0, 32768, 0, 0, 0, 0)) {
+        __fatal("error: the system refused to take memory back\n");
+    }
+}

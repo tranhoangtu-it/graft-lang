@@ -10,12 +10,12 @@ use common::random_program::{program, Rng};
 use graft::check::{check_main, check_project, signatures};
 use graft::diag::Diagnostic;
 use graft::json::{self, Json};
-use graft::link::{link, Os};
+use graft::link::{link, Os, Program};
 use graft::lower::compile_item;
 use graft::parser::parse_file;
 use graft::patch::PatchOp;
 use graft::printer;
-use graft::project::{Project, SourceFile};
+use graft::project::{file_names, Project, SourceFile};
 use graft::serve::{serve, Session, TreeNode};
 
 fn reload(files: &[(String, String)]) -> Project {
@@ -454,7 +454,8 @@ fn incremental_results_equal_checking_the_saved_files_from_scratch() {
                     .iter()
                     .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
                     .collect();
-                let expected = link(Os::host(), &codes).expect("link");
+                let names = file_names(&project.files);
+                let expected = link(Os::host(), &Program::new(names, &codes)).expect("link");
                 s.build(&out)
                     .map_err(|_| "build refused")
                     .expect("a clean project builds");
@@ -811,7 +812,8 @@ fn exe_from_scratch(session: &Session) -> Vec<u8> {
         .iter()
         .filter_map(|f| compile_item(f, &sigs).expect("codegen"))
         .collect();
-    link(Os::host(), &codes).expect("link")
+    let names = file_names(&project.files);
+    link(Os::host(), &Program::new(names, &codes)).expect("link")
 }
 
 #[cfg(windows)]

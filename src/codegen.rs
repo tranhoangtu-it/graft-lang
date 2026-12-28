@@ -18,13 +18,14 @@
 
 use std::collections::HashMap;
 
-use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Rt, Shift, Sse};
+use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Shift, Sse};
 use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt, Un};
 
 mod memory;
 mod plan;
 mod tail;
 
+pub(crate) use memory::push_text;
 use plan::{plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
@@ -33,8 +34,15 @@ pub struct FnCode {
     pub relocs: Vec<Reloc>,
     /// Read-only data this function refers to (text objects), 8-byte aligned pieces.
     pub data: Vec<u8>,
-    /// Calls routines of the prelude (the heap), which the linker must add.
-    pub uses_prelude: bool,
+    /// The functions of the runtime it uses, which the linker must add.
+    pub needs: Vec<String>,
+    /// Where its record for runtime errors is in `data`, if it can have one:
+    /// the line it starts on and the distance to the name of its file, both
+    /// written by the linker, and its own name as a text.
+    pub site: Option<usize>,
+    /// Where it was when it was compiled.
+    pub file: u32,
+    pub line: u32,
 }
 
 const PAGE: usize = 4096;
@@ -95,14 +103,15 @@ fn magic(d: i64) -> (i64, u32) {
 // ---- code generation ------------------------------------------------------
 
 /// Why a program stops, with the operands that say more about it.
-#[expect(dead_code)]
 enum Fault {
     Index { object: Mem, index: Opd },
     DivideByZero,
 }
 
+const INDEX_ERROR: &str = "__index_error";
+const DIVIDE_ERROR: &str = "__divide_error";
+
 /// Code for a runtime error, emitted after the function.
-#[expect(dead_code)]
 struct ColdPath {
     at: Label,
     line: u32,
@@ -125,7 +134,8 @@ struct Gen<'a> {
     data: Vec<u8>,
     /// Offset in `data` of each text object already emitted.
     texts: HashMap<String, usize>,
-    uses_prelude: bool,
+    needs: Vec<String>,
+    site: Option<usize>,
 }
 
 type Res = Result<(), String>;
@@ -212,7 +222,8 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         cold: Vec::new(),
         data: Vec::new(),
         texts: HashMap::new(),
-        uses_prelude: false,
+        needs: Vec::new(),
+        site: None,
     };
     g.function_body(&f.body)?;
     g.a.bind(epilogue);
@@ -227,7 +238,10 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         code,
         relocs,
         data: g.data,
-        uses_prelude: g.uses_prelude,
+        needs: g.needs,
+        site: g.site,
+        file: 0,
+        line: 0,
     })
 }
 
@@ -275,16 +289,62 @@ fn shift_of(op: Bin) -> Option<Shift> {
 }
 
 impl Gen<'_> {
-    /// Runtime errors all end the program the same way.
+    /// The code behind the function that reports runtime errors. Each place that
+    /// can fail puts what it knows where the first arguments of the reporting
+    /// function go; the rest is shared by all places with the same kind of error.
     fn cold_paths(&mut self) {
         let paths = std::mem::take(&mut self.cold);
-        if paths.is_empty() {
+        let (index, divide): (Vec<ColdPath>, Vec<ColdPath>) = paths
+            .into_iter()
+            .partition(|p| matches!(p.fault, Fault::Index { .. }));
+        self.report(&index, INDEX_ERROR, Reg::R9);
+        self.report(&divide, DIVIDE_ERROR, Reg::Rsi);
+    }
+
+    /// `site` is the register for the record of the function, the last argument.
+    fn report(&mut self, paths: &[ColdPath], reporter: &str, site: Reg) {
+        let Some(last) = paths.len().checked_sub(1) else {
             return;
-        }
-        for p in &paths {
+        };
+        let shared = self.a.new_label();
+        for (i, p) in paths.iter().enumerate() {
             self.a.bind(p.at);
+            match p.fault {
+                Fault::Index { object, index } => {
+                    // Neither operand is ever in an argument register.
+                    self.a.mov_opd(Reg::Rdi, index);
+                    self.a.load_mem(Reg::Rsi, object);
+                    self.a.mov_imm(Reg::R8, i64::from(p.line));
+                }
+                Fault::DivideByZero => self.a.mov_imm(Reg::Rdi, i64::from(p.line)),
+            }
+            if i < last {
+                self.a.jmp(shared);
+            }
         }
-        self.a.call_rt(Rt::Trap);
+        self.a.bind(shared);
+        let record = self.site();
+        self.a.lea_data(site, record);
+        self.need(reporter);
+        self.a.call_func(reporter);
+    }
+
+    /// Offset in this function's data of the record that says which function
+    /// this is, added on first use.
+    fn site(&mut self) -> usize {
+        *self.site.get_or_insert_with(|| {
+            let at = self.data.len();
+            self.data.extend_from_slice(&[0; 16]);
+            push_text(&mut self.data, &self.func.title);
+            at
+        })
+    }
+
+    /// Notes that the linker has to add a function of the runtime.
+    fn need(&mut self, symbol: &str) {
+        if symbol.starts_with("__") && !self.needs.iter().any(|n| n == symbol) {
+            self.needs.push(symbol.to_string());
+        }
     }
 
     /// The value as an instruction operand, if it needs no code to produce. It
@@ -562,9 +622,12 @@ impl Gen<'_> {
                 let at = self.text_object(text);
                 self.a.lea_data(Reg::Rax, at);
             }
-            Expr::Site => return Err("internal error: no record of this function".to_string()),
+            Expr::Site => {
+                let at = self.site();
+                self.a.lea_data(Reg::Rax, at);
+            }
             Expr::FnAddr(symbol) => {
-                self.uses_prelude |= symbol.starts_with("__");
+                self.need(symbol);
                 self.a.lea_func(Reg::Rax, symbol);
             }
             Expr::Addr(..) | Expr::Elem { .. } => {
@@ -741,7 +804,7 @@ impl Gen<'_> {
     fn call_target(&mut self, callee: &Callee) -> Res {
         match callee {
             Callee::Fn(symbol) => {
-                self.uses_prelude |= symbol.starts_with("__");
+                self.need(symbol);
                 self.a.call_func(symbol);
             }
             Callee::Rt(rt) => self.a.call_rt(*rt),

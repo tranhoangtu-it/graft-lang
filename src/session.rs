@@ -494,6 +494,23 @@ impl Session {
         }
     }
 
+    /// Every compiled function with the line it starts on in the canonical text.
+    fn placed(&self) -> Vec<link::Placed<'_>> {
+        let mut offsets = vec![0u32; self.project.files.len()];
+        let mut out = Vec::with_capacity(self.slots.len());
+        for (f, slot) in self.project.items.iter().zip(&self.slots) {
+            if let Some(code) = &slot.code {
+                out.push(link::Placed {
+                    code,
+                    file: slot.file,
+                    line: offsets[slot.file] + f.comments.len() as u32 + 1,
+                });
+            }
+            offsets[slot.file] += slot.lines.unwrap_or(0) + 1;
+        }
+        out
+    }
+
     /// Every current error, in the order `graft check` reports them.
     pub fn diagnostics(&mut self) -> Vec<Diagnostic> {
         let Some(&last) = self.bad.last() else {
@@ -768,23 +785,28 @@ impl Session {
         if let Some(d) = check::check_main(&self.project) {
             return Err(BuildError::Diagnostics(vec![d]));
         }
+        // The lines runtime errors report are those of the canonical text.
+        self.fill_lines();
         let missing: Vec<usize> = (0..self.slots.len())
             .filter(|&i| self.project.items[i].kind == Kind::Fn && self.slots[i].code.is_none())
             .collect();
         let items = &self.project.items;
         let sigs = &self.sigs;
-        let generated = map_work(&missing, |&i| {
-            printer::number_lines(&items[i]);
-            lower::compile_item(&items[i], sigs)
-        });
+        let generated = map_work(&missing, |&i| lower::compile_item(&items[i], sigs));
         for (&i, code) in missing.iter().zip(generated) {
             let code = code.map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
             self.slots[i].code = code;
         }
-        let codes: Vec<&FnCode> = self.slots.iter().filter_map(|s| s.code.as_ref()).collect();
+        let mut image = std::mem::take(&mut self.image);
+        let program = link::Program {
+            files: project::file_names(&self.project.files),
+            functions: self.placed(),
+            entry: "main",
+        };
         let os = link::Os::host();
-        link::link_into(os, &codes, &mut self.image)
+        link::link_into(os, &program, &mut image)
             .map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
+        self.image = image;
         link::write_executable(out, &self.image, os)
             .map_err(|e| BuildError::Failed(format!("cannot write `{}`: {e}", out.display())))?;
         Ok(BuildReport {

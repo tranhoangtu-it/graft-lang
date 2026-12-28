@@ -7,7 +7,7 @@ mod common;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use common::{compile_for, compile_release_for, interp, linux, project_from, random_program};
+use common::{compile_for, compile_release_for, interp, linux, project_from, random_program, Ran};
 use graft::link::Os;
 
 fn elf(src: &str) -> Vec<u8> {
@@ -77,8 +77,8 @@ fn the_elf_header_names_a_static_x86_64_executable() {
     );
     let entry_offset = entry - first.vaddr + first.offset;
     assert_eq!(
-        &image[entry_offset..entry_offset + 4],
-        &[0x48, 0x83, 0xEC, 0x10],
+        &image[entry_offset..entry_offset + 3],
+        &[0x48, 0x89, 0xE1],
         "execution starts at the runtime entry stub"
     );
 }
@@ -95,15 +95,18 @@ fn the_segments_are_loadable_and_do_not_overlap() {
             s.vaddr % s.align,
             "file offset and address agree modulo the page, or the kernel cannot map it"
         );
-        assert_eq!(s.file_size, s.mem_size, "no zero-filled tail");
-        assert!(s.offset + s.file_size <= image.len(), "inside the file");
+        assert!(s.file_size <= s.mem_size, "a segment may end in zeros");
+        assert!(
+            s.file_size == 0 || s.offset + s.file_size <= image.len(),
+            "inside the file"
+        );
     }
     let (code, data, heap) = (loads[0], loads[1], loads[2]);
     assert_eq!(code.flags, 5, "code is read + execute, never writable");
     assert_eq!(data.flags, 4, "data is read-only");
     assert_eq!(
         heap.flags, 6,
-        "the heap's words are read + write, never executable"
+        "the runtime's words are read + write, never executable"
     );
     for (before, after) in [(code, data), (data, heap)] {
         assert!(
@@ -111,14 +114,15 @@ fn the_segments_are_loadable_and_do_not_overlap() {
             "no page is shared between segments with different permissions"
         );
     }
-    assert!(
-        heap.file_size >= 4096 && image[heap.offset..].iter().all(|&b| b == 0),
-        "the heap's words start out zero"
+    assert_eq!(
+        (heap.file_size, heap.mem_size),
+        (0, 4096),
+        "the runtime's words start out zero, so the file does not hold them"
     );
     assert_eq!(
         image.len(),
-        heap.offset + heap.file_size,
-        "nothing trails the heap's words"
+        data.offset + data.file_size,
+        "nothing trails the read-only data"
     );
     let literal = b"hello, loader\n";
     assert!(
@@ -245,7 +249,7 @@ fn a_stack_between_the_linux_default_and_the_windows_reserve_is_available() {
 struct Prepared {
     seed: u64,
     src: String,
-    want: (String, i32),
+    want: Ran,
     image: Vec<u8>,
     /// The same program built with the release tier's rewrites.
     release_image: Vec<u8>,
@@ -256,7 +260,7 @@ fn prepare(seed: u64) -> Option<Prepared> {
     let proj = project_from(&src).unwrap_or_else(|d| panic!("seed {seed}: {}", d.to_human()));
     let diags = graft::check::check_project(&proj);
     assert!(diags.is_empty(), "seed {seed}: {}", diags[0].to_human());
-    let want = interp::interpret(&proj.items)?;
+    let want = interp::interpret_full(&proj.items)?;
     let image = compile_for(Os::Linux, &src).unwrap_or_else(|_| panic!("seed {seed} compiles"));
     let release_image = compile_release_for(Os::Linux, &src)
         .unwrap_or_else(|_| panic!("seed {seed} compiles in release"));
@@ -314,15 +318,19 @@ fn random_programs_match_the_interpreter_on_linux() {
     for chunk in prepared.chunks(150) {
         let images: Vec<Vec<u8>> = chunk.iter().map(|p| p.image.clone()).collect();
         let release_images: Vec<Vec<u8>> = chunk.iter().map(|p| p.release_image.clone()).collect();
-        let results = linux::run_all(&images);
-        let release_results = linux::run_all(&release_images);
+        let results = linux::run_all_full(&images, None);
+        let release_results = linux::run_all_full(&release_images, None);
         for ((p, got), release) in chunk.iter().zip(results).zip(release_results) {
-            trapped += u64::from(p.want.1 == 101);
-            for (tier, got) in [("debug", got), ("release", release)] {
-                if got != p.want {
+            trapped += u64::from(p.want.code == 101);
+            let release_agrees = release.same_but_place(&p.want);
+            for (tier, agrees, got) in [
+                ("debug", got == p.want, got),
+                ("release", release_agrees, release),
+            ] {
+                if !agrees {
                     mismatches.push(format!(
-                        "seed {}: the {tier} build on Linux printed {:?} (exit {}) but the interpreter says {:?} (exit {})\n{}",
-                        p.seed, got.0, got.1, p.want.0, p.want.1, p.src
+                        "seed {}: the {tier} build on Linux gave {got:?} but the interpreter says {:?}\n{}",
+                        p.seed, p.want, p.src
                     ));
                 }
             }

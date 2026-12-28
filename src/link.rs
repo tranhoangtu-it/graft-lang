@@ -2,7 +2,6 @@
 //! functions' read-only data after it, resolves calls and data references, and
 //! asks the target (`pe.rs` or `elf.rs`) for the file headers around them.
 
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -10,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 use crate::asm::{Asm, Reloc, Rt, Target};
-use crate::codegen::FnCode;
+use crate::codegen::{push_text, FnCode};
 use crate::{elf, pe, prelude};
 
 /// The operating system an executable is built for. Both targets are x86-64.
@@ -69,13 +68,53 @@ pub(crate) fn put64(v: &mut Vec<u8>, x: u64) {
 /// placed at the start of `.text`, where the headers point.
 pub(crate) struct Runtime {
     pub entry: Asm,
-    pub print: Asm,
-    pub print_text: Asm,
-    pub trap: Asm,
-    pub map: Asm,
-    pub unmap: Asm,
+    pub system: Asm,
     pub heap: Asm,
 }
+
+/// A function and the place it is defined, which runtime errors mention.
+#[derive(Clone, Copy)]
+pub struct Placed<'a> {
+    pub code: &'a FnCode,
+    /// Index into [`Program::files`].
+    pub file: usize,
+    /// The line the function starts on, from 1.
+    pub line: u32,
+}
+
+/// What goes into an executable, apart from the runtime.
+pub struct Program<'a> {
+    /// The names of the source files, as runtime errors show them.
+    pub files: Vec<String>,
+    pub functions: Vec<Placed<'a>>,
+    /// The function the program starts with.
+    pub entry: &'a str,
+}
+
+impl<'a> Program<'a> {
+    /// The functions at the places they were compiled from, starting at `main`.
+    pub fn new(files: Vec<String>, codes: &'a [FnCode]) -> Program<'a> {
+        let functions = codes
+            .iter()
+            .map(|code| Placed {
+                code,
+                file: code.file as usize,
+                line: code.line,
+            })
+            .collect();
+        Program {
+            files,
+            functions,
+            entry: "main",
+        }
+    }
+}
+
+/// Functions of the runtime every program calls.
+const ALWAYS_NEEDED: &str = "__end";
+/// What the record of a runtime function gives as its file. None of them fails
+/// where it stands, so nobody should ever read it.
+const RUNTIME_FILE: &str = "<runtime>";
 
 /// Bytes of writable, zero-filled data every image carries: the words the heap
 /// keeps its state in.
@@ -175,58 +214,87 @@ pub fn write_executable(path: &Path, image: &[u8], os: Os) -> io::Result<()> {
 }
 
 /// Links runtime and user functions into a complete executable for `os`.
-pub fn link<F: Borrow<FnCode>>(os: Os, fns: &[F]) -> Result<Vec<u8>, String> {
+pub fn link(os: Os, program: &Program) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    link_into(os, fns, &mut out)?;
+    link_into(os, program, &mut out)?;
     Ok(out)
+}
+
+type Offsets<'a> = HashMap<&'a str, usize, BuildHasherDefault<NameHasher>>;
+
+/// The texts with the names of the files that runtime errors can mention, placed
+/// after all other read-only data.
+struct FileNames {
+    start: usize,
+    bytes: Vec<u8>,
+    /// Offset of the text of each file in `bytes`, once it has one.
+    offsets: Vec<Option<usize>>,
+}
+
+impl FileNames {
+    fn offset(&mut self, files: &[String], file: usize) -> usize {
+        // The last slot stands for everything that has no file of its own.
+        let slot = file.min(files.len());
+        if let Some(at) = self.offsets[slot] {
+            return self.start + at;
+        }
+        let at = self.bytes.len();
+        push_text(
+            &mut self.bytes,
+            files.get(slot).map_or(RUNTIME_FILE, String::as_str),
+        );
+        self.offsets[slot] = Some(at);
+        self.start + at
+    }
 }
 
 /// Like [`link`], but writes the image into `out` (cleared first), so a caller
 /// that links again and again keeps the buffer and its pages instead of
 /// asking the system for fresh ones each time.
-pub fn link_into<F: Borrow<FnCode>>(os: Os, fns: &[F], out: &mut Vec<u8>) -> Result<(), String> {
+pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), String> {
     let rt = match os {
-        Os::Windows => pe::runtime(),
-        Os::Linux => elf::runtime(),
+        Os::Windows => pe::runtime(program.entry),
+        Os::Linux => elf::runtime(program.entry),
     };
     let (entry_code, entry_relocs) = rt.entry.finish()?;
-    let (print_code, print_relocs) = rt.print.finish()?;
-    let (print_text_code, print_text_relocs) = rt.print_text.finish()?;
-    let (trap_code, trap_relocs) = rt.trap.finish()?;
-    let (map_code, map_relocs) = rt.map.finish()?;
-    let (unmap_code, unmap_relocs) = rt.unmap.finish()?;
+    let (system_code, system_relocs) = rt.system.finish()?;
     let (heap_code, heap_relocs) = rt.heap.finish()?;
-    // Code that talks to the heap lives in the prelude, linked only when used.
-    let prelude: &[FnCode] = if fns.iter().any(|f| f.borrow().uses_prelude) {
-        prelude::functions()?
-    } else {
-        &[]
+    let needs = program.functions.iter().flat_map(|f| &f.code.needs);
+    let runtime = prelude::closure(os, needs.map(String::as_str).chain([ALWAYS_NEEDED]))?;
+    let functions = || {
+        let of_runtime = runtime.iter().map(|code| Placed {
+            code: code.as_ref(),
+            file: usize::MAX,
+            line: 0,
+        });
+        program.functions.iter().copied().chain(of_runtime)
     };
+    let count = program.functions.len() + runtime.len();
 
     let mut layout = Layout {
-        units: Vec::with_capacity(fns.len() + prelude.len() + 7),
+        units: Vec::with_capacity(count + 3),
         ..Layout::default()
     };
     layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
-    let print_off = layout.add(&print_code, &print_relocs, 0);
-    let print_text_off = layout.add(&print_text_code, &print_text_relocs, 0);
-    let trap_off = layout.add(&trap_code, &trap_relocs, 0);
-    let map_off = layout.add(&map_code, &map_relocs, 0);
-    let unmap_off = layout.add(&unmap_code, &unmap_relocs, 0);
+    let system_off = layout.add(&system_code, &system_relocs, 0);
     let heap_off = layout.add(&heap_code, &heap_relocs, 0);
-    let mut func_off: HashMap<&str, usize, BuildHasherDefault<NameHasher>> =
-        HashMap::with_capacity_and_hasher(fns.len() + prelude.len(), BuildHasherDefault::default());
-    for f in fns.iter().map(Borrow::borrow).chain(prelude) {
-        let off = layout.add(&f.code, &f.relocs, f.data.len());
-        func_off.insert(f.name.as_str(), off);
+    let mut func_off: Offsets =
+        HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
+    for f in functions() {
+        let off = layout.add(&f.code.code, &f.code.relocs, f.code.data.len());
+        func_off.insert(f.code.name.as_str(), off);
     }
+    let mut names = FileNames {
+        start: layout.rdata_len,
+        bytes: Vec::new(),
+        offsets: vec![None; program.files.len() + 1],
+    };
+    let sites: Vec<Option<usize>> = functions()
+        .map(|f| f.code.site.map(|_| names.offset(&program.files, f.file)))
+        .collect();
 
     let text_len = layout.text_len;
-    let rdata_len = if layout.rdata_len == 0 {
-        8
-    } else {
-        layout.rdata_len
-    }; // a section cannot be empty
+    let rdata_len = (layout.rdata_len + names.bytes.len()).max(8); // a section cannot be empty
     let plan = match os {
         Os::Windows => pe::plan(text_len, rdata_len),
         Os::Linux => elf::plan(text_len, rdata_len),
@@ -245,41 +313,51 @@ pub fn link_into<F: Borrow<FnCode>>(os: Os, fns: &[F], out: &mut Vec<u8>) -> Res
         for r in u.relocs {
             let at = u.offset + r.at; // in `.text`
             let next = at + 4; // the displacement is relative to the next instruction
+            let from_text = |va: usize| va as i64 - (plan.text_va + next) as i64;
             let disp = match &r.target {
-                Target::Imp(i) => {
-                    let table = plan
-                        .import_table_va
-                        .ok_or_else(|| format!("{os:?} executables have no imports"))?;
-                    (table + 8 * pe::import_index(*i)) as i64 - (plan.text_va + next) as i64
-                }
-                Target::Data(offset) => {
-                    (plan.rdata_va + u.data_base + offset) as i64 - (plan.text_va + next) as i64
-                }
+                Target::Imports => from_text(
+                    plan.import_table_va
+                        .ok_or_else(|| format!("{os:?} executables have no imports"))?,
+                ),
+                Target::Data(offset) => from_text(plan.rdata_va + u.data_base + offset),
                 Target::Func(n) => {
                     let dest = *func_off
                         .get(n.as_str())
                         .ok_or_else(|| format!("undefined function `{n}`"))?;
                     dest as i64 - next as i64
                 }
-                Target::Rt(Rt::Print) => print_off as i64 - next as i64,
-                Target::Rt(Rt::PrintText) => print_text_off as i64 - next as i64,
-                Target::Rt(Rt::Trap) => trap_off as i64 - next as i64,
-                Target::Rt(Rt::Map) => map_off as i64 - next as i64,
-                Target::Rt(Rt::Unmap) => unmap_off as i64 - next as i64,
+                Target::Rt(Rt::System) => system_off as i64 - next as i64,
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
-                Target::Bss(offset) => (plan.bss_va + offset) as i64 - (plan.text_va + next) as i64,
+                Target::Bss(offset) => from_text(plan.bss_va + offset),
             };
             let at = plan.text_fo + at;
             out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
         }
     }
     out.resize(plan.rdata_fo, 0);
-    for f in fns.iter().map(Borrow::borrow).chain(prelude) {
-        out.extend_from_slice(&f.data);
+    for (f, name) in functions().zip(sites) {
+        let base = out.len() - plan.rdata_fo;
+        out.extend_from_slice(&f.code.data);
+        if let (Some(site), Some(name)) = (f.code.site, name) {
+            write_record(
+                out,
+                plan.rdata_fo + base + site,
+                f.line,
+                name - (base + site),
+            );
+        }
     }
+    out.extend_from_slice(&names.bytes);
     out.resize(plan.rdata_fo + rdata_len, 0); // the empty-section filler, when there was no data
     out.resize(plan.tail_fo, 0);
     out.extend_from_slice(&plan.tail);
     out.resize(plan.file_len, 0);
     Ok(())
+}
+
+/// Fills in the part of a function's record that depends on where the function
+/// is: the line it starts on, and how far after the record its file's name is.
+fn write_record(out: &mut [u8], at: usize, line: u32, to_name: usize) {
+    out[at..at + 8].copy_from_slice(&u64::from(line).to_le_bytes());
+    out[at + 8..at + 16].copy_from_slice(&(to_name as u64).to_le_bytes());
 }

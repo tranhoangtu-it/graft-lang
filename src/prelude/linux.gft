@@ -1,0 +1,46 @@
+// The system under the runtime on Linux. `__system(n, ..)` is system call n; an
+// answer from -4095 to -1 is an error number.
+
+fn __is_error(answer: i64) -> bool {
+    return answer < 0 && answer > -4096;
+}
+
+fn __exit(code: i64) {
+    __system(231, code, 0, 0, 0, 0, 0, 0);
+}
+
+// Asks for the terminal settings, which only a terminal has.
+fn __is_console(stream: i64) -> bool {
+    return __system(16, stream, 21505, __heap() + 512, 0, 0, 0, 0) == 0;
+}
+
+// Gives up quietly when nobody reads the stream any more.
+fn __write(stream: i64, address: i64, bytes: i64) {
+    let mut at = address;
+    let mut left = bytes;
+    while left > 0 {
+        let n = __system(1, stream, at, left, 0, 0, 0, 0);
+        if n <= 0 && n != -4 {
+            return;
+        }
+        if n > 0 {
+            at = at + n;
+            left = left - n;
+        }
+    }
+}
+
+// Zeroed pages, readable and writable.
+fn __map(bytes: i64) -> i64 {
+    let p = __system(9, 0, bytes, 3, 34, -1, 0, 0);
+    if __is_error(p) {
+        __fatal("error: out of memory\n");
+    }
+    return p;
+}
+
+fn __unmap(address: i64, bytes: i64) {
+    if __system(11, address, bytes, 0, 0, 0, 0, 0) != 0 {
+        __fatal("error: the system refused to take memory back\n");
+    }
+}

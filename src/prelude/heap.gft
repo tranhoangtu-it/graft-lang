@@ -1,12 +1,11 @@
-// The heap, written in Graft. A program that uses `vec` links these functions in;
-// nothing else does. They work on raw addresses held in `i64`, through the
-// `__` builtins only this file may call:
+// The heap. These functions work on raw addresses held in `i64`, through the `__`
+// builtins only the runtime may call:
 //   __peek(a)       the word at address a
 //   __poke(a, w)    store the word w at address a
 //   __peek8(a)      the byte at address a
 //   __poke8(a, b)   store the low byte of b at address a
-//   __map(n)        n bytes of fresh zeroed pages from the system (traps when out of memory)
-//   __unmap(a, n)   give those pages back
+//   __word(x)       the word a text, vec or string is made of: the address of its length
+//   __system(k, ..) function k of the system, see `windows.gft` and `linux.gft`
 //   __heap()        address of the words below, zero at start
 //
 // Heap words (offsets in bytes):
@@ -14,6 +13,11 @@
 //   224     next free byte of the current chunk
 //   232     end of the current chunk
 //   240     number of blocks in use
+//   248     scratch for answers of the system
+//   256     address of the output buffer, 264 bytes in it, 272 whether it is a console
+//   280     what the process was started with (Linux: the initial stack pointer)
+//   288     scratch for the digits of a number, up to 312
+//   512     scratch for larger answers of the system
 //
 // A block of up to 64 KiB is a power of two in size and comes from a 1 MiB
 // chunk; a larger one is mapped on its own and returned to the system when it
@@ -141,6 +145,10 @@ fn __string_room(s: i64, extra: i64) -> i64 {
 
 fn __copy(from: i64, to: i64, n: i64) {
     let mut i = 0;
+    while i + 8 <= n {
+        __poke(to + i, __peek(from + i));
+        i = i + 8;
+    }
     while i < n {
         __poke8(to + i, __peek8(from + i));
         i = i + 1;

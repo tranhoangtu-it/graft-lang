@@ -6,6 +6,7 @@ mod common;
 
 use common::{project_from, run};
 use graft::check::check_project;
+use graft::link::Os;
 
 fn out(src: &str) -> String {
     let (text, code) = run(src);
@@ -243,9 +244,11 @@ fn the_runtime_names_belong_to_the_runtime() {
 
 #[test]
 fn the_prelude_itself_checks_and_compiles() {
-    let project = graft::prelude::project().expect("parses");
-    let diags = check_project(&project);
-    assert!(diags.is_empty(), "{}", diags[0].to_human());
+    for os in [Os::Windows, Os::Linux] {
+        let project = graft::prelude::project(os).expect("parses");
+        let diags = check_project(&project);
+        assert!(diags.is_empty(), "{}", diags[0].to_human());
+    }
 }
 
 #[test]

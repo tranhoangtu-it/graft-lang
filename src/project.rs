@@ -19,6 +19,21 @@ pub struct Project {
     pub items: Vec<Node>,
 }
 
+/// The files' names as runtime errors show them: with `/`, and without the
+/// directories they all share, so a build does not depend on where it is done.
+pub fn file_names(files: &[SourceFile]) -> Vec<String> {
+    let paths: Vec<String> = files.iter().map(|f| f.path.replace('\\', "/")).collect();
+    let folder = |p: &str| p.rfind('/').map_or(0, |i| i + 1);
+    let mut shared = paths.first().map_or("", |p| &p[..folder(p)]);
+    for p in &paths {
+        while !p.starts_with(shared) {
+            shared = &shared[..folder(&shared[..shared.len() - 1])];
+        }
+    }
+    let skip = shared.len();
+    paths.iter().map(|p| p[skip..].to_string()).collect()
+}
+
 fn collect_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
     if path.is_file() {
         return Ok(vec![path.to_path_buf()]);

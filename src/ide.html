@@ -570,7 +570,7 @@ async function runProgram() {
   if (!r.ok) { log('run failed', r.error, true); return; }
   const note = r.timed_out ? 'stopped after the time limit' : 'exit code ' + r.exit;
   log('▶ ran in ' + us(r.run_us) + ' · ' + note + ' · ' + r.bytes + ' bytes' + (r.truncated ? ' · output cut' : ''),
-    r.stdout || '(no output)', r.timed_out || r.exit !== 0);
+    (r.stdout + r.stderr) || '(no output)', r.timed_out || r.exit !== 0);
   status('ran: ' + note);
 }
 async function buildProgram() {

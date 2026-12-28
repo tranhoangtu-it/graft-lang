@@ -1,26 +1,12 @@
 //! Minimal x86-64 encoder: only the instructions the debug backend emits.
 //! Each method documents the instruction it encodes.
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Imp {
-    GetStdHandle,
-    WriteFile,
-    ExitProcess,
-    VirtualAlloc,
-    VirtualFree,
-}
-
 /// Runtime routines emitted by the linker.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Rt {
-    Print,
-    PrintText,
-    Trap,
-    /// `map(bytes)`: fresh zeroed pages from the system, or a trap.
-    Map,
-    /// `unmap(address, bytes)`: gives pages from `map` back.
-    Unmap,
-    /// `heap()`: address of the writable, zeroed words the heap keeps its state in.
+    /// `system(which, a, b, c, d, e, f, g)`: calls the operating system.
+    System,
+    /// `heap()`: address of the writable, zeroed words the runtime keeps its state in.
     Heap,
 }
 
@@ -28,7 +14,8 @@ pub enum Rt {
 pub enum Target {
     Func(String),
     Rt(Rt),
-    Imp(Imp),
+    /// The table of imported functions, on targets that have one.
+    Imports,
     /// Offset into read-only data. Each function counts from its own start; the
     /// linker moves it to the right place.
     Data(usize),
@@ -54,8 +41,6 @@ pub enum Cc {
     Ge = 0xD,
     Le = 0xE,
     G = 0xF,
-    S = 0x8,
-    Ns = 0x9,
     /// Unsigned below (carry set).
     B = 0x2,
     /// Unsigned above or equal.
@@ -76,8 +61,6 @@ impl Cc {
             Cc::Ge => Cc::L,
             Cc::Le => Cc::G,
             Cc::G => Cc::Le,
-            Cc::S => Cc::Ns,
-            Cc::Ns => Cc::S,
             Cc::B => Cc::Ae,
             Cc::Ae => Cc::B,
             Cc::Be => Cc::A,
@@ -265,12 +248,12 @@ impl Asm {
         self.call_with(Target::Rt(rt));
     }
 
-    /// call qword ptr [rip+disp32] through the import address table
-    pub fn call_imp(&mut self, imp: Imp) {
-        self.raw(&[0xFF, 0x15]);
+    /// lea r11, [rip+disp32]: the address of the import table
+    pub fn lea_r11_imports(&mut self) {
+        self.raw(&[0x4C, 0x8D, 0x1D]);
         self.relocs.push(Reloc {
             at: self.code.len(),
-            target: Target::Imp(imp),
+            target: Target::Imports,
         });
         self.imm32(0);
     }
@@ -303,12 +286,6 @@ impl Asm {
                 self.imm32(n);
             }
         }
-    }
-
-    /// mov rax, [rbp+disp32]
-    pub fn load_rbp(&mut self, disp: i32) {
-        self.raw(&[0x48, 0x8B, 0x85]);
-        self.imm32(disp);
     }
 
     pub fn push_rax(&mut self) {

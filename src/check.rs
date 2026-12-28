@@ -64,6 +64,8 @@ pub fn signature_hash(f: &Node) -> u64 {
 pub struct Signatures {
     pub(crate) fns: HashMap<String, Sig>,
     pub(crate) structs: StructTable,
+    /// The table of the runtime, whose functions may use `__` names.
+    pub(crate) runtime: bool,
 }
 
 impl Signatures {
@@ -281,6 +283,7 @@ fn build_sigs(items: &[Node], runtime: bool) -> (Signatures, Vec<usize>) {
     let mut sigs = Signatures {
         fns: HashMap::with_capacity(items.len() + 1),
         structs: HashMap::new(),
+        runtime,
     };
     builtins::register(&mut sigs.fns);
     let mut dups = Vec::new();
@@ -749,7 +752,7 @@ impl Checker<'_> {
     }
 
     fn call(&mut self, n: &Node, call_ok: bool, cx: &mut FnCx<'_>) -> Option<Ty> {
-        let runtime_name = n.val.starts_with(RESERVED_PREFIX) && !is_prelude(self.project);
+        let runtime_name = n.val.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
         let sig = self
             .sigs
             .fns
