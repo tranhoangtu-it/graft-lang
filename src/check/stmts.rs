@@ -3,7 +3,7 @@
 use crate::ast::{is_value, Kind, Node};
 use crate::types::Ty;
 
-use super::context::{overlap, Cx, Flow, Held, Loop, Var};
+use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
 use super::places::{Looked, Movable};
 use super::types::Position;
 use super::Checker;
@@ -112,6 +112,7 @@ impl<'s> Checker<'s> {
             mutable: s.kind == Kind::LetMut,
             decl: Some(s),
             lender: None,
+            taker: None,
         });
     }
 
@@ -232,7 +233,7 @@ impl<'s> Checker<'s> {
             return;
         };
         let depth = cx.loops.len();
-        let back = l
+        let mut back = l
             .continues
             .into_iter()
             .fold(cx.flow.clone(), |a, b| a.join(b));
@@ -240,17 +241,30 @@ impl<'s> Checker<'s> {
             for m in back
                 .moved
                 .iter()
-                .filter(|m| m.var < l.vars && !before.has(m))
+                .filter(|m| m.var < l.vars && !before.has(m) && cx.is_away(m))
+                .cloned()
+                .collect::<Vec<_>>()
             {
                 let needed = l
                     .uses
                     .iter()
                     .any(|(var, path)| *var == m.var && overlap(path, &m.path));
-                if needed {
-                    self.moved_in_loop(m, cx);
+                if needed && !cx.look_instead(m.taker) {
+                    self.moved_in_loop(&m, cx);
+                    // Said once, it need not be said again after the loop.
+                    back.moved.retain(|o| o.var != m.var);
                 }
             }
         }
+        let back_moved: Vec<Moved<'a>> = match back.reachable {
+            true => back
+                .moved
+                .iter()
+                .filter(|m| m.var < l.vars)
+                .cloned()
+                .collect(),
+            false => Vec::new(),
+        };
         let mut out = match skip {
             Some(skip) => skip.join(back),
             None => Flow {
@@ -258,7 +272,14 @@ impl<'s> Checker<'s> {
                 ..back
             },
         };
-        for b in l.breaks {
+        for mut b in l.breaks {
+            // Not in the first round it leaves the loop without what the ones before took.
+            let later = back_moved
+                .iter()
+                .filter(|m| !b.renewed.contains(&(m.var, depth)) && !b.has(m))
+                .cloned()
+                .collect::<Vec<_>>();
+            b.moved.extend(later);
             out = out.join(b);
         }
         out.renewed.retain(|(_, d)| *d < depth);
@@ -291,6 +312,7 @@ impl<'s> Checker<'s> {
             mutable: false,
             decl: None,
             lender: None,
+            taker: None,
         });
         self.child(s, 2, cx, Self::block);
         cx.scope.truncate(scope);
@@ -308,18 +330,21 @@ impl<'s> Checker<'s> {
             None => (None, s.val.as_str()),
         };
         let mut held = None;
+        let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(Ty::I64), None);
         if let Some((looked, elements)) = &shape {
             (key_ty, value_ty) = (Some(elements.key), Some(elements.value));
             if elements.taken {
-                self.child(s, 0, cx, |c, x, cx| c.consume(x, looked, cx));
-            } else if let Some(var) = looked.var() {
-                held = Some(Held {
-                    var,
-                    mutable: matches!(elements.value, Ty::Ref(_, true)),
-                    by: "loop",
-                });
+                taker = looked.var().map(|_| cx.new_taker(items));
+                self.child(s, 0, cx, |c, x, cx| c.take(x, looked, taker, cx));
             }
+            held = looked.var_and_path().map(|(var, path)| Held {
+                var,
+                path: path.to_string(),
+                mutable: matches!(elements.value, Ty::Ref(_, true)),
+                by: "loop",
+                taker,
+            });
             // One name over a map stands for its keys.
             if first.is_none() && elements.is_map {
                 value_ty = key_ty;
@@ -333,7 +358,7 @@ impl<'s> Checker<'s> {
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         let holds = held.is_some();
-        let lender = holds.then_some(items);
+        let lender = (holds && taker.is_none()).then_some(items);
         cx.held.extend(held);
         for (name, ty) in first
             .map(|f| (f, key_ty))
@@ -346,7 +371,11 @@ impl<'s> Checker<'s> {
                 mutable: false,
                 decl: None,
                 lender,
+                taker: None,
             });
+        }
+        if let Some(taker) = taker {
+            cx.bound_by(taker, cx.vars.len() - 1, s);
         }
         self.child(s, 1, cx, Self::block);
         cx.scope.truncate(scope);
@@ -384,7 +413,10 @@ impl<'s> Checker<'s> {
             && items
                 .spot
                 .as_ref()
-                .is_none_or(|s| s.movable == Movable::Yes);
+                .is_none_or(|s| s.movable == Movable::Yes)
+            && items
+                .var_and_path()
+                .is_none_or(|(v, path)| cx.holder(v, path).is_none());
         let on_the_spot = items.spot.is_none();
         let view = |c: &Self, t: Ty| {
             if mutable {

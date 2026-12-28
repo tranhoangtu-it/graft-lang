@@ -20,3 +20,18 @@ fn pow(base: i64, exponent: i64) -> i64 {
     }
     out
 }
+
+// Whether a byte is one of the letters a to z and A to Z.
+fn is_letter(byte: i64) -> bool {
+    byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z'
+}
+
+// Whether a byte is one of the digits 0 to 9.
+fn is_digit(byte: i64) -> bool {
+    byte >= '0' && byte <= '9'
+}
+
+// Whether a byte is a space, a tab or part of a line break.
+fn is_space(byte: i64) -> bool {
+    __is_space(byte)
+}

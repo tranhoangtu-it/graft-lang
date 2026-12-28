@@ -137,6 +137,35 @@ fn files_and_folders_beside_main_are_modules_of_one_program() {
 }
 
 #[test]
+fn a_method_is_found_beside_the_type_of_its_value() {
+    let main = "struct Own {
+    n: i64,
+}
+
+fn show(o: &Own) -> string {
+    return format(\"own {}\", o.n);
+}
+
+fn main() uses io {
+    let it = item::make(\"q\", 2);
+    print(\"{} {}\", it.show(), Own { n: 1 }.show());
+    for x in [item::make(\"r\", 3)] {
+        print(x.show());
+    }
+}
+";
+    let folder = Folder::new("methods", &[("main.gft", main), ("item.gft", ITEM)]);
+    assert_eq!(folder.errors(), []);
+    let ran = folder.graft(&["run", "."]);
+    assert_eq!(stdout(&ran), "q=2 own 1\nr=3\n");
+
+    let slip = main.replace("it.show()", "it.shw()");
+    let folder = Folder::new("methods", &[("main.gft", &slip), ("item.gft", ITEM)]);
+    folder.reply(&["fix", "."]);
+    assert_eq!(folder.read("main.gft"), main);
+}
+
+#[test]
 fn a_name_of_another_module_is_proposed_with_the_module() {
     let main = "fn main() uses io {
     let it = make(\"q\", LIMIT);

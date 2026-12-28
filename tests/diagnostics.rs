@@ -340,6 +340,36 @@ fn a_misspelt_function_given_as_a_value_gets_a_suggestion() {
 }
 
 #[test]
+fn names_of_other_languages_for_character_functions_are_understood() {
+    let cases = [
+        ("s.isalpha()", "s.is_letter()"),
+        ("is_ascii_digit(s[0])", "is_digit(s[0])"),
+        ("s.is_alphanumeric()", "s.is_letter() || s.is_digit()"),
+        ("ord(s) > 0", "codes(s)[0]"),
+        ("len(ljust(s, 5)) > 1", "pad_end(s, 5)"),
+    ];
+    for (theirs, ours) in cases {
+        let src = format!("fn main() uses io {{\n    let s = \"x\";\n    print({theirs});\n}}\n");
+        let found = check::check_project(&project_from(&src).expect("parses"));
+        assert_eq!(found.len(), 1, "{theirs}");
+        let fix = found[0].fix.as_ref().expect("a repair");
+        assert_eq!(fix.patch[0].with.as_deref(), Some(ours));
+    }
+}
+
+#[test]
+fn a_template_given_to_print_text_is_put_together_first() {
+    let src = "fn main() uses io {\n    print_text(\"{}, \", 1);\n}\n";
+    let found = check::check_project(&project_from(src).expect("parses"));
+    assert_eq!(found.len(), 1);
+    let fix = found[0].fix.as_ref().expect("a repair");
+    assert_eq!(
+        fix.patch[0].with.as_deref(),
+        Some("print_text(format(\"{}, \", 1))")
+    );
+}
+
+#[test]
 fn equally_close_suggestions_are_always_the_same_one() {
     // `c21` is one edit away from both `c22` and `c23`; hash-table order must not decide.
     let src =

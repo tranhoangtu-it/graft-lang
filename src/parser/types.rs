@@ -68,8 +68,17 @@ impl Parser {
             }
             T::LParen => {
                 self.bump()?;
+                if self.eat(&T::RParen)? {
+                    return Ok(Ty::Unit);
+                }
+                let inner = self.type_value()?;
+                if *self.peek() == T::Comma {
+                    let msg =
+                        "there are no tuples; declare a struct for values that belong together";
+                    return self.err("E0002", msg.to_string());
+                }
                 self.expect(T::RParen)?;
-                Ok(Ty::Unit)
+                Ok(inner)
             }
             _ => self.named_type(),
         }

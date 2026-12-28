@@ -82,6 +82,19 @@ impl<'a> Layouts<'a> {
         self.sigs.is_owned(ty)
     }
 
+    /// Whether there is a map among the words of a value. A map is worked on where it
+    /// lies, so such a value needs an address.
+    pub(crate) fn has_map(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::Named("map", _) => true,
+            Ty::Named(..) => self.shape(ty).is_ok_and(|shape| {
+                let mut parts = shape.members.iter().flatten();
+                parts.any(|p| !p.in_cell && self.has_map(p.ty))
+            }),
+            _ => false,
+        }
+    }
+
     /// The words that can hold the address of something a value owns.
     pub(crate) fn owners(&self, ty: Ty) -> R<Vec<usize>> {
         Ok(match ty {

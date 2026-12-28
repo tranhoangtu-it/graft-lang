@@ -3,10 +3,11 @@
 //! arguments.
 
 use crate::ast::{Kind, Node};
-use crate::defs::{is_builtin, last_part, FnSig, Signatures, RESERVED_PREFIX};
+use crate::defs::{is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX};
+use crate::suggest::suggest;
 use crate::types::Ty;
 
-use super::context::{overlap, Access, Cx};
+use super::context::{overlap, Cx};
 use super::places::{Looked, Movable};
 use super::{foreign, Checker};
 
@@ -44,6 +45,14 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
     })
 }
 
+/// The module of the program a type is declared in, unless that is the root.
+fn module_of_type(ty: Ty) -> Option<&'static str> {
+    match ty {
+        Ty::Named(name, _) => Some(module_of(name)).filter(|m| !m.is_empty()),
+        _ => None,
+    }
+}
+
 /// Whether a value of type `got` could be handed to a parameter of type `param`,
 /// going by the outermost part only.
 fn could_take(param: Ty, got: Ty) -> bool {
@@ -68,7 +77,7 @@ impl<'s> Checker<'s> {
         let name = n.val.trim_start_matches('.');
         if !method {
             if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
-                cx.log.push(Access { var, write: false });
+                cx.note_look(var);
                 self.count(n, name, params.len(), cx)?;
                 self.arguments(n, params, None, cx);
                 return Some(*ret);
@@ -85,13 +94,13 @@ impl<'s> Checker<'s> {
             }
         }
         // The first argument decides between functions of the same name.
-        let first = if n.kids.is_empty() || !self.is_overloaded(name) {
+        let first = if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
         } else {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
             Some(looked?)
         };
-        let Some(callee) = self.resolve_callee(n, name, first.as_ref(), cx) else {
+        let Some(callee) = self.resolve_callee(n, name, method, first.as_ref(), cx) else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
@@ -122,6 +131,7 @@ impl<'s> Checker<'s> {
         &self,
         n: &Node,
         name: &str,
+        method: bool,
         first: Option<&Looked>,
         cx: &Cx<'_>,
     ) -> Option<Callee<'s>> {
@@ -133,8 +143,13 @@ impl<'s> Checker<'s> {
         let special = got
             .and_then(receiver_module)
             .map(|m| format!("{}::{m}::{name}", crate::defs::LIBRARY));
+        // `shape.area()` also finds the function beside the type of `shape`.
+        let beside = got
+            .filter(|_| method)
+            .and_then(module_of_type)
+            .map(|m| format!("{m}::{name}"));
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
-        let known: Vec<Callee<'s>> = [inside, plain, special, library]
+        let known: Vec<Callee<'s>> = [inside, plain, beside, special, library]
             .into_iter()
             .flatten()
             .filter_map(|full| sigs.function(&full).map(|sig| Callee { full, sig }))
@@ -160,9 +175,9 @@ impl<'s> Checker<'s> {
         for i in from..n.kids.len() {
             self.child(n, i, cx, |c, a, cx| c.peel(a, None, cx));
         }
-        if let Some(l) = first {
+        if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
             let ty = cx.resolve(l.ty);
-            let kinds = self.sigs.receivers(name).unwrap_or(&[]).join("`, `");
+            let kinds = kinds.join("`, `");
             let msg = format!(
                 "there is no `{name}` for `{}`, only for `{kinds}`",
                 ty.name()
@@ -184,7 +199,16 @@ impl<'s> Checker<'s> {
             return;
         }
         let vars: Vec<&str> = cx.names().filter(|v| cx.callable(v).is_some()).collect();
-        let known = self.sigs.function_names(cx.module);
+        // For a method, those beside the type of the value come first.
+        let beside = first.map(|l| cx.resolve(l.ty)).and_then(module_of_type);
+        let near = beside.and_then(|m| {
+            let names = self.sigs.function_names(m);
+            suggest(name, names.into_iter().filter(|n| !n.contains("::")))
+        });
+        let known = match &near {
+            Some(best) => vec![best.as_str()],
+            None => self.sigs.function_names(cx.module),
+        };
         let variants = self.sigs.variant_names(cx.module);
         let variants = variants.iter().map(String::as_str);
         let names = known.into_iter().chain(vars).chain(variants);
@@ -262,13 +286,13 @@ impl<'s> Checker<'s> {
         first: Option<Looked>,
         cx: &mut Cx<'a>,
     ) {
-        let start = cx.log.len();
+        let start = cx.mark();
         let mut lent: Vec<Lent> = Vec::new();
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
         let mut first = first;
         for (i, param) in params.iter().enumerate() {
-            marks.push(if i == 0 { start } else { cx.log.len() });
+            marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
             let receiver = i == 0 && n.val.starts_with('.');
             let found = self.child(n, i, cx, |c, a, cx| {
@@ -283,13 +307,10 @@ impl<'s> Checker<'s> {
                 });
             }
         }
-        marks.push(cx.log.len());
+        marks.push(cx.mark());
         self.lent_apart(n, &lent, &marks, cx);
         for l in lent.iter().filter(|l| l.mutable) {
-            cx.log.push(Access {
-                var: l.var,
-                write: true,
-            });
+            cx.note_write(l.var, None);
         }
     }
 
@@ -309,9 +330,10 @@ impl<'s> Checker<'s> {
                 cx.path.pop();
                 return;
             }
-            let changed = marks.windows(2).enumerate().any(|(i, w)| {
-                i != l.arg && cx.log[w[0]..w[1]].iter().any(|a| a.write && a.var == l.var)
-            });
+            let changed = marks
+                .windows(2)
+                .enumerate()
+                .any(|(i, w)| i != l.arg && cx.was_changed(w[0]..w[1], l.var));
             if changed {
                 let msg = format!(
                     "`{name}` is borrowed for this call while another argument changes or takes it; work that argument out first"
@@ -404,8 +426,8 @@ impl<'s> Checker<'s> {
             if !self.writable(a, spot, cx) {
                 return None;
             }
-            if let Some(var) = looked.var() {
-                self.may_write(var, "changed", a, cx);
+            if let Some((var, spot)) = looked.var().zip(spot) {
+                self.may_write(var, &spot.path, "changed", a, cx);
             }
         }
         let spot = spot?;
@@ -414,6 +436,7 @@ impl<'s> Checker<'s> {
 
     /// An argument that is handed over as a value.
     fn handed_over<'a>(&mut self, a: &'a Node, param: Ty, known: Option<Looked>, cx: &mut Cx<'a>) {
+        cx.giving = Some(a);
         let looked = match known {
             Some(l) => Some(l),
             None => self.peel(a, Some(param), cx),

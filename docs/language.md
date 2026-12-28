@@ -61,7 +61,8 @@ other values that are simply copied. Write `let mut v: vec<i64> = [1, 2];` if it
 `continue` and `return`. `if` and `match` can also be used as a value.
 
 `for i in 0..n` counts up to but not including `n`, and `0..=n` includes it. `for x in list`,
-`for i, x in list`, `for key, value in map` and `for byte in string` go through what is there.
+`for i, x in list`, `for key, value in map` and `for byte in string` go through what is there. To
+change the elements in place, write `for x in &mut list`.
 
 The operators, from the loosest to the tightest:
 `||`, `&&`, `== != < <= > >=`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`, `- !`. Two values of the
@@ -83,8 +84,10 @@ error: index 6 is out of range for length 2
 The first argument of `print`, `eprint`, `format`, `panic` and `assert` is a template if it is a
 string literal. Every `{}` in it stands for one of the values that follow. `{:8}` makes the value
 at least 8 characters wide, `{:<8}` and `{:>8}` choose the side, `{:08}` fills up with zeros,
-`{:.2}` rounds to two digits, and `{:x}` is hexadecimal. Braces themselves are written `{{` and
-`}}`. Any value can be printed, including lists, maps, structs and enums.
+`{:.2}` rounds to two digits, `{:>10.2}` does both, and `{:x}` is hexadecimal. Braces themselves
+are written `{{` and `}}`, but only in a template: in any other string they are ordinary
+characters. Any value can be printed, including lists, maps, structs and enums. An
+`f64` always shows a point, as in `7.0`.
 
 ```rust
 struct Point {
@@ -101,7 +104,8 @@ fn main() uses io {
 }
 ```
 
-`print` ends the line and `print_text(s)` doesn't. `eprint` writes to the error output.
+`print` ends the line. `print_text(s)` writes one string as it is, without a template and without
+ending the line. `eprint` works like `print` and writes to the error output.
 
 ## Effects
 
@@ -170,8 +174,9 @@ fn main() uses io {
 
 A struct literal gives every field a value, in any order, and `width` alone means `width: width`.
 Variants are always written with the name of their enum. The values of a variant have no names; if
-there are several that need explaining, give the variant one struct. A `match` has to cover every
-case, if need be with `_`.
+there are several that need explaining, give the variant one struct. A pattern is a variant, a
+number, a range, a string such as `"yes"`, a constant or `_`, and a `match` has to cover every case.
+An arm is an expression, a statement such as `return x`, or a block.
 
 A type may contain itself, directly or inside a list, as in
 `enum Tree { Leaf, Node(Tree, i64, Tree) }`.
@@ -217,11 +222,19 @@ fn main() uses io {
 At a call, `x` is lent by itself where the parameter is `&T`. A change is always visible: a
 `&mut T` parameter is given `&mut x`, except that a method call `x.push(1)` needs no mark. Any
 function can be called as a method of its first argument, so `push(&mut v, 1)` and `v.push(1)` are
-the same.
+the same. A method is also looked for in the module where the type of the value is declared, so
+`shape.area()` finds `shapes::area`.
 
 Borrows live as long as a call, a loop or a `match`. They can't be stored or returned, so there
-are no lifetimes to write. While a loop or a `match` looks into a variable, that variable can't be
-changed, and a value can't be moved out of a field or an element: use `clone`, `remove`, `pop` or
+are no lifetimes to write.
+
+`for x in list` and `match value` leave the list and the value in place if they are used again
+later. Then `x` is only looked at, and to keep it you write `clone(x)`. If nothing uses them again,
+`x` is yours to move on: `for x in list { out.push(x); }` copies nothing. While a loop or a
+`match` looks into a variable, that variable can't be changed. If it looks into one field, the
+other fields can.
+
+A value can't be moved out of an element of a list. Use `clone`, `remove`, `pop` or
 `replace(&mut place, new)`, which gives back the old value.
 
 ## Errors
@@ -265,9 +278,10 @@ fn main() uses io {
 }
 ```
 
-`main` may return `result<unit, string>` itself. An error then goes to the error output and the
-exit code is 1. For things that can only go wrong because the program is wrong, there are
-`panic("..")`, `assert(condition, "..")`, `x.unwrap()` and `x.expect("..")`.
+`main` may be `fn main() -> result<unit, string> uses io` and end with `return ok();`. An error
+then goes to the error output, with `error: ` before it, and the exit code is 1. For things that
+can only go wrong because the program is wrong, there are `panic("..")`,
+`assert(condition, "..")`, `x.unwrap()` and `x.expect("..")`.
 
 ## Generic functions and types
 
@@ -335,7 +349,7 @@ fn main() uses io {
 ```
 
 Reading a key that isn't there with `m[key]` stops the program, `m.get(key)` gives an `option`.
-A key can be of any type.
+A key can be of any type. A set is a `map<T, bool>`.
 
 ## Modules
 
@@ -344,7 +358,7 @@ with the name of the file: what `shapes.gft` defines is used elsewhere as `shape
 `shapes::Shape`. A folder inside it is one module made of all its files, so what `draw/svg.gft` and
 `draw/png.gft` define belongs to `draw`. A name without a module is looked for in the module where
 it is used, then at the root, then in the library. There is nothing to import and nothing to
-declare.
+declare. The code of another file is used with its module: `let s = shapes::Shape::Dot;`.
 
 ## Tests
 
@@ -370,13 +384,20 @@ fn test_double() {
 ## The library
 
 All of these can be called as functions or as methods. Where a name exists for several types, the
-first argument decides. Those marked *io* need `uses io`.
+first argument decides. Those marked *io* need `uses io`. What a function gives is written behind
+it unless it is plain.
+
+They only look at their arguments, so nothing has to be cloned for them. The exceptions are values
+that are put somewhere: what you `push` or `insert`, the key and the value of a new entry in a
+map, the `other` of `get_or` and `unwrap_or`, and what `min` and `max` choose from. What they give
+back is a value of its own;
+`m.get(key)` and `v.first()`, for example, give a copy.
 
 **Any value**: `print`, `eprint`, `print_text` (*io*), `format`, `to_string`, `clone`, `len`, `min`,
-`max`, `clamp(x, low, high)`, `hash`, `replace(&mut place, new)`, `assert`, `assert_eq`, `panic`,
-`exit(code)` (*io*).
+`max`, `clamp(x, low, high)`, `hash`, `replace(&mut place, new)`, `assert`, `assert_eq`, `panic`.
 
-**`i64`**: `abs`, `pow(base, exponent)`, `to_f64`; `i64::MAX`, `i64::MIN`.
+**`i64`**: `abs`, `pow(base, exponent)`, `to_f64`; `is_letter`, `is_digit` and `is_space` for a
+byte, which know ASCII only; `i64::MAX`, `i64::MIN`.
 
 **`f64`**: `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `exp`, `ln`, `log2`, `log10`, `pow`,
 `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `is_nan`, `is_finite`, `to_i64`,
@@ -385,25 +406,37 @@ first argument decides. Those marked *io* need `uses io`.
 
 **`string`**: `s[i]` is a byte, and `len` counts bytes. `push(byte)`, `push_char(code)`, `pop`,
 `append(more)`, `clear`, `is_empty`, `slice(from, to)`, `starts_with`, `ends_with`, `contains`,
-`index_of(part)`, `index_of_from(part, from)`, `trim`, `trim_start`, `trim_end`, `split(at)`,
-`lines`, `words`, `chars`, `replace(old, new)`, `repeat(count)`, `to_upper`, `to_lower`,
-`parse_i64`, `parse_f64`.
+`index_of(part) -> option<i64>`, `index_of_from(part, from) -> option<i64>`, `trim`, `trim_start`,
+`trim_end`, `replace(old, new)`, `repeat(count)`, `pad_start(width)` and `pad_end(width)` for
+columns, `parse_i64 -> option<i64>`, `parse_f64 -> option<f64>`. `split(at)`, `lines` (without the
+line breaks), `words` and `chars` give a `vec<string>`, and `codes` gives the numbers of the
+characters as a `vec<i64>`. `to_upper`, `to_lower`, `is_letter` know the letters of all scripts;
+`is_digit` and `is_space` ask whether the whole string is made of `0` to `9` or of white space. So
+`for c in s.chars() { if c.is_letter() { .. } }` is right for any text.
 
-**`vec`**: `push`, `pop`, `insert(i, x)`, `remove(i)`, `swap_remove(i)`, `truncate(count)`, `clear`,
-`append(more)`, `slice(from, to)`, `first`, `last`, `is_empty`, `index_of(x)`, `contains(x)`,
-`swap(i, j)`, `reverse`, `join(between)`, `sort`, `sort_by(less)`. Those that don't change the
-length work on arrays as well.
+**`vec`**: `push`, `pop -> option<T>`, `insert(i, x)`, `remove(i) -> T`, `swap_remove(i) -> T`,
+`truncate(count)`, `clear`, `append(more)`, `slice(from, to)`, `first -> option<T>`,
+`last -> option<T>`, `is_empty`, `index_of(x) -> option<i64>`, `contains(x)`, `swap(i, j)`,
+`reverse`, `join(between)`, `sort`, `sort_by(less)` with `fn less(a: &T, b: &T) -> bool`. Sorting
+happens in place and keeps equal elements in order; structs are compared field by field. The
+functions that don't change the length work on arrays as well.
 
-**`map`**: `m[key]`, `m[key] = value`, `insert`, `get`, `get_or(key, other)`, `contains`, `remove`,
-`keys`, `values`, `clear`, `is_empty`.
+**`map`**: `m[key]`, `m[key] = value`, `insert(key, value)`, `get(key) -> option<V>`,
+`get_or(key, other)`, `contains(key)`, `remove(key) -> option<V>`, `keys -> vec<K>`,
+`values -> vec<V>`, `clear`, `is_empty`.
 
 **`option` and `result`**: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect(why)`,
 `unwrap_or(other)`, `unwrap_err`, `ok_or(error)`, `ok_value`.
 
-**Files and the system** (*io*): `args()`, `env(name)`, `read_line()`, `read_input()`,
-`read_file(path)`, `write_file(path, text)`, `append_file(path, text)`, `exists(path)`,
-`is_dir(path)`, `list_dir(path)`, `create_dir(path)`, `remove_file(path)`, `now_ms()`,
-`clock_ns()`. `heap_live()` is the number of heap blocks in use and has no effect.
+**Files and the system** (*io*): `args() -> vec<string>` without the name of the program,
+`env(name) -> option<string>`, `read_line() -> option<string>` without the line break,
+`read_input() -> string` for all that is left, `exists(path)`, `is_dir(path)`, `now_ms()`,
+`clock_ns()`, and `exit(code)`, which doesn't return. These give a `result` whose error is a message that already
+names the path: `read_file(path) -> result<string, string>`,
+`list_dir(path) -> result<vec<string>, string>`, and with nothing but success to report
+`write_file(path, text)`, `append_file(path, text)`, `create_dir(path)` and `remove_file(path)`,
+which are `result<unit, string>`. `heap_live()` is the number of heap blocks in use; it has no
+effect.
 
 A program may define a function with the same name as one of the library's. Its own comes first.
 
@@ -412,4 +445,6 @@ A program may define a function with the same name as one of the library's. Its 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds. Other
 recursion uses the stack, which is 16 MiB.
 
-There are no integers of other sizes, closures, traits, threads, network functions or packages.
+There are no tuples, closures, traits, integers of other sizes, threads, network functions or
+packages. These words are taken: `break`, `const`, `continue`, `else`, `enum`, `false`, `fn`, `for`,
+`if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `struct`, `true`, `uses`, `while`.

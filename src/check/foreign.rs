@@ -139,6 +139,35 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
         "log" | "math::log" if one => (renamed("ln"), "the natural logarithm is `ln`"),
         "fabs" if one => (renamed("abs"), "it is `abs`"),
         "strip" => (renamed("trim"), "it is `trim`"),
+        "isalpha"
+        | "isAlpha"
+        | "is_alpha"
+        | "is_alphabetic"
+        | "is_ascii_alphabetic"
+        | "isLetter"
+            if one =>
+        {
+            (renamed("is_letter"), "it is `is_letter`")
+        }
+        "isdigit" | "isDigit" | "isnumeric" | "is_numeric" | "is_ascii_digit" if one => {
+            (renamed("is_digit"), "it is `is_digit`")
+        }
+        "isspace" | "isSpace" | "is_whitespace" | "is_ascii_whitespace" if one => {
+            (renamed("is_space"), "it is `is_space`")
+        }
+        "isalnum" | "is_alnum" | "is_alphanumeric" | "is_ascii_alphanumeric" if one => {
+            let either = vec![renamed("is_letter"), renamed("is_digit")];
+            let both = Node::new(Kind::Binary, "||", either);
+            (both, "there are `is_letter` and `is_digit`")
+        }
+        "ord" if one => {
+            let codes = Node::new(Kind::Call, "codes", n.kids.clone());
+            let first = Node::new(Kind::Int, "0", vec![]);
+            let code = Node::new(Kind::Index, "", vec![codes, first]);
+            (code, "`codes` gives the numbers of the characters")
+        }
+        "ljust" | "padEnd" | "pad_right" => (renamed("pad_end"), "it is `pad_end`"),
+        "rjust" | "padStart" | "pad_left" => (renamed("pad_start"), "it is `pad_start`"),
         "startswith" | "startsWith" | "has_prefix" => {
             (renamed("starts_with"), "it is `starts_with`")
         }

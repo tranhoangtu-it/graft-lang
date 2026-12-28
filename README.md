@@ -240,6 +240,19 @@ are worth a look:
 - [MoonBit](https://www.moonbitlang.com) is a general-purpose language with AI tooling that
   compiles to WebAssembly, JavaScript and native code. It is much more mature than Graft.
 
+## Tried out by agents
+
+Since the language is meant for agents, four of them (Claude Sonnet) were asked to use it. None had
+seen Graft before. Each got the language reference, the compiler and three tasks, for example an
+interpreter for a small scripting language, a query tool for CSV files or a job scheduler. Together
+they wrote about 3,000 lines. Eight of the twelve programs compiled at the first attempt, and the
+other four had one mistake each. Those mistakes came from rules that were stricter than they had to
+be, and the rules have been relaxed since. The agents also pointed out what the reference did not
+explain and which functions they missed.
+
+This was a small test with one family of models and no comparison with other languages. It shows
+that an agent can learn Graft from a single page, and no more than that.
+
 ## Testing
 
 The most important test compares the compiler with a second, much simpler implementation of the

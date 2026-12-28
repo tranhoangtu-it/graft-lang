@@ -1,0 +1,89 @@
+// A loop or a `match` takes a value apart when nobody needs it later, and only looks at
+// it otherwise.
+struct Bag { items: vec<string>, count: i64 }
+
+enum Kind { One(string), Pair(Kind, Kind), Nothing }
+
+fn s(n: i64) -> string { format("s{}", n) }
+fn list() -> vec<string> { [s(1), s(2), s(3)] }
+fn length(o: option<string>) -> i64 { match o { some(x) => len(x), none => 0 } }
+
+fn twice() uses io {
+    let names = list();
+    for n in names { print_text(n + " "); }
+    for i, n in names { print("{} {} of {}", i, n, len(names)); }
+    let nested = [["a", "b"], ["c"]];
+    for row in nested { for x in row { print_text(x); } }
+    print(nested);
+    for round in 0..2 { for n in names { print_text(format("{}{} ", round, n)); } }
+    print(names);
+}
+
+fn taken() uses io {
+    let names = list();
+    let mut out: vec<string> = [];
+    for n in names { push(&mut out, n); }
+    let nested = [["a", "b"], ["c"]];
+    for row in nested { for x in row { push(&mut out, x); } }
+    print(out);
+}
+
+fn arms() uses io {
+    let k = Kind::Pair(Kind::One(s(1)), Kind::Nothing);
+    let a = match k { Kind::One(x) => len(x), Kind::Pair(l, r) => 2, Kind::Nothing => 0 };
+    let b = match k { Kind::One(x) => len(x), Kind::Pair(l, r) => 3, Kind::Nothing => 0 };
+    let c = match k { Kind::One(x) => len(x), Kind::Pair(l, r) => 4, Kind::Nothing => 0 };
+    print("{} {}", k, a + b + c);
+    let o = some(s(7));
+    print("{} {}", o, match o { some(x) => len(x), none => 0 });
+    if let some(x) = o { print(x); }
+    if let some(x) = o { print(length(some(x))); }
+}
+
+// What is taken apart may get a new value meanwhile.
+fn renewed() uses io {
+    let mut names = list();
+    for n in names {
+        names = [n + "!", "more"];
+        print(names);
+    }
+    let mut bag = Bag { items: list(), count: 0 };
+    for x in bag.items {
+        bag.count += len(x);
+        if bag.count > 3 { bag.items = [x]; break; }
+    }
+    print(bag.count);
+    let mut k = Kind::Pair(Kind::One(s(1)), Kind::Nothing);
+    match k {
+        Kind::Pair(l, r) => { k = Kind::One("new"); print("{} {} {}", l, r, k); }
+        _ => print("other"),
+    }
+    let whole = Bag { items: list(), count: 9 };
+    for x in whole.items { print_text(x + ","); }
+    print(whole);
+}
+
+fn main() uses io {
+    twice();
+    taken();
+    arms();
+    renewed();
+    print(heap_live());
+}
+//> s1 s2 s3 0 s1 of 3
+//> 1 s2 of 3
+//> 2 s3 of 3
+//> abc[["a", "b"], ["c"]]
+//> 0s1 0s2 0s3 1s1 1s2 1s3 ["s1", "s2", "s3"]
+//> ["s1", "s2", "s3", "a", "b", "c"]
+//> Pair(One("s1"), Nothing) 9
+//> some("s7") 2
+//> s7
+//> 2
+//> ["s1!", "more"]
+//> ["s2!", "more"]
+//> ["s3!", "more"]
+//> 4
+//> One("s1") Nothing One("new")
+//> s1,s2,s3,Bag { items: ["s1", "s2", "s3"], count: 9 }
+//> 0

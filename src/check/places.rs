@@ -9,7 +9,7 @@ use crate::patch::PatchOp;
 use crate::printer::print_snippet;
 use crate::types::Ty;
 
-use super::context::{overlap, Access, Cx, Moved};
+use super::context::{overlap, Cx, Moved};
 use super::{foreign, Checker};
 
 /// Whether a place can be written to.
@@ -69,12 +69,18 @@ impl Looked {
             at,
             var: self.var()?,
             ty: self.ty,
-            mark: cx.log.len(),
+            mark: cx.mark(),
         })
     }
 
     pub(super) fn made(ty: Ty) -> Looked {
         Looked { ty, spot: None }
+    }
+
+    /// The variable it is part of, and the fields up to it or to the element it is in.
+    pub(super) fn var_and_path(&self) -> Option<(usize, &str)> {
+        let spot = self.spot.as_ref()?;
+        Some((spot.var?, &spot.path))
     }
 
     pub(super) fn var(&self) -> Option<usize> {
@@ -99,6 +105,7 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        cx.giving = Some(n);
         let looked = self.look(n, want, cx)?;
         self.consume(n, &looked, cx);
         Some(looked.ty)
@@ -119,7 +126,7 @@ impl<'s> Checker<'s> {
         };
         cx.note(n, looked.ty);
         if let Some(var) = looked.var() {
-            cx.log.push(Access { var, write: false });
+            cx.note_look(var);
         }
         Some(looked)
     }
@@ -127,6 +134,17 @@ impl<'s> Checker<'s> {
     /// Takes the value of a place that was looked at: a copy, or the value
     /// itself, which then is no longer there.
     pub(super) fn consume<'a>(&mut self, n: &'a Node, looked: &Looked, cx: &mut Cx<'a>) {
+        self.take(n, looked, None, cx);
+    }
+
+    /// Like `consume`, for a loop or an arm that takes the value apart.
+    pub(super) fn take<'a>(
+        &mut self,
+        n: &'a Node,
+        looked: &Looked,
+        taker: Option<usize>,
+        cx: &mut Cx<'a>,
+    ) {
         let ty = cx.resolve(looked.ty);
         let Some(spot) = &looked.spot else {
             return;
@@ -165,24 +183,35 @@ impl<'s> Checker<'s> {
         let Some(var) = spot.var else {
             return;
         };
-        self.may_write(var, "moved", n, cx);
-        cx.log.push(Access { var, write: true });
-        cx.flow.moved.push(Moved {
+        self.may_write(var, &spot.path, "moved", n, cx);
+        cx.note_write(var, taker);
+        cx.note_moved(Moved {
             var,
             path: spot.path.clone(),
             by: n,
+            taker,
         });
     }
 
     /// Reports a change to a variable that a loop or a match around it looks into.
-    pub(super) fn may_write(&mut self, var: usize, what: &str, n: &Node, cx: &Cx<'_>) {
-        if let Some(h) = cx.held.iter().find(|h| h.var == var) {
+    pub(super) fn may_write(
+        &mut self,
+        var: usize,
+        path: &str,
+        what: &str,
+        n: &Node,
+        cx: &mut Cx<'_>,
+    ) {
+        if let Some(h) = cx.holder(var, path) {
             let msg = format!(
                 "`{}` cannot be {what} here: the {} around this looks into it",
                 cx.vars[var].name, h.by
             );
-            self.error(cx, "E0404", n, msg, None);
+            let copy = "hand over a copy".to_string();
+            let fix = (what == "moved").then(|| self.swap(cx, n, &cloned(n), copy));
+            self.error(cx, "E0404", n, msg, fix);
         }
+        cx.note_change(var, path);
     }
 
     /// What a name stands for: a variable or a part of one, a constant, a variant
@@ -226,7 +255,7 @@ impl<'s> Checker<'s> {
 
     /// Reports the use of a value that was moved away.
     pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
-        if let Some(h) = cx.held.iter().find(|h| h.var == var && h.mutable) {
+        if let Some(h) = cx.held.iter().find(|h| h.has(var, path) && h.mutable) {
             let msg = format!(
                 "`{}` cannot be used here: the {} around this changes it",
                 cx.vars[var].name, h.by
@@ -234,21 +263,29 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0404", n, msg, None);
             return;
         }
-        let gone = cx
-            .flow
-            .moved
-            .iter()
-            .find(|m| m.var == var && overlap(&m.path, path));
-        let Some(m) = gone.cloned() else {
-            return;
+        let m = loop {
+            let gone = |m: &&Moved<'_>| m.var == var && overlap(&m.path, path) && cx.is_away(m);
+            let Some(m) = cx.flow.moved.iter().find(gone).cloned() else {
+                return;
+            };
+            // An arm that gives back the very value it takes apart needs a copy.
+            let gives = cx.giving.is_some_and(|g| std::ptr::eq(g, n));
+            if gives && cx.is_inside(m.taker) || !cx.look_instead(m.taker) {
+                break m;
+            }
         };
         // Said once, it need not be said for every later use.
         cx.flow.moved.retain(|x| x.var != var);
         let name = cx.vars[var].name;
         let whole = part_name(name, &m.path);
-        let msg = format!(
-            "`{whole}` was moved away before this; a value has one owner, so pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
-        );
+        let msg = match m.taker {
+            Some(_) => format!(
+                "a loop or a `match` before this took `{whole}` apart and moved what it found on; let it work on `clone(&{whole})`, or clone what it keeps"
+            ),
+            None => format!(
+                "`{whole}` was moved away before this; a value has one owner, so pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
+            ),
+        };
         let fix = clone_where_moved(cx, &m, &whole);
         self.error(cx, "E0602", n, msg, fix);
     }
@@ -396,7 +433,7 @@ impl<'s> Checker<'s> {
                 spot: base.spot,
             });
         }
-        let mark = cx.log.len();
+        let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
         if let Some(Ty::Named("map", [key, value])) = container {
             self.child(n, 1, cx, |c, k, cx| c.key(k, *key, cx));
@@ -431,11 +468,11 @@ impl<'s> Checker<'s> {
     }
 
     /// The index may not change what it indexes.
-    fn index_kept(&mut self, n: &Node, base: Option<&Looked>, mark: usize, cx: &Cx<'_>) {
+    fn index_kept(&mut self, n: &Node, base: Option<&Looked>, mark: usize, cx: &mut Cx<'_>) {
         let Some(var) = base.and_then(Looked::var) else {
             return;
         };
-        if cx.log[mark..].iter().any(|a| a.write && a.var == var) {
+        if cx.was_changed(mark..cx.mark(), var) {
             let msg = format!(
                 "the index changes `{}` while it is being indexed; work the index out first",
                 cx.vars[var].name
@@ -453,7 +490,7 @@ impl<'s> Checker<'s> {
             if !self.sigs.is_owned(ty) && !matches!(ty, Ty::Arr(..) | Ty::Slice(..)) {
                 continue;
             }
-            if cx.log[o.mark..].iter().any(|a| a.write && a.var == o.var) {
+            if cx.was_changed(o.mark..cx.mark(), o.var) {
                 let msg = format!(
                     "`{}` is read here, but what follows in the same expression changes or takes it; work that out first",
                     cx.vars[o.var].name
@@ -585,8 +622,8 @@ impl<'s> Checker<'s> {
         let Some((var, path)) = spot.and_then(|s| Some((s.var?, s.path.as_str()))) else {
             return;
         };
-        self.may_write(var, "changed", s, cx);
-        cx.log.push(Access { var, write: true });
+        self.may_write(var, path, "changed", s, cx);
+        cx.note_write(var, None);
         // The variable has a value again; a field of something moved away has none.
         let inside = |m: &Moved<'_>| m.var == var && (path.is_empty() || m.path == path);
         cx.flow.moved.retain(|m| !inside(m));
@@ -594,8 +631,9 @@ impl<'s> Checker<'s> {
             cx.note_renewed(var);
         } else {
             cx.note_use(var, path);
-            let gone =
-                |m: &Moved<'_>| m.var == var && overlap(&m.path, path) && m.path.len() < path.len();
+            let gone = |m: &Moved<'_>| {
+                m.var == var && overlap(&m.path, path) && m.path.len() < path.len() && cx.is_away(m)
+            };
             if cx.flow.moved.iter().any(gone) {
                 self.still_there(s, var, path, cx);
             }
@@ -608,7 +646,7 @@ impl<'s> Checker<'s> {
     /// `place[index] = value;`, `value.field = value;` and `place op= value;`
     pub(super) fn assign_place<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         let target = self.child(s, 0, cx, |c, t, cx| c.look(t, None, cx));
-        let mark = cx.log.len();
+        let mark = cx.mark();
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         let got = self.child(s, 1, cx, |c, v, cx| {
             if s.val.is_empty() {
@@ -637,14 +675,14 @@ impl<'s> Checker<'s> {
         if !self.writable(s, target.spot.as_ref(), cx) {
             return;
         }
-        if let Some(var) = target.var() {
-            self.may_write(var, "changed", s, cx);
-            let moved_since = cx.log[mark..].iter().any(|a| a.write && a.var == var)
-                && cx.flow.moved.iter().any(|m| m.var == var);
+        if let (Some(var), Some(spot)) = (target.var(), &target.spot) {
+            self.may_write(var, &spot.path, "changed", s, cx);
+            let moved_since =
+                cx.was_changed(mark..cx.mark(), var) && cx.flow.moved.iter().any(|m| m.var == var);
             if moved_since {
                 self.still_there(s, var, "", cx);
             }
-            cx.log.push(Access { var, write: true });
+            cx.note_write(var, None);
         }
     }
 }

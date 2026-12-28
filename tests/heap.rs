@@ -212,6 +212,66 @@ fn moving_inside_a_loop_is_an_error_unless_it_is_given_back() {
 }
 
 #[test]
+fn what_an_earlier_round_moved_away_is_gone_after_a_break() {
+    let program = |body: &str| {
+        format!(
+            "fn eat(v: vec<string>) -> i64 {{ return len(v); }}\n\
+             fn main() uses io {{\n\
+                 let mut v: vec<string> = [\"a\", \"b\"];\n\
+                 let mut n = 0;\n\
+                 {body}\n\
+                 print(v);\n\
+             }}\n"
+        )
+    };
+    let moved_after = "if n >= 1 { break; } v = [\"c\"]; print(eat(v)); n += 1;";
+    for head in ["loop", "while true"] {
+        let src = program(&format!("{head} {{ {moved_after} }}"));
+        assert_eq!(codes(&src), ["E0602"], "{head}");
+    }
+    let given_first = "loop { v = [\"c\"]; if n >= 1 { break; } print(eat(v)); n += 1; }";
+    assert_eq!(out(&program(given_first)), "1\n[\"c\"]\n");
+    let looked_at = "loop { if n >= 1 { break; } v = [\"c\"]; for x in v { print(x); } n += 1; }";
+    assert_eq!(out(&program(looked_at)), "c\n[\"c\"]\n");
+}
+
+#[test]
+fn what_a_loop_or_an_arm_hands_on_cannot_be_used_again() {
+    let program = |body: &str| {
+        format!(
+            "fn eat(v: vec<string>) -> i64 {{ return len(v); }}\n\
+             fn main() uses io {{\n\
+                 let mut v: vec<string> = [\"a\", \"b\"];\n\
+                 let mut out: vec<string> = [];\n\
+                 let o = some(\"x\");\n\
+                 {body}\n\
+             }}\n"
+        )
+    };
+    let cases = [
+        ("for x in v { push(&mut out, x); } print(v);", "E0602"),
+        ("for x in v { print(len(v)); push(&mut out, x); }", "E0604"),
+        ("for x in v { print(x); push(&mut v, \"c\"); }", "E0404"),
+        ("for x in v { print(len(v)); v = []; }", "E0404"),
+        ("for x in v { v = [x]; } print(v);", "E0602"),
+        ("for x in v { print(x); print(eat(v)); break; }", "E0602"),
+        (
+            "match o { some(x) => push(&mut out, x), none => {} } print(o);",
+            "E0602",
+        ),
+        (
+            "for i in 0..2 { for x in v { push(&mut out, x); } }",
+            "E0605",
+        ),
+    ];
+    for (body, code) in cases {
+        assert_eq!(codes(&program(body)), [code], "{body}");
+    }
+    let fine = "for x in v { print(x); } print(eat(v));";
+    assert_eq!(out(&program(fine)), "a\nb\n2\n");
+}
+
+#[test]
 fn a_vec_that_is_ignored_overwritten_or_shadowed_is_freed() {
     let src = format!(
         "{FILL}\

@@ -1,0 +1,43 @@
+// Characters of several bytes, bytes that are none, and columns of text.
+fn letters_in(text: &string) -> i64 {
+    let mut n = 0;
+    for c in chars(text) {
+        if c.is_letter() { n += 1; }
+    }
+    return n;
+}
+
+fn show() uses io {
+    let name = "Đà Nẵng";
+    print("{} | {} | {}", name, name.to_upper(), name.to_lower());
+    print("{} {}", codes("aé€😀"), letters_in("Tôi ở Huế, 2026!"));
+    let broken = slice("aé€", 2, 5);
+    print("{} {}", codes(broken), codes(to_upper(broken + "é")));
+    print("{} {} {}", is_letter("Huế"), is_letter("a b"), is_letter(""));
+    print("{} {} {}", is_digit("2026"), is_digit("-1"), is_digit("٣"));
+    print("{} {}", is_space(" \t\n"), is_space(""));
+    print("{} {} {} {}", is_letter('x'), is_letter(0xE9), is_digit('7'), is_space('\n'));
+    for row in [["Huế", "12"], ["Đà Nẵng", "7"], ["a longer name", "1234"]] {
+        print("{}|{}|", pad_end(row[0], 10), pad_start(row[1], 4));
+    }
+    print("[{}]", pad_start("abc", -1));
+    print("ß İ ŉ stay: {} {}", to_upper("ß ŉ"), codes(to_lower("İ")));
+}
+
+fn main() uses io {
+    show();
+    print(heap_live());
+}
+//> Đà Nẵng | ĐÀ NẴNG | đà nẵng
+//> [97, 233, 8364, 128512] 7
+//> [65533, 65533, 65533] [65533, 65533, 65533, 201]
+//> true false false
+//> true false false
+//> true false
+//> true false true true
+//> Huế       |  12|
+//> Đà Nẵng   |   7|
+//> a longer name|1234|
+//> [abc]
+//> ß İ ŉ stay: ß ŉ [304]
+//> 0

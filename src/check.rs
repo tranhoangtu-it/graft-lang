@@ -358,6 +358,7 @@ impl<'s> Checker<'s> {
                 mutable: matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
                 decl: None,
                 lender: None,
+                taker: None,
             });
         }
         cx.path = vec![(Kind::Fn, 1)];

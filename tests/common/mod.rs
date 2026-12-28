@@ -185,3 +185,37 @@ pub fn run_exe(exe: &std::path::Path, input: &Input) -> Ran {
         code: r.exit.unwrap_or(-1),
     }
 }
+
+/// Runs a program built both ways, on this system and on Linux.
+pub fn run_everywhere(tag: &str, src: &str, stdin: &str) -> Vec<Ran> {
+    let mut ran = Vec::new();
+    for release in [false, true] {
+        let image = |os| {
+            let built = if release {
+                compile_release_for(os, src)
+            } else {
+                compile_for(os, src)
+            };
+            built.unwrap_or_else(|d| panic!("{}", d[0].to_human()))
+        };
+        if cfg!(windows) {
+            let dir = scratch_dir(tag);
+            let exe = dir.join("program.exe");
+            std::fs::write(&exe, image(Os::Windows)).expect("write the program");
+            let input = Input {
+                stdin: stdin.to_string(),
+                ..Input::default()
+            };
+            ran.push(run_exe(&exe, &input));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        if linux::available() {
+            let job = linux::Job {
+                image: image(Os::Linux),
+                stdin: stdin.to_string(),
+            };
+            ran.extend(linux::run_jobs(&[job], None));
+        }
+    }
+    ran
+}

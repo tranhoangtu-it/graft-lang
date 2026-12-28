@@ -418,7 +418,10 @@ impl<'a> Machine<'a> {
 
     fn for_each(&mut self, s: &'a Node) -> R<()> {
         let mark = self.slots.len();
-        let items = self.place(&s.kids[0])?;
+        let mut items = self.place(&s.kids[0])?;
+        if !lends(s) {
+            items = self.new_place(self.read(&items).clone());
+        }
         let is_map = matches!(self.read(&items), Val::Map(_));
         let count = match self.read(&items) {
             Val::Map(m) => m.len(),
@@ -611,7 +614,10 @@ impl<'a> Machine<'a> {
     }
 
     fn match_(&mut self, n: &'a Node) -> R<Val> {
-        let subject = self.place(&n.kids[0])?;
+        let mut subject = self.place(&n.kids[0])?;
+        if !n.kids[1..].iter().flat_map(|arm| &arm.kids).any(lends) {
+            subject = self.new_place(self.read(&subject).clone());
+        }
         for arm in &n.kids[1..] {
             let (body, patterns) = arm.kids.split_last().expect("an arm has a body");
             for p in patterns {
@@ -725,4 +731,11 @@ impl<'a> Machine<'a> {
             (l, r) => panic!("interpreter: {l:?} {op} {r:?}"),
         })
     }
+}
+
+/// Whether a loop or a pattern binds something that can be changed in its place. What
+/// anything else binds is the value from before the first round or the arm.
+fn lends(n: &Node) -> bool {
+    matches!(n.ty.get(), Some(Ty::Ref(_, true)))
+        || n.kind == Kind::Pattern && n.kids.iter().any(lends)
 }

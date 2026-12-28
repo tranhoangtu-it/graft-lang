@@ -288,9 +288,9 @@ impl<'a> Lowerer<'a> {
         let is_text = spot.ty.element().is_none();
         let list = if takes {
             let ty = spot.ty;
-            let mut values = self.take(spot)?;
-            self.hold_all(&mut values);
-            let list = values.remove(0);
+            // In a local of its own: the variable it was in may get a new value.
+            let mut list = self.take(spot)?.remove(0);
+            self.hold(&mut list);
             let walk = self.walk(list.clone(), step);
             // Until the loop is over, what is left of the list belongs to it.
             self.vars.push(Var {

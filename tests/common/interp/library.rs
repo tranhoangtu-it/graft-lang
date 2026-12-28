@@ -83,6 +83,50 @@ fn split(s: &[u8], at: &[u8]) -> Vec<Val> {
     out
 }
 
+/// The characters with their numbers and bytes. A byte that is part of none stands alone.
+fn characters(s: &[u8]) -> Vec<(Option<u32>, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < s.len() {
+        let (size, bits) = match s[at] {
+            b @ 0..=0x7F => (1, b),
+            b @ 0xC0..=0xDF => (2, b & 0x1F),
+            b @ 0xE0..=0xEF => (3, b & 0x0F),
+            b @ 0xF0..=0xF7 => (4, b & 0x07),
+            _ => (0, 0),
+        };
+        let all = s.get(at..at + size).filter(|_| size > 0);
+        match all.filter(|b| b[1..].iter().all(|b| b & 0xC0 == 0x80)) {
+            Some(bytes) => {
+                let more = |code: u32, b: &u8| code << 6 | u32::from(b & 0x3F);
+                out.push((Some(bytes[1..].iter().fold(u32::from(bits), more)), bytes));
+                at += size;
+            }
+            None => {
+                out.push((None, &s[at..at + 1]));
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Every letter in another case, where that is one letter as well.
+fn in_case(s: &[u8], plain: fn(&char) -> bool, other: fn(char) -> Vec<char>) -> Val {
+    let mut out = Vec::new();
+    for (code, bytes) in characters(s) {
+        let c = code.and_then(char::from_u32);
+        match c.map(|c| (c, other(c))) {
+            Some((c, new)) if new.len() == 1 && (!c.is_ascii() || plain(&c)) => match new[0] == c {
+                true => out.extend(bytes),
+                false => out.extend(new[0].to_string().bytes()),
+            },
+            _ => out.extend(bytes),
+        }
+    }
+    Val::bytes(out)
+}
+
 fn chars(s: &[u8]) -> Vec<Val> {
     let mut out: Vec<Vec<u8>> = Vec::new();
     for &b in s {
@@ -382,6 +426,13 @@ impl<'a> Machine<'a> {
                 _ => x.clone(),
             },
             ("new_map", []) => Val::Map(Rc::new(Vec::new())),
+            ("is_letter", [Val::Int(v)]) => {
+                Val::Bool(u8::try_from(*v).is_ok_and(|b| b.is_ascii_alphabetic()))
+            }
+            ("is_digit", [Val::Int(v)]) => {
+                Val::Bool(u8::try_from(*v).is_ok_and(|b| b.is_ascii_digit()))
+            }
+            ("is_space", [Val::Int(v)]) => Val::Bool(*v == 32 || (9..=13).contains(v)),
             ("abs", [Val::Int(v)]) => Val::Int(v.wrapping_abs()),
             ("pow", [Val::Int(base), Val::Int(exponent)]) => {
                 let mut out = 1i64;
@@ -457,7 +508,6 @@ impl<'a> Machine<'a> {
 
     fn of_string(&self, name: &str, s: &[u8], rest: &[Val], n: &Node) -> R<Val> {
         let position = |v: Option<usize>| Val::option(v.map(|i| Val::Int(i as i64)));
-        let letters = |f: fn(&u8) -> u8| Val::bytes(s.iter().map(f).collect());
         let text = || std::str::from_utf8(s).unwrap_or("?");
         Ok(match name {
             "len" => Val::Int(s.len() as i64),
@@ -505,8 +555,29 @@ impl<'a> Machine<'a> {
                 Val::bytes(parts.join(rest[1].str()))
             }
             "repeat" => Val::bytes(s.repeat(rest[0].int().max(0) as usize)),
-            "to_upper" => letters(u8::to_ascii_uppercase),
-            "to_lower" => letters(u8::to_ascii_lowercase),
+            "to_upper" => in_case(s, char::is_ascii_lowercase, |c| c.to_uppercase().collect()),
+            "to_lower" => in_case(s, char::is_ascii_uppercase, |c| c.to_lowercase().collect()),
+            "codes" => {
+                let code = |(c, _): &(Option<u32>, &[u8])| c.unwrap_or(0xFFFD);
+                let codes = characters(s);
+                Val::list(codes.iter().map(|c| Val::Int(i64::from(code(c)))).collect())
+            }
+            "is_letter" => {
+                let letter = |(c, _): &(Option<u32>, &[u8])| {
+                    c.and_then(char::from_u32).is_some_and(char::is_alphabetic)
+                };
+                Val::Bool(!s.is_empty() && characters(s).iter().all(letter))
+            }
+            "is_digit" => Val::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_digit)),
+            "is_space" => Val::Bool(!s.is_empty() && trim_start(s).is_empty()),
+            "pad_start" | "pad_end" => {
+                let characters = s.iter().filter(|b| **b & 0xC0 != 0x80).count() as i64;
+                let filling = vec![b' '; (rest[0].int() - characters).max(0) as usize];
+                Val::bytes(match name {
+                    "pad_start" => [&filling, s].concat(),
+                    _ => [s, &filling].concat(),
+                })
+            }
             "parse_i64" => Val::option(text().parse().ok().map(Val::Int)),
             "parse_f64" => {
                 let digits = s.iter().any(u8::is_ascii_digit);

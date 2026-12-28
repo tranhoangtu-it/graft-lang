@@ -64,20 +64,20 @@ impl<'s> Checker<'s> {
         };
         let before = cx.flow.clone();
         let takes = subject.mode == Mode::Take && looked.spot.is_some();
-        if takes {
-            self.child(n, 0, cx, |c, x, cx| c.consume(x, &looked, cx));
-        }
-        let taken = cx.flow.clone();
         let mut after = before.clone();
         after.reachable = false;
         let mut covered = Covered::default();
         for i in 1..n.kids.len() {
             // An arm that takes nothing leaves the value where it is.
             let gone = takes && self.binds_owned(&n.kids[i], subject.ty, subject.def, cx);
-            cx.flow = if gone { &taken } else { &before }.clone();
+            cx.flow = before.clone();
+            let taker = gone.then(|| cx.new_taker(&n.kids[0]));
+            if gone {
+                self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, taker, cx));
+            }
             let scope = cx.scope.len();
             self.child(n, i, cx, |c, arm, cx| {
-                let holds = c.arm(arm, &subject, &looked, &mut covered, cx);
+                let holds = c.arm(arm, &subject, &looked, taker, &mut covered, cx);
                 let last = arm.kids.len() - 1;
                 c.child(arm, last, cx, |c, b, cx| c.block_with(b, result, cx));
                 if holds {
@@ -136,10 +136,9 @@ impl<'s> Checker<'s> {
             }
             Mode::Change
         } else {
-            let movable = looked
-                .spot
-                .as_ref()
-                .is_some_and(|s| s.movable == Movable::Yes);
+            let movable = looked.spot.as_ref().is_some_and(|s| {
+                s.movable == Movable::Yes && s.var.is_none_or(|v| cx.holder(v, &s.path).is_none())
+            });
             let takes = |arm: &Node| self.binds_owned(arm, ty, def, cx);
             if !lent && movable && n.kids[1..].iter().any(takes) {
                 Mode::Take
@@ -205,13 +204,14 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Checks the patterns of an arm and declares what they bind. True when a
-    /// `Held` was pushed for the arm.
+    /// Checks the patterns of an arm and declares what they bind. `taker` is set for an
+    /// arm that takes the value apart. True when a `Held` was pushed for the arm.
     fn arm<'a>(
         &mut self,
         arm: &'a Node,
         subject: &Subject<'s, 'a>,
         looked: &Looked,
+        taker: Option<usize>,
         covered: &mut Covered,
         cx: &mut Cx<'a>,
     ) -> bool {
@@ -228,16 +228,30 @@ impl<'s> Checker<'s> {
                 }
             });
         }
+        if let (Some(taker), [pattern, _]) = (taker, arm.kids.as_slice()) {
+            let names = match pattern.kids.as_slice() {
+                [] => std::slice::from_ref(pattern),
+                names => names,
+            };
+            for (var, name) in (first..cx.vars.len()).zip(names) {
+                if cx.vars[var].ty.is_some_and(|t| self.sigs.is_owned(t)) {
+                    cx.bound_by(taker, var, name);
+                }
+            }
+        }
         let borrows = cx.vars[first..]
             .iter()
             .any(|v| matches!(v.ty, Some(Ty::Ref(..))));
-        let Some(var) = looked.var().filter(|_| borrows) else {
+        let whole = looked.var_and_path();
+        let Some((var, path)) = whole.filter(|_| borrows || taker.is_some()) else {
             return false;
         };
         cx.held.push(Held {
             var,
+            path: path.to_string(),
             mutable: subject.mode == Mode::Change,
             by: "match",
+            taker,
         });
         true
     }
@@ -400,6 +414,7 @@ impl<'s> Checker<'s> {
             mutable: false,
             decl: None,
             lender: subject.lender,
+            taker: None,
         });
     }
 
@@ -450,6 +465,7 @@ impl<'s> Checker<'s> {
                 mutable: false,
                 decl: None,
                 lender: subject.lender,
+                taker: None,
             });
         }
     }

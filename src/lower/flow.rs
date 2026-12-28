@@ -107,11 +107,10 @@ impl<'a> Lowerer<'a> {
     /// Whether a variable is better kept in the frame than in locals of its own.
     pub(super) fn wants_memory(&self, name: &str, ty: Ty) -> bool {
         const MAX_LOCALS: usize = 8;
-        let has_map = |t: Ty| t.any(&mut |t| matches!(t, Ty::Named("map", _)));
         match ty {
             Ty::Named(..) => {
                 self.in_memory.contains(name)
-                    || has_map(ty)
+                    || self.layouts.has_map(ty)
                     || self.layouts.width(ty).is_ok_and(|w| w > MAX_LOCALS)
             }
             _ => self.in_memory.contains(name),

@@ -16,6 +16,23 @@ pub(super) struct Var<'a> {
     pub(super) decl: Option<&'a Node>,
     /// What the `match` or the loop that made it looks into.
     pub(super) lender: Option<&'a Node>,
+    /// The loop or the arm that took its value out of another variable.
+    pub(super) taker: Option<usize>,
+}
+
+/// A loop or an arm of a `match` that takes a variable apart. It does so because it
+/// may; when the variable turns out to be needed later, and nothing it bound was moved
+/// on for good, it only looks instead.
+pub(super) struct Taker<'a> {
+    /// What it takes apart.
+    from: &'a Node,
+    /// The owning variables it binds, each with the node that notes its type.
+    binds: Vec<(usize, &'a Node)>,
+    /// What was moved out of them: by another taker, or for good.
+    moved_on: Vec<Option<usize>>,
+    /// Whether what it takes apart got a new value meanwhile.
+    is_stale: bool,
+    looks: bool,
 }
 
 /// A value that is no longer in its variable, or in part of it.
@@ -26,6 +43,8 @@ pub(super) struct Moved<'a> {
     pub(super) path: String,
     /// The expression that took it.
     pub(super) by: &'a Node,
+    /// The loop or the arm it was taken apart for.
+    pub(super) taker: Option<usize>,
 }
 
 /// What holds on every way to the current point.
@@ -59,7 +78,7 @@ impl<'a> Flow<'a> {
     pub(super) fn has(&self, m: &Moved<'_>) -> bool {
         self.moved
             .iter()
-            .any(|x| x.var == m.var && x.path == m.path)
+            .any(|x| x.var == m.var && x.path == m.path && x.taker == m.taker)
     }
 }
 
@@ -75,15 +94,29 @@ pub(super) struct Loop<'a> {
 /// A variable that a loop or a match around the current point looks into.
 pub(super) struct Held {
     pub(super) var: usize,
+    /// The fields after the variable: only that part of it is looked into.
+    pub(super) path: String,
     pub(super) mutable: bool,
     pub(super) by: &'static str,
+    /// Set for one that takes the variable apart. It is in nobody's way unless it
+    /// comes to only look.
+    pub(super) taker: Option<usize>,
+}
+
+impl Held {
+    /// Whether it looks into this part of a variable or into something around it.
+    pub(super) fn has(&self, var: usize, path: &str) -> bool {
+        self.var == var && overlap(&self.path, path)
+    }
 }
 
 /// One use of a variable that matters to a borrow made in the same expression.
 #[derive(Clone, Copy)]
 pub(super) struct Access {
-    pub(super) var: usize,
-    pub(super) write: bool,
+    var: usize,
+    write: bool,
+    /// The loop or the arm that takes the variable apart.
+    taker: Option<usize>,
 }
 
 /// Whether one field path lies on the way to the other, or they are the same.
@@ -119,7 +152,10 @@ pub(super) struct Cx<'a> {
     pub(super) flow: Flow<'a>,
     pub(super) loops: Vec<Loop<'a>>,
     pub(super) held: Vec<Held>,
-    pub(super) log: Vec<Access>,
+    takers: Vec<Taker<'a>>,
+    /// The value a place is about to give away.
+    pub(super) giving: Option<&'a Node>,
+    log: Vec<Access>,
 }
 
 impl<'a> Cx<'a> {
@@ -157,6 +193,8 @@ impl<'a> Cx<'a> {
             },
             loops: Vec::new(),
             held: Vec::new(),
+            takers: Vec::new(),
+            giving: None,
             log: Vec::new(),
         }
     }
@@ -227,6 +265,125 @@ impl<'a> Cx<'a> {
         for (depth, l) in self.loops.iter().enumerate() {
             if var < l.vars && !self.flow.renewed.contains(&(var, depth)) {
                 self.flow.renewed.push((var, depth));
+            }
+        }
+    }
+
+    // ---- what the operands of an expression do to variables ------------------
+
+    /// A place in the log, to ask later what happened since.
+    pub(super) fn mark(&self) -> usize {
+        self.log.len()
+    }
+
+    pub(super) fn note_look(&mut self, var: usize) {
+        self.log.push(Access {
+            var,
+            write: false,
+            taker: None,
+        });
+    }
+
+    pub(super) fn note_write(&mut self, var: usize, taker: Option<usize>) {
+        self.log.push(Access {
+            var,
+            write: true,
+            taker,
+        });
+    }
+
+    /// Whether a variable was changed or taken between two marks. A taker that is in the
+    /// way comes to only look, if it can.
+    pub(super) fn was_changed(&mut self, marks: std::ops::Range<usize>, var: usize) -> bool {
+        let writes: Vec<Option<usize>> = self.log[marks]
+            .iter()
+            .filter(|a| a.write && a.var == var)
+            .map(|a| a.taker)
+            .collect();
+        writes.into_iter().any(|t| !self.look_instead(t))
+    }
+
+    // ---- loops and arms that take a variable apart --------------------------
+
+    pub(super) fn new_taker(&mut self, from: &'a Node) -> usize {
+        self.takers.push(Taker {
+            from,
+            binds: Vec::new(),
+            moved_on: Vec::new(),
+            is_stale: false,
+            looks: false,
+        });
+        self.takers.len() - 1
+    }
+
+    /// Notes that a taker binds a variable, whose type `node` notes.
+    pub(super) fn bound_by(&mut self, taker: usize, var: usize, node: &'a Node) {
+        self.vars[var].taker = Some(taker);
+        self.takers[taker].binds.push((var, node));
+    }
+
+    /// Notes that a value left a variable, for a taker or for good.
+    pub(super) fn note_moved(&mut self, moved: Moved<'a>) {
+        if let Some(t) = self.vars[moved.var].taker {
+            self.takers[t].moved_on.push(moved.taker);
+        }
+        self.flow.moved.push(moved);
+    }
+
+    /// Whether the value is away: a taker that only looks left it in its place.
+    pub(super) fn is_away(&self, m: &Moved<'_>) -> bool {
+        m.taker.is_none_or(|t| !self.takers[t].looks)
+    }
+
+    fn can_look(&self, taker: usize) -> bool {
+        let t = &self.takers[taker];
+        let stays = |m: &Option<usize>| m.is_some_and(|m| self.can_look(m));
+        t.looks || (!t.is_stale && t.moved_on.iter().all(stays))
+    }
+
+    /// Lets the taker of a value only look at it. False when it cannot, or when there
+    /// is none.
+    pub(super) fn look_instead(&mut self, taker: Option<usize>) -> bool {
+        let Some(taker) = taker.filter(|t| self.can_look(*t)) else {
+            return false;
+        };
+        let t = &mut self.takers[taker];
+        if std::mem::replace(&mut t.looks, true) {
+            return true;
+        }
+        let (from, binds) = (t.from, std::mem::take(&mut t.binds));
+        let inner = std::mem::take(&mut t.moved_on);
+        for (var, node) in binds {
+            if let Some(ty) = self.vars[var].ty {
+                let seen = Ty::Ref(self.resolve(ty).leak(), false);
+                self.vars[var].ty = Some(seen);
+                self.vars[var].lender = Some(from);
+                self.note(node, seen);
+            }
+        }
+        for t in inner {
+            self.look_instead(t);
+        }
+        true
+    }
+
+    /// Whether this point is inside of the loop or the arm.
+    pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
+        taker.is_some() && self.held.iter().any(|h| h.taker == taker)
+    }
+
+    /// The loop or the match around this point that looks into a variable.
+    pub(super) fn holder(&self, var: usize, path: &str) -> Option<&Held> {
+        self.held
+            .iter()
+            .find(|h| h.has(var, path) && h.taker.is_none_or(|t| self.takers[t].looks))
+    }
+
+    /// Notes that a variable changes: who takes it apart cannot come to only look.
+    pub(super) fn note_change(&mut self, var: usize, path: &str) {
+        for t in self.held.iter().filter(|h| h.has(var, path)) {
+            if let Some(t) = t.taker {
+                self.takers[t].is_stale = true;
             }
         }
     }

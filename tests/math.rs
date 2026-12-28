@@ -5,10 +5,6 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{linux, Ran};
-use graft::link::Os;
-use graft::runner::Input;
-
 const CHECK: &str = include_str!("math/check.gft");
 const ANSWERS: &str = include_str!("math/answers.txt");
 const FUNCTIONS: usize = 12;
@@ -78,40 +74,6 @@ fn special_cases() -> String {
     out
 }
 
-/// Runs the program that compares, on this system and on Linux.
-fn compare(tag: &str, cases: &str) -> Vec<Ran> {
-    let mut ran = Vec::new();
-    for release in [false, true] {
-        let image = |os| {
-            let built = if release {
-                common::compile_release_for(os, CHECK)
-            } else {
-                common::compile_for(os, CHECK)
-            };
-            built.unwrap_or_else(|d| panic!("{}", d[0].to_human()))
-        };
-        if cfg!(windows) {
-            let dir = common::scratch_dir(tag);
-            let exe = dir.join("check.exe");
-            std::fs::write(&exe, image(Os::Windows)).expect("write the program");
-            let input = Input {
-                stdin: cases.to_string(),
-                ..Input::default()
-            };
-            ran.push(common::run_exe(&exe, &input));
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        if linux::available() {
-            let job = linux::Job {
-                image: image(Os::Linux),
-                stdin: cases.to_string(),
-            };
-            ran.extend(linux::run_jobs(&[job], None));
-        }
-    }
-    ran
-}
-
 fn no_result_is_further_off(tag: &str, cases: &str, limit: i64) {
     let mut per_function: BTreeMap<&str, usize> = BTreeMap::new();
     for line in cases.lines() {
@@ -119,7 +81,7 @@ fn no_result_is_further_off(tag: &str, cases: &str, limit: i64) {
         *per_function.entry(name).or_default() += 1;
     }
     assert_eq!(per_function.len(), FUNCTIONS);
-    for ran in compare(tag, cases) {
+    for ran in common::run_everywhere(tag, CHECK, cases) {
         assert_eq!((ran.err.as_str(), ran.code), ("", 0));
         assert_eq!(ran.out.lines().count(), FUNCTIONS, "{}", ran.out);
         for line in ran.out.lines() {

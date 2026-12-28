@@ -51,6 +51,15 @@ impl<'s> Checker<'s> {
             }
             "print_text" => {
                 self.need_effect(cx, n, name, "io");
+                if n.kids.len() > 1 && n.kids[0].kind == Kind::Str {
+                    let text = Node::new(Kind::Call, "format", n.kids.clone());
+                    let better = Node::new(Kind::Call, name, vec![text]);
+                    let how = "put the text together with `format`".to_string();
+                    let fix = self.swap(cx, n, &better, how.clone());
+                    let msg = format!("`{name}` writes one string; {how}");
+                    self.error(cx, "E0202", n, msg, Some(fix));
+                    return Some(None);
+                }
                 self.takes(n, name, 1, cx).and_then(|()| {
                     let l = self.lend(n, 0, None, cx)?;
                     let ty = cx.resolve(l.ty);

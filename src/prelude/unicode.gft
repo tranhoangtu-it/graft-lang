@@ -1,0 +1,198 @@
+// Functions of `string` that know the letters of all scripts.
+//
+// The tables are numbers written with the characters from `#` to `Z`: digits of 28, the
+// smallest first, each that others follow 28 higher. `tests/unicode.rs` compares what
+// they say with the library of Rust.
+
+// Where letters begin and end from character 128 on: how many characters are none, how
+// many are letters, and so on by turns.
+const __LETTERS: string = "M$$-$'$(:$B$$I3'/1(*$$$A&$@$5$%%'$$)$$&$$$7$Z%$Z'+Y($I$$%)L$%%F$1$$$%$%$&)>''@$.(?%$*1Q&$+'+'&-&%$3S$0P&;D$,%'$(;%66<*.(;$**$+M$-/&*)S%$3$&'206$+%%%9$*$$&'&+%%%%$$+$'%$(/%-$'&$)'%%9$*$%$%$%'('%%%'$*'$$4).&$,$&$9$*$%$(&,$&$%&$2'8''&$+%%%9$*$%$(&+%%%%,%'%$(0$3%$)&&$'&%$$$%&%&&&/'(&&$&&$)$K$0$&$:$3&+$&$&+%$&$%%'?$'$+$&$:$-$(&+$&$&+%(&$'0&/0$&$L$%+$&$&$$('*(9)$&$5&;$,$$%*+)$$$+5%0A%(*)$V$%$$$($;$$$6$&%($$)$1'C$$F%+$G$'6'3$G$J%Z$$$%(3G%-'%I$$$($%N$$X.$'%*$$$'%L$$'%D$$'%*$$$'%2$@%$'%J%H$33A&%)&C9%4$=(R%&.*7.8/7/0$&$%/W$%61$'$J%D&*N$(M%-B$$/',:A$%(.O$'=Y$?$'F%%7U$$:%.&T$W$$2$+V$M$%'-O$$.1Z$9&-G$%.(N$%&L$'$)$%&$(W)6E$.Y,%)%I$%)%+$$$$$$$B$%X$$*$$&&$*&'%)'0(&$*C'$0$24M&$'$%-$$&()$$$$$$'$.%'(('$4L$@@$W$UG%D+)'&%/I$$$($%?%*$3:,*$*$*$*$*$*$*$*$C$R$$T3&<,*(%('A&)&$E&$'(N$$I&4C$S$3G5KJ+G%HF?$J%Q$%P,&3-%7R$(+&@'J$,%R&%Z%'$18$D$;W$/K%$$O$)&$$&-D$(F$0@$&V$$/2$33-($Z$,15:&L%$$$$;&%3%'.)%)%),*$*$N$$1%%%J'8?F1/:'T$WT-A0%U&I$*/((/$0$($$$%$%$W&D$Z/5G%%Y$K$/C'($V'G$=)=.D&&)%)%)%&F$/$=$6$%$2%1E$J'L%X$N,@$&T$R$C$0A$(N$(A$%G$'+$(M$Q(5G$'G$'K$+W$/.$2$*$%$.$2$*$%&W$/B.,9-+;)$M$$1G%)%$$O$$%&$%:-:,B$H%6$%-9-=)=I$?%)%G%'$%(+$&$@$M$@$&@$F$+$?$>Y$-9-605Y&P%Z$V$0V$0K$E$?$&$(:Y+M$$%&%3)&&.9'$$$$%$&&@$-$+9M$5Q$8>:,M%N$(-@%,$0<:V$4'+F$&$,G%$',%-$$$F$5$E$%$)'E%*$$$'$2$-*@%:'$+%%%9$*$%$(&+%%%%&$)$(*?$-$$%$$I$$-$$%$$'$%&$$$O$I%$&$'7&A$I%%%$$O)Y$%*<)E$F%$$&$B%Y$%$N%>%18*P)@%R&G%B$+%$%+$%$A$$%%%%'H&+%Q$%)$$$%>V$%-4O%($5P%4$@&+C&D$B$,$P$$*$$T$A$%9$1P%*$%$O$&$$%$&$$%%;)$%$H$$%$'$$:O$7%M+:,4$L$&&Z&$V%YC$Q&?'(J*/B.PY%L&2GI$4)<RA((V7HS+R$HE%H7*B$4V%4A$5S$3'B$8(6K2P$N*G%C$<%<O$R%'@%*4G%%$$/*,VJ,G$E$J&B'0QC$1V$HV,'$*$%$P-,$@$&%$1(*C1KY%V&(0&,*-'$TP*@&$N%$%%$%%%'$/$$$*$H%$'%+$*$?$$'$($$&*$D/$<$<$B$$<$B$$<$B$$<$B$$<$+WH%Q'1*Y$A%$4%*$%$((E%D$$?'P$-*3$L.A$5O$G4?$C+A$%$J*B$$9+%?+*$'$%$2$@*B%K%&$&$?N$'$>$%$$%$$-$'$$$$)$'$$$$$$&$%$$%$$$$$$$$$$%$$%'$*$'$'$$$-$4(&$($4K9=)=)=ES'SLY$C$NO($EI*%XM,2E9AC&I6UX$JG)(EV-YTU$OK1";
+// Characters with another one in lower or upper case. Three numbers each: how many are
+// skipped, twice how many there are plus 1 if only every second one is meant, and twice
+// the distance to the other case, or that less 1 if it lies before.
+const __LOWER_CASE: string = "G%Q$G%$1G%D$T$%&*%%4%%R$%$%P+#*%&%?2#(%$%S1#%%$'Q1#%%%%Q(#%K1#%M1#%%$%Q1#%U1$%A2#%Y1#%%&%A2#%E2$%G2#*%$%O2#%%$%O2%%%$%O2#%%$'M2#(%$%Q2#%%&%%*%'#%%$%'#%%$%'#6%%6%%%'#(%$%X)#%Z&#L$%$%F,$6%*%AN>#%%$%P.#%WM>%%%$%X0#%Y'#%A(#.%H-(%&%%+%G+)%S%$)Q%$%O'$'M'$E$G%$5G%F$%3+<%(%F'%%%$%0#%%%)F,#C$S(#G%G%S$F$%,Z$%$%A$#2%%L&%%S%K&DR&S%WM5$%WM5(%WM5U<S(?CN&#/3JU%%%)A&VQ*%)VQ*K.J(%,%XJ6$L&%,32+/2-32+32+/2.,2+32;32+32+32+'2#'F(#%4.+B)#%4.'2#'B*/'2#'Z*#%0.'B,#'Z+#%4P-%XC6&%TI8#%BA8)%?%P$C$C$6%%E@$W$W$SH%K&K&S$%%$%HJ>#%JS,#%DI>%*%$%ZL>#%TJ>#%DM>#%BM>$%%%%%+'LO>#P&%+(%'%%@PJ$R$%6@$%V'2%&F%%-(%$%RBE&#.%'%%$%ZVV&%(%&8%$%ZXV&#%TYV&#%LYV&#%TXV&#%ZXV&$%JUV&#%BWV&#%PUV&#%GI%#4%$%J&#%XXV&#%JFE&#(%$%L?W&#4%$%@OW&#%J?W&'%J?W&5%%QB$'H%FH>W$G%PN$W%W%W'O%W%O(9U%$A$U%$1U%$'U%EF%Q&O'P(O$G%QQ&G%G%SX>G%G%G%U$Y$VSG$%%*(%%%%&%%9,%&2%XA&K%K%";
+const __UPPER_CASE: string = "X$%AX$M$Q$F%$1F%#%Q+$T$$$%N3$*$%4$%R$$%*$#%J8#%Y0%($%%$&%$(%$%%Y)&%$#%Q.#%AOW&%%G,%*$%%$'%$%%$&($%%$&%$$%?'(%$#%&$%$#%&$%$#%&$4$#%P($6$%%$#%&$%$&L$$&6$+%$%'MO>$%$'.$#%EM>#%?M>#%CM>#%Z1#%R1$'P1$%J1$%L1#%UYV&&%P1#%MYV&$%T1#%M?W&#%?WV&#%?YV&$%X1#%@2#%?YV&#%IJ>#%UXV&%%@2$%UJ>#%D2%%F2$%K?W&'%K?W&#%EI>%%N2$%YXV&#%N2&%CWV&#%N2#%X'#'L2#%@((%P2-%QUV&#%KUV&Y(%?)N$($&%$&)G,Q$%R%#)P%$E$F%#%D%#5F%#%N'#'L'$%J'#%@'&%H&#%V&#%2$<$#%B)#%R(#%1#%F+$%V)%%$%%$W$G%F%#C$R($F$$,Z$$%2$#%@$$L&$T$S%J&DR&A&WQ*%)WQ*C>/2UT%%RY2#%PY2#%ZX2#'VX2#%XX2#%JX2#%LT2#%?ZD&$%$M+%SBE&&%KS,3%KFE&A'J($(%D'(L&$#33+/3-33+33+/3.,3+33+'G(#+C)#'C*#'C,#'?+#'?,U$'3/%PI54'31'3&%1W/%Z$D$C$B$'%$BA$W$V$MI%K&J&$%$&%@N>#%VM>$*$)%$%%$-P&$+($'%$/S%VM5$%VM5(%VM5ZMJ$R$$6@$$V'2$&F%$-($%.$'%$'($#%K&%8$.4$'($%4$=%$KA$'I%)%FI%?$S(ZBN&LF>W$F%XN$W%V%W'O%V%N(9T%$A$T%$1T%$'T%BG%Q&N'L'O$F%QQ&G%F%SX>G%F%B%U$X$XRG$%$*($%%$&%$9,$&2$AC&K%J%";
+
+struct __Char { code: i64, size: i64 }
+
+struct __Number { value: i64, next: i64 }
+
+// The character that starts at a byte. What is none is one byte with the number -1.
+fn __char_at(s: &string, at: i64) -> __Char {
+    let first = s[at];
+    if first < 0x80 {
+        return __Char { code: first, size: 1 };
+    }
+    let size = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else { 2 };
+    if first < 0xC0 || first >= 0xF8 || at + size > len(s) {
+        return __Char { code: -1, size: 1 };
+    }
+    let mut code = first & 0x7F >> size;
+    for i in at + 1..at + size {
+        if s[i] & 192 != 128 {
+            return __Char { code: -1, size: 1 };
+        }
+        code = code << 6 | s[i] & 63;
+    }
+    __Char { code, size }
+}
+
+fn __number_at(table: &string, at: i64) -> __Number {
+    let mut value = 0;
+    let mut unit = 1;
+    let mut i = at;
+    loop {
+        let digit = table[i] - '#';
+        i += 1;
+        if digit < 28 {
+            return __Number { value: value + digit * unit, next: i };
+        }
+        value += (digit - 28) * unit;
+        unit *= 28;
+    }
+}
+
+fn __is_letter(code: i64) -> bool {
+    if code < 128 {
+        return code >= 'a' && code <= 'z' || code >= 'A' && code <= 'Z';
+    }
+    let mut from = 128;
+    let mut inside = false;
+    let mut at = 0;
+    while at < len(__LETTERS) {
+        let run = __number_at(__LETTERS, at);
+        from += run.value;
+        if code < from {
+            return inside;
+        }
+        inside = !inside;
+        at = run.next;
+    }
+    false
+}
+
+// The same letter in the case of a table, for characters from 128 on.
+fn __other_case(table: &string, code: i64) -> i64 {
+    let mut from = 128;
+    let mut at = 0;
+    while at < len(table) {
+        let skipped = __number_at(table, at);
+        let run = __number_at(table, skipped.next);
+        let distance = __number_at(table, run.next);
+        from += skipped.value;
+        if code < from {
+            return code;
+        }
+        let step = 1 + (run.value & 1);
+        let end = from + (run.value / 2 - 1) * step + 1;
+        if code < end {
+            if (code - from) % step != 0 {
+                return code;
+            }
+            return code + (distance.value >> 1 ^ -(distance.value & 1));
+        }
+        from = end;
+        at = distance.next;
+    }
+    code
+}
+
+fn __in_case(s: &string, first: i64, by: i64, table: &string) -> string {
+    let mut out: string = "";
+    let mut at = 0;
+    while at < len(s) {
+        let c = __char_at(s, at);
+        if c.size == 1 {
+            let byte = s[at];
+            push(&mut out, if byte >= first && byte < first + 26 { byte + by } else { byte });
+        } else {
+            let other = __other_case(table, c.code);
+            if other == c.code {
+                for i in at..at + c.size {
+                    push(&mut out, s[i]);
+                }
+            } else {
+                push_char(&mut out, other);
+            }
+        }
+        at += c.size;
+    }
+    out
+}
+
+// In upper case. A letter whose upper case is more than one letter stays as it is.
+fn to_upper(s: &string) -> string {
+    __in_case(s, 'a', -32, __UPPER_CASE)
+}
+
+// In lower case.
+fn to_lower(s: &string) -> string {
+    __in_case(s, 'A', 32, __LOWER_CASE)
+}
+
+// The numbers of the characters, such as 0x1F600.
+fn codes(s: &string) -> vec<i64> {
+    let mut out: vec<i64> = [];
+    let mut at = 0;
+    while at < len(s) {
+        let c = __char_at(s, at);
+        push(&mut out, if c.code < 0 { 0xFFFD } else { c.code });
+        at += c.size;
+    }
+    out
+}
+
+// Whether it is made of letters, of any script, and not empty.
+fn is_letter(s: &string) -> bool {
+    let mut at = 0;
+    while at < len(s) {
+        let c = __char_at(s, at);
+        if !__is_letter(c.code) {
+            return false;
+        }
+        at += c.size;
+    }
+    at > 0
+}
+
+// Whether it is made of the digits 0 to 9 and not empty.
+fn is_digit(s: &string) -> bool {
+    for byte in s {
+        if byte < '0' || byte > '9' {
+            return false;
+        }
+    }
+    len(s) > 0
+}
+
+// Whether it is made of spaces, tabs and line breaks and not empty.
+fn is_space(s: &string) -> bool {
+    for byte in s {
+        if !__is_space(byte) {
+            return false;
+        }
+    }
+    len(s) > 0
+}
+
+// Spaces to make a string `width` characters wide.
+fn __filling(s: &string, width: i64) -> string {
+    let mut missing = width;
+    for byte in s {
+        // Every character has one byte that does not start with the bits 10.
+        if byte & 192 != 128 {
+            missing -= 1;
+        }
+    }
+    repeat(" ", missing)
+}
+
+// At least `width` characters wide, with spaces before it.
+fn pad_start(s: &string, width: i64) -> string {
+    __filling(s, width) + s
+}
+
+// At least `width` characters wide, with spaces behind it.
+fn pad_end(s: &string, width: i64) -> string {
+    s + __filling(s, width)
+}

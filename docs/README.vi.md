@@ -119,6 +119,18 @@ Với hầu hết dự án thật, bạn nên chọn một trong ba ngôn ngữ 
 dễ học và build cũng nhanh, còn C chạy được gần như ở mọi nơi. Graft dành cho việc thử nghiệm
 xem một ngôn ngữ và AI có thể phối hợp với nhau ra sao.
 
+## Khi AI dùng thử
+
+Graft làm ra để cho AI viết, nên chúng tôi nhờ bốn AI (Claude Sonnet) dùng thử. Chưa AI nào từng thấy
+Graft. Mỗi AI nhận trang mô tả ngôn ngữ, trình biên dịch và ba đề bài, chẳng hạn viết trình thông dịch
+cho một ngôn ngữ kịch bản nhỏ, công cụ truy vấn file CSV hay bộ mô phỏng lập lịch. Tổng cộng các AI viết
+khoảng 3.000 dòng. Tám trong mười hai chương trình biên dịch được ngay lần đầu, bốn chương trình còn lại
+mỗi cái mắc một lỗi. Những lỗi đó đều do quy tắc của ngôn ngữ chặt hơn mức cần thiết, và chúng tôi đã nới
+các quy tắc ấy. Các AI cũng chỉ ra những chỗ trang mô tả chưa nói rõ và những hàm còn thiếu.
+
+Đây là một phép thử nhỏ, chỉ với một dòng mô hình và không so với ngôn ngữ nào khác. Nó cho thấy AI có thể
+học Graft từ một trang tài liệu, và chỉ dừng ở đó.
+
 ## Những gì còn thiếu
 
 Graft chưa có hệ thống gói, nên một chương trình chỉ gồm code của chính nó và thư viện đi kèm. Ngôn ngữ

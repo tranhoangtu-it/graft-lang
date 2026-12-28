@@ -196,6 +196,8 @@ struct Gen {
     read: HashSet<usize>,
     /// Variables the expression being built must not name.
     hidden: Vec<usize>,
+    /// Variables a loop or a `match` around looks into: they can only be looked at.
+    frozen: Vec<usize>,
     /// For each loop around: the variable its `continue` has to count up first.
     loops: Vec<Option<String>>,
     next_id: usize,
@@ -217,6 +219,7 @@ pub fn program(seed: u64) -> String {
         moved: HashSet::new(),
         read: HashSet::new(),
         hidden: Vec::new(),
+        frozen: Vec::new(),
         loops: Vec::new(),
         next_id: 0,
         functions: Vec::new(),
@@ -277,7 +280,12 @@ impl Gen {
                 && !self.moved.contains(&v.id)
                 && !self.hidden.contains(&v.id)
             {
-                out.push(v.clone());
+                let mut v = v.clone();
+                if self.frozen.contains(&v.id) {
+                    v.hold = Hold::Look;
+                    v.mutable = false;
+                }
+                out.push(v);
             }
         }
         out
@@ -454,9 +462,14 @@ impl Gen {
         }
         let (head, hold) = self.subject(&v);
         let ty = ty.clone();
-        self.hidden.push(v.id);
+        let first = self.next_id;
+        self.keep(&v, hold);
         let arms = self.arms(&v.ty, hold, |g| format!("{},", g.expr(&ty, d - 1)));
-        self.hidden.pop();
+        self.let_go(&v, hold);
+        if hold == Hold::Own && !self.moved_since(first) {
+            self.moved.remove(&v.id);
+            self.read.insert(v.id);
+        }
         format!("(match {head} {{\n{arms}}})")
     }
 
@@ -468,7 +481,37 @@ impl Gen {
             return (v.name.clone(), Hold::Own);
         }
         self.read.insert(v.id);
+        // What is only looked at stays in its place, with and without a `&`.
+        if v.hold == Hold::Own && self.rng.pct(50) {
+            return (v.name.clone(), Hold::Look);
+        }
         (format!("&{}", v.name), Hold::Look)
+    }
+
+    /// While a loop or a `match` works on a variable, it can be read at most.
+    fn keep(&mut self, v: &Var, hold: Hold) {
+        match v.hold == Hold::Own && hold == Hold::Look {
+            true => self.frozen.push(v.id),
+            false => self.hidden.push(v.id),
+        }
+    }
+
+    fn let_go(&mut self, v: &Var, hold: Hold) {
+        match v.hold == Hold::Own && hold == Hold::Look {
+            true => self.frozen.pop(),
+            false => self.hidden.pop(),
+        };
+    }
+
+    /// A new value for a variable that the loop or the arm around this took apart.
+    fn replaced(&mut self, v: &Var, hold: Hold) -> Option<String> {
+        let can = v.mutable && hold == Hold::Own && !(self.small && self.types.can_grow(&v.ty));
+        (can && self.rng.pct(25)).then(|| format!("{} = {};\n", v.name, self.expr(&v.ty, 1)))
+    }
+
+    /// Whether one of the variables declared from `first` on was moved.
+    fn moved_since(&self, first: usize) -> bool {
+        self.moved.iter().any(|id| *id > first)
     }
 
     /// One arm for every variant, or a last one for the rest.
@@ -768,6 +811,14 @@ impl Gen {
             }
             70..=79 => format!("(!{})", self.expr(&T::Bool, d - 1)),
             80..=87 => {
+                if self.rng.pct(20) {
+                    let f = self.rng.pick(&["is_letter", "is_digit", "is_space"]);
+                    let given = match self.rng.pct(50) {
+                        true => self.look(&T::Str, d - 1),
+                        false => self.expr(&T::Int, d - 1),
+                    };
+                    return format!("{f}({given})");
+                }
                 let f = self.rng.pick(&["starts_with", "ends_with", "contains"]);
                 let (a, b) = (self.look(&T::Str, d - 1), self.look(&T::Str, 0));
                 format!("{f}({a}, {b})")
@@ -799,8 +850,13 @@ impl Gen {
             }
             50..=69 => format!("format({})", self.template(d)),
             70..=79 => {
+                let s = self.look(&T::Str, d - 1);
+                if self.rng.pct(25) {
+                    let f = self.rng.pick(&["pad_start", "pad_end"]);
+                    return format!("{f}({s}, {})", self.rng.below(12));
+                }
                 let f = self.rng.pick(&["trim", "to_upper", "to_lower", "trim_end"]);
-                format!("{f}({})", self.look(&T::Str, d - 1))
+                format!("{f}({s})")
             }
             80..=84 => {
                 let s = self.look(&T::Str, d - 1);
@@ -965,7 +1021,14 @@ impl Gen {
             T::Struct(s) if self.rng.pct(70) => {
                 let fields = self.types.structs[*s].clone();
                 let (f, t) = &fields[self.rng.below(fields.len())];
-                self.store(&format!("{name}.{f}"), t)
+                match t {
+                    T::Map(k, x) if self.rng.pct(70) => {
+                        let value = self.expr(x, 2);
+                        let key = self.look(k, 1);
+                        format!("{name}.{f}[{}] = {value};", key.trim_start_matches('&'))
+                    }
+                    t => self.store(&format!("{name}.{f}"), t),
+                }
             }
             T::Vec(e) | T::Arr(e, _) if v.min_len > 0 && self.rng.pct(80) => {
                 let index = self.index(v.min_len);
@@ -1024,10 +1087,19 @@ impl Gen {
             let lists = |v: &Var| is_open(v) && matches!(v.ty, T::Vec(_));
             v = self.choose(lists).unwrap_or(v);
         }
-        let lent = match v.hold {
+        let mut lent = match v.hold {
             Hold::Change => format!("{}{}", self.rng.pick(&["&mut ", ""]), v.name),
             _ => format!("&mut {}", v.name),
         };
+        if let (T::Struct(s), true) = (&v.ty, self.rng.pct(60)) {
+            // Only one of its fields.
+            let fields = &self.types.structs[*s];
+            let (f, t) = fields[self.rng.below(fields.len())].clone();
+            v.name = format!("{}.{f}", v.name);
+            v.ty = t;
+            v.min_len = 0;
+            lent = format!("&mut {}", v.name);
+        }
         self.hidden.push(v.id);
         let grows = self.grows_here(&v);
         let outer = std::mem::replace(&mut self.small, grows);
@@ -1153,6 +1225,7 @@ impl Gen {
             return self.match_number(depth);
         };
         let (head, hold) = self.subject(&v);
+        let first = self.next_id;
         if self.rng.pct(25) {
             // Only one of the variants.
             let variants = self.types.variants(&v.ty);
@@ -1171,19 +1244,36 @@ impl Gen {
                 true => name.clone(),
                 false => format!("{name}({})", names.join(", ")),
             };
-            self.hidden.push(v.id);
-            let then = self.branch(depth - 1);
+            self.keep(&v, hold);
+            let renewed = self.replaced(&v, hold);
+            let then = renewed.clone().unwrap_or_default() + &self.branch(depth - 1);
             self.scopes.pop();
+            let is_free = renewed.is_none() && !self.moved_since(first);
             let after = std::mem::replace(&mut self.moved, before);
             let other = self.branch(depth - 1);
-            self.hidden.pop();
+            self.let_go(&v, hold);
             self.moved.extend(after);
+            if hold == Hold::Own && is_free {
+                self.moved.remove(&v.id);
+            }
             return format!("if let {pattern} = {head} {{\n{then}\n}} else {{\n{other}\n}}");
         }
         // What a `match` looks into must stay as it is.
-        self.hidden.push(v.id);
-        let arms = self.arms(&v.ty, hold, |g| format!("{{\n{}\n}}", g.branch(depth - 1)));
-        self.hidden.pop();
+        self.keep(&v, hold);
+        let mut is_renewed = false;
+        let arms = self.arms(&v.ty, hold, |g| {
+            let renewed = g.replaced(&v, hold);
+            is_renewed |= renewed.is_some();
+            format!(
+                "{{\n{}{}\n}}",
+                renewed.unwrap_or_default(),
+                g.branch(depth - 1)
+            )
+        });
+        self.let_go(&v, hold);
+        if hold == Hold::Own && !is_renewed && !self.moved_since(first) {
+            self.moved.remove(&v.id);
+        }
         format!("match {head} {{\n{arms}}}")
     }
 
@@ -1247,7 +1337,55 @@ impl Gen {
         format!("let mut {counter} = 0;\nwhile ({counter} < {limit}) {{\n{body}\n{count}}}")
     }
 
+    /// A loop over a list in a field, while which the other fields may change.
+    fn for_field(&mut self, depth: u32) -> Option<String> {
+        let structs = self.types.structs.clone();
+        let is_list = |t: &T| matches!(t, T::Vec(_));
+        let has_list =
+            |v: &Var| matches!(v.ty, T::Struct(s) if structs[s].iter().any(|(_, t)| is_list(t)));
+        let v = self.choose(has_list)?;
+        let T::Struct(s) = v.ty else { return None };
+        let lists: Vec<usize> = (0..structs[s].len())
+            .filter(|&i| is_list(&structs[s][i].1))
+            .collect();
+        let at = lists[self.rng.below(lists.len())];
+        let (field, list) = &structs[s][at];
+        let element = list.element().expect("a list");
+        let is_open = v.mutable || v.hold == Hold::Change;
+        let (hold, mark) = match is_open && self.rng.pct(35) {
+            true => (Hold::Change, "&mut "),
+            false => (Hold::Look, self.rng.pick(&["", "&"])),
+        };
+        self.read.insert(v.id);
+        self.keep(&v, hold);
+        self.loops.push(None);
+        self.scopes.push(Vec::new());
+        let name = self.fresh("x");
+        self.declare(&name, element, hold, false, 0);
+        let other = self.rng.below(structs[s].len());
+        let mut body = String::new();
+        if is_open && other != at {
+            let (f, t) = &structs[s][other];
+            let outer = std::mem::replace(&mut self.small, true);
+            body = self.store(&format!("{}.{f}", v.name), t) + "\n";
+            self.small = outer;
+        }
+        body += &self.branch(depth - 1);
+        self.scopes.pop();
+        self.loops.pop();
+        self.let_go(&v, hold);
+        Some(format!(
+            "for {name} in {mark}{}.{field} {{\n{body}\n}}",
+            v.name
+        ))
+    }
+
     fn for_each(&mut self, depth: u32) -> String {
+        if self.rng.pct(30) {
+            if let Some(over_a_field) = self.for_field(depth) {
+                return over_a_field;
+            }
+        }
         let many = |v: &Var| v.ty.has_length() && !(v.ty == T::Str && v.hold == Hold::Change);
         let Some(v) = self.choose(many) else {
             return self.while_loop(depth);
@@ -1268,7 +1406,8 @@ impl Gen {
             other => vec![T::Int, other.element().expect("a list").clone()],
         };
         // What the loop goes over must stay as it is.
-        self.hidden.push(v.id);
+        let first = self.next_id;
+        self.keep(&v, hold);
         self.loops.push(None);
         self.scopes.push(Vec::new());
         let names = [self.fresh("k"), self.fresh("x")];
@@ -1282,10 +1421,15 @@ impl Gen {
             self.declare(&names[1], ty, hold, false, 0);
             names[1].clone()
         };
-        let body = self.branch(depth - 1);
+        let renewed = self.replaced(&v, hold);
+        let is_renewed = renewed.is_some();
+        let body = renewed.unwrap_or_default() + &self.branch(depth - 1);
         self.scopes.pop();
         self.loops.pop();
-        self.hidden.pop();
+        self.let_go(&v, hold);
+        if hold == Hold::Own && !is_renewed && !self.moved_since(first) {
+            self.moved.remove(&v.id);
+        }
         format!("for {shown} in {head} {{\n{body}\n}}")
     }
 

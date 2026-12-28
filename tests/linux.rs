@@ -290,7 +290,7 @@ fn random_programs_match_the_interpreter_on_linux() {
     let mut prepared: Vec<_> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..8)
             .map(|_| {
-                s.spawn(|| {
+                let work = || {
                     let mut mine = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
@@ -299,7 +299,12 @@ fn random_programs_match_the_interpreter_on_linux() {
                         }
                         mine.extend(prepare(first + i));
                     }
-                })
+                };
+                // The interpreter calls itself wherever the program does.
+                std::thread::Builder::new()
+                    .stack_size(256 << 20)
+                    .spawn_scoped(s, work)
+                    .expect("spawn big-stack thread")
             })
             .collect();
         workers

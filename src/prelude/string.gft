@@ -245,30 +245,6 @@ fn repeat(s: &string, count: i64) -> string {
     out
 }
 
-// With the letters a to z in upper case. Other characters stay as they are.
-fn to_upper(s: &string) -> string {
-    __shift_letters(s, 'a', -32)
-}
-
-// With the letters A to Z in lower case. Other characters stay as they are.
-fn to_lower(s: &string) -> string {
-    __shift_letters(s, 'A', 32)
-}
-
-fn __shift_letters(s: &string, first: i64, by: i64) -> string {
-    let n = len(s);
-    if n == 0 {
-        return "";
-    }
-    let at = __new_list(n, 1);
-    for i in 0..n {
-        let c = s[i];
-        __poke8(at + 8 + i, if c >= first && c < first + 26 { c + by } else { c });
-    }
-    __poke(at, n);
-    __own(at)
-}
-
 // ---- numbers ----------------------------------------------------------------
 
 // The number a string is, with an optional sign and nothing else around it.
