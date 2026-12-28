@@ -2,6 +2,8 @@
 
 Ngày: 2026-12-27. Trạng thái: thiết kế mốc 1. Người dùng giao quyền chọn hướng xây ("tự chọn cái tốt nhất và làm đi"), nên không có bước duyệt riêng cho tài liệu này.
 
+Mỗi mốc dưới đây mô tả trạng thái và lý do vào lúc làm mốc đó. Ngôn ngữ hiện tại nằm ở [language.md](../../language.md), giao thức hiện tại ở [protocol.md](../../protocol.md), các quyết định khi hoàn thiện ngôn ngữ ở `plans/261228-1355-language-for-real-programs/design.md`.
+
 ## Ý định và lý do
 
 Người dùng muốn một ngôn ngữ đa dụng, "tốt nhất cho tất cả", lấy **AI làm người viết code**. Điểm xuất phát: rút ngắn thời gian chờ build và kiểm tra sau mỗi lần sửa. Rattle (Anthropic, 12/2026) cũng đặt mục tiêu build nhanh, nhưng trọng tâm là chứng minh hình thức đến tận mã máy; theo README của nó, đây là bản xem trước nghiên cứu, chỉ hỗ trợ x86-64 Linux và không nhận đóng góp. "Khoảng trống" cần lấp: vòng lặp viết, kiểm tra, sửa của agent phải ở mức mili giây mà vẫn ra mã native.
@@ -248,6 +250,17 @@ Inline làm mã của hàm phụ thuộc vào hàm được gọi, nên chỉ ch
 - Đột biến heap/ownership: 31/31 bị bắt; `string`: 26 đột biến, 23 bị bắt, 3 tương đương (chỉ byte thấp được dùng; byte thừa rơi vào phần dư của lớp kích thước ≥ 8 byte). Hai đột biến sống sót lúc đầu là lỗ hổng thật và đã được lấp bằng test checksum.
 
 **Giới hạn đã biết.** Giải phóng bộ nhớ trên Windows chỉ đo được qua `heap_live`. Không có chuỗi chứa trong struct hay mảng. Chỉ hàm `return` một biểu thức vô hướng mới được inline. Gọi đuôi chỉ cho đệ quy trực tiếp vào chính hàm đó (không phải đệ quy tương hỗ).
+
+## Thay đổi sau đợt rà soát ngày 29/12/2026
+
+Bảy lượt rà soát độc lập (quyền sở hữu, phần sinh mã, thư viện chạy, bảo mật, giao thức, thiết kế, kiểm thử) tìm ra các lỗi ghi ở `plans/261229-0010-review-findings/plan.md`. Những quyết định đổi theo:
+
+- **Quyền sở hữu quyết định ở một chỗ.** Bộ kiểm tra ghi lại chỗ nào lấy hẳn giá trị, chỗ nào chỉ nhìn; phần hạ mã làm đúng theo ghi chú đó thay vì tự suy ra lần nữa.
+- **Mượn được đặt tên trong hàm.** `let r = &mut nơi_nào_đó;` có hiệu lực đến lần cuối `r` được nhắc tới. Vẫn không cất hay trả về được, nên vẫn không cần lifetime.
+- **Bản sửa có `sure`.** `graft fix` chỉ áp dụng bản sửa chắc chắn; phỏng đoán được đánh dấu và để lại cho người viết. Bản vá mang thêm `expect_item`, mã băm của cả hàm hay kiểu bao quanh.
+- **File chạy đặt được ở địa chỉ bất kỳ.** PE có bảng `.reloc`, ELF là static PIE. Ngăn xếp 64 MiB trên cả hai hệ, và hết ngăn xếp thì có thông báo lỗi với mã thoát 101.
+- **Bộ nhớ động chia theo trang 64 KiB**, mỗi trang giữ các khối cùng cỡ, nên khối đã giải phóng dùng lại được cho cỡ khác. Mã băm của map bắt đầu từ một số ngẫu nhiên ở mỗi lần chạy.
+- **Giá trị tính ra mà không dùng là lỗi**, và mọi lỗi cú pháp được báo trong một lượt, mỗi hàm hay kiểu một lỗi.
 
 ## Thứ tự xây
 
