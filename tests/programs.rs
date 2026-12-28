@@ -134,8 +134,8 @@ fn the_interpreter_agrees_with_every_program_it_can_run() {
     on_big_stack(|| {
         let mut compared = 0;
         for case in cases() {
-            // It knows no files and no input.
-            if ["files", "input"].contains(&case.name.as_str()) {
+            // It knows no files, no input and no powers.
+            if ["files", "input", "text"].contains(&case.name.as_str()) {
                 continue;
             }
             let project = project_from(&case.src).unwrap_or_else(|d| panic!("{}", d.to_human()));

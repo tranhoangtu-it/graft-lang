@@ -7,7 +7,10 @@ fn abs(n: i64) -> i64 {
 }
 
 // `base` multiplied `exponent` times.
-fn pow(base: i64, exponent: i64) -> i64 {
+fn pow(base: i64, exponent: i64, __line: i64, __site: i64) -> i64 {
+    if exponent < 0 {
+        panic("`pow` of whole numbers takes no negative exponent, found {}; `pow(to_f64(x), ..)` does", exponent);
+    }
     let mut out = 1;
     let mut square = base;
     let mut left = exponent;

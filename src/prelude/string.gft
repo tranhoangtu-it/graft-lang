@@ -2,7 +2,14 @@
 // count bytes.
 
 // Adds one byte.
-fn push(s: &mut string, byte: i64) {
+fn push(s: &mut string, byte: i64, __line: i64, __site: i64) {
+    if byte >> 8 != 0 {
+        panic("{} is no byte, which goes from 0 to 255; `push_char` adds a character", byte);
+    }
+    __push(s, byte);
+}
+
+fn __push(s: &mut string, byte: i64) {
     __poke(__at(s), __add_byte(__word(s), byte));
 }
 
@@ -21,22 +28,54 @@ fn pop(s: &mut string) -> option<i64> {
 }
 
 // Adds the character with a number, such as 0x1F600.
-fn push_char(s: &mut string, code: i64) {
-    if code < 0x80 {
-        push(s, code);
-    } else if code < 0x800 {
-        push(s, 0xC0 | code >> 6);
-        push(s, 0x80 | code & 63);
-    } else if code < 0x10000 {
-        push(s, 0xE0 | code >> 12);
-        push(s, 0x80 | code >> 6 & 63);
-        push(s, 0x80 | code & 63);
-    } else {
-        push(s, 0xF0 | code >> 18);
-        push(s, 0x80 | code >> 12 & 63);
-        push(s, 0x80 | code >> 6 & 63);
-        push(s, 0x80 | code & 63);
+fn push_char(s: &mut string, code: i64, __line: i64, __site: i64) {
+    if code < 0 || code > 0x10FFFF || code >> 11 == 27 {
+        panic("no character has the number {}", code);
     }
+    if code < 0x80 {
+        __push(s, code);
+    } else if code < 0x800 {
+        __push(s, 0xC0 | code >> 6);
+        __push(s, 0x80 | code & 63);
+    } else if code < 0x10000 {
+        __push(s, 0xE0 | code >> 12);
+        __push(s, 0x80 | code >> 6 & 63);
+        __push(s, 0x80 | code & 63);
+    } else {
+        __push(s, 0xF0 | code >> 18);
+        __push(s, 0x80 | code >> 12 & 63);
+        __push(s, 0x80 | code >> 6 & 63);
+        __push(s, 0x80 | code & 63);
+    }
+}
+
+// What `__decode` gives as the number of a byte that is part of no character.
+const __NONE: i64 = 0x7FFFFFFF;
+
+// The character that starts at an address, of which `n` bytes can be read: its number,
+// and in the upper half how many bytes it has.
+fn __decode(at: i64, n: i64) -> i64 {
+    let first = __peek8(at);
+    if first < 0x80 {
+        return 1 << 32 | first;
+    }
+    let size = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else { 2 };
+    if first < 0xC2 || first > 0xF4 || size > n {
+        return 1 << 32 | __NONE;
+    }
+    let mut code = first & 0x7F >> size;
+    for i in 1..size {
+        let byte = __peek8(at + i);
+        if byte & 192 != 128 {
+            return 1 << 32 | __NONE;
+        }
+        code = code << 6 | byte & 63;
+    }
+    // Written longer than it has to be, half of a pair, or past the last one.
+    if size == 3 && (code < 0x800 || code >> 11 == 27) || size == 4 && (code < 0x10000 || code > 0x10FFFF) {
+        return 1 << 32 | __NONE;
+    }
+    size << 32 | code
 }
 
 fn append(s: &mut string, more: &string) {
@@ -54,11 +93,8 @@ fn is_empty(s: &string) -> bool {
 // The bytes from `from` up to but without `to`.
 fn slice(s: &string, from: i64, to: i64, __line: i64, __site: i64) -> string {
     let len = len(s);
-    if to < 0 || to > len {
-        __index_error(to, len, __line, __site);
-    }
-    if from < 0 || from > to {
-        __index_error(from, to, __line, __site);
+    if to < 0 || to > len || from < 0 || from > to {
+        __slice_error(from, to, len, __line, __site);
     }
     __part(s, from, to)
 }
@@ -89,11 +125,47 @@ fn __find_part(s: &string, part: &string, from: i64) -> i64 {
     let base = __word(s) + 8;
     let wanted = __word(part) + 8;
     let first = __peek8(wanted);
+    let mut tries = 0;
     for i in from..len(s) - n + 1 {
         if __peek8(base + i) == first {
             if __same_bytes(base + i, wanted, n) {
                 return i;
             }
+            tries += 1;
+            // Texts that are nearly alike everywhere would take forever this way.
+            if tries * n > (i - from) * 8 + 4096 {
+                return __find_steadily(s, part, i + 1);
+            }
+        }
+    }
+    -1
+}
+
+// The same in a time that depends on the lengths only: after a difference the search goes
+// on with the longest start of `part` that what was read ends in.
+fn __find_steadily(s: &string, part: &string, from: i64) -> i64 {
+    let n = len(part);
+    let mut starts = [0; n];
+    let mut k = 0;
+    for i in 1..n {
+        while k > 0 && part[i] != part[k] {
+            k = starts[k - 1];
+        }
+        if part[i] == part[k] {
+            k += 1;
+        }
+        starts[i] = k;
+    }
+    k = 0;
+    for i in from..len(s) {
+        while k > 0 && s[i] != part[k] {
+            k = starts[k - 1];
+        }
+        if s[i] == part[k] {
+            k += 1;
+        }
+        if k == n {
+            return i + 1 - n;
         }
     }
     -1
@@ -203,16 +275,14 @@ fn words(s: &string) -> vec<string> {
     }
 }
 
-// The characters, each as a string.
+// The characters, each as a string. A byte that is part of none stands by itself.
 fn chars(s: &string) -> vec<string> {
     let mut out: vec<string> = [];
-    let mut from = 0;
-    for i in 1..len(s) + 1 {
-        // The bytes of a character after its first one start with the bits 10.
-        if i == len(s) || s[i] & 192 != 128 {
-            push(&mut out, __part(s, from, i));
-            from = i;
-        }
+    let mut at = 0;
+    while at < len(s) {
+        let size = __decode(__word(s) + 8 + at, len(s) - at) >> 32;
+        push(&mut out, __part(s, at, at + size));
+        at += size;
     }
     out
 }
@@ -238,11 +308,26 @@ fn replace(s: &string, old: &string, new: &string) -> string {
 }
 
 fn repeat(s: &string, count: i64) -> string {
-    let mut out: string = "";
-    for i in 0..count {
-        out += s;
+    let n = len(s);
+    if n == 0 || count <= 0 {
+        return "";
     }
-    out
+    if count > (1 << 46) / n {
+        __fatal("error: out of memory\n");
+    }
+    let list = __new_list(n * count, 1);
+    let to = list + 8;
+    __copy(__word(s) + 8, to, n);
+    // Each time what is there already is copied once more.
+    let mut done = n;
+    while done < n * count {
+        let left = n * count - done;
+        let more = if done < left { done } else { left };
+        __copy(to, to + done, more);
+        done += more;
+    }
+    __poke(list, n * count);
+    __own(list)
 }
 
 // ---- numbers ----------------------------------------------------------------

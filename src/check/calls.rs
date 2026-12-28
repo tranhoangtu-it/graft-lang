@@ -3,7 +3,9 @@
 //! arguments.
 
 use crate::ast::{Kind, Node};
-use crate::defs::{is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX};
+use crate::defs::{
+    can_be_own, is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX,
+};
 use crate::suggest::suggest;
 use crate::types::Ty;
 
@@ -88,6 +90,16 @@ impl<'s> Checker<'s> {
                 self.arguments(n, params, None, cx);
                 return Some(*ret);
             }
+        }
+        if can_be_own(name) && !n.kids.is_empty() {
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            let own = self.resolve_callee(n, name, method, Some(&looked), cx);
+            let got = cx.resolve(looked.ty);
+            let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
+            if let Some(callee) = own.filter(is_own).filter(|_| matches!(got, Ty::Named(..))) {
+                return self.call_function(n, name, callee, Some(looked), want, cx);
+            }
+            cx.peeled = Some(looked);
         }
         if is_builtin(name) {
             if let Some(result) = self.special(n, name, want, cx) {

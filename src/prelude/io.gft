@@ -16,8 +16,12 @@ fn __more_input() -> bool {
     // What was printed so far may ask for this input.
     __flush(1);
     let n = __read_input(__peek(h + 320), 65536);
+    if n < 0 {
+        __complain(__word("error: cannot read the input: " + __error_text(-n) + "\n"));
+        __exit(1);
+    }
     __poke(h + 328, 0);
-    __poke(h + 336, if n > 0 { n } else { 0 });
+    __poke(h + 336, n);
     n > 0
 }
 
@@ -71,20 +75,27 @@ fn __file_error(what: &string, path: &string, code: i64) -> string {
     format("cannot {} `{}`: {}", what, path, __error_text(code))
 }
 
-// For the system a path ends at its first zero byte, so one with such a byte would name
-// another file than the program sees.
-fn __has_zero(path: &string) -> bool {
-    __find_part(path, "\0", 0) >= 0
+// Why the system would take a path for another one than the program sees, if it would:
+// for it a path ends at its first zero byte.
+fn __path_problem(path: &string) -> string {
+    if __find_part(path, "\0", 0) >= 0 {
+        return "a path has no zero byte in it";
+    }
+    if __is_name(path) { "" } else { "a path is text in UTF-8 here, and this is none" }
 }
 
-fn __zero_error(what: &string, path: &string) -> string {
-    format("cannot {} `{}`: a path has no zero byte in it", what, path)
+fn __is_sound(path: &string) -> bool {
+    __path_problem(path) == ""
+}
+
+fn __path_error_text(what: &string, path: &string) -> string {
+    format("cannot {} `{}`: {}", what, path, __path_problem(path))
 }
 
 // The contents of a file.
 fn read_file(path: &string) -> result<string, string> uses io {
-    if __has_zero(path) {
-        return err(__zero_error("read", path));
+    if !__is_sound(path) {
+        return err(__path_error_text("read", path));
     }
     let file = __open(path, 0);
     if file < 0 {
@@ -112,8 +123,8 @@ fn read_file(path: &string) -> result<string, string> uses io {
 }
 
 fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, string> {
-    if __has_zero(path) {
-        return err(__zero_error("write", path));
+    if !__is_sound(path) {
+        return err(__path_error_text("write", path));
     }
     let file = __open(path, mode);
     if file < 0 {
@@ -146,20 +157,21 @@ fn append_file(path: &string, contents: &string) -> result<unit, string> uses io
 
 // Whether there is a file or a folder with this path.
 fn exists(path: &string) -> bool uses io {
-    !__has_zero(path) && __kind_of(path) != 0
+    __is_sound(path) && __kind_of(path) != 0
 }
 
 fn is_dir(path: &string) -> bool uses io {
-    !__has_zero(path) && __kind_of(path) == 2
+    __is_sound(path) && __kind_of(path) == 2
 }
 
 // The names of what is in a folder, in order.
 fn list_dir(path: &string) -> result<vec<string>, string> uses io {
-    if __has_zero(path) {
-        return err(__zero_error("list", path));
+    if !__is_sound(path) {
+        return err(__path_error_text("list", path));
     }
     let mut names: vec<string> = [];
-    let code = __list_dir(path, &mut names);
+    // Nothing is not the folder the program runs in.
+    let code = if len(path) == 0 { 2 } else { __list_dir(path, &mut names) };
     if code != 0 {
         return err(__file_error("list", path, code));
     }
@@ -168,8 +180,8 @@ fn list_dir(path: &string) -> result<vec<string>, string> uses io {
 }
 
 fn create_dir(path: &string) -> result<unit, string> uses io {
-    if __has_zero(path) {
-        return err(__zero_error("create", path));
+    if !__is_sound(path) {
+        return err(__path_error_text("create", path));
     }
     let code = __create_dir(path);
     if code != 0 {
@@ -179,8 +191,8 @@ fn create_dir(path: &string) -> result<unit, string> uses io {
 }
 
 fn remove_file(path: &string) -> result<unit, string> uses io {
-    if __has_zero(path) {
-        return err(__zero_error("remove", path));
+    if !__is_sound(path) {
+        return err(__path_error_text("remove", path));
     }
     let code = __remove_file(path);
     if code != 0 {

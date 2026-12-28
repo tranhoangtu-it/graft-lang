@@ -1,0 +1,74 @@
+// Bytes that are no characters, long searches and large texts.
+
+fn broken() -> string {
+    // An overlong slash, half of a pair, a number past the last one, a lone byte.
+    let mut s: string = "";
+    for byte in [0xC0, 0xAF, 0xED, 0xA0, 0x80, 0xF4, 0x90, 0x80, 0x80, 0xC3] {
+        s.push(byte);
+    }
+    s
+}
+
+fn searched() uses io {
+    // Every position starts like what is searched for.
+    let mut long = repeat("a", 200000);
+    let part = repeat("a", 5000) + "b";
+    print("{}", index_of(long, part));
+    long.append(part);
+    long.append("c");
+    print("{} {}", index_of(long, part), index_of(long, "abc"));
+    print(split(repeat("ab", 3) + "aab", "aab"));
+    print(replace("aaaab", "aab", "-"));
+}
+
+fn repeated() uses io {
+    print("{}|{}|{}", repeat("ab", 0), repeat("", 9000000000000), repeat("xyz", 5));
+    print(len(repeat("0123456789", 100001)));
+    print("[{}] [{}] [{}]", pad_start("é", 4), pad_end("ab", 1), pad_end("", 3));
+}
+
+fn numbers() uses io {
+    let zeros = repeat("0", 1200);
+    print("{} {}", parse_f64("0." + zeros + "5e1202"), parse_f64("5" + zeros + "e-1201"));
+    print("{} {}", parse_f64("1e99999999999999999999"), parse_f64("1e-99999999999999999999"));
+    print("{} {} {}", parse_f64("1e"), parse_f64("1e+"), parse_f64("1e1x"));
+    // Close to 1 and with a large exponent.
+    print(pow(1.0000000001, 1e10));
+    print(pow(0.9999999999999999, 1e16));
+    print(pow(2, 62));
+}
+
+fn letters() uses io {
+    print("{} {}", to_upper("straße éß ω я ǆ"), to_lower("ÀÉÎ Ω Я Ǆ İ"));
+    print("{} {} {}", is_letter("Huế語"), is_letter("a1"), is_letter("€"));
+}
+
+fn main() uses io {
+    let s = broken();
+    print("{} {}", codes(s), len(chars(s)));
+    print(codes("a\u{10FFFF}é"));
+    searched();
+    repeated();
+    numbers();
+    letters();
+    print(heap_live());
+}
+
+//> [65533, 65533, 65533, 65533, 65533, 65533, 65533, 65533, 65533, 65533] 10
+//> [97, 1114111, 233]
+//> none
+//> some(200000) some(204999)
+//> ["ababab", ""]
+//> aa-
+//> ||xyzxyzxyzxyzxyz
+//> 1000010
+//> [   é] [ab] [   ]
+//> some(50.0) some(0.5)
+//> some(inf) some(0.0)
+//> none none none
+//> 2.7182820532347876
+//> 0.3294854695069476
+//> 4611686018427387904
+//> STRAßE Éß Ω Я Ǆ àéî ω я ǆ İ
+//> true false false
+//> 1

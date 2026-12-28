@@ -66,7 +66,9 @@ fn returns_result(f: &Node) -> Result<bool, String> {
 /// The source of the function that runs the test named by the first argument.
 fn driver(tests: &[&Node]) -> Result<String, String> {
     let effects = check::KNOWN_EFFECTS.join(", ");
-    let mut text = format!("fn driver() uses {effects} {{\n    let given = args();\n");
+    // What a test printed is there to see also when it has to be stopped.
+    let mut text =
+        format!("fn driver() uses {effects} {{\n    __unbuffered();\n    let given = args();\n");
     for t in tests {
         let call = if returns_result(t)? {
             format!(
@@ -106,9 +108,12 @@ pub fn run(mut project: Project, filter: &str) -> Result<Vec<Outcome>, TestError
         f.val = DRIVER.to_string();
         f
     }));
-    let sigs = check::signatures(&project.items);
+    let mut sigs = check::signatures(&project.items);
     if let Some(d) = project.items.last() {
+        // The driver is part of the runtime.
+        sigs.runtime = true;
         let diags = check::check_function(&project, &sigs, d);
+        sigs.runtime = false;
         if !diags.is_empty() {
             return Err(TestError::Diagnostics(diags));
         }

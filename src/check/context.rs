@@ -7,6 +7,8 @@ use crate::defs::Signatures;
 use crate::diag::Diagnostic;
 use crate::types::Ty;
 
+use super::places::Looked;
+
 pub(super) struct Var<'a> {
     pub(super) name: &'a str,
     /// The declared type, `&T` included. `None` when the initializer already
@@ -258,6 +260,8 @@ pub(super) struct Cx<'a> {
     takers: Vec<Taker<'a>>,
     /// The value a place is about to give away.
     pub(super) giving: Option<&'a Node>,
+    /// What looking at the first argument of a builtin found, if that was done already.
+    pub(super) peeled: Option<Looked>,
     log: Vec<Access>,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
@@ -301,6 +305,7 @@ impl<'a> Cx<'a> {
             held: Vec::new(),
             takers: Vec::new(),
             giving: None,
+            peeled: None,
             log: Vec::new(),
             doubts: Vec::new(),
         }

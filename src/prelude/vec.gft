@@ -116,11 +116,8 @@ fn append<T>(v: &mut vec<T>, more: &[T]) {
 // Copies of the elements from `from` up to but without `to`.
 fn slice<T>(v: &[T], from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
     let len = len(v);
-    if to < 0 || to > len {
-        __index_error(to, len, __line, __site);
-    }
-    if from < 0 || from > to {
-        __index_error(from, to, __line, __site);
+    if to < 0 || to > len || from < 0 || from > to {
+        __slice_error(from, to, len, __line, __site);
     }
     let like: vec<T> = [];
     if from == to {

@@ -2,6 +2,7 @@
 //! the raw operations the library is built from.
 
 use crate::ast::{Kind, Node};
+use crate::defs::builtin_name;
 use crate::template::{self, Piece};
 use crate::types::Ty;
 
@@ -120,8 +121,9 @@ impl<'s> Checker<'s> {
                 .and_then(|()| self.conversion(n, name, cx)),
             _ => return self.raw(n, name, want, cx),
         };
+        cx.peeled = None;
         if result.is_some() {
-            cx.note_target(n, name, &[]);
+            cx.note_target(n, builtin_name(name), &[]);
         }
         Some(result)
     }
@@ -155,6 +157,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        if let Some(looked) = cx.peeled.take().filter(|_| i == 0) {
+            return Some(looked);
+        }
         self.child(n, i, cx, |c, a, cx| c.peel(a, want, cx))
     }
 

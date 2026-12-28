@@ -117,8 +117,9 @@ fn take_stack(a: &mut Asm, bytes: usize) {
         a.sub_rsp(PAGE as i32);
         a.probe_rsp(0);
     }
-    if bytes % PAGE > 0 {
-        a.sub_rsp((bytes % PAGE) as i32);
+    match bytes % PAGE {
+        0 => {}
+        rest => a.sub_rsp(rest as i32),
     }
 }
 

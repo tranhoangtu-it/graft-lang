@@ -440,17 +440,36 @@ fn __parse_float(s: &string) -> option<f64> {
         if s[i] != 'e' && s[i] != 'E' {
             return none;
         }
-        let e = parse_i64(slice(s, i + 1, n));
-        match e {
-            some(by) => {
-                let limit = 100000;
-                scale += if by > limit { limit } else if by < -limit { -limit } else { by };
-            }
+        match __read_exponent(s, i + 1) {
+            some(by) => scale += by,
             none => return none,
         }
     }
     let x = __closest(m, digits, scale);
     some(if negative { -x } else { x })
+}
+
+// The whole number from a position to the end. One that is far beyond what any number
+// needs stops growing.
+fn __read_exponent(s: &string, from: i64) -> option<i64> {
+    let n = len(s);
+    let signed = from < n && (s[from] == '-' || s[from] == '+');
+    let mut i = if signed { from + 1 } else { from };
+    if i == n {
+        return none;
+    }
+    let mut sum = 0;
+    while i < n {
+        let digit = s[i] - '0';
+        if digit < 0 || digit > 9 {
+            return none;
+        }
+        if sum < 1000000000000000 {
+            sum = sum * 10 + digit;
+        }
+        i += 1;
+    }
+    some(if signed && s[from] == '-' { -sum } else { sum })
 }
 
 // The number closest to digits * 10^scale; `m` is made of the first 18 digits.

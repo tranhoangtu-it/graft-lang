@@ -13,29 +13,7 @@ const __LETTERS: string = "M$$-$'$(:$B$$I3'/1(*$$$A&$@$5$%%'$$)$$&$$$7$Z%$Z'+Y($
 const __LOWER_CASE: string = "G%Q$G%$1G%D$T$%&*%%4%%R$%$%P+#*%&%?2#(%$%S1#%%$'Q1#%%%%Q(#%K1#%M1#%%$%Q1#%U1$%A2#%Y1#%%&%A2#%E2$%G2#*%$%O2#%%$%O2%%%$%O2#%%$'M2#(%$%Q2#%%&%%*%'#%%$%'#%%$%'#6%%6%%%'#(%$%X)#%Z&#L$%$%F,$6%*%AN>#%%$%P.#%WM>%%%$%X0#%Y'#%A(#.%H-(%&%%+%G+)%S%$)Q%$%O'$'M'$E$G%$5G%F$%3+<%(%F'%%%$%0#%%%)F,#C$S(#G%G%S$F$%,Z$%$%A$#2%%L&%%S%K&DR&S%WM5$%WM5(%WM5U<S(?CN&#/3JU%%%)A&VQ*%)VQ*K.J(%,%XJ6$L&%,32+/2-32+32+/2.,2+32;32+32+32+'2#'F(#%4.+B)#%4.'2#'B*/'2#'Z*#%0.'B,#'Z+#%4P-%XC6&%TI8#%BA8)%?%P$C$C$6%%E@$W$W$SH%K&K&S$%%$%HJ>#%JS,#%DI>%*%$%ZL>#%TJ>#%DM>#%BM>$%%%%%+'LO>#P&%+(%'%%@PJ$R$%6@$%V'2%&F%%-(%$%RBE&#.%'%%$%ZVV&%(%&8%$%ZXV&#%TYV&#%LYV&#%TXV&#%ZXV&$%JUV&#%BWV&#%PUV&#%GI%#4%$%J&#%XXV&#%JFE&#(%$%L?W&#4%$%@OW&#%J?W&'%J?W&5%%QB$'H%FH>W$G%PN$W%W%W'O%W%O(9U%$A$U%$1U%$'U%EF%Q&O'P(O$G%QQ&G%G%SX>G%G%G%U$Y$VSG$%%*(%%%%&%%9,%&2%XA&K%K%";
 const __UPPER_CASE: string = "X$%AX$M$Q$F%$1F%#%Q+$T$$$%N3$*$%4$%R$$%*$#%J8#%Y0%($%%$&%$(%$%%Y)&%$#%Q.#%AOW&%%G,%*$%%$'%$%%$&($%%$&%$$%?'(%$#%&$%$#%&$%$#%&$4$#%P($6$%%$#%&$%$&L$$&6$+%$%'MO>$%$'.$#%EM>#%?M>#%CM>#%Z1#%R1$'P1$%J1$%L1#%UYV&&%P1#%MYV&$%T1#%M?W&#%?WV&#%?YV&$%X1#%@2#%?YV&#%IJ>#%UXV&%%@2$%UJ>#%D2%%F2$%K?W&'%K?W&#%EI>%%N2$%YXV&#%N2&%CWV&#%N2#%X'#'L2#%@((%P2-%QUV&#%KUV&Y(%?)N$($&%$&)G,Q$%R%#)P%$E$F%#%D%#5F%#%N'#'L'$%J'#%@'&%H&#%V&#%2$<$#%B)#%R(#%1#%F+$%V)%%$%%$W$G%F%#C$R($F$$,Z$$%2$#%@$$L&$T$S%J&DR&A&WQ*%)WQ*C>/2UT%%RY2#%PY2#%ZX2#'VX2#%XX2#%JX2#%LT2#%?ZD&$%$M+%SBE&&%KS,3%KFE&A'J($(%D'(L&$#33+/3-33+33+/3.,3+33+'G(#+C)#'C*#'C,#'?+#'?,U$'3/%PI54'31'3&%1W/%Z$D$C$B$'%$BA$W$V$MI%K&J&$%$&%@N>#%VM>$*$)%$%%$-P&$+($'%$/S%VM5$%VM5(%VM5ZMJ$R$$6@$$V'2$&F%$-($%.$'%$'($#%K&%8$.4$'($%4$=%$KA$'I%)%FI%?$S(ZBN&LF>W$F%XN$W%V%W'O%V%N(9T%$A$T%$1T%$'T%BG%Q&N'L'O$F%QQ&G%F%SX>G%F%B%U$X$XRG$%$*($%%$&%$9,$&2$AC&K%J%";
 
-struct __Char { code: i64, size: i64 }
-
 struct __Number { value: i64, next: i64 }
-
-// The character that starts at a byte. What is none is one byte with the number -1.
-fn __char_at(s: &string, at: i64) -> __Char {
-    let first = s[at];
-    if first < 0x80 {
-        return __Char { code: first, size: 1 };
-    }
-    let size = if first >= 0xF0 { 4 } else if first >= 0xE0 { 3 } else { 2 };
-    if first < 0xC0 || first >= 0xF8 || at + size > len(s) {
-        return __Char { code: -1, size: 1 };
-    }
-    let mut code = first & 0x7F >> size;
-    for i in at + 1..at + size {
-        if s[i] & 192 != 128 {
-            return __Char { code: -1, size: 1 };
-        }
-        code = code << 6 | s[i] & 63;
-    }
-    __Char { code, size }
-}
 
 fn __number_at(table: &string, at: i64) -> __Number {
     let mut value = 0;
@@ -52,82 +30,127 @@ fn __number_at(table: &string, at: i64) -> __Number {
     }
 }
 
+// The numbers of a table, one word each after their count. They are worked out when they
+// are first needed and stay; `word` is the heap word that has their address.
+fn __numbers(table: &string, word: i64) -> i64 {
+    let known = __peek(__heap() + word);
+    if known != 0 {
+        return known;
+    }
+    let numbers = __map(len(table) * 8 + 8);
+    let mut count = 0;
+    let mut at = 0;
+    while at < len(table) {
+        let n = __number_at(table, at);
+        count += 1;
+        __poke(numbers + count * 8, n.value);
+        at = n.next;
+    }
+    __poke(numbers, count);
+    __poke(__heap() + word, numbers);
+    numbers
+}
+
+// Where letters begin and end, by turns.
+fn __letters() -> i64 {
+    if __peek(__heap() + 360) != 0 {
+        return __peek(__heap() + 360);
+    }
+    let edges = __numbers(__LETTERS, 360);
+    let mut from = 128;
+    for i in 1..__peek(edges) + 1 {
+        from += __peek(edges + i * 8);
+        __poke(edges + i * 8, from);
+    }
+    edges
+}
+
+// The runs of a table of other cases: three words each, the first of them where the run
+// starts instead of how many characters are skipped.
+fn __runs(table: &string, word: i64) -> i64 {
+    if __peek(__heap() + word) != 0 {
+        return __peek(__heap() + word);
+    }
+    let runs = __numbers(table, word);
+    let mut from = 128;
+    for i in 0..__peek(runs) / 3 {
+        let run = runs + 8 + i * 24;
+        from += __peek(run);
+        __poke(run, from);
+        from = __run_end(from, __peek(run + 8));
+    }
+    runs
+}
+
+fn __run_end(from: i64, size: i64) -> i64 {
+    from + (size / 2 - 1) * (1 + (size & 1)) + 1
+}
+
+// How many of `count` numbers in order, `step` bytes apart, are at most `x`.
+fn __at_most(numbers: i64, count: i64, step: i64, x: i64) -> i64 {
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = (low + high) / 2;
+        if __peek(numbers + middle * step) <= x {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 fn __is_letter(code: i64) -> bool {
     if code < 128 {
         return code >= 'a' && code <= 'z' || code >= 'A' && code <= 'Z';
     }
-    let mut from = 128;
-    let mut inside = false;
-    let mut at = 0;
-    while at < len(__LETTERS) {
-        let run = __number_at(__LETTERS, at);
-        from += run.value;
-        if code < from {
-            return inside;
-        }
-        inside = !inside;
-        at = run.next;
-    }
-    false
+    let edges = __letters();
+    __at_most(edges + 8, __peek(edges), 8, code) & 1 == 1
 }
 
 // The same letter in the case of a table, for characters from 128 on.
-fn __other_case(table: &string, code: i64) -> i64 {
-    let mut from = 128;
-    let mut at = 0;
-    while at < len(table) {
-        let skipped = __number_at(table, at);
-        let run = __number_at(table, skipped.next);
-        let distance = __number_at(table, run.next);
-        from += skipped.value;
-        if code < from {
-            return code;
-        }
-        let step = 1 + (run.value & 1);
-        let end = from + (run.value / 2 - 1) * step + 1;
-        if code < end {
-            if (code - from) % step != 0 {
-                return code;
-            }
-            return code + (distance.value >> 1 ^ -(distance.value & 1));
-        }
-        from = end;
-        at = distance.next;
+fn __other_case(table: &string, word: i64, code: i64) -> i64 {
+    let runs = __runs(table, word);
+    let i = __at_most(runs + 8, __peek(runs) / 3, 24, code) - 1;
+    if i < 0 {
+        return code;
     }
-    code
+    let run = runs + 8 + i * 24;
+    let from = __peek(run);
+    let size = __peek(run + 8);
+    if code >= __run_end(from, size) || (code - from) % (1 + (size & 1)) != 0 {
+        return code;
+    }
+    let distance = __peek(run + 16);
+    code + (distance >> 1 ^ -(distance & 1))
 }
 
-fn __in_case(s: &string, first: i64, by: i64, table: &string) -> string {
+fn __in_case(s: &string, first: i64, by: i64, table: &string, word: i64) -> string {
     let mut out: string = "";
     let mut at = 0;
     while at < len(s) {
-        let c = __char_at(s, at);
-        if c.size == 1 {
+        let c = __decode(__word(s) + 8 + at, len(s) - at);
+        let code = c & 0xFFFFFFFF;
+        if c >> 32 == 1 {
             let byte = s[at];
-            push(&mut out, if byte >= first && byte < first + 26 { byte + by } else { byte });
+            __push(&mut out, if byte >= first && byte < first + 26 { byte + by } else { byte });
         } else {
-            let other = __other_case(table, c.code);
-            if other == c.code {
-                for i in at..at + c.size {
-                    push(&mut out, s[i]);
-                }
-            } else {
-                push_char(&mut out, other);
-            }
+            push_char(&mut out, __other_case(table, word, code));
         }
-        at += c.size;
+        at += c >> 32;
     }
     out
 }
 
 // In upper case. A letter whose upper case is more than one letter stays as it is.
 fn to_upper(s: &string) -> string {
-    __in_case(s, 'a', -32, __UPPER_CASE)
+    __in_case(s, 'a', -32, __UPPER_CASE, 376)
 }
 
 // In lower case.
 fn to_lower(s: &string) -> string {
-    __in_case(s, 'A', 32, __LOWER_CASE)
+    __in_case(s, 'A', 32, __LOWER_CASE, 368)
 }
 
 // The numbers of the characters, such as 0x1F600.
@@ -135,9 +158,10 @@ fn codes(s: &string) -> vec<i64> {
     let mut out: vec<i64> = [];
     let mut at = 0;
     while at < len(s) {
-        let c = __char_at(s, at);
-        push(&mut out, if c.code < 0 { 0xFFFD } else { c.code });
-        at += c.size;
+        let c = __decode(__word(s) + 8 + at, len(s) - at);
+        let code = c & 0xFFFFFFFF;
+        push(&mut out, if code == __NONE { 0xFFFD } else { code });
+        at += c >> 32;
     }
     out
 }
@@ -146,11 +170,11 @@ fn codes(s: &string) -> vec<i64> {
 fn is_letter(s: &string) -> bool {
     let mut at = 0;
     while at < len(s) {
-        let c = __char_at(s, at);
-        if !__is_letter(c.code) {
+        let c = __decode(__word(s) + 8 + at, len(s) - at);
+        if !__is_letter(c & 0xFFFFFFFF) {
             return false;
         }
-        at += c.size;
+        at += c >> 32;
     }
     at > 0
 }

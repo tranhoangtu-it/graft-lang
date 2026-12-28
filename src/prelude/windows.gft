@@ -31,6 +31,11 @@ fn __begin(handler: i64) {
     __poke(kept, 65536);
     __system(23, kept, 0, 0, 0, 0, 0, 0);
     __system(24, 1, handler, 0, 0, 0, 0, 0);
+    // The time to a tenth of a microsecond, and where the system put this program.
+    __system(21, kept, 0, 0, 0, 0, 0, 0);
+    let ticks = __mix(kept, __peek(kept));
+    __system(20, kept, 0, 0, 0, 0, 0, 0);
+    __poke(__heap() + 352, __mix(ticks, __peek(kept)));
 }
 
 fn __fault() {
@@ -57,7 +62,16 @@ fn __write_some(file: i64, address: i64, bytes: i64) -> i64 {
     -__last_error()
 }
 
-// Gives up quietly when nobody reads the stream any more.
+// Whether an error says that nobody reads the output any more.
+fn __is_unread(code: i64) -> bool {
+    code == 109 || code == 232
+}
+
+// Whether an error says that there is no such stream.
+fn __is_no_stream(code: i64) -> bool {
+    code == 6
+}
+
 fn __write(stream: i64, address: i64, bytes: i64) {
     let handle = __stream(stream);
     let mut at = address;
@@ -67,20 +81,21 @@ fn __write(stream: i64, address: i64, bytes: i64) {
     while left > 0 {
         let mut n = left;
         if wide {
-            if n > 8000 {
-                n = 8000;
+            // As many units as fit into the scratch, which needs no memory of the heap.
+            if n > 1500 {
+                n = 1500;
                 // Not in the middle of a character.
-                while n > 7990 && __peek8(at + n) & 192 == 128 {
+                while n > 1490 && __peek8(at + n) & 192 == 128 {
                     n -= 1;
                 }
             }
-            let text = __alloc(n * 2 + 2);
+            let text = __heap() + 1024;
             let units = __widen(at, n, text);
             __system(11, handle, text, units, __heap() + 248, 0, 0, 0);
-            __free(text);
         } else {
             n = __write_some(handle, at, left);
             if n <= 0 {
+                __not_written(stream, -n);
                 return;
             }
         }
@@ -115,7 +130,7 @@ fn __read_input(address: i64, bytes: i64) -> i64 {
     __system(12, input, text, units, done, 0, 0, 0);
     let count = __peek(done);
     // Ctrl+Z at the start of a line ends the input.
-    let n = if count == 0 || __peek8(text) == 26 { 0 } else { __narrow(text, count, address) };
+    let n = if count == 0 || __peek16(text) == 26 { 0 } else { __narrow(text, count, address) };
     __free(text);
     n
 }
@@ -129,10 +144,21 @@ fn __map(bytes: i64) -> i64 {
     p
 }
 
-fn __unmap(address: i64, bytes: i64) {
-    if !__is_true(__system(5, address, 0, 32768, 0, 0, 0, 0)) {
-        __fatal("error: the system refused to take memory back\n");
+// Memory at an address that is a multiple of 1 MiB, with the address to give to
+// `__unmap` in its second word. What lies around it is only reserved.
+fn __map_chunk(bytes: i64) -> i64 {
+    let base = __system(4, 0, bytes + 1048576, 8192, 4, 0, 0, 0);
+    let chunk = base + 1048575 & -1048576;
+    if base == 0 || __system(4, chunk, bytes, 4096, 4, 0, 0, 0) == 0 {
+        __fatal("error: out of memory\n");
     }
+    __poke(chunk + 8, base);
+    chunk
+}
+
+// Gives memory back. If the system does not take it, it stays unused.
+fn __unmap(address: i64, bytes: i64) {
+    __system(5, address, 0, 32768, 0, 0, 0, 0);
 }
 
 // ---- characters of 16 bits --------------------------------------------------------
@@ -147,23 +173,21 @@ fn __poke16(address: i64, unit: i64) {
 }
 
 // Writes `n` bytes of UTF-8 as UTF-16 to the address `to` and says how many units
-// that took. A byte that fits nowhere becomes the character for that.
+// that took. A byte that is part of no character becomes the character for that. Half of
+// a character of two units, which the name of a file can have, stands in three bytes.
 fn __widen(from: i64, n: i64, to: i64) -> i64 {
     let mut out = to;
     let mut i = 0;
     while i < n {
-        let c = __peek8(from + i);
-        let more = if c < 0x80 { 0 } else if c < 0xC0 { 9 } else if c < 0xE0 { 1 } else if c < 0xF0 { 2 } else { 3 };
-        i += 1;
-        let mut code = 0xFFFD;
-        if more == 0 {
-            code = c;
-        } else if more < 4 && i + more <= n {
-            code = c & 63 >> more;
-            for k in 0..more {
-                code = code << 6 | __peek8(from + i + k) & 63;
+        let c = __decode(from + i, n - i);
+        let mut code = c & 0xFFFFFFFF;
+        i += c >> 32;
+        if code == __NONE {
+            code = 0xFFFD;
+            if __is_half(from + i - 1, n - i + 1) {
+                code = 0xD000 | (__peek8(from + i) & 63) << 6 | __peek8(from + i + 1) & 63;
+                i += 2;
             }
-            i += more;
         }
         if code < 0x10000 {
             __poke16(out, code);
@@ -177,6 +201,30 @@ fn __widen(from: i64, n: i64, to: i64) -> i64 {
     (out - to) / 2
 }
 
+fn __is_half(at: i64, n: i64) -> bool {
+    n >= 3 && __peek8(at) == 0xED && __peek8(at + 1) >= 0xA0 && __peek8(at + 1) < 0xC0
+        && __peek8(at + 2) & 192 == 128
+}
+
+// Whether the system can take a path: it has names in UTF-16, so the bytes must stand
+// for characters.
+fn __is_name(path: &string) -> bool {
+    let start = __word(path) + 8;
+    let n = len(path);
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        if c & 0xFFFFFFFF != __NONE {
+            i += c >> 32;
+        } else if __is_half(start + i, n - i) {
+            i += 3;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 // Writes `units` units of UTF-16 as UTF-8 to the address `to` and says how many
 // bytes that took.
 fn __narrow(from: i64, units: i64, to: i64) -> i64 {
@@ -185,7 +233,7 @@ fn __narrow(from: i64, units: i64, to: i64) -> i64 {
     while i < units {
         let mut code = __peek16(from + i * 2);
         i += 1;
-        if code >> 10 == 54 && i < units {
+        if code >> 10 == 54 && i < units && __peek16(from + i * 2) >> 10 == 55 {
             code = 0x10000 + ((code & 1023) << 10 | __peek16(from + i * 2) & 1023);
             i += 1;
         }
@@ -233,13 +281,41 @@ fn __wide_length(address: i64) -> i64 {
 
 // Calls a function that takes a path first.
 fn __with_path(call: i64, path: &string, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
-    let block = __wide(path);
+    let mut block = __wide(path);
+    if len(path) > 200 {
+        block = __long_path(block);
+    }
     let answer = __system(call, block, b, c, d, e, f, 0);
     // Freeing a large block could change what the last error was.
     let code = __last_error();
     __free(block);
     __poke(__heap() + 504, code);
     answer
+}
+
+// The system takes at most 260 characters unless the path is a whole one with `\\\\?\\` in
+// front. Takes the block of a path and gives another one that can be of any length.
+fn __long_path(short: i64) -> i64 {
+    let units = __system(25, short, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let whole = __alloc(units * 2 + 32);
+    // Room for the longer start of a path on another machine.
+    let from = whole + 16;
+    let got = __system(25, short, units, from, 0, 0, 0, 0) & 0xFFFFFFFF;
+    if got == 0 || got >= units || got < 240 || __peek16(from + 4) == '?' {
+        __free(whole);
+        return short;
+    }
+    __free(short);
+    let is_shared = __peek16(from) == '\\' && __peek16(from + 2) == '\\';
+    // `\\\\server\\share` is `\\\\?\\UNC\\server\\share`.
+    let start = if is_shared { "\\\\?\\UNC" } else { "\\\\?\\" };
+    let to = if is_shared { from + 2 - 14 } else { from - 8 };
+    for i in 0..len(start) {
+        __poke16(to + i * 2, start[i]);
+    }
+    // The start of the block is what is freed.
+    __copy(to, whole, (len(start) + got + 1) * 2);
+    whole
 }
 
 // The error of the last call with a path.
@@ -263,7 +339,12 @@ fn __open(path: &string, mode: i64) -> i64 {
         _ => 4,
     };
     let file = __with_path(7, path, access, if mode == 0 { 7 } else { 1 }, 0, how, 128);
-    if file == -1 { -__path_error() } else { file }
+    if file != -1 {
+        return file;
+    }
+    let code = __path_error();
+    // The system only says that it may not.
+    if code == 5 && __kind_of(path) == 2 { -__IS_FOLDER } else { -code }
 }
 
 fn __close(file: i64) {
@@ -290,8 +371,10 @@ fn __list_dir(path: &string, names: &mut vec<string>) -> i64 {
     let found = __alloc(600);
     let search = __with_path(16, path + "\\*", found, 0, 0, 0, 0);
     if search == -1 {
+        let code = __path_error();
         __free(found);
-        return __path_error();
+        // A drive with nothing in it, where even `.` is missing.
+        return if code == 2 && __kind_of(path) == 2 { 0 } else { code };
     }
     loop {
         let name = __from_wide(found + 44, __wide_length(found + 44));
@@ -307,9 +390,14 @@ fn __list_dir(path: &string, names: &mut vec<string>) -> i64 {
     0
 }
 
+// No number of the system.
+const __IS_FOLDER: i64 = 100021;
+
 fn __error_text(code: i64) -> string {
     match code {
+        __IS_FOLDER => "it is a folder",
         2 | 3 | 123 => "no such file or folder",
+        206 => "the path is too long",
         5 => "permission denied",
         32 => "another program is using it",
         80 | 183 => "it exists already",
@@ -378,14 +466,20 @@ fn args() -> vec<string> uses io {
 
 // The value of an environment variable.
 fn env(name: &string) -> option<string> uses io {
-    let units = __with_path(19, name, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    if __path_problem(name) != "" {
+        return none;
+    }
+    let wanted = __wide(name);
+    let units = __system(19, wanted, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
     if units == 0 {
+        __free(wanted);
         return none;
     }
     let block = __alloc(units * 2);
-    let got = __with_path(19, name, block, units, 0, 0, 0) & 0xFFFFFFFF;
+    let got = __system(19, wanted, block, units, 0, 0, 0, 0) & 0xFFFFFFFF;
     let value = __from_wide(block, got);
     __free(block);
+    __free(wanted);
     some(value)
 }
 

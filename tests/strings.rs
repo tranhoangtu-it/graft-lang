@@ -143,18 +143,36 @@ fn text_is_copied_and_appended_in_order() {
 }
 
 #[test]
-fn only_the_low_eight_bits_of_a_pushed_value_are_kept() {
-    let src = "fn main() uses io {\n\
-        let mut s: string = \"\";\n\
-        push(&mut s, 321);\n\
-        push(&mut s, 0 - 191);\n\
-        push(&mut s, 256);\n\
-        print(s[0]);\n\
-        print(s[1]);\n\
-        print(s[2]);\n\
-        print(len(s));\n\
-    }\n";
-    assert_eq!(out(src), "65\n65\n0\n3\n");
+fn a_string_takes_bytes_and_characters_and_nothing_else() {
+    let main = |rest: &str| {
+        let src = format!(
+            "fn main() uses io {{ let mut s: string = \"\"; let mut n = len(args()); {rest} print(codes(s)); }}"
+        );
+        let ran = common::run_full(&src);
+        let error = ran.err.lines().next().unwrap_or("").to_string();
+        (ran.out, error, ran.code)
+    };
+    let fine = "s.push(0); s.push(255); s.push_char(0); s.push_char(0x10FFFF); s.push_char('é');";
+    let codes = "[0, 65533, 0, 1114111, 233]\n".to_string();
+    assert_eq!(main(fine), (codes, String::new(), 0));
+    for (n, call, why) in [
+        (
+            256,
+            "push",
+            "256 is no byte, which goes from 0 to 255; `push_char` adds a character",
+        ),
+        (
+            -1,
+            "push",
+            "-1 is no byte, which goes from 0 to 255; `push_char` adds a character",
+        ),
+        (0xD800, "push_char", "no character has the number 55296"),
+        (0x110000, "push_char", "no character has the number 1114112"),
+        (-5, "push_char", "no character has the number -5"),
+    ] {
+        let wrong = main(&format!("n += {n}; s.{call}(n);"));
+        assert_eq!(wrong, (String::new(), format!("error: {why}"), 101));
+    }
 }
 
 #[test]

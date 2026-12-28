@@ -134,16 +134,16 @@ fn item(r: &Rng, name: Option<&str>) -> String {
     };
     match kind {
         0 => format!("const {}: i64 = {};\n", r.pick(&["c0", "C1"]), r.pick(&["3", "4", "C1 + 1", "a::C1", "b::c0 + 2"])),
-        1 => format!("struct P {{\n    v: i64,\n}}\n"),
-        2 => format!("struct P {{\n    w: i64,\n    v: i64,\n}}\n"),
+        1 => "struct P {\n    v: i64,\n}\n".to_string(),
+        2 => "struct P {\n    w: i64,\n    v: i64,\n}\n".to_string(),
         3 if r.pct(50) => format!("fn {n}(p: &mut option<{}P>) -> i64 {{\n    match p {{\n        some(q) => return q.{}(),\n        none => return 0,\n    }}\n}}\n", r.pick(MODS), r.pick(&["grow", "size", "area"])),
         3 => format!("fn {n}(p: &mut {}P) -> i64 {{\n    p.v += {};\n    return p.v;\n}}\n", r.pick(MODS), r.below(50)),
         4 => format!("fn {n}(p: &{}P) -> i64 {{\n    return p.v + {};\n}}\n", r.pick(MODS), r.below(50)),
         5 => format!("fn {n}(s: string) -> i64 {{\n    return len(s) + {};\n}}\n", r.below(50)),
-        6 => format!("fn same<T>(x: T) -> T {{\n    return x;\n}}\n"),
+        6 => "fn same<T>(x: T) -> T {\n    return x;\n}\n".to_string(),
         7 => format!("fn same<T>(x: &T) -> T {{\n    let k = {};\n    return clone(x);\n}}\n", r.below(50)),
-        8 => format!("fn call(f: fn(i64) -> i64, x: i64) -> i64 {{\n    return f(x);\n}}\n"),
-        9 => format!("fn call<T>(f: fn(T) -> T, x: T) -> T {{\n    return f(x);\n}}\n"),
+        8 => "fn call(f: fn(i64) -> i64, x: i64) -> i64 {\n    return f(x);\n}\n".to_string(),
+        9 => "fn call<T>(f: fn(T) -> T, x: T) -> T {\n    return f(x);\n}\n".to_string(),
         10 => format!("fn {n}(x: i64) -> i64 uses io {{\n    print(x);\n    return x;\n}}\n"),
         11 => format!("fn {n}(x: i64) -> option<i64> {{\n    return some(x);\n}}\n"),
         12 => format!("enum E {{\n    {},\n    Q(i64),\n}}\n", r.pick(&["c0", "V"])),
@@ -268,7 +268,7 @@ fn edit(r: &Rng, s: &Session) -> Option<PatchOp> {
                 Some(item(r, name)),
             ))
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             let n = find(&|k| k == "block")?;
             Some(op(
                 "insert",

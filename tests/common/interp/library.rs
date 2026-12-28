@@ -88,25 +88,16 @@ fn characters(s: &[u8]) -> Vec<(Option<u32>, &[u8])> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < s.len() {
-        let (size, bits) = match s[at] {
-            b @ 0..=0x7F => (1, b),
-            b @ 0xC0..=0xDF => (2, b & 0x1F),
-            b @ 0xE0..=0xEF => (3, b & 0x0F),
-            b @ 0xF0..=0xF7 => (4, b & 0x07),
-            _ => (0, 0),
+        let one = |size: usize| {
+            std::str::from_utf8(s.get(at..at + size)?)
+                .ok()?
+                .chars()
+                .next()
         };
-        let all = s.get(at..at + size).filter(|_| size > 0);
-        match all.filter(|b| b[1..].iter().all(|b| b & 0xC0 == 0x80)) {
-            Some(bytes) => {
-                let more = |code: u32, b: &u8| code << 6 | u32::from(b & 0x3F);
-                out.push((Some(bytes[1..].iter().fold(u32::from(bits), more)), bytes));
-                at += size;
-            }
-            None => {
-                out.push((None, &s[at..at + 1]));
-                at += 1;
-            }
-        }
+        let found = (1..=4).find_map(|size| Some((size, one(size)?)));
+        let size = found.map_or(1, |(size, _)| size);
+        out.push((found.map(|(_, c)| u32::from(c)), &s[at..at + size]));
+        at += size;
     }
     out
 }
@@ -128,14 +119,8 @@ fn in_case(s: &[u8], plain: fn(&char) -> bool, other: fn(char) -> Vec<char>) -> 
 }
 
 fn chars(s: &[u8]) -> Vec<Val> {
-    let mut out: Vec<Vec<u8>> = Vec::new();
-    for &b in s {
-        match out.last_mut() {
-            Some(last) if b & 0xC0 == 0x80 => last.push(b),
-            _ => out.push(vec![b]),
-        }
-    }
-    out.into_iter().map(Val::bytes).collect()
+    let all = characters(s).into_iter();
+    all.map(|(_, bytes)| Val::bytes(bytes.to_vec())).collect()
 }
 
 /// One value the way a template wants it.
@@ -300,13 +285,27 @@ impl<'a> Machine<'a> {
             other => panic!("interpreter: `{name}` of {other:?}"),
         };
         if let Val::Str(_) = self.read(p) {
+            let number = match rest.first() {
+                Some(Val::Int(v)) => *v,
+                _ => 0,
+            };
+            if name == "push" && !(0..256).contains(&number) {
+                let why = format!(
+                    "{number} is no byte, which goes from 0 to 255; `push_char` adds a character"
+                );
+                return self.trap(&why, n);
+            }
+            let character = u32::try_from(number).ok().and_then(char::from_u32);
+            if name == "push_char" && character.is_none() {
+                return self.trap(&format!("no character has the number {number}"), n);
+            }
             let s = self.string_mut(p);
             match name {
                 "push" => s.push(rest[0].int() as u8),
                 "pop" => return Ok(Val::option(s.pop().map(|b| Val::Int(i64::from(b))))),
                 "push_char" => {
-                    let c = char::from_u32(rest[0].int() as u32).expect("a character");
-                    s.extend_from_slice(c.to_string().as_bytes());
+                    let c = character.map(String::from).unwrap_or_default();
+                    s.extend_from_slice(c.as_bytes());
                 }
                 "append" => s.extend_from_slice(rest[0].str()),
                 "clear" => s.clear(),
@@ -434,6 +433,10 @@ impl<'a> Machine<'a> {
             }
             ("is_space", [Val::Int(v)]) => Val::Bool(*v == 32 || (9..=13).contains(v)),
             ("abs", [Val::Int(v)]) => Val::Int(v.wrapping_abs()),
+            ("pow", [Val::Int(_), Val::Int(exponent)]) if *exponent < 0 => {
+                let why = format!("`pow` of whole numbers takes no negative exponent, found {exponent}; `pow(to_f64(x), ..)` does");
+                return self.trap(&why, n);
+            }
             ("pow", [Val::Int(base), Val::Int(exponent)]) => {
                 let mut out = 1i64;
                 let (mut square, mut left) = (*base, *exponent);
@@ -500,8 +503,12 @@ impl<'a> Machine<'a> {
         if to < 0 || to > len as i64 {
             return refuse(to, len);
         }
-        if from < 0 || from > to {
-            return refuse(from, to as usize);
+        if from < 0 {
+            return refuse(from, len);
+        }
+        if from > to {
+            let why = format!("the slice from {from} to {to} ends before it starts");
+            return self.trap(&why, n);
         }
         Ok((from as usize, to as usize))
     }

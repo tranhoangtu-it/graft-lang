@@ -7,7 +7,7 @@ use super::{internal, Lowerer, R};
 use crate::asm::Rt;
 use crate::ast::{Kind, Node};
 use crate::check;
-use crate::defs::{LIBRARY, RESERVED_PREFIX};
+use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::types::Ty;
@@ -34,7 +34,7 @@ impl<'a> Lowerer<'a> {
             return self.variant(n, name, types);
         }
         if self.sigs.function(name).is_none() {
-            return self.special(n, name);
+            return self.special(n, last_part(name));
         }
         let (callee, args, ret) = self.prepared(n, name, types)?;
         self.invoke(callee, args, ret)

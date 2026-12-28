@@ -19,71 +19,204 @@
 //   __heap()          address of the words below, zero at start
 //
 // Heap words (offsets in bytes):
-//   8 * k   head of the free list of blocks of 2^k bytes, for k in 5..=16
-//   224     next free byte of the current chunk
-//   232     end of the current chunk
+//   8 * k   for blocks of 2^k bytes: for k in 5..=16 the first page with room for more,
+//           for k in 17..=26 the first block that is not in use
+//   216     bytes of the large blocks that are not in use
+//   224     the first page nobody uses
 //   240     number of blocks in use
 //   248     scratch for answers of the system
-//   256     address of the output buffer, 264 bytes in it, 272 whether it is a console
+//   256     address of the output buffer, 264 bytes in it, 272 whether it is written
+//           after every print
 //   280     what the process was started with (Linux: the initial stack pointer)
 //   288     scratch for the digits of a number, up to 312
 //   320     address of the input buffer, 328 next byte in it, 336 bytes in it
+//   344     the stream the output buffer goes to, when it is not 1
+//   352     a random number that hashes start from
+//   360     tables of letters, 368 of lower case and 376 of upper case, see `unicode.gft`
+//   504     the last error of a call with a path (Windows)
 //   512     scratch for larger answers of the system
+//   1024    scratch for a text on its way to the console (Windows), up to 4096
 //
-// A block of up to 64 KiB is a power of two in size and comes from a 1 MiB
-// chunk; a larger one is mapped on its own and returned to the system when it
-// is freed. The first word of every block is its size. The address a caller
-// gets is the second word.
+// A block is a power of two in size. Those of up to 64 KiB lie in chunks of 1 MiB, at an
+// address that is a multiple of that. A chunk has 16 pages of 64 KiB, and all blocks of a
+// page have one size; a page of which no block is in use any more can get another. The
+// first page describes the others, with these words for each, 128 bytes apart:
+//   0       bytes of its blocks
+//   8       number of its blocks in use
+//   16      the first block that was in use before
+//   24      the first byte that never was, 32 where its last block ends
+//   40      the next page in the list it is in, 48 the one before
+//   56      whether it is in a list, 64 the address of the head of that list
+// A larger block has a chunk of its own, with its bytes, all included, in the first word
+// and the address to give back to the system in the second. Its first page never belongs
+// to a small block, which tells them apart. Up to 32 MiB of them are kept for later.
+
 fn __alloc(n: i64) -> i64 {
-    let need = n + 8;
     let h = __heap();
-    if need > 65536 {
-        let bytes = (need + 4095) / 4096 * 4096;
-        let big = __map(bytes);
-        __poke(big, bytes);
-        __poke(h + 240, __peek(h + 240) + 1);
-        return big + 8;
+    __poke(h + 240, __peek(h + 240) + 1);
+    if n > 65536 {
+        return __alloc_large(n);
     }
     let mut size = 32;
-    let mut k = 5;
-    while size < need {
+    let mut list = h + 40;
+    while size < n {
         size = size * 2;
-        k = k + 1;
+        list = list + 8;
     }
-    let mut p = __peek(h + k * 8);
-    if p != 0 {
-        __poke(h + k * 8, __peek(p));
-    } else {
-        if __peek(h + 224) + size > __peek(h + 232) {
-            let chunk = __map(1048576);
-            __poke(h + 224, chunk);
-            __poke(h + 232, chunk + 1048576);
+    let page = __peek(list);
+    if page != 0 {
+        let block = __peek(page + 16);
+        if block != 0 {
+            __poke(page + 16, __peek(block));
+            __poke(page + 8, __peek(page + 8) + 1);
+            return block;
         }
-        p = __peek(h + 224);
-        __poke(h + 224, p + size);
     }
-    __poke(p, size);
-    __poke(h + 240, __peek(h + 240) + 1);
-    p + 8
+    __alloc_new(list, size)
 }
 
-fn __free(q: i64) {
-    let p = q - 8;
-    let size = __peek(p);
+// A block that was not in use before, or the first one of another page.
+fn __alloc_new(list: i64, size: i64) -> i64 {
+    loop {
+        let mut page = __peek(list);
+        if page == 0 {
+            page = __new_page();
+            let start = (page & -1048576) + ((page & 1048575) >> 7 << 16);
+            __poke(page, size);
+            __poke(page + 8, 0);
+            __poke(page + 16, 0);
+            __poke(page + 24, start);
+            __poke(page + 32, start + 65536);
+            __poke(page + 64, list);
+            __link(page, list);
+        }
+        let mut block = __peek(page + 16);
+        let fresh = __peek(page + 24);
+        if block != 0 {
+            __poke(page + 16, __peek(block));
+        } else if fresh < __peek(page + 32) {
+            block = fresh;
+            __poke(page + 24, fresh + size);
+        } else {
+            // It comes back when one of its blocks is freed.
+            __unlink(page);
+            continue;
+        }
+        __poke(page + 8, __peek(page + 8) + 1);
+        return block;
+    }
+}
+
+// Puts a page at the start of a list.
+fn __link(page: i64, list: i64) {
+    let next = __peek(list);
+    __poke(page + 40, next);
+    __poke(page + 48, 0);
+    __poke(page + 56, 1);
+    if next != 0 {
+        __poke(next + 48, page);
+    }
+    __poke(list, page);
+}
+
+fn __unlink(page: i64) {
+    let next = __peek(page + 40);
+    let before = __peek(page + 48);
+    if next != 0 {
+        __poke(next + 48, before);
+    }
+    __poke(if before != 0 { before + 40 } else { __peek(page + 64) }, next);
+    __poke(page + 56, 0);
+}
+
+// A page nobody uses.
+fn __new_page() -> i64 {
+    let pool = __heap() + 224;
+    if __peek(pool) == 0 {
+        let chunk = __map_chunk(1048576);
+        for i in 1..16 {
+            __poke(chunk + i * 128 + 40, __peek(pool));
+            __poke(pool, chunk + i * 128);
+        }
+    }
+    let page = __peek(pool);
+    __poke(pool, __peek(page + 40));
+    page
+}
+
+fn __alloc_large(n: i64) -> i64 {
+    let h = __heap();
+    let mut bytes = 131072;
+    let mut list = h + 136;
+    while bytes < n + 128 && bytes < 67108864 {
+        bytes = bytes * 2;
+        list = list + 8;
+    }
+    if bytes < n + 128 {
+        // Too large to be kept for later.
+        bytes = (n + 128 + 4095) / 4096 * 4096;
+    } else {
+        let kept = __peek(list);
+        if kept != 0 {
+            __poke(list, __peek(kept + 16));
+            __poke(h + 216, __peek(h + 216) - bytes);
+            return kept + 128;
+        }
+    }
+    let chunk = __map_chunk(bytes);
+    __poke(chunk, bytes);
+    chunk + 128
+}
+
+fn __free(block: i64) {
     let h = __heap();
     __poke(h + 240, __peek(h + 240) - 1);
-    if size > 65536 {
-        __unmap(p, size);
+    let chunk = block & -1048576;
+    let index = block >> 16 & 15;
+    if index == 0 {
+        __free_large(chunk);
         return;
     }
-    let mut s = 32;
-    let mut k = 5;
-    while s < size {
-        s = s * 2;
-        k = k + 1;
+    let page = chunk + index * 128;
+    __poke(block, __peek(page + 16));
+    __poke(page + 16, block);
+    let live = __peek(page + 8) - 1;
+    __poke(page + 8, live);
+    if __peek(page + 56) == 0 {
+        __link(page, __peek(page + 64));
     }
-    __poke(p, __peek(h + k * 8));
-    __poke(h + k * 8, p);
+    // One page stays, so that a block that comes and goes does not take it along.
+    if live == 0 && (__peek(page + 40) != 0 || __peek(page + 48) != 0) {
+        __unlink(page);
+        __poke(page + 40, __peek(h + 224));
+        __poke(h + 224, page);
+    }
+}
+
+fn __free_large(chunk: i64) {
+    let h = __heap();
+    let bytes = __peek(chunk);
+    let kept = __peek(h + 216) + bytes;
+    if bytes > 67108864 || kept > 33554432 {
+        __unmap(__peek(chunk + 8), bytes + 1048576);
+        return;
+    }
+    let mut size = 131072;
+    let mut list = h + 136;
+    while size < bytes {
+        size = size * 2;
+        list = list + 8;
+    }
+    __poke(chunk + 16, __peek(list));
+    __poke(list, chunk);
+    __poke(h + 216, kept);
+}
+
+// How many bytes a block has.
+fn __size_of(block: i64) -> i64 {
+    let chunk = block & -1048576;
+    let index = block >> 16 & 15;
+    if index == 0 { __peek(chunk) - 128 } else { __peek(chunk + index * 128) }
 }
 
 // How many blocks of the heap are in use.
@@ -134,7 +267,7 @@ fn __new_list(count: i64, step: i64) -> i64 {
         __fatal("error: out of memory\n");
     }
     let block = __alloc(16 + count * step);
-    let bytes = __peek(block - 8) - 24;
+    let bytes = __size_of(block) - 16;
     __poke(block, if step == 8 { bytes >> 3 } else if step == 1 { bytes } else { bytes / step });
     __poke(block + 8, 0);
     block + 8
@@ -311,24 +444,32 @@ fn __order_text(a: i64, b: i64) -> i64 {
     first - second
 }
 
+// Every bit of the sum and of the part counts in the lowest bits of the answer.
 fn __mix(sum: i64, part: i64) -> i64 {
-    let h = (sum ^ part) * 0x9E3779B97F4A7C15;
+    let x = sum ^ part;
+    let h = (x ^ (x >> 32)) * 0x9E3779B97F4A7C15;
     h ^ (h >> 32)
 }
 
+// Where hashes start: another number in every run, so that nobody can choose keys that
+// all fall into one place of a map.
+fn __seed() -> i64 {
+    __peek(__heap() + 352)
+}
+
 fn __hash_word(x: i64) -> i64 {
-    __mix(0, x)
+    __mix(__seed(), x)
 }
 
 // The two zeros are equal, so they hash alike.
 fn __hash_float(x: f64) -> i64 {
-    if x == 0.0 { 0 } else { __mix(0, __word(x)) }
+    __mix(__seed(), if x == 0.0 { 0 } else { __word(x) })
 }
 
 fn __hash_text(t: i64) -> i64 {
     let n = __peek(t);
     let from = t + 8;
-    let mut h = n;
+    let mut h = __seed() ^ n;
     let mut i = 0;
     while i + 8 <= n {
         h = __mix(h, __peek(from + i));

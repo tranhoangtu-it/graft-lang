@@ -10,15 +10,45 @@ fn __put(address: i64, bytes: i64) {
         }
     }
     if __peek(h + 264) + bytes > 65536 {
-        __flush(1);
+        __flush(__current());
     }
     if bytes > 65536 {
-        __write(1, address, bytes);
+        __write(__current(), address, bytes);
         return;
     }
     let used = __peek(h + 264);
     __copy(address, __peek(h + 256) + used, bytes);
     __poke(h + 264, used + bytes);
+}
+
+// The stream that what is put into the buffer is for.
+fn __current() -> i64 {
+    let stream = __peek(__heap() + 344);
+    if stream == 0 { 1 } else { stream }
+}
+
+// From here on the buffer is for the errors.
+fn __to_errors() {
+    __flush(1);
+    __poke(__heap() + 344, 2);
+}
+
+// What is printed is written at once from now on, whoever reads it.
+fn __unbuffered() {
+    __poke(__heap() + 272, 1);
+}
+
+// Something could not be written. A program that goes on would seem to have done its
+// work, so it ends, and says why unless nobody listens. One that was started without the
+// stream does not mind.
+fn __not_written(stream: i64, code: i64) {
+    if __is_no_stream(code) {
+        return;
+    }
+    if stream == 1 && !__is_unread(code) {
+        __complain(__word("error: cannot write the output: " + __error_text(code) + "\n"));
+    }
+    __exit(1);
 }
 
 // Writes what the buffer holds to a stream: 1 is the output, 2 the errors.
@@ -124,7 +154,7 @@ fn __fail(t: i64) {
 // function: the line it starts on, how far away the text with its file name is,
 // and its own name as a text. `line` counts from the start of the function.
 fn __index_error(index: i64, length: i64, line: i64, site: i64) {
-    __flush(1);
+    __to_errors();
     __put_text(__word("error: index "));
     __put_int(index);
     __put_text(__word(" is out of range for length "));
@@ -132,14 +162,31 @@ fn __index_error(index: i64, length: i64, line: i64, site: i64) {
     __stop(line, site);
 }
 
+// The end of a slice, or its start, is out of range, or the two are the wrong way round.
+fn __slice_error(from: i64, to: i64, length: i64, line: i64, site: i64) {
+    if to < 0 || to > length {
+        __index_error(to, length, line, site);
+    }
+    if from < 0 {
+        __index_error(from, length, line, site);
+    }
+    __to_errors();
+    __put_text(__word("error: the slice from "));
+    __put_int(from);
+    __put_text(__word(" to "));
+    __put_int(to);
+    __put_text(__word(" ends before it starts"));
+    __stop(line, site);
+}
+
 fn __divide_error(line: i64, site: i64) {
-    __flush(1);
+    __to_errors();
     __put_text(__word("error: division by zero"));
     __stop(line, site);
 }
 
 fn __panic(message: i64, __line: i64, __site: i64) {
-    __flush(1);
+    __to_errors();
     __put_text(__word("error: "));
     __put_text(message);
     __stop(__line, __site);

@@ -32,6 +32,8 @@ fn __begin(handler: i64, after: i64, image: i64, list: i64) {
     __poke(words + 16, after);
     __poke(words + 24, 0);
     __system(13, 11, words, 0, 8, 0, 0, 0);
+    // Random bytes for the start of hashes.
+    __system(318, __heap() + 352, 8, 0, 0, 0, 0, 0);
 }
 
 // The program could not reach an address. Just below the stack that means there is no
@@ -58,13 +60,23 @@ fn __write_some(file: i64, address: i64, bytes: i64) -> i64 {
     }
 }
 
-// Gives up quietly when nobody reads the stream any more.
+// Whether an error says that nobody reads the output any more.
+fn __is_unread(code: i64) -> bool {
+    code == 32
+}
+
+// Whether an error says that there is no such stream.
+fn __is_no_stream(code: i64) -> bool {
+    code == 9
+}
+
 fn __write(stream: i64, address: i64, bytes: i64) {
     let mut at = address;
     let mut left = bytes;
     while left > 0 {
         let n = __write_some(stream, at, left);
         if n <= 0 {
+            __not_written(stream, -n);
             return;
         }
         at = at + n;
@@ -83,7 +95,9 @@ fn __read(file: i64, address: i64, bytes: i64) -> i64 {
 }
 
 fn __read_input(address: i64, bytes: i64) -> i64 {
-    __read(0, address, bytes)
+    let n = __read(0, address, bytes);
+    // A program that was given no input at all has read all of it.
+    if n == -9 { 0 } else { n }
 }
 
 // Zeroed pages, readable and writable.
@@ -95,10 +109,18 @@ fn __map(bytes: i64) -> i64 {
     p
 }
 
+// Memory at an address that is a multiple of 1 MiB, with the address to give to
+// `__unmap` in its second word. What lies around it is never touched, so it costs nothing.
+fn __map_chunk(bytes: i64) -> i64 {
+    let base = __map(bytes + 1048576);
+    let chunk = base + 1048575 & -1048576;
+    __poke(chunk + 8, base);
+    chunk
+}
+
+// Gives memory back. If the system does not take it, it stays unused.
 fn __unmap(address: i64, bytes: i64) {
-    if __system(11, address, bytes, 0, 0, 0, 0, 0) != 0 {
-        __fatal("error: the system refused to take memory back\n");
-    }
+    __system(11, address, bytes, 0, 0, 0, 0, 0);
 }
 
 // ---- files --------------------------------------------------------------------
@@ -109,6 +131,11 @@ fn __c_path(path: &string) -> i64 {
     __copy(__word(path) + 8, block, len(path));
     __poke8(block + len(path), 0);
     block
+}
+
+// Whether the system can take a path, which is any bytes here.
+fn __is_name(path: &string) -> bool {
+    true
 }
 
 // Calls a function that takes a path first.
@@ -190,6 +217,7 @@ fn __error_text(code: i64) -> string {
         20 => "a part of the path is not a folder",
         21 => "it is a folder",
         28 => "the disk is full",
+        36 => "the path is too long",
         _ => format("system error {}", code),
     }
 }

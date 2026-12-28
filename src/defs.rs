@@ -39,12 +39,43 @@ pub const BUILTINS: &[&str] = &[
     "err",
 ];
 
+/// Those of them that a program can define for a type of its own.
+const FOR_OWN_TYPES: [&str; 2] = ["len", "to_string"];
+
 /// Last parameters of the library functions that can fail: the place in the
 /// program to blame. The compiler passes them; nobody else sees them.
 pub(crate) const PLACE_PARAMS: [&str; 2] = ["__line", "__site"];
 
 pub fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name) || name.starts_with(RESERVED_PREFIX)
+}
+
+/// The full name of a builtin, by which no function of a program goes.
+pub(crate) fn builtin_name(name: &str) -> &str {
+    match name {
+        "len" => "std::len",
+        "to_string" => "std::to_string",
+        _ => name,
+    }
+}
+
+/// Whether a program can have its own function of this name, although the compiler has one.
+pub(crate) fn can_be_own(name: &str) -> bool {
+    FOR_OWN_TYPES.contains(&name)
+}
+
+/// Whether the item is a function such as `len` whose first parameter is of a type that
+/// the program declares.
+fn is_for_own_type(item: &Node) -> bool {
+    if item.kind != Kind::Fn || !can_be_own(last_part(&item.val)) {
+        return false;
+    }
+    let first = item.kids[0].kids.first().map(|p| written_type(&p.kids[0]));
+    let generics = generic_names(item);
+    matches!(
+        first.map(Ty::target),
+        Some(Ty::Named(name, _)) if !BUILTIN_TYPES.contains(&name) && !generics.contains(&name)
+    )
 }
 
 /// The module of a full name, empty at the root.
@@ -472,7 +503,7 @@ pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
 /// Whether an item may not have the name it has, whatever else is declared.
 pub(crate) fn is_reserved(item: &Node) -> bool {
     let name = last_part(&item.val);
-    is_builtin(name)
+    (is_builtin(name) && !is_for_own_type(item))
         || (item.kind.is_type_item() && BUILTIN_TYPES.contains(&name))
         || module_of(&item.val).split("::").next() == Some(LIBRARY)
 }
