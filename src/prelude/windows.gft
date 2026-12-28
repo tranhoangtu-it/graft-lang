@@ -67,6 +67,10 @@ fn __is_unread(code: i64) -> bool {
     code == 109 || code == 232
 }
 
+fn __is_full(code: i64) -> bool {
+    code == 112
+}
+
 // Whether an error says that there is no such stream.
 fn __is_no_stream(code: i64) -> bool {
     code == 6

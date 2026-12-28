@@ -45,6 +45,10 @@ pub const KNOWN_EFFECTS: &[&str] = &["io"];
 /// Most array elements one function may declare, summed over its `let`s.
 pub const MAX_FRAME_ELEMS: u64 = 65_536;
 
+/// Most words the variables of one function may take. The code generator allows a little
+/// more, for the values in between.
+const MAX_FRAME_WORDS: usize = 1 << 19;
+
 /// Makes sure the types the checker finds are noted in the function, for one that
 /// was not checked before it is compiled.
 pub(crate) fn ensure_typed(f: &Node, sigs: &Signatures) -> Result<(), String> {
@@ -344,10 +348,15 @@ impl<'s> Checker<'s> {
             }
             cx.path.pop();
         }
-        let is_recursive = self
-            .sigs
-            .type_def(&item.val)
-            .is_some_and(|d| d.members.iter().flat_map(|m| &m.slots).any(|s| s.indirect));
+        // A type whose name is taken is not known, which is reported elsewhere.
+        let Some(def) = self.sigs.type_def(&item.val) else {
+            return;
+        };
+        let is_recursive = def
+            .members
+            .iter()
+            .flat_map(|m| &m.slots)
+            .any(|s| s.indirect);
         if is_recursive && !types::can_be_made(self.sigs, &item.val) {
             let name = defs::last_part(&item.val);
             let msg = format!(
@@ -355,6 +364,26 @@ impl<'s> Checker<'s> {
             );
             cx.path.clear();
             self.error(&cx, "E0503", item, msg, None);
+        } else if type_params(item).is_empty() {
+            self.check_own_size(item, &cx);
+        }
+    }
+
+    /// Reports a type whose values are too large, unless one of its parts is to blame.
+    fn check_own_size(&mut self, item: &Node, cx: &Cx<'_>) {
+        let layouts = Layouts::new(self.sigs);
+        let Err(why) = layouts.width(Ty::named(&item.val)) else {
+            return;
+        };
+        let parts = members(item).iter().flat_map(|m| &m.kids);
+        let is_fine = |t: &Node| {
+            let ty = self
+                .sigs
+                .resolve_type(defs::written_type(t), cx.module, &[]);
+            layouts.width(ty).is_ok()
+        };
+        if parts.into_iter().all(is_fine) {
+            self.emit("E0409", why, item.span, item.val.clone(), None);
         }
     }
 
@@ -468,8 +497,34 @@ impl<'s> Checker<'s> {
             }
             n.kids.iter().find_map(|k| first(k, layouts))
         }
-        if let Some((n, why)) = first(f, &Layouts::new(self.sigs)) {
+        /// The words all variables take. What is unknown or too large by itself counts as
+        /// nothing here.
+        fn variables(n: &Node, layouts: &Layouts<'_>) -> usize {
+            let own = match (n.kind, n.ty.get()) {
+                (Kind::Let | Kind::LetMut, Some(Ty::Named(..))) => {
+                    n.ty.get().and_then(|t| layouts.width(t).ok()).unwrap_or(0)
+                }
+                _ => 0,
+            };
+            own + n.kids.iter().map(|k| variables(k, layouts)).sum::<usize>()
+        }
+        let layouts = Layouts::new(self.sigs);
+        if let Some((n, why)) = first(f, &layouts) {
             self.emit("E0409", why, n.span, f.val.clone(), None);
+            return;
+        }
+        let words = match type_params(f) {
+            [] => variables(&f.kids[3], &layouts),
+            _ => 0,
+        };
+        if words > MAX_FRAME_WORDS {
+            let msg = format!(
+                "the variables of `{}` take {} KiB; the limit is {} KiB. Keep the large ones in a `vec`",
+                f.val,
+                words / 128,
+                MAX_FRAME_WORDS / 128
+            );
+            self.emit("E0409", msg, f.span, f.val.clone(), None);
         }
     }
 

@@ -224,13 +224,13 @@ impl Candidate {
         match calling[..] {
             [] => {}
             [i] => {
-                // Read once and unconditionally is what the loop below demands of an
-                // argument that calls: it is neither simple nor cheap.
+                // Read once, unconditionally and before anything can trap is what the loops
+                // below demand of an argument that calls: it is neither simple nor cheap.
                 let others_quiet = args
                     .iter()
                     .enumerate()
                     .all(|(j, a)| j == i || is_simple(a) && !share_a_name(a, &args[i]));
-                if self.traps_at.is_some() || !others_quiet {
+                if !others_quiet {
                     return None;
                 }
             }

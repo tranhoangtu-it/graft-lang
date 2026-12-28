@@ -46,7 +46,16 @@ fn __not_written(stream: i64, code: i64) {
         return;
     }
     if stream == 1 && !__is_unread(code) {
-        __complain(__word("error: cannot write the output: " + __error_text(code) + "\n"));
+        __to_errors();
+        __put_text(__word("error: cannot write the output: "));
+        if __is_full(code) {
+            __put_text(__word("the disk is full"));
+        } else {
+            __put_text(__word("system error "));
+            __put_int(code);
+        }
+        __put_text(__word("\n"));
+        __flush(2);
     }
     __exit(1);
 }
