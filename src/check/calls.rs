@@ -322,6 +322,15 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Whether an expression is a name that stands for nothing.
+    fn is_unknown(&self, n: &Node, cx: &Cx<'_>) -> bool {
+        n.kind == Kind::Var
+            && !n.val.contains('.')
+            && cx.lookup(&n.val).is_none()
+            && self.sigs.find_function(&n.val, cx.module).is_none()
+            && self.sigs.find_constant(&n.val, cx.module).is_none()
+    }
+
     /// One argument for a parameter of type `param`. Returns what it borrows, if it
     /// borrows from a variable.
     fn argument<'a>(
@@ -333,6 +342,10 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<(usize, String, bool)> {
         let param = cx.resolve(param);
+        if matches!(param, Ty::Fn(..)) && self.is_unknown(a, cx) {
+            self.unknown_function(a, &a.val, false, None, cx);
+            return None;
+        }
         let (target, mutable) = match param {
             Ty::Ref(t, m) => (*t, m),
             Ty::Slice(_, m) => (param, m),

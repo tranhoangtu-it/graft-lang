@@ -21,7 +21,7 @@ works in small steps: it changes something, checks whether the program still com
 tries again. Graft is an attempt to make each of those steps as short as possible.
 
 If you change one function in a project of 10,000, Graft can tell you about any errors within
-about 0.1 ms and have a new native executable ready after about 2 ms. Errors are printed as
+about 0.1 ms and have a new native executable ready after about 3 ms. Errors are printed as
 JSON, often together with a patch that fixes them. The compiler generates x86-64 code for
 Windows and Linux itself and has no dependencies.
 
@@ -29,9 +29,9 @@ Graft owes a lot to Rust. The syntax is close to it, the ownership rules are a s
 version of the same idea, and the compiler is written in it.
 
 > [!NOTE]
-> This is version 0.0.1 of an experiment. There are no floating-point numbers, generics or
-> modules yet, so it's fun to try out but not ready for real projects. See
-> [what is missing](#what-is-missing).
+> This is version 0.0.1 of an experiment. The language has what an ordinary command-line
+> program needs, and three such programs are among the [samples](samples), but it is new and
+> may still change. See [what is missing](#what-is-missing).
 
 ## An example
 
@@ -54,7 +54,7 @@ $ graft check hello.gft
  "file":"hello.gft","span":{"start":{"line":2,"col":5},"end":{"line":2,"col":13}},
  "node":"greet/body/0/expr",
  "fix":{"description":"declare effect `io` on `greet`",
-        "patch":[{"op":"replace","at":"greet/effects","expect_hash":"c08bf1ac4d2a8f20","with":"uses io"}]}}]}
+        "patch":[{"op":"replace","at":"greet/effects","expect_hash":"045edc2c665f4acf","with":"uses io"}]}}]}
 ```
 
 The `patch` at the end of the error is the repair. Save it as `fix.json`, hand it back to
@@ -62,10 +62,10 @@ Graft, and the program builds:
 
 ```console
 $ graft patch hello.gft fix.json
-{"ok":true,"applied":1,"file":"hello.gft"}
+{"ok":true,"applied":1,"files":["hello.gft"]}
 
 $ graft build hello.gft && ./hello
-{"ok":true,"output":"hello.exe","bytes":2048,"functions":2}
+{"ok":true,"output":"hello.exe","bytes":6144,"functions":2}
 7
 ```
 
@@ -75,8 +75,12 @@ meantime, Graft refuses to apply it, which is what happens when you send the sam
 ```console
 $ graft patch hello.gft fix.json
 {"ok":false,"error":"op 0 (replace at `greet/effects`): E0902 stale patch: expect_hash is
- c08bf1ac4d2a8f20 but the node hash is ea4bad68b1bdaf31; re-read the tree"}
+ 045edc2c665f4acf but the node hash is d64bd94bcd9a50ff; re-read the tree (to apply several
+ fixes that change the same code use `graft fix`)"}
 ```
+
+When there are many errors, `graft fix hello.gft` does the whole round by itself: it applies the
+fixes, checks again, and goes on until only those are left that need a decision.
 
 Starting a new process for every step would take longer than the work itself, so agents can
 use `graft serve` instead. It keeps the project in memory and takes its commands as lines of
@@ -91,9 +95,11 @@ but not to use it afterwards.
 $ cargo install --git https://github.com/tranhoangtu-it/graft-lang
 $ git clone https://github.com/tranhoangtu-it/graft-lang && cd graft-lang
 
-$ graft build samples/structs.gft -o structs.exe    # add --release to optimise
-$ graft build samples/structs.gft --target linux    # a static ELF, from Windows or Linux
-$ graft ide samples/ide-demo                        # edit, check and run in the browser
+$ graft run samples/wordcount.gft README.md          # build and run in one step
+$ graft test samples/json                            # run the tests of a project
+$ graft build samples/json -o json.exe --release     # an executable, optimised
+$ graft build samples/json --target linux            # a static ELF, from Windows or Linux
+$ graft ide samples/csv-report                       # edit, check and run in the browser
 ```
 
 The last command opens a small editor in your browser. It checks the code while you type and
@@ -105,58 +111,61 @@ offers the same fixes an agent would get:
 
 ## The language
 
-If you have seen Rust before, most of this will look familiar:
+If you have seen Rust before, most of this will look familiar. The program shows the words that
+come up most in the files it is given:
 
 ```rust
-struct Stats {
-    count: i64,
-    total: i64,
+struct Entry {
+    word: string,
+    times: i64,
 }
 
-fn even_squares(n: i64) -> vec {
-    let mut v = vec_new();
-    let mut i = 0;
-    while i < n {
-        if i % 2 == 0 {
-            v = vec_push(v, i * i);
+fn count(text: &string) -> vec<Entry> {
+    let mut seen: map<string, i64> = new_map();
+    for word in words(to_lower(text)) {
+        seen[word] = seen.get_or(word, 0) + 1;
+    }
+    let mut entries: vec<Entry> = [];
+    for word, times in seen {
+        entries.push(Entry { word: clone(word), times });
+    }
+    entries.sort_by(more_often);
+    return entries;
+}
+
+fn more_often(a: &Entry, b: &Entry) -> bool {
+    return a.times > b.times;
+}
+
+fn main() -> result<unit, string> uses io {
+    for path in args() {
+        let mut entries = count(read_file(path)?);
+        entries.truncate(3);
+        print("{}:", path);
+        for e in entries {
+            print("{:>6}  {}", e.times, e.word);
         }
-        i = i + 1;
     }
-    return v;
-}
-
-fn stats(a: &[i64]) -> Stats {
-    let mut s = Stats { count: len(a), total: 0 };
-    let mut i = 0;
-    while i < len(a) {
-        s.total = s.total + a[i];
-        i = i + 1;
-    }
-    return s;
-}
-
-fn main() uses io {
-    let v = even_squares(10);
-    let s = stats(&v);
-    print_text("squares: ");
-    print(s.count);
-    print_text("sum: ");
-    print(s.total);
+    return ok();
 }
 ```
 
-The biggest difference is `uses io`. A function that prints needs it, and so does every
-function that calls one, so you can tell from the signature alone whether something produces
-output.
+The biggest difference is `uses io`. A function that prints or reads a file needs it, and so does
+every function that calls one, so you can tell from the signature alone that `count` does neither.
 
-Memory is managed without a garbage collector. A `vec` or a `string` belongs to one variable
-and is freed when that variable goes out of scope. You can lend it to a function you are
+Memory is managed without a garbage collector. A `vec`, a `map` or a `string` belongs to one
+variable, field or element and is freed together with it. You can lend it to a function you are
 calling, but the borrow can't be stored or returned. Rust allows both by using lifetimes. Graft
 gives up that flexibility to keep the language small.
 
-Integers wrap around when they overflow. Dividing by zero or reading past the end of an array
-stops the program with exit code 101. There is also only one way to format the code, because
-`graft fmt` has no options.
+There are structs, enums with `match`, generic functions and types, and `option` and `result` with
+`?` for errors. The library covers strings, lists, maps, mathematics and files. A folder is a
+project in which every file is a module, and `graft test` runs the functions whose names start
+with `test_`.
+
+Integers wrap around when they overflow. Dividing by zero or reading past the end of a list stops
+the program with exit code 101 and a message that names the line. There is also only one way to
+format the code, because `graft fmt` has no options.
 
 The [language reference](docs/language.md) covers everything on a single page, which makes it
 easy to include in a prompt.
@@ -173,17 +182,17 @@ They were measured on 28 December 2026 on a Windows 11 PC with a Ryzen 7 7800X3D
 
 ### Running speed
 
-Programs built with C, Rust or Go run faster than the same programs in Graft, which takes
-between 1.2 and 4.7 times as long. Their optimisers are the result of many years of work, while
+Programs built with C, Rust or Go run faster than the same programs in Graft, which takes up to
+3.7 times as long. Their optimisers are the result of many years of work, while
 Graft only folds constants and inlines very small functions.
 
 | | `fib(38)` | arithmetic loop | small calls in a loop | growing array + sieve |
 |---|---:|---:|---:|---:|
-| C, gcc -O2 | 45 ms | 669 ms | 581 ms | 29 ms |
-| C, clang -O2 | 73 ms | 401 ms | 544 ms | 30 ms |
-| Rust, `-O` | 72 ms | 486 ms | 453 ms | 32 ms |
-| Go | 142 ms | 693 ms | 596 ms | 38 ms |
-| Graft `--release` | 211 ms | 810 ms | 896 ms | 55 ms |
+| C, gcc -O2 | 58 ms | 757 ms | 584 ms | 39 ms |
+| C, clang -O2 | 84 ms | 377 ms | 544 ms | 40 ms |
+| Rust, `-O` | 82 ms | 455 ms | 458 ms | 41 ms |
+| Go | 160 ms | 635 ms | 606 ms | 52 ms |
+| Graft `--release` | 216 ms | 889 ms | 916 ms | 54 ms |
 
 ### Build time
 
@@ -193,12 +202,12 @@ packages or crates, so that far less has to be rebuilt after a change.
 
 | 10,000 small functions | everything | after changing one function |
 |---|---:|---:|
-| Graft | 336 ms | 132 ms |
-| C, gcc -O0 | 961 ms | 381 ms |
-| Go | 1,585 ms | 1,529 ms |
-| Rust, debug | 3,732 ms | 1,743 ms |
+| Graft | 262 ms | 65 ms |
+| C, gcc -O0 | 972 ms | 386 ms |
+| Go | 1,840 ms | 1,503 ms |
+| Rust, debug | 3,548 ms | 1,679 ms |
 
-Every number in this table includes starting the compiler. The 2 ms mentioned at the top comes
+Every number in this table includes starting the compiler. The 3 ms mentioned at the top comes
 from `graft serve`, which stays in memory between edits, so it isn't comparable with these.
 The closest equivalents would be language servers such as rust-analyzer and gopls, and they
 haven't been measured.
@@ -211,7 +220,7 @@ haven't been measured.
 | Errors for tools | JSON with patches | JSON with suggestions | JSON | SARIF |
 | Optimiser | very simple | LLVM | its own | GCC or LLVM |
 | Platforms | Windows and Linux on x86-64 | almost all | almost all | practically all |
-| Libraries | none yet | crates.io | a large standard library and modules | decades of them |
+| Libraries | a small standard library | crates.io | a large standard library and modules | decades of them |
 | Stable since | not yet | 2015 | 2012 | the 1970s |
 
 For almost any real project, one of the other three is the right choice. Rust gives you speed
@@ -243,15 +252,15 @@ exactly the same bytes as a full one. To find out whether the tests would notice
 compiler was also broken on purpose. In the optimiser, 29 of the 34 bugs were caught, and the
 other five turned out not to change how any program behaves.
 
-About 150 tests run on [Windows and Linux](.github/workflows/ci.yml) whenever `main` changes.
+About 200 tests run on [Windows and Linux](.github/workflows/ci.yml) whenever `main` changes.
 They also compile the example programs in this README and in the language reference.
 
 ## What is missing
 
-Quite a lot. Graft has no floating-point numbers, no integers other than 64-bit ones, and no
-generics, enums, modules or packages. Programs can't read files or input, and they can't use
-threads. You can't put a `vec` or a `string` inside a struct yet, and macOS and ARM aren't
-supported.
+Graft has no packages, so a program consists of its own code and the standard library. There are no
+threads and no network functions, no closures, and no integers other than 64-bit ones. macOS and
+ARM aren't supported. There is no plugin for editors yet, apart from the small editor that comes
+with it, and no prebuilt compiler to download.
 
 The largest piece of work is making the compiled programs faster. That needs a proper
 intermediate representation (SSA) and a real register allocator.

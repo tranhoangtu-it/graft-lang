@@ -26,7 +26,7 @@ from pathlib import Path
 from statistics import median
 from typing import Callable, Optional
 
-from programs import FUNCTIONS_PER_FILE, PROGRAMS, function, project
+from programs import FUNCTIONS_PER_FILE, PROGRAMS, function, graft_name, project
 
 EXE = ".exe" if os.name == "nt" else ""
 HERE = Path(__file__).resolve().parent
@@ -214,7 +214,7 @@ class Serve:
 
 def part_edit(work: Path) -> dict:
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 10000
-    edited = f"f{n // 2}"
+    edited = graft_name(n // 2)
     results: dict[str, dict[str, Optional[float]]] = {}
 
     folder = work / "gft"

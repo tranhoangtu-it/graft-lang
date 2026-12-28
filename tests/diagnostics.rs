@@ -330,6 +330,16 @@ fn else_slot_only_accepts_a_block_or_an_if() {
 }
 
 #[test]
+fn a_misspelt_function_given_as_a_value_gets_a_suggestion() {
+    let src = "fn larger(a: &i64, b: &i64) -> bool {\n    return a > b;\n}\n\nfn main() uses io {\n    let mut v = [1, 2];\n    sort_by(&mut v, lager);\n    print(v);\n}\n";
+    let found = check::check_project(&project_from(src).expect("parses"));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message, "unknown function `lager`");
+    let fix = found[0].fix.as_ref().expect("a suggestion");
+    assert_eq!(fix.description, "did you mean `larger`?");
+}
+
+#[test]
 fn equally_close_suggestions_are_always_the_same_one() {
     // `c21` is one edit away from both `c22` and `c23`; hash-table order must not decide.
     let src =

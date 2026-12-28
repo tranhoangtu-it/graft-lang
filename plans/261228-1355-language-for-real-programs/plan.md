@@ -1,6 +1,6 @@
 # Graft: a language real programs can be written in
 
-Status: in progress. Order fixed by the user: the language first, then speed, editors, binaries.
+Status: the language is complete; agents have not been measured yet. Order fixed by the user: the language first, then speed, editors, binaries.
 
 ## Goal
 
@@ -43,13 +43,13 @@ Details of the design: [design.md](design.md).
 | # | Content | Done when | Status |
 |---|---|---|---|
 | 1 | Typed tree, words, IR; code generator on the IR | whole suite passes unchanged on both systems, build time not worse than 10 % | done |
-| 2 | Runtime errors with reason and place; `for`, `break`, `continue`, bit operators, `+=`, `const`, text comparison, char and hex literals, `f64` | each in the interpreter and the random generator | |
-| 3 | `vec<T>`, owned values in structs, `&T`/`&mut T`, `push`/`pop`..., drop and clone per type | | |
-| 4 | `enum`, `match`, `option`, `result`, `?`, `for x in &v`, `box<T>` | | |
-| 5 | Conversions, text functions, stdin, files, arguments, stderr, exit code, buffered output | word count works | |
-| 6 | Generic functions and types, function values, `map<K, V>`, sorting | JSON parser works | |
-| 7 | Modules, `graft test`, standard library | module tool works | |
-| 8 | Docs, README, IDE and `serve` checks, measurement of agents writing Graft | | |
+| 2 | Runtime errors with reason and place; `for`, `break`, `continue`, bit operators, `+=`, `const`, text comparison, char and hex literals, `f64` | each in the interpreter and the random generator | done |
+| 3 | `vec<T>`, owned values in structs, `&T`/`&mut T`, `push`/`pop`..., drop and clone per type | | done |
+| 4 | `enum`, `match`, `option`, `result`, `?`, `for x in v`, recursive types | | done |
+| 5 | Conversions, text functions, stdin, files, arguments, stderr, exit code, buffered output | word count works | done |
+| 6 | Generic functions and types, function values, `map<K, V>`, sorting | JSON parser works | done |
+| 7 | Modules, `graft test`, standard library | module tool works | done |
+| 8 | Docs, README, IDE and `serve` checks, measurement of agents writing Graft | | measurement left |
 
 ## Rules for every feature
 

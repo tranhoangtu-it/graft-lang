@@ -43,8 +43,11 @@ const SPECIAL: [f64; 26] = [
     0.9999999999999999,
 ];
 
+type OfOne = fn(f64) -> f64;
+type OfTwo = fn(f64, f64) -> f64;
+
 fn special_cases() -> String {
-    let one: [(&str, fn(f64) -> f64); 10] = [
+    let one: [(&str, OfOne); 10] = [
         ("exp", f64::exp),
         ("ln", f64::ln),
         ("log2", f64::log2),
@@ -56,7 +59,7 @@ fn special_cases() -> String {
         ("acos", f64::acos),
         ("atan", f64::atan),
     ];
-    let two: [(&str, fn(f64, f64) -> f64); 2] = [("atan2", f64::atan2), ("pow", f64::powf)];
+    let two: [(&str, OfTwo); 2] = [("atan2", f64::atan2), ("pow", f64::powf)];
     let mut out = String::new();
     let mut add = |name: &str, x: f64, y: f64, answer: f64| {
         let [x, y, answer] = [x, y, answer].map(|n| n.to_bits() as i64);

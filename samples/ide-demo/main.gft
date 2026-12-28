@@ -1,15 +1,11 @@
 // Squares, a sum, and a parity check, using the helpers in math.gft.
 fn main() uses io {
-    let mut i: i64 = 1;
-    while i <= 10 {
-        print(math::square(i));
-        i += 1;
+    for i in 1..11 {
+        print("{} squared is {}", i, math::square(i));
     }
-    let total: i64 = math::sum_to(100);
-    print(total);
+    let total = math::sum_to(100);
+    print("1 + 2 + .. + 100 = {}", total);
     if math::is_even(total) {
-        print(1);
-    } else {
-        print(0);
+        print("which is even");
     }
 }

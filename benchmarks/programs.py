@@ -53,11 +53,11 @@ print(fib(38))
 
 LOOP = {
     "gft": """fn work(n: i64) -> i64 {
-    let mut i: i64 = 0;
-    let mut acc: i64 = 0;
+    let mut acc = 0;
+    let mut i = 0;
     while i < n {
-        acc = acc + i * i % 7 - (i / 3) % 5;
-        i = i + 1;
+        acc = acc + i * i % 7 - i / 3 % 5;
+        i += 1;
     }
     return acc;
 }
@@ -110,11 +110,11 @@ fn mix(a: i64, b: i64) -> i64 {
 }
 
 fn work(n: i64) -> i64 {
-    let mut acc: i64 = 0;
-    let mut i: i64 = 0;
+    let mut acc = 0;
+    let mut i = 0;
     while i < n {
         acc = mix(acc, square(i % 1000));
-        i = i + 1;
+        i += 1;
     }
     return acc;
 }
@@ -167,12 +167,12 @@ func main() { fmt.Println(work(200000000)) }
 # bounds checks, where the two loops above only touch registers. C has no
 # growable array, so it grows one by doubling, like the others do inside.
 SIEVE = {
-    "gft": """fn ones(n: i64) -> vec {
-    let mut v = vec_new();
+    "gft": """fn ones(n: i64) -> vec<i64> {
+    let mut v: vec<i64> = [];
     let mut i = 0;
     while i < n {
-        v = vec_push(v, 1);
-        i = i + 1;
+        v.push(1);
+        i += 1;
     }
     return v;
 }
@@ -183,14 +183,14 @@ fn sieve(v: &mut [i64]) -> i64 {
     let mut i = 2;
     while i < n {
         if v[i] == 1 {
-            count = count + 1;
+            count += 1;
             let mut j = i * i;
             while j < n {
                 v[j] = 0;
-                j = j + i;
+                j += i;
             }
         }
-        i = i + 1;
+        i += 1;
     }
     return count;
 }
@@ -312,6 +312,11 @@ def function(lang: str, k: int, bump: int) -> str:
             f"    if b > 100 {{\n        return b - 100;\n    }}\n    return b + a % 7;\n}}\n")
 
 
+def graft_name(k: int) -> str:
+    """The name function `k` has outside its file, which is a module."""
+    return f"m{k // FUNCTIONS_PER_FILE:05}::f{k}"
+
+
 def project(lang: str, n: int, bump: int = 0) -> dict:
     """Files of a project with `n` functions, 500 to a file. `bump` changes a
     constant in the middle function only, which is what an edit does."""
@@ -349,5 +354,5 @@ def project(lang: str, n: int, bump: int = 0) -> dict:
                             + "    println!(\"{}\", sum);\n}\n")
     else:
         files["main.gft"] = ("fn main() uses io {\n    let mut sum: i64 = 0;\n"
-                             + "".join(f"    sum = sum + {c};\n" for c in calls) + "    print(sum);\n}\n")
+                             + "".join(f"    sum += {graft_name(k)}(3);\n" for k in heads) + "    print(sum);\n}\n")
     return files

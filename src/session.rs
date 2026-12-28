@@ -2,25 +2,26 @@
 //! every item, the result of checking and compiling it. An edit then costs
 //! the work of the functions it can affect instead of the whole project.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use crate::ast::{self, Kind, Node};
 use crate::check::{self, Signatures};
-use crate::closure::{self, Closed, Compiled};
+use crate::closure::Compiled;
 use crate::codegen::FnCode;
-use crate::defs::{is_generic, is_reserved, last_part};
+use crate::defs::{is_generic, is_reserved};
 use crate::diag::{Diagnostic, Pos};
-use crate::hash::{to_hex, Hasher};
-use crate::instance::Instance;
-use crate::link;
-use crate::lower;
+use crate::hash::to_hex;
 use crate::parser::parse_in;
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
+
+mod build;
+mod names;
+
+use names::{called_names, name_hash, resolve, Names};
 
 /// Below this many functions the thread start-up costs more than it saves.
 const PARALLEL_MIN: usize = 512;
@@ -71,41 +72,6 @@ struct Verdict {
     dup: Option<Box<Diagnostic>>,
     diags: Vec<Diagnostic>,
     calls: Vec<u64>,
-}
-
-/// The position a function reference stands for: a name (its first
-/// definition) or `#N`, the function at position N. `#` cannot occur in a name,
-/// and by position is the only way to reach the second of two functions that
-/// share one.
-fn resolve(names: &Names, count: usize, name: &str) -> Option<usize> {
-    match name.strip_prefix('#') {
-        Some(n) => n.parse::<usize>().ok().filter(|&i| i < count),
-        None => names.first(name),
-    }
-}
-
-/// The hash of a function name as it is written anywhere: `json::parse`, `parse` and
-/// `.parse` can all mean the same function.
-fn name_hash(name: &str) -> u64 {
-    let mut h = Hasher::new();
-    h.write_str(last_part(name.trim_start_matches('.')));
-    h.finish()
-}
-
-fn called_names(f: &Node) -> Vec<u64> {
-    fn walk(n: &Node, out: &mut Vec<u64>) {
-        if matches!(n.kind, Kind::Call | Kind::Var) {
-            out.push(name_hash(&n.val));
-        }
-        for k in &n.kids {
-            walk(k, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(f, &mut out);
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// A project with `files` empty files. The first look at a function only asks
@@ -176,71 +142,6 @@ fn map_work<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
         .into_iter()
         .flatten()
         .collect()
-}
-
-/// Function name to the position of every function that bears it, in order.
-/// The first one is the definition calls resolve to; the rest are duplicates.
-#[derive(Default)]
-struct Names(HashMap<String, Vec<usize>>);
-
-impl Names {
-    fn build(items: &[Node]) -> Names {
-        let mut map: HashMap<String, Vec<usize>> = HashMap::with_capacity(items.len());
-        for (i, f) in items.iter().enumerate() {
-            map.entry(f.val.clone()).or_default().push(i);
-        }
-        Names(map)
-    }
-
-    fn positions(&self, name: &str) -> &[usize] {
-        self.0.get(name).map_or(&[], Vec::as_slice)
-    }
-
-    fn first(&self, name: &str) -> Option<usize> {
-        self.positions(name).first().copied()
-    }
-
-    fn add(&mut self, name: &str, at: usize) {
-        let v = self.0.entry(name.to_string()).or_default();
-        let k = v.partition_point(|&p| p < at);
-        v.insert(k, at);
-    }
-
-    fn drop_position(&mut self, name: &str, at: usize) {
-        if let Some(v) = self.0.get_mut(name) {
-            v.retain(|&p| p != at);
-            if v.is_empty() {
-                self.0.remove(name);
-            }
-        }
-    }
-
-    /// A function was inserted at `at`: everything from there on moves up.
-    /// Nothing does when it went to the end.
-    fn insert_function(&mut self, name: &str, at: usize, at_end: bool) {
-        if !at_end {
-            for p in self.0.values_mut().flatten().filter(|p| **p >= at) {
-                *p += 1;
-            }
-        }
-        self.add(name, at);
-    }
-
-    /// The function at `at` was removed: everything after it moves down.
-    /// Nothing does when it was the last one.
-    fn remove_function(&mut self, name: &str, at: usize, was_last: bool) {
-        self.drop_position(name, at);
-        if !was_last {
-            for p in self.0.values_mut().flatten().filter(|p| **p > at) {
-                *p -= 1;
-            }
-        }
-    }
-
-    fn rename(&mut self, from: &str, to: &str, at: usize) {
-        self.drop_position(from, at);
-        self.add(to, at);
-    }
 }
 
 /// The printed form of `f` must parse back to the same tree, or `save` would
@@ -496,46 +397,6 @@ impl Session {
                 self.bad.remove(&i);
             }
         }
-    }
-
-    fn fill_lines(&mut self) {
-        let missing: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| self.slots[i].lines.is_none())
-            .collect();
-        let items = &self.project.items;
-        let counts = map_work(&missing, |&i| printer::number_lines(&items[i]));
-        for (&i, n) in missing.iter().zip(counts) {
-            self.slots[i].lines = Some(n);
-        }
-    }
-
-    /// Every compiled function with the line it starts on in the canonical text, and
-    /// after them the `instances`.
-    fn placed<'s>(&'s self, instances: &'s [(Instance, Arc<FnCode>)]) -> Vec<link::Placed<'s>> {
-        let mut offsets = vec![0u32; self.project.files.len()];
-        let mut out = Vec::with_capacity(self.slots.len() + instances.len());
-        let mut generic: HashMap<&str, (usize, u32)> = HashMap::new();
-        for (f, slot) in self.project.items.iter().zip(&self.slots) {
-            let file = slot.file;
-            let line = offsets[file] + f.comments.len() as u32 + 1;
-            if let Some(code) = &slot.code {
-                out.push(link::Placed { code, file, line });
-            } else if is_generic(f) {
-                generic.insert(&f.val, (file, line));
-            }
-            offsets[file] += slot.lines.unwrap_or(0) + 1;
-        }
-        out.extend(instances.iter().map(|(what, code)| {
-            let place = match what {
-                Instance::Fn(name, _) => generic.get(name),
-                Instance::Glue(..) => None,
-            };
-            match place {
-                Some(&(file, line)) => link::Placed { code, file, line },
-                None => link::Placed::new(code),
-            }
-        }));
-        out
     }
 
     /// Every current error, in the order `graft check` reports them.
@@ -812,72 +673,5 @@ impl Session {
             fs::write(path, text).map_err(|e| format!("cannot write `{path}`: {e}"))?;
         }
         Ok(files.len())
-    }
-
-    /// What the compiled items need besides themselves, and the symbol the program
-    /// starts with.
-    fn instances(&mut self, os: link::Os) -> Result<(String, Closed), String> {
-        let items = &self.project.items;
-        let names = &self.names;
-        let find = |name: &str| names.first(name).map(|i| &items[i]);
-        let main = find("main").ok_or("internal: no `main`")?;
-        let start = closure::entry(main)?;
-        let needed = self
-            .slots
-            .iter()
-            .filter_map(|s| s.code.as_ref())
-            .flat_map(|c| c.needs.iter().copied());
-        let found = closure::close(
-            os,
-            &self.sigs,
-            &find,
-            needed.chain(start),
-            &mut self.instances,
-        )?;
-        let entry = start.map_or_else(|| "main".to_string(), Instance::symbol);
-        Ok((entry, found))
-    }
-
-    pub fn build(&mut self, out: &Path) -> Result<BuildReport, BuildError> {
-        if !self.bad.is_empty() {
-            return Err(BuildError::Diagnostics(self.diagnostics()));
-        }
-        if let Some(d) = check::check_main(&self.project) {
-            return Err(BuildError::Diagnostics(vec![d]));
-        }
-        // The lines runtime errors report are those of the canonical text.
-        self.fill_lines();
-        let missing: Vec<usize> = (0..self.slots.len())
-            .filter(|&i| {
-                let item = &self.project.items[i];
-                item.kind == Kind::Fn && self.slots[i].code.is_none() && !is_generic(item)
-            })
-            .collect();
-        let items = &self.project.items;
-        let sigs = &self.sigs;
-        let generated = map_work(&missing, |&i| lower::compile_item(&items[i], sigs));
-        for (&i, code) in missing.iter().zip(generated) {
-            let code = code.map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
-            self.slots[i].code = code;
-        }
-        let os = link::Os::host();
-        let (entry, instances) = self
-            .instances(os)
-            .map_err(|e| BuildError::Failed(format!("codegen failed: {e}")))?;
-        let mut image = std::mem::take(&mut self.image);
-        let program = link::Program {
-            files: project::file_names(&self.project.files),
-            functions: self.placed(&instances),
-            entry,
-        };
-        link::link_into(os, &program, &mut image)
-            .map_err(|e| BuildError::Failed(format!("link failed: {e}")))?;
-        self.image = image;
-        link::write_executable(out, &self.image, os)
-            .map_err(|e| BuildError::Failed(format!("cannot write `{}`: {e}", out.display())))?;
-        Ok(BuildReport {
-            bytes: self.image.len(),
-            regenerated: missing.len(),
-        })
     }
 }

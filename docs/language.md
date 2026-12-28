@@ -1,12 +1,14 @@
 # The Graft language
 
-Everything the compiler accepts today, on one page. It is short enough to paste
-into an agent's context. Every program below is compiled by `tests/docs.rs`.
+Everything the compiler accepts, on one page, so that it can be pasted into an agent's
+context. `tests/docs.rs` compiles and runs every program below.
 
 ## A program
 
 ```rust
 // Comments stand on their own line, before the thing they describe.
+const LIMIT: i64 = 3;
+
 fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 {
         return a;
@@ -15,70 +17,74 @@ fn gcd(a: i64, b: i64) -> i64 {
 }
 
 fn main() uses io {
-    let mut i: i64 = 1;
-    while i <= 3 {
-        print(gcd(i * 12, 18));
-        i = i + 1;
+    for i in 1..LIMIT + 1 {
+        print("gcd of {} and 18 is {}", i * 12, gcd(i * 12, 18));
     }
 }
 ```
 
-A project is one `.gft` file or a folder of them. All files share one namespace,
-there are no imports, and there must be one `fn main()`.
+A project is one `.gft` file or a folder of them, and it needs one `fn main()`. The syntax is
+close to Rust's. Where the two differ, the compiler usually recognises the Rust spelling (and
+often the one from Python, Go or C) and answers with the Graft one as a fix.
+
+There is one way to write down a program, the one `graft fmt` produces. A few shorter forms are
+read as well and mean the same: the last expression of a function without `return`, `0..=n` for
+`0..n + 1`, `{name}` inside a template, and `if let`, `while let` and `let .. else` for a `match`.
 
 ## Types
 
-| Type | What it is | Where it may appear |
-|---|---|---|
-| `i64` | 64-bit signed integer | anywhere |
-| `bool` | `true`, `false` | anywhere |
-| `text` | constant text from a literal | anywhere |
-| `[T; N]` | array of `i64` or `bool`, `1 <= N <= 4096` | a local variable |
-| `vec` | growable array of `i64` on the heap, one owner | variables, parameters, results |
-| `string` | growable bytes on the heap, one owner | variables, parameters, results |
-| `struct` | named fields, copied by value | variables, parameters, results, fields |
-| `&[T]`, `&mut [T]` | borrow of an array or a `vec` | a parameter |
-| `&string` | read-only borrow of a `string` | a parameter |
+| Type | Values |
+|---|---|
+| `i64` | 64-bit integers: `42`, `1_000_000`, `0xff`, `0b101`, and `'a'`, which is 97 |
+| `f64` | floating-point numbers: `1.5`, `2e10` |
+| `bool` | `true`, `false` |
+| `string` | bytes, normally UTF-8: `"text"`, with `\n \r \t \0 \\ \" \u{1F600}` |
+| `vec<T>` | a list that can grow: `[1, 2, 3]`, `[]` |
+| `map<K, V>` | values found by key, in the order they were added: `new_map()` |
+| `option<T>` | `some(x)` or `none` |
+| `result<T, E>` | `ok(x)` or `err(e)` |
+| `[T; N]` | an array of fixed size in a local variable: `[0; 100]` |
+| `struct`, `enum` | types of your own, see below |
+| `fn(A, B) -> C` | the name of a function without effects, given to another function |
 
-`let` infers its type; `let x: i64 = 1;` spells it out. Variables are fixed unless
-declared `let mut`. Parameters are never reassigned.
+A variable gets its type from its value, and `let v: vec<string> = [];` spells it out where the
+value doesn't say enough. Variables stay as they are unless they are declared with `let mut`. An
+integer literal is also accepted where an `f64` is wanted. Other conversions are written out:
+`to_f64(n)`, `to_i64(x)` (towards zero), `to_string(x)`, `s.parse_i64()`, `s.parse_f64()`.
 
-## Statements and operators
+A list literal in a `let` without a type becomes an array if its elements are numbers, `bool`s or
+other values that are simply copied. Write `let mut v: vec<i64> = [1, 2];` if it is to grow.
 
-`let`, `let mut`, assignment, `if` / `else if` / `else`, `while`, `return`, and a
-call on its own. `return` is always written out; a block has no value.
+## Statements and expressions
 
-`||  &&  == !=  < <= > >=  + -  * / %  - !` in the usual order of precedence.
-`&&` and `||` stop early. Arguments are evaluated left to right, and
-an assignment evaluates its value before the index it stores to.
+`let`, assignment (`=`, `+=`, `-=`, ...), `if`, `match`, `while`, `for`, `loop`, `break`,
+`continue` and `return`. `if` and `match` can also be used as a value.
 
-There is no undefined behaviour in arithmetic:
+`for i in 0..n` counts up to but not including `n`, and `0..=n` includes it. `for x in list`,
+`for i, x in list`, `for key, value in map` and `for byte in string` go through what is there.
 
-- `+ - *` wrap around at 64 bits;
-- division or remainder by zero stops the program with exit code 101;
-- an index outside an array, `vec`, `string` or `text` does the same.
+The operators, from the loosest to the tightest:
+`||`, `&&`, `== != < <= > >=`, `|`, `^`, `&`, `<< >>`, `+ -`, `* / %`, `- !`. Two values of the
+same type can be compared, except functions. `+` also joins strings. Arguments are
+evaluated from left to right, `&&` and `||` stop early, and an assignment works out its value
+before the place it goes to.
 
-## Effects
+Integers wrap around when they overflow, `/` rounds towards zero, and shifts use the count
+modulo 64. When a program does something that has no answer, such as dividing by zero or reading
+beyond the end of a list, it stops with exit code 101 and says where:
 
-A function that prints, or calls one that does, says so with `uses io`. The
-compiler rejects a missing declaration, so a signature without `uses` is a promise.
-
-```rust
-fn area(w: i64, h: i64) -> i64 {
-    return w * h;
-}
-
-fn report(w: i64, h: i64) uses io {
-    print_text("area: ");
-    print(area(w, h));
-}
-
-fn main() uses io {
-    report(6, 7);
-}
+```text
+error: index 6 is out of range for length 2
+  at main.gft:12 in average
 ```
 
-## Structs
+## Printing
+
+The first argument of `print`, `eprint`, `format`, `panic` and `assert` is a template if it is a
+string literal. Every `{}` in it stands for one of the values that follow. `{:8}` makes the value
+at least 8 characters wide, `{:<8}` and `{:>8}` choose the side, `{:08}` fills up with zeros,
+`{:.2}` rounds to two digits, and `{:x}` is hexadecimal. Braces themselves are written `{{` and
+`}}`. Any value can be printed, including lists, maps, structs and enums.
 
 ```rust
 struct Point {
@@ -86,141 +92,324 @@ struct Point {
     y: i64,
 }
 
-struct Line {
-    from: Point,
-    to: Point,
-    name: text,
-}
-
-fn point(x: i64, y: i64) -> Point {
-    return Point { x: x, y: y };
-}
-
 fn main() uses io {
-    let origin = point(0, 0);
-    let mut line = Line { from: origin, to: Point { x: 3, y: 4 }, name: "diagonal" };
-    line.to.x = 30;
-    print_text(line.name);
-    print_text("\n");
-    print(line.to.x + line.to.y);
+    let p = Point { x: 3, y: -4 };
+    print("{} has x = {:>4} and {:.2}", p, p.x, 2.0 / 3.0);
+    print([1.5, 2.0]);
+    let line = format("{:<6}|{:04}|{:x}", "ab", 42, 255);
+    print(line);
 }
 ```
 
-Fields are `i64`, `bool`, `text` or another struct. A literal lists every field in
-the order of the declaration. A call that returns a struct is bound to a variable
-first; it cannot sit inside another expression.
+`print` ends the line and `print_text(s)` doesn't. `eprint` writes to the error output.
 
-## Arrays and borrows
+## Effects
+
+A function that prints, reads, looks at the clock or calls a function that does says so with
+`uses io`. The compiler insists on it, so a signature without `uses` is a promise. `panic` and
+`assert` are not effects.
 
 ```rust
-fn sort(a: &mut [i64]) {
-    let mut i = 1;
-    while i < len(a) {
-        let x = a[i];
-        let mut j = i;
-        while j > 0 && a[j - 1] > x {
-            a[j] = a[j - 1];
-            j = j - 1;
-        }
-        a[j] = x;
-        i = i + 1;
-    }
+fn area(w: i64, h: i64) -> i64 {
+    return w * h;
+}
+
+fn report(w: i64, h: i64) uses io {
+    print("area: {}", area(w, h));
 }
 
 fn main() uses io {
-    let mut xs = [5, 2, 9, -1];
-    let mut seen = [false; 10];
-    seen[2] = true;
-    sort(&mut xs);
-    print(xs[0]);
-    print(len(seen));
+    report(6, 7);
 }
 ```
 
-A borrow exists only for the length of a call. It cannot be stored or returned, so
-nothing can dangle and there are no lifetimes to write. Borrowing one variable twice
-in a call when one of the borrows is `&mut` is an error.
-
-## `vec` and `string`: one owner
+## Structs, enums and `match`
 
 ```rust
-fn squares(n: i64) -> vec {
-    let mut v = vec_new();
-    let mut i = 0;
-    while i < n {
-        v = vec_push(v, i * i);
-        i = i + 1;
-    }
-    return v;
+enum Shape {
+    Dot,
+    Circle(f64),
+    Box(Size),
 }
 
-fn sum(a: &[i64]) -> i64 {
-    let mut total = 0;
-    let mut i = 0;
-    while i < len(a) {
-        total = total + a[i];
-        i = i + 1;
-    }
-    return total;
+struct Size {
+    width: f64,
+    height: f64,
 }
 
-fn vowels(s: &string) -> i64 {
-    let mut n = 0;
-    let mut i = 0;
-    while i < len(s) {
-        let c = byte_at(s, i);
-        if c == 97 || c == 101 || c == 105 || c == 111 || c == 117 {
-            n = n + 1;
-        }
-        i = i + 1;
-    }
-    return n;
+fn area(shape: &Shape) -> f64 {
+    return match shape {
+        Shape::Dot => 0.0,
+        Shape::Circle(r) => f64::PI * r * r,
+        Shape::Box(size) => size.width * size.height,
+    };
+}
+
+fn name(sides: i64) -> string {
+    return match sides {
+        3 => "triangle",
+        4 | 5 => "a few",
+        6..=20 => "many",
+        _ => "other",
+    };
 }
 
 fn main() uses io {
-    let v = squares(5);
-    print(sum(&v));
-    let mut s = string_from("graft ");
-    s = string_append(s, "a branch");
-    s = string_push(s, 33);
-    print_text(s);
-    print_text("\n");
-    print(vowels(&s));
+    let width = 2.0;
+    let shapes = [Shape::Dot, Shape::Circle(1), Shape::Box(Size { width, height: 3 })];
+    for s in shapes {
+        print("{}: {:.2}", s, area(s));
+    }
+    print(name(5));
+    match shapes[2] {
+        Shape::Box(size) => print(size.height),
+        _ => {}
+    }
 }
 ```
 
-Assigning a `vec` or `string`, passing it by name or returning it *moves* it: the old
-name can no longer be used. `vec_push`, `string_push` and `string_append` take the
-value and hand it back, hence `v = vec_push(v, x)`. What a function still owns when it
-returns is freed there. There is no garbage collector and no reference counting.
+A struct literal gives every field a value, in any order, and `width` alone means `width: width`.
+Variants are always written with the name of their enum. The values of a variant have no names; if
+there are several that need explaining, give the variant one struct. A `match` has to cover every
+case, if need be with `_`.
 
-A value must be moved on both sides of an `if` or on neither, and one that is moved in
-a loop must be given a new value before the next round. The compiler says which (E0604,
-E0605).
+A type may contain itself, directly or inside a list, as in
+`enum Tree { Leaf, Node(Tree, i64, Tree) }`.
 
-## Built-in functions
+## Ownership
 
-| Function | Effect | Meaning |
-|---|---|---|
-| `print(i64)` | `io` | the number and a newline |
-| `print_text(text or string)` | `io` | the bytes, no newline |
-| `len(x) -> i64` | | length of an array, `vec`, `string` or `text` |
-| `byte_at(text or string, i64) -> i64` | | one byte, 0 to 255 |
-| `vec_new() -> vec` | | an empty `vec` |
-| `vec_push(vec, i64) -> vec` | | the same `vec`, one longer |
-| `string_new() -> string` | | an empty `string` |
-| `string_from(text) -> string` | | a copy on the heap |
-| `string_push(string, i64) -> string` | | adds the low 8 bits as a byte |
-| `string_append(string, text or string) -> string` | | adds all the bytes |
-| `heap_live() -> i64` | | heap blocks alive now; 0 means nothing leaked |
+Numbers, `bool`s and structs made of them are copied. A `string`, `vec` or `map`, and anything
+that contains one, belongs to one variable, field or element at a time. Assigning it, returning
+it or passing it to a parameter that takes it *moves* it, and the old name can't be used any
+more. When its owner goes out of scope, it is freed. `clone(x)` makes a copy.
 
-## Recursion
+A parameter of type `&T` only looks at a value, and one of type `&mut T` may change it in place.
+`&[T]` looks at a list or an array.
 
-`return f(...)` inside `f` itself becomes a jump, so it can go on for any number of
-rounds. Any other recursion uses the stack, which is 16 MiB.
+```rust
+fn longest(words: &[string]) -> string {
+    let mut best = "";
+    for w in words {
+        if len(w) > len(best) {
+            best = clone(w);
+        }
+    }
+    return best;
+}
 
-## Not in the language yet
+fn add_twice(words: &mut vec<string>, word: string) {
+    push(words, clone(word));
+    push(words, word);
+}
 
-Floating point, integers of other sizes, generics, enums and `match`, closures,
-modules and packages, `for`, `break`, a `vec` or `string` inside a struct or an array,
-reading files or input, threads.
+fn main() uses io {
+    let mut words: vec<string> = ["graft", "branch"];
+    add_twice(&mut words, "blossom");
+    words[0].push('s');
+    words[1] = "twig";
+    print(words);
+    print(longest(words));
+    let moved = words;
+    print(moved.len());
+}
+```
+
+At a call, `x` is lent by itself where the parameter is `&T`. A change is always visible: a
+`&mut T` parameter is given `&mut x`, except that a method call `x.push(1)` needs no mark. Any
+function can be called as a method of its first argument, so `push(&mut v, 1)` and `v.push(1)` are
+the same.
+
+Borrows live as long as a call, a loop or a `match`. They can't be stored or returned, so there
+are no lifetimes to write. While a loop or a `match` looks into a variable, that variable can't be
+changed, and a value can't be moved out of a field or an element: use `clone`, `remove`, `pop` or
+`replace(&mut place, new)`, which gives back the old value.
+
+## Errors
+
+A function that can fail returns a `result`, or an `option` if there is nothing to explain. `?`
+takes the value out, or returns early with the error. A `result` that nobody looks at is a
+compile error.
+
+```rust
+struct Date {
+    year: i64,
+    month: i64,
+}
+
+fn number(text: &string) -> result<i64, string> {
+    return match parse_i64(text) {
+        some(n) => ok(n),
+        none => err(format("`{}` is not a number", text)),
+    };
+}
+
+fn parse(text: &string) -> result<Date, string> {
+    let parts = split(text, "-");
+    if len(parts) != 2 {
+        return err("a date is written year-month");
+    }
+    let month = number(parts[1])?;
+    if month < 1 || month > 12 {
+        return err(format("there is no month {}", month));
+    }
+    return ok(Date { year: number(parts[0])?, month });
+}
+
+fn main() uses io {
+    for text in ["2026-12", "2026-13", "2026-x"] {
+        match parse(text) {
+            ok(date) => print(date),
+            err(why) => print("error: {}", why),
+        }
+    }
+}
+```
+
+`main` may return `result<unit, string>` itself. An error then goes to the error output and the
+exit code is 1. For things that can only go wrong because the program is wrong, there are
+`panic("..")`, `assert(condition, "..")`, `x.unwrap()` and `x.expect("..")`.
+
+## Generic functions and types
+
+```rust
+struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+fn largest<T>(list: &[T]) -> option<T> {
+    let mut best = first(list)?;
+    for x in list {
+        if x > best {
+            best = clone(x);
+        }
+    }
+    return some(best);
+}
+
+fn keep<T>(list: &[T], wanted: fn(&T) -> bool) -> vec<T> {
+    let mut out: vec<T> = [];
+    for x in list {
+        if wanted(x) {
+            push(&mut out, clone(x));
+        }
+    }
+    return out;
+}
+
+fn is_even(n: &i64) -> bool {
+    return n % 2 == 0;
+}
+
+fn main() uses io {
+    print(largest(["pear", "plum", "fig"]));
+    print(keep([1, 2, 3, 4], is_even));
+    print(Pair { first: 1, second: "one" });
+}
+```
+
+Type parameters need no bounds. A value of type `T` can be compared, cloned, printed and used as a
+key of a map, whatever `T` turns out to be, and a function is checked with only that in mind. The
+types are never written at a call: they follow from the arguments and from what is expected.
+
+There are no closures. A function that takes a function is given the name of one.
+
+## Maps
+
+```rust
+fn main() uses io {
+    let mut seen: map<string, i64> = new_map();
+    for word in words("the cat and the hat") {
+        seen[word] = seen.get_or(word, 0) + 1;
+    }
+    print(seen);
+    print(seen["the"]);
+    print(seen.get("dog"));
+    let mut names = seen.keys();
+    names.sort();
+    for name in names {
+        print_text(name + " ");
+    }
+    print("");
+}
+```
+
+Reading a key that isn't there with `m[key]` stops the program, `m.get(key)` gives an `option`.
+A key can be of any type.
+
+## Modules
+
+In a folder, `main.gft` holds the root of the project and every other file beside it is a module
+with the name of the file: what `shapes.gft` defines is used elsewhere as `shapes::area(..)` and
+`shapes::Shape`. A folder inside it is one module made of all its files, so what `draw/svg.gft` and
+`draw/png.gft` define belongs to `draw`. A name without a module is looked for in the module where
+it is used, then at the root, then in the library. There is nothing to import and nothing to
+declare.
+
+## Tests
+
+Every function whose name starts with `test_` is a test. `graft test <file or folder>` runs them
+all, each in a process of its own. A test fails if it panics, if an `assert` or `assert_eq(got,
+wanted)` doesn't hold, or if it returns an error.
+
+```rust
+fn double(n: i64) -> i64 {
+    return n * 2;
+}
+
+fn main() uses io {
+    print(double(21));
+}
+
+fn test_double() {
+    assert_eq(double(4), 8);
+    assert(double(-1) < 0, "the sign must stay");
+}
+```
+
+## The library
+
+All of these can be called as functions or as methods. Where a name exists for several types, the
+first argument decides. Those marked *io* need `uses io`.
+
+**Any value**: `print`, `eprint`, `print_text` (*io*), `format`, `to_string`, `clone`, `len`, `min`,
+`max`, `clamp(x, low, high)`, `hash`, `replace(&mut place, new)`, `assert`, `assert_eq`, `panic`,
+`exit(code)` (*io*).
+
+**`i64`**: `abs`, `pow(base, exponent)`, `to_f64`; `i64::MAX`, `i64::MIN`.
+
+**`f64`**: `abs`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `exp`, `ln`, `log2`, `log10`, `pow`,
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `is_nan`, `is_finite`, `to_i64`,
+`to_bits`, `f64::from_bits`; `f64::PI`, `f64::E`, and likewise `MAX`, `MIN`, `MIN_POSITIVE`,
+`EPSILON`, `INFINITY` and `NAN`.
+
+**`string`**: `s[i]` is a byte, and `len` counts bytes. `push(byte)`, `push_char(code)`, `pop`,
+`append(more)`, `clear`, `is_empty`, `slice(from, to)`, `starts_with`, `ends_with`, `contains`,
+`index_of(part)`, `index_of_from(part, from)`, `trim`, `trim_start`, `trim_end`, `split(at)`,
+`lines`, `words`, `chars`, `replace(old, new)`, `repeat(count)`, `to_upper`, `to_lower`,
+`parse_i64`, `parse_f64`.
+
+**`vec`**: `push`, `pop`, `insert(i, x)`, `remove(i)`, `swap_remove(i)`, `truncate(count)`, `clear`,
+`append(more)`, `slice(from, to)`, `first`, `last`, `is_empty`, `index_of(x)`, `contains(x)`,
+`swap(i, j)`, `reverse`, `join(between)`, `sort`, `sort_by(less)`. Those that don't change the
+length work on arrays as well.
+
+**`map`**: `m[key]`, `m[key] = value`, `insert`, `get`, `get_or(key, other)`, `contains`, `remove`,
+`keys`, `values`, `clear`, `is_empty`.
+
+**`option` and `result`**: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect(why)`,
+`unwrap_or(other)`, `unwrap_err`, `ok_or(error)`, `ok_value`.
+
+**Files and the system** (*io*): `args()`, `env(name)`, `read_line()`, `read_input()`,
+`read_file(path)`, `write_file(path, text)`, `append_file(path, text)`, `exists(path)`,
+`is_dir(path)`, `list_dir(path)`, `create_dir(path)`, `remove_file(path)`, `now_ms()`,
+`clock_ns()`. `heap_live()` is the number of heap blocks in use and has no effect.
+
+A program may define a function with the same name as one of the library's. Its own comes first.
+
+## Limits
+
+`return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds. Other
+recursion uses the stack, which is 16 MiB.
+
+There are no integers of other sizes, closures, traits, threads, network functions or packages.
