@@ -401,3 +401,8 @@ fn __answers(packet: i64, size: i64, kind: i64) -> vec<string> {
 fn __net_timed_out() -> i64 {
     -110
 }
+
+// TLS would have to be written, and there is no library of the system to take it from.
+fn __https(url: &__Url, method: &string, headers: &[(string, string)], body: &string, deadline: i64) -> result<HttpResponse, string> uses io {
+    err("https needs TLS, which Graft does not have on Linux: use http, or a proxy that does TLS in between")
+}

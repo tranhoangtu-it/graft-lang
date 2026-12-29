@@ -57,6 +57,7 @@ const SHARED: &[(&str, &str)] = &[
     ("Duration", include_str!("prelude/duration.gft")),
     ("", include_str!("prelude/http.gft")),
     ("", include_str!("prelude/http_server.gft")),
+    ("", include_str!("prelude/http_client.gft")),
     ("HttpRequest", include_str!("prelude/http_request.gft")),
     ("HttpResponse", include_str!("prelude/http_response.gft")),
     ("string", include_str!("prelude/utf8.gft")),
@@ -66,6 +67,7 @@ const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
 const NET_WINDOWS: &str = include_str!("prelude/net_windows.gft");
 const NET_LINUX: &str = include_str!("prelude/net_linux.gft");
+const HTTPS_WINDOWS: &str = include_str!("prelude/https_windows.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -92,11 +94,11 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => [WINDOWS, NET_WINDOWS],
-        Os::Linux => [LINUX, NET_LINUX],
+        Os::Windows => vec![WINDOWS, NET_WINDOWS, HTTPS_WINDOWS],
+        Os::Linux => vec![LINUX, NET_LINUX],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain(system.map(|text| ("", text)))
+    shared.chain(system.into_iter().map(|text| ("", text)))
 }
 
 /// Gives an item of the library its full name.

@@ -1,0 +1,140 @@
+// `https://` on Windows goes through the system's own `winhttp.dll`, which checks the
+// certificate of the server against what the system trusts. Nothing here turns that off.
+
+fn __http_fn(k: i64, name: &string) -> i64 {
+    __foreign(k, "winhttp.dll", name)
+}
+
+fn __https_error(code: i64) -> string {
+    match code {
+        12002 => "timed out",
+        12007 => "unknown host",
+        12029 => "connection refused",
+        12030 => "connection reset",
+        12152 => "the server did not answer in HTTP/1",
+        12157 => "no secure connection could be made",
+        12175 => "the certificate of the server is not accepted, or it speaks no TLS",
+        _ => format("system error {}", code),
+    }
+}
+
+fn __https(url: &__Url, method: &string, headers: &[(string, string)], body: &string, deadline: i64) -> result<HttpResponse, string> uses io {
+    // All are looked up first, so that no look up stands between a failure and its number.
+    let open = __http_fn(130, "WinHttpOpen");
+    let connect = __http_fn(131, "WinHttpConnect");
+    let request = __http_fn(132, "WinHttpOpenRequest");
+    let set = __http_fn(133, "WinHttpSetOption");
+    let timeouts = __http_fn(134, "WinHttpSetTimeouts");
+    let send = __http_fn(135, "WinHttpSendRequest");
+    let receive = __http_fn(136, "WinHttpReceiveResponse");
+    let query = __http_fn(137, "WinHttpQueryHeaders");
+    let read = __http_fn(138, "WinHttpReadData");
+    let close = __http_fn(139, "WinHttpCloseHandle");
+    if open == 0 || read == 0 {
+        return err("this Windows has no `winhttp.dll`, which https needs");
+    }
+    let left = min(deadline - __now(), 0x7FFFFFFF);
+    if left <= 0 {
+        return err("cannot connect to `{url.host}`: timed out");
+    }
+    __flush(1);
+    let agent = __wide("graft");
+    let host = __wide(&url.host);
+    let verb = __wide(method);
+    let path = __wide(&url.path);
+    let lines = __wide(&__header_lines(headers));
+    // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+    let session = __call6(open, agent, 4, 0, 0, 0, 0);
+    let mut connection = 0;
+    let mut handle = 0;
+    let mut failed = 0;
+    let mut answer = err("");
+    if session != 0 {
+        __call6(timeouts, session, left, left, left, left, 0);
+        connection = __call6(connect, session, host, url.port, 0, 0, 0);
+    }
+    if connection != 0 {
+        // WINHTTP_FLAG_SECURE
+        handle = __call(request, connection, verb, path, 0, 0, 0, 0x800000, 0, 0, 0, 0);
+    }
+    if handle != 0 {
+        // Cookies, redirects and logins are not the system's to decide.
+        let off = __alloc(16);
+        __poke(off, 7);
+        __call6(set, handle, 63, off, 4, 0, 0);
+        __free(off);
+        let count = if len(body) == 0 { 0 } else { __word(body) + 8 };
+        let size = len(body);
+        let is_sent = __is_true(__call(send, handle, lines, if len(headers) == 0 { 0 } else { 0xFFFFFFFF }, count, size, size, 0, 0, 0, 0, 0));
+        if is_sent && __is_true(__call3(receive, handle, 0, 0)) {
+            answer = __https_answer(handle, query, read, method == "HEAD", deadline);
+        } else {
+            failed = __last_error();
+        }
+    } else {
+        failed = __last_error();
+    }
+    for h in [handle, connection, session] {
+        if h != 0 {
+            __call3(close, h, 0, 0);
+        }
+    }
+    for block in [agent, host, verb, path, lines] {
+        __free(block);
+    }
+    if failed != 0 {
+        return err("cannot get `https://{__authority(url)}`: {__https_error(failed)}");
+    }
+    answer
+}
+
+fn __https_answer(handle: i64, query: i64, read: i64, head_only: bool, deadline: i64) -> result<HttpResponse, string> uses io {
+    let size = __alloc(16);
+    __poke(size, 0);
+    // WINHTTP_QUERY_RAW_HEADERS_CRLF; the first call says how much room is needed.
+    __call6(query, handle, 22, 0, 0, size, 0);
+    let bytes = __peek(size) & 0xFFFFFFFF;
+    if bytes == 0 || bytes > 262144 {
+        __free(size);
+        return err("the headers of the answer are too large");
+    }
+    let block = __alloc(bytes + 2);
+    let got = __is_true(__call6(query, handle, 22, 0, block, size, 0));
+    let head = if got { __from_wide(block, (__peek(size) & 0xFFFFFFFF) / 2) } else { "" };
+    __free(block);
+    let mut answer = match __parse_answer(&head.trim_end()) {
+        ok(answer) => answer,
+        err(why) => {
+            __free(size);
+            return err(why);
+        }
+    };
+    let room = __alloc(65536);
+    let mut failed: string = "";
+    while !head_only {
+        if __now() >= deadline {
+            failed = "timed out";
+            break;
+        }
+        __poke(size, 0);
+        if !__is_true(__call6(read, handle, room, 65536, size, 0, 0)) {
+            failed = __https_error(__last_error());
+            break;
+        }
+        let n = __peek(size) & 0xFFFFFFFF;
+        if n == 0 {
+            break;
+        }
+        if len(answer.body) + n > __MOST_ANSWER {
+            failed = "the answer is too large";
+            break;
+        }
+        __add_to(&mut answer.body, room, n);
+    }
+    __free(room);
+    __free(size);
+    if len(failed) > 0 {
+        return err(failed);
+    }
+    ok(answer)
+}
