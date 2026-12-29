@@ -177,15 +177,14 @@ impl Checker<'_> {
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }
-        if let (Ty::Dyn(from, _), Ty::Dyn(to, _)) = (got, want) {
-            let builds_on = self.sigs.lineage(got).contains(&want);
-            if builds_on {
-                let msg = format!(
-                    "a `dyn {from}` does not become a `dyn {to}`, although it has the functions of `{to}`; take a `dyn {from}` here, or a value whose type is known"
-                );
-                self.error(cx, "E0514", n, msg, None);
+        if let Ty::Dyn(..) = got {
+            // One of a trait that builds on another becomes one of that.
+            if self.sigs.widened(got).contains(&want) {
+                return true;
             }
-            return builds_on;
+            let msg = format!("a `{}` does not become a `{}`", got.name(), want.name());
+            self.error(cx, "E0514", n, msg, None);
+            return true;
         }
         let first = self
             .sigs

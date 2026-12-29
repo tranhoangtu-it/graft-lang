@@ -302,7 +302,7 @@ impl Version {
                 Target::Func(name) | Target::Table(name) => Some(name),
                 _ => None,
             });
-            let in_table = f.functions.iter().map(|(_, name)| name);
+            let in_table = f.functions.iter().chain(&f.tables).map(|(_, name)| name);
             let called = called.chain(&f.values).chain(in_table);
             calls[*slot] = called
                 .filter_map(|n| slots.get(n.as_str()).copied())

@@ -1,0 +1,25 @@
+int 5
+float 2.5
+yes
+text 'hey' of 3
+char c
+[int 1, int 2, int 3]
+some int 4
+(1, -2)
+<int 1 & [text 'x' of 1, text 'yz' of 2]>
+nothing
+int 7int 7
+(3, 4)(3, 4)
+text 'abc' of 3text 'abc' of 3
+[yes, no][yes, no]
+int 5 text 'x' of 1
+QUIET! 42!
+3 int 3
+[1.5, 2.0] [float 1.5, float 2.0]
+7 0.0 2
+2.5 Some(4.0)
+int 1/int 2 Some(2)
+a = int 1
+b = text 't' of 1
+int 9
+(0, 0)

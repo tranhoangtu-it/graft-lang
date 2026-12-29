@@ -1,0 +1,13 @@
+hello th
+heLLo th!!!
+undo -> "hello th"
+undo -> "hello there"
+undo -> "hello world"
+undo -> ""
+true
+"heLLo th!!!" after 4
+hello th? false
+append "hello world"
+replace world by there
+delete 3
+append "?"

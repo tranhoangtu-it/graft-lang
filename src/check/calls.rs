@@ -181,7 +181,8 @@ impl<'s> Checker<'s> {
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
             let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
-            if let Some(callee) = own.filter(is_own).filter(|_| matches!(got, Ty::Named(..))) {
+            let has_own = matches!(got, Ty::Named(..) | Ty::Dyn(..));
+            if let Some(callee) = own.filter(is_own).filter(|_| has_own) {
                 return self.call_function(n, name, callee, Some(looked), want, cx);
             }
             cx.peeled = Some(looked);

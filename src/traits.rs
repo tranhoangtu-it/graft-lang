@@ -125,6 +125,14 @@ impl Signatures {
         all
     }
 
+    /// The traits below a trait whose tables its own table leads to, in order: a `dyn` of it
+    /// can become one of these.
+    pub(crate) fn widened(&self, of: Ty) -> Vec<Ty> {
+        let mut all = self.lineage(of);
+        all.retain(|t| *t != of && !matches!(*t, DISPLAY | DEBUG));
+        all
+    }
+
     /// The function called `name` that a value with the trait `of` has, and the trait it is
     /// from.
     pub(crate) fn method_of(&self, of: Ty, name: &str) -> Option<(Ty, &Method)> {
@@ -178,6 +186,12 @@ impl Signatures {
 
     /// The full name of the function that the program has, or would have, for a type.
     pub(crate) fn own_name(&self, ty: Ty, function: &str) -> Option<String> {
+        if self.impls.is_empty() {
+            return match ty {
+                Ty::Named(name, _) | Ty::Dyn(name, _) => Some(format!("{name}::{function}")),
+                _ => None,
+            };
+        }
         if let Some(of) = library_name(ty) {
             let known = |of: String| self.impls.get(&format!("{of}::{function}")).cloned();
             let others = || {
@@ -192,10 +206,7 @@ impl Signatures {
         let (Ty::Named(name, _) | Ty::Dyn(name, _)) = ty else {
             return None;
         };
-        let elsewhere = match self.impls.is_empty() {
-            true => None,
-            false => self.impls.get(&format!("<{name}>::{function}")).cloned(),
-        };
+        let elsewhere = self.impls.get(&format!("<{name}>::{function}")).cloned();
         Some(elsewhere.unwrap_or_else(|| format!("{name}::{function}")))
     }
 

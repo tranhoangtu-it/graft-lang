@@ -9,7 +9,8 @@
 //! it owns and the one that copies it, or 0 for a value that owns nothing, then one for `{}`
 //! and one for `{:?}` if the trait says that its values can be written, and the functions of the
 //! trait. A word with the address of code is what a function as a value points to, so a
-//! function of the table is called like any other function in a variable.
+//! function of the table is called like any other function in a variable. At the end are the
+//! addresses of the tables that the type has for the traits which this one builds on.
 
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
@@ -28,6 +29,8 @@ pub(crate) enum Word {
     Number(i64),
     /// The address of the code of the function with this symbol.
     Code(String),
+    /// The address of another table.
+    Table(String),
 }
 
 /// What stands for values that nobody can write.
@@ -43,13 +46,22 @@ impl Lowerer<'_> {
     }
 
     /// The words of a value of type `ty` that becomes an `of`.
-    pub(super) fn object(&mut self, values: Vec<Expr>, ty: Ty, of: Ty) -> R<Vec<Expr>> {
+    pub(super) fn object(&mut self, mut values: Vec<Expr>, ty: Ty, of: Ty) -> R<Vec<Expr>> {
+        if let (Ty::Dyn(..), [_, table]) = (ty, &mut values[..]) {
+            *table = self.wider_table(table.clone(), ty, of)?;
+            return Ok(values);
+        }
         let cell = self.cell(values)?;
         Ok(vec![cell, self.object_table(ty, of)])
     }
 
     /// Where the two words are for a value of type `ty` that is only lent as an `of`.
     pub(super) fn object_lent(&mut self, place: Place, ty: Ty, of: Ty) -> R<Place> {
+        if let Ty::Dyn(..) = ty {
+            let mut words = self.steady_place(place).words(2);
+            words[1] = self.wider_table(words[1].clone(), ty, of)?;
+            return self.boxed(words);
+        }
         let place = match place {
             Place::Words(words) => self.boxed(words)?,
             place => place,
@@ -85,7 +97,21 @@ impl Lowerer<'_> {
                 false => self.symbol_of(name, args),
             }));
         }
+        for wider in types.widened(of) {
+            words.push(Word::Table(self.need(Instance::Object(ty, wider))));
+        }
         Ok(words)
+    }
+
+    /// The table for a value that is a `from` already and becomes an `of`.
+    fn wider_table(&mut self, table: Expr, from: Ty, of: Ty) -> R<Expr> {
+        let types = self.types;
+        let wider = types.widened(from);
+        let Some(at) = wider.iter().position(|t| *t == of) else {
+            return internal(format!("a `{}` as a `{}`", from.name(), of.name()));
+        };
+        let before = self.shown_ways(from).len() + types.dispatched(from).len() + at;
+        Ok(table.load((FUNCTIONS + 8 * before as i64) as i32))
     }
 
     /// In which ways the values of a trait can be written: as part of another value or not.

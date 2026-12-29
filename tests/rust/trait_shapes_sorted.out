@@ -1,0 +1,18 @@
+1. circle       7.069    9.425
+2. rectangle   12.000   14.000
+3. triangle     6.000   12.000
+4. square       4.000    8.000
+1. rectangle   12.000   14.000
+2. circle       7.069    9.425
+3. triangle     6.000   12.000
+4. square       4.000    8.000
+largest: rectangle
+total 29.0686
+total 59.0686
+{"circle": [7.07], "rectangle": [12.0], "square": [16.0], "triangle": [24.0]}
+2
+true
+Triangle { sides: [6.0, 8.0, 10.0] }
+circle of 7.07
+3 1
+true

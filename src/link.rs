@@ -423,7 +423,8 @@ fn assemble(
     for f in functions() {
         addresses.extend(f.code.pointers.iter().map(|(at, _)| layout.rdata_len + at));
         addresses.extend(f.code.entries.iter().map(|(at, _)| layout.rdata_len + at));
-        addresses.extend(f.code.functions.iter().map(|(at, _)| layout.rdata_len + at));
+        let others = f.code.functions.iter().chain(&f.code.tables);
+        addresses.extend(others.map(|(at, _)| layout.rdata_len + at));
         for name in &f.code.values {
             value_at.entry(name).or_insert_with(|| {
                 values.push(name);
@@ -558,6 +559,13 @@ fn assemble(
                 let at = plan.rdata_fo + base + word;
                 out[at..at + 8].copy_from_slice(&code_at(own + code));
             }
+        }
+        for (word, table) in &f.code.tables {
+            let at = plan.rdata_fo + base + word;
+            let target = table_at.get(table.as_str()).copied();
+            let target = target.ok_or_else(|| format!("undefined table `{table}`"))?;
+            let address = plan.base + (plan.rdata_va + target) as u64;
+            out[at..at + 8].copy_from_slice(&address.to_le_bytes());
         }
         for (word, function) in &f.code.functions {
             let at = plan.rdata_fo + base + word;

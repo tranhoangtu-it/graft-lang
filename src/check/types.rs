@@ -133,6 +133,16 @@ impl Checker<'_> {
         if fix.is_none() && hint.is_empty() {
             hint = self.no_module(name);
         }
+        let of_param = name
+            .split_once("::")
+            .filter(|(of, _)| cx.generics.contains(of));
+        if let Some((_, own)) = of_param {
+            let msg = format!(
+                "a trait has no types that others can name, so there is no `{name}`; let the trait take it, as in `trait Name<{own}>`"
+            );
+            self.error(cx, "E0504", n, msg, None);
+            return false;
+        }
         let msg = format!("unknown type `{name}`{hint}");
         self.error(cx, "E0504", n, msg, fix);
         false

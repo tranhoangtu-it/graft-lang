@@ -1,0 +1,12 @@
+tea 50g#1 4.50 | a bag of 50 grams | Tea { id: 1, grams: 50, price: 4.5 } | tea 50g
+CUP 2 | cup [blue,big] | Cup { id: 2, tags: ["blue", "big"] } | cup
+9.500
+100 100:tea 50g
+101 101:cup
+2.25
+5.00
+CUP 101 / cup [blue,big]
+tea 1g#9 1.00 / a bag of 1 grams
+cup Cup { id: 101, tags: ["blue", "big"] }
+[101, 7]
+Tea { id: 7, grams: 2, price: 0.1 }

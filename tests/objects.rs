@@ -69,8 +69,15 @@ fn nothing_is_left_behind_and_nothing_is_freed_twice() {
         "for n in [2, 0] { print(asked(n).is_some()); }",
         "let v = (1..4).map(|n| if n % 2 == 0 { dot(n) } else { text(n) }); print(v.map(|s| s.area()));",
         "let s = loop { let t = text(2); if t.area() > 1.0 { break t; } }; print(s.end());",
+        // made for the call
+        "print(look(&Text { is: \"abc\".to_string(), more: [\"d\".to_string()] })); print(look(&dot(3)) + look(&text(2)));",
+        // of a trait that builds on another one
+        "let n: dyn Named = Text { is: \"q\".to_string(), more: [] }; print(n.name(), look(&n)); let mut s: dyn Shape = n; s.grow(); print(s.area());",
+        "let mut v: vec<dyn Named> = [Text { is: \"a\".to_string(), more: [] }, Text { is: \"bc\".to_string(), more: [] }]; twice(&mut v[0]); let w: vec<dyn Shape> = v.map(|n| clone(n) as dyn Shape); print(w.map(|s| s.area()), v.len());",
     ];
     let helpers = "\
+trait Named: Shape { fn name(self: &Self) -> string; }
+fn Text::name(self: &Text) -> string { \"<{self.is}>\" }
 struct Holder { one: dyn Shape, list: vec<dyn Shape>, maybe: option<dyn Shape> }
 fn twice(s: &mut dyn Shape) { s.grow(); s.grow(); }
 fn look(s: &dyn Shape) -> f64 { s.area() }

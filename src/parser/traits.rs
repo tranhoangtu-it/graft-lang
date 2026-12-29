@@ -38,6 +38,12 @@ impl Bounds {
     }
 }
 
+/// The modules of Rust that traits are in.
+const OF_RUST: [&str; 19] = [
+    "std", "core", "alloc", "any", "borrow", "clone", "cmp", "convert", "default", "error", "fmt",
+    "hash", "io", "iter", "marker", "ops", "panic", "str", "string",
+];
+
 /// Traits of Rust that every type has here, or that say nothing. One that is not among them
 /// is a trait of the program.
 const EVERY_TYPE: [&str; 56] = [
@@ -408,7 +414,7 @@ impl Parser {
 
     /// Refuses a trait that a type cannot have functions for.
     pub(super) fn known_trait(&self, name: &str) -> R<()> {
-        if !UNKNOWN.contains(&name) {
+        if !UNKNOWN.contains(&name) || self.traits.contains_key(name) {
             return Ok(());
         }
         self.err(
@@ -610,6 +616,10 @@ impl Parser {
         }
         let (path, start, _) = self.path("a trait")?;
         let name = path.rsplit("::").next().unwrap_or(&path);
+        let is_of_rust = match path.split_once("::") {
+            Some((module, _)) => OF_RUST.contains(&module),
+            None => !self.traits.contains_key(name),
+        };
         if matches!(name, "Fn" | "FnMut" | "FnOnce") {
             let ty = self.function_type()?;
             found.ty.get_or_insert(ty);
@@ -633,6 +643,7 @@ impl Parser {
             self.close_angle()?;
         }
         let is = match (name, args.as_slice()) {
+            _ if !is_of_rust => None,
             ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
                 Some(Ty::Vec(item.leak()))
             }
@@ -645,15 +656,15 @@ impl Parser {
             ("AsRef", [Ty::String]) => Some(STR_REF),
             _ => None,
         };
-        let of_rust = ["std::", "core::", "alloc::"];
         let named = match name {
+            _ if !is_of_rust => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
             _ if is.is_some() && name != "Error" => vec![],
             "Display" | "ToString" => vec![DISPLAY],
             "Debug" => vec![DEBUG],
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],
             _ if EVERY_TYPE.contains(&name) => vec![],
-            _ if of_rust.iter().any(|r| path.starts_with(r)) => vec![],
+            _ if path.contains("::") => vec![],
             _ => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
         };
         if let Some(ty) = is {
@@ -700,6 +711,15 @@ impl Parser {
         };
         let mut p = Parser::new(rest[at + 1..].to_vec(), self.file);
         p.aliases = self.aliases.clone();
+        p.traits = mem::take(&mut self.traits);
+        let found = p.bounds_of_params();
+        self.traits = p.traits;
+        found
+    }
+
+    /// `T: A + B, U: C` up to the body.
+    fn bounds_of_params(&mut self) -> R<Vec<(String, Bounds)>> {
+        let p = self;
         let mut found = Vec::new();
         while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
             let of = p.type_value()?;

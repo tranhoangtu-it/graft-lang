@@ -55,6 +55,8 @@ pub struct FnCode {
     pub entries: Vec<(usize, usize)>,
     /// Words in `data` that hold the address of the code of another function, by its symbol.
     pub functions: Vec<(usize, String)>,
+    /// Words in `data` that hold the address of a table, by its symbol.
+    pub tables: Vec<(usize, String)>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -224,6 +226,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         values: out.values,
         entries,
         functions: Vec::new(),
+        tables: Vec::new(),
         file: 0,
         line: 0,
     })
@@ -305,6 +308,7 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         values: Vec::new(),
         entries: Vec::new(),
         functions: Vec::new(),
+        tables: Vec::new(),
         file: u32::MAX,
         line: 0,
     }
@@ -318,6 +322,10 @@ pub(crate) fn gen_object(symbol: String, words: &[Word], needs: Vec<Instance>) -
             Word::Number(v) => *v,
             Word::Code(function) => {
                 table.functions.push((table.data.len(), function.clone()));
+                0
+            }
+            Word::Table(other) => {
+                table.tables.push((table.data.len(), other.clone()));
                 0
             }
         };

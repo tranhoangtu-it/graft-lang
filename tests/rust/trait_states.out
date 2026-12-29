@@ -1,0 +1,16 @@
+Idle
+HasMoney(100)
+HasMoney(100)
+HasMoney(150)
+Idle
+HasMoney(200)
+OutOfOrder: cola sold out
+OutOfOrder: cola sold out
+- insert a coin first
+- first coin 100
+- 20 more
+- tea with 30 back
+- first coin 200
+- no water
+- 5 returned
+till 120 stock [("tea", 120, 1), ("cola", 200, 0)]

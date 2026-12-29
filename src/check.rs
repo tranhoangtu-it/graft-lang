@@ -237,6 +237,8 @@ pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
         "is a builtin type"
     } else if defs::is_reserved(f) {
         "is in module `std`, which is the library"
+    } else if defs::own_part(&f.val) != name {
+        "is already defined: a type has one function of a name, whatever trait it is written for"
     } else {
         "is already defined"
     };
@@ -523,7 +525,7 @@ impl<'s> Checker<'s> {
         for (i, p) in f.kids[0].kids.iter().enumerate() {
             cx.path = vec![(Kind::Fn, 0), (Kind::Params, i), (Kind::Param, 0)];
             let ty = self.check_type(&p.kids[0], Position::Parameter, &cx);
-            if f.kids[0].kids[..i].iter().any(|q| q.val == p.val) {
+            if p.val != "_" && f.kids[0].kids[..i].iter().any(|q| q.val == p.val) {
                 cx.path.pop();
                 let msg = format!("parameter `{}` is declared twice", p.val);
                 self.error(&cx, "E0103", p, msg, None);
