@@ -84,6 +84,17 @@ pub(super) fn drop_way(g: &mut Graph, b: Blk, i: usize) {
     }
 }
 
+/// One of the choices before `v` that chooses from the same values.
+fn same_choice(g: &Graph, insts: &[Val], v: Val, phi: u32) -> Option<Val> {
+    let before = insts.iter().take_while(|w| **w != v).copied();
+    before
+        .filter(|w| !g.is_replaced(*w))
+        .find(|w| match g.op(*w) {
+            Op::Phi(i) => g.phis[i as usize] == g.phis[phi as usize],
+            _ => false,
+        })
+}
+
 /// True if a way is gone, which can lead to more.
 fn round(g: &mut Graph) -> bool {
     let order = prune(g);
@@ -106,6 +117,8 @@ fn round(g: &mut Graph) -> bool {
                 }
                 if is_one && one != NONE {
                     g.replace(*v, one);
+                } else if let Some(same) = same_choice(g, &insts, *v, i) {
+                    g.replace(*v, same);
                 }
                 continue;
             }

@@ -261,6 +261,10 @@ impl Graph {
             (Bin::Mul, 1) | (Bin::And, -1) => return Is(a),
             (Bin::Mul, -1) => return Become(Op::Un(Un::Neg), [a, NONE, NONE]),
             (Bin::And, 1) if self.is_flag(a) => return Is(a),
+            (Bin::Eq | Bin::Ne, 0) if matches!(self.op(a), Op::Symbol(_) | Op::Frame(..)) => {
+                // Nothing lies at the address 0.
+                return Is(self.number(i64::from(op == Bin::Ne)));
+            }
             (Bin::Ult, 0) => return Is(self.number(0)),
             (Bin::Uge, 0) => return Is(self.number(1)),
             (Bin::Ne, 0) | (Bin::Eq, 1) if self.is_flag(a) => return Is(a),

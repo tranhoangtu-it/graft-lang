@@ -217,8 +217,6 @@ pub(super) struct Block {
 pub(super) struct Loop {
     pub(super) before: Blk,
     pub(super) first: Blk,
-    /// All its blocks are among `first..end`.
-    pub(super) end: Blk,
 }
 
 #[derive(Debug, Default)]

@@ -457,14 +457,6 @@ impl Units {
             unit.asks.clone_from(&f.asks);
             unit.calls.clone_from(&f.calls);
         }
-        if std::env::var("GRAFT_SIZES").is_ok() {
-            for u in &self.all {
-                eprintln!(
-                    "{:5} {:3} {} {} {}",
-                    u.size, u.called, u.is_value, u.calls_values, u.func.symbol
-                );
-            }
-        }
         let mut pending: Vec<u32> = (0..self.all.len() as u32).collect();
         while let Some(at) = pending.pop() {
             let writes = self.all[at as usize].writes;

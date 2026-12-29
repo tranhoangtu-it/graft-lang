@@ -24,8 +24,11 @@ struct Decision {
     ways: Vec<Option<Blk>>,
 }
 
+/// The choices at the start of a block, and the instruction after them, if there is one.
+type Choices = (Vec<(Val, u32)>, Option<Val>);
+
 /// The choices of a block, if it does nothing but make them and maybe compare one.
-fn choices(g: &Graph, b: Blk) -> Option<(Vec<(Val, u32)>, Option<Val>)> {
+fn choices(g: &Graph, b: Blk) -> Option<Choices> {
     let insts = &g.blocks[b as usize].insts;
     let phis: Vec<(Val, u32)> = insts
         .iter()
