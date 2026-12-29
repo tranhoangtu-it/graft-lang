@@ -1,7 +1,7 @@
 // Where a socket is: an address and a port.
 
-fn ip(a: &SocketAddr) -> string {
-    clone(a.ip)
+fn ip(a: &SocketAddr) -> IpAddr {
+    IpAddr { text: clone(a.ip) }
 }
 
 fn port(a: &SocketAddr) -> u16 {

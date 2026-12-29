@@ -27,6 +27,11 @@ struct SocketAddr {
     port: u16,
 }
 
+// The address alone. A type of its own, so that it is printed as in Rust, also with `{:?}`.
+struct IpAddr {
+    text: string,
+}
+
 // The kinds of errors that a program with sockets or files tells apart. An error is a
 // text here, and `kind` reads it.
 enum ErrorKind {

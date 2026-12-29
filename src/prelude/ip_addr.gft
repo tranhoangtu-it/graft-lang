@@ -1,0 +1,17 @@
+// The address of a machine.
+
+fn to_string(a: &IpAddr) -> string {
+    clone(a.text)
+}
+
+fn is_loopback(a: &IpAddr) -> bool {
+    a.text == "::1" || a.text.starts_with("127.")
+}
+
+fn is_ipv4(a: &IpAddr) -> bool {
+    !a.text.contains(":")
+}
+
+fn is_ipv6(a: &IpAddr) -> bool {
+    a.text.contains(":")
+}

@@ -61,7 +61,8 @@ pub(crate) const SOCKET: &str = "__Socket";
 
 /// The types of the library that have functions of their own and that a program may
 /// declare anew.
-pub(crate) const LIBRARY_TYPES: [&str; 8] = [
+pub(crate) const LIBRARY_TYPES: [&str; 9] = [
+    "IpAddr",
     "TcpListener",
     "TcpStream",
     "UdpSocket",

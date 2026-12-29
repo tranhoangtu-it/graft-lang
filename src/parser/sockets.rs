@@ -71,6 +71,9 @@ pub(super) fn method(
             Ok(call(".write_string", args))
         }
         ("write_all", 2) => Ok(call(".write_all", args)),
+        // The borrow in `BufReader::new(&stream).lines()` is kept: it says that this is
+        // a reader and no text.
+        ("lines", 1) if args[0].kind == Kind::Ref => Ok(call(".lines", args)),
         // `reader.lines().next()`
         ("next", 1) if is_call(&args[0], ".lines", 1) && is_reader(&args[0].kids[0], readers) => {
             let reader = args.swap_remove(0).kids;
@@ -104,9 +107,22 @@ pub(super) fn written(n: &mut Node) {
     }
 }
 
+/// Whether what a loop goes through, up to its `{`, says `BufReader::new`. Only the
+/// stream is left of that once it is read, so this is looked at before.
+pub(super) fn says_reader(header: &[Token]) -> bool {
+    header
+        .iter()
+        .take_while(|t| t.t != T::LBrace)
+        .any(|t| matches!(&t.t, T::Ident(w) if w.ends_with("BufReader::new")))
+}
+
 /// What a loop over `items` takes a piece at a time: the call that gives the next one,
 /// and how many there may be.
-pub(super) fn pieces(items: &Node, readers: &HashSet<String>) -> Option<(Node, Option<Node>)> {
+pub(super) fn pieces(
+    items: &Node,
+    readers: &HashSet<String>,
+    made_here: bool,
+) -> Option<(Node, Option<Node>)> {
     let next = |of: &Node, function: &str| {
         let receiver = super::habits::looked_at(of.clone());
         call(function, vec![receiver]).at(items.span)
@@ -118,7 +134,7 @@ pub(super) fn pieces(items: &Node, readers: &HashSet<String>) -> Option<(Node, O
         let count = items.kids[1].clone();
         return Some((next(&items.kids[0].kids[0], ".next_incoming"), Some(count)));
     }
-    if is_call(items, ".lines", 1) && is_reader(&items.kids[0], readers) {
+    if is_call(items, ".lines", 1) && (made_here || is_reader(&items.kids[0], readers)) {
         return Some((next(&items.kids[0], ".next_line"), None));
     }
     None

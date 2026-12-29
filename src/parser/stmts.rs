@@ -675,11 +675,12 @@ impl Parser {
         let changing = names::changing(&names);
         let names = names.replace("mut ", "");
         self.expect(T::In)?;
+        let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
         if self.sockets && !inclusive && !names.contains(['(', ',']) {
-            if let Some((step, count)) = sockets::pieces(&items, &self.readers) {
+            if let Some((step, count)) = sockets::pieces(&items, &self.readers, made_reader) {
                 let body = self.body_of(&changing)?;
                 let span = self.span(start, body.span.end);
                 return Ok(sockets::one_by_one(&names, step, count, body, span));

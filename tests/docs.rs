@@ -57,6 +57,8 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",
         "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
         "42\n",
+        "got one\ngot two\n",
+        "give an address, such as 127.0.0.1:8080\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();
     assert_eq!(printed, want);
