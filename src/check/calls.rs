@@ -1395,7 +1395,7 @@ impl<'s> Checker<'s> {
                 got.name()
             );
             let list = |t: Ty| {
-                let elem = t.element().or(Some(Ty::I64).filter(|_| t == RANGE));
+                let elem = t.element().or((t == RANGE).then_some(Ty::I64));
                 elem.map_or(t, |e| Ty::Vec(e.leak()))
             };
             let fix = self.made_short(cx, a, list(param.target()), list(got));

@@ -59,7 +59,10 @@ impl<'s> Checker<'s> {
         match n.kind {
             Kind::Int if crate::ast::int_value(&n.val).is_none() => self.large_number(n, want, cx),
             Kind::Int
-                if matches!(want, Some(Ty::F64 | Ty::F32 | BIG | U128 | I128 | Ty::Int(_))) =>
+                if matches!(
+                    want,
+                    Some(Ty::F64 | Ty::F32 | BIG | U128 | I128 | Ty::Int(_))
+                ) =>
             {
                 want
             }
@@ -168,8 +171,7 @@ impl<'s> Checker<'s> {
     }
 
     fn unary<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
-        if let Some(ty) = super::wide::least(n, want) {
-            cx.note(&n.kids[0], ty);
+        if let Some(ty) = super::wide::least(n, want, cx) {
             return Some(ty);
         }
         let hint = want.filter(|t| t.is_scalar() || t.is_wide());

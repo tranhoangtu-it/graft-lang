@@ -286,7 +286,8 @@ impl<'a> Lowerer<'a> {
         self.hide(s.kind.name(), ends, vec![ty]);
         let body = self.aside(|l| {
             let mark = l.vars.len();
-            l.vars.push(Var::plain(&s.val, ty, Place::Words(i.to_vec())));
+            l.vars
+                .push(Var::plain(&s.val, ty, Place::Words(i.to_vec())));
             l.round(&s.kids[2])?;
             l.vars.truncate(mark);
             Ok(())

@@ -452,7 +452,10 @@ impl<'s> Checker<'s> {
                     self.wrong_pattern(p, subject.ty, cx);
                     return;
                 }
-                let ends = (number(&p.kids[0], subject.ty), number(&p.kids[1], subject.ty));
+                let ends = (
+                    number(&p.kids[0], subject.ty),
+                    number(&p.kids[1], subject.ty),
+                );
                 match ends {
                     (Some(from), Some(to)) if from <= to => {}
                     _ => {

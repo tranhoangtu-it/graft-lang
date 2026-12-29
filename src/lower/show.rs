@@ -496,8 +496,8 @@ impl<'a> Lowerer<'a> {
                 return self.show_map(*key, *value_ty, out, value);
             }
             Ty::Named(
-                name @ ("range" | "set" | "BTreeSet" | "BTreeMap" | "deque" | "heap" | "big" | "u128"
-                | "i128"),
+                name @ ("range" | "set" | "BTreeSet" | "BTreeMap" | "deque" | "heap" | "big"
+                | "u128" | "i128"),
                 types,
             ) => {
                 let function = match name {

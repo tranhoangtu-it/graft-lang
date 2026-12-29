@@ -432,9 +432,8 @@ impl<'s> Checker<'s> {
                 }
                 _ => None,
             };
-            let is_number = |t: Ty| {
-                t.is_whole() || t.has_point() || t.is_wide() || matches!(t, Ty::Bool | BIG)
-            };
+            let is_number =
+                |t: Ty| t.is_whole() || t.has_point() || t.is_wide() || matches!(t, Ty::Bool | BIG);
             let has_width = spec.width > 0 || spec.given_width;
             let has_own = |t: Ty| match t {
                 Ty::Named(name, _) => {

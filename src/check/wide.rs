@@ -32,17 +32,27 @@ fn is_beyond(n: &Node) -> bool {
 }
 
 /// `-170141183460469231731687303715884105728`, whose digits alone are no `i128`.
-pub(super) fn least(n: &Node, want: Option<Ty>) -> Option<Ty> {
-    let digits = &n.kids[0];
-    let is_it = n.val == "-" && digits.kind == Kind::Int && want == Some(I128);
-    (is_it && wide_value(&digits.val) == Some(1 << 127)).then_some(I128)
+pub(super) fn least<'a>(n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+    let number = &n.kids[0];
+    let is_typed = number.kind == Kind::Call && number.val == "to_i128";
+    let digits = if is_typed { &number.kids[0] } else { number };
+    let is_it = n.val == "-" && digits.kind == Kind::Int && (is_typed || want == Some(I128));
+    if !is_it || wide_value(&digits.val) != Some(1 << 127) {
+        return None;
+    }
+    if is_typed {
+        cx.note_target(number, "to_i128", &[]);
+    }
+    cx.note(number, I128);
+    cx.note(digits, I128);
+    Some(I128)
 }
 
 /// The type of `left op right` when one of the two has 128 bits and they go together.
 pub(super) fn operation(op: &str, left: Ty, right: Ty) -> Option<Ty> {
     match op {
         "<<" | ">>" => {
-            let counts = |t: Ty| t.is_whole() || t.is_wide();
+            let counts = |t: Ty| t.is_whole() || t.is_wide() || t == Ty::Char;
             let is_one = left.is_wide() && counts(right) || left.is_whole() && right.is_wide();
             is_one.then_some(left)
         }
@@ -171,9 +181,7 @@ impl<'s> Checker<'s> {
         }
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
-            self.child(s, 0, cx, |c, x, cx| {
-                c.expect(x, ty, "end of the range", cx)
-            });
+            self.child(s, 0, cx, |c, x, cx| c.expect(x, ty, "end of the range", cx));
         }
         ty
     }

@@ -16,7 +16,9 @@ fn first_difference(source: &str, want: &str, release: bool) -> Option<String> {
     if let Some((got, want)) = differs {
         let mut parts = got.split(' ').zip(want.split(' '));
         let first = parts.position(|(g, w)| g != w);
-        return Some(format!("part {first:?} of\n{got}\nwhich is in Rust\n{want}"));
+        return Some(format!(
+            "part {first:?} of\n{got}\nwhich is in Rust\n{want}"
+        ));
     }
     (ran.out.len() != want.len()).then(|| "one of them says more".to_string())
 }

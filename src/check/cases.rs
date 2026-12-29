@@ -367,7 +367,9 @@ impl Checker<'_> {
                 let all: Option<Vec<Pat>> = kids.map(|k| self.asked(k, ty, cx)).collect();
                 all.map(Pat::OneOf)
             }
-            Kind::RangePattern => Some(Pat::Range(number(&p.kids[0], ty)?, number(&p.kids[1], ty)?)),
+            Kind::RangePattern => {
+                Some(Pat::Range(number(&p.kids[0], ty)?, number(&p.kids[1], ty)?))
+            }
             Kind::Bool => simple(Case::Bool(p.val == "true")),
             Kind::Str => simple(Case::Text(p.val.clone())),
             Kind::Char if ty == Ty::String => simple(Case::Text(p.val.clone())),

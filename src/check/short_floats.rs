@@ -131,9 +131,7 @@ impl<'s> Checker<'s> {
                 let mut kids = n.kids.iter().filter(is_long);
                 kids.find_map(|k| self.short_from(cx, k, how))
             }
-            Kind::Var => {
-                self.short_variable(cx, n.val.split('.').next().unwrap_or(&n.val), how)
-            }
+            Kind::Var => self.short_variable(cx, n.val.split('.').next().unwrap_or(&n.val), how),
             Kind::Index | Kind::Ref | Kind::ArrayLit | Kind::ArrayRepeat | Kind::Range => {
                 self.short_from(cx, n.kids.first()?, how)
             }
