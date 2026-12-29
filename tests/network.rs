@@ -356,7 +356,7 @@ fn broken_and_hostile_requests_are_refused_and_the_connection_closed() {
         (with("no colon"), 400),
         (with("A: \u{1}"), 400),
         (with("A: b\rc"), 400),
-        (with(&"A: b\r\n".repeat(200).trim_end()), 431),
+        (with("A: b\r\n".repeat(200).trim_end()), 431),
         (with(&format!("A: {}", "b".repeat(20000))), 431),
         (chunked("x\r\n"), 400),
         (chunked("-1\r\n"), 400),
