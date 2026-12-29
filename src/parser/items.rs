@@ -3,15 +3,11 @@
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
-use super::{habits, settle, Parser, R};
+use super::{habits, settle, traits, Parser, R};
 use crate::types::Ty;
 
 /// Words that start a declaration in other languages, with what to write here.
 const FOREIGN: &[(&str, &str)] = &[
-    (
-        "trait",
-        "there are no traits: every type can be compared, ordered, cloned, hashed and printed",
-    ),
     (
         "use",
         "there are no imports: a function of module `json` is `json::name` everywhere",
@@ -35,26 +31,37 @@ const FOREIGN: &[(&str, &str)] = &[
 impl Parser {
     /// The next item, or the functions of an `impl`.
     pub(super) fn items(&mut self) -> R<Vec<Node>> {
-        match self.is_word("impl") {
-            true => self.functions_of_type(),
-            false => Ok(vec![self.item()?]),
+        if self.is_word("impl") {
+            return self.functions_of_type();
         }
+        let is_trait = |t: &T| matches!(t, T::Ident(w) if w == "trait");
+        if is_trait(self.peek()) || self.is_word("pub") && is_trait(self.peek2()) {
+            self.skip_trait()?;
+            return Ok(Vec::new());
+        }
+        Ok(vec![self.item()?])
     }
 
     /// `impl<T> Name<T> { fn .. }`: the functions belong to the type, as if each was written
-    /// `fn Name::f<T>(..)`.
+    /// `fn Name::f<T>(..)`. So do those of `impl Trait for Name<T> { .. }`.
     fn functions_of_type(&mut self) -> R<Vec<Node>> {
         let above = self.take_spaced_comments();
         self.bump()?;
         let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
-        let ty = self.ty()?;
+        let mut ty = self.ty()?;
+        let mut of_trait = "";
         if *self.peek() == T::For {
-            return self.err(
-                "E0002",
-                "there are no traits: every type can be compared, ordered, cloned, hashed and printed; write the functions into `impl Type { .. }`".to_string(),
-            );
+            if let Some(Ty::Named(name, _)) = ty.ty.get() {
+                of_trait = name.rsplit("::").next().unwrap_or(name);
+            }
+            self.known_trait(of_trait)?;
+            self.bump()?;
+            ty = self.ty()?;
         }
-        let (Some(of), Some(Ty::Named(name, _))) = (ty.ty.get(), ty.ty.get()) else {
+        self.skip_where()?;
+        let is_param = |name: &str| generics.iter().any(|g| g.val == name);
+        let named = ty.ty.get().filter(|t| !is_param(&t.name()));
+        let (Some(of), Some(Ty::Named(name, _))) = (named, named) else {
             return self.err(
                 "E0002",
                 "an `impl` is for a type of the program".to_string(),
@@ -63,15 +70,32 @@ impl Parser {
         self.expect(T::LBrace)?;
         self.of_type = Some((of, generics));
         let mut items = Vec::new();
+        self.shows = of_trait == "Display";
         while !matches!(self.peek(), T::RBrace | T::Eof) {
-            let mut f = self.item()?;
-            if !matches!(f.kind, Kind::Fn) {
-                return self.err("E0002", "an `impl` holds nothing but functions".to_string());
+            // `type Output = Name;`
+            if self.is_word("type") {
+                self.bump()?;
+                let (own, _, _) = self.ident("a type name")?;
+                self.expect(T::Assign)?;
+                let is = self.kept_type()?.ty.get().unwrap_or(of);
+                self.expect(T::Semi)?;
+                self.aliases.insert(format!("Self::{own}"), (vec![], is));
+                continue;
             }
-            f.val = format!("{name}::{}", f.val);
+            let f = self.item()?;
+            if !matches!(f.kind, Kind::Fn | Kind::Const) {
+                let msg = "an `impl` holds nothing but functions and constants".to_string();
+                return self.err("E0002", msg);
+            }
             items.push(f);
         }
+        self.shows = false;
+        items.extend(self.functions_given(of_trait, &items)?);
+        for item in &mut items {
+            item.val = format!("{name}::{}", item.val);
+        }
         self.of_type = None;
+        self.aliases.retain(|alias, _| !alias.starts_with("Self::"));
         self.expect(T::RBrace)?;
         if let Some(first) = items.first_mut() {
             first.comments.splice(0..0, above);
@@ -165,12 +189,16 @@ impl Parser {
                 continue;
             }
             let (name, s, e) = self.ident("a type parameter")?;
-            params.push(Node::new(Kind::TypeParam, name, vec![]).at(self.span(s, e)));
-            if self.eat(&T::Colon)? {
-                self.path("a bound")?;
-                while self.eat(&T::Plus)? {
-                    self.path("a bound")?;
+            let is = match self.eat(&T::Colon)? {
+                true => self.bounds()?,
+                false => None,
+            };
+            match is {
+                // `F: Fn(i64) -> bool` says what `F` is.
+                Some(ty) => {
+                    self.aliases.insert(name, (vec![], ty));
                 }
+                None => params.push(Node::new(Kind::TypeParam, name, vec![]).at(self.span(s, e))),
             }
             if !self.eat(&T::Comma)? {
                 break;
@@ -192,7 +220,15 @@ impl Parser {
             let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
             return self.err("E0009", msg);
         }
+        let aliases = self.aliases.clone();
         let mut generics = self.generics()?;
+        for (name, ty) in self.bounds_ahead()? {
+            if let Some(g) = &mut generics {
+                g.kids.retain(|p| p.val != name);
+            }
+            self.aliases.insert(name, (vec![], ty));
+        }
+        generics = generics.filter(|g| !g.kids.is_empty());
         if let Some((_, of_type)) = &self.of_type {
             if !of_type.is_empty() {
                 let own = generics.map_or(Vec::new(), |g| g.kids);
@@ -217,21 +253,35 @@ impl Parser {
             unit
         };
         let effects = self.effects()?;
+        self.skip_where()?;
         self.tails = false;
         self.returned = ret.ty.get();
-        let body = self.block()?;
+        let apart = std::mem::take(&mut self.apart);
+        let mut body = self.block()?;
+        for (names, whole) in apart.into_iter().rev() {
+            let span = body.span;
+            let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
+            let value = Node::new(Kind::Var, whole, vec![]).at(span);
+            let parts = Node::new(Kind::LetTuple, names, vec![unknown, value]).at(span);
+            body.kids.insert(0, parts);
+        }
         self.returned = None;
+        self.aliases = aliases;
         let end = body.span.end;
         let mut kids = vec![params, ret, effects, body];
         kids.extend(generics);
         let mut f = Node::new(Kind::Fn, name, kids).at(self.span(start, end));
+        if self.shows && f.val == "fmt" {
+            traits::as_text(&mut f);
+            self.tails = true;
+        }
         if self.tails || f.val == "main" {
             settle(&mut f);
         }
         Ok(f)
     }
 
-    /// The name of a function, or of one that belongs to a type: `Name::f`.
+    /// The name of a function or a constant, or of one that belongs to a type: `Name::f`.
     fn function_name(&mut self) -> R<(String, u32, u32)> {
         let is_of_type = |w: &str| {
             let parts: Vec<&str> = w.split("::").collect();
@@ -288,6 +338,18 @@ impl Parser {
                 "there is no `self`; name the parameter and give its type, as in `p: &Point`"
                     .to_string(),
             );
+        }
+        // `(a, b): (A, B)`
+        if *self.peek() == T::LParen {
+            let start = self.cur().start;
+            let names = self.names(true)?;
+            let own: Vec<&str> = crate::names::all(&names).collect();
+            let whole = own.join("_");
+            self.expect(T::Colon)?;
+            let ty = self.ty()?;
+            let span = self.span(start, ty.span.end);
+            self.apart.push((names, whole.clone()));
+            return Ok(Node::new(Kind::Param, whole, vec![ty]).at(span));
         }
         let mutable = self.eat(&T::Mut)?;
         let (name, s, _) = match is_own {
@@ -383,11 +445,40 @@ impl Parser {
         let (start, _) = self.expect(T::Struct)?;
         let name = self.type_name("a struct name")?;
         let generics = self.generics()?;
+        self.skip_where()?;
+        if matches!(self.peek(), T::LParen | T::Semi) {
+            return self.numbered_struct(name, generics, start);
+        }
         let (mut kids, end_comments, end) = self.members("struct", Self::field)?;
         kids.extend(generics);
         Ok(Node::new(Kind::Struct, name, kids)
             .at(self.span(start, end))
             .with_end_comments(end_comments))
+    }
+
+    /// `struct Name(type, ..);`, whose values have no names. It is an enum with one variant
+    /// of the same name, and is written and taken apart like that.
+    fn numbered_struct(&mut self, name: String, generics: Option<Node>, start: u32) -> R<Node> {
+        let mut types = Vec::new();
+        if self.eat(&T::LParen)? {
+            self.list(&T::RParen, |p| {
+                if p.is_word("pub") {
+                    p.bump()?;
+                    if p.eat(&T::LParen)? {
+                        p.path("`crate`")?;
+                        p.expect(T::RParen)?;
+                    }
+                }
+                types.push(p.kept_type()?);
+                Ok(())
+            })?;
+        }
+        self.skip_where()?;
+        let (_, end) = self.expect(T::Semi)?;
+        let span = self.span(start, end);
+        let mut kids = vec![Node::new(Kind::Variant, name.clone(), types).at(span)];
+        kids.extend(generics);
+        Ok(Node::new(Kind::Enum, name, kids).at(span))
     }
 
     /// `enum Name<T> { Plain, WithValues(type, ..), .. }`
@@ -423,7 +514,7 @@ impl Parser {
     /// `const NAME: type = value;`
     fn const_item(&mut self) -> R<Node> {
         let (_, start, _) = self.bump()?;
-        let (name, _, _) = self.ident("a constant name")?;
+        let (name, _, _) = self.function_name()?;
         self.expect(T::Colon)?;
         let ty = self.kept_type()?;
         self.expect(T::Assign)?;

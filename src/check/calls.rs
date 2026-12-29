@@ -172,11 +172,70 @@ impl<'s> Checker<'s> {
                 .or(found),
             None => found,
         };
+        if found.is_none() && n.kids.is_empty() {
+            // `Name::default()` of a type that has nothing of its own to say about it.
+            let of = name.strip_suffix("::default");
+            if let Some(ty) = of.and_then(|of| self.sigs.find_type(of, cx.module)) {
+                let args: Vec<Ty> = match self.sigs.type_def(ty) {
+                    Some(def) => def.generics.iter().map(|_| cx.fresh()).collect(),
+                    None => Vec::new(),
+                };
+                let sigs: &'s Signatures = self.sigs;
+                let full = "std::empty".to_string();
+                let sig = sigs.function(&full)?;
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                };
+                let made = self.call_function(n, "empty", callee, None, None, cx)?;
+                cx.unify(made, Ty::with_args(ty, &args));
+                return Some(made);
+            }
+        }
         let Some(callee) = found else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
         self.call_function(n, name, callee, first, want, cx)
+    }
+
+    /// `a + b` and `-a` for a type of the program that has a function `add` or `neg`. `None`
+    /// when it has none.
+    pub(super) fn own_operator<'a>(
+        &mut self,
+        n: &'a Node,
+        first: &Looked,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Ty>> {
+        let Ty::Named(name, _) = cx.resolve(first.ty) else {
+            return None;
+        };
+        let function = match (n.val.as_str(), n.kids.len()) {
+            ("+", 2) => "add",
+            ("-", 2) => "sub",
+            ("*", 2) => "mul",
+            ("/", 2) => "div",
+            ("%", 2) => "rem",
+            ("&", 2) => "bitand",
+            ("|", 2) => "bitor",
+            ("^", 2) => "bitxor",
+            ("-", 1) => "neg",
+            ("!", 1) => "not",
+            _ => return None,
+        };
+        let full = format!("{name}::{function}");
+        let sigs: &'s Signatures = self.sigs;
+        let sig = sigs
+            .function(&full)
+            .filter(|_| !BUILTIN_TYPES.contains(&name))?;
+        let callee = Callee {
+            full,
+            sig,
+            fits: true,
+        };
+        Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
     }
 
     /// Looks at the value of an argument, under its `&` if there is one.
@@ -348,6 +407,24 @@ impl<'s> Checker<'s> {
                 return Some(sig.ret);
             }
         }
+        if callee.full == "std::vec::flatten" {
+            // What is there among options and results is as good as lists of one element.
+            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let other = match elem.map(|e| cx.resolve(e)) {
+                Some(Ty::Named("option", _)) => Some("std::vec::flatten_some"),
+                Some(Ty::Named("result", _)) => Some("std::vec::flatten_ok"),
+                _ => None,
+            };
+            let sigs: &'s Signatures = self.sigs;
+            if let Some((full, sig)) = other.and_then(|f| Some((f, sigs.function(f)?))) {
+                let callee = Callee {
+                    full: full.to_string(),
+                    sig,
+                    fits: true,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -408,7 +485,10 @@ impl<'s> Checker<'s> {
                 "the function says whether the first one comes before the second, `a < b` or `a.cmp(b)`, and does not give a `_`",
             ),
             (
-                "std::take" | "std::option::unwrap_or_default" | "std::result::unwrap_or_default",
+                "std::take"
+                | "std::empty"
+                | "std::option::unwrap_or_default"
+                | "std::result::unwrap_or_default",
                 [t, ..],
             ) => (
                 *t,
@@ -727,8 +807,21 @@ impl<'s> Checker<'s> {
             "ok" | "err" => ("result", name),
             "Reverse" => ("Reverse", name),
             _ => {
-                let (owner, variant) = name.rsplit_once("::")?;
-                (self.sigs.find_type(owner, module)?, variant)
+                // `Name` of `struct Name(A);`, or `Name::Variant`.
+                let own = self.sigs.find_type(name, module).filter(|own| {
+                    let def = self.sigs.type_def(own);
+                    let [only] = def.map_or(&[][..], |d| &d.members[..]) else {
+                        return false;
+                    };
+                    def.is_some_and(|d| d.is_enum) && only.name == last_part(own)
+                });
+                match (own, name.rsplit_once("::")) {
+                    (Some(own), _) => (own, last_part(own)),
+                    (None, Some((owner, variant))) => {
+                        (self.sigs.find_type(owner, module)?, variant)
+                    }
+                    (None, None) => return None,
+                }
             }
         };
         let def = self.sigs.type_def(owner).filter(|d| d.is_enum)?;

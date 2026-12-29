@@ -1,7 +1,7 @@
 //! The functions the compiler knows by name, which take values of any type, and
 //! the raw operations the library is built from.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::template::{self, Piece};
 use crate::types::{Ty, Whole, BIG, SEALED_TYPES};
@@ -128,7 +128,7 @@ impl<'s> Checker<'s> {
             }),
             _ if number_type(name).is_some() => self
                 .takes(n, name, 1, cx)
-                .and_then(|()| self.conversion(n, name, cx)),
+                .and_then(|()| self.conversion(n, name, want, cx)),
             _ => return self.raw(n, name, want, cx),
         };
         cx.peeled = None;
@@ -218,7 +218,21 @@ impl<'s> Checker<'s> {
         Some(Ty::I64)
     }
 
-    fn conversion<'a>(&mut self, n: &'a Node, name: &str, cx: &mut Cx<'a>) -> Option<Ty> {
+    fn conversion<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        // A literal that only a `u64` has room for.
+        let number = &n.kids[0];
+        let is_beyond = number.kind == Kind::Int && int_value(&number.val).is_some_and(|v| v < 0);
+        if want == Some(Ty::I64) && is_beyond && name == "to_u64" {
+            let msg = "this number is out of range for i64".to_string();
+            self.error(cx, "E0003", n, msg, None);
+            return None;
+        }
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
         let to = number_type(name)?;

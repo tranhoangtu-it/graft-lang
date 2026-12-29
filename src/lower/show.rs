@@ -51,6 +51,15 @@ impl<'a> Lowerer<'a> {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
+            Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
+                let Some(function) = self.own(name, "to_string") else {
+                    return internal(format!("no text for `{name}`"));
+                };
+                let symbol = self.symbol_of(function, types);
+                let made = Expr::call(&symbol, vec![value]);
+                let text = self.kept(vec![made], Ty::String)?.place.word(0);
+                self.runtime("__add", vec![out, text])
+            }
             _ => {
                 let symbol = self.show_symbol(ty);
                 Expr::call(&symbol, vec![out, value])

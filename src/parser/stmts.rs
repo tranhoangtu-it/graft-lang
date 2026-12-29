@@ -40,6 +40,10 @@ impl Parser {
                     "expected `}` to close the block, found end of input".to_string(),
                 );
             }
+            if self.starts_item() {
+                self.inner_items()?;
+                continue;
+            }
             stmts.push(self.stmt()?);
         }
         let end_comments = self.take_comments();
@@ -489,7 +493,11 @@ impl Parser {
             );
         }
         self.bump()?;
-        let to = self.header_expr()?;
+        // `for i in 1.. {` goes on until something leaves it.
+        let to = match *self.peek() == T::LBrace && !inclusive {
+            true => Node::new(Kind::Var, "i64::MAX", vec![]).at(items.span),
+            false => self.header_expr()?,
+        };
         let body = self.block()?;
         let end = body.span.end;
         let kind = match inclusive {
@@ -542,7 +550,22 @@ impl Parser {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
         let mut kids = self.patterns()?;
+        let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);
+        for cond in also {
+            let span = cond.span;
+            let both = match kids.pop() {
+                Some(mut g) if g.kind == Kind::Guard => {
+                    let all = vec![cond, g.kids.swap_remove(0)];
+                    Node::new(Kind::Binary, "&&", all).at(span)
+                }
+                before => {
+                    kids.extend(before);
+                    cond
+                }
+            };
+            kids.push(Node::new(Kind::Guard, "", vec![both]).at(span));
+        }
         self.expect(T::FatArrow)?;
         let body = if *self.peek() == T::LBrace {
             let b = self.block()?;
@@ -594,12 +617,23 @@ impl Parser {
             n.kind = Kind::Pattern;
             return Ok(n);
         }
+        if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::At {
+            let mut named = self.named_pattern()?;
+            named.kind = Kind::Pattern;
+            return Ok(named);
+        }
         if let T::Ident(_) = self.peek() {
             let (mut name, _, mut end) = self.path("a pattern")?;
             if let (Some((Ty::Named(own, _), _)), Some(rest)) =
                 (&self.of_type, name.strip_prefix("Self::"))
             {
                 name = format!("{own}::{rest}");
+            }
+            if let (Some((Ty::Named(own, _), _)), "Self") = (&self.of_type, name.as_str()) {
+                name = own.to_string();
+            }
+            if let Some(whole) = self.opened.get(&name) {
+                name = whole.clone();
             }
             let mut binds = Vec::new();
             if *self.peek() == T::LBrace && !self.header {
@@ -679,6 +713,17 @@ impl Parser {
         })
     }
 
+    /// `n @ 1..=9` is `n` with the condition that it is one of these.
+    fn named_pattern(&mut self) -> R<Node> {
+        let (name, start, end) = self.ident("a variable name")?;
+        self.expect(T::At)?;
+        let what = self.inner_pattern()?;
+        let span = self.span(start, self.last_end);
+        let value = Node::new(Kind::Var, name.clone(), vec![]).at(span);
+        self.also.push(super::exprs::fits(value, vec![what], span));
+        Ok(Node::new(Kind::Bind, name, vec![]).at(self.span(start, end)))
+    }
+
     fn one_inner_pattern(&mut self) -> R<Node> {
         self.skip_borrow()?;
         let start = self.cur().start;
@@ -691,6 +736,7 @@ impl Parser {
         };
         match self.peek() {
             T::LParen => self.tuple_pattern(),
+            T::Ident(_) if *self.peek2() == T::At => self.named_pattern(),
             T::Ident(w) if mutable || is_name(w) && *self.peek2() != T::LParen => {
                 let (name, _, end) = self.ident("a variable name")?;
                 let name = match mutable {
@@ -712,6 +758,10 @@ impl Parser {
             Ok(())
         })?;
         let span = self.span(start, end);
+        // `Err(())`: there is nothing to look at.
+        if parts.is_empty() {
+            return Ok(Node::new(Kind::Bind, "_", vec![]).at(span));
+        }
         // Parentheses around one pattern.
         if parts.len() == 1 {
             return Ok(parts.swap_remove(0).at(span));

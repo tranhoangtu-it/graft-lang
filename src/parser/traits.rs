@@ -1,0 +1,434 @@
+//! What stands around functions in Rust: `impl Trait for Type`, bounds, declarations inside
+//! of functions. A trait says that types have certain functions; here a type just has them,
+//! so what is written for a trait belongs to the type, and the rest says nothing.
+
+use std::collections::HashMap;
+use std::mem;
+
+use crate::ast::{is_value, Kind, Node};
+use crate::lexer::{Token, T};
+use crate::types::{Ty, STR_REF};
+
+use super::{Parser, R};
+
+/// The functions a trait has a body for, each with its tokens.
+pub(super) type Given = Vec<(String, Vec<Token>)>;
+
+/// Traits whose functions the operators and `print` look for, or that say nothing here.
+/// What others of the library do cannot be said for a type.
+const UNKNOWN: [&str; 7] = [
+    "Debug",
+    "Hash",
+    "Index",
+    "IndexMut",
+    "Iterator",
+    "IntoIterator",
+    "Drop",
+];
+
+/// Where the brace closes that opens at `from`.
+fn closing(toks: &[Token], from: usize) -> usize {
+    let mut open = 0;
+    for (i, t) in toks.iter().enumerate().skip(from) {
+        match t.t {
+            T::LBrace => open += 1,
+            T::RBrace => open -= 1,
+            _ => {}
+        }
+        if open == 0 {
+            return i;
+        }
+    }
+    toks.len().saturating_sub(1)
+}
+
+/// Every `trait` of the file with the functions it has bodies for.
+pub(super) fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
+    let mut traits = HashMap::new();
+    for i in 0..toks.len().saturating_sub(1) {
+        let (T::Ident(word), T::Ident(name)) = (&toks[i].t, &toks[i + 1].t) else {
+            continue;
+        };
+        if word != "trait" {
+            continue;
+        }
+        let Some(open) = (i..toks.len()).find(|k| toks[*k].t == T::LBrace) else {
+            continue;
+        };
+        traits.insert(name.clone(), given_in(&toks[open + 1..closing(toks, open)]));
+    }
+    traits
+}
+
+/// What stands between the braces that open at `open`, cut at the commas that are inside of
+/// nothing else: the fields of a struct or the variants of an enum. Of each the first name.
+fn members_in(toks: &[Token], open: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0;
+    let mut is_start = true;
+    for t in &toks[open + 1..closing(toks, open)] {
+        match &t.t {
+            T::LBrace | T::LParen | T::LBracket | T::Lt => depth += 1,
+            T::RBrace | T::RParen | T::RBracket | T::Gt => depth -= 1,
+            T::Shr => depth -= 2,
+            T::Comma if depth == 0 => is_start = true,
+            T::Ident(w) if depth == 0 && is_start && w != "pub" => {
+                names.push(w.clone());
+                is_start = false;
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The members of every type of the file that is declared with `word`.
+fn declared(toks: &[Token], word: &T) -> HashMap<String, Vec<String>> {
+    let mut found = HashMap::new();
+    for i in 0..toks.len().saturating_sub(1) {
+        let T::Ident(name) = &toks[i + 1].t else {
+            continue;
+        };
+        let ends = |t: &&Token| matches!(t.t, T::LBrace | T::Semi | T::LParen);
+        if toks[i].t == *word
+            && toks[i..]
+                .iter()
+                .find(ends)
+                .is_some_and(|t| t.t == T::LBrace)
+        {
+            let open = i + toks[i..].iter().take_while(|t| t.t != T::LBrace).count();
+            found.insert(name.clone(), members_in(toks, open));
+        }
+    }
+    found
+}
+
+/// The fields of the structs of the file.
+pub(super) fn read_fields(toks: &[Token]) -> HashMap<String, Vec<String>> {
+    declared(toks, &T::Struct)
+}
+
+/// The variants that `use Name::*;` and `use Name::{A, B};` let stand without `Name::`,
+/// each with its whole name.
+pub(super) fn read_opened(toks: &[Token]) -> HashMap<String, String> {
+    let enums = declared(toks, &T::Enum);
+    let mut opened = HashMap::new();
+    for i in 0..toks.len().saturating_sub(4) {
+        let (T::Ident(word), T::Ident(path)) = (&toks[i].t, &toks[i + 1].t) else {
+            continue;
+        };
+        let last = path.rsplit("::").next().unwrap_or(path);
+        let Some(variants) = enums.get(last).filter(|_| word == "use") else {
+            continue;
+        };
+        let rest = toks[i + 2..].iter().take_while(|t| t.t != T::Semi);
+        let named: Vec<&str> = rest
+            .clone()
+            .filter_map(|t| match &t.t {
+                T::Ident(w) => Some(w.as_str()),
+                _ => None,
+            })
+            .collect();
+        let is_all = rest.clone().any(|t| t.t == T::Star);
+        for v in variants {
+            if is_all || named.contains(&v.as_str()) {
+                opened.insert(v.clone(), format!("{last}::{v}"));
+            }
+        }
+    }
+    // What the file declares itself is meant first.
+    let is_declared = |name: &str| {
+        toks.windows(2).any(|w| {
+            matches!(w[0].t, T::Struct | T::Enum | T::Const)
+                && matches!(&w[1].t, T::Ident(n) if n == name)
+        })
+    };
+    opened.retain(|name, _| !is_declared(name));
+    opened
+}
+
+fn given_in(toks: &[Token]) -> Given {
+    let mut given = Given::new();
+    let mut at = 0;
+    while at < toks.len() {
+        if toks[at].t != T::Fn {
+            at += 1;
+            continue;
+        }
+        let ends = |t: &Token| matches!(t.t, T::Semi | T::LBrace);
+        let Some(stop) = (at..toks.len()).find(|k| ends(&toks[*k])) else {
+            break;
+        };
+        let last = match toks[stop].t {
+            T::LBrace => closing(toks, stop),
+            _ => stop,
+        };
+        if let (T::LBrace, T::Ident(f)) = (&toks[stop].t, &toks[at + 1].t) {
+            given.push((f.clone(), toks[at..=last].to_vec()));
+        }
+        at = last + 1;
+    }
+    given
+}
+
+/// What a function that writes for `Display` does, as one that gives the text: `f` is the
+/// text so far.
+pub(super) fn as_text(function: &mut Node) {
+    let Some(out) = function.kids[0].kids.get(1).map(|f| f.val.clone()) else {
+        return;
+    };
+    let body = function.kids[3].clone();
+    let span = body.span;
+    let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
+    let empty = Node::new(Kind::Str, "", vec![]).at(span);
+    let mut stmts = vec![Node::new(Kind::LetMut, out.clone(), vec![unknown, empty]).at(span)];
+    stmts.extend(written(body, &out, true).kids);
+    stmts.push(Node::new(Kind::Var, out, vec![]).at(span));
+    let string = Node::new(Kind::Type, "string", vec![]).at(span);
+    string.ty.set(Ty::String);
+    function.val = "to_string".to_string();
+    function.kids[0].kids.truncate(1);
+    function.kids[1] = string;
+    function.kids[3] = Node::new(Kind::Block, "", stmts).at(span);
+}
+
+/// The block without the `Ok(())` it gives, and with the text in every `return`. `is_last`
+/// is whether the function is over after it.
+fn written(mut block: Node, out: &str, is_last: bool) -> Node {
+    let count = block.kids.len();
+    let mut stmts = Vec::with_capacity(count);
+    for (i, s) in mem::take(&mut block.kids).into_iter().enumerate() {
+        match s.kind {
+            Kind::Return => {
+                let span = s.span;
+                stmts.extend(s.kids.into_iter().filter_map(|v| done(v, out)));
+                let text = Node::new(Kind::Var, out, vec![]).at(span);
+                stmts.push(Node::new(Kind::Return, "", vec![text]).at(span));
+            }
+            _ if is_last && i + 1 == count => stmts.extend(done(s, out)),
+            _ => stmts.push(inside(s, out, false)),
+        }
+    }
+    block.kids = stmts;
+    block
+}
+
+/// A statement with its blocks changed.
+fn inside(mut s: Node, out: &str, is_last: bool) -> Node {
+    s.kids = mem::take(&mut s.kids)
+        .into_iter()
+        .map(|k| match k.kind {
+            Kind::Block => written(k, out, is_last),
+            Kind::Arm | Kind::If | Kind::Labeled | Kind::While => inside(k, out, is_last),
+            _ => k,
+        })
+        .collect();
+    s
+}
+
+/// What a value of the type `fmt::Result` does, if it does anything.
+fn done(v: Node, out: &str) -> Option<Node> {
+    let span = v.span;
+    match v.kind {
+        Kind::Call if v.val == "ok" => None,
+        Kind::If | Kind::Match => Some(inside(v, out, true)),
+        _ if is_value(&v) => Some(Node::new(Kind::ExprStmt, "", vec![v]).at(span)),
+        _ => Some(inside(v, out, false)),
+    }
+}
+
+impl Parser {
+    /// Refuses a trait that a type cannot have functions for.
+    pub(super) fn known_trait(&self, name: &str) -> R<()> {
+        if !UNKNOWN.contains(&name) {
+            return Ok(());
+        }
+        self.err(
+            "E0002",
+            format!("`{name}` cannot be written for a type; every type can be compared, ordered, cloned, hashed and printed with `{{:?}}`, and functions of its own stand in `impl Type {{ .. }}`"),
+        )
+    }
+
+    /// The functions that `name` has bodies for and that are not among `items`.
+    pub(super) fn functions_given(&mut self, name: &str, items: &[Node]) -> R<Vec<Node>> {
+        let given = self.traits.get(name).cloned().unwrap_or_default();
+        let mut more = Vec::new();
+        for (function, mut toks) in given {
+            if items.iter().any(|i| i.val == function) {
+                continue;
+            }
+            let end = toks.last().map_or(0, |t| t.end);
+            toks.push(Token {
+                t: T::Eof,
+                start: end,
+                end,
+                comments: Vec::new(),
+            });
+            // The same place in the file, so an error is shown where the trait is.
+            let rest = mem::replace(&mut self.toks, toks);
+            let pos = mem::replace(&mut self.pos, 0);
+            let item = self.item();
+            self.toks = rest;
+            self.pos = pos;
+            more.push(item?);
+        }
+        Ok(more)
+    }
+
+    /// `trait Name { .. }`, of which nothing is left: its functions belong to the types.
+    pub(super) fn skip_trait(&mut self) -> R<()> {
+        while !matches!(self.peek(), T::LBrace | T::Eof) {
+            self.bump()?;
+        }
+        let end = closing(&self.toks, self.pos);
+        while self.pos <= end && *self.peek() != T::Eof {
+            self.bump()?;
+        }
+        Ok(())
+    }
+
+    /// `A + B` after a type parameter or before what a value can do. What says which type
+    /// that is gives the type.
+    pub(super) fn bounds(&mut self) -> R<Option<Ty>> {
+        let mut found = None;
+        loop {
+            found = found.or(self.bound()?);
+            if !self.eat(&T::Plus)? {
+                return Ok(found);
+            }
+        }
+    }
+
+    fn bound(&mut self) -> R<Option<Ty>> {
+        // `for<'a> Fn(&'a T)`
+        if self.eat(&T::For)? {
+            self.expect(T::Lt)?;
+            while self.skip_lifetime()? {
+                self.eat(&T::Comma)?;
+            }
+            self.expect(T::Gt)?;
+        }
+        self.eat(&T::Question)?;
+        if self.skip_lifetime()? {
+            return Ok(None);
+        }
+        let (path, _, _) = self.path("a bound")?;
+        let name = path.rsplit("::").next().unwrap_or(&path);
+        if matches!(name, "Fn" | "FnMut" | "FnOnce") {
+            return self.function_type().map(Some);
+        }
+        let mut args = Vec::new();
+        if self.eat(&T::Lt)? {
+            while !matches!(self.peek(), T::Gt | T::Shr | T::Ge) {
+                // `Item = T`, `Output = T`
+                if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::Assign {
+                    self.bump()?;
+                    self.bump()?;
+                }
+                if !self.skip_lifetime()? {
+                    args.push(super::habits::kept(self.type_value()?));
+                }
+                if !self.eat(&T::Comma)? {
+                    break;
+                }
+            }
+            self.close_angle()?;
+        }
+        Ok(match (name, args.as_slice()) {
+            ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
+                Some(Ty::Vec(item.leak()))
+            }
+            ("Into", [ty]) => Some(*ty),
+            ("AsRef", [Ty::String]) => Some(STR_REF),
+            ("ToString" | "Display", []) => None,
+            _ => None,
+        })
+    }
+
+    /// `(A, B) -> C` after `fn` or `Fn`.
+    pub(super) fn function_type(&mut self) -> R<Ty> {
+        self.expect(T::LParen)?;
+        let mut params = Vec::new();
+        self.list(&T::RParen, |p| {
+            params.push(p.type_value()?);
+            Ok(())
+        })?;
+        let ret = if self.eat(&T::Arrow)? {
+            super::habits::kept(self.type_value()?)
+        } else {
+            Ty::Unit
+        };
+        Ok(Ty::Fn(Ty::leak_all(&params), ret.leak()))
+    }
+
+    /// The bounds after `where` that say which type a parameter is. They come after the
+    /// types they are needed for, so they are read ahead.
+    pub(super) fn bounds_ahead(&mut self) -> R<Vec<(String, Ty)>> {
+        let rest = &self.toks[self.pos..];
+        let ends = |t: &&Token| !matches!(t.t, T::LBrace | T::Semi | T::Eof);
+        let before = rest.iter().take_while(ends);
+        let Some(at) = before
+            .enumerate()
+            .find(|(_, t)| matches!(&t.t, T::Ident(w) if w == "where"))
+            .map(|(i, _)| i)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut p = Parser::new(rest[at + 1..].to_vec(), self.file);
+        p.aliases = self.aliases.clone();
+        let mut found = Vec::new();
+        while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
+            let of = p.type_value()?;
+            p.expect(T::Colon)?;
+            if let (Ty::Named(name, []), Some(ty)) = (of, p.bounds()?) {
+                found.push((name.to_string(), ty));
+            }
+            if !p.eat(&T::Comma)? {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    /// `where T: Bound, ..`, which was read before or says nothing.
+    pub(super) fn skip_where(&mut self) -> R<()> {
+        if self.is_word("where") {
+            while !matches!(self.peek(), T::LBrace | T::Semi | T::Eof) {
+                self.bump()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a declaration comes next. Inside of a function it is as good as one beside it.
+    pub(super) fn starts_item(&self) -> bool {
+        let named = matches!(self.peek2(), T::Ident(_));
+        match self.peek() {
+            T::Fn | T::Struct | T::Enum | T::Const => named,
+            T::Hash => true,
+            T::Ident(w) => match w.as_str() {
+                "impl" => named || *self.peek2() == T::Lt,
+                "static" | "trait" | "use" => named,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The declarations inside of a function, put aside for the file.
+    pub(super) fn inner_items(&mut self) -> R<()> {
+        self.skip_imports()?;
+        if !self.starts_item() {
+            return Ok(());
+        }
+        let tails = self.tails;
+        let returned = self.returned.take();
+        let wanted = self.wanted.take();
+        let of_type = self.of_type.take();
+        let items = self.in_header(false, Self::items)?;
+        self.hoisted.extend(items);
+        (self.tails, self.returned, self.wanted) = (tails, returned, wanted);
+        self.of_type = of_type;
+        Ok(())
+    }
+}

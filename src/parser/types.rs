@@ -27,7 +27,7 @@ impl Parser {
         Ok(node)
     }
 
-    fn type_value(&mut self) -> R<Ty> {
+    pub(super) fn type_value(&mut self) -> R<Ty> {
         self.nested(Self::type_inner)
     }
 
@@ -46,9 +46,7 @@ impl Parser {
                     );
                 }
                 self.bump()?;
-                let (len, _, _) = self.array_len()?;
-                self.expect(T::RBracket)?;
-                Ok(Ty::Arr(elem.leak(), len as u32))
+                self.many(elem)
             }
             // `&&str` is lent twice, which says no more.
             T::AndAnd => {
@@ -61,25 +59,34 @@ impl Parser {
                 let mutable = self.eat(&T::Mut)?;
                 if self.eat(&T::LBracket)? {
                     let elem = habits::kept(self.type_value()?);
-                    self.expect(T::RBracket)?;
+                    // `&[T; N]`: any list of them will do.
+                    if self.eat(&T::Semi)? {
+                        self.many(elem)?;
+                    } else {
+                        self.expect(T::RBracket)?;
+                    }
                     return Ok(Ty::Slice(elem.leak(), mutable));
                 }
-                Ok(Ty::Ref(self.type_value()?.leak(), mutable))
+                Ok(match self.type_value()? {
+                    // A function is handed over as it is.
+                    ty @ Ty::Fn(..) => ty,
+                    ty => Ty::Ref(ty.leak(), mutable),
+                })
             }
             T::Fn => {
                 self.bump()?;
-                self.expect(T::LParen)?;
-                let mut params = Vec::new();
-                self.list(&T::RParen, |p| {
-                    params.push(p.type_value()?);
-                    Ok(())
-                })?;
-                let ret = if self.eat(&T::Arrow)? {
-                    self.type_value()?
-                } else {
-                    Ty::Unit
-                };
-                Ok(Ty::Fn(Ty::leak_all(&params), ret.leak()))
+                self.function_type()
+            }
+            // `impl Fn(A) -> B`, `dyn Fn(A) -> B`, `impl Iterator<Item = A>`
+            T::Ident(w) if matches!(w.as_str(), "impl" | "dyn") => {
+                self.bump()?;
+                match self.bounds()? {
+                    Some(ty) => Ok(ty),
+                    None => self.err(
+                        "E0005",
+                        "there are no values of unknown types; an `enum` holds one of several, and `<T>` after the name of a function takes any".to_string(),
+                    ),
+                }
             }
             T::LParen => {
                 self.bump()?;
@@ -103,6 +110,20 @@ impl Parser {
             }
             _ => self.named_type(),
         }
+    }
+
+    /// `N]` of `[T; N]`. A list whose length a name says is a `vec`.
+    fn many(&mut self, elem: Ty) -> R<Ty> {
+        let is_plain = matches!(self.peek(), T::Int(_)) && *self.peek2() == T::RBracket;
+        let ty = if is_plain {
+            let (len, _, _) = self.array_len()?;
+            Ty::Arr(elem.leak(), len as u32)
+        } else {
+            self.expr(0)?;
+            Ty::Vec(elem.leak())
+        };
+        self.expect(T::RBracket)?;
+        Ok(ty)
     }
 
     fn named_type(&mut self) -> R<Ty> {
@@ -182,7 +203,7 @@ impl Parser {
 
     /// The `>` that closes type arguments. It may be the first half of `>>`, `>=`
     /// or `>>=`.
-    fn close_angle(&mut self) -> R<()> {
+    pub(super) fn close_angle(&mut self) -> R<()> {
         let rest = match self.peek() {
             T::Shr => T::Gt,
             T::Ge => T::Assign,

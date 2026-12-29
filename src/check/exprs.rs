@@ -102,6 +102,12 @@ impl<'s> Checker<'s> {
         let inner = &n.kids[0];
         let found = self.child(n, 0, cx, |c, t, cx| c.look(t, None, cx));
         let owned = found.is_some_and(|l| l.spot.is_some() && self.sigs.is_owned(cx.resolve(l.ty)));
+        if n.val == "&mut" && owned {
+            // Going on with a copy would leave the changes behind.
+            let msg = "a variable stays the name of the place it was declared for, so it cannot get another one; walk on with an index, or in a function that calls itself with `&mut ..`";
+            self.error(cx, "E0403", n, msg.to_string(), None);
+            return;
+        }
         let new = if owned {
             Node::new(Kind::Call, "clone", vec![n.clone()])
         } else {
@@ -123,6 +129,9 @@ impl<'s> Checker<'s> {
     fn unary<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let hint = want.filter(|t| t.is_scalar());
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx))?;
+        if let Some(found) = self.own_operator(n, &looked, want, cx) {
+            return found;
+        }
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
             "-" => ty.is_whole() || matches!(ty, Ty::F64 | BIG),
@@ -153,6 +162,12 @@ impl<'s> Checker<'s> {
         }
         let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::Int(_)) && !is_comparison(op));
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
+        if let Some(found) = left
+            .as_ref()
+            .and_then(|l| self.own_operator(n, l, want, cx))
+        {
+            return found;
+        }
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
         // A `big` and an `i64` go together, so neither says what the other side must be.

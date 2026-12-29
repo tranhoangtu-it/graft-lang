@@ -496,6 +496,20 @@ impl Signatures {
         }
     }
 
+    /// Which value of `struct Name(A, B)` the field `0`, `1` and so on is.
+    pub(crate) fn numbered(&self, ty: Ty, field: &str) -> Option<(&TypeDef, usize)> {
+        let Ty::Named(name, _) = ty else {
+            return None;
+        };
+        let def = self.type_def(name).filter(|d| d.is_enum)?;
+        let [only] = def.members.as_slice() else {
+            return None;
+        };
+        let at = field.parse::<usize>().ok()?;
+        let is_there = only.name == last_part(name) && at < only.slots.len();
+        is_there.then_some((def, at))
+    }
+
     /// This table and those below it.
     fn tables(&self) -> impl Iterator<Item = &Signatures> {
         std::iter::successors(Some(self), |t| t.base)

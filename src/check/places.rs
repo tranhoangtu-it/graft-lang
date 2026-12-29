@@ -49,7 +49,7 @@ pub(super) struct Spot {
 }
 
 /// An expression that was looked at.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Looked {
     pub(super) ty: Ty,
     /// `None` for a value made on the spot.
@@ -386,8 +386,11 @@ impl<'s> Checker<'s> {
             });
         }
         if fields.is_empty() && !hidden {
-            if let Some(ty) = self.variant_value(n, cx) {
-                return ty.map(Looked::made);
+            // `Shape::area` can be a function of the type as well.
+            if self.sigs.find_function(&n.val, cx.module).is_none() {
+                if let Some(ty) = self.variant_value(n, cx) {
+                    return ty.map(Looked::made);
+                }
             }
             if let Some(ty) = self.function_value(n, cx) {
                 return ty.map(Looked::made);
@@ -443,6 +446,12 @@ impl<'s> Checker<'s> {
         let mut prefix = before.to_string();
         for (i, field) in path.split('.').enumerate() {
             ty = cx.resolve(ty);
+            if let (Some((def, at)), Ty::Named(_, args)) = (self.sigs.numbered(ty, field), ty) {
+                ty = def.members[0].slots[at].ty.subst(&def.generics, args);
+                prefix.push('.');
+                prefix.push_str(field);
+                continue;
+            }
             let def = match ty {
                 // How a map is made up is for the library alone.
                 Ty::Named(name, _) if SEALED_TYPES.contains(&name) && !self.sigs.runtime => None,

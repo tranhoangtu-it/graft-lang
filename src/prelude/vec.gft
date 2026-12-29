@@ -742,6 +742,47 @@ fn flatten<T>(v: &[vec<T>]) -> vec<T> {
     out
 }
 
+fn flatten_some<T>(v: &[option<T>]) -> vec<T> {
+    let mut out: vec<T> = [];
+    for x in v {
+        if let some(y) = x {
+            out.push(clone(y));
+        }
+    }
+    out
+}
+
+fn flatten_ok<T, E>(v: &[result<T, E>]) -> vec<T> {
+    let mut out: vec<T> = [];
+    for x in v {
+        if let ok(y) = x {
+            out.push(clone(y));
+        }
+    }
+    out
+}
+
+// Pairs of an element and a number that goes up by one, from `start` on.
+fn zip_from<T>(v: &[T], start: i64) -> vec<(T, i64)> {
+    let mut out: vec<(T, i64)> = __room(len(v));
+    for i, x in v {
+        out.push((clone(x), start + i));
+    }
+    out
+}
+
+// Every element once, where it comes first.
+fn unique<T>(v: &[T]) -> vec<T> {
+    let mut seen = new_set();
+    let mut out: vec<T> = [];
+    for x in v {
+        if seen.insert(clone(x)) {
+            out.push(clone(x));
+        }
+    }
+    out
+}
+
 // Leaves one of several equal elements that stand side by side.
 fn dedup<T>(v: &mut vec<T>) {
     let mut out: vec<T> = [];

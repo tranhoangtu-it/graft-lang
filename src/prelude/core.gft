@@ -123,6 +123,11 @@ fn exchange<T>(a: &mut T, b: &mut T) {
     __put_value(__at(b), x);
 }
 
+// A value to start from: 0, "", [], none, or a struct of these.
+fn empty<T>() -> T {
+    __start()
+}
+
 // Takes the value out of a place and leaves an empty one: 0, "", [] or `none`.
 fn take<T>(place: &mut T) -> T {
     replace(place, __start())

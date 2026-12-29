@@ -157,7 +157,13 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
     let width = width.map_or(spec.width as usize, |w| w.max(0) as usize);
     let missing = width.saturating_sub(count);
     let numeric = matches!(v, Val::Int(_) | Val::Float(_) | Val::Big(_));
-    let fill = |count: usize| spec.fill.unwrap_or(' ').to_string().repeat(count).into_bytes();
+    let fill = |count: usize| {
+        spec.fill
+            .unwrap_or(' ')
+            .to_string()
+            .repeat(count)
+            .into_bytes()
+    };
     match spec.side {
         Side::Left => text.extend(fill(missing)),
         Side::Natural if !numeric => text.extend(fill(missing)),

@@ -294,7 +294,7 @@ fn abs_diff(a: &big, b: &big) -> big {
 
 // What is left of `n` after taking `m` as often as needed: from 0 to `m - 1` for any `n`.
 fn rem_euclid(n: &big, m: &big, __line: i64, __site: i64) -> big {
-    let rest = __big_rem(n, m, __line, __site);
+    let rest = __big_rem(n, m);
     if rest >= 0 { rest } else { rest + abs(m) }
 }
 

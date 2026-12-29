@@ -114,6 +114,18 @@ impl<'a> Lowerer<'a> {
             }
         }
         for name in path.split('.') {
+            if let Some((_, at)) = self.types.numbered(spot.ty, name) {
+                let part = self.layouts.shape(spot.ty)?.members[0][at];
+                spot = Spot {
+                    place: self.part(&spot.place, &part),
+                    ty: part.ty,
+                    owner: spot
+                        .owner
+                        .filter(|_| !part.in_cell)
+                        .map(|(var, first)| (var, first + part.at)),
+                };
+                continue;
+            }
             let at = match spot.ty {
                 Ty::Named(t, _) => self.types.type_def(t).and_then(|d| d.position(name)),
                 _ => None,
@@ -378,6 +390,7 @@ impl<'a> Lowerer<'a> {
                 let spot = self.spot(n)?;
                 self.take(spot)
             }
+            Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
             Kind::Unary => one(self.unary(n)?),
             Kind::Binary => one(self.binary(n)?),
             Kind::Call => self.call(n),

@@ -41,6 +41,15 @@ impl<'a> Lowerer<'a> {
         self.invoke(callee, args, ret)
     }
 
+    /// `a + b` for a type of the program that has a function for it.
+    pub(super) fn own_operator(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let Some((name, types)) = self.target(n) else {
+            return internal("an operator without a function");
+        };
+        let (callee, args, ret) = self.prepared(n, name, types)?;
+        self.invoke(callee, args, ret)
+    }
+
     /// A call through a variable that holds a function.
     fn call_value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let Some(spot) = self.variable(&n.val)? else {
@@ -56,6 +65,13 @@ impl<'a> Lowerer<'a> {
             return internal("a function in no local");
         };
         self.invoke(Callee::Local(local), args, *ret)
+    }
+
+    /// The function of this name that the program has for the type.
+    pub(super) fn own(&self, of: &str, function: &str) -> Option<&'static str> {
+        let full = format!("{of}::{function}");
+        let is_there = self.sigs.function(&full).is_some();
+        is_there.then(|| crate::types::intern(&full))
     }
 
     /// The symbol of a function, noted as needed when nothing else brings it in.

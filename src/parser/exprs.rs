@@ -1,6 +1,6 @@
 //! Expressions.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, Span};
 use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
@@ -53,6 +53,34 @@ fn binary_operator(t: &T) -> Option<&'static str> {
 
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
+
+/// Whether one of the patterns fits the value: a `match` that gives a `bool`.
+pub(super) fn fits(value: Node, patterns: Vec<Node>, span: Span) -> Node {
+    let says = |value: &str| {
+        let value = Node::new(Kind::Bool, value, vec![]).at(span);
+        Node::new(Kind::Block, "", vec![value]).at(span)
+    };
+    let mut arm = Vec::with_capacity(patterns.len() + 1);
+    for mut p in patterns {
+        match p.kind {
+            // Alternatives stand side by side in an arm.
+            Kind::OneOf => arm.append(&mut p.kids),
+            Kind::Bind => arm.push(Node {
+                kind: Kind::Pattern,
+                ..p
+            }),
+            _ => arm.push(p),
+        }
+    }
+    arm.push(says("true"));
+    let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
+    let arms = vec![
+        value,
+        Node::new(Kind::Arm, "", arm).at(span),
+        Node::new(Kind::Arm, "", vec![any, says("false")]).at(span),
+    ];
+    Node::new(Kind::Match, "", arms).at(span)
+}
 
 /// The function that does what a macro of Rust does.
 fn macro_name(name: &str) -> Option<&'static str> {
@@ -174,6 +202,7 @@ impl Parser {
             (Some(_), false, None) => "a..",
             (None, false, Some(_)) => "..b",
             (None, true, _) => "..=b",
+            (None, false, None) if *self.peek() == T::RParen => "..",
             (None, false, None) => {
                 return self.err(
                     "E0002",
@@ -237,6 +266,13 @@ impl Parser {
         loop {
             let start = n.span.start;
             n = match self.peek() {
+                T::LBracket if *self.peek2() == T::DotDot && self.is_all() => {
+                    // `v[..]` is all of it.
+                    for _ in 0..3 {
+                        self.bump()?;
+                    }
+                    n
+                }
                 T::LBracket => {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
@@ -384,6 +420,16 @@ impl Parser {
             T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
+            // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
+            T::LBrace if !self.header => {
+                let body = self.block()?;
+                let span = body.span;
+                self.tails = true;
+                let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
+                let arm = Node::new(Kind::Arm, "", vec![any, body]).at(span);
+                let value = Node::new(Kind::Int, "0", vec![]).at(span);
+                return Ok(Node::new(Kind::Match, "", vec![value, arm]).at(span));
+            }
             T::LBrace => {
                 return self.err(
                     "E0002",
@@ -528,6 +574,14 @@ impl Parser {
                 end: e,
             });
         }
+        if let Some(whole) = self.opened.get(&name) {
+            name = whole.clone();
+        }
+        if *self.peek() != T::LParen {
+            if let Some(function) = habits::function_path(&name) {
+                return Ok(function.at(self.span(s, e)));
+            }
+        }
         let var = |p: &Self, name: &str| Node::new(Kind::Var, name, vec![]).at(p.span(s, e));
         match self.peek() {
             T::LParen => {
@@ -596,20 +650,9 @@ impl Parser {
             let mut arm = p.patterns()?;
             arm.extend(p.guard()?);
             let span = p.span(at, p.last_end);
-            let says = |value: &str| {
-                let value = Node::new(Kind::Bool, value, vec![]).at(span);
-                Node::new(Kind::Block, "", vec![value]).at(span)
-            };
-            arm.push(says("true"));
             p.eat(&T::Comma)?;
             let (_, end) = p.expect(T::RParen)?;
-            let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
-            let arms = vec![
-                value,
-                Node::new(Kind::Arm, "", arm).at(span),
-                Node::new(Kind::Arm, "", vec![any, says("false")]).at(span),
-            ];
-            Ok(Node::new(Kind::Match, "", arms).at(p.span(start, end)))
+            Ok(fits(value, arm, span).at(p.span(start, end)))
         })
     }
 
@@ -623,14 +666,58 @@ impl Parser {
     /// without a value takes the variable of the same name.
     fn struct_literal(&mut self, name: String, start: u32) -> R<Node> {
         self.expect(T::LBrace)?;
-        let mut inits = Vec::new();
+        let mut inits: Vec<Node> = Vec::new();
+        let mut others = None;
         let end = self.in_header(false, |p| {
             p.list(&T::RBrace, |p| {
+                if *p.peek() == T::DotDot && p.fields.contains_key(&name) {
+                    p.bump()?;
+                    let value = habits::looked_at(p.expr(0)?);
+                    others = Some(match value.kind == Kind::Call && value.val == "empty" {
+                        true => {
+                            Node::new(Kind::Call, format!("{name}::default"), vec![]).at(value.span)
+                        }
+                        false => value,
+                    });
+                    return Ok(());
+                }
                 inits.push(p.field_init()?);
                 Ok(())
             })
         })?;
-        Ok(Node::new(Kind::StructLit, name, inits).at(self.span(start, end)))
+        let span = self.span(start, end);
+        let literal = |inits: Vec<Node>| Node::new(Kind::StructLit, name.clone(), inits).at(span);
+        let Some(others) = others else {
+            return Ok(literal(inits));
+        };
+        // `..other` gives every field that is not there.
+        let fields = self.fields.get(&name).cloned().unwrap_or_default();
+        let is_place = matches!(others.kind, Kind::Var | Kind::Field | Kind::Index);
+        let from = match is_place {
+            true => others.clone(),
+            false => Node::new(Kind::Var, "others", vec![]).at(span),
+        };
+        for f in fields {
+            if !inits.iter().any(|i| i.val == f) {
+                let value = field(from.clone(), &f).at(span);
+                inits.push(Node::new(Kind::FieldInit, f, vec![value]).at(span));
+            }
+        }
+        if is_place {
+            return Ok(literal(inits));
+        }
+        let body = Node::new(Kind::Block, "", vec![literal(inits)]).at(span);
+        self.tails = true;
+        let named = Node::new(Kind::Pattern, "others", vec![]).at(span);
+        let arm = Node::new(Kind::Arm, "", vec![named, body]).at(span);
+        Ok(Node::new(Kind::Match, "", vec![others, arm]).at(span))
+    }
+
+    /// Whether `[..]` comes next.
+    fn is_all(&self) -> bool {
+        self.toks
+            .get(self.pos + 2)
+            .is_some_and(|t| t.t == T::RBracket)
     }
 
     pub(super) fn field_init(&mut self) -> R<Node> {

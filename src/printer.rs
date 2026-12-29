@@ -231,6 +231,17 @@ fn is_named(n: &Node, text: &str) -> bool {
     }
 }
 
+/// The types of the values of `struct Name(A, B);`, which is an enum with one variant of
+/// the same name.
+fn numbered(n: &Node) -> Option<&[Node]> {
+    let [only] = members(n) else {
+        return None;
+    };
+    let is_plain = only.comments.is_empty() && n.end_comments.is_empty();
+    let has_types = only.kids.iter().all(|k| k.kind == Kind::Type);
+    (is_plain && has_types && only.val == last_part(&n.val)).then_some(&only.kids)
+}
+
 fn is_forever(s: &Node) -> bool {
     s.kids[0].kind == Kind::Bool && s.kids[0].val == "true"
 }
@@ -448,10 +459,24 @@ impl Printer {
         self.starts(n);
         match n.kind {
             Kind::Struct => self.type_item(n, "struct ", Self::param),
+            Kind::Enum if numbered(n).is_some() => {
+                let Some(types) = numbered(n) else {
+                    return;
+                };
+                self.text("struct ");
+                self.text(last_part(&n.val));
+                self.generics(n);
+                if !types.is_empty() {
+                    self.text("(");
+                    self.separated(types, Self::name);
+                    self.text(")");
+                }
+                self.text(";");
+            }
             Kind::Enum => self.type_item(n, "enum ", Self::variant),
             Kind::Const => {
                 self.text("const ");
-                self.text(last_part(&n.val));
+                self.text(own_part(&n.val));
                 self.text(": ");
                 self.starts(&n.kids[0]);
                 self.name(&n.kids[0]);

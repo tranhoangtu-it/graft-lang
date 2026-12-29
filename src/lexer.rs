@@ -48,7 +48,7 @@ fixed_tokens! {
     Break "break" Continue "continue" Return "return"
     True "true" False "false" Uses "uses"
     LParen "(" RParen ")" LBrace "{" RBrace "}" LBracket "[" RBracket "]"
-    Hash "#" Comma "," Colon ":" Semi ";" Dot "." DotDot ".." DotDotEq "..=" Question "?"
+    Hash "#" At "@" Comma "," Colon ":" Semi ";" Dot "." DotDot ".." DotDotEq "..=" Question "?"
     Arrow "->" FatArrow "=>"
     Plus "+" Minus "-" Star "*" Slash "/" Percent "%"
     Amp "&" Pipe "|" Caret "^" Shl "<<" Shr ">>"
@@ -116,6 +116,7 @@ impl T {
             (b'[', ..) => T::LBracket,
             (b']', ..) => T::RBracket,
             (b'#', ..) => T::Hash,
+            (b'@', ..) => T::At,
             (b',', ..) => T::Comma,
             (b':', ..) => T::Colon,
             (b';', ..) => T::Semi,
@@ -232,6 +233,13 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
                     'r' => out.push('\r'),
                     '0' => out.push('\0'),
                     '\\' | '"' | '\'' | '{' | '}' => out.push(esc),
+                    // The text goes on with the first letter of the next line.
+                    '\n' | '\r' if quote == '"' => {
+                        let rest = chars.as_str();
+                        for _ in 0..rest.chars().take_while(|c| c.is_whitespace()).count() {
+                            chars.next();
+                        }
+                    }
                     'x' => {
                         let hex: String = chars.by_ref().take(2).map(|(_, h)| h).collect();
                         match u8::from_str_radix(&hex, 16) {
@@ -254,6 +262,9 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
                     _ => return Err(bad(&format!("unknown escape `\\{esc}`"))),
                 }
             }
+            // A text can go over several lines.
+            '\n' | '\t' if quote == '"' => out.push(c),
+            '\r' if quote == '"' && src[at..].starts_with("\r\n") => {}
             c if (c as u32) < 0x20 || c == '\u{7f}' => {
                 return Err(fail(
                     format!("a {what} cannot contain a raw control character or line break; write it as an escape such as \\n"),
@@ -276,6 +287,18 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
         start,
         src.len().min(start + 1),
     ))
+}
+
+/// `r"text"` and `r#"text"#` at the start of `src`: the text, in which nothing is an escape,
+/// and how many bytes it all takes.
+fn raw_text(src: &str) -> Option<(String, usize)> {
+    let rest = src.strip_prefix('r')?;
+    let marks = rest.bytes().take_while(|b| *b == b'#').count();
+    let inside = rest[marks..].strip_prefix('"')?;
+    let end = format!("\"{}", "#".repeat(marks));
+    let len = inside.find(&end)?;
+    let text = inside[..len].replace("\r\n", "\n");
+    Some((text, 1 + marks + 1 + len + end.len()))
 }
 
 /// The types of whole numbers in Rust.
@@ -628,6 +651,11 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                 let (text, end) = lex_quoted(src, i + 1)?;
                 push(toks, &mut pending, T::Bytes(text), i, end);
                 i = end;
+            }
+            b'r' if raw_text(&src[i..]).is_some() => {
+                let (text, len) = raw_text(&src[i..]).unwrap_or_default();
+                push(toks, &mut pending, T::Plain(text), i, i + len);
+                i += len;
             }
             // `b'a'` is the number of a byte, and so is `'a'`.
             b'b' if b.get(i + 1) == Some(&b'\'') => i += 1,

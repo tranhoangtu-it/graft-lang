@@ -188,7 +188,12 @@ impl<'s> Checker<'s> {
                 let first = p.kids.first();
                 first.is_some_and(|k| k.kind == Kind::FieldInit)
             });
+        // One that only gives the value a name takes any.
+        let is_named = |p: &Node| p.val == "_" && p.kids.is_empty() || self.is_new_name(p, cx);
         let supported = def.is_some()
+            || (n.kids[1..].iter())
+                .flat_map(ast::patterns)
+                .all(|p| p.kind == Kind::Pattern && is_named(p))
             || is_struct
             || ty.tuple_parts().is_some()
             || ty.is_whole()

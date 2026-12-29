@@ -9,7 +9,10 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, Whole, BIG, U64};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, U64};
+
+/// What `partial_cmp` gives.
+const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
 
 /// The type whose functions serve this one: every list is looked at the same way.
 pub(super) fn looked_at(ty: Ty) -> Ty {
@@ -57,6 +60,9 @@ impl Lowerer<'_> {
 
     /// 1 when the values are equal, else 0.
     pub(super) fn equal(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        if let Some(call) = self.own_relation(ty, "eq", &a, &b) {
+            return Ok(call);
+        }
         if self.is_number(ty)? {
             return Ok(Expr::bin(Bin::Eq, a, b));
         }
@@ -79,6 +85,20 @@ impl Lowerer<'_> {
 
     /// Negative, 0 or positive as `a` is less than, the same as or more than `b`.
     pub(super) fn order(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        // `Less`, `Equal` and `Greater` are 0, 1 and 2.
+        if let Some(call) = self.own_relation(ty, "cmp", &a, &b) {
+            return Ok(Expr::bin(Bin::Sub, call, Expr::Const(1)));
+        }
+        if let (Some(function), Ty::Named(_, types)) = (self.own_of(ty, "partial_cmp"), ty) {
+            let callee = Callee::Fn(self.symbol_of(function, types));
+            let mut words = self.result_of(callee, vec![a, b], PARTIAL)?;
+            self.hold_all(&mut words);
+            let [is_some, order] = words.as_slice() else {
+                return super::internal("an `option` of other than two words");
+            };
+            let from_zero = Expr::bin(Bin::Sub, order.clone(), Expr::Const(1));
+            return Ok(Expr::bin(Bin::Mul, from_zero, is_some.clone()));
+        }
         if self.is_number(ty)? {
             let (less, greater) = match ty {
                 U64 => (Bin::Ult, Bin::Ugt),
@@ -102,6 +122,23 @@ impl Lowerer<'_> {
             }
             _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
         })
+    }
+
+    /// The function of this name that the program has for the values of a type.
+    fn own_of(&self, ty: Ty, function: &str) -> Option<&'static str> {
+        match ty {
+            Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name) => self.own(name, function),
+            _ => None,
+        }
+    }
+
+    /// A call of the function by which the program compares values of a type.
+    fn own_relation(&mut self, ty: Ty, function: &str, a: &Expr, b: &Expr) -> Option<Expr> {
+        let (Some(function), Ty::Named(_, types)) = (self.own_of(ty, function), ty) else {
+            return None;
+        };
+        let symbol = self.symbol_of(function, types);
+        Some(Expr::call(&symbol, vec![a.clone(), b.clone()]))
     }
 
     pub(super) fn hash(&mut self, ty: Ty, a: Expr) -> R<Expr> {

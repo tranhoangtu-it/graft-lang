@@ -62,6 +62,9 @@ pub(crate) fn int_op(op: &str, a: i64, b: i64, kind: Ty) -> Option<i64> {
     })
 }
 
+/// The functions of a type that `{}`, `==` and `<` look for.
+const IMPLIED: [&str; 4] = ["to_string", "eq", "cmp", "partial_cmp"];
+
 /// A call that is inlined can make its caller small enough to be inlined too.
 const INLINE_ROUNDS: usize = 4;
 
@@ -112,8 +115,14 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     let Some(&start) = index.get(entry) else {
         return items;
     };
+    // What printing and comparing a value of the type calls, which no code names.
+    let is_implied = |name: &str| {
+        let function = name.rsplit("::").next().unwrap_or(name);
+        name.contains("::") && IMPLIED.contains(&function)
+    };
     let mut reached = HashSet::new();
     let mut pending = vec![start];
+    pending.extend(index.iter().filter(|(n, _)| is_implied(n)).map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
         if reached.insert(i) {
             let mut names = Vec::new();

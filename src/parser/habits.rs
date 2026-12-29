@@ -228,12 +228,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
+        ("Default" | "default::Default", "default", 0) => "empty",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout", 0) => last,
+        (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
@@ -285,6 +287,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         }
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
         "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
+        "unwrap" | "expect"
+            if on(Kind::Call, "std::call", 1) && args[0].kids[0].kind == Kind::Var =>
+        {
+            let function = args.swap_remove(0).kids.swap_remove(0).val;
+            call(&function, vec![])
+        }
         // `thread::Builder::new().stack_size(n).spawn(f).unwrap().join()`
         "join" if on(Kind::Call, ".unwrap", 1) && args[0].kids[0].val == ".spawn" => {
             let mut spawned = args.swap_remove(0).kids.swap_remove(0).kids;
@@ -300,6 +308,24 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let first = as_option(args.remove(0));
             args.insert(0, first);
             call(&format!(".{name}"), args)
+        }
+        // What a function for `Display` writes with.
+        "write_str" | "pad" if count == 2 => call(".write_text", args),
+        "write_char" if count == 2 => call(".push", args),
+        "fmt" if count == 2 => {
+            let text = call(".to_string", vec![args.remove(0)]);
+            args.push(text);
+            call(".write_text", args)
+        }
+        // `x.zip(1..)` counts along.
+        "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
+            let from = args.swap_remove(1).kids;
+            args.extend(from);
+            call(".zip_from", args)
+        }
+        "drain" if count == 2 && args[1].kind == Kind::Range && args[1].kids.is_empty() => {
+            args.truncate(1);
+            call("take", vec![Node::new(Kind::Ref, "&mut", args)])
         }
         "concat" if count == 1 => {
             args.push(Node::new(Kind::Str, "", vec![]));
@@ -342,9 +368,44 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
 }
 
+/// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
+/// calls it.
+pub(super) fn function_path(name: &str) -> Option<Node> {
+    let (owner, last) = short(name).rsplit_once("::")?;
+    let is_type = matches!(
+        owner,
+        "String"
+            | "str"
+            | "char"
+            | "Vec"
+            | "Option"
+            | "Result"
+            | "ToString"
+            | "Clone"
+            | "Into"
+            | "f64"
+            | "i64"
+    ) || whole(owner).is_some();
+    if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let x = Node::new(Kind::Var, "x", vec![]);
+    let value = match function(name, vec![x.clone()]) {
+        Ok(known) if last == "from" => known,
+        _ => method(last, vec![x], &[]),
+    };
+    let body = Node::new(Kind::Block, "", vec![value]);
+    let bind = Node::new(Kind::Bind, "x", vec![]);
+    Some(Node::new(Kind::Lambda, "", vec![bind, body]))
+}
+
 /// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
 pub(super) fn writes(n: &Node) -> bool {
     let known = [".write_text", ".write_line", ".flush"];
+    let is_added = n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char;
+    if n.kind == Kind::Call && is_added {
+        return true;
+    }
     n.kind == Kind::Call && known.contains(&n.val.as_str())
 }
 
@@ -469,7 +530,13 @@ impl Parser {
     pub(super) fn skip_imports(&mut self) -> R<()> {
         loop {
             let of_rust = |w: &str| {
-                ["std", "core", "alloc"].contains(&w.split("::").next().unwrap_or_default())
+                let known = ["std", "core", "alloc", "self", "super", "crate"];
+                let mut parts = w.split("::");
+                known.contains(&parts.next().unwrap_or_default())
+                    || self
+                        .opened
+                        .values()
+                        .any(|v| v.rsplit_once("::").is_some_and(|(of, _)| of == w))
             };
             let is_import =
                 self.is_word("use") && matches!(self.peek2(), T::Ident(w) if of_rust(w));

@@ -7,6 +7,7 @@ mod habits;
 mod items;
 mod settle;
 mod stmts;
+mod traits;
 mod types;
 
 use std::collections::HashMap;
@@ -70,6 +71,9 @@ pub(crate) fn parse_all(
     }
     let mut p = Parser::new(toks, file);
     p.read_aliases();
+    p.traits = traits::read_traits(&p.toks);
+    p.fields = traits::read_fields(&p.toks);
+    p.opened = traits::read_opened(&p.toks);
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
@@ -77,7 +81,11 @@ pub(crate) fn parse_all(
             _ => p.items(),
         });
         match item {
-            Ok(all) => items.extend(all.into_iter().map(|i| in_module(i, module))),
+            Ok(all) => {
+                let inner = mem::take(&mut p.hoisted);
+                let all = all.into_iter().chain(inner);
+                items.extend(all.map(|i| in_module(i, module)));
+            }
             Err(e) => {
                 errors.push(e);
                 if errors.len() == MAX_ERRORS {
@@ -168,6 +176,10 @@ pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
             format!("unexpected {} after the snippet", p.peek().describe()),
         );
     }
+    if !p.hoisted.is_empty() {
+        let msg = "a patch adds one declaration at a time, none inside of another".to_string();
+        return p.err("E0002", msg);
+    }
     // Comments around something that has no line of its own go with its statement.
     let mut comments = mem::take(&mut p.loose);
     comments.extend(p.take_comments());
@@ -212,6 +224,19 @@ struct Parser {
     of_type: Option<(Ty, Vec<Node>)>,
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
+    traits: HashMap<String, traits::Given>,
+    /// The fields of the structs of the file.
+    fields: HashMap<String, Vec<String>>,
+    /// Variants that stand without the name of their enum, with their whole names.
+    opened: HashMap<String, String>,
+    /// The parts of parameters that are taken apart, and the names of those.
+    apart: Vec<(String, String)>,
+    /// The function that is being read belongs to `Display`.
+    shows: bool,
+    /// Declarations from inside of functions.
+    hoisted: Vec<Node>,
+    /// What the names before an `@` in the patterns of the current arm have to be.
+    also: Vec<Node>,
 }
 
 impl Parser {
@@ -235,6 +260,13 @@ impl Parser {
             lent_until: 0,
             of_type: None,
             aliases: HashMap::new(),
+            traits: HashMap::new(),
+            fields: HashMap::new(),
+            opened: HashMap::new(),
+            apart: Vec::new(),
+            shows: false,
+            hoisted: Vec::new(),
+            also: Vec::new(),
         }
     }
 
@@ -254,6 +286,9 @@ impl Parser {
             pos: self.pos,
             has_next: self.has_next,
             aliases: mem::take(&mut self.aliases),
+            traits: mem::take(&mut self.traits),
+            fields: mem::take(&mut self.fields),
+            opened: mem::take(&mut self.opened),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }
