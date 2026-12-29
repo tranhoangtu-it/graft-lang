@@ -65,6 +65,8 @@ pub struct Beside {
     pub ends: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
+    /// Functions called `lines` or like it, which then don't read the input.
+    pub of_input: Vec<String>,
     /// Types that bear the name of one of Rust's iterators.
     pub types: Vec<String>,
     /// The traits, which can have the name of one of Rust's too.
@@ -100,6 +102,9 @@ impl Beside {
     fn has_function(&mut self, own: &str) {
         if habits::gives_option_in_rust(own) && !self.elements.iter().any(|e| e == own) {
             self.elements.push(own.to_string());
+        }
+        if traits::OF_INPUT.contains(&own) && !self.of_input.iter().any(|e| e == own) {
+            self.of_input.push(own.to_string());
         }
     }
 
@@ -351,8 +356,6 @@ struct Parser {
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
-    /// The functions of the file that go by a name which is read in another way otherwise.
-    functions: Vec<String>,
     /// The variables of the current function that stand for a place and can stand for another
     /// one later: `let mut at = &mut list;`
     cursors: Vec<String>,
@@ -430,7 +433,6 @@ impl Parser {
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
-            functions: Vec::new(),
             cursors: Vec::new(),
             lenders: Vec::new(),
             fields: HashMap::new(),
@@ -476,7 +478,6 @@ impl Parser {
             readers: mem::take(&mut self.readers),
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
-            functions: mem::take(&mut self.functions),
             lenders: mem::take(&mut self.lenders),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),

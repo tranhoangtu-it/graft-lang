@@ -403,9 +403,6 @@ impl Parser {
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
-                        if OF_INPUT.contains(&own) {
-                            self.functions.push(own.to_string());
-                        }
                     }
                 }
                 _ => {}

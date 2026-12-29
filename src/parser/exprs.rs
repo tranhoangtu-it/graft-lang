@@ -686,7 +686,8 @@ impl Parser {
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
                 // `lines()` are those of the input.
-                let of_input = OF_INPUT.contains(&name.as_str()) && !self.functions.contains(&name);
+                let of_input =
+                    OF_INPUT.contains(&name.as_str()) && !self.beside.of_input.contains(&name);
                 if args.is_empty() && of_input {
                     let span = self.span(s, end);
                     let input = Node::new(Kind::Call, "read_input", vec![]).at(span);

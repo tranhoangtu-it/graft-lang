@@ -1,0 +1,14 @@
+handled 500
+Debug    95
+Info    195
+Warn    101
+Error    93
+    auth: n=155 mean=128.6 p50=140 p95=234 max=247
+    cart: n=171 mean=130.3 p50=135 p95=238 max=249
+  search: n=158 mean=119.2 p50=116 p95=232 max=248
+line 14: unknown level: FATAL
+line 30: empty line
+line 56: bad time: invalid digit found in string
+line 111: unknown level: FATAL
+16 bad lines
+true

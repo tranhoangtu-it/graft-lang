@@ -758,13 +758,16 @@ impl<'s> Checker<'s> {
             {
                 let pairs = || wants.iter().zip(has);
                 let lends = |(w, h): (&Ty, &Ty)| matches!(h, Ty::Ref(t, false) if *t == w);
-                let fits = pairs().all(|(w, h)| w == h || lends((w, h)));
+                // `parts.fold(Stats::new(), Stats::merge)`, which keeps what it is handed.
+                let keeps = |(w, h): (&Ty, &Ty)| matches!(w, Ty::Ref(t, false) if *t == h);
+                let fits = pairs().all(|pair| pair.0 == pair.1 || lends(pair) || keeps(pair));
                 let names: Vec<String> = (0..wants.len()).map(|i| format!("x{i}")).collect();
                 let args = pairs().zip(&names).map(|(pair, name)| {
                     let var = Node::new(Kind::Var, name.as_str(), vec![]);
-                    match lends(pair) {
-                        true => Node::new(Kind::Ref, "&", vec![var]),
-                        false => var,
+                    match pair {
+                        _ if lends(pair) => Node::new(Kind::Ref, "&", vec![var]),
+                        _ if keeps(pair) => Node::new(Kind::Call, "clone", vec![var]),
+                        _ => var,
                     }
                 });
                 let call = Node::new(Kind::Call, n.val.clone(), args.collect());
@@ -773,7 +776,7 @@ impl<'s> Checker<'s> {
                     .iter()
                     .map(|x| Node::new(Kind::Bind, x.as_str(), vec![]));
                 let lambda = Node::new(Kind::Lambda, "", binds.chain([body]).collect());
-                let how = format!("hand `{}` a look at each value", n.val);
+                let how = format!("call `{}` from a lambda", n.val);
                 fits.then(|| self.swap(cx, n, &lambda, how))
             }
             // `text.chars().rev().collect()` where a string is called for.
