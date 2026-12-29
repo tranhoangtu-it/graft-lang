@@ -58,6 +58,16 @@ fn of_some(n: &Node) -> Option<&'static str> {
     (n.kind == Kind::Call).then_some(known.2)
 }
 
+/// Whether a method of this name gives an `Option` in Rust, and the element here.
+pub(super) fn gives_option_in_rust(name: &str) -> bool {
+    OF_SOME.iter().any(|(own, ..)| own[1..] == *name)
+}
+
+/// Whether it gives an element where Rust gives an `Option`.
+pub(super) fn gives_element(n: &Node) -> bool {
+    of_some(n).is_some()
+}
+
 /// The value of a `match` or an `if let` that looks for `some`.
 pub(super) fn as_option(mut n: Node) -> Node {
     if let Some(name) = of_some(&n) {
@@ -636,6 +646,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 /// calls it.
 pub(super) fn function_path(name: &str) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
+    // `std::cmp::max`
+    let of_two = OF_TWO.contains(&last);
+    if of_two && (owner == "cmp" || owner == "std::cmp") {
+        return Some(function_of(&["a", "b"], |args| method(last, args, &[])));
+    }
     let is_type = matches!(
         owner,
         "String"
@@ -661,14 +676,50 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
         let body = Node::new(Kind::Block, "", vec![made]);
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
-    let x = Node::new(Kind::Var, "x", vec![]);
-    let value = match function(name, vec![x.clone()]) {
-        Ok(known) if last == "from" => known,
-        _ => method(last, vec![x], &[]),
-    };
-    let body = Node::new(Kind::Block, "", vec![value]);
-    let bind = Node::new(Kind::Bind, "x", vec![]);
-    Some(Node::new(Kind::Lambda, "", vec![bind, body]))
+    if of_two {
+        return Some(function_of(&["a", "b"], |args| method(last, args, &[])));
+    }
+    Some(function_of(&["x"], |args| {
+        match function(name, args.clone()) {
+            Ok(known) if last == "from" => known,
+            _ => method(last, args, &[]),
+        }
+    }))
+}
+
+/// Functions of numbers and other values that take another one, as in
+/// `v.fold(0.0, f64::max)`.
+const OF_TWO: [&str; 19] = [
+    "max",
+    "min",
+    "cmp",
+    "partial_cmp",
+    "total_cmp",
+    "pow",
+    "powi",
+    "powf",
+    "atan2",
+    "hypot",
+    "wrapping_add",
+    "wrapping_sub",
+    "wrapping_mul",
+    "saturating_add",
+    "saturating_sub",
+    "checked_add",
+    "checked_sub",
+    "checked_mul",
+    "abs_diff",
+];
+
+/// A lambda with these names, and what it gives for them.
+fn function_of(names: &[&str], value: impl FnOnce(Vec<Node>) -> Node) -> Node {
+    let of_kind = |kind: Kind| names.iter().map(move |n| Node::new(kind, *n, vec![]));
+    let body = Node::new(Kind::Block, "", vec![value(of_kind(Kind::Var).collect())]);
+    Node::new(
+        Kind::Lambda,
+        "",
+        of_kind(Kind::Bind).chain([body]).collect(),
+    )
 }
 
 /// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or `Reverse`.

@@ -1,0 +1,175 @@
+//! The macros of Rust that programs call all the time, such as `println!`, and their arguments.
+
+use super::{habits, Parser, R};
+use crate::ast::{Kind, Node, Span};
+use crate::defs::RESERVED_PREFIX;
+use crate::lexer::T;
+use crate::template::{self, Piece};
+
+/// The function that does what a macro of Rust does.
+pub(super) fn macro_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "println" => "print",
+        "eprintln" => "eprint",
+        "format" => "format",
+        "print" => "print_text",
+        "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
+        "assert" | "debug_assert" | "assert_ne" => "assert",
+        "assert_eq" | "debug_assert_eq" => "assert_eq",
+        "write" => ".write_text",
+        "writeln" => ".write_line",
+        _ => return None,
+    })
+}
+
+/// `println!("{:?}", v.iter().max())` writes `Some(3)`. `elements` are the places of the
+/// values that end in such a call.
+fn show_options(args: &mut [Node], elements: &[Span]) {
+    if elements.is_empty() {
+        return;
+    }
+    let Some(at) = args.iter().position(|a| a.kind == Kind::Str) else {
+        return;
+    };
+    let (texts, values) = args.split_at_mut(at + 1);
+    let Ok(pieces) = template::parse(&texts[at].val) else {
+        return;
+    };
+    let mut next = 0;
+    for piece in pieces {
+        let Piece::Value(spec) = piece else {
+            continue;
+        };
+        next += spec.takes();
+        let value = next.checked_sub(1).and_then(|i| values.get_mut(i));
+        if let Some(value) = value.filter(|v| spec.quoted && elements.contains(&v.span)) {
+            *value = habits::as_option(value.clone());
+        }
+    }
+}
+
+/// What the call of a macro of Rust stands for.
+fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
+    let function = macro_name(name).unwrap_or(name);
+    if name == "assert_ne" && args.len() > 1 {
+        let right = args.remove(1);
+        let left = args.remove(0);
+        args.insert(0, Node::new(Kind::Binary, "!=", vec![left, right]));
+    }
+    if matches!(name, "write" | "writeln") && !args.is_empty() {
+        // `&mut out`: it is the receiver.
+        let to = match args.remove(0) {
+            mut borrow if borrow.kind == Kind::Ref => borrow.kids.swap_remove(0),
+            to => to,
+        };
+        template::take_names_out("format", &mut args);
+        show_options(&mut args, elements);
+        let text = match args.len() {
+            0 => Node::new(Kind::Str, "", vec![]),
+            1 => args.swap_remove(0),
+            _ => Node::new(Kind::Call, "format", args),
+        };
+        return Node::new(Kind::Call, function, vec![to, text]);
+    }
+    if args.is_empty() && function == "panic" {
+        args.push(Node::new(Kind::Str, name, vec![]));
+    }
+    template::take_names_out(function, &mut args);
+    show_options(&mut args, elements);
+    if function == "print_text" && args.len() > 1 {
+        args = vec![Node::new(Kind::Call, "format", args)];
+    }
+    Node::new(Kind::Call, function, args)
+}
+
+/// A value with a name, as in `println!("{n}", n = count())`.
+struct Named {
+    name: String,
+    value: Node,
+    is_used: bool,
+}
+
+/// Puts the named values where the template asks for them.
+fn put_named(n: &mut Node, named: &mut [Named]) -> Result<(), String> {
+    let name = n.val.strip_prefix(RESERVED_PREFIX);
+    let wanted = name.filter(|_| n.kind == Kind::Var);
+    if let Some(found) = wanted.and_then(|w| named.iter_mut().find(|a| a.name == w)) {
+        // Working it out twice could do something twice.
+        if found.is_used
+            && !matches!(
+                found.value.kind,
+                Kind::Var
+                    | Kind::Field
+                    | Kind::Int
+                    | Kind::Float
+                    | Kind::Str
+                    | Kind::Bool
+                    | Kind::Char
+            )
+        {
+            return Err(format!(
+                "`{0}` is written twice; put it into a variable first: `let {0} = ..;`",
+                found.name
+            ));
+        }
+        found.is_used = true;
+        *n = found.value.clone();
+        return Ok(());
+    }
+    n.kids.iter_mut().try_for_each(|k| put_named(k, named))
+}
+
+impl Parser {
+    /// The arguments of the macro `name` and what its call stands for, with where it ends.
+    pub(super) fn called_macro(&mut self, name: &str) -> R<(Node, u32)> {
+        let mut args = Vec::new();
+        let mut named: Vec<Named> = Vec::new();
+        let mut elements: Vec<Span> = Vec::new();
+        // A text that is an argument by itself, as it is written.
+        let mut template: Option<(usize, String)> = None;
+        self.expect(T::LParen)?;
+        let end = self.in_header(false, |p| {
+            p.list(&T::RParen, |p| {
+                if let (T::Ident(name), T::Assign) = (p.peek().clone(), p.peek2()) {
+                    p.bump()?;
+                    p.bump()?;
+                    let value = p.ranged()?;
+                    named.push(Named {
+                        name,
+                        value,
+                        is_used: false,
+                    });
+                    return Ok(());
+                }
+                if let (T::Str(text), T::Comma) = (p.peek(), p.peek2()) {
+                    template.get_or_insert((args.len(), text.clone()));
+                }
+                let is_element = p.ends_in_element();
+                let value = p.ranged()?;
+                if is_element && habits::gives_element(&value) {
+                    elements.push(value.span);
+                }
+                args.push(value);
+                Ok(())
+            })
+        })?;
+        if named.is_empty() {
+            return Ok((called_macro(name, args, &elements), end));
+        }
+        // Names that no program can have, so that no variable is taken for one of them.
+        if let Some((at, text)) = template {
+            let is_named = |n: &str| named.iter().any(|a| a.name == n);
+            let span = args[at].span;
+            args[at] =
+                Node::new(Kind::Str, template::with_reserved(&text, is_named), vec![]).at(span);
+        }
+        let mut made = called_macro(name, args, &elements);
+        let done = put_named(&mut made, &mut named);
+        let unused = named.iter().find(|a| !a.is_used);
+        let unused = unused.map(|a| format!("the text has no `{{{}}}`", a.name));
+        match done.err().or(unused) {
+            Some(why) => self.err("E0002", why),
+            None => Ok((made, end)),
+        }
+    }
+}

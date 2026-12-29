@@ -8,6 +8,7 @@ use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
 use super::items::owner_name;
+use super::macros::macro_name;
 use super::traits::OF_INPUT;
 use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
 
@@ -86,54 +87,6 @@ pub(super) fn fits(value: Node, patterns: Vec<Node>, span: Span) -> Node {
         Node::new(Kind::Arm, "", vec![any, says("false")]).at(span),
     ];
     Node::new(Kind::Match, "", arms).at(span)
-}
-
-/// The function that does what a macro of Rust does.
-fn macro_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "println" => "print",
-        "eprintln" => "eprint",
-        "format" => "format",
-        "print" => "print_text",
-        "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
-        "assert" | "debug_assert" | "assert_ne" => "assert",
-        "assert_eq" | "debug_assert_eq" => "assert_eq",
-        "write" => ".write_text",
-        "writeln" => ".write_line",
-        _ => return None,
-    })
-}
-
-/// What the call of a macro of Rust stands for.
-fn called_macro(name: &str, mut args: Vec<Node>) -> Node {
-    let function = macro_name(name).unwrap_or(name);
-    if name == "assert_ne" && args.len() > 1 {
-        let right = args.remove(1);
-        let left = args.remove(0);
-        args.insert(0, Node::new(Kind::Binary, "!=", vec![left, right]));
-    }
-    if matches!(name, "write" | "writeln") && !args.is_empty() {
-        // `&mut out`: it is the receiver.
-        let to = match args.remove(0) {
-            mut borrow if borrow.kind == Kind::Ref => borrow.kids.swap_remove(0),
-            to => to,
-        };
-        template::take_names_out("format", &mut args);
-        let text = match args.len() {
-            0 => Node::new(Kind::Str, "", vec![]),
-            1 => args.swap_remove(0),
-            _ => Node::new(Kind::Call, "format", args),
-        };
-        return Node::new(Kind::Call, function, vec![to, text]);
-    }
-    if args.is_empty() && function == "panic" {
-        args.push(Node::new(Kind::Str, name, vec![]));
-    }
-    template::take_names_out(function, &mut args);
-    if function == "print_text" && args.len() > 1 {
-        args = vec![Node::new(Kind::Call, "format", args)];
-    }
-    Node::new(Kind::Call, function, args)
 }
 
 /// The tuple of these values, or how many there are when that is no good.
@@ -637,6 +590,14 @@ impl Parser {
             self.bump()?;
             self.bump()?;
             let (last, _, end) = self.path("a function")?;
+            // Its type is written nowhere else, so it goes with the call.
+            let is_empty = matches!(last.as_str(), "new" | "default" | "with_capacity");
+            if let Some(ty) = habits::type_of(&name, &types).filter(|_| is_empty) {
+                let _capacity = self.arguments(&mut Vec::new())?;
+                let name = format!("empty::<{}>", ty.name());
+                let span = self.span(s, self.last_end);
+                return Ok(Node::new(Kind::Call, name, vec![]).at(span));
+            }
             (name, e) = (format!("{name}::{last}"), end);
         }
         if name == "loop" {
@@ -719,9 +680,7 @@ impl Parser {
             }
             T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
                 self.bump()?;
-                let mut args = Vec::new();
-                let end = self.arguments(&mut args)?;
-                let mut made = called_macro(&name, args);
+                let (mut made, end) = self.called_macro(&name)?;
                 // What `Display` writes to is a text, also in a file with sockets.
                 if self.sockets && !self.shows {
                     sockets::written(&mut made);

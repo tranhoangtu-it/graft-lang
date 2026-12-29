@@ -314,8 +314,16 @@ impl Parser {
         let arrays = std::mem::take(&mut self.arrays);
         let of_this = habits::DefaultFor::new(ty.ty.get(), arrays, self.lambdas);
         let outer = self.default_for.replace(of_this);
+        let is_element = self.ends_in_element();
+        let is_of_rust = is_element && self.has_iterator();
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
         self.default_for = outer;
+        if is_element && habits::gives_element(&init) {
+            let is_option = matches!(ty.ty.get(), Some(Ty::Named("option", _)));
+            if is_option || self.is_used_as_option(&name, is_of_rust) {
+                init = habits::as_option(init);
+            }
+        }
         if name.starts_with('[') && self.eat(&T::Else)? {
             init = self.of_length(&name, init)?;
         }

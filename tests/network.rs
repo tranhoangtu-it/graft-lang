@@ -813,7 +813,8 @@ fn once() -> result<unit, string> uses io {
 fn main() {
     once().unwrap();
     let before = heap_live();
-    for _ in 0..3000 {
+    // Every connection keeps a port busy for minutes.
+    for _ in 0..300 {
         once().unwrap();
     }
     print(heap_live() - before);

@@ -8,6 +8,7 @@ mod exprs;
 mod habits;
 mod imports;
 mod items;
+mod macros;
 mod patterns;
 mod settle;
 mod sockets;
