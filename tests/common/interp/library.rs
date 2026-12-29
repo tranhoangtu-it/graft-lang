@@ -143,7 +143,7 @@ fn show_as(v: &Val, spec: &Spec) -> Vec<u8> {
     }
     let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();
     let missing = (spec.width as usize).saturating_sub(count);
-    let numeric = matches!(v, Val::Int(_) | Val::Float(_));
+    let numeric = matches!(v, Val::Int(_) | Val::Float(_) | Val::Big(_));
     match spec.side {
         Side::Left => text.extend(vec![b' '; missing]),
         Side::Natural if !numeric => text.extend(vec![b' '; missing]),

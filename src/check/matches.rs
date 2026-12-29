@@ -258,12 +258,14 @@ impl<'s> Checker<'s> {
                 [] => std::slice::from_ref(pattern),
                 nodes => nodes,
             };
-            let nodes = nodes
-                .iter()
-                .flat_map(|n| names::all(&n.val).map(move |_| n));
-            for (var, node) in (first..cx.vars.len()).zip(nodes) {
+            for node in nodes {
+                if node.ty.get().is_some_and(|t| self.sigs.is_owned(t)) {
+                    cx.found_by(taker, node);
+                }
+            }
+            for var in first..cx.vars.len() {
                 if cx.vars[var].ty.is_some_and(|t| self.sigs.is_owned(t)) {
-                    cx.bound_by(taker, var, node);
+                    cx.bound_by(taker, var);
                 }
             }
         }

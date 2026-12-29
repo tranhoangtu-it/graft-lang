@@ -15,6 +15,10 @@ pub enum T {
     /// `result<T, string>`
     Res(Box<T>),
     Map(Box<T>, Box<T>),
+    Set(Box<T>),
+    Tuple(Vec<T>),
+    /// A whole number of any size.
+    Big,
     Struct(usize),
     Enum(usize),
 }
@@ -29,7 +33,10 @@ impl T {
     }
 
     pub fn has_length(&self) -> bool {
-        matches!(self, T::Vec(_) | T::Arr(..) | T::Str | T::Map(..))
+        matches!(
+            self,
+            T::Vec(_) | T::Arr(..) | T::Str | T::Map(..) | T::Set(_)
+        )
     }
 
     pub fn has_variants(&self) -> bool {
@@ -76,6 +83,9 @@ impl Types {
             enums: Vec::new(),
             all: vec![T::Int, T::Bool, T::Float, T::Str],
         };
+        if rng.pct(30) {
+            types.all.push(T::Big);
+        }
         for _ in 0..2 + rng.below(3) {
             types.compose(rng);
         }
@@ -122,9 +132,13 @@ impl Types {
     fn compose(&mut self, rng: &mut Rng) {
         let part = Box::new(self.any(rng));
         let new = match rng.below(100) {
-            0..=44 => T::Vec(part),
-            45..=64 => T::Opt(part),
-            65..=74 => T::Res(part),
+            0..=39 => T::Vec(part),
+            40..=54 => T::Opt(part),
+            55..=61 => T::Res(part),
+            62..=79 => {
+                let more = (0..1 + rng.below(3)).map(|_| self.any(rng));
+                T::Tuple(std::iter::once(*part).chain(more).collect())
+            }
             _ => {
                 let keys: Vec<T> = self
                     .all
@@ -132,7 +146,11 @@ impl Types {
                     .filter(|t| self.has_order(t))
                     .cloned()
                     .collect();
-                T::Map(Box::new(keys[rng.below(keys.len())].clone()), part)
+                let key = Box::new(keys[rng.below(keys.len())].clone());
+                match rng.pct(30) {
+                    true => T::Set(key),
+                    false => T::Map(key, part),
+                }
             }
         };
         if !self.all.contains(&new) {
@@ -178,8 +196,26 @@ impl Types {
             T::Opt(e) => format!("option<{}>", self.name(e)),
             T::Res(e) => format!("result<{}, string>", self.name(e)),
             T::Map(k, v) => format!("map<{}, {}>", self.name(k), self.name(v)),
+            T::Set(e) => format!("set<{}>", self.name(e)),
+            T::Tuple(parts) => {
+                let names: Vec<String> = parts.iter().map(|t| self.name(t)).collect();
+                format!("({})", names.join(", "))
+            }
+            T::Big => "big".to_string(),
             T::Struct(i) => format!("S{i}"),
             T::Enum(i) => format!("E{i}"),
+        }
+    }
+
+    /// The parts of a value that are read by a name after a point.
+    pub fn fields(&self, ty: &T) -> Members {
+        match ty {
+            T::Struct(s) => self.structs[*s].clone(),
+            T::Tuple(parts) => {
+                let parts = parts.iter().enumerate();
+                parts.map(|(i, t)| (i.to_string(), t.clone())).collect()
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -205,6 +241,8 @@ impl Types {
             T::Struct(i) => self.structs[*i].iter().map(|(_, t)| t.clone()).collect(),
             T::Vec(e) | T::Arr(e, _) => vec![(**e).clone()],
             T::Map(k, v) => vec![(**k).clone(), (**v).clone()],
+            T::Set(e) => vec![(**e).clone()],
+            T::Tuple(parts) => parts.clone(),
             _ => {
                 let slots = self.variants(ty).into_iter().flat_map(|(_, slots)| slots);
                 slots.filter(|t| t != ty).collect()
@@ -225,7 +263,8 @@ impl Types {
     /// Whether a value has to be freed.
     pub fn is_owned(&self, ty: &T) -> bool {
         self.any_part(ty, &|t| {
-            matches!(t, T::Str | T::Vec(_) | T::Map(..)) || self.holds_itself(t)
+            matches!(t, T::Str | T::Vec(_) | T::Map(..) | T::Set(_) | T::Big)
+                || self.holds_itself(t)
         })
     }
 
@@ -237,7 +276,7 @@ impl Types {
     /// Whether any two values are in an order, which numbers that are none and maps
     /// have no part in.
     pub fn has_order(&self, ty: &T) -> bool {
-        !self.any_part(ty, &|t| matches!(t, T::Float | T::Map(..)))
+        !self.any_part(ty, &|t| matches!(t, T::Float | T::Map(..) | T::Set(_)))
     }
 
     /// The declarations, and the functions of every type.
@@ -309,6 +348,17 @@ impl Types {
                 self.number(k),
                 self.number(v)
             ),
+            T::Set(e) => format!(
+                "let mut s: {} = new_set();\nfor i in 0..n % 5 {{\ns.insert(mk{}(i));\n}}\ns",
+                self.name(ty),
+                self.number(e)
+            ),
+            T::Tuple(parts) => {
+                let parts: Vec<String> =
+                    parts.iter().enumerate().map(|(i, t)| made(t, i)).collect();
+                format!("({})", parts.join(", "))
+            }
+            T::Big => "big(n * 1234567) * 987654321987654321 - n".to_string(),
             T::Struct(i) => {
                 let fields: Vec<String> = self.structs[*i]
                     .iter()
@@ -361,6 +411,20 @@ impl Types {
                 seen(k, "k"),
                 seen(v, "v")
             ),
+            T::Set(e) => format!(
+                "let mut s = len({x});\nfor y in {x} {{\ns = s * 7 + {};\n}}\ns",
+                seen(e, "y")
+            ),
+            T::Tuple(parts) => {
+                let names: Vec<String> = (0..parts.len()).map(|i| format!("b{i}")).collect();
+                let seen: Vec<String> = names.iter().zip(parts).map(|(b, t)| seen(t, b)).collect();
+                format!(
+                    "let ({}) = {x};\n{}",
+                    names.join(", "),
+                    seen.join(" * 3 + ")
+                )
+            }
+            T::Big => format!("({x} % 1000).to_i64()"),
             T::Struct(i) => {
                 let parts: Vec<String> = self.structs[*i]
                     .iter()
@@ -409,6 +473,19 @@ impl Types {
                 changed(v, "&mut x[key]"),
                 made(v)
             ),
+            T::Set(e) => format!(
+                "let key = mk{}(n % 6);\nif x.contains(key) {{\nx.remove(key);\n}} else {{\nx.insert(key);\n}}",
+                self.number(e)
+            ),
+            T::Tuple(parts) => {
+                let lines: Vec<String> = parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| changed(t, &format!("&mut x.{i}")))
+                    .collect();
+                lines.join("\n")
+            }
+            T::Big => "x += n;\nx *= 3;".to_string(),
             T::Struct(i) => {
                 let lines: Vec<String> = self.structs[*i]
                     .iter()

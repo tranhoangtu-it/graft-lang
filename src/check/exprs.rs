@@ -143,6 +143,8 @@ impl<'s> Checker<'s> {
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
+        // A `big` and an `i64` go together, so neither says what the other side must be.
+        let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64));
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
         self.undisturbed(n, first.as_slice(), cx);
         let (mut left, right) = (left?, right?);

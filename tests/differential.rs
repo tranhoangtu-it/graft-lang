@@ -15,7 +15,7 @@ use common::{
 /// What the programs must keep on doing, by a piece of source that shows it, and how
 /// many in a hundred at least. That is far below what is usual, since other programs are
 /// tried each time.
-const FEATURES: [(&str, usize); 30] = [
+const FEATURES: [(&str, usize); 40] = [
     ("(match ", 40),
     ("match ", 70),
     ("if let ", 3),
@@ -26,9 +26,9 @@ const FEATURES: [(&str, usize); 30] = [
     ("clone(", 50),
     ("format(", 50),
     ("sort_by(", 1),
-    ("map<", 50),
-    ("option<", 45),
-    ("result<", 25),
+    ("map<", 30),
+    ("option<", 35),
+    ("result<", 15),
     ("::More", 15),
     ("&mut m", 40),
     ("remove(", 2),
@@ -46,10 +46,29 @@ const FEATURES: [(&str, usize); 30] = [
     ("doubled(", 3),
     ("K1", 15),
     (": [i64;", 10),
+    (".map(|", 10),
+    (".filter(|", 3),
+    (".fold(", 3),
+    (".sort_by_key(|", 2),
+    ("] += ", 3),
+    ("let (", 40),
+    ("set<", 15),
+    ("big(", 15),
+    (".rev()", 15),
+    ("some((", 1),
 ];
 
 /// Most failures that are written out.
 const MOST_SHOWN: usize = 12;
+
+/// How many programs have each of the features.
+struct Counts([usize; FEATURES.len()]);
+
+impl Default for Counts {
+    fn default() -> Counts {
+        Counts([0; FEATURES.len()])
+    }
+}
 
 #[derive(Default)]
 struct Stats {
@@ -58,7 +77,7 @@ struct Stats {
     trapped: usize,
     printed_lines: usize,
     inlined: usize,
-    features: [usize; FEATURES.len()],
+    features: Counts,
 }
 
 /// Calls of the generator's functions of one expression (`h0`, ..) in a tree.
@@ -118,7 +137,7 @@ fn check_program(src: &str, stats: &mut Stats) -> Result<(), String> {
     // The functions of every type come first; what counts is the random part.
     let start = src.find("fn h0(").or_else(|| src.find("uses io {\n\n"));
     let random = &src[start.unwrap_or(0)..];
-    for (count, (piece, _)) in stats.features.iter_mut().zip(FEATURES) {
+    for (count, (piece, _)) in stats.features.0.iter_mut().zip(FEATURES) {
         *count += usize::from(random.contains(piece));
     }
     if got != want {
@@ -196,7 +215,7 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.trapped += s.trapped;
         total.printed_lines += s.printed_lines;
         total.inlined += s.inlined;
-        for (sum, n) in total.features.iter_mut().zip(s.features) {
+        for (sum, n) in total.features.0.iter_mut().zip(s.features.0) {
             *sum += n;
         }
         failures.extend(f);
@@ -204,7 +223,7 @@ fn compiled_code_matches_the_reference_interpreter() {
     let compared = total.compared.max(1);
     let shares: Vec<String> = FEATURES
         .iter()
-        .zip(total.features)
+        .zip(total.features.0)
         .map(|((piece, _), n)| format!("{piece:?} {}%", n * 100 / compared))
         .collect();
     println!(
@@ -234,7 +253,7 @@ fn compiled_code_matches_the_reference_interpreter() {
     if cases < 200 {
         return;
     }
-    for ((piece, least), n) in FEATURES.iter().zip(total.features) {
+    for ((piece, least), n) in FEATURES.iter().zip(total.features.0) {
         assert!(
             n * 100 >= compared * least,
             "too few programs have {piece:?} to mean anything"

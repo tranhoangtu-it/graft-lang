@@ -279,7 +279,8 @@ impl<'s> Checker<'s> {
                 return None;
             }
         }
-        if callee.full.starts_with("std::string::") {
+        let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
+        if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
         }
         for effect in &sig.effects {
@@ -336,7 +337,7 @@ impl<'s> Checker<'s> {
                 let how = "take the braces as they are".to_string();
                 let fix = self.swap(cx, a, &text, how).guess();
                 let msg = format!(
-                    "`{{{value}}}` is the value of `{value}`, which needs no string around it; the text itself is written `\\{{{value}}}`"
+                    "`{{{value}}}` stands for the value of `{value}`; to look for that, write `{value}` or `to_string({value})`, and to look for the text itself `\\{{{value}}}`"
                 );
                 self.error(cx, "E0212", a, msg, Some(fix));
                 cx.path.pop();

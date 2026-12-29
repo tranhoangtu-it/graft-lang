@@ -12,6 +12,7 @@
 //! code generators go wrong.
 #![allow(dead_code)]
 
+mod sequences;
 mod types;
 
 use std::collections::HashSet;
@@ -314,11 +315,9 @@ impl Gen {
                 found.push((v.id, v.name.clone()));
                 found.push((v.id, v.name.clone()));
             }
-            if let T::Struct(s) = v.ty {
-                for (f, t) in &self.types.structs[s] {
-                    if t == ty {
-                        found.push((v.id, format!("{}.{f}", v.name)));
-                    }
+            for (f, t) in self.types.fields(&v.ty) {
+                if t == *ty {
+                    found.push((v.id, format!("{}.{f}", v.name)));
                 }
             }
             if v.ty.element() == Some(ty) && v.min_len > 0 {
@@ -480,9 +479,9 @@ impl Gen {
         for v in self.visible().iter().filter(|v| self.can_move(v)) {
             if v.ty == *ty {
                 found.push((v.id, v.name.clone()));
-            } else if let T::Struct(s) = v.ty {
-                for (f, t) in &self.types.structs[s] {
-                    if t == ty {
+            } else {
+                for (f, t) in self.types.fields(&v.ty) {
+                    if t == *ty {
                         found.push((v.id, format!("{}.{f}", v.name)));
                     }
                 }
@@ -598,17 +597,7 @@ impl Gen {
             let mut pattern = name.clone();
             let is_rest = rest == Some(i);
             if !slots.is_empty() && !is_rest {
-                let names: Vec<String> = slots
-                    .iter()
-                    .map(|slot| {
-                        if self.rng.pct(15) {
-                            return "_".to_string();
-                        }
-                        let name = self.fresh("b");
-                        self.declare(&name, slot, hold, false, 0);
-                        name
-                    })
-                    .collect();
+                let names: Vec<String> = slots.iter().map(|slot| self.bind(slot, hold)).collect();
                 pattern = format!("{name}({})", names.join(", "));
             }
             let body = body(self);
@@ -714,11 +703,19 @@ impl Gen {
                 let holds: Vec<String> = slots.iter().map(|t| self.expr(t, d - 1)).collect();
                 format!("{name}({})", holds.join(", "))
             }
-            T::Map(..) | T::Arr(..) => self.leaf(ty),
+            T::Map(..) | T::Arr(..) | T::Set(_) => self.leaf(ty),
+            T::Tuple(parts) => {
+                let parts: Vec<String> = parts.iter().map(|t| self.expr(t, d - 1)).collect();
+                format!("({})", parts.join(", "))
+            }
+            T::Big => self.big(d),
         }
     }
 
     fn list(&mut self, ty: &T, e: &T, d: u32) -> String {
+        if self.rng.pct(25) {
+            return self.list_through(ty, e, d);
+        }
         match self.rng.below(100) {
             0..=54 => {
                 let items: Vec<String> = (0..self.rng.below(4))
@@ -814,6 +811,9 @@ impl Gen {
     }
 
     fn int(&mut self, d: u32) -> String {
+        if self.rng.pct(10) {
+            return self.int_through(d);
+        }
         match self.rng.below(100) {
             0..=44 => {
                 let ops = [
@@ -899,6 +899,9 @@ impl Gen {
     }
 
     fn boolean(&mut self, d: u32) -> String {
+        if self.rng.pct(10) {
+            return self.boolean_through(d);
+        }
         match self.rng.below(100) {
             0..=39 => {
                 let ty = if self.rng.pct(20) { T::Float } else { T::Int };
@@ -1059,6 +1062,9 @@ impl Gen {
 
     fn stmt(&mut self, depth: u32) -> String {
         self.read.clear();
+        if self.rng.pct(14) {
+            return self.newer_stmt(depth);
+        }
         match self.rng.below(100) {
             0..=24 => self.let_stmt(),
             25..=36 => self.assign().unwrap_or_else(|| self.let_stmt()),
@@ -1086,8 +1092,8 @@ impl Gen {
             false => Hold::Look,
         };
         let (mut path, mut ty) = (v.name.clone(), v.ty.clone());
-        if let (T::Struct(s), true) = (&v.ty, self.rng.pct(60)) {
-            let fields = &self.types.structs[*s];
+        let fields = self.types.fields(&v.ty);
+        if !fields.is_empty() && self.rng.pct(60) {
             let (f, t) = fields[self.rng.below(fields.len())].clone();
             (path, ty) = (format!("{path}.{f}"), t);
         } else if let (T::Vec(e), true) = (&v.ty, v.min_len > 0) {
@@ -1200,8 +1206,8 @@ impl Gen {
         let outer = std::mem::replace(&mut self.small, grows);
         let name = v.name.clone();
         let line = match &v.ty {
-            T::Struct(s) if self.rng.pct(70) => {
-                let fields = self.types.structs[*s].clone();
+            T::Struct(_) | T::Tuple(_) if self.rng.pct(70) => {
+                let fields = self.types.fields(&v.ty);
                 let (f, t) = &fields[self.rng.below(fields.len())];
                 match t {
                     T::Map(k, x) if self.rng.pct(70) => {
@@ -1273,9 +1279,9 @@ impl Gen {
             Hold::Change => format!("{}{}", self.rng.pick(&["&mut ", ""]), v.name),
             _ => format!("&mut {}", v.name),
         };
-        if let (T::Struct(s), true) = (&v.ty, self.rng.pct(60)) {
+        let fields = self.types.fields(&v.ty);
+        if !fields.is_empty() && self.rng.pct(60) {
             // Only one of its fields.
-            let fields = &self.types.structs[*s];
             let (f, t) = fields[self.rng.below(fields.len())].clone();
             v.name = format!("{}.{f}", v.name);
             v.ty = t;
@@ -1631,7 +1637,7 @@ impl Gen {
             return self.while_loop(depth);
         };
         let is_map = matches!(v.ty, T::Map(..));
-        let (head, hold) = if is_map || v.ty == T::Str {
+        let (head, hold) = if is_map || matches!(v.ty, T::Str | T::Set(_)) {
             self.read.insert(v.id);
             (v.name.clone(), Hold::Look)
         } else if v.ty.element().is_some_and(|e| self.types.is_owned(e)) {
@@ -1643,6 +1649,7 @@ impl Gen {
         let types = match &v.ty {
             T::Map(k, x) => vec![(**k).clone(), (**x).clone()],
             T::Str => vec![T::Int, T::Int],
+            T::Set(e) => vec![T::Int, (**e).clone()],
             other => vec![T::Int, other.element().expect("a list").clone()],
         };
         // What the loop goes over must stay as it is.
@@ -1650,16 +1657,16 @@ impl Gen {
         self.keep(&v, hold);
         self.loops.push(None);
         self.scopes.push(Vec::new());
-        let names = [self.fresh("k"), self.fresh("x")];
-        let both = self.rng.pct(40);
-        let shown = if both {
-            self.declare(&names[0], &types[0], Hold::Look, false, 0);
-            self.declare(&names[1], &types[1], hold, false, 0);
-            names.join(", ")
+        let shown = if self.rng.pct(40) {
+            let first = self.bind(&types[0], Hold::Look);
+            format!("{first}, {}", self.bind(&types[1], hold))
+        } else if is_map {
+            // Two names in parentheses would stand for a key and its value.
+            let name = self.fresh("x");
+            self.declare(&name, &types[0], hold, false, 0);
+            name
         } else {
-            let ty = if is_map { &types[0] } else { &types[1] };
-            self.declare(&names[1], ty, hold, false, 0);
-            names[1].clone()
+            self.bind(&types[1], hold)
         };
         let renewed = self.replaced(&v, hold);
         let is_renewed = renewed.is_some();

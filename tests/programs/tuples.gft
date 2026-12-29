@@ -111,7 +111,24 @@ fn in_patterns() uses io {
     print(found, seen(("ab", [1, 2, 3])));
 }
 
+// What a loop or a `match` finds without a name for it stays where it is.
+fn unnamed(pairs: vec<(string, i64)>, lists: vec<vec<string>>) uses io {
+    for i, _ in pairs { print(i, len(pairs)); }
+    for (_, n) in pairs { print(n); }
+    for (_, _) in pairs {}
+    for [_, b] in lists { print(b); }
+    for [_, _] in lists {}
+    print(pairs, lists);
+    let first = some((clone(pairs[0].0), 7));
+    match first {
+        some((_, n)) => { print(n); }
+        none => {}
+    }
+    if let some((_, _)) = first { print(first); }
+}
+
 fn main() {
+    unnamed([("a" + "b", 1), ("c" + "d", 2)], [["e" + "f", "g" + "h"]]);
     basics();
     swapping();
     loops();
@@ -119,6 +136,14 @@ fn main() {
     print(heap_live());
 }
 
+//> 0 2
+//> 1 2
+//> 1
+//> 2
+//> gh
+//> [("ab", 1), ("cd", 2)] [["ef", "gh"]]
+//> 7
+//> some(("ab", 7))
 //> 3 2 1 true true
 //> (4, "onexy") 5
 //> 4 onexy! ("a", 1)

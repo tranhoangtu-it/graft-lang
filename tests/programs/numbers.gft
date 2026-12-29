@@ -31,6 +31,7 @@ fn large() uses io {
     print((1..=25).map(|i| big(i)).product(), [big(1), big(2)].sum(), [clone(b), clone(a)].min());
     print(big(10).pow(40).isqrt(), big(48).gcd(big(36)), big(3).pow_mod(big(1000), big(1000007)));
     print(big(77).to_i64(), big(-9223372036854775807).to_i64(), a.to_f64(), big("+12").to_string());
+    print(b * (if b > 1 { 2 } else { 3 }), 3 - (if b > 1 { clone(b) } else { clone(a) }), b + 2 * 3);
     let mut counts = new_map();
     counts["x"] += big(5);
     counts["x"] *= 4;
@@ -72,9 +73,10 @@ fn main() {
 //> 15511210043330985984000000 3 -123456789012345678901234567890
 //> 100000000000000000000 12 297623
 //> 77 -9223372036854775807 -1.2345678901234568e29 12
+//> 197530864218 -98765432106 98765432115
 //> {"x": 20} [2000000000000000002, 2]   98765432109|98765432109  | true
 //> found
 //> 0
 //! error: division by zero
-//!   at test.gft:50 in main
+//!   at test.gft:51 in main
 //= 101

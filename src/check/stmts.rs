@@ -495,9 +495,10 @@ impl<'s> Checker<'s> {
         let from = cx.vars.len();
         self.bind(second, value_ty, s, source(lender), cx);
         if let Some(taker) = taker {
+            cx.found_by(taker, s);
             for var in from..cx.vars.len() {
                 if cx.vars[var].ty.is_some_and(|t| self.sigs.is_owned(t)) {
-                    cx.bound_by(taker, var, s);
+                    cx.bound_by(taker, var);
                 }
             }
         }

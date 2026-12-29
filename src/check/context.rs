@@ -30,8 +30,10 @@ pub(super) struct Var<'a> {
 pub(super) struct Taker<'a> {
     /// What it takes apart.
     from: &'a Node,
-    /// The owning variables it binds, each with the node that notes its type.
-    binds: Vec<(usize, &'a Node)>,
+    /// The owning variables it binds.
+    binds: Vec<usize>,
+    /// The nodes that note the type of what it finds, whether that gets a name or not.
+    notes: Vec<&'a Node>,
     /// What was moved out of them: by another taker, or for good.
     moved_on: Vec<Option<usize>>,
     /// Whether what it takes apart got a new value meanwhile.
@@ -464,6 +466,7 @@ impl<'a> Cx<'a> {
         self.takers.push(Taker {
             from,
             binds: Vec::new(),
+            notes: Vec::new(),
             moved_on: Vec::new(),
             is_stale: false,
             looks: false,
@@ -476,10 +479,15 @@ impl<'a> Cx<'a> {
         self.vars[var].taker.map(|t| self.takers[t].from)
     }
 
-    /// Notes that a taker binds a variable, whose type `node` notes.
-    pub(super) fn bound_by(&mut self, taker: usize, var: usize, node: &'a Node) {
+    /// Notes that a taker binds a variable.
+    pub(super) fn bound_by(&mut self, taker: usize, var: usize) {
         self.vars[var].taker = Some(taker);
-        self.takers[taker].binds.push((var, node));
+        self.takers[taker].binds.push(var);
+    }
+
+    /// Notes that `node` has the type of something with one owner that a taker finds.
+    pub(super) fn found_by(&mut self, taker: usize, node: &'a Node) {
+        self.takers[taker].notes.push(node);
     }
 
     /// Notes that a value left a variable, for a taker or for good.
@@ -512,13 +520,15 @@ impl<'a> Cx<'a> {
             return true;
         }
         let (from, binds) = (t.from, std::mem::take(&mut t.binds));
+        let notes = std::mem::take(&mut t.notes);
         let inner = std::mem::take(&mut t.moved_on);
-        for (var, node) in binds {
+        for var in binds {
             if let Some(ty) = self.vars[var].ty {
                 self.vars[var].ty = Some(Ty::Ref(self.resolve(ty).leak(), false));
                 self.vars[var].lender = Some(from);
             }
-            // A node that names the parts of a tuple is there for each of them.
+        }
+        for node in notes {
             match node.ty.get() {
                 Some(Ty::Ref(..)) | None => {}
                 Some(ty) => self.note(node, Ty::Ref(self.resolve(ty).leak(), false)),
