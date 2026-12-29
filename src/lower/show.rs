@@ -47,6 +47,10 @@ impl<'a> Lowerer<'a> {
             Ty::I64 | Ty::Int(_) => self.runtime("__show_int", vec![out, value]),
             Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),
             Ty::F64 => self.runtime("__show_float_alone", vec![out, value]),
+            Ty::F32 => {
+                let alone = Expr::Const(i64::from(!inside));
+                self.runtime("__show_short_float", vec![out, value, alone])
+            }
             Ty::Bool => self.runtime("__show_bool", vec![out, value]),
             Ty::Char if inside => self.runtime("__show_quoted_char", vec![out, value]),
             Ty::Char => self.runtime("__show_char", vec![out, value]),
@@ -83,6 +87,9 @@ impl<'a> Lowerer<'a> {
                 let made = Expr::call(&symbol, vec![value]);
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
+            }
+            crate::types::RANGE if inside => {
+                self.library("__show_range_ends", &[], vec![out, value])
             }
             Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),
             _ => {
@@ -177,6 +184,15 @@ impl<'a> Lowerer<'a> {
         let aligned = spec.width > 0 || given.width.is_some();
         let digits = spec.digits.map(|d| Expr::Const(i64::from(d)));
         let digits = given.digits.or(digits);
+        let is_number = ty.is_whole() || ty.has_point() || matches!(ty, Ty::Bool | BIG);
+        let is_inside = aligned || digits.is_some() || spec.base.is_some();
+        if spec.quoted && !is_number && (is_inside || spec.pretty) {
+            let given = Given {
+                digits,
+                width: given.width,
+            };
+            return self.shown_inside(out, ty, word, spec, given, is_inside);
+        }
         let mut out = out;
         let mut start = Expr::Const(0);
         let mut word = word;
@@ -201,7 +217,18 @@ impl<'a> Lowerer<'a> {
             out = self.runtime("__add", vec![out, Expr::Text(base.prefix().to_string())]);
         }
         out = match (ty, digits, spec.base) {
-            (Ty::F64, Some(digits), _) => self.runtime("__show_fixed", vec![out, word, digits]),
+            (_, Some(digits), _) if ty.has_point() => {
+                self.runtime("__show_fixed", vec![out, word, digits])
+            }
+            // As many characters as it says.
+            (Ty::String, Some(count), _) if !spec.quoted => {
+                self.runtime("__show_start", vec![out, word, count])
+            }
+            (_, _, Some(Base::Exponent)) => {
+                let number = self.shown(Expr::Text(String::new()), ty, word, true)?;
+                let text = self.kept(vec![number], Ty::String)?.place.word(0);
+                self.runtime("__show_exponent", vec![out, text])
+            }
             (_, _, Some(base)) if ty.is_whole() => {
                 let word = match ty {
                     // The bits a negative one has.
@@ -218,7 +245,7 @@ impl<'a> Lowerer<'a> {
             _ => self.shown(out, ty, word, spec.quoted)?,
         };
         if aligned {
-            let numeric = ty.is_whole() || matches!(ty, Ty::F64 | BIG);
+            let numeric = ty.is_whole() || ty.has_point() || ty == BIG;
             let side = match spec.side {
                 Side::Left => 0,
                 Side::Natural if !numeric => 0,
@@ -236,6 +263,91 @@ impl<'a> Lowerer<'a> {
             out = self.runtime("__pad", vec![out, start, width, Expr::Const(side), fill]);
         }
         Ok(out)
+    }
+
+    /// The same for a value that consists of others, as `{:#?}`, `{:.2?}` or `{:4?}` have it. The
+    /// text of the value is changed when it is there.
+    fn shown_inside(
+        &mut self,
+        out: Expr,
+        ty: Ty,
+        word: Expr,
+        spec: Spec,
+        given: Given,
+        has_numbers: bool,
+    ) -> R<Expr> {
+        let width = given.width;
+        let width = width.unwrap_or(Expr::Const(i64::from(spec.width)));
+        let digits = given.digits.unwrap_or(Expr::Const(-1));
+        let mut held = [word, width, digits];
+        self.hold_all(&mut held);
+        let [word, width, digits] = held;
+        let out = self.steady(out);
+        let mut start = out.clone().load(0);
+        self.hold(&mut start);
+        let mut out = self.shown(out, ty, word, true)?;
+        if has_numbers {
+            let side = match spec.side {
+                Side::Natural => -1,
+                Side::Left => 0,
+                Side::Right => 1,
+                Side::Zeros => 2,
+                Side::Center => 3,
+            };
+            let fill = match spec.side {
+                Side::Zeros => '0',
+                _ => spec.fill.unwrap_or(' '),
+            };
+            let base = spec.base.map_or(0, |b| i64::from(b.bits()));
+            let ten = if spec.base == Some(Base::HexUpper) {
+                b'A'
+            } else {
+                b'a'
+            };
+            let is_short = self.has_short_numbers(ty);
+            let how = [
+                side,
+                i64::from(u32::from(fill)),
+                base,
+                i64::from(ten),
+                i64::from(is_short),
+            ];
+            let mut words = vec![out, start.clone(), width, digits];
+            words.extend(how.map(Expr::Const));
+            out = self.runtime("__show_each", words);
+        }
+        if spec.pretty {
+            out = self.runtime("__show_pretty", vec![out, start]);
+        }
+        Ok(out)
+    }
+
+    /// Whether the numbers with a point inside of a value are of the short kind. The checker has
+    /// seen to it that there are not both.
+    fn has_short_numbers(&self, ty: Ty) -> bool {
+        fn look(types: &crate::defs::Signatures, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+            if seen.contains(&ty) {
+                return false;
+            }
+            seen.push(ty);
+            let of_type = |name: &'static str, args: &'static [Ty], seen: &mut Vec<Ty>| {
+                let def = types.type_def(name);
+                let generics = def.map_or(&[][..], |d| &d.generics);
+                let mut slots = def.iter().flat_map(|d| &d.members).flat_map(|m| &m.slots);
+                slots.any(|s| look(types, s.ty.subst(generics, args), seen))
+            };
+            ty == Ty::F32
+                || match ty {
+                    Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => {
+                        look(types, *t, seen)
+                    }
+                    Ty::Named(name, args) => {
+                        args.iter().any(|t| look(types, *t, seen)) || of_type(name, args, seen)
+                    }
+                    _ => false,
+                }
+        }
+        look(self.types, ty, &mut Vec::new())
     }
 
     pub(super) fn formatted(&mut self, n: &'a Node) -> R<Expr> {

@@ -1,0 +1,25 @@
+// More functions of `char` that Rust has as well.
+
+fn from_digit(digit: i64, base: i64, __line: i64, __site: i64) -> option<char> {
+    if base < 2 || base > 36 {
+        panic("a base is from 2 to 36, found {}", base);
+    }
+    if digit < 0 || digit >= base {
+        return none;
+    }
+    some(__own(if digit < 10 { '0' + digit } else { 'a' + digit - 10 }))
+}
+
+fn from_u32(code: i64) -> option<char> {
+    if code < 0 || code > 0x10FFFF || code >> 11 == 27 { none } else { some(__own(code)) }
+}
+
+// A character in upper or lower case can be several in Rust, of which this is the first.
+fn first(c: char) -> option<char> {
+    some(c)
+}
+
+fn eq_ignore_ascii_case(c: char, other: char) -> bool {
+    let lower = |c: char| if c >= 'A' && c <= 'Z' { to_i64(c) + 32 } else { to_i64(c) };
+    lower(c) == lower(other)
+}

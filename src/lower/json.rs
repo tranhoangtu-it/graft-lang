@@ -58,6 +58,7 @@ impl<'a> Lowerer<'a> {
             U64 => Some("__show_large"),
             Ty::I64 | Ty::Int(_) => Some("__show_int"),
             Ty::F64 => Some("__json_float"),
+            Ty::F32 => Some("__json_short_float"),
             Ty::Bool => Some("__show_bool"),
             Ty::Char => Some("__json_char"),
             Ty::String => Some("__json_string"),
@@ -246,6 +247,7 @@ impl<'a> Lowerer<'a> {
         let (function, types): (&'static str, &'static [Ty]) = match ty {
             U64 => ("__read_u64", &[]),
             Ty::F64 => ("__read_float", &[]),
+            Ty::F32 => ("__read_short_float", &[]),
             Ty::Bool => ("__read_bool", &[]),
             Ty::Char => ("__read_char", &[]),
             Ty::String => ("__read_string", &[]),

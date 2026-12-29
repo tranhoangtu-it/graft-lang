@@ -46,7 +46,7 @@ fn pattern_at(function: &str) -> Option<usize> {
     match function.strip_prefix("std::string::")? {
         "split" | "contains" | "index_of" | "rfind" | "starts_with" | "ends_with"
         | "trim_matches" | "trim_start_matches" | "trim_end_matches" | "split_once" | "replace"
-        | "strip_prefix" | "strip_suffix" | "count" => Some(1),
+        | "strip_prefix" | "strip_suffix" | "count" | "matches" => Some(1),
         "splitn" => Some(2),
         _ => None,
     }
@@ -60,6 +60,7 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::I64 => "i64",
         Ty::Int(kind) => kind.name(),
         Ty::F64 => "f64",
+        Ty::F32 => "f32",
         Ty::Char => "char",
         Ty::Bool => "bool",
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
@@ -90,7 +91,7 @@ fn could_take(param: Ty, got: Ty) -> bool {
     match (param.target(), got) {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
         (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
-        (want, has) if has.is_whole() && (want.is_whole() || want == Ty::F64) => true,
+        (want, has) if has.is_whole() && (want.is_whole() || want.has_point()) => true,
         (want, Ty::Char) if want.is_whole() => true,
         (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
         (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
@@ -523,6 +524,11 @@ impl<'s> Checker<'s> {
         };
         if let Some((new, why)) = foreign::call(n, name) {
             let fix = self.swap(cx, n, &new, why.to_string());
+            let fix = if foreign::is_of_rust(name) {
+                fix.guess()
+            } else {
+                fix
+            };
             let msg = format!("unknown function `{name}`; {why}");
             self.error(cx, "E0102", n, msg, Some(fix));
             return;
@@ -630,10 +636,15 @@ impl<'s> Checker<'s> {
             };
             return self.call_function(n, name, callee, first, want, cx);
         }
-        if callee.full == "std::vec::flatten" {
+        if matches!(
+            callee.full.as_str(),
+            "std::vec::flatten" | "std::vec::concat"
+        ) {
             // What is there among options and results is as good as lists of one element.
             let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
             let other = match elem.map(|e| cx.resolve(e)) {
+                Some(Ty::String | Ty::Char) if name == "concat" => Some("std::vec::concat_text"),
+                _ if name == "concat" => None,
                 Some(Ty::Named("option", _)) => Some("std::vec::flatten_some"),
                 Some(Ty::Named("result", _)) => Some("std::vec::flatten_ok"),
                 _ => None,
@@ -729,7 +740,7 @@ impl<'s> Checker<'s> {
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
             let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
-            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) && !is_any {
+            if !ty.is_whole() && !ty.has_point() && ty != BIG && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -1160,8 +1171,8 @@ impl<'s> Checker<'s> {
         };
         let mut got = cx.resolve(looked.ty);
         // Known before the parameter was: a literal still takes its type.
-        if param == Ty::F64 && got.is_whole() && super::exprs::is_int_literal(a) {
-            if let Some(l) = self.look(a, Some(Ty::F64), cx) {
+        if param.has_point() && param != got && super::exprs::is_literal_for(a, param) {
+            if let Some(l) = self.look(a, Some(param), cx) {
                 got = l.ty;
             }
         }
@@ -1234,7 +1245,9 @@ impl<'s> Checker<'s> {
                 param.name(),
                 got.name()
             );
-            self.error(cx, "E0201", a, msg, None);
+            let list = |t: Ty| t.element().map_or(t, |e| Ty::Vec(e.leak()));
+            let fix = self.made_short(cx, a, list(param.target()), list(got));
+            self.error(cx, "E0201", a, msg, fix);
             return;
         }
         self.mismatch(cx, a, param, got, "argument");

@@ -1,0 +1,90 @@
+// More functions of `string` that Rust has as well.
+
+// Puts a character before the byte `at`.
+fn insert(s: &mut string, at: i64, c: char, __line: i64, __site: i64) {
+    insert_str(&mut s, at, to_string(c));
+}
+
+// Takes the character out that starts at the byte `at`.
+fn remove(s: &mut string, at: i64, __line: i64, __site: i64) -> char {
+    let rest = slice(s, at, len(s));
+    let Some(c) = rest.chars().first() else {
+        panic("there is no character at {}", at);
+    };
+    let whole = __part(s, 0, at) + rest[len_utf8(c)..];
+    *s = whole;
+    c
+}
+
+fn get_part(s: &string, from: i64, to: i64) -> option<string> {
+    let is_there = from >= 0 && from <= to && to <= len(s);
+    if is_there && is_char_boundary(s, from) && is_char_boundary(s, to) { some(__part(s, from, to)) } else { none }
+}
+
+// Whether a character starts at the byte `at`, or the text ends there.
+fn is_char_boundary(s: &string, at: i64) -> bool {
+    at == 0 || at == len(s) || at > 0 && at < len(s) && s[at] & 192 != 128
+}
+
+fn eq_ignore_ascii_case(s: &string, other: &string) -> bool {
+    let lower = |c: u8| if c >= 'A' && c <= 'Z' { c + 32 } else { c };
+    len(s) == len(other) && (0..len(s)).all(|i| lower(s[i]) == lower(other[i]))
+}
+
+// Like `replace`, but no more than the first `count`.
+fn replacen(s: &string, old: &string, new: &string, count: i64) -> string {
+    join(splitn(s, count + 1, old), new)
+}
+
+fn rsplitn(s: &string, count: i64, at: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut to = len(s);
+    while len(out) < count - 1 {
+        let found = rfind(__part(s, 0, to), at);
+        let Some(i) = found else {
+            break;
+        };
+        out.push(__part(s, i + len(at), to));
+        to = i;
+    }
+    if count > 0 {
+        out.push(__part(s, 0, to));
+    }
+    out
+}
+
+// Like `split`, but each part keeps what ended it.
+fn split_inclusive(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
+    let mut out = split(s, at);
+    let last = out.pop().unwrap_or("");
+    for part in &mut out {
+        part += at;
+    }
+    if !last.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
+fn matches(s: &string, part: &string) -> vec<string> {
+    [clone(part); count(s, part)]
+}
+
+fn matches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
+    chars(s).filter(|c| is(c)).map(|c| to_string(c))
+}
+
+fn match_indices(s: &string, part: &string) -> vec<(i64, string)> {
+    let mut out: vec<(i64, string)> = [];
+    let mut from = __find_part(s, part, 0);
+    while from >= 0 && len(part) > 0 {
+        out.push((from, clone(part)));
+        from = __find_part(s, part, from + len(part));
+    }
+    out
+}
+
+fn split_at_checked(s: &string, i: i64) -> option<(string, string)> {
+    let first = get_part(s, 0, i)?;
+    some((first, __part(s, i, len(s))))
+}

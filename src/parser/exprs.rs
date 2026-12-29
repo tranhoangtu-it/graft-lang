@@ -340,7 +340,7 @@ impl Parser {
         let Some(function) = habits::converts_to(&name) else {
             return Err(SyntaxError {
                 code: "E0002",
-                msg: format!("cannot convert to `{name}`: numbers are `i64` (whole) and `f64`"),
+                msg: format!("cannot convert to `{name}`: that is no type of numbers"),
                 start: s,
                 end: e,
             });
@@ -369,19 +369,23 @@ impl Parser {
         let mut kids = vec![receiver];
         let wants_option = matches!(name, "and_then" | "filter_map");
         let around = std::mem::replace(&mut self.gives_to_option, wants_option);
+        // Neither is what says how this call begins.
+        let starts_over = std::mem::take(&mut self.starts_over);
         // What stands in the arguments is no part of this chain.
         let goes_on = std::mem::replace(&mut self.chain_until, u32::MAX) == 0;
         let end = self.arguments(&mut kids);
         self.gives_to_option = around;
+        self.starts_over = starts_over;
         let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         if is_place && kids.len() == 1 && habits::only_looks(name) {
             self.lent_until = end;
         }
         // `x.iter().next()` is the first one every time, and leaves `x` as it is.
+        let starts_over = std::mem::take(&mut self.starts_over) && kids.len() == 1;
         let name = match name {
-            "next" if self.starts_over => "first",
-            "next_back" if self.starts_over => "last",
+            "next" if starts_over => "first",
+            "next_back" if starts_over => "last",
             name => name,
         };
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
@@ -452,6 +456,11 @@ impl Parser {
         match self.peek() {
             T::If => return self.if_stmt(),
             T::Match => return self.match_expr(),
+            // Every block is checked in the same way.
+            T::Ident(w) if w == "unsafe" && *self.peek2() == T::LBrace => {
+                self.bump()?;
+                return self.in_header(false, Self::primary);
+            }
             T::Label(_) if *self.peek2() == T::Colon => return self.labeled(),
             T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => {
                 return self.loop_(String::new())
@@ -466,6 +475,10 @@ impl Parser {
             T::Lt => {
                 self.name_of_type()?;
                 return self.name();
+            }
+            T::LParen if *self.peek2() == T::RParen => {
+                let msg = "`()` is no value here; a function that gives nothing has no `->`, and `ok()` is success without a value";
+                return self.err("E0002", msg.to_string());
             }
             T::LParen => {
                 self.bump()?;
@@ -515,7 +528,11 @@ impl Parser {
                 let (digits, of_type) = *number;
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
                 let is_long = function == "big" && digits.parse::<i64>().is_err();
-                let kind = if is_long { Kind::Str } else { Kind::Int };
+                let kind = match of_type {
+                    "f32" => Kind::Float,
+                    _ if is_long => Kind::Str,
+                    _ => Kind::Int,
+                };
                 let span = self.span(start, end);
                 let number = Node::new(kind, digits, vec![]).at(span);
                 return Ok(Node::new(Kind::Call, function, vec![number]).at(span));

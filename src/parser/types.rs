@@ -152,6 +152,7 @@ impl Parser {
         let plain = match name.as_str() {
             "i64" => Ty::I64,
             "f64" => Ty::F64,
+            "f32" => Ty::F32,
             "bool" => Ty::Bool,
             "char" => Ty::Char,
             "unit" => Ty::Unit,

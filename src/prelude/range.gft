@@ -133,6 +133,14 @@ fn max_by_key<K>(r: range, key: fn(i64) -> K, __line: i64, __site: i64) -> i64 {
     r.to_vec().max_by_key(|i| key(i))
 }
 
+// As `{:?}` has it: `1..4`. How it was written is not known any more.
+fn __show_range_ends(out: i64, r: &range) -> i64 {
+    if r.step != 1 {
+        return __show_range(out, r);
+    }
+    __show_int(__add(__show_int(out, r.from), __word("..")), r.from + r.count)
+}
+
 fn __show_range(out: i64, r: &range) -> i64 {
     let mut s = __add(out, __word("["));
     for i, x in r {

@@ -7,7 +7,8 @@
 //! `{:^8}` in the middle, `{:*<8}` filled up with `*`, `{:08}` with zeros, `{:.2}` with two
 //! digits after the point, `{:+}` with its sign, `{:x}`, `{:X}`, `{:b}` and `{:o}` in the
 //! digits of another base, `{:#x}` with `0x` before them. `{:?}` puts a text or a character
-//! in quotes, as they stand inside of other values anyway.
+//! in quotes, as they stand inside of other values anyway. `{:#?}` spreads a value over lines,
+//! one for each part. In `{:.2?}` and `{:4?}` the rest is for every number inside of the value.
 //!
 //! `{:>*}` and `{:.*}` take the width and the digits from a value before the one to write.
 //! `{:>w$.d$}` is read as that, with `w` and `d` among the values.
@@ -38,6 +39,8 @@ pub struct Spec {
     pub plus: bool,
     /// Texts and characters stand in quotes.
     pub quoted: bool,
+    /// Every part of a value stands on a line of its own.
+    pub pretty: bool,
     /// The width, and the digits, come as values of their own before the value.
     pub given_width: bool,
     pub given_digits: bool,
@@ -57,6 +60,8 @@ pub enum Base {
     Hex,
     /// With the digits `A` to `F`.
     HexUpper,
+    /// `1.5e3`, which is for numbers with a point as well.
+    Exponent,
 }
 
 impl Base {
@@ -66,6 +71,7 @@ impl Base {
             Base::Binary => 1,
             Base::Octal => 3,
             Base::Hex | Base::HexUpper => 4,
+            Base::Exponent => 0,
         }
     }
 
@@ -74,6 +80,7 @@ impl Base {
             Base::Binary => "0b",
             Base::Octal => "0o",
             Base::Hex | Base::HexUpper => "0x",
+            Base::Exponent => "",
         }
     }
 }
@@ -240,13 +247,21 @@ fn spec(s: &str) -> Option<Spec> {
         ('o', Base::Octal),
         ('x', Base::Hex),
         ('X', Base::HexUpper),
+        ('e', Base::Exponent),
     ];
     if let Some((_, base)) = bases.into_iter().find(|(c, _)| s.ends_with(*c)) {
         spec.base = Some(base);
         s = &s[..s.len() - 1];
     }
-    if spec.prefix && spec.base.is_none() {
+    let has_exponent = spec.base == Some(Base::Exponent);
+    if has_exponent && (spec.quoted || s.contains('.')) {
         return None;
+    }
+    if spec.prefix && spec.base.is_none() {
+        if !spec.quoted {
+            return None;
+        }
+        (spec.prefix, spec.pretty) = (false, true);
     }
     let (width, digits) = match s.split_once('.') {
         Some((w, d)) => (w, Some(d)),
@@ -740,6 +755,8 @@ mod tests {
             other => panic!("{s}: {other:?}"),
         };
         assert!(one("{:?}").quoted && one("{:>5?}").quoted);
+        assert!(one("{:#?}").pretty && !one("{:#?}").prefix && !one("{:#x}").pretty);
+        assert!(parse("{:#}").is_err());
         assert!(one("{:>*}").given_width && one("{:.*}").given_digits);
         assert_eq!(one("{:*.*}").takes(), 3);
         assert_eq!((one("{:8}").width, one("{:8}").side), (8, Side::Natural));

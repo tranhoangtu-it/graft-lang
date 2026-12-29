@@ -11,7 +11,7 @@ fn known_type(name: &str, args: &[Ty]) -> Option<Ty> {
     Some(match name {
         "usize" | "isize" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "int" | "Int"
         | "integer" | "long" | "byte" | "char" | "rune" | "uint" | "number" => Ty::I64,
-        "f32" | "float" | "Float" | "double" | "float64" => Ty::F64,
+        "float" | "Float" | "double" | "float64" => Ty::F64,
         "boolean" | "Bool" | "Boolean" => Ty::Bool,
         "void" | "None" | "Unit" => Ty::Unit,
         "String" | "str" | "text" => Ty::String,
@@ -106,6 +106,54 @@ pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static
         ("err", 1) if is_method => "err_value",
         _ => return None,
     })
+}
+
+/// Functions of Rust that are not there under any name. One that is called nearly the same does
+/// something else, so it is no more than a guess that it was meant.
+pub(super) fn is_of_rust(name: &str) -> bool {
+    const KNOWN: [&str; 40] = [
+        "array_chunks",
+        "array_windows",
+        "as_ptr",
+        "borrow",
+        "borrow_mut",
+        "capacity",
+        "copy_from_slice",
+        "copy_within",
+        "downcast_ref",
+        "escape_debug",
+        "escape_default",
+        "extract_if",
+        "fill_with",
+        "first_chunk",
+        "from_be_bytes",
+        "from_le_bytes",
+        "get_many_mut",
+        "is_sorted_by",
+        "max_by_partial_cmp",
+        "next_back",
+        "next_chunk",
+        "overflowing_add",
+        "overflowing_mul",
+        "overflowing_sub",
+        "partition_in_place",
+        "rchunks_exact",
+        "rmatches",
+        "rsplit_mut",
+        "rsplit_terminator",
+        "select_nth_unstable",
+        "split_at_mut",
+        "split_first_mut",
+        "split_last_mut",
+        "split_mut",
+        "strong_count",
+        "swap_with_slice",
+        "to_be_bytes",
+        "to_le_bytes",
+        "trim_ascii",
+        "weak_count",
+    ];
+    KNOWN.contains(&name)
 }
 
 /// What to write for a call of a function that has another name here, and why.

@@ -1,7 +1,7 @@
 //! Expressions: places, literals, operators, and what puts values together.
 
 use super::flow::can_leave;
-use super::types::fit;
+use super::types::{fit, ROUNDED};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{int_value, Kind, Node};
@@ -497,14 +497,17 @@ impl<'a> Lowerer<'a> {
             }
             Kind::Int => {
                 let v = int_value(&n.val).unwrap_or(0);
-                one(Expr::Const(if self.ty(n)? == Ty::F64 {
-                    (v as f64).to_bits() as i64
-                } else {
-                    v
+                one(Expr::Const(match self.ty(n)? {
+                    Ty::F64 => (v as f64).to_bits() as i64,
+                    Ty::F32 => f64::from(v as f32).to_bits() as i64,
+                    _ => v,
                 }))
             }
             Kind::Float => {
-                let v: f64 = n.val.parse().unwrap_or(0.0);
+                let v = match self.ty(n)? {
+                    Ty::F32 => f64::from(n.val.parse::<f32>().unwrap_or(0.0)),
+                    _ => n.val.parse().unwrap_or(0.0),
+                };
                 one(Expr::Const(v.to_bits() as i64))
             }
             Kind::Char if self.ty(n)? == Ty::String => one(Expr::Text(n.val.clone())),
@@ -680,7 +683,7 @@ impl<'a> Lowerer<'a> {
         }
         let value = self.word(&n.kids[0])?;
         Ok(match (n.val.as_str(), ty) {
-            ("-", Ty::F64) => match value {
+            ("-", Ty::F64 | Ty::F32) => match value {
                 Expr::Const(v) => Expr::Const((-f64::from_bits(v as u64)).to_bits() as i64),
                 v => Expr::Un(Un::FNeg, Box::new(v)),
             },
@@ -754,7 +757,7 @@ impl<'a> Lowerer<'a> {
 
     /// `a op b` for two words that stand for values of type `ty`.
     pub(super) fn operation(&mut self, op: &str, ty: Ty, a: Expr, b: Expr, line: u32) -> R<Expr> {
-        let float = ty == Ty::F64;
+        let float = ty.has_point();
         let bin = match op {
             "==" | "!=" => {
                 let same = self.equal(ty, a, b)?;
@@ -779,7 +782,7 @@ impl<'a> Lowerer<'a> {
                     _ => (Bin::Ge, Bin::FGe),
                 };
                 return Ok(match ty {
-                    Ty::F64 => Expr::bin(point, a, b),
+                    Ty::F64 | Ty::F32 => Expr::bin(point, a, b),
                     Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
                     _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
                 });
@@ -809,7 +812,22 @@ impl<'a> Lowerer<'a> {
             ">>" => Bin::Shr,
             _ => return internal(format!("no operator `{op}`")),
         };
-        Ok(Expr::bin(bin, a, b))
+        let found = Expr::bin(bin, a, b);
+        Ok(match ty {
+            Ty::F32 => self.rounded(found),
+            _ => found,
+        })
+    }
+
+    /// The `f32` that is closest to an `f64`.
+    pub(super) fn rounded(&mut self, number: Expr) -> Expr {
+        match number {
+            Expr::Const(v) => {
+                let short = f64::from_bits(v as u64) as f32;
+                Expr::Const(f64::from(short).to_bits() as i64)
+            }
+            number => self.runtime(ROUNDED, vec![number]),
+        }
     }
 
     /// `left + right` for strings. A string made on the spot takes the other in.

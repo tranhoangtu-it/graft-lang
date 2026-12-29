@@ -1,0 +1,13 @@
+0: Idle --Connect--> Connecting { attempt: 1 }
+1: Connecting { attempt: 1 } --Timeout--> Connecting { attempt: 2 }
+2: Connecting { attempt: 2 } --Timeout--> Connecting { attempt: 3 }
+3: Connect ignored in Connecting { attempt: 3 }
+4: Connecting { attempt: 3 } --Timeout--> Failed (terminal)
+5: Failed --Disconnect--> Idle
+6: Idle --Connect--> Connecting { attempt: 1 }
+7: Connecting { attempt: 1 } --Success--> Connected
+true
+true
+Connecting {
+    attempt: 2,
+}

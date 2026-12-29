@@ -1,0 +1,13 @@
+[5, 10, 20, 30] len 4
+Some(31) 132
+31 20 10 5 
+None
+LinkedList {
+    head: Some(
+        Node {
+            value: 1,
+            next: None,
+        },
+    ),
+    len: 1,
+}

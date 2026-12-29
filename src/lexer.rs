@@ -439,6 +439,9 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     }
     if float {
         return match text.parse::<f64>() {
+            Ok(v) if v.is_finite() && suffix == Some("f32") => {
+                Ok((T::Typed(Box::new((format!("{v:?}"), "f32"))), end))
+            }
             Ok(v) if v.is_finite() => Ok((T::Float(format!("{v:?}")), end)),
             _ => Err(fail(
                 "E0003",

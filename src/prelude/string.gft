@@ -673,6 +673,13 @@ fn try_f64(s: &string) -> result<f64, ParseFloatError> {
     }
 }
 
+fn try_f32(s: &string) -> result<f32, ParseFloatError> {
+    match try_f64(s) {
+        ok(x) => ok(to_f32(x)),
+        err(why) => err(why),
+    }
+}
+
 fn try_bool(s: &string) -> result<bool, ParseBoolError> {
     match s {
         "true" => ok(true),

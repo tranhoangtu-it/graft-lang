@@ -1,0 +1,19 @@
+Ok(())
+3628800 in 119 steps
+[0, 3628800, 0, 0, 0, 0, 0, 0]
+[Add] -> Err(StackUnderflow(1)) []
+[Push(1), Push(0), Div] -> Err(DivisionByZero { pc: 2 }) []
+[Jmp(77)] -> Err(BadJump(77)) []
+[Push(3), Dup, Mul, Print, Halt] -> Ok(()) ["9"]
+DivisionByZero {
+    pc: 3,
+}
+(
+    Push(
+        3,
+    ),
+    StackUnderflow(
+        1,
+    ),
+    Halt,
+)

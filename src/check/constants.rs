@@ -100,13 +100,16 @@ impl Evaluator<'_> {
         match n.kind {
             Kind::Int => {
                 let v = int_value(&n.val).unwrap_or(0);
-                Ok(if want == Some(Ty::F64) {
-                    Value::Float(v as f64)
-                } else {
-                    Value::Int(v)
+                Ok(match want {
+                    Some(Ty::F64) => Value::Float(v as f64),
+                    Some(Ty::F32) => Value::Float(f64::from(v as f32)),
+                    _ => Value::Int(v),
                 })
             }
-            Kind::Float => Ok(Value::Float(n.val.parse().unwrap_or(0.0))),
+            Kind::Float => Ok(Value::Float(match want {
+                Some(Ty::F32) => f64::from(n.val.parse::<f32>().unwrap_or(0.0)),
+                _ => n.val.parse().unwrap_or(0.0),
+            })),
             Kind::Char => Ok(Value::Int(super::matches::literal(n).unwrap_or(0))),
             Kind::Bool => Ok(Value::Bool(n.val == "true")),
             Kind::Str => Ok(Value::Text(n.val.clone())),
@@ -138,8 +141,10 @@ impl Evaluator<'_> {
                 self.variant(n, want)
             }
             Kind::Call if super::number_type(&n.val).is_some() && n.kids.len() == 1 => {
-                let value = self.value(&n.kids[0], None)?;
-                match (value, super::number_type(&n.val)) {
+                let to = super::number_type(&n.val);
+                let value = self.value(&n.kids[0], to.filter(|t| *t == Ty::F32))?;
+                match (value, to) {
+                    (Value::Float(v), Some(Ty::F32)) => Ok(Value::Float(f64::from(v as f32))),
                     (Value::Int(v), Some(Ty::I64)) => Ok(Value::Int(v)),
                     (Value::Int(v), Some(Ty::Int(kind))) => Ok(Value::Int(kind.fit(v))),
                     (Value::Int(v), Some(Ty::F64)) if n.kids[0].ty.get() != Some(U64) => {
@@ -275,7 +280,11 @@ impl Evaluator<'_> {
 
     fn binary<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
         let op = n.val.as_str();
-        let hint = want.filter(|t| *t == Ty::F64);
+        let is_short = |n: &Node| n.ty.get() == Some(Ty::F32);
+        let hint = match n.kids.iter().any(is_short) {
+            true => Some(Ty::F32),
+            false => want.filter(|t| t.has_point()),
+        };
         let mut left = self.value(&n.kids[0], hint)?;
         let mut right = self.value(&n.kids[1], hint)?;
         // A whole number next to one with a point is meant as one, too.
@@ -303,10 +312,10 @@ impl Evaluator<'_> {
                 })
             }
             (Value::Float(a), Value::Float(b)) => match op {
-                "+" => Some(Value::Float(a + b)),
-                "-" => Some(Value::Float(a - b)),
-                "*" => Some(Value::Float(a * b)),
-                "/" => Some(Value::Float(a / b)),
+                "+" => Some(Value::Float(rounded(hint, a + b))),
+                "-" => Some(Value::Float(rounded(hint, a - b))),
+                "*" => Some(Value::Float(rounded(hint, a * b))),
+                "/" => Some(Value::Float(rounded(hint, a / b))),
                 _ => compared(op, a.partial_cmp(b)).map(Value::Bool),
             },
             (Value::Bool(a), Value::Bool(b)) => match op {
@@ -321,6 +330,14 @@ impl Evaluator<'_> {
             _ => None,
         };
         found.ok_or_else(|| (n, format!("`{op}` cannot be worked out here")))
+    }
+}
+
+/// `v` as a number of the type `ty`.
+fn rounded(ty: Option<Ty>, v: f64) -> f64 {
+    match ty {
+        Some(Ty::F32) => f64::from(v as f32),
+        _ => v,
     }
 }
 

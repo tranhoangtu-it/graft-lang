@@ -440,6 +440,13 @@ fn __json_float(out: i64, x: f64) -> i64 {
     __show_float(out, x)
 }
 
+fn __json_short_float(out: i64, x: f32) -> i64 {
+    if x - x != 0.0 {
+        return __add(out, __word("null"));
+    }
+    __show_short_float(out, x, false)
+}
+
 fn __json_write(out: i64, v: &Value) -> i64 {
     match v {
         Value::Null => __add(out, __word("null")),
@@ -724,6 +731,10 @@ fn __read_float(v: &Value, why: &mut string) -> option<f64> {
             none
         }
     }
+}
+
+fn __read_short_float(v: &Value, why: &mut string) -> option<f32> {
+    __read_float(v, &mut why).map(|x| to_f32(x))
 }
 
 fn __read_string(v: &Value, why: &mut string) -> option<string> {

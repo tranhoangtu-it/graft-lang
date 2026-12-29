@@ -45,7 +45,7 @@ impl<'s> Checker<'s> {
         Some(match ty {
             _ if by == "try_from" && ty.is_whole() => Ty::named("TryFromIntError"),
             Ty::I64 | Ty::Int(_) => Ty::named("ParseIntError"),
-            Ty::F64 => Ty::named("ParseFloatError"),
+            Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
             Ty::Bool => Ty::named("ParseBoolError"),
             Ty::Char => Ty::named("ParseCharError"),
             Ty::String => Ty::String,
@@ -165,7 +165,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
-        let hint = want.filter(|_| super::exprs::is_int_literal(&n.kids[0]));
+        let hint = want.filter(|t| super::exprs::is_literal_for(&n.kids[0], *t));
         let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, hint, cx))?;
         let got = cx.resolve(looked.ty);
         let Some(to) = want.filter(|t| !matches!(t, Ty::Infer(_))) else {
@@ -175,7 +175,8 @@ impl<'s> Checker<'s> {
             return found;
         }
         let number = match (to, got) {
-            (Ty::F64, _) if got.is_whole() => Some("to_f64"),
+            (Ty::F64, _) if got.is_whole() || got == Ty::F32 => Some("to_f64"),
+            (Ty::F32, _) if got.is_whole() => Some("to_f32"),
             (_, Ty::Bool) if to.is_whole() => Some("to_i64"),
             _ => None,
         };

@@ -52,7 +52,7 @@ struct Scan<'a> {
 }
 
 fn scalar(ty: &str) -> bool {
-    matches!(ty, "i64" | "bool" | "f64")
+    matches!(ty, "i64" | "bool" | "f64" | "f32")
 }
 
 /// The functions that can be inlined, by name.
@@ -139,7 +139,7 @@ impl Scan<'_> {
 fn can_trap(n: &Node) -> bool {
     let divides = matches!(n.val.as_str(), "/" | "%")
         && n.kind == Kind::Binary
-        && n.ty.get() != Some(Ty::F64);
+        && !n.ty.get().is_some_and(Ty::has_point);
     divides && !matches!(lit(&n.kids[1]), Some(Lit::Int(d)) if d != 0)
 }
 

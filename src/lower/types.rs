@@ -39,6 +39,9 @@ pub(super) fn fit(to: Ty, word: Expr) -> Expr {
     }
 }
 
+/// The function of the library that rounds an `f64` to one an `f32` can hold.
+pub(super) const ROUNDED: &str = "__rounded_short";
+
 impl Lowerer<'_> {
     pub(super) fn glue_call(&mut self, glue: Glue, ty: Ty, args: Vec<Expr>) -> Expr {
         let symbol = self.need(Instance::Glue(glue, ty));
@@ -68,7 +71,7 @@ impl Lowerer<'_> {
         }
         Ok(match ty {
             Ty::Unit => Expr::Const(1),
-            Ty::F64 => Expr::bin(Bin::FEq, a, b),
+            Ty::F64 | Ty::F32 => Expr::bin(Bin::FEq, a, b),
             Ty::String => self.runtime("__same_text", vec![a, b]),
             Ty::Named("map", types) => self.library("__same_map", types, vec![a, b]),
             Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {
@@ -110,7 +113,7 @@ impl Lowerer<'_> {
         }
         Ok(match ty {
             Ty::Unit => Expr::Const(0),
-            Ty::F64 => self.sign(Bin::FLt, Bin::FGt, a, b),
+            Ty::F64 | Ty::F32 => self.sign(Bin::FLt, Bin::FGt, a, b),
             Ty::String => self.runtime("__order_text", vec![a, b]),
             BIG => self.runtime("__order_big", vec![a, b]),
             Ty::Named("Reverse", _) => self.glue_call(Glue::Order, ty, vec![b, a]),
@@ -154,7 +157,7 @@ impl Lowerer<'_> {
         }
         Ok(match ty {
             Ty::Unit => Expr::Const(0),
-            Ty::F64 => self.runtime("__hash_float", vec![a]),
+            Ty::F64 | Ty::F32 => self.runtime("__hash_float", vec![a]),
             Ty::String => self.runtime("__hash_text", vec![a]),
             Ty::Named("map", types) => self.library("__hash_map", types, vec![a]),
             Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {

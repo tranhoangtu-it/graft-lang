@@ -235,6 +235,11 @@ fn __show_bool(out: i64, b: bool) -> i64 {
     __add(out, if b { __word("true") } else { __word("false") })
 }
 
+// A character that cannot be seen, by its number: `\u{1b}`.
+fn __show_code(out: i64, c: i64) -> i64 {
+    __add_byte(__show_bits(__add(out, __word("\\u\{")), c, 4, 'a'), '}')
+}
+
 // A text the way it is written in a program.
 fn __show_quoted(out: i64, t: i64) -> i64 {
     let mut s = __add_byte(out, '"');
@@ -249,12 +254,13 @@ fn __show_quoted(out: i64, t: i64) -> i64 {
             '\r' => 'r',
             '\t' => 't',
             0 => '0',
-            _ => 0,
+            127 => 1,
+            _ => if c < 32 { 1 } else { 0 },
         };
         at += 1;
         if escape != 0 {
             s = __add_bytes(s, start, at - 1 - start);
-            s = __add_byte(__add_byte(s, '\\'), escape);
+            s = if escape == 1 { __show_code(s, c) } else { __add_byte(__add_byte(s, '\\'), escape) };
             start = at;
         }
     }

@@ -194,6 +194,7 @@ fn modules_of(ty: Ty) -> Vec<&'static str> {
         Ty::I64 => vec!["i64"],
         Ty::Int(kind) => vec![kind.name(), "i64"],
         Ty::F64 => vec!["f64"],
+        Ty::F32 => vec!["f32"],
         Ty::Char => vec!["char", "i64"],
         Ty::Bool => vec!["bool"],
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => match ty.target().items() {

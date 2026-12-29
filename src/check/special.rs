@@ -4,10 +4,11 @@
 use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
-use crate::template::{self, Piece};
+use crate::template::{self, Base, Piece};
 use crate::types::{is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, JSON_VALUE, SEALED_TYPES};
 
 use super::context::Cx;
+use super::formats::has_no_signs;
 use super::places::Looked;
 use super::Checker;
 
@@ -23,6 +24,7 @@ const WORD: Ty = Ty::I64;
 pub(crate) fn number_type(name: &str) -> Option<Ty> {
     match name.strip_prefix("to_")? {
         "f64" => Some(Ty::F64),
+        "f32" => Some(Ty::F32),
         "i64" => Some(Ty::I64),
         kind => Whole::of_name(kind).map(Ty::Int),
     }
@@ -253,13 +255,14 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0003", n, msg, None);
             return None;
         }
-        let looked = self.lend(n, 0, None, cx)?;
-        let ty = cx.resolve(looked.ty);
         let to = number_type(name)?;
+        let hint = Some(to).filter(|t| *t == Ty::F32);
+        let looked = self.lend(n, 0, hint, cx)?;
+        let ty = cx.resolve(looked.ty);
         if matches!(ty, Ty::String | BIG) {
             return Some(to);
         }
-        if ty.is_scalar() && !(to == Ty::F64 && matches!(ty, Ty::Bool | Ty::Char)) {
+        if ty.is_scalar() && !(to.has_point() && matches!(ty, Ty::Bool | Ty::Char)) {
             return Some(to);
         }
         let msg = format!("`{name}` takes a number or a string, found `{}`", ty.name());
@@ -333,19 +336,36 @@ impl<'s> Checker<'s> {
                 }
                 continue;
             };
+            // With `{:?}` they are for the numbers inside of a value.
+            let is_inside = spec.quoted && ty.is_some_and(|t| self.numbers_inside(t));
             let wrong = match ty {
                 Some(Ty::Infer(_)) | None => None,
-                Some(ty) if (spec.digits.is_some() || spec.given_digits) && ty != Ty::F64 => {
+                Some(ty)
+                    if (spec.digits.is_some() || spec.given_digits)
+                        && !ty.has_point()
+                        && ty.target() != Ty::String
+                        && !is_inside =>
+                {
                     Some(("{:.2}", "f64", ty))
                 }
-                Some(ty) if spec.base.is_some() && !ty.is_whole() => Some(("{:x}", "i64", ty)),
-                Some(ty) if spec.plus && !ty.is_whole() && ty != Ty::F64 => {
+                // How many digits a negative number has there depends on its type.
+                Some(ty) if spec.base == Some(Base::Exponent) => {
+                    let fits = ty.has_point() || ty.is_whole();
+                    (!fits).then_some(("{:e}", "f64", ty))
+                }
+                Some(ty)
+                    if spec.base.is_some()
+                        && !ty.is_whole()
+                        && !(spec.quoted && has_no_signs(ty)) =>
+                {
+                    Some(("{:x}", "i64", ty))
+                }
+                Some(ty) if spec.plus && !ty.is_whole() && !ty.has_point() => {
                     Some(("{:+}", "i64", ty))
                 }
                 _ => None,
             };
-            // Rust hands a width on to the numbers inside of a value, or leaves it out.
-            let is_number = |t: Ty| t.is_whole() || matches!(t, Ty::F64 | Ty::Bool | BIG);
+            let is_number = |t: Ty| t.is_whole() || t.has_point() || matches!(t, Ty::Bool | BIG);
             let has_width = spec.width > 0 || spec.given_width;
             let has_own = |t: Ty| match t {
                 Ty::Named(name, _) => {
@@ -355,7 +375,10 @@ impl<'s> Checker<'s> {
                 _ => false,
             };
             let unclear = ty.map(|t| t.target()).filter(|t| {
-                has_width && !t.is_open() && !is_number(*t) && (spec.quoted || has_own(*t))
+                has_width
+                    && !t.is_open()
+                    && !is_number(*t)
+                    && (spec.quoted && !self.numbers_inside(*t) || !spec.quoted && has_own(*t))
             });
             if let Some(ty) = unclear {
                 let at = from + 1 + i;

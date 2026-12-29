@@ -2,7 +2,7 @@
 
 use super::exprs::Spot;
 use super::flow::can_leave;
-use super::types::fit;
+use super::types::{fit, ROUNDED};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::asm::Rt;
@@ -396,7 +396,7 @@ impl<'a> Lowerer<'a> {
                     let read = match (name, from) {
                         ("to_f64", BIG) => "__big_to_f64",
                         (_, BIG) => "__big_to_i64",
-                        ("to_f64", _) => "__float_in",
+                        ("to_f64" | "to_f32", _) => "__float_in",
                         _ => "__number_in",
                     };
                     let mut words = vec![value];
@@ -404,9 +404,26 @@ impl<'a> Lowerer<'a> {
                         words.extend(self.blame(n));
                     }
                     let number = self.runtime(read, words);
-                    return Ok(vec![fit(to, number)]);
+                    let number = match (to, from) {
+                        // Whole numbers come from there.
+                        (Ty::F32, BIG) => Expr::Un(Un::ToFloat, Box::new(number)),
+                        _ => number,
+                    };
+                    return Ok(vec![match to {
+                        Ty::F32 => self.runtime(ROUNDED, vec![number]),
+                        _ => fit(to, number),
+                    }]);
                 }
+                let from = if from == Ty::F32 { Ty::F64 } else { from };
                 return Ok(vec![match (to, from) {
+                    (Ty::F32, Ty::F64) => self.rounded(value),
+                    (Ty::F32, _) => {
+                        let number = match from {
+                            U64 => self.runtime("__large_to_f64", vec![value]),
+                            _ => Expr::Un(Un::ToFloat, Box::new(value)),
+                        };
+                        self.rounded(number)
+                    }
                     (Ty::F64, U64) => self.runtime("__large_to_f64", vec![value]),
                     (Ty::F64, _) if from.is_whole() => Expr::Un(Un::ToFloat, Box::new(value)),
                     (Ty::I64, Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
@@ -571,6 +588,7 @@ impl<'a> Lowerer<'a> {
                 let ty = self.ty(n)?;
                 let read = match ty {
                     Ty::Named(_, [Ty::F64, _]) => "std::string::try_f64",
+                    Ty::Named(_, [Ty::F32, _]) => "std::string::try_f32",
                     Ty::Named(_, [Ty::Bool, _]) => "std::string::try_bool",
                     Ty::Named(_, [Ty::Char, _]) => "std::string::try_char",
                     Ty::Named(_, [Ty::String, _]) => "std::string::try_string",
@@ -612,7 +630,7 @@ impl<'a> Lowerer<'a> {
             "__number" => {
                 let number = self.word(a)?;
                 Ok(vec![match self.ty(n)? {
-                    Ty::F64 => Expr::Un(Un::ToFloat, Box::new(number)),
+                    Ty::F64 | Ty::F32 => Expr::Un(Un::ToFloat, Box::new(number)),
                     BIG => self.runtime("__big_of", vec![number]),
                     _ => number,
                 }])

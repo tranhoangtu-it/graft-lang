@@ -1,0 +1,270 @@
+// `f32`, a number with 24 bits before its exponent. It is kept as the `f64` with the same
+// value, so every function here works on that and rounds what it gives.
+const MAX: f32 = 3.4028234663852886e38;
+const MIN: f32 = -3.4028234663852886e38;
+const MIN_POSITIVE: f32 = 1.1754943508222875e-38;
+const EPSILON: f32 = 1.1920928955078125e-7;
+const INFINITY: f32 = 1e38 * 10.0;
+const NEG_INFINITY: f32 = -1e38 * 10.0;
+const NAN: f32 = 0.0 * (1e38 * 10.0);
+const PI: f32 = 3.1415927410125732;
+const E: f32 = 2.7182817459106445;
+
+// The number of this kind that is closest to `x`, and an even one from the middle.
+fn __rounded_short(x: f64) -> f64 {
+    let bits = __word(x);
+    let field = bits >> 52 & 2047;
+    if field < 897 || field > 1149 {
+        return __rounded_rare(x);
+    }
+    let rest = bits & 0x1FFFFFFF;
+    let cut = bits - rest;
+    if rest > 0x10000000 || rest == 0x10000000 && cut & 0x20000000 != 0 {
+        return __own(cut + 0x20000000);
+    }
+    __own(cut)
+}
+
+// The same for what is very large or very small.
+fn __rounded_rare(x: f64) -> f64 {
+    if x == 0.0 || x - x != 0.0 {
+        return x;
+    }
+    let size = f64::abs(x);
+    if size >= 3.4028235677973366e38 {
+        return x * 1e300;
+    }
+    if size > 1e30 {
+        return __rounded_short(x * 5.42101086242752217e-20) * 18446744073709551616.0;
+    }
+    // Below the smallest exponent all steps have the same size, 2^-149.
+    let steps = f64::abs(x) * 1.2676506002282294e30 * 562949953421312.0;
+    f64::__with_sign((steps + 4503599627370496.0 - 4503599627370496.0) * 1.401298464324817e-45, x)
+}
+
+// 10 to the power of `n`.
+fn __ten_to(n: i64) -> f64 {
+    if n <= 22 { __POWERS[n] } else { 1e22 * __ten_to(n - 22) }
+}
+
+// Writes `x` with the fewest digits that say which number of this kind it is.
+fn __show_short_float(out: i64, x: f32, alone: bool) -> i64 {
+    if x != x {
+        return __add(out, __word("NaN"));
+    }
+    let mut s = out;
+    let mut y = to_f64(x);
+    if __word(x) < 0 {
+        s = __add_byte(s, '-');
+        y = -y;
+    }
+    if y == 0.0 {
+        return __add(s, __word(if alone { "0" } else { "0.0" }));
+    }
+    if y > 3.4028235e38 {
+        return __add(s, __word("inf"));
+    }
+    // How many digits stand before the point.
+    let mut point = to_i64(f64::floor(f64::log10(y))) + 1;
+    if point >= 0 && y >= __ten_to(point) || point < 0 && y * __ten_to(-point) >= 1.0 {
+        point += 1;
+    }
+    for count in 1..10 {
+        let places = count - point;
+        let scaled = if places >= 0 { y * __ten_to(places) } else { y / __ten_to(-places) };
+        // The one below a power of two is closer than the one above, so that a number
+        // further away can be meant where the closest one is not.
+        for more in 0..2 {
+            let mut m = to_i64(scaled + 0.5) + more;
+            let back = if places >= 0 { to_f64(m) / __ten_to(places) } else { to_f64(m) * __ten_to(-places) };
+            if __rounded_short(back) == y || count == 9 {
+                let end = __heap() + 312;
+                // Rounded up to the next power of ten it has a digit more.
+                let before = point + (end - __digits(m, end)) - count;
+                while m % 10 == 0 {
+                    m = m / 10;
+                }
+                let at = __digits(m, end);
+                return __show_decimal(s, at, end - at, before, alone);
+            }
+        }
+    }
+    s
+}
+
+
+fn to_bits(x: f32) -> u32 {
+    let bits = __word(x);
+    let sign = bits >> 32 & 0x80000000;
+    let field = bits >> 52 & 2047;
+    if field == 2047 {
+        return to_u32(sign | 0x7F800000 | bits >> 29 & 0x7FFFFF);
+    }
+    if field < 897 {
+        return to_u32(sign | to_i64(f64::abs(to_f64(x)) * 1.2676506002282294e30 * 562949953421312.0));
+    }
+    to_u32(sign | field - 896 << 23 | bits >> 29 & 0x7FFFFF)
+}
+
+fn from_bits(bits: u32) -> f32 {
+    let field = to_i64(bits) >> 23 & 255;
+    let part = to_i64(bits) & 0x7FFFFF;
+    let sign = to_i64(bits) >> 31 << 63;
+    if field == 255 {
+        return __own(sign | 2047 << 52 | part << 29);
+    }
+    if field == 0 {
+        return __own(sign | __word(to_f64(part) * 1.401298464324817e-45));
+    }
+    __own(sign | field + 896 << 52 | part << 29)
+}
+
+fn is_nan(x: f32) -> bool {
+    x != x
+}
+
+fn is_finite(x: f32) -> bool {
+    x - x == 0.0
+}
+
+fn is_infinite(x: f32) -> bool {
+    !is_finite(x) && !is_nan(x)
+}
+
+fn abs(x: f32) -> f32 {
+    __own(__word(x) & 0x7FFFFFFFFFFFFFFF)
+}
+
+fn signum(x: f32) -> f32 {
+    if is_nan(x) { x } else if __word(x) < 0 { -1.0 } else { 1.0 }
+}
+
+fn sqrt(x: f32) -> f32 {
+    to_f32(f64::sqrt(to_f64(x)))
+}
+
+fn cbrt(x: f32) -> f32 {
+    to_f32(f64::cbrt(to_f64(x)))
+}
+
+fn trunc(x: f32) -> f32 {
+    to_f32(f64::trunc(to_f64(x)))
+}
+
+fn floor(x: f32) -> f32 {
+    to_f32(f64::floor(to_f64(x)))
+}
+
+fn ceil(x: f32) -> f32 {
+    to_f32(f64::ceil(to_f64(x)))
+}
+
+fn round(x: f32) -> f32 {
+    to_f32(f64::round(to_f64(x)))
+}
+
+fn fract(x: f32) -> f32 {
+    x - trunc(x)
+}
+
+fn powi(x: f32, n: i64) -> f32 {
+    let mut out: f32 = 1.0;
+    let mut square = x;
+    let mut left = if n < 0 { -n } else { n };
+    while left > 0 {
+        if left & 1 != 0 {
+            out = out * square;
+        }
+        square = square * square;
+        left = left >> 1;
+    }
+    if n < 0 { 1.0 / out } else { out }
+}
+
+fn pow(x: f32, y: f32) -> f32 {
+    to_f32(f64::pow(to_f64(x), to_f64(y)))
+}
+
+fn hypot(x: f32, y: f32) -> f32 {
+    to_f32(f64::hypot(to_f64(x), to_f64(y)))
+}
+
+fn mul_add(x: f32, y: f32, z: f32) -> f32 {
+    to_f32(to_f64(x) * to_f64(y) + to_f64(z))
+}
+
+fn exp(x: f32) -> f32 {
+    to_f32(f64::exp(to_f64(x)))
+}
+
+fn ln(x: f32) -> f32 {
+    to_f32(f64::ln(to_f64(x)))
+}
+
+fn log2(x: f32) -> f32 {
+    to_f32(f64::log2(to_f64(x)))
+}
+
+fn log10(x: f32) -> f32 {
+    to_f32(f64::log10(to_f64(x)))
+}
+
+fn log(x: f32, base: f32) -> f32 {
+    ln(x) / ln(base)
+}
+
+fn sin(x: f32) -> f32 {
+    to_f32(f64::sin(to_f64(x)))
+}
+
+fn cos(x: f32) -> f32 {
+    to_f32(f64::cos(to_f64(x)))
+}
+
+fn tan(x: f32) -> f32 {
+    to_f32(f64::tan(to_f64(x)))
+}
+
+fn asin(x: f32) -> f32 {
+    to_f32(f64::asin(to_f64(x)))
+}
+
+fn acos(x: f32) -> f32 {
+    to_f32(f64::acos(to_f64(x)))
+}
+
+fn atan(x: f32) -> f32 {
+    to_f32(f64::atan(to_f64(x)))
+}
+
+fn atan2(y: f32, x: f32) -> f32 {
+    to_f32(f64::atan2(to_f64(y), to_f64(x)))
+}
+
+fn sinh(x: f32) -> f32 {
+    to_f32(f64::sinh(to_f64(x)))
+}
+
+fn cosh(x: f32) -> f32 {
+    to_f32(f64::cosh(to_f64(x)))
+}
+
+fn tanh(x: f32) -> f32 {
+    to_f32(f64::tanh(to_f64(x)))
+}
+
+fn to_radians(x: f32) -> f32 {
+    x * 0.017453292519943295
+}
+
+fn to_degrees(x: f32) -> f32 {
+    x * 57.29577951308232
+}
+
+fn rem_euclid(x: f32, y: f32) -> f32 {
+    to_f32(f64::rem_euclid(to_f64(x), to_f64(y)))
+}
+
+fn total_cmp(a: f32, b: f32) -> Ordering {
+    cmp(a, b)
+}

@@ -205,7 +205,7 @@ impl<'s> Checker<'s> {
             || matches!(ty, Ty::Char | Ty::Bool | Ty::String | BIG);
         if !supported {
             let hint = match ty {
-                Ty::F64 => "; compare numbers with a point by `if`",
+                Ty::F64 | Ty::F32 => "; compare numbers with a point by `if`",
                 Ty::Infer(_) => "; its type is not known here",
                 Ty::Named(..) => "; the fields of a struct are read by name",
                 _ => "",

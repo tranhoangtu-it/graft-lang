@@ -61,6 +61,11 @@ pub const BUILTIN_HELP: &[(&str, &str, &str)] = &[
         "The value as text.",
     ),
     ("to_f64", "to_f64(value) -> f64", "The number as an `f64`."),
+    (
+        "to_f32",
+        "to_f32(value) -> f32",
+        "The `f32` closest to the number.",
+    ),
     ("to_i64", "to_i64(value) -> i64", "The number as an `i64`."),
     ("to_u64", "to_u64(value) -> u64", "The number as a `u64`."),
     ("to_u32", "to_u32(value) -> u32", "The number as a `u32`."),

@@ -62,6 +62,7 @@ pub const BUILTINS: &[&str] = &[
     "clone",
     "to_string",
     "to_f64",
+    "to_f32",
     "to_i64",
     "to_u64",
     "to_u32",
@@ -791,7 +792,8 @@ impl Signatures {
             return true;
         }
         match ty {
-            Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
+            t if t.is_scalar() => true,
+            Ty::String | Ty::Vec(_) => true,
             Ty::Named("option", _) => true,
             Ty::Named("range", _) => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {

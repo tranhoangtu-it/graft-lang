@@ -1,0 +1,35 @@
+Transfer ok
+Error: Insufficient funds: needed 1000.00, available 69.50
+InsufficientFunds { needed: 1000.0, available: 69.5 }
+Error: Account 99 not found
+Alice           69.50
+Account {
+    id: 1,
+    owner: "Alice",
+    balance: 69.5,
+    history: [
+        Transaction {
+            kind: Deposit,
+            amount: 100.0,
+        },
+        Transaction {
+            kind: Transfer {
+                to: 2,
+            },
+            amount: 30.5,
+        },
+    ],
+}
+Bob             30.50
+Account {
+    id: 2,
+    owner: "Bob",
+    balance: 30.5,
+    history: [
+        Transaction {
+            kind: Deposit,
+            amount: 30.5,
+        },
+    ],
+}
+0

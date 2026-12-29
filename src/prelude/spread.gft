@@ -1,0 +1,246 @@
+// What `{:#?}`, `{:.2?}` and `{:4?}` make of the text of a value, as `{:?}` writes it. Texts and
+// characters stand in quotes there, so that brackets, commas and numbers outside of quotes are
+// those of the value.
+
+// Where the text or the character in quotes ends that starts at `from`.
+fn __after_quotes(text: &string, from: i64) -> i64 {
+    let mut i = from + 1;
+    while i < len(text) && text[i] != text[from] {
+        i += if text[i] == '\\' { 2 } else { 1 };
+    }
+    i + 1
+}
+
+// The text after `start`, which is taken off `s`.
+fn __text_after(s: i64, start: i64) -> string {
+    let rest = __own(__add_bytes(__word(""), s + 8 + start, __peek(s) - start));
+    __poke(s, start);
+    rest
+}
+
+fn __next_line(out: i64, level: i64) -> i64 {
+    __add(__add_byte(out, '\n'), __word(repeat("    ", level)))
+}
+
+// Writes what stands after `start` with a line for every part.
+fn __show_pretty(s: i64, start: i64) -> i64 {
+    let text = __text_after(s, start);
+    let mut out = s;
+    let mut level = 0;
+    let mut i = 0;
+    while i < len(text) {
+        let c = text[i];
+        let next = if i + 1 < len(text) { text[i + 1] } else { 0 };
+        if c == '"' || c == '\'' {
+            let end = __after_quotes(text, i);
+            out = __add_bytes(out, __word(text) + 8 + i, end - i);
+            i = end;
+        } else if c == '{' || c == '(' || c == '[' {
+            out = __add_byte(out, c);
+            i += 1;
+            if next == '}' || next == ')' || next == ']' {
+                out = __add_byte(out, next);
+                i += 1;
+            } else {
+                level += 1;
+                out = __next_line(out, level);
+                i += if next == ' ' { 1 } else { 0 };
+            }
+        } else if c == ',' && next == ' ' {
+            out = __next_line(__add_byte(out, c), level);
+            i += 2;
+        } else if c == '}' || c == ')' || c == ']' {
+            level -= 1;
+            out = __add_byte(__next_line(__add_byte(out, ','), level), c);
+            i += 1;
+        } else {
+            // The space of ` }` goes.
+            if c != ' ' || next != '}' {
+                out = __add_byte(out, c);
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn __is_number_part(c: i64) -> bool {
+    c >= '0' && c <= '9'
+}
+
+fn __is_word_part(c: i64) -> bool {
+    __is_number_part(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c > 127
+}
+
+// Where the number ends that starts at `from`. A dot belongs to it if a digit follows, and an
+// `e` if it is an exponent.
+fn __after_number(text: &string, from: i64) -> i64 {
+    let mut i = from + 1;
+    while i < len(text) {
+        let next = if i + 1 < len(text) { text[i + 1] } else { 0 };
+        if !(__is_number_part(text[i]) || (text[i] == '.' || text[i] == 'e') && (__is_number_part(next) || text[i] == 'e' && next == '-')) {
+            break;
+        }
+        i += if __is_number_part(next) { 1 } else if text[i] == 'e' { 2 } else { 1 };
+    }
+    i
+}
+
+// Writes every number after `start` anew: at least `width` wide, with so many digits after the
+// point if `digits` is not negative, and in digits of `base` bits if that is not 0. `side` is
+// -1 where nothing says it. For `short` the ones with a point are of the kind `f32`.
+fn __show_each(s: i64, start: i64, width: i64, digits: i64, side: i64, fill: i64, base: i64, ten: i64, short: bool) -> i64 {
+    let text = __text_after(s, start);
+    let mut out = s;
+    let mut i = 0;
+    while i < len(text) {
+        let c = text[i];
+        let next = if i + 1 < len(text) { text[i + 1] } else { 0 };
+        let at = __peek(out);
+        if c == '"' || c == '\'' {
+            let end = __after_quotes(text, i);
+            out = __add_bytes(out, __word(text) + 8 + i, end - i);
+            i = end;
+        } else if __is_number_part(c) || c == '-' && __is_number_part(next) {
+            let mut end = __after_number(text, i);
+            let number = text[i..end];
+            let unit = end;
+            // The unit of a duration.
+            while end < len(text) && __is_word_part(text[end]) {
+                end += 1;
+            }
+            let has_point = contains(number, '.') || contains(number, 'e');
+            if digits >= 0 && end > unit {
+                out = __add(out, __word(__with_digits(number, digits)));
+            } else if digits >= 0 && has_point {
+                let x = to_f64(number);
+                out = __show_fixed(out, if short { __rounded_short(x) } else { x }, digits);
+            } else if base > 0 && !has_point {
+                out = __show_bits(out, to_i64(number), base, ten);
+            } else {
+                out = __add(out, __word(number));
+            }
+            out = __add(out, __word(text[unit..end]));
+            out = __pad(out, at, width, if side < 0 { 1 } else { side }, fill);
+            i = end;
+        } else if __is_word_part(c) || c == '-' {
+            let from = i;
+            i += 1;
+            while i < len(text) && __is_word_part(text[i]) {
+                i += 1;
+            }
+            let word = text[from..i];
+            out = __add(out, __word(word));
+            if word == "true" || word == "false" {
+                // Zeros are for numbers.
+                let is_free = side < 0 || side == 2;
+                out = __pad(out, at, width, if is_free { 0 } else { side }, if is_free { ' ' } else { fill });
+            } else if word == "NaN" || word == "inf" || word == "-inf" {
+                let is_free = side < 0 || side == 2;
+                out = __pad(out, at, width, if is_free { 1 } else { side }, if is_free { ' ' } else { fill });
+            }
+        } else {
+            out = __add_byte(out, c);
+            i += 1;
+        }
+    }
+    out
+}
+
+// The first `count` characters of a text.
+fn __show_start(out: i64, t: i64, count: i64) -> i64 {
+    let length = __peek(t);
+    let mut end = 0;
+    let mut left = count;
+    while end < length && (left > 0 || __peek8(t + 8 + end) & 192 == 128) {
+        if __peek8(t + 8 + end) & 192 != 128 {
+            left -= 1;
+        }
+        end += 1;
+    }
+    __add_bytes(out, t + 8, end)
+}
+
+// `{:e}` of the number that is written in `t` with the fewest digits: `1234.5` is `1.2345e3`.
+fn __show_exponent(out: i64, t: i64) -> i64 {
+    let text: string = clone(__own(t));
+    if contains(text, 'N') || contains(text, 'i') {
+        return __add(out, __word(text));
+    }
+    let (number, power) = split_once(text, "e").unwrap_or((clone(text), "0"));
+    let mut digits = "";
+    let mut point = 0;
+    let mut has_point = false;
+    let mut is_negative = false;
+    for c in number.bytes() {
+        if c == '-' {
+            is_negative = true;
+        } else if c == '.' {
+            has_point = true;
+        } else {
+            // Zeros before the first digit only move the point.
+            let is_first = digits.is_empty() && c == '0';
+            if !is_first {
+                digits.push(c);
+            }
+            if !has_point && !is_first {
+                point += 1;
+            } else if has_point && is_first {
+                point -= 1;
+            }
+        }
+    }
+    while digits.ends_with("0") {
+        digits.pop();
+    }
+    let mut s = if is_negative { __add_byte(out, '-') } else { out };
+    if digits.is_empty() {
+        return __add(s, __word("0e0"));
+    }
+    s = __add_byte(s, digits[0]);
+    if len(digits) > 1 {
+        s = __add(__add_byte(s, '.'), __word(digits[1..]));
+    }
+    __show_int(__add_byte(s, 'e'), point - 1 + to_i64(power))
+}
+
+// A number in digits with `digits` of them after the point. What lies in the middle goes to
+// the even one.
+fn __with_digits(number: &string, digits: i64) -> string {
+    let point = index_of(number, ".").unwrap_or(len(number));
+    let mut all: vec<i64> = [];
+    for i in 0..len(number) {
+        if i != point {
+            push(&mut all, number[i] - '0');
+        }
+    }
+    let count = point + digits;
+    let is_more = len(all) > count && all[count] >= 5;
+    let is_half = is_more && all[count] == 5 && all[count + 1..].all(|d| d == 0);
+    truncate(&mut all, count);
+    while len(all) < count {
+        push(&mut all, 0);
+    }
+    let mut before = point;
+    if is_more && !(is_half && all[count - 1] % 2 == 0) {
+        let mut i = count - 1;
+        while i >= 0 && all[i] == 9 {
+            all[i] = 0;
+            i -= 1;
+        }
+        if i >= 0 {
+            all[i] += 1;
+        } else {
+            insert(&mut all, 0, 1);
+            before += 1;
+        }
+    }
+    let mut out = "";
+    for i, d in all {
+        if i == before {
+            push(&mut out, '.');
+        }
+        push(&mut out, '0' + d);
+    }
+    out
+}

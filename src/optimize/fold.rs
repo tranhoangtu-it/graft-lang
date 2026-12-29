@@ -19,7 +19,7 @@ pub(super) enum Lit {
 /// The value of a literal, a negated literal or an inverted one. A whole number
 /// that stands for an `f64` is not one of them.
 pub(super) fn lit(n: &Node) -> Option<Lit> {
-    if n.ty.get() == Some(Ty::F64) {
+    if n.ty.get().is_some_and(Ty::has_point) {
         return None;
     }
     match (n.kind, n.val.as_str()) {

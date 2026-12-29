@@ -15,6 +15,7 @@ mod context;
 mod conversions;
 mod exprs;
 mod foreign;
+mod formats;
 mod iterators;
 mod json;
 mod lambdas;
@@ -22,6 +23,7 @@ mod lending;
 mod matches;
 mod objects;
 mod places;
+mod short_floats;
 mod special;
 mod stmts;
 mod types;
@@ -731,8 +733,13 @@ impl<'s> Checker<'s> {
             Some(self.swap(cx, n, &other, how.to_string()))
         };
         let is_compared = what.contains("side of `");
+        if let Some(fix) = self.made_short(cx, n, want, got) {
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return;
+        }
         let fix = match (want, got) {
             (Ty::F64, has) if has.is_whole() => wrap("to_f64", n.clone()),
+            (Ty::F32, has) if has.is_whole() => wrap("to_f32", n.clone()),
             // `v["port"] = 8080;` in a JSON value.
             (Ty::Named(JSON_VALUE, _), Ty::I64) => wrap("Value::Int", n.clone()),
             (Ty::Named(JSON_VALUE, _), Ty::F64) => wrap("Value::Float", n.clone()),
@@ -853,7 +860,10 @@ impl<'s> Checker<'s> {
         let mut renamed = n.clone();
         renamed.val = rename(&near.name);
         let fix = self.swap(cx, n, &renamed, format!("did you mean `{}`?", near.name));
-        Some(if near.sure { fix } else { fix.guess() })
+        Some(match near.sure && !foreign::is_of_rust(name) {
+            true => fix,
+            false => fix.guess(),
+        })
     }
 
     /// What to say about an unknown name whose module does not exist.

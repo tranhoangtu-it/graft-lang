@@ -1,0 +1,20 @@
+x = 3 + 4 * 2 => 11
+x * (2 - 5) => -33
+-x ^ 2 => 121
+2 ^ 3 ^ 2 => 512
+y => error: undefined variable: y
+1 / 0 => error: division by zero
+2 $ 3 => error: unexpected character: '$'
+(1 + 2 => error: expected ')', got None
+pi * 2 => 6.28318
+1.5.2 => error: bad number: 1.5.2
+[Ident("a"), Plus, Number(1.0)]
+Bin {
+    op: '+',
+    left: Var(
+        "a",
+    ),
+    right: Num(
+        1.0,
+    ),
+}

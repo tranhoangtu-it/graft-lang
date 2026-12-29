@@ -88,6 +88,7 @@ impl Parser {
             T::Let => self.let_stmt(start)?,
             // A block for its own sake.
             T::LBrace => self.primary()?,
+            T::Ident(w) if w == "unsafe" && *self.peek2() == T::LBrace => self.primary()?,
             T::If => self.if_stmt()?,
             T::Match => self.match_expr()?,
             T::While => self.while_stmt()?,
@@ -193,6 +194,10 @@ impl Parser {
             T::Return => {
                 self.bump()?;
                 let mut kids = Vec::new();
+                if *self.peek() == T::LParen && *self.peek2() == T::RParen {
+                    self.bump()?;
+                    self.bump()?;
+                }
                 if !matches!(self.peek(), T::Semi | T::Comma | T::RBrace | T::RParen) {
                     kids.push(self.expr(0)?);
                 }
@@ -877,10 +882,20 @@ impl Parser {
             let b = self.block()?;
             self.eat(&T::Comma)?;
             b
+        } else if *self.peek() == T::LParen && *self.peek2() == T::RParen {
+            // `_ => ()` does nothing.
+            let (_, start, _) = self.bump()?;
+            self.bump()?;
+            if !matches!(self.peek(), T::RBrace | T::Eof) {
+                self.expect(T::Comma)?;
+            }
+            Node::new(Kind::Block, "", vec![]).at(self.span(start, self.last_end))
         } else {
             let s = match self.peek() {
                 T::If => self.if_stmt()?,
                 T::Match => self.match_expr()?,
+                T::For => self.for_stmt()?,
+                T::While => self.while_stmt()?,
                 _ => self.simple_stmt()?,
             };
             if !matches!(self.peek(), T::RBrace | T::Eof) {

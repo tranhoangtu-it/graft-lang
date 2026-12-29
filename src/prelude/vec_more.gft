@@ -1,0 +1,69 @@
+// More functions of lists that Rust has as well.
+
+// The elements of all lists in one.
+fn concat<T>(v: &[vec<T>]) -> vec<T> {
+    flatten(v)
+}
+
+fn concat_text<T>(v: &[T]) -> string {
+    join(v, "")
+}
+
+// The pieces of `n` elements counted from the end, the last one first.
+fn rchunks<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
+    __step("rchunks", n);
+    let mut out: vec<vec<T>> = [];
+    let mut to = len(v);
+    while to > 0 {
+        out.push(slice(v, max(0, to - n), to));
+        to -= n;
+    }
+    out
+}
+
+fn get_part<T>(v: &[T], from: i64, to: i64) -> option<vec<T>> {
+    if from >= 0 && from <= to && to <= len(v) { some(slice(v, from, to)) } else { none }
+}
+
+// Keeps the elements for which `wanted` says so, which can change them.
+fn retain_mut<T>(v: &mut vec<T>, wanted: fn(&mut T) -> bool) {
+    let mut kept: vec<T> = [];
+    for mut x in take(&mut v) {
+        if wanted(&mut x) {
+            kept.push(x);
+        }
+    }
+    *v = kept;
+}
+
+fn dedup_by<T>(v: &mut vec<T>, same: fn(&mut T, &mut T) -> bool) {
+    let mut kept: vec<T> = [];
+    for mut x in take(&mut v) {
+        let is_new = match last_mut(&mut kept) {
+            some(before) => !same(&mut x, &mut before),
+            none => true,
+        };
+        if is_new {
+            kept.push(x);
+        }
+    }
+    *v = kept;
+}
+
+fn chunk_by<T>(v: &[T], same: fn(&T, &T) -> bool) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let mut from = 0;
+    for i in 1..=len(v) {
+        if i == len(v) || !same(v[i - 1], v[i]) {
+            out.push(slice(v, from, i));
+            from = i;
+        }
+    }
+    out
+}
+
+fn insert_many<T>(v: &mut vec<T>, i: i64, more: &[T], __line: i64, __site: i64) {
+    let rest = split_off(v, i);
+    append(v, more);
+    append(v, rest);
+}

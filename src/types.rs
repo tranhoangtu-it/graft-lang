@@ -12,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 pub const BUILTIN_TYPES: &[&str] = &[
     "i64",
     "f64",
+    "f32",
     "bool",
     "char",
     "unit",
@@ -266,6 +267,9 @@ pub enum Ty {
     I64,
     Int(Whole),
     F64,
+    /// Kept in 64 bits like an `f64`, and always a number that an `f32` can hold: what is worked
+    /// out is rounded to one after every step.
+    F32,
     Bool,
     /// One character, by its number. It can go wherever an `i64` can.
     Char,
@@ -315,6 +319,7 @@ impl Ty {
         match self {
             Ty::I64 => &Ty::I64,
             Ty::F64 => &Ty::F64,
+            Ty::F32 => &Ty::F32,
             Ty::Bool => &Ty::Bool,
             Ty::Char => &Ty::Char,
             Ty::Unit => &Ty::Unit,
@@ -360,6 +365,7 @@ impl Ty {
             Ty::I64 => "i64".to_string(),
             Ty::Int(kind) => kind.name().to_string(),
             Ty::F64 => "f64".to_string(),
+            Ty::F32 => "f32".to_string(),
             Ty::Bool => "bool".to_string(),
             Ty::Char => "char".to_string(),
             Ty::Unit => "unit".to_string(),
@@ -480,7 +486,12 @@ impl Ty {
 
     /// Plain values of one word that have no address of their own.
     pub fn is_scalar(self) -> bool {
-        self.is_whole() || matches!(self, Ty::F64 | Ty::Bool | Ty::Char)
+        self.is_whole() || matches!(self, Ty::F64 | Ty::F32 | Ty::Bool | Ty::Char)
+    }
+
+    /// Numbers with a point.
+    pub fn has_point(self) -> bool {
+        matches!(self, Ty::F64 | Ty::F32)
     }
 
     pub fn is_whole(self) -> bool {
@@ -593,8 +604,8 @@ mod tests {
         let all = [
             Ty::I64,
             Ty::F64,
+            Ty::F32,
             Ty::Bool,
-            Ty::Unit,
             Ty::Unit,
             Ty::String,
             Ty::Vec(&Ty::I64),

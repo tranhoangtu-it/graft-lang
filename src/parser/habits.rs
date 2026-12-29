@@ -152,7 +152,8 @@ pub(super) fn converts_to(name: &str) -> Option<&'static str> {
         "i32" => "to_i32",
         "i16" => "to_i16",
         "i8" => "to_i8",
-        "f64" | "f32" => "to_f64",
+        "f64" => "to_f64",
+        "f32" => "to_f32",
         "char" => "to_char",
         "i128" | "u128" => "big",
         _ => return None,
@@ -165,7 +166,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
     Some(match (short(name), args) {
         ("String" | "str", []) => Ty::String,
         (name, []) if whole(name).is_some() => whole(name)?,
-        ("f32", []) => Ty::F64,
+
         // It can grow further than these.
         ("i128" | "u128", []) => Ty::named("big"),
         ("io::Stdin" | "io::StdinLock" | "Stdin" | "StdinLock", _) => Ty::named("Stdin"),
@@ -231,6 +232,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "None" => named("none"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
+        "f32::consts::PI" => named("f32::PI"),
+        "f32::consts::E" => named("f32::E"),
         // No list is longer, and it stays greater than all others among numbers of any kind.
         "usize::MAX" | "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
@@ -394,6 +397,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
+        ("char", "from_u32" | "from_digit", _) => {
+            return Ok(call(&format!("char::{last}"), args));
+        }
         ("iter", "successors", 2) => "std::iter::successors",
         ("iter", "once", 1) => return Ok(Node::new(Kind::ArrayLit, "", args)),
         ("iter", "empty", 0) => return Ok(empty(Kind::ArrayLit)),
@@ -525,6 +531,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
         "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
         "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
+        "parse" if matches!(types, [Ty::F32]) => call(".try_f32", args),
         "parse" if matches!(types, [Ty::Bool]) => call(".try_bool", args),
         "parse" if matches!(types, [Ty::Char]) => call(".try_char", args),
         "parse" if matches!(types, [Ty::String]) => call(".try_string", args),
@@ -630,10 +637,30 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.extend(ends.kids.into_iter().map(looked_at));
             call(function, args)
         }
-        "concat" if count == 1 => {
-            args.push(Node::new(Kind::Str, "", vec![]));
-            call(".join", args)
+        // `v.get(a..b)`
+        "get" if count == 2 && args[1].kind == Kind::Range => {
+            let ends = args.swap_remove(1);
+            let list = args[0].clone();
+            let mut kids = ends.kids.into_iter();
+            let zero = Node::new(Kind::Int, "0", vec![]).at(ends.span);
+            let from = match ends.val.starts_with("..") {
+                true => Some(zero),
+                false => kids.next(),
+            };
+            let one = || Node::new(Kind::Int, "1", vec![]).at(ends.span);
+            let to = match kids.next() {
+                Some(last) if ends.val.contains('=') => {
+                    Node::new(Kind::Binary, "+", vec![last, one()]).at(ends.span)
+                }
+                Some(end) => end,
+                None => call("len", vec![list]).at(ends.span),
+            };
+            args.extend(from);
+            args.push(to);
+            call(".get_part", args)
         }
+        // A character in upper case can be several in Rust; here it is one.
+        "flat_map" if count == 2 && gives_character(&args[1]) => call(".map", args),
         // The first of what was made for it; a variable goes on with the rest.
         "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
         "next_back" if count == 1 => match is_place(&args[0]) {
@@ -705,6 +732,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
                 | "Clone"
                 | "Into"
                 | "f64"
+                | "f32"
                 | "i64"
                 | "HashMap"
                 | "HashSet"
@@ -764,6 +792,21 @@ fn function_of(names: &[&str], value: impl FnOnce(Vec<Node>) -> Node) -> Node {
         "",
         of_kind(Kind::Bind).chain([body]).collect(),
     )
+}
+
+/// Whether a lambda gives `c.to_uppercase()` or the like.
+fn gives_character(f: &Node) -> bool {
+    let last = f.kids.last().and_then(|body| body.kids.last());
+    let known = [
+        ".to_uppercase",
+        ".to_lowercase",
+        ".to_ascii_uppercase",
+        ".to_ascii_lowercase",
+    ];
+    f.kind == Kind::Lambda
+        && last.is_some_and(|v| {
+            v.kind == Kind::Call && known.contains(&v.val.as_str()) && v.kids.len() == 1
+        })
 }
 
 /// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or a variant or

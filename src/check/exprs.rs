@@ -23,6 +23,25 @@ pub(super) fn is_int_literal(n: &Node) -> bool {
     }
 }
 
+/// Whether the node is made of literals that can stand for a number of type `ty` as well,
+/// although they would be one of another type by themselves.
+pub(super) fn is_literal_for(n: &Node, ty: Ty) -> bool {
+    fn has_no_type(n: &Node) -> bool {
+        match n.kind {
+            Kind::Int | Kind::Float => true,
+            Kind::Unary => n.val == "-" && has_no_type(&n.kids[0]),
+            Kind::Binary => {
+                matches!(n.val.as_str(), "+" | "-" | "*" | "/") && n.kids.iter().all(has_no_type)
+            }
+            _ => false,
+        }
+    }
+    match ty {
+        Ty::F32 => has_no_type(n),
+        _ => is_int_literal(n),
+    }
+}
+
 fn is_comparison(op: &str) -> bool {
     matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
 }
@@ -37,7 +56,7 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
         match n.kind {
-            Kind::Int if matches!(want, Some(Ty::F64 | BIG | Ty::Int(_))) => want,
+            Kind::Int if matches!(want, Some(Ty::F64 | Ty::F32 | BIG | Ty::Int(_))) => want,
             Kind::Int => Some(Ty::I64),
             // Between single quotes stands what its place calls for: a character, its number
             // or a text of one character.
@@ -45,7 +64,7 @@ impl<'s> Checker<'s> {
                 Some(ty @ (Ty::I64 | Ty::Int(_) | Ty::String)) => ty,
                 _ => Ty::Char,
             }),
-            Kind::Float => Some(Ty::F64),
+            Kind::Float => Some(want.filter(|t| *t == Ty::F32).unwrap_or(Ty::F64)),
             Kind::Bool => Some(Ty::Bool),
             Kind::Str => {
                 self.no_template(n, cx);
@@ -147,7 +166,7 @@ impl<'s> Checker<'s> {
         }
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
-            "-" => ty.is_whole() || matches!(ty, Ty::F64 | BIG),
+            "-" => ty.is_whole() || ty.has_point() || ty == BIG,
             _ => ty.is_whole() || ty == Ty::Bool,
         };
         if fits {
@@ -173,7 +192,8 @@ impl<'s> Checker<'s> {
             cx.flow = without.join(cx.flow.clone());
             return Some(Ty::Bool);
         }
-        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::Int(_)) && !is_comparison(op));
+        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::F32 | Ty::Int(_)));
+        let hint = hint.filter(|_| !is_comparison(op));
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
         if let Some(found) = left
             .as_ref()
@@ -190,8 +210,9 @@ impl<'s> Checker<'s> {
         let (mut left, right) = (left?, right?);
         // A literal beside a number with a point is one as well.
         let types = (cx.resolve(left.ty), cx.resolve(right.ty));
-        if types.0.is_whole() && types.1 == Ty::F64 && is_int_literal(&n.kids[0]) {
-            left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(Ty::F64), cx))?;
+        let beside = Some(types.1).filter(|t| t.has_point() && *t != types.0);
+        if let Some(ty) = beside.filter(|t| is_literal_for(&n.kids[0], *t)) {
+            left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(ty), cx))?;
         }
         if is_comparison(op) {
             self.byte_and_character(&n.kids[0], &n.kids[1], n, cx);
@@ -253,7 +274,9 @@ impl<'s> Checker<'s> {
         };
         if !lists && !cx.unify(left, right) {
             // Converting to `f64` loses nothing, so that side gets the fix.
-            if left.is_whole() && right == Ty::F64 && n.kind == Kind::Binary {
+            let is_wider = left.is_whole() && right.has_point();
+            // What has become an `f64` is what a literal without a type started.
+            if (is_wider || (left, right) == (Ty::F64, Ty::F32)) && n.kind == Kind::Binary {
                 self.child(n, 0, cx, |c, x, cx| {
                     c.mismatch(cx, x, right, left, &format!("left side of `{op}`"));
                 });
@@ -276,7 +299,7 @@ impl<'s> Checker<'s> {
         let result = match op {
             "+" if ty == Ty::String => true,
             "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
-            "+" | "-" | "*" | "/" => ty.is_whole() || ty == Ty::F64,
+            "+" | "-" | "*" | "/" => ty.is_whole() || ty.has_point(),
             _ => ty.is_whole(),
         };
         if result {
