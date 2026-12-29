@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -112,6 +112,8 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
         (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
         (want, has) if has.is_whole() && (want.is_whole() || want.has_point()) => true,
+        // One of 128 bits takes a literal, and for anything else the error says what to write.
+        (want, has) if has.is_whole() && want.is_wide() => true,
         (want, Ty::Char) if want.is_whole() => true,
         (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
         (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
@@ -202,7 +204,13 @@ impl<'s> Checker<'s> {
             };
             return self.call_function(n, function, callee, None, want, cx);
         }
+        if written.ends_with("::try_from") {
+            if let Some(made) = self.tried_wide(n, written, cx) {
+                return made;
+            }
+        }
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
+        let whole_name = written;
         let written = match written.split_once("::") {
             Some((owner, last))
                 if BUILTIN_TYPES.contains(&owner)
@@ -218,6 +226,9 @@ impl<'s> Checker<'s> {
         // A program may have a function of its own by that name, and so may a type of it.
         let same = foreign::same(written, n.kids.len(), method);
         let mut looked = None;
+        if whole_name.len() > written.len() && !n.kids.is_empty() {
+            looked = self.of_wide_owner(n, whole_name, cx)?;
+        }
         if method && same.is_some() {
             looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
         }
@@ -403,6 +414,10 @@ impl<'s> Checker<'s> {
     /// means something else here.
     fn by_receiver<'n>(n: &Node, name: &'n str, first: Option<&Looked>, cx: &Cx<'_>) -> &'n str {
         let of = first.map(|l| cx.resolve(l.ty));
+        // The size of the least `i128` is a number only without a sign.
+        if (name, of) == ("abs", Some(I128)) && n.val == ".unsigned_abs" {
+            return "unsigned_abs";
+        }
         if !n.val.starts_with('.') || n.kids.len() < 2 {
             return name;
         }
@@ -781,6 +796,25 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        let is_wide = |types: &Vec<Ty>| types.iter().any(|t| t.is_wide());
+        if cx.type_args.as_ref().is_some_and(is_wide) {
+            // `(1..=30).product::<u128>()`: a range has the usual numbers only.
+            let of_list = match callee.full.as_str() {
+                "std::range::sum" => Some("std::vec::sum"),
+                "std::range::product" => Some("std::vec::product"),
+                _ => None,
+            };
+            let sigs: &'s Signatures = self.sigs;
+            if let Some((full, sig)) = of_list.and_then(|f| Some((f, sigs.function(f)?))) {
+                let callee = Callee {
+                    full: full.to_string(),
+                    sig,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             // Up to the first that is missing or went wrong.
             let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
@@ -892,7 +926,7 @@ impl<'s> Checker<'s> {
             let ty = cx.resolve(args[0]);
             let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
             let is_any = is_any || Self::is_numeric(ty, cx);
-            if !ty.is_whole() && !ty.has_point() && ty != BIG && !is_any {
+            if !ty.is_whole() && !ty.has_point() && !ty.is_wide() && ty != BIG && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -973,6 +1007,7 @@ impl<'s> Checker<'s> {
             ("std::string::parse", [t, _]) => (
                 *t,
                 |sigs, t| match t {
+                    t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::from_str")).is_some(),
                     // Whoever calls the function says what it is.
                     Ty::Param(_) => true,
@@ -983,6 +1018,7 @@ impl<'s> Checker<'s> {
             ("std::try_into", [_, t, _]) => (
                 *t,
                 |sigs, t| match t {
+                    t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
                     t => t.is_whole(),
                 },
@@ -1397,7 +1433,8 @@ impl<'s> Checker<'s> {
         };
         let mut got = cx.resolve(looked.ty);
         // Known before the parameter was: a literal still takes its type.
-        if param.has_point() && param != got && super::exprs::is_literal_for(a, param) {
+        let is_other = param.has_point() || param.is_wide();
+        if is_other && param != got && super::exprs::is_literal_for(a, param) {
             if let Some(l) = self.look(a, Some(param), cx) {
                 got = l.ty;
             }
@@ -1515,7 +1552,10 @@ impl<'s> Checker<'s> {
                 param.name(),
                 got.name()
             );
-            let list = |t: Ty| t.element().map_or(t, |e| Ty::Vec(e.leak()));
+            let list = |t: Ty| {
+                let elem = t.element().or((t == RANGE).then_some(Ty::I64));
+                elem.map_or(t, |e| Ty::Vec(e.leak()))
+            };
             let fix = self.made_short(cx, a, list(param.target()), list(got));
             self.error(cx, "E0201", a, msg, fix);
             return;

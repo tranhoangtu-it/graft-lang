@@ -267,7 +267,40 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// The same for numbers of 128 bits.
+    fn for_wide_range(&mut self, s: &'a Node, ty: Ty) -> R<()> {
+        let mark = self.vars.len();
+        let mut ends = self.value_of(&s.kids[0], ty)?;
+        let to = self.after(&mut ends, |l| l.value_of(&s.kids[1], ty))?;
+        ends.extend(to);
+        self.leave_with(mark, &mut ends)?;
+        // The body may change what the end was read from.
+        ends.iter_mut().for_each(|word| self.hold(word));
+        let [ih, il, th, tl] = ends.as_slice() else {
+            return super::internal("a range of 128 bits in other than four words");
+        };
+        let (i, to) = ([ih, il].map(Expr::clone), [th, tl].map(Expr::clone));
+        let (cond, next) = self.wide_steps(ty, &i, to, s.kind == Kind::ForThrough)?;
+        self.enter_loop(&s.kids[2..], None)?;
+        ends.push(cond.clone());
+        self.hide(s.kind.name(), ends, vec![ty]);
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            l.vars
+                .push(Var::plain(&s.val, ty, Place::Words(i.to_vec())));
+            l.round(&s.kids[2])?;
+            l.vars.truncate(mark);
+            Ok(())
+        })?;
+        self.end_loop(cond, body, next, true);
+        Ok(())
+    }
+
     pub(super) fn for_range(&mut self, s: &'a Node) -> R<()> {
+        let ty = self.ty(&s.kids[0])?;
+        if ty.is_wide() {
+            return self.for_wide_range(s, ty);
+        }
         let mark = self.vars.len();
         let mut ends = [self.word(&s.kids[0])?, Expr::Const(0)];
         let to = self.after(&mut ends[..1], |l| l.word(&s.kids[1]))?;

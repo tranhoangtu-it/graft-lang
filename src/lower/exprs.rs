@@ -190,6 +190,9 @@ impl<'a> Lowerer<'a> {
 
     /// The words of `a..b` as a value: where it starts, the step and how many there are.
     fn range(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if let Some(ty) = self.ty(n)?.element() {
+            return Ok(vec![self.wide_range(n, ty)?]);
+        }
         let mut from = [self.word(&n.kids[0])?];
         let mut to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
         let [from] = from;
@@ -569,10 +572,15 @@ impl<'a> Lowerer<'a> {
     fn value_itself(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let one = |e| Ok(vec![e]);
         match n.kind {
-            Kind::Int if self.ty(n)? == BIG => {
-                let v = int_value(&n.val).unwrap_or(0);
-                one(self.runtime("__big_of", vec![Expr::Const(v)]))
-            }
+            Kind::Int if self.ty(n)?.is_wide() => Ok(Self::wide_literal(n)),
+            Kind::Int if self.ty(n)? == BIG => match int_value(&n.val) {
+                Some(v) => one(self.runtime("__big_of", vec![Expr::Const(v)])),
+                None => {
+                    let mut words = vec![Expr::Text(n.val.clone())];
+                    words.extend(self.blame(n));
+                    one(self.runtime("__big_in", words))
+                }
+            },
             Kind::Int => {
                 let v = int_value(&n.val).unwrap_or(0);
                 one(Expr::Const(match self.ty(n)? {
@@ -614,6 +622,7 @@ impl<'a> Lowerer<'a> {
             Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
             Kind::AssignIndex => self.own_operator(n),
 
+            Kind::Unary | Kind::Binary if self.is_wide_operator(n)? => self.wide_operator(n),
             Kind::Unary => one(self.unary(n)?),
             Kind::Binary => one(self.binary(n)?),
             Kind::Call => {
@@ -751,6 +760,9 @@ impl<'a> Lowerer<'a> {
     fn cells(&self, value: &Value, ty: Ty, to: &mut Vec<Cell>) -> R<()> {
         match (value, ty) {
             (Value::Int(v), _) => to.push(Cell::Word(*v)),
+            (Value::Wide(v), _) => {
+                to.extend([(*v >> 64) as i64, *v as i64].map(Cell::Word));
+            }
             (Value::Float(v), _) => to.push(Cell::Word(v.to_bits() as i64)),
             (Value::Bool(v), _) => to.push(Cell::Word(i64::from(*v))),
             (Value::Text(t), _) => to.push(Cell::Text(t.clone())),

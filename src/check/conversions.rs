@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Fix;
-use crate::types::{Ty, ERROR};
+use crate::types::{Ty, ERROR, I128, U128};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -153,8 +153,11 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
         let hint = want.filter(|t| super::exprs::is_literal_for(&n.kids[0], *t));
-        let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, hint, cx))?;
-        let got = cx.resolve(looked.ty);
+        let mut looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, hint, cx))?;
+        let mut got = cx.resolve(looked.ty);
+        if let Some(wide) = want.and_then(|to| self.widened_for(n, got, to, cx)) {
+            (got, looked) = (cx.resolve(wide.ty), wide);
+        }
         let Some(to) = want.filter(|t| !matches!(t, Ty::Infer(_))) else {
             return Some(self.stays(n, &looked, got, cx));
         };
@@ -165,6 +168,8 @@ impl<'s> Checker<'s> {
             (Ty::F64, _) if got.is_whole() || got == Ty::F32 => Some("to_f64"),
             (Ty::F32, _) if got.is_whole() => Some("to_f32"),
             (_, Ty::Bool) if to.is_whole() => Some("to_i64"),
+            (U128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_u128"),
+            (I128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_i128"),
             _ => None,
         };
         if let Some(function) = number {
@@ -260,11 +265,17 @@ impl<'s> Checker<'s> {
             .collect();
         let to = Ty::with_args(full, &args);
         self.adopt(to, want, cx);
-        let looked = match self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx)) {
+        let mut looked = match self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx)) {
             Some(looked) => looked,
             None => return Some(None),
         };
-        let got = cx.resolve(looked.ty);
+        let mut got = cx.resolve(looked.ty);
+        let before = self.diags.len();
+        if let Some(wide) = self.widened_for(n, got, cx.resolve(to), cx) {
+            (got, looked) = (cx.resolve(wide.ty), wide);
+        } else if self.diags.len() > before {
+            return Some(None);
+        }
         // What the type is made of follows from the value.
         let (_, sig, own) = sigs.conversion(got, to)?;
         let made = sig.ret.subst(&sig.generics, &own);

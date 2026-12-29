@@ -57,6 +57,8 @@ const SHARED: &[(&str, &str)] = &[
     ("BTreeSet", include_str!("prelude/btree_set.gft")),
     ("big", include_str!("prelude/big.gft")),
     ("u64", include_str!("prelude/u64.gft")),
+    ("u128", include_str!("prelude/u128.gft")),
+    ("i128", include_str!("prelude/i128.gft")),
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),

@@ -125,16 +125,12 @@ fn everyday_programs_in_rust_give_the_answers_of_the_examples() {
     let mut cases = Vec::new();
     for agent in 1..=3 {
         for program in programs(&format!("benchmarks/agents/everyday/programs/rust-{agent}")) {
-            // These two work with the bits of a `u128`.
-            if program.ends_with("rust-2/p7.rs") || program.ends_with("rust-3/p7.rs") {
-                continue;
-            }
             let name = program.file_stem().unwrap_or_default().to_string_lossy();
             let (input, want) = example_in(&problems, &name);
             cases.push((program, input, want));
         }
     }
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 24);
     all_agree("rust-everyday", cases);
 }
 

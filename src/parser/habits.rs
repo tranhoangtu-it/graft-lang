@@ -4,7 +4,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::lexer::T;
-use crate::types::{Ty, Whole, LIBRARY_TYPES};
+use crate::types::{Ty, Whole, I128, LIBRARY_TYPES, U128};
 
 use super::changes::{self, lent, place_of};
 use super::elements;
@@ -166,6 +166,8 @@ pub(super) fn whole(name: &str) -> Option<Ty> {
     match name {
         "i64" | "isize" => Some(Ty::I64),
         "usize" => Some(Ty::Int(Whole::U64)),
+        "u128" => Some(U128),
+        "i128" => Some(I128),
         name => Whole::of_name(name).map(Ty::Int),
     }
 }
@@ -184,7 +186,9 @@ pub(super) fn converts_to(name: &str) -> Option<&'static str> {
         "f64" => "to_f64",
         "f32" => "to_f32",
         "char" => "to_char",
-        "i128" | "u128" => "big",
+        "u128" => "to_u128",
+        "i128" => "to_i128",
+        "big" => "big",
         _ => return None,
     })
 }
@@ -196,8 +200,6 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("String" | "str", []) => Ty::String,
         (name, []) if whole(name).is_some() => whole(name)?,
 
-        // It can grow further than these.
-        ("i128" | "u128", []) => Ty::named("big"),
         ("io::Stdin" | "io::StdinLock" | "Stdin" | "StdinLock", _) => Ty::named("Stdin"),
         ("io::Stdout" | "io::StdoutLock" | "Stdout" | "StdoutLock", _) => Ty::named("Stdout"),
         ("io::BufReader" | "io::BufWriter" | "BufReader" | "BufWriter", [inner]) => *inner,
@@ -455,6 +457,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         }
         ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
+        (_, "default", 0) if whole(owner).is_some() => {
+            let ty = whole(owner).unwrap_or(Ty::I64);
+            return Ok(call(&format!("empty::<{}>", ty.name()), args));
+        }
+        (_, "from_str", 1) if whole(owner).is_some() => {
+            let types = whole(owner).into_iter().collect::<Vec<Ty>>();
+            return Ok(method("parse", args, &types));
+        }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
@@ -628,7 +638,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "parse" if matches!(types, [Ty::Bool]) => call(".try_bool", args),
         "parse" if matches!(types, [Ty::Char]) => call(".try_char", args),
         "parse" if matches!(types, [Ty::String]) => call(".try_string", args),
-        "parse" if matches!(types, [Ty::Int(_)]) => {
+        "parse" if matches!(types, [Ty::Int(_) | U128 | I128]) => {
             call(&format!("{}::parsed", types[0].name()), args)
         }
         // What `FromStr` says about a type of the program.
@@ -699,6 +709,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let value = args.remove(0).kids;
             args.splice(0..0, value);
             Node::new(Kind::ArrayRepeat, "", args)
+        }
+        // Of which type the numbers are is said nowhere else.
+        "sum" | "product" if matches!(types, [U128 | I128]) => {
+            call(&format!(".{name}::<{}>", types[0].name()), args)
         }
         // `x.zip(1..)` counts along.
         "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
@@ -945,22 +959,6 @@ pub(super) fn writes(n: &Node) -> bool {
         return true;
     }
     n.kind == Kind::Call && known.contains(&n.val.as_str())
-}
-
-/// `(a as u128 * b as u128) % m as u128` as a number that is no larger than `m`: that
-/// needs no large number on the way.
-pub(super) fn remainder(n: &Node) -> Option<Node> {
-    let sides = |n: &Node, op: &str| {
-        let is_it = n.kind == Kind::Binary && n.val == op;
-        is_it.then(|| (n.kids[0].clone(), n.kids[1].clone()))
-    };
-    let small = |n: Node| {
-        let is_large = n.kind == Kind::Call && n.val == "big" && n.kids.len() == 1;
-        is_large.then(|| n.kids.into_iter().next()).flatten()
-    };
-    let (product, m) = sides(n, "%")?;
-    let (a, b) = sides(&product, "*")?;
-    Some(call("i64::mul_mod", vec![small(a)?, small(b)?, small(m)?]))
 }
 
 /// `list[index]`. A string has its bytes as elements, so no list of them is made.

@@ -70,6 +70,16 @@ pub const BUILTIN_HELP: &[(&str, &str, &str)] = &[
     ("to_u64", "to_u64(value) -> u64", "The number as a `u64`."),
     ("to_u32", "to_u32(value) -> u32", "The number as a `u32`."),
     ("to_u16", "to_u16(value) -> u16", "The number as a `u16`."),
+    (
+        "to_u128",
+        "to_u128(value) -> u128",
+        "The number as a `u128`.",
+    ),
+    (
+        "to_i128",
+        "to_i128(value) -> i128",
+        "The number as an `i128`.",
+    ),
     ("to_u8", "to_u8(value) -> u8", "The number as a `u8`."),
     ("to_i32", "to_i32(value) -> i32", "The number as an `i32`."),
     ("to_i16", "to_i16(value) -> i16", "The number as an `i16`."),

@@ -350,17 +350,15 @@ impl Parser {
         }
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
-        let Some(function) = habits::converts_to(&name) else {
+        // `type Word = u64;`
+        let other = self.aliased(&name, &[]).map(|ty| ty.name());
+        let Some(function) = habits::converts_to(other.as_ref().unwrap_or(&name)) else {
             return Err(SyntaxError {
                 code: "E0002",
                 msg: format!("cannot convert to `{name}`: that is no type of numbers"),
                 start: s,
                 end: e,
             });
-        };
-        let value = match habits::remainder(&value) {
-            Some(product) if function != "big" => product.at(value.span),
-            _ => value,
         };
         Ok(Node::new(Kind::Call, function, vec![value]).at(span))
     }
@@ -509,10 +507,10 @@ impl Parser {
     pub(super) fn primary(&mut self) -> R<Node> {
         let start = self.cur().start;
         let negated = std::mem::take(&mut self.negated);
-        // One more than the greatest number, which only its negative is.
+        // One more than the greatest `i64`, which only its negative is: a `u64` like all above it.
         if !negated && matches!(self.peek(), T::Int(d) if d == "9223372036854775808") {
-            let msg = "integer literal `9223372036854775808` is out of range for i64".to_string();
-            return self.err("E0003", msg);
+            let digits = "0x8000000000000000".to_string();
+            self.toks[self.pos].t = T::Typed(Box::new((digits, "u64")));
         }
         match self.peek() {
             T::If => return self.if_stmt(),
@@ -598,10 +596,10 @@ impl Parser {
             T::Typed(number) => {
                 let (digits, of_type) = *number;
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
-                let is_long = function == "big" && digits.parse::<i64>().is_err();
                 let kind = match of_type {
                     "f32" => Kind::Float,
-                    _ if is_long => Kind::Str,
+                    // It says its number by its digits.
+                    "big" => Kind::Str,
                     _ => Kind::Int,
                 };
                 let span = self.span(start, end);

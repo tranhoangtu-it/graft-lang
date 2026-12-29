@@ -604,17 +604,13 @@ impl<'s> Checker<'s> {
     }
 
     fn for_range<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
-        for i in 0..2 {
-            self.child(s, i, cx, |c, x, cx| {
-                c.expect(x, Ty::I64, "end of the range", cx)
-            });
-        }
+        let ty = self.both_ends(s, cx);
         let before = cx.flow.clone();
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         cx.declare(Var {
             name: &s.val,
-            ty: Some(Ty::I64),
+            ty: Some(ty),
             mutable: false,
             decl: None,
             lender: None,

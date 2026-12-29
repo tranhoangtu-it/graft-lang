@@ -7,7 +7,7 @@
 
 use crate::defs::Signatures;
 use crate::traits::SELF;
-use crate::types::{intern, Ty};
+use crate::types::{intern, Ty, I128, U128};
 
 /// Whether it is the name of a type that follows from another one.
 pub(crate) fn follows(name: &str) -> bool {
@@ -47,8 +47,10 @@ impl Signatures {
     /// What can go wrong when a value of this type is made by the function `by`.
     pub(crate) fn error_of_reading(&self, ty: Ty, by: &str) -> Option<Ty> {
         Some(match ty {
-            _ if by == "try_from" && ty.is_whole() => Ty::named("TryFromIntError"),
-            Ty::I64 | Ty::Int(_) => Ty::named("ParseIntError"),
+            _ if by == "try_from" && (ty.is_whole() || ty.is_wide()) => {
+                Ty::named("TryFromIntError")
+            }
+            Ty::I64 | Ty::Int(_) | U128 | I128 => Ty::named("ParseIntError"),
             Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
             Ty::Bool => Ty::named("ParseBoolError"),
             Ty::Char => Ty::named("ParseCharError"),
@@ -69,7 +71,9 @@ impl Signatures {
     fn what_follows(&self, name: &str, of: Ty) -> Option<Ty> {
         match name {
             "::Err" => return self.error_of_reading(of, "from_str"),
-            "::Error" if of.is_whole() => return self.error_of_reading(of, "try_from"),
+            "::Error" if of.is_whole() || of.is_wide() => {
+                return self.error_of_reading(of, "try_from")
+            }
             "::Item" => {
                 if let Some(elem) = of.element().or(of.items()) {
                     return Some(elem);

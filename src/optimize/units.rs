@@ -271,7 +271,7 @@ fn each_stmt<'s>(stmts: &'s [Stmt], f: &mut impl FnMut(&'s Stmt), g: &mut impl F
 /// others wrote anywhere.
 pub(super) fn routine_writes(rt: Rt) -> Writes {
     match rt {
-        Rt::MulMod | Rt::Heap | Rt::ThreadHeap(_) => Writes::Nothing,
+        Rt::MulMod | Rt::Divide | Rt::Heap | Rt::ThreadHeap(_) => Writes::Nothing,
         _ => Writes::Anything,
     }
 }

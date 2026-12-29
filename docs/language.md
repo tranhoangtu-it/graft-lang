@@ -56,6 +56,7 @@ line in a note. `graft fix` writes it into the file.
 | `error` | an error of any kind: its text and what caused it |
 | `iter<T>` | values that come one by one, as the result of a function |
 | `range` | `a..b` without `b`, `a..=b` with it |
+| `u128`, `i128` | integers of 128 bits: `let id: u128 = 1 << 100;` |
 | `big` | an integer of any size: `big(1)` |
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
 | `struct`, `enum` | types of your own, see below |
@@ -66,7 +67,26 @@ line in a note. `graft fix` writes it into the file.
 bits like an `i64` and go together with it, so `+`, `-` and `*` don't stop at the size of the type: `250 + 10`
 is 260 for a `u8` as well, where Rust ends the program or, in a release build, gives 4. The type says what is different: `>>`, `/`, `%` and `<`
 of a `u64` know no sign, `x as u8` keeps 8 bits, and `wrapping_add`, `checked_sub`,
-`saturating_sub`, `leading_zeros` and the like go by the size of the type. `BTreeMap` and `BTreeSet`
+`saturating_sub`, `leading_zeros` and the like go by the size of the type.
+
+`u128` and `i128` are two words that are copied like an `i64`, and they have its operators and
+functions. They go together with no other numbers, so `x as u128` or `to_u128(x)` stands where one of
+64 bits meets them; a literal is of whatever type its place calls for. `let mut sum = 0;` to which a
+`u128` is added later becomes one from the start. Such numbers wrap around at their own size, and a
+shift counts modulo 128. For numbers that have no end there is `big`.
+
+```rust
+fn main() {
+    let mut letters: u128 = 0;
+    for byte in "hello world" { letters |= 1 << byte; }
+    print(letters.count_ones(), letters >> 'w' & 1);
+    let (a, b) = (0xffffffffffff, 0xfffffffffff1);
+    print(to_u128(a) * to_u128(b) % 1000000007);
+    print("{letters:x}");
+}
+```
+
+`BTreeMap` and `BTreeSet`
 keep their keys in order, and `BinaryHeap` gives its greatest value first. The first and the last key
 and the ones next to a given key are found without a look at the others: `m.keys().first()`,
 `m.last()`, `m.range(key..).first()`, `m.range(..key).last()`.
@@ -829,7 +849,7 @@ for each piece of it.
 ## Time
 
 `Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.
-The whole numbers of a duration, as `as_millis()` gives them, are `u64`. For dates there is
+`as_millis()`, `as_micros()` and `as_nanos()` give a `u128`, `as_secs()` a `u64`. For dates there is
 `DateTime`, with the fields `year`, `month`, `day`, `hour`, `minute`, `second`, `nanos` and
 `offset`, the minutes east of UTC. `DateTime::now()` is in UTC and `DateTime::local_now()` in the
 time zone of the system; `parse` and `{}` read and write ISO 8601. There are `new`,
@@ -1048,7 +1068,8 @@ comes next, whatever white space is between; `read_line() -> option<string>` wit
 `div_euclid(m)`, `mul_mod(a, b, m)`, `pow_mod(base, exponent, m)`, `is_prime`, `primes(n)` up to `n`,
 `factors -> vec<(i64, i64)>` with the exponents, `divisors`, `digits`, `count_ones`, `leading_zeros`,
 `trailing_zeros`, and `wrapping_`, `checked_` and `saturating_` before `add`, `sub`, `mul`; `random(n)`
-(*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. A `big` has `abs`, `pow`, `gcd`, `isqrt` and
+(*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. `u128` and `i128` have these too, but for the
+prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. A `big` has `abs`, `pow`, `gcd`, `isqrt` and
 `pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
 
 **`f64`**: `abs`, `sqrt`, `cbrt`, `hypot(y)`, `floor`, `ceil`, `round`, `trunc`, `fract`, `exp`, `ln`,
@@ -1301,7 +1322,10 @@ a text with the characters in it that can't be seen as they are, where Rust writ
 The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
 `names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
 width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
-`{:x}` of a negative one has 16 digits.
+`{:x}` of a negative one has 16 digits. `{:x?}` is not for a list of `u128`.
+
+A range of `u128` that is no loop by itself, as in `(1..=n).map(..)`, is a list of all its numbers, so it
+takes 16 bytes for each. A `u128` is read from JSON only if a `u64` has room for it.
 
 When a program ends with a runtime error or with `exit`, no function `drop` runs any more; Rust runs
 them for a panic. There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that

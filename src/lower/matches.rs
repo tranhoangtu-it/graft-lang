@@ -161,6 +161,9 @@ impl<'a> Lowerer<'a> {
         if ty == BIG && check::literal(p).is_some() | (p.kind == Kind::RangePattern) {
             return self.fits_big(p, key).map(Some);
         }
+        if ty.is_wide() && (check::number(p, ty).is_some() || p.kind == Kind::RangePattern) {
+            return self.fits_wide(p, ty, place).map(Some);
+        }
         let same = |v: i64| Expr::bin(Bin::Eq, key.clone(), Expr::Const(v));
         Ok(Some(match p.kind {
             Kind::Bind => return Ok(None),

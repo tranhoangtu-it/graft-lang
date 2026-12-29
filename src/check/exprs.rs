@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::{is_tuple, Ty, BIG, RANGE, SEALED_TYPES};
+use crate::types::{is_tuple, Ty, BIG, I128, RANGE, SEALED_TYPES, U128};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -38,6 +38,7 @@ pub(super) fn is_literal_for(n: &Node, ty: Ty) -> bool {
     }
     match ty {
         Ty::F32 => has_no_type(n),
+        U128 | I128 => super::wide::is_literal(n),
         _ => is_int_literal(n),
     }
 }
@@ -56,7 +57,15 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
         match n.kind {
-            Kind::Int if matches!(want, Some(Ty::F64 | Ty::F32 | BIG | Ty::Int(_))) => want,
+            Kind::Int if crate::ast::int_value(&n.val).is_none() => self.large_number(n, want, cx),
+            Kind::Int
+                if matches!(
+                    want,
+                    Some(Ty::F64 | Ty::F32 | BIG | U128 | I128 | Ty::Int(_))
+                ) =>
+            {
+                want
+            }
             Kind::Int => Some(Ty::I64),
             // Between single quotes stands what its place calls for: a character, its number
             // or a text of one character.
@@ -96,8 +105,11 @@ impl<'s> Checker<'s> {
                     self.error(cx, "E0002", n, msg, None);
                     return None;
                 }
-                self.ends(n, cx);
-                Some(RANGE)
+                // One of 128 bits is a list: a range has room for the usual numbers only.
+                match self.both_ends(n, cx) {
+                    wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
+                    _ => Some(RANGE),
+                }
             }
             Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {
                 self.lent_on(n, None, true, cx)
@@ -159,7 +171,10 @@ impl<'s> Checker<'s> {
     }
 
     fn unary<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
-        let hint = want.filter(|t| t.is_scalar());
+        if let Some(ty) = super::wide::least(n, want, cx) {
+            return Some(ty);
+        }
+        let hint = want.filter(|t| t.is_scalar() || t.is_wide());
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx))?;
         let looked = self.through(&n.kids[0], looked, cx);
         if let Some(found) = self.own_operator(n, &looked, want, cx) {
@@ -167,6 +182,7 @@ impl<'s> Checker<'s> {
         }
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
+            _ if ty.is_wide() => true,
             "-" => ty.is_whole() || ty.has_point() || ty == BIG || Self::is_numeric(ty, cx),
             _ => ty.is_whole() || ty == Ty::Bool,
         };
@@ -193,7 +209,7 @@ impl<'s> Checker<'s> {
             cx.flow = without.join(cx.flow.clone());
             return Some(Ty::Bool);
         }
-        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::F32 | Ty::Int(_)));
+        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::F32 | Ty::Int(_)) || t.is_wide());
         let hint = hint.filter(|_| !is_comparison(op));
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
         let left = left.map(|l| self.through(&n.kids[0], l, cx));
@@ -207,6 +223,8 @@ impl<'s> Checker<'s> {
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
         // A `big` and an `i64` go together, so neither says what the other side must be.
         let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64) || n.kids[1].kind == Kind::Char);
+        // By how many bits something is moved is a number of any kind.
+        let hint = hint.filter(|t| !(t.is_wide() && matches!(op, "<<" | ">>")));
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
         let right = right.map(|r| self.through(&n.kids[1], r, cx));
         self.undisturbed(n, first.as_slice(), cx);
@@ -215,9 +233,10 @@ impl<'s> Checker<'s> {
         if let Some(found) = self.operator_of_number(n, &left, right_ty, want, cx) {
             return found;
         }
-        // A literal beside a number with a point is one as well.
+        // A literal beside a number with a point is one as well, and so is one beside a wide one.
         let types = (cx.resolve(left.ty), cx.resolve(right.ty));
-        let beside = Some(types.1).filter(|t| t.has_point() && *t != types.0);
+        let is_other = |t: &Ty| t.has_point() || t.is_wide() && !matches!(op, "<<" | ">>");
+        let beside = Some(types.1).filter(|t| is_other(t) && *t != types.0);
         if let Some(ty) = beside.filter(|t| is_literal_for(&n.kids[0], *t)) {
             left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(ty), cx))?;
         }
@@ -261,6 +280,9 @@ impl<'s> Checker<'s> {
                 return Some(BIG);
             }
         }
+        if let Some(found) = super::wide::operation(op, left, right) {
+            return Some(found);
+        }
         // A character counts as its number, and can be added to a text.
         let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
         if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
@@ -283,7 +305,9 @@ impl<'s> Checker<'s> {
             // Converting to `f64` loses nothing, so that side gets the fix.
             let is_wider = left.is_whole() && right.has_point();
             // What has become an `f64` is what a literal without a type started.
-            if (is_wider || (left, right) == (Ty::F64, Ty::F32)) && n.kind == Kind::Binary {
+            let is_started = left == Ty::I64 && right.is_wide();
+            let is_wider = is_wider || is_started || (left, right) == (Ty::F64, Ty::F32);
+            if is_wider && n.kind == Kind::Binary {
                 self.child(n, 0, cx, |c, x, cx| {
                     c.mismatch(cx, x, right, left, &format!("left side of `{op}`"));
                 });

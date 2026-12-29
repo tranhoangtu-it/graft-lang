@@ -48,6 +48,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
     let printed: Vec<(String, i32)> = programs(LANGUAGE).iter().map(|src| run(src)).collect();
     let want = [
         "gcd of 12 and 18 is 6\ngcd of 24 and 18 is 6\ngcd of 36 and 18 is 18\n",
+        "8 1\n277677923\n849130000000000000000100000000\n",
         "THE CAT AND THE HAT AND THE MAT\n55 25 [25, 16, 9, 4, 1]\n(\"the\", 3)\n55 [4, 9] Some(16)\n",
         "0 1 1 2 3 [2, 3, 5, 7, 11, 13, 17, 19]\n0 2 [8, 34, 144]\n",
         "Point { x: 3, y: -4 } has x =    3 and 0.67\n[1.5, 2.0] text c\nab    |0042|ff\n",

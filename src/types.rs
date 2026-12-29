@@ -26,6 +26,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "deque",
     "heap",
     "big",
+    "u128",
+    "i128",
     "Ordering",
     "Reverse",
     "BinaryHeap",
@@ -125,6 +127,8 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "deque",
     "heap",
     "big",
+    "u128",
+    "i128",
     "BinaryHeap",
     "BTreeMap",
     "BTreeSet",
@@ -187,6 +191,11 @@ pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
 
 /// The type of whole numbers of any size.
 pub(crate) const BIG: Ty = Ty::Named("big", &[]);
+
+/// The types of numbers with 128 bits. A value is two words, the upper one first, so that two of
+/// them compare like any other struct.
+pub(crate) const U128: Ty = Ty::Named("u128", &[]);
+pub(crate) const I128: Ty = Ty::Named("i128", &[]);
 /// The full name of the type of a JSON value. No program can declare one of that name;
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
@@ -606,6 +615,11 @@ impl Ty {
 
     pub fn is_whole(self) -> bool {
         matches!(self, Ty::I64 | Ty::Int(_))
+    }
+
+    /// Whole numbers of two words, which go together with no others.
+    pub(crate) fn is_wide(self) -> bool {
+        matches!(self, U128 | I128)
     }
 
     /// The type of `a op b` for whole numbers of these types.

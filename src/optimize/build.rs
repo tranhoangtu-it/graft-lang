@@ -526,7 +526,7 @@ impl<'a> Builder<'a> {
             self.escapes(*word);
             *to = *word;
         }
-        self.others_write(Writes::Anything);
+        self.others_write(routine_writes(rt));
         self.act(Op::Atomic(rt), args)
     }
 
