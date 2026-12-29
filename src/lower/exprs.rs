@@ -10,6 +10,7 @@ use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
+use crate::types::JSON_VALUE;
 use crate::types::{Ty, BIG, U64};
 
 /// A list of at least this many constants is copied from read-only data.
@@ -256,6 +257,9 @@ impl<'a> Lowerer<'a> {
                 ty: *value,
                 owner: None,
             });
+        }
+        if let Ty::Named(JSON_VALUE, _) = base.ty {
+            return self.json_place(n, base);
         }
         if let Ty::Named("deque", [ty]) = base.ty {
             // Its two lists, and which of them holds the element.

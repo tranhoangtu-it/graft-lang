@@ -180,7 +180,14 @@ impl<'a> Lowerer<'a> {
                 let spot = self.spot(a)?;
                 let width = self.layouts.width(*t)?;
                 match spot.place {
-                    Place::Words(words) => {
+                    Place::Words(mut words) => {
+                        // A value made on the spot may still be constants, which cannot be
+                        // read back into.
+                        for word in &mut words {
+                            if !matches!(word, Expr::Get(_)) {
+                                self.hold(word);
+                            }
+                        }
                         let block = self.local(width.max(1), false);
                         let there = Place::at(Expr::Addr(block, 0));
                         self.write(there.clone(), words.clone())?;
@@ -548,6 +555,24 @@ impl<'a> Lowerer<'a> {
                 let word = self.after(&mut out, |s| s.lend(value, ty))?;
                 let [out] = out;
                 Ok(vec![self.shown(out, ty, word, name == "__show")?])
+            }
+            "__to_json" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?;
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let [out] = out;
+                Ok(vec![self.json_text(out, ty, word)?])
+            }
+            "__read_as" => {
+                let value_ty = self.ty(a)?;
+                let mut both = [self.lend(a, value_ty)?];
+                let why = self.after(&mut both, |s| s.word(&n.kids[1]))?;
+                let [value] = both;
+                let Ty::Named("option", [wanted]) = self.ty(n)? else {
+                    return internal("what is read from JSON is no option");
+                };
+                self.json_read(*wanted, value, why)
             }
             "__put_value" => {
                 let mut at = [self.word(a)?];

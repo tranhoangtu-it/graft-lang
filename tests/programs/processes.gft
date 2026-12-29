@@ -1,0 +1,149 @@
+fn child(role: &string, args: &[string]) uses io {
+    if role == "echo" {
+        print("{to_json(&args.to_vec())}");
+        eprint("to err {}", env_var("GREETING").unwrap_or("-".to_string()));
+        exit(3);
+    }
+    if role == "cat" {
+        let mut n = 0;
+        for line in stdin().lock().lines() {
+            print("got {line.unwrap()}");
+            n += 1;
+        }
+        print("end {n}");
+        return;
+    }
+    if role == "where" {
+        print("{}", read_file("graft-here.txt").unwrap_or("nothing".to_string()));
+        print("{}", env_vars().any(|(name, _)| name == "GRAFT_OUTER"));
+        return;
+    }
+    if role == "flood" {
+        for i in 0..20000 {
+            print("out {i}");
+            eprint("err {i}");
+        }
+    }
+}
+
+fn main() {
+    let args: vec<string> = all_args().skip(1);
+    if args.len() > 0 {
+        child(&args[0].clone(), &args[1..]);
+        return;
+    }
+    let me = current_exe().unwrap();
+    print("parent");
+    let status = Command::new(&me).args(["echo", "shown by the child"]).status().expect("starts");
+    print("{status.success()} {status.code():?}");
+    let out = Command::new(&me).args(["echo", "one two"]).env("GREETING", "hi there").output().unwrap();
+    print("{out.status.code():?} {from_utf8_lossy(&out.stdout).trim()}");
+    print("{from_utf8_lossy(&out.stderr).trim()}");
+    random_arguments(&me);
+    pipes(&me);
+    folders(&me);
+    let flood = Command::new(&me).arg("flood").output().unwrap();
+    print(flood.stdout.len(), flood.stderr.len());
+    match Command::new("no-such-program-here").output() {
+        ok(_) => print("ran"),
+        err(e) => print("{}", e.starts_with("cannot run `no-such-program-here`")),
+    }
+    set_env("GRAFT_T", "v1");
+    print("{:?}", env_var("GRAFT_T"));
+    let passed = Command::new(&me).arg("echo").env("GREETING", env_var("GRAFT_T").unwrap()).output().unwrap();
+    print("{from_utf8_lossy(&passed.stderr).trim()}");
+    remove_env("GRAFT_T");
+    print("{}", env_var("GRAFT_T").is_err());
+}
+
+// Every argument arrives as it was given, whatever is in it.
+fn random_arguments(me: &string) uses io {
+    let pieces = [
+        "", " ", "a", "\"", "\\", "\\\"", "%", "&", "^", "|", "<", "'", "\t", "\n", "é", "😀", "*",
+        "$HOME", "%PATH%",
+    ];
+    let mut x = 12345;
+    let mut wrong = 0;
+    let before = heap_live();
+    for round in 0..60 {
+        let mut given = ["echo".to_string()];
+        for i in 0..round % 7 {
+            let mut arg = "";
+            x = (x * 1103515245 + 12345) % 2147483648;
+            for k in 0..x / 65536 % 6 {
+                x = (x * 1103515245 + 12345) % 2147483648;
+                arg += pieces[x / 65536 % pieces.len()];
+            }
+            given.push(arg);
+        }
+        let out = Command::new(me).args(&given).output().unwrap();
+        let got: vec<string> = from_json(from_utf8_lossy(&out.stdout).trim()).unwrap();
+        if got != given[1..].to_vec() {
+            wrong += 1;
+            print("{given:?} arrived as {got:?}");
+        }
+    }
+    print("wrong {wrong}, leaked {heap_live() - before}");
+}
+
+fn pipes(me: &string) uses io {
+    let mut child = Command::new(me).arg("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    if let some(mut stdin) = child.stdin.take() {
+        stdin.write_text("first\n");
+        stdin.write_line(format("second {}", 2));
+    }
+    let done = child.wait_with_output().unwrap();
+    print_text("{from_utf8(done.stdout).unwrap()}");
+    let mut child = Command::new(me).arg("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_line("x");
+    drop(stdin);
+    let mut reader = child.stdout.take().unwrap();
+    let mut line = "";
+    while reader.read_line(&mut line).unwrap() > 0 {
+        print_text("read {line}");
+        line.clear();
+    }
+    print("{child.wait().unwrap().success()}");
+    let mut slow = Command::new(me).arg("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    print("{slow.try_wait().unwrap().is_none()}");
+    slow.kill().unwrap();
+    print("{slow.wait().unwrap().success()}");
+}
+
+// The folder and the variables a child starts with.
+fn folders(me: &str) uses io {
+    write_file("graft-here.txt", "found it").unwrap();
+    env::set_var("GRAFT_OUTER", "1");
+    let here = Command::new(me).arg("where").current_dir(".").output().unwrap();
+    print!("{}", String::from_utf8_lossy(&here.stdout));
+    let bare = Command::new(me).arg("where").env_clear().output().unwrap();
+    print!("{}", String::from_utf8_lossy(&bare.stdout));
+    env::remove_var("GRAFT_OUTER");
+    remove_file("graft-here.txt").unwrap();
+}
+
+//> parent
+//> ["shown by the child"]
+//> false Some(3)
+//> Some(3) ["one two"]
+//> to err hi there
+//> wrong 0, leaked 0
+//> got first
+//> got second 2
+//> end 2
+//> read got x
+//> read end 1
+//> true
+//> true
+//> false
+//> found it
+//> true
+//> found it
+//> false
+//> 188890 188890
+//> true
+//> Ok("v1")
+//> to err v1
+//> true
+//! to err -

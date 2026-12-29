@@ -138,10 +138,11 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
         // What went wrong is told by a text here.
-        ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
+        ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
         (
             "io::Error"
+            | "serde_json::Error"
             | "num::ParseIntError"
             | "ParseIntError"
             | "num::ParseFloatError"
@@ -180,6 +181,9 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "usize::MAX" | "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
+        "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
+        "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
+        "time::Duration::ZERO" => named("Duration::ZERO"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
         _ => None,
     }
@@ -203,6 +207,24 @@ pub(super) fn call(name: &str, args: Vec<Node>) -> Node {
     Node::new(Kind::Call, name, args)
 }
 
+/// Whether the value has something to do with the standard output.
+fn names_stdout(n: &Node) -> bool {
+    n.val.contains("stdout") || n.val.contains("stderr") || n.kids.iter().any(names_stdout)
+}
+
+/// The name of `serde_json::from_str::<Person>` here, which keeps the type it reads.
+pub(super) fn read_as(name: &str, types: &[Ty]) -> Option<String> {
+    let known = match name {
+        "from_json" | "serde_json::from_str" => "from_json",
+        "from_value" | "serde_json::from_value" => "from_value",
+        _ => return None,
+    };
+    let [ty] = types else {
+        return None;
+    };
+    Some(format!("{known}::<{}>", ty.name()))
+}
+
 /// What a call of an associated function of Rust stands for, such as `String::new()`.
 pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>> {
     let empty = |kind: Kind| Node::new(kind, "", vec![]);
@@ -224,7 +246,13 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     }
     let owner = owner.strip_prefix("io::").unwrap_or(owner);
     if matches!(owner, "BufReader" | "BufWriter" | "LineWriter") && !args.is_empty() {
-        return Ok(args.swap_remove(args.len() - 1));
+        let inner = args.swap_remove(args.len() - 1);
+        // What is written to a file is collected; the standard output does that itself.
+        let is_collected = owner != "BufReader" && !names_stdout(&inner) && inner.kind != Kind::Ref;
+        return Ok(match is_collected {
+            true => call(".buffered", vec![inner]),
+            false => inner,
+        });
     }
     if matches!((last, args.len()), ("new", 0) | ("with_capacity", 1)) {
         return Ok(match owner {
@@ -240,6 +268,51 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         });
     }
     let to = match (owner, last, args.len()) {
+        ("process::Command", "new", 1) => "Command::new",
+        ("time::Instant", "now", 0) => "Instant::now",
+        ("time::SystemTime", "now", 0) => "SystemTime::now",
+        ("time::Duration", "new", 2) => "Duration::new",
+        ("time::Duration", "from_secs", 1) => "Duration::from_secs",
+        ("time::Duration", "from_millis", 1) => "Duration::from_millis",
+        ("time::Duration", "from_micros", 1) => "Duration::from_micros",
+        ("time::Duration", "from_nanos", 1) => "Duration::from_nanos",
+        ("thread", "sleep", 1) => "sleep",
+        ("process::Stdio", "piped", 0) => "Stdio::piped",
+        ("process::Stdio", "null", 0) => "Stdio::null",
+        ("process::Stdio", "inherit", 0) => "Stdio::inherit",
+        ("env", "var", 1) => "env_var",
+        ("env", "set_var", 2) => "set_env",
+        ("env", "remove_var", 1) => "remove_env",
+        ("env", "vars", 0) => "env_vars",
+        ("env", "current_dir", 0) => "current_dir",
+        ("env", "set_current_dir", 1) => "set_current_dir",
+        ("env", "temp_dir", 0) => "temp_dir",
+        ("fs", "read", 1) => "read_bytes",
+        ("fs", "create_dir", 1) => "create_dir",
+        ("fs", "create_dir_all", 1) => "create_dir_all",
+        ("fs", "remove_file", 1) => "remove_file",
+        ("fs", "remove_dir", 1) => "remove_dir",
+        ("fs", "remove_dir_all", 1) => "remove_dir_all",
+        ("fs", "rename", 2) => "rename",
+        ("fs", "copy", 2) => "copy_file",
+        ("fs", "metadata", 1) => "metadata",
+        ("fs", "symlink_metadata", 1) => "symlink_metadata",
+        ("fs", "read_dir", 1) => "read_dir",
+        ("fs::File", "open", 1) => "File::open",
+        ("fs::File", "create", 1) => "File::create",
+        ("fs::OpenOptions", "new", 0) => "OpenOptions::new",
+        ("Path" | "path::Path", "new", 1) => "PathBuf::from",
+        ("path::PathBuf", "from", 1) => "PathBuf::from",
+        ("path::PathBuf", "new", 0) => "PathBuf::new",
+        ("env", "current_exe", 0) => "current_exe",
+        ("process", "id", 0) => "process_id",
+        ("String", "from_utf8_lossy", 1) => "from_utf8_lossy",
+        ("String", "from_utf8", 1) => "from_utf8",
+        ("serde_json", "from_str", 1) => "from_json",
+        ("serde_json", "from_value", 1) => "from_value",
+        ("serde_json", "to_string", 1) => "try_to_json",
+        ("serde_json", "to_string_pretty", 1) => "try_to_json_pretty",
+        ("serde_json", "to_value", 1) => "to_value",
         ("String", "from", 1) => "to_string",
         ("Vec", "from", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
@@ -264,7 +337,18 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         ("fs", "read_to_string", 1) => "read_file",
-        ("fs", "write", 2) => "write_file",
+        ("fs", "write", 2) => {
+            let is_bytes = matches!(args[1].kind, Kind::ArrayLit | Kind::ArrayRepeat);
+            if args[1].kind == Kind::Call && args[1].val == ".bytes" {
+                let text = args.pop().into_iter().flat_map(|n| n.kids);
+                args.extend(text);
+                "write_file"
+            } else if is_bytes {
+                "write_bytes"
+            } else {
+                "write_file"
+            }
+        }
         ("env", "args", 0) => "all_args",
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
@@ -731,7 +815,16 @@ impl Parser {
     pub(super) fn skip_imports(&mut self) -> R<()> {
         loop {
             let of_rust = |w: &str| {
-                let known = ["std", "core", "alloc", "self", "super", "crate"];
+                let known = [
+                    "std",
+                    "core",
+                    "alloc",
+                    "self",
+                    "super",
+                    "crate",
+                    "serde",
+                    "serde_json",
+                ];
                 let mut parts = w.split("::");
                 known.contains(&parts.next().unwrap_or_default())
                     || self

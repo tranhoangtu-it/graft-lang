@@ -379,6 +379,120 @@ is changed by `m[key] += 1` or `m[key].push(x)` starts from 0, `""` or an empty 
 any type. The entries keep the order in which they were added, except that `remove` puts the last
 entry in the place of the one that goes.
 
+## JSON
+
+`to_json(x)` and `x.to_json_pretty()` write a value of any type as a text, and `from_json` reads one
+back as the type that is wanted, which follows from where the value goes or is written as
+`from_json::<Person>(text)`. Nothing has to be derived or declared for a type. The text is the one
+`serde_json` writes: a struct is an object with its fields, a variant without values is its name and
+one with values an object with the name as the key, `none` is `null`, and a map is an object. The
+result of reading is a `result` that says what is wrong and where.
+
+`parse_json(text)` gives a `Value` for any text. `v["user"]["name"]` and `v[0]` look inside, and give
+`null` where there is nothing. `as_i64`, `as_u64`, `as_f64`, `as_bool`, `as_str`, `as_array`,
+`as_object` and `get(key)` give an `option`; `str`, `int`, `float`, `bool` and `list` give the value
+itself, or something empty where it is of another kind. A `Value` prints as its text. Its variants
+are `Null`, `Bool`, `Int`, `Uint` for a whole number that only a `u64` has room for, `Float`,
+`String`, `Array` and `Object`, and the keys of an object keep their order. A program with a type of
+its own called `Value` keeps its own.
+
+```rust
+struct User { name: string, age: u8, mail: option<string> }
+
+fn main() {
+    let users: result<vec<User>, string> = from_json("[{\"name\":\"Ada\",\"age\":36}]");
+    match users {
+        ok(users) => print(to_json(users)),
+        err(why) => print(why),
+    }
+    let wrong: result<User, string> = from_json("{\"name\":\"Ada\",\"age\":300}");
+    print("{wrong:?}");
+    let mut v = parse_json("{\"items\":[{\"n\":1},{\"n\":2}]}").unwrap();
+    for item in v["items"].list() { print(item["n"].int()); }
+    v["total"] = Value::Int(2);
+    print(v);
+}
+```
+
+What Rust programs write for `serde_json` is read as this: `serde_json::from_str`, `to_string`,
+`to_string_pretty`, `to_value`, `from_value` and `serde_json::Value`, and
+`#[derive(Serialize, Deserialize)]`.
+
+## Other programs and the environment
+
+`Command` starts another program, as in Rust: `arg`, `args`, `current_dir`, `env`, `env_remove`,
+`env_clear`, `stdin`, `stdout` and `stderr` say how, and `output()`, `status()` or `spawn()` start it.
+Arguments reach the program as they are written, and never go through a shell. A child has
+`stdin`, `stdout` and `stderr` if they were `piped`, and `wait`, `try_wait`, `kill`,
+`wait_with_output` and `id`. `wait` closes the pipe into the child first.
+
+```rust
+fn main() {
+    let mut git = Command::new("git");
+    git.args(["log", "--oneline", "-1"]);
+    match git.output() {
+        ok(done) => print(done.status.success() || done.status.code().is_some()),
+        err(_) => print(true),
+    }
+}
+```
+
+`env::args`, `env::var`, `env::set_var`, `env::remove_var`, `env::vars`, `env::current_dir`,
+`env::set_current_dir`, `env::current_exe`, `process::id` and `process::exit` are there as well, and
+`String::from_utf8_lossy` and `String::from_utf8` turn what a program wrote into a text.
+
+## Files, folders and paths
+
+`File::open`, `File::create` and `OpenOptions` open files, and a file is closed where its owner
+ends. `read_line`, `read_to_string`, `read_to_end`, `lines`, `write_all`, `writeln!`, `flush`,
+`sync_all`, `set_len`, `seek_to(at)` and `metadata` work on one. A `for` over `lines()` of a file,
+of the input or of the pipe of a child reads one line at a time, so a file of any size can be gone
+through. `BufWriter::new` collects what is written until the file is flushed or closed.
+
+`std::fs` is there under the names of Rust: `read_to_string`, `read`, `write`, `read_dir`,
+`create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `copy`,
+`metadata` and `symlink_metadata`. Without `fs::` the names are `read_file`, `read_bytes`,
+`write_file`, `write_bytes`, `append_file` and `copy_file`. `Path` and `PathBuf` are one type here,
+with `join`, `push`, `pop`, `parent`, `file_name`, `file_stem`, `extension`, `with_extension`,
+`set_extension`, `starts_with`, `ends_with`, `exists`, `is_file`, `is_dir` and `display`. Beyond
+Rust there are `walk(folder)` for everything below a folder, `create_temp_file()`,
+`create_temp_dir()` and `temp_dir()`. `remove_dir_all` removes a link and leaves what it leads to.
+
+```rust
+fn main() {
+    let folder = create_temp_dir().unwrap();
+    let path = folder.join("numbers.txt");
+    let mut file = File::create(&path).unwrap().buffered();
+    for i in 1..=100 { file.write_line("{i}"); }
+    file.flush();
+    let mut sum = 0;
+    for line in File::open(&path).unwrap().lines() { sum += to_i64(line.unwrap()); }
+    print(sum, path.file_name(), path.extension());
+    folder.remove_dir_all().unwrap();
+}
+```
+
+## Time
+
+`Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.
+The whole numbers of a duration, as `as_millis()` gives them, are `u64`. For dates there is
+`DateTime`, with the fields `year`, `month`, `day`, `hour`, `minute`, `second`, `nanos` and
+`offset`, the minutes east of UTC. `DateTime::now()` is in UTC and `DateTime::local_now()` in the
+time zone of the system; `parse` and `{}` read and write ISO 8601. There are `new`,
+`from_timestamp`, `timestamp`, `weekday` from 1 for Monday, `day_of_year`, `days_in_month`,
+`add_days`, `add_seconds`, `seconds_since`, `days_since`, `to_utc`, `to_local` and `with_offset`,
+and two of them compare by the moment they stand for. On Linux the time zone is the file
+`/etc/localtime`; `TZ` is not looked at.
+
+```rust
+fn main() {
+    let d = Duration::from_millis(1500) + Duration::from_secs(1);
+    print("{d:?} {d.as_millis()}");
+    let date = DateTime::parse("2026-12-29T15:04:05+07:00").unwrap();
+    print(date.add_days(3), date.weekday(), date.to_utc());
+}
+```
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module
@@ -605,6 +719,17 @@ something that belongs to one round is lent to the next. Other recursion uses th
 
 There are no trait objects, macros of your own, iterators of your own, threads or network functions.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
-that declares it, also in a package. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+that declares it, also in a package.
+
+A batch file of Windows is not started by its name, since a shell would read its arguments as
+commands. At most 16 pipes into children can be open at once. Writing to a file or a pipe with
+`writeln!` ends the program if it fails, and what `BufWriter` holds is lost when the program ends
+with `exit` or a panic. `lines()` gives one line at a time only directly after `for .. in`.
+
+JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
+`json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the
+last value counts, also when a struct is read, where `serde` would refuse it.
+
+These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

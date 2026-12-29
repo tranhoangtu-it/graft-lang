@@ -1,0 +1,621 @@
+// Processes on Windows. The functions of the system are found by their name, see
+// `__foreign`; the numbers 200 to 229 are those of this file.
+
+fn __kernel(k: i64, name: &string) -> i64 {
+    __foreign(k, "kernel32.dll", name)
+}
+
+fn __status_word() -> string {
+    "exit code"
+}
+
+// The case of a letter says nothing about the name of a variable here.
+fn __same_variable(a: &string, b: &string) -> bool {
+    a.to_upper() == b.to_upper()
+}
+
+fn __peek32(address: i64) -> i64 {
+    __peek(address) & 0xFFFFFFFF
+}
+
+fn __zeroed(bytes: i64) -> i64 {
+    let block = __alloc(bytes);
+    for i in 0..bytes {
+        __poke8(block + i, 0);
+    }
+    block
+}
+
+// One argument as `CommandLineToArgvW` takes it apart again: in quotes where it has to
+// be, with the backslashes in front of a quote doubled.
+fn __quote(line: &mut string, arg: &string) {
+    if len(arg) > 0 && !arg.contains(" ") && !arg.contains("\t") && !arg.contains("\"") && !arg.contains("\n") && !arg.contains("\u{B}") {
+        *line += arg;
+        return;
+    }
+    line.push('"');
+    let mut slashes = 0;
+    for i in 0..len(arg) {
+        let c = arg[i];
+        if c == '\\' {
+            slashes += 1;
+        } else {
+            if c == '"' {
+                for k in 0..slashes + 1 {
+                    line.push('\\');
+                }
+            }
+            slashes = 0;
+        }
+        line.push(c);
+    }
+    for k in 0..slashes {
+        line.push('\\');
+    }
+    line.push('"');
+}
+
+// The variables of this program, each as `name=value`, in the order of the system. Those
+// that start with `=` are the current folders of the drives, which are no variables.
+fn __environment() -> vec<string> {
+    let block = __call(__kernel(200, "GetEnvironmentStringsW"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let mut out: vec<string> = [];
+    let mut at = block;
+    while __peek16(at) != 0 {
+        let units = __wide_length(at);
+        out.push(__from_wide(at, units));
+        at += units * 2 + 2;
+    }
+    __call(__kernel(201, "FreeEnvironmentStringsW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    out
+}
+
+fn __name_of(entry: &string) -> string {
+    let at = __find_part(entry, "=", 1);
+    if at < 0 { entry.clone() } else { entry[0..at] }
+}
+
+fn env_vars() -> vec<(string, string)> uses io {
+    let mut out: vec<(string, string)> = [];
+    for entry in __environment() {
+        if entry.starts_with("=") {
+            continue;
+        }
+        let name = __name_of(entry);
+        let value = entry[len(name) + 1..len(entry)];
+        out.push((name, value));
+    }
+    out
+}
+
+fn __set_env(name: &string, value: &string) {
+    if !__is_name(name) || !__is_name(value) {
+        panic("an environment variable is text in UTF-8 here");
+    }
+    let wide = __wide(name);
+    let text = __wide(value);
+    __call(__kernel(202, "SetEnvironmentVariableW"), wide, text, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __free(wide);
+    __free(text);
+}
+
+fn __remove_env(name: &string) {
+    let wide = __wide(name);
+    __call(__kernel(202, "SetEnvironmentVariableW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __free(wide);
+}
+
+fn current_dir() -> result<string, string> uses io {
+    let block = __alloc(65536);
+    let units = __call(__kernel(203, "GetCurrentDirectoryW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    if units == 0 || units >= 32768 {
+        __free(block);
+        return err("cannot find the current folder");
+    }
+    let path = __from_wide(block, units);
+    __free(block);
+    ok(path)
+}
+
+fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
+    let path = to_string(path);
+    let wide = __wide(path);
+    let done = __is_true(__call(__kernel(204, "SetCurrentDirectoryW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    __free(wide);
+    if !done {
+        return err(__file_error("enter", path, code));
+    }
+    ok()
+}
+
+// The program that runs.
+fn current_exe() -> result<string, string> uses io {
+    let block = __alloc(65536);
+    let units = __call(__kernel(205, "GetModuleFileNameW"), 0, block, 32768, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let path = __from_wide(block, units);
+    __free(block);
+    if units == 0 {
+        return err("cannot find the program that runs");
+    }
+    ok(path)
+}
+
+fn process_id() -> u32 uses io {
+    to_u32(__call(__kernel(206, "GetCurrentProcessId"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF)
+}
+
+// The variables a child gets, as the system takes them: each ends with a zero, and
+// another zero ends them all. 0 stands for those of this program.
+fn __child_environment(c: &Command) -> i64 {
+    if !c.clear && len(c.names) == 0 && len(c.unset) == 0 {
+        return 0;
+    }
+    let mut entries: vec<string> = [];
+    if !c.clear {
+        for entry in __environment() {
+            let name = __name_of(entry);
+            let is_named = |n: &string| __same_variable(n, name);
+            if !c.names.any(is_named) && !c.unset.any(is_named) {
+                entries.push(entry.clone());
+            }
+        }
+    }
+    for i, name in c.names {
+        entries.push(name + "=" + c.values[i]);
+    }
+    let mut units = 2;
+    for entry in entries {
+        units += len(entry) + 1;
+    }
+    let block = __zeroed(units * 2);
+    let mut at = block;
+    for entry in entries {
+        at += __widen(__word(entry) + 8, len(entry), at) * 2 + 2;
+    }
+    block
+}
+
+// Why this program or these arguments cannot be started, or nothing.
+fn __start_problem(c: &Command) -> string {
+    let lower = c.program.to_lower();
+    if lower.ends_with(".bat") || lower.ends_with(".cmd") {
+        return "a batch file is run by a shell, which reads its arguments as commands; start `cmd` with `/C` if that is meant";
+    }
+    for text in [c.program.clone(), c.dir.clone()] {
+        if __path_problem(text) != "" {
+            return __path_problem(text);
+        }
+    }
+    for i in 0..len(c.args) {
+        if c.args[i].contains("\0") || !__is_name(c.args[i]) {
+            return "an argument is text in UTF-8 without a zero byte here";
+        }
+    }
+    for i in 0..len(c.names) {
+        if c.names[i] == "" || c.names[i].contains("=") || !__is_name(c.names[i] + c.values[i]) || (c.names[i] + c.values[i]).contains("\0") {
+            return "that cannot be an environment variable";
+        }
+    }
+    ""
+}
+
+// The two ends of a new pipe, of which the child gets the one it `takes`: 0 to read,
+// 1 to write.
+fn __new_pipe(takes: i64) -> (i64, i64) {
+    let ends = __heap() + 512;
+    // A SECURITY_ATTRIBUTES that lets a child get the handles.
+    let attributes = __heap() + 528;
+    __poke(attributes, 24);
+    __poke(attributes + 8, 0);
+    __poke(attributes + 16, 1);
+    __call(__kernel(207, "CreatePipe"), ends, ends + 8, attributes, 0, 0, 0, 0, 0, 0, 0, 0);
+    let read = __peek(ends);
+    let write = __peek(ends + 8);
+    let kept = if takes == 0 { write } else { read };
+    __call(__kernel(208, "SetHandleInformation"), kept, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    (read, write)
+}
+
+// The handle a child gets for stream `stream`, and the one that stays here or -1.
+fn __child_stream(stream: i64, kind: i64) -> (i64, i64) {
+    if kind == 0 {
+        let handle = __stream(stream);
+        // HANDLE_FLAG_INHERIT
+        __call(__kernel(208, "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+        return (handle, -1);
+    }
+    if kind == 1 {
+        let (read, write) = __new_pipe(if stream == 0 { 0 } else { 1 });
+        return if stream == 0 { (read, write) } else { (write, read) };
+    }
+    let handle = __open("NUL", if stream == 0 { 0 } else { 2 });
+    if stream != 0 {
+        __close(handle);
+    }
+    // GENERIC_WRITE for what is written, with others left free to do the same.
+    let handle = if stream == 0 { __open("NUL", 0) } else { __open("NUL", 1) };
+    __call(__kernel(208, "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    (handle, -1)
+}
+
+// Starts a program. Gives its handle and number, and the ends of the pipes that stay
+// here, -1 where there is none.
+fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), string> {
+    let problem = __start_problem(c);
+    if problem != "" {
+        return err(format("cannot run `{}`: {}", c.program, problem));
+    }
+    let mut line = "";
+    // The name of the program knows no escapes.
+    line.push('"');
+    line += c.program.replace("\"", "");
+    line.push('"');
+    for arg in c.args {
+        line.push(' ');
+        __quote(&mut line, arg);
+    }
+    let (child_in, mine_in) = __child_stream(0, input);
+    let (child_out, mine_out) = __child_stream(1, output);
+    let (child_err, mine_err) = __child_stream(2, errors);
+    // A STARTUPINFOW with STARTF_USESTDHANDLES, and a PROCESS_INFORMATION.
+    let startup = __zeroed(104);
+    __poke8(startup, 104);
+    __poke8(startup + 61, 1);
+    __poke(startup + 80, child_in);
+    __poke(startup + 88, child_out);
+    __poke(startup + 96, child_err);
+    let made = __zeroed(24);
+    let wide = __wide(line);
+    let variables = __child_environment(c);
+    let folder = if c.dir == "" { 0 } else { __wide(c.dir) };
+    // Handles are passed on, and the variables are in UTF-16.
+    let started = __is_true(__call(__kernel(209, "CreateProcessW"), 0, wide, 0, 0, 1, 0x400, variables, folder, startup, made, 0));
+    let code = __last_error();
+    let process = __peek(made);
+    let thread = __peek(made + 8);
+    let pid = __peek32(made + 16);
+    __free(startup);
+    __free(made);
+    __free(wide);
+    if variables != 0 {
+        __free(variables);
+    }
+    if folder != 0 {
+        __free(folder);
+    }
+    for end in [(child_in, input), (child_out, output), (child_err, errors)] {
+        if end.1 != 0 {
+            __close(end.0);
+        }
+    }
+    if !started {
+        for mine in [mine_in, mine_out, mine_err] {
+            if mine >= 0 {
+                __close(mine);
+            }
+        }
+        // The system says of a long line of arguments that a path is too long.
+        let why = if code == 206 { "the arguments are too long" } else { __error_text(code) };
+        return err(format("cannot run `{}`: {}", c.program, why));
+    }
+    __close(thread);
+    ok((process, pid, mine_in, mine_out, mine_err))
+}
+
+fn __has_ended(process: i64) -> bool {
+    __call(__kernel(210, "WaitForSingleObject"), process, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF == 0
+}
+
+// The code a child ended with, after waiting for it, and 0 for the signal.
+fn __wait(process: i64) -> (i64, i64) {
+    __call(__kernel(210, "WaitForSingleObject"), process, 0xFFFFFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let answer = __heap() + 512;
+    __poke(answer, 0);
+    __call(__kernel(211, "GetExitCodeProcess"), process, answer, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let code = __peek32(answer);
+    __close(process);
+    // The system has 32 bits, which Rust reads with a sign.
+    let signed = if code > 0x7FFFFFFF { code - 0x100000000 } else { code };
+    (signed, 0)
+}
+
+fn __kill(process: i64) -> result<unit, string> {
+    let done = __is_true(__call(__kernel(212, "TerminateProcess"), process, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    // One that has just ended refuses, which is as well.
+    if !done && !__has_ended(process) {
+        return err(format("cannot end the child: {}", __error_text(code)));
+    }
+    ok()
+}
+
+// How many bytes wait in a pipe, or -1 when it has ended.
+fn __waiting(file: i64) -> i64 {
+    let count = __heap() + 512;
+    __poke(count, 0);
+    if !__is_true(__call(__kernel(213, "PeekNamedPipe"), file, 0, 0, 0, count, 0, 0, 0, 0, 0, 0)) {
+        return -1;
+    }
+    __peek32(count)
+}
+
+// Reads both pipes of a child to their ends. Both are looked at in turn, so that the
+// child never waits for one while this program waits for the other.
+fn __drain(out: i64, errs: i64, said: &mut string, complained: &mut string) {
+    let mut a = out;
+    let mut b = errs;
+    while a >= 0 && b >= 0 {
+        let first = __waiting(a);
+        if first != 0 {
+            __fill(&mut a, said);
+        }
+        let second = __waiting(b);
+        if second != 0 {
+            __fill(&mut b, complained);
+        }
+        if first == 0 && second == 0 {
+            __call(__kernel(214, "Sleep"), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    while __fill(&mut a, said) {}
+    while __fill(&mut b, complained) {}
+}
+
+// ---- the clock and the time zone ----------------------------------------------
+
+// Nanoseconds since the start of 1970 in UTC.
+fn __wall_ns() -> i64 {
+    let answer = __heap() + 512;
+    __system(20, answer, 0, 0, 0, 0, 0, 0);
+    // The system counts tenths of a microsecond since 1601.
+    (__peek(answer) - 116444736000000000) * 100
+}
+
+fn __poke16_at(at: i64, value: i64) {
+    __poke8(at, value);
+    __poke8(at + 1, value >> 8);
+}
+
+// How many minutes the local time is ahead of UTC at a moment, with the rules for
+// summer time that the system knows.
+fn __offset_at(secs: i64) -> i64 uses io {
+    let days = secs.div_euclid(86400);
+    let rest = secs - days * 86400;
+    let (year, month, day) = __date_of(days);
+    if year < 1601 || year > 30827 {
+        return 0;
+    }
+    // Two SYSTEMTIMEs of eight words of 16 bits each.
+    let utc = __heap() + 576;
+    let local = __heap() + 608;
+    __poke16_at(utc, year);
+    __poke16_at(utc + 2, month);
+    __poke16_at(utc + 4, 0);
+    __poke16_at(utc + 6, day);
+    __poke16_at(utc + 8, rest / 3600);
+    __poke16_at(utc + 10, rest / 60 % 60);
+    __poke16_at(utc + 12, rest % 60);
+    __poke16_at(utc + 14, 0);
+    let convert = __kernel(215, "SystemTimeToTzSpecificLocalTime");
+    if !__is_true(__call(convert, 0, utc, local, 0, 0, 0, 0, 0, 0, 0, 0)) {
+        return 0;
+    }
+    let there = __days_of(__peek16(local), __peek16(local + 2), __peek16(local + 6)) * 86400 + __peek16(local + 8) * 3600 + __peek16(local + 10) * 60 + __peek16(local + 12);
+    (there - secs) / 60
+}
+
+// ---- files and folders --------------------------------------------------------
+
+fn __separator() -> string {
+    "\\"
+}
+
+fn __is_separator(byte: i64) -> bool {
+    byte == '\\' || byte == '/'
+}
+
+// Where the drive or the machine of a path ends: after `C:` or `\\server\share`.
+fn __prefix_end(path: &string) -> i64 {
+    if len(path) >= 2 && path[1] == ':' {
+        return 2;
+    }
+    if len(path) >= 2 && __is_separator(path[0]) && __is_separator(path[1]) {
+        let mut at = 2;
+        let mut parts = 0;
+        while at < len(path) {
+            if __is_separator(path[at]) {
+                parts += 1;
+                if parts == 2 {
+                    break;
+                }
+            }
+            at += 1;
+        }
+        return at;
+    }
+    0
+}
+
+fn __is_absolute(path: &string) -> bool {
+    let prefix = __prefix_end(path);
+    prefix > 2 || prefix == 2 && len(path) > 2 && __is_separator(path[2])
+}
+
+// Opens a file as the options say. Gives its handle, or a negative error number.
+fn __open_with(path: &string, o: &OpenOptions) -> i64 {
+    let mut access = 0;
+    if o.read {
+        // GENERIC_READ
+        access = access | 0x80000000;
+    }
+    if o.append {
+        // All of GENERIC_WRITE but the right to write elsewhere than at the end.
+        access = access | 0x120114;
+    } else if o.write {
+        access = access | 0x40000000;
+    }
+    // CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING
+    let how = if o.create_new { 1 } else if o.create && o.truncate { 2 } else if o.create { 4 } else if o.truncate { 5 } else { 3 };
+    // Others may read, write and remove it meanwhile, as Rust lets them.
+    let file = __with_path(7, path, access, 7, 0, how, 128);
+    if file != -1 {
+        return file;
+    }
+    let code = __path_error();
+    if code == 5 && __kind_of(path) == 2 { -__IS_FOLDER } else { -code }
+}
+
+fn __duplicate(file: i64) -> i64 {
+    let answer = __heap() + 512;
+    let own = __call(__kernel(216, "GetCurrentProcess"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // DUPLICATE_SAME_ACCESS
+    __call(__kernel(217, "DuplicateHandle"), own, file, own, answer, 0, 0, 2, 0, 0, 0, 0);
+    __peek(answer)
+}
+
+fn __sync(file: i64) -> i64 {
+    if __is_true(__call(__kernel(218, "FlushFileBuffers"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+}
+
+fn __seek(file: i64, at: i64) -> i64 {
+    if __is_true(__call(__kernel(219, "SetFilePointerEx"), file, at, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+}
+
+fn __set_length(file: i64, size: i64) -> i64 {
+    let answer = __heap() + 512;
+    // FILE_CURRENT, to come back to where reading and writing were.
+    __call(__kernel(219, "SetFilePointerEx"), file, 0, answer, 1, 0, 0, 0, 0, 0, 0, 0);
+    let was = __peek(answer);
+    let code = __seek(file, size);
+    if code != 0 {
+        return code;
+    }
+    if !__is_true(__call(__kernel(220, "SetEndOfFile"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
+        return __last_error();
+    }
+    __seek(file, was)
+}
+
+// The system counts tenths of a microsecond since 1601.
+fn __file_time(kind: i64, size: i64, written: i64) -> Metadata {
+    let ns = written - 116444736000000000;
+    Metadata { kind, size, secs: ns.div_euclid(10000000), nanos: ns.rem_euclid(10000000) * 100 }
+}
+
+fn __kind_by(attributes: i64) -> i64 {
+    // FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_DIRECTORY
+    if attributes & 0x400 != 0 { 3 } else if attributes & 16 != 0 { 2 } else { 1 }
+}
+
+// The address of a path the system takes, which is freed by the caller.
+fn __system_path(path: &string) -> i64 {
+    let block = __wide(path);
+    if len(path) > 200 {
+        return __long_path(block);
+    }
+    block
+}
+
+fn __metadata_of(file: i64) -> result<Metadata, string> {
+    // A BY_HANDLE_FILE_INFORMATION of 52 bytes.
+    let data = __alloc(64);
+    let done = __is_true(__call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    let kind = __kind_by(__peek32(data));
+    let size = __peek32(data + 32) << 32 | __peek32(data + 36);
+    let written = __peek32(data + 20) | __peek32(data + 24) << 32;
+    __free(data);
+    if !done {
+        return err(format("cannot look at the file: {}", __error_text(code)));
+    }
+    ok(__file_time(kind, size, written))
+}
+
+fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+    let block = __system_path(path);
+    // A WIN32_FILE_ATTRIBUTE_DATA of 36 bytes.
+    let data = __alloc(40);
+    let done = __is_true(__call(__kernel(222, "GetFileAttributesExW"), block, 0, data, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    let kind = __kind_by(__peek32(data));
+    let size = __peek32(data + 28) << 32 | __peek32(data + 32);
+    let written = __peek32(data + 20) | __peek32(data + 24) << 32;
+    __free(data);
+    __free(block);
+    if !done {
+        return err(__file_error("look at", path, code));
+    }
+    if kind == 3 && follow {
+        // What the link leads to is seen by opening it.
+        let file = __open(path, 0);
+        if file >= 0 {
+            let found = __metadata_of(file);
+            __close(file);
+            return found;
+        }
+        return err(__file_error("look at", path, -file));
+    }
+    ok(__file_time(kind, size, written))
+}
+
+fn __remove_dir(path: &string) -> i64 {
+    let block = __system_path(path);
+    let done = __is_true(__call(__kernel(223, "RemoveDirectoryW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    __free(block);
+    if done { 0 } else { code }
+}
+
+// A link to a folder is removed as a folder is, one to a file as a file.
+fn __remove_link(path: &string) -> result<unit, string> {
+    if __remove_dir(path) == 0 {
+        return ok();
+    }
+    let code = __remove_file(path);
+    if code != 0 {
+        return err(__file_error("remove", path, code));
+    }
+    ok()
+}
+
+fn __rename(from: &string, to: &string) -> i64 {
+    let old = __system_path(from);
+    let new = __system_path(to);
+    // MOVEFILE_REPLACE_EXISTING
+    let done = __is_true(__call(__kernel(224, "MoveFileExW"), old, new, 1, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    __free(old);
+    __free(new);
+    if done { 0 } else { code }
+}
+
+// The number of the disk and of the file on it, or (0, 0).
+fn __identity(path: &string) -> (i64, i64) {
+    // Opened without any right, which every file allows.
+    let file = __with_path(7, path, 0, 7, 0, 3, 0x02000000);
+    if file == -1 {
+        return (0, 0);
+    }
+    let data = __alloc(64);
+    __call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let found = (__peek32(data + 28), __peek32(data + 44) << 32 | __peek32(data + 48));
+    __free(data);
+    __close(file);
+    found
+}
+
+fn __same_file(a: &string, b: &string) -> bool {
+    let first = __identity(a);
+    first != (0, 0) && first == __identity(b)
+}
+
+fn __keep_permissions(from: &string, to: &string) {}
+
+fn __temp_folder() -> string uses io {
+    let block = __alloc(65536);
+    let units = __call(__kernel(225, "GetTempPathW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let path = __from_wide(block, units);
+    __free(block);
+    path
+}

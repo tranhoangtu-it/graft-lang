@@ -1,0 +1,343 @@
+// JSON: any value, and the texts of values of any type, with what goes wrong named.
+struct Person {
+    name: string,
+    age: u8,
+    tags: vec<string>,
+    nick: option<string>,
+    boss: option<Person>,
+    score: f64,
+    shape: vec<Shape>,
+    pair: (i64, bool),
+    m: Meters,
+}
+
+enum Shape { Dot, Circle(f64), Rect(f64, f64), Poly { sides: u32, name: string } }
+
+struct Meters(f64);
+
+struct Counter { seen: i64 }
+
+fn typed() uses io {
+    let p = Person {
+        name: "An \"x\" é".to_string(),
+        age: 30,
+        tags: ["a".to_string()],
+        nick: none,
+        boss: none,
+        score: 1.5,
+        shape: [
+            Shape::Dot,
+            Shape::Circle(2.0),
+            Shape::Rect(1.0, 2.0),
+            Shape::Poly { sides: 3, name: "t".to_string() },
+        ],
+        pair: (1, true),
+        m: Meters(3.0),
+    };
+    let s = try_to_json(&p).unwrap();
+    print("{s}");
+    let q: Person = from_json(&s).unwrap();
+    print("{q:?}");
+    print("{to_json_pretty(&q)}");
+    let v: serde_json::Value = from_json("{\"a\":[1,2.5,null,true,\"\\ud83d\\ude00\"],\"b\":{}}").unwrap();
+    print("{v}");
+    print("{to_json(&v)}");
+    let mut counts = new_map();
+    counts[3] = 4;
+    print("{counts.to_json()}");
+    let back: result<map<i64, i64>, string> = from_json(counts.to_json());
+    print("{back:?}");
+    for bad in [
+        "{\"name\":1}", "[1,", "{}", "nul", "\"\\ud800\"", "1 2", "{\"a\":1,}", "01", "1e999",
+    ] {
+        match from_json::<Person>(bad) {
+            ok(p) => print("{p:?}"),
+            err(e) => print("{e}"),
+        }
+    }
+    print("{:?}", from_json::<vec<Shape>>("[\"Dot\", {\"Circle\": 1}, {\"Nope\": 1}]"));
+    print("{:?}", from_json::<vec<Person>>("[{\"name\":\"a\",\"age\":300}]"));
+}
+
+struct Q {
+    a: i64,
+    b: string,
+    c: vec<string>,
+    d: option<string>,
+    t: Tree,
+    m: map<string, vec<i64>>,
+    s: set<string>,
+    q: deque<string>,
+    bt: BTreeMap<i64, string>,
+    bs: BTreeSet<string>,
+    r: result<string, i64>,
+}
+
+enum Tree { Leaf, Node(Tree, string, Tree) }
+
+struct W(string, i64);
+
+struct U;
+
+fn once(bad: string) uses io {
+    let text = "{\"a\":1,\"b\":\"x\",\"c\":[\"y\",\"z\"],\"t\":{\"Node\":[\"Leaf\",\"q\",{\"Node\":[\"Leaf\",\"r\",\"Leaf\"]}]},\"m\":{\"k\":[1,2]},\"s\":[\"a\",\"b\",\"a\"],\"q\":[\"w\"],\"bt\":{\"5\":\"five\",\"2\":\"two\"},\"bs\":[\"z\",\"a\"],\"r\":{\"Err\":4}}";
+    match from_json::<Q>(text) {
+        ok(p) => {
+            let j = to_json(p);
+            assert_eq(to_json(from_json::<Q>(j).unwrap()), j);
+            if bad == "" { print(j); }
+        }
+        err(e) => print(e),
+    }
+    let broken: result<Q, string> = from_json(text.replace(bad, "0"));
+    if broken.is_ok() && bad != "" { print("accepted {bad}"); }
+    if let err(e) = broken { print(e); }
+    let w: result<(W, U, char, vec<u8>, f64, u64, i8), string> = from_json(
+        "[[\"a\",2],null,\"é\",[1,255],3,18446744073709551615,-128]",
+    );
+    if bad == "" {
+        print("{w:?}");
+        print(to_json(w.unwrap()));
+    }
+    let v = parse_json(text).unwrap();
+    let c = v.clone();
+    assert(v == c);
+    if bad == "" {
+        print(v.keys());
+        print(v.len(), v.get("m").is_some(), v.pretty().len());
+    }
+}
+
+fn parts() uses io {
+    once("");
+    let before = heap_live();
+    for bad in [
+        "\"x\"", "\"r\"", "[1,2]", "\"five\"", "\"w\"", "4", "\"z\"", "1", "\"Leaf\"", "\"q\"",
+    ] { once(bad.clone()); }
+    for bad in ["{", "[\"\\ud800\\u0041\"]", "{\"a\":\"b\",5}", "tru"] {
+        print("{parse_json(bad).unwrap_err()}");
+    }
+    print("leaked {heap_live() - before}");
+}
+
+fn read_deep(v: &Value) -> i64 { v["a"]["b"][1].as_i64().unwrap_or(-1) }
+
+fn places() uses io {
+    let mut v: serde_json::Value = from_json(
+        "{\"a\":{\"b\":[10,20]},\"name\":\"n\",\"items\":[{\"n\":\"x\"},{\"n\":\"y\"}]}",
+    ).unwrap();
+    print(read_deep(v), v["a"]["b"], v["zz"]["y"][3], v["name"].str(), v["items"][1]["n"]);
+    let name = v["name"].as_text().unwrap();
+    print(name);
+    if let some(s) = v["name"].as_text() { print(s); }
+    match v["name"].as_text() {
+        some(s) => print(s),
+        none => print("no"),
+    }
+    print(v["name"].as_text().unwrap_or("?"), v.get("name").and_then(|x| x.as_text()));
+    for item in v["items"].as_array().unwrap() { print(item["n"].str()); }
+    v["name"] = Value::String("m".to_string());
+    v["new"]["deep"] = Value::Int(1);
+    v["a"]["b"][0] = Value::Null;
+    print(v);
+    if let Value::Object(o) = &v["a"] { print(o.len()); } else { print("?"); }
+    let mut s = "abc".to_string();
+    match s {
+        "abc" => print("yes"),
+        _ => print("no"),
+    }
+    for i in 0..3 {
+        let mut w = parse_json("[[1]]").unwrap();
+        w[0][0] = w[0].clone();
+        print(w);
+    }
+}
+
+fn main() {
+    typed();
+    parts();
+    places();
+    let before = heap_live();
+    typed_quietly();
+    print("leaked {heap_live() - before}");
+}
+
+fn typed_quietly() {
+    let mut v = parse_json("{\"a\":[{\"b\":\"c\"}]}").unwrap();
+    v["a"][0]["b"] = v["a"].clone();
+    v["d"] = v["a"][0].clone();
+    assert_eq(v.to_json().len(), v.pretty().replace("\n", "").replace(" ", "").len());
+    assert(v["a"].as_array().unwrap().len() == 1 && v.as_object().unwrap().len() == 2);
+    let c: result<Counter, string> = from_value(v);
+    assert(c.is_err());
+}
+
+// > {"name":"An \"x\" é","age":30,"tags":["a"],"nick":null,"boss":null,"score":1.5,"shape":["Dot",{"Circle":2.0},{"Rect":[1.0,2.0]},{"Poly":{"sides":3,"name":"t"}}],"pair":[1,true],"m":3.0}
+// > Person { name: "An \"x\" é", age: 30, tags: ["a"], nick: None, boss: None, score: 1.5, shape: [Dot, Circle(2.0), Rect(1.0, 2.0), Poly { sides: 3, name: "t" }], pair: (1, true), m: Meters(3.0) }
+// > {
+// >   "name": "An \"x\" é",
+// >   "age": 30,
+// >   "tags": [
+// >     "a"
+// >   ],
+// >   "nick": null,
+// >   "boss": null,
+// >   "score": 1.5,
+// >   "shape": [
+// >     "Dot",
+// >     {
+// >       "Circle": 2.0
+// >     },
+// >     {
+// >       "Rect": [
+// >         1.0,
+// >         2.0
+// >       ]
+// >     },
+// >     {
+// >       "Poly": {
+// >         "sides": 3,
+// >         "name": "t"
+// >       }
+// >     }
+// >   ],
+// >   "pair": [
+// >     1,
+// >     true
+// >   ],
+// >   "m": 3.0
+// > }
+// > {"a":[1,2.5,null,true,"😀"],"b":{}}
+// > {"a":[1,2.5,null,true,"😀"],"b":{}}
+// > {"3":4}
+// > Ok({3: 4})
+// > invalid type: integer `1`, expected a string at `name`
+// > EOF while parsing a value at line 1 column 3
+// > missing field `name`
+// > EOF while parsing a value at line 1 column 3
+// > unexpected end of hex escape at line 1 column 8
+// > trailing characters at line 1 column 3
+// > trailing comma at line 1 column 8
+// > invalid number at line 1 column 2
+// > number out of range at line 1 column 5
+// > Err("unknown variant `Nope`, expected one of `Dot`, `Circle`, `Rect`, `Poly` at `[2]`")
+// > Err("invalid value: integer `300`, expected u8 at `[0].age`")
+// > {"a":1,"b":"x","c":["y","z"],"d":null,"t":{"Node":["Leaf","q",{"Node":["Leaf","r","Leaf"]}]},"m":{"k":[1,2]},"s":["a","b"],"q":["w"],"bt":{"2":"two","5":"five"},"bs":["a","z"],"r":{"Err":4}}
+// > Ok((W("a", 2), U, 'é', [1, 255], 3.0, 18446744073709551615, -128))
+// > [["a",2],null,"é",[1,255],3.0,18446744073709551615,-128]
+// > ["a", "b", "c", "t", "m", "s", "q", "bt", "bs", "r"]
+// > 10 true 424
+// > invalid type: integer `0`, expected a string at `b`
+// > key must be a string at line 1 column 170
+// > invalid type: integer `0`, expected a sequence at `m.k`
+// > invalid type: integer `0`, expected a string at `bt.5`
+// > invalid type: integer `0`, expected a string at `q[0]`
+// > accepted 4
+// > invalid type: integer `0`, expected a string at `c[1]`
+// > accepted 1
+// > invalid type: integer `0`, expected a variant: its name, or an object with its name as the key at `t.Node[0]`
+// > key must be a string at line 1 column 117
+// > EOF while parsing an object at line 1 column 1
+// > lone leading surrogate in hex escape at line 1 column 11
+// > key must be a string at line 1 column 10
+// > EOF while parsing a value at line 1 column 3
+// > leaked 0
+// > 20 [10,20] null n "y"
+// > n
+// > n
+// > n
+// > n Some("n")
+// > x
+// > y
+// > {"a":{"b":[null,20]},"name":"m","items":[{"n":"x"},{"n":"y"}],"new":{"deep":1}}
+// > 1
+// > yes
+// > [[[1]]]
+// > [[[1]]]
+// > [[[1]]]
+// > leaked 0
+
+//> {"name":"An \"x\" é","age":30,"tags":["a"],"nick":null,"boss":null,"score":1.5,"shape":["Dot",{"Circle":2.0},{"Rect":[1.0,2.0]},{"Poly":{"sides":3,"name":"t"}}],"pair":[1,true],"m":3.0}
+//> Person { name: "An \"x\" é", age: 30, tags: ["a"], nick: None, boss: None, score: 1.5, shape: [Dot, Circle(2.0), Rect(1.0, 2.0), Poly { sides: 3, name: "t" }], pair: (1, true), m: Meters(3.0) }
+//> {
+//>   "name": "An \"x\" é",
+//>   "age": 30,
+//>   "tags": [
+//>     "a"
+//>   ],
+//>   "nick": null,
+//>   "boss": null,
+//>   "score": 1.5,
+//>   "shape": [
+//>     "Dot",
+//>     {
+//>       "Circle": 2.0
+//>     },
+//>     {
+//>       "Rect": [
+//>         1.0,
+//>         2.0
+//>       ]
+//>     },
+//>     {
+//>       "Poly": {
+//>         "sides": 3,
+//>         "name": "t"
+//>       }
+//>     }
+//>   ],
+//>   "pair": [
+//>     1,
+//>     true
+//>   ],
+//>   "m": 3.0
+//> }
+//> {"a":[1,2.5,null,true,"😀"],"b":{}}
+//> {"a":[1,2.5,null,true,"😀"],"b":{}}
+//> {"3":4}
+//> Ok({3: 4})
+//> invalid type: integer `1`, expected a string at `name`
+//> EOF while parsing a value at line 1 column 3
+//> missing field `name`
+//> EOF while parsing a value at line 1 column 3
+//> unexpected end of hex escape at line 1 column 8
+//> trailing characters at line 1 column 3
+//> trailing comma at line 1 column 8
+//> invalid number at line 1 column 2
+//> number out of range at line 1 column 5
+//> Err("unknown variant `Nope`, expected one of `Dot`, `Circle`, `Rect`, `Poly` at `[2]`")
+//> Err("invalid value: integer `300`, expected u8 at `[0].age`")
+//> {"a":1,"b":"x","c":["y","z"],"d":null,"t":{"Node":["Leaf","q",{"Node":["Leaf","r","Leaf"]}]},"m":{"k":[1,2]},"s":["a","b"],"q":["w"],"bt":{"2":"two","5":"five"},"bs":["a","z"],"r":{"Err":4}}
+//> Ok((W("a", 2), U, 'é', [1, 255], 3.0, 18446744073709551615, -128))
+//> [["a",2],null,"é",[1,255],3.0,18446744073709551615,-128]
+//> ["a", "b", "c", "t", "m", "s", "q", "bt", "bs", "r"]
+//> 10 true 424
+//> invalid type: integer `0`, expected a string at `b`
+//> key must be a string at line 1 column 170
+//> invalid type: integer `0`, expected a sequence at `m.k`
+//> invalid type: integer `0`, expected a string at `bt.5`
+//> invalid type: integer `0`, expected a string at `q[0]`
+//> accepted 4
+//> invalid type: integer `0`, expected a string at `c[1]`
+//> accepted 1
+//> invalid type: integer `0`, expected a variant: its name, or an object with its name as the key at `t.Node[0]`
+//> key must be a string at line 1 column 117
+//> EOF while parsing an object at line 1 column 1
+//> lone leading surrogate in hex escape at line 1 column 11
+//> key must be a string at line 1 column 10
+//> EOF while parsing a value at line 1 column 3
+//> leaked 0
+//> 20 [10,20] null n "y"
+//> n
+//> n
+//> n
+//> n Some("n")
+//> x
+//> y
+//> {"a":{"b":[null,20]},"name":"m","items":[{"n":"x"},{"n":"y"}],"new":{"deep":1}}
+//> 1
+//> yes
+//> [[[1]]]
+//> [[[1]]]
+//> [[[1]]]
+//> leaked 0

@@ -100,8 +100,23 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
-        let method = n.val.starts_with('.');
         let written = n.val.trim_start_matches('.');
+        let (written, asked) = self.read_as(n, written, cx)?;
+        let got = self.call_as(n, written, asked.or(want), cx)?;
+        if let Some(asked) = asked {
+            cx.unify(got, asked);
+        }
+        Some(got)
+    }
+
+    fn call_as<'a>(
+        &mut self,
+        n: &'a Node,
+        written: &str,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let method = n.val.starts_with('.');
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let written = match written.split_once("::") {
             Some((owner, last))
@@ -804,6 +819,18 @@ impl<'s> Checker<'s> {
     /// Whether the value is made here by the program itself. What a function of the library
     /// gives can be the copy of something that is meant to change.
     fn makes_own(&self, a: &Node) -> bool {
+        // What builds something up step by step gives itself back from each step.
+        let is_builder =
+            a.ty.get()
+                .is_some_and(|t| matches!(t, Ty::Named("std::Command" | "std::OpenOptions", _)));
+        if is_builder && a.kind == Kind::Call {
+            return true;
+        }
+        // `File::open(path)?.read_to_string(&mut text)`: reading moves only the file that
+        // is gone after the call.
+        if a.ty.get() == Some(Ty::named("std::File")) {
+            return true;
+        }
         match (a.kind, a.target.get()) {
             (Kind::StructLit, _) => true,
             (Kind::Call, Some(Ty::Named(function, _))) => {

@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
-use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS};
+use crate::types::{
+    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS,
+};
 
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
@@ -215,9 +217,10 @@ pub(crate) struct Unread {
     /// Lines of the file before it.
     pub(crate) above: u32,
     pub(crate) text: &'static str,
-    sig: OnceLock<Option<FnSig>>,
-    /// All of it, once a program calls it.
-    pub(crate) parsed: OnceLock<Result<Node, String>>,
+    sig: OnceLock<Option<Box<FnSig>>>,
+    /// All of it, once a program calls it. Both are boxed to keep the entries small:
+    /// there are many, and a program needs few.
+    pub(crate) parsed: OnceLock<Box<Result<Node, String>>>,
 }
 
 impl Unread {
@@ -363,9 +366,9 @@ impl Signatures {
             let read = || {
                 let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
-                Some(self.sig_of(item, module_of(name)))
+                Some(Box::new(self.sig_of(item, module_of(name))))
             };
-            return unread.sig.get_or_init(read).as_ref();
+            return unread.sig.get_or_init(read).as_deref();
         }
         self.base.and_then(|b| b.function(name))
     }
@@ -373,12 +376,14 @@ impl Signatures {
     /// Notes for which kinds of value there is a function with this full name.
     pub(crate) fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            let kinds = self
-                .receivers
-                .entry(last_part(full).to_string())
-                .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
+            let name = last_part(full);
+            if !self.receivers.contains_key(name) {
+                self.receivers.insert(name.to_string(), Vec::new());
+            }
+            if let Some(kinds) = self.receivers.get_mut(name) {
+                let at = kinds.partition_point(|k| k.as_str() < kind);
+                kinds.insert(at, kind.to_string());
+            }
         }
     }
 
@@ -508,13 +513,19 @@ impl Signatures {
             }
             if !self.reaches(name, module) {
                 // A type of the program cannot hide one of the library from a package.
-                return self
-                    .base
-                    .and_then(|b| b.type_def(name))
-                    .map(|_| intern(name));
+                return self.base.and_then(|b| b.known_type(name));
             }
         }
-        self.type_def(name).map(|_| intern(name))
+        self.known_type(name)
+    }
+
+    /// The type with this full name, or the one of the library that is called so unless the
+    /// program has one of that name.
+    fn known_type(&self, name: &str) -> Option<&'static str> {
+        if self.type_def(name).is_some() {
+            return Some(intern(name));
+        }
+        guarded_type(name).filter(|full| self.type_def(full).is_some())
     }
 
     /// The type with every name in it replaced by its full name, or by the type

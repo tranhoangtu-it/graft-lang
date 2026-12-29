@@ -42,7 +42,13 @@ impl Checker<'_> {
         self.check_given(n, ty, Position::Variable, cx)
     }
 
-    fn check_given(&mut self, n: &Node, ty: Ty, at: Position, cx: &Cx<'_>) -> Option<Ty> {
+    pub(super) fn check_given(
+        &mut self,
+        n: &Node,
+        ty: Ty,
+        at: Position,
+        cx: &Cx<'_>,
+    ) -> Option<Ty> {
         if ty.is_scalar() {
             return Some(ty);
         }

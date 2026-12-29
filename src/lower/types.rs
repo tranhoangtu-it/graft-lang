@@ -9,7 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, U64};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, FILE, ORDERING, U64};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
@@ -203,7 +203,14 @@ impl Lowerer<'_> {
             self.out.push(Stmt::Do(call));
             return Ok(());
         }
-        if let (Ty::Named(..), Place::Words(_)) = (ty, place) {
+        if let (Ty::Named(name, _), Place::Words(_)) = (ty, place) {
+            // A file has more to do than to free its parts.
+            if name == FILE {
+                let word = self.borrowed(place.clone(), ty)?;
+                let call = self.glue_call(Glue::Drop, ty, vec![word]);
+                self.out.push(Stmt::Do(call));
+                return Ok(());
+            }
             let shape = self.layouts.shape(ty)?;
             if !shape.is_enum {
                 return self.drop_parts(place, &shape.members);

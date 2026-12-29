@@ -19,6 +19,10 @@ pub enum Glue {
     Hash,
     /// Writes a value the way `print` does at the end of a string.
     Show,
+    /// Writes a struct or an enum as JSON at the end of a string.
+    Json,
+    /// Reads a struct or an enum from a JSON value.
+    Read,
     /// Runs a function that returns a `result<unit, E>` for this `E` and ends the
     /// program with the error, if there is one.
     Start(&'static str),
@@ -62,6 +66,8 @@ impl Instance {
                     Glue::Order => "order",
                     Glue::Hash => "hash",
                     Glue::Show => "show",
+                    Glue::Json => "write json of",
+                    Glue::Read => "read json of",
                     Glue::Start(f) => return format!("start {f} {}", ty.name()),
                 };
                 format!("{what} {}", ty.name())

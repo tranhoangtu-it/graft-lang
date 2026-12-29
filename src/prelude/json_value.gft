@@ -1,0 +1,245 @@
+// Functions of `Value`, a JSON value, under the names Rust programs know from
+// `serde_json`, and short ones that give something empty instead of an `option`.
+
+// What `{}` prints: the JSON text.
+fn to_string(v: &Value) -> string {
+    __own(__json_write(__word(""), v))
+}
+
+fn is_null(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        _ => false,
+    }
+}
+
+fn is_boolean(v: &Value) -> bool {
+    match v {
+        Value::Bool(_) => true,
+        _ => false,
+    }
+}
+
+fn is_number(v: &Value) -> bool {
+    match v {
+        Value::Int(_) | Value::Uint(_) | Value::Float(_) => true,
+        _ => false,
+    }
+}
+
+fn is_i64(v: &Value) -> bool {
+    as_i64(v).is_some()
+}
+
+fn is_u64(v: &Value) -> bool {
+    as_u64(v).is_some()
+}
+
+fn is_f64(v: &Value) -> bool {
+    match v {
+        Value::Float(_) => true,
+        _ => false,
+    }
+}
+
+fn is_string(v: &Value) -> bool {
+    match v {
+        Value::String(_) => true,
+        _ => false,
+    }
+}
+
+fn is_array(v: &Value) -> bool {
+    match v {
+        Value::Array(_) => true,
+        _ => false,
+    }
+}
+
+fn is_object(v: &Value) -> bool {
+    match v {
+        Value::Object(_) => true,
+        _ => false,
+    }
+}
+
+fn as_bool(v: &Value) -> option<bool> {
+    match v {
+        Value::Bool(b) => some(b),
+        _ => none,
+    }
+}
+
+fn as_i64(v: &Value) -> option<i64> {
+    match v {
+        Value::Int(n) => some(n),
+        _ => none,
+    }
+}
+
+fn as_u64(v: &Value) -> option<u64> {
+    match v {
+        Value::Int(n) if n >= 0 => some(to_u64(n)),
+        Value::Uint(n) => some(n),
+        _ => none,
+    }
+}
+
+// Any number.
+fn as_f64(v: &Value) -> option<f64> {
+    match v {
+        Value::Float(x) => some(x),
+        Value::Int(n) => some(to_f64(n)),
+        Value::Uint(n) => some(to_f64(n)),
+        _ => none,
+    }
+}
+
+fn as_text(v: &Value) -> option<string> {
+    match v {
+        Value::String(s) => some(clone(s)),
+        _ => none,
+    }
+}
+
+fn as_array(v: &Value) -> option<vec<Value>> {
+    match v {
+        Value::Array(items) => some(clone(items)),
+        _ => none,
+    }
+}
+
+fn as_object(v: &Value) -> option<map<string, Value>> {
+    match v {
+        Value::Object(entries) => some(clone(entries)),
+        _ => none,
+    }
+}
+
+fn str(v: &Value) -> string {
+    match v {
+        Value::String(s) => clone(s),
+        _ => "",
+    }
+}
+
+fn int(v: &Value) -> i64 {
+    as_i64(v).unwrap_or(0)
+}
+
+fn float(v: &Value) -> f64 {
+    as_f64(v).unwrap_or(0.0)
+}
+
+fn bool(v: &Value) -> bool {
+    as_bool(v).unwrap_or(false)
+}
+
+fn list(v: &Value) -> vec<Value> {
+    match v {
+        Value::Array(items) => clone(items),
+        _ => [],
+    }
+}
+
+// The value under a key of an object.
+fn get(v: &Value, key: &string) -> option<Value> {
+    match v {
+        Value::Object(entries) => entries.get(key),
+        _ => none,
+    }
+}
+
+// The keys of an object, in order.
+fn keys(v: &Value) -> vec<string> {
+    match v {
+        Value::Object(entries) => clone(entries.keys),
+        _ => [],
+    }
+}
+
+// How many elements a list or entries an object has; 0 for anything else.
+fn len(v: &Value) -> i64 {
+    match v {
+        Value::Array(items) => len(items),
+        Value::Object(entries) => len(entries),
+        _ => 0,
+    }
+}
+
+fn is_empty(v: &Value) -> bool {
+    len(v) == 0
+}
+
+// The text over several lines.
+fn pretty(v: &Value) -> string {
+    __json_pretty(to_string(v))
+}
+
+// ---- places in a value, for `v["name"]` and `v[0]` ----------------------------
+
+
+// A `null` nobody writes to: words of the runtime that stay zero.
+fn __json_nothing() -> i64 {
+    __heap() + 6416
+}
+
+// Where the value under a key of an object is, or 0.
+fn __json_find(v: &Value, key: &string) -> i64 {
+    if let Value::Object(entries) = v {
+        let i = __find(entries, key, __hash(key));
+        if i >= 0 {
+            return __word(entries.values) + 8 + i * __stride(entries.values);
+        }
+    }
+    0
+}
+
+// What an object with one key holds under it.
+fn __json_payload(v: &Value) -> i64 {
+    match v {
+        Value::Object(entries) => __word(entries.values) + 8,
+        _ => __json_nothing(),
+    }
+}
+
+// What `v["name"]` reads: `null` where there is nothing.
+fn __json_key_at(v: &Value, key: &string) -> i64 {
+    let found = __json_find(v, key);
+    if found == 0 { __json_nothing() } else { found }
+}
+
+// What `v[i]` reads.
+fn __json_index_at(v: &Value, i: i64) -> i64 {
+    if let Value::Array(items) = v {
+        if i >= 0 && i < len(items) {
+            return __word(items) + 8 + i * __stride(items);
+        }
+    }
+    __json_nothing()
+}
+
+// The value under a key of what is written to: a `null` becomes an object, and a key
+// that is missing is added.
+fn __json_key_slot(v: &mut Value, key: &string, __line: i64, __site: i64) -> i64 {
+    if is_null(v) {
+        *v = Value::Object(new_map());
+    }
+    match v {
+        Value::Object(entries) => {
+            if !entries.contains(key) {
+                entries.insert(clone(key), Value::Null);
+            }
+        }
+        _ => panic("cannot write the key {:?} into a JSON value that is no object", key),
+    }
+    __json_find(v, key)
+}
+
+fn __json_index_slot(v: &mut Value, i: i64, __line: i64, __site: i64) -> i64 {
+    let count = len(v);
+    if !is_array(v) || i < 0 || i >= count {
+        panic("there is no element {} to write to in this JSON value", i);
+    }
+    __json_index_at(v, i)
+}
