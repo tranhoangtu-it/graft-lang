@@ -870,6 +870,35 @@ fn an_agent_can_break_fix_build_and_run_through_the_protocol() {
     );
 }
 
+/// `sort` asks for `X::cmp`, a new entry for `X::default` and `print` for `X::to_string`.
+#[test]
+fn a_function_that_no_code_names_counts_from_the_edit_that_adds_it() {
+    let out = temp_dir("implied").join("implied.exe");
+    let main = "struct X { n: i64 }\n\nfn main() {\n    let mut v = [X { n: 2 }, X { n: 1 }];\n    v.sort();\n    let mut m: map<i64, X> = new_map();\n    m[1].n += 1;\n    print(v, m[1].n);\n}\n";
+    let mut s = Session::from_sources(&[("main.gft", main)]).expect("parses");
+    s.build(&out).map_err(|_| "refused").expect("builds");
+    let mut before = std::fs::read(&out).expect("an executable");
+    for code in [
+        "fn X::cmp(self: &X, o: &X) -> Ordering { o.n.cmp(&self.n) }",
+        "fn X::default() -> X { X { n: 40 } }",
+        "fn X::to_string(self: &X) -> string { \"<{self.n}>\" }",
+    ] {
+        let add = format!(
+            "[{{\"op\":\"insert\",\"at\":\"\",\"with\":{}}}]",
+            json::escape(code)
+        );
+        let ops = graft::patch::parse_patch(&add).expect("a patch");
+        s.patch(&ops).expect("applies");
+        s.build(&out).map_err(|_| "refused").expect("builds");
+        let kept = std::fs::read(&out).expect("an executable");
+        let project = reload(&s.canonical_files());
+        let fresh = built_from_scratch(&project, &signatures(&project.items));
+        assert!(kept == fresh, "the executables differ after {code}");
+        assert!(kept != before, "nothing changed with {code}");
+        before = kept;
+    }
+}
+
 #[test]
 fn a_stale_hash_is_refused_and_the_session_keeps_working() {
     let dir = temp_dir("stale");

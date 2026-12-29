@@ -15,6 +15,14 @@ use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, T
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
 
+/// Whether `{}`, `==`, `<` or an entry that a map lacks look for a function of this name for
+/// the values of a type, which no code has to call.
+pub(crate) fn is_implied(name: &str) -> bool {
+    let implied = ["to_string", "eq", "cmp", "partial_cmp", "default"];
+    name.rsplit_once("::")
+        .is_some_and(|(_, function)| implied.contains(&function))
+}
+
 /// Names that start with this belong to the runtime: only the library may define
 /// or use them.
 pub const RESERVED_PREFIX: &str = "__";

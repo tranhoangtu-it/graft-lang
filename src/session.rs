@@ -10,7 +10,7 @@ use crate::ast::{self, Kind, Node};
 use crate::check::{self, Signatures};
 use crate::closure::Compiled;
 use crate::codegen::FnCode;
-use crate::defs::{is_generic, is_reserved};
+use crate::defs::{is_generic, is_implied, is_reserved};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
 use crate::parser::{number_lines, parse_all, parse_in};
@@ -475,6 +475,8 @@ impl Session {
         }
         self.edited.extend(&touched.files);
         touched.broad |= self.names_a_type_bears(&touched);
+        // Any code that prints, compares or makes a value can depend on one of these.
+        touched.broad |= touched.names.iter().any(|name| is_implied(name));
         if touched.broad || touched.generic || touched.moved {
             self.instances.clear();
         }
