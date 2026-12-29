@@ -589,6 +589,13 @@ impl<'s> Checker<'s> {
                 self.child(n, 1, cx, |c, a, cx| c.value(a, None, cx));
                 Ty::Unit
             }
+            // How two values stand to each other: below 0, 0 or above it, and the least
+            // number there is for two that stand in no order.
+            "__order" => {
+                let left = self.lend(n, 0, None, cx).map(|l| l.ty);
+                self.lend(n, 1, left, cx);
+                Ty::I64
+            }
             // `a + b` and `a * b` for numbers of either kind.
             "__plus" | "__times" => {
                 let left = self.lend(n, 0, None, cx).map(|l| l.ty);

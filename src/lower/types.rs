@@ -16,6 +16,11 @@ use crate::types::{
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
 
+/// The order of two values that stand in none, as a number with no point does to any other.
+/// It is below 0, so only `<` and `<=` have to ask for it, and no order of two texts or
+/// lists comes that far.
+const APART: i64 = i64::MIN;
+
 /// The type whose functions serve this one: every list is looked at the same way.
 pub(super) fn looked_at(ty: Ty) -> Ty {
     match ty {
@@ -95,7 +100,50 @@ impl Lowerer<'_> {
         })
     }
 
-    /// Negative, 0 or positive as `a` is less than, the same as or more than `b`.
+    /// Whether two values of a type can stand in no order to each other: there is a number
+    /// with a point among their parts, which may be no number, or the program has a
+    /// `partial_cmp` for one of them that need not answer.
+    pub(super) fn can_be_apart(&self, ty: Ty) -> bool {
+        self.apart_in(ty, &mut Vec::new())
+    }
+
+    fn apart_in(&self, ty: Ty, seen: &mut Vec<Ty>) -> bool {
+        match ty {
+            Ty::F64 | Ty::F32 => true,
+            Ty::Vec(e) | Ty::Arr(e, _) | Ty::Slice(e, _) | Ty::Ref(e, _) => self.apart_in(*e, seen),
+            Ty::Named(name, args) => {
+                if self.own_of(ty, "cmp").is_some() || seen.contains(&ty) {
+                    return false;
+                }
+                if self.own_of(ty, "partial_cmp").is_some() {
+                    return true;
+                }
+                seen.push(ty);
+                let Some(def) = self.types.type_def(name) else {
+                    return args.iter().any(|a| self.apart_in(*a, seen));
+                };
+                let slots = def.members.iter().flat_map(|m| &m.slots);
+                slots
+                    .map(|s| s.ty.subst(&def.generics, args))
+                    .any(|t| self.apart_in(t, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// `a < b` or `a <= b` by the order of the two, which holds for neither when they stand
+    /// in no order.
+    pub(super) fn ordered(&mut self, how: Bin, ty: Ty, mut order: Expr) -> Expr {
+        if !matches!(how, Bin::Lt | Bin::Le) || !self.can_be_apart(ty) {
+            return Expr::bin(how, order, Expr::Const(0));
+        }
+        self.hold(&mut order);
+        let is_known = Expr::bin(Bin::Ne, order.clone(), Expr::Const(APART));
+        Expr::bin(Bin::And, Expr::bin(how, order, Expr::Const(0)), is_known)
+    }
+
+    /// Negative, 0 or positive as `a` is less than, the same as or more than `b`, and
+    /// [`APART`] where they are neither.
     pub(super) fn order(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
         if let Some((inner, _)) = ty.behind() {
             let (a, b) = (self.seen_behind(a, inner)?, self.seen_behind(b, inner)?);
@@ -113,7 +161,10 @@ impl Lowerer<'_> {
                 return super::internal("an `option` of other than two words");
             };
             let from_zero = Expr::bin(Bin::Sub, order.clone(), Expr::Const(1));
-            return Ok(Expr::bin(Bin::Mul, from_zero, is_some.clone()));
+            let known = Expr::bin(Bin::Mul, from_zero, is_some.clone());
+            let is_none = Expr::bin(Bin::Eq, is_some.clone(), Expr::Const(0));
+            let apart = Expr::bin(Bin::Mul, is_none, Expr::Const(APART));
+            return Ok(Expr::bin(Bin::Add, known, apart));
         }
         if self.is_number(ty)? {
             let (less, greater) = match ty {
@@ -124,7 +175,18 @@ impl Lowerer<'_> {
         }
         Ok(match ty {
             Ty::Unit => Expr::Const(0),
-            Ty::F64 | Ty::F32 => self.sign(Bin::FLt, Bin::FGt, a, b),
+            Ty::F64 | Ty::F32 => {
+                let mut both = [a, b];
+                self.hold_all(&mut both);
+                let [a, b] = both;
+                let is = |how: Bin| Expr::bin(how, a.clone(), b.clone());
+                let order = Expr::bin(Bin::Sub, is(Bin::FGt), is(Bin::FLt));
+                // What is neither less nor greater and yet not the same is no number.
+                let either = Expr::bin(Bin::Add, is(Bin::FGt), is(Bin::FLt));
+                let is_apart = Expr::bin(Bin::Sub, is(Bin::FNe), either);
+                let apart = Expr::bin(Bin::Mul, is_apart, Expr::Const(APART));
+                Expr::bin(Bin::Add, order, apart)
+            }
             Ty::String => self.runtime("__order_text", vec![a, b]),
             U128 | I128 => self.wide_order(ty, a, b)?,
             BIG => self.runtime("__order_big", vec![a, b]),

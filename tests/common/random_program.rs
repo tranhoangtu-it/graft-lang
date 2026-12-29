@@ -907,7 +907,9 @@ impl Gen {
             }
             85 => {
                 let x = self.expr(&T::Int, d - 1);
-                format!("clamp({x}, {}, {})", self.number(), self.number())
+                // The lower bound comes first, or the program stops there.
+                let (a, b) = (self.number(), self.number());
+                format!("clamp({x}, min({a}, {b}), max({a}, {b}))")
             }
             86 => match self.place(&T::Str) {
                 // A byte of a text, if there is one.

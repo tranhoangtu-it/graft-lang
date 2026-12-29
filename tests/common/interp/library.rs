@@ -565,12 +565,17 @@ impl<'a> Machine<'a> {
                 x
             }
             .clone(),
-            ("max", [x, y]) => if y.order(x) == Some(Ordering::Greater) {
-                y
-            } else {
+            // Of two that are equal the second, as `min` gives the first.
+            ("max", [x, y]) => if x.order(y) == Some(Ordering::Greater) {
                 x
+            } else {
+                y
             }
             .clone(),
+            ("clamp", [_, low, high]) if low.order(high) == Some(Ordering::Greater) => {
+                let why = "`clamp` takes the lower bound first, and here it is above the upper one";
+                return self.trap(why, n);
+            }
             ("clamp", [x, low, high]) => match (x.order(low), x.order(high)) {
                 (Some(Ordering::Less), _) => low.clone(),
                 (_, Some(Ordering::Greater)) => high.clone(),

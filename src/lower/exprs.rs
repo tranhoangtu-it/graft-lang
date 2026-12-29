@@ -929,7 +929,10 @@ impl<'a> Lowerer<'a> {
                 return Ok(match ty {
                     Ty::F64 | Ty::F32 => Expr::bin(point, a, b),
                     Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
-                    _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
+                    _ => {
+                        let order = self.order(ty, a, b)?;
+                        self.ordered(whole, ty, order)
+                    }
                 });
             }
             "%" if float => return Ok(self.runtime("__rest_of", vec![a, b])),
