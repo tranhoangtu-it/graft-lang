@@ -144,7 +144,11 @@ pub(super) fn hoist(g: &mut Graph, units: &Units) {
                 let goes = is_same
                     && match op {
                         Op::Load(_) | Op::LoadByte(_) | Op::Len => {
-                            is_sure && may_look && !is_changed(g, &stores, v)
+                            // An address that was reckoned out is only good after its check.
+                            let [base, guard, _] = g.args(v);
+                            let is_known = !matches!(g.op(base), Op::Scaled(_) | Op::Bin(_))
+                                || guard != NONE && g.op(guard) != Op::Undef;
+                            is_sure && may_look && is_known && !is_changed(g, &stores, v)
                         }
                         Op::InRange(_) | Op::NotZero(_) => {
                             let fault = g.fault(v);

@@ -284,11 +284,10 @@ pub(super) fn thread(g: &mut Graph) -> bool {
             .or_else(|| leads_to_decision(g, b, &starts));
         if let Some(d) = found {
             lead(g, &d);
+            // The next one looks for the names of values as they are written.
+            g.settle();
             count += 1;
         }
-    }
-    if count > 0 {
-        g.settle();
     }
     count > 0
 }

@@ -24,6 +24,7 @@ mod select;
 mod simplify;
 mod thread;
 mod units;
+mod verify;
 
 use std::collections::{HashMap, HashSet};
 
@@ -124,22 +125,47 @@ const MAX_PROMOTIONS: usize = 4;
 
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let mut g = build::graph(units, unit)?;
+    let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions) || on("noverify") && std::env::var("GRAFT_DUMP").is_ok() {
+        true => verify::verify(g, pass).inspect_err(|_| if let Ok(dir) = std::env::var("GRAFT_DUMP") {
+            let mut out = String::new();
+            for b in g.order() {
+                let block = &g.blocks[b as usize];
+                out += &format!("b{b} depth {} from {:?}\n", block.depth, block.preds);
+                for v in &block.insts { let mut read = Vec::new(); g.reads(*v, &mut |a| read.push(a)); out += &format!("  v{v} = {:?} {read:?}\n", g.op(*v)); }
+                out += &format!("  {:?}\n", block.end);
+            }
+            let _ = std::fs::write(format!("{dir}/wrong.txt"), out);
+        }),
+        false => Ok(()),
+    };
     g.settle();
+    simplify::prune(&mut g);
+    checked(&g, "building")?;
     let mut is_new = true;
     for _ in 0..MAX_PROMOTIONS {
         if !is_new {
             break;
         }
-        is_new = promote::promote(&mut g);
+        is_new = on("promote") && promote::promote(&mut g);
     }
     simplify::simplify(&mut g);
-    if thread::thread(&mut g) {
+    checked(&g, "promotion")?;
+    if on("thread") && thread::thread(&mut g) {
         simplify::simplify(&mut g);
+        checked(&g, "threading")?;
     }
-    choose::choose(&mut g);
-    simplify::simplify(&mut g);
-    loops::hoist(&mut g, units);
-    range::narrow(&mut g);
+    if on("choose") {
+        choose::choose(&mut g);
+        simplify::simplify(&mut g);
+        checked(&g, "choosing")?;
+    }
+    if on("hoist") {
+        loops::hoist(&mut g, units);
+        checked(&g, "hoisting")?;
+    }
+    if on("narrow") {
+        range::narrow(&mut g);
+    }
     g.sweep();
     let shape = select::shape(&mut g, units);
     let lives = live::lives(&g, &shape);
@@ -152,6 +178,7 @@ fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
     }
     Ok(code)
 }
+fn on(pass: &str) -> bool { !std::env::var("GRAFT_OFF").is_ok_and(|v| v.contains(pass)) }
 
 fn show(g: &graph::Graph, shape: &select::Shape, places: &registers::Places) -> String {
     let mut out = String::new();

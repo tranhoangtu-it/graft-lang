@@ -1049,9 +1049,6 @@ impl<'a> Builder<'a> {
                 if let Some(c) = self.g.constant(b).and_then(near) {
                     spot.base = a;
                     spot.offset = c;
-                    if guard == NONE {
-                        spot.guard = self.guards.get(&a).copied().unwrap_or(NONE);
-                    }
                 }
             }
             _ => {}
@@ -1061,18 +1058,18 @@ impl<'a> Builder<'a> {
 
     /// The address as a value.
     pub(super) fn address(&mut self, at: Spot) -> Val {
-        let v = match self.g.op(at.base) {
-            Op::Frame(frame, first) => self.g.free(Op::Frame(frame, first + at.offset)),
-            _ => {
-                let by = self.number(i64::from(at.offset));
-                self.bin(Bin::Add, at.base, by)
+        if let Op::Frame(frame, first) = self.g.op(at.base) {
+            return self.g.free(Op::Frame(frame, first + at.offset));
+        }
+        let by = self.number(i64::from(at.offset));
+        let mut v = self.bin(Bin::Add, at.base, by);
+        if at.guard != NONE && !self.guards.contains_key(&v) {
+            if v < at.guard {
+                // The same address was there before the check, for someone who does not know
+                // of it. This one is only good after it.
+                v = self.placed(Op::Bin(Bin::Add), [at.base, by, NONE]);
             }
-        };
-        if at.guard != NONE {
             self.guards.insert(v, at.guard);
-            if matches!(self.g.op(at.base), Op::Scaled(_)) {
-                self.guards.insert(at.base, at.guard);
-            }
         }
         v
     }

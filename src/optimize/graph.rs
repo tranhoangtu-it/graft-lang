@@ -237,6 +237,8 @@ pub(super) struct Graph {
     pub(super) params: usize,
     /// What a value turned out to be the same as.
     same: Vec<Val>,
+    /// Whether there are any of those.
+    is_unsettled: bool,
     /// Constants and addresses, which are in no block: each is worked out where it is used.
     free: QuickMap<Op, Val>,
 }
@@ -313,6 +315,7 @@ impl Graph {
         let other = self.find(other);
         if other != v {
             self.same[v as usize] = other;
+            self.is_unsettled = true;
         }
     }
 
@@ -384,6 +387,9 @@ impl Graph {
     /// Writes what each operand turned out to be the same as in its place, and forgets the
     /// instructions that were replaced.
     pub(super) fn settle(&mut self) {
+        if !std::mem::take(&mut self.is_unsettled) {
+            return;
+        }
         let mut same = std::mem::take(&mut self.same);
         let mut find = |v: &mut Val| {
             if *v != NONE && same[*v as usize] != NONE {
