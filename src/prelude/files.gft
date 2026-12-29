@@ -139,7 +139,8 @@ fn __file_flush(file: &mut File) -> i64 {
 
 // Called by the compiler where the owner of a file ends.
 fn __file_drop(file: &mut File) {
-    if len(file.state) == 0 {
+    // A pattern such as `some(f)` took the file out of here.
+    if __word(file.state) == 0 || len(file.state) == 0 {
         return;
     }
     __file_flush(file);

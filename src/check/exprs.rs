@@ -450,7 +450,28 @@ impl<'s> Checker<'s> {
                         false => format!("field `{}`", init.val),
                     };
                     self.child(init, 0, cx, |c, v, cx| {
+                        if v.kind == Kind::Ref && v.val == "&mut" {
+                            let got = c.peel(v, None, cx).map(|l| l.ty);
+                            if got.is_some_and(|got| c.keeps_stream(v, got, cx)) {
+                                return;
+                            }
+                        }
                         let got = c.expect(v, want, &what, cx);
+                        let param = def.members[at].slots[0].ty;
+                        let place = def.generics.iter().position(|g| Ty::Param(g) == param);
+                        if let (Some(place), Some(Ty::Vec(_))) = (place, got.map(|g| cx.resolve(g)))
+                        {
+                            if sigs.reads_from(name, place) {
+                                // `Scanner { input: text.as_bytes() }`
+                                let inner = if v.kind == Kind::Ref { &v.kids[0] } else { v };
+                                let cursor =
+                                    Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
+                                let how = "read them with a `Cursor`".to_string();
+                                let fix = c.swap(cx, v, &cursor, how);
+                                let msg = "this is read from, and bytes are read with a `Cursor`";
+                                c.error(cx, "E0405", v, msg.to_string(), Some(fix));
+                            }
+                        }
                         if got == Some(Ty::Unit) && is_tuple(name) {
                             c.error(cx, "E0207", v, "this holds no value".to_string(), None);
                         }

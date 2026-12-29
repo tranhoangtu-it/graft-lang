@@ -10,8 +10,8 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
-use crate::traits::{Method, TraitDef, SELF};
 use crate::projected::{following, follows};
+use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{
     guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
     LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,

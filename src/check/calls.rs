@@ -1060,8 +1060,8 @@ impl<'s> Checker<'s> {
         let open_slots = std::mem::take(&mut cx.open_slots);
         for (i, param) in params.iter().enumerate() {
             // `store.put(key, value)` for a `S::Key`, now that `S` is known.
-            let known = has_following(*param)
-                .then(|| self.sigs.filled(cx.resolve(*param), &[], &[]));
+            let known =
+                has_following(*param).then(|| self.sigs.filled(cx.resolve(*param), &[], &[]));
             let param = known.as_ref().unwrap_or(param);
             marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
@@ -1346,7 +1346,9 @@ impl<'s> Checker<'s> {
         let is_place = a.kind == Kind::Ref && a.val == "&mut";
         if matches!(param, Ty::Infer(_)) && known.is_none() && (is_place || self.passes_on(a, cx)) {
             if let Some(ty) = self.lent_on(a, None, true, cx) {
-                cx.unify(param, ty);
+                if !is_place || !self.keeps_stream(a, ty, cx) {
+                    cx.unify(param, ty);
+                }
             }
             return;
         }
@@ -1402,7 +1404,11 @@ impl<'s> Checker<'s> {
         if becomes_error(param, got) {
             return;
         }
-        if a.kind == Kind::Ref && Self::goes_on(&a.kids[0], cx) && a.val == "&mut" {
+        let is_changed = a.kind == Kind::Ref && a.val == "&mut";
+        if is_changed && self.keeps_stream(a, got, cx) {
+            return;
+        }
+        if is_changed && Self::goes_on(&a.kids[0], cx) {
             cx.note(a, got);
         } else if a.kind == Kind::Ref {
             let inner = &a.kids[0];
@@ -1422,6 +1428,20 @@ impl<'s> Checker<'s> {
             return;
         }
         self.consume(a, &looked, cx);
+    }
+
+    /// Reports a `&mut out` where something keeps what is written to: a copy would get it all,
+    /// and `out` nothing.
+    pub(super) fn keeps_stream(&mut self, a: &Node, got: Ty, cx: &Cx<'_>) -> bool {
+        let modules = self
+            .sigs
+            .stream_modules(cx.resolve(got).target(), &cx.bounds);
+        if modules.iter().all(Option::is_none) {
+            return false;
+        }
+        let msg = "this is kept, and nothing can keep a `&mut` to something else; hand over the value itself, and take it back when it is done, as in `let out = writer.into_inner();`";
+        self.error(cx, "E0403", a, msg.to_string(), None);
+        true
     }
 
     fn wrong_argument(&mut self, a: &Node, param: Ty, got: Ty, looked: &Looked, cx: &mut Cx<'_>) {

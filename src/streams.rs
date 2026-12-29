@@ -83,6 +83,22 @@ impl Signatures {
         [has(WRITE).then_some("Write"), has(READ).then_some("Read")]
     }
 
+    /// Whether the functions of the type `name` read from what its type parameter at `at` stands
+    /// for.
+    pub(crate) fn reads_from(&self, name: &str, at: usize) -> bool {
+        self.fns.iter().any(|(full, sig)| {
+            let is_own = full.strip_prefix(name).is_some_and(|f| f.starts_with("::"));
+            let of = sig.params.first().map(|p| p.target());
+            let Some(Ty::Named(_, args)) = of.filter(|_| is_own) else {
+                return false;
+            };
+            let reads = |(i, of): &(usize, Ty)| {
+                matches!(*of, READ | BUF_READ) && args.get(at) == Some(&Ty::Param(sig.generics[*i]))
+            };
+            sig.bounds.iter().any(reads)
+        })
+    }
+
     /// Why a type has none of these traits, in the words of a program.
     pub(crate) fn no_stream(&self, ty: Ty, of: Ty) -> String {
         let (what, how) = match of {

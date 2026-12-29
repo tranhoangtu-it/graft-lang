@@ -241,6 +241,11 @@ const GUARDED: [(&str, &[&str]); 22] = [
 
 /// The full name of the type of the library that `name` means.
 pub(crate) fn guarded_type(name: &str) -> Option<&'static str> {
+    // `std::path::Path`, written out in full
+    let name = match name.strip_prefix("std::") {
+        Some(rest) if rest.contains("::") => rest,
+        _ => name,
+    };
     let found = GUARDED.iter().find(|(_, known)| known.contains(&name));
     found.map(|(full, _)| *full)
 }

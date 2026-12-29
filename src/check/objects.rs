@@ -6,7 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
-use crate::streams::{is_of_streams, WRITE};
+use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
 use crate::types::{Ty, BUILTIN_TYPES};
@@ -206,6 +206,21 @@ impl Checker<'_> {
             .first()
             .map(|(_, m)| m.name.clone());
         if got == Ty::I64 && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
+            return true;
+        }
+        let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Field);
+        let goes_on = n.kind == Kind::Ref && n.val == "&mut" && is_place(&n.kids[0]);
+        if matches!((want, got), (READ | BUF_READ, Ty::Vec(_))) && !goes_on {
+            // `Box::new(&data[..])` as a `Box<dyn BufRead>`, or lent as a `&mut dyn Read`
+            let inner = if n.kind == Kind::Ref { &n.kids[0] } else { n };
+            let cursor = Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
+            let better = match n.kind {
+                Kind::Ref => Node::new(Kind::Ref, "&mut", vec![cursor]),
+                _ => cursor,
+            };
+            let fix = self.swap(cx, n, &better, "read them with a `Cursor`".to_string());
+            let msg = "bytes are read with a `Cursor`".to_string();
+            self.error(cx, "E0405", n, msg, Some(fix));
             return true;
         }
         if let Err(lack) = self.has_trait(got, want, cx) {

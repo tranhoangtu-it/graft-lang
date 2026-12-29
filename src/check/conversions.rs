@@ -41,7 +41,6 @@ fn is_read(n: &Node) -> bool {
 impl<'s> Checker<'s> {
     // ---- `parse` ----------------------------------------------------------
 
-
     /// Looks whether the type is known by now of what is read from texts, and with it the
     /// type of the error.
     pub(super) fn settle_readings(&mut self, cx: &mut Cx<'_>) {
