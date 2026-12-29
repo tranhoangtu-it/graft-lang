@@ -67,13 +67,14 @@ impl Checker<'_> {
         }
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
+        cx.looks_around = stays;
         if stays && !is_lent {
             let what = match around.first() {
                 Some((var, _)) => format!("uses `{}` from around it", cx.vars[*var].name),
                 None => "has effects".to_string(),
             };
             let msg = format!(
-                "this lambda {what}, so it can only be handed to a function that calls it and does not keep it"
+                "this lambda {what}, so it can only be called, by a variable or by a function that does not keep it"
             );
             self.error(cx, "E0408", n, msg, None);
         }
@@ -150,8 +151,8 @@ impl Checker<'_> {
 
     /// The lambdas among the arguments of a call that the function could keep, going by its
     /// signature: it would have to return them, or put them into something it was lent.
-    pub(super) fn kept_lambdas(&self, n: &Node, params: &[Ty], ret: Ty) -> Vec<usize> {
-        let mut lambdas = (0..n.kids.len()).filter(|i| n.kids[*i].kind == Kind::Lambda);
+    pub(super) fn kept_lambdas(&self, n: &Node, params: &[Ty], ret: Ty, cx: &Cx<'_>) -> Vec<usize> {
+        let mut lambdas = (0..n.kids.len()).filter(|i| cx.is_lambda(&n.kids[*i]));
         let Some(first) = lambdas.next() else {
             return Vec::new();
         };

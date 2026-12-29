@@ -103,7 +103,7 @@ impl<'s> Checker<'s> {
             if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
                 cx.note_look(var, "");
                 self.count(n, name, params.len(), cx)?;
-                let kept = self.kept_lambdas(n, params, *ret);
+                let kept = self.kept_lambdas(n, params, *ret, cx);
                 self.arguments(n, params, None, &kept, cx);
                 return Some(*ret);
             }
@@ -312,7 +312,7 @@ impl<'s> Checker<'s> {
         }
         if sig.generics.is_empty() {
             cx.note_target(n, &callee.full, &[]);
-            let kept = self.kept_lambdas(n, &sig.params, sig.ret);
+            let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
             self.arguments(n, &sig.params, first, &kept, cx);
             return Some(sig.ret);
         }
@@ -325,7 +325,7 @@ impl<'s> Checker<'s> {
         let ret = sig.ret.subst(&sig.generics, &args);
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
-        let kept = self.kept_lambdas(n, &sig.params, sig.ret);
+        let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
         self.arguments(n, &params, first, &kept, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
@@ -434,7 +434,7 @@ impl<'s> Checker<'s> {
             let known = if i == 0 { first.take() } else { None };
             let receiver = i == 0 && n.val.starts_with('.');
             let is_lambda = n.kids[i].kind == Kind::Lambda;
-            cx.lends = is_lambda && !kept.contains(&i);
+            cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             let (outer, mark) = (cx.vars.len(), cx.mark());
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, receiver, known, cx)

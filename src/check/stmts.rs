@@ -195,6 +195,11 @@ impl<'s> Checker<'s> {
         } else {
             None
         };
+        // A lambda in a variable looks at what is around it as long as it is needed.
+        let is_lambda = s.kids[1].kind == Kind::Lambda && s.kind != Kind::LetTuple;
+        let (outer, mark) = (cx.vars.len(), cx.mark());
+        cx.lends = is_lambda;
+        cx.looks_around = false;
         let got = self.child(s, 1, cx, |c, x, cx| match x.kind {
             Kind::ArrayLit | Kind::ArrayRepeat if s.val != "_" && s.kind != Kind::LetTuple => {
                 let ty = c.array(x, want, true, cx)?;
@@ -232,7 +237,29 @@ impl<'s> Checker<'s> {
             decl: Some(s),
             lender: None,
         };
+        let around = match is_lambda && cx.looks_around {
+            true => Self::used_around(outer, mark, cx),
+            false => Vec::new(),
+        };
+        if is_lambda && cx.looks_around {
+            cx.closures.insert(cx.vars.len());
+        }
         self.bind(&s.val, ty, s, source, cx);
+        let Some(at) = cx.path.last().map(|p| p.1) else {
+            return;
+        };
+        for (var, path) in around {
+            cx.held.push(Held {
+                var,
+                path,
+                mutable: false,
+                by: format!("`{}`", s.val),
+                taker: None,
+                names: Some(vec![&s.val]),
+                depth: cx.path.len() - 1,
+                since: at + 1,
+            });
+        }
     }
 
     fn return_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {

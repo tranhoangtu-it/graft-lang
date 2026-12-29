@@ -2,6 +2,8 @@
 //! types worked out so far, which values have been moved away and which are
 //! borrowed by an enclosing loop or match, or by another variable.
 
+use std::collections::HashSet;
+
 use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Diagnostic;
@@ -209,8 +211,8 @@ fn is_used_later<'a>(
                 let from = if i == 0 { since } else { 0 };
                 for s in n.kids.get(from..at).unwrap_or_default() {
                     // What borrows from a borrow counts with it.
-                    let borrows =
-                        is_let(s) && s.kids[1].kind == Kind::Ref && mentions(&s.kids[1], &names);
+                    let looks = |s: &Node| matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda);
+                    let borrows = is_let(s) && looks(s) && mentions(&s.kids[1], &names);
                     renamed(s, &mut names);
                     if borrows {
                         names.extend(names::all(&s.val));
@@ -281,8 +283,12 @@ pub(super) struct Cx<'a> {
     pub(super) acts: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
-    /// The lambda that comes next is handed to a function that does not keep it.
+    /// The function that comes next is handed to one that does not keep it.
     pub(super) lends: bool,
+    /// Whether the last lambda uses something from around it.
+    pub(super) looks_around: bool,
+    /// The variables that hold such a lambda, which can do no more than be called.
+    pub(super) closures: HashSet<usize>,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
@@ -336,6 +342,8 @@ impl<'a> Cx<'a> {
             acts: false,
             label: "",
             lends: false,
+            looks_around: false,
+            closures: HashSet::new(),
             doubts: Vec::new(),
             demands: Vec::new(),
         }
@@ -378,6 +386,17 @@ impl<'a> Cx<'a> {
         let var = self.lookup(name)?;
         let ty = self.resolve(self.vars[var].ty?);
         matches!(ty, Ty::Fn(..)).then_some((var, ty))
+    }
+
+    /// Whether an expression is a lambda, or a variable with one that uses something from
+    /// around it.
+    pub(super) fn is_lambda(&self, n: &Node) -> bool {
+        n.kind == Kind::Lambda
+            || n.kind == Kind::Var
+                && !self.closures.is_empty()
+                && self
+                    .lookup(&n.val)
+                    .is_some_and(|v| self.closures.contains(&v))
     }
 
     pub(super) fn declare(&mut self, var: Var<'a>) {

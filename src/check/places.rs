@@ -163,9 +163,18 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) {
         let ty = cx.resolve(looked.ty);
+        let is_lent = std::mem::take(&mut cx.lends);
         let Some(spot) = &looked.spot else {
             return;
         };
+        if !is_lent && spot.var.is_some_and(|v| cx.closures.contains(&v)) {
+            let msg = format!(
+                "`{}` uses variables from around it, so it can only be called, or handed to a function that does not keep it",
+                n.val
+            );
+            self.error(cx, "E0408", n, msg, None);
+            return;
+        }
         if let Ty::Arr(..) | Ty::Slice(..) = ty {
             let msg =
                 "arrays are not copied; pass `&name` to borrow it, or keep the values in a `vec`"

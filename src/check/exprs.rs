@@ -74,6 +74,11 @@ impl<'s> Checker<'s> {
                 self.stray_borrow(n, cx);
                 None
             }
+            Kind::While => {
+                let msg = "a `loop` has a value only if a `break` gives it one: `break value;`";
+                self.error(cx, "E0002", n, msg.to_string(), None);
+                None
+            }
             _ => {
                 let msg = format!("a {} is not a value", n.kind.name());
                 self.error(cx, "E0002", n, msg, None);
