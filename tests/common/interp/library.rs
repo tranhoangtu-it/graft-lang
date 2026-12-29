@@ -517,9 +517,8 @@ impl<'a> Machine<'a> {
             }
             ("to_f64", [Val::Int(v)]) => Val::Float(*v as f64),
             ("to_i64", [Val::Float(v)]) => {
-                // What does not fit gives the smallest number.
-                let fits = *v >= -9223372036854775808.0 && *v < 9223372036854775808.0;
-                Val::Int(if fits { *v as i64 } else { i64::MIN })
+                // What does not fit gives the nearest number, and what is no number gives 0.
+                Val::Int(*v as i64)
             }
             ("to_i64", [Val::Bool(v)]) => Val::Int(i64::from(*v)),
             ("to_i64", [Val::Char(v)]) => Val::Int(*v),

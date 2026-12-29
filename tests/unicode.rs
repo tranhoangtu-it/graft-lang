@@ -30,9 +30,6 @@ const LEAST_KNOWN: usize = 100_000;
 const LEAST_CASED: usize = 2_500;
 /// Up to here nothing has changed for a long time, so everything has to be the same.
 const SETTLED: u32 = 0x530;
-/// How many characters beyond that may be of another class in a newer Unicode.
-const MOST_OTHER: usize = 300;
-
 fn show(text: &str) -> String {
     let codes: Vec<String> = text.chars().map(|c| (c as u32).to_string()).collect();
     codes.join("+")
@@ -49,7 +46,7 @@ fn characters_are_what_they_are_in_unicode() {
     for ran in common::run_everywhere("unicode", PROGRAM, "") {
         assert_eq!((ran.err.as_str(), ran.code), ("", 0));
         let mut lines = ran.out.lines();
-        let (mut known, mut cased, mut other) = (0, 0, 0);
+        let (mut known, mut cased, mut classed) = (0, 0, 0);
         for c in (0..0x32000).filter_map(char::from_u32) {
             let said = lines.next().expect("a line for every character");
             let own = c.to_string();
@@ -85,9 +82,12 @@ fn characters_are_what_they_are_in_unicode() {
                     "{c:?}: {said}, not {want}"
                 );
             }
+            // A character that one of the two does not know yet is of no class there.
             if said[3..] != want[3..] {
-                assert!(c as u32 >= SETTLED, "{c:?}: {said:?}, not {want:?}");
-                other += 1;
+                let is_new = c as u32 >= SETTLED && (said[3] == "0" || want[3] == "0");
+                assert!(is_new, "{c:?}: {said:?}, not {want:?}");
+            } else {
+                classed += usize::from(want[3] != "0");
             }
             if said[..3] == want[..3] {
                 known += usize::from(c.is_alphabetic());
@@ -97,8 +97,8 @@ fn characters_are_what_they_are_in_unicode() {
         assert!(known > LEAST_KNOWN, "only {known} letters are the same");
         assert!(cased > LEAST_CASED, "only {cased} have the same cases");
         assert!(
-            other <= MOST_OTHER,
-            "{other} characters are of another class"
+            classed > LEAST_KNOWN,
+            "only {classed} are of the same class"
         );
         assert_eq!(lines.next(), None);
     }

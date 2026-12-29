@@ -464,7 +464,7 @@ impl<'a> Lowerer<'a> {
                     }
                     (Ty::F64, U64) => self.runtime("__large_to_f64", vec![value]),
                     (Ty::F64, _) if from.is_whole() => Expr::Un(Un::ToFloat, Box::new(value)),
-                    (Ty::I64, Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
+                    (Ty::I64, Ty::F64) => self.whole_part(value),
                     (U64, Ty::F64) => self.runtime("__f64_to_large", vec![value]),
                     (Ty::Int(kind), Ty::F64) => {
                         let greatest = (1i64 << (kind.bits() - u32::from(kind.is_signed()))) - 1;
@@ -484,6 +484,23 @@ impl<'a> Lowerer<'a> {
             _ => return self.raw(n, name),
         }
         Ok(Vec::new())
+    }
+
+    /// The part before the point of a number. The processor gives the least `i64` for what
+    /// has none that fits, where the nearest one is meant, and 0 for what is no number.
+    fn whole_part(&mut self, value: Expr) -> Expr {
+        let value = self.steady(value);
+        let at = self.word_local();
+        self.set(at, Expr::Un(Un::ToInt, Box::new(value.clone())));
+        // Inside of the library the function that puts this right would call itself.
+        if self.sigs.runtime {
+            return Expr::Get(at);
+        }
+        let nearest = self.runtime("__f64_beyond", vec![value]);
+        let is_none = Expr::bin(Bin::Eq, Expr::Get(at), Expr::Const(i64::MIN));
+        self.out
+            .push(Stmt::If(is_none, vec![Stmt::Set(at, nearest)], Vec::new()));
+        Expr::Get(at)
     }
 
     fn length(&mut self, a: &'a Node) -> R<Expr> {
@@ -664,7 +681,17 @@ impl<'a> Lowerer<'a> {
                     Ty::Named(_, [to, _]) => format!("std::{}::try_from", to.name()),
                     _ => return internal("no type to try"),
                 };
-                let value = self.value_of(a, from)?;
+                let mut value = self.value_of(a, from)?;
+                // What is beyond an `i64` fits none of the smaller ones either.
+                let function = match (from, ty) {
+                    (U64, Ty::Named(_, [Ty::I64, _])) => "__u64_as_i64".to_string(),
+                    (U64, Ty::Named(_, [U64, _])) => "__u64_itself".to_string(),
+                    (U64, Ty::Named(_, [to @ Ty::Int(_), _])) if *to != U64 => {
+                        value = vec![self.runtime("__u64_or_most", value)];
+                        function
+                    }
+                    _ => function,
+                };
                 let symbol = self.symbol_of(crate::types::intern(&function), &[]);
                 self.result_of(Callee::Fn(symbol), value, ty)
             }

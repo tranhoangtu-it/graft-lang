@@ -131,7 +131,8 @@ impl<'s> Checker<'s> {
         Some(ty)
     }
 
-    /// `u64::try_from(x)` where one of the two has 128 bits, which is `x.try_into()`.
+    /// `u64::try_from(x)` for a whole number `x` of any kind, which is `x.try_into()`: what fits
+    /// depends on the type it comes from as well.
     pub(super) fn tried_wide<'a>(
         &mut self,
         n: &'a Node,
@@ -147,7 +148,7 @@ impl<'s> Checker<'s> {
             None => return Some(None),
         };
         let from = cx.resolve(looked.ty);
-        if !from.is_wide() && !(to.is_wide() && from.is_whole()) {
+        if !from.is_wide() && !from.is_whole() {
             return None;
         }
         let sigs = self.sigs;

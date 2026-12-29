@@ -215,6 +215,26 @@ fn __f64_to_large(x: f64) -> u64 {
     }
 }
 
+// A `u64` as an `i64`, if it is one.
+fn __u64_as_i64(n: u64) -> result<i64, TryFromIntError> {
+    if to_i64(n) < 0 { err(__too_large_or_small(1)) } else { ok(to_i64(n)) }
+}
+
+fn __u64_itself(n: u64) -> result<u64, TryFromIntError> {
+    ok(n)
+}
+
+// A `u64` as it is, or the greatest `i64` for one beyond that.
+fn __u64_or_most(n: u64) -> i64 {
+    if to_i64(n) < 0 { i64::MAX } else { to_i64(n) }
+}
+
+// What a number with a point is as an `i64` when the processor found none: the nearest one,
+// or 0 for what is no number.
+fn __f64_beyond(x: f64) -> i64 {
+    if x != x { 0 } else if x > 0.0 { i64::MAX } else { i64::MIN }
+}
+
 // The part before the point, or what is nearest to it from `low` to `high`.
 fn __f64_to_short(x: f64, low: i64, high: i64) -> i64 {
     if x != x {
