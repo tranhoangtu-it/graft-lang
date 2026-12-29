@@ -661,6 +661,88 @@ The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
 
+## Network
+
+Sockets have the names they have in Rust: `TcpListener::bind`, `incoming`, `accept`, `local_addr`,
+`TcpStream::connect` and `connect_timeout`, `read`, `read_exact`, `read_to_end`, `read_to_string`,
+`write`, `write_all`, `flush`, `shutdown`, `peer_addr`, `set_read_timeout`, `set_write_timeout`,
+`set_nonblocking`, `set_nodelay`, `try_clone` and `UdpSocket`. A socket is closed when its variable
+goes out of scope. Everything that can fail gives a `result` with a text that says why, and `e.kind()`
+tells the `ErrorKind`, such as `ErrorKind::WouldBlock`. A stream reads lines itself, so
+`BufReader::new(stream)` is the stream. In a file that uses sockets, `write!`, `writeln!` and
+`write_all` give a `result`, and `write_all(text.as_bytes())` is written `write_string(text)`.
+
+A stream has no `lines()` that collects them, since a connection may stay open for ever. A `for`
+loop over `reader.lines()` or `listener.incoming()` takes one at a time, as do `lines().next()` and
+`lines().map(..).take_while(..)`.
+
+```rust
+fn main() -> result<unit, string> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.write_string("one\ntwo\n")?;
+    client.shutdown(Shutdown::Write)?;
+    let (stream, _) = listener.accept()?;
+    while let some(line) = stream.next_line() { print("got {}", line?); }
+    ok()
+}
+```
+
+### An HTTP server
+
+`serve(address, handler)` answers HTTP/1.1 until the program is ended. The handler is a function
+from a `Request` to a `Response`, usually a lambda, which may print and change the variables around
+it.
+
+```rust
+fn main() {
+    match args().first() {
+        some(address) => serve(
+            address,
+            |req| match (req.method, req.path) {
+                ("GET", "/") => text("hello"),
+                ("POST", "/echo") => text(req.body).with_status(201),
+                ("GET", path) if path.starts_with("/files/") => serve_file(
+                    "public",
+                    &path[7..path.len()],
+                ),
+                _ => not_found(),
+            },
+        ),
+        none => print("give an address, such as 127.0.0.1:8080"),
+    }
+}
+```
+
+A `Request` has `method`, `path` (with `%20` and the like decoded), `query` (what follows the `?`),
+`headers`, `body` and `peer`, and the functions `header(name)` and `query_param(name)`, which give
+an `option<string>`. A `Response` has `status`, `headers` and `body`, and is made by `text(s)`,
+`html(s)`, `json(s)`, `respond(status, s)`, `not_found()`, `redirect(address)` and
+`serve_file(folder, path)`, which reaches nothing outside of the folder and no name that starts with
+a dot. `with_status` and
+`with_header` change one. `HEAD` is answered like `GET`, without the body.
+
+The server is one thread that goes from connection to connection, so a slow client holds up nobody,
+but a handler that takes long holds up everybody, and one that panics ends the program. A request
+may have 16 KiB of headers and 1 MiB of body, has to arrive within 30 seconds, and an idle
+connection is closed after 60; at 1,000 connections the one that has waited longest makes room.
+`serve_on(listener, handler)` takes a socket that listens already, and
+`serve_with(listener, limits, handler)` other limits as well: `http_limits()` gives the usual ones,
+with the fields `max_head`, `max_body`, `max_connections`, `request_timeout_ms`, `idle_timeout_ms`
+and `write_timeout_ms`.
+
+### An HTTP client
+
+`http_get(url)` and `http_post(url, body)` give a `result<Response, string>`, and so does
+`http_request(method, url, headers, body, timeout_ms)`, where `headers` is a list of pairs such as
+`[("Accept", "text/html")]`. Any status is an answer; an error says that none arrived. Redirects are
+followed, at most ten. The first two give up after 30 seconds, and no answer may be larger than
+64 MiB.
+
+`https://` works on Windows, where the system does the encryption and checks the certificate of the
+server. A program for Linux has no TLS and gets an error that says so. A server speaks plain HTTP;
+for TLS, put a proxy in front of it.
+
 ## Changing a program while it runs
 
 `graft run --hot <file|dir>` runs a program and watches its files. When one of them is saved, the
@@ -733,7 +815,8 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-There are no trait objects, macros of your own, iterators of your own, threads or network functions.
+There are no trait objects, macros of your own, iterators of your own or threads, and there is no TLS
+of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
 that declares it, also in a package.
 

@@ -1,0 +1,113 @@
+// Text from bytes, with the names Rust has for it, and writing to a text in a file that
+// uses sockets, where `write!` gives a `result`.
+
+// Whether the bytes of a string stand for characters.
+fn __is_text(text: &string) -> bool {
+    let start = __word(text) + 8;
+    let n = len(text);
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        if c & 0xFFFFFFFF == __NONE {
+            return false;
+        }
+        i += c >> 32;
+    }
+    true
+}
+
+fn __text_of(bytes: &[u8]) -> string {
+    let list = __new_list(len(bytes) + 1, 1);
+    for i in 0..len(bytes) {
+        __poke8(list + 8 + i, bytes[i]);
+    }
+    __poke(list, len(bytes));
+    __own(list)
+}
+
+// Writes `count` bytes of memory at the end of a string.
+fn __add_to(to: &mut string, from: i64, count: i64) {
+    __poke(__at(to), __add_bytes(__word(to), from, count));
+}
+
+fn from_utf8(bytes: &[u8]) -> result<string, string> {
+    let text = __text_of(bytes);
+    if !__is_text(&text) {
+        return err("invalid utf-8 sequence");
+    }
+    ok(text)
+}
+
+// Every byte that is part of no character becomes the character that stands for that.
+fn from_utf8_lossy(bytes: &[u8]) -> string {
+    let text = __text_of(bytes);
+    if __is_text(&text) {
+        return text;
+    }
+    let start = __word(&text) + 8;
+    let n = len(text);
+    let mut out: string = "";
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        if c & 0xFFFFFFFF == __NONE {
+            out.push(to_char(0xFFFD));
+            i += 1;
+        } else {
+            __add_to(&mut out, start + i, c >> 32);
+            i += c >> 32;
+        }
+    }
+    out
+}
+
+fn write_string(to: &mut string, text: &string) -> result<unit, string> {
+    to += text;
+    ok()
+}
+
+fn write_formatted(to: &mut string, text: &string) -> result<unit, string> {
+    to += text;
+    ok()
+}
+
+fn write_formatted_line(to: &mut string, text: &string) -> result<unit, string> {
+    to += text;
+    to.push('\n');
+    ok()
+}
+
+fn kind(error: &string) -> ErrorKind {
+    let says = |end: &string| error.ends_with(end);
+    if says("would block") {
+        ErrorKind::WouldBlock
+    } else if says("timed out") {
+        ErrorKind::TimedOut
+    } else if says("connection refused") {
+        ErrorKind::ConnectionRefused
+    } else if says("connection reset") {
+        ErrorKind::ConnectionReset
+    } else if says("connection aborted") {
+        ErrorKind::ConnectionAborted
+    } else if says("not connected") {
+        ErrorKind::NotConnected
+    } else if says("address in use") {
+        ErrorKind::AddrInUse
+    } else if says("address not available") {
+        ErrorKind::AddrNotAvailable
+    } else if says("broken pipe") {
+        ErrorKind::BrokenPipe
+    } else if says("permission denied") {
+        ErrorKind::PermissionDenied
+    } else if says("no such file or folder") {
+        ErrorKind::NotFound
+    } else if says("it exists already") {
+        ErrorKind::AlreadyExists
+    } else if says("failed to fill whole buffer") {
+        ErrorKind::UnexpectedEof
+    } else if says("valid UTF-8") {
+        ErrorKind::InvalidData
+    } else {
+        ErrorKind::Other
+    }
+}

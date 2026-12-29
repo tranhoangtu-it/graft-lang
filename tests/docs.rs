@@ -61,6 +61,8 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "5050 Some(\"numbers.txt\") Some(\"txt\")\n",
         "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
         "42\n",
+        "got one\ngot two\n",
+        "give an address, such as 127.0.0.1:8080\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();
     assert_eq!(printed, want);

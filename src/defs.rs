@@ -11,7 +11,8 @@ use std::sync::OnceLock;
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
 use crate::types::{
-    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS,
+    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, LIBRARY_TYPES, MAX_TUPLE,
+    SOCKET, TUPLE_FIELDS,
 };
 
 /// The module the functions of the library live in.
@@ -387,6 +388,12 @@ impl Signatures {
         }
     }
 
+    /// Whether `name` is a type of the library with functions of its own that the program
+    /// has not declared anew.
+    pub(crate) fn is_library_type(&self, name: &str) -> bool {
+        LIBRARY_TYPES.contains(&name) && (self.runtime || !self.types.contains_key(name))
+    }
+
     /// The type with this full name.
     pub fn type_def(&self, name: &str) -> Option<&TypeDef> {
         match self.types.get(name) {
@@ -525,7 +532,13 @@ impl Signatures {
         if self.type_def(name).is_some() {
             return Some(intern(name));
         }
-        guarded_type(name).filter(|full| self.type_def(full).is_some())
+        // What an HTTP server is given and gives.
+        let full = match name {
+            "Request" => Some("HttpRequest"),
+            "Response" => Some("HttpResponse"),
+            _ => guarded_type(name),
+        };
+        full.filter(|full| self.type_def(full).is_some())
     }
 
     /// The type with every name in it replaced by its full name, or by the type
@@ -557,6 +570,7 @@ impl Signatures {
     pub fn is_owned(&self, ty: Ty) -> bool {
         match ty {
             Ty::String | Ty::Vec(_) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::Named(SOCKET, _) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()

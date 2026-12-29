@@ -54,12 +54,27 @@ const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/files.gft")),
     ("", include_str!("prelude/json.gft")),
     ("Value", include_str!("prelude/json_value.gft")),
+    ("", include_str!("prelude/net.gft")),
+    ("SocketAddr", include_str!("prelude/socket_addr.gft")),
+    ("IpAddr", include_str!("prelude/ip_addr.gft")),
+    ("TcpListener", include_str!("prelude/tcp_listener.gft")),
+    ("TcpStream", include_str!("prelude/tcp_stream.gft")),
+    ("UdpSocket", include_str!("prelude/udp_socket.gft")),
+    ("", include_str!("prelude/http.gft")),
+    ("", include_str!("prelude/http_server.gft")),
+    ("", include_str!("prelude/http_client.gft")),
+    ("HttpRequest", include_str!("prelude/http_request.gft")),
+    ("HttpResponse", include_str!("prelude/http_response.gft")),
+    ("string", include_str!("prelude/utf8.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
 const WINDOWS_MORE: &str = include_str!("prelude/system_windows.gft");
 const LINUX_MORE: &str = include_str!("prelude/system_linux.gft");
+const NET_WINDOWS: &str = include_str!("prelude/net_windows.gft");
+const NET_LINUX: &str = include_str!("prelude/net_linux.gft");
+const HTTPS_WINDOWS: &str = include_str!("prelude/https_windows.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -86,11 +101,11 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => [WINDOWS, WINDOWS_MORE],
-        Os::Linux => [LINUX, LINUX_MORE],
+        Os::Windows => vec![WINDOWS, WINDOWS_MORE, NET_WINDOWS, HTTPS_WINDOWS],
+        Os::Linux => vec![LINUX, LINUX_MORE, NET_LINUX],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain(system.map(|text| ("", text)))
+    shared.chain(system.into_iter().map(|text| ("", text)))
 }
 
 /// Gives an item of the library its full name.
@@ -128,6 +143,11 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
     let mut start = None;
     let mut at = 0;
     for (above, line) in (0..).zip(file.split_inclusive('\n')) {
+        // Most lines are inside of an item or are comments, which neither starts nor ends one.
+        if let [b' ' | b'/' | b'\n' | b'\r', ..] = line.as_bytes() {
+            at += line.len();
+            continue;
+        }
         let text = line.trim_end();
         let begins = ["fn ", "struct ", "enum ", "const "]
             .iter()
@@ -159,12 +179,13 @@ fn full_name(name: &str, module: &str) -> String {
     if name.starts_with(RESERVED_PREFIX) {
         return name.to_string();
     }
-    // Put together by hand: this is done for every function there is.
+    // Without `format!`: this is done for every function of the library in every run.
     let mut full = String::with_capacity(LIBRARY.len() + module.len() + name.len() + 4);
-    full.push_str(LIBRARY);
-    for part in [module, name] {
+    for part in [LIBRARY, module, name] {
         if !part.is_empty() {
-            full.push_str("::");
+            if !full.is_empty() {
+                full.push_str("::");
+            }
             full.push_str(part);
         }
     }
@@ -203,8 +224,8 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        // As many as there are, so that the table is made once.
-        let mut unread = HashMap::with_capacity(1800);
+        // Room for all, so that the table is not made anew while it fills.
+        let mut unread = HashMap::with_capacity(2400);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {

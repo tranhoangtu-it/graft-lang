@@ -4,7 +4,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::lexer::T;
-use crate::types::{Ty, Whole};
+use crate::types::{Ty, Whole, LIBRARY_TYPES};
 
 use super::changes::{lent, place_of, place_to_change};
 use super::{Parser, R};
@@ -69,7 +69,7 @@ pub(super) fn as_option(mut n: Node) -> Node {
 /// A path without the parts of the library of Rust that say nothing about it.
 fn short(name: &str) -> &str {
     const ROOTS: [&str; 3] = ["std::", "core::", "alloc::"];
-    const MODULES: [&str; 11] = [
+    const MODULES: [&str; 13] = [
         "collections::",
         "str::",
         "slice::",
@@ -81,6 +81,8 @@ fn short(name: &str) -> &str {
         "boxed::",
         "rc::",
         "sync::",
+        "net::",
+        "time::",
     ];
     let without = |name: &'_ str, parts: &[&str]| -> usize {
         parts
@@ -162,6 +164,8 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         }
         ("Iter" | "IntoIter", [_]) => Ty::with_args("deque", args),
         ("Peekable", [inner]) => *inner,
+        // With its module before it.
+        (short, []) if short != name && LIBRARY_TYPES.contains(&short) => Ty::named(short),
         // A type can hold itself as it is.
         ("Box" | "Rc" | "Arc", [inner]) => *inner,
         _ => return None,
@@ -185,6 +189,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
+        name if is_library_variant(of_library(name)) => named(of_library(name)),
         _ => None,
     }
 }
@@ -199,7 +204,24 @@ pub(super) fn variant(name: &str) -> &str {
         _ => ["std::cmp::", "cmp::"]
             .iter()
             .find_map(|root| name.strip_prefix(root))
-            .unwrap_or(name),
+            .unwrap_or_else(|| of_library(name)),
+    }
+}
+
+fn is_library_variant(name: &str) -> bool {
+    name.starts_with("Shutdown::") || name.starts_with("ErrorKind::")
+}
+
+/// `std::net::Shutdown::Both` as `Shutdown::Both`, and likewise the kinds of errors.
+fn of_library(name: &str) -> &str {
+    let inside = name.strip_prefix("std::").unwrap_or(name);
+    let inside = ["net::", "io::"]
+        .iter()
+        .find_map(|module| inside.strip_prefix(module))
+        .unwrap_or(inside);
+    match is_library_variant(inside) {
+        true => inside,
+        false => name,
     }
 }
 
@@ -234,6 +256,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         false => short(name),
     };
     let Some((owner, last)) = name.rsplit_once("::") else {
+        // `std::str::from_utf8`, whose module is left out by now.
+        if name == "from_utf8" {
+            return Ok(call("string::from_utf8", args));
+        }
         let renamed = variant(name);
         return match renamed == name {
             true => Err(args),
@@ -350,6 +376,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             }
         }
         ("env", "args", 0) => "all_args",
+        (of, ..) if LIBRARY_TYPES.contains(&of) => return Ok(call(name, args)),
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
         ("isize", ..) => return Ok(call(&format!("i64::{last}"), args)),

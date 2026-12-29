@@ -7,7 +7,7 @@ use crate::template;
 use crate::types::{tuple_name, Ty};
 
 use super::traits::OF_INPUT;
-use super::{changes, habits, Parser, MAX_HEIGHT, R};
+use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -396,6 +396,8 @@ impl Parser {
         };
         let n = match name {
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
+            _ if self.sockets => sockets::method(name, kids, &self.readers)
+                .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
             _ => habits::method(name, kids, &wanted),
         };
         if name == "as_str" {
@@ -680,7 +682,12 @@ impl Parser {
                 self.bump()?;
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
-                Ok(called_macro(&name, args).at(self.span(s, end)))
+                let mut made = called_macro(&name, args);
+                // What `Display` writes to is a text, also in a file with sockets.
+                if self.sockets && !self.shows {
+                    sockets::written(&mut made);
+                }
+                Ok(made.at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
                 let instead = match name.as_str() {

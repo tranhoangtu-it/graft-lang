@@ -10,11 +10,12 @@ mod imports;
 mod items;
 mod patterns;
 mod settle;
+mod sockets;
 mod stmts;
 mod traits;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
@@ -231,6 +232,10 @@ struct Parser {
     starts_over: bool,
     /// Whether the file has a function `next` of its own.
     has_next: bool,
+    /// Whether the file uses sockets, and the variables it makes with `BufReader::new`,
+    /// see `sockets.rs`.
+    sockets: bool,
+    readers: HashSet<String>,
     /// The type an `impl` around the current function is for, with its type parameters. It
     /// is what `self` and `Self` stand for.
     of_type: Option<(Ty, Vec<Node>)>,
@@ -274,6 +279,8 @@ impl Parser {
     fn new(toks: Vec<Token>, file: u32) -> Parser {
         Parser {
             has_next: false,
+            sockets: false,
+            readers: HashSet::new(),
             toks,
             pos: 0,
             file,
@@ -326,6 +333,8 @@ impl Parser {
         *self = Parser {
             pos: self.pos,
             has_next: self.has_next,
+            sockets: self.sockets,
+            readers: mem::take(&mut self.readers),
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             functions: mem::take(&mut self.functions),
