@@ -823,6 +823,12 @@ impl Parser {
         self.skip_where()?;
         let (_, end) = self.expect(T::Semi)?;
         let span = self.span(start, end);
+        if mem::take(&mut self.starts) && generics.is_none() && !types.is_empty() {
+            // `#[derive(Default)] struct Names(Vec<String>);`
+            let empty = |_: &Node| Node::new(Kind::Call, "empty", vec![]).at(span);
+            let parts = types.iter().map(empty).collect();
+            self.start_with(&name, Node::new(Kind::Call, name.clone(), parts).at(span));
+        }
         let mut kids = vec![Node::new(Kind::Variant, name.clone(), types).at(span)];
         kids.extend(generics);
         Ok(Node::new(Kind::Enum, name, kids).at(span))

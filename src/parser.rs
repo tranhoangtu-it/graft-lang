@@ -69,6 +69,8 @@ pub struct ParsedFile {
 pub struct Beside {
     /// There is a function `next`, so that not every value with one is a list.
     pub next: bool,
+    /// The functions that take types, which can be written at a call.
+    pub typed: Vec<String>,
 
     /// There is a function `iter`, which `x.iter()` can call.
     pub iter: bool,
@@ -106,6 +108,9 @@ impl Beside {
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
+                if !crate::ast::type_params(item).is_empty() {
+                    self.typed.push(own.to_string());
+                }
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";

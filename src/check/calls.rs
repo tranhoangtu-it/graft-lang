@@ -7,6 +7,7 @@ use crate::defs::{
     can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
 };
 use crate::printer::print_snippet;
+use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
@@ -174,7 +175,23 @@ impl<'s> Checker<'s> {
                     };
                     return self.call_function(n, "empty", callee, None, Some(param), cx);
                 }
+                if function == "from_str" && n.kids.len() == 1 {
+                    // `text.parse::<T>()`
+                    let full = "std::string::parse".to_string();
+                    let callee = Callee {
+                        sig: sigs.function(&full)?,
+                        full,
+                        fits: true,
+                        of: None,
+                    };
+                    cx.type_args = Some(vec![param, cx.fresh()]);
+                    return self.call_function(n, function, callee, None, want, cx);
+                }
                 self.unknown_function(n, function, true, None, cx);
+                // What another type has under this name is not what was meant.
+                if let Some(d) = self.diags.last_mut() {
+                    d.fix = d.fix.take().map(crate::diag::Fix::guess);
+                }
                 return None;
             };
             let callee = Callee {
@@ -264,6 +281,7 @@ impl<'s> Checker<'s> {
                 return result;
             }
         }
+
         if name.ends_with("::from") && self.sigs.find_function(name, cx.module).is_none() {
             if let Some(made) = self.made_from(n, name, want, cx) {
                 return made;
@@ -789,7 +807,15 @@ impl<'s> Checker<'s> {
             return Some(Self::given_back(sig.ret, sig.never, cx));
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
-        let written = std::mem::take(&mut cx.type_args).unwrap_or_default();
+        let mut written = std::mem::take(&mut cx.type_args).unwrap_or_default();
+        if let (Some(Ty::Named(_, of_type)), true) = (
+            sig.params.first().map(|p| p.target()),
+            n.val.starts_with('.') && !written.is_empty(),
+        ) {
+            // `scanner.token::<i64>()` says nothing about the type of `scanner`.
+            let open = of_type.iter().map(|_| cx.fresh());
+            written = open.chain(written).collect();
+        }
         if !self.take_types(n, name, &written, &args, cx) {
             return None;
         }
@@ -865,6 +891,7 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0401", n, msg, None);
             }
         }
+        let ret = self.sigs.filled(cx.resolve(ret), &[], &[]);
         Some(Self::given_back(ret, sig.never, cx))
     }
 
@@ -928,6 +955,8 @@ impl<'s> Checker<'s> {
                 *t,
                 |sigs, t| match t {
                     Ty::Named(name, _) => sigs.function(&format!("{name}::from_str")).is_some(),
+                    // Whoever calls the function says what it is.
+                    Ty::Param(_) => true,
                     t => t.is_scalar() || t == Ty::String,
                 },
                 "`parse` reads a number, a `bool` or a type with a function `from_str`, not a `_`",
@@ -1030,6 +1059,10 @@ impl<'s> Checker<'s> {
         let mut first = first;
         let open_slots = std::mem::take(&mut cx.open_slots);
         for (i, param) in params.iter().enumerate() {
+            // `store.put(key, value)` for a `S::Key`, now that `S` is known.
+            let known = has_following(*param)
+                .then(|| self.sigs.filled(cx.resolve(*param), &[], &[]));
+            let param = known.as_ref().unwrap_or(param);
             marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
@@ -1351,6 +1384,16 @@ impl<'s> Checker<'s> {
                 }
                 got = Ty::Fn(Ty::leak_all(&types), ret);
             }
+        }
+        let is_read = cx.read_from.iter().any(|r| std::ptr::eq(*r, a));
+        if is_read && matches!(got.target(), Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..)) {
+            // `Scanner::new(text.as_bytes())`
+            let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
+            let cursor = Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
+            let fix = self.swap(cx, a, &cursor, "read them with a `Cursor`".to_string());
+            let msg = "the function reads from this, and bytes are read with a `Cursor`";
+            self.error(cx, "E0405", a, msg.to_string(), Some(fix));
+            return;
         }
         if !self.goes_into(a, param, got, cx) {
             self.wrong_argument(a, param, got, &looked, cx);

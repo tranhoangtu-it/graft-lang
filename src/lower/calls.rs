@@ -159,9 +159,9 @@ impl<'a> Lowerer<'a> {
         let params: Vec<Ty> = sig
             .params
             .iter()
-            .map(|p| p.subst(&sig.generics, types))
+            .map(|p| self.types.filled(*p, &sig.generics, types))
             .collect();
-        let ret = sig.ret.subst(&sig.generics, types);
+        let ret = self.types.filled(sig.ret, &sig.generics, types);
         let symbol = self.symbol_of(name, types);
         let mut args = self.arguments(n, &params)?;
         if sig.wants_place {

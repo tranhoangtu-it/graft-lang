@@ -315,11 +315,17 @@ impl Checker<'_> {
                 asked.extend(args);
                 asked.extend(m.sig.generics.iter().skip(asked.len()).map(|_| cx.fresh()));
                 let fill = |t: &Ty| t.subst(&has.generics, &of_type);
-                let want = |t: &Ty| t.subst(&m.sig.generics, &asked);
+                // What `Self::Out` is, the function itself says.
+                let want = |t: &Ty| sigs.filled(*t, &m.sig.generics, &asked);
                 let mut types = m.sig.params.iter().chain([&m.sig.ret]);
                 let mut given = has.params.iter().chain([&has.ret]);
                 let fits = has.params.len() == m.sig.params.len()
-                    && types.all(|t| given.next().is_some_and(|g| cx.unify(want(t), fill(g))));
+                    && types.all(|t| {
+                        given.next().is_some_and(|g| {
+                            let has = sigs.filled(cx.resolve(fill(g)), &[], &[]);
+                            cx.unify(want(t), has)
+                        })
+                    });
                 if !fits {
                     let written = |params: &[Ty], ret: Ty| Ty::Fn(Ty::leak_all(params), ret.leak());
                     let asked: Vec<Ty> = m.sig.params.iter().map(want).collect();
@@ -594,7 +600,7 @@ impl Checker<'_> {
             return None;
         };
         cx.note_target(n, &format!("{owner}::{name}"), &[param]);
-        Some(ty)
+        Some(self.sigs.filled(ty, &[SELF], &[param]))
     }
 
     /// Notes that the type `ty` has to have the trait `of`, which is looked at when all types

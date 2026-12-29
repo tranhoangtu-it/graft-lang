@@ -1,0 +1,5 @@
+row of 2: first Some(4)
+names of 0: first None
+Some(((7, 'x'), "yz"))
+Some(('a', (1, 2)))
+true

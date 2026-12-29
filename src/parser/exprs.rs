@@ -462,6 +462,12 @@ impl Parser {
         }
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
+        if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
+            if let Some(".") = n.val.strip_suffix(name) {
+                let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+                n.val = format!(".{name}::<{}>", all.join(", "));
+            }
+        }
         if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
             let list = n.kids.swap_remove(0);
             let list = match habits::is_lazy(&list, self.beside.next) {

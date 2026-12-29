@@ -1,0 +1,7 @@
+5 2.5 None Some(true)
+Some((3, 4)) None
+Ok([1, 2]) Err("bad x")
+Ok(Rgb(1, 2, 3)) Err(Count(2)) Err(Part("300: number too large to fit in target type"))
+true Ok(0.1)
+77 0
+err ParseIntError { kind: Empty } | err Count(1) | err ParseBoolError

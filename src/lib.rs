@@ -36,6 +36,7 @@ pub mod patch;
 mod pe;
 pub mod prelude;
 pub mod printer;
+mod projected;
 pub mod project;
 pub mod repair;
 pub mod runner;

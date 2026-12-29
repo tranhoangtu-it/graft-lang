@@ -186,7 +186,7 @@ impl<'a> Lowerer<'a> {
         let Some(sig) = self.sigs.function(function) else {
             return internal(format!("no signature of `{function}`"));
         };
-        let ret = sig.ret.subst(&sig.generics, types);
+        let ret = self.types.filled(sig.ret, &sig.generics, types);
         let is_lent = matches!(sig.params[0], Ty::Ref(..));
         let callee = Callee::Fn(self.symbol_of(function, types));
         if !is_lent {

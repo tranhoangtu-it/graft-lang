@@ -478,6 +478,8 @@ impl Ty {
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Named(name, []) => name.to_string(),
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
+            // `V::Out`
+            Ty::Named(name, [of]) if name.starts_with("::") => format!("{}{name}", of.name()),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
             Ty::Dyn(name, []) => format!("dyn {name}"),
             Ty::Dyn(name, args) => format!("dyn {name}<{}>", list(args)),

@@ -462,6 +462,9 @@ impl Parser {
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.beside.next |= own == "next";
+                        if self.toks.get(i + 2).is_some_and(|t| t.t == T::Lt) {
+                            self.beside.typed.push(own.to_string());
+                        }
 
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
