@@ -296,7 +296,7 @@ fn strength(n: &Node) -> u8 {
     match n.kind {
         Kind::Binary => binary_strength(&n.val),
         Kind::Unary | Kind::Ref => UNARY,
-        Kind::If | Kind::Match | Kind::Lambda => LOOSE,
+        Kind::If | Kind::Match | Kind::Lambda | Kind::Range => LOOSE,
         _ => TIGHT,
     }
 }
@@ -1064,6 +1064,15 @@ impl Printer {
                 self.list(["{", "}"], " ", &fields, level, |p, f, l| {
                     p.field_init(f, l, several);
                 });
+            }
+            Kind::Range => {
+                let sign = if n.val.contains('=') { "..=" } else { ".." };
+                let mut ends = n.kids.iter();
+                if !n.val.starts_with('.') {
+                    ends.next().into_iter().for_each(|e| self.expr(e, 1, level));
+                }
+                self.text(sign);
+                ends.next().into_iter().for_each(|e| self.expr(e, 1, level));
             }
             Kind::Lambda => {
                 let Some((body, params)) = n.kids.split_last() else {

@@ -7,7 +7,7 @@ use crate::defs::RESERVED_PREFIX;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer::print_snippet;
-use crate::types::Ty;
+use crate::types::{Ty, SEALED_TYPES};
 
 use super::context::{overlap, Cx, Held, Moved};
 use super::{foreign, Checker};
@@ -428,7 +428,7 @@ impl<'s> Checker<'s> {
             ty = cx.resolve(ty);
             let def = match ty {
                 // How a map is made up is for the library alone.
-                Ty::Named("map", _) if !self.sigs.runtime => None,
+                Ty::Named(name, _) if SEALED_TYPES.contains(&name) && !self.sigs.runtime => None,
                 Ty::Named(name, _) => self.sigs.type_def(name).filter(|d| !d.is_enum),
                 _ => None,
             };
@@ -471,6 +471,7 @@ impl<'s> Checker<'s> {
             Ty::Named("map", _) => {
                 "not a struct; there are `m[key]`, `get`, `keys(m)`, `values(m)` and `len(m)`"
             }
+            Ty::Named(name, _) if SEALED_TYPES.contains(&name) => "not a struct",
             Ty::Named(name, _) if self.sigs.type_def(name).is_some() => {
                 "an enum, look inside with `match`"
             }
@@ -499,6 +500,20 @@ impl<'s> Checker<'s> {
         }
         let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
+        if n.kids[1].kind == Kind::Range {
+            self.child(n, 1, cx, |c, r, cx| c.ends(r, cx));
+            self.index_kept(n, base.as_ref(), mark, cx);
+            let container = container?;
+            return match (container, container.element()) {
+                (Ty::String, _) => Some(Looked::made(Ty::String)),
+                (_, Some(e)) => Some(Looked::made(Ty::Vec(e.leak()))),
+                _ => {
+                    let msg = format!("there is no part of a `{}`", container.name());
+                    self.error(cx, "E0407", n, msg, None);
+                    None
+                }
+            };
+        }
         if let Some(Ty::Named("map", [key, value])) = container {
             self.child(n, 1, cx, |c, k, cx| c.key(k, *key, cx));
             self.index_kept(n, base.as_ref(), mark, cx);
@@ -588,6 +603,7 @@ impl<'s> Checker<'s> {
 
     /// Reports that a place cannot be written to; true when it can.
     pub(super) fn writable(&mut self, n: &Node, spot: Option<&Spot>, cx: &Cx<'_>) -> bool {
+        self.freshen(n);
         let Some(spot) = spot else {
             let msg = "this value is made on the spot; there is nothing to change".to_string();
             self.error(cx, "E0203", n, msg, None);
@@ -645,6 +661,22 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0408", n, msg, None);
                 false
             }
+        }
+    }
+
+    /// Notes in the elements of maps on the way to something that changes that a missing one
+    /// is added first.
+    fn freshen(&self, n: &Node) {
+        match n.kind {
+            Kind::Ref | Kind::Field => self.freshen(&n.kids[0]),
+            Kind::Index => {
+                if let Some(Ty::Named("map", _)) = n.kids[0].ty.get().map(Ty::target) {
+                    n.target.set(Ty::named(FRESH));
+                }
+                self.freshen(&n.kids[0]);
+            }
+            Kind::AssignIndex => self.freshen(&n.kids[0]),
+            _ => {}
         }
     }
 
@@ -794,6 +826,11 @@ impl<'s> Checker<'s> {
         target: &Looked,
         cx: &mut Cx<'a>,
     ) {
+        if place.kind == Kind::Index && place.kids[1].kind == Kind::Range {
+            let msg = "part of a list cannot be assigned; assign its elements".to_string();
+            self.error(cx, "E0407", s, msg, None);
+            return;
+        }
         if place.kind == Kind::Index && target.spot.is_none() {
             let msg = "a byte of a string cannot be assigned; build a new string".to_string();
             self.error(cx, "E0407", s, msg, None);
@@ -808,6 +845,10 @@ impl<'s> Checker<'s> {
         }
     }
 }
+
+/// The note on an element of a map that is added with a value to start from when it is
+/// missing. No function has this name.
+pub(crate) const FRESH: &str = "fresh entry";
 
 fn part_name(name: &str, path: &str) -> String {
     if path.is_empty() {

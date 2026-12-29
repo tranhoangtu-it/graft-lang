@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::builtin_name;
 use crate::template::{self, Piece};
-use crate::types::Ty;
+use crate::types::{Ty, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -26,6 +26,7 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__system" => (&[WORD; 8], WORD),
         "__heap" => (&[], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),
+        "__mul_mod" => (&[WORD; 3], WORD),
         _ => return None,
     };
     Some(RawOp { params, ret })
@@ -194,7 +195,9 @@ impl<'s> Checker<'s> {
     fn length<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
-        let has_length = ty.element().is_some() || matches!(ty, Ty::String | Ty::Named("map", _));
+        let has_length = ty.element().is_some()
+            || ty == Ty::String
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name));
         if !has_length {
             let msg = format!(
                 "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
@@ -210,17 +213,13 @@ impl<'s> Checker<'s> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
         let to = if name == "to_f64" { Ty::F64 } else { Ty::I64 };
+        if ty == Ty::String {
+            return Some(to);
+        }
         if ty.is_scalar() && !(to == Ty::F64 && ty == Ty::Bool) {
             return Some(to);
         }
-        let hint = match ty {
-            Ty::String if to == Ty::I64 => {
-                "; `parse_i64` reads a number from a string, and `s[i]` is a byte of it"
-            }
-            Ty::String => "; `parse_f64` reads a number from a string",
-            _ => "",
-        };
-        let msg = format!("`{name}` takes a number, found `{}`{hint}", ty.name());
+        let msg = format!("`{name}` takes a number or a string, found `{}`", ty.name());
         self.error(cx, "E0201", n, msg, None);
         None
     }
@@ -373,8 +372,8 @@ impl<'s> Checker<'s> {
                 Ty::Bool
             }
             // Writes a value the way `print` does, at the end of a string, and gives
-            // the word the string has then.
-            "__show" => {
+            // the word the string has then. For `__show` it is part of another value.
+            "__show" | "__show_plain" => {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
                 self.lend(n, 1, None, cx);
                 Ty::I64
@@ -390,6 +389,20 @@ impl<'s> Checker<'s> {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "address", cx));
                 self.child(n, 1, cx, |c, a, cx| c.value(a, None, cx));
                 Ty::Unit
+            }
+            // `a + b` and `a * b` for numbers of either kind.
+            "__plus" | "__times" => {
+                let left = self.lend(n, 0, None, cx).map(|l| l.ty);
+                self.lend(n, 1, left, cx);
+                left.unwrap_or(Ty::I64)
+            }
+            // A whole number as a number of the type its place calls for.
+            "__number" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "number", cx));
+                match want {
+                    Some(t) => t,
+                    None => cx.fresh(),
+                }
             }
             "__forget" => {
                 self.child(n, 0, cx, |c, a, cx| c.value(a, None, cx));

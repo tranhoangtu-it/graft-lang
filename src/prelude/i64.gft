@@ -24,6 +24,131 @@ fn pow(base: i64, exponent: i64, __line: i64, __site: i64) -> i64 {
     out
 }
 
+// What is left of `n` after taking `m` as often as needed: from 0 to `m - 1` for any `n`.
+fn rem_euclid(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    let rest = n % m;
+    if rest >= 0 { rest } else if m > 0 { rest + m } else { rest - m }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    let mut x = abs(a);
+    let mut y = abs(b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    x
+}
+
+fn lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 { 0 } else { abs(a / gcd(a, b) * b) }
+}
+
+fn __modulus(m: i64, __line: i64, __site: i64) {
+    if m < 1 {
+        panic("a modulus is at least 1, found {}", m);
+    }
+}
+
+// `a * b` modulo `m`, for numbers of any size.
+fn mul_mod(a: i64, b: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    __modulus(m);
+    __mul_mod(rem_euclid(a, m), rem_euclid(b, m), m)
+}
+
+// `base` multiplied `exponent` times, modulo `m`.
+fn pow_mod(base: i64, exponent: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    __modulus(m);
+    if exponent < 0 {
+        panic("`pow_mod` takes no negative exponent, found {}", exponent);
+    }
+    let mut out = 1 % m;
+    let mut square = rem_euclid(base, m);
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = __mul_mod(out, square, m);
+        }
+        square = __mul_mod(square, square, m);
+        left = left >> 1;
+    }
+    out
+}
+
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    let witnesses = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    for p in witnesses {
+        if n % p == 0 {
+            return n == p;
+        }
+    }
+    let twos = trailing_zeros(n - 1);
+    for a in witnesses {
+        let mut x = pow_mod(a, (n - 1) >> twos, n);
+        let mut round = 1;
+        while round < twos && x != 1 && x != n - 1 {
+            x = __mul_mod(x, x, n);
+            round += 1;
+        }
+        // Either every power is 1, or one of them is -1.
+        if x != n - 1 && (x != 1 || round > 1) {
+            return false;
+        }
+    }
+    true
+}
+
+// The greatest number whose square is not above `n`.
+fn isqrt(n: i64, __line: i64, __site: i64) -> i64 {
+    if n < 0 {
+        panic("`isqrt` of a negative number: {}", n);
+    }
+    let mut root = to_i64(sqrt(to_f64(n)));
+    while root * root > n || root > 3037000499 {
+        root -= 1;
+    }
+    while root < 3037000499 && (root + 1) * (root + 1) <= n {
+        root += 1;
+    }
+    root
+}
+
+// How many of the 64 bits are 1.
+fn count_ones(n: i64) -> i64 {
+    let mut left = n;
+    let mut out = 0;
+    while left != 0 {
+        left = left & left - 1;
+        out += 1;
+    }
+    out
+}
+
+// How many bits are 0 below the lowest that is 1.
+fn trailing_zeros(n: i64) -> i64 {
+    if n == 0 { 64 } else { count_ones((n & -n) - 1) }
+}
+
+// The decimal digits, the highest first.
+fn digits(n: i64) -> vec<i64> {
+    let mut out: vec<i64> = [];
+    let mut left = n;
+    loop {
+        out.push(abs(left % 10));
+        left = left / 10;
+        if left == 0 {
+            break;
+        }
+    }
+    out.reverse();
+    out
+}
+
 // Whether a byte is one of the letters a to z and A to Z.
 fn is_letter(byte: i64) -> bool {
     byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z'

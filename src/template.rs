@@ -248,12 +248,47 @@ pub(crate) fn put_values_in(
     fits.then_some((at, text, taken))
 }
 
+/// `print("sum", a, b)` writes its values with a space between them. It is short for
+/// `print("sum {} {}", a, b)`.
+fn spread(args: &mut Vec<Node>) {
+    let has_holes = |text: &str| {
+        let raw = split(text).unwrap_or_default();
+        raw.iter().any(|r| matches!(r, Raw::Hole(..)))
+    };
+    let first = &args[0];
+    if args.len() < 2 || first.kind == Kind::Str && has_holes(&first.val) {
+        return;
+    }
+    let mut text = String::new();
+    let mut values = Vec::new();
+    let span = first.span;
+    for (i, a) in std::mem::take(args).into_iter().enumerate() {
+        if i > 0 {
+            text.push(' ');
+        }
+        match a.kind {
+            // The first text is a template by itself, braces and all.
+            Kind::Str if i == 0 && split(&a.val).is_ok() => text.push_str(&a.val),
+            Kind::Str => text.push_str(&escape(&a.val)),
+            _ => {
+                text.push_str("{}");
+                values.push(a);
+            }
+        }
+    }
+    args.push(Node::new(Kind::Str, text, vec![]).at(span));
+    args.extend(values);
+}
+
 /// `"{name}"` is short for `"{}"` with `name` among the values: puts it there. So is
 /// `"{a + b}"`.
 pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
     let Some(at) = template_of(function).filter(|at| *at < args.len()) else {
         return;
     };
+    if matches!(function, "print" | "eprint") {
+        spread(args);
+    }
     let template = &args[at];
     if template.kind != Kind::Str || !template.val.contains('{') {
         return;

@@ -200,16 +200,363 @@ fn reverse<T>(v: &mut [T]) {
     }
 }
 
-// The strings one after the other, with `between` between them.
-fn join(v: &[string], between: &string) -> string {
+// The elements as text, one after the other, with `between` between them.
+fn join<T>(v: &[T], between: &string) -> string {
     let mut out: string = "";
-    for i in 0..len(v) {
+    let mut text = __word(out);
+    for i, x in v {
         if i > 0 {
-            out += between;
+            text = __add(text, __word(between));
         }
-        out += v[i];
+        text = __show_plain(text, x);
+    }
+    __forget(out);
+    __own(text)
+}
+
+// An empty list with room for some elements.
+fn __room<T>(count: i64) -> vec<T> {
+    let empty: vec<T> = [];
+    if count < 1 { empty } else { __own(__new_list(count, __stride(empty))) }
+}
+
+// Moves the elements of a list to the end of another one.
+fn __take_in<T>(v: &mut vec<T>, more: vec<T>) {
+    for x in more {
+        v.push(x);
+    }
+}
+
+// ---- with a function --------------------------------------------------------
+
+fn map<T, U>(v: &[T], f: fn(&T) -> U) -> vec<U> {
+    let mut out: vec<U> = __room(len(v));
+    for x in v {
+        out.push(f(x));
     }
     out
+}
+
+fn filter<T>(v: &[T], wanted: fn(&T) -> bool) -> vec<T> {
+    let mut out: vec<T> = [];
+    for x in v {
+        if wanted(x) {
+            out.push(clone(x));
+        }
+    }
+    out
+}
+
+fn filter_map<T, U>(v: &[T], f: fn(&T) -> option<U>) -> vec<U> {
+    let mut out: vec<U> = [];
+    for x in v {
+        if let some(y) = f(x) {
+            out.push(y);
+        }
+    }
+    out
+}
+
+fn flat_map<T, U>(v: &[T], f: fn(&T) -> vec<U>) -> vec<U> {
+    let mut out: vec<U> = [];
+    for x in v {
+        __take_in(&mut out, f(x));
+    }
+    out
+}
+
+fn fold<T, A>(v: &[T], start: A, f: fn(A, &T) -> A) -> A {
+    let mut out = start;
+    for x in v {
+        out = f(out, x);
+    }
+    out
+}
+
+fn any<T>(v: &[T], wanted: fn(&T) -> bool) -> bool {
+    for x in v {
+        if wanted(x) {
+            return true;
+        }
+    }
+    false
+}
+
+fn all<T>(v: &[T], wanted: fn(&T) -> bool) -> bool {
+    for x in v {
+        if !wanted(x) {
+            return false;
+        }
+    }
+    true
+}
+
+fn count<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+    let mut out = 0;
+    for x in v {
+        out += to_i64(wanted(x));
+    }
+    out
+}
+
+// A copy of the first element that is wanted.
+fn find<T>(v: &[T], wanted: fn(&T) -> bool) -> option<T> {
+    for x in v {
+        if wanted(x) {
+            return some(clone(x));
+        }
+    }
+    none
+}
+
+fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+    for i, x in v {
+        if wanted(x) {
+            return some(i);
+        }
+    }
+    none
+}
+
+// Keeps the elements that are wanted, in place.
+fn retain<T>(v: &mut vec<T>, wanted: fn(&T) -> bool) {
+    let kept = filter(v, wanted);
+    *v = kept;
+}
+
+// The elements that are wanted, and the others.
+fn partition<T>(v: &[T], wanted: fn(&T) -> bool) -> (vec<T>, vec<T>) {
+    let mut yes: vec<T> = [];
+    let mut no: vec<T> = [];
+    for x in v {
+        if wanted(x) {
+            yes.push(clone(x));
+        } else {
+            no.push(clone(x));
+        }
+    }
+    (yes, no)
+}
+
+// ---- all together -----------------------------------------------------------
+
+fn sum<T>(v: &[T]) -> T {
+    let mut out: T = __number(0);
+    for x in v {
+        out = __plus(out, x);
+    }
+    out
+}
+
+fn product<T>(v: &[T]) -> T {
+    let mut out: T = __number(1);
+    for x in v {
+        out = __times(out, x);
+    }
+    out
+}
+
+fn __none_in(what: &string, __line: i64, __site: i64) {
+    panic("an empty list has no `{}`", what);
+}
+
+fn min<T>(v: &[T], __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("min");
+    }
+    let mut best = 0;
+    for i, x in v {
+        if x < v[best] {
+            best = i;
+        }
+    }
+    clone(v[best])
+}
+
+fn max<T>(v: &[T], __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("max");
+    }
+    let mut best = 0;
+    for i, x in v {
+        if x > v[best] {
+            best = i;
+        }
+    }
+    clone(v[best])
+}
+
+// The element with the least key, the first of several.
+fn min_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("min_by_key");
+    }
+    let mut at = 0;
+    let mut best = key(v[0]);
+    for i in 1..len(v) {
+        let next = key(v[i]);
+        if next < best {
+            best = next;
+            at = i;
+        }
+    }
+    clone(v[at])
+}
+
+fn max_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("max_by_key");
+    }
+    let mut at = 0;
+    let mut best = key(v[0]);
+    for i in 1..len(v) {
+        let next = key(v[i]);
+        if next > best {
+            best = next;
+            at = i;
+        }
+    }
+    clone(v[at])
+}
+
+// ---- other lists ------------------------------------------------------------
+
+fn zip<T, U>(v: &[T], w: &[U]) -> vec<(T, U)> {
+    let mut out: vec<(T, U)> = [];
+    for i, x in v {
+        if i == len(w) {
+            break;
+        }
+        out.push((clone(x), clone(w[i])));
+    }
+    out
+}
+
+fn enumerate<T>(v: &[T]) -> vec<(i64, T)> {
+    let mut out: vec<(i64, T)> = __room(len(v));
+    for i, x in v {
+        out.push((i, clone(x)));
+    }
+    out
+}
+
+fn rev<T>(v: &[T]) -> vec<T> {
+    let mut out = clone(v);
+    out.reverse();
+    out
+}
+
+fn sorted<T>(v: &[T]) -> vec<T> {
+    let mut out = clone(v);
+    out.sort();
+    out
+}
+
+fn __step(what: &string, n: i64, __line: i64, __site: i64) {
+    if n < 1 {
+        panic("`{}` takes at least 1, found {}", what, n);
+    }
+}
+
+// The list in pieces of `n` elements; the last one can be shorter.
+fn chunks<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
+    __step("chunks", n);
+    let mut out: vec<vec<T>> = [];
+    for i in (0..len(v)).step_by(n) {
+        out.push(slice(v, i, min(i + n, len(v))));
+    }
+    out
+}
+
+// All pieces of `n` elements that stand side by side.
+fn windows<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
+    __step("windows", n);
+    let mut out: vec<vec<T>> = [];
+    for i in 0..=len(v) - n {
+        out.push(slice(v, i, i + n));
+    }
+    out
+}
+
+fn flatten<T>(v: &[vec<T>]) -> vec<T> {
+    let mut out: vec<T> = [];
+    for part in v {
+        out.append(part);
+    }
+    out
+}
+
+// Leaves one of several equal elements that stand side by side.
+fn dedup<T>(v: &mut vec<T>) {
+    let mut out: vec<T> = [];
+    for i, x in v {
+        if i == 0 || x != v[i - 1] {
+            out.push(clone(x));
+        }
+    }
+    *v = out;
+}
+
+fn to_set<T>(v: &[T]) -> set<T> {
+    let mut out = new_set();
+    for x in v {
+        out.insert(clone(x));
+    }
+    out
+}
+
+// A map with the pairs of a list; the last one of a key counts.
+fn to_map<K, V>(v: &[(K, V)]) -> map<K, V> {
+    let mut out = new_map();
+    for (key, value) in v {
+        out.insert(clone(key), clone(value));
+    }
+    out
+}
+
+// ---- the least one first ----------------------------------------------------
+
+// Adds an element to a list that is used as a heap: `heap_pop` gives the least one.
+fn heap_push<T>(v: &mut vec<T>, x: T) {
+    v.push(x);
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    let mut at = len(v) - 1;
+    while at > 0 {
+        let above = (at - 1) / 2;
+        if v[at] >= v[above] {
+            break;
+        }
+        __swap(base + at * step, base + above * step, step);
+        at = above;
+    }
+}
+
+fn heap_pop<T>(v: &mut vec<T>) -> option<T> {
+    let last = len(v) - 1;
+    if last < 0 {
+        return none;
+    }
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    __swap(base, base + last * step, step);
+    let least = v.pop();
+    let mut at = 0;
+    loop {
+        let mut below = 2 * at + 1;
+        if below >= last {
+            break;
+        }
+        if below + 1 < last && v[below + 1] < v[below] {
+            below += 1;
+        }
+        if v[at] <= v[below] {
+            break;
+        }
+        __swap(base + at * step, base + below * step, step);
+        at = below;
+    }
+    least
 }
 
 // ---- sorting ----------------------------------------------------------------
@@ -223,6 +570,11 @@ fn sort<T>(v: &mut [T]) {
 // keep their order.
 fn sort_by<T>(v: &mut [T], less: fn(&T, &T) -> bool) {
     __sort(v, less, false);
+}
+
+// Sorts by what `key` gives for each element.
+fn sort_by_key<T, K>(v: &mut [T], key: fn(&T) -> K) {
+    sort_by(v, |a, b| key(a) < key(b));
 }
 
 // Sorts runs of eight in place, then merges runs from the list to a second one and

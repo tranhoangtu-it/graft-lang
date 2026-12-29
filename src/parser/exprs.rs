@@ -50,8 +50,34 @@ fn binary_operator(t: &T) -> Option<&'static str> {
     })
 }
 
+/// What Rust does to a value before or after a chain of calls. Here a list has those
+/// functions itself, so `x.iter()` is read as `x`.
+pub(crate) const SAYS_NOTHING: [&str; 8] = [
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "collect",
+    "copied",
+    "cloned",
+    "as_str",
+    "as_slice",
+];
+
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
+
+/// The function that does what a macro of Rust does.
+fn macro_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "println" => "print",
+        "eprintln" => "eprint",
+        "format" => "format",
+        "panic" => "panic",
+        "assert" => "assert",
+        "assert_eq" => "assert_eq",
+        _ => return None,
+    })
+}
 
 /// The tuple of these values, or how many there are when that is no good.
 pub(super) fn tuple(values: Vec<Node>) -> Result<Node, usize> {
@@ -92,6 +118,47 @@ impl Parser {
             }
         }
         Ok(lhs)
+    }
+
+    /// An expression, or a range `a..b`, `a..=b`, `a..`, `..b`, `..=b`.
+    pub(super) fn ranged(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        let is_range = |t: &T| matches!(t, T::DotDot | T::DotDotEq);
+        let from = match is_range(self.peek()) {
+            true => None,
+            false => Some(self.expr(0)?),
+        };
+        if !is_range(self.peek()) {
+            return match from {
+                Some(value) => Ok(value),
+                None => self.err("E0002", "expected an expression".to_string()),
+            };
+        }
+        let with_end = *self.peek() == T::DotDotEq;
+        self.bump()?;
+        let is_open = matches!(
+            self.peek(),
+            T::RParen | T::RBracket | T::RBrace | T::Comma | T::Semi | T::Eof
+        );
+        let to = match is_open && !with_end {
+            true => None,
+            false => Some(self.expr(0)?),
+        };
+        let val = match (&from, with_end, &to) {
+            (Some(_), false, Some(_)) => "a..b",
+            (Some(_), true, _) => "a..=b",
+            (Some(_), false, None) => "a..",
+            (None, false, Some(_)) => "..b",
+            (None, true, _) => "..=b",
+            (None, false, None) => {
+                return self.err(
+                    "E0002",
+                    "a range has a start or an end; all of a list is the list itself".to_string(),
+                )
+            }
+        };
+        let kids: Vec<Node> = from.into_iter().chain(to).collect();
+        Ok(Node::new(Kind::Range, val, kids).at(self.span(start, self.last_end)))
     }
 
     /// A value followed by any number of `as type`, which bind weaker than what stands
@@ -148,13 +215,7 @@ impl Parser {
             n = match self.peek() {
                 T::LBracket => {
                     self.bump()?;
-                    let index = self.in_header(false, |p| p.expr(0))?;
-                    if matches!(self.peek(), T::DotDot | T::DotDotEq) {
-                        return self.err(
-                            "E0002",
-                            "there are no slice expressions; write `slice(x, from, to)` for a copy of part of it".to_string(),
-                        );
-                    }
+                    let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
                     Node::new(Kind::Index, "", vec![n, index]).at(self.span(start, end))
                 }
@@ -220,6 +281,9 @@ impl Parser {
         let start = receiver.span.start;
         let mut kids = vec![receiver];
         let end = self.arguments(&mut kids)?;
+        if let ([_], true) = (kids.as_slice(), SAYS_NOTHING.contains(&name)) {
+            return Ok(kids.swap_remove(0));
+        }
         Ok(Node::new(Kind::Call, format!(".{name}"), kids).at(self.span(start, end)))
     }
 
@@ -233,7 +297,7 @@ impl Parser {
                     p.bump()?;
                     p.bump()?;
                 } else {
-                    args.push(p.expr(0)?);
+                    args.push(p.ranged()?);
                 }
                 Ok(())
             })
@@ -260,7 +324,7 @@ impl Parser {
             T::Ident(_) => return self.name(),
             T::LParen => {
                 self.bump()?;
-                let inner = self.in_header(false, |p| p.expr(0))?;
+                let inner = self.in_header(false, Self::ranged)?;
                 if self.eat(&T::Comma)? {
                     return self.tuple(inner, start);
                 }
@@ -382,6 +446,18 @@ impl Parser {
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
                 template::take_names_out(&name, &mut args);
+                Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
+            }
+            T::Bang if *self.peek2() == T::LBracket && name == "vec" => {
+                self.bump()?;
+                self.array_literal()
+            }
+            T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
+                self.bump()?;
+                let name = macro_name(&name).unwrap_or(&name);
+                let mut args = Vec::new();
+                let end = self.arguments(&mut args)?;
+                template::take_names_out(name, &mut args);
                 Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {

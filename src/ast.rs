@@ -21,6 +21,7 @@
 //! - Field (`val` is the field): base        - Try: value
 //! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
 //! - StructLit (`val` is the struct): FieldInit nodes; FieldInit: value
+//! - Range (`val` is `a..b`, `a..=b`, `a..`, `..b` or `..=b`): its ends
 //! - Lambda: its parameters as Bind nodes, with a type if it is written; then a block
 //! - Params, Effects, Generics, Block, Call, ArrayLit: numeric indices
 //!
@@ -107,6 +108,9 @@ pub enum Kind {
     AssignTuple,
     /// `|a, b| value`
     Lambda,
+    /// `a..b` as a value or an index; `val` is how it is written. One that is open at one
+    /// side has the other end as its only child.
+    Range,
 }
 
 impl Kind {
@@ -174,6 +178,7 @@ impl Kind {
             Kind::LetTuple => "let_tuple",
             Kind::AssignTuple => "assign_tuple",
             Kind::Lambda => "lambda",
+            Kind::Range => "range",
         }
     }
 }
@@ -417,6 +422,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Try
         | Kind::StructLit
         | Kind::Lambda
+        | Kind::Range
         | Kind::Ref => Some(Category::Expr),
         Kind::Pattern | Kind::RangePattern => Some(Category::Pattern),
         Kind::Params | Kind::Generics | Kind::TypeParam | Kind::Effect | Kind::Bind => None,

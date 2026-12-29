@@ -40,3 +40,25 @@ fn ok_or<T, E>(o: option<T>, error: E) -> result<T, E> {
         none => err(error),
     }
 }
+
+// What `f` makes of the value, if there is one.
+fn map<T, U>(o: option<T>, f: fn(T) -> U) -> option<U> {
+    match o {
+        some(x) => some(f(x)),
+        none => none,
+    }
+}
+
+fn and_then<T, U>(o: option<T>, f: fn(T) -> option<U>) -> option<U> {
+    match o {
+        some(x) => f(x),
+        none => none,
+    }
+}
+
+fn unwrap_or_else<T>(o: option<T>, f: fn() -> T) -> T {
+    match o {
+        some(x) => x,
+        none => f(),
+    }
+}

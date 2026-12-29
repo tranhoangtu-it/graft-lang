@@ -190,7 +190,7 @@ impl Parser {
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
         };
         self.expect(T::Assign)?;
-        let init = self.expr(0)?;
+        let init = self.ranged()?;
         let (_, end) = self.expect(T::Semi)?;
         let kind = match (is_tuple, mutable) {
             (true, _) => Kind::LetTuple,
@@ -376,7 +376,10 @@ impl Parser {
         if !inclusive && *self.peek() != T::DotDot {
             let body = self.block()?;
             let end = body.span.end;
-            return Ok(Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end)));
+            let mut n =
+                Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end));
+            super::settle::plain_loop(&mut n);
+            return Ok(n);
         }
         if names.contains(',') {
             return self.err(

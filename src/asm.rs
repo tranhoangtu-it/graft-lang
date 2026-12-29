@@ -6,6 +6,9 @@
 pub enum Rt {
     /// `system(which, a, b, c, d, e, f, g)`: calls the operating system.
     System,
+    /// `mul_mod(a, b, m)`: what is left of `a * b`, in 128 bits, after a division by `m`.
+    /// `a` and `b` are from 0 to `m - 1`.
+    MulMod,
     /// `heap()`: address of the writable, zeroed words the runtime keeps its state in.
     Heap,
 }

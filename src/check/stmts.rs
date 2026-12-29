@@ -3,7 +3,7 @@
 use crate::ast::{is_value, Kind, Node};
 use crate::defs::last_part;
 use crate::names;
-use crate::types::Ty;
+use crate::types::{Ty, RANGE};
 
 use super::binds::Source;
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
@@ -574,6 +574,18 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
+            RANGE if !mutable => Some(Elements {
+                key: Ty::I64,
+                value: Ty::I64,
+                taken: false,
+                is_map: false,
+            }),
+            Ty::Named("set", [t]) if !mutable => Some(Elements {
+                key: Ty::I64,
+                value: view(self, *t),
+                taken: false,
+                is_map: false,
+            }),
             Ty::Named("map", [k, v]) => Some(Elements {
                 key: if self.sigs.is_owned(*k) {
                     Ty::Ref(k, false)
@@ -588,10 +600,12 @@ impl<'s> Checker<'s> {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option", _) => "; look inside with `match`",
+                    Ty::Named("deque", _) => "; `to_vec` makes a list of it",
+                    Ty::Named("set", _) => " to change; the values of a set stay as they are",
                     _ => "",
                 };
                 let msg = format!(
-                    "a loop goes over a `vec`, an array, a string or a `map`, found `{}`{hint}",
+                    "a loop goes over a `vec`, an array, a string, a `map`, a `set` or a range, found `{}`{hint}",
                     ty.name()
                 );
                 cx.path.push((Kind::ForEach, 0));

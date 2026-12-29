@@ -48,6 +48,7 @@ impl Lowerer<'_> {
             Ty::F64 => Expr::bin(Bin::FEq, a, b),
             Ty::String => self.runtime("__same_text", vec![a, b]),
             Ty::Named("map", types) => self.library("__same_map", types, vec![a, b]),
+            Ty::Named("deque", types) => self.library("__same_deque", types, vec![a, b]),
             _ => self.glue_call(Glue::Equal, looked_at(ty), vec![a, b]),
         })
     }
@@ -61,6 +62,7 @@ impl Lowerer<'_> {
             Ty::Unit => Expr::Const(0),
             Ty::F64 => self.sign(Bin::FLt, Bin::FGt, a, b),
             Ty::String => self.runtime("__order_text", vec![a, b]),
+            Ty::Named("deque", types) => self.library("__order_deque", types, vec![a, b]),
             _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
         })
     }
@@ -74,6 +76,7 @@ impl Lowerer<'_> {
             Ty::F64 => self.runtime("__hash_float", vec![a]),
             Ty::String => self.runtime("__hash_text", vec![a]),
             Ty::Named("map", types) => self.library("__hash_map", types, vec![a]),
+            Ty::Named("deque", types) => self.library("__hash_deque", types, vec![a]),
             _ => self.glue_call(Glue::Hash, looked_at(ty), vec![a]),
         })
     }

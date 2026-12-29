@@ -264,6 +264,15 @@ impl<'a> Lowerer<'a> {
                 let arg = arg()?;
                 let from = self.ty(arg)?;
                 let value = self.lend(arg, from)?;
+                if from == Ty::String {
+                    let read = match name {
+                        "to_f64" => "__float_in",
+                        _ => "__number_in",
+                    };
+                    let mut words = vec![value];
+                    words.extend(self.blame(n));
+                    return Ok(vec![self.runtime(read, words)]);
+                }
                 return Ok(vec![match (name, from) {
                     ("to_f64", Ty::I64) => Expr::Un(Un::ToFloat, Box::new(value)),
                     ("to_i64", Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
@@ -280,8 +289,17 @@ impl<'a> Lowerer<'a> {
         if let Ty::Arr(_, len) = spot.ty {
             return Ok(Expr::Const(i64::from(len)));
         }
-        // The first word of a map is its list of keys.
-        Ok(spot.place.word(0).load(0))
+        match spot.ty {
+            Ty::Named("range", _) => Ok(self.steady_place(spot.place).word(2)),
+            Ty::Named("deque", _) => {
+                let place = self.steady_place(spot.place);
+                let both = [place.word(0).load(0), place.word(1).load(0)];
+                let [front, back] = both;
+                Ok(Expr::bin(Bin::Add, front, back))
+            }
+            // The first word of a map or a set is its list of keys.
+            _ => Ok(spot.place.word(0).load(0)),
+        }
     }
 
     /// The raw operations the library is made of.
@@ -317,13 +335,28 @@ impl<'a> Lowerer<'a> {
                 let word = self.lend(a, ty)?;
                 Ok(vec![self.hash(ty, word)?])
             }
-            "__show" => {
+            "__plus" | "__times" => {
+                let ty = self.ty(a)?;
+                let mut left = [self.lend(a, ty)?];
+                let right = self.after(&mut left, |s| s.lend(&n.kids[1], ty))?;
+                let [left] = left;
+                let op = if name == "__plus" { "+" } else { "*" };
+                Ok(vec![self.operation(op, ty, left, right, 0)?])
+            }
+            "__number" => {
+                let number = self.word(a)?;
+                Ok(vec![match self.ty(n)? {
+                    Ty::F64 => Expr::Un(Un::ToFloat, Box::new(number)),
+                    _ => number,
+                }])
+            }
+            "__show" | "__show_plain" => {
                 let mut out = [self.word(a)?];
                 let value = &n.kids[1];
                 let ty = self.ty(value)?;
                 let word = self.after(&mut out, |s| s.lend(value, ty))?;
                 let [out] = out;
-                Ok(vec![self.shown(out, ty, word, true)?])
+                Ok(vec![self.shown(out, ty, word, name == "__show")?])
             }
             "__put_value" => {
                 let mut at = [self.word(a)?];
@@ -399,6 +432,7 @@ impl<'a> Lowerer<'a> {
             "__system" => Expr::Call(Callee::Rt(Rt::System), words.collect()),
             "__heap" => Expr::Call(Callee::Rt(Rt::Heap), Vec::new()),
             "__sqrt" => Expr::Un(Un::Sqrt, Box::new(next()?)),
+            "__mul_mod" => Expr::Call(Callee::Rt(Rt::MulMod), words.collect()),
             _ => return internal(format!("no operation `{name}`")),
         };
         Ok(vec![result])

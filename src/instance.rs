@@ -2,7 +2,7 @@
 //! with type parameters for the types they are used with, and what the compiler
 //! writes for a type itself, such as how to free or compare its values.
 
-use crate::types::{is_tuple, Ty};
+use crate::types::{is_tuple, Ty, BUILTIN_TYPES};
 
 /// What the compiler writes for a type.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -73,7 +73,7 @@ impl Instance {
     /// Whether it is the same in every program: it belongs to the library and
     /// mentions none of the types a program declares.
     pub fn is_shared(self) -> bool {
-        let is_known = |n: &str| matches!(n, "map" | "option" | "result") || is_tuple(n);
+        let is_known = |n: &str| BUILTIN_TYPES.contains(&n) || is_tuple(n);
         let own = |t: Ty| t.any(&mut |t| matches!(t, Ty::Named(n, _) if !is_known(n)));
         let library = |name: &str| {
             name.starts_with(crate::defs::RESERVED_PREFIX)

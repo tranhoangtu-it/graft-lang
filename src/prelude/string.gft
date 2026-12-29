@@ -366,3 +366,80 @@ fn parse_i64(s: &string) -> option<i64> {
 fn parse_f64(s: &string) -> option<f64> {
     __parse_float(s)
 }
+
+// The whole numbers in a text with white space between them.
+fn ints(s: &string, __line: i64, __site: i64) -> vec<i64> {
+    let mut out: vec<i64> = [];
+    let n = len(s);
+    let mut i = 0;
+    loop {
+        while i < n && __is_space(s[i]) {
+            i += 1;
+        }
+        if i == n {
+            return out;
+        }
+        let start = i;
+        while i < n && !__is_space(s[i]) {
+            i += 1;
+        }
+        // Most are short, and need no string of their own.
+        let mut at = if s[start] == '-' { start + 1 } else { start };
+        let mut value = 0;
+        let mut fine = i > at && i - at < 19;
+        while fine && at < i {
+            fine = s[at] >= '0' && s[at] <= '9';
+            value = value * 10 + s[at] - '0';
+            at += 1;
+        }
+        if fine {
+            out.push(if s[start] == '-' { -value } else { value });
+        } else {
+            out.push(__number_in(__part(s, start, i)));
+        }
+    }
+}
+
+fn floats(s: &string, __line: i64, __site: i64) -> vec<f64> {
+    let mut out: vec<f64> = [];
+    for word in words(s) {
+        out.push(__float_in(word));
+    }
+    out
+}
+
+// The number a text is; for `to_i64` and `to_f64`.
+fn __number_in(s: &string, __line: i64, __site: i64) -> i64 {
+    match parse_i64(trim(s)) {
+        some(n) => n,
+        none => panic("`{}` is not a whole number", s),
+    }
+}
+
+fn __float_in(s: &string, __line: i64, __site: i64) -> f64 {
+    match parse_f64(trim(s)) {
+        some(x) => x,
+        none => panic("`{}` is not a number", s),
+    }
+}
+
+// How often a text stands in another one, without overlaps.
+fn count(s: &string, part: &string) -> i64 {
+    if len(part) == 0 {
+        return 0;
+    }
+    let mut out = 0;
+    let mut from = __find_part(s, part, 0);
+    while from >= 0 {
+        out += 1;
+        from = __find_part(s, part, from + len(part));
+    }
+    out
+}
+
+// The characters in the other order.
+fn rev(s: &string) -> string {
+    let mut all = chars(s);
+    all.reverse();
+    all.join("")
+}

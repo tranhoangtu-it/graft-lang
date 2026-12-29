@@ -1,0 +1,69 @@
+// Functions of `set`. One is laid out as a map without values, and a loop goes through it
+// as through the keys of that.
+
+// Whether the value is new.
+fn insert<T>(s: &mut set<T>, x: T) -> bool {
+    let before = len(s.items);
+    s.items.insert(x, __nothing());
+    len(s.items) > before
+}
+
+fn contains<T>(s: &set<T>, x: &T) -> bool {
+    s.items.contains(x)
+}
+
+// Whether the value was there.
+fn remove<T>(s: &mut set<T>, x: &T) -> bool {
+    s.items.remove(x).is_some()
+}
+
+fn clear<T>(s: &mut set<T>) {
+    s.items.clear();
+}
+
+fn is_empty<T>(s: &set<T>) -> bool {
+    len(s.items) == 0
+}
+
+fn to_vec<T>(s: &set<T>) -> vec<T> {
+    s.items.keys()
+}
+
+fn union<T>(a: &set<T>, b: &set<T>) -> set<T> {
+    let mut out = clone(a);
+    for x in b {
+        out.insert(clone(x));
+    }
+    out
+}
+
+fn intersection<T>(a: &set<T>, b: &set<T>) -> set<T> {
+    let mut out = new_set();
+    for x in a {
+        if b.contains(x) {
+            out.insert(clone(x));
+        }
+    }
+    out
+}
+
+fn difference<T>(a: &set<T>, b: &set<T>) -> set<T> {
+    let mut out = new_set();
+    for x in a {
+        if !b.contains(x) {
+            out.insert(clone(x));
+        }
+    }
+    out
+}
+
+fn __show_set<T>(out: i64, s: &set<T>) -> i64 {
+    let mut text = __add(out, __word("{"));
+    for i, x in s {
+        if i > 0 {
+            text = __add(text, __word(", "));
+        }
+        text = __show(text, x);
+    }
+    __add(text, __word("}"))
+}

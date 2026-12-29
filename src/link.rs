@@ -8,7 +8,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::io;
 use std::path::Path;
 
-use crate::asm::{Asm, Reloc, Rt, Target};
+use crate::asm::{Asm, Reg, Reloc, Rt, Target};
 use crate::codegen::{push_text, FnCode};
 use crate::{elf, pe};
 
@@ -220,6 +220,18 @@ pub fn write_executable(path: &Path, image: &[u8], os: Os) -> io::Result<()> {
     Ok(())
 }
 
+/// `mul_mod(a, b, m)`, see `Rt::MulMod`.
+fn mul_mod() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.load(Reg::Rax, 16);
+    a.raw(&[0x48, 0xF7, 0x65, 24]); // mul qword [rbp+24]
+    a.raw(&[0x48, 0xF7, 0x75, 32]); // div qword [rbp+32]
+    a.mov_rax_rdx();
+    a.epilogue();
+    a
+}
+
 /// Links runtime and user functions into a complete executable for `os`.
 pub fn link(os: Os, program: &Program) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
@@ -266,6 +278,7 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
     let (heap_code, heap_relocs) = rt.heap.finish()?;
+    let (mul_mod_code, _) = mul_mod().finish()?;
     let called = rt
         .called
         .into_iter()
@@ -275,12 +288,13 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     let count = program.functions.len();
 
     let mut layout = Layout {
-        units: Vec::with_capacity(count + 3 + called.len()),
+        units: Vec::with_capacity(count + 4 + called.len()),
         ..Layout::default()
     };
     layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
     let system_off = layout.add(&system_code, &system_relocs, 0);
     let heap_off = layout.add(&heap_code, &heap_relocs, 0);
+    let mul_mod_off = layout.add(&mul_mod_code, &[], 0);
     let mut func_off: Offsets =
         HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
     for (name, (code, relocs)) in &called {
@@ -358,6 +372,7 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
                 }
                 Target::Rt(Rt::System) => system_off as i64 - next as i64,
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
+                Target::Rt(Rt::MulMod) => mul_mod_off as i64 - next as i64,
                 Target::Bss(offset) => from_text(plan.bss_va + offset),
                 Target::Table(n) => {
                     let at = table_at

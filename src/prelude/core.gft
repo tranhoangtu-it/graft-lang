@@ -21,8 +21,36 @@ struct map<K, V> {
     slots: vec<i64>,
 }
 
+// The numbers `a..b`: `count` of them, `from` first, `step` apart.
+struct range {
+    from: i64,
+    step: i64,
+    count: i64,
+}
+
+// Different values in the order they were added.
+struct set<T> {
+    items: map<T, unit>,
+}
+
+// Values that come and go at both ends: `front` from its last on, then `back`.
+struct deque<T> {
+    front: vec<T>,
+    back: vec<T>,
+}
+
 fn new_map<K, V>() -> map<K, V> {
     map { keys: [], values: [], hashes: [], slots: [] }
+}
+
+fn __nothing() {}
+
+fn new_set<T>() -> set<T> {
+    set { items: new_map() }
+}
+
+fn new_deque<T>() -> deque<T> {
+    deque { front: [], back: [] }
 }
 
 fn min<T>(a: T, b: T) -> T {

@@ -40,6 +40,7 @@ use types::Position;
 pub use crate::defs::{is_builtin, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use matches::literal;
+pub(crate) use places::FRESH;
 pub(crate) use special::raw_op;
 pub(crate) use stmts::TAKEN;
 

@@ -12,6 +12,7 @@
 use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
+use crate::names;
 use crate::types::is_tuple;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,6 +104,9 @@ fn stmt(s: &mut Node, tail: Tail) {
             }
         }
         _ => {
+            if s.kind == Kind::ForEach {
+                plain_loop(s);
+            }
             for k in &mut s.kids {
                 if k.kind == Kind::Block {
                     block(k, Tail::Nobody);
@@ -110,6 +114,29 @@ fn stmt(s: &mut Node, tail: Tail) {
                     expr(k);
                 }
             }
+        }
+    }
+}
+
+/// `for i in (0..n)` is `for i in 0..n`, and `for (i, x) in v.enumerate()` is `for i, x in v`.
+pub(super) fn plain_loop(s: &mut Node) {
+    let [items, _] = s.kids.as_mut_slice() else {
+        return;
+    };
+    if items.kind == Kind::Range && items.kids.len() == 2 && !s.val.contains(',') {
+        s.kind = match items.val.as_str() {
+            "a..=b" => Kind::ForThrough,
+            _ => Kind::ForRange,
+        };
+        let ends = mem::take(&mut items.kids);
+        s.kids.splice(0..1, ends);
+        return;
+    }
+    if items.kind == Kind::Call && items.val == ".enumerate" && items.kids.len() == 1 {
+        if let Some([i, x]) = names::parts(&s.val).as_deref() {
+            s.val = format!("{i}, {x}");
+            let list = items.kids.swap_remove(0);
+            s.kids[0] = list;
         }
     }
 }

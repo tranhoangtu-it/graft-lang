@@ -1,0 +1,82 @@
+// Functions of `deque`. When one of its lists is empty, half of the other goes there, so
+// that a value moves only so often.
+fn push_back<T>(d: &mut deque<T>, x: T) {
+    d.back.push(x);
+}
+
+fn push_front<T>(d: &mut deque<T>, x: T) {
+    d.front.push(x);
+}
+
+fn pop_front<T>(d: &mut deque<T>) -> option<T> {
+    if len(d.front) == 0 {
+        __share(&mut d.back, &mut d.front);
+    }
+    d.front.pop()
+}
+
+fn pop_back<T>(d: &mut deque<T>) -> option<T> {
+    if len(d.back) == 0 {
+        __share(&mut d.front, &mut d.back);
+    }
+    d.back.pop()
+}
+
+// Moves the first half of a list to an empty one, the other way round.
+fn __share<T>(from: &mut vec<T>, to: &mut vec<T>) {
+    let half = (len(from) + 1) / 2;
+    if half == 0 {
+        return;
+    }
+    let step = __stride(from);
+    let base = __word(from) + 8;
+    for i in (0..half).rev() {
+        to.push(__take_value(base + i * step));
+    }
+    __copy(base + half * step, base, (len(from) - half) * step);
+    __poke(base - 8, len(from) - half);
+}
+
+fn front<T>(d: &deque<T>) -> option<T> {
+    if len(d.front) > 0 { d.front.last() } else { d.back.first() }
+}
+
+fn back<T>(d: &deque<T>) -> option<T> {
+    if len(d.back) > 0 { d.back.last() } else { d.front.first() }
+}
+
+fn is_empty<T>(d: &deque<T>) -> bool {
+    len(d) == 0
+}
+
+fn clear<T>(d: &mut deque<T>) {
+    d.front.clear();
+    d.back.clear();
+}
+
+fn to_vec<T>(d: &deque<T>) -> vec<T> {
+    let mut out: vec<T> = __room(len(d));
+    for i in (0..len(d.front)).rev() {
+        out.push(clone(d.front[i]));
+    }
+    out.append(d.back);
+    out
+}
+
+fn __same_deque<T>(a: &deque<T>, b: &deque<T>) -> bool {
+    len(a) == len(b) && a.to_vec() == b.to_vec()
+}
+
+fn __order_deque<T>(a: &deque<T>, b: &deque<T>) -> i64 {
+    let left = a.to_vec();
+    let right = b.to_vec();
+    if left < right { -1 } else if left > right { 1 } else { 0 }
+}
+
+fn __hash_deque<T>(d: &deque<T>) -> i64 {
+    __hash(d.to_vec())
+}
+
+fn __show_deque<T>(out: i64, d: &deque<T>) -> i64 {
+    __show(out, d.to_vec())
+}

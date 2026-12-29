@@ -8,7 +8,7 @@ use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::names;
-use crate::types::Ty;
+use crate::types::{Ty, RANGE};
 
 /// The rounds of a loop over neighbouring values in memory.
 struct Walk {
@@ -292,13 +292,22 @@ impl<'a> Lowerer<'a> {
             self.for_entries(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
+        if spot.ty == RANGE {
+            self.for_numbers(s, spot.place, first, second)?;
+            return self.leave(mark);
+        }
         let is_taken = matches!(self.target(s), Some((TAKEN, _)));
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
-        let step = match spot.ty.element() {
+        let elem = match spot.ty {
+            // Its values are the keys of a map.
+            Ty::Named("set", [t]) => Some(*t),
+            ty => ty.element(),
+        };
+        let step = match elem {
             Some(e) => 8 * self.layouts.stride(e)? as i64,
             None => 1,
         };
-        let is_text = spot.ty.element().is_none();
+        let is_text = elem.is_none();
         let list = if takes {
             let ty = spot.ty;
             // In a local of its own: the variable it was in may get a new value.
@@ -364,6 +373,55 @@ impl<'a> Lowerer<'a> {
         });
         self.leave_loop(true);
         self.leave(mark)
+    }
+
+    /// A loop over the numbers of a range.
+    fn for_numbers(
+        &mut self,
+        s: &'a Node,
+        range: Place,
+        first: Option<&'a str>,
+        second: &'a str,
+    ) -> R<()> {
+        let words = self.steady_place(range).words(3);
+        let [x, left] = [self.word_local(), self.word_local()];
+        let mut step = words[1].clone();
+        if !matches!(step, Expr::Const(_)) {
+            self.hold(&mut step);
+        }
+        self.set(x, words[0].clone());
+        self.set(left, words[2].clone());
+        let i = self.word_local();
+        if first.is_some() {
+            self.set(i, Expr::Const(0));
+        }
+        self.enter_loop(&s.kids[1..])?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            for (name, local) in [(first.unwrap_or("_"), i), (second, x)] {
+                if name != "_" {
+                    let place = Place::Words(vec![Expr::Get(local)]);
+                    l.vars.push(Var::plain(name, Ty::I64, place));
+                }
+            }
+            l.round(&s.kids[1])?;
+            l.vars.truncate(mark);
+            Ok(())
+        })?;
+        let mut next = vec![
+            Stmt::Set(x, Expr::bin(Bin::Add, Expr::Get(x), step)),
+            Stmt::Set(left, add(Expr::Get(left), -1)),
+        ];
+        if first.is_some() {
+            next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
+        }
+        self.out.push(Stmt::Loop {
+            cond: Expr::bin(Bin::Gt, Expr::Get(left), Expr::Const(0)),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
     }
 
     /// A loop over the entries of a map, which lie in two lists.

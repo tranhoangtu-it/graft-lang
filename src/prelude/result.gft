@@ -48,3 +48,19 @@ fn ok_value<T, E>(r: result<T, E>) -> option<T> {
         err(_) => none,
     }
 }
+
+// What `f` makes of the value, if there is no error.
+fn map<T, E, U>(r: result<T, E>, f: fn(T) -> U) -> result<U, E> {
+    match r {
+        ok(x) => ok(f(x)),
+        err(e) => err(e),
+    }
+}
+
+// What `f` makes of the error, if there is one.
+fn map_err<T, E, F>(r: result<T, E>, f: fn(E) -> F) -> result<T, F> {
+    match r {
+        ok(x) => ok(x),
+        err(e) => err(f(e)),
+    }
+}

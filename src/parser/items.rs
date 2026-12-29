@@ -3,6 +3,7 @@
 use crate::ast::{Kind, Node};
 use crate::lexer::T;
 
+use super::exprs::SAYS_NOTHING;
 use super::{settle, Parser, R};
 use crate::types::Ty;
 
@@ -132,6 +133,10 @@ impl Parser {
     fn fn_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Fn)?;
         let (name, _, _) = self.ident("a function name")?;
+        if SAYS_NOTHING.contains(&name.as_str()) {
+            let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
+            return self.err("E0009", msg);
+        }
         let generics = self.generics()?;
         self.expect(T::LParen)?;
         let pstart = self.cur().start;

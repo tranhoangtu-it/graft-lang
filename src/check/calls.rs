@@ -7,7 +7,7 @@ use crate::defs::{
     can_be_own, is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX,
 };
 use crate::suggest::suggest;
-use crate::types::Ty;
+use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::{overlap, Cx};
 use super::places::{Looked, Movable};
@@ -48,7 +48,7 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::String => "string",
         Ty::I64 => "i64",
         Ty::F64 => "f64",
-        Ty::Named(name @ ("map" | "option" | "result"), _) => name,
+        Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
         _ => return None,
     })
 }
@@ -298,6 +298,14 @@ impl<'s> Checker<'s> {
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret);
         self.arguments(n, &params, first, &kept, cx);
+        if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
+            let ty = cx.resolve(args[0]);
+            if !matches!(ty, Ty::I64 | Ty::F64) {
+                let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
+                self.error(cx, "E0201", n, msg, None);
+                return None;
+            }
+        }
         for a in &args {
             if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
                 let msg = format!(

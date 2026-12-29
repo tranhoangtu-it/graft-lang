@@ -173,6 +173,10 @@ fn values<K, V>(m: &map<K, V>) -> vec<V> {
     clone(m.values)
 }
 
+fn entries<K, V>(m: &map<K, V>) -> vec<(K, V)> {
+    zip(m.keys, m.values)
+}
+
 // Whether two maps have the same entries, in any order.
 fn __same_map<K, V>(a: &map<K, V>, b: &map<K, V>) -> bool {
     if len(a) != len(b) {

@@ -33,6 +33,9 @@ const SHARED: &[(&str, &str)] = &[
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("map", include_str!("prelude/map.gft")),
+    ("range", include_str!("prelude/range.gft")),
+    ("set", include_str!("prelude/set.gft")),
+    ("deque", include_str!("prelude/deque.gft")),
 ];
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");

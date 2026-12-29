@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::{is_tuple, Ty};
+use crate::types::{is_tuple, Ty, RANGE, SEALED_TYPES};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -53,6 +53,16 @@ impl<'s> Checker<'s> {
             Kind::If => self.if_value(n, want, cx),
             Kind::Match => self.match_value(n, want, cx),
             Kind::Lambda => self.lambda(n, want, cx),
+            Kind::Range => {
+                if n.kids.len() < 2 {
+                    let msg = "a range without a start or an end can only say which part of a list or a string is meant: `v[1..]`"
+                        .to_string();
+                    self.error(cx, "E0002", n, msg, None);
+                    return None;
+                }
+                self.ends(n, cx);
+                Some(RANGE)
+            }
             Kind::Ref => {
                 self.stray_borrow(n, cx);
                 None
@@ -63,6 +73,16 @@ impl<'s> Checker<'s> {
                 None
             }
         }
+    }
+
+    /// The ends of a range.
+    pub(super) fn ends<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) {
+        for i in 0..n.kids.len() {
+            self.child(n, i, cx, |c, x, cx| {
+                c.expect(x, Ty::I64, "end of the range", cx)
+            });
+        }
+        cx.note(n, RANGE);
     }
 
     /// `&x` where no borrow can be.
@@ -297,7 +317,7 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0504", n, msg, fix);
             return None;
         };
-        if def.is_enum || (name == "map" && !sigs.runtime) {
+        if def.is_enum || (SEALED_TYPES.contains(&name) && !sigs.runtime) {
             let msg = format!("`{name}` is not a struct; it cannot be built with fields");
             self.error(cx, "E0504", n, msg, None);
             return None;

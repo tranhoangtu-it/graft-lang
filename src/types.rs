@@ -10,8 +10,15 @@ use std::sync::{Mutex, OnceLock};
 
 /// Type names the language defines, which a declaration may not reuse.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "i64", "f64", "bool", "unit", "vec", "string", "map", "option", "result",
+    "i64", "f64", "bool", "unit", "vec", "string", "map", "option", "result", "range", "set",
+    "deque",
 ];
+
+/// The types of the library whose fields are for the library alone.
+pub(crate) const SEALED_TYPES: &[&str] = &["map", "range", "set", "deque"];
+
+/// The type of `a..b`.
+pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
 
 /// The names tuples go by in the tables of types, from two values up. A struct with
 /// fields called `0`, `1` and so on is what a tuple is.

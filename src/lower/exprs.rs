@@ -4,7 +4,7 @@ use super::flow::can_leave;
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{int_value, Kind, Node};
-use crate::check::{self, evaluate, Value};
+use crate::check::{self, evaluate, Value, FRESH};
 use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Cell, Expr, Stmt, Un};
@@ -133,11 +133,104 @@ impl<'a> Lowerer<'a> {
         Ok(spot)
     }
 
+    /// The words of `a..b` as a value: where it starts, the step and how many there are.
+    fn range(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let mut from = [self.word(&n.kids[0])?];
+        let mut to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
+        let [from] = from;
+        let from = self.steady(from);
+        if n.val.contains('=') {
+            to = super::add(to, 1);
+        }
+        let mut count = Expr::bin(Bin::Sub, to, from.clone());
+        self.hold(&mut count);
+        let some = Expr::bin(Bin::Gt, count.clone(), Expr::Const(0));
+        let count = Expr::bin(Bin::Mul, count, some);
+        Ok(vec![from, Expr::Const(1), count])
+    }
+
+    /// `base[from..to]`, a copy of part of a list or a string.
+    fn slice(&mut self, n: &'a Node) -> R<Spot> {
+        let base = self.spot(&n.kids[0])?;
+        let range = &n.kids[1];
+        let mut words = [base.place.word(0)];
+        self.hold_all(&mut words);
+        let [list] = words;
+        let mut ends = range.kids.iter();
+        let mut bounds = vec![Expr::Const(0)];
+        if !range.val.starts_with('.') {
+            if let Some(from) = ends.next() {
+                bounds = vec![self.word(from)?];
+            }
+        }
+        let to = match ends.next() {
+            Some(to) => {
+                let to = self.after(&mut bounds, |s| s.word(to))?;
+                match range.val.contains('=') {
+                    true => super::add(to, 1),
+                    false => to,
+                }
+            }
+            None => list.clone().load(0),
+        };
+        bounds.push(to);
+        let mut words = vec![list];
+        words.extend(bounds);
+        words.extend(self.blame(n));
+        let ty = self.ty(n)?;
+        let part = match base.ty.element() {
+            Some(e) => self.library("std::vec::slice", Ty::leak_all(&[e]), words),
+            None => self.runtime("std::string::slice", words),
+        };
+        self.kept(vec![part], ty)
+    }
+
+    /// The element of a map under a key; a missing one is added with a value to start from.
+    fn fresh_entry(&mut self, n: &'a Node, base: Spot, ty: Ty) -> R<Spot> {
+        let at = self.map_slot(n, base)?;
+        let at = self.steady(at);
+        let place = Place::at(at);
+        // A new one is all zeros. What owns something is never zero otherwise.
+        for word in self.layouts.owners(ty)? {
+            let word = place.part(word, 1);
+            let empty = self.aside(|s| s.write(word.clone(), vec![Expr::Text(String::new())]))?;
+            let is_new = Expr::bin(Bin::Eq, word.word(0), Expr::Const(0));
+            self.out.push(Stmt::If(is_new, empty, Vec::new()));
+        }
+        Ok(Spot {
+            place,
+            ty,
+            owner: None,
+        })
+    }
+
+    /// Whether a value of all zeros, with something empty where it owns a list, is one to
+    /// start from.
+    fn has_start(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::String | Ty::Vec(_) => true,
+            Ty::Named("range", _) => false,
+            Ty::Named(name, args) => self.types.type_def(name).is_some_and(|def| {
+                let mut slots = def.members.iter().flat_map(|m| &m.slots);
+                !def.is_enum
+                    && slots.all(|s| !s.indirect && self.has_start(s.ty.subst(&def.generics, args)))
+            }),
+            _ => false,
+        }
+    }
+
     /// `base[index]`
     fn element(&mut self, n: &'a Node) -> R<Spot> {
+        if n.kids[1].kind == Kind::Range {
+            return self.slice(n);
+        }
         let base = self.spot(&n.kids[0])?;
         let line = self.line(n);
         if let Ty::Named("map", [key, value]) = base.ty {
+            let is_fresh = matches!(self.target(n), Some((FRESH, _)));
+            if is_fresh && self.has_start(*value) {
+                return self.fresh_entry(n, base, *value);
+            }
             let mut words = vec![self.borrowed(base.place, base.ty)?];
             let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
             words.push(at);
@@ -298,6 +391,7 @@ impl<'a> Lowerer<'a> {
             Kind::Try => self.propagate(n),
             Kind::If | Kind::Match => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
+            Kind::Range => self.range(n),
             _ => internal(format!("a {} is no value", n.kind.name())),
         }
     }
