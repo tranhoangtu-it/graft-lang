@@ -966,6 +966,18 @@ pub(super) fn on_the_heap(ty: Ty) -> Ty {
     })
 }
 
+/// The type of a constant or a variable: an array has plain values in it, so one of texts or
+/// of other arrays is a list.
+pub(super) fn array_or_list(ty: Ty) -> Ty {
+    match ty {
+        Ty::Arr(elem, count) => match on_the_heap(*elem) {
+            own @ (Ty::Vec(_) | Ty::String | Ty::Dyn(..)) => Ty::Vec(own.leak()),
+            _ => Ty::Arr(elem, count),
+        },
+        other => other,
+    }
+}
+
 /// `&x` as the value of a variable that gets others later: a copy, since a borrow stays
 /// with one place.
 pub(super) fn copied(n: Node) -> Node {

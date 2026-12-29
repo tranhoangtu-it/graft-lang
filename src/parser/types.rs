@@ -58,7 +58,7 @@ impl Parser {
                 self.skip_lifetime()?;
                 let mutable = self.eat(&T::Mut)?;
                 if self.eat(&T::LBracket)? {
-                    let elem = habits::kept(self.type_value()?);
+                    let elem = habits::on_the_heap(habits::kept(self.type_value()?));
                     // `&[T; N]`: any list of them will do.
                     if self.eat(&T::Semi)? {
                         self.many(elem)?;

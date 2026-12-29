@@ -178,6 +178,8 @@ pub struct FnSig {
     pub effects: Vec<String>,
     /// Takes the place of the call as well, see `PLACE_PARAMS`.
     pub(crate) wants_place: bool,
+    /// It is a `static`: what it gives is worked out once and has a place of its own.
+    pub(crate) is_static: bool,
 }
 
 /// One value inside a struct or a variant.
@@ -490,6 +492,7 @@ impl Signatures {
             generics,
             bounds,
             wants_place,
+            is_static: crate::ast::is_static(f),
         }
     }
 

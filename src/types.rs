@@ -65,6 +65,7 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "joiner",
     "scope",
     "once",
+    "once_lock",
     "SendError",
     "TrySendError",
     "RecvError",
@@ -75,7 +76,7 @@ pub const BUILTIN_TYPES: &[&str] = &[
 /// The types whose value is the address of a block that others may know as well, which is
 /// how threads get at the same thing, with what they are called in messages. The library
 /// says for each what a copy is, if there can be one, and what happens at its end.
-pub(crate) const HANDLES: [&str; 16] = [
+pub(crate) const HANDLES: [&str; 17] = [
     "arc",
     "weak",
     "mutex",
@@ -92,6 +93,18 @@ pub(crate) const HANDLES: [&str; 16] = [
     "joiner",
     "scope",
     "once",
+    "once_lock",
+];
+
+/// Those of them that change through a `&` and stay where they are. A function that returns
+/// `&Mutex<T>` gives the place of one.
+pub(crate) const FIXED: [&str; 6] = [
+    "mutex",
+    "rwlock",
+    "atomic",
+    "condvar",
+    "barrier",
+    "once_lock",
 ];
 
 /// Where what a handle leads to lies in its block.
@@ -129,6 +142,7 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "joiner",
     "scope",
     "once",
+    "once_lock",
 ];
 
 /// An error of any kind, `Box<dyn Error>` in Rust: what it says and how `{:?}` writes it.
@@ -594,6 +608,11 @@ impl Ty {
             Ty::Named(name, _) if HANDLES.contains(&name) => Some(name),
             _ => None,
         }
+    }
+
+    /// Whether it is one of [`FIXED`].
+    pub(crate) fn is_fixed(self) -> bool {
+        self.handle().is_some_and(|name| FIXED.contains(&name))
     }
 
     /// The type of the value that one of this type stands for, and whether that can be

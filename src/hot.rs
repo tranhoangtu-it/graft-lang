@@ -61,6 +61,8 @@ pub struct Image {
     imports: Option<u64>,
     /// Where the addresses of functions of other libraries are.
     foreign: Vec<(String, u64)>,
+    /// The `static`s there ever were, in the order of their words. Each keeps its value.
+    statics: Vec<String>,
     /// The place in the tables of every function there ever was, by its symbol and by what
     /// it is handed and gives.
     slots: HashMap<String, usize>,
@@ -238,6 +240,7 @@ impl Image {
             bss: places.bss,
             imports: places.imports,
             foreign: places.foreign,
+            statics: places.statics,
             slots,
             addresses,
             calls,
@@ -317,6 +320,7 @@ impl Image {
                 bss: self.bss,
                 imports: self.imports,
                 foreign: &self.foreign,
+                statics: &self.statics,
             },
         };
         let mut code = Vec::new();
@@ -351,6 +355,7 @@ impl Image {
         area.point(number, table).map_err(failed)?;
         self.next = link::align(text + code.len(), PAGE);
         self.version = number;
+        self.statics = places.statics;
         let mut calls = version.calls(addresses.len());
         for (slot, before) in self.calls.iter().enumerate() {
             if !version.slots.contains(&slot) {

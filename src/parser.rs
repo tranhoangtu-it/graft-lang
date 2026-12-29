@@ -14,6 +14,7 @@ mod macros;
 mod patterns;
 mod settle;
 mod sockets;
+mod statics;
 mod stmts;
 mod traits;
 mod types;

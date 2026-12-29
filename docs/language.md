@@ -742,6 +742,20 @@ numbers, `mpsc::channel` and `mpsc::sync_channel` with `send`, `try_send`, `recv
 the names and the functions of Rust. The `Ordering` of an atomic step can be left out; all steps are
 as strict as with `SeqCst`. A thread has a stack of 16 MiB.
 
+What the whole program shares can be a `static`. A `static` whose value has to be worked out by a
+function gets it when somebody first asks for it, and keeps it until the program ends. It can't be
+assigned to, so one that changes holds a lock or an atomic number:
+
+```rust
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| read_words("words.txt"));
+static SEEN: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+```
+
+`OnceLock` is there as well, for a value that is only known later. A thread that asks while another one
+is still at work on the value waits for it. When the code of a running program is replaced, each
+`static` keeps what it has.
+
 What one call of `print` or `println!` writes stays together. When `main` returns, the program ends, also
 if other threads are still at work. A runtime error in any thread ends the whole program with the usual
 message and exit code 101, where Rust would end only that thread. So `join()` and `lock()` never give an
@@ -1093,7 +1107,7 @@ the types of the library and can't be defined for others. A pattern for a list n
 elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
 through a type with a function `into_iter`. There is no `{:#?}`.
 
-A `static` can't hold a lock or an atomic number; make it in `main` and hand on an `Arc`. A value that
+There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
 only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
 of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.

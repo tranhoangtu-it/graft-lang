@@ -864,6 +864,61 @@ fn what_a_thread_took_along_stays_with_the_code_that_knows_it() {
     assert_eq!(live.end(), (names(&["over"]), Some(0)));
 }
 
+const COUNTS: &str = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
+
+static ASKED: AtomicI64 = AtomicI64::new(0);
+static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn answer(line: &str) -> String uses io {
+    LINES.lock().unwrap().push(line.to_string());
+    format!("{} {}", ASKED.fetch_add(1, Ordering::SeqCst), LINES.lock().unwrap().len())
+}
+
+fn main() {
+    while let Some(line) = read_line() {
+        println!("{}", answer(line.trim()));
+    }
+}
+"#;
+
+#[test]
+fn what_is_static_keeps_its_value_when_the_code_changes() {
+    let mut live = Live::start(COUNTS);
+    assert_eq!(live.ask("a"), "0 1");
+    assert_eq!(live.ask("b"), "1 2");
+    let other = COUNTS.replace("{} {}", "{} of {}");
+    live.edit(&other);
+    assert_eq!(live.ask("c"), "2 of 3");
+    // Another one before the others starts with its own value.
+    let more = other
+        .replace(
+            "static ASKED",
+            "static ALSO: Mutex<i64> = Mutex::new(40);\nstatic ASKED",
+        )
+        .replace(
+            "    format!(",
+            "    *ALSO.lock().unwrap() += 1;\n    format!(",
+        )
+        .replace("LINES.lock().unwrap().len())", "ALSO.lock().unwrap())");
+    live.edit(&more);
+    assert_eq!(live.ask("d"), "3 of 41");
+    assert_eq!(live.ask("e"), "4 of 42");
+    // One of another type is another one.
+    let changed = more
+        .replace(
+            "Mutex<i64> = Mutex::new(40)",
+            "Mutex<f64> = Mutex::new(0.5)",
+        )
+        .replace("+= 1;", "+= 1.0;");
+    live.edit(&changed);
+    assert_eq!(live.ask("f"), "5 of 1.5");
+    // Going back to the code from before finds the values from before.
+    live.edit(COUNTS);
+    assert_eq!(live.ask("g"), "6 7");
+}
+
 #[test]
 fn a_running_program_does_not_change_whether_it_has_threads() {
     let with_threads = ECHO.replace("-> String {", "-> String uses io {").replace(

@@ -9,7 +9,8 @@ use crate::check::{self, evaluate, Value, FRESH};
 use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
-use crate::layout::Part;
+use crate::layout::{makeup, Part};
+use crate::link::STATIC_SLOT;
 use crate::types::{Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// A list of at least this many constants is copied from read-only data.
@@ -608,19 +609,42 @@ impl<'a> Lowerer<'a> {
         // `T::NAME` is the one of the type that the parameter stands for.
         let own = args.first().and_then(|ty| self.types.const_for(full, *ty));
         let full = own.map_or(full, |own| crate::types::intern(&own));
-        let Some(def) = self.sigs.constant(full) else {
-            return Ok(None);
-        };
-        let whole = Spot {
-            place: Place::Words(self.constant(full)?),
-            ty: def.ty,
-            owner: None,
+        let whole = match self.sigs.constant(full) {
+            Some(def) => Spot {
+                place: Place::Words(self.constant(full)?),
+                ty: def.ty,
+                owner: None,
+            },
+            None => match self.sigs.function(full).filter(|f| f.is_static) {
+                Some(f) => self.static_spot(full, f.ret)?,
+                None => return Ok(None),
+            },
         };
         let spot = match n.val.split_once('.') {
             Some((_, fields)) => self.fields(whole, fields)?,
             None => whole,
         };
         Ok(Some(spot))
+    }
+
+    /// Where a `static` is, which is worked out here if nobody has asked for it before.
+    fn static_spot(&mut self, full: &'static str, ty: Ty) -> R<Spot> {
+        // Later code with another type of the same name has another place.
+        let type_ = match self.is_hot {
+            true => makeup(vec![ty], self.types),
+            false => String::new(),
+        };
+        let slot = Expr::Table(format!("{STATIC_SLOT}{full} {type_}"));
+        let make = Expr::FnValue(self.symbol_of(full, &[]));
+        let at = self.library("__static", Ty::leak_all(&[ty]), vec![slot, make]);
+        Ok(Spot {
+            place: Place::Memory {
+                base: self.steady(at),
+                offset: 0,
+            },
+            ty,
+            owner: None,
+        })
     }
 
     /// A name that is no variable or constant: a variant without values or a

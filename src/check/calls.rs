@@ -695,6 +695,11 @@ impl<'s> Checker<'s> {
         for effect in &sig.effects {
             self.need_effect(cx, n, name, effect);
         }
+        if sig.is_static {
+            let msg = format!("`{name}` is a value and no function; leave out the `()`");
+            self.error(cx, "E0102", n, msg, None);
+            return None;
+        }
         if sig.generics.is_empty() {
             cx.note_target(n, &callee.full, &[]);
             let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);

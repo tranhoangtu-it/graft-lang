@@ -259,6 +259,10 @@ fn replace(
     if cat == Category::Item {
         new = in_module(new, module_of(&target.val));
     }
+    if cat == Category::Effects {
+        // A `static` stays one.
+        new.val.clone_from(&target.val);
+    }
     // What is said about something stays, unless there is something new to say.
     if new.comments.is_empty() {
         new.comments.clone_from(&target.comments);

@@ -123,6 +123,7 @@ fn inside(name: &str) -> &str {
         "sync::mpsc::",
         "sync::",
         "atomic::",
+        "cell::",
         "time::",
     ]
     .iter()
@@ -224,6 +225,7 @@ impl Parser {
             ("PoisonError", [_]) => to("poisoned"),
             ("Condvar", []) => to("condvar"),
             ("Barrier", []) => to("barrier"),
+            ("OnceLock" | "OnceCell", [_]) => to("once_lock"),
             ("Sender" | "SyncSender", [_]) => to("sender"),
             ("Receiver", [_]) => to("receiver"),
             ("JoinHandle" | "thread::JoinHandle", [_]) => to("joiner"),
@@ -257,6 +259,7 @@ impl Parser {
             "RwLock" => "rwlock",
             "Condvar" => "condvar",
             "Barrier" => "barrier",
+            "OnceLock" | "OnceCell" => "once_lock",
             "mpsc" | "thread" => owner,
             _ if atomic_kind(owner).is_some() => "atomic",
             _ => return Err(args),

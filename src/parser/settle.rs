@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{is_value, Kind, Node};
+use crate::ast::{is_static, is_value, Kind, Node};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -28,6 +28,9 @@ enum Tail {
 /// Gives an item that was put together from pieces the one form it has in the tree.
 pub fn settle(item: &mut Node) {
     settle_blocks(item);
+    if super::statics::settle_kind(item) {
+        settle_blocks(item);
+    }
     if item.kind == Kind::Fn {
         super::handles::settle_stars(item);
     }
@@ -39,6 +42,9 @@ pub(super) fn settle_blocks(item: &mut Node) {
         Kind::Fn => {
             if item.val == "main" {
                 item.kids[2].kids.retain(|e| e.val != "io");
+            }
+            if is_static(item) && settle_value(&mut item.kids[3]) {
+                return;
             }
             let cursors = cursors(&item.kids[3]);
             copy_kept(&mut item.kids[3], &cursors);
@@ -55,6 +61,31 @@ pub(super) fn settle_blocks(item: &mut Node) {
         }
         _ => {}
     }
+}
+
+/// The body of a `static` that is one value stays that, also if it is an `if`. False when
+/// there is more in it.
+fn settle_value(body: &mut Node) -> bool {
+    let is_one = |s: &Node| {
+        let is_choice = matches!(s.kind, Kind::If | Kind::Match);
+        s.kind == Kind::Return && s.kids.len() == 1 || is_choice || is_value(s)
+    };
+    let has_no_comments = body.end_comments.is_empty();
+    let is_value =
+        has_no_comments && matches!(&body.kids[..], [s] if s.comments.is_empty() && is_one(s));
+    let Some(mut value) = is_value.then(|| body.kids.pop()).flatten() else {
+        return false;
+    };
+    if value.kind == Kind::Return {
+        value = value.kids.swap_remove(0);
+    }
+    let mut value = habits::looked_at(value);
+    copy_kept(&mut value, &[]);
+    expr(&mut value);
+    let span = value.span;
+    body.kids
+        .push(Node::new(Kind::Return, "", vec![value]).at(span));
+    true
 }
 
 /// How a value is a place that is lent, itself or in the ways through an `if` or a `match`.

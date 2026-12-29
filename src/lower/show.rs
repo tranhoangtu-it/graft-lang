@@ -74,6 +74,13 @@ impl<'a> Lowerer<'a> {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
+            // What is at the place.
+            Ty::Ref(inner, _) => {
+                let at = self.steady(value);
+                let place = self.place_of(at, ty)?;
+                let word = self.borrowed(place, *inner)?;
+                self.shown(out, *inner, word, inside)?
+            }
             // It has both texts already.
             ERROR => {
                 let place = self.lent(value, ty)?;
@@ -137,7 +144,7 @@ impl<'a> Lowerer<'a> {
         let mut types = Vec::with_capacity(args.len());
         let mut words = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
-            let ty = self.ty(a)?;
+            let ty = self.ty(a)?.target();
             let word = self.after(&mut words, |s| s.lend_apart(a, ty, &args[i + 1..]))?;
             types.push(ty);
             words.push(word);
@@ -277,7 +284,7 @@ impl<'a> Lowerer<'a> {
 
     /// `to_string(value)`
     pub(super) fn string_of(&mut self, a: &'a Node) -> R<Expr> {
-        let ty = self.ty(a)?;
+        let ty = self.ty(a)?.target();
         let word = self.lend(a, ty)?;
         if ty == Ty::String {
             return Ok(self.runtime("__clone_text", vec![word]));

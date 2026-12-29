@@ -1,7 +1,9 @@
 //! Canonical printer: the one and only text form of a tree. No options, so two
 //! programs with the same tree always print byte-identical text.
 
-use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
+use crate::ast::{
+    category, is_static, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE, LAZY,
+};
 use crate::defs::{last_part, own_part};
 use crate::names;
 use crate::parser::{binary_strength, UNARY};
@@ -560,6 +562,7 @@ impl Printer {
                 self.text(";");
             }
             Kind::Trait => self.trait_item(n),
+            _ if is_static(n) => self.static_item(n),
             _ => self.fn_item(n),
         }
         self.newline();
@@ -708,6 +711,44 @@ impl Printer {
             self.text(" ");
         }
         self.effects(&f.kids[2]);
+    }
+
+    /// `static NAME: type = value;`
+    fn static_item(&mut self, f: &Node) {
+        let is_lazy = f.kids[2].val == LAZY;
+        self.text("static ");
+        self.text(own_part(&f.val));
+        self.text(": ");
+        self.starts(&f.kids[1]);
+        if is_lazy {
+            self.text("LazyLock<");
+        }
+        self.name(&f.kids[1]);
+        if is_lazy {
+            self.text(">");
+        }
+        if !f.kids[2].kids.is_empty() {
+            self.text(" ");
+        }
+        self.effects(&f.kids[2]);
+        self.text(" = ");
+        let body = &f.kids[3];
+        if is_lazy {
+            self.text("LazyLock::new(|| ");
+        }
+        let value = only(body).filter(|s| s.kind == Kind::Return);
+        match value.and_then(|s| s.kids.first()) {
+            Some(value) => {
+                self.starts(body);
+                self.starts(&body.kids[0]);
+                self.expr(value, 0, 0);
+            }
+            None => self.block(body, 0, Tail::Return),
+        }
+        if is_lazy {
+            self.text(")");
+        }
+        self.text(";");
     }
 
     fn fn_item(&mut self, f: &Node) {

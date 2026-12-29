@@ -65,6 +65,7 @@ const SHARED: &[(&str, &str)] = &[
     ("condvar", include_str!("prelude/condvar.gft")),
     ("barrier", include_str!("prelude/barrier.gft")),
     ("atomic", include_str!("prelude/atomic.gft")),
+    ("once_lock", include_str!("prelude/once_lock.gft")),
     ("mpsc", include_str!("prelude/mpsc.gft")),
     ("sender", include_str!("prelude/sender.gft")),
     ("receiver", include_str!("prelude/receiver.gft")),

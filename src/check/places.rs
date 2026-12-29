@@ -432,6 +432,28 @@ impl<'s> Checker<'s> {
                 }),
             });
         }
+        if let Some((full, sig)) = self
+            .sigs
+            .find_function(root, cx.module)
+            .filter(|f| f.1.is_static)
+        {
+            let ty = self.fields(n, root, sig.ret, fields, cx)?;
+            // What holds a lock on the way to the field can change it.
+            let writable = self.passed.take().unwrap_or(Writable::Behind);
+            for effect in &sig.effects {
+                self.need_effect(cx, n, root, effect);
+            }
+            cx.note_target(n, &full, &[]);
+            return Some(Looked {
+                ty,
+                spot: Some(Spot {
+                    var: None,
+                    path: String::new(),
+                    writable,
+                    movable: Movable::Borrowed,
+                }),
+            });
+        }
         if fields.is_empty() && !hidden {
             // `Shape::area` can be a function of the type as well.
             if self.sigs.find_function(&n.val, cx.module).is_none() {

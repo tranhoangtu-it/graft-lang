@@ -83,7 +83,7 @@ impl Lowerer<'_> {
         let Ty::Named(name, types) = ty else {
             return internal("a handle without a name");
         };
-        let known = matches!(name, "mutex" | "rwlock" | "atomic");
+        let known = matches!(name, "mutex" | "rwlock" | "atomic" | "once_lock");
         if known {
             let function = intern(&format!("__show_{name}"));
             return Ok(self.library(function, types, vec![out, word]));

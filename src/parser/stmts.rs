@@ -403,8 +403,9 @@ impl Parser {
         }
         if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
             // `let s: &str = "text";`
-            ty = Node::new(Kind::Type, habits::kept(written).name(), vec![]).at(ty.span);
-            ty.ty.set(habits::kept(written));
+            let of_let = habits::array_or_list(habits::kept(written));
+            ty = Node::new(Kind::Type, of_let.name(), vec![]).at(ty.span);
+            ty.ty.set(of_let);
         }
         if self.lent_until == self.last_end {
             self.tails |= mutable;
