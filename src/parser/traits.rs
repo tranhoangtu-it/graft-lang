@@ -27,6 +27,8 @@ pub(super) struct Bounds {
     pub(super) ty: Option<Ty>,
     /// The traits of the program, and those by which a value is written out.
     pub(super) traits: Vec<Node>,
+    /// One that says nothing, since every type has it.
+    of_every: Option<String>,
 }
 
 impl Bounds {
@@ -553,6 +555,7 @@ impl Parser {
             return Ok(ty);
         }
         let written = bounds.traits.iter().find_map(|t| t.ty.get());
+        let every = bounds.of_every.clone();
         let own = bounds.own();
         if let (true, Some(params)) = (is_impl, &mut self.anonymous) {
             // `x: impl Shape` is `x: T` of a function with a type parameter `T: Shape`.
@@ -575,10 +578,14 @@ impl Parser {
         match (own.as_slice(), written) {
             ([one], _) => Ok(one.ty.get().unwrap_or(DEBUG)),
             ([], Some(shown)) => Ok(shown),
-            ([], None) => self.err(
-                "E0005",
-                "nothing can be done with a value of any type at all; an `enum` holds one of several, and `<T>` after the name of a function takes any".to_string(),
-            ),
+            ([], None) => {
+                let name = every.unwrap_or_default();
+                let msg = match name.as_str() {
+                    "Any" => "what type a value has cannot be asked later, so there is no `dyn Any`; an `enum` holds one of several types, and `match` tells which".to_string(),
+                    _ => format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any"),
+                };
+                self.err("E0005", msg)
+            }
             (several, _) => {
                 let names: Vec<&str> = several.iter().map(|n| n.val.as_str()).collect();
                 let msg = format!(
@@ -663,8 +670,10 @@ impl Parser {
             "Debug" => vec![DEBUG],
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],
-            _ if EVERY_TYPE.contains(&name) => vec![],
-            _ if path.contains("::") => vec![],
+            _ if EVERY_TYPE.contains(&name) || path.contains("::") => {
+                found.of_every = Some(name.to_string());
+                vec![]
+            }
             _ => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
         };
         if let Some(ty) = is {

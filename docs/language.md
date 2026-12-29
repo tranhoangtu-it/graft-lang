@@ -405,7 +405,8 @@ fn main() {
 
 A trait names functions that a type can have, and a type has the trait when it has these functions:
 `impl Shape for Circle { .. }` is read as the functions of `Circle` that are in it. A function that
-stands with a body in the trait belongs to every type whose `impl` leaves it out. An `impl` can also
+stands with a body in the trait belongs to every type whose `impl`, in the same file, leaves it out. An
+`impl` can also
 be for a type of the library, as in `impl Shape for i64`, or with `impl<T> Shape for T` for all.
 
 `dyn Shape` is the type of a value of which only that is known. It can be kept anywhere, in a list, a

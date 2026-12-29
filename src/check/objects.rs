@@ -2,7 +2,7 @@
 //! where one is called for.
 
 use crate::ast::{type_params, Kind, Node};
-use crate::defs::{last_part, written_bound};
+use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::suggest::closest;
@@ -387,6 +387,33 @@ impl Checker<'_> {
             }
         }
         true
+    }
+
+    /// The types of a function with a `dyn` for each type parameter that has to have a trait:
+    /// its functions can do something with a value which `T` alone does not tell, such as to
+    /// keep a lambda in it. `None` for a call without a lambda or without such a parameter.
+    pub(super) fn as_objects(
+        &self,
+        sig: &FnSig,
+        of: Option<(Ty, Ty)>,
+        n: &Node,
+        cx: &Cx<'_>,
+    ) -> Option<(Vec<Ty>, Ty)> {
+        let has_lambda = n.kids.iter().any(|k| cx.is_lambda(k));
+        if !has_lambda || sig.bounds.is_empty() && of.is_none() {
+            return None;
+        }
+        let fill = |ty: &Ty| {
+            ty.map(&mut |t| {
+                let Ty::Param(name) = t else {
+                    return None;
+                };
+                let own = of.filter(|_| name == SELF).map(|(_, of)| of);
+                let bound = sig.bounds.iter().find(|(i, _)| sig.generics[*i] == name);
+                own.or(bound.map(|(_, of)| *of))
+            })
+        };
+        Some((sig.params.iter().map(fill).collect(), fill(&sig.ret)))
     }
 
     /// Reports values that are to be compared although nobody knows their type.

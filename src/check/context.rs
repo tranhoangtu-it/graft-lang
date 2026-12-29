@@ -476,7 +476,9 @@ impl<'a> Cx<'a> {
     /// The function a name calls when it is a variable that holds one.
     pub(super) fn callable(&self, name: &str) -> Option<(usize, Ty)> {
         let var = self.lookup(name)?;
-        let ty = self.resolve(self.vars[var].ty?);
+        // One that is only looked at, as in `all.map(|f| f(1))`, is called all the same.
+        let ty = self.resolve(self.vars[var].ty?).target();
+        let ty = self.resolve(ty);
         matches!(ty, Ty::Fn(..)).then_some((var, ty))
     }
 

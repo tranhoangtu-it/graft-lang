@@ -181,8 +181,9 @@ impl<'s> Checker<'s> {
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
             let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
-            let has_own = matches!(got, Ty::Named(..) | Ty::Dyn(..));
-            if let Some(callee) = own.filter(is_own).filter(|_| has_own) {
+            let has_own =
+                |c: &Callee<'_>| c.of.is_some() || matches!(got, Ty::Named(..) | Ty::Dyn(..));
+            if let Some(callee) = own.filter(is_own).filter(has_own) {
                 return self.call_function(n, name, callee, Some(looked), want, cx);
             }
             cx.peeled = Some(looked);
@@ -621,7 +622,10 @@ impl<'s> Checker<'s> {
         }
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
-        let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
+        let kept = match self.as_objects(sig, callee.of, n, cx) {
+            Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),
+            None => self.kept_lambdas(n, &sig.params, sig.ret, cx),
+        };
         self.arguments(n, &params, first, &kept, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {

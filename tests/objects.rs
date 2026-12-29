@@ -202,6 +202,31 @@ fn what_needs_the_type_of_a_value_is_not_called_on_one_without() {
     }
 }
 
+/// A lambda looks at the variables around it, so nothing may keep it, and through a trait
+/// nobody sees whether something does.
+#[test]
+fn a_lambda_is_not_handed_to_who_could_keep_it() {
+    let of = |code: &str| {
+        let bus = "trait Bus { fn on(&mut self, f: fn(i64) -> i64); fn ask(&self, f: fn(i64) -> i64) -> i64; }
+             struct B { all: vec<fn(i64) -> i64> }
+             impl Bus for B { fn on(&mut self, f: fn(i64) -> i64) { self.all.push(f); } fn ask(&self, f: fn(i64) -> i64) -> i64 { f(1) } }
+             fn put<T: Bus>(b: &mut T, f: fn(i64) -> i64) { b.on(f); }";
+        messages(&format!(
+            "{bus}\nfn f(b: &mut dyn Bus) {{ let k = 5; {code} }}\nfn main() {{}}\n"
+        ))
+    };
+    let kept = "E0408: this lambda uses `k` from around it, so it can only be called, by a variable or by a function that does not keep it";
+    assert_eq!(of("b.on(|x| x + k);"), [kept]);
+    assert_eq!(
+        of("let mut c = B { all: [] }; put(&mut c, |x| x + k);"),
+        [kept]
+    );
+    assert_eq!(
+        of("b.on(|x| x + 1); assert(b.ask(|x| x + k) > 0);"),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn a_trait_is_checked_where_it_stands() {
     for (src, codes) in [
