@@ -15,10 +15,9 @@ use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
 use graft::{
-    ast, bench_gen, build, check, link, optimize, package, patch, printer, project, serve,
+    ast, bench_gen, build, check, guide, link, mcp, optimize, package, patch, printer, project,
+    serve,
 };
-
-mod guide;
 
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
@@ -43,6 +42,8 @@ usage:
                                                   none is left, then report what remains
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
+  graft mcp                                       a server of the Model Context Protocol, for
+                                                  assistants: guide, check, run, test
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft new [--lib] <name>                        a new project; `graft init` in a folder
   graft add <path|git-url> [--tag t|--rev c|--branch b]
@@ -169,6 +170,12 @@ fn run(args: &[String]) -> i32 {
             Ok(_) => cmd_serve(),
             Err(code) => code,
         },
+        Some("mcp") => done(
+            match mcp::serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+                Ok(()) => Ok(0),
+                Err(e) => Err(fail(&e.to_string())),
+            },
+        ),
         Some("ide") => cmd_ide(&args[1..]),
         Some(command @ ("new" | "init" | "add" | "remove" | "update")) => {
             match package::cli::run(command, &args[1..]) {

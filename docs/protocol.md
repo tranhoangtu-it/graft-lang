@@ -146,3 +146,26 @@ long answers are folded here.
 > {"cmd":"shutdown"}
 < {"ok":true,"us":1}
 ```
+
+## For assistants: `graft mcp`
+
+`graft mcp` offers the compiler to an assistant through the
+[Model Context Protocol](https://modelcontextprotocol.io), over standard input and output. The
+assistant gets four tools and needs to know no commands:
+
+| Tool | What it does |
+|---|---|
+| `graft_guide` | gives the language on one page, a topic of the reference, or a program of the cookbook |
+| `graft_check` | looks for errors in a text or a path, and repairs them with `fix` |
+| `graft_run` | compiles a text or a path, runs it with `args` and `stdin`, and gives what it prints |
+| `graft_test` | runs the functions whose names start with `test_` |
+
+In Claude Code it is added with `claude mcp add graft -- graft mcp`. Other programs that know the
+protocol, such as Cursor or VS Code, take an entry like this one in their configuration:
+
+```json
+{ "mcpServers": { "graft": { "command": "graft", "args": ["mcp"] } } }
+```
+
+`graft_run` runs what the assistant has written, on your computer and with your rights, just as if the
+assistant had used the command line. It stops a program after ten seconds, or after `timeout_ms`.

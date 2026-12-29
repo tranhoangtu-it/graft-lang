@@ -51,7 +51,7 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 /// What is to be printed for these arguments.
-fn answer(args: &[&str]) -> Result<String, String> {
+pub(crate) fn answer(args: &[&str]) -> Result<String, String> {
     match args {
         [] => Ok(GUIDE.to_string()),
         ["-h" | "--help"] => Ok(USAGE.to_string()),
