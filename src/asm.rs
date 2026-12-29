@@ -1,5 +1,7 @@
-//! Minimal x86-64 encoder: only the instructions the debug backend emits.
+//! Minimal x86-64 encoder: only the instructions the compiler emits.
 //! Each method documents the instruction it encodes.
+
+pub mod forms;
 
 /// Runtime routines emitted by the linker.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -95,7 +97,9 @@ pub enum Reg {
     Rcx = 1,
     Rdx = 2,
     Rbx = 3,
-    /// The frame pointer; only ever the base of an address.
+    /// Only ever the base of an address, in a release build.
+    Rsp = 4,
+    /// The frame pointer; a release build has none and keeps variables in it.
     Rbp = 5,
     Rsi = 6,
     Rdi = 7,
@@ -123,7 +127,7 @@ pub enum Opd {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mem {
     pub base: Reg,
-    /// The index register and its scale, 1 or 8. Never `Rbp`.
+    /// The index register and its scale: 1, 2, 4 or 8. Never `Rsp`.
     pub index: Option<(Reg, u8)>,
     pub disp: i32,
 }
@@ -263,7 +267,11 @@ impl Asm {
 
     /// jcc rel32
     pub fn jcc(&mut self, cc: Cc, l: Label) {
-        self.raw(&[0x0F, 0x80 + cc as u8]);
+        self.jump_on(0x80 + cc as u8, l);
+    }
+
+    fn jump_on(&mut self, code: u8, l: Label) {
+        self.raw(&[0x0F, code]);
         self.fixups.push((self.code.len(), l));
         self.imm32(0);
     }
@@ -658,7 +666,7 @@ impl Asm {
         self.raw(&[mode | ((reg & 7) << 3) | rm]);
         if sib {
             let (index, scale) = m.index.map_or((4, 0), |(r, s)| {
-                ((r as u8) & 7, if s == 8 { 0xC0 } else { 0 })
+                ((r as u8) & 7, (s.trailing_zeros() as u8) << 6)
             });
             self.raw(&[scale | (index << 3) | (base & 7)]);
         }

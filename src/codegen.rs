@@ -27,10 +27,12 @@ mod memory;
 mod plan;
 mod tail;
 
-pub(crate) use data::push_text;
-use data::Data;
+pub(crate) use data::{push_text, Data};
+pub(crate) use divide::magic;
 use doors::Way;
-use plan::{plan, register_args, Plan, ARG_REGS, VAR_REGS};
+pub(crate) use plan::register_args;
+use plan::{plan, Plan, ARG_REGS, VAR_REGS};
+pub(crate) use tail::points_into_frame;
 
 pub struct FnCode {
     pub name: String,
@@ -48,6 +50,8 @@ pub struct FnCode {
     /// the line it starts on and the distance to the name of its file, both
     /// written by the linker, and its own name as a text.
     pub site: Option<usize>,
+    /// The same for a release build, where the code of a function can have parts of others.
+    pub records: Vec<Record>,
     /// For a table, which has no code: where in `data` the address points.
     pub table: Option<usize>,
     /// Functions it uses as values, by symbol.
@@ -58,6 +62,13 @@ pub struct FnCode {
     /// nobody can take over, and where in `code` one that comes from earlier code comes in.
     pub doors: Vec<(String, usize)>,
     /// Where it was when it was compiled.
+    pub file: u32,
+    pub line: u32,
+}
+
+/// The record of a function: where it is in the data, and the place it was written.
+pub struct Record {
+    pub at: usize,
     pub file: u32,
     pub line: u32,
 }
@@ -88,8 +99,8 @@ enum Fault {
     DivideByZero,
 }
 
-const INDEX_ERROR: &str = "__index_error";
-const DIVIDE_ERROR: &str = "__divide_error";
+pub(crate) const INDEX_ERROR: &str = "__index_error";
+pub(crate) const DIVIDE_ERROR: &str = "__divide_error";
 
 /// Code for a runtime error, emitted after the function.
 struct ColdPath {
@@ -135,12 +146,21 @@ struct Gen<'a> {
 type Res = Result<(), String>;
 
 /// The most words the variables of one function may take: 8 MiB, half of the stack.
-const MAX_FRAME_SLOTS: usize = 1 << 20;
+pub(crate) const MAX_FRAME_SLOTS: usize = 1 << 20;
+
+/// What a function says that takes `slots` words of the stack.
+pub(crate) fn too_much_stack(symbol: &str, slots: usize) -> String {
+    format!(
+        "the variables of function `{symbol}` take {} KiB of stack; the limit is {} KiB. A `vec` keeps its elements elsewhere",
+        slots.div_ceil(128),
+        MAX_FRAME_SLOTS / 128
+    )
+}
 
 /// Moves the stack pointer down. Windows commits the stack one guard page at a time, so
 /// every page of a large piece is touched in order. The pointer moves along: older
 /// Linux kernels do not let a program touch the stack far below it.
-fn take_stack(a: &mut Asm, bytes: usize) {
+pub(crate) fn take_stack(a: &mut Asm, bytes: usize) {
     for _ in 0..bytes / PAGE {
         a.sub_rsp(PAGE as i32);
         a.probe_rsp(0);
@@ -238,6 +258,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         pointers: out.data.pointers,
         needs: out.needs,
         site: out.site,
+        records: Vec::new(),
         table: None,
         values: out.values,
         entries,
@@ -251,12 +272,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
 fn write_fn(f: &Func, out: &mut Output) -> Res {
     let plan = plan(f);
     if plan.memory_slots > MAX_FRAME_SLOTS {
-        return Err(format!(
-            "the variables of function `{}` take {} KiB of stack; the limit is {} KiB. A `vec` keeps its elements elsewhere",
-            f.symbol,
-            plan.memory_slots.div_ceil(128),
-            MAX_FRAME_SLOTS / 128
-        ));
+        return Err(too_much_stack(&f.symbol, plan.memory_slots));
     }
     let saved: Vec<Reg> = VAR_REGS
         .iter()
@@ -332,6 +348,7 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         pointers: data.pointers,
         needs: Vec::new(),
         site: None,
+        records: Vec::new(),
         table: Some(at),
         values: Vec::new(),
         entries: Vec::new(),
@@ -342,7 +359,7 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
 }
 
 /// The condition that makes an integer comparison true; `None` for other operators.
-fn int_condition(op: Bin) -> Option<Cc> {
+pub(crate) fn int_condition(op: Bin) -> Option<Cc> {
     Some(match op {
         Bin::Eq => Cc::E,
         Bin::Ne => Cc::Ne,
@@ -358,7 +375,7 @@ fn int_condition(op: Bin) -> Option<Cc> {
     })
 }
 
-fn alu_of(op: Bin) -> Option<Alu> {
+pub(crate) fn alu_of(op: Bin) -> Option<Alu> {
     Some(match op {
         Bin::Add => Alu::Add,
         Bin::Sub => Alu::Sub,
@@ -369,7 +386,7 @@ fn alu_of(op: Bin) -> Option<Alu> {
     })
 }
 
-fn sse_of(op: Bin) -> Option<Sse> {
+pub(crate) fn sse_of(op: Bin) -> Option<Sse> {
     Some(match op {
         Bin::FAdd => Sse::Add,
         Bin::FSub => Sse::Sub,
@@ -379,7 +396,7 @@ fn sse_of(op: Bin) -> Option<Sse> {
     })
 }
 
-fn shift_of(op: Bin) -> Option<Shift> {
+pub(crate) fn shift_of(op: Bin) -> Option<Shift> {
     Some(match op {
         Bin::Shl => Shift::Left,
         Bin::Shr => Shift::RightSigned,
@@ -565,7 +582,9 @@ impl Gen<'_> {
     fn stmt(&mut self, s: &Stmt) -> Res {
         match s {
             Stmt::Set(l, e) => self.set(*l, e)?,
-            Stmt::Store { at, offset, value } => self.store(at, *offset, value)?,
+            Stmt::Store { at, offset, value } | Stmt::Poke { at, offset, value } => {
+                self.store(at, *offset, value)?;
+            }
             Stmt::StoreByte { at, value } => self.store_byte(at, value)?,
             Stmt::Fill {
                 local,
@@ -778,6 +797,10 @@ impl Gen<'_> {
             Expr::Load(at, offset) => {
                 let m = self.address(at)?;
                 self.a.load_mem(Reg::Rax, m.plus(*offset));
+            }
+            Expr::Len(at) => {
+                let m = self.address(at)?;
+                self.a.load_mem(Reg::Rax, m);
             }
             Expr::LoadByte(at, offset) => {
                 let m = self.address(at)?;

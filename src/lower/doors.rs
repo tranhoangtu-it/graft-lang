@@ -158,7 +158,9 @@ fn written_before(stmts: &[Stmt], door: usize, has: &mut [bool]) -> bool {
                 blocks(e);
                 has[*l] = false;
             }
-            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
+            Stmt::Store { at, value, .. }
+            | Stmt::Poke { at, value, .. }
+            | Stmt::StoreByte { at, value } => {
                 blocks(at);
                 blocks(value);
             }
@@ -205,7 +207,9 @@ impl Run {
                     note(*l);
                     e.locals(&mut note);
                 }
-                Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
+                Stmt::Store { at, value, .. }
+                | Stmt::Poke { at, value, .. }
+                | Stmt::StoreByte { at, value } => {
                     at.locals(&mut note);
                     value.locals(&mut note);
                 }
@@ -315,7 +319,9 @@ impl Run {
                 self.reads(e, s);
                 self.has[*l] = true;
             }
-            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
+            Stmt::Store { at, value, .. }
+            | Stmt::Poke { at, value, .. }
+            | Stmt::StoreByte { at, value } => {
                 self.reads(value, s);
                 match at {
                     Expr::Addr(block, _) => self.has[*block] = true,

@@ -80,7 +80,7 @@ impl Gen<'_> {
 
 /// Whether the value is, or may be, an address inside this function's frame. What
 /// is read from memory never is: such an address is only ever passed on.
-fn points_into_frame(e: &Expr) -> bool {
+pub(crate) fn points_into_frame(e: &Expr) -> bool {
     match e {
         Expr::Addr(..) => true,
         Expr::Elem { base, .. } => points_into_frame(base),

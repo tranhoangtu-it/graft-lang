@@ -11,6 +11,7 @@ use crate::instance::Instance;
 use crate::layout::makeup;
 use crate::link::{self, Os, Placed, Program};
 use crate::lower;
+use crate::optimize;
 use crate::types::Ty;
 
 /// All the code of one program.
@@ -43,6 +44,50 @@ pub(crate) fn compile_hot(
     compile_with(os, items, sigs, entry, Some(first))
 }
 
+/// The same for a program that is to run fast: everything is compiled as a whole.
+pub fn compile_release(
+    os: Os,
+    items: &[Node],
+    sigs: &Signatures,
+    entry: &str,
+) -> Result<Compilation, String> {
+    let start = start_of(items, entry)?;
+    let generic = generic_items(items, sigs)?;
+    let find = |name: &str| generic.get(name).copied();
+    Ok(Compilation {
+        os,
+        functions: optimize::compile(os, items, sigs, &find, start, entry)?,
+        instances: Vec::new(),
+        entry: start.map_or_else(|| entry.to_string(), Instance::symbol),
+    })
+}
+
+/// What is around the first function of a program, if anything.
+fn start_of(items: &[Node], entry: &str) -> Result<Option<Instance>, String> {
+    let start = items
+        .iter()
+        .find(|i| i.val == entry)
+        .ok_or_else(|| format!("internal error: no function `{entry}`"))?;
+    closure::entry(start)
+}
+
+/// The items with type parameters by name. Threads that compile one of them for several types
+/// only read its tree.
+fn generic_items<'a>(
+    items: &'a [Node],
+    sigs: &Signatures,
+) -> Result<HashMap<&'a str, &'a Node>, String> {
+    let generic: HashMap<&str, &Node> = items
+        .iter()
+        .filter(|i| is_generic(i))
+        .map(|i| (i.val.as_str(), i))
+        .collect();
+    for f in generic.values().filter(|i| i.kind == Kind::Fn) {
+        check::ensure_typed(f, sigs)?;
+    }
+    Ok(generic)
+}
+
 fn compile_with(
     os: Os,
     items: &[Node],
@@ -50,21 +95,9 @@ fn compile_with(
     entry: &str,
     more: Option<Instance>,
 ) -> Result<Compilation, String> {
-    let start = items
-        .iter()
-        .find(|i| i.val == entry)
-        .ok_or_else(|| format!("internal error: no function `{entry}`"))?;
-    let start = closure::entry(start)?;
+    let start = start_of(items, entry)?;
     let functions = lower::compile_items(items, sigs, more.is_some())?;
-    let generic: HashMap<&str, &Node> = items
-        .iter()
-        .filter(|i| is_generic(i))
-        .map(|i| (i.val.as_str(), i))
-        .collect();
-    // Threads that compile one of them for several types only read its tree.
-    for f in generic.values().filter(|i| i.kind == Kind::Fn) {
-        check::ensure_typed(f, sigs)?;
-    }
+    let generic = generic_items(items, sigs)?;
     let needed = functions.iter().flat_map(|c| c.needs.iter().copied());
     let instances = closure::close(
         os,

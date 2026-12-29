@@ -1,0 +1,248 @@
+//! Gives every value a place: a register for as long as it is needed, or a word of the frame.
+//!
+//! Values that a `Phi` joins share a place where they can, so that nothing has to be moved
+//! when a loop starts over. Then the values that are used most, for how long they last, choose
+//! first. `rax`, `rcx`, `rdx`, `xmm0` and `xmm1` are left out: instructions work in them.
+
+use super::graph::{Graph, Op, Target, Val, NONE};
+use super::live::{join, overlap, Lives, Span, SPOILS};
+use super::select::Shape;
+use crate::asm::forms::Xmm;
+use crate::asm::Reg;
+
+/// Registers a call spoils, in the order of the arguments of a call and then the others.
+pub(super) const SPOILED: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::R8, Reg::R9, Reg::R10, Reg::R11];
+/// Registers a function gives back as it found them.
+pub(super) const KEPT: [Reg; 6] = [Reg::Rbx, Reg::Rbp, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
+const WHOLES: usize = SPOILED.len() + KEPT.len();
+/// `xmm2` to `xmm15`, all of which a call spoils.
+const FIRST_POINT: Xmm = 2;
+const POINTS: usize = 14;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Loc {
+    /// Nobody reads it.
+    Nowhere,
+    Reg(Reg),
+    Point(Xmm),
+    /// A word of the frame, by its number.
+    Slot(u32),
+}
+
+pub(super) struct Places {
+    pub(super) of: Vec<Loc>,
+    pub(super) slots: u32,
+    /// The registers to give back.
+    pub(super) kept: Vec<Reg>,
+}
+
+fn register(i: usize) -> Loc {
+    match i {
+        _ if i < SPOILED.len() => Loc::Reg(SPOILED[i]),
+        _ if i < WHOLES => Loc::Reg(KEPT[i - SPOILED.len()]),
+        _ => Loc::Point((i - WHOLES) as Xmm + FIRST_POINT),
+    }
+}
+
+/// Values that share a place, by the first of them.
+struct Groups {
+    of: Vec<Val>,
+}
+
+impl Groups {
+    fn find(&mut self, v: Val) -> Val {
+        let mut last = v;
+        while self.of[last as usize] != last {
+            self.of[last as usize] = self.of[self.of[last as usize] as usize];
+            last = self.of[last as usize];
+        }
+        last
+    }
+}
+
+/// Lets a `Phi` and what it chooses from share a place, the innermost loops first.
+fn join_choices(g: &Graph, shape: &Shape, lives: &mut Lives) -> Groups {
+    let mut groups = Groups {
+        of: (0..g.insts.len() as Val).collect(),
+    };
+    let mut choices: Vec<(u32, Val, Val)> = Vec::new();
+    for b in &shape.order {
+        for v in &g.blocks[*b as usize].insts {
+            let Op::Phi(i) = g.op(*v) else {
+                break;
+            };
+            let block = &g.blocks[*b as usize];
+            for (a, from) in g.phis[i as usize].iter().zip(&block.preds) {
+                if !g.op(*a).is_free() {
+                    choices.push((g.blocks[*from as usize].depth, *v, *a));
+                }
+            }
+        }
+    }
+    choices.sort_by_key(|(depth, ..)| std::cmp::Reverse(*depth));
+    for (_, v, a) in choices {
+        let (v, a) = (groups.find(v), groups.find(a));
+        let same = shape.floats[v as usize] == shape.floats[a as usize];
+        if v == a || !same || overlap(&lives.spans[v as usize], &lives.spans[a as usize]) {
+            continue;
+        }
+        groups.of[a as usize] = v;
+        let more = std::mem::take(&mut lives.spans[a as usize]);
+        lives.spans[v as usize].extend(more);
+        join(&mut lives.spans[v as usize]);
+        lives.weight[v as usize] += lives.weight[a as usize];
+    }
+    groups
+}
+
+/// The registers where a value would save a move, for the group of each value.
+fn wishes(g: &Graph, shape: &Shape, groups: &mut Groups) -> Vec<(Val, Wish)> {
+    let mut all = Vec::new();
+    for b in &shape.order {
+        for v in &g.blocks[*b as usize].insts {
+            match g.op(*v) {
+                Op::Param(i) if (i as usize) < 4 && g.params <= 4 => {
+                    all.push((groups.find(*v), Wish::Reg(i as usize)));
+                }
+                Op::Call(i) => {
+                    let (target, args) = &g.calls[i as usize];
+                    let words = args.len() - usize::from(target.has_value());
+                    if words <= 4 && !matches!(target, Target::Runtime(_)) {
+                        for (i, a) in args[..words].iter().enumerate() {
+                            all.push((groups.find(*a), Wish::Reg(i)));
+                        }
+                    }
+                }
+                Op::Bin(_) | Op::Un(_) | Op::Select => {
+                    let [a, b, _] = g.args(*v);
+                    let own = groups.find(*v);
+                    for a in [a, b] {
+                        if a != NONE && !g.op(a).is_free() {
+                            let a = groups.find(a);
+                            all.push((own, Wish::Like(a)));
+                            all.push((a, Wish::Like(own)));
+                        }
+                    }
+                }
+                Op::Phi(i) => {
+                    let own = groups.find(*v);
+                    for a in &g.phis[i as usize] {
+                        let a = groups.find(*a);
+                        if a != own && !g.op(a).is_free() {
+                            all.push((own, Wish::Like(a)));
+                            all.push((a, Wish::Like(own)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    all.sort_by_key(|(v, _)| *v);
+    all
+}
+
+#[derive(Clone, Copy)]
+enum Wish {
+    Reg(usize),
+    Like(Val),
+}
+
+impl Target {
+    /// Whether the last argument is the value of the function.
+    pub(super) fn has_value(self) -> bool {
+        matches!(self, Target::Lambda(_) | Target::Value)
+    }
+}
+
+/// Adds spans to those of a register, which stay in order.
+fn occupy(taken: &mut Vec<Span>, spans: &[Span]) {
+    if spans.len() * 8 > taken.len() {
+        taken.extend_from_slice(spans);
+        taken.sort_unstable();
+        return;
+    }
+    for s in spans {
+        let at = taken.partition_point(|t| t.0 < s.0);
+        taken.insert(at, *s);
+    }
+}
+
+pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
+    let mut groups = join_choices(g, shape, &mut lives);
+    let wishes = wishes(g, shape, &mut groups);
+    let mut taken: Vec<Vec<Span>> = vec![Vec::new(); WHOLES + POINTS];
+    let spoiled: Vec<Span> = lives
+        .calls
+        .iter()
+        .map(|(at, _)| (at + SPOILS, at + SPOILS + 1))
+        .collect();
+    for (i, spans) in taken.iter_mut().enumerate() {
+        if i < SPOILED.len() || i >= WHOLES {
+            spans.clone_from(&spoiled);
+        }
+    }
+    let mut order: Vec<(f32, Val)> = Vec::new();
+    for v in 0..g.insts.len() as Val {
+        let spans = &lives.spans[v as usize];
+        if groups.of[v as usize] == v && !spans.is_empty() {
+            let length: u32 = spans.iter().map(|(from, to)| to - from).sum();
+            order.push((lives.weight[v as usize] / (length as f32 + 8.0), v));
+        }
+    }
+    order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut of = vec![Loc::Nowhere; g.insts.len()];
+    let mut chosen: Vec<u8> = vec![u8::MAX; g.insts.len()];
+    let mut slots: Vec<Vec<Span>> = Vec::new();
+    for (_, v) in order {
+        let spans = &lives.spans[v as usize];
+        let range = match shape.floats[v as usize] {
+            true => WHOLES..WHOLES + POINTS,
+            false => 0..WHOLES,
+        };
+        let is_free = |i: usize| range.contains(&i) && !overlap(spans, &taken[i]);
+        let from = wishes.partition_point(|(w, _)| *w < v);
+        let own = wishes[from..].iter().take_while(|(w, _)| *w == v);
+        let wished = own.filter_map(|(_, wish)| match wish {
+            Wish::Reg(i) => Some(*i),
+            Wish::Like(other) => {
+                let i = chosen[groups.of[*other as usize] as usize];
+                (i != u8::MAX).then_some(i as usize)
+            }
+        });
+        // One that has to be saved first is only worth it for what is used more than that.
+        let is_new = |i: usize| {
+            let is_kept = (SPOILED.len()..WHOLES).contains(&i);
+            is_kept && taken[i].is_empty()
+        };
+        let is_worth_it = lives.weight[v as usize] > 2.0;
+        let mut candidates = wished.chain(range.clone()).filter(|i| is_free(*i));
+        let found = candidates.find(|i| !is_new(*i));
+        let found = found.or_else(|| {
+            let mut new = range.clone().filter(|i| is_free(*i));
+            new.next().filter(|_| is_worth_it)
+        });
+        if let Some(i) = found {
+            occupy(&mut taken[i], spans);
+            chosen[v as usize] = i as u8;
+            of[v as usize] = register(i);
+            continue;
+        }
+        let slot = slots.iter().position(|s| !overlap(spans, s));
+        let slot = slot.unwrap_or_else(|| {
+            slots.push(Vec::new());
+            slots.len() - 1
+        });
+        occupy(&mut slots[slot], spans);
+        of[v as usize] = Loc::Slot(slot as u32);
+    }
+    for v in 0..g.insts.len() as Val {
+        of[v as usize] = of[groups.find(v) as usize];
+    }
+    let kept = (SPOILED.len()..WHOLES).filter(|i| !taken[*i].is_empty());
+    Places {
+        kept: kept.map(|i| KEPT[i - SPOILED.len()]).collect(),
+        of,
+        slots: slots.len() as u32,
+    }
+}

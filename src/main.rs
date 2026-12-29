@@ -377,14 +377,19 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     let t_check = t0.elapsed();
     let sigs = check::signatures(&proj.items);
+    let is_release = a.has("--release");
     let optimized;
-    let items = if a.has("--release") {
+    let items = if is_release {
         optimized = optimize::program(&proj.items, MAIN);
         &optimized
     } else {
         &proj.items
     };
-    let code = match build::compile(os, items, &sigs, MAIN) {
+    let compiled = match is_release {
+        true => build::compile_release(os, items, &sigs, MAIN),
+        false => build::compile(os, items, &sigs, MAIN),
+    };
+    let code = match compiled {
         Ok(code) => code,
         Err(e) => return fail(&format!("codegen failed: {e}")),
     };

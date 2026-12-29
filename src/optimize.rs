@@ -1,97 +1,154 @@
-//! The release tier: rewrites of the checked tree that `graft build --release`
-//! runs between the check and code generation.
+//! The release tier: `graft build --release` takes longer to compile and gives faster code.
 //!
-//! - constant folding, identities and branches that never run (`fold`),
-//! - inlining of small functions made of one `return` (`inline`),
-//! - removal of the functions `main` can no longer reach.
+//! Lowering is the same as in a development build. After it the whole program is there at once
+//! (`units.rs`), each function becomes a graph with the functions it calls put in place of the
+//! calls where that is worth it (`build.rs`, `memory.rs`, `fold.rs`), and the values of the
+//! graph get registers (`select.rs`, `live.rs`, `registers.rs`) and become code (`emit.rs`).
 //!
-//! The rewrites keep what a program can observe, its output and whether it traps,
-//! and nothing else: the debug tier and this one run the same differential tests
-//! against the reference interpreter. Inlining makes a function's code depend on
-//! its callees' bodies, which the incremental session's cache does not track, so
-//! this tier is for builds, not for the edit loop.
+//! What a program prints and how it ends stays the same, and so does what it says when it
+//! stops because of an error: both tiers run the same random programs against the reference
+//! interpreter.
 
+mod build;
+mod emit;
 mod fold;
-mod inline;
+mod graph;
+mod live;
+mod memory;
+mod registers;
+mod select;
+mod units;
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
-use crate::defs::is_implied;
-use crate::types::{Ty, U64};
+use crate::closure;
+use crate::codegen::{FnCode, DIVIDE_ERROR, INDEX_ERROR};
+use crate::defs::{is_implied, Signatures};
+use crate::instance::Instance;
+use crate::link::Os;
+use crate::lower::{self, FindItem, Made};
+use crate::par::par_map;
+use crate::types::Ty;
 
-/// What `a op b` is for whole numbers: they wrap, and a shift counts modulo 64. A
-/// comparison is 0 or 1. `None` for a division by zero and other operators.
-pub(crate) fn int_op(op: &str, a: i64, b: i64, kind: Ty) -> Option<i64> {
-    let shift = (b & 63) as u32;
-    let (x, y) = (a as u64, b as u64);
-    if kind == U64 {
-        // Where a number without a sign makes a difference.
-        let found = match op {
-            "/" => x.checked_div(y)? as i64,
-            "%" => x.checked_rem(y)? as i64,
-            ">>" => x.wrapping_shr(shift) as i64,
-            "<" => i64::from(x < y),
-            "<=" => i64::from(x <= y),
-            ">" => i64::from(x > y),
-            ">=" => i64::from(x >= y),
-            _ => return int_op(op, a, b, Ty::I64),
-        };
-        return Some(found);
+use units::Units;
+
+type Res<X> = Result<X, String>;
+
+/// Below this many functions one thread does it all.
+const PARALLEL_MIN: usize = 8;
+
+fn map<T: Sync, X: Send>(all: &[T], f: impl Fn(&T) -> Res<X> + Sync) -> Res<Vec<X>> {
+    if all.len() < PARALLEL_MIN {
+        return all.iter().map(f).collect();
     }
-    if let ("<<", Ty::Int(kind)) = (op, kind) {
-        return Some(kind.fit(a.wrapping_shl(shift)));
-    }
-    Some(match op {
-        "+" => a.wrapping_add(b),
-        "-" => a.wrapping_sub(b),
-        "*" => a.wrapping_mul(b),
-        "/" if b != 0 => a.wrapping_div(b),
-        "%" if b != 0 => a.wrapping_rem(b),
-        "&" => a & b,
-        "|" => a | b,
-        "^" => a ^ b,
-        "<<" => a.wrapping_shl(shift),
-        ">>" => a.wrapping_shr(shift),
-        "==" => i64::from(a == b),
-        "!=" => i64::from(a != b),
-        "<" => i64::from(a < b),
-        "<=" => i64::from(a <= b),
-        ">" => i64::from(a > b),
-        ">=" => i64::from(a >= b),
-        _ => return None,
-    })
+    par_map(all, f).into_iter().collect()
 }
 
-/// A call that is inlined can make its caller small enough to be inlined too.
-const INLINE_ROUNDS: usize = 4;
-
-/// The items of a checked project rewritten for a release build of the program that
-/// starts with `entry`.
-pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
-    let mut items = items.to_vec();
-    for f in items.iter_mut().filter(|n| n.kind == Kind::Fn) {
-        fold::function(f);
+/// Machine code for a whole program that starts with `entry`, which `start` is around, if
+/// anything.
+pub(crate) fn compile(
+    os: Os,
+    items: &[Node],
+    sigs: &Signatures,
+    find: FindItem<'_>,
+    start: Option<Instance>,
+    entry: &str,
+) -> Res<Vec<FnCode>> {
+    let mut units = Units::default();
+    let mut tables: HashMap<String, FnCode> = HashMap::new();
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let reporters = [INDEX_ERROR, DIVIDE_ERROR].map(|name| Instance::Fn(name, &[]));
+    let mut wave: Vec<Instance> = start.into_iter().chain(reporters).collect();
+    wave.extend(closure::ALWAYS);
+    wave.retain(|i| seen.insert(*i));
+    let own = map(items, |item| lower::lower_item(item, sigs))?;
+    for mut made in own.into_iter().flatten() {
+        let needs = std::mem::take(&mut made.func.needs);
+        wave.extend(needs.into_iter().filter(|i| seen.insert(*i)));
+        units.add(made.func, made.file, made.line);
     }
-    for _ in 0..INLINE_ROUNDS {
-        let candidates = inline::candidates(&items);
-        if candidates.is_empty() {
-            break;
-        }
-        let mut changed = false;
-        for f in items.iter_mut().filter(|n| n.kind == Kind::Fn) {
-            if inline::function(f, &candidates) {
-                fold::function(f);
-                changed = true;
+    while !wave.is_empty() {
+        let made = map(&wave, |i| lower::lower_instance(*i, os, sigs, find, false))?;
+        let mut next = Vec::new();
+        for made in made {
+            match made {
+                Made::Function(mut made) => {
+                    let needs = std::mem::take(&mut made.func.needs);
+                    next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
+                    units.add(made.func, made.file, made.line);
+                }
+                Made::Table(code) => {
+                    tables.insert(code.name.clone(), code);
+                }
             }
         }
-        if !changed {
-            break;
-        }
+        closure::ends(&next)?;
+        wave = next;
     }
-    drop_unreachable(items, entry)
+    units.study();
+    let first = start.map_or_else(|| entry.to_string(), Instance::symbol);
+    let roots = closure::ALWAYS.map(Instance::symbol);
+    let roots = roots
+        .iter()
+        .chain([&first])
+        .filter_map(|name| units.find(name));
+    let mut pending: Vec<u32> = roots.collect();
+    let mut wanted: HashSet<u32> = pending.iter().copied().collect();
+    let mut codes: Vec<FnCode> = Vec::new();
+    while !pending.is_empty() {
+        let made = map(&pending, |unit| compile_unit(&units, *unit))?;
+        pending.clear();
+        for code in &made {
+            for name in emit::named(&code.relocs) {
+                if let Some(unit) = units.find(name).filter(|u| wanted.insert(*u)) {
+                    pending.push(unit);
+                } else if let Some(table) = tables.remove(name) {
+                    codes.push(table);
+                }
+            }
+        }
+        codes.extend(made);
+    }
+    Ok(codes)
 }
 
+fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
+    let mut g = build::graph(units, unit)?;
+    g.settle();
+    g.sweep();
+    let shape = select::shape(&mut g);
+    let lives = live::lives(&g, &shape);
+    let places = registers::places(&g, &shape, lives);
+    let code = emit::emit(&g, &shape, &places, units, unit)?;
+    if let Ok(dir) = std::env::var("GRAFT_DUMP") {
+        let name: String = code.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let _ = std::fs::write(format!("{dir}/{name}.bin"), &code.code);
+        let _ = std::fs::write(format!("{dir}/{name}.txt"), show(&g, &shape, &places));
+    }
+    Ok(code)
+}
+
+fn show(g: &graph::Graph, shape: &select::Shape, places: &registers::Places) -> String {
+    let mut out = String::new();
+    for b in &shape.order {
+        let block = &g.blocks[*b as usize];
+        out += &format!("b{b} depth {} from {:?}\n", block.depth, block.preds);
+        for v in &block.insts {
+            let mut read = Vec::new();
+            g.reads(*v, &mut |a| read.push(match g.constant(a) { Some(c) => format!("#{c}"), None if g.op(a).is_free() => format!("{:?}", g.op(a)), None => format!("v{a}") }));
+            out += &format!("  v{v} = {:?} {} {}{:?}\n", g.op(*v), read.join(" "), if shape.folded[*v as usize] { "(part) " } else { "" }, places.of[*v as usize]);
+        }
+        out += &format!("  {:?}\n", block.end);
+    }
+    out
+}
+
+/// The items of a checked project without the functions that a program which starts with
+/// `entry` never gets to.
+pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
+    drop_unreachable(items.to_vec(), entry)
+}
 /// The functions the code of `n` names.
 fn calls(n: &Node, out: &mut Vec<&'static str>) {
     if let Some(Ty::Named(name, _)) = n.target.get() {

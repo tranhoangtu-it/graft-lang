@@ -262,7 +262,7 @@ impl<'a> Lowerer<'a> {
         let list = self.steady(list);
         let at = self.word_local();
         let end = self.word_local();
-        let bytes = Expr::bin(Bin::Mul, list.clone().load(0), Expr::Const(step));
+        let bytes = Expr::bin(Bin::Mul, list.clone().len(), Expr::Const(step));
         self.set(at, add(list, 8));
         self.set(end, Expr::bin(Bin::Add, Expr::Get(at), bytes));
         Walk {
@@ -563,7 +563,7 @@ impl<'a> Lowerer<'a> {
         self.set(end, Expr::Const(0));
         // What goes to the first entry of the next list.
         let list = self.word_local();
-        let bytes = Expr::bin(Bin::Mul, Expr::Get(list).load(0), Expr::Const(key_step));
+        let bytes = Expr::bin(Bin::Mul, Expr::Get(list).len(), Expr::Const(key_step));
         let mut enter = vec![
             Stmt::Set(list, Expr::Get(lists.at).load(0)),
             Stmt::Set(at, add(Expr::Get(list), 8)),

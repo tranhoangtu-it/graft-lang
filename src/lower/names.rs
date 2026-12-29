@@ -72,10 +72,10 @@ impl<'a> Lowerer<'a> {
 
     /// Stops the program unless the list has `count` elements.
     fn as_many(&mut self, list: &Expr, count: usize) {
-        let mut words = vec![list.clone().load(0), Expr::Const(count as i64)];
+        let mut words = vec![list.clone().len(), Expr::Const(count as i64)];
         words.extend(self.blame_line(self.names_line));
         let wrong = self.runtime("__names_error", words);
-        let fits = Expr::bin(Bin::Eq, list.clone().load(0), Expr::Const(count as i64));
+        let fits = Expr::bin(Bin::Eq, list.clone().len(), Expr::Const(count as i64));
         self.out
             .push(Stmt::If(fits, Vec::new(), vec![Stmt::Do(wrong)]));
     }

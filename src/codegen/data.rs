@@ -6,10 +6,10 @@ use crate::ir::Cell;
 
 /// The data of one function or table, each piece only once.
 #[derive(Default)]
-pub(super) struct Data {
-    pub(super) bytes: Vec<u8>,
+pub(crate) struct Data {
+    pub(crate) bytes: Vec<u8>,
     /// Words in `bytes` that hold addresses, and how far into `bytes` they point.
-    pub(super) pointers: Vec<(usize, usize)>,
+    pub(crate) pointers: Vec<(usize, usize)>,
     /// Offset in `bytes` of each text object already emitted.
     texts: HashMap<String, usize>,
     /// The same for lists and other words.
@@ -19,7 +19,7 @@ pub(super) struct Data {
 impl Data {
     /// Offset in the data of the text object for `text`, emitted on
     /// first use.
-    pub(super) fn text_object(&mut self, text: &str) -> usize {
+    pub(crate) fn text_object(&mut self, text: &str) -> usize {
         if let Some(&at) = self.texts.get(text) {
             return at;
         }
@@ -34,7 +34,7 @@ impl Data {
 
     /// Offset in the data of what a cell is the address of, emitted
     /// on first use.
-    pub(super) fn object(&mut self, cell: &Cell) -> usize {
+    pub(crate) fn object(&mut self, cell: &Cell) -> usize {
         if let Some(&at) = self.objects.get(cell) {
             return at;
         }

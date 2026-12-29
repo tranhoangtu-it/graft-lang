@@ -77,12 +77,12 @@ fn compile_tier(os: Os, src: &str, release: bool) -> Result<Vec<u8>, Vec<Diagnos
         return Err(diags);
     }
     let sigs = check::signatures(&proj.items);
-    let items = if release {
-        optimize::program(&proj.items, "main")
+    let code = if release {
+        let items = optimize::program(&proj.items, "main");
+        build::compile_release(os, &items, &sigs, "main").expect("codegen")
     } else {
-        proj.items.clone()
+        build::compile(os, &proj.items, &sigs, "main").expect("codegen")
     };
-    let code = build::compile(os, &items, &sigs, "main").expect("codegen");
     Ok(code.link(vec!["test.gft".to_string()]).expect("link"))
 }
 

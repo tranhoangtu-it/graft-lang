@@ -1,230 +1,291 @@
-//! Constant folding, identities and branches that can never run.
-//!
-//! Integers wrap, and a division by a constant zero is left alone so it still
-//! traps at run time. An expression is only dropped when evaluating it can
-//! neither call a function nor trap (`is_simple`); otherwise the program would
-//! lose something it could observe.
+//! What an operation is when something about its operands is known: another value, a constant,
+//! or an operation that costs less. Whole numbers wrap, and numbers with a point are only
+//! worked out here where nobody can tell the difference.
 
-use crate::ast::{Kind, Node};
-use crate::check::literal;
-use crate::types::Ty;
+use super::graph::{Graph, Op, Val, NONE};
+use crate::ir::{Bin, Un};
 
-/// What a literal expression stands for.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Lit {
-    Int(i64),
-    Bool(bool),
+pub(super) enum Simple {
+    /// Nothing better is known.
+    Keep,
+    Is(Val),
+    Become(Op, [Val; 3]),
 }
 
-/// The value of a literal, a negated literal or an inverted one. A whole number
-/// that stands for an `f64` is not one of them.
-pub(super) fn lit(n: &Node) -> Option<Lit> {
-    if n.ty.get() == Some(Ty::F64) {
-        return None;
-    }
-    match (n.kind, n.val.as_str()) {
-        (Kind::Int | Kind::Char, _) => literal(n).map(Lit::Int),
-        (Kind::Bool, text) => Some(Lit::Bool(text == "true")),
-        (Kind::Unary, op) => match (op, lit(&n.kids[0])?) {
-            ("-", Lit::Int(v)) => Some(Lit::Int(v.wrapping_neg())),
-            ("!", Lit::Int(v)) => Some(Lit::Int(match n.ty.get() {
-                Some(Ty::Int(kind)) => kind.fit(!v),
-                _ => !v,
-            })),
-            ("!", Lit::Bool(b)) => Some(Lit::Bool(!b)),
-            _ => None,
-        },
-        _ => None,
-    }
+use Simple::{Become, Is, Keep};
+
+/// `a op b` for whole numbers.
+fn whole(op: Bin, a: i64, b: i64) -> Option<i64> {
+    let (x, y) = (a as u64, b as u64);
+    let by = (b & 63) as u32;
+    Some(match op {
+        Bin::Add => a.wrapping_add(b),
+        Bin::Sub => a.wrapping_sub(b),
+        Bin::Mul => a.wrapping_mul(b),
+        Bin::And => a & b,
+        Bin::Or => a | b,
+        Bin::Xor => a ^ b,
+        Bin::Shl => a.wrapping_shl(by),
+        Bin::Shr => a.wrapping_shr(by),
+        Bin::Ushr => x.wrapping_shr(by) as i64,
+        Bin::Eq => i64::from(a == b),
+        Bin::Ne => i64::from(a != b),
+        Bin::Lt => i64::from(a < b),
+        Bin::Le => i64::from(a <= b),
+        Bin::Gt => i64::from(a > b),
+        Bin::Ge => i64::from(a >= b),
+        Bin::Ult => i64::from(x < y),
+        Bin::Ule => i64::from(x <= y),
+        Bin::Ugt => i64::from(x > y),
+        Bin::Uge => i64::from(x >= y),
+        _ => return None,
+    })
 }
 
-/// The canonical node for a literal: a negative integer is `-` applied to its
-/// magnitude, the way the parser reads it. It takes the place of `old`.
-fn lit_node(l: Lit, old: &Node) -> Node {
-    let mut node = match l {
-        Lit::Bool(b) => Node::new(Kind::Bool, b.to_string(), Vec::new()),
-        Lit::Int(v) if v >= 0 => Node::new(Kind::Int, v.to_string(), Vec::new()),
-        Lit::Int(v) => {
-            let mut magnitude = Node::new(Kind::Int, v.unsigned_abs().to_string(), Vec::new());
-            magnitude.ty = old.ty.clone();
-            Node::new(Kind::Unary, "-", vec![magnitude])
-        }
+/// The same for numbers with a point. Nothing for what is no number: which one of those the
+/// processor gives is its own matter.
+fn point(op: Bin, a: i64, b: i64) -> Option<i64> {
+    let (x, y) = (f64::from_bits(a as u64), f64::from_bits(b as u64));
+    let sum = match op {
+        Bin::FAdd => x + y,
+        Bin::FSub => x - y,
+        Bin::FMul => x * y,
+        Bin::FDiv => x / y,
+        Bin::FEq => return Some(i64::from(x == y)),
+        Bin::FNe => return Some(i64::from(x != y)),
+        Bin::FLt => return Some(i64::from(x < y)),
+        Bin::FLe => return Some(i64::from(x <= y)),
+        Bin::FGt => return Some(i64::from(x > y)),
+        Bin::FGe => return Some(i64::from(x >= y)),
+        _ => return None,
     };
-    node.ty = old.ty.clone();
-    node.line = old.line.clone();
-    node.at(old.span)
+    (!sum.is_nan()).then(|| sum.to_bits() as i64)
 }
 
-/// Whether evaluating the expression calls a function.
-pub(super) fn has_call(n: &Node) -> bool {
-    n.kind == Kind::Call || n.kids.iter().any(has_call)
+fn single(op: Un, a: i64) -> Option<i64> {
+    Some(match op {
+        Un::Neg => a.wrapping_neg(),
+        Un::BitNot => !a,
+        Un::Not => i64::from(a == 0),
+        Un::FNeg => a ^ i64::MIN,
+        Un::ToFloat => (a as f64).to_bits() as i64,
+        Un::ToInt | Un::Sqrt => return None,
+    })
 }
 
-/// Whether the expression is free of calls and traps, so evaluating it twice,
-/// once or not at all cannot be seen.
-pub(super) fn is_simple(n: &Node) -> bool {
-    match n.kind {
-        Kind::Int | Kind::Bool | Kind::Char | Kind::Float | Kind::Var => true,
-        Kind::Unary => is_simple(&n.kids[0]),
-        Kind::Binary => {
-            let divides = matches!(n.val.as_str(), "/" | "%");
-            let safe = !divides || matches!(lit(&n.kids[1]), Some(Lit::Int(d)) if d != 0);
-            safe && is_simple(&n.kids[0]) && is_simple(&n.kids[1])
+fn divided(remainder: bool, signed: bool, a: i64, b: i64) -> Option<i64> {
+    let (x, y) = (a as u64, b as u64);
+    match (signed, remainder) {
+        _ if b == 0 => None,
+        (true, false) => Some(a.wrapping_div(b)),
+        (true, true) => Some(a.wrapping_rem(b)),
+        (false, false) => Some((x / y) as i64),
+        (false, true) => Some((x % y) as i64),
+    }
+}
+
+/// `a op b` is `b other a`.
+pub(super) fn swapped(op: Bin) -> Option<Bin> {
+    Some(match op {
+        Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor | Bin::Eq | Bin::Ne => op,
+        Bin::Lt => Bin::Gt,
+        Bin::Le => Bin::Ge,
+        Bin::Gt => Bin::Lt,
+        Bin::Ge => Bin::Le,
+        Bin::Ult => Bin::Ugt,
+        Bin::Ule => Bin::Uge,
+        Bin::Ugt => Bin::Ult,
+        Bin::Uge => Bin::Ule,
+        Bin::FAdd | Bin::FMul | Bin::FEq | Bin::FNe => op,
+        Bin::FLt => Bin::FGt,
+        Bin::FLe => Bin::FGe,
+        Bin::FGt => Bin::FLt,
+        Bin::FGe => Bin::FLe,
+        _ => return None,
+    })
+}
+
+/// The comparison that is true exactly when `op` is not.
+pub(super) fn opposite(op: Bin) -> Option<Bin> {
+    Some(match op {
+        Bin::Eq => Bin::Ne,
+        Bin::Ne => Bin::Eq,
+        Bin::Lt => Bin::Ge,
+        Bin::Le => Bin::Gt,
+        Bin::Gt => Bin::Le,
+        Bin::Ge => Bin::Lt,
+        Bin::Ult => Bin::Uge,
+        Bin::Ule => Bin::Ugt,
+        Bin::Ugt => Bin::Ule,
+        Bin::Uge => Bin::Ult,
+        // The others are false for what is no number.
+        Bin::FEq => Bin::FNe,
+        Bin::FNe => Bin::FEq,
+        _ => return None,
+    })
+}
+
+pub(super) fn is_comparison(op: Bin) -> bool {
+    opposite(op).is_some() || matches!(op, Bin::FLt | Bin::FLe | Bin::FGt | Bin::FGe)
+}
+
+impl Graph {
+    /// Whether the value is 0 or 1.
+    pub(super) fn is_flag(&self, v: Val) -> bool {
+        match self.op(v) {
+            Op::Const(c) => c == 0 || c == 1,
+            Op::Bin(op) => {
+                let [a, b, _] = self.args(v);
+                is_comparison(op)
+                    || matches!(op, Bin::And | Bin::Or | Bin::Xor)
+                        && self.is_flag(a)
+                        && self.is_flag(b)
+            }
+            Op::Un(Un::Not) => true,
+            _ => false,
         }
-        _ => false,
     }
-}
 
-/// Folds every expression and statement of the function body in place.
-pub(super) fn function(f: &mut Node) {
-    node(&mut f.kids[3]);
-}
-
-fn node(n: &mut Node) {
-    for k in &mut n.kids {
-        node(k);
-    }
-    match n.kind {
-        Kind::Unary => unary(n),
-        Kind::Binary => binary(n),
-        Kind::If => branch(n),
-        Kind::Block => n.kids.retain(|s| !never_runs(s)),
-        _ => {}
-    }
-}
-
-fn unary(n: &mut Node) {
-    let canonical = n.val == "-" && n.kids[0].kind == Kind::Int;
-    if !canonical {
-        if let Some(l) = lit(n) {
-            *n = lit_node(l, n);
-            return;
+    fn pair(&self, v: Val, wanted: Bin) -> Option<(Val, i64)> {
+        match self.op(v) {
+            Op::Bin(op) if op == wanted => {
+                let [a, b, _] = self.args(v);
+                Some((a, self.constant(b)?))
+            }
+            _ => None,
         }
     }
-    // `- -x` and `!!x` are `x`.
-    if n.kids[0].kind == Kind::Unary && n.kids[0].val == n.val {
-        let inner = n.kids[0].kids.remove(0);
-        *n = inner;
-    }
-}
 
-fn binary(n: &mut Node) {
-    if matches!(n.ty.get(), Some(Ty::Named(..))) {
-        // `x * 1` is a new number, `x` the one that is there.
-        return;
+    /// What `op` of these operands is.
+    pub(super) fn simple(&mut self, op: Op, args: [Val; 3]) -> Simple {
+        match op {
+            Op::Bin(op) => self.simple_bin(op, args[0], args[1]),
+            Op::Un(op) => self.simple_un(op, args[0]),
+            Op::Div { remainder, signed } => {
+                let Some(b) = self.constant(args[1]) else {
+                    return Keep;
+                };
+                if let Some(a) = self.constant(args[0]) {
+                    return match divided(remainder, signed, a, b) {
+                        Some(v) => Is(self.number(v)),
+                        None => Keep,
+                    };
+                }
+                match (b, remainder) {
+                    (1, false) => Is(args[0]),
+                    (1, true) => Is(self.number(0)),
+                    (-1, true) if signed => Is(self.number(0)),
+                    (-1, false) if signed => Become(Op::Un(Un::Neg), [args[0], NONE, NONE]),
+                    _ => Keep,
+                }
+            }
+            Op::Scaled(scale) => match self.constant(args[1]) {
+                Some(c) => {
+                    let by = self.number(c.wrapping_mul(i64::from(scale)));
+                    Become(Op::Bin(Bin::Add), [args[0], by, NONE])
+                }
+                None => Keep,
+            },
+            Op::Select => match self.constant(args[0]) {
+                Some(0) => Is(args[2]),
+                Some(_) => Is(args[1]),
+                None if args[1] == args[2] => Is(args[1]),
+                None => Keep,
+            },
+            _ => Keep,
+        }
     }
-    let (l, r) = (lit(&n.kids[0]), lit(&n.kids[1]));
-    if let (Some(a), Some(b)) = (l, r) {
-        // The types of the operands say what is meant.
-        let kind = |i: usize| n.kids[i].ty.get().unwrap_or(Ty::I64);
-        let kind = match n.val.as_str() {
-            "<<" | ">>" => kind(0),
-            _ => kind(0).with_whole(kind(1)),
+
+    fn simple_un(&mut self, op: Un, a: Val) -> Simple {
+        if let Some(c) = self.constant(a) {
+            return match single(op, c) {
+                Some(v) => Is(self.number(v)),
+                None => Keep,
+            };
+        }
+        match (op, self.op(a)) {
+            (Un::Not, Op::Bin(inner)) => match opposite(inner) {
+                Some(other) => Become(Op::Bin(other), self.args(a)),
+                None => Keep,
+            },
+            (Un::Not | Un::Neg | Un::BitNot | Un::FNeg, Op::Un(inner)) if inner == op => {
+                Is(self.args(a)[0])
+            }
+            _ => Keep,
+        }
+    }
+
+    fn simple_bin(&mut self, op: Bin, a: Val, b: Val) -> Simple {
+        let (x, y) = (self.constant(a), self.constant(b));
+        if let (Some(x), Some(y)) = (x, y) {
+            if let Some(v) = whole(op, x, y).or_else(|| point(op, x, y)) {
+                return Is(self.number(v));
+            }
+            return Keep;
+        }
+        if x.is_some() {
+            // Constants stand on the right.
+            if let Some(other) = swapped(op) {
+                return Become(Op::Bin(other), [b, a, NONE]);
+            }
+        }
+        if a == b {
+            match op {
+                Bin::Sub | Bin::Xor | Bin::Ne | Bin::Lt | Bin::Gt | Bin::Ult | Bin::Ugt => {
+                    return Is(self.number(0));
+                }
+                Bin::Eq | Bin::Le | Bin::Ge | Bin::Ule | Bin::Uge => return Is(self.number(1)),
+                Bin::And | Bin::Or => return Is(a),
+                _ => {}
+            }
+        }
+        let Some(c) = y else {
+            return Keep;
         };
-        if let Some(v) = apply(&n.val, a, b, kind) {
-            *n = lit_node(v, n);
-            return;
-        }
-    }
-    match n.val.as_str() {
-        "&&" | "||" => short_circuit(n, l, r),
-        _ => identity(n, l, r),
-    }
-}
-
-fn apply(op: &str, a: Lit, b: Lit, kind: Ty) -> Option<Lit> {
-    let compares = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
-    match (a, b) {
-        (Lit::Int(x), Lit::Int(y)) => {
-            let v = super::int_op(op, x, y, kind)?;
-            Some(if compares {
-                Lit::Bool(v != 0)
-            } else {
-                Lit::Int(v)
-            })
-        }
-        (Lit::Bool(p), Lit::Bool(q)) => match op {
-            "&&" => Some(Lit::Bool(p && q)),
-            "||" => Some(Lit::Bool(p || q)),
-            _ if compares => {
-                let v = super::int_op(op, i64::from(p), i64::from(q), Ty::I64)?;
-                Some(Lit::Bool(v != 0))
-            }
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// `a && b` and `a || b` when one side is a literal. The left side is always
-/// evaluated first, so only a literal left side can skip the right one.
-fn short_circuit(n: &mut Node, l: Option<Lit>, r: Option<Lit>) {
-    let is_and = n.val == "&&";
-    match (l, r) {
-        (Some(Lit::Bool(p)), _) if p == is_and => *n = n.kids.remove(1),
-        (Some(Lit::Bool(p)), _) => *n = lit_node(Lit::Bool(p), n),
-        (None, Some(Lit::Bool(q))) if q == is_and => *n = n.kids.remove(0),
-        _ => {}
-    }
-}
-
-/// `x + 0`, `x * 1`, `x / 1` and friends.
-fn identity(n: &mut Node, l: Option<Lit>, r: Option<Lit>) {
-    let is = |v: Option<Lit>, k: i64| v == Some(Lit::Int(k));
-    let keep_left = match n.val.as_str() {
-        "+" | "-" => is(r, 0),
-        "*" | "/" => is(r, 1),
-        _ => false,
-    };
-    let keep_right = match n.val.as_str() {
-        "+" => is(l, 0),
-        "*" => is(l, 1),
-        _ => false,
-    };
-    let zero = match n.val.as_str() {
-        "*" => (is(r, 0) && is_simple(&n.kids[0])) || (is(l, 0) && is_simple(&n.kids[1])),
-        "%" => is(r, 1) && is_simple(&n.kids[0]),
-        _ => false,
-    };
-    if keep_left {
-        *n = n.kids.remove(0);
-    } else if keep_right {
-        *n = n.kids.remove(1);
-    } else if zero {
-        *n = lit_node(Lit::Int(0), n);
-    }
-}
-
-/// A statement that does nothing: an `if` with no `else` that can never be taken,
-/// or a loop that never starts.
-fn never_runs(s: &Node) -> bool {
-    let off = |c: &Node| lit(c) == Some(Lit::Bool(false));
-    match s.kind {
-        Kind::If => s.kids.len() == 2 && off(&s.kids[0]),
-        Kind::While => off(&s.kids[0]),
-        _ => false,
-    }
-}
-
-/// An `if` on a literal keeps only the side that runs. One that is a value needs
-/// both sides in the tree.
-fn branch(n: &mut Node) {
-    if n.ty.get().is_some_and(|ty| ty != Ty::Unit) {
-        return;
-    }
-    if n.kids.len() == 3 && never_runs(&n.kids[2]) {
-        n.kids.pop();
-    }
-    match lit(&n.kids[0]) {
-        Some(Lit::Bool(true)) => n.kids.truncate(2),
-        Some(Lit::Bool(false)) if n.kids.len() == 3 => {
-            let otherwise = n.kids.remove(2);
-            if otherwise.kind == Kind::If {
-                *n = otherwise;
-            } else {
-                n.kids = vec![lit_node(Lit::Bool(true), &n.kids[0]), otherwise];
+        if let (Bin::Add, Op::Frame(frame, first)) = (op, self.op(a)) {
+            if let Some(at) = i32::try_from(c).ok().and_then(|c| first.checked_add(c)) {
+                return Is(self.free(Op::Frame(frame, at)));
             }
         }
-        _ => {}
+        let with = |g: &mut Graph, op: Bin, of: Val, c: i64| {
+            let c = g.number(c);
+            Become(Op::Bin(op), [of, c, NONE])
+        };
+        match (op, c) {
+            (Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::Shr | Bin::Ushr, 0) => {
+                return Is(a);
+            }
+            (Bin::Mul | Bin::And, 0) => return Is(b),
+            (Bin::Mul, 1) | (Bin::And, -1) => return Is(a),
+            (Bin::Mul, -1) => return Become(Op::Un(Un::Neg), [a, NONE, NONE]),
+            (Bin::And, 1) if self.is_flag(a) => return Is(a),
+            (Bin::Ult, 0) => return Is(self.number(0)),
+            (Bin::Uge, 0) => return Is(self.number(1)),
+            (Bin::Ne, 0) | (Bin::Eq, 1) if self.is_flag(a) => return Is(a),
+            (Bin::Eq, 0) | (Bin::Ne, 1) if self.is_flag(a) => {
+                return Become(Op::Un(Un::Not), [a, NONE, NONE]);
+            }
+            _ => {}
+        }
+        match op {
+            Bin::Sub => return with(self, Bin::Add, a, c.wrapping_neg()),
+            Bin::Mul if c > 0 && c.count_ones() == 1 => {
+                return with(self, Bin::Shl, a, i64::from(c.trailing_zeros()));
+            }
+            Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor => {
+                if let Some((of, first)) = self.pair(a, op) {
+                    if let Some(both) = whole(op, first, c) {
+                        return with(self, op, of, both);
+                    }
+                }
+            }
+            Bin::Eq | Bin::Ne => {
+                if let Some((of, first)) = self.pair(a, Bin::Add) {
+                    return with(self, op, of, c.wrapping_sub(first));
+                }
+            }
+            _ => {}
+        }
+        Keep
     }
 }
