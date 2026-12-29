@@ -617,7 +617,9 @@ There are no trait objects, macros of your own, iterators of your own, threads, 
 packages.
 
 A batch file of Windows is not started by its name, since a shell would read its arguments as
-commands. At most 16 pipes into children can be open at once.
+commands. At most 16 pipes into children can be open at once. Writing to a file or a pipe with
+`writeln!` ends the program if it fails, and what `BufWriter` holds is lost when the program ends
+with `exit` or a panic. `lines()` gives one line at a time only directly after `for .. in`.
 
 JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
 `json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the

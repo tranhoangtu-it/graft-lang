@@ -156,11 +156,19 @@ fn name_of(text: &str, module: &str) -> Option<String> {
 }
 
 fn full_name(name: &str, module: &str) -> String {
-    match module {
-        _ if name.starts_with(RESERVED_PREFIX) => name.to_string(),
-        "" => format!("{LIBRARY}::{name}"),
-        m => format!("{LIBRARY}::{m}::{name}"),
+    if name.starts_with(RESERVED_PREFIX) {
+        return name.to_string();
     }
+    // Put together by hand: this is done for every function there is.
+    let mut full = String::with_capacity(LIBRARY.len() + module.len() + name.len() + 4);
+    full.push_str(LIBRARY);
+    for part in [module, name] {
+        if !part.is_empty() {
+            full.push_str("::");
+            full.push_str(part);
+        }
+    }
+    full
 }
 
 /// The library for one system.
@@ -179,7 +187,8 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        let mut unread = HashMap::new();
+        // As many as there are, so that the table is made once.
+        let mut unread = HashMap::with_capacity(1800);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {
@@ -231,13 +240,12 @@ impl Library {
         let Some(function) = self.sigs.unread.get(name) else {
             return Ok(None);
         };
-        let item = function
-            .parsed
-            .get_or_init(|| {
-                let item = parse_one(function.text, function.file, function.module)?;
-                move_down(&item, function.above);
-                Ok(item)
-            })
+        let read = || {
+            let item = parse_one(function.text, function.file, function.module)?;
+            move_down(&item, function.above);
+            Ok(item)
+        };
+        let item = (**function.parsed.get_or_init(|| Box::new(read())))
             .as_ref()
             .map_err(Clone::clone)?;
         // One thread at a time writes notes, and nobody reads them before.

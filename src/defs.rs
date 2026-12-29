@@ -217,9 +217,10 @@ pub(crate) struct Unread {
     /// Lines of the file before it.
     pub(crate) above: u32,
     pub(crate) text: &'static str,
-    sig: OnceLock<Option<FnSig>>,
-    /// All of it, once a program calls it.
-    pub(crate) parsed: OnceLock<Result<Node, String>>,
+    sig: OnceLock<Option<Box<FnSig>>>,
+    /// All of it, once a program calls it. Both are boxed to keep the entries small:
+    /// there are many, and a program needs few.
+    pub(crate) parsed: OnceLock<Box<Result<Node, String>>>,
 }
 
 impl Unread {
@@ -363,9 +364,9 @@ impl Signatures {
             let read = || {
                 let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
-                Some(self.sig_of(item, module_of(name)))
+                Some(Box::new(self.sig_of(item, module_of(name))))
             };
-            return unread.sig.get_or_init(read).as_ref();
+            return unread.sig.get_or_init(read).as_deref();
         }
         self.base.and_then(|b| b.function(name))
     }
@@ -373,12 +374,14 @@ impl Signatures {
     /// Notes for which kinds of value there is a function with this full name.
     pub(crate) fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            let kinds = self
-                .receivers
-                .entry(last_part(full).to_string())
-                .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
+            let name = last_part(full);
+            if !self.receivers.contains_key(name) {
+                self.receivers.insert(name.to_string(), Vec::new());
+            }
+            if let Some(kinds) = self.receivers.get_mut(name) {
+                let at = kinds.partition_point(|k| k.as_str() < kind);
+                kinds.insert(at, kind.to_string());
+            }
         }
     }
 
