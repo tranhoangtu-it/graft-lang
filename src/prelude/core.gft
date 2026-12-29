@@ -39,6 +39,11 @@ struct deque<T> {
     back: vec<T>,
 }
 
+// Values that go in in any order and come out from the least on.
+struct heap<T> {
+    items: vec<T>,
+}
+
 fn new_map<K, V>() -> map<K, V> {
     map { keys: [], values: [], hashes: [], slots: [] }
 }
@@ -47,6 +52,10 @@ fn __nothing() {}
 
 fn new_set<T>() -> set<T> {
     set { items: new_map() }
+}
+
+fn new_heap<T>() -> heap<T> {
+    heap { items: [] }
 }
 
 fn new_deque<T>() -> deque<T> {

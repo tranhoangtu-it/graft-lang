@@ -280,6 +280,19 @@ fn spread(args: &mut Vec<Node>) {
     args.extend(values);
 }
 
+/// The values of a `print` that has nothing but spaces between them, which is written
+/// `print(a, b)`. Texts among them would be read as part of the template.
+pub(crate) fn spread_out<'n>(function: &str, args: &'n [Node]) -> Option<&'n [Node]> {
+    let (template, values) = args.split_first()?;
+    let fits = matches!(function, "print" | "eprint")
+        && template.kind == Kind::Str
+        && values.len() > 1
+        && template.val.len() == 3 * values.len() - 1
+        && template.val.split(' ').all(|part| part == "{}")
+        && values.iter().all(|v| v.kind != Kind::Str);
+    fits.then_some(values)
+}
+
 /// `"{name}"` is short for `"{}"` with `name` among the values: puts it there. So is
 /// `"{a + b}"`.
 pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {

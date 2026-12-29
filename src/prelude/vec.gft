@@ -497,6 +497,11 @@ fn dedup<T>(v: &mut vec<T>) {
     *v = out;
 }
 
+fn to_heap<T>(v: &[T]) -> heap<T> {
+    // A sorted list is a heap.
+    heap { items: sorted(v) }
+}
+
 fn to_set<T>(v: &[T]) -> set<T> {
     let mut out = new_set();
     for x in v {
@@ -512,51 +517,6 @@ fn to_map<K, V>(v: &[(K, V)]) -> map<K, V> {
         out.insert(clone(key), clone(value));
     }
     out
-}
-
-// ---- the least one first ----------------------------------------------------
-
-// Adds an element to a list that is used as a heap: `heap_pop` gives the least one.
-fn heap_push<T>(v: &mut vec<T>, x: T) {
-    v.push(x);
-    let step = __stride(v);
-    let base = __word(v) + 8;
-    let mut at = len(v) - 1;
-    while at > 0 {
-        let above = (at - 1) / 2;
-        if v[at] >= v[above] {
-            break;
-        }
-        __swap(base + at * step, base + above * step, step);
-        at = above;
-    }
-}
-
-fn heap_pop<T>(v: &mut vec<T>) -> option<T> {
-    let last = len(v) - 1;
-    if last < 0 {
-        return none;
-    }
-    let step = __stride(v);
-    let base = __word(v) + 8;
-    __swap(base, base + last * step, step);
-    let least = v.pop();
-    let mut at = 0;
-    loop {
-        let mut below = 2 * at + 1;
-        if below >= last {
-            break;
-        }
-        if below + 1 < last && v[below + 1] < v[below] {
-            below += 1;
-        }
-        if v[at] <= v[below] {
-            break;
-        }
-        __swap(base + at * step, base + below * step, step);
-        at = below;
-    }
-    least
 }
 
 // ---- sorting ----------------------------------------------------------------

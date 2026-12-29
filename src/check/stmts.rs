@@ -600,7 +600,7 @@ impl<'s> Checker<'s> {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option", _) => "; look inside with `match`",
-                    Ty::Named("deque", _) => "; `to_vec` makes a list of it",
+                    Ty::Named("deque" | "heap", _) => "; `to_vec` makes a list of it",
                     Ty::Named("set", _) => " to change; the values of a set stay as they are",
                     _ => "",
                 };

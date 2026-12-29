@@ -68,9 +68,11 @@ fn __same_deque<T>(a: &deque<T>, b: &deque<T>) -> bool {
 }
 
 fn __order_deque<T>(a: &deque<T>, b: &deque<T>) -> i64 {
-    let left = a.to_vec();
-    let right = b.to_vec();
-    if left < right { -1 } else if left > right { 1 } else { 0 }
+    __order_lists(a.to_vec(), b.to_vec())
+}
+
+fn __order_lists<T>(a: vec<T>, b: vec<T>) -> i64 {
+    if a < b { -1 } else if a > b { 1 } else { 0 }
 }
 
 fn __hash_deque<T>(d: &deque<T>) -> i64 {

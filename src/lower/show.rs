@@ -237,10 +237,11 @@ impl<'a> Lowerer<'a> {
             Ty::Named("map", [key, value_ty]) => {
                 return self.show_map(*key, *value_ty, out, value);
             }
-            Ty::Named(name @ ("range" | "set" | "deque"), types) => {
+            Ty::Named(name @ ("range" | "set" | "deque" | "heap"), types) => {
                 let function = match name {
                     "range" => "__show_range",
                     "set" => "__show_set",
+                    "heap" => "__show_heap",
                     _ => "__show_deque",
                 };
                 let more = self.library(function, types, vec![Expr::Get(out), value]);

@@ -933,6 +933,11 @@ impl Printer {
     /// values in their places: `print("{} of {}", a, len(b))` is
     /// `print("{a} of {len(b)}")`. False when there are none.
     fn filled_in(&mut self, n: &Node, level: usize) -> bool {
+        if let Some(values) = template::spread_out(&n.val, &n.kids) {
+            self.starts(&n.kids[0]);
+            self.arguments(values, level);
+            return true;
+        }
         let found = template::put_values_in(&n.val, &n.kids, |value| {
             let mut p = Printer::new(Mode::Write);
             p.expr(value, 0, 0);

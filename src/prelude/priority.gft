@@ -1,0 +1,78 @@
+// Functions of `heap`. No element is less than the one at half its position, so the first
+// is the least of all.
+fn push<T>(h: &mut heap<T>, x: T) {
+    h.items.push(x);
+    let step = __stride(h.items);
+    let base = __word(h.items) + 8;
+    let mut at = len(h.items) - 1;
+    while at > 0 {
+        let above = (at - 1) / 2;
+        if h.items[at] >= h.items[above] {
+            break;
+        }
+        __swap(base + at * step, base + above * step, step);
+        at = above;
+    }
+}
+
+// Takes out the least element.
+fn pop<T>(h: &mut heap<T>) -> option<T> {
+    let last = len(h.items) - 1;
+    if last < 0 {
+        return none;
+    }
+    let step = __stride(h.items);
+    let base = __word(h.items) + 8;
+    __swap(base, base + last * step, step);
+    let least = h.items.pop();
+    let mut at = 0;
+    loop {
+        let mut below = 2 * at + 1;
+        if below >= last {
+            break;
+        }
+        if below + 1 < last && h.items[below + 1] < h.items[below] {
+            below += 1;
+        }
+        if h.items[at] <= h.items[below] {
+            break;
+        }
+        __swap(base + at * step, base + below * step, step);
+        at = below;
+    }
+    least
+}
+
+// A copy of the least element.
+fn peek<T>(h: &heap<T>) -> option<T> {
+    h.items.first()
+}
+
+fn is_empty<T>(h: &heap<T>) -> bool {
+    len(h.items) == 0
+}
+
+fn clear<T>(h: &mut heap<T>) {
+    h.items.clear();
+}
+
+// The elements from the least to the greatest.
+fn to_vec<T>(h: &heap<T>) -> vec<T> {
+    h.items.sorted()
+}
+
+fn __same_heap<T>(a: &heap<T>, b: &heap<T>) -> bool {
+    len(a) == len(b) && a.to_vec() == b.to_vec()
+}
+
+fn __order_heap<T>(a: &heap<T>, b: &heap<T>) -> i64 {
+    __order_lists(a.to_vec(), b.to_vec())
+}
+
+fn __hash_heap<T>(h: &heap<T>) -> i64 {
+    __hash(h.to_vec())
+}
+
+fn __show_heap<T>(out: i64, h: &heap<T>) -> i64 {
+    __show(out, h.to_vec())
+}

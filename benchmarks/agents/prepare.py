@@ -43,8 +43,12 @@ When you are finished, answer with one line for each problem (done or not, and w
 it), and then with at most five lines on what in the language or in the messages of the compiler held
 you up or helped you."""
 NEW = """
-Graft is a new language that you do not know. `language.md` in your folder describes all of it: read it
-first. Its errors are JSON; where one has a `fix`, that is the change the compiler suggests.
+Graft is a new language that you do not know. This is what there is to know about it. The errors of
+its compiler are JSON; where one has a `fix`, that is the change it suggests.
+
+<guide>
+{guide}
+</guide>
 """
 
 
@@ -58,12 +62,12 @@ def main() -> None:
             (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
             for file in ("tool.py", "problems.txt"):
                 shutil.copy(HERE / file, folder)
-            if language == "graft":
-                shutil.copy(ROOT / "docs" / "language.md", folder)
             for program, (text, answer) in EXAMPLES.items():
                 (folder / "samples" / f"{program}-1.in").write_text(text + "\n", encoding="utf-8", newline="\n")
                 (folder / "samples" / f"{program}-1.out").write_text(answer + "\n", encoding="utf-8", newline="\n")
-            task = TASK.format(name=name, suffix=suffix, folder=folder, introduction=NEW if language == "graft" else "")
+            guide = (ROOT / "docs" / "guide.md").read_text(encoding="utf-8").strip()
+            introduction = NEW.replace("{guide}", guide) if language == "graft" else ""
+            task = TASK.format(name=name, suffix=suffix, folder=folder, introduction=introduction)
             (base / f"{language}-{i}.txt").write_text(task, encoding="utf-8", newline="\n")
             print(folder)
 
