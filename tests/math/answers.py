@@ -3,6 +3,9 @@
 Every line is `name x y answer`, the numbers as the 64 bits they are stored as. The
 answers are worked out with 60 digits and more and then rounded once, so they are the
 closest numbers there are.
+
+`python answers.py 300 1 closest` writes `closest.txt`: more cases for the powers and
+logarithms, which give the closest number in all of them.
 """
 
 import random
@@ -124,6 +127,44 @@ def main():
     def pick(*ways):
         return rng.choice(ways)()
 
+    def power():
+        x = pick(
+            lambda: abs(any_size(-300, 300)),
+            lambda: rng.uniform(0.1, 10),
+            lambda: near_one(45),
+            lambda: float(rng.randint(2, 50)),
+        )
+        most = 709 / abs(float(D(x).ln()))
+        y = pick(
+            lambda: rng.uniform(-most, most),
+            lambda: float(rng.randint(-20, 20)),
+            lambda: rng.choice([0.5, 1 / 3, -0.5]),
+        )
+        if abs(y) <= most:
+            add("pow", x, y, (D(y) * D(x).ln()).exp())
+
+    if sys.argv[3:] == ["closest"]:
+        for _ in range(count):
+            x = pick(lambda: rng.uniform(-745, 709), lambda: rng.uniform(-2, 2), lambda: any_size(-20, 0))
+            add("exp", x, 0.0, D(x).exp())
+            x = pick(lambda: rng.uniform(-1074, 1023), lambda: rng.uniform(-2, 2), lambda: any_size(-20, 0))
+            add("exp2", x, 0.0, (D(x) * D(2).ln()).exp())
+            x = pick(
+                lambda: abs(any_size(-307, 307)),
+                lambda: near_one(50),
+                lambda: rng.uniform(0.5, 3),
+                lambda: 5e-324 * rng.randint(1, 2**50),
+            )
+            add("ln", x, 0.0, D(x).ln())
+            add("log2", x, 0.0, D(x).ln() / D(2).ln())
+            add("log10", x, 0.0, D(x).log10())
+            x = pick(lambda: any_size(-307, 307), lambda: rng.uniform(-30, 30), lambda: 5e-324 * rng.randint(1, 2**50))
+            root = abs(D(x)) ** (D(1) / 3)
+            add("cbrt", x, 0.0, root if x > 0 else -root)
+            power()
+        sys.stdout.write("\n".join(lines) + "\n")
+        return
+
     for _ in range(count):
         x = pick(lambda: rng.uniform(-745, 709), lambda: rng.uniform(-2, 2), lambda: any_size(-20, 0))
         add("exp", x, 0.0, D(x).exp())
@@ -160,20 +201,7 @@ def main():
             add("asin", x, 0.0, asin(D(x)))
             add("acos", x, 0.0, acos(D(x)))
 
-        x = pick(
-            lambda: abs(any_size(-300, 300)),
-            lambda: rng.uniform(0.1, 10),
-            lambda: near_one(45),
-            lambda: float(rng.randint(2, 50)),
-        )
-        most = 709 / abs(float(D(x).ln()))
-        y = pick(
-            lambda: rng.uniform(-most, most),
-            lambda: float(rng.randint(-20, 20)),
-            lambda: rng.choice([0.5, 1 / 3, -0.5]),
-        )
-        if abs(y) <= most:
-            add("pow", x, y, (D(y) * D(x).ln()).exp())
+        power()
     sys.stdout.write("\n".join(lines) + "\n")
 
 
