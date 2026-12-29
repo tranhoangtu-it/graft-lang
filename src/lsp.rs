@@ -247,7 +247,7 @@ impl Server {
 }
 
 /// The requests about one file.
-const METHODS: [&str; 12] = [
+const METHODS: [&str; 11] = [
     "textDocument/hover",
     "textDocument/definition",
     "textDocument/references",
@@ -259,7 +259,6 @@ const METHODS: [&str; 12] = [
     "textDocument/codeAction",
     "textDocument/prepareRename",
     "textDocument/rename",
-    "textDocument/diagnostic",
 ];
 
 fn offset(proj: &Proj, file: usize, position: Option<&Json>) -> Option<usize> {
@@ -300,14 +299,10 @@ fn answer(proj: &Proj, file: usize, method: &str, params: &Json) -> Result<Strin
             edit::code_actions(proj, file, from, to.unwrap_or(from), &only)
         }
         "textDocument/prepareRename" => edit::prepare_rename(proj, file, at()?)?,
-        "textDocument/rename" => {
+        _ => {
             let new = params.get("newName").and_then(Json::as_str);
             edit::rename(proj, file, at()?, new.ok_or("there is no new name")?)?
         }
-        _ => format!(
-            "{{\"kind\":\"full\",\"items\":{}}}",
-            diagnostics(proj, file)
-        ),
     })
 }
 
