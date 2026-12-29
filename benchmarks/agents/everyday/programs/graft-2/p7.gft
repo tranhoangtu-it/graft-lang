@@ -1,0 +1,255 @@
+// kind: 0 split, 1 character, 2 start of line, 3 end of line, 4 match
+struct Node { kind: i64, a: i64, b: i64, set: Vec<bool> }
+
+struct Re { p: Vec<char>, at: usize, bad: bool, nodes: Vec<Node> }
+
+fn add(re: &mut Re, kind: i64, a: i64, b: i64) -> i64 {
+    re.nodes.push(Node { kind, a, b, set: Vec::new() });
+    re.nodes.len() as i64 - 1
+}
+
+fn peek(re: &Re) -> char {
+    if re.at < re.p.len() { re.p[re.at] } else { '\n' }
+}
+
+fn class_char(re: &mut Re) -> i64 {
+    if re.at >= re.p.len() {
+        re.bad = true;
+        return 0;
+    }
+    let c = re.p[re.at];
+    re.at += 1;
+    if c == ']' || c == '-' {
+        re.bad = true;
+        return 0;
+    }
+    if c == '\\' {
+        let d = peek(re);
+        if d == '\\' || d == ']' || d == '-' || d == '^' {
+            re.at += 1;
+            return d as i64;
+        }
+        re.bad = true;
+        return 0;
+    }
+    c as i64
+}
+
+fn char_node(re: &mut Re, set: Vec<bool>) -> (i64, i64) {
+    let e = add(re, 0, -1, -1);
+    let s = add(re, 1, e, -1);
+    re.nodes[s as usize].set = set;
+    (s, e)
+}
+
+fn single(c: char) -> Vec<bool> {
+    let mut set = vec![false; 128];
+    set[c as usize] = true;
+    set
+}
+
+fn atom(re: &mut Re) -> (i64, i64, bool) {
+    let c = re.p[re.at];
+    re.at += 1;
+    if c == '^' || c == '$' {
+        let e = add(re, 0, -1, -1);
+        let s = add(re, if c == '^' { 2 } else { 3 }, e, -1);
+        return (s, e, false);
+    }
+    if c == '(' {
+        let (s, e) = alt(re);
+        if peek(re) != ')' { re.bad = true; }
+        re.at += 1;
+        return (s, e, true);
+    }
+    let mut set = vec![false; 128];
+    if c == '.' {
+        set = vec![true; 128];
+    } else if c == '\\' {
+        let d = peek(re);
+        if "\\.[]()|*+?^$".contains(d) {
+            re.at += 1;
+            set = single(d);
+        } else {
+            re.bad = true;
+        }
+    } else if c == '[' {
+        let neg = peek(re) == '^';
+        if neg { re.at += 1; }
+        let mut count = 0;
+        while !re.bad && (count == 0 || peek(re) != ']') {
+            let lo = class_char(re);
+            let mut hi = lo;
+            if !re.bad && peek(re) == '-' {
+                re.at += 1;
+                hi = class_char(re);
+            }
+            if re.bad { break; }
+            if lo > hi { re.bad = true; }
+            for x in lo..=hi { set[x as usize] = true; }
+            count += 1;
+        }
+        re.at += 1;
+        if neg {
+            for x in 0..128 { set[x] = !set[x]; }
+        }
+    } else if "]*+?".contains(c) {
+        re.bad = true;
+    } else {
+        set = single(c);
+    }
+    let (s, e) = char_node(re, set);
+    (s, e, true)
+}
+
+fn part(re: &mut Re) -> (i64, i64) {
+    let start = add(re, 0, -1, -1);
+    let mut end = start;
+    while !re.bad && re.at < re.p.len() && peek(re) != '|' && peek(re) != ')' {
+        let (mut s, mut e, can) = atom(re);
+        let q = peek(re);
+        if can && (q == '*' || q == '+' || q == '?') {
+            re.at += 1;
+            let out = add(re, 0, -1, -1);
+            if q == '?' {
+                re.nodes[e as usize].a = out;
+                s = add(re, 0, s, out);
+            } else {
+                re.nodes[e as usize].a = s;
+                re.nodes[e as usize].b = out;
+                if q == '*' { s = add(re, 0, s, out); }
+            }
+            e = out;
+        }
+        re.nodes[end as usize].a = s;
+        end = e;
+    }
+    (start, end)
+}
+
+fn alt(re: &mut Re) -> (i64, i64) {
+    let out = add(re, 0, -1, -1);
+    let (mut s, e) = part(re);
+    re.nodes[e as usize].a = out;
+    while !re.bad && peek(re) == '|' {
+        re.at += 1;
+        let (s2, e2) = part(re);
+        re.nodes[e2 as usize].a = out;
+        s = add(re, 0, s, s2);
+    }
+    (s, out)
+}
+
+// Adds the closure of node x at position i; returns true if the match node is reached.
+fn follow(nodes: &Vec<Node>, x: i64, i: usize, n: usize, from: usize, stamp: usize, seen: &mut Vec<usize>, list: &mut Vec<(i64, usize)>, stack: &mut Vec<i64>) -> bool {
+    let mut hit = false;
+    stack.push(x);
+    while let Some(y) = stack.pop() {
+        if y < 0 { continue; }
+        let u = y as usize;
+        if seen[u] == stamp { continue; }
+        seen[u] = stamp;
+        let kind = nodes[u].kind;
+        if kind == 0 {
+            stack.push(nodes[u].a);
+            stack.push(nodes[u].b);
+        } else if kind == 1 {
+            list.push((y, from));
+        } else if kind == 2 {
+            if i == 0 { stack.push(nodes[u].a); }
+        } else if kind == 3 {
+            if i == n { stack.push(nodes[u].a); }
+        } else {
+            hit = true;
+        }
+    }
+    hit
+}
+
+fn main() {
+    let input = read_input();
+    let all: Vec<&str> = input.split("\n").collect();
+    let head = ints(all[0]);
+    let np = head[0] as usize;
+    let nt = head[1] as usize;
+    let mut texts: Vec<Vec<usize>> = Vec::new();
+    for i in 0..nt {
+        texts.push(all[1 + np + i].chars().map(|c| c as usize).collect());
+    }
+    for pi in 0..np {
+        let mut re = Re { p: all[1 + pi].chars().collect(), at: 0, bad: false, nodes: Vec::new() };
+        let (start, end) = alt(&mut re);
+        if re.bad || re.at < re.p.len() {
+            print("bad");
+            continue;
+        }
+        let m = add(&mut re, 4, -1, -1);
+        re.nodes[end as usize].a = m;
+        let mut seen = vec![0; re.nodes.len()];
+        let mut stamp = 0;
+        let mut list: Vec<(i64, usize)> = Vec::new();
+        let mut next: Vec<(i64, usize)> = Vec::new();
+        let mut stack: Vec<i64> = Vec::new();
+        let mut count = 0;
+        let mut first = 0;
+        let mut col = 0;
+        let mut len = 0;
+        for li in 0..nt {
+            let n = texts[li].len();
+            let need_start = count == 0;
+            let mut found = false;
+            let mut best = 0;
+            list.clear();
+            stamp += 1;
+            let mut i = 0;
+            loop {
+                // threads already in the list are ordered by their starts, so earlier ones win
+                if !found && follow(&re.nodes, start, i, n, i, stamp, &mut seen, &mut list, &mut stack) {
+                    found = true;
+                    best = i;
+                }
+                if i == n || (found && (!need_start || list.is_empty())) { break; }
+                let c = texts[li][i];
+                next.clear();
+                stamp += 1;
+                for k in 0..list.len() {
+                    let (x, from) = list[k];
+                    if found && from >= best { break; }
+                    let u = x as usize;
+                    if re.nodes[u].set[c] && follow(&re.nodes, re.nodes[u].a, i + 1, n, from, stamp, &mut seen, &mut next, &mut stack) {
+                        if !found || from < best { best = from; }
+                        found = true;
+                    }
+                }
+                list.clear();
+                for k in 0..next.len() { list.push(next[k]); }
+                i += 1;
+            }
+            if !found { continue; }
+            count += 1;
+            if count > 1 { continue; }
+            first = li + 1;
+            col = best + 1;
+            list.clear();
+            stamp += 1;
+            if follow(&re.nodes, start, best, n, best, stamp, &mut seen, &mut list, &mut stack) { len = 0; }
+            let mut j = best;
+            while j < n && !list.is_empty() {
+                let c = texts[li][j];
+                next.clear();
+                stamp += 1;
+                for k in 0..list.len() {
+                    let (x, from) = list[k];
+                    let u = x as usize;
+                    if re.nodes[u].set[c] && follow(&re.nodes, re.nodes[u].a, j + 1, n, from, stamp, &mut seen, &mut next, &mut stack) {
+                        len = j + 1 - best;
+                    }
+                }
+                list.clear();
+                for k in 0..next.len() { list.push(next[k]); }
+                j += 1;
+            }
+        }
+        if count == 0 { print("0"); } else { print(count, first, col, len); }
+    }
+}

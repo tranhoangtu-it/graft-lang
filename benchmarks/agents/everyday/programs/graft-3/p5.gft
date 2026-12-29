@@ -1,0 +1,104 @@
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let [n, q] = ints(lines[0]);
+    let people = (0..n).map(|i| lines[i + 1].split(" ").map(|w| w.to_string()));
+    let mut id = HashMap::new();
+    for i in 0..n { id.insert(people[i][0].clone(), i); }
+    let mut up = vec![vec![0; n]; 17];
+    let mut children: Vec<Vec<i64>> = vec![Vec::new(); n];
+    let mut depth = vec![0; n];
+    let mut root = vec![0; n];
+    let mut todo = Vec::new();
+    for i in 0..n {
+        if people[i][2] == "-" {
+            up[0][i] = i;
+            root[i] = i;
+            todo.push(i);
+        } else {
+            let p = id[people[i][2]];
+            up[0][i] = p;
+            children[p].push(i);
+        }
+    }
+    while let Some(v) = todo.pop() {
+        for c in children[v].clone() {
+            depth[c] = depth[v] + 1;
+            root[c] = root[v];
+            todo.push(c);
+        }
+    }
+    for j in 1..17 {
+        for i in 0..n { up[j][i] = up[j - 1][up[j - 1][i]]; }
+    }
+    for k in 0..q {
+        let w = lines[n + 1 + k].split(" ");
+        let x = id[w[0].to_string()];
+        let y = id[w[1].to_string()];
+        if root[x] != root[y] {
+            print("unrelated");
+            continue;
+        }
+        let mut u = x;
+        let mut v = y;
+        if depth[u] < depth[v] {
+            let t = u;
+            u = v;
+            v = t;
+        }
+        let diff = depth[u] - depth[v];
+        for j in 0..17 {
+            if (diff >> j) & 1 == 1 { u = up[j][u]; }
+        }
+        if u != v {
+            for j in (0..17).rev() {
+                if up[j][u] != up[j][v] {
+                    u = up[j][u];
+                    v = up[j][v];
+                }
+            }
+            u = up[0][u];
+        }
+        let a = depth[x] - depth[u];
+        let b = depth[y] - depth[u];
+        let m = people[x][1] == "m";
+        let pick = |s: &str, t: &str| if m { s.to_string() } else { t.to_string() };
+        if a == 0 && b == 0 {
+            print("self");
+        } else if a == 0 {
+            if b == 1 {
+                print(pick("father", "mother"));
+            } else if b == 2 {
+                print(pick("grandfather", "grandmother"));
+            } else {
+                print("{b - 2}x " + pick("great-grandfather", "great-grandmother"));
+            }
+        } else if b == 0 {
+            if a == 1 {
+                print(pick("son", "daughter"));
+            } else if a == 2 {
+                print(pick("grandson", "granddaughter"));
+            } else {
+                print("{a - 2}x " + pick("great-grandson", "great-granddaughter"));
+            }
+        } else if a == 1 && b == 1 {
+            print(pick("brother", "sister"));
+        } else if a == 1 {
+            if b == 2 {
+                print(pick("uncle", "aunt"));
+            } else {
+                print("{b - 2}x " + pick("great-uncle", "great-aunt"));
+            }
+        } else if b == 1 {
+            if a == 2 {
+                print(pick("nephew", "niece"));
+            } else {
+                print("{a - 2}x " + pick("great-nephew", "great-niece"));
+            }
+        } else {
+            let d = a.min(b) - 1;
+            let e = (a - b).abs();
+            if e == 0 { print("cousin {d}"); } else { print("cousin {d} removed {e}"); }
+        }
+    }
+}

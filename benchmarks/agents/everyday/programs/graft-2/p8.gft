@@ -1,0 +1,120 @@
+struct Win { id: String, x: i64, y: i64, w: i64, h: i64 }
+
+fn find(next: &mut Vec<usize>, mut j: usize) -> usize {
+    while next[j] != j {
+        next[j] = next[next[j]];
+        j = next[j];
+    }
+    j
+}
+
+fn main() {
+    let input = read_input();
+    let mut lines = input.lines();
+    let head = ints(lines.next().unwrap());
+    let sw = head[0];
+    let sh = head[1];
+    let mut stack: Vec<Win> = Vec::new();
+    for k in 1..=head[2] {
+        let v: Vec<&str> = lines.next().unwrap().split(" ").collect();
+        let cmd = v[0];
+        if cmd == "click" {
+            let x: i64 = v[1].parse();
+            let y: i64 = v[2].parse();
+            let mut found = stack.len();
+            if x >= 0 && x < sw && y >= 0 && y < sh {
+                for j in 0..stack.len() {
+                    let i = stack.len() - 1 - j;
+                    let a = &stack[i];
+                    if x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h {
+                        found = i;
+                        break;
+                    }
+                }
+            }
+            if found < stack.len() {
+                let a = stack.remove(found);
+                print("hit", a.id);
+                stack.push(a);
+            } else {
+                print("miss");
+            }
+            continue;
+        }
+        let id = v[1];
+        let mut at = stack.len();
+        for i in 0..stack.len() {
+            if stack[i].id == id {
+                at = i;
+                break;
+            }
+        }
+        let open = at < stack.len();
+        if (cmd == "open") == open {
+            print("error {k}");
+            continue;
+        }
+        if cmd == "open" {
+            stack.push(Win { id: id.to_string(), x: v[2].parse().unwrap(), y: v[3].parse().unwrap(), w: v[4].parse().unwrap(), h: v[5].parse().unwrap() });
+        } else if cmd == "close" {
+            stack.remove(at);
+        } else if cmd == "raise" {
+            let a = stack.remove(at);
+            stack.push(a);
+        } else if cmd == "lower" {
+            let a = stack.remove(at);
+            stack.insert(0, a);
+        } else {
+            stack[at].x = v[2].parse().unwrap();
+            stack[at].y = v[3].parse().unwrap();
+        }
+    }
+    let n = stack.len();
+    let mut x0 = vec![0; n];
+    let mut x1 = vec![0; n];
+    let mut y0 = vec![0; n];
+    let mut y1 = vec![0; n];
+    let mut xs = vec![0, sw];
+    let mut ys = vec![0, sh];
+    for i in 0..n {
+        let a = &stack[i];
+        x0[i] = a.x.max(0).min(sw);
+        x1[i] = (a.x + a.w).max(0).min(sw);
+        y0[i] = a.y.max(0).min(sh);
+        y1[i] = (a.y + a.h).max(0).min(sh);
+        xs.push(x0[i]);
+        xs.push(x1[i]);
+        ys.push(y0[i]);
+        ys.push(y1[i]);
+    }
+    xs.sort();
+    xs.dedup();
+    ys.sort();
+    ys.dedup();
+    let lo: Vec<usize> = (0..n).map(|i| ys.binary_search(&y0[i]).unwrap()).collect();
+    let hi: Vec<usize> = (0..n).map(|i| ys.binary_search(&y1[i]).unwrap()).collect();
+    let mut area = vec![0; n];
+    let mut covered = 0;
+    let mut next: Vec<usize> = vec![0; ys.len()];
+    for s in 0..xs.len() - 1 {
+        let dx = xs[s + 1] - xs[s];
+        for j in 0..ys.len() { next[j] = j; }
+        for q in 0..n {
+            let i = n - 1 - q;
+            if x0[i] > xs[s] || x1[i] <= xs[s] { continue; }
+            let mut j = find(&mut next, lo[i]);
+            while j < hi[i] {
+                let a = dx * (ys[j + 1] - ys[j]);
+                area[i] += a;
+                covered += a;
+                next[j] = j + 1;
+                j = find(&mut next, j + 1);
+            }
+        }
+    }
+    for q in 0..n {
+        let i = n - 1 - q;
+        print(stack[i].id, area[i]);
+    }
+    print("desktop", sw * sh - covered);
+}

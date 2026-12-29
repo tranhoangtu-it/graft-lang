@@ -1,0 +1,118 @@
+fn main() {
+    let input = read_input();
+    let mut it = input.split_whitespace();
+    let h: i64 = it.next().unwrap().parse();
+    let w: i64 = it.next().unwrap().parse();
+    let k: usize = it.next().unwrap().parse();
+    let mut free: Vec<bool> = Vec::new();
+    for _ in 0..h {
+        for ch in it.next().unwrap().chars() { free.push(ch == '.'); }
+    }
+    let dr = [-1, 0, 1, 0];
+    let dc = [0, 1, 0, -1];
+    let cells = free.len();
+    let mut occ: Vec<i64> = vec![-1; cells];
+    let mut want = vec![0; cells];
+    let mut row: Vec<i64> = Vec::new();
+    let mut col: Vec<i64> = Vec::new();
+    let mut dir: Vec<usize> = Vec::new();
+    let mut prog: Vec<Vec<char>> = Vec::new();
+    let mut longest = 0;
+    for i in 0..k {
+        let r: i64 = it.next().unwrap().parse();
+        let c: i64 = it.next().unwrap().parse();
+        let d = it.next().unwrap();
+        row.push(r - 1);
+        col.push(c - 1);
+        dir.push(if d == "N" { 0 } else if d == "E" { 1 } else if d == "S" { 2 } else { 3 });
+        let p: Vec<char> = it.next().unwrap().chars().collect();
+        longest = longest.max(p.len());
+        prog.push(p);
+        occ[((r - 1) * w + c - 1) as usize] = i as i64;
+    }
+    let mut fails = vec![0; k];
+    let mut total = 0;
+    let mut first = 0;
+    let mut target: Vec<i64> = vec![-1; k];
+    let mut moving = vec![false; k];
+    let mut state = vec![0; k];
+    let mut alive: Vec<usize> = (0..k).collect();
+    for t in 0..longest {
+        let mut next: Vec<usize> = Vec::new();
+        let mut movers: Vec<usize> = Vec::new();
+        for x in 0..alive.len() {
+            let i = alive[x];
+            if t >= prog[i].len() { continue; }
+            next.push(i);
+            let ch = prog[i][t];
+            if ch == 'L' { dir[i] = (dir[i] + 3) % 4; }
+            else if ch == 'R' { dir[i] = (dir[i] + 1) % 4; }
+            else if ch == 'F' {
+                movers.push(i);
+                moving[i] = true;
+                let r = row[i] + dr[dir[i]];
+                let c = col[i] + dc[dir[i]];
+                target[i] = -1;
+                state[i] = 0;
+                if r >= 0 && r < h && c >= 0 && c < w && free[(r * w + c) as usize] {
+                    target[i] = r * w + c;
+                    want[(r * w + c) as usize] += 1;
+                }
+            }
+        }
+        alive = next;
+        for x in 0..movers.len() {
+            let i = movers[x];
+            let g = target[i];
+            if g < 0 || want[g as usize] >= 2 {
+                state[i] = 3;
+                continue;
+            }
+            let j = occ[g as usize];
+            if j >= 0 {
+                let j = j as usize;
+                if !moving[j] || target[j] == row[i] * w + col[i] { state[i] = 3; }
+            }
+        }
+        for x in 0..movers.len() {
+            let mut i = movers[x];
+            let mut chain: Vec<usize> = Vec::new();
+            let mut result = 2;
+            loop {
+                if state[i] == 2 || state[i] == 3 {
+                    result = state[i];
+                    break;
+                }
+                if state[i] == 1 { break; }
+                state[i] = 1;
+                chain.push(i);
+                let j = occ[target[i] as usize];
+                if j < 0 { break; }
+                i = j as usize;
+            }
+            for y in 0..chain.len() { state[chain[y]] = result; }
+        }
+        for x in 0..movers.len() {
+            let i = movers[x];
+            if state[i] == 2 { occ[(row[i] * w + col[i]) as usize] = -1; }
+        }
+        for x in 0..movers.len() {
+            let i = movers[x];
+            if target[i] >= 0 { want[target[i] as usize] = 0; }
+            moving[i] = false;
+            if state[i] == 2 {
+                occ[target[i] as usize] = i as i64;
+                row[i] = target[i] / w;
+                col[i] = target[i] % w;
+            } else {
+                fails[i] += 1;
+                total += 1;
+                if first == 0 { first = t + 1; }
+            }
+        }
+    }
+    let letters = ["N", "E", "S", "W"];
+    for i in 0..k { print(row[i] + 1, col[i] + 1, letters[dir[i]], fails[i]); }
+    print("failed {total}");
+    if first == 0 { print("first none"); } else { print("first {first}"); }
+}

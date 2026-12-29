@@ -1,0 +1,34 @@
+{
+ "p1": [
+  "10 300 100 700\n0 in AB1\n5 in ZZ9\n8 out ZZ9\n8 out ZZ9\n100 out AB1\n200 in AB1\n200 in AB1\n300 in C3\n1841 out AB1",
+  "ZZ9 3 0\nerror 4\nAB1 100 500\nerror 7\nAB1 1641 1400\ntotal 1900\ninside 1\nC3 300"
+ ],
+ "p2": [
+  "4 5\nTO#AT\nOWE#O\n#E##N\nAT#B#",
+  "across\n1 TO\n3 AT\n5 OWE\n6 AT\ndown\n1 TO\n2 OWET\n4 TON\nsingle 1\ntwice AT 2\ntwice TO 2"
+ ],
+ "p3": [
+  "4 4 deny\nallow tcp 10.0.0.0/8 any 80-90\ndeny any 10.1.2.3/16 192.168.0.1/32 any\nallow tcp 10.1.0.0/16 any 85\nallow udp any any 53\ntcp 10.1.9.9 192.168.0.1 85\nudp 10.1.0.1 192.168.0.1 53\nudp 8.8.8.8 1.2.3.4 53\ntcp 11.0.0.1 1.1.1.1 80",
+  "allow 1\ndeny 2\nallow 4\ndeny default\nrule 1 hits 1\nrule 2 hits 1\nrule 3 hits 0 covered 1\nrule 4 hits 1"
+ ],
+ "p4": [
+  "3 3 2\ntable 1 2 4 leg 1 top\nleg 2 1 1 wood\ntop 1 2 3 wood 8 glue\nleg 3\nwood 2\npaint 5\ntable 2\nleg 1",
+  "buy glue 16\nbuy wood 7\nmake leg 3 0\nmake top 2 0\nmake table 2 0\nleft paint 5\ndone"
+ ],
+ "p5": [
+  "8 7\neve f ann\nann f -\nbob m ann\ncal m bob\ndee f cal\nfay f eve\ngus m -\nhal m dee\nann hal\nhal ann\neve dee\ncal fay\nfay dee\neve eve\ngus ann",
+  "2x great-grandmother\n2x great-grandson\n1x great-aunt\ncousin 1\ncousin 1 removed 1\nself\nunrelated"
+ ],
+ "p6": [
+  "3 4 4\n....\n..#.\n....\n1 1 E FFFF\n1 2 E FWF\n3 4 W FRFF\n3 2 E F",
+  "1 3 E 2\n1 4 E 0\n2 4 N 2\n3 2 E 1\nfailed 5\nfirst 1"
+ ],
+ "p7": [
+  "6 4\nab+\n(a|b)*c\no.$\n^[^a-y]*$\nx**\nq\nhello\ncabbbab abc\nzz top\n",
+  "1 2 2 4\n1 2 1 1\n1 3 5 2\n1 4 1 0\nbad\n0"
+ ],
+ "p8": [
+  "10 8 10\nopen a 0 0 6 5\nopen b 4 3 10 10\nopen c -2 -2 4 4\nclick 5 4\nclick 20 4\nopen a 1 1 1 1\nlower b\nclick 5 4\nmove c 8 0\nraise z",
+  "hit b\nmiss\nerror 6\nhit a\nerror 10\na 30\nc 8\nb 24\ndesktop 18"
+ ]
+}

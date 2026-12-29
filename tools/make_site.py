@@ -138,13 +138,22 @@ def placeholders(data: dict) -> dict:
         "Go " + re.search(r"go(\d+\.\d+(\.\d+)?)", versions["go"]).group(1),
     ]
 
-    agents = json.loads(read(ROOT / "benchmarks" / "agents" / "results.json"))
+    agents = json.loads(read(ROOT / "benchmarks" / "agents" / "everyday" / "results.json"))
     agent_rows = []
     for language, label in (("graft", "Graft"), ("rust", "Rust"), ("go", "Go")):
-        programs = [p for a in agents["agents"] if a["language"] == language for p in a["programs"].values()]
+        own = [a for a in agents["agents"] if a["language"] == language]
+        programs = [p for a in own for p in a["programs"].values()]
         right = sum(1 for p in programs if not p["failed"])
+        mean = lambda values: sum(values) / len(own)
         agent_rows.append(
-            [label, f"{right} of {len(programs)}", str(sum(p["calls"] for p in programs)), f"{sum(p['lines'] for p in programs):,}"]
+            [
+                label,
+                f"{right} of {len(programs)}",
+                f"{sum(1 for p in programs if p['first_compiles'])} of {len(programs)}",
+                f"{mean(p['lines'] for p in programs):,.0f}",
+                f"{mean(a['tokens'] for a in own):,.0f}",
+                f"{mean(a['seconds'] for a in own):.0f} s",
+            ]
         )
 
     version = re.search(r'^version = "(.+)"', read(ROOT / "Cargo.toml"), re.M).group(1)
@@ -169,7 +178,9 @@ def placeholders(data: dict) -> dict:
         "rust-programs": str(len(rust)),
         "recipes": str(len(recipe_names())),
         "agents:model": f"`{agents['model']}`",
-        "table:agents": table(["Language", "programs right", "runs of the compiler", "lines written"], agent_rows),
+        "table:agents": table(
+            ["", "programs right", "compiled at the first try", "lines per agent", "tokens per agent", "time per agent"], agent_rows
+        ),
         "table:build": table(
             ["10,000 small functions", "built from nothing", "after one function changed"],
             [

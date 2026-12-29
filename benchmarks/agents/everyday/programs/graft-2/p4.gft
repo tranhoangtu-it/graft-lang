@@ -1,0 +1,103 @@
+fn main() {
+    let input = read_input();
+    let mut it = input.lines();
+    let head = ints(it.next().unwrap());
+    let mut recipes: Vec<Vec<&str>> = Vec::new();
+    let mut stocks: Vec<Vec<&str>> = Vec::new();
+    let mut orders: Vec<Vec<&str>> = Vec::new();
+    for _ in 0..head[0] { recipes.push(it.next().unwrap().split(" ").collect()); }
+    for _ in 0..head[1] { stocks.push(it.next().unwrap().split(" ").collect()); }
+    for _ in 0..head[2] { orders.push(it.next().unwrap().split(" ").collect()); }
+    let mut set = BTreeSet::new();
+    for v in &recipes {
+        set.insert(v[0].to_string());
+        let mut i = 4;
+        while i < v.len() {
+            set.insert(v[i].to_string());
+            i += 2;
+        }
+    }
+    for v in &stocks { set.insert(v[0].to_string()); }
+    for v in &orders { set.insert(v[0].to_string()); }
+    let names: Vec<String> = set.into_iter().collect();
+    let n = names.len();
+    let mut id = HashMap::new();
+    for i in 0..n { id.insert(names[i].clone(), i); }
+    let mut yld = vec![0; n];
+    let mut ing: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
+    let mut users = vec![0; n];
+    for v in &recipes {
+        let a = id[v[0]];
+        yld[a] = v[1].parse().unwrap();
+        let mut i = 3;
+        while i + 1 < v.len() {
+            let q: i64 = v[i].parse();
+            let b = id[v[i + 1]];
+            ing[a].push((b, q));
+            users[b] += 1;
+            i += 2;
+        }
+    }
+    let mut demand = vec![0; n];
+    let mut stock = vec![0; n];
+    let mut has = vec![false; n];
+    for v in &stocks {
+        let a = id[v[0]];
+        stock[a] = v[1].parse().unwrap();
+        has[a] = true;
+    }
+    for v in &orders {
+        let a = id[v[0]];
+        let q: i64 = v[1].parse();
+        demand[a] += q;
+    }
+    let mut runs = vec![0; n];
+    let mut todo: Vec<usize> = Vec::new();
+    for i in 0..n {
+        if users[i] == 0 { todo.push(i); }
+    }
+    let mut head_at = 0;
+    while head_at < todo.len() {
+        let a = todo[head_at];
+        head_at += 1;
+        let need = (demand[a] - stock[a]).max(0);
+        if yld[a] > 0 { runs[a] = (need + yld[a] - 1) / yld[a]; }
+        for k in 0..ing[a].len() {
+            let (b, q) = ing[a][k];
+            demand[b] += runs[a] * q;
+            users[b] -= 1;
+            if users[b] == 0 { todo.push(b); }
+        }
+    }
+    for i in 0..n {
+        if yld[i] == 0 && demand[i] > stock[i] { print("buy", names[i], demand[i] - stock[i]); }
+    }
+    let mut wait = vec![0; n];
+    let mut up: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for a in 0..n {
+        if runs[a] == 0 { continue; }
+        for k in 0..ing[a].len() {
+            let (b, _) = ing[a][k];
+            if runs[b] > 0 {
+                wait[a] += 1;
+                up[b].push(a);
+            }
+        }
+    }
+    let mut heap = BinaryHeap::new();
+    for a in 0..n {
+        if runs[a] > 0 && wait[a] == 0 { heap.push(Reverse(a)); }
+    }
+    while let Some(Reverse(a)) = heap.pop() {
+        print("make", names[a], runs[a], runs[a] * yld[a] - (demand[a] - stock[a]));
+        for k in 0..up[a].len() {
+            let b = up[a][k];
+            wait[b] -= 1;
+            if wait[b] == 0 { heap.push(Reverse(b)); }
+        }
+    }
+    for i in 0..n {
+        if has[i] && stock[i] > demand[i] { print("left", names[i], stock[i] - demand[i]); }
+    }
+    print("done");
+}

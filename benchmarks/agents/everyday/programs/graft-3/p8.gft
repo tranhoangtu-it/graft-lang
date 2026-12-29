@@ -1,0 +1,113 @@
+struct Win { id: String, x: i64, y: i64, w: i64, h: i64 }
+
+fn find(next: &mut Vec<i64>, i: i64) -> i64 {
+    let mut j = i;
+    while next[j] != j {
+        next[j] = next[next[j]];
+        j = next[j];
+    }
+    j
+}
+
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let [width, height, n] = ints(lines[0]);
+    let mut stack: Vec<Win> = Vec::new();
+    for k in 1..=n {
+        let p = lines[k].split(" ");
+        let op = p[0];
+        if op == "click" {
+            let x: i64 = p[1].parse();
+            let y: i64 = p[2].parse();
+            let mut found = -1;
+            if x >= 0 && x < width && y >= 0 && y < height {
+                for i in (0..stack.len()).rev() {
+                    let v = &stack[i];
+                    if x >= v.x && x < v.x + v.w && y >= v.y && y < v.y + v.h {
+                        found = i;
+                        break;
+                    }
+                }
+            }
+            if found < 0 {
+                print("miss");
+            } else {
+                let v = stack.remove(found);
+                print("hit", v.id);
+                stack.push(v);
+            }
+            continue;
+        }
+        let name = p[1].to_string();
+        let mut at = -1;
+        for i in 0..stack.len() {
+            if stack[i].id == name {
+                at = i;
+                break;
+            }
+        }
+        if (op == "open") != (at < 0) {
+            print("error {k}");
+        } else if op == "open" {
+            stack.push(Win { id: name, x: p[2].parse(), y: p[3].parse(), w: p[4].parse(), h: p[5].parse() });
+        } else if op == "close" {
+            stack.remove(at);
+        } else if op == "raise" {
+            let v = stack.remove(at);
+            stack.push(v);
+        } else if op == "lower" {
+            let v = stack.remove(at);
+            stack.insert(0, v);
+        } else {
+            stack[at].x = p[2].parse();
+            stack[at].y = p[3].parse();
+        }
+    }
+    let m = stack.len();
+    let mut xs = vec![0, width];
+    let mut ys = vec![0, height];
+    for v in &stack {
+        xs.push(v.x.max(0).min(width));
+        xs.push((v.x + v.w).max(0).min(width));
+        ys.push(v.y.max(0).min(height));
+        ys.push((v.y + v.h).max(0).min(height));
+    }
+    xs.sort();
+    xs.dedup();
+    ys.sort();
+    ys.dedup();
+    let mut yi = HashMap::new();
+    for i in 0..ys.len() { yi.insert(ys[i], i); }
+    let mut spans = Vec::new();
+    for v in &stack {
+        let a = v.x.max(0).min(width);
+        let b = (v.x + v.w).max(0).min(width);
+        let c = yi[v.y.max(0).min(height)];
+        let d = yi[(v.y + v.h).max(0).min(height)];
+        spans.push((a, b, c, d));
+    }
+    let mut area = vec![0; m];
+    let mut next = vec![0; ys.len()];
+    for s in 0..xs.len() - 1 {
+        let left = xs[s];
+        let dx = xs[s + 1] - left;
+        for i in 0..ys.len() { next[i] = i; }
+        for i in (0..m).rev() {
+            let (a, b, c, d) = spans[i];
+            if a > left || b <= left { continue; }
+            let mut j = find(&mut next, c);
+            while j < d {
+                area[i] += dx * (ys[j + 1] - ys[j]);
+                next[j] = j + 1;
+                j = find(&mut next, j + 1);
+            }
+        }
+    }
+    let mut covered = 0;
+    for i in (0..m).rev() {
+        print(stack[i].id, area[i]);
+        covered += area[i];
+    }
+    print("desktop", width * height - covered);
+}

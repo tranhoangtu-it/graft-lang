@@ -1,0 +1,72 @@
+struct Rule { action: String, proto: String, slo: i64, shi: i64, dlo: i64, dhi: i64, plo: i64, phi: i64 }
+
+fn address(s: &str) -> i64 {
+    let mut v = 0;
+    for part in s.split(".") {
+        let x: i64 = part.parse();
+        v = v * 256 + x;
+    }
+    v
+}
+
+fn network(s: &str) -> (i64, i64) {
+    if s == "any" { return (0, 4294967295); }
+    let p = s.split("/");
+    let n: i64 = p[1].parse();
+    let size = 1 << (32 - n);
+    let lo = address(p[0]) / size * size;
+    (lo, lo + size - 1)
+}
+
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let head = lines[0].split(" ");
+    let r: i64 = head[0].parse();
+    let count: i64 = head[1].parse();
+    let default = head[2].to_string();
+    let mut rules: Vec<Rule> = Vec::new();
+    for i in 0..r {
+        let p = lines[i + 1].split(" ");
+        let (slo, shi) = network(p[2]);
+        let (dlo, dhi) = network(p[3]);
+        let mut plo = 0;
+        let mut phi = 65535;
+        if p[4] != "any" {
+            let q = p[4].split("-");
+            plo = q[0].parse();
+            phi = q[q.len() - 1].parse();
+        }
+        rules.push(Rule { action: p[0].to_string(), proto: p[1].to_string(), slo, shi, dlo, dhi, plo, phi });
+    }
+    let mut hits = vec![0; r];
+    for i in 0..count {
+        let p = lines[r + 1 + i].split(" ");
+        let s = address(p[1]);
+        let d = address(p[2]);
+        let port: i64 = p[3].parse();
+        let mut found = false;
+        for j in 0..r {
+            let u = &rules[j];
+            if port >= u.plo && port <= u.phi && s >= u.slo && s <= u.shi && d >= u.dlo && d <= u.dhi && (u.proto == "any" || u.proto == p[0]) {
+                print(u.action, j + 1);
+                hits[j] += 1;
+                found = true;
+                break;
+            }
+        }
+        if !found { print(default, "default"); }
+    }
+    for j in 0..r {
+        let b = &rules[j];
+        let mut line = "rule {j + 1} hits {hits[j]}".to_string();
+        for i in 0..j {
+            let a = &rules[i];
+            if (a.proto == "any" || a.proto == b.proto) && a.slo <= b.slo && a.shi >= b.shi && a.dlo <= b.dlo && a.dhi >= b.dhi && a.plo <= b.plo && a.phi >= b.phi {
+                line = "{line} covered {i + 1}";
+                break;
+            }
+        }
+        print(line);
+    }
+}

@@ -1,0 +1,137 @@
+struct Items {
+    ids: HashMap<String, i64>,
+    names: Vec<String>,
+}
+
+impl Items {
+    fn id(&mut self, name: &str) -> i64 {
+        if let Some(i) = self.ids.get(name) {
+            return i;
+        }
+        let i = self.names.len();
+        self.ids.insert(name, i);
+        self.names.push(name);
+        i
+    }
+}
+
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (r, s, o) = (head[0], head[1], head[2]);
+    let mut items = Items { ids: new_map(), names: Vec::new() };
+    let mut recipes = Vec::new();
+    for i in 1..=r {
+        let w = lines[i].split(" ");
+        let item = items.id(w[0]);
+        let y: i64 = w[1].parse();
+        let k: i64 = w[2].parse();
+        let mut ing = Vec::new();
+        for j in 0..k {
+            let q: i64 = w[3 + 2 * j].parse();
+            ing.push((items.id(w[4 + 2 * j]), q));
+        }
+        recipes.push((item, y, ing));
+    }
+    let mut stocks = Vec::new();
+    for i in r + 1..r + 1 + s {
+        let w = lines[i].split(" ");
+        let q: i64 = w[1].parse();
+        stocks.push((items.id(w[0]), q));
+    }
+    let mut orders = Vec::new();
+    for i in r + s + 1..r + s + 1 + o {
+        let w = lines[i].split(" ");
+        let q: i64 = w[1].parse();
+        orders.push((items.id(w[0]), q));
+    }
+    let n = items.names.len();
+    let mut rec = vec![-1; n];
+    let mut pending = vec![0; n];
+    let mut demand = vec![0; n];
+    let mut stock = vec![0; n];
+    let mut runs = vec![0; n];
+    for k in 0..recipes.len() {
+        rec[recipes[k].0] = k;
+        for (j, _q) in recipes[k].2 {
+            pending[j] += 1;
+        }
+    }
+    for (i, q) in stocks {
+        stock[i] = q;
+    }
+    for (i, q) in orders {
+        demand[i] += q;
+    }
+    let mut queue = Vec::new();
+    for i in 0..n {
+        if pending[i] == 0 {
+            queue.push(i);
+        }
+    }
+    let mut at = 0;
+    while at < queue.len() {
+        let i = queue[at];
+        at += 1;
+        let k = rec[i];
+        if k < 0 {
+            continue;
+        }
+        let y = recipes[k].1;
+        let need = (demand[i] - stock[i]).max(0);
+        runs[i] = (need + y - 1) / y;
+        for (j, q) in recipes[k].2 {
+            demand[j] += runs[i] * q;
+            pending[j] -= 1;
+            if pending[j] == 0 {
+                queue.push(j);
+            }
+        }
+    }
+    let mut buy = Vec::new();
+    for i in 0..n {
+        if rec[i] < 0 && demand[i] > stock[i] {
+            buy.push((items.names[i], demand[i] - stock[i]));
+        }
+    }
+    for (name, q) in buy.sorted() {
+        print("buy", name, q);
+    }
+    let mut wait = vec![0; n];
+    let mut users = vec![Vec::new(); n];
+    let mut heap = new_heap();
+    for i in 0..n {
+        if runs[i] > 0 {
+            for (j, _q) in recipes[rec[i]].2 {
+                if runs[j] > 0 {
+                    wait[i] += 1;
+                    users[j].push(i);
+                }
+            }
+            if wait[i] == 0 {
+                heap.push((items.names[i], i));
+            }
+        }
+    }
+    while let Some((name, i)) = heap.pop() {
+        let y = recipes[rec[i]].1;
+        let need = demand[i] - stock[i];
+        print("make", name, runs[i], runs[i] * y - need);
+        for u in users[i] {
+            wait[u] -= 1;
+            if wait[u] == 0 {
+                heap.push((items.names[u], u));
+            }
+        }
+    }
+    let mut left = Vec::new();
+    for (i, q) in stocks {
+        if q > demand[i] {
+            left.push((items.names[i], q - demand[i]));
+        }
+    }
+    for (name, q) in left.sorted() {
+        print("left", name, q);
+    }
+    print("done");
+}
