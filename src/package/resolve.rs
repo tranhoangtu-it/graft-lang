@@ -47,6 +47,10 @@ fn hash_of(files: &[(PathBuf, String)]) -> Result<String, String> {
     Ok(sha256::hex(&all))
 }
 
+pub(super) fn hash_folder(folder: &Path) -> Result<String, String> {
+    hash_of(&contents(folder)?)
+}
+
 /// Length and time of every file, which change when one is written.
 fn stamp_of(hash: &str, files: &[(PathBuf, String)]) -> String {
     let mut out = format!("{hash}\n");
@@ -266,7 +270,7 @@ impl Resolver {
                     return Err(format!("`{name}` is not locked yet"));
                 }
                 let (commit, folder) = fetch::fetch(&home, &address, want)?;
-                let hash = hash_of(&contents(&folder)?)?;
+                let hash = hash_folder(&folder)?;
                 let locked = Locked {
                     name: name.clone(),
                     source,

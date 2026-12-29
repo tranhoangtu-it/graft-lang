@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use super::manifest::{Want, MANIFEST};
+use super::resolve::hash_folder;
 use super::sha256;
 
 /// Where `graft` keeps what it fetched.
@@ -160,7 +161,15 @@ pub(super) fn fetch(home: &Path, url: &str, want: &Want) -> Result<(String, Path
     let target = checkout_folder(home, url, &commit);
     git(&["-C", &folder, "checkout", "--quiet", "--detach", &commit])
         .map_err(|e| format!("cannot check out `{commit}` of `{url}`: {e}"))?;
-    if !target.join(MANIFEST).is_file() {
+    if target.join(MANIFEST).is_file() {
+        // What was fetched before must not be locked if it has been changed since.
+        if hash_folder(&target)? != hash_folder(&temporary.0)? {
+            return Err(format!(
+                "the content of `{}` is not that of the commit; delete that folder",
+                super::plain(&target)
+            ));
+        }
+    } else {
         let parent = target.parent().unwrap_or(home);
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot make `{}`: {e}", parent.display()))?;

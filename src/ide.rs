@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, escape, Json};
+use crate::package;
 use crate::serve;
 use crate::session::{OpenError, Session};
 
@@ -54,7 +55,9 @@ pub struct Ide {
 
 /// Where `build` puts the program: next to the sources, named like `graft build`.
 fn default_exe(project: &Path) -> PathBuf {
-    if project.is_dir() {
+    if let Some(named) = package::output_of(project) {
+        named.with_extension("exe")
+    } else if project.is_dir() {
         let name = project
             .file_name()
             .and_then(|s| s.to_str())
