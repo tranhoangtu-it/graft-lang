@@ -4,8 +4,9 @@
 //! at memory and a check have to be sure that the loop would have done them: they are taken
 //! out only as long as nothing in the first round could have gone another way before.
 //!
-//! Only what the loop writes and calls itself counts as a change of memory. A loop that waits
-//! for another thread has to call something in every round.
+//! What other threads change is read with `Op::Atomic`, which stays where it is, and nothing
+//! that was read before it counts as known after it. So a loop that only waits reads again in
+//! every round, and whoever saw a flag also sees what was written before the flag.
 
 use super::graph::{Blk, End, Graph, Loop, Op, Target, Val, NONE};
 use super::memory::Writes;
