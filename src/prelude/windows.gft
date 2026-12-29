@@ -579,13 +579,25 @@ fn __ready_thread() {
     let kept = __heap() + 248;
     __poke(kept, 65536);
     __system(23, kept, 0, 0, 0, 0, 0, 0);
+    // What the end of the thread needs is looked up now: then the heap words may belong to
+    // another one already, and only reading what is kept there does no harm.
+    __exit_thread();
+    __wake_one();
+}
+
+fn __exit_thread() -> i64 {
+    __foreign(14, "kernel32.dll", "ExitThread")
+}
+
+fn __wake_one() -> i64 {
+    __foreign(16, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressSingle")
 }
 
 fn __end_thread() {
-    __call(__foreign(14, "kernel32.dll", "ExitThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__exit_thread(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
-// The stack is the system's own, and nothing else is used after the last lock.
+// The stack is the system's own, and see `__ready_thread`.
 fn __until_gone(state: i64) {}
 
 fn __sleep_on(at: i64, value: i64, ms: i64) {
@@ -599,7 +611,7 @@ fn __sleep_on(at: i64, value: i64, ms: i64) {
 
 fn __wake(at: i64, count: i64) {
     let wake = if count == 1 {
-        __foreign(16, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressSingle")
+        __wake_one()
     } else {
         __foreign(17, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressAll")
     };
