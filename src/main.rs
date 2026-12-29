@@ -14,7 +14,9 @@ use graft::parser::ParsedFile;
 use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
-use graft::{ast, bench_gen, build, check, link, optimize, patch, printer, project, serve};
+use graft::{
+    ast, bench_gen, build, check, link, optimize, package, patch, printer, project, serve,
+};
 
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
@@ -40,7 +42,13 @@ usage:
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
+  graft new [--lib] <name>                        a new project; `graft init` in a folder
+  graft add <path|git-url> [--tag t|--rev c|--branch b]
+  graft remove <name> | graft update              the dependencies in graft.toml, locked
+                                                  in graft.lock
   graft --version                                 the version of the compiler
+
+  In a folder with a graft.toml the path can be left out, as in `graft run`.
 
   What is plain, such as a missing `mut` or a value that has to be copied, is read as it is
   meant, with a note. With --fix the fixes the compiler is sure of go into the files first, a
@@ -158,6 +166,12 @@ fn run(args: &[String]) -> i32 {
             Err(code) => code,
         },
         Some("ide") => cmd_ide(&args[1..]),
+        Some(command @ ("new" | "init" | "add" | "remove" | "update")) => {
+            match package::cli::run(command, &args[1..]) {
+                Ok(()) => 0,
+                Err(e) => fail(&e),
+            }
+        }
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
@@ -203,7 +217,9 @@ fn print_diags(diags: &[Diagnostic], as_text: bool) {
 /// The arguments of a command that starts with a file or a folder, and that path.
 fn with_path(args: &[String], usage: &str, most: usize) -> Result<(Args, String), i32> {
     let a = Args::parse(args, usage, most)?;
-    match a.positional.first().cloned() {
+    // Inside of a project the path may be left out.
+    let given = a.positional.first().cloned();
+    match given.or_else(package::find_above) {
         Some(path) => Ok((a, path)),
         None => {
             eprintln!("usage: {usage}");
@@ -339,7 +355,9 @@ fn cmd_check(args: &[String]) -> i32 {
 
 fn default_output(path: &Path, os: link::Os) -> PathBuf {
     let ext = os.exe_extension();
-    if path.is_dir() {
+    if let Some(named) = package::output_of(path) {
+        named.with_extension(ext)
+    } else if path.is_dir() {
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("out");
         path.join(if ext.is_empty() {
             name.to_string()
@@ -376,7 +394,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 1;
     }
     let t_check = t0.elapsed();
-    let sigs = check::signatures(&proj.items);
+    let sigs = check::signatures_of(&proj);
     let optimized;
     let items = if a.has("--release") {
         optimized = optimize::program(&proj.items, MAIN);
@@ -436,8 +454,10 @@ fn cmd_run(args: &[String]) -> i32 {
     let has = |name: &str| flags.iter().any(|f| f == name);
     let known = ["--fix", "--hot", "--json"];
     let is_fine = flags.iter().all(|f| known.contains(&f.as_str()));
+    let here = args.is_empty().then(package::find_above).flatten();
     let path = args
         .split_first()
+        .or(here.as_ref().map(|p| (p, args)))
         .filter(|(p, _)| is_fine && !p.starts_with('-'));
     let Some((path, rest)) = path.filter(|_| has("--hot") || !has("--json")) else {
         eprintln!("usage: graft run [--fix] [--hot [--json]] <file|dir> [args..]");
@@ -467,7 +487,7 @@ fn cmd_run(args: &[String]) -> i32 {
         return 1;
     }
     let os = link::Os::host();
-    let sigs = check::signatures(&proj.items);
+    let sigs = check::signatures_of(&proj);
     let image = build::compile(os, &proj.items, &sigs, MAIN)
         .and_then(|c| c.link(project::file_names(&proj.files)));
     let written = image.and_then(|i| {
@@ -492,10 +512,17 @@ fn cmd_run(args: &[String]) -> i32 {
 
 fn cmd_test(args: &[String]) -> i32 {
     let usage = "graft test <file|dir> [name] [--fix] [--json]";
-    let (a, path) = match with_path(args, usage, 2) {
+    let (mut a, mut path) = match with_path(args, usage, 2) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    // Inside of a project `graft test name` means the tests with that name.
+    if a.positional.len() == 1 && !Path::new(&path).exists() && !path.contains(['/', '\\', '.']) {
+        if let Some(root) = package::find_above() {
+            a.positional.insert(0, root.clone());
+            path = root;
+        }
+    }
     let human = !a.has("--json");
     let (proj, diags) = match load_and_check(&path, a.has("--fix")) {
         Ok(x) => x,
@@ -526,7 +553,7 @@ fn cmd_test(args: &[String]) -> i32 {
 /// Every file of a file or folder with its tree, unless one has a syntax error.
 fn load_trees(path: &str, human: bool) -> Result<Vec<(project::SourceFile, ParsedFile)>, i32> {
     let project::Loaded { files, parsed } =
-        project::read_and_parse(Path::new(path)).map_err(|e| fail(&e))?;
+        project::read_and_parse_own(Path::new(path)).map_err(|e| fail(&e))?;
     let mut trees = Vec::with_capacity(files.len());
     let mut diags = Vec::new();
     for (file, result) in files.into_iter().zip(parsed) {

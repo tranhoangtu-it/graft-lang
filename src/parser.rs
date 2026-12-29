@@ -5,6 +5,7 @@
 mod changes;
 mod exprs;
 mod habits;
+mod imports;
 mod items;
 mod patterns;
 mod settle;
@@ -66,7 +67,10 @@ pub(crate) fn parse_all(
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
-    let toks = lex_all(src, &mut errors);
+    let mut toks = lex_all(src, &mut errors);
+    if errors.is_empty() {
+        errors = imports::bring_in(&mut toks);
+    }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
         return Err(errors);

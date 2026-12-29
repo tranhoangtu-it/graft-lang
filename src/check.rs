@@ -32,7 +32,7 @@ use crate::layout::Layouts;
 use crate::names;
 use crate::patch::PatchOp;
 use crate::printer;
-use crate::project::{Project, SourceFile};
+use crate::project::{packages_of, Project, SourceFile};
 use crate::suggest::closest;
 use crate::types::{Ty, BUILTIN_TYPES, RANGE};
 
@@ -120,7 +120,12 @@ const CHUNK: usize = 256;
 const PARALLEL_MIN: usize = 512;
 
 pub fn check_project(project: &Project) -> Vec<Diagnostic> {
-    check_with(project, &signatures(&project.items))
+    check_with(project, &signatures_of(project))
+}
+
+/// The signature table of a project, which its packages are part of.
+pub fn signatures_of(project: &Project) -> Signatures {
+    defs::signatures_with(&project.items, packages_of(&project.files))
 }
 
 /// Checks the source of the library, which may use what programs cannot.

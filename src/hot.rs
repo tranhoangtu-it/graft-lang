@@ -524,7 +524,7 @@ pub fn run(
         teller.refused(&diags);
         return Ok(1);
     }
-    let sigs = check::signatures(&project.items);
+    let sigs = check::signatures_of(&project);
     let mut running = Running::start(&project, &sigs, args, Stdio::inherit)?;
     drop(project);
     loop {
@@ -556,7 +556,7 @@ pub fn run(
             Err(why) => teller.failed(&why),
             Ok((_, diags)) if !diags.is_empty() => teller.refused(&diags),
             Ok((project, _)) => {
-                let sigs = check::signatures(&project.items);
+                let sigs = check::signatures_of(&project);
                 match running.apply(&project, &sigs) {
                     Ok(applied) => teller.applied(&applied, start.elapsed()),
                     Err(why) => teller.failed(&why),

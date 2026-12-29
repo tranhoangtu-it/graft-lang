@@ -399,7 +399,7 @@ impl Session {
     /// Checks every function again; returns how many were checked.
     fn recheck_all(&mut self) -> usize {
         self.names = Names::build(&self.project.items);
-        self.sigs = check::signatures(&self.project.items);
+        self.sigs = check::signatures_of(&self.project);
         self.bad.clear();
         let work: Vec<usize> = (0..self.project.items.len()).collect();
         self.recheck(&work);
@@ -463,8 +463,19 @@ impl Session {
         dups
     }
 
-    /// Applies all ops or none, then checks again only what they can affect.
+    /// Applies all ops or none, then checks again only what they can affect. The files
+    /// of a package are not those of this project, so nothing changes them.
     pub fn patch(&mut self, ops: &[PatchOp]) -> Result<PatchReport, String> {
+        self.apply(ops, false)
+    }
+
+    /// The same for what is only read as meant: it may be in a package, and is never
+    /// written there.
+    pub(crate) fn patch_in_memory(&mut self, ops: &[PatchOp]) -> Result<PatchReport, String> {
+        self.apply(ops, true)
+    }
+
+    fn apply(&mut self, ops: &[PatchOp], anywhere: bool) -> Result<PatchReport, String> {
         let mut undo = Vec::with_capacity(ops.len());
         let mut touched = Touched::default();
         for (n, op) in ops.iter().enumerate() {
@@ -472,6 +483,15 @@ impl Session {
                 self.rollback(undo);
                 return Err(format!("op {n} ({} at `{}`): {e}", op.op, op.at));
             }
+        }
+        let mut files = touched.files.iter().map(|&k| &self.project.files[k]);
+        if let Some(of) = files.find(|f| !anywhere && f.is_of_package()) {
+            let why = format!(
+                "`{}` is part of a package, which is changed where it is written",
+                of.shown
+            );
+            self.rollback(undo);
+            return Err(why);
         }
         self.edited.extend(&touched.files);
         touched.broad |= self.names_a_type_bears(&touched);
@@ -766,16 +786,26 @@ impl Session {
     pub fn unsaved(&self) -> Vec<(String, String)> {
         let files = self.canonical_files().into_iter().enumerate();
         files
-            .filter(|(k, _)| self.edited.contains(k))
+            .filter(|(k, _)| self.is_to_save(*k))
             .map(|(_, file)| file)
             .collect()
+    }
+
+    fn is_to_save(&self, file: usize) -> bool {
+        self.edited.contains(&file) && !self.project.files[file].is_of_package()
     }
 
     /// Writes the files that were changed, all or none, and returns their paths. What
     /// somebody else wrote meanwhile is not overwritten.
     pub fn save(&mut self) -> Result<Vec<String>, String> {
         let files = self.unsaved();
-        for (&k, (path, text)) in self.edited.iter().zip(&files) {
+        let written: Vec<usize> = self
+            .edited
+            .iter()
+            .copied()
+            .filter(|&k| self.is_to_save(k))
+            .collect();
+        for (&k, (path, text)) in written.iter().zip(&files) {
             let now = project::read_text(Path::new(path))?;
             if now != self.on_disk[k] && now != *text {
                 return Err(format!(
@@ -785,7 +815,8 @@ impl Session {
         }
         project::write_all(&files)?;
         let mut paths = Vec::with_capacity(files.len());
-        for (k, (path, text)) in mem::take(&mut self.edited).into_iter().zip(files) {
+        self.edited.clear();
+        for (k, (path, text)) in written.into_iter().zip(files) {
             self.on_disk[k] = text;
             paths.push(path);
         }
