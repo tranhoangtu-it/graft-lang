@@ -104,6 +104,8 @@ pub(super) enum Op {
     Div {
         remainder: bool,
         signed: bool,
+        /// Neither of the two is negative.
+        is_small: bool,
     },
     /// `if a { b } else { c }`
     Select,
@@ -363,6 +365,11 @@ impl Graph {
             End::Return(v) => v,
             _ => NONE,
         }
+    }
+
+    /// Whether anything leads to the block.
+    pub(super) fn is_reached(&self, b: Blk) -> bool {
+        b == 0 || !self.blocks[b as usize].preds.is_empty()
     }
 
     pub(super) fn successors(&self, b: Blk) -> impl Iterator<Item = Blk> {

@@ -9,10 +9,10 @@
 use super::fold::Simple;
 use super::graph::{Blk, End, Fault, Graph, Loop, Op, QuickMap, Symbol, Target, Val, NONE};
 use super::memory::{self, Memory, Writes};
-use super::units::{is_harmless, parts, Units};
+use super::units::{few_rounds, is_harmless, parts, Units};
 use crate::asm::Rt;
 use crate::codegen::points_into_frame;
-use crate::ir::{Bin, Callee, Expr, Func, Stmt, Un};
+use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt, Un};
 
 pub(super) type Res<X> = Result<X, String>;
 
@@ -480,9 +480,10 @@ impl<'a> Builder<'a> {
         };
         let own = &units.all[unit as usize];
         let is_open = self.bodies.iter().any(|b| b.unit == unit);
-        let knows = words.iter().any(|v| self.code_of(*v).is_some());
         let is_small = self.g.insts.len() < MAX_INSTS;
-        if !is_open && is_small && own.is_worth_it(self.depth, knows) {
+        let is_function = words.iter().map(|v| self.code_of(*v).is_some());
+        let is_constant = |i: usize| self.g.constant(words[i]).is_some();
+        if !is_open && is_small && own.is_worth_it(self.depth, is_function, is_constant) {
             return self.inline(unit, &words, env);
         }
         let target = match own.func.env {
@@ -675,7 +676,46 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    /// A loop of a few rounds as one round after the other.
+    fn rounds(&mut self, count: usize, body: &'a [Stmt], next: &'a [Stmt]) -> Res<()> {
+        let (mark, known) = (self.log.len(), self.known_log.len());
+        let mut over = Vec::new();
+        for _ in 0..count {
+            if !self.alive {
+                break;
+            }
+            self.rounds.push(Round {
+                mark,
+                breaks: Vec::new(),
+                continues: Vec::new(),
+            });
+            let inside = self.known_log.len();
+            self.block(body)?;
+            let own = self.alive.then(|| self.state(mark));
+            let round = self.rounds.pop();
+            let (breaks, continues) =
+                round.map_or_else(Default::default, |r| (r.breaks, r.continues));
+            if !continues.is_empty() || own.is_none() {
+                self.undo(mark);
+                self.forget(inside);
+                self.meet(continues.into_iter().chain(own).collect(), &[]);
+            }
+            self.block(next)?;
+            over.extend(breaks);
+        }
+        if !over.is_empty() {
+            over.extend(self.leave(mark, known));
+            self.meet(over, &[]);
+        }
+        Ok(())
+    }
+
     fn loop_(&mut self, cond: &'a Expr, body: &'a [Stmt], next: &'a [Stmt]) -> Res<()> {
+        let vars = self.body_()?.vars;
+        let start = |l: Local| self.g.constant(self.vars[vars + l]);
+        if let Some(count) = few_rounds(cond, body, next, start) {
+            return self.rounds(count, body, next);
+        }
         let mut locals = Vec::new();
         let mut writes = self.units.writes_of(cond);
         for part in [body, next] {
@@ -922,6 +962,7 @@ impl<'a> Builder<'a> {
                 let op = Op::Div {
                     remainder: *remainder,
                     signed: *signed,
+                    is_small: false,
                 };
                 self.pure(op, [a, b, guard])
             }

@@ -15,9 +15,10 @@ pub(super) const SPOILED: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::R8, Reg::R9, Reg:
 /// Registers a function gives back as it found them.
 pub(super) const KEPT: [Reg; 6] = [Reg::Rbx, Reg::Rbp, Reg::R12, Reg::R13, Reg::R14, Reg::R15];
 const WHOLES: usize = SPOILED.len() + KEPT.len();
-/// `xmm2` to `xmm15`, all of which a call spoils.
+/// `xmm2` to `xmm15`. A call spoils the first of them.
 const FIRST_POINT: Xmm = 2;
 const POINTS: usize = 14;
+const SPOILED_POINTS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Loc {
@@ -34,6 +35,10 @@ pub(super) struct Places {
     pub(super) slots: u32,
     /// The registers to give back.
     pub(super) kept: Vec<Reg>,
+    pub(super) kept_points: Vec<Xmm>,
+    /// What a call saves that the program seldom gets to: such a call spoils nothing, so that
+    /// it costs nothing elsewhere.
+    pub(super) saved: Vec<(Val, Vec<Loc>)>,
 }
 
 fn register(i: usize) -> Loc {
@@ -175,10 +180,14 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     let spoiled: Vec<Span> = lives
         .calls
         .iter()
-        .map(|(at, _)| (at + SPOILS, at + SPOILS + 1))
+        .filter(|(.., is_cold)| !is_cold)
+        .map(|(at, ..)| (at + SPOILS, at + SPOILS + 1))
         .collect();
+    let is_kept = |i: usize| {
+        (SPOILED.len()..WHOLES).contains(&i) || i >= WHOLES + SPOILED_POINTS
+    };
     for (i, spans) in taken.iter_mut().enumerate() {
-        if i < SPOILED.len() || i >= WHOLES {
+        if !is_kept(i) {
             spans.clone_from(&spoiled);
         }
     }
@@ -211,10 +220,7 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
             }
         });
         // One that has to be saved first is only worth it for what is used more than that.
-        let is_new = |i: usize| {
-            let is_kept = (SPOILED.len()..WHOLES).contains(&i);
-            is_kept && taken[i].is_empty()
-        };
+        let is_new = |i: usize| is_kept(i) && taken[i].is_empty();
         let is_worth_it = lives.weight[v as usize] > 2.0;
         let mut candidates = wished.chain(range.clone()).filter(|i| is_free(*i));
         let found = candidates.find(|i| !is_new(*i));
@@ -239,9 +245,30 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     for v in 0..g.insts.len() as Val {
         of[v as usize] = of[groups.find(v) as usize];
     }
-    let kept = (SPOILED.len()..WHOLES).filter(|i| !taken[*i].is_empty());
+    let mut saved = Vec::new();
+    for (at, v, _) in lives.calls.iter().filter(|(.., is_cold)| *is_cold) {
+        let spoiled = (at + SPOILS, at + SPOILS + 1);
+        let own = (0..WHOLES + POINTS)
+            .filter(|i| !is_kept(*i) && overlap(&[spoiled], &taken[*i]))
+            .map(register)
+            .collect::<Vec<Loc>>();
+        if !own.is_empty() {
+            saved.push((*v, own));
+        }
+    }
+    let kept = (0..WHOLES + POINTS).filter(|i| is_kept(*i) && !taken[*i].is_empty());
+    let (mut whole, mut points) = (Vec::new(), Vec::new());
+    for i in kept {
+        match register(i) {
+            Loc::Reg(r) => whole.push(r),
+            Loc::Point(x) => points.push(x),
+            _ => {}
+        }
+    }
     Places {
-        kept: kept.map(|i| KEPT[i - SPOILED.len()]).collect(),
+        kept: whole,
+        kept_points: points,
+        saved,
         of,
         slots: slots.len() as u32,
     }

@@ -82,7 +82,9 @@ pub(super) fn emit(
         }
     });
     let slots = on_stack.max().unwrap_or(0);
-    let mut words = slots + places.slots as usize;
+    let saved = places.saved.iter().map(|(_, all)| all.len()).max();
+    let kept = places.slots as usize + places.kept_points.len();
+    let mut words = slots + kept + saved.unwrap_or(0);
     let mut frames = Vec::with_capacity(g.frames.len());
     for size in &g.frames {
         frames.push(8 * words.min(MAX_FRAME_SLOTS) as i32);
@@ -158,6 +160,9 @@ impl Emit<'_> {
             self.a.push(*r);
         }
         take_stack(&mut self.a, self.frame as usize);
+        for (i, x) in self.places.kept_points.iter().enumerate() {
+            self.a.put_point(self.slot(self.places.slots + i as u32), *x);
+        }
         let in_registers = register_args(self.g.params);
         let mut moves = Vec::new();
         let mut loads = Vec::new();
@@ -188,6 +193,9 @@ impl Emit<'_> {
     }
 
     fn leave(&mut self) {
+        for (i, x) in self.places.kept_points.iter().enumerate() {
+            self.a.get_point(*x, self.slot(self.places.slots + i as u32));
+        }
         if self.frame > 0 {
             self.a.add_rsp(self.frame);
         }
@@ -614,14 +622,29 @@ impl Emit<'_> {
                 self.a.lea_mem(d, Mem { base, index, disp });
                 self.give(v, d);
             }
-            Op::Div { remainder, signed } => self.divide(v, a, b, remainder, signed),
+            Op::Div {
+                remainder,
+                is_small: true,
+                ..
+            } => self.divide_small(v, a, b, remainder),
+            Op::Div {
+                remainder, signed, ..
+            } => self.divide(v, a, b, remainder, signed),
             Op::Select => {
-                self.word_to(SPARE, b);
-                self.word_to(WORK, c);
-                let cond = self.word(a, OTHER);
-                self.a.test(cond, cond);
-                self.a.mov_if(Cc::Ne, WORK, SPARE);
-                self.give(v, WORK);
+                // Moves leave the answer as it is.
+                let Answer::When(cc) = self.answer(a) else {
+                    return Err("internal error: a choice with two conditions".to_string());
+                };
+                let yes = self.word(b, SPARE);
+                let d = self.result(v);
+                if d == yes {
+                    let no = self.word(c, WORK);
+                    self.a.mov_if(cc.negate(), d, no);
+                } else {
+                    self.word_to(d, c);
+                    self.a.mov_if(cc, d, yes);
+                }
+                self.give(v, d);
             }
             Op::Load(_) | Op::Len => {
                 let at = self.folded_place(v);
@@ -1016,6 +1039,13 @@ impl Emit<'_> {
         }
         moves.extend(value.iter().map(|a| (Loc::Reg(Reg::R10), *a)));
         moves.retain(|(_, a)| g.op(*a) != Op::Undef);
+        let places = self.places;
+        let saved = places.saved.iter().find(|(call, _)| *call == v);
+        let saved: &[Loc] = saved.map_or(&[], |(_, all)| all);
+        let first = places.slots + places.kept_points.len() as u32;
+        for (i, from) in saved.iter().enumerate() {
+            self.mov(Loc::Slot(first + i as u32), *from);
+        }
         self.choose(moves);
         match target {
             Target::Unit(unit) | Target::Lambda(unit) => {
@@ -1025,6 +1055,9 @@ impl Emit<'_> {
             Target::Runtime(rt) => self.a.call_rt(*rt),
             Target::System => self.a.call_func(crate::pe::CALL),
             Target::Value => self.a.call_at_r10(),
+        }
+        for (i, to) in saved.iter().enumerate() {
+            self.mov(*to, Loc::Slot(first + i as u32));
         }
         self.give(v, WORK);
         Ok(())

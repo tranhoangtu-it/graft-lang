@@ -3,24 +3,49 @@
 
 use std::collections::HashMap;
 
+use super::fold::whole;
 use super::memory::Writes;
 use crate::asm::Rt;
-use crate::ir::{Callee, Expr, Func, Local, Stmt};
+use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt};
 use crate::par::par_map;
 
 /// The function of the library that ends the process.
 const EXIT: &str = "__exit";
 
+/// Functions of the library for what happens seldom, called by those that are called often. The
+/// code for such a call stands aside, and what is around it does not mind it.
+const SELDOM: [&str; 11] = [
+    "__grow",
+    "__alloc_new",
+    "__alloc_large",
+    "__free_large",
+    "__link",
+    "__unlink",
+    "__new_page",
+    "__map_chunk",
+    "__flush",
+    "__write",
+    "__is_console",
+];
+
 /// A function of at most this size is always put in place of a call.
-const SMALL: usize = 24;
+const SMALL: usize = 30;
 /// The same inside of a loop.
 const SMALL_IN_LOOP: usize = 60;
-/// The same for the only call there is, and for one that hands over a function it calls.
-const SINGLE: usize = 400;
+/// The same for the only call there is, first outside of all loops.
+const SINGLE: usize = 90;
+const SINGLE_IN_LOOP: usize = 300;
+/// The same for one that is handed a function it calls.
+const WITH_FUNCTION: usize = 400;
 /// The same for one that is a value and called where that is known.
 const VALUE: usize = 100;
 /// More words in its part of the frame would make recursion use up the stack.
 const MAX_FRAME: usize = 64;
+
+/// A loop of at most this many rounds, which come to at most this many operations together, is
+/// written out.
+const MAX_ROUNDS: usize = 8;
+const MAX_UNROLLED: usize = 60;
 
 pub(super) struct Unit {
     pub(super) func: Func,
@@ -35,8 +60,12 @@ pub(super) struct Unit {
     called: usize,
     is_value: bool,
     calls_values: bool,
+    /// The parameters that decide which way it goes, by their places in the list.
+    asks: Vec<usize>,
     pub(super) writes: Writes,
     pub(super) never_returns: bool,
+    /// Whether it is called seldom.
+    pub(super) is_seldom: bool,
     /// Whether it returns a call of itself somewhere, which becomes a jump.
     pub(super) calls_itself_last: bool,
 }
@@ -55,6 +84,7 @@ struct Facts {
     calls: Vec<u32>,
     values: Vec<u32>,
     calls_values: bool,
+    asks: Vec<usize>,
     returns: bool,
 }
 
@@ -82,6 +112,86 @@ pub(super) fn is_harmless(e: &Expr) -> bool {
         );
     });
     is_plain && parts(e) <= 2
+}
+
+/// How many operations statements have.
+fn stmts_parts(stmts: &[Stmt]) -> usize {
+    let mut size = 0;
+    each_stmt(stmts, &mut |_| {}, &mut |e| size += 1 + parts(e));
+    size
+}
+
+/// What a comparison is when these variables have these values; None if that is not all it
+/// depends on.
+fn known(e: &Expr, vars: &[(Local, i64)]) -> Option<i64> {
+    Some(match e {
+        Expr::Const(c) => *c,
+        Expr::Get(l) => vars.iter().find(|v| v.0 == *l)?.1,
+        Expr::Bin(op, a, b) => whole(*op, known(a, vars)?, known(b, vars)?)?,
+        _ => return None,
+    })
+}
+
+/// How often a loop runs that ends after a few rounds, if that can be told from how its
+/// variables start and by how much they grow. `start` gives what is known of a variable.
+pub(super) fn few_rounds(
+    cond: &Expr,
+    body: &[Stmt],
+    next: &[Stmt],
+    start: impl Fn(Local) -> Option<i64>,
+) -> Option<usize> {
+    let mut locals = Vec::new();
+    each(cond, &mut |e| {
+        if let Expr::Get(l) = e {
+            locals.push(*l);
+        }
+    });
+    locals.dedup();
+    let mut vars = Vec::new();
+    let mut steps = Vec::new();
+    for l in locals {
+        vars.push((l, start(l)?));
+        // All its new values, and those that come once in every round.
+        let mut sets = 0;
+        let mut can_skip = false;
+        for part in [body, next] {
+            each_stmt(
+                part,
+                &mut |s| {
+                    sets += usize::from(matches!(s, Stmt::Set(to, _) if *to == l));
+                    can_skip |= matches!(s, Stmt::Continue(_));
+                },
+                &mut |_| {},
+            );
+        }
+        let always = body.iter().filter(|_| !can_skip).chain(next);
+        let step = always.clone().find_map(|s| match s {
+            Stmt::Set(to, Expr::Bin(Bin::Add, of, by)) if *to == l && **of == Expr::Get(l) => {
+                match **by {
+                    Expr::Const(c) => Some(c),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+        steps.push(match sets {
+            0 => 0,
+            1 => step?,
+            _ => return None,
+        });
+    }
+    let mut rounds = 0;
+    while known(cond, &vars)? != 0 {
+        rounds += 1;
+        if rounds > MAX_ROUNDS {
+            return None;
+        }
+        for ((_, v), step) in vars.iter_mut().zip(&steps) {
+            *v = v.wrapping_add(*step);
+        }
+    }
+    let size = stmts_parts(body) + stmts_parts(next);
+    (rounds < 2 || size * rounds <= MAX_UNROLLED).then_some(rounds)
 }
 
 /// Calls `f` for the expression and everything in it.
@@ -174,15 +284,22 @@ fn returns_own_call(block: &[Stmt], symbol: &str, arity: usize) -> bool {
 }
 
 impl Unit {
-    /// Whether to put it in place of a call in `loops` loops. `knows` says that it is handed a
-    /// function that is known.
-    pub(super) fn is_worth_it(&self, loops: u32, knows: bool) -> bool {
-        if self.never_returns || self.frame > MAX_FRAME {
+    /// Whether to put it in place of a call in `loops` loops. `is_function` says which of the
+    /// arguments are functions that are known, `is_constant` which are constants.
+    pub(super) fn is_worth_it(
+        &self,
+        loops: u32,
+        mut is_function: impl Iterator<Item = bool>,
+        is_constant: impl Fn(usize) -> bool,
+    ) -> bool {
+        if self.never_returns || self.is_seldom || self.frame > MAX_FRAME {
             return false;
         }
         let limit = match () {
-            () if knows && self.calls_values => SINGLE,
+            () if self.calls_values && is_function.any(|is| is) => WITH_FUNCTION,
+            () if self.asks.iter().any(|i| is_constant(*i)) => WITH_FUNCTION,
             () if self.is_value => VALUE,
+            () if self.called == 1 && loops > 0 => SINGLE_IN_LOOP,
             () if self.called == 1 => SINGLE,
             () if loops > 0 => SMALL_IN_LOOP,
             () => SMALL,
@@ -213,8 +330,10 @@ impl Units {
             called: 0,
             is_value: false,
             calls_values: false,
+            asks: Vec::new(),
             writes: Writes::Nothing,
             never_returns: func.symbol == EXIT,
+            is_seldom: SELDOM.contains(&func.symbol.as_str()),
             calls_itself_last,
             func,
         });
@@ -225,6 +344,7 @@ impl Units {
         let mut facts = Facts::default();
         let mut writes = Writes::Nothing;
         let mut returns = false;
+        let mut asks = Vec::new();
         each_stmt(
             &unit.func.body,
             &mut |s| {
@@ -232,6 +352,9 @@ impl Units {
                     writes = writes.max(writes_of(s));
                 }
                 returns |= matches!(s, Stmt::Return(_));
+                if let Stmt::If(Expr::Get(l), ..) = s {
+                    asks.extend(unit.func.params.iter().position(|p| p == l));
+                }
             },
             &mut |e| {
                 facts.size += 1 + parts(e);
@@ -257,6 +380,7 @@ impl Units {
         );
         facts.writes = facts.writes.max(writes);
         facts.returns = returns;
+        facts.asks = asks;
         facts
     }
 
@@ -278,6 +402,10 @@ impl Units {
             let unit = &mut self.all[i];
             (unit.size, unit.writes) = (f.size, f.writes);
             unit.calls_values = f.calls_values;
+            unit.asks.clone_from(&f.asks);
+        }
+        if std::env::var("GRAFT_SIZES").is_ok() {
+            for u in &self.all { eprintln!("{:5} {:3} {} {} {}", u.size, u.called, u.is_value, u.calls_values, u.func.symbol); }
         }
         let mut pending: Vec<u32> = (0..self.all.len() as u32).collect();
         while let Some(at) = pending.pop() {

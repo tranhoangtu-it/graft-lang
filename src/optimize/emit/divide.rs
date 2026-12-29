@@ -16,22 +16,14 @@ impl Emit<'_> {
             }
             (Some(c), true) if c != i64::MIN && c.unsigned_abs() > 1 => {
                 let n = self.word(a, SPARE);
-                self.divide_by_constant(n, c, remainder)
+                let q = self.divide_by_constant(n, c);
+                if remainder {
+                    return self.rest(v, n, q, c);
+                }
+                q
             }
             (Some(c), false) if c > 0 && c.count_ones() == 1 => {
-                self.word_to(WORK, a);
-                match i32::try_from(c - 1) {
-                    _ if !remainder => {
-                        let by = c.trailing_zeros() as u8;
-                        self.a.shift(Shift::Right, WORK, by);
-                    }
-                    Ok(mask) => self.a.alu(Alu::And, WORK, Source::Imm(mask)),
-                    Err(_) => {
-                        self.a.mov_imm(SPARE, c - 1);
-                        self.a.alu(Alu::And, WORK, Source::Reg(SPARE));
-                    }
-                }
-                WORK
+                return self.cut(v, a, c, remainder);
             }
             (Some(c), false) if c > 1 => {
                 // Below 2^63 both ways are the same, and the signed one needs no division.
@@ -39,18 +31,20 @@ impl Emit<'_> {
                 let n = self.word(a, SPARE);
                 self.a.test(n, n);
                 self.a.jcc(Cc::L, large);
-                let from = self.divide_by_constant(n, c, remainder);
-                self.a.mov_opd(WORK, crate::asm::Opd::Reg(from));
+                let q = self.divide_by_constant(n, c);
+                match remainder {
+                    true => self.rest(v, n, q, c),
+                    false => self.give(v, q),
+                }
                 self.a.jmp(done);
                 self.a.bind(large);
-                self.a.mov_opd(WORK, crate::asm::Opd::Reg(n));
+                // The first way did not touch what is needed here.
+                self.word_to(WORK, a);
                 self.a.mov_imm(SPARE, c);
                 self.a.div_rcx();
-                if remainder {
-                    self.a.mov_rax_rdx();
-                }
+                self.give(v, if remainder { OTHER } else { WORK });
                 self.a.bind(done);
-                WORK
+                return;
             }
             _ => {
                 self.word_to(SPARE, b);
@@ -69,6 +63,75 @@ impl Emit<'_> {
             }
         };
         self.give(v, from);
+    }
+
+    /// The same when neither of the two is negative.
+    pub(super) fn divide_small(&mut self, v: Val, a: Val, b: Val, remainder: bool) {
+        let from = match self.g.constant(b) {
+            Some(c) if c.count_ones() == 1 => return self.cut(v, a, c, remainder),
+            Some(c) => {
+                let n = self.word(a, SPARE);
+                let (m, shift) = magic(c);
+                self.a.mov_imm(WORK, m);
+                self.a.imul_wide(n);
+                if m < 0 {
+                    self.a.alu(Alu::Add, OTHER, Source::Reg(n));
+                }
+                if shift > 0 {
+                    self.a.shift(Shift::RightSigned, OTHER, shift as u8);
+                }
+                match remainder {
+                    true => return self.rest(v, n, OTHER, c),
+                    false => OTHER,
+                }
+            }
+            None => {
+                self.word_to(SPARE, b);
+                self.word_to(WORK, a);
+                self.a.div_rcx();
+                match remainder {
+                    true => OTHER,
+                    false => WORK,
+                }
+            }
+        };
+        self.give(v, from);
+    }
+
+    /// By 2, 4, 8 and so on, for a number without a sign.
+    fn cut(&mut self, v: Val, a: Val, c: i64, remainder: bool) {
+        let d = self.result(v);
+        self.word_to(d, a);
+        match i32::try_from(c - 1) {
+            _ if !remainder => self.a.shift(Shift::Right, d, c.trailing_zeros() as u8),
+            Ok(mask) => self.a.alu(Alu::And, d, Source::Imm(mask)),
+            Err(_) => {
+                self.a.mov_imm(SPARE, c - 1);
+                self.a.alu(Alu::And, d, Source::Reg(SPARE));
+            }
+        }
+        self.give(v, d);
+    }
+
+    /// Leaves `n - q * c` as the value `v`. `q` is `WORK` or `OTHER`.
+    fn rest(&mut self, v: Val, n: Reg, q: Reg, c: i64) {
+        let d = match self.result(v) {
+            WORK => SPARE,
+            d => d,
+        };
+        match i32::try_from(c) {
+            Ok(small) => self.a.mul_by(WORK, q, small),
+            Err(_) => {
+                self.a.mov_rr(WORK, q);
+                self.a.mov_imm(OTHER, c);
+                self.a.mul(WORK, Source::Reg(OTHER));
+            }
+        }
+        if n != d {
+            self.a.mov_rr(d, n);
+        }
+        self.a.alu(Alu::Sub, d, Source::Reg(WORK));
+        self.give(v, d);
     }
 
     /// By 2, 4, 8 and so on. Rounding goes towards zero, so a negative number gets what it
@@ -99,9 +162,9 @@ impl Emit<'_> {
         WORK
     }
 
-    /// `n / c` or `n % c` for a constant of at least 2 or at most -2: a high multiply by
-    /// what comes close to `1 / c`. `n` stays as it is.
-    fn divide_by_constant(&mut self, n: Reg, c: i64, remainder: bool) -> Reg {
+    /// `n / c` for a constant of at least 2 or at most -2: a high multiply by what comes close
+    /// to `1 / c`. `n` stays as it is.
+    fn divide_by_constant(&mut self, n: Reg, c: i64) -> Reg {
         let (m, shift) = magic(c);
         self.a.mov_imm(WORK, m);
         self.a.imul_wide(n);
@@ -117,21 +180,7 @@ impl Emit<'_> {
             self.a.shift(Shift::RightSigned, OTHER, shift as u8);
         }
         self.a.alu(Alu::Add, WORK, Source::Reg(OTHER));
-        if !remainder {
-            return WORK;
-        }
-        match i32::try_from(c) {
-            Ok(small) => self.a.mul_by(WORK, WORK, small),
-            Err(_) => {
-                self.a.mov_imm(OTHER, c);
-                self.a.mul(WORK, Source::Reg(OTHER));
-            }
-        }
-        if n != SPARE {
-            self.a.mov_rr(SPARE, n);
-        }
-        self.a.alu(Alu::Sub, SPARE, Source::Reg(WORK));
-        SPARE
+        WORK
     }
 
     /// `rax` by `rcx`. The smallest number by -1 has no answer for the processor.

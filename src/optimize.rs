@@ -10,13 +10,19 @@
 //! interpreter.
 
 mod build;
+mod choose;
 mod emit;
 mod fold;
 mod graph;
 mod live;
+mod loops;
 mod memory;
+mod promote;
+mod range;
 mod registers;
 mod select;
+mod simplify;
+mod thread;
 mod units;
 
 use std::collections::{HashMap, HashSet};
@@ -113,11 +119,29 @@ pub(crate) fn compile(
     Ok(codes)
 }
 
+/// A block of the frame can hold the address of another one.
+const MAX_PROMOTIONS: usize = 4;
+
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let mut g = build::graph(units, unit)?;
     g.settle();
+    let mut is_new = true;
+    for _ in 0..MAX_PROMOTIONS {
+        if !is_new {
+            break;
+        }
+        is_new = promote::promote(&mut g);
+    }
+    simplify::simplify(&mut g);
+    if thread::thread(&mut g) {
+        simplify::simplify(&mut g);
+    }
+    choose::choose(&mut g);
+    simplify::simplify(&mut g);
+    loops::hoist(&mut g, units);
+    range::narrow(&mut g);
     g.sweep();
-    let shape = select::shape(&mut g);
+    let shape = select::shape(&mut g, units);
     let lives = live::lives(&g, &shape);
     let places = registers::places(&g, &shape, lives);
     let code = emit::emit(&g, &shape, &places, units, unit)?;

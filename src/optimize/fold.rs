@@ -15,7 +15,7 @@ pub(super) enum Simple {
 use Simple::{Become, Is, Keep};
 
 /// `a op b` for whole numbers.
-fn whole(op: Bin, a: i64, b: i64) -> Option<i64> {
+pub(super) fn whole(op: Bin, a: i64, b: i64) -> Option<i64> {
     let (x, y) = (a as u64, b as u64);
     let by = (b & 63) as u32;
     Some(match op {
@@ -161,7 +161,9 @@ impl Graph {
         match op {
             Op::Bin(op) => self.simple_bin(op, args[0], args[1]),
             Op::Un(op) => self.simple_un(op, args[0]),
-            Op::Div { remainder, signed } => {
+            Op::Div {
+                remainder, signed, ..
+            } => {
                 let Some(b) = self.constant(args[1]) else {
                     return Keep;
                 };

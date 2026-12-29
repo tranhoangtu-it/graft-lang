@@ -18,8 +18,8 @@ pub(super) struct Lives {
     pub(super) spans: Vec<Vec<Span>>,
     /// How much it costs when it has no register.
     pub(super) weight: Vec<f32>,
-    /// Where the calls are.
-    pub(super) calls: Vec<(u32, Val)>,
+    /// Where the calls are, and whether that is a place the program seldom gets to.
+    pub(super) calls: Vec<(u32, Val, bool)>,
 }
 
 /// Calls `f` for every value that is read from its own place when `v` is worked out: a part of
@@ -137,7 +137,8 @@ pub(super) fn lives(g: &Graph, shape: &Shape) -> Lives {
                 continue;
             }
             if let Op::Call(_) = g.op(*v) {
-                walk.lives.calls.push((at, *v));
+                let is_cold = shape.is_cold[*b as usize];
+                walk.lives.calls.push((at, *v, is_cold));
             }
             sources(g, shape, *v, &mut |a| {
                 walk.lives.weight[a as usize] += own;

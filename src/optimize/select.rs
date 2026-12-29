@@ -3,7 +3,8 @@
 //! blocks stand.
 
 use super::fold::{is_comparison, swapped};
-use super::graph::{Blk, End, Graph, Op, Val, NONE};
+use super::graph::{Blk, End, Graph, Op, Target, Val, NONE};
+use super::units::Units;
 use crate::ir::{Bin, Un};
 
 /// An address that this many instructions use is worked out by each of them.
@@ -78,6 +79,8 @@ struct Uses {
     count: Vec<u32>,
     /// How many of them only want the address.
     addresses: Vec<u32>,
+    /// How many of them are a `Select` in the same block that asks whether it is true.
+    asked: Vec<u32>,
     /// The last one that was found, or `NONE` for the end of a block.
     user: Vec<Val>,
     as_point: Vec<bool>,
@@ -89,6 +92,7 @@ fn uses(g: &Graph, order: &[Blk]) -> Uses {
     let mut u = Uses {
         count: vec![0; n],
         addresses: vec![0; n],
+        asked: vec![0; n],
         user: vec![NONE; n],
         as_point: vec![false; n],
         as_whole: vec![false; n],
@@ -100,14 +104,14 @@ fn uses(g: &Graph, order: &[Blk]) -> Uses {
                 u.count[a as usize] += 1;
                 u.user[a as usize] = *v;
             });
-            let [a, b, _] = g.args(*v);
+            let [a, second, _] = g.args(*v);
             match op {
                 Op::Bin(op) => {
                     let to = match takes_points(op) {
                         true => &mut u.as_point,
                         false => &mut u.as_whole,
                     };
-                    (to[a as usize], to[b as usize]) = (true, true);
+                    (to[a as usize], to[second as usize]) = (true, true);
                 }
                 Op::Un(op) => match op {
                     Un::FNeg | Un::ToInt | Un::Sqrt => u.as_point[a as usize] = true,
@@ -123,13 +127,17 @@ fn uses(g: &Graph, order: &[Blk]) -> Uses {
                     }
                     u.as_whole[a as usize] = true;
                     if matches!(op, Op::StoreByte(_)) {
-                        u.as_whole[b as usize] = true;
+                        u.as_whole[second as usize] = true;
                     }
                 }
                 Op::Scaled(_) | Op::Div { .. } | Op::InRange(_) => {
-                    (u.as_whole[a as usize], u.as_whole[b as usize]) = (true, true);
+                    (u.as_whole[a as usize], u.as_whole[second as usize]) = (true, true);
                 }
-                Op::NotZero(_) | Op::Select => u.as_whole[a as usize] = true,
+                Op::NotZero(_) => u.as_whole[a as usize] = true,
+                Op::Select => {
+                    u.as_whole[a as usize] = true;
+                    u.asked[a as usize] += u32::from(g.insts[a as usize].block == *b);
+                }
                 _ => {}
             }
         }
@@ -207,18 +215,38 @@ fn reads_memory(g: &Graph, by: Val, v: Val, folded: &[bool]) -> bool {
     }
 }
 
-pub(super) fn shape(g: &mut Graph) -> Shape {
-    split_ways(g);
-    let mut order = g.order();
+/// Which blocks the program seldom gets to: those on the way to an error, and those where
+/// something has to be done that is not usual.
+fn cold(g: &Graph, units: &Units, order: &[Blk]) -> Vec<bool> {
+    let is_seldom = |v: &Val| match g.op(*v) {
+        Op::Call(i) => match g.calls[i as usize].0 {
+            Target::Unit(unit) => units.all[unit as usize].is_seldom,
+            _ => false,
+        },
+        _ => false,
+    };
     let mut is_cold = vec![false; g.blocks.len()];
     for b in order.iter().rev() {
         let block = &g.blocks[*b as usize];
-        is_cold[*b as usize] = match block.end {
-            End::Never => true,
-            End::Return(_) => false,
-            _ => g.successors(*b).all(|to| is_cold[to as usize]),
-        };
+        is_cold[*b as usize] = block.insts.iter().any(is_seldom)
+            || match block.end {
+                End::Never => true,
+                End::Return(_) => false,
+                _ => g.successors(*b).all(|to| is_cold[to as usize]),
+            };
     }
+    for b in order {
+        let preds = &g.blocks[*b as usize].preds;
+        is_cold[*b as usize] |= !preds.is_empty() && preds.iter().all(|p| is_cold[*p as usize]);
+    }
+    is_cold[0] = false;
+    is_cold
+}
+
+pub(super) fn shape(g: &mut Graph, units: &Units) -> Shape {
+    split_ways(g);
+    let mut order = g.order();
+    let is_cold = cold(g, units, &order);
     order.sort_by_key(|b| is_cold[*b as usize]);
     if order.first() != Some(&0) {
         // The function starts with its first block, wherever that leads.
@@ -236,6 +264,14 @@ pub(super) fn shape(g: &mut Graph) -> Shape {
         for v in &block.insts {
             writes[*v as usize] = count;
             count += u32::from(g.op(*v).writes());
+            let cond = g.args(*v)[0];
+            let is_asked = g.op(*v) == Op::Select && uses.asked[cond as usize] == uses.count[cond as usize];
+            let is_plain = |op: Bin| is_comparison(op) && !matches!(op, Bin::FEq | Bin::FNe);
+            if is_asked && matches!(g.op(cond), Op::Bin(op) if is_plain(op)) {
+                // The last one of those that ask decides from where on memory has to stay as it is.
+                folded[cond as usize] = true;
+                writes[cond as usize] = count;
+            }
         }
         if let End::Branch { cond, .. } = block.end {
             let is_one = matches!(g.op(cond), Op::Bin(op) if is_comparison(op));
