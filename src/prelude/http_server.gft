@@ -1,0 +1,571 @@
+// The HTTP/1.1 server. One connection after the other is served as far as what it has
+// sent goes, so that a slow client holds up nobody. A pool of threads would take over
+// where `__answer_request` calls the handler.
+
+// One connection. `stage` says what comes next: 0 the head of a request, 1 a body of
+// known length, 2 the size of a chunk, 3 its bytes, 4 the line break after it, 5 what
+// follows the last chunk, 6 nothing, the connection is over.
+struct __Client {
+    socket: i64,
+    input: string,
+    scanned: i64,
+    out: string,
+    sent: i64,
+    stage: i64,
+    need: i64,
+    trailers: i64,
+    request: HttpRequest,
+    head: bool,
+    keep: bool,
+    old: bool,
+    ended: bool,
+    shut: bool,
+    since: i64,
+    deadline: i64,
+}
+
+fn __no_request() -> HttpRequest {
+    HttpRequest { method: "", path: "", query: "", headers: [], body: "", peer: "" }
+}
+
+fn __new_client(socket: i64, peer: string, now: i64, limits: &HttpLimits) -> __Client {
+    let mut request = __no_request();
+    request.peer = peer;
+    __Client {
+        socket,
+        input: "",
+        scanned: 0,
+        out: "",
+        sent: 0,
+        stage: 0,
+        need: 0,
+        trailers: 0,
+        request,
+        head: false,
+        keep: false,
+        old: false,
+        ended: false,
+        shut: false,
+        since: now,
+        deadline: now + limits.request_timeout_ms,
+    }
+}
+
+// Removes the first `count` bytes.
+fn __cut_front(text: &mut string, count: i64) {
+    let size = len(text);
+    if count <= 0 {
+        return;
+    }
+    if count >= size {
+        text.clear();
+        return;
+    }
+    let at = __word(text);
+    __copy(at + 8 + count, at + 8, size - count);
+    __poke(at, size - count);
+}
+
+// Reads the head of a request into `c.request`. Gives 0, or the status to refuse it with.
+fn __read_head(c: &mut __Client, head: &string, limits: &HttpLimits) -> i64 {
+    let lines = head.split("\r\n");
+    let first = lines[0].split(" ");
+    if len(first) != 3 || !__is_token(&first[0]) {
+        return 400;
+    }
+    let version = clone(first[2]);
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return if version.starts_with("HTTP/") { 505 } else { 400 };
+    }
+    let mut target = clone(first[1]);
+    if len(target) > 8192 {
+        return 414;
+    }
+    for b in &target {
+        if b <= 32 || b == 127 {
+            return 400;
+        }
+    }
+    // The whole address, as a proxy is asked: its host says nothing here.
+    let lower = target.to_lower();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let from = target.index_of("://").unwrap_or(0) + 3;
+        let rest = target.slice(from, len(target));
+        target = match rest.index_of("/") {
+            some(at) => rest.slice(at, len(rest)),
+            none => "/",
+        };
+    }
+    let mut query: string = "";
+    if let some(at) = target.index_of("?") {
+        query = target.slice(at + 1, len(target));
+        target = target.slice(0, at);
+    }
+    let some(path) = __url_decode(&target, false) else {
+        return 400;
+    };
+    if !path.starts_with("/") && path != "*" || path.contains("\0") {
+        return 400;
+    }
+    // No server should have to think about a path that climbs out of where it is.
+    for part in path.split("/") {
+        for name in part.split("\\") {
+            if name == ".." {
+                return 400;
+            }
+        }
+    }
+    let mut headers: vec<(string, string)> = [];
+    let mut hosts = 0;
+    let mut lengths = 0;
+    let mut length = 0;
+    let mut encodings = 0;
+    let mut chunked = false;
+    let mut keep = version == "HTTP/1.1";
+    let mut expects = false;
+    if len(lines) > 101 {
+        return 431;
+    }
+    for i in 1..len(lines) {
+        let line = clone(lines[i]);
+        let some(colon) = line.index_of(":") else {
+            return 400;
+        };
+        let name = line.slice(0, colon);
+        if !__is_token(&name) {
+            return 400;
+        }
+        let value = line.slice(colon + 1, len(line)).trim();
+        if !__is_value(&value) {
+            return 400;
+        }
+        let key = name.to_lower();
+        if key == "host" {
+            hosts += 1;
+        } else if key == "content-length" {
+            lengths += 1;
+            if len(value) == 0 {
+                return 400;
+            }
+            let mut large = false;
+            for b in &value {
+                if b < '0' || b > '9' {
+                    return 400;
+                }
+                if length <= limits.max_body {
+                    length = length * 10 + b - '0';
+                } else {
+                    large = true;
+                }
+            }
+            if large || length > limits.max_body {
+                length = limits.max_body + 1;
+            }
+        } else if key == "transfer-encoding" {
+            encodings += 1;
+            chunked = value.to_lower() == "chunked";
+        } else if key == "connection" {
+            for word in value.to_lower().split(",") {
+                if word.trim() == "close" {
+                    keep = false;
+                } else if word.trim() == "keep-alive" {
+                    keep = true;
+                }
+            }
+        } else if key == "expect" {
+            expects = value.to_lower() == "100-continue";
+        }
+        headers.push((name, value));
+    }
+    let old = version == "HTTP/1.0";
+    if hosts > 1 || hosts == 0 && !old {
+        return 400;
+    }
+    // Two ways to say where the body ends are how one request is hidden in another.
+    if lengths > 1 || encodings > 0 && (lengths > 0 || old) {
+        return 400;
+    }
+    if encodings > 1 || encodings == 1 && !chunked {
+        return 501;
+    }
+    if length > limits.max_body {
+        return 413;
+    }
+    c.head = first[0] == "HEAD";
+    c.request.method = if c.head { "GET" } else { clone(first[0]) };
+    c.request.path = path;
+    c.request.query = query;
+    c.request.headers = headers;
+    c.keep = keep;
+    c.old = old;
+    c.need = length;
+    c.trailers = 0;
+    c.stage = if chunked { 2 } else { 1 };
+    if expects && !old && (chunked || length > 0) {
+        c.out += "HTTP/1.1 100 Continue\r\n\r\n";
+    }
+    0
+}
+
+// Answers what cannot be taken, and ends the connection.
+fn __refuse(c: &mut __Client, status: i64) uses io {
+    let mut why = __reason(status);
+    why.push('\n');
+    let _ = __write_answer(&mut c.out, respond(status, why), false, false, false);
+    c.stage = 6;
+}
+
+fn __answer_request(c: &mut __Client, handler: fn(HttpRequest) -> HttpResponse, now: i64, limits: &HttpLimits) uses io {
+    let mut request = replace(&mut c.request, __no_request());
+    c.request.peer = clone(request.peer);
+    let answer = handler(request);
+    let stays = __write_answer(&mut c.out, answer, c.head, c.keep, c.old);
+    c.stage = if stays { 0 } else { 6 };
+    c.scanned = 0;
+    c.since = now;
+}
+
+// Where the first line break from `from` on is, or -1.
+fn __line_end(text: &string, from: i64) -> i64 {
+    __find_part(text, "\r\n", from)
+}
+
+// The size at the start of a chunk, or -1. What follows a `;` says nothing here.
+fn __chunk_size(line: &string) -> i64 {
+    let mut size = 0;
+    let mut digits = 0;
+    for b in line {
+        if b == ';' {
+            break;
+        }
+        let some(d) = to_char(b).to_digit(16) else {
+            return -1;
+        };
+        digits += 1;
+        if digits > 12 {
+            return -1;
+        }
+        size = size * 16 + d;
+    }
+    if digits == 0 { -1 } else { size }
+}
+
+// Does all that what has arrived allows.
+fn __serve_input(c: &mut __Client, handler: fn(HttpRequest) -> HttpResponse, now: i64, limits: &HttpLimits) uses io {
+    let mut at = 0;
+    loop {
+        // A client that does not take its answers gets no more of them.
+        if len(c.out) - c.sent > 262144 {
+            break;
+        }
+        if c.stage == 0 {
+            // An empty line before a request says nothing.
+            while at + 1 < len(c.input) && c.input[at] == '\r' && c.input[at + 1] == '\n' {
+                at += 2;
+            }
+            let from = max(at, at + c.scanned - 3);
+            let end = __find_part(&c.input, "\r\n\r\n", from);
+            if end < 0 {
+                let mut bare = false;
+                for i in from..len(c.input) {
+                    if c.input[i] == '\n' && (i == 0 || c.input[i - 1] != '\r') {
+                        bare = true;
+                    }
+                }
+                c.scanned = len(c.input) - at;
+                if bare {
+                    __refuse(c, 400);
+                } else if c.scanned > limits.max_head {
+                    __refuse(c, 431);
+                }
+                break;
+            }
+            if end + 4 - at > limits.max_head {
+                __refuse(c, 431);
+                break;
+            }
+            let head = c.input.slice(at, end);
+            at = end + 4;
+            c.scanned = 0;
+            let status = __read_head(c, &head, limits);
+            if status != 0 {
+                __refuse(c, status);
+                break;
+            }
+        } else if c.stage == 1 || c.stage == 3 {
+            let take = min(len(c.input) - at, c.need);
+            if take > 0 {
+                __add_to(&mut c.request.body, __word(&c.input) + 8 + at, take);
+                at += take;
+                c.need -= take;
+            }
+            if c.need > 0 {
+                break;
+            }
+            if c.stage == 1 {
+                __answer_request(c, handler, now, limits);
+                c.deadline = now + limits.idle_timeout_ms;
+            } else {
+                c.stage = 4;
+            }
+        } else if c.stage == 4 {
+            if len(c.input) - at < 2 {
+                break;
+            }
+            if c.input[at] != '\r' || c.input[at + 1] != '\n' {
+                __refuse(c, 400);
+                break;
+            }
+            at += 2;
+            c.stage = 2;
+        } else if c.stage == 2 || c.stage == 5 {
+            let end = __line_end(&c.input, at);
+            if end < 0 {
+                if len(c.input) - at > 4096 {
+                    __refuse(c, 400);
+                }
+                break;
+            }
+            let line = c.input.slice(at, end);
+            at = end + 2;
+            if c.stage == 5 {
+                c.trailers += len(line) + 2;
+                if len(line) == 0 {
+                    __answer_request(c, handler, now, limits);
+                    c.deadline = now + limits.idle_timeout_ms;
+                } else if c.trailers > limits.max_head {
+                    __refuse(c, 431);
+                    break;
+                }
+                continue;
+            }
+            let size = __chunk_size(&line);
+            if size < 0 {
+                __refuse(c, 400);
+                break;
+            }
+            if size > limits.max_body - len(c.request.body) {
+                __refuse(c, 413);
+                break;
+            }
+            c.need = size;
+            c.stage = if size == 0 { 5 } else { 3 };
+        } else {
+            at = len(c.input);
+            break;
+        }
+    }
+    __cut_front(&mut c.input, at);
+}
+
+// Sends what waits to be sent. False when the connection is gone.
+fn __send_out(c: &mut __Client, now: i64, limits: &HttpLimits) -> bool {
+    while c.sent < len(c.out) {
+        let n = __net_send(c.socket, __word(&c.out) + 8 + c.sent, len(c.out) - c.sent);
+        if n < 0 {
+            return __net_would_block(n);
+        }
+        c.sent += n;
+        if c.stage == 6 || c.stage == 0 {
+            c.deadline = now + limits.write_timeout_ms;
+        }
+    }
+    if c.sent > 0 {
+        c.out.clear();
+        c.sent = 0;
+        // Back to waiting for what the client sends.
+        if c.stage == 0 {
+            c.deadline = now + limits.idle_timeout_ms;
+        }
+    }
+    true
+}
+
+// Takes what has arrived. False when the connection is gone.
+fn __take_input(c: &mut __Client, room: i64, now: i64, limits: &HttpLimits) -> bool {
+    let n = __net_recv(c.socket, room, 65536);
+    if n < 0 {
+        return __net_would_block(n);
+    }
+    if n == 0 {
+        c.ended = true;
+        return true;
+    }
+    if c.stage == 6 {
+        return true;
+    }
+    // The first bytes of a request: from now on it has to arrive in time.
+    if c.stage == 0 && len(c.input) == 0 {
+        c.since = now;
+        c.deadline = now + limits.request_timeout_ms;
+    }
+    __add_to(&mut c.input, room, n);
+    true
+}
+
+// Goes on with a connection that is ready or whose time is over. False when it is to be
+// closed.
+fn __go_on(c: &mut __Client, ready: i64, room: i64, handler: fn(HttpRequest) -> HttpResponse, now: i64, limits: &HttpLimits) -> bool uses io {
+    if ready != 0 && c.sent >= len(c.out) && !c.ended {
+        if !__take_input(c, room, now, limits) {
+            return false;
+        }
+    } else if ready == 3 && c.ended {
+        return false;
+    }
+    loop {
+        __serve_input(c, handler, now, limits);
+        let waiting = len(c.out);
+        if !__send_out(c, now, limits) {
+            return false;
+        }
+        // Requests that were held back while their answers piled up.
+        if waiting <= 262144 || len(c.out) > 0 || len(c.input) == 0 {
+            break;
+        }
+    }
+    if len(c.out) > 0 {
+        return now < c.deadline;
+    }
+    if c.ended {
+        return false;
+    }
+    if c.stage == 6 {
+        // The client may still be sending. Closing at once could lose the answer on
+        // its way, so only this end is closed, and the other one is given a second.
+        if !c.shut {
+            c.shut = true;
+            __net_shutdown(c.socket, 1);
+            c.deadline = now + 1000;
+        }
+        return now < c.deadline;
+    }
+    if now < c.deadline {
+        return true;
+    }
+    if c.stage != 0 || len(c.input) > 0 {
+        __refuse(c, 408);
+        c.deadline = now + 1000;
+        return __send_out(c, now, limits);
+    }
+    false
+}
+
+fn __now() -> i64 uses io {
+    clock_ns() / 1000000
+}
+
+// Makes room for a new connection by closing the one that has waited longest for a
+// request, those first that have sent nothing of it.
+fn __make_room(clients: &mut vec<__Client>) {
+    let mut chosen = -1;
+    let mut best = 0;
+    for i in 0..len(clients) {
+        let c = &clients[i];
+        if len(c.out) == 0 {
+            let started = c.stage != 0 || len(c.input) > 0;
+            let rank = c.since + if started { 1 << 50 } else { 0 };
+            if chosen < 0 || rank < best {
+                chosen = i;
+                best = rank;
+            }
+        }
+    }
+    if chosen < 0 {
+        chosen = 0;
+    }
+    __net_close(clients[chosen].socket);
+    let _ = clients.swap_remove(chosen);
+}
+
+// Takes the connections that wait to be taken.
+fn __take_new(listener: i64, clients: &mut vec<__Client>, limits: &HttpLimits, now: i64) uses io {
+    let room = __alloc(128);
+    for _ in 0..64 {
+        let socket = __net_accept(listener, room);
+        if socket < 0 {
+            // Out of handles, say: not to be asked again at once.
+            if !__net_would_block(socket) {
+                sleep_ms(5);
+            }
+            break;
+        }
+        if len(clients) >= max(limits.max_connections, 1) {
+            __make_room(clients);
+        }
+        __net_nonblocking(socket, true);
+        let peer = __address_in(room);
+        clients.push(__new_client(socket, SocketAddr::to_string(&peer), now, limits));
+    }
+    __free(room);
+}
+
+fn __run_server(listener: i64, limits: HttpLimits, handler: fn(HttpRequest) -> HttpResponse) uses io {
+    __net_nonblocking(listener, true);
+    let mut clients: vec<__Client> = [];
+    let room = __alloc(65536);
+    let mut list = 0;
+    let mut listed = 0;
+    loop {
+        let count = len(clients) + 1;
+        if count > listed {
+            if list != 0 {
+                __free(list);
+            }
+            listed = count * 2;
+            list = __alloc(listed * __POLL_ENTRY);
+        }
+        __poll_set(list, 0, listener, false);
+        let mut wait = -1;
+        let mut now = __now();
+        for i in 0..len(clients) {
+            let writing = clients[i].sent < len(clients[i].out);
+            __poll_set(list, i + 1, clients[i].socket, writing);
+            let left = max(clients[i].deadline - now, 0);
+            if wait < 0 || left < wait {
+                wait = left;
+            }
+        }
+        // What the program has printed should be seen while it waits.
+        __flush(1);
+        let ready = __net_poll(list, count, min(wait, 60000));
+        if ready < 0 {
+            sleep_ms(5);
+            continue;
+        }
+        now = __now();
+        // From the last on, so that taking one out moves none that is still to be seen.
+        let mut i = len(clients) - 1;
+        while i >= 0 {
+            let got = __poll_got(list, i + 1);
+            if got != 0 || now >= clients[i].deadline {
+                if !__go_on(&mut clients[i], got, room, handler, now, &limits) {
+                    __net_close(clients[i].socket);
+                    let _ = clients.swap_remove(i);
+                }
+            }
+            i -= 1;
+        }
+        if __poll_got(list, 0) != 0 {
+            __take_new(listener, &mut clients, &limits, now);
+        }
+    }
+}
+
+// Serves HTTP at `address` until the program is ended. The handler gets every request and
+// gives the answer to it.
+fn serve<A>(address: &A, handler: fn(HttpRequest) -> HttpResponse) uses io {
+    match TcpListener::bind(address) {
+        ok(listener) => serve_on(listener, handler),
+        err(why) => panic("{}", why),
+    }
+}
+
+// The same with a socket that listens already, to know its port before.
+fn serve_on(listener: TcpListener, handler: fn(HttpRequest) -> HttpResponse) uses io {
+    __run_server(__socket_of(&listener.socket), http_limits(), handler);
+}
+
+fn serve_with(listener: TcpListener, limits: HttpLimits, handler: fn(HttpRequest) -> HttpResponse) uses io {
+    __run_server(__socket_of(&listener.socket), limits, handler);
+}

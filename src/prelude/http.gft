@@ -1,0 +1,355 @@
+// What an HTTP server is given and gives. A program calls them `Request` and `Response`
+// unless it has types of its own with these names.
+
+struct HttpRequest {
+    method: string,
+    path: string,
+    query: string,
+    headers: vec<(string, string)>,
+    body: string,
+    peer: string,
+}
+
+struct HttpResponse {
+    status: i64,
+    headers: vec<(string, string)>,
+    body: string,
+}
+
+// How large and how slow what a client sends may be.
+struct HttpLimits {
+    max_head: i64,
+    max_body: i64,
+    max_connections: i64,
+    request_timeout_ms: i64,
+    idle_timeout_ms: i64,
+    write_timeout_ms: i64,
+}
+
+fn http_limits() -> HttpLimits {
+    HttpLimits {
+        max_head: 16384,
+        max_body: 1048576,
+        max_connections: 1000,
+        request_timeout_ms: 30000,
+        idle_timeout_ms: 60000,
+        write_timeout_ms: 30000,
+    }
+}
+
+// ---- answers ------------------------------------------------------------------
+
+fn __answer(status: i64, kind: &string, body: string) -> HttpResponse {
+    let headers = [("Content-Type", clone(kind))];
+    HttpResponse { status, headers, body }
+}
+
+fn respond(status: i64, body: string) -> HttpResponse {
+    __answer(status, "text/plain; charset=utf-8", body)
+}
+
+fn text(body: string) -> HttpResponse {
+    respond(200, body)
+}
+
+fn html(body: string) -> HttpResponse {
+    __answer(200, "text/html; charset=utf-8", body)
+}
+
+fn json(body: string) -> HttpResponse {
+    __answer(200, "application/json", body)
+}
+
+fn not_found() -> HttpResponse {
+    respond(404, "not found\n")
+}
+
+fn redirect(to: &string) -> HttpResponse {
+    let headers = [("Location", clone(to))];
+    HttpResponse { status: 302, headers, body: "" }
+}
+
+// ---- the parts of an address ----------------------------------------------------
+
+// `%41` as the byte it stands for, and `+` as a space in what follows the `?`.
+fn __url_decode(text: &string, plus: bool) -> option<string> {
+    let mut out: string = "";
+    let mut i = 0;
+    while i < len(text) {
+        let b = text[i];
+        if b == '%' {
+            if i + 2 >= len(text) {
+                return none;
+            }
+            let some(high) = to_char(text[i + 1]).to_digit(16) else {
+                return none;
+            };
+            let some(low) = to_char(text[i + 2]).to_digit(16) else {
+                return none;
+            };
+            __push_byte(&mut out, high * 16 + low);
+            i += 3;
+            continue;
+        }
+        __push_byte(&mut out, if plus && b == '+' { ' ' } else { b });
+        i += 1;
+    }
+    some(out)
+}
+
+fn url_encode(text: &string) -> string {
+    let digits = "0123456789ABCDEF";
+    let mut out: string = "";
+    for b in text {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+            || b == '-' || b == '.' || b == '_' || b == '~';
+        if plain {
+            __push_byte(&mut out, b);
+        } else {
+            out.push('%');
+            __push_byte(&mut out, digits[b >> 4]);
+            __push_byte(&mut out, digits[b & 15]);
+        }
+    }
+    out
+}
+
+fn __find_header(headers: &[(string, string)], name: &string) -> option<string> {
+    let wanted = name.to_lower();
+    for (key, value) in headers {
+        if len(key) == len(wanted) && key.to_lower() == wanted {
+            return some(clone(value));
+        }
+    }
+    none
+}
+
+// ---- files ----------------------------------------------------------------------
+
+// Whether a part of a path names a file in its folder, on either system.
+fn __is_plain_name(name: &string) -> bool {
+    if name == "." || name == ".." || name.ends_with(".") || name.ends_with(" ") {
+        return false;
+    }
+    for b in name {
+        if b < 32 || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' {
+            return false;
+        }
+    }
+    // Names that Windows takes for devices, with and without an ending.
+    let stem = name.split(".")[0].trim().to_lower();
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$" {
+        return false;
+    }
+    !(len(stem) >= 4 && (stem.starts_with("com") || stem.starts_with("lpt")))
+}
+
+fn __content_type(path: &string) -> string {
+    let name = path.to_lower();
+    let ending = match name.rfind(".") {
+        some(at) => name.slice(at + 1, len(name)),
+        none => "",
+    };
+    match ending {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+// The file below `folder` that `path` names, `index.html` for a folder written with `/` at
+// its end. Nothing outside of the folder can be reached.
+fn serve_file(folder: &string, path: &string) -> HttpResponse uses io {
+    let mut wanted = clone(folder);
+    for name in path.split("/") {
+        if len(name) == 0 {
+            continue;
+        }
+        if !__is_plain_name(&name) {
+            return not_found();
+        }
+        wanted += "/";
+        wanted += name;
+    }
+    if path.ends_with("/") {
+        wanted += "/index.html";
+    }
+    match read_file(&wanted) {
+        ok(body) => __answer(200, &__content_type(&wanted), body),
+        err(_) => not_found(),
+    }
+}
+
+// ---- writing an answer ----------------------------------------------------------
+
+fn __reason(status: i64) -> string {
+    match status {
+        100 => "Continue",
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        303 => "See Other",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
+        410 => "Gone",
+        411 => "Length Required",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        505 => "HTTP Version Not Supported",
+        _ => "Status",
+    }
+}
+
+// Whether a text can be the name of a header or of a method.
+fn __is_token(text: &string) -> bool {
+    if len(text) == 0 {
+        return false;
+    }
+    let others = "!#$%&'*+-.^_`|~";
+    for b in text {
+        let plain = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9';
+        if !plain && !others.contains(to_char(b)) {
+            return false;
+        }
+    }
+    true
+}
+
+// Whether a value of a header has nothing in it that would end its line.
+fn __is_value(text: &string) -> bool {
+    for b in text {
+        if b == 127 || b < 32 && b != '\t' {
+            return false;
+        }
+    }
+    true
+}
+
+fn __two(out: &mut string, n: i64) {
+    out.push('0' + n / 10);
+    out.push('0' + n % 10);
+}
+
+// Seconds since 1970 as `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn __http_date(seconds: i64) -> string {
+    let days = seconds / 86400;
+    let rest = seconds % 86400;
+    let weekdays = "ThuFriSatSunMonTueWed";
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    // Years that start in March, so that the leap day is the last one.
+    let shifted = days + 719468;
+    let era = shifted / 146097;
+    let of_era = shifted - era * 146097;
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    let mut out = weekdays.slice(days % 7 * 3, days % 7 * 3 + 3);
+    out += ", ";
+    __two(&mut out, day);
+    out.push(' ');
+    out += months.slice(month * 3 - 3, month * 3);
+    out += " {year} ";
+    __two(&mut out, rest / 3600);
+    out.push(':');
+    __two(&mut out, rest / 60 % 60);
+    out.push(':');
+    __two(&mut out, rest % 60);
+    out += " GMT";
+    out
+}
+
+// Whether an answer can be written as it is.
+fn __is_sendable(answer: &HttpResponse) -> bool {
+    if answer.status < 100 || answer.status > 599 {
+        return false;
+    }
+    for (name, value) in &answer.headers {
+        if !__is_token(name) || !__is_value(value) {
+            return false;
+        }
+    }
+    true
+}
+
+// Adds an answer to the bytes to send. Gives whether the connection stays.
+fn __write_answer(out: &mut string, answer: HttpResponse, head: bool, keep: bool, old: bool) -> bool uses io {
+    let mut answer = answer;
+    if !__is_sendable(&answer) {
+        eprint("error: an answer has a status or a header that cannot be sent; 500 is sent");
+        answer = respond(500, "internal server error\n");
+    }
+    let mut stays = keep;
+    let status = answer.status;
+    let empty = status < 200 || status == 204 || status == 304;
+    out += "HTTP/1.1 {status} ";
+    out += __reason(status);
+    out += "\r\nDate: ";
+    out += __http_date(now_ms() / 1000);
+    out += "\r\n";
+    for (name, value) in &answer.headers {
+        let lower = name.to_lower();
+        // The server says these itself.
+        if lower == "content-length" || lower == "transfer-encoding" || lower == "date" {
+            continue;
+        }
+        if lower == "connection" {
+            if value.to_lower() == "close" {
+                stays = false;
+            }
+            continue;
+        }
+        out += name;
+        out += ": ";
+        out += value;
+        out += "\r\n";
+    }
+    if !empty {
+        out += "Content-Length: {len(answer.body)}\r\n";
+    }
+    if !stays {
+        out += "Connection: close\r\n";
+    } else if old {
+        out += "Connection: keep-alive\r\n";
+    }
+    out += "\r\n";
+    if !empty && !head {
+        out += answer.body;
+    }
+    stays
+}

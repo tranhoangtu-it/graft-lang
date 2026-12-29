@@ -55,6 +55,10 @@ const SHARED: &[(&str, &str)] = &[
     ("TcpStream", include_str!("prelude/tcp_stream.gft")),
     ("UdpSocket", include_str!("prelude/udp_socket.gft")),
     ("Duration", include_str!("prelude/duration.gft")),
+    ("", include_str!("prelude/http.gft")),
+    ("", include_str!("prelude/http_server.gft")),
+    ("HttpRequest", include_str!("prelude/http_request.gft")),
+    ("HttpResponse", include_str!("prelude/http_response.gft")),
     ("string", include_str!("prelude/utf8.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
