@@ -247,7 +247,7 @@ impl Parser {
                     self.bump()?;
                 }
                 if !matches!(self.peek(), T::Semi | T::Comma | T::RBrace | T::RParen) {
-                    kids.push(self.expr(0)?);
+                    kids.push(self.ranged()?);
                 }
                 return Ok(Node::new(Kind::Return, "", kids).at(self.span(start, self.last_end)));
             }

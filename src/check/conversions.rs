@@ -3,6 +3,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
+use crate::diag::Fix;
 use crate::types::{Ty, ERROR};
 
 use super::context::Cx;
@@ -155,6 +156,12 @@ impl<'s> Checker<'s> {
         ))
     }
 
+    /// `PathBuf::from(text)` in place of `n`.
+    pub(super) fn made_path(&self, text: &Node, n: &Node, cx: &Cx<'_>) -> Fix {
+        let call = Node::new(Kind::Call, "PathBuf::from", vec![text.clone()]);
+        self.swap(cx, n, &call, "make a path of the text".to_string())
+    }
+
     // ---- `.into()` and `Name::from(x)` --------------------------------------
 
     /// `x.into()`: the value itself, or what the type its place calls for makes of it.
@@ -193,6 +200,12 @@ impl<'s> Checker<'s> {
             let how = format!("make a `{}` of the list", to.name());
             let msg = format!("expected `{}`, found `{}`", to.name(), got.name());
             let fix = self.swap(cx, n, &call, how);
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return None;
+        }
+        if to == super::PATH && got == Ty::String {
+            let msg = format!("expected `{}`, found `{}`", to.name(), got.name());
+            let fix = self.made_path(&n.kids[0], n, cx);
             self.error(cx, "E0201", n, msg, Some(fix));
             return None;
         }

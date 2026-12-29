@@ -760,6 +760,9 @@ impl Parser {
             // `Box<dyn Error>`
             ("Error", []) => Some(ERROR),
             ("AsRef", [Ty::String]) => Some(STR_REF),
+            ("AsRef", [path @ Ty::Named(of, _)]) if of.rsplit("::").next() == Some("Path") => {
+                Some(Ty::Ref(path.leak(), false))
+            }
             _ => None,
         };
         let named = match name {

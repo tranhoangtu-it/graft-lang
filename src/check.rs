@@ -305,6 +305,9 @@ pub fn check_main(project: &Project) -> Option<Diagnostic> {
     (!can_start(m)).then(|| make(MAIN_SHAPE, "main"))
 }
 
+/// The type of a path, as the library declares it.
+const PATH: Ty = Ty::Named("std::PathBuf", &[]);
+
 const MAIN_SHAPE: &str = "`main` must take no parameters and return nothing, or a `result<unit, E>`; the arguments of the program are in `args()`";
 
 /// Whether a program can start with this function.

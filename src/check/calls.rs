@@ -1307,6 +1307,13 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
+        // `Store::open("data")` where a `P: AsRef<Path>` or `impl Into<PathBuf>` is taken.
+        if param.target() == super::PATH && got.target() == Ty::String {
+            let msg = "this takes a path".to_string();
+            let fix = self.made_path(a, a, cx);
+            self.error(cx, "E0201", a, msg, Some(fix));
+            return;
+        }
         let is_parts = matches!(got, Ty::Vec(Ty::Char | Ty::String));
         let is_joined = is_parts && matches!(param, Ty::Ref(Ty::String, false));
         // Any other borrowed parameter is not converted by a call around it.
