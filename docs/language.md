@@ -661,7 +661,9 @@ parameters like a struct, and `dyn Handler<Click>` names them.
 `T: Shape` after the name of a function lets it call the functions of the trait on a `T`, and
 `T::new(..)` and `T::NAME` are the function and the constant that the type has. This is worked out
 when the program is built, so nothing has to be found when it runs. Where nothing else says what `T`
-is, it is written at the call: `make::<Circle>()`. A function that prints says so with `uses io` in
+is, it is written at the call: `make::<Circle>()`. With `type Out;` a trait leaves a type to those that have
+it: its functions name it as `Self::Out`, a function for a `T: Shape` as `T::Out`, and what it is follows from the
+functions of the type. A function that prints says so with `uses io` in
 the trait as well, because whoever calls it there can't see which one it will be.
 
 ## Maps
@@ -778,6 +780,52 @@ fn main() {
 }
 ```
 
+### Whatever can be read or written to
+
+A function can leave open what it reads from and writes to. `io::Write` is what can be written to: a
+`File`, `Stdout`, `Stderr`, the pipe into a child, a `TcpStream` or a `vec<u8>`. `io::Read` is what can be
+read, and `io::BufRead` what can be read line by line: a `File`, `Stdin`, the pipes out of a child, a
+`TcpStream` or a `Cursor` around a text or bytes. They stand after a type parameter, as in `W: io::Write`, or
+after `dyn`. A type of your own is one of them by its function `write` with `flush`, or by `read`, and
+`ReadAhead::new(x)`, which is what `BufReader::new` is read as then, reads lines from it.
+
+```rust
+struct Shout<W> { inner: W, count: i64 }
+
+fn Shout::write<W: io::Write>(self: &mut Shout<W>, data: &[u8]) -> result<u64, string> uses io {
+    self.count += data.len();
+    self.inner.write_all(data.map(|b| b.to_ascii_uppercase()))?;
+    ok(data.len())
+}
+
+fn Shout::flush<W: io::Write>(self: &mut Shout<W>) -> result<unit, string> uses io {
+    self.inner.flush_all()
+}
+
+fn number_lines<R: io::BufRead>(from: &mut R, to: &mut dyn io::Write) -> result<i64, string> uses io {
+    let mut count = 0;
+    while let some(line) = from.next_line() {
+        let line = line?;
+        count += 1;
+        to.write_line("{count} {line}");
+    }
+    ok(count)
+}
+
+fn main() {
+    let mut out = Shout { inner: stdout(), count: 0 };
+    let lines = number_lines(&mut Cursor::new("ash\nbirch"), &mut out).unwrap();
+    let mut bytes: vec<u8> = [];
+    number_lines(&mut Cursor::new("alder"), &mut bytes).unwrap();
+    print(lines, out.count, from_utf8_lossy(&bytes).trim());
+}
+```
+
+What is handed to a function for this is lent with `&mut`, unless the function keeps it. What is kept
+is kept as a value: a struct can't hold the `&mut` of a `vec` that others look at, so it gives the `vec` back
+when it is done. In a file with `impl Write for` a type, `write!` and `flush` give a `result` for everything
+that is written to. The `write` of your own type gets the whole text of a `write!` at once, where Rust calls it
+for each piece of it.
 ## Time
 
 `Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.
@@ -1236,8 +1284,8 @@ something that belongs to one round is lent to the next. Other recursion uses th
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
 A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`downcast_ref`), and
-`&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
-(`Self::Item`); it takes them as type parameters.
+`&mut dyn` can't be given a new value as a whole. A `dyn` of a trait with a type of its own (`type Out;`) can't say
+which one that is.
 
 A type parameter with `T: number` stands for a number, not for a type of your own with functions `add` or
 `mul`, and what a type parameter with `const` stands for can't be worked out, as in `Ring<T, { N + 1 }>`. A loop with
@@ -1250,7 +1298,8 @@ A character has one character in the other case: for the hundred or so whose upp
 as `ß`, `c.to_uppercase()` gives the character itself, while a text gets all of them. `{:?}` writes
 a text with the characters in it that can't be seen as they are, where Rust writes their numbers.
 
-How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
+The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
+`names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
 width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
 `{:x}` of a negative one has 16 digits.
 

@@ -1,0 +1,6 @@
+["OK", "VALUE 1", "NONE", "ERROR unknown command HELLO"]
+["OK", "VALUE v0"]
+["OK", "VALUE v1"]
+["OK", "VALUE v2"]
+["4"]
+["a", "k0", "k1", "k2"]

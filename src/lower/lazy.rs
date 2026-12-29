@@ -646,7 +646,7 @@ impl<'a> Lowerer<'a> {
         };
         let mut given = Vec::new();
         for (a, param) in n.kids.iter().zip(&sig.params) {
-            let ty = param.subst(&sig.generics, types);
+            let ty = self.types.filled(*param, &sig.generics, types);
             let mut words = match ty {
                 Ty::Ref(t, false) => vec![self.lend(a, *t)?],
                 Ty::Ref(_, true) => vec![self.spot(a)?.place.address()?],

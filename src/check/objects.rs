@@ -6,6 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
+use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
 use crate::types::{Ty, BUILTIN_TYPES};
@@ -207,6 +208,21 @@ impl Checker<'_> {
         if got == Ty::I64 && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
             return true;
         }
+        let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Field);
+        let goes_on = n.kind == Kind::Ref && n.val == "&mut" && is_place(&n.kids[0]);
+        if matches!((want, got), (READ | BUF_READ, Ty::Vec(_))) && !goes_on {
+            // `Box::new(&data[..])` as a `Box<dyn BufRead>`, or lent as a `&mut dyn Read`
+            let inner = if n.kind == Kind::Ref { &n.kids[0] } else { n };
+            let cursor = Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
+            let better = match n.kind {
+                Kind::Ref => Node::new(Kind::Ref, "&mut", vec![cursor]),
+                _ => cursor,
+            };
+            let fix = self.swap(cx, n, &better, "read them with a `Cursor`".to_string());
+            let msg = "bytes are read with a `Cursor`".to_string();
+            self.error(cx, "E0405", n, msg, Some(fix));
+            return true;
+        }
         if let Err(lack) = self.has_trait(got, want, cx) {
             self.error(cx, lack.code, n, lack.msg, lack.fix);
         }
@@ -295,6 +311,9 @@ impl Checker<'_> {
             let own = |m: &str| sigs.function_of(ty, m);
             let missing = def.methods.iter().filter(|m| own(&m.name).is_none());
             let missing: Vec<&str> = missing.map(|m| m.name.as_str()).collect();
+            if !missing.is_empty() && is_of_streams(owner) {
+                return Err(Lack::new(sigs.no_stream(ty, of)));
+            }
             if !missing.is_empty() {
                 return Err(Lack::new(format!(
                     "`{0}` does not have the trait `{name}`: it has no {1}; write it in `impl {name} for {0} {{ .. }}`",
@@ -311,11 +330,17 @@ impl Checker<'_> {
                 asked.extend(args);
                 asked.extend(m.sig.generics.iter().skip(asked.len()).map(|_| cx.fresh()));
                 let fill = |t: &Ty| t.subst(&has.generics, &of_type);
-                let want = |t: &Ty| t.subst(&m.sig.generics, &asked);
+                // What `Self::Out` is, the function itself says.
+                let want = |t: &Ty| sigs.filled(*t, &m.sig.generics, &asked);
                 let mut types = m.sig.params.iter().chain([&m.sig.ret]);
                 let mut given = has.params.iter().chain([&has.ret]);
                 let fits = has.params.len() == m.sig.params.len()
-                    && types.all(|t| given.next().is_some_and(|g| cx.unify(want(t), fill(g))));
+                    && types.all(|t| {
+                        given.next().is_some_and(|g| {
+                            let has = sigs.filled(cx.resolve(fill(g)), &[], &[]);
+                            cx.unify(want(t), has)
+                        })
+                    });
                 if !fits {
                     let written = |params: &[Ty], ret: Ty| Ty::Fn(Ty::leak_all(params), ret.leak());
                     let asked: Vec<Ty> = m.sig.params.iter().map(want).collect();
@@ -590,7 +615,7 @@ impl Checker<'_> {
             return None;
         };
         cx.note_target(n, &format!("{owner}::{name}"), &[param]);
-        Some(ty)
+        Some(self.sigs.filled(ty, &[SELF], &[param]))
     }
 
     /// Notes that the type `ty` has to have the trait `of`, which is looked at when all types
@@ -627,6 +652,10 @@ impl Checker<'_> {
         } in std::mem::take(&mut cx.promises)
         {
             let (ty, of) = (cx.resolve(ty), cx.resolve(of));
+            if let (Ty::Vec(e @ Ty::Infer(_)), WRITE) = (ty, of) {
+                // `let mut out = Vec::new();`
+                cx.unify(*e, Ty::Int(crate::types::Whole::U8));
+            }
             let found = match self.sigs.dispatched(of).first() {
                 Some((_, m)) if is_open && self.sigs.has_both_kinds(&m.name) => {
                     Err(Lack {

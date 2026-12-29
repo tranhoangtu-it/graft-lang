@@ -208,7 +208,14 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 18] = [
+const GUARDED: [(&str, &[&str]); 22] = [
+    ("std::Cursor", &["Cursor", "io::Cursor"]),
+    ("std::ReadAhead", &["ReadAhead"]),
+    (
+        "std::Stderr",
+        &["Stderr", "io::Stderr", "StderrLock", "io::StderrLock"],
+    ),
+    ("std::Sink", &["Sink", "io::Sink"]),
     (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
     ("std::Duration", &["Duration", "time::Duration"]),
     ("std::Instant", &["Instant", "time::Instant"]),
@@ -234,6 +241,11 @@ const GUARDED: [(&str, &[&str]); 18] = [
 
 /// The full name of the type of the library that `name` means.
 pub(crate) fn guarded_type(name: &str) -> Option<&'static str> {
+    // `std::path::Path`, written out in full
+    let name = match name.strip_prefix("std::") {
+        Some(rest) if rest.contains("::") => rest,
+        _ => name,
+    };
     let found = GUARDED.iter().find(|(_, known)| known.contains(&name));
     found.map(|(full, _)| *full)
 }
@@ -471,6 +483,8 @@ impl Ty {
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Named(name, []) => name.to_string(),
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
+            // `V::Out`
+            Ty::Named(name, [of]) if name.starts_with("::") => format!("{}{name}", of.name()),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
             Ty::Dyn(name, []) => format!("dyn {name}"),
             Ty::Dyn(name, args) => format!("dyn {name}<{}>", list(args)),

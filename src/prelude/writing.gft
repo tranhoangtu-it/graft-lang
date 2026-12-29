@@ -1,0 +1,52 @@
+// What can be done with anything that has the trait `Write`.
+fn write<W: io::Write>(to: &mut W, data: &[u8]) -> result<u64, string> uses io {
+    to.__write(data)
+}
+
+fn write_all<W: io::Write>(to: &mut W, data: &[u8]) -> result<unit, string> uses io {
+    to.__write_text(&__text_of(data))
+}
+
+fn write_string<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+    to.__write_text(text)
+}
+
+fn write_formatted<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+    to.__write_text(text)
+}
+
+fn write_formatted_line<W: io::Write>(to: &mut W, text: &string) -> result<unit, string> uses io {
+    let line = text + "\n";
+    to.__write_text(&line)
+}
+
+// `write!` whose result nobody looks at: a program that goes on would seem to have done its
+// work.
+fn write_text<W: io::Write>(to: &mut W, text: &string) uses io {
+    if let err(why) = to.__write_text(text) {
+        panic("{}", why);
+    }
+}
+
+fn write_line<W: io::Write>(to: &mut W, text: &string) uses io {
+    let line = text + "\n";
+    if let err(why) = to.__write_text(&line) {
+        panic("{}", why);
+    }
+}
+
+fn flush<W: io::Write>(to: &mut W) uses io {
+    if let err(why) = to.__flush() {
+        panic("{}", why);
+    }
+}
+
+// `flush` in a program with a writer of its own.
+fn flush_all<W: io::Write>(to: &mut W) -> result<unit, string> uses io {
+    to.__flush()
+}
+
+// A `BufWriter` around something that is written to at once.
+fn buffered<W>(to: W) -> W {
+    to
+}

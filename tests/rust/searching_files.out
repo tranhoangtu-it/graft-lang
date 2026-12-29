@@ -1,0 +1,26 @@
+$ grep the a.txt
+the mat
+[1]
+$ grep -i the a.txt b.txt
+a.txt:The cat
+a.txt:the mat
+a.txt:THE END
+b.txt:but the last line
+[4]
+$ grep -n -C1 mat a.txt
+2-sat on
+3:the mat
+4-and
+[1]
+$ grep -ic the a.txt b.txt
+a.txt:3
+b.txt:1
+[4]
+$ grep -z x
+error: unknown flag -z (UnknownFlag('z'))
+$ grep -C x y
+error: not a number: x (BadNumber("x"))
+$ grep 
+error: no pattern given (MissingPattern)
+$ grep x missing.txt
+error: missing.txt: NotFound

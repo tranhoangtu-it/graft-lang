@@ -323,6 +323,10 @@ fn names_stdout(n: &Node) -> bool {
     n.val.contains("stdout") || n.val.contains("stderr") || n.kids.iter().any(names_stdout)
 }
 
+fn names_stdin(n: &Node) -> bool {
+    n.val.contains("stdin") || n.kids.iter().any(names_stdin)
+}
+
 /// What reads a type from JSON is called here, so that the type written after the name stays.
 pub(super) fn json_reader(name: &str) -> Option<&'static str> {
     match name {
@@ -454,9 +458,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
-        ("io", "stdin" | "stdout", 0) => last,
+        ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
+        ("io", "copy", 2) => "copy_stream",
+        ("io", "empty", 0) => "empty_input",
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
-        ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
+        ("io", "read_to_string", 1) if names_stdin(&args[0]) => {
+            return Ok(call("ok", vec![call("read_input", vec![])]))
+        }
+        ("io", "read_to_string", 1) => "read_stream",
         ("fs", "read_to_string", 1) => "read_file",
         ("fs", "write", 2) => {
             let is_bytes = matches!(args[1].kind, Kind::ArrayLit | Kind::ArrayRepeat);
@@ -654,6 +663,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let first = as_option(args.remove(0));
             args.insert(0, first);
             call(&format!(".{name}"), args)
+        }
+        // `file.take(100).read_to_string(&mut text)`
+        "read_to_string" if count == 2 && on(Kind::Call, ".take", 2) => {
+            let text = args.pop();
+            args = args.swap_remove(0).kids;
+            if args[0].kind == Kind::Call && args[0].val == ".by_ref" {
+                args[0] = args[0].kids[0].clone();
+            }
+            args.extend(text);
+            call(".read_part", args)
         }
         // What a function for `Display` writes with.
         "write_str" | "pad" if count == 2 => call(".write_text", args),
@@ -970,9 +989,22 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         Some(Ty::Named("BTreeSet", _)) => ".to_btree_set",
         Some(Ty::Named("deque", _)) => ".to_deque",
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
-        Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",
-        Some(Ty::Named("option", [Ty::Vec(_)])) => ".all_some",
-
+        Some(Ty::Named("result", [Ty::Vec(_) | Ty::Named("_", _), _])) => ".all_ok",
+        Some(Ty::Named("option", [Ty::Vec(_) | Ty::Named("_", _)])) => ".all_some",
+        // `.collect::<Result<HashMap<_, _>, _>>()`: what all of them make, if none went wrong.
+        Some(Ty::Named(kind @ ("result" | "option"), [inside, ..])) => {
+            let span = list.span;
+            let all = if kind == "result" {
+                ".all_ok"
+            } else {
+                ".all_some"
+            };
+            let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+            let made = collected(new(Kind::Var, "all", vec![]), Some(*inside));
+            let body = new(Kind::Block, "", vec![made]);
+            let make = new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body]);
+            return call(".map", vec![call(all, vec![list]), make]);
+        }
         // What comes out of a function for lists is one already.
         _ if is_other(&list) => ".to_vec",
         _ => return list,

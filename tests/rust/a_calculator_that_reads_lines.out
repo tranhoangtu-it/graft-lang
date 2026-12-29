@@ -1,0 +1,6 @@
+> = 3
+> > = 9
+> error: empty
+> error: what is "foo"
+> bye
+> bye

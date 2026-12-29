@@ -580,9 +580,33 @@ fn __rename(from: &string, to: &string) -> i64 {
     let new = __system_path(to);
     // MOVEFILE_REPLACE_EXISTING
     let done = __is_true(__call(__foreign("kernel32.dll", "MoveFileExW"), old, new, 1, 0, 0, 0, 0, 0, 0, 0, 0));
-    let code = __last_error();
+    let code = if done { 0 } else { __rename_over(old, new, __last_error()) };
     __free(old);
     __free(new);
+    code
+}
+
+// Gives a file the name of one that is still open somewhere, which `MoveFileExW` refuses: the
+// other one goes on without a name until it is closed. `code` is what stays when that fails too.
+fn __rename_over(old: i64, new: i64, code: i64) -> i64 {
+    // DELETE, shared with everybody, OPEN_EXISTING, also a folder, and a link itself.
+    let file = __call(__foreign("kernel32.dll", "CreateFileW"), old, 0x10000, 7, 0, 3, 0x02200000, 0, 0, 0, 0, 0);
+    if file == -1 {
+        return code;
+    }
+    let mut bytes = 0;
+    while __peek16(new + bytes) != 0 {
+        bytes += 2;
+    }
+    let data = __zeroed(24 + bytes);
+    // FILE_RENAME_FLAG_REPLACE_IF_EXISTS and FILE_RENAME_FLAG_POSIX_SEMANTICS
+    __poke8(data, 3);
+    __poke16(data + 16, bytes);
+    __copy(new, data + 20, bytes);
+    // FileRenameInfoEx
+    let done = __is_true(__call(__foreign("kernel32.dll", "SetFileInformationByHandle"), file, 22, data, 24 + bytes, 0, 0, 0, 0, 0, 0, 0));
+    __free(data);
+    __close(file);
     if done { 0 } else { code }
 }
 

@@ -1,0 +1,12 @@
+use std::fs::File; use std::io::{self, Read, Write}; use std::collections::HashMap;
+enum Out { Disk(File), Memory(Vec<u8>), None }
+impl Out { fn put(&mut self, s: &str) -> io::Result<()> { match self { Out::Disk(f) => writeln!(f, "{s}"), Out::Memory(v) => { v.extend_from_slice(s.as_bytes()); Ok(()) } Out::None => Ok(()) } } fn close(self) -> Option<Vec<u8>> { match self { Out::Memory(v) => Some(v), Out::Disk(mut f) => { f.flush().ok()?; None } Out::None => None } } }
+struct Rotating { dir: std::path::PathBuf, cur: Option<File>, n: usize }
+impl Rotating { fn next(&mut self) -> io::Result<()> { if let Some(mut old) = self.cur.take() { old.write_all(b"end\n")?; } self.cur = Some(File::create(self.dir.join(format!("graft-r{}.txt", self.n)))?); self.n += 1; Ok(()) } fn log(&mut self, s: &str) -> io::Result<()> { match self.cur { Some(ref mut f) => writeln!(f, "{s}"), None => { self.next()?; self.log(s) } } } }
+fn main() -> io::Result<()> {
+    let dir = std::env::temp_dir(); let p = dir.join("graft-io12.txt"); let read = |p: &std::path::Path| { let mut s = String::new(); File::open(p).and_then(|mut f| f.read_to_string(&mut s)).map(|n| (n, s)) };
+    for mut o in [Out::Disk(File::create(&p)?), Out::Memory(vec![]), Out::None] { o.put("hey")?; println!("{:?}", o.close()); } println!("{:?}", read(&p)?);
+    let mut r = Rotating { dir: dir.clone(), cur: None, n: 0 }; r.log("a")?; r.log("b")?; r.next()?; r.log("c")?; drop(r); println!("{:?} {:?}", read(&dir.join("graft-r0.txt"))?, read(&dir.join("graft-r1.txt"))?);
+    let mut open: HashMap<&str, File> = HashMap::new(); for (k, t) in [("x", "1"), ("y", "2"), ("x", "3")] { if !open.contains_key(k) { open.insert(k, File::create(dir.join(format!("graft-{k}.txt")))?); } if let Some(f) = open.get_mut(k) { write!(f, "{t}")?; } } if let Some(f) = open.remove("x") { drop(f); } drop(open); println!("{:?} {:?}", read(&dir.join("graft-x.txt"))?, read(&dir.join("graft-y.txt"))?);
+    if let Some(f) = File::open(&p).ok() { println!("{}", f.metadata()?.len()); } let both = (File::open(&p)?, 5); let (mut f, n) = both; let mut s = String::new(); f.read_to_string(&mut s)?; println!("{n} {s:?}"); let v: Vec<File> = vec![File::open(&p)?, File::open(&p)?]; for mut f in v { let mut b = [0; 2]; f.read_exact(&mut b)?; print!("{:?} ", b); } println!(); for n in ["io12", "r0", "r1", "x", "y"] { std::fs::remove_file(dir.join(format!("graft-{n}.txt")))?; } Ok(())
+}

@@ -24,6 +24,8 @@ macro_rules! fixed_tokens {
             Typed(Box<(String, &'static str)>),
             /// `b"text"`: the bytes of a text.
             Bytes(String),
+            /// `b"\xFF\x00"`: bytes that are no text.
+            Raw(Vec<u8>),
             /// The name of a loop or a lifetime, without its `'`.
             Label(String),
             $($name,)*
@@ -143,7 +145,7 @@ impl T {
             T::Int(s) | T::Float(s) => format!("number `{s}`"),
             T::Typed(n) => format!("number `{}`", n.0),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
-            T::Str(_) | T::Plain(_) | T::Bytes(_) => "a string literal".to_string(),
+            T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) => "a string literal".to_string(),
             T::Label(s) => format!("label `'{s}`"),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
@@ -191,6 +193,41 @@ fn has_escaped_brace(source: &str) -> bool {
         }
     }
     false
+}
+
+/// The bytes of a literal such as `b"\xFF\x00"` after its opening quote, and where it ends. `None`
+/// if they are the text that stands there, which is the usual case.
+fn bytes_of(text: &str) -> Option<(Vec<u8>, usize)> {
+    let raw = text.as_bytes();
+    let mut out = Vec::new();
+    let mut is_other = false;
+    let mut at = 0;
+    loop {
+        match *raw.get(at)? {
+            b'"' => return is_other.then_some((out, at + 1)),
+            b'\\' if raw.get(at + 1) == Some(&b'x') => {
+                let byte = u8::from_str_radix(text.get(at + 2..at + 4)?, 16).ok()?;
+                is_other |= byte >= 0x80;
+                out.push(byte);
+                at += 4;
+                continue;
+            }
+            b'\\' => {
+                at += 1;
+                out.push(match *raw.get(at)? {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'0' => 0,
+                    // A break in the literal, which says nothing about its bytes.
+                    b'\n' | b'\r' => return None,
+                    other => other,
+                });
+            }
+            byte => out.push(byte),
+        }
+        at += 1;
+    }
 }
 
 /// Reads a string or character literal whose opening quote is at `start`; returns
@@ -648,6 +685,12 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     false => T::Str(text),
                 };
                 push(toks, &mut pending, t, i, end);
+                i = end;
+            }
+            b'b' if b.get(i + 1) == Some(&b'"') && bytes_of(&src[i + 2..]).is_some() => {
+                let (bytes, len) = bytes_of(&src[i + 2..]).unwrap_or_default();
+                let end = i + 2 + len;
+                push(toks, &mut pending, T::Raw(bytes), i, end);
                 i = end;
             }
             b'b' if b.get(i + 1) == Some(&b'"') => {

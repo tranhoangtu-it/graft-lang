@@ -87,3 +87,8 @@ fn __show_refcell<T>(out: i64, c: &refcell<T>) -> i64 {
     __forget(value);
     __add(shown, __word(" }"))
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> refcell<T> {
+    refcell::new(empty())
+}

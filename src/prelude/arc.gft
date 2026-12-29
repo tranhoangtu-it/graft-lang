@@ -94,3 +94,8 @@ fn __drop_weak<T>(w: &weak<T>) {
         __free(at);
     }
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> arc<T> {
+    arc::new(empty())
+}

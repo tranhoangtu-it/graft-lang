@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
+use crate::projected::{following, follows};
 use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{
     guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
@@ -792,6 +793,11 @@ impl Signatures {
             if args.is_empty() && generics.contains(&name) {
                 return Some(Ty::Param(name));
             }
+            if let Some((of, own)) = name.split_once("::").filter(|_| args.is_empty()) {
+                if let Some(of) = generics.iter().find(|g| **g == of) {
+                    return Some(following(Ty::Param(of), own));
+                }
+            }
             let full = match self.find_type(name, module) {
                 None if args.is_empty() => {
                     let mut meant = self.candidates(name, module).into_iter().flatten();
@@ -814,6 +820,7 @@ impl Signatures {
     pub fn is_owned(&self, ty: Ty) -> bool {
         match ty {
             Ty::String | Ty::Vec(_) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::Named(name, _) if follows(name) => true,
             Ty::Named(SOCKET | CHILD_STDIN, _) => true,
             Ty::Named(name, _) if self.destructors.contains_key(name) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
@@ -910,6 +917,11 @@ impl Signatures {
         let Ty::Named(name, args) = ty else {
             return None;
         };
+        if let ("mutex" | "rwlock" | "refcell" | "cell" | "arc" | "atomic", [inner]) = (name, args)
+        {
+            let full = || intern(&format!("{LIBRARY}::{name}::default"));
+            return self.has_start(*inner).then(full);
+        }
         if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
             return None;
         }

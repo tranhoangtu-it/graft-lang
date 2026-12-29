@@ -1,0 +1,11 @@
+2
+name,n
+b,20
+a,30
+{"a": 31, "b": 20}
+no column n
+line 2: 1 columns, not 2
+0 0
+name,n
+a,1
+a,30

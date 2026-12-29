@@ -7,6 +7,7 @@ use crate::defs::{last_part, written_type, Member, Signatures};
 use crate::diag::Fix;
 use crate::parser::number_of;
 use crate::patch::PatchOp;
+use crate::projected::follows;
 use crate::suggest::closest;
 use crate::types::{intern, is_tuple, Ty, BUILTIN_TYPES};
 
@@ -90,7 +91,7 @@ impl Checker<'_> {
                 return false;
             };
             wrong = match sigs.type_def(name) {
-                None if number_of(t).is_some() => None,
+                None if number_of(t).is_some() || follows(name) => None,
                 None => Some((name, None)),
                 Some(def) if def.generics.len() != args.len() => {
                     Some((name, Some((def.generics.len(), args.len()))))

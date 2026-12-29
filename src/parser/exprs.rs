@@ -445,8 +445,16 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
-            _ if self.sockets => sockets::method(name, kids, &self.readers)
-                .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
+            "flush" if self.streams.has_own && kids.len() == 1 => habits::call(".flush_all", kids),
+            _ if self.sockets || self.streams.has_own || !self.readers.is_empty() => {
+                let is_lent = kids.first().is_some_and(|k| k.kind == Kind::Ref);
+                // A text can be lent as well, where no socket is near.
+                match name == "lines" && is_lent && !self.sockets {
+                    true => Err(kids),
+                    false => sockets::method(name, kids, &self.readers),
+                }
+                .unwrap_or_else(|kids| habits::method(name, kids, &wanted))
+            }
             _ => habits::method(name, kids, &wanted),
         };
         if name == "as_str" && !says_own {
@@ -454,6 +462,12 @@ impl Parser {
         }
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
+        if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
+            if let Some(".") = n.val.strip_suffix(name) {
+                let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+                n.val = format!(".{name}::<{}>", all.join(", "));
+            }
+        }
         if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
             let list = n.kids.swap_remove(0);
             let list = match habits::is_lazy(&list, self.beside.next) {
@@ -540,7 +554,7 @@ impl Parser {
                 self.expect(T::RParen)?;
                 return Ok(inner);
             }
-            T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
+            T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
@@ -570,6 +584,12 @@ impl Parser {
         }
         let (t, _, end) = self.bump()?;
         let (kind, val) = match t {
+            T::Raw(bytes) => {
+                let span = self.span(start, end);
+                let number = |b: u8| Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                let numbers = bytes.into_iter().map(number).collect();
+                return Ok(Node::new(Kind::ArrayLit, "", numbers).at(span));
+            }
             T::Bytes(text) => {
                 let span = self.span(start, end);
                 let text = Node::new(Kind::Str, text, vec![]).at(span);
@@ -790,6 +810,10 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let args = match self.stream_function(&name, args) {
+                    Ok(known) => return Ok(known.at(self.span(s, end))),
+                    Err(args) => args,
+                };
                 let known = self.shared_function(&name, args);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
@@ -831,7 +855,7 @@ impl Parser {
                 self.bump()?;
                 let (mut made, end) = self.called_macro(&name)?;
                 // What `Display` writes to is a text, also in a file with sockets.
-                if self.sockets && !self.shows {
+                if (self.sockets || self.streams.has_own) && !self.shows {
                     sockets::written(&mut made);
                 }
                 Ok(made.at(self.span(s, end)))

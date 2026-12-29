@@ -1,0 +1,7 @@
+circle of 7.069 Circle { center: Point { x: 0.5, y: -0.25 }, radius: 1.5 }
+triangle of 6.000 Polygon([Point { x: 0.5, y: -0.25 }, Point { x: 4.5, y: -0.25 }, Point { x: 0.5, y: 2.75 }])
+rect of 3.000 Rect { min: Point { x: 1.5, y: 0.75 }, max: Point { x: 3.0, y: 2.75 } }
+16.068584 16.1
+circle of 7.069, triangle of 6.000, rect of 3.000
+5.408327
+Some(3.0)

@@ -96,6 +96,10 @@ const SHARED: &[(&str, &str)] = &[
     ("HttpRequest", include_str!("prelude/http_request.gft")),
     ("HttpResponse", include_str!("prelude/http_response.gft")),
     ("string", include_str!("prelude/utf8.gft")),
+    ("", include_str!("prelude/io_traits.gft")),
+    ("", include_str!("prelude/cursor.gft")),
+    ("Write", include_str!("prelude/writing.gft")),
+    ("Read", include_str!("prelude/reading.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
@@ -140,7 +144,11 @@ fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// Gives an item of the library its full name.
 fn in_library(mut item: Node, module: &str) -> Node {
-    if !item.kind.is_type_item() {
+    if item.kind == crate::ast::Kind::Trait {
+        if !item.val.starts_with(RESERVED_PREFIX) {
+            item.val = format!("io::{}", item.val);
+        }
+    } else if !item.kind.is_type_item() {
         item.val = full_name(&item.val, module);
     } else if let Some(full) = guarded_type(&item.val) {
         item.val = full.to_string();
@@ -179,7 +187,7 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
             continue;
         }
         let text = line.trim_end();
-        let begins = ["fn ", "struct ", "enum ", "const "]
+        let begins = ["fn ", "struct ", "enum ", "const ", "trait "]
             .iter()
             .any(|word| text.starts_with(word));
         if begins {

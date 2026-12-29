@@ -41,26 +41,6 @@ fn is_read(n: &Node) -> bool {
 impl<'s> Checker<'s> {
     // ---- `parse` ----------------------------------------------------------
 
-    /// What can go wrong when a `ty` is made by the function `by`.
-    fn error_of_reading(&self, ty: Ty, by: &str) -> Option<Ty> {
-        Some(match ty {
-            _ if by == "try_from" && ty.is_whole() => Ty::named("TryFromIntError"),
-            Ty::I64 | Ty::Int(_) => Ty::named("ParseIntError"),
-            Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
-            Ty::Bool => Ty::named("ParseBoolError"),
-            Ty::Char => Ty::named("ParseCharError"),
-            Ty::String => Ty::String,
-            Ty::Named(name, _) => {
-                let sig = self.sigs.function(&format!("{name}::{by}"))?;
-                match sig.ret {
-                    Ty::Named("result", [_, e]) => *e,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        })
-    }
-
     /// Looks whether the type is known by now of what is read from texts, and with it the
     /// type of the error.
     pub(super) fn settle_readings(&mut self, cx: &mut Cx<'_>) {
@@ -68,7 +48,7 @@ impl<'s> Checker<'s> {
             match cx.resolve(ty) {
                 Ty::Infer(_) => cx.readings.push((ty, error, by)),
                 known => {
-                    if let Some(own) = self.error_of_reading(known, by) {
+                    if let Some(own) = self.sigs.error_of_reading(known, by) {
                         cx.unify(error, own);
                     }
                 }

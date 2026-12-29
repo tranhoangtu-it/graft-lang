@@ -282,8 +282,12 @@ fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
         .flat_map(|t| t.kids.iter().filter(|m| m.kind == Kind::Fn))
         .map(|m| m.val.as_str())
         .collect();
-    let is_asked =
-        |name: &str| own_part(name) != last_part(name) && asked.contains(last_part(name));
+    let is_asked = |name: &str| {
+        let last = last_part(name);
+        // The library calls these of a type with `impl Write` or `impl Read`.
+        let of_streams = matches!(last, "write" | "flush" | "read");
+        own_part(name) != last && (asked.contains(last) || of_streams)
+    };
     let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
     pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {

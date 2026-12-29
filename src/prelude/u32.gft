@@ -188,3 +188,12 @@ fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u32
         _ => err(__int_error(s, base, MAX, MIN < 0)),
     }
 }
+
+// The byte of the capital letter for that of a small one of ASCII. Any other stays.
+fn to_upper(byte: u32) -> u32 {
+    if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte }
+}
+
+fn to_lower(byte: u32) -> u32 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+}

@@ -78,3 +78,8 @@ fn __show_mutex<T>(out: i64, m: &mutex<T>) -> i64 {
     };
     __add(shown, __word(", poisoned: false, .. }"))
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> mutex<T> {
+    mutex::new(empty())
+}

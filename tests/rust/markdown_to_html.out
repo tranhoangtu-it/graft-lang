@@ -1,0 +1,23 @@
+8 blocks, first Some(Heading(1, "Hello *world*"))
+<h1>Hello <i>world</i></h1>
+<p>Some <b>bold &amp; strong</b> text with <code>code &lt;x&gt;</code> and a <a href="http://a.b/c">link</a> here.</p>
+<ul>
+  <li>one</li>
+  <li>two <b>2</b></li>
+  <li>three</li>
+</ul>
+<ol>
+  <li>first</li>
+  <li>second</li>
+</ol>
+<blockquote>
+  <p>quoted</p>
+  <h2>inner</h2>
+  <ul>
+    <li>a</li>
+  </ul>
+</blockquote>
+<hr>
+<pre class="rust">fn main() { a &lt; b; }</pre>
+<p>####### not a heading last * star <a href="http://a.b/c">x</a></p>
+[("http://a.b/c", 2)]

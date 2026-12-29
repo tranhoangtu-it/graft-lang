@@ -273,7 +273,7 @@ pub(crate) fn function(
     let Some(sig) = sigs.function(&f.val) else {
         return internal(format!("no signature of `{}`", f.val));
     };
-    let mut lowerer = Lowerer::new(sigs, types, sig.ret.subst(&sig.generics, args));
+    let mut lowerer = Lowerer::new(sigs, types, types.filled(sig.ret, &sig.generics, args));
     lowerer.symbol = symbol.to_string();
     lowerer.generics.clone_from(&sig.generics);
     lowerer.args = args;
@@ -481,7 +481,10 @@ impl<'a> Lowerer<'a> {
 
     /// A type with the type arguments of this instance filled in.
     fn concrete(&self, ty: Ty) -> Ty {
-        ty.subst(&self.generics, self.args)
+        if self.generics.is_empty() {
+            return ty;
+        }
+        self.types.filled(ty, &self.generics, self.args)
     }
 
     /// The type the checker found for an expression or a declaration.

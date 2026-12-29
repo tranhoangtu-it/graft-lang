@@ -526,6 +526,14 @@ fn is_punctuation(byte: i64) -> bool {
     byte > ' ' && byte < 127 && !is_alphanumeric(byte)
 }
 
+fn is_ascii_graphic(code: i64) -> bool {
+    code > ' ' && code < 127
+}
+
+fn is_ascii_control(code: i64) -> bool {
+    code >= 0 && code < ' ' || code == 127
+}
+
 fn is_ascii(code: i64) -> bool {
     code >= 0 && code < 128
 }
@@ -586,4 +594,13 @@ fn overflowing_sub(a: i64, b: i64) -> (i64, bool) {
 
 fn overflowing_mul(a: i64, b: i64) -> (i64, bool) {
     (wrapping_mul(a, b), checked_mul(a, b).is_none())
+}
+
+// The byte of the capital letter for that of a small one of ASCII. Any other stays.
+fn to_upper(byte: i64) -> i64 {
+    if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte }
+}
+
+fn to_lower(byte: i64) -> i64 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }

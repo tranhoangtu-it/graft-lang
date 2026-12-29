@@ -56,3 +56,8 @@ fn __show_cell<T>(out: i64, c: &cell<T>) -> i64 {
     let value = get(c);
     __add(__show(__add(out, __word("Cell { value: ")), value), __word(" }"))
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> cell<T> {
+    cell::new(empty())
+}
