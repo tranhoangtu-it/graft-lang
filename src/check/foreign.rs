@@ -111,6 +111,9 @@ pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static
 /// Functions of Rust that are not there under any name. One that is called nearly the same does
 /// something else, so it is no more than a guess that it was meant.
 pub(super) fn is_of_rust(name: &str) -> bool {
+    if name.ends_with("_mut") {
+        return true;
+    }
     const KNOWN: [&str; 40] = [
         "array_chunks",
         "array_windows",
@@ -155,6 +158,20 @@ pub(super) fn is_of_rust(name: &str) -> bool {
     ];
     KNOWN.contains(&name)
 }
+
+/// What to do without a function that changes elements where they are.
+pub(super) fn without(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "iter_mut" => crate::parser::ONLY_THERE,
+        "values_mut" => "the values of a map are changed in a loop: `for v in map.values_mut() { .. }`",
+        "chunks_mut" | "chunks_exact_mut" => "go through the positions where a part starts, `for i in (0..v.len()).step_by(n)`, and change `v[i]` and those after it",
+        "split_at_mut" | "split_first_mut" | "split_last_mut" => "a list is lent as a whole; hand the list on with the positions a part goes from and to, or a copy of the part",
+        _ => return None,
+    })
+}
+
+/// What to say of a function that gives the value it is called on.
+pub(crate) const ITSELF: &str = "the value itself does";
 
 /// What to write for a call of a function that has another name here, and why.
 pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
@@ -206,11 +223,13 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
             Node::new(Kind::Index, "", vec![peeled(&n.kids[0]), n.kids[1].clone()]),
             "a byte of a string is `s[i]`",
         ),
-        "iter" | "iter_mut" | "into_iter" | "as_str" | "as_ref" | "as_mut" | "as_slice"
-        | "as_bytes" | "bytes" | "borrow" | "into" | "collect" | "copied" | "cloned" | "deref"
+        // A list gives copies of its elements, so a change of one would be lost.
+        "iter_mut" | "values_mut" | "chunks_mut" => return None,
+        "iter" | "into_iter" | "as_str" | "as_ref" | "as_mut" | "as_slice" | "as_bytes"
+        | "bytes" | "borrow" | "into" | "collect" | "copied" | "cloned" | "deref"
             if one =>
         {
-            (peeled(&n.kids[0]), "the value itself does")
+            (peeled(&n.kids[0]), ITSELF)
         }
         "to_owned" | "to_vec" | "copy" | "deepcopy" if one => {
             (renamed("clone"), "a copy is made by `clone`")

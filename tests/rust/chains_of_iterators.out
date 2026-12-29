@@ -1,0 +1,17 @@
+[0, 2, 8, 34]
+[5, 21, 89, 377]
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+dev: total 200, avg 100.0, oldest Ann, names ["Ann", "Cid"]
+ops: total 135, avg 67.5, oldest Bob, names ["Bob", "Dee"]
+2 2
+Some(83.75) None
+Some(110)
+oniedb
+6,5,3,2,1
+[[0], [0, 2], [0, 3, 6]] 9
+[("a", Some("1")), ("b", Some("2")), ("c", None)]
+[3, 11, 22] [11, 3]
+"a3b11c22"
+[9][36][81] 126
+[1, 2]
+Some("a")

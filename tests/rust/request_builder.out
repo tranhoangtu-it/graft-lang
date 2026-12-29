@@ -1,0 +1,32 @@
+Ok(Request { url: "http://x.y", method: Post, headers: [("Accept", "*/*"), ("X-Id", "7")], body: Some("hello"), timeout: Some(30), retries: 3 })
+Request {
+    url: "http://x.y",
+    method: Post,
+    headers: [
+        (
+            "Accept",
+            "*/*",
+        ),
+        (
+            "X-Id",
+            "7",
+        ),
+    ],
+    body: Some(
+        "hello",
+    ),
+    timeout: Some(
+        30,
+    ),
+    retries: 3,
+}
+Err("no url")
+"GET with a body"
+Request {
+    url: "",
+    method: Get,
+    headers: [],
+    body: None,
+    timeout: None,
+    retries: 0,
+}

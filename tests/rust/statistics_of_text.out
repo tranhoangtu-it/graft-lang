@@ -1,0 +1,26 @@
+the       4 ####
+a         2 ##
+dog       2 ##
+fox       2 ##
+quick     2 ##
+1: ["a", "a"]
+3: ["the", "fox", "the", "dog", "the", "dog", "the", "fox"]
+4: ["over", "lazy", "runs", "away", "test", "slow", "test"]
+5: ["quick", "brown", "jumps", "quick"]
+6: ["sleeps"]
+22 words, 14 unique, 3 lines
+average 3.636
+longest "sleeps" stop 7
+The Quick Brown Fox Jumps Over The Lazy Dog.
+The Dog Sleeps; The Fox Runs Away!
+A Quick Test, A Slow Test.
+26
+Some(
+    (
+        1,
+        [
+            "a",
+            "a",
+        ],
+    ),
+)

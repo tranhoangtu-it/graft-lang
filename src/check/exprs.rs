@@ -208,6 +208,10 @@ impl<'s> Checker<'s> {
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
         self.undisturbed(n, first.as_slice(), cx);
         let (mut left, right) = (left?, right?);
+        let right_ty = cx.resolve(right.ty);
+        if let Some(found) = self.operator_of_number(n, &left, right_ty, want, cx) {
+            return found;
+        }
         // A literal beside a number with a point is one as well.
         let types = (cx.resolve(left.ty), cx.resolve(right.ty));
         let beside = Some(types.1).filter(|t| t.has_point() && *t != types.0);

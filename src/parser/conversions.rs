@@ -7,12 +7,17 @@ use crate::types::Ty;
 use super::habits::{kept, looked_at};
 use super::{Parser, R};
 
-/// What a function that makes a value of something of type `from` is called.
-fn name_of(from: Ty) -> String {
-    let text = from.name();
+/// The name of a type as part of the name of a function.
+pub(super) fn words_of(ty: Ty) -> String {
+    let text = ty.name();
     let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
     let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
-    format!("from_{}", words.join("_"))
+    words.join("_")
+}
+
+/// What a function that makes a value of something of type `from` is called.
+fn name_of(from: Ty) -> String {
+    format!("from_{}", words_of(from))
 }
 
 /// The tree without the copies that are made in it. `own` is the name of the parameter.
@@ -37,7 +42,7 @@ fn without_copies(n: &Node, own: &str) -> Node {
 }
 
 /// What the function does, whatever it calls its parameter.
-fn meaning(function: &Node) -> Option<Node> {
+pub(super) fn meaning(function: &Node) -> Option<Node> {
     let own = &function.kids[0].kids.first()?.val;
     Some(without_copies(&function.kids[3], own))
 }

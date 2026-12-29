@@ -1,0 +1,6 @@
+Some(3) 3 false
+Some(8)
+7 3 2 1 
+Stack { items: ['a', 'b', 'c'] }
+hi / "hi" 1.5 / 1.5
+Some(9) Some(1.5) None

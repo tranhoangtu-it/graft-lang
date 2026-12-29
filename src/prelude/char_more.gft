@@ -19,6 +19,10 @@ fn first(c: char) -> option<char> {
     some(c)
 }
 
+fn join(c: char, between: &string) -> string {
+    to_string(c)
+}
+
 fn eq_ignore_ascii_case(c: char, other: char) -> bool {
     let lower = |c: char| if c >= 'A' && c <= 'Z' { to_i64(c) + 32 } else { to_i64(c) };
     lower(c) == lower(other)

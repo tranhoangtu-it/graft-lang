@@ -1,0 +1,8 @@
+A -> 1
+B -> 2
+C -> 3
+D: lot is full
+A: A is already in 1
+Ok(5) Err("Z not found") 1
+Ok(2) Ok(5)
+10 {"C": (3, 3), "D": (2, 26)}

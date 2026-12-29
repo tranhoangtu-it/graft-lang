@@ -30,6 +30,39 @@ fn get_part<T>(v: &[T], from: i64, to: i64) -> option<vec<T>> {
     if from >= 0 && from <= to && to <= len(v) { some(slice(v, from, to)) } else { none }
 }
 
+// Lets `change` work on a list of the elements from `from` up to `to`, and puts what comes of it
+// where they were.
+fn change_part<T>(v: &mut [T], from: i64, to: i64, change: fn(&mut vec<T>), __line: i64, __site: i64) {
+    let mut part = slice(v, from, to);
+    change(&mut part);
+    let mut i = from;
+    for x in part {
+        v[i] = x;
+        i += 1;
+    }
+}
+
+// The place at the position that was looked for, if there is one.
+fn place_at<T>(v: &mut [T], at: option<i64>) -> option<&mut T> {
+    match at {
+        some(i) => get_mut(v, i),
+        none => none,
+    }
+}
+
+fn copy_from_slice<T>(v: &mut [T], from: &[T], __line: i64, __site: i64) {
+    if len(v) != len(from) {
+        panic("the lists have different lengths, {} and {}", len(v), len(from));
+    }
+    for i, x in from {
+        v[i] = clone(x);
+    }
+}
+
+fn clone_from_slice<T>(v: &mut [T], from: &[T], __line: i64, __site: i64) {
+    copy_from_slice(v, from);
+}
+
 // Keeps the elements for which `wanted` says so, which can change them.
 fn retain_mut<T>(v: &mut vec<T>, wanted: fn(&mut T) -> bool) {
     let mut kept: vec<T> = [];

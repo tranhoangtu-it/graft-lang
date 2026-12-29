@@ -1,0 +1,3 @@
+Some(6)
+None Start
+Some("bad char '?' at 0,1")

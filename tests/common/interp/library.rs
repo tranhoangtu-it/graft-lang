@@ -825,7 +825,17 @@ impl<'a> Machine<'a> {
                 Val::bytes(parts.join(rest[1].str()))
             }
             "repeat" => Val::bytes(s.repeat(rest[0].int().max(0) as usize)),
-            "to_upper" => in_case(s, char::is_ascii_lowercase, |c| c.to_uppercase().collect()),
+            "to_upper" => {
+                let upper = in_case(s, char::is_ascii_lowercase, |c| c.to_uppercase().collect());
+                // The one letter that becomes two.
+                match &upper {
+                    Val::Str(bytes) => match std::str::from_utf8(bytes) {
+                        Ok(text) => Val::bytes(text.replace('ß', "SS").into_bytes()),
+                        Err(_) => upper,
+                    },
+                    _ => upper,
+                }
+            }
             "to_lower" => in_case(s, char::is_ascii_uppercase, |c| c.to_lowercase().collect()),
             "codes" => {
                 let code = |(c, _): &(Option<u32>, &[u8])| c.unwrap_or(0xFFFD);

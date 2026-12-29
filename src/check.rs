@@ -22,6 +22,7 @@ mod lambdas;
 mod lending;
 mod matches;
 mod objects;
+mod operators;
 mod places;
 mod short_floats;
 mod special;
@@ -50,9 +51,11 @@ pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatu
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::overlap;
 pub(crate) use conversions::{ANY_ERROR, SAME};
+pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::acts;
 pub(crate) use matches::literal;
+pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::FRESH;
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
@@ -333,6 +336,19 @@ fn is_input(call: &Node) -> bool {
     function.starts_with("std::") && matches!(last_part(function), "parse" | "read_line")
 }
 
+/// The function that makes a collection of this type of a list.
+fn collector(ty: Ty) -> Option<&'static str> {
+    Some(match ty {
+        Ty::Named("map", _) => ".to_map",
+        Ty::Named("set", _) => ".to_set",
+        Ty::Named("deque", _) => ".to_deque",
+        Ty::Named("heap", _) => ".to_heap",
+        Ty::Named("BTreeMap", _) => ".to_btree_map",
+        Ty::Named("BTreeSet", _) => ".to_btree_set",
+        Ty::Named("BinaryHeap", _) => ".to_binary_heap",
+        _ => return None,
+    })
+}
 impl<'s> Checker<'s> {
     fn emit(&mut self, code: &str, msg: String, span: Span, path: String, fix: Option<Fix>) {
         self.diags
@@ -733,6 +749,33 @@ impl<'s> Checker<'s> {
             Some(self.swap(cx, n, &other, how.to_string()))
         };
         let is_compared = what.contains("side of `");
+        // `let s: Stack<_> = list.iter().collect();`
+        if let (Ty::Named(name, _), Ty::Vec(_)) = (want, got) {
+            let function = format!("{name}::from_iter");
+            if self.sigs.function(&function).is_some() {
+                let fix = wrap(&function, n.clone());
+                self.error(cx, "E0201", n, msg, fix);
+                return;
+            }
+        }
+        // `c.as_str()` for the characters that are left of a text.
+        if let (Ty::String, Ty::Named("deque", [Ty::Char])) = (want, got) {
+            let nothing = Node::new(Kind::Str, "", vec![]);
+            let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
+            let fix = self.swap(cx, n, &call, "join the parts to one text".to_string());
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return;
+        }
+        // `field: list.iter().map(..).collect()`: what is made is what the field holds.
+        if let (Some(function), Ty::Vec(_), Kind::Call) = (collector(want), got, n.kind) {
+            if n.val.starts_with('.') {
+                let call = Node::new(Kind::Call, function, vec![n.clone()]);
+                let how = format!("make a `{}` of the list", want.name());
+                let fix = self.swap(cx, n, &call, how);
+                self.error(cx, "E0201", n, msg, Some(fix));
+                return;
+            }
+        }
         if let Some(fix) = self.made_short(cx, n, want, got) {
             self.error(cx, "E0201", n, msg, Some(fix));
             return;

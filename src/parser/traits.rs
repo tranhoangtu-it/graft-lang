@@ -109,7 +109,7 @@ const EVERY_TYPE: [&str; 56] = [
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 5] = ["Debug", "Hash", "Index", "IndexMut", "Drop"];
+const UNKNOWN: [&str; 3] = ["Debug", "Hash", "Drop"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -401,6 +401,7 @@ impl Parser {
                         self.beside.next |= own == "next";
                         self.beside.iter |= own == "iter";
                         self.beside.has_function(own);
+                        self.beside.says(own);
                         if OF_INPUT.contains(&own) {
                             self.functions.push(own.to_string());
                         }
@@ -783,7 +784,8 @@ impl Parser {
     pub(super) fn starts_item(&self) -> bool {
         let named = matches!(self.peek2(), T::Ident(_));
         match self.peek() {
-            T::Fn | T::Struct | T::Enum | T::Const => named,
+            T::Fn | T::Struct | T::Enum => named,
+            T::Const => named || *self.peek2() == T::Fn,
             T::Hash => true,
             T::Ident(w) => match w.as_str() {
                 "impl" => named || *self.peek2() == T::Lt,

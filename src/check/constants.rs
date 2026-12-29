@@ -144,6 +144,16 @@ impl Evaluator<'_> {
                 let to = super::number_type(&n.val);
                 let value = self.value(&n.kids[0], to.filter(|t| *t == Ty::F32))?;
                 match (value, to) {
+                    // A variant by its position, if it has no number of its own.
+                    (Value::Variant(at, _), Some(to)) if to.is_whole() => {
+                        let owner = n.kids[0].ty.get().map(|t| t.name()).unwrap_or_default();
+                        let number = format!("{owner}::{}", crate::parser::NUMBER);
+                        match (self.sigs.function(&number).is_some(), to) {
+                            (true, _) => refuse("the number of this variant is not known here; write it down"),
+                            (_, Ty::Int(kind)) => Ok(Value::Int(kind.fit(at as i64))),
+                            _ => Ok(Value::Int(at as i64)),
+                        }
+                    }
                     (Value::Float(v), Some(Ty::F32)) => Ok(Value::Float(f64::from(v as f32))),
                     (Value::Int(v), Some(Ty::I64)) => Ok(Value::Int(v)),
                     (Value::Int(v), Some(Ty::Int(kind))) => Ok(Value::Int(kind.fit(v))),

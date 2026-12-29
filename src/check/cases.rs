@@ -165,6 +165,7 @@ impl<'c, 's> Table<'c, 's> {
     /// All cases of a type with the types of what is inside, if they can be counted. For a
     /// list it depends on the patterns, `rows` and one more, how many there are.
     fn cases_of(&self, ty: Ty, rows: &[Row], more: Option<&Pat>) -> Option<Vec<(Case, Vec<Ty>)>> {
+        let ty = ty.target();
         if let Some(elem) = ty.element() {
             let mut told = Told::default();
             let patterns = rows.iter().filter_map(|r| r.first()).chain(more);
@@ -350,7 +351,7 @@ impl Checker<'_> {
     /// What a pattern for a value of type `ty` asks, after it was checked. `None` for one
     /// that had an error.
     pub(super) fn asked(&self, p: &Node, ty: Ty, cx: &Cx<'_>) -> Option<Pat> {
-        let ty = cx.resolve(ty);
+        let ty = cx.resolve(ty).target();
         let all = |types: &[Ty]| -> Option<Vec<Pat>> {
             if p.kids.len() != types.len() {
                 return p.kids.is_empty().then(|| vec![Pat::Any; types.len()]);

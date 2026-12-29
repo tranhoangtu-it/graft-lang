@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use crate::check::ITSELF;
 use crate::diag::{Diagnostic, Fix};
 use crate::json::escape;
 use crate::patch::PatchOp;
@@ -41,7 +42,9 @@ const PLAIN: [&str; 12] = [
 
 /// Puts right only what is plain. True when no error is left.
 pub fn understand(session: &mut Session) -> (bool, Vec<Repaired>) {
-    let may = |d: &Diagnostic| PLAIN.contains(&d.code.as_str());
+    // `x.as_str()` is `x`, also where the program has a type with a function `as_str`.
+    let says_nothing = |d: &Diagnostic| d.fix.as_ref().is_some_and(|f| f.description == ITSELF);
+    let may = |d: &Diagnostic| PLAIN.contains(&d.code.as_str()) || says_nothing(d);
     let repaired = repair_some(session, may, Session::patch_in_memory);
     (session.diagnostics().is_empty(), repaired)
 }

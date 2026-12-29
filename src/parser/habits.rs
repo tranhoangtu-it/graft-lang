@@ -6,7 +6,8 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 use crate::types::{Ty, Whole, LIBRARY_TYPES};
 
-use super::changes::{lent, place_of};
+use super::changes::{self, lent, place_of};
+use super::elements;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -24,10 +25,13 @@ pub(super) const SAYS_NOTHING: [&str; 8] = [
 
 /// Functions that are read as something else, so that a program cannot have its own.
 pub(super) fn is_taken(function: &str) -> bool {
-    // `iter` and `into_iter` say what a loop over a type of the program goes through.
-    let is_own = matches!(function, "iter" | "into_iter");
-    !is_own
-        && (SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect" | "into"))
+    matches!(function, "iter_mut" | "collect" | "into")
+}
+
+/// Whether a program can have its own function of this name, although it says nothing for the
+/// values of the library.
+pub(super) fn is_own_too(function: &str) -> bool {
+    SAYS_NOTHING.contains(&function) && !matches!(function, "iter" | "into_iter")
 }
 
 /// Whether `let b = x.name();` leaves `x` where it is.
@@ -104,7 +108,8 @@ pub(super) fn as_matched(n: Node) -> Node {
 /// A path without the parts of the library of Rust that say nothing about it.
 fn short(name: &str) -> &str {
     const ROOTS: [&str; 3] = ["std::", "core::", "alloc::"];
-    const MODULES: [&str; 13] = [
+    const MODULES: [&str; 14] = [
+        "borrow::",
         "collections::",
         "str::",
         "slice::",
@@ -204,8 +209,8 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Peekable", [inner]) => *inner,
         // With its module before it.
         (short, []) if short != name && LIBRARY_TYPES.contains(&short) => Ty::named(short),
-        // A type can hold itself as it is.
-        ("Box" | "Rc" | "Arc", [inner]) => *inner,
+        // A type can hold itself as it is. Whether a value is lent or not makes no difference.
+        ("Box" | "Rc" | "Arc" | "Cow", [inner]) => *inner,
         _ => return None,
     })
 }
@@ -410,6 +415,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
         | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        ("Cow", "Owned" | "Borrowed" | "from", 1) => {
+            return Ok(call("clone", vec![looked_at(args.swap_remove(0))]));
+        }
         ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
@@ -508,12 +516,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     args.insert(0, receiver);
     let count = args.len();
     let inner = args[0].val.clone();
-    let on = |kind: Kind, val: &str, count: usize| {
-        args[0].kind == kind && inner == val && args[0].kids.len() == count
-    };
     if count == 1 && SAYS_NOTHING.contains(&name) {
         return args.swap_remove(0);
     }
+    args = match elements::method(name, args) {
+        Ok(done) => return done,
+        Err(args) => args,
+    };
+    let on = |kind: Kind, val: &str, count: usize| {
+        args[0].kind == kind && inner == val && args[0].kids.len() == count
+    };
     match name {
         // What it is to change is found where it is, by a loop or a pattern.
         "iter_mut" if count == 1 => call(".iter_mut", args),
@@ -523,6 +535,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".change_each", args)
         }
         "as_deref_mut" if count == 1 => call(".as_mut", args),
+        "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
         "as_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
@@ -640,25 +653,18 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         }
         // `v.get(a..b)`
         "get" if count == 2 && args[1].kind == Kind::Range => {
-            let ends = args.swap_remove(1);
-            let list = args[0].clone();
-            let mut kids = ends.kids.into_iter();
-            let zero = Node::new(Kind::Int, "0", vec![]).at(ends.span);
-            let from = match ends.val.starts_with("..") {
-                true => Some(zero),
-                false => kids.next(),
-            };
-            let one = || Node::new(Kind::Int, "1", vec![]).at(ends.span);
-            let to = match kids.next() {
-                Some(last) if ends.val.contains('=') => {
-                    Node::new(Kind::Binary, "+", vec![last, one()]).at(ends.span)
-                }
-                Some(end) => end,
-                None => call("len", vec![list]).at(ends.span),
-            };
-            args.extend(from);
-            args.push(to);
+            let range = args.swap_remove(1);
+            let ends = changes::ends_of(range, &args[0]);
+            args.extend(ends);
             call(".get_part", args)
+        }
+        // `v[a..b].sort()`
+        name if changes::is_for_part(name) && changes::is_part(&args[0]) => {
+            let part = args.remove(0);
+            changes::in_part(part, |part| {
+                args.insert(0, part);
+                call(&format!(".{name}"), args)
+            })
         }
         // A character in upper case can be several in Rust; here it is one.
         "flat_map" if count == 2 && gives_character(&args[1]) => call(".map", args),
@@ -892,6 +898,7 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
         Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",
         Some(Ty::Named("option", [Ty::Vec(_)])) => ".all_some",
+
         // What comes out of a function for lists is one already.
         _ if is_other(&list) => ".to_vec",
         _ => return list,

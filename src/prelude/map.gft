@@ -120,6 +120,13 @@ fn __map_slot<K, V>(m: &mut map<K, V>, key: &K) -> i64 {
 }
 
 // A copy of the value under a key.
+// Like `insert`, and gives the value that was there before.
+fn insert_for<K, V>(m: &mut map<K, V>, key: K, value: V) -> option<V> {
+    let before = get(m, key);
+    insert(m, key, value);
+    before
+}
+
 fn get<K, V>(m: &map<K, V>, key: &K) -> option<V> {
     let i = __find(m, key, __hash(key));
     if i < 0 { none } else { some(clone(m.values[i])) }

@@ -6,7 +6,7 @@ use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
 use super::traits::{self, Bounds};
-use super::{habits, settle, Parser, R};
+use super::{habits, operators, settle, Parser, R};
 use crate::traits::library_name;
 use crate::types::{is_tuple, Ty, BUILTIN_TYPES, ERROR};
 
@@ -79,6 +79,7 @@ impl Parser {
         let mut made_of = None;
         let mut changes = false;
         let mut trait_args: &[Ty] = &[];
+        let mut operand = None;
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
@@ -93,6 +94,7 @@ impl Parser {
                 ty.ty.set(*of);
                 changes = mutable;
             }
+            operand = trait_args.first().copied();
         }
         for (name, bounds) in self.bounds_ahead()? {
             add_bounds(&mut generics, &name, bounds);
@@ -100,8 +102,13 @@ impl Parser {
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
         let of = ty.ty.get().unwrap_or(Ty::Unit);
+        // `impl Add for &Matrix`: the function looks at its operands.
+        let named = match operators::operator(of_trait) {
+            Some(_) => of.target(),
+            None => of,
+        };
         // What is written for every type is a function that takes any.
-        let owner = match (library_name(of), of) {
+        let owner = match (library_name(named), named) {
             (Some(name), _) => name,
             (_, Ty::Named(name, _)) if is_param(name) => String::new(),
             (_, Ty::Named(name, _) | Ty::Dyn(name, _)) if !is_tuple(name) => owner_name(name),
@@ -117,6 +124,12 @@ impl Parser {
         self.of_type = Some((of, generics));
         let mut items = Vec::new();
         self.shows = of_trait == "Display";
+        // `IndexMut` gives a place in what `Index` has the type of.
+        if let Some(of) = self.elements.get(&owner).filter(|_| of_trait == "IndexMut") {
+            let of = *of;
+            self.aliases
+                .insert("Self::Output".to_string(), (vec![], of));
+        }
         while !matches!(self.peek(), T::RBrace | T::Eof) {
             // `type Output = Name;`
             if self.is_word("type") {
@@ -126,10 +139,15 @@ impl Parser {
                 let is = self.kept_type()?.ty.get().unwrap_or(of);
                 self.expect(T::Semi)?;
                 // What a loop goes through is a list, whatever gives its values in Rust.
-                let is = match is {
-                    Ty::Named("deque", [elem]) if own == "IntoIter" => Ty::Vec(elem),
-                    is => is,
+                let item = self.aliases.get("Self::Item").map(|(_, ty)| *ty);
+                let is = match (is, item) {
+                    (Ty::Named("deque", [elem]), _) if own == "IntoIter" => Ty::Vec(elem),
+                    (_, Some(item)) if own == "IntoIter" => Ty::Vec(item.leak()),
+                    (is, _) => is,
                 };
+                if of_trait == "Index" {
+                    self.elements.insert(owner.clone(), is);
+                }
                 self.aliases.insert(format!("Self::{own}"), (vec![], is));
                 continue;
             }
@@ -148,6 +166,7 @@ impl Parser {
         if of_trait == "IntoIterator" {
             items = self.gone_through(&owner, changes, items)?;
         }
+        items = self.of_operator(&owner, named, (of_trait, operand), items)?;
         for item in items.iter_mut().filter(|_| !owner.is_empty()) {
             item.val = format!("{owner}::{}", item.val);
         }
@@ -180,6 +199,10 @@ impl Parser {
         // What is never changed is a constant.
         if self.is_word("static") && matches!(self.peek2(), T::Ident(_)) {
             return self.const_item();
+        }
+        // `const fn` can be called like any other.
+        if (*self.peek() == T::Const || self.is_word("unsafe")) && *self.peek2() == T::Fn {
+            self.bump()?;
         }
         match self.peek() {
             T::Fn => self.fn_item(),
@@ -224,6 +247,7 @@ impl Parser {
         while open > 0 {
             match self.bump()?.0 {
                 T::Ident(w) if w == "Default" => self.starts = true,
+                T::Ident(w) if w == "PartialOrd" => self.ordered = true,
                 T::LBracket => open += 1,
                 T::RBracket => open -= 1,
                 T::Eof => return self.expect(T::RBracket).map(|_| ()),
@@ -663,6 +687,7 @@ impl Parser {
         let name = self.type_name("a struct name")?;
         let generics = self.generics()?.map(traits::without_bounds);
         self.skip_where()?;
+        self.ordered = false;
         if matches!(self.peek(), T::LParen | T::Semi) {
             return self.numbered_struct(name, generics, start);
         }
@@ -711,7 +736,10 @@ impl Parser {
         let generics = self.generics()?.map(traits::without_bounds);
         self.starts = false;
         self.first_variant = T::Eof;
+        self.numbers.clear();
+        let is_ordered = mem::take(&mut self.ordered);
         let (mut kids, end_comments, end) = self.members("enum", Self::variant)?;
+        self.with_numbers(&name, is_ordered, self.span(start, end));
         if let T::Ident(first) = mem::replace(&mut self.first_variant, T::Eof) {
             let value = Node::new(Kind::Var, format!("{name}::{first}"), vec![]);
             self.start_with(&name, value.at(self.span(start, end)));
@@ -737,6 +765,11 @@ impl Parser {
                 Ok(())
             })?;
         }
+        let number = match self.eat(&T::Assign)? {
+            true => Some(self.expr(0)?),
+            false => None,
+        };
+        self.numbers.push((name.clone(), number));
         Ok(Node::new(Kind::Variant, name, types).at(self.span(start, end)))
     }
 

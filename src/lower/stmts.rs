@@ -255,6 +255,9 @@ impl<'a> Lowerer<'a> {
 
     /// `name = value;`, where the name may be a path of fields.
     fn assign(&mut self, s: &'a Node) -> R<()> {
+        if check::assigns_itself(&s.kids[0]) {
+            return self.run(&s.kids[0]);
+        }
         let ty = self.ty(s)?;
         if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
             if let Some((at, _)) = self.vars[var].cursor {
@@ -329,6 +332,9 @@ impl<'a> Lowerer<'a> {
         let [target, value] = s.kids.as_slice() else {
             return internal("an assignment without two sides");
         };
+        if check::assigns_itself(s) {
+            return self.run(s);
+        }
         // A call can give the place.
         let ty = self.ty(target)?.target();
         if !s.val.is_empty() {

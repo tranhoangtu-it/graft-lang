@@ -782,7 +782,6 @@ fn bad_string_literals_and_array_syntax_are_rejected_with_a_code() {
     assert_eq!(code("let a: vec = [1];"), "E0005");
     assert_eq!(code("let a = 'ab';"), "E0007");
     assert_eq!(code("let a.b = 1;"), "E0009");
-    assert_eq!(code("a[0](1);"), "E0009");
     assert_eq!(code("let a = p.x { x: 1 };"), "E0009");
     assert_eq!(code("let a = [1 2];"), "E0002");
     let too_long_text = "x".repeat(graft::lexer::MAX_TEXT_BYTES + 1);

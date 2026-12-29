@@ -227,3 +227,47 @@ fn __f64_to_short(x: f64, low: i64, high: i64) -> i64 {
         to_i64(x)
     }
 }
+
+fn reverse_bits(n: u64) -> u64 {
+    let mut out: u64 = 0;
+    for i in 0..64 {
+        out = out << 1 | n >> i & 1;
+    }
+    out
+}
+
+fn swap_bytes(n: u64) -> u64 {
+    from_le_bytes(to_be_bytes(n))
+}
+
+fn to_be_bytes(n: u64) -> vec<u8> {
+    to_le_bytes(n).rev()
+}
+
+fn to_le_bytes(n: u64) -> vec<u8> {
+    (0..8).map(|i| to_u8(n >> i * 8))
+}
+
+fn from_be_bytes(bytes: &[u8]) -> u64 {
+    from_le_bytes(rev(bytes))
+}
+
+fn from_le_bytes(bytes: &[u8]) -> u64 {
+    let mut out: u64 = 0;
+    for i, b in bytes {
+        out = out | to_u64(b) << i * 8;
+    }
+    out
+}
+
+fn overflowing_add(a: u64, b: u64) -> (u64, bool) {
+    (wrapping_add(a, b), checked_add(a, b).is_none())
+}
+
+fn overflowing_sub(a: u64, b: u64) -> (u64, bool) {
+    (wrapping_sub(a, b), checked_sub(a, b).is_none())
+}
+
+fn overflowing_mul(a: u64, b: u64) -> (u64, bool) {
+    (wrapping_mul(a, b), checked_mul(a, b).is_none())
+}

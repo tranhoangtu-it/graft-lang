@@ -4,7 +4,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
 use super::exprs::tuple;
-use super::{changes, habits, sockets, Parser, R};
+use super::{changes, elements, habits, sockets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
@@ -23,6 +23,18 @@ fn compound(t: &T) -> Option<&'static str> {
         T::ShrEq => ">>",
         _ => return None,
     })
+}
+
+/// Whether a `break` or a `continue` without a label leaves the block.
+fn jumps_out(n: &Node, is_inner: bool) -> bool {
+    match n.kind {
+        Kind::Lambda => false,
+        Kind::Break | Kind::Continue => n.val.is_empty() && !is_inner,
+        Kind::While | Kind::ForRange | Kind::ForThrough | Kind::ForEach | Kind::Loop => {
+            n.kids.iter().any(|k| jumps_out(k, true))
+        }
+        _ => n.kids.iter().any(|k| jumps_out(k, is_inner)),
+    }
 }
 
 /// `A(x) | B(x) => ..` as an arm for each of the patterns, if they give names to anything.
@@ -108,10 +120,15 @@ impl Parser {
                     return Ok(s);
                 }
                 let (_, end) = self.expect(T::Semi)?;
-                let s = if crate::ast::is_value(&s) {
-                    Node::new(Kind::ExprStmt, "", vec![s])
-                } else {
-                    s
+                let s = match crate::ast::is_value(&s) {
+                    true => match changes::as_loop(s) {
+                        Ok(each) => {
+                            self.tails = true;
+                            each
+                        }
+                        Err(s) => Node::new(Kind::ExprStmt, "", vec![changes::with_part(s)]),
+                    },
+                    false => s,
                 };
                 return Ok(s.at(self.span(start, end)));
             }
@@ -162,8 +179,9 @@ impl Parser {
             T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => {
                 self.loop_(label.clone())?
             }
+            T::LBrace => return self.labeled_block(label, start),
             _ => {
-                let msg = "a label stands before `loop`, `while` or `for`".to_string();
+                let msg = "a label stands before `loop`, `while`, `for` or a block".to_string();
                 return self.err("E0002", msg);
             }
         };
@@ -172,6 +190,35 @@ impl Parser {
             Kind::Loop => node.at(span),
             _ => Node::new(Kind::Labeled, label, vec![node]).at(span),
         })
+    }
+
+    /// `'found: { .. break 'found value; .. value }` is a loop that ends after its first round.
+    fn labeled_block(&mut self, label: String, start: u32) -> R<Node> {
+        let mut body = self.block()?;
+        if jumps_out(&body, false) {
+            let msg = "in a block with a label say which loop a `break` or a `continue` is for: `break 'name;`";
+            return self.err("E0002", msg.to_string());
+        }
+        let span = self.span(start, body.span.end);
+        let is_branch = |n: &Node| matches!(n.kind, Kind::If | Kind::Match | Kind::Loop);
+        let last = body.kids.pop();
+        let gives = crate::ast::gives_value(&body, &label);
+        let last = match last {
+            Some(value) if crate::ast::is_value(&value) || gives && is_branch(&value) => {
+                Node::new(Kind::Break, label.as_str(), vec![value]).at(span)
+            }
+            other => {
+                body.kids.extend(other);
+                Node::new(Kind::Break, label.as_str(), vec![]).at(span)
+            }
+        };
+        body.kids.push(last);
+        if crate::ast::gives_value(&body, &label) {
+            return Ok(Node::new(Kind::Loop, label, vec![body]).at(span));
+        }
+        let always = Node::new(Kind::Bool, "true", vec![]).at(span);
+        let round = Node::new(Kind::While, "", vec![always, body]).at(span);
+        Ok(Node::new(Kind::Labeled, label, vec![round]).at(span))
     }
 
     /// `loop { .. }`, which has a value if a `break` gives one.
@@ -758,6 +805,17 @@ impl Parser {
         self.expect(T::In)?;
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
+        let (names, items) = match elements::in_loop(names, items) {
+            Ok((names, positions, places)) => {
+                let mut body = self.body_of(&changing)?;
+                body.kids.splice(0..0, places);
+                let span = self.span(start, body.span.end);
+                let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);
+                super::settle::plain_loop(&mut each);
+                return Ok(each);
+            }
+            Err(both) => both,
+        };
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
         if self.sockets && !inclusive && !names.contains(['(', ',']) {

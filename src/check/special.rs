@@ -5,7 +5,9 @@ use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
-use crate::types::{is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, JSON_VALUE, SEALED_TYPES};
+use crate::types::{
+    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, JSON_VALUE, ORDERING, SEALED_TYPES,
+};
 
 use super::context::Cx;
 use super::formats::has_no_signs;
@@ -265,9 +267,22 @@ impl<'s> Checker<'s> {
         if ty.is_scalar() && !(to.has_point() && matches!(ty, Ty::Bool | Ty::Char)) {
             return Some(to);
         }
+        if to.is_whole() && (ty == ORDERING || self.is_choice(ty)) {
+            return Some(to);
+        }
         let msg = format!("`{name}` takes a number or a string, found `{}`", ty.name());
         self.error(cx, "E0201", n, msg, None);
         None
+    }
+
+    /// Whether it is an enum whose variants hold nothing, so that each is as good as a number.
+    fn is_choice(&self, ty: Ty) -> bool {
+        let Ty::Named(name, _) = ty else {
+            return false;
+        };
+        let def = self.sigs.type_def(name).filter(|d| d.is_enum);
+        !BUILTIN_TYPES.contains(&name)
+            && def.is_some_and(|d| d.members.iter().all(|m| m.slots.is_empty()))
     }
 
     /// The two values of `assert_eq`.

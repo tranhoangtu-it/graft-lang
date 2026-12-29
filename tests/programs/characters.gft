@@ -39,5 +39,5 @@ fn main() uses io {
 //> Đà Nẵng   |   7|
 //> a longer name|1234|
 //> [abc]
-//> ß İ ŉ stay: ß ŉ [304]
+//> ß İ ŉ stay: SS ŉ [304]
 //> 0

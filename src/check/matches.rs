@@ -484,6 +484,18 @@ impl<'s> Checker<'s> {
         let Some(ty) = ty else {
             return;
         };
+        // What was lent is looked into where it is.
+        if let Ty::Ref(inner, mutable) = ty {
+            let part = Subject {
+                ty: *inner,
+                def: self.enum_of(*inner),
+                is_lent_object: false,
+                mode: if mutable { Mode::Change } else { Mode::Look },
+                ..*whole
+            };
+            self.pattern(p, &part, cx);
+            return;
+        }
         let part = Subject {
             ty,
             def: self.enum_of(ty),

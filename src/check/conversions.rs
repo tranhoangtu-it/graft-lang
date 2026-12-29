@@ -188,6 +188,14 @@ impl<'s> Checker<'s> {
             self.stays(n, &looked, got, cx);
             return Some(to);
         }
+        if let (Some(function), Ty::Vec(_)) = (super::collector(to), got) {
+            let call = Node::new(Kind::Call, function, vec![n.kids[0].clone()]);
+            let how = format!("make a `{}` of the list", to.name());
+            let msg = format!("expected `{}`, found `{}`", to.name(), got.name());
+            let fix = self.swap(cx, n, &call, how);
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return None;
+        }
         let msg = format!(
             "nothing says how a `{}` becomes a `{}`{}",
             got.name(),

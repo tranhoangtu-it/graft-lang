@@ -31,6 +31,7 @@ pub(crate) fn is_implied(name: &str) -> bool {
         "from_str",
         "try_from",
         "source",
+        crate::parser::NUMBER,
         "next",
         "into_iter",
     ];
@@ -836,6 +837,24 @@ impl Signatures {
         names
             .filter_map(|n| n.strip_prefix(module))
             .any(|rest| rest.starts_with("::"))
+    }
+
+    /// The functions of the program that do what `full` does for another type on the right side
+    /// of an operator.
+    pub(crate) fn with_operand(&self, full: &str) -> Vec<&str> {
+        let is_one = |f: &&str| {
+            let rest = f.strip_prefix(full);
+            rest.is_some_and(|r| r.starts_with('_') && !r.starts_with("_assign"))
+        };
+        let mut found: Vec<&str> = self.fns.keys().map(|f| &**f).filter(is_one).collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// The functions of the program whose own name this is, whatever type they belong to.
+    pub(crate) fn with_name(&self, name: &str) -> Vec<&str> {
+        let all = self.fns.keys().map(|f| &**f);
+        all.filter(|f| last_part(f) == name).collect()
     }
 
     /// Every function name a program in `module` could mean, for suggestions.

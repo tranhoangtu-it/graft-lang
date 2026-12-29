@@ -1,0 +1,9 @@
+Some(Duplicate(1))
+Ok("$79.96") Err(NotEnough { sku: 1, have: 6, want: 40 })
+Missing(9)
+$268.44
+tools (1): ["hammer"]
+toys (2): ["robot"]
+food (4): []
+Err("unknown category 'cars'") 5
++hammer +robot

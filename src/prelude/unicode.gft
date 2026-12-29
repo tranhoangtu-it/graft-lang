@@ -143,9 +143,11 @@ fn __in_case(s: &string, first: i64, by: i64, table: &string, word: i64) -> stri
     out
 }
 
-// In upper case. A letter whose upper case is more than one letter stays as it is.
+// In upper case. A letter whose upper case is more than one letter stays as it is, but for
+// the one that is common.
 fn to_upper(s: &string) -> string {
-    __in_case(s, 'a', -32, __UPPER_CASE, 376)
+    let upper = __in_case(s, 'a', -32, __UPPER_CASE, 376);
+    if contains(upper, "ß") { replace(upper, "ß", "SS") } else { upper }
 }
 
 // In lower case.

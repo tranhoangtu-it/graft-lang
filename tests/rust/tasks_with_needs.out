@@ -1,0 +1,21 @@
+Ok(16)
+   5 design
+  13 build
+  15 docs
+  16 ship
+true
+true
+Err("cycle detected")
+Err("task 1 needs unknown 9")
+Some(
+    Task {
+        id: 4,
+        name: "ship",
+        duration: 1,
+        deps: [
+            2,
+            3,
+        ],
+        status: Done,
+    },
+)

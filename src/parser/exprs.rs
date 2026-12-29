@@ -300,7 +300,7 @@ impl Parser {
                 T::LParen
                     if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call | Kind::Var) =>
                 {
-                    return self.err("E0009", CALLED_BY_NAME.to_string());
+                    self.called_value(n)?
                 }
                 _ => return Ok(n),
             };
@@ -308,6 +308,23 @@ impl Parser {
                 return self.too_deep();
             }
         }
+    }
+
+    /// `(self.f)(x)`: a value that is a function gets a name, by which it is called.
+    fn called_value(&mut self, f: Node) -> R<Node> {
+        let start = f.span.start;
+        let mut args = Vec::new();
+        let end = self.arguments(&mut args)?;
+        let span = self.span(start, end);
+        if f.kind == Kind::Var && !f.val.contains(['.', ':']) {
+            return Ok(Node::new(Kind::Call, f.val, args).at(span));
+        }
+        let call = Node::new(Kind::Call, "callee", args).at(span);
+        let body = Node::new(Kind::Block, "", vec![call]).at(span);
+        let name = Node::new(Kind::Pattern, "callee", vec![]).at(span);
+        let arm = Node::new(Kind::Arm, "", vec![name, body]).at(span);
+        self.tails = true;
+        Ok(Node::new(Kind::Match, "", vec![f, arm]).at(span))
     }
 
     /// `x as Box<dyn Shape>`. One that is only lent becomes what its place calls for by itself.
@@ -378,7 +395,8 @@ impl Parser {
         self.starts_over = starts_over;
         let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
-        if is_place && kids.len() == 1 && habits::only_looks(name) {
+        let says_own = kids.len() == 1 && self.beside.says.iter().any(|s| s == name);
+        if is_place && kids.len() == 1 && habits::only_looks(name) && !says_own {
             self.lent_until = end;
         }
         // `x.iter().next()` is the first one every time, and leaves `x` as it is.
@@ -405,14 +423,24 @@ impl Parser {
         };
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
+        // What `FromIterator` says about a type of the program.
+        let made_as = match types {
+            [Ty::Named(own, _)] if name == "collect" && self.fields.contains_key(*own) => Some(own),
+            _ => None,
+        };
         let n = match name {
+            _ if made_as.is_some() => {
+                let function = made_as.map(|own| format!("{own}::from_iter"));
+                Node::new(Kind::Call, function.unwrap_or_default(), kids)
+            }
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
+            _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             _ if self.sockets => sockets::method(name, kids, &self.readers)
                 .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
             _ => habits::method(name, kids, &wanted),
         };
-        if name == "as_str" {
+        if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
         }
         // What gives its values one by one is made a list by `collect` only.

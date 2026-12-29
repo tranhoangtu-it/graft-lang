@@ -190,11 +190,12 @@ impl<'a> Lowerer<'a> {
                 let mut all = self.parts_of(ty, at)?.0.then(|| same(at as i64));
                 for (k, part) in &self.inside(p, ty)? {
                     let place = self.part(place, part);
-                    let key = match self.layouts.width(part.ty)? {
+                    let (place, ty) = self.where_lent(k, place, part.ty)?;
+                    let key = match self.layouts.width(ty)? {
                         0 => Expr::Const(0),
                         _ => place.word(0),
                     };
-                    let Some(fits) = self.fits(k, &place, part.ty, &key)? else {
+                    let Some(fits) = self.fits(k, &place, ty, &key)? else {
                         continue;
                     };
                     all = Some(match all {
@@ -316,9 +317,20 @@ impl<'a> Lowerer<'a> {
         }
         for (k, part) in self.inside(p, ty)? {
             let place = self.part(place, &part);
-            self.bind_seen(k, &place, part.ty)?;
+            let (place, ty) = self.where_lent(k, place, part.ty)?;
+            self.bind_seen(k, &place, ty)?;
         }
         Ok(())
+    }
+
+    /// Where the value is that the pattern `p` looks into, and its type: what was lent is
+    /// somewhere else.
+    fn where_lent(&mut self, p: &Node, place: Place, ty: Ty) -> R<(Place, Ty)> {
+        let is_name = p.kind == Kind::Bind || p.kids.is_empty() && self.target(p).is_none();
+        match ty {
+            Ty::Ref(inner, _) if !is_name => Ok((self.lent_there(ty, place)?, *inner)),
+            _ => Ok((place, ty)),
+        }
     }
 
     /// Where a part of type `ty` is that lies at `place`: if it was lent, its address does.

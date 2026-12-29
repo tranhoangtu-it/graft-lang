@@ -414,7 +414,19 @@ impl<'a> Lowerer<'a> {
                         _ => fit(to, number),
                     }]);
                 }
-                let from = if from == Ty::F32 { Ty::F64 } else { from };
+                let (value, from) = match from {
+                    Ty::F32 => (value, Ty::F64),
+                    // `Less` is -1.
+                    ORDERING => (super::add(value, -1), Ty::I64),
+                    Ty::Named(name, types) => match self.own(name, crate::parser::NUMBER) {
+                        Some(function) => {
+                            let symbol = self.symbol_of(function, types);
+                            (Expr::call(&symbol, vec![value]), Ty::I64)
+                        }
+                        None => (value, Ty::I64),
+                    },
+                    from => (value, from),
+                };
                 return Ok(vec![match (to, from) {
                     (Ty::F32, Ty::F64) => self.rounded(value),
                     (Ty::F32, _) => {

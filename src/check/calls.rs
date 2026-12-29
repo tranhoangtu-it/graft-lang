@@ -31,13 +31,13 @@ struct Lent {
 }
 
 /// What the parameters of the function being called are.
-struct Callee<'s> {
-    full: String,
-    sig: &'s FnSig,
+pub(super) struct Callee<'s> {
+    pub(super) full: String,
+    pub(super) sig: &'s FnSig,
     /// Whether it takes what it is called with, going by the first argument.
-    fits: bool,
+    pub(super) fits: bool,
     /// For a function of a trait, the type that has it and the trait with its type arguments.
-    of: Option<(Ty, Ty)>,
+    pub(super) of: Option<(Ty, Ty)>,
 }
 
 /// Which argument of a function for texts says what to look for, where that need not be a
@@ -53,7 +53,7 @@ fn pattern_at(function: &str) -> Option<usize> {
 }
 
 /// The library keeps functions for one kind of value in a module named after it.
-fn receiver_module(ty: Ty) -> Option<&'static str> {
+pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
     Some(match ty {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
@@ -87,7 +87,7 @@ fn module_of_type(ty: Ty) -> Option<&'static str> {
 
 /// Whether a value of type `got` could be handed to a parameter of type `param`,
 /// going by the outermost part only.
-fn could_take(param: Ty, got: Ty) -> bool {
+pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     match (param.target(), got) {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
         (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
@@ -247,6 +247,10 @@ impl<'s> Checker<'s> {
                 cx.unify(open, list);
             }
         }
+        if let Some(found) = first.as_ref().and_then(|l| self.own_total(n, name, l, cx)) {
+            return found;
+        }
+        let name = Self::by_receiver(n, name, first.as_ref(), want, cx);
         let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
         // The same for what the library has under another name.
         let of_library =
@@ -307,43 +311,38 @@ impl<'s> Checker<'s> {
         self.call_function(n, name, callee, first, want, cx)
     }
 
-    /// `a + b` and `-a` for a type of the program that has a function `add` or `neg`. `None`
-    /// when it has none.
-    pub(super) fn own_operator<'a>(
-        &mut self,
-        n: &'a Node,
-        first: &Looked,
+    /// The function that does what Rust calls `name` for a value of this type, where that name
+    /// means something else here.
+    fn by_receiver<'n>(
+        n: &Node,
+        name: &'n str,
+        first: Option<&Looked>,
         want: Option<Ty>,
-        cx: &mut Cx<'a>,
-    ) -> Option<Option<Ty>> {
-        let Ty::Named(name, _) = cx.resolve(first.ty) else {
-            return None;
-        };
-        let function = match (n.val.as_str(), n.kids.len()) {
-            ("+", 2) => "add",
-            ("-", 2) => "sub",
-            ("*", 2) => "mul",
-            ("/", 2) => "div",
-            ("%", 2) => "rem",
-            ("&", 2) => "bitand",
-            ("|", 2) => "bitor",
-            ("^", 2) => "bitxor",
-            ("-", 1) => "neg",
-            ("!", 1) => "not",
-            _ => return None,
-        };
-        let full = format!("{name}::{function}");
-        let sigs: &'s Signatures = self.sigs;
-        let sig = sigs
-            .function(&full)
-            .filter(|_| !BUILTIN_TYPES.contains(&name))?;
-        let callee = Callee {
-            full,
-            sig,
-            fits: true,
-            of: None,
-        };
-        Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
+        cx: &Cx<'_>,
+    ) -> &'n str {
+        let of = first.map(|l| cx.resolve(l.ty));
+        if !n.val.starts_with('.') || n.kids.len() < 2 {
+            return name;
+        }
+        match (name, of) {
+            // Whoever wants to know gets the value that was there before.
+            ("insert", Some(Ty::Named("map", _))) => {
+                let is_wanted = match cx.path.last() {
+                    Some((Kind::ExprStmt, _)) => false,
+                    Some((Kind::Block, _)) | None => {
+                        matches!(want.map(|t| cx.resolve(t)), Some(Ty::Named("option", _)))
+                    }
+                    _ => true,
+                };
+                if is_wanted {
+                    "insert_for"
+                } else {
+                    name
+                }
+            }
+            ("replace", Some(Ty::Named("option", _))) => "put_in",
+            _ => name,
+        }
     }
 
     /// Looks at the value of an argument, under its `&` if there is one.
@@ -533,6 +532,10 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0102", n, msg, Some(fix));
             return;
         }
+        if let Some(why) = foreign::without(name).filter(|_| method) {
+            self.error(cx, "E0102", n, format!("there is no `{name}`; {why}"), None);
+            return;
+        }
         let vars: Vec<&str> = cx.names().filter(|v| cx.callable(v).is_some()).collect();
         // For a method, those beside the type of the value come first.
         let beside = first.map(|l| cx.resolve(l.ty)).and_then(module_of_type);
@@ -573,7 +576,7 @@ impl<'s> Checker<'s> {
         None
     }
 
-    fn call_function<'a>(
+    pub(super) fn call_function<'a>(
         &mut self,
         n: &'a Node,
         name: &str,
@@ -916,7 +919,9 @@ impl<'s> Checker<'s> {
         for (i, param) in params.iter().enumerate() {
             marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
-            let receiver = i == 0 && n.val.starts_with('.');
+            // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
+            let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
+            let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             let (outer, mark) = (cx.vars.len(), cx.mark());

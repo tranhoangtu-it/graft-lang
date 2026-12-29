@@ -1,0 +1,11 @@
+2
+Seat { row: 0, free: false, name: "cheap", price: 1 }
+Seat { row: 1, free: false, name: "first", price: 77 }
+Seat { row: 2, free: true, name: "s2", price: 0 }
+Seat { row: 99, free: false, name: "s31", price: 10 }
+Seat { row: 40, free: true, name: "last free", price: 31 }
+Seat { row: 50, free: false, name: "s52", price: 0 }
+[5, -1, 8]
+[[0, 0, 2], [10, 0, 12]]
+[6, 1, 11]
+[12, 3, 23]

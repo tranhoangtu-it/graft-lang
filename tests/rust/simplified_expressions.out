@@ -1,0 +1,5 @@
+(x*x + (3*x + (4 + (-4))))
+(x*x + 3*x)
+(2*x + 3) Add(Mul(Num(2), Var("x")), Num(3))
+Some(40) Some(13) None
+y

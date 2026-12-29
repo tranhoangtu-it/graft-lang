@@ -5,11 +5,14 @@
 mod as_str;
 mod changes;
 mod conversions;
+mod elements;
 mod exprs;
 mod habits;
 mod imports;
 mod items;
 mod macros;
+mod numbered;
+mod operators;
 mod patterns;
 mod settle;
 mod sockets;
@@ -24,7 +27,9 @@ use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
+pub(crate) use elements::ONLY_THERE;
 pub(crate) use exprs::{binary_strength, UNARY};
+pub(crate) use numbered::NUMBER;
 pub use settle::settle;
 
 type R<X> = Result<X, SyntaxError>;
@@ -65,6 +70,8 @@ pub struct Beside {
     pub types: Vec<String>,
     /// The traits, which can have the name of one of Rust's too.
     pub traits: Vec<String>,
+    /// Functions of the program such as `as_str`, which say nothing for other values.
+    pub says: Vec<String>,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -85,6 +92,7 @@ impl Beside {
                 self.next |= own == "next";
                 self.iter |= own == "iter";
                 self.has_function(own);
+                self.says(own);
             }
             Kind::Struct | Kind::Enum => self.declares(own),
             Kind::Trait => self.declares_trait(own),
@@ -95,6 +103,13 @@ impl Beside {
     fn has_function(&mut self, own: &str) {
         if habits::gives_option_in_rust(own) && !self.elements.iter().any(|e| e == own) {
             self.elements.push(own.to_string());
+        }
+    }
+
+    fn says(&mut self, own: &str) {
+        if habits::is_own_too(own) && !self.says.iter().any(|s| s == own) {
+            self.says.push(own.to_string());
+            self.says.sort();
         }
     }
 
@@ -370,6 +385,15 @@ struct Parser {
     also: Vec<Node>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
+    /// The functions for operators so far, by their names, each with what stands on the right
+    /// side.
+    operands: HashMap<String, Vec<(Ty, Node)>>,
+    /// What `impl Index` gives for the types that have one.
+    elements: HashMap<String, Ty>,
+    /// The variants of the enum being read, with the numbers that they are given.
+    numbers: Vec<(String, Option<Node>)>,
+    /// The next type is declared with `#[derive(PartialOrd)]`.
+    ordered: bool,
 }
 
 impl Parser {
@@ -417,6 +441,10 @@ impl Parser {
             default_for: None,
             also: Vec::new(),
             conversions: HashMap::new(),
+            operands: HashMap::new(),
+            elements: HashMap::new(),
+            numbers: Vec::new(),
+            ordered: false,
         }
     }
 

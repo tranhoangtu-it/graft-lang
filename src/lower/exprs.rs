@@ -34,7 +34,7 @@ fn is_text(ty: Ty) -> bool {
 
 /// Whether the expression names a place instead of making a value.
 pub(super) fn is_place(n: &Node) -> bool {
-    matches!(n.kind, Kind::Var | Kind::Field | Kind::Index)
+    matches!(n.kind, Kind::Var | Kind::Field | Kind::Index) && !check::is_own_element(n)
 }
 
 impl<'a> Lowerer<'a> {
@@ -57,7 +57,7 @@ impl<'a> Lowerer<'a> {
                 let base = self.spot(&n.kids[0])?;
                 return self.fields(base, &n.val);
             }
-            Kind::Index => return self.element(n),
+            Kind::Index if !check::is_own_element(n) => return self.element(n),
             _ => {}
         }
         let ty = self.ty(n)?;
@@ -524,11 +524,14 @@ impl<'a> Lowerer<'a> {
                     None => self.name(n),
                 },
             },
+            Kind::Index if check::is_own_element(n) => self.own_operator(n),
             Kind::Field | Kind::Index => {
                 let spot = self.spot(n)?;
                 self.take(spot)
             }
             Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
+            Kind::AssignIndex => self.own_operator(n),
+
             Kind::Unary => one(self.unary(n)?),
             Kind::Binary => one(self.binary(n)?),
             Kind::Call => self.call(n),

@@ -571,6 +571,9 @@ impl<'s> Checker<'s> {
                 spot: base.spot,
             });
         }
+        if let Some(found) = base.as_ref().and_then(|b| self.own_element(n, b, cx)) {
+            return found;
+        }
         let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
         if n.kids[1].kind == Kind::Range {
@@ -787,6 +790,24 @@ impl<'s> Checker<'s> {
             self.point_elsewhere(s, var, cx);
             return;
         }
+        // `x += value` for a type that says what that does.
+        let value = &s.kids[0];
+        let adds = value.kind == Kind::Binary && value.kids[0].kind == Kind::Var;
+        if adds && value.kids[0].val == s.val {
+            let root = s.val.split('.').next().and_then(|root| cx.lookup(root));
+            let ty = root.and_then(|v| cx.vars[v].ty).map(|t| cx.resolve(t));
+            let ty = match (ty.map(Ty::target), s.val.split_once('.')) {
+                (Some(ty), Some((root, path))) => self.fields(s, root, ty, path, cx),
+                (ty, _) => ty,
+            };
+            let calls = ty.is_some_and(|ty| {
+                self.child(s, 0, cx, |c, v, cx| c.own_assignment(v, ty, None, cx))
+            });
+            if calls {
+                cx.note(s, Ty::Unit);
+                return;
+            }
+        }
         self.assign_to(s, s, 0, cx);
     }
 
@@ -881,6 +902,12 @@ impl<'s> Checker<'s> {
         }
         let start = cx.mark();
         let target = self.child(s, 0, cx, |c, t, cx| c.look(t, None, cx));
+        if let Some(looked) = target.clone().filter(|_| !s.val.is_empty()) {
+            let ty = cx.resolve(looked.ty);
+            if self.own_assignment(s, ty, Some(looked), cx) {
+                return;
+            }
+        }
         let mark = cx.mark();
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         let got = self.child(s, 1, cx, |c, v, cx| {
@@ -954,6 +981,11 @@ impl<'s> Checker<'s> {
         if place.kind == Kind::Index && place.kids[1].kind == Kind::Range {
             let msg = "part of a list cannot be assigned; assign its elements".to_string();
             self.error(cx, "E0407", s, msg, None);
+            return;
+        }
+        if super::is_own_element(place) && target.spot.is_none() {
+            let msg = "this element is a copy; the type needs a function `index_mut` that gives the place itself, as `IndexMut` has it";
+            self.error(cx, "E0407", s, msg.to_string(), None);
             return;
         }
         if place.kind == Kind::Index && target.spot.is_none() {

@@ -157,6 +157,11 @@ fn get_or_insert_with<T>(o: &mut option<T>, f: fn() -> T) -> &mut T {
 }
 
 // Puts a value there, whatever was there before.
+// Puts a value there and gives what was there before.
+fn put_in<T>(o: &mut option<T>, x: T) -> option<T> {
+    replace(o, some(x))
+}
+
 fn insert<T>(o: &mut option<T>, x: T) -> &mut T {
     o = some(x);
     match o {

@@ -1,0 +1,55 @@
+21 16
+[(8, 'ö'), (15, '你'), (18, '好')]
+Some(7) None
+Some(6) Some(11)
+He__o, WörLd! 你好
+["a", "b", "", "c"]
+["a", "b,,c"]
+["c", "a,b,"]
+["c", "", "b", "a"]
+["a", "b", "c"]
+["a", " b", "c"]
+["one", "", "two"]
+Some(("k", "v=w"))
+["line1", "line2", "", "x"]
+["x", "y"]
+"cba"
+"pad " "ab"
+Some("x") None
+294
+true 1
+true
+>--abc Some('d') 6
+-- '>'
+"Wörld! 你好"
+Some("Hello") None
+Some('o') Some('好')
+["a", "b", "c"]
+Some((5, 'h'))
+ababab
+2
+[(1, "b"), (4, "b")]
+"OT"
+"SS"
+Ok("hi")
+[97, 98, 99]
+Some('a')
+true
+"122"
+[3, 4]
+Ok([3, 4])
+Err(ParseIntError { kind: InvalidDigit })
+2 true 241
+false
+<a><b>
+"hELLO"
+"c b a"
+Some(3)
+'A'
+Some('A')
+Ok('x')
+ehlo
+olhe
+1
+Less
+   ab|cd   | ef  |
