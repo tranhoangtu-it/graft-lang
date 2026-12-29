@@ -434,6 +434,20 @@ fn run(seed: u64, out: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A function that is added ends the error of the one that called it before it was there.
+#[test]
+fn a_function_that_is_added_ends_the_error_about_its_name() {
+    let text = "fn main() {\n    print(twice(4));\n}\n";
+    let Ok(mut s) = Session::from_sources(&[("main.gft", text)]) else {
+        panic!("it does not parse");
+    };
+    assert_eq!(s.diagnostics().len(), 1, "{:?}", json_of(&s.diagnostics()));
+    let twice = "fn twice(n: i64) -> i64 { n * 2 }".to_string();
+    s.patch(&[op("insert", "", None, None, Some(twice))])
+        .expect("it is added");
+    assert_eq!(json_of(&s.diagnostics()), Vec::<String>::new());
+}
+
 #[test]
 fn a_session_agrees_with_a_new_check_whatever_names_stand_for() {
     let cases = common::setting("GRAFT_SESSION_CASES", 40);
