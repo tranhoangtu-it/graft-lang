@@ -7,7 +7,7 @@ use crate::defs::{last_part, module_of, LIBRARY};
 use crate::names;
 use crate::types::Ty;
 
-use super::context::Cx;
+use super::context::{bound_in, Cx};
 use super::places::Looked;
 use super::Checker;
 
@@ -31,10 +31,7 @@ struct Reach<'a> {
 fn declares(n: &Node, name: &str) -> bool {
     match n.kind {
         Kind::ForRange | Kind::ForThrough | Kind::ForEach => names::all(&n.val).any(|v| v == name),
-        Kind::Arm => n.kids.iter().any(|p| {
-            let has_name = |b: &Node| names::all(&b.val).any(|v| v == name);
-            p.kind == Kind::Pattern && (has_name(p) || p.kids.iter().any(has_name))
-        }),
+        Kind::Arm => bound_in(n).any(|v| v == name),
         _ => false,
     }
 }
@@ -94,14 +91,10 @@ impl Checker<'_> {
     /// Whether an arm of a `match` changes what it binds.
     fn arms_change(&self, n: &Node, reach: &Reach<'_>) -> bool {
         n.kids[1..].iter().any(|arm| {
-            let Some((body, patterns)) = arm.kids.split_last() else {
+            let Some(body) = arm.kids.last() else {
                 return false;
             };
-            patterns
-                .iter()
-                .flat_map(|p| p.kids.iter().filter(|b| b.kind == Kind::Bind).chain([p]))
-                .flat_map(|b| names::all(&b.val))
-                .any(|name| self.changes(body, name, reach))
+            bound_in(arm).any(|name| self.changes(body, name, reach))
         })
     }
 

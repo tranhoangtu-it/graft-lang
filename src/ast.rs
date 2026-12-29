@@ -111,6 +111,10 @@ pub enum Kind {
     /// `a..b` as a value or an index; `val` is how it is written. One that is open at one
     /// side has the other end as its only child.
     Range,
+    /// `if cond` after the patterns of an arm.
+    Guard,
+    /// `1 | 2` inside of a pattern.
+    OneOf,
 }
 
 impl Kind {
@@ -179,6 +183,8 @@ impl Kind {
             Kind::AssignTuple => "assign_tuple",
             Kind::Lambda => "lambda",
             Kind::Range => "range",
+            Kind::Guard => "guard",
+            Kind::OneOf => "one_of",
         }
     }
 }
@@ -315,6 +321,7 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::ForRange | Kind::ForThrough => &["from", "to", "body"],
         Kind::ForEach => &["items", "body"],
         Kind::RangePattern => &["from", "to"],
+        Kind::Guard => &["cond"],
         Kind::Match | Kind::Return | Kind::Try => &["value"],
         Kind::ExprStmt => &["expr"],
         Kind::Unary => &["operand"],
@@ -364,6 +371,38 @@ impl Category {
 /// block it ends. `If` and `Match` can be either and count as statements.
 pub fn is_value(n: &Node) -> bool {
     category(n.kind) == Some(Category::Expr)
+}
+
+/// The condition of an arm, if it has one.
+pub fn guard(arm: &Node) -> Option<&Node> {
+    let before = arm.kids.len().checked_sub(2)?;
+    Some(&arm.kids[before]).filter(|g| g.kind == Kind::Guard)
+}
+
+/// The patterns of an arm.
+pub fn patterns(arm: &Node) -> &[Node] {
+    let others = 1 + usize::from(guard(arm).is_some());
+    &arm.kids[..arm.kids.len().saturating_sub(others)]
+}
+
+/// The parts of a pattern that give a name to what they find.
+pub fn binding(p: &Node) -> Vec<&Node> {
+    match p.kind {
+        Kind::Bind => vec![p],
+        // A variant or, by its capital letter, a constant.
+        Kind::Pattern if p.kids.is_empty() => {
+            let is_name = p.val != "none"
+                && !p.val.contains(':')
+                && !p.val.starts_with(|c: char| c.is_ascii_uppercase());
+            if is_name {
+                vec![p]
+            } else {
+                Vec::new()
+            }
+        }
+        Kind::Pattern | Kind::OneOf => p.kids.iter().flat_map(binding).collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The type parameters an item declares.
@@ -424,8 +463,13 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Lambda
         | Kind::Range
         | Kind::Ref => Some(Category::Expr),
-        Kind::Pattern | Kind::RangePattern => Some(Category::Pattern),
-        Kind::Params | Kind::Generics | Kind::TypeParam | Kind::Effect | Kind::Bind => None,
+        Kind::Pattern | Kind::RangePattern | Kind::OneOf => Some(Category::Pattern),
+        Kind::Params
+        | Kind::Generics
+        | Kind::TypeParam
+        | Kind::Effect
+        | Kind::Bind
+        | Kind::Guard => None,
     }
 }
 

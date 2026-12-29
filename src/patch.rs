@@ -5,7 +5,8 @@
 //! node that looks the same either.
 
 use crate::ast::{
-    category, locate_with, members, node_at, node_at_mut, Category, ItemFinder, Kind, Node,
+    category, locate_with, members, node_at, node_at_mut, patterns, Category, ItemFinder, Kind,
+    Node,
 };
 use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
@@ -216,7 +217,7 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
     check_hash(target, op)?;
     let parent = (idx.len() >= 2).then(|| node_at(items, &idx[..idx.len() - 1]));
     let last = idx[idx.len() - 1];
-    let is_pattern = parent.is_some_and(|p| p.kind == Kind::Arm && last + 1 < p.kids.len());
+    let is_pattern = parent.is_some_and(|p| p.kind == Kind::Arm && last < patterns(p).len());
     let cat = match category(target.kind) {
         _ if is_pattern => Category::Pattern,
         Some(c) => c,

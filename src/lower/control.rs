@@ -42,7 +42,7 @@ impl<'a> Lowerer<'a> {
     // ---- conditions -------------------------------------------------------
 
     /// A condition, with what was made for it freed again.
-    fn condition(&mut self, n: &'a Node) -> R<Expr> {
+    pub(super) fn condition(&mut self, n: &'a Node) -> R<Expr> {
         let mark = self.vars.len();
         let mut cond = [self.word(n)?];
         self.leave_with(mark, &mut cond)?;

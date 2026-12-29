@@ -559,6 +559,7 @@ impl Parser {
             p.expect(T::Comma)?;
             let at = p.cur().start;
             let mut arm = p.patterns()?;
+            arm.extend(p.guard()?);
             let span = p.span(at, p.last_end);
             let says = |value: &str| {
                 let value = Node::new(Kind::Bool, value, vec![]).at(span);

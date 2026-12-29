@@ -241,7 +241,8 @@ fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
         return None;
     };
     let (pattern, then, otherwise) = one_pattern(init)?;
-    let names = names::kept(pattern.kids.iter().map(|b| b.val.as_str()));
+    let bound = crate::ast::binding(pattern);
+    let names = names::kept(bound.iter().map(|b| b.val.as_str()));
     let hands_on = only(then).is_some_and(|v| is_named(v, &s.val));
     let last = otherwise.kids.last()?;
     let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
@@ -840,14 +841,14 @@ impl Printer {
 
     fn arm(&mut self, arm: &Node, level: usize, tail: Tail) {
         self.starts(arm);
-        let Some((body, patterns)) = arm.kids.split_last() else {
+        let Some(body) = arm.kids.last() else {
             return;
         };
-        for (i, p) in patterns.iter().enumerate() {
-            if i > 0 {
-                self.text(" | ");
-            }
-            self.pattern(p);
+        self.alternatives(crate::ast::patterns(arm));
+        if let Some(guard) = crate::ast::guard(arm) {
+            self.text(" if ");
+            self.starts(guard);
+            self.expr(&guard.kids[0], 0, level);
         }
         self.text(" => ");
         if let Some(n) = only(body).filter(|n| n.kind == Kind::If && is_short_part(n, 0)) {
@@ -874,14 +875,27 @@ impl Printer {
         }
     }
 
+    fn alternatives(&mut self, patterns: &[Node]) {
+        for (i, p) in patterns.iter().enumerate() {
+            if i > 0 {
+                self.text(" | ");
+            }
+            self.pattern(p);
+        }
+    }
+
     fn pattern(&mut self, p: &Node) {
         self.starts(p);
         match p.kind {
+            Kind::Bind => self.text(&p.val),
+            Kind::OneOf => self.alternatives(&p.kids),
             Kind::Pattern => {
-                self.text(&p.val);
+                if !is_tuple(&p.val) || p.kids.is_empty() {
+                    self.text(&p.val);
+                }
                 if !p.kids.is_empty() {
                     self.text("(");
-                    self.separated(&p.kids, Self::name);
+                    self.separated(&p.kids, Self::pattern);
                     self.text(")");
                 }
             }

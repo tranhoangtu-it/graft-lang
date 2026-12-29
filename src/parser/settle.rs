@@ -99,8 +99,11 @@ fn stmt(s: &mut Node, tail: Tail) {
         Kind::Match => {
             expr(&mut s.kids[0]);
             for arm in &mut s.kids[1..] {
-                if let Some(body) = arm.kids.last_mut() {
+                if let Some((body, before)) = arm.kids.split_last_mut() {
                     block(body, tail);
+                    if let Some(guard) = before.last_mut().filter(|g| g.kind == Kind::Guard) {
+                        expr(&mut guard.kids[0]);
+                    }
                 }
             }
         }

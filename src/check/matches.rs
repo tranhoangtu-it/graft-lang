@@ -1,15 +1,14 @@
 //! `match`: what a pattern may be for the value it looks at, what it binds, and
 //! whether the arms cover every case.
 
-use std::collections::HashSet;
-
-use crate::ast::{Kind, Node};
+use crate::ast::{self, Kind, Node};
 use crate::defs::{last_part, TypeDef};
 use crate::names;
 use crate::suggest::suggest;
-use crate::types::Ty;
+use crate::types::{is_tuple, Ty};
 
 use super::binds::Source;
+use super::cases::{Pat, Table, TooInvolved};
 use super::context::{Cx, Held};
 use super::places::{Looked, Movable};
 use super::{foreign, Checker};
@@ -25,20 +24,17 @@ enum Mode {
     Change,
 }
 
-/// What a `match` has seen so far.
-#[derive(Default)]
-struct Covered {
-    cases: HashSet<String>,
-    all: bool,
-}
+/// The variants of an enum: its name, what is declared, and the type arguments.
+type Enum<'s> = (&'static str, &'s TypeDef, &'static [Ty]);
 
-/// What is matched.
+/// What is matched: the value, or a part of it for a pattern inside of another one.
+#[derive(Clone, Copy)]
 struct Subject<'s, 'a> {
     ty: Ty,
     /// The expression, when what the arms bind is borrowed from it.
     lender: Option<&'a Node>,
     /// Its variants, for an enum, and the type arguments.
-    def: Option<(&'static str, &'s TypeDef, &'static [Ty])>,
+    def: Option<Enum<'s>>,
     mode: Mode,
 }
 
@@ -79,8 +75,11 @@ impl<'s> Checker<'s> {
         let mut takes = subject.mode == Mode::Take && looked.spot.is_some();
         let mut after = before.clone();
         after.reachable = false;
-        let mut covered = Covered::default();
+        // What the patterns so far ask, `None` after one with an error.
+        let mut rows: Option<Vec<Vec<Pat>>> = Some(Vec::new());
         for i in 1..n.kids.len() {
+            let arm = &n.kids[i];
+            let guard = ast::guard(arm);
             // An arm above may have made what the value is in one that only looks.
             let owner = looked.var().and_then(|v| cx.vars[v].ty);
             if takes && matches!(owner, Some(Ty::Ref(..))) {
@@ -89,19 +88,32 @@ impl<'s> Checker<'s> {
                 subject.lender = Some(&n.kids[0]);
             }
             // An arm that takes nothing leaves the value where it is.
-            let gone = takes && self.binds_owned(&n.kids[i], subject.ty, subject.def, cx);
+            let gone = takes && guard.is_none() && self.binds_owned(arm, subject.ty, cx);
+            // One with a condition may leave the value to the next arm.
+            let subject = match guard.is_some() && subject.mode == Mode::Take {
+                true => Subject {
+                    mode: Mode::Look,
+                    lender: Some(&n.kids[0]),
+                    ..subject
+                },
+                false => subject,
+            };
             cx.flow = before.clone();
             let taker = gone.then(|| cx.new_taker(&n.kids[0]));
             if gone {
                 self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, taker, cx));
             }
             let scope = cx.scope.len();
-            for p in &n.kids[i].kids {
+            for p in ast::patterns(arm) {
                 self.byte_and_character(&n.kids[0], p, p, cx);
             }
             self.child(n, i, cx, |c, arm, cx| {
-                let holds = c.arm(arm, &subject, &looked, taker, &mut covered, cx);
+                let holds = c.arm(arm, &subject, &looked, taker, cx);
+                c.reached(arm, subject.ty, &mut rows, cx);
                 let last = arm.kids.len() - 1;
+                if guard.is_some() {
+                    c.condition(arm, last - 1, cx);
+                }
                 c.child(arm, last, cx, |c, b, cx| c.block_with(b, result, cx));
                 if holds {
                     cx.held.pop();
@@ -111,7 +123,52 @@ impl<'s> Checker<'s> {
             after = after.join(cx.flow.clone());
         }
         cx.flow = after;
-        self.all_cases(n, &subject, &covered, cx);
+        if let Some(rows) = rows {
+            self.all_cases(n, subject.ty, &rows, cx);
+        }
+    }
+
+    /// The condition of an arm, which may be the last thing that happens in it.
+    fn condition<'a>(&mut self, arm: &'a Node, at: usize, cx: &mut Cx<'a>) {
+        let moved = cx.flow.moved.len();
+        self.child(arm, at, cx, |c, guard, cx| {
+            c.child(guard, 0, cx, |c, x, cx| {
+                c.expect(x, Ty::Bool, "condition", cx)
+            });
+            if let Some(m) = cx.flow.moved.get(moved) {
+                let msg = format!(
+                    "the condition of an arm only looks at values, and this moves `{}` away; pass `&{0}` or `clone(&{0})`",
+                    cx.vars[m.var].name
+                );
+                c.error(cx, "E0604", guard, msg, None);
+            }
+        });
+    }
+
+    /// Notes what the patterns of an arm ask, and reports one no value gets to.
+    fn reached(&mut self, arm: &Node, ty: Ty, rows: &mut Option<Vec<Vec<Pat>>>, cx: &mut Cx<'_>) {
+        for (i, p) in ast::patterns(arm).iter().enumerate() {
+            let asked = self.asked(p, ty, cx);
+            let (Some(before), Some(asked)) = (rows.as_mut(), asked) else {
+                *rows = None;
+                return;
+            };
+            let row = vec![asked];
+            let mut table = Table::new(self);
+            if let Ok(false) = table.is_reached(before, &row, &[ty]) {
+                let all = matches!(table.missing(before, &[ty]), Ok(None));
+                let msg = match all {
+                    true => "this arm is never reached: the ones above cover every case",
+                    false => "this case is covered by an arm above",
+                };
+                cx.path.push((Kind::Arm, i));
+                self.error(cx, "E0705", p, msg.to_string(), None);
+                cx.path.pop();
+            }
+            if ast::guard(arm).is_none() {
+                before.push(row);
+            }
+        }
     }
 
     fn subject<'a>(
@@ -120,15 +177,8 @@ impl<'s> Checker<'s> {
         looked: &Looked,
         cx: &mut Cx<'a>,
     ) -> Option<Subject<'s, 'a>> {
-        let sigs = self.sigs;
         let ty = cx.resolve(looked.ty);
-        let def = match ty {
-            Ty::Named(name, args) => sigs
-                .type_def(name)
-                .filter(|d| d.is_enum)
-                .map(|d| (name, d, args)),
-            _ => None,
-        };
+        let def = self.enum_of(ty);
         let value = &n.kids[0];
         let supported = def.is_some()
             || ty.tuple_parts().is_some()
@@ -164,7 +214,7 @@ impl<'s> Checker<'s> {
             let movable = looked.spot.as_ref().is_some_and(|s| {
                 s.movable == Movable::Yes && s.var.is_none_or(|v| cx.holder(v, &s.path).is_none())
             });
-            let takes = |arm: &Node| self.binds_owned(arm, ty, def, cx);
+            let takes = |arm: &Node| self.binds_owned(arm, ty, cx);
             if !lent && movable && n.kids[1..].iter().any(takes) {
                 Mode::Take
             } else {
@@ -179,41 +229,53 @@ impl<'s> Checker<'s> {
         })
     }
 
-    /// Whether the arm binds something that has one owner at a time.
-    fn binds_owned(
-        &self,
-        arm: &Node,
-        ty: Ty,
-        def: Option<(&'static str, &'s TypeDef, &'static [Ty])>,
-        cx: &Cx<'_>,
-    ) -> bool {
-        for p in arm.kids.iter().filter(|p| p.kind == Kind::Pattern) {
-            let variant = def.and_then(|(_, d, args)| {
-                let at = d.position(last_part(&p.val))?;
-                Some((&d.members[at], d, args))
-            });
-            let Some((member, d, args)) = variant else {
-                let is_name = p.val != "_" && self.is_new_name(p, cx);
-                if is_name && self.sigs.is_owned(ty) {
-                    return true;
-                }
-                continue;
-            };
-            let owned = p.kids.iter().zip(&member.slots).any(|(b, s)| {
-                b.val != "_"
-                    && self
-                        .sigs
-                        .is_owned(cx.resolve(s.ty.subst(&d.generics, args)))
-            });
-            if owned {
-                return true;
-            }
+    fn enum_of(&self, ty: Ty) -> Option<Enum<'s>> {
+        let sigs = self.sigs;
+        match ty {
+            Ty::Named(name, args) => sigs
+                .type_def(name)
+                .filter(|d| d.is_enum)
+                .map(|d| (name, d, args)),
+            _ => None,
         }
-        false
+    }
+
+    /// Whether the arm binds something that has one owner at a time.
+    fn binds_owned(&self, arm: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
+        ast::patterns(arm)
+            .iter()
+            .any(|p| self.takes_over(p, ty, cx))
+    }
+
+    /// The same for a pattern of a value of type `ty`.
+    fn takes_over(&self, p: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
+        let ty = cx.resolve(ty);
+        if p.val == "_" || !self.sigs.is_owned(ty) {
+            return false;
+        }
+        match p.kind {
+            Kind::Bind => return true,
+            Kind::OneOf => return p.kids.iter().any(|k| self.takes_over(k, ty, cx)),
+            Kind::Pattern => {}
+            _ => return false,
+        }
+        if let Some(parts) = ty.tuple_parts().filter(|_| !p.kids.is_empty()) {
+            let mut both = p.kids.iter().zip(parts);
+            return both.any(|(k, t)| self.takes_over(k, *t, cx));
+        }
+        let variant = self.enum_of(ty).and_then(|(_, d, args)| {
+            let at = d.position(last_part(&p.val))?;
+            Some((&d.members[at], d, args))
+        });
+        let Some((member, d, args)) = variant else {
+            return self.is_new_name(p, cx);
+        };
+        let mut both = p.kids.iter().zip(&member.slots);
+        both.any(|(k, s)| self.takes_over(k, s.ty.subst(&d.generics, args), cx))
     }
 
     /// Whether a pattern without values is a variable for the whole value.
-    fn is_new_name(&self, p: &Node, cx: &Cx<'_>) -> bool {
+    pub(super) fn is_new_name(&self, p: &Node, cx: &Cx<'_>) -> bool {
         p.kids.is_empty()
             && !p.val.contains([':', '.'])
             && !p.val.starts_with(char::is_uppercase)
@@ -237,28 +299,20 @@ impl<'s> Checker<'s> {
         subject: &Subject<'s, 'a>,
         looked: &Looked,
         taker: Option<usize>,
-        covered: &mut Covered,
         cx: &mut Cx<'a>,
     ) -> bool {
-        let count = arm.kids.len() - 1;
+        let patterns = ast::patterns(arm);
         let first = cx.vars.len();
-        for i in 0..count {
-            self.child(arm, i, cx, |c, p, cx| {
-                c.pattern(p, subject, covered, cx);
-                let binds = c.is_new_name(p, cx) && p.val != "_" || !p.kids.is_empty();
-                if count > 1 && binds && p.kind == Kind::Pattern {
-                    let msg = "patterns joined by `|` cannot bind variables; write an arm for each"
-                        .to_string();
-                    c.error(cx, "E0707", p, msg, None);
-                }
-            });
+        for (i, p) in patterns.iter().enumerate() {
+            cx.path.push((Kind::Arm, i));
+            self.pattern(p, subject, cx);
+            if patterns.len() > 1 {
+                self.binds_nothing(p, cx);
+            }
+            cx.path.pop();
         }
-        if let (Some(taker), [pattern, _]) = (taker, arm.kids.as_slice()) {
-            let nodes = match pattern.kids.as_slice() {
-                [] => std::slice::from_ref(pattern),
-                nodes => nodes,
-            };
-            for node in nodes {
+        if let (Some(taker), [pattern]) = (taker, patterns) {
+            for node in ast::binding(pattern) {
                 if node.ty.get().is_some_and(|t| self.sigs.is_owned(t)) {
                     cx.found_by(taker, node);
                 }
@@ -290,31 +344,39 @@ impl<'s> Checker<'s> {
         true
     }
 
-    fn pattern<'a>(
-        &mut self,
-        p: &'a Node,
-        subject: &Subject<'s, 'a>,
-        covered: &mut Covered,
-        cx: &mut Cx<'a>,
-    ) {
-        cx.note(p, subject.ty);
-        if covered.all {
-            let msg = "this arm is never reached: the ones above cover every case".to_string();
-            self.error(cx, "E0705", p, msg, None);
+    /// Reports a variable in one of several patterns joined by `|`.
+    fn binds_nothing(&mut self, p: &Node, cx: &mut Cx<'_>) {
+        let names = |b: &&Node| match b.kind {
+            Kind::Bind => names::all(&b.val).any(|n| n != "_"),
+            _ => b.val != "_" && self.is_new_name(b, cx),
+        };
+        if ast::binding(p).iter().any(names) {
+            let msg = "patterns joined by `|` cannot bind variables; write an arm for each";
+            self.error(cx, "E0707", p, msg.to_string(), None);
         }
+    }
+
+    fn pattern<'a>(&mut self, p: &'a Node, subject: &Subject<'s, 'a>, cx: &mut Cx<'a>) {
+        cx.note(p, subject.ty);
         match p.kind {
-            Kind::Pattern if p.val == "_" => covered.all = true,
+            Kind::Pattern if p.val == "_" => {}
             Kind::Pattern => {
-                self.name_pattern(p, subject, covered, cx);
-                let mut names: Vec<&str> = match p.kids.as_slice() {
-                    [] => names::all(&p.val).collect(),
-                    binds => binds.iter().flat_map(|b| names::all(&b.val)).collect(),
-                };
+                self.name_pattern(p, subject, cx);
+                let nodes = ast::binding(p);
+                let mut names: Vec<&str> = nodes.iter().flat_map(|b| names::all(&b.val)).collect();
                 names.retain(|n| *n != "_");
                 names.sort_unstable();
                 if let Some(twice) = names.windows(2).find(|w| w[0] == w[1]) {
                     let msg = format!("`{}` is bound twice in one pattern", twice[0]);
                     self.error(cx, "E0103", p, msg, None);
+                }
+            }
+            Kind::OneOf => {
+                for (i, one) in p.kids.iter().enumerate() {
+                    cx.path.push((Kind::OneOf, i));
+                    self.pattern(one, subject, cx);
+                    self.binds_nothing(one, cx);
+                    cx.path.pop();
                 }
             }
             Kind::RangePattern => {
@@ -340,22 +402,36 @@ impl<'s> Checker<'s> {
                 };
                 if !fits {
                     self.wrong_pattern(p, subject.ty, cx);
-                    return;
                 }
-                let key = match literal(p).filter(|_| subject.ty != Ty::String) {
-                    Some(v) => v.to_string(),
-                    None => p.val.clone(),
-                };
-                self.cover(p, key, covered, cx);
             }
         }
     }
 
-    fn cover(&mut self, p: &Node, case: String, covered: &mut Covered, cx: &Cx<'_>) {
-        if !covered.cases.insert(case) {
-            let msg = "this case is covered by an arm above".to_string();
-            self.error(cx, "E0705", p, msg, None);
+    /// A pattern for part of what is matched: a variable, or another pattern.
+    fn inner_pattern<'a>(
+        &mut self,
+        p: &'a Node,
+        ty: Option<Ty>,
+        whole: &Subject<'s, 'a>,
+        cx: &mut Cx<'a>,
+    ) {
+        if p.kind == Kind::Bind {
+            let ty = ty.map(|t| self.view(t, whole.mode));
+            if let Some(ty) = ty {
+                cx.note(p, ty);
+            }
+            self.bind(&p.val, ty, p, whole.source(), cx);
+            return;
         }
+        let Some(ty) = ty else {
+            return;
+        };
+        let part = Subject {
+            ty,
+            def: self.enum_of(ty),
+            ..*whole
+        };
+        self.pattern(p, &part, cx);
     }
 
     fn wrong_pattern(&mut self, p: &Node, ty: Ty, cx: &Cx<'_>) {
@@ -378,13 +454,20 @@ impl<'s> Checker<'s> {
     }
 
     /// A pattern that is a name: a variant, a constant or a new variable.
-    fn name_pattern<'a>(
-        &mut self,
-        p: &'a Node,
-        subject: &Subject<'s, 'a>,
-        covered: &mut Covered,
-        cx: &mut Cx<'a>,
-    ) {
+    fn name_pattern<'a>(&mut self, p: &'a Node, subject: &Subject<'s, 'a>, cx: &mut Cx<'a>) {
+        if is_tuple(&p.val) && !p.kids.is_empty() {
+            let parts = subject.ty.tuple_parts();
+            if parts.is_none_or(|t| t.len() != p.kids.len()) {
+                self.wrong_pattern(p, subject.ty, cx);
+            }
+            for (i, k) in p.kids.iter().enumerate() {
+                let ty = parts.and_then(|t| t.get(i)).map(|t| cx.resolve(*t));
+                cx.path.push((Kind::Pattern, i));
+                self.inner_pattern(k, ty, subject, cx);
+                cx.path.pop();
+            }
+            return;
+        }
         if let Some(better) = foreign::variant(&p.val) {
             let mut renamed = p.clone();
             renamed.val = better.to_string();
@@ -400,7 +483,7 @@ impl<'s> Checker<'s> {
                         self.unknown_variant(p, owner, cx);
                         return;
                     };
-                    self.variant_pattern(p, subject, (def, at, args), covered, cx);
+                    self.variant_pattern(p, subject, (def, at, args), cx);
                     return;
                 }
                 Some(found) => {
@@ -449,7 +532,6 @@ impl<'s> Checker<'s> {
                 return;
             }
             cx.note_target(p, &full, &[]);
-            self.cover(p, format!("const {full}"), covered, cx);
             return;
         }
         if let Some(found) = self
@@ -469,7 +551,6 @@ impl<'s> Checker<'s> {
             return;
         }
         // Any other name is a variable that stands for the whole value.
-        covered.all = true;
         let ty = self.view(subject.ty, subject.mode);
         cx.note(p, ty);
         self.bind(&p.val, Some(ty), p, subject.source(), cx);
@@ -480,7 +561,6 @@ impl<'s> Checker<'s> {
         p: &'a Node,
         subject: &Subject<'s, 'a>,
         (def, at, args): (&'s TypeDef, usize, &'static [Ty]),
-        covered: &mut Covered,
         cx: &mut Cx<'a>,
     ) {
         let member = &def.members[at];
@@ -489,7 +569,6 @@ impl<'s> Checker<'s> {
             _ => return,
         };
         cx.note_target(p, &format!("{owner}::{}", member.name), args);
-        self.cover(p, member.name.clone(), covered, cx);
         // Without parentheses the values are left alone.
         if p.kids.len() != member.slots.len() && !p.kids.is_empty() {
             let msg = format!(
@@ -502,42 +581,35 @@ impl<'s> Checker<'s> {
         }
         for (i, b) in p.kids.iter().enumerate() {
             let slot = member.slots.get(i);
-            let ty = slot.map(|s| {
-                let ty = cx.resolve(s.ty.subst(&def.generics, args));
-                self.view(ty, subject.mode)
-            });
-            if let Some(ty) = ty {
-                cx.note(b, ty);
-            }
+            let ty = slot.map(|s| cx.resolve(s.ty.subst(&def.generics, args)));
             cx.path.push((Kind::Pattern, i));
-            self.bind(&b.val, ty, b, subject.source(), cx);
+            self.inner_pattern(b, ty, subject, cx);
             cx.path.pop();
         }
     }
 
-    fn all_cases(&mut self, n: &Node, subject: &Subject<'_, '_>, covered: &Covered, cx: &Cx<'_>) {
-        if covered.all {
-            return;
-        }
-        let missing: Vec<String> = match (subject.def, subject.ty) {
-            (Some((owner, def, _)), _) => def
-                .names()
-                .filter(|v| !covered.cases.contains(*v))
-                .map(|v| match owner {
-                    "option" | "result" => format!("`{v}`"),
-                    _ => format!("`{owner}::{v}`"),
-                })
-                .collect(),
-            (None, Ty::Bool) => ["true", "false"]
-                .iter()
-                .filter(|v| !covered.cases.contains(**v))
-                .map(|v| format!("`{v}`"))
-                .collect(),
-            _ => vec!["every other value, with `_ => ..`".to_string()],
+    /// Reports a `match` that some values fall through.
+    fn all_cases(&mut self, n: &Node, ty: Ty, rows: &[Vec<Pat>], cx: &Cx<'_>) {
+        let mut table = Table::new(self);
+        let msg = match table.missing(rows, &[ty]) {
+            Ok(None) => return,
+            Err(TooInvolved) => {
+                "this `match` has too many cases to see whether all are covered; end it with `_ => ..`"
+                    .to_string()
+            }
+            Ok(Some(_)) => {
+                let missing: Vec<String> = table
+                    .all_missing(rows, ty)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|m| format!("`{m}`"))
+                    .collect();
+                match missing.is_empty() {
+                    true => "this `match` does not cover every other value, with `_ => ..`".to_string(),
+                    false => format!("this `match` does not cover {}", missing.join(", ")),
+                }
+            }
         };
-        if !missing.is_empty() {
-            let msg = format!("this `match` does not cover {}", missing.join(", "));
-            self.error(cx, "E0704", n, msg, None);
-        }
+        self.error(cx, "E0704", n, msg, None);
     }
 }

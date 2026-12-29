@@ -158,13 +158,10 @@ fn mentions(n: &Node, names: &[&str]) -> bool {
 }
 
 /// The names an arm of a `match` gives to what it finds.
-fn bound_in(arm: &Node) -> impl Iterator<Item = &str> {
-    let patterns = arm.kids.iter().filter(|p| p.kind == Kind::Pattern);
-    patterns
-        .flat_map(|p| match p.kids.as_slice() {
-            [] => std::slice::from_ref(p).iter(),
-            names => names.iter(),
-        })
+pub(super) fn bound_in(arm: &Node) -> impl Iterator<Item = &str> {
+    crate::ast::patterns(arm)
+        .iter()
+        .flat_map(crate::ast::binding)
         .flat_map(|n| names::all(&n.val))
 }
 
@@ -229,7 +226,12 @@ fn is_used_later<'a>(
                     names.extend(bound_in(&n.kids[at]));
                 }
             }
-            Kind::Arm => {}
+            // From the condition the way goes on to the block.
+            Kind::Arm => {
+                if n.kids[at + 1..].iter().any(|k| mentions(k, &names)) {
+                    return true;
+                }
+            }
             _ => return mentions(n, &names),
         }
         n = &n.kids[at];

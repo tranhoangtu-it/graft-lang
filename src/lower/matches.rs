@@ -4,9 +4,10 @@ use super::exprs::Spot;
 use super::stmts::Want;
 use super::values::Place;
 use super::{internal, Lowerer, R};
-use crate::ast::{Kind, Node};
+use crate::ast::{self, Kind, Node};
 use crate::check;
 use crate::ir::{Bin, Expr, Stmt};
+use crate::layout::Part;
 use crate::types::Ty;
 
 impl<'a> Lowerer<'a> {
@@ -22,7 +23,7 @@ impl<'a> Lowerer<'a> {
             spot = self.kept(values, ty)?;
         }
         spot.place = self.steady_place(spot.place);
-        // What the patterns are compared with.
+        // The first word, which most patterns are about, is read once.
         let mut key = match self.layouts.width(spot.ty)? {
             0 => Expr::Const(0),
             _ => spot.place.word(0),
@@ -34,87 +35,110 @@ impl<'a> Lowerer<'a> {
         let mut ways = Vec::with_capacity(arms.len());
         let mut tests = Vec::with_capacity(arms.len());
         for (i, arm) in arms.iter().enumerate() {
-            let Some((body, patterns)) = arm.kids.split_last() else {
+            let Some(body) = arm.kids.last() else {
                 return internal("an arm without a block");
             };
+            let patterns = ast::patterns(arm);
+            let guard = ast::guard(arm);
             // The arms cover every case, so the last one needs no test.
-            tests.push(if i + 1 == arms.len() {
+            let test = if i + 1 == arms.len() {
                 None
             } else {
-                self.test(patterns, &key, spot.ty)?
-            });
+                self.fits_any(patterns, &spot.place, spot.ty, &key)?
+            };
+            let mut before = None;
             ways.push(self.way(|s| {
                 let mark = s.vars.len();
                 if let [pattern] = patterns {
                     s.bind(pattern, &spot, takes)?;
                 }
+                if let Some(guard) = guard {
+                    let cond = s.condition(&guard.kids[0])?;
+                    before = Some((std::mem::take(&mut s.out), cond));
+                }
                 s.branch(body, want)?;
                 s.leave(mark)
             })?);
+            tests.push((test, before));
         }
         self.meet(&mut ways)?;
         let mut rest = Vec::new();
-        for ((stmts, _), test) in ways.into_iter().zip(tests).rev() {
-            rest = match test {
-                Some(test) => vec![Stmt::If(test, stmts, rest)],
-                None => stmts,
+        for ((stmts, _), (test, before)) in ways.into_iter().zip(tests).rev() {
+            rest = match before {
+                None => match test {
+                    Some(test) => vec![Stmt::If(test, stmts, rest)],
+                    None => stmts,
+                },
+                Some((before, cond)) => self.unless_done((before, cond), stmts, test, rest),
             };
         }
         self.out.extend(rest);
         self.leave(mark)
     }
 
+    /// An arm with a condition: what comes `before` it, the condition, and `stmts` if it
+    /// holds. If it does not, or if the pattern does not fit, the `rest` of the arms follows.
+    fn unless_done(
+        &mut self,
+        (mut before, cond): (Vec<Stmt>, Expr),
+        stmts: Vec<Stmt>,
+        test: Option<Expr>,
+        rest: Vec<Stmt>,
+    ) -> Vec<Stmt> {
+        let done = self.word_local();
+        let mut yes = vec![Stmt::Set(done, Expr::Const(1))];
+        yes.extend(stmts);
+        before.push(Stmt::If(cond, yes, Vec::new()));
+        let mut out = vec![Stmt::Set(done, Expr::Const(0))];
+        match test {
+            Some(test) => out.push(Stmt::If(test, before, Vec::new())),
+            None => out.extend(before),
+        }
+        if !rest.is_empty() {
+            let open = Expr::bin(Bin::Eq, Expr::Get(done), Expr::Const(0));
+            out.push(Stmt::If(open, rest, Vec::new()));
+        }
+        out
+    }
+
     /// Whether an arm takes over something that has one owner at a time.
     fn binds_owned(&self, n: &Node) -> R<bool> {
         for arm in &n.kids[1..] {
-            for p in arm.kids.iter().filter(|p| p.kind == Kind::Pattern) {
-                let whole = p.kids.is_empty() && p.target.get().is_none() && p.val != "_";
-                if whole && self.layouts.is_owned(self.ty(p)?) {
+            for p in ast::patterns(arm) {
+                if self.takes_over(p)? {
                     return Ok(true);
-                }
-                for b in p.kids.iter().filter(|b| b.val != "_") {
-                    if self.layouts.is_owned(self.ty(b)?) {
-                        return Ok(true);
-                    }
                 }
             }
         }
         Ok(false)
     }
 
-    /// Whether one of the patterns fits. None when that is certain.
-    fn test(&mut self, patterns: &'a [Node], key: &Expr, ty: Ty) -> R<Option<Expr>> {
+    /// The same for one pattern.
+    fn takes_over(&self, p: &Node) -> R<bool> {
+        for b in ast::binding(p) {
+            let is_name = b.val != "_" && self.target(b).is_none();
+            if is_name && self.layouts.is_owned(self.ty(b)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    // ---- which arm ----------------------------------------------------------
+
+    /// Whether one of the patterns fits. None when that is certain. `key` is the first word
+    /// of the value.
+    fn fits_any(
+        &mut self,
+        patterns: &'a [Node],
+        place: &Place,
+        ty: Ty,
+        key: &Expr,
+    ) -> R<Option<Expr>> {
         let mut any: Option<Expr> = None;
         for p in patterns {
-            let same = |v: i64| Expr::bin(Bin::Eq, key.clone(), Expr::Const(v));
-            let fits = match p.kind {
-                Kind::Pattern => {
-                    let Some((full, _)) = self.target(p) else {
-                        return Ok(None);
-                    };
-                    if let Some((_, _, at)) = self.types.variant(full) {
-                        same(at as i64)
-                    } else {
-                        let value = self.constant(full)?.remove(0);
-                        self.equal(ty, key.clone(), value)?
-                    }
-                }
-                Kind::RangePattern => {
-                    let end = |i: usize| check::literal(&p.kids[i]).unwrap_or(0);
-                    let above = Expr::bin(Bin::Ge, key.clone(), Expr::Const(end(0)));
-                    let below = Expr::bin(Bin::Le, key.clone(), Expr::Const(end(1)));
-                    Expr::All(Box::new(above), Box::new(below))
-                }
-                Kind::Str => self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?,
-                Kind::Char if ty == Ty::String => {
-                    self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?
-                }
-                Kind::Bool if p.val == "true" => key.clone(),
-                Kind::Bool => key.clone().negated(),
-                _ => match check::literal(p) {
-                    Some(v) => same(v),
-                    None => return internal("a pattern of no kind"),
-                },
+            let Some(fits) = self.fits(p, place, ty, key)? else {
+                return Ok(None);
             };
             any = Some(match any {
                 Some(before) => Expr::Any(Box::new(before), Box::new(fits)),
@@ -124,63 +148,156 @@ impl<'a> Lowerer<'a> {
         Ok(any)
     }
 
+    fn fits(&mut self, p: &'a Node, place: &Place, ty: Ty, key: &Expr) -> R<Option<Expr>> {
+        let same = |v: i64| Expr::bin(Bin::Eq, key.clone(), Expr::Const(v));
+        Ok(Some(match p.kind {
+            Kind::Bind => return Ok(None),
+            Kind::OneOf => return self.fits_any(&p.kids, place, ty, key),
+            Kind::Pattern => {
+                let at = match self.target(p) {
+                    None if p.kids.is_empty() => return Ok(None),
+                    None => 0,
+                    Some((full, _)) => match self.types.variant(full) {
+                        Some((_, _, at)) => at,
+                        None => {
+                            let mut value = self.constant(full)?;
+                            let value = match self.layouts.width(ty)? {
+                                1 => value.remove(0),
+                                _ => self.boxed(value)?.address()?,
+                            };
+                            let word = self.borrowed(place.clone(), ty)?;
+                            return self.equal(ty, word, value).map(Some);
+                        }
+                    },
+                };
+                // A tuple has no word that says what it is.
+                let (is_enum, parts) = self.parts_of(ty, at)?;
+                let mut all = is_enum.then(|| same(at as i64));
+                for (k, part) in p.kids.iter().zip(&parts) {
+                    let place = self.part(place, part);
+                    let key = match self.layouts.width(part.ty)? {
+                        0 => Expr::Const(0),
+                        _ => place.word(0),
+                    };
+                    let Some(fits) = self.fits(k, &place, part.ty, &key)? else {
+                        continue;
+                    };
+                    all = Some(match all {
+                        Some(before) => Expr::All(Box::new(before), Box::new(fits)),
+                        None => fits,
+                    });
+                }
+                return Ok(all);
+            }
+            Kind::RangePattern => {
+                let end = |i: usize| check::literal(&p.kids[i]).unwrap_or(0);
+                let above = Expr::bin(Bin::Ge, key.clone(), Expr::Const(end(0)));
+                let below = Expr::bin(Bin::Le, key.clone(), Expr::Const(end(1)));
+                Expr::All(Box::new(above), Box::new(below))
+            }
+            Kind::Str => self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?,
+            Kind::Char if ty == Ty::String => {
+                self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?
+            }
+            Kind::Bool if p.val == "true" => key.clone(),
+            Kind::Bool => key.clone().negated(),
+            _ => match check::literal(p) {
+                Some(v) => same(v),
+                None => return internal("a pattern of no kind"),
+            },
+        }))
+    }
+
+    /// Whether the type is an enum, and what its variant `at` holds, or the parts of a tuple.
+    fn parts_of(&self, ty: Ty, at: usize) -> R<(bool, Vec<Part>)> {
+        let shape = self.layouts.shape(ty)?;
+        Ok(match shape.is_enum {
+            true => (true, shape.members[at].clone()),
+            false => (false, shape.members.iter().map(|m| m[0]).collect()),
+        })
+    }
+
+    // ---- what a pattern binds -----------------------------------------------
+
     /// Declares what the pattern binds.
     fn bind(&mut self, p: &'a Node, subject: &Spot, takes: bool) -> R<()> {
-        if p.kind != Kind::Pattern || p.val == "_" {
-            return Ok(());
+        if !takes || !self.takes_over(p)? {
+            return self.bind_seen(p, &subject.place, subject.ty);
         }
-        let Some((full, _)) = self.target(p) else {
-            let ty = self.ty(p)?;
-            if takes && self.layouts.is_owned(ty) {
-                let values = self.take(subject.clone())?;
-                return self.declare_all(&p.val, ty, values);
-            }
-            let place = subject.place.clone();
-            return self.declare_seen(&p.val, ty, place, Self::name_place);
-        };
-        let Some((_, _, at)) = self.types.variant(full).filter(|_| !p.kids.is_empty()) else {
-            return Ok(());
-        };
-        let shape = self.layouts.shape(subject.ty)?;
-        let mut took = false;
-        let mut left = Vec::new();
-        for (b, part) in p.kids.iter().zip(&shape.members[at]) {
-            if b.val == "_" {
-                left.push(part);
-                continue;
-            }
-            let ty = self.ty(b)?;
-            let place = self.part(&subject.place, part);
-            if !self.layouts.is_owned(ty) {
-                let place = self.steady_place(place);
-                self.declare_seen(&b.val, ty, place, Self::name_place)?;
-                continue;
-            }
-            let mut values = self.read(place, ty)?;
-            took = true;
-            if part.in_cell {
-                self.hold_all(&mut values);
-                let cell = subject.place.word(part.at);
-                let free = self.runtime("__free", vec![cell]);
-                self.out.push(Stmt::Do(free));
-            }
-            self.declare_all(&b.val, ty, values)?;
+        if p.kids.is_empty() {
+            let values = self.take(subject.clone())?;
+            return self.declare_all(&p.val, subject.ty, values);
         }
-        if took {
-            for part in left {
-                if part.in_cell || self.layouts.is_owned(part.ty) {
-                    self.drop_part(&subject.place, part)?;
+        self.take_apart(p, &subject.place, subject.ty)?;
+        // Every part of it has gone somewhere.
+        match subject.owner {
+            Some((var, first)) => {
+                let width = self.layouts.width(subject.ty)?;
+                self.moved(var, first, width);
+            }
+            None => {
+                for word in self.layouts.owners(subject.ty)? {
+                    let word = subject.place.part(word, 1);
+                    self.write(word, vec![Expr::Const(0)])?;
                 }
             }
-            match subject.owner {
-                Some((var, first)) => self.moved(var, first, shape.width),
-                None => {
-                    for word in &shape.owners {
-                        let word = subject.place.part(*word, 1);
-                        self.write(word, vec![Expr::Const(0)])?;
-                    }
-                }
+        }
+        Ok(())
+    }
+
+    /// The parts that a pattern has patterns for, each with its place in the value.
+    fn inside(&self, p: &'a Node, ty: Ty) -> R<Vec<(&'a Node, Part)>> {
+        let at = self
+            .target(p)
+            .and_then(|(full, _)| self.types.variant(full))
+            .map_or(0, |(_, _, at)| at);
+        let (_, parts) = self.parts_of(ty, at)?;
+        Ok(p.kids.iter().zip(parts).collect())
+    }
+
+    /// Names for what stays where it is.
+    fn bind_seen(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
+        let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && p.kids.is_empty();
+        if is_name && self.target(p).is_none() {
+            if p.val == "_" {
+                return Ok(());
             }
+            let seen = self.ty(p)?;
+            let place = self.steady_place(place.clone());
+            return self.declare_seen(&p.val, seen, place, Self::name_place);
+        }
+        if p.kind != Kind::Pattern || p.kids.is_empty() {
+            return Ok(());
+        }
+        for (k, part) in self.inside(p, ty)? {
+            let place = self.part(place, &part);
+            self.bind_seen(k, &place, part.ty)?;
+        }
+        Ok(())
+    }
+
+    /// Takes everything out of a value: what has a name goes to a variable, and the rest is
+    /// freed.
+    fn take_apart(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
+        let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && p.kids.is_empty();
+        if is_name && self.target(p).is_none() && p.val != "_" {
+            let mut values = self.read(place.clone(), ty)?;
+            self.hold_all(&mut values);
+            return self.declare_all(&p.val, ty, values);
+        }
+        if p.kind != Kind::Pattern || p.kids.is_empty() {
+            return self.drop_value(place, ty);
+        }
+        for (k, part) in self.inside(p, ty)? {
+            if !part.in_cell {
+                let place = self.part(place, &part);
+                self.take_apart(k, &place, part.ty)?;
+                continue;
+            }
+            let cell = self.steady(place.word(part.at));
+            self.take_apart(k, &Place::at(cell.clone()), part.ty)?;
+            let free = self.runtime("__free", vec![cell]);
+            self.out.push(Stmt::Do(free));
         }
         Ok(())
     }

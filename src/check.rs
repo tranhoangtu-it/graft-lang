@@ -8,6 +8,7 @@
 
 mod binds;
 mod calls;
+mod cases;
 mod changes;
 mod constants;
 mod context;
