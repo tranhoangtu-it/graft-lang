@@ -84,7 +84,7 @@ impl Index {
             for item in proj.items_of(file) {
                 walker.item(item);
             }
-            walker.impl_heads(module);
+            walker.heads(module);
         }
         index.occurrences.sort_by_key(|o| (o.file, o.start));
         index
@@ -217,6 +217,29 @@ fn target_of(n: &Node) -> Option<&'static str> {
     match n.target.get() {
         Some(Ty::Named(name, _)) if !name.is_empty() => Some(name),
         _ => None,
+    }
+}
+
+/// The type of the variable `name` of `for first, second in ..` over a value of type `over`.
+fn loop_type(over: Ty, first: Option<&str>, second: &str, name: &str) -> Option<Ty> {
+    let pair = match over {
+        Ty::Named("map" | "BTreeMap", [key, value]) => Some((*key, *value)),
+        _ => None,
+    };
+    let element = over.element().or_else(|| over.items());
+    let (written, ty) = match first {
+        Some(first) if names::all(first).any(|n| n == name) => {
+            (first, Some(pair.map_or(Ty::I64, |p| p.0)))
+        }
+        Some(_) => (second, pair.map(|p| p.1).or(element)),
+        None => (second, element),
+    };
+    match names::parts(written) {
+        None => ty,
+        Some(parts) => {
+            let at = parts.iter().position(|p| names::variable(p).0 == name)?;
+            ty?.target().tuple_parts()?.get(at).copied()
+        }
     }
 }
 
@@ -420,20 +443,21 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// `impl Name<T> {` is not in the tree, but names a type.
-    fn impl_heads(&mut self, module: &'a str) {
+    /// `impl Name<T> {` and `use Name::*;` are not in the tree, but name a type.
+    fn heads(&mut self, module: &'a str) {
         self.module = module;
         let heads: Vec<(u32, u32)> = self
             .words
             .iter()
-            .filter(|&&w| {
-                let at_start =
-                    w.0 == 0 || self.text.as_bytes().get(w.0 as usize - 1) == Some(&b'\n');
-                at_start && self.word(w) == "impl"
-            })
-            .map(|&w| {
-                let rest = self.text.get(w.1 as usize..).unwrap_or_default();
-                (w.1, w.1 + rest.find('{').unwrap_or(0) as u32)
+            .filter_map(|&w| {
+                let line = self.text.get(..w.0 as usize)?.rsplit('\n').next()?;
+                let ends = match self.word(w) {
+                    "impl" if line.is_empty() => '{',
+                    "use" if line.trim().is_empty() => ';',
+                    _ => return None,
+                };
+                let rest = self.text.get(w.1 as usize..)?;
+                Some((w.1, w.1 + rest.find(ends).unwrap_or(0) as u32))
             })
             .collect();
         for (from, to) in heads {
@@ -609,11 +633,11 @@ impl<'a> Walker<'a> {
                     .filter_map(|w| Some((w, self.claim(w, from, items.span.start)?)))
                     .collect();
                 self.node(items);
-                let element = items.ty.get().and_then(|t| t.target().items());
-                let is_one = found.len() == 1;
+                let (first, second) = names::of_loop(&n.val);
+                let over = items.ty.get().map(Ty::target);
                 let mark = self.scope.len();
                 for (name, at) in found {
-                    let ty = element.filter(|_| is_one);
+                    let ty = over.and_then(|over| loop_type(over, first, second, name));
                     let mut local = self.new_local(name, at, ty, body.span.start);
                     local.to = to;
                     self.declare(name, at, local, Short::No);
@@ -623,8 +647,16 @@ impl<'a> Walker<'a> {
             }
             (Kind::Match, [value, arms @ ..]) => {
                 self.node(value);
+                let (mark, until) = (self.scope.len(), self.until);
+                let mut body = None;
                 for arm in arms {
-                    let (mark, until) = (self.scope.len(), self.until);
+                    // `a | b => ..` can be read as one arm for each, with the same body,
+                    // and what they bind under one name is one variable.
+                    let own = arm.kids.last().map(|b| b.span);
+                    if own != body {
+                        self.scope.truncate(mark);
+                        body = own;
+                    }
                     self.until = arm.span.end;
                     for k in &arm.kids {
                         match k.kind {
@@ -632,9 +664,9 @@ impl<'a> Walker<'a> {
                             _ => self.pattern(k, mark),
                         }
                     }
-                    self.scope.truncate(mark);
-                    self.until = until;
                 }
+                self.scope.truncate(mark);
+                self.until = until;
             }
             (Kind::Lambda, _) => {
                 let (mark, until) = (self.scope.len(), self.until);
@@ -737,13 +769,13 @@ impl<'a> Walker<'a> {
 
     /// Declares what a pattern binds. A name that the arm has already, after `|`, is the
     /// same variable.
-    fn bind(&mut self, name: &'a str, at: (u32, u32), n: &Node, mark: usize, short: Short) {
+    fn bind(&mut self, name: &'a str, at: (u32, u32), ty: Option<Ty>, mark: usize, short: Short) {
         let before = self.scope.iter().skip(mark).find(|(w, _)| *w == name);
         if let Some((_, local)) = before {
             let key = self.key_of_local(*local);
             return self.push(at, key, false, short);
         }
-        let local = self.new_local(name, at, n.ty.get(), at.1);
+        let local = self.new_local(name, at, ty, at.1);
         self.declare(name, at, local, short);
     }
 
@@ -751,9 +783,19 @@ impl<'a> Walker<'a> {
         let (from, to) = (p.span.start, p.span.end);
         match p.kind {
             Kind::Bind => {
+                // `(a, b)` binds the parts of a tuple.
+                let parts = names::parts(&p.val);
                 for name in names::all(&p.val).filter(|w| *w != "_") {
+                    let ty = match &parts {
+                        None => p.ty.get(),
+                        Some(parts) => {
+                            let i = parts.iter().position(|q| names::variable(q).0 == name);
+                            let whole = p.ty.get().and_then(|t| t.target().tuple_parts());
+                            i.zip(whole).and_then(|(i, t)| t.get(i).copied())
+                        }
+                    };
                     if let Some(at) = self.claim(name, from, to) {
-                        self.bind(name, at, p, mark, Short::No);
+                        self.bind(name, at, ty, mark, Short::No);
                     }
                 }
                 for t in &p.kids {
@@ -767,7 +809,7 @@ impl<'a> Walker<'a> {
                     && p.val != "_";
                 if is_name {
                     if let Some(at) = self.claim(&p.val, from, to) {
-                        self.bind(&p.val, at, p, mark, Short::No);
+                        self.bind(&p.val, at, p.ty.get(), mark, Short::No);
                     }
                     return;
                 }
@@ -791,7 +833,7 @@ impl<'a> Walker<'a> {
                             match at.filter(|_| is_short) {
                                 Some(at) => {
                                     let name = names::variable(&inner.val).0;
-                                    self.bind(name, at, inner, mark, Short::Variable);
+                                    self.bind(name, at, inner.ty.get(), mark, Short::Variable);
                                 }
                                 None => self.pattern(inner, mark),
                             }

@@ -52,7 +52,11 @@ fn the_grammar_agrees_with_the_lexer() {
             return;
         }
     };
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let results = json::parse(&String::from_utf8_lossy(&run.stdout)).expect("JSON");
     let results = results.as_arr().expect("a list");
     assert_eq!(results.len(), files.len());
@@ -78,7 +82,8 @@ fn the_grammar_agrees_with_the_lexer() {
             // Between two tokens are only spaces and comments.
             for (i, c) in text[before..start].char_indices() {
                 let is_byte = c == 'b' && text[before + i + 1..].starts_with('\'');
-                if !c.is_whitespace() && !is_byte && !scopes(spans, before + i).contains("comment") {
+                if !c.is_whitespace() && !is_byte && !scopes(spans, before + i).contains("comment")
+                {
                     say(before + i, "a comment");
                     break;
                 }

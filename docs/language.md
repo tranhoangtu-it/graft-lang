@@ -492,6 +492,22 @@ The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
 
+## Editors
+
+`graft lsp` is a language server for any editor that can use one, and there is an extension for VS
+Code. How to set them up is in [editors/README.md](../editors/README.md). The server works on the
+text the editor holds, saved or not, and reports what `graft check --json` reports for it. A folder
+with a `main.gft` is checked as one project.
+
+The server shows every error of `graft check`, also the plain ones that `graft run` reads as meant,
+such as a missing `mut`; each of those has a quick fix, and one command fixes all of them.
+
+Renaming changes a name everywhere it means the same thing, and only if the program means the same
+afterwards. Otherwise it says why it cannot, for instance because the new name is taken, the file
+has a syntax error, or the name belongs to the library. A function that an operator or `{}` calls,
+such as `add` or `to_string`, keeps its name. Some names in code that is written as in Rust and read
+in another way, such as a variable bound from `last_mut`, cannot be renamed either.
+
 ## Limits
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless
@@ -500,6 +516,7 @@ something that belongs to one round is lent to the next. Other recursion uses th
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
 There are no trait objects, macros of your own, iterators of your own, threads, network functions or
-packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+packages. The language server does not open the sources of the library and does not highlight by
+meaning. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

@@ -625,6 +625,99 @@ fn renaming_over_files() {
     e.close();
 }
 
+/// What is written as in Rust is read into another tree, and the names are still found.
+const HABITS: &str = "\
+enum Op {
+    Add(i64, i64),
+    Sub(i64, i64),
+    Say(string),
+    Shout(string),
+}
+
+use Op::*;
+
+struct Tally {
+    total: i64,
+    said: string,
+}
+
+impl Tally {
+    fn run(&mut self, op: &Op) {
+        match op {
+            Add(at, by) | Sub(at, by) if *by > 100 => self.said += &format!(\"big {at} {by}\"),
+            Add(at, by) | Sub(at, by) => self.total += at + by,
+            Say(word) | Shout(word) => self.said += word,
+        }
+    }
+}
+
+fn main() uses io {
+    let mut tally = Tally { total: 0, said: \"\" };
+    let pairs = [(Add(1, 2), 1), (Say(\"a\"), 2)];
+    for (op, times) in &pairs {
+        for i in 0..*times {
+            tally.run(op);
+        }
+    }
+    let all = [tally];
+    for one in &all {
+        print(one.total);
+    }
+    let both = all.iter().map(|t| (t.total, t.said.clone())).collect::<Vec<_>>();
+    let texts = both.iter().map(|(n, text)| format!(\"{n} {text}\")).collect::<Vec<_>>();
+    print(texts.join(\", \"));
+}
+";
+
+#[test]
+fn renaming_what_is_written_as_in_rust() {
+    let dir = Dir::new("habits");
+    let path = dir.write("a.gft", HABITS);
+    let mut e = Editor::start(None);
+    assert_eq!(e.open(&path, HABITS), Vec::<Json>::new());
+    let cases = [
+        (
+            "Tally {",
+            "Count",
+            "tally = Tally { total",
+            "tally = Count { total",
+        ),
+        ("total: i64", "sum", "print(one.total)", "print(one.sum)"),
+        ("Op {", "Step", "use Op::*;", "use Step::*;"),
+        ("by) | Sub", "more", "if *by > 100", "if *more > 100"),
+        (
+            "word) | Shout",
+            "heard",
+            "self.said += word",
+            "self.said += heard",
+        ),
+        ("op, times", "step", "tally.run(op)", "tally.run(step)"),
+        ("text)| format!", "words", "{n} {text}", "{n} {words}"),
+        ("run(&mut", "apply", "tally.run(op)", "tally.apply(op)"),
+    ];
+    for (what, new, before, after) in cases {
+        let edit = e.here(
+            "textDocument/rename",
+            &path,
+            position(HABITS, what, 0),
+            &format!(",\"newName\":\"{new}\""),
+        );
+        let renamed = edited(HABITS, edits_for(&edit, &path));
+        assert!(
+            renamed.contains(after) && !renamed.contains(before),
+            "{what} -> {new}:\n{renamed}"
+        );
+    }
+    let params = format!(
+        "{{\"textDocument\":{{\"uri\":{}}},\"position\":{}}}",
+        escape(&uri(&path)),
+        point(position(HABITS, "self.said", 0))
+    );
+    let id = e.ask("textDocument/prepareRename", &params);
+    assert!(e.answer(id).get("error").is_some());
+    e.close();
+}
+
 #[test]
 fn completion_and_signature_help() {
     let (_dir, main, _geo, mut e) = shapes("complete");

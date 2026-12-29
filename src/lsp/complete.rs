@@ -14,12 +14,25 @@ use crate::types::{is_tuple, Ty, BUILTIN_TYPES, SEALED_TYPES, TUPLE_FIELDS};
 
 use super::describe::{self, library, BUILTIN_HELP};
 use super::index::{Index, Local};
-use super::recover::parse_around_errors;
+use super::recover::{blank_before, item_around, parse_around_errors};
 use super::text::floor;
 use super::workspace::Proj;
 
 /// Stands where the cursor is while the function around it is read.
 const MARK: &str = "__graft_c";
+
+/// Functions of the library that are there for what forms of Rust are read into.
+const INTERNAL: [&str; 9] = [
+    "place_of",
+    "first_place",
+    "last_place",
+    "try_fold_ok",
+    "flatten_some",
+    "flatten_ok",
+    "zip_from",
+    "change_each",
+    "chunks_exact",
+];
 
 const KEYWORDS: [&str; 24] = [
     "fn", "let", "mut", "if", "else", "while", "for", "in", "match", "return", "break", "continue",
@@ -45,7 +58,7 @@ struct Items {
 
 impl Items {
     fn add(&mut self, label: &str, kind: u8, detail: &str, doc: &str, rank: u8) {
-        let is_hidden = label.is_empty() || label.contains("__");
+        let is_hidden = label.is_empty() || label.contains("__") || INTERNAL.contains(&label);
         if is_hidden || !self.seen.insert(label.to_string()) {
             return;
         }
@@ -78,37 +91,64 @@ fn contains_mark(n: &Node) -> bool {
     n.val.contains(MARK) || n.kids.iter().any(contains_mark)
 }
 
-/// Reads the file with `mark` in the place of the word from `start` to `end`, closing what
-/// was left open behind it until it parses.
+/// The braces that are still open at the end of a text.
+fn open_braces(text: &str) -> usize {
+    let mut errors = Vec::new();
+    let tokens = lex_all(text, &mut errors);
+    tokens.iter().fold(0usize, |open, t| match t.t {
+        T::LBrace => open + 1,
+        T::RBrace => open.saturating_sub(1),
+        _ => open,
+    })
+}
+
+/// Reads the item around the cursor with `mark` in the place of the word from `start` to
+/// `end`, closing what was left open behind it until it parses. The rest of the file is
+/// blank meanwhile, so what is broken there is not in the way.
 fn around(proj: &Proj, file: usize, start: usize, end: usize, mark: &str) -> Option<Around> {
     let text = proj.text(file);
     let module = proj.code.files.get(file).map_or("", |f| &f.module);
+    let (from, to) = item_around(text, start);
+    let text = blank_before(text.get(..to.max(end))?, from);
     let (before, after) = (text.get(..start)?, text.get(end..)?);
     let line = after.find('\n').unwrap_or(after.len());
     let (this_line, rest) = after.split_at(line);
-    const ENDS: [&str; 10] = [
-        ";", "", " {}", ");", ")", ") {}", "];", "));", " {} }", "; }",
-    ];
-    let whole = format!("{before}{mark}{this_line}{rest}");
-    let closed = ENDS.iter().map(|e| format!("{before}{mark}{e}{rest}"));
+    const ENDS: [&str; 8] = [";", "", " {}", ");", ")", ") {}", "];", "));"];
     // The line of the cursor alone, for when what stands before it is in the way.
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let whole = format!("{before}{mark}{this_line}{rest}");
+    let closed = ENDS.iter().map(|e| format!("{before}{mark}{e}{rest}"));
     let alone = format!("{}{mark};{rest}", &before[..line_start]);
-    let mut candidates = std::iter::once(whole).chain(closed).chain([alone]);
-    let found = candidates.find_map(|candidate| {
-        let items = match parse_all(&candidate, file as u32, module) {
-            Ok(p) => p.items,
-            Err(errors) => parse_around_errors(&candidate, file as u32, module, &errors),
-        };
-        let item = items.into_iter().find(contains_mark)?;
-        Some((candidate, item))
+    let candidates: Vec<String> = std::iter::once(whole)
+        .chain(closed)
+        .chain([alone])
+        .map(|mut c| {
+            let open = open_braces(&c);
+            c.push_str(&"\n}".repeat(open));
+            c
+        })
+        .collect();
+    let marked = |items: Vec<Node>| items.into_iter().find(contains_mark);
+    let found = candidates.iter().find_map(|c| {
+        let parsed = parse_all(c, file as u32, module).ok()?;
+        Some((c, marked(parsed.items)?))
+    });
+    // None parses: keep what can be read of the first that still has the marker.
+    let found = found.or_else(|| {
+        candidates
+            .iter()
+            .step_by(candidates.len() - 1)
+            .find_map(|c| {
+                let errors = parse_all(c, file as u32, module).err()?;
+                let items = parse_around_errors(c, file as u32, module, &errors);
+                Some((c, marked(items)?))
+            })
     });
     let (candidate, item) = found?;
     check::check_function(&proj.code, &proj.sigs, &item);
-    let index = Index::of_item(proj, file, &candidate, &item);
+    let index = Index::of_item(proj, file, candidate, &item);
     Some(Around { item, index })
 }
-
 /// The type of what stands before the `.` at the marker.
 fn receiver_in(n: &Node) -> Option<Ty> {
     let is_call = n.kind == Kind::Call && n.val.trim_start_matches('.') == MARK;

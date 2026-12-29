@@ -23,6 +23,23 @@ fn starts(text: &str) -> Vec<usize> {
     found
 }
 
+/// The part of a text with the item around `offset`.
+pub fn item_around(text: &str, offset: usize) -> (usize, usize) {
+    let starts = starts(text);
+    let part = starts.partition_point(|&s| s <= offset).saturating_sub(1);
+    let from = starts.get(part).copied().unwrap_or(0);
+    let to = starts.get(part + 1).copied().unwrap_or(text.len());
+    (from, to.max(offset))
+}
+
+/// The text with everything before `from` as spaces, so that what follows keeps its place.
+pub fn blank_before(text: &str, from: usize) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    blank(&mut bytes, 0, from);
+    // Only whole characters were blanked, a byte at a time.
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_string())
+}
+
 /// Turns everything from `from` to `to` into spaces, lines staying lines.
 fn blank(bytes: &mut [u8], from: usize, to: usize) {
     if let Some(part) = bytes.get_mut(from..to) {

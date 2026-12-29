@@ -22,22 +22,14 @@ fn difference(proj: &Proj, file: usize, new: &str) -> Option<String> {
     if old == new {
         return None;
     }
-    let same = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b);
-    let start = floor(new, floor(old, same.count()));
-    let (old_rest, new_rest) = (old.get(start..)?, new.get(start..)?);
-    let same = old_rest.bytes().rev().zip(new_rest.bytes().rev());
-    let mut tail = same.take_while(|(a, b)| a == b).count();
-    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
-        tail -= 1;
-    }
+    let (start, end, with) = changed_part(old, new);
     let lines = proj.lines(file);
     Some(format!(
         "{{\"range\":{},\"newText\":{}}}",
-        lines.range(old, start, old.len() - tail),
-        escape(new.get(start..new.len() - tail)?)
+        lines.range(old, start, end),
+        escape(with)
     ))
 }
-
 /// The edits that give the files of `changed` the texts they have there.
 fn workspace_edit(proj: &Proj, changed: &BTreeMap<usize, String>) -> String {
     let files: Vec<String> = changed
@@ -103,32 +95,26 @@ fn apply(proj: &Proj, op: &PatchOp) -> Option<(usize, String)> {
         let named = |name: &str| items.iter().position(|n| n.val == name);
         named(name).or_else(|| named(crate::defs::last_part(name)))
     };
-    let old = &proj.code.items;
+    // The items of the one file it is about; a new item without a neighbor goes to the
+    // last.
     let head = op.at.split('/').next().unwrap_or_default();
+    let found = find(&proj.code.items, head);
+    let file = match found {
+        Some(i) => proj.code.items.get(i)?.span.file as usize,
+        None => proj.units.len().checked_sub(1)?,
+    };
+    let old = proj.items_of(file);
     if let Some(i) = find(old, head) {
         op.fits_item(&old[i]).ok()?;
     }
-    let mut items = old.clone();
+    let mut items = old.to_vec();
     let change = patch::apply_in_place(&mut items, op, &find).ok()?;
-    let (file, changed) = match change {
-        Change::Item(i) | Change::Removed(i) => (old.get(i)?.span.file as usize, i),
-        Change::Added(i) => {
-            let neighbor = old.get(i.saturating_sub(1))?;
-            (neighbor.span.file as usize, i)
-        }
+    let changed = match change {
+        Change::Item(i) | Change::Removed(i) | Change::Added(i) => i,
     };
     let text = proj.text(file);
     let end = &proj.units.get(file)?.end_comments;
-    let of_file: Vec<&Node> = items
-        .iter()
-        .enumerate()
-        .filter(|(i, n)| match change {
-            // The new one has no place in a file yet.
-            Change::Added(at) if *i == at => true,
-            _ => n.span.file as usize == file,
-        })
-        .map(|(_, n)| n)
-        .collect();
+    let of_file: Vec<&Node> = items.iter().collect();
     let fits = |new: &Option<String>| {
         new.as_ref()
             .is_some_and(|t| reads_as(proj, file, t, &of_file, end))
@@ -202,21 +188,70 @@ fn applied(proj: &Proj, fix: &Fix) -> Option<BTreeMap<usize, String>> {
     Some(changed)
 }
 
-/// Applies what the compiler is sure of, one fix after the other, until none is left.
+/// What differs between two texts: the part of the first, and what stands there instead.
+fn changed_part<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+    let same = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b);
+    let start = floor(new, floor(old, same.count()));
+    let rest = old.as_bytes()[start..].iter().rev();
+    let same = rest.zip(new.as_bytes()[start..].iter().rev());
+    let mut tail = same.take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    let with = new.get(start..new.len() - tail).unwrap_or_default();
+    (start, old.len() - tail, with)
+}
+
+/// Applies what the compiler is sure of until none is left. The fixes that do not touch
+/// each other go in together, and the whole is checked again for the next ones.
 fn fix_all(proj: &Proj) -> BTreeMap<usize, String> {
     /// One fix can lead to the next without an end.
-    const MOST: usize = 200;
+    const MOST_ROUNDS: usize = 30;
     let mut now = proj.copy(&BTreeMap::new());
     let mut changed = BTreeMap::new();
     let mut tried = HashSet::new();
-    for _ in 0..MOST {
-        let next = now.diagnostics.iter().find_map(|d| {
-            let fix = d.fix.as_ref().filter(|f| f.sure)?;
+    for _ in 0..MOST_ROUNDS {
+        // Per file the parts to replace, none meeting another.
+        let mut parts: BTreeMap<usize, Vec<(usize, usize, String)>> = BTreeMap::new();
+        for d in &now.diagnostics {
+            let Some(fix) = d.fix.as_ref().filter(|f| f.sure) else {
+                continue;
+            };
             let key: String = fix.patch.iter().map(PatchOp::to_json).collect();
-            tried.insert(key).then(|| fix.clone())
-        });
-        let Some(fix) = next else { break };
-        for (file, text) in applied(&now, &fix).unwrap_or_default() {
+            if tried.contains(&key) {
+                continue;
+            }
+            let Some(files) = applied(&now, fix) else {
+                tried.insert(key);
+                continue;
+            };
+            let found: Vec<(usize, (usize, usize, String))> = files
+                .iter()
+                .map(|(&file, text)| {
+                    let (from, to, with) = changed_part(now.text(file), text);
+                    (file, (from, to, with.to_string()))
+                })
+                .collect();
+            let meets = found.iter().any(|(file, (from, to, _))| {
+                let taken = parts.get(file).map(Vec::as_slice).unwrap_or_default();
+                taken.iter().any(|(f, t, _)| from <= t && f <= to)
+            });
+            if !meets {
+                tried.insert(key);
+                for (file, part) in found {
+                    parts.entry(file).or_default().push(part);
+                }
+            }
+        }
+        if parts.is_empty() {
+            break;
+        }
+        for (file, mut found) in parts {
+            found.sort();
+            let mut text = now.text(file).to_string();
+            for (from, to, with) in found.iter().rev() {
+                text = spliced(&text, *from, *to, with).unwrap_or(text);
+            }
             now.set_text(file, &text);
             changed.insert(file, text);
         }
@@ -224,7 +259,6 @@ fn fix_all(proj: &Proj) -> BTreeMap<usize, String> {
     }
     changed
 }
-
 fn action(title: &str, kind: &str, preferred: bool, edit: &str) -> String {
     format!(
         "{{\"title\":{},\"kind\":{},\"isPreferred\":{preferred},\"edit\":{edit}}}",
@@ -294,6 +328,9 @@ fn renamable(index: &Index, file: usize, offset: usize) -> Result<(Key, u32, u32
         Key::Module(_) => Err("a module is named by its file or folder".to_string()),
         Key::Builtin(name) => Err(format!("`{name}` is part of the language")),
         Key::Item(name) if name == "main" => Err("the program starts with `main`".to_string()),
+        key if index.local(key).is_some_and(|l| l.name == "self") => {
+            Err("`self` is a word of the language".to_string())
+        }
         key => match index.of_key(key).any(|o| o.is_declaration) {
             true => Ok((key.clone(), found.start, found.end)),
             false => Err("this is declared in the library".to_string()),
