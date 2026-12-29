@@ -391,9 +391,9 @@ fn a_program_goes_on_while_it_is_edited() {
     edit(&main("hello"));
     assert_eq!(live("\"do\":\"start\"").get("ok"), Some(&Json::Bool(true)));
     let mut next = 0;
+    let mut all = String::new();
     let mut said = |want: &str| {
         let start = Instant::now();
-        let mut all = String::new();
         while !all.contains(want) {
             assert!(
                 start.elapsed() < Duration::from_secs(60),
@@ -404,7 +404,6 @@ fn a_program_goes_on_while_it_is_edited() {
             next = r.get("next").and_then(Json::as_usize).expect("a place");
             thread::sleep(Duration::from_millis(5));
         }
-        all
     };
     live("\"do\":\"input\",\"text\":\"một\\n\"");
     said("hello 1 một\n");
