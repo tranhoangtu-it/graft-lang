@@ -177,13 +177,10 @@ impl<'s> Checker<'s> {
                     cx.note_look(var, "");
                     // One that was kept somewhere may print or change something, which nobody
                     // sees here. What a parameter does is known where the function is called.
-                    let decl = cx.vars[var].decl;
-                    let init = decl.and_then(|d| d.kids.get(1));
-                    let is_seen = init.is_some_and(|i| i.kind == Kind::Lambda && !super::acts(i));
                     let is_param = cx.f.kids.first().is_some_and(|all| {
                         all.kind == Kind::Params && all.kids.iter().any(|p| p.val == name)
                     });
-                    cx.acts |= !is_seen && !is_param;
+                    cx.acts |= !is_param && !Self::only_gives(name, cx);
                     self.count(n, name, params.len(), cx)?;
                     if once.is_some() {
                         self.used_up(n, var, ty, cx);

@@ -102,8 +102,7 @@ impl<'s> Checker<'s> {
             Kind::Call => {
                 let called = match e.target.get() {
                     Some(Ty::Named(name, _)) => name,
-                    // A function in a variable has no effects, or it could not be there.
-                    _ => return true,
+                    _ => return Self::only_gives(&e.val, cx),
                 };
                 let name = last_part(called);
                 let stops = matches!(name, "unwrap" | "expect" | "unwrap_err");

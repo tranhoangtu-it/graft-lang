@@ -681,10 +681,16 @@ impl Parser {
     pub(super) fn bounds(&mut self) -> R<Bounds> {
         let mut found = Bounds::default();
         let (mut is_once, mut is_kept) = (false, false);
+        let mut is_changing = false;
         loop {
             match self.peek() {
                 T::Ident(w) => match w.rsplit("::").next() {
                     Some("FnOnce") => is_once = true,
+                    Some("FnMut") => is_changing = true,
+                    Some("Clone" | "Copy") if is_changing => {
+                        let msg = "a copy of a function that changes something would change the same here; call the function that makes it once more instead".to_string();
+                        return self.err("E0005", msg);
+                    }
                     Some("Send") => is_kept = true,
                     _ => {}
                 },

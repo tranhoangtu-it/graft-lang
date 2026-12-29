@@ -132,6 +132,7 @@ impl<'s> Checker<'s> {
             "len" => self.takes(n, name, 1, cx).and_then(|()| self.length(n, cx)),
             "clone" => self.takes(n, name, 1, cx).and_then(|()| {
                 let looked = self.lend(n, 0, want, cx)?;
+                self.no_copy_of_state(&n.kids[0], cx)?;
                 // A copy of an `arc` shares the same thing, and one of a lock that is held is
                 // a copy of what it keeps.
                 let looked = self.through_until(&n.kids[0], looked, cx, |ty| {

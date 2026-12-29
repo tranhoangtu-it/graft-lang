@@ -804,8 +804,8 @@ impl Signatures {
         while let Some(t) = pending.pop() {
             match t {
                 Ty::Named("arc" | "weak" | "sender", _) => {}
-                // A copy of one has a copy of what is in it.
-                Ty::Named("refcell" | "cell", args) => pending.extend_from_slice(args),
+                // A `refcell` or `cell` could be copied, but who looks at the first one would
+                // not see what the copy is changed to.
                 t if t.handle().is_some() => return Some(t),
                 Ty::Named(name, args) => {
                     pending.extend_from_slice(args);
@@ -814,6 +814,27 @@ impl Signatures {
                     }
                 }
                 Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Whether a value of this type is or has one of several owners of something. What a type
+    /// parameter stands for may have.
+    pub(crate) fn has_owners(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("arc" | "weak" | "sender", _) | Ty::Param(_) => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
                 _ => {}
             }
         }

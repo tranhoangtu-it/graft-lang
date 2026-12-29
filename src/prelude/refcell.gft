@@ -68,7 +68,7 @@ fn __clone_refcell<T>(c: &refcell<T>) -> refcell<T> {
     let value: T = __take_value(__word(c) + 16);
     let copy = clone(value);
     __forget(value);
-    new(copy)
+    refcell::new(copy)
 }
 
 fn __drop_refcell<T>(c: &refcell<T>) {

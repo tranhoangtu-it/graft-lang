@@ -184,13 +184,68 @@ impl Checker<'_> {
             let ty = var.ty.map(|t| cx.resolve(t));
             let is_changed = a.changes && (n.val != "move" || matches!(ty, Some(Ty::Ref(..))));
             let has_copy = ty.is_some_and(|t| {
-                let t = t.target();
+                let is_own = n.val == "move" && !matches!(t, Ty::Ref(..));
+                let t = match t.target() {
+                    // It is gone for the function around the lambda, so a copy is as good.
+                    Ty::Named("refcell" | "cell", [inner]) if is_own => *inner,
+                    t => t,
+                };
                 let is_function = matches!(t, Ty::Fn(..));
                 let has_object = !is_function && t.any(&mut |t| matches!(t, Ty::Dyn(..)));
-                self.sigs.without_copy(t).is_none() && !has_object
+                // Nobody counts who has the lambda, so the owner in it stays for good.
+                let is_missed = match self.sigs.has_owners(t) {
+                    Some(Ty::Named("sender", _)) => true,
+                    Some(_) => self.counts_owners(),
+                    None => false,
+                };
+                self.sigs.without_copy(t).is_none() && !has_object && !is_missed
             });
             !is_changed && has_copy && !cx.closures.contains(&a.var)
         })
+    }
+
+    /// Whether the program asks somewhere how many owners a value has, or does something only
+    /// for the last one.
+    fn counts_owners(&self) -> bool {
+        fn asks(n: &Node) -> bool {
+            let last = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
+            let is_one = matches!(
+                last,
+                "strong_count" | "weak_count" | "try_unwrap" | "into_inner" | "upgrade"
+            );
+            n.kind == Kind::Call && is_one || n.kids.iter().any(asks)
+        }
+        self.project.items.iter().any(asks)
+    }
+
+    /// The lambda that a variable was declared with.
+    pub(super) fn written_lambda<'a>(name: &str, cx: &Cx<'a>) -> Option<&'a Node> {
+        let init = cx.vars[cx.lookup(name)?].decl?.kids.get(1)?;
+        (init.kind == Kind::Lambda).then_some(init)
+    }
+
+    /// Whether nothing but the value of a call of this variable can matter. One that was kept
+    /// somewhere, or that a function gets, may do more.
+    pub(super) fn only_gives(name: &str, cx: &Cx<'_>) -> bool {
+        Self::written_lambda(name, cx).is_some_and(|l| !acts(l))
+    }
+
+    /// Reports a copy of a lambda with a state of its own, which here would be the same one.
+    pub(super) fn no_copy_of_state(&mut self, n: &Node, cx: &Cx<'_>) -> Option<()> {
+        let of = match n.kind {
+            Kind::Ref => &n.kids[0],
+            _ => n,
+        };
+        let is_changing = |l: &Node| matches!(l.target.get(), Some(Ty::Named(name, _)) if !name.is_empty());
+        if of.kind != Kind::Var || !Self::written_lambda(&of.val, cx).is_some_and(is_changing) {
+            return Some(());
+        }
+        let msg = format!(
+            "`{}` changes something, and a copy of it would change the same; write the lambda a second time, or let a function return it",
+            of.val
+        );
+        self.error(cx, "E0408", n, msg, None);
+        None
     }
 
     /// Reports a `move` lambda that changes a number which is used afterwards: in Rust that
