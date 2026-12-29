@@ -267,11 +267,30 @@ fn try_from(n: i64) -> result<u64, TryFromIntError> {
     if n < 0 { err(__too_large_or_small(n)) } else { ok(n) }
 }
 
+// The number that is written in the digits of another base, from 2 to 36. It has room for
+// twice what an `i64` holds, so it is read here.
 fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u64, ParseIntError> {
-    match i64::from_str_radix(s, base) {
-        ok(n) if s[0] != '-' => ok(n),
-        _ => err(__int_error(s, base, MAX, false)),
+    if base < 2 || base > 36 {
+        panic("the digits of a number are for a base from 2 to 36, not {}", base);
     }
+    let from = if starts_with(s, "+") { 1 } else { 0 };
+    let mut out: u64 = 0;
+    for i in from..len(s) {
+        let c = s[i];
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_letter(c) { (c | 32) - 'a' + 10 } else { 36 };
+        let next = match checked_mul(out, base) {
+            some(more) if digit < base => checked_add(more, digit),
+            _ => none,
+        };
+        let some(sum) = next else {
+            return err(__int_error(s, base, MAX, false));
+        };
+        out = sum;
+    }
+    if len(s) == from {
+        return err(__int_error(s, base, MAX, false));
+    }
+    ok(out)
 }
 
 // ---- for the compiler ---------------------------------------------------------
