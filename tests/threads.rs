@@ -146,6 +146,30 @@ fn main() {
     assert_eq!(says("threads-leak", src), "0\n");
 }
 
+/// A lock taken from a mutex without a name keeps what is in it until the lock goes, although
+/// the mutex itself is gone by then.
+#[test]
+fn what_a_lock_holds_outlives_a_mutex_without_a_name() {
+    let src = "use std::sync::Mutex;
+
+struct Noisy(i64);
+
+impl Drop for Noisy {
+    fn drop(&mut self) uses io { println!(\"drop {}\", self.0); }
+}
+
+fn main() {
+    let before = heap_live();
+    {
+        let held = Mutex::new(Noisy(5)).lock().unwrap();
+        println!(\"held {}\", held.0);
+    }
+    println!(\"{}\", heap_live() - before);
+}
+";
+    assert_eq!(says("held-lock", src), "held 5\ndrop 5\n0\n");
+}
+
 #[test]
 fn a_mistake_in_a_thread_ends_the_program_with_its_place() {
     let src = "fn at(v: &vec<i64>, i: i64) -> i64 { v[i] }
