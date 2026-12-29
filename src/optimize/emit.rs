@@ -652,8 +652,8 @@ impl Emit<'_> {
         moves.extend(value.iter().map(|a| (Loc::Reg(Reg::R10), *a)));
         moves.retain(|(_, a)| g.op(*a) != Op::Undef);
         let places = self.places;
-        let saved = places.saved.iter().find(|(call, _)| *call == v);
-        let saved: &[Loc] = saved.map_or(&[], |(_, all)| all);
+        let saved = places.saved.binary_search_by_key(&v, |(call, _)| *call);
+        let saved: &[Loc] = saved.map_or(&[], |at| &places.saved[at].1);
         let first = places.slots + places.kept_points.len() as u32;
         for (i, from) in saved.iter().enumerate() {
             self.mov(Loc::Slot(first + i as u32), *from);

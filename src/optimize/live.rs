@@ -187,8 +187,28 @@ pub(super) fn lives(g: &Graph, shape: &Shape) -> Lives {
     walk.lives
 }
 
+/// Adds spans that have no place in common with the others.
+pub(super) fn absorb(spans: &mut Vec<Span>, more: &[Span]) {
+    for (start, end) in more {
+        let at = spans.partition_point(|s| s.0 < *start);
+        let touches_next = spans.get(at).is_some_and(|s| s.0 == *end);
+        match at
+            .checked_sub(1)
+            .filter(|before| spans[*before].1 == *start)
+        {
+            Some(before) if touches_next => {
+                spans[before].1 = spans[at].1;
+                spans.remove(at);
+            }
+            Some(before) => spans[before].1 = *end,
+            None if touches_next => spans[at].0 = *start,
+            None => spans.insert(at, (*start, *end)),
+        }
+    }
+}
+
 /// Puts spans in order, and those that touch into one.
-pub(super) fn join(spans: &mut Vec<Span>) {
+fn join(spans: &mut Vec<Span>) {
     if spans.len() < 2 {
         return;
     }

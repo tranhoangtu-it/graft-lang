@@ -4,8 +4,10 @@
 //! when a loop starts over. Then the values that are used most, for how long they last, choose
 //! first. `rax`, `rcx`, `rdx`, `xmm0` and `xmm1` are left out: instructions work in them.
 
+use std::collections::BTreeMap;
+
 use super::graph::{Graph, Op, Target, Val, NONE};
-use super::live::{join, overlap, Lives, Span, SPOILS};
+use super::live::{absorb, overlap, Lives, Span, SPOILS};
 use super::select::Shape;
 use crate::asm::forms::Xmm;
 use crate::asm::Reg;
@@ -37,7 +39,7 @@ pub(super) struct Places {
     pub(super) kept: Vec<Reg>,
     pub(super) kept_points: Vec<Xmm>,
     /// What a call saves that the program seldom gets to: such a call spoils nothing, so that
-    /// it costs nothing elsewhere.
+    /// it costs nothing elsewhere. In the order of the values.
     pub(super) saved: Vec<(Val, Vec<Loc>)>,
 }
 
@@ -91,11 +93,12 @@ fn join_choices(g: &Graph, shape: &Shape, lives: &mut Lives) -> Groups {
         if v == a || !same || overlap(&lives.spans[v as usize], &lives.spans[a as usize]) {
             continue;
         }
-        groups.of[a as usize] = v;
-        let more = std::mem::take(&mut lives.spans[a as usize]);
-        lives.spans[v as usize].extend(more);
-        join(&mut lives.spans[v as usize]);
-        lives.weight[v as usize] += lives.weight[a as usize];
+        let count = |v: Val| lives.spans[v as usize].len();
+        let (large, small) = if count(v) < count(a) { (a, v) } else { (v, a) };
+        groups.of[small as usize] = large;
+        let more = std::mem::take(&mut lives.spans[small as usize]);
+        absorb(&mut lives.spans[large as usize], &more);
+        lives.weight[large as usize] += lives.weight[small as usize];
     }
     groups
 }
@@ -160,24 +163,29 @@ impl Target {
     }
 }
 
-/// Adds spans to those of a register, which stay in order.
-fn occupy(taken: &mut Vec<Span>, spans: &[Span]) {
-    if spans.len() * 8 > taken.len() {
-        taken.extend_from_slice(spans);
-        taken.sort_unstable();
-        return;
+/// When a place is taken: the end of each span by its start. In a large function there are
+/// many, and new ones come anywhere among them.
+#[derive(Clone, Default)]
+struct Taken(BTreeMap<u32, u32>);
+
+impl Taken {
+    fn add(&mut self, spans: &[Span]) {
+        self.0.extend(spans.iter().copied());
     }
-    for s in spans {
-        let at = taken.partition_point(|t| t.0 < s.0);
-        taken.insert(at, *s);
+
+    fn is_free(&self, spans: &[Span]) -> bool {
+        spans.iter().all(|(start, end)| {
+            let last = self.0.range(..end).next_back();
+            last.is_none_or(|(_, until)| until <= start)
+        })
     }
 }
 
 pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     let mut groups = join_choices(g, shape, &mut lives);
     let wishes = wishes(g, shape, &mut groups);
-    let mut taken: Vec<Vec<Span>> = vec![Vec::new(); WHOLES + POINTS];
-    let spoiled: Vec<Span> = lives
+    let mut taken = vec![Taken::default(); WHOLES + POINTS];
+    let spoiled = lives
         .calls
         .iter()
         .filter(|(.., is_cold)| !is_cold)
@@ -186,7 +194,7 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     let is_kept = |i: usize| (SPOILED.len()..WHOLES).contains(&i) || i >= WHOLES + SPOILED_POINTS;
     for (i, spans) in taken.iter_mut().enumerate() {
         if !is_kept(i) {
-            spans.clone_from(&spoiled);
+            spans.0.clone_from(&spoiled);
         }
     }
     let mut order: Vec<(f32, Val)> = Vec::new();
@@ -200,14 +208,14 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     order.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut of = vec![Loc::Nowhere; g.insts.len()];
     let mut chosen: Vec<u8> = vec![u8::MAX; g.insts.len()];
-    let mut slots: Vec<Vec<Span>> = Vec::new();
+    let mut slots: Vec<Taken> = Vec::new();
     for (_, v) in order {
         let spans = &lives.spans[v as usize];
         let range = match shape.floats[v as usize] {
             true => WHOLES..WHOLES + POINTS,
             false => 0..WHOLES,
         };
-        let is_free = |i: usize| range.contains(&i) && !overlap(spans, &taken[i]);
+        let is_free = |i: usize| range.contains(&i) && taken[i].is_free(spans);
         let from = wishes.partition_point(|(w, _)| *w < v);
         let own = wishes[from..].iter().take_while(|(w, _)| *w == v);
         let wished = own.filter_map(|(_, wish)| match wish {
@@ -218,7 +226,7 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
             }
         });
         // One that has to be saved first is only worth it for what is used more than that.
-        let is_new = |i: usize| is_kept(i) && taken[i].is_empty();
+        let is_new = |i: usize| is_kept(i) && taken[i].0.is_empty();
         let is_worth_it = lives.weight[v as usize] > 2.0;
         let mut candidates = wished.chain(range.clone()).filter(|i| is_free(*i));
         let found = candidates.find(|i| !is_new(*i));
@@ -227,17 +235,17 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
             new.next().filter(|_| is_worth_it)
         });
         if let Some(i) = found {
-            occupy(&mut taken[i], spans);
+            taken[i].add(spans);
             chosen[v as usize] = i as u8;
             of[v as usize] = register(i);
             continue;
         }
-        let slot = slots.iter().position(|s| !overlap(spans, s));
+        let slot = slots.iter().position(|s| s.is_free(spans));
         let slot = slot.unwrap_or_else(|| {
-            slots.push(Vec::new());
+            slots.push(Taken::default());
             slots.len() - 1
         });
-        occupy(&mut slots[slot], spans);
+        slots[slot].add(spans);
         of[v as usize] = Loc::Slot(slot as u32);
     }
     for v in 0..g.insts.len() as Val {
@@ -247,14 +255,15 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
     for (at, v, _) in lives.calls.iter().filter(|(.., is_cold)| *is_cold) {
         let spoiled = (at + SPOILS, at + SPOILS + 1);
         let own = (0..WHOLES + POINTS)
-            .filter(|i| !is_kept(*i) && overlap(&[spoiled], &taken[*i]))
+            .filter(|i| !is_kept(*i) && !taken[*i].is_free(&[spoiled]))
             .map(register)
             .collect::<Vec<Loc>>();
         if !own.is_empty() {
             saved.push((*v, own));
         }
     }
-    let kept = (0..WHOLES + POINTS).filter(|i| is_kept(*i) && !taken[*i].is_empty());
+    saved.sort_unstable_by_key(|(v, _)| *v);
+    let kept = (0..WHOLES + POINTS).filter(|i| is_kept(*i) && !taken[*i].0.is_empty());
     let (mut whole, mut points) = (Vec::new(), Vec::new());
     for i in kept {
         match register(i) {
