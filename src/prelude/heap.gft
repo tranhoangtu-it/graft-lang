@@ -46,7 +46,7 @@
 //   0       bytes of its blocks
 //   8       number of its blocks in use
 //   16      the first block that was in use before
-//   24      the first byte that never was, 32 where its last block ends
+//   24      the first byte that never was, 32 the first place where no block fits any more
 //   40      the next page in the list it is in, 48 the one before
 //   56      whether it is in a list, 64 the address of the head of that list
 // A larger block has a chunk of its own, with its bytes, all included, in the first word
@@ -87,8 +87,12 @@ fn __alloc_new(list: i64, size: i64) -> i64 {
             __poke(page, size);
             __poke(page + 8, 0);
             __poke(page + 16, 0);
-            __poke(page + 24, start);
-            __poke(page + 32, start + 65536);
+            // Lists of one size, such as the rows of a table, would all lie at the same distance
+            // from each other, and the processor keeps only a few of those at hand. So the
+            // blocks of each page begin a little further on.
+            let more = if size >= 1024 && size <= 8192 { (page >> 7 & 15) * 64 } else { 0 };
+            __poke(page + 24, start + more);
+            __poke(page + 32, start + 65536 - size + 1);
             __poke(page + 64, list);
             __link(page, list);
         }

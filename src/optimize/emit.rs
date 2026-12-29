@@ -917,6 +917,20 @@ impl Emit<'_> {
         if takes_points(op) {
             return self.compare_points(op, a, b);
         }
+        if self.shape.folded[a as usize] && !matches!(self.g.op(a), Op::Load(_) | Op::Len) {
+            // Only whether some of its bits are set.
+            let [n, mask, _] = self.g.args(a);
+            let first = self.word(n, WORK);
+            match (self.g.op(a), self.source(mask)) {
+                (Op::Div { .. }, Source::Imm(c)) => self.a.test_imm(first, c - 1),
+                (_, Source::Imm(c)) => self.a.test_imm(first, c),
+                _ => {
+                    let mask = self.word(mask, SPARE);
+                    self.a.test(first, mask);
+                }
+            }
+            return Answer::When(int_condition(op).unwrap_or(Cc::Ne));
+        }
         let in_memory = |e: &Self, v: Val| {
             let is_slot = matches!(e.places.of[v as usize], Loc::Slot(_));
             e.shape.folded[v as usize] || is_slot && !e.g.op(v).is_free()

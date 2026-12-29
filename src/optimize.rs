@@ -99,7 +99,9 @@ pub(crate) fn compile(
     let shown = tables.values().flat_map(|t| &t.functions);
     let t1 = std::time::Instant::now();
     units.study(shown.map(|(_, name)| name.as_str()));
-    if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("lower {:?} study {:?}", t1 - t0, t1.elapsed()); }
+    if std::env::var("GRAFT_TIMES").is_ok() {
+        eprintln!("lower {:?} study {:?}", t1 - t0, t1.elapsed());
+    }
     let first = start.map_or_else(|| entry.to_string(), Instance::symbol);
     let roots = closure::ALWAYS.map(Instance::symbol);
     let roots = roots
@@ -144,9 +146,7 @@ fn gather(
         }
     }
     let codes = made.into_iter().filter(|(unit, _)| wanted.contains(unit));
-    let mut codes = codes
-        .map(|(_, code)| code)
-        .collect::<Res<Vec<FnCode>>>()?;
+    let mut codes = codes.map(|(_, code)| code).collect::<Res<Vec<FnCode>>>()?;
     let mut used: Vec<FnCode> = used.iter().filter_map(|name| tables.remove(name)).collect();
     used.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     codes.extend(used);
@@ -181,7 +181,13 @@ const MAX_PROMOTIONS: usize = 4;
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let t0 = std::time::Instant::now();
     let r = compile_unit_(units, unit);
-    if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("{:>8} us  {}", t0.elapsed().as_micros(), units.all[unit as usize].func.symbol); }
+    if std::env::var("GRAFT_TIMES").is_ok() {
+        eprintln!(
+            "{:>8} us  {}",
+            t0.elapsed().as_micros(),
+            units.all[unit as usize].func.symbol
+        );
+    }
     r
 }
 fn compile_unit_(units: &Units, unit: u32) -> Res<FnCode> {
@@ -198,9 +204,13 @@ fn compile_unit_(units: &Units, unit: u32) -> Res<FnCode> {
 }
 
 fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
-    let mut t = std::time::Instant::now(); let mut times: Vec<(&str, u128)> = Vec::new();
+    let mut t = std::time::Instant::now();
+    let mut times: Vec<(&str, u128)> = Vec::new();
     let mut g = build::graph(units, unit)?;
-    times.push(("build", t.elapsed().as_micros())); t = std::time::Instant::now(); let n0 = g.insts.len(); let b0 = g.blocks.len();
+    times.push(("build", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
+    let n0 = g.insts.len();
+    let b0 = g.blocks.len();
     let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions)
         || on("noverify") && std::env::var("GRAFT_DUMP").is_ok()
     {
@@ -233,38 +243,47 @@ fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
         is_new = on("promote") && promote::promote(&mut g);
     }
     simplify::simplify(&mut g);
-    times.push(("promote", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("promote", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     checked(&g, "promotion")?;
     if on("thread") && thread::thread(&mut g) {
         simplify::simplify(&mut g);
         checked(&g, "threading")?;
     }
-    times.push(("thread", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("thread", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     if on("choose") {
         if choose::choose(&mut g) {
             simplify::simplify(&mut g);
         }
         checked(&g, "choosing")?;
     }
-    times.push(("choose", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("choose", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     if on("hoist") {
         loops::hoist(&mut g, units);
         checked(&g, "hoisting")?;
     }
-    times.push(("hoist", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("hoist", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     if on("narrow") {
         range::narrow(&mut g);
     }
     g.sweep();
-    times.push(("narrow", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("narrow", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     let shape = select::shape(&mut g, units);
-    times.push(("shape", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("shape", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     let lives = live::lives(&g, &shape);
-    times.push(("lives", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("lives", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     let places = registers::places(&g, &shape, lives);
-    times.push(("places", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("places", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     let code = emit::emit(&g, &shape, &places, units, unit)?;
-    times.push(("emit", t.elapsed().as_micros())); t = std::time::Instant::now();
+    times.push(("emit", t.elapsed().as_micros()));
+    t = std::time::Instant::now();
     if let Ok(dir) = std::env::var("GRAFT_DUMP") {
         let name: String = code
             .name
@@ -274,7 +293,15 @@ fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
         let _ = std::fs::write(format!("{dir}/{name}.bin"), &code.code);
         let _ = std::fs::write(format!("{dir}/{name}.txt"), show(&g, &shape, &places));
     }
-    let _ = t; if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("  {} insts {n0} blocks {b0} -> {} {} {times:?}", code.name, g.insts.len(), g.blocks.len()); }
+    let _ = t;
+    if std::env::var("GRAFT_TIMES").is_ok() {
+        eprintln!(
+            "  {} insts {n0} blocks {b0} -> {} {} {times:?}",
+            code.name,
+            g.insts.len(),
+            g.blocks.len()
+        );
+    }
     Ok(code)
 }
 fn on(pass: &str) -> bool {

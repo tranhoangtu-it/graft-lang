@@ -195,6 +195,21 @@ fn points(g: &Graph, order: &[Blk], uses: &Uses) -> Vec<bool> {
     floats
 }
 
+/// Whether a comparison of the value with 0 only asks for some of its bits.
+fn asks_for_bits(g: &Graph, v: Val) -> bool {
+    match g.op(v) {
+        Op::Bin(Bin::And) => true,
+        // Nothing is left of a division by 8 when the last three bits are 0.
+        Op::Div {
+            remainder: true, ..
+        } => {
+            let by = g.constant(g.args(v)[1]);
+            by.is_some_and(|c| c > 1 && c.count_ones() == 1 && i32::try_from(c).is_ok())
+        }
+        _ => false,
+    }
+}
+
 /// Whether the instruction can read its operand `v` from memory.
 fn reads_memory(g: &Graph, by: Val, v: Val, folded: &[bool]) -> bool {
     let [a, b, _] = g.args(by);
@@ -298,12 +313,20 @@ pub(super) fn shape(g: &mut Graph, units: &Units) -> Shape {
     for b in &order {
         for v in &g.blocks[*b as usize].insts {
             let user = uses.user[*v as usize];
+            if uses.count[*v as usize] == 1 && user != NONE && asks_for_bits(g, *v) {
+                let is_zero = g.constant(g.args(user)[1]) == Some(0);
+                folded[*v as usize] = is_zero
+                    && g.insts[user as usize].block == *b
+                    && matches!(g.op(user), Op::Bin(Bin::Eq | Bin::Ne));
+                continue;
+            }
             let is_one = matches!(g.op(*v), Op::Load(_) | Op::Len) && uses.count[*v as usize] == 1;
             if !is_one || user == NONE || g.insts[user as usize].block != *b {
                 continue;
             }
-            let is_part =
-                folded[user as usize] && !matches!(g.op(user), Op::Bin(op) if is_comparison(op));
+            // What is part of an address or of a question about bits comes from a register.
+            let is_part = asks_for_bits(g, user)
+                || folded[user as usize] && !matches!(g.op(user), Op::Bin(op) if is_comparison(op));
             folded[*v as usize] = !is_part
                 && writes[user as usize] == writes[*v as usize]
                 && reads_memory(g, user, *v, &folded);

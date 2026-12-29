@@ -133,6 +133,13 @@ impl Asm {
         self.with_regs(None, true, &[0x85], b as u8, a as u8);
     }
 
+    /// test r, imm
+    pub fn test_imm(&mut self, r: Reg, v: i32) {
+        // The upper half counts only for a number whose sign fills it.
+        self.with_regs(None, v < 0, &[0xF7], 0, r as u8);
+        self.imm32(v);
+    }
+
     /// neg reg
     pub fn neg(&mut self, r: Reg) {
         self.with_regs(None, true, &[0xF7], 3, r as u8);

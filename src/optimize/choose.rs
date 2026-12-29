@@ -4,7 +4,6 @@
 use super::graph::{Blk, End, Graph, Op, Val, NONE};
 use super::select::takes_points;
 use super::simplify::drop_way;
-use crate::ir::Bin;
 
 /// So many operations may be done for nothing.
 const MAX_IDLE: usize = 2;
@@ -16,7 +15,13 @@ fn is_cheap(g: &Graph, b: Blk) -> bool {
     let insts = &g.blocks[b as usize].insts;
     insts.len() <= MAX_IDLE
         && insts.iter().all(|v| match g.op(*v) {
-            Op::Bin(op) => !takes_points(op) && op != Bin::Mul,
+            Op::Bin(op) => !takes_points(op),
+            Op::Div {
+                remainder: false, ..
+            } => {
+                let by = g.constant(g.args(*v)[1]);
+                by.is_some_and(|c| c > 1 && c.count_ones() == 1)
+            }
             Op::Un(op) => !matches!(
                 op,
                 crate::ir::Un::Sqrt | crate::ir::Un::ToFloat | crate::ir::Un::ToInt
