@@ -387,3 +387,8 @@ fn modify_or_insert_with<K, V>(
 ) {
     if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value()); }
 }
+
+// Moves all entries of another map into this one.
+fn append_from<K, V>(m: &mut BTreeMap<K, V>, more: &mut BTreeMap<K, V>) {
+    for (k, v) in to_vec(take(&mut more)) { m.insert(k, v); }
+}

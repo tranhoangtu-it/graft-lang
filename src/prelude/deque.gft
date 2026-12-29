@@ -113,3 +113,8 @@ fn append<T>(d: &mut deque<T>, more: &[T]) {
         d.push_back(clone(x));
     }
 }
+
+// Moves all elements of another deque to the end of this one.
+fn append_from<T>(d: &mut deque<T>, more: &mut deque<T>) {
+    while let some(x) = more.pop_front() { d.push_back(x); }
+}

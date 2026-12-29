@@ -1030,7 +1030,10 @@ prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. A `big` 
 and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY` and `NAN`.
 
 **`char`**: `is_letter`, `is_digit`, `is_alphanumeric`, `is_space`, `is_upper`, `is_lower`, `to_upper`,
-`to_lower`, `to_digit(base) -> option<i64>`; `to_char(code)` and `to_i64(c)`.
+`to_lower`, `to_digit(base) -> option<i64>`; `to_char(code)` and `to_i64(c)`. `is_digit` and `is_space`
+know the digits 0 to 9 and the white space of ASCII. What Rust asks about a character means what it
+means there, for all of Unicode: `is_numeric`, `is_whitespace`, `is_uppercase`, `is_lowercase`,
+`is_control`, and the ones for ASCII alone such as `is_ascii_digit` and `to_ascii_uppercase`.
 
 **`string`**: `s[i]` is a byte, a number from 0 to 255, and `len` counts bytes. A slice can't
 begin or end inside of a character; that is a runtime error. `push(c)` adds a
@@ -1040,7 +1043,10 @@ character, `pop`, `append(more)`, `clear`, `is_empty`, `slice(from, to)` or `s[a
 `to_lower`, `parse_i64 -> option<i64>`, `parse_f64 -> option<f64>`, `split_once(at)`,
 `strip_prefix(part)`, `strip_suffix(part)`. `split(at)`, `lines`, `words`, `chars`, `char_indices` and
 `bytes` give lists, and `ints` and `floats` the numbers of a text. What to look for is a string, a
-character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`.
+character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`. `trim` and
+`words` take away white space of any kind, also a no-break space. `to_upper` and `to_lower` of a text
+follow Unicode as Rust does: `ß` becomes `SS`, and a capital sigma at the end of a word gets the
+form it has there.
 
 **Lists**: `push`, `pop -> option<T>`, `insert(i, x)`, `remove(i) -> T`, `swap_remove(i) -> T`,
 `truncate(count)`, `clear`, `append(more)`, `retain(wanted)`, `dedup`, `drain(a..b)`, `swap(i, j)`,
@@ -1260,6 +1266,10 @@ A type parameter with `T: number` stands for a number, not for a type of your ow
 `iter_mut()` gives can be changed in a loop or be one element that is looked for, as with `find` or
 `min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). As a value,
 a part such as `v[a..b]` is a copy.
+
+A character has one character in the other case: for the hundred or so whose upper case is several, such
+as `ß`, `c.to_uppercase()` gives the character itself, while a text gets all of them. `{:?}` writes
+a text with the characters in it that can't be seen as they are, where Rust writes their numbers.
 
 How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
 width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so

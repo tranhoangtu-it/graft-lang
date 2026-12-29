@@ -69,3 +69,8 @@ fn append<T>(h: &mut BinaryHeap<T>, more: &[T]) {
         h.push(clone(x));
     }
 }
+
+// Moves all elements of another heap into this one.
+fn append_from<T>(h: &mut BinaryHeap<T>, more: &mut BinaryHeap<T>) {
+    while let some(x) = more.pop() { h.push(x); }
+}

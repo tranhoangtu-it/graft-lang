@@ -550,11 +550,50 @@ fn is_start(value: &Node) -> bool {
     }
 }
 
+/// What is only said about something that gives its values one by one, with one argument and
+/// with none: no list, text or `Option` has a function of that name which changes it.
+const TAKES_ONE: [&str; 15] = [
+    "take",
+    "skip",
+    "take_while",
+    "skip_while",
+    "map_while",
+    "filter_map",
+    "for_each",
+    "step_by",
+    "zip",
+    "chain",
+    "any",
+    "all",
+    "position",
+    "nth",
+    "inspect",
+];
+const TAKES_NONE: [&str; 4] = ["collect", "enumerate", "peekable", "sum"];
+
 /// What `receiver.name::<types>(args)` is called here. `args` starts with the receiver.
 pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     // The function says whether it changes what it is called on.
-    let receiver = place_of(args.remove(0));
+    let receiver = args.remove(0);
+    // `(&mut numbers).take(2)` takes them out of what gives them, which goes on after that.
+    let goes_on = receiver.kind == Kind::Ref
+        && receiver.val == "&mut"
+        && is_place(&receiver.kids[0])
+        && args.len() == usize::from(TAKES_ONE.contains(&name))
+        && (TAKES_ONE.contains(&name) || TAKES_NONE.contains(&name));
+    let receiver = match goes_on {
+        true => call(".by_ref", vec![place_of(receiver)]),
+        false => place_of(receiver),
+    };
     args.insert(0, receiver);
+    // `list.extend(&mut numbers.by_ref().take(2))`
+    if name == "extend" && args.len() == 2 {
+        let is_made = |a: &Node| a.kind == Kind::Ref && a.val == "&mut" && !is_place(&a.kids[0]);
+        if is_made(&args[1]) {
+            let made = args.swap_remove(1).kids.swap_remove(0);
+            args.push(made);
+        }
+    }
     let count = args.len();
     let inner = args[0].val.clone();
     if count == 1 && SAYS_NOTHING.contains(&name) {
@@ -662,6 +701,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.extend(from);
             call(".zip_from", args)
         }
+        // The other list is empty then.
+        "append" if count == 2 && args[1].kind == Kind::Ref && args[1].val == "&mut" => {
+            call(".append_from", args)
+        }
         "drain" if count == 2 && args[1].kind == Kind::Range && args[1].kids.is_empty() => {
             args.truncate(1);
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
@@ -720,8 +763,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // `c.is_digit(10)`
         "is_digit" if count == 2 && args[1].val == "10" => {
             args.truncate(1);
-            call(".is_digit", args)
+            call(".is_ascii_digit", args)
         }
+        "is_digit" if count == 2 => call(".is_some", vec![call(".to_digit", args)]),
         // `m.entry(k).and_modify(change).or_insert(value)`
         "or_default" | "or_insert" | "or_insert_with"
             if on(Kind::Call, ".and_modify", 2) && args[0].kids[0].val == ".entry" =>
@@ -1021,6 +1065,7 @@ pub(super) fn array_or_list(ty: Ty) -> Ty {
             own @ (Ty::Vec(_) | Ty::String | Ty::Dyn(..)) => Ty::Vec(own.leak()),
             _ => Ty::Arr(elem, count),
         },
+        Ty::Named(name, _) if crate::types::is_tuple(name) => on_the_heap(ty),
         other => other,
     }
 }
@@ -1047,7 +1092,7 @@ pub(super) fn looked_at(mut n: Node) -> Node {
 
 impl Parser {
     /// `&`, `&mut` or `ref` before a name in a pattern. It says nothing here: a borrowed
-    /// variable stands for the value.
+    /// variable stands for the value. With `ref mut` the whole value is lent instead.
     pub(super) fn skip_borrow(&mut self) -> R<()> {
         loop {
             let is_ref = self.is_word("ref") && matches!(self.peek2(), T::Ident(_) | T::Mut);
@@ -1057,7 +1102,7 @@ impl Parser {
                 _ => return Ok(()),
             }
             self.bump()?;
-            self.eat(&T::Mut)?;
+            self.lends |= self.eat(&T::Mut)? && is_ref;
         }
     }
 
@@ -1195,10 +1240,35 @@ impl Parser {
             matches!(t, T::Ident(w)
                 if w.strip_prefix(name).is_some_and(|rest| rest == ".next" || rest == ".by_ref"))
         };
-        self.toks[self.pos..]
-            .iter()
-            .take_while(|t| t.t != T::Fn)
-            .any(|t| asks(&t.t))
+        let rest = &self.toks[self.pos..];
+        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+        // `(&mut it).take(2)` asks for the next ones as well.
+        let is_lent = |w: &[crate::lexer::Token]| {
+            let is_it = matches!(
+                (&w[0].t, &w[1].t, &w[2].t, &w[3].t, &w[4].t, &w[5].t),
+                (T::LParen, T::Amp, T::Mut, T::Ident(n), T::RParen, T::Dot) if n == name
+            );
+            let has_argument = w[7].t == T::LParen && w[8].t != T::RParen;
+            is_it
+                && match &w[6].t {
+                    T::Ident(f) if TAKES_ONE.contains(&f.as_str()) => has_argument,
+                    T::Ident(f) => TAKES_NONE.contains(&f.as_str()),
+                    _ => false,
+                }
+        };
+        // A field can be called `next` as well.
+        rest[..end]
+            .windows(2)
+            .any(|w| asks(&w[0].t) && w[1].t == T::LParen)
+            || (0..end.saturating_sub(8)).any(|i| {
+                // The arguments of a call have parentheses as well.
+                let before = (self.pos + i).checked_sub(1).map(|at| &self.toks[at].t);
+                let is_call = matches!(
+                    before,
+                    Some(T::Ident(_) | T::RParen | T::RBracket | T::Gt | T::Bang)
+                );
+                !is_call && is_lent(&rest[i..i + 9])
+            })
     }
 
     /// Whether what follows only asks a variable for its length and for single elements, which

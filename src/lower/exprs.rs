@@ -515,7 +515,8 @@ impl<'a> Lowerer<'a> {
     /// is there when that is one word which is only looked at.
     pub(super) fn word_of(&mut self, place: Place, ty: Ty) -> R<Expr> {
         match ty {
-            Ty::Ref(inner, false) => self.borrowed(place, *inner),
+            // An array stays where it is, so its word will do.
+            Ty::Ref(inner, false) | Ty::Ref(inner @ Ty::Arr(..), _) => self.borrowed(place, *inner),
             _ => place.address(),
         }
     }
@@ -523,7 +524,7 @@ impl<'a> Lowerer<'a> {
     /// The place that such a word is.
     pub(super) fn place_of(&self, word: Expr, ty: Ty) -> R<Place> {
         match ty {
-            Ty::Ref(inner, false) => self.lent(word, *inner),
+            Ty::Ref(inner, false) | Ty::Ref(inner @ Ty::Arr(..), _) => self.lent(word, *inner),
             _ => Ok(Place::at(word)),
         }
     }

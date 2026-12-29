@@ -88,3 +88,39 @@ fn split_at_checked(s: &string, i: i64) -> option<(string, string)> {
     let first = get_part(s, 0, i)?;
     some((first, __part(s, i, len(s))))
 }
+
+// The other characters stay as they are.
+fn to_ascii_uppercase(s: &string) -> string {
+    let mut out = clone(s);
+    make_ascii_uppercase(&mut out);
+    out
+}
+
+fn to_ascii_lowercase(s: &string) -> string {
+    let mut out = clone(s);
+    make_ascii_lowercase(&mut out);
+    out
+}
+
+fn make_ascii_uppercase(s: &mut string) {
+    __flip_case(&mut s, 'a', 'z');
+}
+
+fn make_ascii_lowercase(s: &mut string) {
+    __flip_case(&mut s, 'A', 'Z');
+}
+
+fn __flip_case(s: &mut string, first: i64, last: i64) {
+    let mut out = "";
+    for byte in s {
+        out.push(if byte >= first && byte <= last { byte ^ 32 } else { byte });
+    }
+    *s = out;
+}
+
+fn is_ascii(s: &string) -> bool {
+    for byte in s {
+        if byte >= 128 { return false; }
+    }
+    true
+}

@@ -200,3 +200,8 @@ fn __show_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
     }
     __add(text, __word("}"))
 }
+
+// Moves all elements of another set into this one.
+fn append_from<T>(s: &mut BTreeSet<T>, more: &mut BTreeSet<T>) {
+    for x in to_vec(take(&mut more)) { s.insert(x); }
+}

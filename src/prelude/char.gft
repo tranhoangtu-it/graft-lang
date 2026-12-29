@@ -32,8 +32,28 @@ fn is_lower(c: char) -> bool {
     c != to_upper(c)
 }
 
+// A letter, or what stands for a number in any script.
 fn is_alphanumeric(c: char) -> bool {
-    is_letter(c) || is_digit(c)
+    is_letter(c) || is_numeric(c)
+}
+
+// Digits of all scripts, and other characters that stand for a number.
+fn is_numeric(c: char) -> bool {
+    if c < 128 { c >= '0' && c <= '9' } else { __in_table(__NUMERIC, c) }
+}
+
+// What Unicode says is in upper case, whether there is a lower case for it or not.
+fn is_uppercase(c: char) -> bool {
+    if c < 128 { c >= 'A' && c <= 'Z' } else { __in_table(__UPPERCASE, c) }
+}
+
+fn is_lowercase(c: char) -> bool {
+    if c < 128 { c >= 'a' && c <= 'z' } else { __in_table(__LOWERCASE, c) }
+}
+
+// Spaces and line breaks of all kinds.
+fn is_whitespace(c: char) -> bool {
+    c == ' ' || c >= 9 && c <= 13 || c >= 0x85 && __is_wide_space(c)
 }
 
 // The bytes it takes in a string.

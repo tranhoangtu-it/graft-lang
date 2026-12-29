@@ -49,6 +49,7 @@ pub(crate) fn is_for_part(name: &str) -> bool {
             | "last_mut"
             | "select_nth_unstable"
             | "change_each"
+            | "swap_with_slice"
     )
 }
 

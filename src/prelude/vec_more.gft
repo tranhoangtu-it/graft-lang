@@ -110,3 +110,14 @@ fn insert_many<T>(v: &mut vec<T>, i: i64, more: &[T], __line: i64, __site: i64) 
     append(v, more);
     append(v, rest);
 }
+
+// The elements of two lists of the same length change places.
+fn swap_with_slice<T>(v: &mut [T], other: &mut [T]) {
+    if len(v) != len(other) {
+        panic("the lists have different lengths, {} and {}", len(v), len(other));
+    }
+    let bytes = len(v) * __stride(v);
+    if bytes > 0 {
+        __swap(__word(v) + 8, __word(other) + 8, bytes);
+    }
+}

@@ -24,6 +24,50 @@ fn attribute(toks: &[Token], at: usize, word: &str, inside: Option<&str>) -> Opt
     }
 }
 
+/// Attributes that talk to the compiler of Rust, to its tools or to readers, and change nothing
+/// about what a program does.
+const SAYS_NOTHING: [&str; 14] = [
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "doc",
+    "inline",
+    "must_use",
+    "cold",
+    "non_exhaustive",
+    "deprecated",
+    "repr",
+    "track_caller",
+    "rustfmt::skip",
+];
+
+/// The number of tokens that such an attribute takes at `at`: `#[allow(..)]` or `#![allow(..)]`.
+fn says_nothing(toks: &[Token], at: usize) -> Option<usize> {
+    let is = |i: usize, t: &T| toks.get(i).is_some_and(|x| x.t == *t);
+    if !is(at, &T::Hash) {
+        return None;
+    }
+    let from = at + 1 + usize::from(is(at + 1, &T::Bang));
+    let is_one = SAYS_NOTHING
+        .iter()
+        .any(|word| is_word(toks.get(from + 1), word));
+    if !is(from, &T::LBracket) || !is_one {
+        return None;
+    }
+    let mut open = 0;
+    let end = toks[from..].iter().position(|t| {
+        match t.t {
+            T::LBracket => open += 1,
+            T::RBracket => open -= 1,
+            _ => {}
+        }
+        open == 0
+    });
+    end.map(|end| from + end + 1 - at)
+}
+
 /// Where the brace closes that opens at `from`.
 fn closing(toks: &[Token], from: usize) -> Option<usize> {
     let mut open = 0;
@@ -59,10 +103,17 @@ pub(super) fn unwrap(toks: &mut Vec<Token>) {
     }
     let mut left_out = vec![false; toks.len()];
     let mut is_test = false;
+    let mut is_for_tests = false;
     let mut at = 0;
     while at < toks.len() {
+        if let Some(count) = says_nothing(toks, at) {
+            left_out[at..at + count].fill(true);
+            at += count;
+            continue;
+        }
         if let Some(count) = attribute(toks, at, "cfg", Some("test")) {
             left_out[at..at + count].fill(true);
+            is_for_tests = true;
             at += count;
             continue;
         }
@@ -83,8 +134,7 @@ pub(super) fn unwrap(toks: &mut Vec<Token>) {
             && begins_item(toks, at)
             && matches!(toks.get(at + 1).map(|t| &t.t), Some(T::Ident(_)));
         if is_module {
-            let was_cut = at > 0 && left_out[at - 1];
-            let is_tests = was_cut || is_word(toks.get(at + 1), "tests");
+            let is_tests = is_for_tests || is_word(toks.get(at + 1), "tests");
             let mut from = at;
             if at > 0 && is_word(toks.get(at - 1), "pub") {
                 from -= 1;
@@ -101,6 +151,9 @@ pub(super) fn unwrap(toks: &mut Vec<Token>) {
                 }
                 _ => {}
             }
+        }
+        if !is_word(toks.get(at), "pub") {
+            is_for_tests = false;
         }
         at += 1;
     }

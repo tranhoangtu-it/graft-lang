@@ -705,6 +705,21 @@ impl<'s> Checker<'s> {
             };
             return self.call_function(n, name, callee, first, want, cx);
         }
+        // `a.append(b)` for a `b` that is a `&mut` empties it.
+        if let (Some(of), [_, more]) = (callee.full.strip_suffix("::append"), n.kids.as_slice()) {
+            let sigs: &'s Signatures = self.sigs;
+            let full = format!("{of}::append_from");
+            let empties = of.starts_with("std::") && Self::is_lent_to_change(more, cx);
+            if let Some(sig) = sigs.function(&full).filter(|_| empties) {
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         if matches!(
             callee.full.as_str(),
             "std::vec::flatten" | "std::vec::concat"
@@ -771,6 +786,7 @@ impl<'s> Checker<'s> {
         if Self::is_of_chains(&callee.full) {
             cx.called = Some(callee.full.clone());
         }
+        cx.is_of_library = callee.full.split("::").next() == Some(crate::defs::LIBRARY);
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -1014,6 +1030,7 @@ impl<'s> Checker<'s> {
         let start = cx.mark();
         // Whether what the values come from goes on after the call.
         let called = cx.called.take();
+        let is_of_library = std::mem::take(&mut cx.is_of_library);
         let keeps = matches!(
             called.as_deref(),
             Some(
@@ -1050,7 +1067,7 @@ impl<'s> Checker<'s> {
             }
             let is_slot = open_slots.contains(&i);
             let found = self.child(n, i, cx, |c, a, cx| {
-                c.argument(a, *param, (receiver, is_slot), known, cx)
+                c.argument(a, *param, (receiver, is_slot, is_of_library), known, cx)
             });
             if let Some((var, path, mutable)) = found {
                 lent.push(Lent {
@@ -1132,13 +1149,13 @@ impl<'s> Checker<'s> {
     }
 
     /// One argument for a parameter of type `param`. Returns what it borrows, if it
-    /// borrows from a variable. `receiver` is one before a dot, and into a `slot` the function
-    /// can put another value.
+    /// borrows from a variable. `receiver` is one before a dot, into a `slot` the function
+    /// can put another value, and `is_of_library` says whose function it is.
     fn argument<'a>(
         &mut self,
         a: &'a Node,
         param: Ty,
-        (receiver, is_slot): (bool, bool),
+        (receiver, is_slot, is_of_library): (bool, bool, bool),
         known: Option<Looked>,
         cx: &mut Cx<'a>,
     ) -> Option<(usize, String, bool)> {
@@ -1212,6 +1229,11 @@ impl<'s> Checker<'s> {
                 "the function only looks at this argument"
             };
             let fix = self.swap(cx, a, &better, format!("pass it with `{marker}`"));
+            // Whoever writes `&mut` for a function of the library expects that it changes this.
+            let fix = match is_of_library && !mutable {
+                true => fix.guess(),
+                false => fix,
+            };
             self.error(
                 cx,
                 "E0405",
@@ -1367,6 +1389,13 @@ impl<'s> Checker<'s> {
             return;
         }
         self.consume(a, &looked, cx);
+    }
+
+    /// Whether it is a variable that stands for something lent to be changed.
+    fn is_lent_to_change(n: &Node, cx: &Cx<'_>) -> bool {
+        let var = cx.lookup(&n.val).filter(|_| n.kind == Kind::Var);
+        let ty = var.and_then(|v| cx.vars[v].ty).map(|t| cx.resolve(t));
+        matches!(ty, Some(Ty::Ref(_, true)))
     }
 
     fn wrong_argument(&mut self, a: &Node, param: Ty, got: Ty, looked: &Looked, cx: &mut Cx<'_>) {

@@ -1,0 +1,49 @@
+// More functions of `i64` and the smaller integers that Rust has as well. The same questions
+// can be asked about a character. Only those of ASCII are meant.
+fn is_ascii_alphabetic(code: i64) -> bool {
+    code >= 'a' && code <= 'z' || is_ascii_uppercase(code)
+}
+
+fn is_ascii_uppercase(code: i64) -> bool {
+    code >= 'A' && code <= 'Z'
+}
+
+fn is_ascii_lowercase(code: i64) -> bool {
+    code >= 'a' && code <= 'z'
+}
+
+fn is_ascii_digit(code: i64) -> bool {
+    code >= '0' && code <= '9'
+}
+
+fn is_ascii_hexdigit(code: i64) -> bool {
+    is_ascii_digit(code) || code >= 'a' && code <= 'f' || code >= 'A' && code <= 'F'
+}
+
+fn is_ascii_alphanumeric(code: i64) -> bool {
+    is_ascii_alphabetic(code) || is_ascii_digit(code)
+}
+
+fn is_ascii_whitespace(code: i64) -> bool {
+    code == ' ' || code == '\t' || code == '\n' || code == '\r' || code == 12
+}
+
+fn is_ascii_graphic(code: i64) -> bool {
+    code > ' ' && code < 127
+}
+
+fn is_ascii_punctuation(code: i64) -> bool {
+    is_ascii_graphic(code) && !is_ascii_alphanumeric(code)
+}
+
+fn is_ascii_control(code: i64) -> bool {
+    code >= 0 && code < ' ' || code == 127
+}
+
+fn to_ascii_uppercase(byte: u8) -> u8 {
+    if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte }
+}
+
+fn to_ascii_lowercase(byte: u8) -> u8 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+}

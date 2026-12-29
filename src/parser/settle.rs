@@ -186,6 +186,29 @@ fn block(b: &mut Node, tail: Tail) {
     }
 }
 
+/// Whether a block ends in an `if` or a `match` with a way that gives no value, so that there
+/// is none to hand on.
+fn ends_in_nothing(b: &Node) -> bool {
+    let gives_nothing = |way: &Node| match way.kids.last() {
+        None => true,
+        Some(last) => {
+            let changes = matches!(
+                last.kind,
+                Kind::Assign | Kind::AssignIndex | Kind::AssignTuple
+            );
+            changes || ends_in_nothing(way)
+        }
+    };
+    let Some(last) = b.kids.last().filter(|last| has_branches(last)) else {
+        return false;
+    };
+    last.kids[1..].iter().any(|way| match way.kind {
+        Kind::If => ends_in_nothing(&Node::new(Kind::Block, "", vec![way.clone()])),
+        Kind::Arm => way.kids.last().is_some_and(gives_nothing),
+        _ => gives_nothing(way),
+    })
+}
+
 /// Whether it is an `if` or a `match` with a value.
 fn has_branches(n: &Node) -> bool {
     n.kind == Kind::Match || n.kind == Kind::If && n.kids.len() == 3
@@ -277,7 +300,12 @@ fn expr(n: &mut Node) {
     }
     if n.kind == Kind::Lambda {
         if let Some(body) = n.kids.last_mut() {
-            block(body, Tail::Value);
+            let tail = if ends_in_nothing(body) {
+                Tail::Nobody
+            } else {
+                Tail::Value
+            };
+            block(body, tail);
         }
         return;
     }

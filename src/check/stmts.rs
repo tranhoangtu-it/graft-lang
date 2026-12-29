@@ -235,6 +235,7 @@ impl<'s> Checker<'s> {
         } else {
             None
         };
+        Self::taken_over(s, cx);
         // A lambda in a variable looks at what is around it as long as it is needed.
         let is_lambda = s.kids[1].kind == Kind::Lambda && s.kind != Kind::LetTuple;
         let (outer, mark) = (cx.vars.len(), cx.mark());
