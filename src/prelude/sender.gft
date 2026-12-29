@@ -95,7 +95,7 @@ fn __drop_sender<T>(s: &sender<T>) {
     __unlock(at);
     if left == 0 {
         if has_receiver {
-            __wake(at + 48, 1);
+            __wake(at + 48, -1);
         } else {
             let like: receiver<T> = __own(at);
             __free_channel(at, like);

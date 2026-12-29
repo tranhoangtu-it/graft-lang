@@ -50,6 +50,7 @@ const SHARED: &[(&str, &str)] = &[
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
     ("", include_str!("prelude/threads.gft")),
+    ("vec", include_str!("prelude/par.gft")),
     ("thread", include_str!("prelude/thread.gft")),
     ("joiner", include_str!("prelude/joiner.gft")),
     ("scope", include_str!("prelude/scope.gft")),

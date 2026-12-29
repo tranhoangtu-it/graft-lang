@@ -1224,6 +1224,9 @@ impl Printer {
                 let Some((body, params)) = n.kids.split_last() else {
                     return;
                 };
+                if n.val == "move" {
+                    self.text("move ");
+                }
                 self.text("|");
                 self.separated(params, |p, param| {
                     p.text(&param.val);

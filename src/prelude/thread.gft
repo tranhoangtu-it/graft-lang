@@ -26,15 +26,6 @@ fn scope<T>(f: fn(&scope) -> T) -> T uses io {
     __poke(at, 0);
     let threads: scope = __own(at);
     let value = f(threads);
-    if __peek(at) != 0 {
-        __about_to_wait();
-    }
-    loop {
-        let running = __peek(at);
-        if running == 0 {
-            break;
-        }
-        __sleep_on(at, running, -1);
-    }
+    __wait_for_all(at);
     value
 }

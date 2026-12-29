@@ -132,6 +132,12 @@ fn inside(name: &str) -> &str {
     .unwrap_or(name)
 }
 
+/// Whether something is assigned below a node.
+pub(super) fn changes(n: &Node) -> bool {
+    matches!(n.kind, Kind::Assign | Kind::AssignIndex | Kind::AssignTuple)
+        || n.kids.iter().any(changes)
+}
+
 /// How strongly an atomic step is ordered. Here all of them have one order.
 fn is_order(n: &Node) -> bool {
     let last = n.val.rsplit("::").next().unwrap_or(&n.val);
@@ -203,6 +209,7 @@ impl Parser {
     /// The type `name<args>` of Rust that threads share something by.
     pub(super) fn shared_type(&self, name: &str, args: &[Ty]) -> Option<Ty> {
         let name = inside(name);
+        let name = name.strip_prefix("mpsc::").unwrap_or(name);
         let first = name.as_bytes().first()?;
         if !first.is_ascii_uppercase() && !name.starts_with("thread::") {
             return None;
@@ -224,6 +231,9 @@ impl Parser {
             ("JoinHandle" | "thread::JoinHandle", [_]) => to("joiner"),
             ("ScopedJoinHandle" | "thread::ScopedJoinHandle", [_]) => to("joiner"),
             ("Scope" | "thread::Scope", _) => Some(Ty::Named("scope", &[])),
+            // These have the same name here.
+            ("RecvError" | "TryRecvError" | "RecvTimeoutError" | "Duration", []) => to(name),
+            ("SendError" | "TrySendError", [_]) => to(name),
             (_, []) => Some(Ty::with_args("atomic", &[atomic_kind(name)?])),
             _ => None,
         };

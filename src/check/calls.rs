@@ -543,6 +543,9 @@ impl<'s> Checker<'s> {
         if std::mem::take(&mut cx.in_scope) || callee.full == "std::scope::spawn" {
             Self::thread_started(n, cx);
         }
+        if callee.full == "std::vec::par_map" {
+            self.runs_side_by_side(&n.kids[1], cx);
+        }
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);

@@ -244,6 +244,30 @@ fn __start_task<T>(f: once<fn() -> T>, count: i64) -> i64 {
     task
 }
 
+// Waits until a number of threads is 0.
+fn __wait_for_all(running: i64) {
+    if __peek(running) != 0 {
+        __about_to_wait();
+    }
+    loop {
+        let count = __peek(running);
+        if count == 0 {
+            return;
+        }
+        __sleep_on(running, count, -1);
+    }
+}
+
+// How many threads share the work on so many elements. One that has such a part already does
+// the parts of a part by itself.
+fn __workers(count: i64) -> i64 {
+    if __peek(__heap() + 32) != 0 { 1 } else { min(count, __cores()) }
+}
+
+fn __take_part(does: bool) {
+    __poke(__heap() + 32, if does { 1 } else { 0 });
+}
+
 // A function that was made to run once never does, see `once.rs` of the compiler.
 fn __drop_once<F>(f: &once<F>) {
     let at = __word(f);

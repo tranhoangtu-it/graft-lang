@@ -1,0 +1,46 @@
+// `map` with all processors at work. The answers stand in the order of the elements.
+fn par_map<T, U>(v: &[T], f: fn(&T) -> U) -> vec<U> {
+    let count = len(v);
+    if count == 0 {
+        return [];
+    }
+    let like: vec<U> = [];
+    let step = __stride(like);
+    let list = __new_list(count, step);
+    // The next element that nobody has taken yet, and how many other threads work on them.
+    let next = __alloc(16);
+    __poke(next, 0);
+    __poke(next + 8, 0);
+    let workers = __workers(count);
+    let part = clamp(count / (workers * 16), 1, 1024);
+    for _ in 1..workers {
+        __fetch_add(next + 8, 1);
+        let work: once<fn()> = || {
+            __take_part(true);
+            __map_some(v, f, list + 8, next, part, step);
+            __take_part(false);
+        };
+        let unused: joiner<unit> = __own(__start_task(work, next + 8));
+    }
+    __take_part(true);
+    __map_some(v, f, list + 8, next, part, step);
+    __take_part(false);
+    __wait_for_all(next + 8);
+    __free(next);
+    __poke(list, count);
+    __own(list)
+}
+
+// Works on `part` elements after the other, as long as there are any.
+fn __map_some<T, U>(v: &[T], f: fn(&T) -> U, to: i64, next: i64, part: i64, step: i64) {
+    let count = len(v);
+    loop {
+        let from = __fetch_add(next, part);
+        if from >= count {
+            return;
+        }
+        for i in from..min(from + part, count) {
+            __put_value(to + i * step, f(v[i]));
+        }
+    }
+}

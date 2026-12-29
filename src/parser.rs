@@ -268,6 +268,10 @@ struct Parser {
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
     has_channels: bool,
+    /// The arguments of `spawn` are read.
+    for_thread: bool,
+    /// The type of the ends of the channel that was read last: `channel::<i64>()`.
+    ends: Option<Ty>,
 }
 
 impl Parser {
@@ -309,6 +313,8 @@ impl Parser {
             keeps_stars: false,
             imported: Vec::new(),
             has_channels: false,
+            for_thread: false,
+            ends: None,
         }
     }
 

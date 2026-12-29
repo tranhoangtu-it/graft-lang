@@ -70,8 +70,11 @@ fn __drop_guard<T>(g: &guard<T>) {
     }
 }
 
+// Without waiting for who holds it.
 fn __show_mutex<T>(out: i64, m: &mutex<T>) -> i64 {
-    let held = m.lock().unwrap();
-    let shown = __show(__add(out, __word("Mutex { data: ")), *held);
+    let shown = match m.try_lock() {
+        ok(held) => __show(__add(out, __word("Mutex { data: ")), *held),
+        err(_) => __add(out, __word("Mutex { data: \"<locked>\"")),
+    };
     __add(shown, __word(", poisoned: false, .. }"))
 }

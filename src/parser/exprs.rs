@@ -372,7 +372,9 @@ impl Parser {
         }
         let start = receiver.span.start;
         let mut kids = vec![receiver];
+        self.for_thread = name == "spawn";
         let end = self.arguments(&mut kids)?;
+        self.for_thread = false;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         if is_place && kids.len() == 1 && habits::only_looks(name) {
             self.lent_until = end;
@@ -432,10 +434,16 @@ impl Parser {
                 return self.loop_(String::new())
             }
             T::LBracket => return self.array_literal(),
-            // What a lambda uses from around it is only lent in any case.
+            // What a lambda uses from around it is only lent in any case, unless it goes to a
+            // thread. But one that changes a number changes a copy of its own.
             T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
                 self.bump()?;
-                return self.lambda();
+                let for_thread = std::mem::take(&mut self.for_thread);
+                let mut lambda = self.lambda()?;
+                if for_thread || lambda.kids.last().is_some_and(super::handles::changes) {
+                    lambda.val = "move".to_string();
+                }
+                return Ok(lambda);
             }
             T::Ident(_) => return self.name(),
             T::LParen => {
@@ -544,7 +552,11 @@ impl Parser {
             self.block()?
         } else {
             // `|x| sum += x` is the block with that statement.
-            let value = self.simple_stmt()?;
+            let value = match self.peek() {
+                T::For => self.for_stmt()?,
+                T::While => self.while_stmt()?,
+                _ => self.simple_stmt()?,
+            };
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
@@ -646,6 +658,12 @@ impl Parser {
                     };
                 }
                 let known = self.shared_function(&name, args);
+                if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
+                    if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
+                        let ends = ["sender", "receiver"].map(|end| Ty::with_args(end, &[*ty]));
+                        self.ends = Ty::tuple(&ends);
+                    }
+                }
                 let mut n = match known.or_else(|args| habits::function(&name, args)) {
                     Ok(known) => known,
                     Err(args) => Node::new(Kind::Call, name, args),
@@ -691,7 +709,10 @@ impl Parser {
             }
             _ => Ok(match habits::variable(&name) {
                 Some(known) => known.at(self.span(s, e)),
-                None => var(self, &name),
+                None => var(
+                    self,
+                    name.rsplit_once("mpsc::").map_or(&name, |(_, last)| last),
+                ),
             }),
         }
     }

@@ -33,6 +33,7 @@
 // from 456 on count for all, and only the ones of the first thread are used.
 //
 // Heap words (offsets in bytes):
+//   32      whether the thread works on part of a `par_map`
 //   8 * k   for blocks of 2^k bytes: for k in 5..=16 the first page with room for more,
 //           for k in 17..=26 the first block that is not in use
 //   216     bytes of the large blocks that are not in use

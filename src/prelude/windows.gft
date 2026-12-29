@@ -19,19 +19,27 @@ fn __is_true(answer: i64) -> bool {
     answer & 0xFFFFFFFF != 0
 }
 
-// The address of a function of the system, 0 if there is none. Both names have to be
-// literals: a zero follows those. The address is looked up once and kept in word `k` of
-// those that begin at 4096, so each function has a `k` of its own below 512:
+// The address of a function of the system, 0 if there is none. The address is looked up
+// once and kept in word `k` of those that begin at 4096, so each function has a `k` of its
+// own below 512:
 //   0 to 9 this file, 10 to 99 threads, 100 to 199 the network, 200 to 299 processes and time
 fn __foreign(k: i64, library: &string, name: &string) -> i64 {
     let kept = __heap() + 4096 + 8 * k;
     if __peek(kept) == 0 {
-        let from = __system(26, __word(library) + 8, 0, 0, 0, 0, 0, 0);
+        let from = __system(26, __with_zero(library), 0, 0, 0, 0, 0, 0);
         if from != 0 {
-            __poke(kept, __system(27, from, __word(name) + 8, 0, 0, 0, 0, 0));
+            __poke(kept, __system(27, from, __with_zero(name), 0, 0, 0, 0, 0));
         }
     }
     __peek(kept)
+}
+
+// A short text with a zero behind it, in the scratch. Not every literal has one there.
+fn __with_zero(text: &string) -> i64 {
+    let at = __heap() + 512;
+    __copy(__word(text) + 8, at, len(text));
+    __poke8(at + len(text), 0);
+    at
 }
 
 fn __last_error() -> i64 {

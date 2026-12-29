@@ -340,12 +340,27 @@ impl Parser {
     /// that is gives the type.
     pub(super) fn bounds(&mut self) -> R<Option<Ty>> {
         let mut found = None;
+        let (mut is_once, mut is_kept) = (false, false);
         loop {
+            match self.peek() {
+                T::Ident(w) => match w.rsplit("::").next() {
+                    Some("FnOnce") => is_once = true,
+                    Some("Send") => is_kept = true,
+                    _ => {}
+                },
+                T::Label(l) => is_kept |= l == "static",
+                _ => {}
+            }
             found = found.or(self.bound()?);
             if !self.eat(&T::Plus)? {
-                return Ok(found);
+                break;
             }
         }
+        Ok(match found {
+            // One that goes to another thread or outlives its place owns what it uses.
+            Some(f @ Ty::Fn(..)) if is_once && is_kept => Some(Ty::with_args("once", &[f])),
+            found => found,
+        })
     }
 
     fn bound(&mut self) -> R<Option<Ty>> {

@@ -193,7 +193,7 @@ pub(super) fn variant(name: &str) -> &str {
         "None" | "Option::None" => "none",
         "Ok" | "Result::Ok" => "ok",
         "Err" | "Result::Err" => "err",
-        _ => ["std::cmp::", "cmp::"]
+        _ => ["std::cmp::", "cmp::", "std::sync::mpsc::", "mpsc::"]
             .iter()
             .find_map(|root| name.strip_prefix(root))
             .unwrap_or(name),

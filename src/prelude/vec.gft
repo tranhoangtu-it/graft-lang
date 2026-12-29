@@ -685,11 +685,30 @@ fn split_last<T>(v: &[T]) -> option<(T, vec<T>)> {
     if last < 0 { none } else { some((clone(v[last]), slice(v, 0, last))) }
 }
 
+// Moves the elements from `from` up to but without `to` into a list of their own.
+fn __cut<T>(v: &mut vec<T>, from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
+    let len = len(v);
+    if to < 0 || to > len || from < 0 || from > to {
+        __slice_error(from, to, len, __line, __site);
+    }
+    if from == to {
+        return [];
+    }
+    let step = __stride(v);
+    let out = __new_list(to - from, step);
+    let list = __word(v);
+    let bytes = (to - from) * step;
+    let at = list + 8 + from * step;
+    __copy(at, out + 8, bytes);
+    __poke(out, to - from);
+    __copy(at + bytes, at, (len - to) * step);
+    __poke(list, len - (to - from));
+    __own(out)
+}
+
 // Takes the elements from `i` on out of the list.
 fn split_off<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> vec<T> {
-    let out = slice(v, i, len(v));
-    v.truncate(i);
-    out
+    __cut(v, i, len(v))
 }
 
 // Puts copies of other elements where these were, and gives those that were there.
@@ -705,11 +724,7 @@ fn splice<T>(v: &mut vec<T>, r: range, others: &[T], __line: i64, __site: i64) -
 
 // Takes the elements at these places out of the list.
 fn drain<T>(v: &mut vec<T>, r: range, __line: i64, __site: i64) -> vec<T> {
-    let out = slice(v, r.from, r.from + r.count);
-    let rest = slice(v, r.from + r.count, len(v));
-    v.truncate(r.from);
-    v.append(rest);
-    out
+    __cut(v, r.from, r.from + r.count)
 }
 
 // The list of pairs as a pair of lists.

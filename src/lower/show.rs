@@ -8,7 +8,7 @@ use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, U64};
+use crate::types::{is_tuple, Ty, BIG, BUILTIN_TYPES, U64};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -58,6 +58,18 @@ impl<'a> Lowerer<'a> {
             Ty::Fn(..) => {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
+            }
+            Ty::Named(name, types) if name.ends_with("Error") && BUILTIN_TYPES.contains(&name) => {
+                // What the ends of a channel say.
+                let text = match (name, inside) {
+                    ("SendError", true) => Expr::Text("SendError { .. }".to_string()),
+                    _ => {
+                        let how = Expr::Const(i64::from(inside));
+                        let function = crate::types::intern(&format!("__text_of_{name}"));
+                        self.library(function, types, vec![value, how])
+                    }
+                };
+                self.runtime("__add", vec![out, text])
             }
             Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
                 let Some(function) = self.own(name, "to_string") else {

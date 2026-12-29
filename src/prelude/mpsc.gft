@@ -75,3 +75,39 @@ fn __free_channel<T>(at: i64, like: &receiver<T>) {
     drop(queue);
     __free(at);
 }
+
+// ---- what the errors say ------------------------------------------------------------
+// With `{:?}` it is the name of the variant. The texts are literals, so nobody frees them.
+
+fn __text_of_SendError<T>(e: &SendError<T>, quoted: i64) -> i64 {
+    __word("sending on a closed channel")
+}
+
+fn __text_of_TrySendError<T>(e: &TrySendError<T>, quoted: i64) -> i64 {
+    match e {
+        TrySendError::Full(_) => __either(quoted, "Full(..)", "sending on a full channel"),
+        _ => __either(quoted, "Disconnected(..)", "sending on a closed channel"),
+    }
+}
+
+fn __text_of_RecvError(e: RecvError, quoted: i64) -> i64 {
+    __either(quoted, "RecvError", "receiving on a closed channel")
+}
+
+fn __text_of_TryRecvError(e: TryRecvError, quoted: i64) -> i64 {
+    match e {
+        TryRecvError::Empty => __either(quoted, "Empty", "receiving on an empty channel"),
+        _ => __either(quoted, "Disconnected", "receiving on a closed channel"),
+    }
+}
+
+fn __text_of_RecvTimeoutError(e: RecvTimeoutError, quoted: i64) -> i64 {
+    match e {
+        RecvTimeoutError::Timeout => __either(quoted, "Timeout", "timed out waiting on channel"),
+        _ => __either(quoted, "Disconnected", "channel is empty and sending half is closed"),
+    }
+}
+
+fn __either(quoted: i64, name: &string, text: &string) -> i64 {
+    if quoted != 0 { __word(name) } else { __word(text) }
+}

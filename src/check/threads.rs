@@ -3,7 +3,7 @@
 //! threads of a scope, which waits for them, can use what was there before the scope, and
 //! then only one of them can change it.
 
-use crate::ast::Node;
+use crate::ast::{Kind, Node};
 use crate::types::Ty;
 
 use super::context::{overlap, Cx, Moved, Var};
@@ -63,6 +63,8 @@ impl<'s> Checker<'s> {
     ) -> (Vec<String>, Vec<Ty>) {
         let first = match cx.scopes.last().filter(|_| in_scope) {
             Some(scope) => scope.first,
+            // The library waits for the threads that it lends something.
+            None if self.sigs.runtime => cx.vars.len(),
             None => 0,
         };
         let mut notes = Vec::new();
@@ -201,6 +203,25 @@ impl<'s> Checker<'s> {
             taker: None,
             ty,
         });
+    }
+
+    /// Reports a function for `par_map` that changes something around it.
+    pub(super) fn runs_side_by_side<'a>(&mut self, f: &'a Node, cx: &mut Cx<'a>) {
+        let changed = match (f.kind, f.target.get()) {
+            (Kind::Lambda, Some(Ty::Named(names, _))) => names.split_whitespace().next(),
+            (Kind::Var, _) => {
+                let by = format!("`{}`", f.val);
+                let held = cx.held.iter().find(|h| h.mutable && h.by == by);
+                held.map(|h| cx.vars[h.var].name)
+            }
+            _ => None,
+        };
+        if let Some(name) = changed {
+            let msg = format!(
+                "this runs for many elements at the same time, so it cannot change `{name}`; give back a value for each element, or keep `{name}` in a `Mutex` or an atomic number"
+            );
+            self.error(cx, "E0404", f, msg, None);
+        }
     }
 
     // ---- scopes ----------------------------------------------------------------------

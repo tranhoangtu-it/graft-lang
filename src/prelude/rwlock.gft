@@ -110,7 +110,9 @@ fn __drop_write_guard<T>(g: &write_guard<T>) {
 }
 
 fn __show_rwlock<T>(out: i64, l: &rwlock<T>) -> i64 {
-    let held = l.read().unwrap();
-    let shown = __show(__add(out, __word("RwLock { data: ")), *held);
+    let shown = match l.try_read() {
+        ok(held) => __show(__add(out, __word("RwLock { data: ")), *held),
+        err(_) => __add(out, __word("RwLock { data: \"<locked>\"")),
+    };
     __add(shown, __word(", poisoned: false, .. }"))
 }

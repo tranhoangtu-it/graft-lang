@@ -225,6 +225,20 @@ fn renamed(s: &Node, names: &mut Vec<&str>) {
     }
 }
 
+/// Whether a function mentions a variable of this name behind the node `at`.
+pub(super) fn mentioned_after(function: &Node, at: &Node, name: &str) -> bool {
+    fn go(n: &Node, at: &Node, name: &str, is_after: &mut bool) -> bool {
+        if std::ptr::eq(n, at) {
+            *is_after = true;
+            return false;
+        }
+        let is_name = matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign)
+            && n.val.split('.').next() == Some(name);
+        *is_after && is_name || n.kids.iter().any(|k| go(k, at, name, is_after))
+    }
+    go(function, at, name, &mut false)
+}
+
 /// The innermost block on the way down that a `return`, a `break` or a `continue` leaves
 /// for good after the current point, by its place in `path`, and where that is in the
 /// block. A loop on the way would only start again.

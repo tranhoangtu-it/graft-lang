@@ -349,6 +349,10 @@ impl Parser {
             init = habits::copied(init);
         }
         let mut ty = ty;
+        if let Some(ends) = self.ends.take().filter(|_| ty.val == "_" && has_parts) {
+            ty = Node::new(Kind::Type, ends.name(), vec![]).at(ty.span);
+            ty.ty.set(ends);
+        }
         if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
             // `let s: &str = "text";`
             ty = Node::new(Kind::Type, habits::kept(written).name(), vec![]).at(ty.span);
@@ -626,7 +630,7 @@ impl Parser {
     }
 
     /// `while cond { }`; `while let` is a loop around the `match` it stands for.
-    fn while_stmt(&mut self) -> R<Node> {
+    pub(super) fn while_stmt(&mut self) -> R<Node> {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
             let pattern = self.in_header(false, Self::pattern)?;
@@ -660,7 +664,7 @@ impl Parser {
 
     /// `for i in a..b { }`, `for x in items { }`, `for i, x in items { }`, and with the
     /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
-    fn for_stmt(&mut self) -> R<Node> {
+    pub(super) fn for_stmt(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
         // `for Point { x, y } in points { .. }`
         self.skip_borrow()?;

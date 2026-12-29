@@ -7,7 +7,7 @@ use crate::ast::{is_value, Kind, Node};
 use crate::types::Ty;
 
 use super::binds::Source;
-use super::context::Cx;
+use super::context::{mentioned_after, Cx};
 use super::types::Position;
 use super::Checker;
 
@@ -109,6 +109,9 @@ impl Checker<'_> {
             return Some(Ty::with_args("once", &[function]));
         }
         cx.note_target(n, &changed.join(" "), &[]);
+        if n.val == "move" {
+            self.no_copy_changes(n, &changed, cx);
+        }
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
         cx.looks_around = stays;
@@ -124,6 +127,23 @@ impl Checker<'_> {
         }
         let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
         Some(Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak()))
+    }
+
+    /// Reports a `move` lambda that changes a number which is used afterwards: in Rust that
+    /// changes a copy, and here there is none.
+    fn no_copy_changes(&mut self, n: &Node, changed: &[&str], cx: &mut Cx<'_>) {
+        for name in changed {
+            let ty = cx.lookup(name).and_then(|v| cx.vars[v].ty);
+            let is_plain = ty.map(|t| cx.resolve(t)).is_some_and(|t| {
+                !matches!(t, Ty::Ref(..) | Ty::Slice(..)) && !self.sigs.is_owned(t)
+            });
+            if is_plain && mentioned_after(cx.f, n, name) {
+                let msg = format!(
+                    "a `move` lambda would change a copy of `{name}` and leave the one that is used later; without `move` it changes `{name}` itself, and `let mut own = {name};` before it makes a copy to change"
+                );
+                self.error(cx, "E0408", n, msg, None);
+            }
+        }
     }
 
     /// The variables from before `first` that were used since `mark`.
@@ -199,6 +219,10 @@ impl Checker<'_> {
                 if ends && !cx.unify(ret, Ty::Unit) {
                     let msg = "some ways through this lambda give a value, and this one none";
                     self.error(cx, "E0208", body, msg.to_string(), None);
+                }
+                if is_open && !ends {
+                    let never = cx.fresh_never();
+                    cx.unify(ret, never);
                 }
             }
             _ => self.block_with(body, Some(ret), cx),
