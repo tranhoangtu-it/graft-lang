@@ -443,6 +443,16 @@ impl Parser {
             self.said_str = Some(self.pos);
         }
         // What gives its values one by one is made a list by `collect` only.
+        let mut n = n;
+        if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
+            let list = n.kids.swap_remove(0);
+            let list = match habits::is_lazy(&list, self.beside.next) {
+                true => habits::call(".to_vec", vec![list]),
+                false => list,
+            };
+            n.kids.push(list);
+            return Ok(n.at(self.span(start, end)));
+        }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
         let n = match is_list && habits::is_lazy(&n, self.beside.next) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),

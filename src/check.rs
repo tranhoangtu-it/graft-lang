@@ -55,7 +55,7 @@ pub(crate) use context::overlap;
 pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
-pub(crate) use lambdas::acts;
+pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::FRESH;
@@ -749,6 +749,9 @@ impl<'s> Checker<'s> {
         };
         if holds {
             msg.push_str("; take the value out with `.unwrap()`, `?` or `match`");
+        }
+        if let (Ty::Vec(_), Ty::Named("iter", _)) = (want, got) {
+            msg.push_str("; these come one by one, and `.collect()` makes a list of them, if there is an end to them");
         }
         let wrap = |function: &str, arg: Node| {
             let call = Node::new(Kind::Call, function, vec![arg]);

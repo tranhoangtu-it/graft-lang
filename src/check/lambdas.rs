@@ -14,9 +14,18 @@ use super::Checker;
 /// The type argument in the note on a lambda that does something besides giving a value.
 const ACTS: &[Ty] = &[Ty::Unit];
 
+/// The same for a lambda that is kept, which has copies of what it uses.
+const KEPT: &[Ty] = &[Ty::Bool];
+const KEPT_AND_ACTS: &[Ty] = &[Ty::Unit, Ty::Bool];
+
 /// Whether the argument is a lambda that does something besides giving a value.
 pub(crate) fn acts(n: &Node) -> bool {
-    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [Ty::Unit])))
+    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [Ty::Unit, ..])))
+}
+
+/// Whether a lambda is kept beyond the function it stands in.
+pub(crate) fn is_kept(n: &Node) -> bool {
+    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [.., Ty::Bool])))
 }
 
 /// A variable around a lambda that it uses.
@@ -133,25 +142,55 @@ impl Checker<'_> {
         // And in which order several of them do something shows.
         let is_acting = cx.acts || !changed.is_empty();
         let args = if is_acting { ACTS } else { &[] };
+        let stays = cx.acts || !around.is_empty();
+        // One that is kept gets copies of what it uses, so it may outlive the function.
+        let is_kept = stays && !is_lent && self.can_be_kept(n, &around, cx);
+        let args = match (is_kept, is_acting) {
+            (true, true) => KEPT_AND_ACTS,
+            (true, false) => KEPT,
+            _ => args,
+        };
         cx.note_target(n, &changed.join(" "), args);
-        if n.val == "move" {
+        if n.val == "move" && !is_kept {
             self.no_copy_changes(n, &changed, cx);
         }
-        let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
-        cx.looks_around = stays;
-        if stays && !is_lent {
-            let what = match around.first() {
-                Some(a) => format!("uses `{}` from around it", cx.vars[a.var].name),
-                None => "has effects".to_string(),
+        cx.looks_around = stays && !is_kept;
+        if stays && !is_lent && !is_kept {
+            let name = |a: &Around| cx.vars[a.var].name;
+            let changed = around.iter().find(|a| a.changes);
+            let msg = match (changed, around.first()) {
+                (Some(a), _) => format!(
+                    "this lambda changes `{}`, which others see as well, so it cannot be kept; with `move` it changes a copy of its own, and an `Rc<RefCell<_>>` is shared",
+                    name(a)
+                ),
+                (_, Some(a)) => format!(
+                    "this lambda uses `{}` from around it, which there can be no copy of, so it can only be called, by a variable or by a function that does not keep it",
+                    name(a)
+                ),
+                _ => "this lambda has effects, so it can only be called, by a variable or by a function that does not keep it".to_string(),
             };
-            let msg = format!(
-                "this lambda {what}, so it can only be called, by a variable or by a function that does not keep it"
-            );
             self.error(cx, "E0408", n, msg, None);
         }
         let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
         Some(Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak()))
+    }
+
+    /// Whether a lambda can be returned or put somewhere with copies of what it uses. What it
+    /// changes is its own only with a `move`; without it others would have to see the change.
+    fn can_be_kept(&self, n: &Node, around: &[Around], cx: &Cx<'_>) -> bool {
+        around.iter().all(|a| {
+            let var = &cx.vars[a.var];
+            let ty = var.ty.map(|t| cx.resolve(t));
+            let is_changed = a.changes && (n.val != "move" || matches!(ty, Some(Ty::Ref(..))));
+            let has_copy = ty.is_some_and(|t| {
+                let t = t.target();
+                let is_function = matches!(t, Ty::Fn(..));
+                let has_object = !is_function && t.any(&mut |t| matches!(t, Ty::Dyn(..)));
+                self.sigs.without_copy(t).is_none() && !has_object
+            });
+            !is_changed && has_copy && !cx.closures.contains(&a.var)
+        })
     }
 
     /// Reports a `move` lambda that changes a number which is used afterwards: in Rust that

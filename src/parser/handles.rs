@@ -286,6 +286,8 @@ impl Parser {
         }
         let to = |own: &str| Some(Ty::with_args(own, args));
         let found = match (name, args) {
+            // A function can be handed on as it is.
+            ("Arc", [function @ Ty::Fn(..)]) => Some(*function),
             ("Arc", [_]) => to("arc"),
             ("Weak", [_]) => to("weak"),
             ("RefCell", [_]) => to("refcell"),
@@ -345,6 +347,10 @@ impl Parser {
             return Err(args);
         }
         Ok(match (own, last, args.len()) {
+            ("arc", "new", 1) if args[0].kind == Kind::Lambda => {
+                let mut args = args;
+                args.swap_remove(0)
+            }
             ("arc", "clone", 1) => habits::call("clone", args),
             ("thread", "sleep", 1) => habits::call("sleep", args),
             ("arc", "from", 1) => habits::call("arc::new", args),

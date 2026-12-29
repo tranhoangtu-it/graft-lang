@@ -75,6 +75,8 @@ impl Parser {
     fn functions_of_type(&mut self) -> R<Vec<Node>> {
         let above = self.take_spaced_comments();
         self.bump()?;
+        // What a type parameter stands for here is over with the `impl`.
+        let aliases = self.aliases.clone();
         let mut generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         let mut ty = self.ty()?;
         let mut of_trait = "";
@@ -173,7 +175,7 @@ impl Parser {
             item.val = format!("{owner}::{}", item.val);
         }
         self.of_type = None;
-        self.aliases.retain(|alias, _| !alias.starts_with("Self::"));
+        self.aliases = aliases;
         self.expect(T::RBrace)?;
         if let Some(first) = items.first_mut() {
             first.comments.splice(0..0, above);
@@ -208,8 +210,8 @@ impl Parser {
         }
         match self.peek() {
             T::Fn => self.fn_item(),
-            T::Struct => self.struct_item(),
-            T::Enum => self.enum_item(),
+            T::Struct => self.with_own_types(Self::struct_item),
+            T::Enum => self.with_own_types(Self::enum_item),
             // Any function can run when it is asked for the value of a constant.
             T::Const if *self.peek2() == T::Fn => {
                 self.bump()?;
@@ -232,6 +234,15 @@ impl Parser {
                 self.err("E0002", msg)
             }
         }
+    }
+
+    /// Reads an item whose type parameters can stand for a type, as in `F: Fn(i64) -> bool`, which
+    /// they do no longer behind it.
+    fn with_own_types(&mut self, read: impl FnOnce(&mut Self) -> R<Node>) -> R<Node> {
+        let aliases = self.aliases.clone();
+        let item = read(self);
+        self.aliases = aliases;
+        item
     }
 
     /// `#[derive(..)]` and others that ask for what is so anyway. They are left out.

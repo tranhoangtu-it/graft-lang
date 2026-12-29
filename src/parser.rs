@@ -398,6 +398,9 @@ struct Parser {
     /// The functions for operators so far, by their names, each with what stands on the right
     /// side.
     operands: HashMap<String, Vec<(Ty, Node)>>,
+    /// Which type parameters of the types of the file stand for a type that their bound says, as
+    /// `F: Fn(i64) -> bool` does. They are no parameters here.
+    told: HashMap<String, Vec<bool>>,
     /// What `impl Index` gives for the types that have one.
     elements: HashMap<String, Ty>,
     /// The variants of the enum being read, with the numbers that they are given.
@@ -462,6 +465,7 @@ impl Parser {
             also: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
+            told: HashMap::new(),
             elements: HashMap::new(),
             numbers: Vec::new(),
             ordered: false,
@@ -496,6 +500,7 @@ impl Parser {
             lenders: mem::take(&mut self.lenders),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
+            told: mem::take(&mut self.told),
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,

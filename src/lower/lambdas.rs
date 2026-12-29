@@ -9,6 +9,7 @@ use super::flow::{changed_in_place, Flow, Loop, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::Node;
+use crate::check;
 use crate::ir::{Door, Expr, Func, Local, Stmt};
 use crate::layout::makeup;
 use crate::names;
@@ -31,7 +32,7 @@ pub(super) struct Around<'a> {
     pub(super) before: usize,
 }
 
-struct Used<'a> {
+pub(super) struct Used<'a> {
     name: &'a str,
     ty: Ty,
     by_address: bool,
@@ -52,6 +53,12 @@ impl Around<'_> {
         }
         let given = std::mem::take(&mut self.given);
         self.given = order.iter().map(|i| given[*i].clone()).collect();
+        let mut at = 0;
+        for u in &mut self.used {
+            let count = u.words.len();
+            u.words = at..at + count;
+            at += count;
+        }
         // The words are read in the order in which they were given.
         let before = self.before as i32;
         for (i, s) in self.start.iter_mut().enumerate() {
@@ -158,17 +165,52 @@ impl<'a> Lowerer<'a> {
         let number = self.inner.len();
         // No function can have this name, so no call in it is taken for one of itself.
         let symbol = format!("{} lambda {number}", self.symbol);
-        let (func, given) =
+        let (func, given, used) =
             self.inner_function(symbol, *ret, |s| s.lambda_body(n, params, None))?;
         self.inner.push(func);
         if given.is_empty() {
             return Ok(Expr::InnerValue(number));
+        }
+        if check::is_kept(n) {
+            return self.kept_block(number, given, &used);
         }
         let block = self.local(1 + given.len(), true);
         let mut words = vec![Expr::InnerCode(number)];
         words.extend(given);
         self.write(Place::at(Expr::Addr(block, 0)), words)?;
         Ok(Expr::Addr(block, 0))
+    }
+
+    /// The block of a lambda that goes on after the function around it. It lies on the heap with
+    /// copies of all it uses, and stays there: whoever has the lambda is not counted.
+    fn kept_block(&mut self, number: usize, given: Vec<Expr>, used: &[Used<'a>]) -> R<Expr> {
+        let mut words = given;
+        self.hold_all(&mut words);
+        for u in used {
+            let place = match u.by_address {
+                true => Place::at(words[u.words.start].clone()),
+                false => Place::Words(words[u.words.clone()].to_vec()),
+            };
+            let mut copy = match self.layouts.is_owned(u.ty) {
+                true => self.clone_of(u.ty, place)?,
+                false => self.read(place, u.ty)?,
+            };
+            self.hold_all(&mut copy);
+            if u.by_address {
+                let bytes = Expr::Const(8 * copy.len().max(1) as i64);
+                let cell = self.runtime("__alloc", vec![bytes]);
+                let cell = self.steady(cell);
+                self.write(Place::at(cell.clone()), copy)?;
+                copy = vec![cell];
+            }
+            words.splice(u.words.clone(), copy);
+        }
+        words.insert(0, Expr::InnerCode(number));
+        let bytes = Expr::Const(8 * words.len() as i64);
+        let block = self.runtime("__alloc", vec![bytes]);
+        let block = self.steady(block);
+        self.write(Place::at(block.clone()), words)?;
+        Ok(block)
     }
 
     /// The function a lambda is, and the words it needs from around it. What it takes along
@@ -178,7 +220,7 @@ impl<'a> Lowerer<'a> {
         n: &'a Node,
         types: &[Ty],
         along: Option<&[(&'a str, Ty)]>,
-    ) -> R<(Func, Vec<Expr>)> {
+    ) -> R<(Func, Vec<Expr>, Vec<Used<'a>>)> {
         let Some((body, binds)) = n.kids.split_last() else {
             return internal("a lambda without a body");
         };
@@ -268,7 +310,7 @@ impl<'a> Lowerer<'a> {
             doors: Vec::new(),
             key,
         };
-        Ok((func, around.given))
+        Ok((func, around.given, around.used))
     }
 
     /// A variable of the function around the lambda.

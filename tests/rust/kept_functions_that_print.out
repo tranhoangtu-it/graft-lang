@@ -1,0 +1,10 @@
+log: one
+log: two
+a: x
+b: x
+plain x
+a: y
+b: y
+[0, 1]
+a: z
+[1]

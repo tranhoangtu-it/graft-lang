@@ -65,7 +65,7 @@ impl<'a> Lowerer<'a> {
         let along: Vec<(&'a str, Ty)> = taken.iter().map(|(name, ty, _)| (*name, *ty)).collect();
         let number = self.inner.len();
         let symbol = format!("{} lambda {number}", self.symbol);
-        let (func, given) =
+        let (func, given, _) =
             self.inner_function(symbol, *ret, |s| s.lambda_body(n, params, Some(&along)))?;
         self.inner.push(func);
         let is_owned = along.iter().any(|(_, ty)| self.layouts.is_owned(*ty));

@@ -175,6 +175,15 @@ impl<'s> Checker<'s> {
                 let once = ty.called_once();
                 if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
                     cx.note_look(var, "");
+                    // One that was kept somewhere may print or change something, which nobody
+                    // sees here. What a parameter does is known where the function is called.
+                    let decl = cx.vars[var].decl;
+                    let init = decl.and_then(|d| d.kids.get(1));
+                    let is_seen = init.is_some_and(|i| i.kind == Kind::Lambda && !super::acts(i));
+                    let is_param = cx.f.kids.first().is_some_and(|all| {
+                        all.kind == Kind::Params && all.kids.iter().any(|p| p.val == name)
+                    });
+                    cx.acts |= !is_seen && !is_param;
                     self.count(n, name, params.len(), cx)?;
                     if once.is_some() {
                         self.used_up(n, var, ty, cx);
@@ -241,7 +250,9 @@ impl<'s> Checker<'s> {
             // One of the program can want a list of values that become a `dyn`.
             let own = self.sigs.find_function(name, cx.module).filter(|_| !method);
             let want = own.and_then(|(_, f)| f.params.first().copied());
-            let want = want.filter(|t| t.any(&mut |t| matches!(t, Ty::Dyn(..))));
+            // And what is shared is not to be looked through for one that wants it itself.
+            let is_told = |t: Ty| matches!(t, Ty::Dyn(..)) || t.handle().is_some();
+            let want = want.filter(|t| t.any(&mut |t| is_told(t)));
             let want = want.map(|t| match t.target() {
                 Ty::Slice(e, _) => Ty::Vec(e),
                 t => t,
@@ -1134,6 +1145,10 @@ impl<'s> Checker<'s> {
         if mutable && receiver && spot.is_none() && self.makes_own(a) {
             return None;
         }
+        // `fib(80, &mut HashMap::new())`: what is written into it is gone after the call.
+        if mutable && a.kind == Kind::Ref && spot.is_none() && self.is_new(inner) {
+            return None;
+        }
         if mutable {
             if !self.writable(a, spot, cx) {
                 return None;
@@ -1144,6 +1159,20 @@ impl<'s> Checker<'s> {
         }
         let spot = spot?;
         Some((spot.var?, spot.path.clone(), mutable))
+    }
+
+    /// Whether a value that is lent was made for that: a literal, or something empty.
+    fn is_new(&self, n: &Node) -> bool {
+        match (n.kind, n.target.get()) {
+            (Kind::StructLit | Kind::ArrayLit | Kind::ArrayRepeat | Kind::Str, _) => true,
+            // The value of a struct without fields.
+            (Kind::Var, _) => true,
+            (Kind::Call, Some(Ty::Named(function, _))) => {
+                let is_copy = matches!(function, "clone" | "format" | "std::to_string");
+                is_copy || function.starts_with("std::new_") || self.makes_own(n)
+            }
+            _ => false,
+        }
     }
 
     /// Whether the value is made here by the program itself. What a function of the library

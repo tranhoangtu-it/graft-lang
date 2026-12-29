@@ -251,6 +251,55 @@ fn read_opened(toks: &[Token]) -> HashMap<String, String> {
     opened
 }
 
+/// For each type parameter between the `<` at `open` and its `>` whether its bound says what
+/// type it is.
+fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
+    let says = |word: &str| {
+        let last = word.rsplit("::").next().unwrap_or(word);
+        matches!(
+            last,
+            "Fn" | "FnMut"
+                | "FnOnce"
+                | "Iterator"
+                | "IntoIterator"
+                | "DoubleEndedIterator"
+                | "ExactSizeIterator"
+                | "Into"
+                | "Write"
+        )
+    };
+    let (mut depth, mut told) = (0, Vec::new());
+    let mut is_start = false;
+    let mut is_bound = false;
+    for t in &toks[open..] {
+        match &t.t {
+            T::Lt | T::LParen | T::LBracket => {
+                depth += 1;
+                is_start = depth == 1;
+            }
+            T::Gt | T::RParen | T::RBracket => depth -= 1,
+            T::Shr => depth -= 2,
+            T::Comma if depth == 1 => (is_start, is_bound) = (true, false),
+            T::Colon if depth == 1 => is_bound = true,
+            T::Ident(_) if is_start => {
+                told.push(false);
+                is_start = false;
+            }
+            T::Ident(w) if is_bound && depth == 1 && says(w) => {
+                if let Some(last) = told.last_mut() {
+                    *last = true;
+                }
+            }
+            T::LBrace | T::Semi | T::Eof => break,
+            _ => {}
+        }
+        if depth <= 0 {
+            break;
+        }
+    }
+    told
+}
+
 fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
     let mut given = Vec::new();
     let mut at = 0;
@@ -386,6 +435,12 @@ impl Parser {
                     has_types |= t.t == T::Struct;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         self.beside.declares(name);
+                        if self.toks.get(i + 2).is_some_and(|t| t.t == T::Lt) {
+                            let told = told_by_bounds(&self.toks, i + 2);
+                            if told.contains(&true) {
+                                self.told.insert(name.clone(), told);
+                            }
+                        }
                     }
                 }
                 T::Ident(w) => match w.as_str() {

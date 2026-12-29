@@ -168,7 +168,16 @@ impl Parser {
                     }
                 }
             }
-            _ => return Ok(Ty::with_args(&name, &args)),
+            _ => {
+                let args = match self.told.get(&name) {
+                    Some(told) if told.len() == args.len() => {
+                        let kept = args.iter().zip(told).filter(|(_, told)| !**told);
+                        kept.map(|(ty, _)| *ty).collect()
+                    }
+                    _ => args,
+                };
+                return Ok(Ty::with_args(&name, &args));
+            }
         };
         if args.is_empty() {
             Ok(plain)
