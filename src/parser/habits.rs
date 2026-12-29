@@ -207,6 +207,11 @@ pub(super) fn call(name: &str, args: Vec<Node>) -> Node {
     Node::new(Kind::Call, name, args)
 }
 
+/// Whether the value has something to do with the standard output.
+fn names_stdout(n: &Node) -> bool {
+    n.val.contains("stdout") || n.val.contains("stderr") || n.kids.iter().any(names_stdout)
+}
+
 /// The name of `serde_json::from_str::<Person>` here, which keeps the type it reads.
 pub(super) fn read_as(name: &str, types: &[Ty]) -> Option<String> {
     let known = match name {
@@ -241,7 +246,13 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     }
     let owner = owner.strip_prefix("io::").unwrap_or(owner);
     if matches!(owner, "BufReader" | "BufWriter" | "LineWriter") && !args.is_empty() {
-        return Ok(args.swap_remove(args.len() - 1));
+        let inner = args.swap_remove(args.len() - 1);
+        // What is written to a file is collected; the standard output does that itself.
+        let is_collected = owner != "BufReader" && !names_stdout(&inner) && inner.kind != Kind::Ref;
+        return Ok(match is_collected {
+            true => call(".buffered", vec![inner]),
+            false => inner,
+        });
     }
     if matches!((last, args.len()), ("new", 0) | ("with_capacity", 1)) {
         return Ok(match owner {
@@ -275,6 +286,24 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("env", "vars", 0) => "env_vars",
         ("env", "current_dir", 0) => "current_dir",
         ("env", "set_current_dir", 1) => "set_current_dir",
+        ("env", "temp_dir", 0) => "temp_dir",
+        ("fs", "read", 1) => "read_bytes",
+        ("fs", "create_dir", 1) => "create_dir",
+        ("fs", "create_dir_all", 1) => "create_dir_all",
+        ("fs", "remove_file", 1) => "remove_file",
+        ("fs", "remove_dir", 1) => "remove_dir",
+        ("fs", "remove_dir_all", 1) => "remove_dir_all",
+        ("fs", "rename", 2) => "rename",
+        ("fs", "copy", 2) => "copy_file",
+        ("fs", "metadata", 1) => "metadata",
+        ("fs", "symlink_metadata", 1) => "symlink_metadata",
+        ("fs", "read_dir", 1) => "read_dir",
+        ("fs::File", "open", 1) => "File::open",
+        ("fs::File", "create", 1) => "File::create",
+        ("fs::OpenOptions", "new", 0) => "OpenOptions::new",
+        ("Path" | "path::Path", "new", 1) => "PathBuf::from",
+        ("path::PathBuf", "from", 1) => "PathBuf::from",
+        ("path::PathBuf", "new", 0) => "PathBuf::new",
         ("env", "current_exe", 0) => "current_exe",
         ("process", "id", 0) => "process_id",
         ("String", "from_utf8_lossy", 1) => "from_utf8_lossy",
@@ -308,7 +337,18 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         ("fs", "read_to_string", 1) => "read_file",
-        ("fs", "write", 2) => "write_file",
+        ("fs", "write", 2) => {
+            let is_bytes = matches!(args[1].kind, Kind::ArrayLit | Kind::ArrayRepeat);
+            if args[1].kind == Kind::Call && args[1].val == ".bytes" {
+                let text = args.pop().into_iter().flat_map(|n| n.kids);
+                args.extend(text);
+                "write_file"
+            } else if is_bytes {
+                "write_bytes"
+            } else {
+                "write_file"
+            }
+        }
         ("env", "args", 0) => "all_args",
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),

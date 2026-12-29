@@ -404,3 +404,218 @@ fn __offset_at(secs: i64) -> i64 uses io {
     let there = __days_of(__peek16(local), __peek16(local + 2), __peek16(local + 6)) * 86400 + __peek16(local + 8) * 3600 + __peek16(local + 10) * 60 + __peek16(local + 12);
     (there - secs) / 60
 }
+
+// ---- files and folders --------------------------------------------------------
+
+fn __separator() -> string {
+    "\\"
+}
+
+fn __is_separator(byte: i64) -> bool {
+    byte == '\\' || byte == '/'
+}
+
+// Where the drive or the machine of a path ends: after `C:` or `\\server\share`.
+fn __prefix_end(path: &string) -> i64 {
+    if len(path) >= 2 && path[1] == ':' {
+        return 2;
+    }
+    if len(path) >= 2 && __is_separator(path[0]) && __is_separator(path[1]) {
+        let mut at = 2;
+        let mut parts = 0;
+        while at < len(path) {
+            if __is_separator(path[at]) {
+                parts += 1;
+                if parts == 2 {
+                    break;
+                }
+            }
+            at += 1;
+        }
+        return at;
+    }
+    0
+}
+
+fn __is_absolute(path: &string) -> bool {
+    let prefix = __prefix_end(path);
+    prefix > 2 || prefix == 2 && len(path) > 2 && __is_separator(path[2])
+}
+
+// Opens a file as the options say. Gives its handle, or a negative error number.
+fn __open_with(path: &string, o: &OpenOptions) -> i64 {
+    let mut access = 0;
+    if o.read {
+        // GENERIC_READ
+        access = access | 0x80000000;
+    }
+    if o.append {
+        // All of GENERIC_WRITE but the right to write elsewhere than at the end.
+        access = access | 0x120114;
+    } else if o.write {
+        access = access | 0x40000000;
+    }
+    // CREATE_NEW, CREATE_ALWAYS, OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING
+    let how = if o.create_new { 1 } else if o.create && o.truncate { 2 } else if o.create { 4 } else if o.truncate { 5 } else { 3 };
+    // Others may read, write and remove it meanwhile, as Rust lets them.
+    let file = __with_path(7, path, access, 7, 0, how, 128);
+    if file != -1 {
+        return file;
+    }
+    let code = __path_error();
+    if code == 5 && __kind_of(path) == 2 { -__IS_FOLDER } else { -code }
+}
+
+fn __duplicate(file: i64) -> i64 {
+    let answer = __heap() + 512;
+    let own = __call(__kernel(216, "GetCurrentProcess"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // DUPLICATE_SAME_ACCESS
+    __call(__kernel(217, "DuplicateHandle"), own, file, own, answer, 0, 0, 2, 0, 0, 0, 0);
+    __peek(answer)
+}
+
+fn __sync(file: i64) -> i64 {
+    if __is_true(__call(__kernel(218, "FlushFileBuffers"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+}
+
+fn __seek(file: i64, at: i64) -> i64 {
+    if __is_true(__call(__kernel(219, "SetFilePointerEx"), file, at, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+}
+
+fn __set_length(file: i64, size: i64) -> i64 {
+    let answer = __heap() + 512;
+    // FILE_CURRENT, to come back to where reading and writing were.
+    __call(__kernel(219, "SetFilePointerEx"), file, 0, answer, 1, 0, 0, 0, 0, 0, 0, 0);
+    let was = __peek(answer);
+    let code = __seek(file, size);
+    if code != 0 {
+        return code;
+    }
+    if !__is_true(__call(__kernel(220, "SetEndOfFile"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
+        return __last_error();
+    }
+    __seek(file, was)
+}
+
+// The system counts tenths of a microsecond since 1601.
+fn __file_time(kind: i64, size: i64, written: i64) -> Metadata {
+    let ns = written - 116444736000000000;
+    Metadata { kind, size, secs: ns.div_euclid(10000000), nanos: ns.rem_euclid(10000000) * 100 }
+}
+
+fn __kind_by(attributes: i64) -> i64 {
+    // FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_DIRECTORY
+    if attributes & 0x400 != 0 { 3 } else if attributes & 16 != 0 { 2 } else { 1 }
+}
+
+// The address of a path the system takes, which is freed by the caller.
+fn __system_path(path: &string) -> i64 {
+    let block = __wide(path);
+    if len(path) > 200 {
+        return __long_path(block);
+    }
+    block
+}
+
+fn __metadata_of(file: i64) -> result<Metadata, string> {
+    // A BY_HANDLE_FILE_INFORMATION of 52 bytes.
+    let data = __alloc(64);
+    let done = __is_true(__call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    let kind = __kind_by(__peek32(data));
+    let size = __peek32(data + 32) << 32 | __peek32(data + 36);
+    let written = __peek32(data + 20) | __peek32(data + 24) << 32;
+    __free(data);
+    if !done {
+        return err(format("cannot look at the file: {}", __error_text(code)));
+    }
+    ok(__file_time(kind, size, written))
+}
+
+fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+    let block = __system_path(path);
+    // A WIN32_FILE_ATTRIBUTE_DATA of 36 bytes.
+    let data = __alloc(40);
+    let done = __is_true(__call(__kernel(222, "GetFileAttributesExW"), block, 0, data, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    let kind = __kind_by(__peek32(data));
+    let size = __peek32(data + 28) << 32 | __peek32(data + 32);
+    let written = __peek32(data + 20) | __peek32(data + 24) << 32;
+    __free(data);
+    __free(block);
+    if !done {
+        return err(__file_error("look at", path, code));
+    }
+    if kind == 3 && follow {
+        // What the link leads to is seen by opening it.
+        let file = __open(path, 0);
+        if file >= 0 {
+            let found = __metadata_of(file);
+            __close(file);
+            return found;
+        }
+        return err(__file_error("look at", path, -file));
+    }
+    ok(__file_time(kind, size, written))
+}
+
+fn __remove_dir(path: &string) -> i64 {
+    let block = __system_path(path);
+    let done = __is_true(__call(__kernel(223, "RemoveDirectoryW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    __free(block);
+    if done { 0 } else { code }
+}
+
+// A link to a folder is removed as a folder is, one to a file as a file.
+fn __remove_link(path: &string) -> result<unit, string> {
+    if __remove_dir(path) == 0 {
+        return ok();
+    }
+    let code = __remove_file(path);
+    if code != 0 {
+        return err(__file_error("remove", path, code));
+    }
+    ok()
+}
+
+fn __rename(from: &string, to: &string) -> i64 {
+    let old = __system_path(from);
+    let new = __system_path(to);
+    // MOVEFILE_REPLACE_EXISTING
+    let done = __is_true(__call(__kernel(224, "MoveFileExW"), old, new, 1, 0, 0, 0, 0, 0, 0, 0, 0));
+    let code = __last_error();
+    __free(old);
+    __free(new);
+    if done { 0 } else { code }
+}
+
+// The number of the disk and of the file on it, or (0, 0).
+fn __identity(path: &string) -> (i64, i64) {
+    // Opened without any right, which every file allows.
+    let file = __with_path(7, path, 0, 7, 0, 3, 0x02000000);
+    if file == -1 {
+        return (0, 0);
+    }
+    let data = __alloc(64);
+    __call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let found = (__peek32(data + 28), __peek32(data + 44) << 32 | __peek32(data + 48));
+    __free(data);
+    __close(file);
+    found
+}
+
+fn __same_file(a: &string, b: &string) -> bool {
+    let first = __identity(a);
+    first != (0, 0) && first == __identity(b)
+}
+
+fn __keep_permissions(from: &string, to: &string) {}
+
+fn __temp_folder() -> string uses io {
+    let block = __alloc(65536);
+    let units = __call(__kernel(225, "GetTempPathW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let path = __from_wide(block, units);
+    __free(block);
+    path
+}

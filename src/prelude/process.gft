@@ -1,5 +1,5 @@
 // Other programs, under the names of `std::process` and `std::env` of Rust. What the
-// system does for them is in `process_windows.gft` and `process_linux.gft`.
+// system does for them is in `system_windows.gft` and `system_linux.gft`.
 //
 // The arguments of a program are handed to it one by one, and never through a shell.
 
@@ -161,11 +161,13 @@ struct ChildStdin {
 struct ChildStdout {
     file: i64,
     kept: string,
+    at: i64,
 }
 
 struct ChildStderr {
     file: i64,
     kept: string,
+    at: i64,
 }
 
 struct Child {
@@ -259,6 +261,11 @@ fn ChildStdin::write_line(pipe: &mut ChildStdin, text: &string) uses io {
 
 fn ChildStdin::flush(pipe: &mut ChildStdin) uses io {}
 
+// A `BufWriter` around a pipe writes through.
+fn ChildStdin::buffered(pipe: ChildStdin) -> ChildStdin {
+    pipe
+}
+
 // Reads more into what is kept of a pipe. False at its end, where it is closed.
 fn __fill(file: &mut i64, kept: &mut string) -> bool {
     if *file < 0 {
@@ -278,63 +285,82 @@ fn __fill(file: &mut i64, kept: &mut string) -> bool {
     true
 }
 
-fn __take_line(file: &mut i64, kept: &mut string, text: &mut string) -> i64 {
-    let mut from = 0;
+fn __take_line(file: &mut i64, kept: &mut string, at: &mut i64, text: &mut string) -> i64 {
+    let mut from = *at;
     loop {
         let found = __find_part(kept, "\n", from);
         if found >= 0 {
-            text += kept[0..found + 1];
-            *kept = kept[found + 1..len(kept)];
-            return found + 1;
+            let count = found + 1 - *at;
+            __pass_on(kept, at, count, text);
+            return count;
         }
+        __compact(kept, at);
         from = len(kept);
         if !__fill(file, kept) {
             break;
         }
     }
-    let count = len(kept);
-    text += kept.clone();
-    kept.clear();
+    let count = len(kept) - *at;
+    __pass_on(kept, at, count, text);
     count
 }
 
-fn __take_all(file: &mut i64, kept: &mut string) -> string {
+fn __take_all(file: &mut i64, kept: &mut string, at: &mut i64) -> string {
     while __fill(file, kept) {}
-    let all = kept.clone();
-    kept.clear();
+    let mut all = "";
+    let count = len(kept) - *at;
+    __pass_on(kept, at, count, &mut all);
     all
 }
 
 fn ChildStdout::read_line(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
-    ok(__take_line(&mut pipe.file, &mut pipe.kept, text))
+    ok(__take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, text))
 }
 
 fn ChildStdout::read_to_string(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
-    let all = __take_all(&mut pipe.file, &mut pipe.kept);
+    let all = __take_all(&mut pipe.file, &mut pipe.kept, &mut pipe.at);
     text += all;
     ok(len(all))
 }
 
 fn ChildStdout::lines(pipe: ChildStdout) -> vec<result<string, string>> uses io {
     let mut from = pipe;
-    let all = __take_all(&mut from.file, &mut from.kept);
+    let all = __take_all(&mut from.file, &mut from.kept, &mut from.at);
     all.lines().map(|l| ok(clone(l)))
 }
 
 fn ChildStderr::read_line(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
-    ok(__take_line(&mut pipe.file, &mut pipe.kept, text))
+    ok(__take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, text))
 }
 
 fn ChildStderr::read_to_string(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
-    let all = __take_all(&mut pipe.file, &mut pipe.kept);
+    let all = __take_all(&mut pipe.file, &mut pipe.kept, &mut pipe.at);
     text += all;
     ok(len(all))
 }
 
 fn ChildStderr::lines(pipe: ChildStderr) -> vec<result<string, string>> uses io {
     let mut from = pipe;
-    let all = __take_all(&mut from.file, &mut from.kept);
+    let all = __take_all(&mut from.file, &mut from.kept, &mut from.at);
     all.lines().map(|l| ok(clone(l)))
+}
+
+fn ChildStdout::next_line(pipe: &mut ChildStdout) -> option<result<string, string>> uses io {
+    let mut line = "";
+    if __take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, &mut line) == 0 {
+        return none;
+    }
+    __cut_line(&mut line);
+    some(ok(line))
+}
+
+fn ChildStderr::next_line(pipe: &mut ChildStderr) -> option<result<string, string>> uses io {
+    let mut line = "";
+    if __take_line(&mut pipe.file, &mut pipe.kept, &mut pipe.at, &mut line) == 0 {
+        return none;
+    }
+    __cut_line(&mut line);
+    some(ok(line))
 }
 
 fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Child, string> {
@@ -349,8 +375,8 @@ fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Ch
         pipe = __pipe_keep(into);
         stdin = some(clone(pipe));
     }
-    let stdout: option<ChildStdout> = if out < 0 { none } else { some(ChildStdout { file: out, kept: "" }) };
-    let stderr: option<ChildStderr> = if errs < 0 { none } else { some(ChildStderr { file: errs, kept: "" }) };
+    let stdout: option<ChildStdout> = if out < 0 { none } else { some(ChildStdout { file: out, kept: "", at: 0 }) };
+    let stderr: option<ChildStderr> = if errs < 0 { none } else { some(ChildStderr { file: errs, kept: "", at: 0 }) };
     ok(Child { process, pid, stdin, stdout, stderr, input: pipe, ended: none })
 }
 
@@ -418,11 +444,11 @@ fn Child::wait_with_output(child: Child) -> result<Output, string> uses io {
     let mut complained = "";
     if let some(pipe) = take(&mut it.stdout) {
         out = pipe.file;
-        said = clone(pipe.kept);
+        said = pipe.kept[pipe.at..len(pipe.kept)];
     }
     if let some(pipe) = take(&mut it.stderr) {
         errs = pipe.file;
-        complained = clone(pipe.kept);
+        complained = pipe.kept[pipe.at..len(pipe.kept)];
     }
     __drain(out, errs, &mut said, &mut complained);
     let status = Child::wait(&mut it)?;

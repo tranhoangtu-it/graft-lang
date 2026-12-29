@@ -6,7 +6,7 @@ use super::{add, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt};
 use crate::layout::Part;
-use crate::types::Ty;
+use crate::types::{Ty, FILE};
 
 impl Lowerer<'_> {
     pub(super) fn glue(&mut self, glue: Glue, ty: Ty, symbol: String) -> R<Func> {
@@ -90,6 +90,10 @@ impl Lowerer<'_> {
             self.out.push(Stmt::If(value, stmts, Vec::new()));
             return Ok(());
         }
+        if matches!(ty, Ty::Named(FILE, _)) {
+            let close = self.runtime("__file_drop", vec![value.clone()]);
+            self.out.push(Stmt::Do(close));
+        }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;
         self.for_members(ty, &tag, |s, _, parts| {
@@ -143,6 +147,11 @@ impl Lowerer<'_> {
             });
             self.return_word(made);
             return Ok(());
+        }
+        if matches!(ty, Ty::Named(FILE, _)) {
+            let symbol = self.symbol_of("__file_clone", &[]);
+            let words = self.result_of(Callee::Fn(symbol), vec![value], ty)?;
+            return self.give(words);
         }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;

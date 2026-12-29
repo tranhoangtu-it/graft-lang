@@ -1,6 +1,6 @@
 // Time: `Duration`, `Instant` and `SystemTime` of Rust, and `DateTime` for dates,
 // which Rust leaves to others. The clocks of the system and the time zone are in
-// `process_windows.gft` and `process_linux.gft`.
+// `system_windows.gft` and `system_linux.gft`.
 
 // A length of time, never negative. `nanos` is below a thousand million.
 struct Duration {

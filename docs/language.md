@@ -441,6 +441,37 @@ fn main() {
 `env::set_current_dir`, `env::current_exe`, `process::id` and `process::exit` are there as well, and
 `String::from_utf8_lossy` and `String::from_utf8` turn what a program wrote into a text.
 
+## Files, folders and paths
+
+`File::open`, `File::create` and `OpenOptions` open files, and a file is closed where its owner
+ends. `read_line`, `read_to_string`, `read_to_end`, `lines`, `write_all`, `writeln!`, `flush`,
+`sync_all`, `set_len`, `seek_to(at)` and `metadata` work on one. A `for` over `lines()` of a file,
+of the input or of the pipe of a child reads one line at a time, so a file of any size can be gone
+through. `BufWriter::new` collects what is written until the file is flushed or closed.
+
+`std::fs` is there under the names of Rust: `read_to_string`, `read`, `write`, `read_dir`,
+`create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `copy`,
+`metadata` and `symlink_metadata`. Without `fs::` the names are `read_file`, `read_bytes`,
+`write_file`, `write_bytes`, `append_file` and `copy_file`. `Path` and `PathBuf` are one type here,
+with `join`, `push`, `pop`, `parent`, `file_name`, `file_stem`, `extension`, `with_extension`,
+`set_extension`, `starts_with`, `ends_with`, `exists`, `is_file`, `is_dir` and `display`. Beyond
+Rust there are `walk(folder)` for everything below a folder, `create_temp_file()`,
+`create_temp_dir()` and `temp_dir()`. `remove_dir_all` removes a link and leaves what it leads to.
+
+```rust
+fn main() {
+    let folder = create_temp_dir().unwrap();
+    let path = folder.join("numbers.txt");
+    let mut file = File::create(&path).unwrap().buffered();
+    for i in 1..=100 { file.write_line("{i}"); }
+    file.flush();
+    let mut sum = 0;
+    for line in File::open(&path).unwrap().lines() { sum += to_i64(line.unwrap()); }
+    print(sum, path.file_name(), path.extension());
+    folder.remove_dir_all().unwrap();
+}
+```
+
 ## Time
 
 `Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.

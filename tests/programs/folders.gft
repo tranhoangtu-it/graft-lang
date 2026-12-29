@@ -1,0 +1,177 @@
+fn count_lines(path: &Path) -> result<u64, string> uses io {
+    let file = File::open(path)?;
+    let mut n = 0;
+    for line in file.lines() {
+        let line = line?;
+        if !line.is_empty() { n += 1; }
+    }
+    ok(n)
+}
+
+fn show(p: &Path) -> string {
+    format(
+        "{p.display()} | {p.file_name():?} {p.extension():?} {p.file_stem():?} {:?}",
+        p.parent().map(|x| x.display().to_string()),
+    )
+}
+
+fn main() -> result<unit, string> {
+    let root = PathBuf::from("graft-folders-test");
+    if root.exists() { remove_dir_all(&root)?; }
+    create_dir_all(root.join("a").join("b"))?;
+    let data = root.join("a/data.txt");
+    if true {
+        let file = File::create(&data)?;
+        let mut out = file.buffered();
+        for i in 0..10000 { out.write_line("line {i}"); }
+        out.write_text("last");
+        out.flush();
+    }
+    print("{}", count_lines(&data)?);
+    let meta = metadata(&data)?;
+    print(meta.len(), meta.is_file(), meta.is_dir());
+    print("{}", meta.modified()?.elapsed().unwrap().as_secs() < 60);
+    let mut log = OpenOptions::new().append(true).create(true).open(root.join("log.txt"))?;
+    log.write_text("one\n");
+    log.write_line(format("two {}", 2));
+    drop(log);
+    let mut log = OpenOptions::new().append(true).open(root.join("log.txt"))?;
+    log.write_text("three\n");
+    drop(log);
+    print("{:?}", read_file(root.join("log.txt"))?);
+    let mut text = "";
+    File::open(root.join("log.txt"))?.read_to_string(&mut text)?;
+    print("{text.len()}");
+    let mut reader = File::open(root.join("log.txt"))?;
+    let mut line = "";
+    while reader.read_line(&mut line)? > 0 {
+        print_text("> {line}");
+        line.clear();
+    }
+    let mut bytes = [];
+    File::open(root.join("log.txt"))?.read_to_end(&mut bytes)?;
+    print(bytes.len(), bytes[0]);
+    write_bytes(root.join("bin"), [to_u8(0), 255, 10, 13])?;
+    print("{:?}", read_bytes(root.join("bin"))?);
+    print("{}", copy_file(&data, root.join("a/b/copy.txt"))?);
+    rename(root.join("a/b/copy.txt"), root.join("a/b/moved.log"))?;
+    print(root.join("a/b/copy.txt").exists(), root.join("a/b/moved.log").is_file());
+    let mut names = [];
+    for entry in read_dir(&root)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        names.push("{entry.file_name().to_string_lossy()} {kind.is_dir()}");
+    }
+    names.sort();
+    print("{names:?}");
+    for p in ["a/b/c.tar.gz", "x", ".hidden", "dir/", "/", "", "a/..", "a.b/c", "name."] {
+        print("{show(PathBuf::from(p))}");
+    }
+    let mut p = PathBuf::from("a");
+    p.push("b.txt");
+    p.set_extension("md");
+    print(
+        p.with_extension("rs").display().to_string().replace("\\", "/"),
+        p.starts_with("a"),
+        p.ends_with("b.md"),
+    );
+    print("{p.pop()}");
+    print("{p.display()}");
+    print("{}", PathBuf::from("a").join("/b").display());
+    match File::open(root.join("missing")) {
+        ok(_) => print("opened"),
+        err(_) => print("not there"),
+    }
+    let kept = File::open(&data)?;
+    let mut held = [kept];
+    let mut first = "";
+    held.pop().unwrap().read_line(&mut first)?;
+    print_text("{first}");
+    for i in 0..3000 {
+        let mut f = File::open(&data)?;
+        let mut s = [0; 1];
+        if i % 1000 == 0 { print("opened {i}"); }
+    }
+    print("{temp_dir().is_dir()}");
+    extras(&root);
+    let before = heap_live();
+    for i in 0..5 { extras(&root); }
+    print("leaked {heap_live() - before}");
+    remove_dir_all(&root)?;
+    print("{root.exists()}");
+    ok()
+}
+
+// What Rust leaves to others.
+fn extras(root: &Path) uses io {
+    let all = walk(root).unwrap();
+    let names = all.map(|p| p.display().to_string().replace("\\", "/"));
+    assert(names.contains("graft-folders-test/a/b/moved.log"), "walk");
+    let folder = create_temp_dir().unwrap();
+    let file = create_temp_file().unwrap();
+    assert(
+        folder.is_dir()
+            && file.is_file()
+            && folder
+                != create_temp_dir().map(|d| {
+                    d.remove_dir().unwrap();
+                    d
+                }).unwrap(),
+        "temporary",
+    );
+    file.write_file("text").unwrap();
+    assert_eq(file.read_file().unwrap(), "text");
+    let inside = folder.join("moved.txt");
+    file.rename(&inside).unwrap();
+    assert_eq(inside.read_bytes().unwrap(), [116, 101, 120, 116]);
+    let mut open = File::open(&inside).unwrap();
+    let mut line = "";
+    assert_eq(open.read_line(&mut line).unwrap(), 4);
+    let mut copy = open;
+    assert_eq(copy.read_line(&mut line).unwrap(), 0);
+    let mut both = [File::create(&folder.join("x")).unwrap()];
+    both.push(both[0].clone());
+    both[0].write_line("once");
+    both[1].write_line("twice");
+    both.clear();
+    assert_eq(folder.join("x").read_file().unwrap(), "once\ntwice\n");
+    assert(create_dir_all("graft-folders-test/a/b/c/").is_ok(), "there already");
+    assert(folder.remove_dir().is_err(), "not empty");
+    folder.remove_dir_all().unwrap();
+    assert(!folder.exists(), "gone");
+}
+
+//> 10001
+//> 98894 true false
+//> true
+//> "one\ntwo 2\nthree\n"
+//> 16
+//> > one
+//> > two 2
+//> > three
+//> 16 111
+//> [0, 255, 10, 13]
+//> 98894
+//> false true
+//> ["a true", "bin false", "log.txt false"]
+//> a/b/c.tar.gz | Some("c.tar.gz") Some("gz") Some("c.tar") Some("a/b")
+//> x | Some("x") None Some("x") Some("")
+//> .hidden | Some(".hidden") None Some(".hidden") Some("")
+//> dir/ | Some("dir") None Some("dir") Some("")
+//> / | None None None None
+//>  | None None None None
+//> a/.. | None None None Some("a")
+//> a.b/c | Some("c") None Some("c") Some("a.b")
+//> name. | Some("name.") Some("") Some("name") Some("")
+//> a/b.rs true true
+//> true
+//> a
+//> /b
+//> not there
+//> line 0
+//> opened 0
+//> opened 1000
+//> opened 2000
+//> true
+//> leaked 0
+//> false

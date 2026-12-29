@@ -392,3 +392,133 @@ fn __offset_at(secs: i64) -> i64 uses io {
     }
     __big_end(offsets + kind * 6, 4) / 60
 }
+
+// ---- files and folders --------------------------------------------------------
+
+fn __separator() -> string {
+    "/"
+}
+
+fn __is_separator(byte: i64) -> bool {
+    byte == '/'
+}
+
+fn __prefix_end(path: &string) -> i64 {
+    0
+}
+
+fn __is_absolute(path: &string) -> bool {
+    path.starts_with("/")
+}
+
+// Opens a file as the options say. Gives its number, or a negative error number.
+fn __open_with(path: &string, o: &OpenOptions) -> i64 {
+    let writes = o.write || o.append;
+    // O_CLOEXEC; O_RDWR, O_WRONLY or O_RDONLY
+    let mut flags = 524288 | if o.read && writes { 2 } else if writes { 1 } else { 0 };
+    if o.append {
+        flags = flags | 1024;
+    }
+    if o.truncate {
+        flags = flags | 512;
+    }
+    // O_CREAT, and O_EXCL for a new one
+    if o.create_new {
+        flags = flags | 192;
+    } else if o.create {
+        flags = flags | 64;
+    }
+    __with_path(2, path, flags, 438)
+}
+
+fn __duplicate(file: i64) -> i64 {
+    // F_DUPFD_CLOEXEC, from 3 on
+    __system(72, file, 1030, 3, 0, 0, 0, 0)
+}
+
+fn __sync(file: i64) -> i64 {
+    -__system(74, file, 0, 0, 0, 0, 0, 0)
+}
+
+fn __seek(file: i64, at: i64) -> i64 {
+    let answer = __system(8, file, at, 0, 0, 0, 0, 0);
+    if __is_error(answer) { -answer } else { 0 }
+}
+
+fn __set_length(file: i64, size: i64) -> i64 {
+    -__system(77, file, size, 0, 0, 0, 0, 0)
+}
+
+// A `struct stat`: the mode at 24, the size at 48, the time it was written at 88.
+fn __read_stat(at: i64) -> Metadata {
+    let mode = __peek(at + 24) & 61440;
+    let kind = if mode == 16384 { 2 } else if mode == 40960 { 3 } else { 1 };
+    Metadata { kind, size: __peek(at + 48), secs: __peek(at + 88), nanos: __peek(at + 96) }
+}
+
+fn __metadata_of(file: i64) -> result<Metadata, string> {
+    let data = __alloc(144);
+    let code = -__system(5, file, data, 0, 0, 0, 0, 0);
+    let found = __read_stat(data);
+    __free(data);
+    if code != 0 {
+        return err(format("cannot look at the file: {}", __error_text(code)));
+    }
+    ok(found)
+}
+
+fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+    let data = __alloc(144);
+    let code = -__with_path(if follow { 4 } else { 6 }, path, data, 0);
+    let found = __read_stat(data);
+    __free(data);
+    if code != 0 {
+        return err(__file_error("look at", path, code));
+    }
+    ok(found)
+}
+
+fn __remove_dir(path: &string) -> i64 {
+    -__with_path(84, path, 0, 0)
+}
+
+fn __remove_link(path: &string) -> result<unit, string> {
+    let code = __remove_file(path);
+    if code != 0 {
+        return err(__file_error("remove", path, code));
+    }
+    ok()
+}
+
+fn __rename(from: &string, to: &string) -> i64 {
+    let old = __c_path(from);
+    let new = __c_path(to);
+    let code = -__system(82, old, new, 0, 0, 0, 0, 0);
+    __free(old);
+    __free(new);
+    code
+}
+
+fn __same_file(a: &string, b: &string) -> bool {
+    let first = __heap() + 640;
+    let data = __alloc(288);
+    let same = __with_path(4, a, data, 0) == 0 && __with_path(4, b, data + 144, 0) == 0 && __peek(data) == __peek(data + 144) && __peek(data + 8) == __peek(data + 152);
+    __free(data);
+    same
+}
+
+// A program that is copied stays one that can be run.
+fn __keep_permissions(from: &string, to: &string) {
+    let data = __alloc(144);
+    if __with_path(4, from, data, 0) == 0 {
+        __with_path(90, to, __peek(data + 24) & 4095, 0);
+    }
+    __free(data);
+}
+
+fn __temp_folder() -> string uses io {
+    match env("TMPDIR") {
+        some(path) if path != "" => clone(&path),
+        _ => "/tmp",
+    }
+}

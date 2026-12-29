@@ -821,6 +821,11 @@ impl<'s> Checker<'s> {
         if is_builder && a.kind == Kind::Call {
             return true;
         }
+        // `File::open(path)?.read_to_string(&mut text)`: reading moves only the file that
+        // is gone after the call.
+        if a.ty.get() == Some(Ty::named("std::File")) {
+            return true;
+        }
         match (a.kind, a.target.get()) {
             (Kind::StructLit, _) => true,
             (Kind::Call, Some(Ty::Named(function, _))) => {

@@ -51,14 +51,15 @@ const SHARED: &[(&str, &str)] = &[
     ("Stdout", include_str!("prelude/stdout.gft")),
     ("", include_str!("prelude/process.gft")),
     ("", include_str!("prelude/time.gft")),
+    ("", include_str!("prelude/files.gft")),
     ("", include_str!("prelude/json.gft")),
     ("Value", include_str!("prelude/json_value.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
-const WINDOWS_PROCESS: &str = include_str!("prelude/process_windows.gft");
-const LINUX_PROCESS: &str = include_str!("prelude/process_linux.gft");
+const WINDOWS_MORE: &str = include_str!("prelude/system_windows.gft");
+const LINUX_MORE: &str = include_str!("prelude/system_linux.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -85,8 +86,8 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => [WINDOWS, WINDOWS_PROCESS],
-        Os::Linux => [LINUX, LINUX_PROCESS],
+        Os::Windows => [WINDOWS, WINDOWS_MORE],
+        Os::Linux => [LINUX, LINUX_MORE],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
     shared.chain(system.map(|text| ("", text)))

@@ -25,6 +25,7 @@ mod flow;
 mod glue;
 mod json;
 mod lambdas;
+mod lines;
 mod matches;
 mod names;
 mod show;

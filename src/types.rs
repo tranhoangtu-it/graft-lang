@@ -65,16 +65,26 @@ pub(crate) const BIG: Ty = Ty::Named("big", &[]);
 /// The full name of the type of a JSON value. No program can declare one of that name;
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
+/// The type of an open file, which the compiler closes where its owner ends.
+pub(crate) const FILE: &str = "std::File";
 
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 13] = [
+const GUARDED: [(&str, &[&str]); 18] = [
     (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
     ("std::Duration", &["Duration", "time::Duration"]),
     ("std::Instant", &["Instant", "time::Instant"]),
     ("std::SystemTime", &["SystemTime", "time::SystemTime"]),
     ("std::DateTime", &["DateTime"]),
+    ("std::File", &["File", "fs::File"]),
+    ("std::OpenOptions", &["OpenOptions", "fs::OpenOptions"]),
+    ("std::Metadata", &["Metadata", "fs::Metadata"]),
+    ("std::DirEntry", &["DirEntry", "fs::DirEntry"]),
+    (
+        "std::PathBuf",
+        &["PathBuf", "Path", "path::Path", "path::PathBuf"],
+    ),
     ("std::Command", &["Command", "process::Command"]),
     ("std::Stdio", &["Stdio", "process::Stdio"]),
     ("std::ExitStatus", &["ExitStatus", "process::ExitStatus"]),
