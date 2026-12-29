@@ -1603,7 +1603,8 @@ impl Gen {
         let stmt = self.plain_loop(depth);
         self.labels.pop();
         // A loop that counts has its variable before it.
-        match stmt.find("\nwhile (").or_else(|| stmt.find("\nloop {")) {
+        let first = ["\nwhile (", "\nloop {"].map(|l| stmt.find(l));
+        match first.into_iter().flatten().min() {
             Some(at) if stmt.starts_with("let mut c") => {
                 format!("{}\n'{label}: {}", &stmt[..at], &stmt[at + 1..])
             }

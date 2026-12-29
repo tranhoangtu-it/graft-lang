@@ -219,7 +219,6 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
         return Ok((proj, diags));
     }
     diags = check::check_project(&proj);
-    let is_sure = |d: &Diagnostic| d.fix.as_ref().is_some_and(|f| f.sure);
     if !diags.iter().any(is_sure) || !fix && JSON.load(Ordering::Relaxed) {
         return Ok((proj, diags));
     }
@@ -235,6 +234,11 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
         eprintln!("{}", told(f));
     }
     load_and_check(path, false)
+}
+
+/// Whether the compiler is sure of how to put it right.
+fn is_sure(d: &Diagnostic) -> bool {
+    d.fix.as_ref().is_some_and(|f| f.sure)
 }
 
 /// The project with what is plain put right in memory, if no error is left then. Otherwise
@@ -311,7 +315,7 @@ fn cmd_check(args: &[String]) -> i32 {
     let t_load = t0.elapsed();
     if diags.is_empty() {
         diags = check::check_project(&proj);
-        if !diags.is_empty() && !a.has("--json") {
+        if diags.iter().any(is_sure) && !a.has("--json") {
             (proj, diags) = read_as_meant(&path, proj, diags);
         }
     }
