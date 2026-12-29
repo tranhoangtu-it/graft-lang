@@ -536,7 +536,7 @@ def place_faults() -> None:
     (source / "fault.rs").write_text(SWITCH % "\n".join(library), encoding="utf-8", newline="\n")
     lib = source / "lib.rs"
     lib.write_text(lib.read_text(encoding="utf-8") + "\npub(crate) mod fault;\n", encoding="utf-8", newline="\n")
-    files = 'shared.chain([("", system)])'
+    files = 'shared.chain(system.into_iter().map(|text| ("", text)))'
     replace(source / "prelude.rs", files, f"{files}.map(|(m, s)| (m, crate::fault::library(s)))")
 
 
