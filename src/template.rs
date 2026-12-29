@@ -248,6 +248,58 @@ pub(crate) fn put_values_in(
     fits.then_some((at, text, taken))
 }
 
+/// The operands of `a + b + c`.
+fn operands(n: &Node) -> Vec<&Node> {
+    if n.kind != Kind::Binary || n.val != "+" {
+        return vec![n];
+    }
+    let mut all = operands(&n.kids[0]);
+    all.push(&n.kids[1]);
+    all
+}
+
+/// A template can also be put together, as in `print("{n} = " + rest)`, which is short for
+/// `print("{n} = {rest}")`. Without a value between braces it is left as it is.
+fn put_together(args: &mut Vec<Node>, at: usize) {
+    let parts = operands(&args[at]);
+    let holds_values = |n: &Node| {
+        let raw = match n.kind {
+            Kind::Str => split(&n.val).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut holes = raw.iter().filter_map(|r| match r {
+            Raw::Hole(value, _) => Some(value),
+            Raw::Text(_) => None,
+        });
+        let first = holes.next();
+        first.is_some_and(|v| value_in(v).is_some()) && holes.all(|v| value_in(v).is_some())
+    };
+    if parts.len() < 2 || !parts.iter().any(|p| holds_values(p)) {
+        return;
+    }
+    let mut text = String::new();
+    let mut values = Vec::new();
+    for p in parts {
+        if p.kind == Kind::Str && split(&p.val).is_ok() {
+            text.push_str(&p.val);
+        } else {
+            text.push_str("{}");
+            values.push(p.clone());
+        }
+    }
+    // Placeholders without a value would take those meant for others.
+    let named = split(&text).unwrap_or_default();
+    let empty = named
+        .iter()
+        .filter(|r| matches!(r, Raw::Hole(v, _) if v.is_empty()));
+    if empty.count() != values.len() {
+        return;
+    }
+    let span = args[at].span;
+    args[at] = Node::new(Kind::Str, text, vec![]).at(span);
+    args.splice(at + 1..at + 1, values);
+}
+
 /// `print("sum", a, b)` writes its values with a space between them. It is short for
 /// `print("sum {} {}", a, b)`.
 fn spread(args: &mut Vec<Node>) {
@@ -302,6 +354,7 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
     if matches!(function, "print" | "eprint") {
         spread(args);
     }
+    put_together(args, at);
     let template = &args[at];
     if template.kind != Kind::Str || !template.val.contains('{') {
         return;

@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 mod library;
+mod lists;
 mod values;
 
 use std::collections::HashMap;
@@ -214,9 +215,24 @@ impl<'a> Machine<'a> {
                 let fields = n.val.split('.').map(|f| Step::Field(f.to_string()));
                 return Ok(fields.fold(base, |p, step| p.then(step)));
             }
+            Kind::Index if n.kids[1].kind == Kind::Range => {
+                let base = self.place(&n.kids[0])?;
+                let part = self.part(&base, &n.kids[1], n)?;
+                return Ok(self.new_place(part));
+            }
             Kind::Index => {
                 let base = self.place(&n.kids[0])?;
                 let index = self.eval(&n.kids[1])?;
+                let is_new = match self.read(&base) {
+                    Val::Map(m) => !m.iter().any(|(k, _)| k.same(&index)),
+                    _ => false,
+                };
+                let is_fresh = matches!(n.target.get(), Some(Ty::Named("fresh entry", _)));
+                if is_new && is_fresh {
+                    if let Some(start) = n.ty.get().and_then(|t| self.start_of(t)) {
+                        self.set_entry(&base, index.clone(), start);
+                    }
+                }
                 return match self.read(&base) {
                     Val::Str(b) => {
                         let at = self.in_range(index.int(), b.len(), n)?;
@@ -242,6 +258,68 @@ impl<'a> Machine<'a> {
         }
         let value = self.eval(n)?;
         Ok(self.new_place(value))
+    }
+
+    /// `base[from..to]`
+    fn part(&mut self, base: &Place, range: &'a Node, n: &'a Node) -> R<Val> {
+        let mut ends = Vec::new();
+        for e in &range.kids {
+            ends.push(self.eval(e)?.int());
+        }
+        let len = match self.read(base) {
+            Val::Str(s) => s.len(),
+            list => list.items().len(),
+        };
+        let through = i64::from(range.val.contains('='));
+        let (from, to) = match (range.val.as_str(), ends.as_slice()) {
+            ("a..", [from]) => (*from, len as i64),
+            (_, [to]) => (0, to + through),
+            (_, [from, to]) => (*from, to + through),
+            other => panic!("interpreter: a range {other:?}"),
+        };
+        let (from, to) = self.bounds(&[Val::Int(from), Val::Int(to)], len, n)?;
+        Ok(match self.read(base) {
+            Val::Str(s) => Val::bytes(s[from..to].to_vec()),
+            list => Val::list(list.items()[from..to].to_vec()),
+        })
+    }
+
+    /// What an entry of a map holds that is added because it is about to change.
+    fn start_of(&self, ty: Ty) -> Option<Val> {
+        Some(match ty {
+            Ty::I64 => Val::Int(0),
+            Ty::F64 => Val::Float(0.0),
+            Ty::Bool => Val::Bool(false),
+            Ty::String => Val::text(""),
+            Ty::Vec(_) | Ty::Named("deque" | "heap", _) => Val::list(Vec::new()),
+            Ty::Named("set", _) => Val::set(Vec::new()),
+            Ty::Named("map", _) => Val::Map(Rc::new(Vec::new())),
+            Ty::Named(name, types) if name.starts_with('(') => {
+                let values = types.iter().map(|t| self.start_of(*t));
+                Val::tuple(values.collect::<Option<Vec<Val>>>()?)
+            }
+            Ty::Named(name, types) => {
+                let item = self.structs.get(name)?;
+                let names: Vec<&str> = graft::ast::type_params(item)
+                    .iter()
+                    .map(|p| p.val.as_str())
+                    .collect();
+                let mut fields = Vec::new();
+                for f in members(item) {
+                    let ty = f.kids[0].ty.get().or_else(|| Ty::parse(&f.kids[0].val))?;
+                    let ty = ty.map(&mut |t| match t {
+                        Ty::Named(n, []) => {
+                            let at = names.iter().position(|p| *p == n)?;
+                            types.get(at).copied()
+                        }
+                        _ => None,
+                    });
+                    fields.push((f.val.clone(), self.start_of(ty)?));
+                }
+                Val::Struct(Rc::from(last_part(name)), Rc::new(fields))
+            }
+            _ => return None,
+        })
     }
 
     // ---- calls ------------------------------------------------------------
@@ -530,6 +608,8 @@ impl<'a> Machine<'a> {
         let count = match self.read(&items) {
             Val::Map(m) => m.len(),
             Val::Str(b) => b.len(),
+            Val::Range(_, _, count) => *count as usize,
+            Val::Set(v) => v.len(),
             list => list.items().len(),
         };
         let mut names = pieces(&s.val);
@@ -543,6 +623,7 @@ impl<'a> Machine<'a> {
             let (slots, vars) = (self.slots.len(), self.vars.len());
             let byte = match self.read(&items) {
                 Val::Str(b) => Some(Val::Int(i64::from(b[i]))),
+                Val::Range(from, step, _) => Some(Val::Int(from + step * i as i64)),
                 _ => None,
             };
             let element = match byte {
@@ -670,6 +751,11 @@ impl<'a> Machine<'a> {
                 other => return Err(Stop::Return(other)),
             },
             Kind::Binary => self.binary(n)?,
+            Kind::Range => {
+                let (from, to) = (self.eval(&n.kids[0])?.int(), self.eval(&n.kids[1])?.int());
+                let to = to.wrapping_add(i64::from(n.val.contains('=')));
+                Val::Range(from, 1, to.wrapping_sub(from).max(0))
+            }
             Kind::Lambda => {
                 self.lambdas.push(Lambda {
                     node: n,

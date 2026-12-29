@@ -71,6 +71,9 @@ pub fn line_col(src: &str, off: usize) -> Pos {
 /// length, and who reads this may pay for every character.
 const MAX_MESSAGE: usize = 1000;
 
+/// Longest text of a fix that is shown to a reader.
+const MAX_FIX: usize = 100;
+
 /// A message without its middle, if it is too long.
 fn shortened(message: &str) -> String {
     let count = message.chars().count();
@@ -137,12 +140,18 @@ impl Diagnostic {
             self.start.line,
             self.start.col
         );
-        if !self.node.is_empty() {
-            s.push_str(&format!("  (node {})", self.node));
-        }
         if let Some(fix) = &self.fix {
             let how = if fix.sure { "fix" } else { "maybe" };
             s.push_str(&format!("\n  {how}: {}", fix.description));
+            // What to write instead, unless that is what it says already.
+            let new = match fix.patch.as_slice() {
+                [op] => op.with.as_deref().unwrap_or_default(),
+                _ => "",
+            };
+            let is_short = !new.contains('\n') && (1..=MAX_FIX).contains(&new.chars().count());
+            if is_short && !fix.description.contains(&format!("`{new}`")) {
+                s.push_str(&format!(": {new}"));
+            }
         }
         s
     }
@@ -162,7 +171,6 @@ pub fn report_human(diags: &[Diagnostic]) -> String {
     if diags.is_empty() {
         return "ok: no errors".to_string();
     }
-    let mut parts: Vec<String> = diags.iter().map(Diagnostic::to_human).collect();
-    parts.push(format!("{} error(s)", diags.len()));
+    let parts: Vec<String> = diags.iter().map(Diagnostic::to_human).collect();
     parts.join("\n")
 }

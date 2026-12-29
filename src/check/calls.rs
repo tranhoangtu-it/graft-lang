@@ -7,7 +7,7 @@ use crate::defs::{
     can_be_own, is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX,
 };
 use crate::suggest::suggest;
-use crate::types::{Ty, BUILTIN_TYPES};
+use crate::types::{Ty, BIG, BUILTIN_TYPES};
 
 use super::context::{overlap, Cx};
 use super::places::{Looked, Movable};
@@ -300,7 +300,7 @@ impl<'s> Checker<'s> {
         self.arguments(n, &params, first, &kept, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
-            if !matches!(ty, Ty::I64 | Ty::F64) {
+            if !matches!(ty, Ty::I64 | Ty::F64 | BIG) {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;

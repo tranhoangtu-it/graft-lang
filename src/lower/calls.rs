@@ -10,7 +10,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
-use crate::types::Ty;
+use crate::types::{Ty, BIG};
 
 /// The arguments of a call.
 struct Args {
@@ -264,13 +264,17 @@ impl<'a> Lowerer<'a> {
                 let arg = arg()?;
                 let from = self.ty(arg)?;
                 let value = self.lend(arg, from)?;
-                if from == Ty::String {
-                    let read = match name {
-                        "to_f64" => "__float_in",
+                if matches!(from, Ty::String | BIG) {
+                    let read = match (name, from) {
+                        ("to_f64", BIG) => "__big_to_f64",
+                        (_, BIG) => "__big_to_i64",
+                        ("to_f64", _) => "__float_in",
                         _ => "__number_in",
                     };
                     let mut words = vec![value];
-                    words.extend(self.blame(n));
+                    if read != "__big_to_f64" {
+                        words.extend(self.blame(n));
+                    }
                     return Ok(vec![self.runtime(read, words)]);
                 }
                 return Ok(vec![match (name, from) {
@@ -341,12 +345,16 @@ impl<'a> Lowerer<'a> {
                 let right = self.after(&mut left, |s| s.lend(&n.kids[1], ty))?;
                 let [left] = left;
                 let op = if name == "__plus" { "+" } else { "*" };
+                if ty == BIG {
+                    return Ok(vec![self.big_operation(op, left, right, n)?]);
+                }
                 Ok(vec![self.operation(op, ty, left, right, 0)?])
             }
             "__number" => {
                 let number = self.word(a)?;
                 Ok(vec![match self.ty(n)? {
                     Ty::F64 => Expr::Un(Un::ToFloat, Box::new(number)),
+                    BIG => self.runtime("__big_of", vec![number]),
                     _ => number,
                 }])
             }

@@ -49,6 +49,10 @@ pub enum Val {
     /// In the order the entries were added.
     Map(Rc<Vec<(Val, Val)>>),
     Fn(String),
+    /// The first number, the step and how many there are.
+    Range(i64, i64, i64),
+    /// In the order the values were added.
+    Set(Rc<Vec<Val>>),
 }
 
 impl Val {
@@ -62,6 +66,37 @@ impl Val {
 
     pub fn list(items: Vec<Val>) -> Val {
         Val::List(Rc::new(items))
+    }
+
+    pub fn set(items: Vec<Val>) -> Val {
+        Val::Set(Rc::new(items))
+    }
+
+    pub fn tuple(values: Vec<Val>) -> Val {
+        let name = format!("({})", ",".repeat(values.len() - 1));
+        let fields = values.into_iter().enumerate();
+        let fields = fields.map(|(i, v)| (i.to_string(), v)).collect();
+        Val::Struct(Rc::from(name), Rc::new(fields))
+    }
+
+    /// The two values of a pair.
+    pub fn pair(&self) -> (Val, Val) {
+        match self {
+            Val::Struct(_, fields) if fields.len() == 2 => {
+                (fields[0].1.clone(), fields[1].1.clone())
+            }
+            other => panic!("interpreter: expected a pair, found {other:?}"),
+        }
+    }
+
+    /// The numbers of a range.
+    pub fn numbers(&self) -> Vec<Val> {
+        match self {
+            Val::Range(from, step, count) => {
+                (0..*count).map(|i| Val::Int(from + step * i)).collect()
+            }
+            other => panic!("interpreter: expected a range, found {other:?}"),
+        }
     }
 
     pub fn variant(name: &str, at: usize, holds: Vec<Val>) -> Val {
@@ -125,7 +160,9 @@ impl Val {
                     .unwrap_or_else(|| panic!("interpreter: no field `{f}`"))
                     .1
             }
-            (Val::List(items) | Val::Variant(_, _, items), Step::Item(i)) => &items[*i],
+            (Val::List(items) | Val::Set(items) | Val::Variant(_, _, items), Step::Item(i)) => {
+                &items[*i]
+            }
             (Val::Map(m), Step::Key(i)) => &m[*i].0,
             (Val::Map(m), Step::Value(i)) => &m[*i].1,
             (v, s) => panic!("interpreter: no {s:?} in {v:?}"),
@@ -159,7 +196,9 @@ impl Val {
         }
         *budget -= own;
         match self {
-            Val::List(v) | Val::Variant(_, _, v) => v.iter().all(|v| v.is_within(budget)),
+            Val::List(v) | Val::Set(v) | Val::Variant(_, _, v) => {
+                v.iter().all(|v| v.is_within(budget))
+            }
             Val::Struct(_, v) => v.iter().all(|(_, v)| v.is_within(budget)),
             Val::Map(v) => v
                 .iter()
@@ -178,6 +217,13 @@ impl Val {
             (Val::Bool(a), Val::Bool(b)) => a == b,
             (Val::Str(a), Val::Str(b)) => a == b,
             (Val::List(a), Val::List(b)) => all(a, b),
+            (Val::Range(..), Val::Range(..)) => match (self, other) {
+                (Val::Range(a, b, c), Val::Range(x, y, z)) => (a, b, c) == (x, y, z),
+                _ => false,
+            },
+            (Val::Set(a), Val::Set(b)) => {
+                a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| x.same(y)))
+            }
             (Val::Struct(_, a), Val::Struct(_, b)) => {
                 a.iter().zip(b.iter()).all(|((_, x), (_, y))| x.same(y))
             }
@@ -240,6 +286,12 @@ impl Val {
                 put(out, "[");
                 show_all(out, items);
                 put(out, "]");
+            }
+            Val::Range(..) => Val::list(self.numbers()).show(out, inside),
+            Val::Set(items) => {
+                put(out, "{");
+                show_all(out, items);
+                put(out, "}");
             }
             Val::Struct(name, fields) if name.starts_with('(') => {
                 put(out, "(");

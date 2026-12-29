@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::builtin_name;
 use crate::template::{self, Piece};
-use crate::types::{Ty, SEALED_TYPES};
+use crate::types::{Ty, BIG, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -197,7 +197,7 @@ impl<'s> Checker<'s> {
         let ty = cx.resolve(looked.ty);
         let has_length = ty.element().is_some()
             || ty == Ty::String
-            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name));
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG);
         if !has_length {
             let msg = format!(
                 "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
@@ -213,7 +213,7 @@ impl<'s> Checker<'s> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
         let to = if name == "to_f64" { Ty::F64 } else { Ty::I64 };
-        if ty == Ty::String {
+        if matches!(ty, Ty::String | BIG) {
             return Some(to);
         }
         if ty.is_scalar() && !(to == Ty::F64 && ty == Ty::Bool) {

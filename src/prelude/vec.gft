@@ -497,6 +497,99 @@ fn dedup<T>(v: &mut vec<T>) {
     *v = out;
 }
 
+// How often each element is there, by the element.
+fn counts<T>(v: &[T]) -> map<T, i64> {
+    let mut out = new_map();
+    for x in v {
+        out[x] += 1;
+    }
+    out
+}
+
+// All ways to choose `size` elements, in the order of the list.
+fn combinations<T>(v: &[T], size: i64) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let n = len(v);
+    if size < 0 || size > n {
+        return out;
+    }
+    let mut at = (0..size).to_vec();
+    loop {
+        out.push(at.map(|i| v[i].clone()));
+        // The last position that can go on does, and those after it follow.
+        let mut k = size - 1;
+        while k >= 0 && at[k] == n - size + k {
+            k -= 1;
+        }
+        if k < 0 {
+            return out;
+        }
+        at[k] += 1;
+        for i in k + 1..size {
+            at[i] = at[i - 1] + 1;
+        }
+    }
+}
+
+// All orders of the elements, the one they have first.
+fn permutations<T>(v: &[T]) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let n = len(v);
+    let mut at = (0..n).to_vec();
+    loop {
+        out.push(at.map(|i| v[i].clone()));
+        let mut k = n - 2;
+        while k >= 0 && at[k] > at[k + 1] {
+            k -= 1;
+        }
+        if k < 0 {
+            return out;
+        }
+        let mut other = n - 1;
+        while at[other] < at[k] {
+            other -= 1;
+        }
+        swap(&mut at, k, other);
+        let mut low = k + 1;
+        let mut high = n - 1;
+        while low < high {
+            swap(&mut at, low, high);
+            low += 1;
+            high -= 1;
+        }
+    }
+}
+
+// How many elements of a sorted list are less than `x`: where it is, or would be.
+fn lower_bound<T>(v: &[T], x: &T) -> i64 {
+    let mut low = 0;
+    let mut high = len(v);
+    while low < high {
+        let middle = (low + high) / 2;
+        if v[middle] < x {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+// How many elements of a sorted list are not greater than `x`.
+fn upper_bound<T>(v: &[T], x: &T) -> i64 {
+    let mut low = 0;
+    let mut high = len(v);
+    while low < high {
+        let middle = (low + high) / 2;
+        if v[middle] <= x {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
 fn to_heap<T>(v: &[T]) -> heap<T> {
     // A sorted list is a heap.
     heap { items: sorted(v) }

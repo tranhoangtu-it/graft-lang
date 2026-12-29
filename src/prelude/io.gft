@@ -68,6 +68,124 @@ fn read_input() -> string uses io {
     __own(all)
 }
 
+// Goes to the next byte of the input that is no white space. False at the end.
+fn __skip_space() -> bool {
+    let h = __heap();
+    while __more_input() {
+        let base = __peek(h + 320);
+        let end = __peek(h + 336);
+        let mut at = __peek(h + 328);
+        while at < end && __is_space(__peek8(base + at)) {
+            at += 1;
+        }
+        __poke(h + 328, at);
+        if at < end {
+            return true;
+        }
+    }
+    false
+}
+
+// The next word of the input, or `none` at the end. When nothing else is on its line, the
+// line is over: a `read_line` after it gives the next one.
+fn read_word() -> option<string> uses io {
+    if !__skip_space() {
+        return none;
+    }
+    let h = __heap();
+    let mut word = __word("");
+    while __more_input() {
+        let base = __peek(h + 320);
+        let end = __peek(h + 336);
+        let from = __peek(h + 328);
+        let mut at = from;
+        while at < end && !__is_space(__peek8(base + at)) {
+            at += 1;
+        }
+        word = __add_bytes(word, base + from, at - from);
+        __poke(h + 328, at);
+        if at < end {
+            break;
+        }
+    }
+    __end_line();
+    some(__own(word))
+}
+
+// Leaves out the white space up to the end of the line, if there is nothing else on it.
+fn __end_line() {
+    let h = __heap();
+    while __more_input() {
+        let at = __peek(h + 328);
+        let byte = __peek8(__peek(h + 320) + at);
+        if byte == '\n' {
+            __poke(h + 328, at + 1);
+            return;
+        }
+        if !__is_space(byte) {
+            return;
+        }
+        __poke(h + 328, at + 1);
+    }
+}
+
+fn __next_word(__line: i64, __site: i64) -> string uses io {
+    match read_word() {
+        some(word) => word,
+        none => panic("the input is over, and one more number was to be read"),
+    }
+}
+
+// The next number of the input. White space before it, line breaks too, is left out.
+fn read_int(__line: i64, __site: i64) -> i64 uses io {
+    __number_in(__next_word())
+}
+
+fn read_float(__line: i64, __site: i64) -> f64 uses io {
+    __float_in(__next_word())
+}
+
+fn read_ints(count: i64, __line: i64, __site: i64) -> vec<i64> uses io {
+    let mut out: vec<i64> = [];
+    for _ in 0..count {
+        out.push(__number_in(__next_word()));
+    }
+    out
+}
+
+fn read_floats(count: i64, __line: i64, __site: i64) -> vec<f64> uses io {
+    let mut out: vec<f64> = [];
+    for _ in 0..count {
+        out.push(__float_in(__next_word()));
+    }
+    out
+}
+
+// ---- chance -------------------------------------------------------------------
+
+// A number from 0 to `below - 1`, another one in every run.
+fn random(below: i64, __line: i64, __site: i64) -> i64 uses io {
+    if below < 1 {
+        panic("`random` takes at least 1, found {}", below);
+    }
+    let state = __heap() + 368;
+    let mut x = __peek(state);
+    if x == 0 {
+        x = __seed() | 1;
+    }
+    x = x ^ x << 13;
+    x = x ^ (x >> 7 & 0x01FFFFFFFFFFFFFF);
+    x = x ^ x << 17;
+    __poke(state, x);
+    __mix(x, 0) % below & 0x7FFFFFFFFFFFFFFF
+}
+
+fn shuffle<T>(v: &mut [T]) uses io {
+    for i in (1..len(v)).rev() {
+        swap(v, i, random(i + 1));
+    }
+}
+
 // ---- files ----------------------------------------------------------------------
 
 // What `err` holds when something cannot be done with a file.

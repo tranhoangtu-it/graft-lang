@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::{is_tuple, Ty, RANGE, SEALED_TYPES};
+use crate::types::{is_tuple, Ty, BIG, RANGE, SEALED_TYPES};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -36,7 +36,7 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
         match n.kind {
-            Kind::Int if want == Some(Ty::F64) => Some(Ty::F64),
+            Kind::Int if matches!(want, Some(Ty::F64 | BIG)) => want,
             Kind::Int | Kind::Char => Some(Ty::I64),
             Kind::Float => Some(Ty::F64),
             Kind::Bool => Some(Ty::Bool),
@@ -113,7 +113,7 @@ impl<'s> Checker<'s> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx))?;
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
-            "-" => matches!(ty, Ty::I64 | Ty::F64),
+            "-" => matches!(ty, Ty::I64 | Ty::F64 | BIG),
             _ => matches!(ty, Ty::I64 | Ty::Bool),
         };
         if fits {
@@ -182,6 +182,14 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let (left, right) = (cx.resolve(left), cx.resolve(right));
+        if matches!((left, right), (BIG, BIG | Ty::I64) | (Ty::I64, BIG)) {
+            if is_comparison(op) {
+                return Some(Ty::Bool);
+            }
+            if matches!(op, "+" | "-" | "*" | "/" | "%") {
+                return Some(BIG);
+            }
+        }
         let lists = match (left.element(), right.element()) {
             (Some(a), Some(b)) => cx.unify(a, b),
             _ => false,
@@ -209,6 +217,7 @@ impl<'s> Checker<'s> {
         }
         let result = match op {
             "+" if ty == Ty::String => true,
+            "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
             "+" | "-" | "*" | "/" => matches!(ty, Ty::I64 | Ty::F64),
             _ => ty == Ty::I64,
         };

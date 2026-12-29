@@ -9,7 +9,7 @@ use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
-use crate::types::Ty;
+use crate::types::{Ty, BIG};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -353,6 +353,10 @@ impl<'a> Lowerer<'a> {
     fn value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let one = |e| Ok(vec![e]);
         match n.kind {
+            Kind::Int if self.ty(n)? == BIG => {
+                let v = int_value(&n.val).unwrap_or(0);
+                one(self.runtime("__big_of", vec![Expr::Const(v)]))
+            }
             Kind::Int => {
                 let v = int_value(&n.val).unwrap_or(0);
                 one(Expr::Const(if self.ty(n)? == Ty::F64 {
@@ -521,6 +525,10 @@ impl<'a> Lowerer<'a> {
 
     fn unary(&mut self, n: &'a Node) -> R<Expr> {
         let ty = self.ty(&n.kids[0])?;
+        if ty == BIG {
+            let value = self.lend(&n.kids[0], ty)?;
+            return Ok(self.runtime("__big_neg", vec![value]));
+        }
         let value = self.word(&n.kids[0])?;
         Ok(match (n.val.as_str(), ty) {
             ("-", Ty::F64) => match value {
@@ -548,12 +556,45 @@ impl<'a> Lowerer<'a> {
         if is_text(ty) && op == "+" {
             return self.join(left, right);
         }
+        if ty == BIG || self.ty(right)? == BIG {
+            let mut a = [self.lend_big(left)?];
+            let b = self.after(&mut a, |s| s.lend_big(right))?;
+            let [a] = a;
+            return self.big_operation(op, a, b, n);
+        }
         let mut a = [self.lend_apart(left, ty, std::slice::from_ref(right))?];
         // An array beside a `vec` reads the same.
         let b = self.after(&mut a, |s| s.lend(right, ty))?;
         let [a] = a;
         let line = self.line(n);
         self.operation(op, ty, a, b, line)
+    }
+
+    /// An operand of an operation on whole numbers of any size: one of them, or an `i64`.
+    pub(super) fn lend_big(&mut self, n: &'a Node) -> R<Expr> {
+        if self.ty(n)? == BIG {
+            return self.lend(n, BIG);
+        }
+        let word = self.word(n)?;
+        let made = self.runtime("__big_of", vec![word]);
+        let made = self.kept(vec![made], BIG)?;
+        Ok(made.place.word(0))
+    }
+
+    pub(super) fn big_operation(&mut self, op: &str, a: Expr, b: Expr, n: &Node) -> R<Expr> {
+        let function = match op {
+            "+" => "__big_add",
+            "-" => "__big_sub",
+            "*" => "__big_mul",
+            "/" => "__big_div",
+            "%" => "__big_rem",
+            _ => return self.operation(op, BIG, a, b, 0),
+        };
+        let mut words = vec![a, b];
+        if matches!(op, "/" | "%") {
+            words.extend(self.blame(n));
+        }
+        Ok(self.runtime(function, words))
     }
 
     /// `a op b` for two words that stand for values of type `ty`.

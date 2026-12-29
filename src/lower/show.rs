@@ -8,7 +8,7 @@ use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty};
+use crate::types::{is_tuple, Ty, BIG};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -130,7 +130,7 @@ impl<'a> Lowerer<'a> {
             _ => self.shown(out, ty, word, false)?,
         };
         if aligned {
-            let numeric = matches!(ty, Ty::I64 | Ty::F64);
+            let numeric = matches!(ty, Ty::I64 | Ty::F64 | BIG);
             let side = match spec.side {
                 Side::Left => 0,
                 Side::Natural if !numeric => 0,
@@ -237,11 +237,12 @@ impl<'a> Lowerer<'a> {
             Ty::Named("map", [key, value_ty]) => {
                 return self.show_map(*key, *value_ty, out, value);
             }
-            Ty::Named(name @ ("range" | "set" | "deque" | "heap"), types) => {
+            Ty::Named(name @ ("range" | "set" | "deque" | "heap" | "big"), types) => {
                 let function = match name {
                     "range" => "__show_range",
                     "set" => "__show_set",
                     "heap" => "__show_heap",
+                    "big" => "__show_big",
                     _ => "__show_deque",
                 };
                 let more = self.library(function, types, vec![Expr::Get(out), value]);

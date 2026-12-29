@@ -39,6 +39,11 @@ struct deque<T> {
     back: vec<T>,
 }
 
+// A whole number of any size, see `big.gft`.
+struct big {
+    limbs: vec<i64>,
+}
+
 // Values that go in in any order and come out from the least on.
 struct heap<T> {
     items: vec<T>,

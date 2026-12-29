@@ -2,6 +2,11 @@
 const MAX: i64 = 9223372036854775807;
 const MIN: i64 = -9223372036854775807 - 1;
 
+// The same number as one that can grow to any size.
+fn big(n: i64) -> big {
+    __big_of(n)
+}
+
 fn abs(n: i64) -> i64 {
     if n < 0 { -n } else { n }
 }
@@ -101,6 +106,125 @@ fn is_prime(n: i64) -> bool {
         }
     }
     true
+}
+
+// A divisor of `n` that is neither 1 nor `n`, for a number that has one and is not even.
+fn __divisor(n: i64) -> i64 {
+    let mut add = 1;
+    loop {
+        // Two walks through the same circle, one twice as fast, meet modulo a divisor
+        // long before they meet modulo `n`.
+        let mut slow = 2;
+        let mut fast = 2;
+        let mut found = 1;
+        while found == 1 {
+            let mut product = 1;
+            let from = (slow, fast);
+            for _ in 0..64 {
+                slow = (__mul_mod(slow, slow, n) + add) % n;
+                fast = (__mul_mod(fast, fast, n) + add) % n;
+                fast = (__mul_mod(fast, fast, n) + add) % n;
+                product = __mul_mod(product, abs(slow - fast), n);
+            }
+            found = gcd(product, n);
+            if found == n {
+                // Too far at once: the same steps one by one.
+                (slow, fast) = from;
+                found = 1;
+                while found == 1 {
+                    slow = (__mul_mod(slow, slow, n) + add) % n;
+                    fast = (__mul_mod(fast, fast, n) + add) % n;
+                    fast = (__mul_mod(fast, fast, n) + add) % n;
+                    found = gcd(abs(slow - fast), n);
+                }
+            }
+        }
+        if found != n {
+            return found;
+        }
+        add += 1;
+    }
+}
+
+fn __split(n: i64, out: &mut vec<i64>) {
+    if is_prime(n) {
+        out.push(n);
+    } else if n > 1 {
+        let d = __divisor(n);
+        __split(d, out);
+        __split(n / d, out);
+    }
+}
+
+// The prime factors from the least on, each with its exponent.
+fn factors(n: i64, __line: i64, __site: i64) -> vec<(i64, i64)> {
+    if n < 1 {
+        panic("only numbers from 1 on have prime factors, found {}", n);
+    }
+    let mut left = n;
+    let mut all: vec<i64> = [];
+    let mut p = 2;
+    while p < 1000 && p * p <= left {
+        while left % p == 0 {
+            all.push(p);
+            left = left / p;
+        }
+        p += 1;
+    }
+    __split(left, &mut all);
+    all.sort();
+    let mut out: vec<(i64, i64)> = [];
+    for p in all {
+        let last = len(out) - 1;
+        if last >= 0 && out[last].0 == p {
+            out[last].1 += 1;
+        } else {
+            out.push((p, 1));
+        }
+    }
+    out
+}
+
+// All divisors, from 1 to the number itself.
+fn divisors(n: i64, __line: i64, __site: i64) -> vec<i64> {
+    let mut out = [1];
+    for (p, e) in factors(n) {
+        let mut power = 1;
+        let count = len(out);
+        for _ in 0..e {
+            power = power * p;
+            for i in 0..count {
+                out.push(out[i] * power);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// The primes up to `n`.
+fn primes(n: i64) -> vec<i64> {
+    let mut out: vec<i64> = [];
+    if n < 2 {
+        return out;
+    }
+    let mut crossed = [0; n / 64 + 1];
+    out.push(2);
+    let mut i = 3;
+    while i <= n {
+        if crossed[i >> 6] >> (i & 63) & 1 == 0 {
+            out.push(i);
+            if i <= n / i {
+                let mut k = i * i;
+                while k <= n {
+                    crossed[k >> 6] = crossed[k >> 6] | 1 << (k & 63);
+                    k += 2 * i;
+                }
+            }
+        }
+        i += 2;
+    }
+    out
 }
 
 // The greatest number whose square is not above `n`.

@@ -9,7 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::Ty;
+use crate::types::{Ty, BIG};
 
 /// The type whose functions serve this one: every list is looked at the same way.
 pub(super) fn looked_at(ty: Ty) -> Ty {
@@ -69,6 +69,7 @@ impl Lowerer<'_> {
             Ty::Unit => Expr::Const(0),
             Ty::F64 => self.sign(Bin::FLt, Bin::FGt, a, b),
             Ty::String => self.runtime("__order_text", vec![a, b]),
+            BIG => self.runtime("__order_big", vec![a, b]),
             Ty::Named(name @ ("deque" | "heap"), types) => {
                 let function = if name == "heap" {
                     "__order_heap"

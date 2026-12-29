@@ -37,6 +37,7 @@ const SHARED: &[(&str, &str)] = &[
     ("set", include_str!("prelude/set.gft")),
     ("deque", include_str!("prelude/deque.gft")),
     ("heap", include_str!("prelude/priority.gft")),
+    ("big", include_str!("prelude/big.gft")),
 ];
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");

@@ -1,8 +1,10 @@
-//! `graft` command line. Output for machines is JSON on stdout; `--human` prints text.
+//! `graft` command line. It says nothing when everything went well, and reports errors as
+//! short text on the error output, or as JSON on the standard output with `--json`.
 //! Exit codes: 0 ok, 1 the program has errors, 2 usage or I/O problem.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use graft::diag::{report_human, report_json, Diagnostic};
@@ -18,24 +20,26 @@ const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
 
 usage:
-  graft check <file|dir> [--human] [--time]       type/effect check, JSON diagnostics
-  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--human] [--time]
+  graft check <file|dir> [--json] [--time]        look for errors
+  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--json] [--time]
                                                   check, compile and link an x86-64 executable;
                                                   --release folds constants, inlines small
                                                   functions and drops what main never calls
   graft run <file|dir> [args..]                   build and run at once
-  graft test <file|dir> [name] [--human]          run every `test_..` function, or those whose
+  graft test <file|dir> [name] [--json]          run every `test_..` function, or those whose
                                                   name contains `name`
   graft fmt <file|dir> [--write|--check]          canonical text (stdout by default)
   graft tree <file|dir>                           node paths, kinds, values and hashes
-  graft patch <file|dir> <patch.json|-> [--dry-run]
+  graft patch <file|dir> <patch.json|-> [--dry-run] [--json]
                                                   apply a structured patch (replace|insert|delete)
-  graft fix <file|dir> [--dry-run] [--human]      apply the fixes `graft check` is sure of until
+  graft fix <file|dir> [--dry-run] [--json]      apply the fixes `graft check` is sure of until
                                                   none is left, then report what remains
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft --version                                 the version of the compiler
+
+  With --json errors come as JSON, with the patches that fix them, and so does the result.
 ";
 
 /// The function a program starts with.
@@ -127,6 +131,13 @@ fn main() {
 }
 
 fn run(args: &[String]) -> i32 {
+    // What follows the path of `graft run` is for the program.
+    let own = if args.first().is_some_and(|c| c == "run") {
+        1
+    } else {
+        args.len()
+    };
+    JSON.store(args[..own].iter().any(|a| a == "--json"), Ordering::Relaxed);
     match args.first().map(String::as_str) {
         Some("check") => cmd_check(&args[1..]),
         Some("build") => cmd_build(&args[1..]),
@@ -163,16 +174,23 @@ fn release_at_exit(proj: project::Project) {
     std::mem::forget(proj);
 }
 
+/// Whether the command was given `--json`.
+static JSON: AtomicBool = AtomicBool::new(false);
+
 fn fail(message: &str) -> i32 {
-    println!("{{\"ok\":false,\"error\":{}}}", escape(message));
+    if JSON.load(Ordering::Relaxed) {
+        println!("{{\"ok\":false,\"error\":{}}}", escape(message));
+    } else {
+        eprintln!("error: {message}");
+    }
     2
 }
 
-fn print_diags(diags: &[Diagnostic], human: bool) {
-    if human {
-        println!("{}", report_human(diags));
-    } else {
+fn print_diags(diags: &[Diagnostic], as_text: bool) {
+    if !as_text {
         println!("{}", report_json(diags));
+    } else if !diags.is_empty() {
+        eprintln!("{}", report_human(diags));
     }
 }
 
@@ -198,7 +216,7 @@ fn load_and_check(path: &str) -> Result<(project::Project, Vec<Diagnostic>), Str
 }
 
 fn cmd_check(args: &[String]) -> i32 {
-    let usage = "graft check <file|dir> [--human] [--time]";
+    let usage = "graft check <file|dir> [--json] [--time]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
@@ -213,7 +231,7 @@ fn cmd_check(args: &[String]) -> i32 {
         diags = check::check_project(&proj);
     }
     let elapsed = t0.elapsed();
-    print_diags(&diags, a.has("--human"));
+    print_diags(&diags, !a.has("--json"));
     if a.has("--time") {
         eprintln!(
             "time: read+parse {t_load:?}, check {:?}, total {elapsed:?}",
@@ -240,7 +258,7 @@ fn default_output(path: &Path, os: link::Os) -> PathBuf {
 
 fn cmd_build(args: &[String]) -> i32 {
     let usage =
-        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--human] [--time]";
+        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--json] [--time]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
@@ -259,7 +277,7 @@ fn cmd_build(args: &[String]) -> i32 {
         diags.extend(check::check_main(&proj));
     }
     if !diags.is_empty() {
-        print_diags(&diags, a.has("--human"));
+        print_diags(&diags, !a.has("--json"));
         return 1;
     }
     let t_check = t0.elapsed();
@@ -288,12 +306,14 @@ fn cmd_build(args: &[String]) -> i32 {
         return fail(&format!("cannot write `{}`: {e}", out_path.display()));
     }
     let t_total = t0.elapsed();
-    println!(
-        "{{\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{}}}",
-        escape(&out_path.display().to_string()),
-        exe.len(),
-        items.len()
-    );
+    if a.has("--json") {
+        println!(
+            "{{\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{}}}",
+            escape(&out_path.display().to_string()),
+            exe.len(),
+            items.len()
+        );
+    }
     if a.has("--time") {
         eprintln!("time: check {t_check:?}, +codegen {t_gen:?}, +link+write {t_total:?}");
     }
@@ -307,7 +327,7 @@ fn load_to_run(path: &str) -> Result<project::Project, i32> {
         Err(e) => Err(fail(&e)),
         Ok((proj, diags)) if diags.is_empty() => Ok(proj),
         Ok((_, diags)) => {
-            eprintln!("{}", report_human(&diags));
+            print_diags(&diags, true);
             Err(1)
         }
     }
@@ -353,12 +373,12 @@ fn cmd_run(args: &[String]) -> i32 {
 }
 
 fn cmd_test(args: &[String]) -> i32 {
-    let usage = "graft test <file|dir> [name] [--human]";
+    let usage = "graft test <file|dir> [name] [--json]";
     let (a, path) = match with_path(args, usage, 2) {
         Ok(x) => x,
         Err(code) => return code,
     };
-    let human = a.has("--human");
+    let human = !a.has("--json");
     let (proj, diags) = match load_and_check(&path) {
         Ok(x) => x,
         Err(e) => return fail(&e),
@@ -424,7 +444,7 @@ fn done(result: Result<i32, i32>) -> i32 {
 }
 
 fn cmd_fmt(args: &[String]) -> i32 {
-    let usage = "graft fmt <file|dir> [--write|--check]";
+    let usage = "graft fmt <file|dir> [--write|--check] [--json]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
@@ -433,7 +453,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
 }
 
 fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
-    let trees = load_trees(path, a.has("--human"))?;
+    let trees = load_trees(path, !a.has("--json"))?;
     let canonical = trees.iter().map(|(file, tree)| {
         let text = printer::print_file(&tree.items, &tree.end_comments);
         (file, text)
@@ -456,7 +476,11 @@ fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
     }
     let ok = a.has("--write") || changed.is_empty();
     let paths = changed.iter().map(|(path, _)| path);
-    println!("{{\"ok\":{ok},\"changed\":[{}]}}", json_list(paths));
+    if a.has("--json") {
+        println!("{{\"ok\":{ok},\"changed\":[{}]}}", json_list(paths));
+    } else if !ok {
+        paths.for_each(|path| println!("{path}"));
+    }
     Ok(i32::from(!ok))
 }
 
@@ -503,7 +527,7 @@ fn cmd_tree(args: &[String]) -> i32 {
 }
 
 fn cmd_patch(args: &[String]) -> i32 {
-    let usage = "graft patch <file|dir> <patch.json|-> [--dry-run]";
+    let usage = "graft patch <file|dir> <patch.json|-> [--dry-run] [--json]";
     let a = match Args::parse(args, usage, 2) {
         Ok(a) => a,
         Err(code) => return code,
@@ -535,11 +559,13 @@ fn patch_files(path: &str, patch_src: &str, dry_run: bool) -> Result<i32, i32> {
         return Ok(0);
     }
     let files = session.save().map_err(|e| fail(&e))?;
-    println!(
-        "{{\"ok\":true,\"applied\":{},\"files\":[{}]}}",
-        ops.len(),
-        json_list(files.iter())
-    );
+    if JSON.load(Ordering::Relaxed) {
+        println!(
+            "{{\"ok\":true,\"applied\":{},\"files\":[{}]}}",
+            ops.len(),
+            json_list(files.iter())
+        );
+    }
     Ok(0)
 }
 
@@ -554,12 +580,12 @@ fn open_session(path: &str, human: bool) -> Result<Session, i32> {
 }
 
 fn cmd_fix(args: &[String]) -> i32 {
-    let usage = "graft fix <file|dir> [--dry-run] [--human]";
+    let usage = "graft fix <file|dir> [--dry-run] [--json]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
     };
-    done(fix_files(&path, a.has("--dry-run"), a.has("--human")))
+    done(fix_files(&path, a.has("--dry-run"), !a.has("--json")))
 }
 
 /// Applies the fixes that the errors are sure of and reports the errors that remain.
@@ -576,9 +602,12 @@ fn fix_files(path: &str, dry_run: bool, human: bool) -> Result<i32, i32> {
     if human {
         for f in &fixed {
             let d = &f.diagnostic;
-            println!("fixed [{}] {}: {}", d.code, d.node, f.description);
+            println!(
+                "fixed {}:{} [{}]: {}",
+                d.file, d.start.line, d.code, f.description
+            );
         }
-        println!("{}", report_human(&left));
+        print_diags(&left, true);
     } else {
         let fixed: Vec<String> = fixed.iter().map(Repaired::to_json).collect();
         println!(

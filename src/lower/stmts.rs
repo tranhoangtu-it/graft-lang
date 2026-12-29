@@ -6,7 +6,7 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Expr, Local, Stmt};
-use crate::types::Ty;
+use crate::types::{Ty, BIG};
 
 /// Where the value of an `if` or a `match` goes.
 pub(super) struct Want {
@@ -270,6 +270,12 @@ impl<'a> Lowerer<'a> {
             // what it is part of.
             let spot = self.spot(target)?;
             let place = self.steady_place(spot.place);
+            if ty == BIG {
+                let value = self.lend_big(value)?;
+                let mut new = [self.big_operation(&s.val, place.word(0), value, s)?];
+                let place = self.replaced(place, ty, &mut new)?;
+                return self.write(place, new.to_vec());
+            }
             let value = self.lend(value, ty)?;
             let old = place.word(0);
             let new = if ty == Ty::String {

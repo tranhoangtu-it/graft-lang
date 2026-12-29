@@ -1,0 +1,333 @@
+// Whole numbers of any size. `limbs` are the digits to the base 1,000,000,000, the lowest
+// first and the highest not zero. All of them have the sign of the number; 0 has none.
+
+fn __big_of(n: i64) -> big {
+    let mut limbs: vec<i64> = [];
+    let mut left = n;
+    while left != 0 {
+        limbs.push(left % 1000000000);
+        left = left / 1000000000;
+    }
+    big { limbs }
+}
+
+fn __trimmed(mut limbs: vec<i64>) -> big {
+    while len(limbs) > 0 && limbs[len(limbs) - 1] == 0 {
+        limbs.pop();
+    }
+    big { limbs }
+}
+
+// The number with these limbs, which may be too large and of different signs.
+fn __settled(mut limbs: vec<i64>) -> big {
+    let mut carry = 0;
+    for i in 0..len(limbs) {
+        let x = limbs[i] + carry;
+        carry = x / 1000000000;
+        limbs[i] = x % 1000000000;
+    }
+    while carry != 0 {
+        limbs.push(carry % 1000000000);
+        carry = carry / 1000000000;
+    }
+    let mut n = __trimmed(limbs);
+    let count = len(n.limbs);
+    if count == 0 {
+        return n;
+    }
+    // Now the highest one says which sign the number has.
+    let sign = if n.limbs[count - 1] < 0 { -1 } else { 1 };
+    let mut borrow = 0;
+    for i in 0..count {
+        let mut x = n.limbs[i] * sign - borrow;
+        borrow = 0;
+        if x < 0 {
+            x += 1000000000;
+            borrow = 1;
+        }
+        n.limbs[i] = x * sign;
+    }
+    __trimmed(n.limbs)
+}
+
+// `a + b`, or `a - b` for a `sign` of -1.
+fn __big_sum(a: &big, b: &big, sign: i64) -> big {
+    let n = len(a.limbs);
+    let m = len(b.limbs);
+    let mut limbs: vec<i64> = __room(max(n, m) + 1);
+    for i in 0..max(n, m) {
+        let mut x = if i < n { a.limbs[i] } else { 0 };
+        if i < m {
+            x += sign * b.limbs[i];
+        }
+        limbs.push(x);
+    }
+    __settled(limbs)
+}
+
+fn __big_add(a: &big, b: &big) -> big {
+    __big_sum(a, b, 1)
+}
+
+fn __big_sub(a: &big, b: &big) -> big {
+    __big_sum(a, b, -1)
+}
+
+fn __big_neg(a: &big) -> big {
+    big { limbs: a.limbs.map(|x| -x) }
+}
+
+fn __big_mul(a: &big, b: &big) -> big {
+    let n = len(a.limbs);
+    let m = len(b.limbs);
+    if n == 0 || m == 0 {
+        return __big_of(0);
+    }
+    let mut limbs = [0; n + m];
+    for i in 0..n {
+        let x = a.limbs[i];
+        let mut carry = 0;
+        for j in 0..m {
+            let sum = limbs[i + j] + x * b.limbs[j] + carry;
+            carry = sum / 1000000000;
+            limbs[i + j] = sum % 1000000000;
+        }
+        limbs[i + m] = carry;
+    }
+    __trimmed(limbs)
+}
+
+// The quotient and the rest, which has the sign of `a`.
+fn __big_divide(a: &big, b: &big, __line: i64, __site: i64) -> (big, big) {
+    let m = len(b.limbs);
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    let n = len(a.limbs);
+    if n < m {
+        return (__big_of(0), clone(a));
+    }
+    let sign_a = if a.limbs[n - 1] < 0 { -1 } else { 1 };
+    let sign_b = if b.limbs[m - 1] < 0 { -1 } else { 1 };
+    if m == 1 {
+        let by = b.limbs[0];
+        let mut limbs = [0; n];
+        let mut rest = 0;
+        for i in (0..n).rev() {
+            let x = rest * 1000000000 + a.limbs[i];
+            limbs[i] = x / by;
+            rest = x % by;
+        }
+        return (__trimmed(limbs), __big_of(rest));
+    }
+    // With a high limb of at least half the base the first guess of a digit is at most 2
+    // too large.
+    let scale = 1000000000 / (b.limbs[m - 1] * sign_b + 1);
+    let low = __big_mul(b, __big_of(scale * sign_b));
+    let mut left = __big_mul(a, __big_of(scale * sign_a)).limbs;
+    while len(left) <= n {
+        left.push(0);
+    }
+    let mut limbs = [0; n - m + 1];
+    let high = low.limbs[m - 1];
+    for k in (0..n - m + 1).rev() {
+        let mut digit = (left[k + m] * 1000000000 + left[k + m - 1]) / high;
+        if digit > 999999999 {
+            digit = 999999999;
+        }
+        let mut borrow = 0;
+        for i in 0..m {
+            let mut x = left[k + i] - digit * low.limbs[i] - borrow;
+            borrow = 0;
+            if x < 0 {
+                borrow = (-x + 999999999) / 1000000000;
+                x += borrow * 1000000000;
+            }
+            left[k + i] = x;
+        }
+        left[k + m] -= borrow;
+        while left[k + m] < 0 {
+            digit -= 1;
+            let mut carry = 0;
+            for i in 0..m {
+                let x = left[k + i] + low.limbs[i] + carry;
+                carry = x / 1000000000;
+                left[k + i] = x % 1000000000;
+            }
+            left[k + m] += carry;
+        }
+        limbs[k] = digit * sign_a * sign_b;
+    }
+    let (rest, _) = __big_divide(__trimmed(left), __big_of(scale * sign_a));
+    (__trimmed(limbs), rest)
+}
+
+fn __big_div(a: &big, b: &big, __line: i64, __site: i64) -> big {
+    let (quotient, _) = __big_divide(a, b);
+    quotient
+}
+
+fn __big_rem(a: &big, b: &big, __line: i64, __site: i64) -> big {
+    let (_, rest) = __big_divide(a, b);
+    rest
+}
+
+fn __order_big(a: &big, b: &big) -> i64 {
+    let n = len(a.limbs);
+    let m = len(b.limbs);
+    if n != m {
+        // The longer one is the greater one, unless it is negative.
+        let longer = if n > m { a.limbs[n - 1] } else { -b.limbs[m - 1] };
+        return if longer > 0 { 1 } else { -1 };
+    }
+    for i in (0..n).rev() {
+        if a.limbs[i] != b.limbs[i] {
+            return if a.limbs[i] > b.limbs[i] { 1 } else { -1 };
+        }
+    }
+    0
+}
+
+fn __show_big(out: i64, n: &big) -> i64 {
+    let count = len(n.limbs);
+    if count == 0 {
+        return __add_byte(out, '0');
+    }
+    let mut text = __show_int(out, n.limbs[count - 1]);
+    for i in (0..count - 1).rev() {
+        let mut left = abs(n.limbs[i]);
+        let mut unit = 100000000;
+        while unit > 0 {
+            text = __add_byte(text, '0' + left / unit);
+            left = left % unit;
+            unit = unit / 10;
+        }
+    }
+    text
+}
+
+fn __big_in(s: &string, __line: i64, __site: i64) -> big {
+    let text = trim(s);
+    let n = len(text);
+    let negative = n > 0 && text[0] == '-';
+    let start = if negative || n > 0 && text[0] == '+' { 1 } else { 0 };
+    let mut limbs: vec<i64> = [];
+    let mut end = n;
+    while end > start {
+        let from = max(start, end - 9);
+        let mut limb = 0;
+        for i in from..end {
+            if text[i] < '0' || text[i] > '9' {
+                panic("`{}` is not a whole number", s);
+            }
+            limb = limb * 10 + text[i] - '0';
+        }
+        limbs.push(if negative { -limb } else { limb });
+        end = from;
+    }
+    if n == start {
+        panic("`{}` is not a whole number", s);
+    }
+    __trimmed(limbs)
+}
+
+fn __big_to_i64(n: &big, __line: i64, __site: i64) -> i64 {
+    let mut out = 0;
+    for limb in n.limbs.rev() {
+        let next = out * 1000000000 + limb;
+        if len(n.limbs) > 3 || next / 1000000000 != out {
+            panic("{} does not fit an `i64`", n);
+        }
+        out = next;
+    }
+    out
+}
+
+fn __big_to_f64(n: &big) -> f64 {
+    let mut out = 0.0;
+    for limb in n.limbs.rev() {
+        out = out * 1e9 + to_f64(limb);
+    }
+    out
+}
+
+fn abs(n: &big) -> big {
+    big { limbs: n.limbs.map(|x| abs(x)) }
+}
+
+fn pow(base: &big, exponent: i64, __line: i64, __site: i64) -> big {
+    if exponent < 0 {
+        panic("`pow` of whole numbers takes no negative exponent, found {}", exponent);
+    }
+    let mut out = __big_of(1);
+    let mut square = clone(base);
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = __big_mul(out, square);
+        }
+        left = left >> 1;
+        if left > 0 {
+            square = __big_mul(square, square);
+        }
+    }
+    out
+}
+
+fn gcd(a: &big, b: &big) -> big {
+    let mut x = abs(a);
+    let mut y = abs(b);
+    while len(y.limbs) > 0 {
+        let rest = __big_rem(x, y);
+        x = y;
+        y = rest;
+    }
+    x
+}
+
+// The greatest number whose square is not above `n`.
+fn isqrt(n: &big, __line: i64, __site: i64) -> big {
+    let count = len(n.limbs);
+    if count == 0 {
+        return __big_of(0);
+    }
+    if n.limbs[count - 1] < 0 {
+        panic("`isqrt` of a negative number: {}", n);
+    }
+    let mut limbs = [0; count / 2 + 1];
+    limbs[count / 2] = 999999999;
+    let mut root = __trimmed(limbs);
+    loop {
+        // From above, every step comes closer until it would go up again.
+        let next = __big_div(__big_add(root, __big_div(n, root)), __big_of(2));
+        if __order_big(next, root) >= 0 {
+            return root;
+        }
+        root = next;
+    }
+}
+
+// `base` multiplied `exponent` times, modulo `m`, from 0 to `m - 1`.
+fn pow_mod(base: &big, exponent: &big, m: &big, __line: i64, __site: i64) -> big {
+    let one = __big_of(1);
+    if __order_big(m, one) < 0 {
+        panic("a modulus is at least 1, found {}", m);
+    }
+    let zero = __big_of(0);
+    if __order_big(exponent, zero) < 0 {
+        panic("`pow_mod` takes no negative exponent, found {}", exponent);
+    }
+    let mut out = __big_rem(one, m);
+    let mut square = __big_rem(__big_add(__big_rem(base, m), m), m);
+    let two = __big_of(2);
+    let mut left = clone(exponent);
+    while len(left.limbs) > 0 {
+        let (half, odd) = __big_divide(left, two);
+        if len(odd.limbs) > 0 {
+            out = __big_rem(__big_mul(out, square), m);
+        }
+        square = __big_rem(__big_mul(square, square), m);
+        left = half;
+    }
+    out
+}

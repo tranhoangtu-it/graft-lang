@@ -443,3 +443,8 @@ fn rev(s: &string) -> string {
     all.reverse();
     all.join("")
 }
+
+// The whole number a text is, however long.
+fn big(s: &string, __line: i64, __site: i64) -> big {
+    __big_in(s)
+}

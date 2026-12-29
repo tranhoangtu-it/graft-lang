@@ -7,7 +7,7 @@ use graft::ast::{Kind, Node};
 use graft::template::{self, Piece, Side, Spec};
 
 use super::values::{Place, Val};
-use super::{last_part, Arg, Machine, Stop, R};
+use super::{last_part, lists, Arg, Machine, Stop, R};
 
 /// Whether a library function changes its first argument.
 pub fn changes_first(name: &str) -> bool {
@@ -26,6 +26,13 @@ pub fn changes_first(name: &str) -> bool {
             | "reverse"
             | "sort"
             | "sort_by"
+            | "sort_by_key"
+            | "retain"
+            | "dedup"
+            | "push_back"
+            | "push_front"
+            | "pop_back"
+            | "pop_front"
     )
 }
 
@@ -205,6 +212,8 @@ impl<'a> Machine<'a> {
 
     pub(super) fn library(&mut self, full: &str, args: Vec<Arg>, n: &'a Node) -> R<Val> {
         let name = last_part(full);
+        let module = full.strip_prefix("std::").unwrap_or("");
+        let module = module.rsplit_once("::").map_or("", |(module, _)| module);
         match name {
             "print" | "eprint" => {
                 let mut text = self.message(n, &args, 0);
@@ -263,6 +272,12 @@ impl<'a> Machine<'a> {
                 panic!("interpreter: `{name}` needs a place")
             };
             let rest: Vec<Val> = args[1..].iter().map(|a| self.value(a)).collect();
+            if matches!(module, "set" | "deque" | "heap") {
+                return Ok(self.change_kept(module, name, &place, &rest));
+            }
+            if matches!(name, "retain" | "dedup" | "sort_by_key") {
+                return self.change_with(name, &place, &rest);
+            }
             return self.change(name, &place, &rest, n);
         }
         if name == "replace" && args.len() == 2 {
@@ -273,6 +288,16 @@ impl<'a> Machine<'a> {
             return Ok(std::mem::replace(self.at(&place), new));
         }
         let given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
+        if matches!(
+            given.first(),
+            Some(Val::List(_) | Val::Range(..) | Val::Set(_))
+        ) && name != "clone"
+            && name != "to_string"
+        {
+            if let Some(v) = self.through(module, name, &given, n)? {
+                return Ok(v);
+            }
+        }
         self.compute(name, &given, n)
     }
 
@@ -425,6 +450,85 @@ impl<'a> Machine<'a> {
                 _ => x.clone(),
             },
             ("new_map", []) => Val::Map(Rc::new(Vec::new())),
+            ("new_set", []) => Val::set(Vec::new()),
+            ("new_deque" | "new_heap", []) => Val::list(Vec::new()),
+            ("gcd" | "lcm", [Val::Int(x), Val::Int(y)]) => {
+                let (x, y) = (x.unsigned_abs(), y.unsigned_abs());
+                let divides = |d: &u64| x % d == 0 && y % d == 0;
+                let gcd = match (x, y) {
+                    (0, other) | (other, 0) => other,
+                    _ => (1..=x.min(y)).rev().find(divides).expect("1 divides all"),
+                };
+                Val::Int(match (name, gcd) {
+                    ("gcd", d) => d as i64,
+                    (_, 0) => 0,
+                    (_, d) => ((x / d) as i64).wrapping_mul(y as i64).wrapping_abs(),
+                })
+            }
+            ("rem_euclid", [Val::Int(_), Val::Int(0)]) => {
+                return self.trap("division by zero", n);
+            }
+            ("rem_euclid", [Val::Int(x), Val::Int(m)]) => Val::Int(x.wrapping_rem_euclid(*m)),
+            ("mul_mod", [_, _, Val::Int(m)]) | ("pow_mod", [_, _, Val::Int(m)]) if *m < 1 => {
+                return self.trap(&format!("a modulus is at least 1, found {m}"), n);
+            }
+            ("mul_mod", [Val::Int(x), Val::Int(y), Val::Int(m)]) => {
+                Val::Int(lists::mul_mod(*x, *y, *m))
+            }
+            ("pow_mod", [_, Val::Int(e), _]) if *e < 0 => {
+                let why = format!("`pow_mod` takes no negative exponent, found {e}");
+                return self.trap(&why, n);
+            }
+            ("pow_mod", [Val::Int(b), Val::Int(e), Val::Int(m)]) => {
+                Val::Int(lists::pow_mod(*b, *e, *m))
+            }
+            ("is_prime", [Val::Int(v)]) => Val::Bool(lists::is_prime(*v)),
+            ("isqrt", [Val::Int(v)]) if *v < 0 => {
+                return self.trap(&format!("`isqrt` of a negative number: {v}"), n);
+            }
+            ("isqrt", [Val::Int(v)]) => Val::Int(v.isqrt()),
+            ("count_ones", [Val::Int(v)]) => Val::Int(i64::from(v.count_ones())),
+            ("trailing_zeros", [Val::Int(v)]) => Val::Int(i64::from(v.trailing_zeros())),
+            ("digits", [Val::Int(v)]) => {
+                let text = v.unsigned_abs().to_string();
+                Val::list(
+                    text.bytes()
+                        .map(|b| Val::Int(i64::from(b - b'0')))
+                        .collect(),
+                )
+            }
+            ("to_i64" | "to_f64", [Val::Str(s)]) => {
+                let text = trim_start(trim_end(s));
+                let word = String::from_utf8_lossy(s).into_owned();
+                let parse = if name == "to_i64" {
+                    "parse_i64"
+                } else {
+                    "parse_f64"
+                };
+                match self.of_string(parse, text, &[], n)? {
+                    Val::Variant(_, 1, holds) => holds[0].clone(),
+                    _ if name == "to_i64" => {
+                        return self.trap(&format!("`{word}` is not a whole number"), n);
+                    }
+                    _ => return self.trap(&format!("`{word}` is not a number"), n),
+                }
+            }
+            ("map" | "map_err" | "and_then" | "unwrap_or_else", [Val::Variant(is, i, h), f]) => {
+                let Val::Fn(f) = f else {
+                    panic!("interpreter: `{name}` without a function")
+                };
+                let good = matches!(&**is, "some" | "ok");
+                match (name, good) {
+                    ("map", true) | ("map_err", false) => {
+                        let new = self.call_value(f, h.to_vec())?;
+                        Val::variant(is, *i, vec![new])
+                    }
+                    ("and_then", true) => self.call_value(f, h.to_vec())?,
+                    ("unwrap_or_else", true) => h[0].clone(),
+                    ("unwrap_or_else", false) => self.call_value(f, Vec::new())?,
+                    _ => a[0].clone(),
+                }
+            }
             ("is_letter", [Val::Int(v)]) => {
                 Val::Bool(u8::try_from(*v).is_ok_and(|b| b.is_ascii_alphabetic()))
             }
@@ -470,6 +574,10 @@ impl<'a> Machine<'a> {
                     "get_or" => found().map_or(&rest[1], |(_, v)| v).clone(),
                     "keys" => Val::list(m.iter().map(|(k, _)| k.clone()).collect()),
                     "values" => Val::list(m.iter().map(|(_, v)| v.clone()).collect()),
+                    "entries" => {
+                        let entry = |(k, v): &(Val, Val)| Val::tuple(vec![k.clone(), v.clone()]);
+                        Val::list(m.iter().map(entry).collect())
+                    }
                     _ => panic!("interpreter: no `{name}` of a map"),
                 }
             }
@@ -485,7 +593,12 @@ impl<'a> Machine<'a> {
                     Val::list(v[from..to].to_vec())
                 }
                 "join" => {
-                    let parts: Vec<&[u8]> = v.iter().map(Val::str).collect();
+                    let text = |x: &Val| {
+                        let mut out = Vec::new();
+                        x.show(&mut out, false);
+                        out
+                    };
+                    let parts: Vec<Vec<u8>> = v.iter().map(text).collect();
                     Val::bytes(parts.join(rest[0].str()))
                 }
                 _ => panic!("interpreter: no `{name}` of a list"),
@@ -495,7 +608,7 @@ impl<'a> Machine<'a> {
         })
     }
 
-    fn bounds(&self, rest: &[Val], len: usize, n: &Node) -> R<(usize, usize)> {
+    pub(super) fn bounds(&self, rest: &[Val], len: usize, n: &Node) -> R<(usize, usize)> {
         let (from, to) = (rest[0].int(), rest[1].int());
         let refuse = |i: i64, len: usize| {
             self.trap(&format!("index {i} is out of range for length {len}"), n)
@@ -555,6 +668,37 @@ impl<'a> Machine<'a> {
                 Val::list(parts.map(|w| Val::bytes(w.to_vec())).collect())
             }
             "chars" => Val::list(chars(s)),
+            "ints" | "floats" => {
+                let mut out = Vec::new();
+                for word in s.split(is_space).filter(|w| !w.is_empty()) {
+                    let parse = if name == "ints" {
+                        "parse_i64"
+                    } else {
+                        "parse_f64"
+                    };
+                    match self.of_string(parse, word, &[], n)? {
+                        Val::Variant(_, 1, holds) => out.push(holds[0].clone()),
+                        _ => {
+                            let word = String::from_utf8_lossy(word);
+                            let what = if name == "ints" {
+                                "whole number"
+                            } else {
+                                "number"
+                            };
+                            return self.trap(&format!("`{word}` is not a {what}"), n);
+                        }
+                    }
+                }
+                Val::list(out)
+            }
+            "count" if rest[0].str().is_empty() => Val::Int(0),
+            "count" => Val::Int(split(s, rest[0].str()).len() as i64 - 1),
+            "rev" => {
+                let mut all = characters(s);
+                all.reverse();
+                let parts: Vec<&[u8]> = all.into_iter().map(|(_, b)| b).collect();
+                Val::bytes(parts.concat())
+            }
             "replace" if rest[0].str().is_empty() => Val::bytes(s.to_vec()),
             "replace" => {
                 let parts = split(s, rest[0].str());

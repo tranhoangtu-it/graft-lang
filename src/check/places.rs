@@ -784,7 +784,13 @@ impl<'s> Checker<'s> {
             return;
         };
         if !s.val.is_empty() {
-            self.operand_types(s, &s.val, target.ty, got, 1, cx);
+            let result = self.operand_types(s, &s.val, target.ty, got, 1, cx);
+            let ty = cx.resolve(target.ty);
+            if let Some(result) = result.filter(|r| *r != ty) {
+                self.child(s, 1, cx, |c, v, cx| {
+                    c.mismatch(cx, v, ty, result, "assigned value");
+                });
+            }
         }
         let changed_since = target
             .var_and_path()

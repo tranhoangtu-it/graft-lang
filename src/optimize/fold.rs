@@ -106,6 +106,10 @@ fn unary(n: &mut Node) {
 }
 
 fn binary(n: &mut Node) {
+    if matches!(n.ty.get(), Some(Ty::Named(..))) {
+        // `x * 1` is a new number, `x` the one that is there.
+        return;
+    }
     let (l, r) = (lit(&n.kids[0]), lit(&n.kids[1]));
     if let (Some(a), Some(b)) = (l, r) {
         if let Some(v) = apply(&n.val, a, b) {
