@@ -283,3 +283,32 @@ fn random_values_are_read_and_written_and_wrong_texts_refused_on_linux() {
     assert_eq!((ran.code, ran.err.as_str()), (0, ""));
     check(&ran.out, &wanted, &lines);
 }
+
+#[test]
+fn plain_values_go_into_a_json_value() {
+    let folder = common::scratch_dir("json-plain");
+    let file = folder.join("main.gft");
+    let text = r#"fn main() {
+    let mut v = parse_json("{\"name\": \"x\"}").unwrap();
+    let name = "Ann".to_string();
+    v["a"] = 1;
+    v["b"] = 1.5;
+    v["c"] = true;
+    v["d"] = "text";
+    v["e"] = name;
+    if v["name"] == "x" { println!("same"); }
+    println!("{v} {name}");
+}
+"#;
+    std::fs::write(&file, text).expect("a file");
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_graft"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .expect("graft runs");
+    let _ = std::fs::remove_dir_all(&folder);
+    let said = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    let want =
+        "same\n{\"name\":\"x\",\"a\":1,\"b\":1.5,\"c\":true,\"d\":\"text\",\"e\":\"Ann\"} Ann\n";
+    assert_eq!(said, want, "{}", String::from_utf8_lossy(&ran.stderr));
+}

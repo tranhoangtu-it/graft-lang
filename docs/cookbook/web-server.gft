@@ -1,0 +1,24 @@
+// A small web server: a list that can be read and added to over HTTP, as JSON.
+// usage: web-server 127.0.0.1:8080
+//   curl 127.0.0.1:8080/notes
+//   curl -d "buy tea" 127.0.0.1:8080/notes
+
+fn main() {
+    let some(address) = args().first() else {
+        print("usage: web-server <address>");
+        return;
+    };
+    let mut notes: vec<string> = [];
+    serve(
+        address,
+        |req| match (req.method, req.path) {
+            ("GET", "/") => html("<h1>Notes</h1><p>See <a href=\"/notes\">/notes</a>.</p>"),
+            ("GET", "/notes") => json(to_json(notes)),
+            ("POST", "/notes") => {
+                notes.push(req.body);
+                json(to_json(notes)).with_status(201)
+            }
+            _ => not_found(),
+        },
+    );
+}

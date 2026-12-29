@@ -35,7 +35,7 @@ use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{packages_of, Project, SourceFile};
 use crate::suggest::closest;
-use crate::types::{Ty, BUILTIN_TYPES, RANGE};
+use crate::types::{Ty, BUILTIN_TYPES, JSON_VALUE, RANGE};
 
 use context::{Cx, Var};
 use types::Position;
@@ -692,6 +692,11 @@ impl<'s> Checker<'s> {
         let is_compared = what.contains("side of `");
         let fix = match (want, got) {
             (Ty::F64, has) if has.is_whole() => wrap("to_f64", n.clone()),
+            // `v["port"] = 8080;` in a JSON value.
+            (Ty::Named(JSON_VALUE, _), Ty::I64) => wrap("Value::Int", n.clone()),
+            (Ty::Named(JSON_VALUE, _), Ty::F64) => wrap("Value::Float", n.clone()),
+            (Ty::Named(JSON_VALUE, _), Ty::Bool) => wrap("Value::Bool", n.clone()),
+            (Ty::Named(JSON_VALUE, _), Ty::String) => wrap("Value::String", n.clone()),
             // It loses what stands after the point.
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)

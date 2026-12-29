@@ -15,13 +15,13 @@ macro_rules! recipes {
 /// The programs of `docs/cookbook`. A test fails when a file there is missing here.
 const RECIPES: &[(&str, &str)] = recipes!(
     "anagrams" "arguments" "balanced-brackets" "bank-queue" "big-numbers" "binary-search"
-    "caesar-cipher" "calculator" "config-file" "csv-summary" "days-between" "diff-files"
-    "duplicate-files" "duplicate-lines" "error-handling" "game-of-life" "generic-container"
-    "group-and-count" "hex-dump" "histogram" "join-tables" "knapsack" "log-filter" "lru-cache"
-    "matrix" "merge-intervals" "n-queens" "percentiles" "primes" "roman-numerals"
-    "run-length-encoding" "running-statistics" "shapes" "shortest-path" "state-machine"
-    "tests-in-a-program" "text-template" "todo-list" "tokenizer" "top-k" "topological-order"
-    "trie" "union-find" "word-count" "word-wrap"
+    "caesar-cipher" "calculator" "config-file" "csv-summary" "dates" "days-between" "diff-files"
+    "duplicate-files" "duplicate-lines" "error-handling" "folder-sizes" "game-of-life"
+    "generic-container" "group-and-count" "hex-dump" "histogram" "join-tables" "json-report"
+    "json-settings" "knapsack" "log-filter" "lru-cache" "matrix" "merge-intervals" "n-queens"
+    "percentiles" "primes" "roman-numerals" "run-length-encoding" "running-statistics" "shapes"
+    "shortest-path" "state-machine" "tests-in-a-program" "text-template" "todo-list" "tokenizer"
+    "top-k" "topological-order" "trie" "union-find" "web-server" "word-count" "word-wrap"
 );
 
 const USAGE: &str = "\

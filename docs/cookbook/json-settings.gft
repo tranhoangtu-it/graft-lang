@@ -1,0 +1,14 @@
+// Changes a few settings in a JSON text of any shape and prints it again, with the keys in the
+// order they had.
+
+fn main() -> result<unit, string> {
+    let mut settings = parse_json(
+        "{\"name\": \"shop\", \"port\": 80, \"tags\": [\"a\"], \"log\": {\"level\": \"info\"}}",
+    )?;
+    settings["port"] = 8080;
+    settings["log"]["level"] = "debug";
+    settings["log"]["file"] = "shop.log";
+    print("port {}, {} tag", settings["port"].int(), settings["tags"].list().len());
+    print(settings.to_json_pretty());
+    ok()
+}
