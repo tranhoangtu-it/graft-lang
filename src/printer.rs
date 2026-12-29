@@ -13,6 +13,8 @@ const INDENT: &str = "    ";
 /// be split.
 const LOOSE: u8 = 0;
 const TIGHT: u8 = UNARY + 1;
+/// Of `as`, below nearly every operator: a `<` or a `+` after the type would belong to it.
+const CONVERSION: u8 = 1;
 /// Of `|`, the loosest operator that has a short form with `=`.
 const BIT_OR: u8 = 5;
 
@@ -272,6 +274,53 @@ fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
     fits.then_some((pattern, &init.kids[0], otherwise))
 }
 
+/// `let [a, b] = match list { parts if len(parts) == 2 => parts, _ => { return; } };`, which
+/// is written `let [a, b] = list else { return; };`: the list and the block.
+fn list_else(s: &Node) -> Option<(&Node, &Node)> {
+    let [ty, init] = s.kids.as_slice() else {
+        return None;
+    };
+    let [list, fits, other] = init.kids.as_slice() else {
+        return None;
+    };
+    let ([pattern, guard, then], [rest, otherwise]) = (fits.kids.as_slice(), other.kids.as_slice())
+    else {
+        return None;
+    };
+    let count = names::is_list(&s.val).then(|| names::parts(&s.val).map(|p| p.len()))??;
+    let is_parts = |n: &Node| is_named(n, "parts");
+    let [cond] = guard.kids.as_slice() else {
+        return None;
+    };
+    let [length, wanted] = cond.kids.as_slice() else {
+        return None;
+    };
+    let is_condition = cond.kind == Kind::Binary
+        && cond.val == "=="
+        && length.kind == Kind::Call
+        && length.val == "len"
+        && length.kids.len() == 1
+        && is_parts(&length.kids[0])
+        && wanted.kind == Kind::Int
+        && wanted.val == count.to_string();
+    let last = otherwise.kids.last()?;
+    let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
+    let is_it = s.kind == Kind::LetTuple
+        && ty.val == "_"
+        && init.kind == Kind::Match
+        && init.end_comments.is_empty()
+        && fits.comments.is_empty()
+        && other.comments.is_empty()
+        && pattern.kind == Kind::Pattern
+        && pattern.val == "parts"
+        && pattern.kids.is_empty()
+        && only(then).is_some_and(is_parts)
+        && rest.val == "_"
+        && is_condition
+        && leaves;
+    is_it.then_some((list, otherwise))
+}
+
 /// For `x = x + 1`, which is written `x += 1`: the operator and the right side.
 fn compound(s: &Node) -> Option<(&str, &Node)> {
     let value = &s.kids[0];
@@ -318,6 +367,7 @@ fn strength(n: &Node) -> u8 {
     match n.kind {
         Kind::Binary => binary_strength(&n.val),
         Kind::Unary | Kind::Ref => UNARY,
+        Kind::As => CONVERSION,
         Kind::If | Kind::Match | Kind::Loop | Kind::Lambda | Kind::Range => LOOSE,
         _ => TIGHT,
     }
@@ -472,6 +522,8 @@ impl Printer {
                 let Some(types) = numbered(n) else {
                     return;
                 };
+                // The one variant stands where the struct does.
+                members(n).iter().for_each(|m| self.starts(m));
                 self.text("struct ");
                 self.text(last_part(&n.val));
                 self.generics(n);
@@ -493,6 +545,7 @@ impl Printer {
                 self.expr(&n.kids[1], 0, 0);
                 self.text(";");
             }
+            Kind::Trait => self.trait_item(n),
             _ => self.fn_item(n),
         }
         self.newline();
@@ -503,9 +556,58 @@ impl Printer {
         if !params.is_empty() {
             n.kids.last().into_iter().for_each(|g| self.starts(g));
             self.text("<");
-            self.separated(params, Self::name);
+            self.separated(params, |p, param| {
+                p.name(param);
+                p.bounds(&param.kids);
+            });
             self.text(">");
         }
+    }
+
+    /// `: A + B`
+    fn bounds(&mut self, traits: &[Node]) {
+        for (i, t) in traits.iter().enumerate() {
+            self.text(if i == 0 { ": " } else { " + " });
+            self.starts(t);
+            self.name(t);
+        }
+    }
+
+    fn trait_item(&mut self, n: &Node) {
+        self.text("trait ");
+        self.text(last_part(&n.val));
+        self.generics(n);
+        let Some((above, asked)) = members(n).split_first() else {
+            return;
+        };
+        self.starts(above);
+        self.bounds(&above.kids);
+        if asked.is_empty() && n.end_comments.is_empty() {
+            self.text(" {}");
+            return;
+        }
+        self.text(" {");
+        self.newline();
+        for m in asked {
+            self.comments(&m.comments, 1);
+            self.pad(1);
+            self.starts(m);
+            match m.kind {
+                Kind::Fn => self.fn_header(m, 1),
+                Kind::Const => {
+                    self.text("const ");
+                    self.param(m);
+                }
+                _ => {
+                    self.text("type ");
+                    self.name(m);
+                }
+            }
+            self.text(";");
+            self.newline();
+        }
+        self.comments(&n.end_comments, 1);
+        self.text("}");
     }
 
     /// The members between braces, on one line if they fit there, else on a line each.
@@ -575,13 +677,14 @@ impl Printer {
         }
     }
 
-    fn fn_item(&mut self, f: &Node) {
+    /// A function up to its body.
+    fn fn_header(&mut self, f: &Node, level: usize) {
         self.text("fn ");
         self.text(own_part(&f.val));
         self.generics(f);
         self.starts(&f.kids[0]);
         let params: Vec<&Node> = f.kids[0].kids.iter().collect();
-        self.list(["(", ")"], "", &params, 0, |p, n, _| p.param(n));
+        self.list(["(", ")"], "", &params, level, |p, n, _| p.param(n));
         self.starts(&f.kids[1]);
         if f.kids[1].val != "unit" {
             self.text(" -> ");
@@ -591,6 +694,10 @@ impl Printer {
             self.text(" ");
         }
         self.effects(&f.kids[2]);
+    }
+
+    fn fn_item(&mut self, f: &Node) {
+        self.fn_header(f, 0);
         self.text(" ");
         let returns = f.kids[1].val != "unit";
         let tail = if returns { Tail::Return } else { Tail::Nobody };
@@ -653,6 +760,18 @@ impl Printer {
                     self.pattern(pattern);
                     self.text(" = ");
                     self.expr(value, 0, level);
+                    self.text(" else ");
+                    self.starts_whole(&s.kids[1].kids[2]);
+                    self.block(otherwise, level, Tail::Nobody);
+                    self.text(";");
+                    return;
+                }
+                if let Some((list, otherwise)) = list_else(s) {
+                    self.starts_whole(s);
+                    self.text("let ");
+                    self.text(&s.val);
+                    self.text(" = ");
+                    self.expr(list, 0, level);
                     self.text(" else ");
                     self.starts_whole(&s.kids[1].kids[2]);
                     self.block(otherwise, level, Tail::Nobody);
@@ -1156,6 +1275,12 @@ impl Printer {
             Kind::Try => {
                 self.expr(&n.kids[0], TIGHT, level);
                 self.text("?");
+            }
+            Kind::As => {
+                self.expr(&n.kids[0], UNARY, level);
+                self.text(" as ");
+                self.starts(&n.kids[1]);
+                self.name(&n.kids[1]);
             }
             Kind::ArrayLit => {
                 let values: Vec<&Node> = n.kids.iter().collect();

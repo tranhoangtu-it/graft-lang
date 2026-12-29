@@ -19,6 +19,8 @@
 use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Rt, Shift, Sse, Target};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Func, Local, Stmt, Un};
+use crate::link::FOREIGN;
+use crate::lower::Word;
 
 mod data;
 mod divide;
@@ -61,6 +63,12 @@ pub struct FnCode {
     /// The loops that later code can take over: what they need, which is empty for one that
     /// nobody can take over, and where in `code` one that comes from earlier code comes in.
     pub doors: Vec<(String, usize)>,
+    /// The functions of other libraries it calls, see [`crate::link::foreign_symbol`].
+    pub foreign: Vec<String>,
+    /// Words in `data` that hold the address of the code of another function, by its symbol.
+    pub functions: Vec<(usize, String)>,
+    /// Words in `data` that hold the address of a table, by its symbol.
+    pub tables: Vec<(usize, String)>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -120,6 +128,7 @@ struct Output {
     /// Words in the data that hold the address of a label.
     entries: Vec<(usize, Label)>,
     ways: Vec<Way>,
+    foreign: Vec<String>,
 }
 
 struct Gen<'a> {
@@ -141,6 +150,7 @@ struct Gen<'a> {
     inner: Vec<Label>,
     /// One for each door.
     ways: Vec<Way>,
+    foreign: Vec<String>,
 }
 
 type Res = Result<(), String>;
@@ -263,6 +273,9 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         values: out.values,
         entries,
         doors,
+        foreign: out.foreign,
+        functions: Vec::new(),
+        tables: Vec::new(),
         file: 0,
         line: 0,
     })
@@ -308,6 +321,7 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         entries: std::mem::take(&mut out.entries),
         inner,
         ways,
+        foreign: std::mem::take(&mut out.foreign),
     };
     g.function_body(&f.body)?;
     g.a.bind(epilogue);
@@ -326,6 +340,7 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         values: g.values,
         entries: g.entries,
         ways: g.ways,
+        foreign: g.foreign,
     };
     for (lambda, label) in f.inner.iter().zip(inner) {
         out.a.bind(label);
@@ -353,9 +368,33 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         values: Vec::new(),
         entries: Vec::new(),
         doors: Vec::new(),
+        foreign: Vec::new(),
+        functions: Vec::new(),
+        tables: Vec::new(),
         file: u32::MAX,
         line: 0,
     }
+}
+
+/// The table that comes with a value whose type is known only when the program runs.
+pub(crate) fn gen_object(symbol: String, words: &[Word], needs: Vec<Instance>) -> FnCode {
+    let mut table = gen_table(symbol, &Cell::Words(Vec::new()));
+    for word in words {
+        let number = match word {
+            Word::Number(v) => *v,
+            Word::Code(function) => {
+                table.functions.push((table.data.len(), function.clone()));
+                0
+            }
+            Word::Table(other) => {
+                table.tables.push((table.data.len(), other.clone()));
+                0
+            }
+        };
+        table.data.extend_from_slice(&number.to_le_bytes());
+    }
+    table.needs = needs;
+    table
 }
 
 /// The condition that makes an integer comparison true; `None` for other operators.
@@ -775,6 +814,9 @@ impl Gen<'_> {
                 self.a.lea_data(Reg::Rax, at);
             }
             Expr::Table(symbol) => {
+                if symbol.starts_with(FOREIGN) && !self.foreign.contains(symbol) {
+                    self.foreign.push(symbol.clone());
+                }
                 self.a.lea_target(Reg::Rax, Target::Table(symbol.clone()));
             }
             Expr::FnValue(symbol) => {

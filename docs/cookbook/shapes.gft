@@ -1,0 +1,29 @@
+// Different kinds of values behind one type: an enum with a `match`, and
+// functions of the type.
+
+enum Shape {
+    Circle { radius: f64 },
+    Rectangle { width: f64, height: f64 },
+    Triangle(f64, f64, f64),
+}
+
+fn Shape::area(self: &Shape) -> f64 {
+    match self {
+        Shape::Circle { radius } => f64::PI * radius * radius,
+        Shape::Rectangle { width, height } => width * height,
+        Shape::Triangle(a, b, c) => {
+            let s = (a + b + c) / 2.0;
+            (s * (s - a) * (s - b) * (s - c)).sqrt()
+        }
+    }
+}
+
+fn main() {
+    let shapes = [
+        Shape::Circle { radius: 1 },
+        Shape::Rectangle { width: 2, height: 3 },
+        Shape::Triangle(3, 4, 5),
+    ];
+    for shape in shapes { print("{shape.area():>8.3}  {shape:?}"); }
+    print("total {shapes.map(|s| s.area()).sum():.3}");
+}

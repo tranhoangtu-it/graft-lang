@@ -2,17 +2,20 @@
 //! next one that starts a line is read again: one precise error for each, and none that
 //! only follows from another.
 
+mod as_str;
 mod changes;
 mod exprs;
 mod habits;
+mod imports;
 mod items;
 mod patterns;
 mod settle;
+mod sockets;
 mod stmts;
 mod traits;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
@@ -66,7 +69,10 @@ pub(crate) fn parse_all(
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
-    let toks = lex_all(src, &mut errors);
+    let mut toks = lex_all(src, &mut errors);
+    if errors.is_empty() {
+        errors = imports::bring_in(&mut toks);
+    }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
         return Err(errors);
@@ -218,10 +224,18 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// Where the last `as_str()` that was left out ended.
+    said_str: Option<usize>,
+    /// Whether a lambda that is read here has to give an `option`.
+    gives_to_option: bool,
     /// The function that is read now is called on such a one.
     starts_over: bool,
     /// Whether the file has a function `next` of its own.
     has_next: bool,
+    /// Whether the file uses sockets, and the variables it makes with `BufReader::new`,
+    /// see `sockets.rs`.
+    sockets: bool,
+    readers: HashSet<String>,
     /// The type an `impl` around the current function is for, with its type parameters. It
     /// is what `self` and `Self` stand for.
     of_type: Option<(Ty, Vec<Node>)>,
@@ -242,6 +256,9 @@ struct Parser {
     shows: bool,
     /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
+    /// The type parameters of the function whose parameters are being read. There, `impl Shape`
+    /// is one more.
+    anonymous: Option<Vec<Node>>,
     /// The next type is declared with `#[derive(Default)]`.
     starts: bool,
     /// How many elements the arrays among its fields have, for an array of arrays the inner
@@ -265,6 +282,8 @@ impl Parser {
     fn new(toks: Vec<Token>, file: u32) -> Parser {
         Parser {
             has_next: false,
+            sockets: false,
+            readers: HashSet::new(),
             toks,
             pos: 0,
             file,
@@ -278,6 +297,8 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            said_str: None,
+            gives_to_option: false,
             starts_over: false,
             of_type: None,
             aliases: HashMap::new(),
@@ -289,6 +310,7 @@ impl Parser {
             after: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
+            anonymous: None,
             starts: false,
             lengths: Vec::new(),
             first_variant: T::Eof,
@@ -304,7 +326,7 @@ impl Parser {
     fn next_item(&mut self, src: &str) {
         let starts = |t: &Token| {
             let is_item = matches!(t.t, T::Fn | T::Struct | T::Enum | T::Const | T::Hash)
-                || matches!(&t.t, T::Ident(w) if w == "pub");
+                || matches!(&t.t, T::Ident(w) if matches!(w.as_str(), "pub" | "impl" | "trait"));
             is_item && (t.start == 0 || src.as_bytes()[t.start as usize - 1] == b'\n')
         };
         let rest = &self.toks[self.pos + 1..];
@@ -315,6 +337,8 @@ impl Parser {
         *self = Parser {
             pos: self.pos,
             has_next: self.has_next,
+            sockets: self.sockets,
+            readers: mem::take(&mut self.readers),
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             functions: mem::take(&mut self.functions),

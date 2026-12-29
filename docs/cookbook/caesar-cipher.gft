@@ -1,0 +1,24 @@
+// The Caesar cipher, and breaking it by trying which shift gives the most
+// common English letters.
+
+fn shift(text: &string, by: i64) -> string {
+    let mut out = "";
+    for c in text.chars() {
+        if c.is_letter() && c < 128 {
+            let base = if c.is_upper() { 'A' } else { 'a' };
+            out.push(to_char(base + (c - base + by).rem_euclid(26)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn score(text: &string) -> i64 { text.to_lower().chars().count(|c| "etaoinshr".contains(c)) }
+
+fn main() {
+    let secret = shift("Meet me at the station at seven, and bring the tickets.", 3);
+    print(secret);
+    let best = (0..26).greatest_by_key(|k| score(shift(secret, -k))).unwrap_or(0);
+    print(best, shift(secret, -best));
+}

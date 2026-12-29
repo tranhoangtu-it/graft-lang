@@ -16,9 +16,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use crate::asm::Target;
 use crate::ast::{Kind, Node};
@@ -26,6 +27,7 @@ use crate::build::{self, Compilation};
 use crate::codegen::FnCode;
 use crate::defs::Signatures;
 use crate::link::{self, Hot, HotPart, Os, HOT_TABLES};
+use crate::prelude;
 use crate::project::{self, Project};
 use crate::testing::Scratch;
 use crate::types::Ty;
@@ -54,6 +56,8 @@ pub struct Image {
     version: u8,
     bss: u64,
     imports: Option<u64>,
+    /// Where the addresses of functions of other libraries are.
+    foreign: Vec<(String, u64)>,
     /// The place in the tables of every function there ever was, by its symbol and by what
     /// it is handed and gives.
     slots: HashMap<String, usize>,
@@ -95,6 +99,47 @@ pub struct Applied {
     /// Those with loops that go on as they were if they are running, for the variables around
     /// them are others now.
     pub kept: Vec<String>,
+}
+
+impl Applied {
+    /// The same in words, for an edit that took this long.
+    pub fn told(&self, took: Duration) -> String {
+        let ms = took.as_secs_f64() * 1000.0;
+        let mut said = Vec::new();
+        if !self.live.is_empty() {
+            said.push(format!("{} from now on ({ms:.0} ms)", self.live.join(", ")));
+        }
+        if self.waiting.iter().any(|n| n == MAIN) {
+            said.push(
+                "what changed in `main` waits for the next start, for the variables around \
+                 its loop are others now, or it has none"
+                    .into(),
+            );
+        }
+        let others: Vec<&str> = self
+            .waiting
+            .iter()
+            .map(String::as_str)
+            .filter(|n| *n != MAIN)
+            .collect();
+        if !others.is_empty() {
+            said.push(format!("the next start brings {}", others.join(", ")));
+        }
+        if !self.kept.is_empty() {
+            said.push(format!(
+                "a loop that is running in {} goes on as it was, for the variables around it are \
+                 others now",
+                self.kept.join(", ")
+            ));
+        }
+        if !self.unused.is_empty() {
+            said.push(format!("nothing calls {}", self.unused.join(", ")));
+        }
+        if said.is_empty() {
+            said.push("nothing to change".into());
+        }
+        said.join("; ")
+    }
 }
 
 /// The code of one version.
@@ -139,6 +184,7 @@ impl Image {
             part: HotPart::Image {
                 path: &system_path(&path),
                 len,
+                foreign: &prelude::foreign(os),
             },
         };
         let mut image = Vec::new();
@@ -171,6 +217,7 @@ impl Image {
             version: 0,
             bss: places.bss,
             imports: places.imports,
+            foreign: places.foreign,
             slots,
             addresses,
             calls,
@@ -183,14 +230,28 @@ impl Image {
 
     /// Starts the program, with these for its input, output and errors.
     pub fn start(&self, args: &[String], streams: [Stdio; 3]) -> Result<Child, String> {
+        const TRIES: usize = 100;
         let [input, output, errors] = streams;
-        Command::new(&self.scratch.exe)
+        let mut command = Command::new(&self.scratch.exe);
+        command
             .args(args)
             .stdin(input)
             .stdout(output)
-            .stderr(errors)
-            .spawn()
-            .map_err(|e| format!("cannot run `{}`: {e}", self.scratch.exe.display()))
+            .stderr(errors);
+        for _ in 0..TRIES {
+            match command.spawn() {
+                // Linux runs no file that somebody can still write to. A process that another
+                // thread is starting right now has the file open like this one had it.
+                Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => {
+                    let failed = |e| format!("cannot run `{}`: {e}", self.scratch.exe.display());
+                    return done.map_err(failed);
+                }
+            }
+        }
+        Err(format!("`{}` stays busy", self.scratch.exe.display()))
     }
 
     /// Gives the program, which may be running, the code of a changed project without errors.
@@ -223,6 +284,7 @@ impl Image {
                 at: AREA + text as u64,
                 bss: self.bss,
                 imports: self.imports,
+                foreign: &self.foreign,
             },
         };
         let mut code = Vec::new();
@@ -390,10 +452,12 @@ impl Version {
         let mut calls = vec![Vec::new(); count];
         for (f, slot) in self.functions().zip(&self.slots) {
             let called = f.relocs.iter().filter_map(|r| match &r.target {
-                Target::Func(name) => Some(name),
+                // The functions in a table are called by whoever has a value with it.
+                Target::Func(name) | Target::Table(name) => Some(name),
                 _ => None,
             });
-            let called = called.chain(&f.values);
+            let in_table = f.functions.iter().chain(&f.tables).map(|(_, name)| name);
+            let called = called.chain(&f.values).chain(in_table);
             calls[*slot] = called
                 .filter_map(|n| slots.get(n.as_str()).copied())
                 .collect();
@@ -495,7 +559,7 @@ fn changed(
 fn uses(n: &Node, names: &HashSet<&str>) -> bool {
     let is_one = |ty: Ty| {
         ty.any(&mut |t| match t {
-            Ty::Named(name, _) => {
+            Ty::Named(name, _) | Ty::Dyn(name, _) => {
                 names.contains(name)
                     || name
                         .rsplit_once("::")

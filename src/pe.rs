@@ -4,8 +4,8 @@
 
 use crate::asm::{Asm, Cc, Reg};
 use crate::link::{
-    align, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT,
-    STACK_BYTES,
+    align, foreign_symbol, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END,
+    FAULT, FOREIGN, STACK_BYTES,
 };
 
 /// Where the image would like to be. The system moves it to a random place, which
@@ -17,7 +17,7 @@ const TEXT_RVA: usize = 0x1000;
 
 /// The functions of kernel32 a program can call. `prelude/windows.gft` refers to
 /// them by their place in this list.
-const IMPORTS: [&str; 28] = [
+const IMPORTS: [&str; 26] = [
     "ExitProcess",
     "GetStdHandle",
     "WriteFile",
@@ -44,28 +44,47 @@ const IMPORTS: [&str; 28] = [
     "SetThreadStackGuarantee",
     "AddVectoredExceptionHandler",
     "GetFullPathNameW",
-    "LoadLibraryA",
-    "GetProcAddress",
 ];
 
 /// The ones after them in a program that gets other code while it runs.
 const HOT_IMPORTS: [&str; 2] = ["CreateFileMappingW", "MapViewOfFileEx"];
 
-fn imports(hot: bool) -> impl Iterator<Item = &'static str> {
+const KERNEL: &str = "KERNEL32.dll";
+
+/// The functions a program uses, by the library they are in. The first library is the kernel,
+/// with those that have a number first.
+fn imports<'a>(hot: bool, foreign: &[&'a str]) -> Vec<(&'a str, Vec<&'a str>)> {
     let more = if hot { &HOT_IMPORTS[..] } else { &[] };
-    IMPORTS.iter().chain(more).copied()
+    let mut all = vec![(
+        KERNEL,
+        IMPORTS.iter().chain(more).copied().collect::<Vec<_>>(),
+    )];
+    for symbol in foreign {
+        let both = symbol.strip_prefix(FOREIGN).and_then(|s| s.split_once(' '));
+        let Some((library, name)) = both else {
+            continue;
+        };
+        match all
+            .iter_mut()
+            .find(|(l, _)| l.eq_ignore_ascii_case(library))
+        {
+            Some((_, names)) => names.push(name),
+            None => all.push((library, vec![name])),
+        }
+    }
+    all
 }
 
-// Layout of `.idata`: import descriptors (2 x 20), lookup table, address table,
-// names. Each table ends with a zero entry.
-const ILT_OFF: usize = 40;
-
-fn table_len(hot: bool) -> usize {
-    8 * (imports(hot).count() + 1)
-}
-
-fn iat_off(hot: bool) -> usize {
-    ILT_OFF + table_len(hot)
+/// The section `.idata`.
+struct Idata {
+    bytes: Vec<u8>,
+    /// Bytes of the list of libraries at its start.
+    libraries: usize,
+    /// Where the addresses are, and how many bytes they take. The first is number 0.
+    addresses: usize,
+    addresses_len: usize,
+    /// Where the address of each function of another library is, by its symbol.
+    foreign: Vec<(String, usize)>,
 }
 
 /// `mapped` says where a program that gets other code while it runs finds it, and how much
@@ -176,38 +195,61 @@ fn runtime_heap() -> Asm {
     a
 }
 
-fn build_idata(rva: usize, hot: bool) -> Vec<u8> {
-    let names_off = iat_off(hot) + table_len(hot);
+/// Lays out `.idata` for the address `rva`: a description of each library, for each a table to
+/// look its functions up by, the tables that get their addresses, and the names. All tables
+/// end with zeros.
+fn build_idata(rva: usize, hot: bool, foreign: &[&str]) -> Idata {
+    let all = imports(hot, foreign);
+    let libraries = 20 * (all.len() + 1);
+    let addresses_len: usize = all.iter().map(|(_, names)| 8 * (names.len() + 1)).sum();
+    let addresses = align(libraries, 8) + addresses_len;
+    let names_at = addresses + addresses_len;
     let mut names: Vec<u8> = Vec::new();
-    let mut name_offs = Vec::new();
-    for name in imports(hot) {
-        name_offs.push(names_off + names.len());
-        names.extend_from_slice(&[0, 0]); // hint
-        names.extend_from_slice(name.as_bytes());
-        names.push(0);
-        if names.len() % 2 == 1 {
+    let mut descriptions = Vec::new();
+    let mut table = Vec::new();
+    let mut slots = Vec::new();
+    for (library, functions) in &all {
+        let start = table.len();
+        for name in functions {
+            slots.push((foreign_symbol(library, name), addresses + table.len()));
+            put64(&mut table, (rva + names_at + names.len()) as u64);
+            names.extend_from_slice(&[0, 0]); // hint
+            names.extend_from_slice(name.as_bytes());
             names.push(0);
+            names.resize(align(names.len(), 2), 0);
         }
+        put64(&mut table, 0);
+        put32(
+            &mut descriptions,
+            (rva + addresses - addresses_len + start) as u32,
+        ); // lookup table
+        put32(&mut descriptions, 0); // TimeDateStamp
+        put32(&mut descriptions, 0); // ForwarderChain
+        put32(&mut descriptions, (rva + names_at + names.len()) as u32); // Name
+        put32(&mut descriptions, (rva + addresses + start) as u32); // address table
+        names.extend_from_slice(library.as_bytes());
+        names.push(0);
+        names.resize(align(names.len(), 2), 0);
     }
-    let dll_off = names_off + names.len();
-    names.extend_from_slice(b"KERNEL32.dll\0");
-
-    let mut w = Vec::new();
-    put32(&mut w, (rva + ILT_OFF) as u32); // OriginalFirstThunk
-    put32(&mut w, 0); // TimeDateStamp
-    put32(&mut w, 0); // ForwarderChain
-    put32(&mut w, (rva + dll_off) as u32); // Name
-    put32(&mut w, (rva + iat_off(hot)) as u32); // FirstThunk
-    w.extend_from_slice(&[0u8; 20]); // terminating descriptor
-    for _ in 0..2 {
-        // lookup table, then address table (identical until the loader binds it)
-        for o in &name_offs {
-            put64(&mut w, (rva + o) as u64);
-        }
-        put64(&mut w, 0);
+    let mut bytes = descriptions;
+    bytes.resize(align(libraries, 8), 0);
+    // Both tables are the same until the loader fills the second one.
+    bytes.extend_from_slice(&table);
+    bytes.extend_from_slice(&table);
+    bytes.extend_from_slice(&names);
+    Idata {
+        bytes,
+        libraries,
+        addresses,
+        addresses_len,
+        foreign: slots
+            .into_iter()
+            .filter_map(|(symbol, at)| {
+                let known = foreign.iter().find(|f| f.eq_ignore_ascii_case(&symbol));
+                known.map(|f| (f.to_string(), at))
+            })
+            .collect(),
     }
-    w.extend_from_slice(&names);
-    w
 }
 
 /// The base relocations: where the image holds addresses, in blocks of one page each.
@@ -244,11 +286,19 @@ const TEXT_FO: usize = 0x400;
 
 /// Where everything goes for a `.text` of `text_len` bytes and read-only data of
 /// `rdata_len` bytes, which holds an address at each of `addresses`, with the PE headers
-/// that describe it. A program that is `hot` always lies at the same address.
-pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize], hot: bool) -> ImagePlan {
+/// that describe it. A program that is `hot` always lies at the same address. `foreign` are
+/// the functions of other libraries it calls.
+pub(crate) fn plan(
+    text_len: usize,
+    rdata_len: usize,
+    addresses: &[usize],
+    hot: bool,
+    foreign: &[&str],
+) -> ImagePlan {
     let rdata_rva = align(TEXT_RVA + text_len, SECTION_ALIGN);
     let idata_rva = align(rdata_rva + rdata_len, SECTION_ALIGN);
-    let mut tail = build_idata(idata_rva, hot);
+    let idata = build_idata(idata_rva, hot, foreign);
+    let mut tail = idata.bytes;
     let idata_len = tail.len();
     let bss_rva = align(idata_rva + idata_len, SECTION_ALIGN);
     let reloc_rva = align(bss_rva + BSS_LEN, SECTION_ALIGN);
@@ -306,11 +356,15 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize], hot: 
     put32(&mut out, 0);
     put32(&mut out, 16); // data directories
     let mut dirs = [(0u32, 0u32); 16];
-    dirs[1] = (idata_rva as u32, 40); // import table
+    dirs[1] = (idata_rva as u32, idata.libraries as u32); // import table
     if !hot {
         dirs[5] = (reloc_rva as u32, reloc.len() as u32); // base relocations
     }
-    dirs[12] = ((idata_rva + iat_off(hot)) as u32, table_len(hot) as u32); // import address table
+    // Import address table.
+    dirs[12] = (
+        (idata_rva + idata.addresses) as u32,
+        idata.addresses_len as u32,
+    );
     for (rva, size) in dirs {
         put32(&mut out, rva);
         put32(&mut out, size);
@@ -389,9 +443,14 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize], hot: 
         rdata_va: rdata_rva,
         base: IMAGE_BASE,
         bss_va: bss_rva,
-        import_table_va: Some(idata_rva + iat_off(hot)),
+        import_table_va: Some(idata_rva + idata.addresses),
         tail_fo: idata_fo,
         tail,
         file_len: reloc_fo + raw(reloc.len()),
+        foreign: idata
+            .foreign
+            .into_iter()
+            .map(|(symbol, at)| (symbol, idata_rva + at))
+            .collect(),
     }
 }

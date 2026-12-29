@@ -24,9 +24,12 @@ mod doors;
 mod exprs;
 mod flow;
 mod glue;
+mod json;
 mod lambdas;
+mod lines;
 mod matches;
 mod names;
+mod objects;
 mod show;
 mod stmts;
 mod types;
@@ -38,7 +41,7 @@ use crate::ast::{Kind, Node};
 use crate::check;
 use crate::codegen::{self, FnCode};
 use crate::defs::{self, Signatures, PLACE_PARAMS};
-use crate::instance::Instance;
+use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Door, Expr, Func, Local, Stmt};
 use crate::layout::Layouts;
 use crate::link::Os;
@@ -48,6 +51,7 @@ use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
+pub(crate) use objects::Word;
 use values::Place;
 
 type R<X> = Result<X, String>;
@@ -131,7 +135,7 @@ pub(crate) fn lower_instance(
     is_hot: bool,
 ) -> R<Made> {
     let symbol = what.symbol();
-    let of_library = |func| {
+    let in_no_file = |func| {
         Made::Function(Lowered {
             func,
             file: u32::MAX,
@@ -140,6 +144,11 @@ pub(crate) fn lower_instance(
     };
     match what {
         Instance::Fn(name, args) => {
+            let is_object = matches!(args.first(), Some(Ty::Dyn(..)));
+            if is_object && sigs.trait_function(name).is_some() {
+                let func = Lowerer::new(sigs, sigs, Ty::Unit).dispatch(name, args, symbol)?;
+                return Ok(in_no_file(func));
+            }
             if let Some(item) = find(name) {
                 return lower_function(item, &symbol, args, sigs, sigs, is_hot).map(Made::Function);
             }
@@ -157,7 +166,16 @@ pub(crate) fn lower_instance(
         }
         Instance::Glue(glue, ty) => {
             let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
-            Ok(of_library(lowerer.glue(glue, ty, symbol)?))
+            Ok(in_no_file(match glue {
+                Glue::Taken(name) => lowerer.taken(name, ty, symbol)?,
+                _ => lowerer.glue(glue, ty, symbol)?,
+            }))
+        }
+        Instance::Object(ty, of) => {
+            let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
+            let words = lowerer.object_words(ty, of)?;
+            let table = codegen::gen_object(symbol, &words, lowerer.needs);
+            Ok(Made::Table(table))
         }
         Instance::Table(name, word) => {
             let own = sigs.constant(name).is_some();

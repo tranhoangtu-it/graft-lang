@@ -1,0 +1,33 @@
+// Checks that brackets are closed in the right order, and says where not.
+// usage: balanced-brackets < lines
+
+fn check(line: &string) -> result<unit, string> {
+    let mut open: vec<(char, i64)> = [];
+    for i, c in line.chars() {
+        match c {
+            '(' => open.push((')', i)),
+            '[' => open.push((']', i)),
+            '{' => open.push(('}', i)),
+            ')' | ']' | '}' => {
+                match open.pop() {
+                    some((wanted, _)) if wanted == c => {}
+                    _ => return err("unexpected {c} at column {i + 1}"),
+                }
+            }
+            _ => {}
+        }
+    }
+    match open.pop() {
+        some((_, i)) => err("unclosed bracket at column {i + 1}"),
+        none => ok(),
+    }
+}
+
+fn main() {
+    while let some(line) = read_line() {
+        match check(line) {
+            ok => print("fine: {line}"),
+            err(why) => print("{why}: {line}"),
+        }
+    }
+}

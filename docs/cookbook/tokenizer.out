@@ -1,0 +1,11 @@
+Name("if")
+Name("x1")
+Symbol(">=")
+Number(10)
+Symbol("&&")
+Name("name")
+Symbol("!=")
+Text("n a")
+Symbol("->")
+Name("y")
+error: a text is not closed

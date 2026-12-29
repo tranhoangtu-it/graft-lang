@@ -10,7 +10,11 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
-use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS};
+use crate::traits::{Method, TraitDef, SELF};
+use crate::types::{
+    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, LIBRARY_TYPES, MAX_TUPLE,
+    SOCKET, TUPLE_FIELDS,
+};
 
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
@@ -102,6 +106,10 @@ fn is_type_part(part: &str) -> bool {
 
 /// The module of a full name, empty at the root.
 pub fn module_of(name: &str) -> &str {
+    // `shapes::<vec>::total`, a function for a type that is declared elsewhere.
+    if let Some(at) = name.find('<') {
+        return name[..at].trim_end_matches("::");
+    }
     let owner = name.rsplit_once("::").map_or("", |(owner, _)| owner);
     let (outer, last) = owner.rsplit_once("::").unwrap_or(("", owner));
     match is_type_part(last) && outer != LIBRARY {
@@ -130,6 +138,13 @@ fn written_in<'n>(full: &'n str, module: &str) -> &'n str {
     in_library.unwrap_or(full)
 }
 
+/// The name of a function that is called without the types written after it, as in
+/// `make::<Dog>`, and those.
+pub(crate) fn without_types(name: &str) -> (&str, Option<&str>) {
+    let all = name.strip_suffix('>').and_then(|n| n.split_once("::<"));
+    all.map_or((name, None), |(name, types)| (name, Some(types)))
+}
+
 /// A full name without its module.
 pub fn last_part(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, last)| last)
@@ -138,6 +153,8 @@ pub fn last_part(name: &str) -> &str {
 #[derive(Debug)]
 pub struct FnSig {
     pub generics: Vec<&'static str>,
+    /// The traits that a type parameter has to have, by its place among them.
+    pub bounds: Vec<(usize, Ty)>,
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub effects: Vec<String>,
@@ -215,9 +232,10 @@ pub(crate) struct Unread {
     /// Lines of the file before it.
     pub(crate) above: u32,
     pub(crate) text: &'static str,
-    sig: OnceLock<Option<FnSig>>,
-    /// All of it, once a program calls it.
-    pub(crate) parsed: OnceLock<Result<Node, String>>,
+    sig: OnceLock<Option<Box<FnSig>>>,
+    /// All of it, once a program calls it. Both are boxed to keep the entries small:
+    /// there are many, and a program needs few.
+    pub(crate) parsed: OnceLock<Box<Result<Node, String>>>,
 }
 
 impl Unread {
@@ -247,6 +265,12 @@ impl Unread {
 pub struct Signatures {
     pub(crate) fns: HashMap<String, FnSig>,
     pub(crate) types: HashMap<String, TypeDef>,
+    pub(crate) traits: HashMap<String, TraitDef>,
+    /// The functions the program has for types of the library, such as `<vec>::total`, with
+    /// the module they are in.
+    pub(crate) impls: HashMap<String, String>,
+    /// The functions whose first parameter is of any type, by their own names.
+    pub(crate) every: HashMap<String, String>,
     pub(crate) consts: HashMap<String, ConstDef>,
     /// The functions of the library, whose types are read when they are asked for.
     pub(crate) unread: HashMap<String, Unread>,
@@ -254,9 +278,17 @@ pub struct Signatures {
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
     receivers: HashMap<String, Vec<String>>,
     /// Where to look for what this table does not have.
-    base: Option<&'static Signatures>,
+    pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
     pub(crate) runtime: bool,
+    /// The names of the packages that are part of the program.
+    packages: HashSet<String>,
+}
+
+/// Whether a function is called on a value of any type.
+fn is_for_every(sig: &FnSig) -> bool {
+    let first = sig.params.first();
+    first.is_some_and(|p| matches!(p.target(), Ty::Param(_)))
 }
 
 /// The names of the type parameters of an item.
@@ -267,6 +299,17 @@ pub(crate) fn generic_names(item: &Node) -> Vec<&'static str> {
 /// The type written in a type node, with names as written.
 pub(crate) fn written_type(n: &Node) -> Ty {
     n.ty.get().or_else(|| Ty::parse(&n.val)).unwrap_or(Ty::Unit)
+}
+
+/// The trait written after a `:`, with names as written.
+pub(crate) fn written_bound(n: &Node) -> Ty {
+    match written_type(n) {
+        ty @ Ty::Dyn(..) => ty,
+        Ty::Named(name, args) => Ty::Dyn(name, args),
+        // A patch can put any type there, which is a name like any other then.
+        Ty::Vec(e) => Ty::Dyn("vec", Ty::leak_all(&[*e])),
+        ty => Ty::Dyn(intern(&ty.name()), &[]),
+    }
 }
 
 /// Everything the checker lets other items observe about `f`: for a function its
@@ -281,6 +324,9 @@ pub fn signature_hash(f: &Node) -> u64 {
     h.write_str(&f.val);
     for p in type_params(f) {
         h.write_str(&p.val);
+        for bound in &p.kids {
+            h.write_str(&bound.val);
+        }
     }
     h.write_u64(f.kids[0].kids.len() as u64);
     for p in &f.kids[0].kids {
@@ -308,26 +354,69 @@ impl Signatures {
         let module = module_of(&item.val);
         match item.kind {
             Kind::Fn => {
-                let sig = self.sig_of(item, module);
+                let sig = self.sig_of(item, module, &[]);
+                self.note_impl(&item.val, module);
+                if !self.traits.is_empty() && is_for_every(&sig) {
+                    let own = last_part(&item.val).to_string();
+                    self.every.insert(own, item.val.clone());
+                }
                 self.fns.insert(item.val.clone(), sig);
             }
             Kind::Const => {
                 let ty = self.resolve_type(written_type(&item.kids[0]), module, &[]);
                 let value = item.kids[1].clone();
                 self.consts.insert(item.val.clone(), ConstDef { ty, value });
+                self.note_impl(&item.val, module);
             }
             _ => {}
         }
     }
 
+    /// Notes where a function or a constant is that belongs to a type which is not declared in
+    /// the same module, by the full name of the type: `<shapes::Square>::name`.
+    fn note_impl(&mut self, full: &str, module: &str) {
+        let Some((owner, last)) = own_part(full).rsplit_once("::") else {
+            return;
+        };
+        let is_beside = !owner.starts_with('<')
+            && (self.runtime
+                || full
+                    .strip_suffix(last)
+                    .is_some_and(|of| self.types.contains_key(of.trim_end_matches("::"))));
+        if is_beside {
+            return;
+        }
+        let owner = owner.trim_matches(['<', '>']);
+        let of = match BUILTIN_TYPES.contains(&owner) {
+            true => owner,
+            false => match self.find_type(owner, module) {
+                Some(of) => of,
+                None => return,
+            },
+        };
+        self.impls
+            .insert(format!("<{of}>::{last}"), full.to_string());
+    }
+
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
         self.types.remove(name);
+        self.traits.remove(name);
         self.consts.remove(name);
+        self.impls.retain(|_, full| full != name);
+        self.every.retain(|_, full| full != name);
     }
 
-    fn sig_of(&self, f: &Node, module: &str) -> FnSig {
-        let generics = generic_names(f);
+    /// The types of a function. `around` are the type parameters of the trait it is in.
+    fn sig_of(&self, f: &Node, module: &str, around: &[&'static str]) -> FnSig {
+        let generics = [around, &generic_names(f)].concat();
+        let mut bounds = Vec::new();
+        for (i, p) in type_params(f).iter().enumerate() {
+            for bound in &p.kids {
+                let of = self.resolve_type(written_bound(bound), module, &generics);
+                bounds.push((around.len() + i, of));
+            }
+        }
         let resolve = |n: &Node| self.resolve_type(written_type(n), module, &generics);
         let mut params: Vec<Ty> = f.kids[0].kids.iter().map(|p| resolve(&p.kids[0])).collect();
         let wants_place = self.runtime
@@ -343,6 +432,7 @@ impl Signatures {
             ret: resolve(&f.kids[1]),
             effects: f.kids[2].kids.iter().map(|e| e.val.clone()).collect(),
             generics,
+            bounds,
             wants_place,
         }
     }
@@ -361,9 +451,12 @@ impl Signatures {
             let read = || {
                 let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
-                Some(self.sig_of(item, module_of(name)))
+                Some(Box::new(self.sig_of(item, module_of(name), &[])))
             };
-            return unread.sig.get_or_init(read).as_ref();
+            return unread.sig.get_or_init(read).as_deref();
+        }
+        if let Some((_, method)) = self.trait_function(name) {
+            return Some(&method.sig);
         }
         self.base.and_then(|b| b.function(name))
     }
@@ -371,13 +464,21 @@ impl Signatures {
     /// Notes for which kinds of value there is a function with this full name.
     pub(crate) fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            let kinds = self
-                .receivers
-                .entry(last_part(full).to_string())
-                .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
+            let name = last_part(full);
+            if !self.receivers.contains_key(name) {
+                self.receivers.insert(name.to_string(), Vec::new());
+            }
+            if let Some(kinds) = self.receivers.get_mut(name) {
+                let at = kinds.partition_point(|k| k.as_str() < kind);
+                kinds.insert(at, kind.to_string());
+            }
         }
+    }
+
+    /// Whether `name` is a type of the library with functions of its own that the program
+    /// has not declared anew.
+    pub(crate) fn is_library_type(&self, name: &str) -> bool {
+        LIBRARY_TYPES.contains(&name) && (self.runtime || !self.types.contains_key(name))
     }
 
     /// The type with this full name.
@@ -411,28 +512,83 @@ impl Signatures {
         Some((def, intern(owner), def.position(variant)?))
     }
 
-    /// The full names `name` can mean in `module`, best first.
-    pub(crate) fn candidates(name: &str, module: &str) -> [Option<String>; 3] {
+    /// The package `module` is part of, empty for the program itself.
+    fn package_of<'m>(&self, module: &'m str) -> &'m str {
+        let first = module.split("::").next().unwrap_or_default();
+        match self.packages.contains(first) {
+            true => first,
+            false => "",
+        }
+    }
+
+    /// Whether `name` as it stands can be meant in `module`. A package sees what it
+    /// declares, other packages and the library, and nothing of the program around it.
+    fn reaches(&self, name: &str, module: &str) -> bool {
+        if self.packages.is_empty() || self.package_of(module).is_empty() {
+            return true;
+        }
+        let first = name.split("::").next().unwrap_or_default();
+        self.packages.contains(first)
+            || !(self.fns.contains_key(name)
+                || self.consts.contains_key(name)
+                || self.types.contains_key(name))
+    }
+
+    /// Whether `full` is for its package alone, seen from `module`: a part of its name
+    /// starts with `_`.
+    pub(crate) fn is_private(&self, full: &str, module: &str) -> bool {
+        if self.packages.is_empty() {
+            return false;
+        }
+        let of = self.package_of(full);
+        !of.is_empty()
+            && of != self.package_of(module)
+            && full.split("::").skip(1).any(|part| part.starts_with('_'))
+    }
+
+    /// The full names `name` can mean in `module`, best first: in the module, at the
+    /// root of its package, as it stands, in the library.
+    pub(crate) fn candidates(&self, name: &str, module: &str) -> [Option<String>; 4] {
         let inside = (!module.is_empty()).then(|| format!("{module}::{name}"));
+        let package = self.package_of(module);
+        let package =
+            (!package.is_empty() && package != module).then(|| format!("{package}::{name}"));
+        let plain = self.reaches(name, module).then(|| name.to_string());
         let library = Some(format!("{LIBRARY}::{name}"));
-        [inside, Some(name.to_string()), library]
+        let mut all = [inside, package, plain, library];
+        if !self.packages.is_empty() {
+            for one in &mut all {
+                if one.as_deref().is_some_and(|f| self.is_private(f, module)) {
+                    *one = None;
+                }
+            }
+        }
+        all
     }
 
     /// The function `name` means in `module`.
     pub(crate) fn find_function(&self, name: &str, module: &str) -> Option<(String, &FnSig)> {
-        if module.is_empty() {
+        if module.is_empty() && !self.is_private(name, module) {
             if let Some((full, f)) = self.fns.get_key_value(name) {
                 return Some((full.clone(), f));
             }
         }
-        Self::candidates(name, module)
+        let found = self
+            .candidates(name, module)
             .into_iter()
             .flatten()
-            .find_map(|full| self.function(&full).map(|f| (full, f)))
+            .find_map(|full| self.function(&full).map(|f| (full, f)));
+        found.or_else(|| {
+            // `shapes::Square::name` that stands in another module than the type.
+            let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
+            let of = self.find_type(of, module)?;
+            let full = self.impls.get(&format!("<{of}>::{last}"))?;
+            Some((full.clone(), self.function(full)?))
+        })
     }
 
     pub(crate) fn find_constant(&self, name: &str, module: &str) -> Option<(String, &ConstDef)> {
-        Self::candidates(name, module)
+        self.candidates(name, module)
             .into_iter()
             .flatten()
             .find_map(|full| self.constant(&full).map(|c| (full, c)))
@@ -446,17 +602,65 @@ impl Signatures {
                 return Some(intern(&inside));
             }
         }
-        self.type_def(name).map(|_| intern(name))
+        if !self.packages.is_empty() {
+            let package = self.package_of(module);
+            if !package.is_empty() {
+                let beside = format!("{package}::{name}");
+                if self.types.contains_key(&beside) {
+                    return Some(intern(&beside));
+                }
+            }
+            if self.is_private(name, module) {
+                return None;
+            }
+            if !self.reaches(name, module) {
+                // A type of the program cannot hide one of the library from a package.
+                return self.base.and_then(|b| b.known_type(name));
+            }
+        }
+        self.known_type(name)
+    }
+
+    /// The type with this full name, or the one of the library that is called so unless the
+    /// program has one of that name.
+    fn known_type(&self, name: &str) -> Option<&'static str> {
+        if self.type_def(name).is_some() {
+            return Some(intern(name));
+        }
+        // What an HTTP server is given and gives.
+        let full = match name {
+            "Request" => Some("HttpRequest"),
+            "Response" => Some("HttpResponse"),
+            _ => guarded_type(name),
+        };
+        full.filter(|full| self.type_def(full).is_some())
+    }
+
+    /// The full name of the trait `name` means in `module`.
+    pub(crate) fn find_trait(&self, name: &str, module: &str) -> Option<&'static str> {
+        let inside = format!("{module}::{name}");
+        if self.traits.contains_key(&inside) {
+            return Some(intern(&inside));
+        }
+        self.trait_def(name).map(|_| intern(name))
     }
 
     /// The type with every name in it replaced by its full name, or by the type
     /// parameter it is. Unknown names stay as they are.
     pub(crate) fn resolve_type(&self, ty: Ty, module: &str, generics: &[&'static str]) -> Ty {
-        let named = ty.any(&mut |t| matches!(t, Ty::Named(..)));
+        let named = ty.any(&mut |t| matches!(t, Ty::Named(..) | Ty::Dyn(..)));
         if !named {
             return ty;
         }
         ty.map(&mut |t| {
+            if let Ty::Dyn(name, args) = t {
+                let args: Vec<Ty> = args
+                    .iter()
+                    .map(|a| self.resolve_type(*a, module, generics))
+                    .collect();
+                let full = self.find_trait(name, module).unwrap_or(name);
+                return Some(Ty::Dyn(full, Ty::leak_all(&args)));
+            }
             let Ty::Named(name, args) = t else {
                 return None;
             };
@@ -477,7 +681,8 @@ impl Signatures {
     /// such a type, and so may a type that is still unknown.
     pub fn is_owned(&self, ty: Ty) -> bool {
         match ty {
-            Ty::String | Ty::Vec(_) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::String | Ty::Vec(_) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::Named(SOCKET, _) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()
@@ -497,7 +702,7 @@ impl Signatures {
         if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
             return None;
         }
-        let full = format!("{name}::default");
+        let full = self.own_name(ty, "default")?;
         let sig = self.function(&full)?;
         let gives = sig.ret.subst(&sig.generics, args) == ty;
         (sig.params.is_empty() && sig.generics.len() == args.len() && gives).then(|| intern(&full))
@@ -548,6 +753,7 @@ impl Signatures {
             .keys()
             .chain(self.unread.keys())
             .chain(self.types.keys())
+            .chain(self.traits.keys())
             .chain(self.consts.keys());
         names
             .filter_map(|n| n.strip_prefix(module))
@@ -569,6 +775,7 @@ impl Signatures {
             });
         }
         names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
+        names.retain(|n| !self.is_private(n, module));
         names
     }
 
@@ -578,6 +785,12 @@ impl Signatures {
         all.filter(|full| !is_tuple(full))
             .map(|full| written_in(full, module))
             .collect()
+    }
+
+    /// The names of all traits as they are written in `module`.
+    pub(crate) fn trait_names(&self, module: &str) -> Vec<&str> {
+        let all = self.tables().flat_map(|t| t.traits.keys());
+        all.map(|full| written_in(full, module)).collect()
     }
 
     pub(crate) fn constant_names(&self, module: &str) -> Vec<&str> {
@@ -660,15 +873,25 @@ impl Signatures {
 
 /// The declarations of `items` on top of the library: the first item of each name.
 pub fn signatures(items: &[Node]) -> Signatures {
-    build(items, crate::prelude::signatures()).0
+    signatures_with(items, HashSet::new())
+}
+
+/// The same for a program that `packages` of these names are part of.
+pub fn signatures_with(items: &[Node], packages: HashSet<String>) -> Signatures {
+    build(items, crate::prelude::signatures(), packages).0
 }
 
 /// The declarations of the library itself.
 pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
-    let mut sigs = build(items, None).0;
+    let mut sigs = build(items, None, HashSet::new()).0;
     for count in 2..=MAX_TUPLE {
         if let Some(name) = tuple_name(count) {
             sigs.types.insert(name.to_string(), tuple_def(count));
+        }
+    }
+    for known in [crate::traits::DISPLAY, crate::traits::DEBUG] {
+        if let Ty::Dyn(name, _) = known {
+            sigs.traits.insert(name.to_string(), TraitDef::default());
         }
     }
     sigs
@@ -697,17 +920,22 @@ pub(crate) fn is_reserved(item: &Node) -> bool {
     let name = last_part(&item.val);
     let is_of_type = own_part(&item.val) != name && !name.starts_with(RESERVED_PREFIX);
     (is_builtin(name) && !is_of_type && !is_for_own_type(item))
-        || (item.kind.is_type_item() && BUILTIN_TYPES.contains(&name))
+        || ((item.kind.is_type_item() || item.kind == Kind::Trait) && BUILTIN_TYPES.contains(&name))
         || module_of(&item.val).split("::").next() == Some(LIBRARY)
 }
 
 /// The table of `items`, and the positions of those whose name is taken.
-pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signatures, Vec<usize>) {
+pub(crate) fn build(
+    items: &[Node],
+    base: Option<&'static Signatures>,
+    packages: HashSet<String>,
+) -> (Signatures, Vec<usize>) {
     let runtime = base.is_none();
     let mut sigs = Signatures {
         fns: HashMap::with_capacity(items.len()),
         base,
         runtime,
+        packages,
         ..Signatures::default()
     };
     let mut names: HashSet<&str> = HashSet::with_capacity(items.len());
@@ -735,6 +963,13 @@ pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signa
         };
         sigs.types.insert(item.val.clone(), def);
     }
+    for item in kept().filter(|n| n.kind == Kind::Trait) {
+        let def = TraitDef {
+            generics: generic_names(item),
+            ..TraitDef::default()
+        };
+        sigs.traits.insert(item.val.clone(), def);
+    }
     for item in kept().filter(|n| n.kind.is_type_item()) {
         let found = type_members(&sigs, item);
         if let Some(def) = sigs.types.get_mut(&item.val) {
@@ -742,11 +977,46 @@ pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signa
         }
     }
     sigs.mark_indirect();
-    for item in kept().filter(|n| !n.kind.is_type_item()) {
+    for item in kept().filter(|n| n.kind == Kind::Trait) {
+        let found = trait_def(&sigs, item);
+        sigs.traits.insert(item.val.clone(), found);
+    }
+    for item in kept().filter(|n| matches!(n.kind, Kind::Fn | Kind::Const)) {
         sigs.set(item);
         sigs.note_receiver(&item.val);
     }
     (sigs, taken)
+}
+
+/// What the trait `item` asks for.
+fn trait_def(sigs: &Signatures, item: &Node) -> TraitDef {
+    let generics = generic_names(item);
+    let module = module_of(&item.val);
+    let around = [&[SELF], &generics[..]].concat();
+    let functions = item.kids.iter().enumerate();
+    let methods = functions
+        .filter(|(_, f)| f.kind == Kind::Fn)
+        .map(|(at, f)| Method {
+            name: f.val.clone(),
+            sig: sigs.sig_of(f, module, &around),
+            at,
+        });
+    let consts = item.kids.iter().filter(|c| c.kind == Kind::Const);
+    TraitDef {
+        consts: consts
+            .map(|c| {
+                let ty = sigs.resolve_type(written_type(&c.kids[0]), module, &around);
+                (c.val.clone(), ty)
+            })
+            .collect(),
+        methods: methods.collect(),
+        above: item.kids[0]
+            .kids
+            .iter()
+            .map(|b| sigs.resolve_type(written_bound(b), module, &generics))
+            .collect(),
+        generics,
+    }
 }
 
 fn type_members(sigs: &Signatures, item: &Node) -> Vec<Member> {

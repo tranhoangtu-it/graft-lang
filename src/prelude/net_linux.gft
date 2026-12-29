@@ -1,0 +1,408 @@
+// Sockets on Linux, see `net.gft`. These are the calls of the system itself; each gives a
+// number that is not negative, or the number of the error with a minus before it.
+
+// Another number for IPv6 on each system.
+const __INET6: i64 = 10;
+
+fn __net_socket(family: i64, udp: bool) -> i64 {
+    let family = if family == 4 { 2 } else { __INET6 };
+    // SOCK_CLOEXEC
+    let kind = if udp { 2 } else { 1 } | 524288;
+    __system(41, family, kind, 0, 0, 0, 0, 0)
+}
+
+fn __net_close(socket: i64) {
+    __system(3, socket, 0, 0, 0, 0, 0, 0);
+}
+
+fn __net_dup(socket: i64) -> i64 {
+    // F_DUPFD_CLOEXEC
+    __system(72, socket, 1030, 3, 0, 0, 0, 0)
+}
+
+fn __net_bind(socket: i64, address: &string) -> i64 {
+    __system(49, socket, __word(address) + 8, len(address), 0, 0, 0, 0)
+}
+
+fn __net_listen(socket: i64) -> i64 {
+    __system(50, socket, 128, 0, 0, 0, 0, 0)
+}
+
+// `room` has 8 bytes for the length of the address and 112 for the address.
+fn __net_accept(socket: i64, room: i64) -> i64 {
+    __poke(room, 112);
+    loop {
+        // SOCK_CLOEXEC
+        let made = __system(288, socket, room + 8, room, 524288, 0, 0, 0);
+        if made != -4 {
+            return made;
+        }
+    }
+}
+
+fn __net_connect(socket: i64, address: &string) -> i64 {
+    let answer = __system(42, socket, __word(address) + 8, len(address), 0, 0, 0, 0);
+    // Cut short by a signal, it goes on by itself.
+    if answer == -4 { -115 } else { answer }
+}
+
+fn __net_send(socket: i64, from: i64, count: i64) -> i64 {
+    loop {
+        // MSG_NOSIGNAL: a connection that is gone is an error, not the end of the program.
+        let sent = __system(44, socket, from, count, 16384, 0, 0, 0);
+        if sent != -4 {
+            return sent;
+        }
+    }
+}
+
+fn __net_recv(socket: i64, to: i64, count: i64) -> i64 {
+    loop {
+        let got = __system(45, socket, to, count, 0, 0, 0, 0);
+        if got != -4 {
+            return got;
+        }
+    }
+}
+
+fn __net_send_to(socket: i64, from: i64, count: i64, address: &string) -> i64 {
+    loop {
+        let to = __word(address) + 8;
+        let sent = __system(44, socket, from, count, 16384, to, len(address), 0);
+        if sent != -4 {
+            return sent;
+        }
+    }
+}
+
+fn __net_recv_from(socket: i64, to: i64, count: i64, room: i64) -> i64 {
+    __poke(room, 112);
+    loop {
+        let got = __system(45, socket, to, count, 0, room + 8, room, 0);
+        if got != -4 {
+            return got;
+        }
+    }
+}
+
+fn __net_shutdown(socket: i64, how: i64) -> i64 {
+    __system(48, socket, how, 0, 0, 0, 0, 0)
+}
+
+// The address of this end, or of the other one.
+fn __net_name(socket: i64, peer: bool, room: i64) -> i64 {
+    __poke(room, 112);
+    __system(if peer { 52 } else { 51 }, socket, room + 8, room, 0, 0, 0, 0)
+}
+
+fn __net_set(socket: i64, level: i64, option: i64, value: i64) -> i64 {
+    let at = __alloc(16);
+    __poke(at, value);
+    let code = __system(54, socket, level, option, at, 4, 0, 0);
+    __free(at);
+    code
+}
+
+// How long reading or writing may take, in milliseconds; 0 is for ever.
+fn __net_timeout(socket: i64, writing: bool, ms: i64) -> i64 {
+    let at = __alloc(16);
+    __poke(at, ms / 1000);
+    __poke(at + 8, ms % 1000 * 1000);
+    let option = if writing { 21 } else { 20 };
+    let code = __system(54, socket, 1, option, at, 16, 0, 0);
+    __free(at);
+    code
+}
+
+fn __net_broadcast(socket: i64, on: bool) -> i64 {
+    __net_set(socket, 1, 6, if on { 1 } else { 0 })
+}
+
+// So that a server can be started again while the last connections are still closing.
+fn __net_reuse(socket: i64) {
+    __net_set(socket, 1, 2, 1);
+}
+
+fn __net_nonblocking(socket: i64, on: bool) -> i64 {
+    // F_GETFL, F_SETFL and O_NONBLOCK
+    let flags = __system(72, socket, 3, 0, 0, 0, 0, 0);
+    if flags < 0 {
+        return flags;
+    }
+    let wanted = if on { flags | 2048 } else { flags & -2049 };
+    __system(72, socket, 4, wanted, 0, 0, 0, 0)
+}
+
+// What went wrong with a connection that was not waited for.
+fn __net_pending(socket: i64) -> i64 {
+    let room = __alloc(16);
+    __poke(room, 0);
+    __poke(room + 8, 4);
+    let mut code = __system(55, socket, 1, 4, room, room + 8, 0, 0);
+    if code == 0 {
+        code = -(__peek(room) & 0xFFFFFFFF);
+    }
+    __free(room);
+    code
+}
+
+// ---- waiting for many ---------------------------------------------------------
+
+// Bytes of one entry of the list that `__net_poll` looks at.
+const __POLL_ENTRY: i64 = 8;
+
+// Entry `i` of the list waits to read, or to write.
+fn __poll_set(list: i64, i: i64, socket: i64, writing: bool) {
+    __poke(list + 8 * i, socket & 0xFFFFFFFF | if writing { 4 } else { 1 } << 32);
+}
+
+// 0 when nothing is there, else 1 to go on reading or writing, 3 when the other side is
+// gone as well.
+fn __poll_got(list: i64, i: i64) -> i64 {
+    let got = __peek(list + 8 * i) >> 48 & 0xFFFF;
+    if got == 0 { 0 } else if got & 56 != 0 { 3 } else { 1 }
+}
+
+// Waits until one of them is ready, at most `ms` milliseconds; -1 is for ever.
+fn __net_poll(list: i64, count: i64, ms: i64) -> i64 {
+    let n = __system(7, list, count, ms, 0, 0, 0, 0);
+    // A signal came in between.
+    if n == -4 { 0 } else { n }
+}
+
+// ---- errors -------------------------------------------------------------------
+
+fn __net_would_block(code: i64) -> bool {
+    code == -11
+}
+
+fn __net_text(code: i64) -> string {
+    match -code {
+        1 | 13 => "permission denied",
+        11 => "would block",
+        24 => "too many open sockets",
+        22 => "the socket does not allow this",
+        32 => "broken pipe",
+        90 => "the message is too long",
+        98 => "address in use",
+        99 => "address not available",
+        100 | 101 => "network unreachable",
+        103 => "connection aborted",
+        104 => "connection reset",
+        107 => "not connected",
+        110 => "timed out",
+        111 => "connection refused",
+        113 => "host unreachable",
+        _ => format("system error {}", -code),
+    }
+}
+
+// ---- names --------------------------------------------------------------------
+
+// The addresses a name stands for, each as the system takes it. There is no C library to
+// ask: a number is read as it is, then `/etc/hosts` and the name servers of
+// `/etc/resolv.conf` are asked.
+fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
+    let mut out: vec<string> = [];
+    if let some(ip) = __ip4(host) {
+        out.push(__address4(&ip, port));
+    } else if let some(ip) = __ip6(host) {
+        out.push(__address6(&ip, port));
+    } else {
+        for ip in __hosts(host) {
+            out.push(if len(ip) == 4 { __address4(&ip, port) } else { __address6(&ip, port) });
+        }
+        if len(out) == 0 {
+            for ip in __ask_servers(host) {
+                out.push(if len(ip) == 4 { __address4(&ip, port) } else { __address6(&ip, port) });
+            }
+        }
+    }
+    if len(out) == 0 {
+        return err("unknown host `{host}`");
+    }
+    ok(out)
+}
+
+// The addresses `/etc/hosts` gives for a name, IPv4 before IPv6.
+fn __hosts(host: &string) -> vec<string> uses io {
+    let mut four: vec<string> = [];
+    let mut six: vec<string> = [];
+    let wanted = host.to_lower();
+    if let ok(text) = read_file("/etc/hosts") {
+        for line in text.lines() {
+            let words = line.split("#")[0].words();
+            for k in 1..len(words) {
+                if words[k].to_lower() == wanted {
+                    if let some(ip) = __ip4(words[0]) {
+                        four.push(ip);
+                    } else if let some(ip) = __ip6(words[0]) {
+                        six.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    if len(four) == 0 && len(six) == 0 && wanted == "localhost" {
+        four.push("\x7F\x00\x00\x01");
+    }
+    four.append(six);
+    four
+}
+
+// Asks the name servers for the IPv4 and then the IPv6 addresses of a name. A name without
+// a dot is also tried with the domains to search.
+fn __ask_servers(host: &string) -> vec<string> uses io {
+    let mut servers: vec<string> = [];
+    let mut domains: vec<string> = [];
+    if let ok(text) = read_file("/etc/resolv.conf") {
+        for line in text.lines() {
+            let words = line.words();
+            if len(words) > 1 && words[0] == "nameserver" {
+                servers.push(clone(words[1]));
+            }
+            if len(words) > 1 && (words[0] == "search" || words[0] == "domain") {
+                domains = words[1..len(words)];
+            }
+        }
+    }
+    if len(servers) == 0 {
+        servers.push("127.0.0.1");
+    }
+    let mut names: vec<string> = [clone(host)];
+    if !host.contains(".") {
+        for domain in domains {
+            names.push("{host}.{domain}");
+        }
+    }
+    for name in names {
+        for server in &servers {
+            let address = if let some(ip) = __ip4(server) {
+                __address4(&ip, 53)
+            } else if let some(ip) = __ip6(server.split("%")[0]) {
+                __address6(&ip, 53)
+            } else {
+                continue;
+            };
+            // 1 asks for IPv4, 28 for IPv6.
+            let (answered, mut found) = __ask(&address, &name, 1);
+            if !answered {
+                continue;
+            }
+            let (_, more) = __ask(&address, &name, 28);
+            found.append(more);
+            if len(found) > 0 {
+                return found;
+            }
+            // This server knows the name of nothing; the next name may be there.
+            break;
+        }
+    }
+    []
+}
+
+// One question to one server: whether it answered, and the addresses in the answer.
+fn __ask(server: &string, name: &string, kind: i64) -> (bool, vec<string>) uses io {
+    let id = random(65536);
+    let mut query: string = "";
+    // The number of the question, "look it up for me", and one question.
+    for b in [id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0] {
+        __push_byte(&mut query, b);
+    }
+    for label in name.split(".") {
+        if len(label) > 63 {
+            return (false, []);
+        }
+        if len(label) > 0 {
+            __push_byte(&mut query, len(label));
+            query += label;
+        }
+    }
+    for b in [0, 0, kind, 0, 1] {
+        __push_byte(&mut query, b);
+    }
+    let socket = __net_socket(if __is_four(server) { 4 } else { 6 }, true);
+    if socket < 0 {
+        return (false, []);
+    }
+    __net_timeout(socket, false, 3000);
+    // Only what comes from this server is taken then.
+    let room = __alloc(2048);
+    let mut got = __net_connect(socket, server);
+    let mut tries = 0;
+    let mut answered = false;
+    let mut found: vec<string> = [];
+    while got >= 0 && tries < 2 && !answered {
+        tries += 1;
+        if __net_send(socket, __word(query) + 8, len(query)) < 0 {
+            break;
+        }
+        got = __net_recv(socket, room, 2048);
+        if got == -11 {
+            got = 0;
+            continue;
+        }
+        if got >= 12 && __peek8(room) == id >> 8 && __peek8(room + 1) == id & 255 {
+            answered = true;
+            found = __answers(room, got, kind);
+        }
+    }
+    __free(room);
+    __net_close(socket);
+    (answered, found)
+}
+
+fn __big16(at: i64) -> i64 {
+    __peek8(at) << 8 | __peek8(at + 1)
+}
+
+// Where a name in an answer ends.
+fn __skip_name(packet: i64, end: i64, at: i64) -> i64 {
+    let mut i = at;
+    while i < end {
+        let n = __peek8(packet + i);
+        if n == 0 {
+            return i + 1;
+        }
+        // A pointer to where the rest of the name stands.
+        if n >= 192 {
+            return i + 2;
+        }
+        i += n + 1;
+    }
+    end
+}
+
+fn __answers(packet: i64, size: i64, kind: i64) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut at = 12;
+    for _ in 0..__big16(packet + 4) {
+        at = __skip_name(packet, size, at) + 4;
+    }
+    for _ in 0..__big16(packet + 6) {
+        at = __skip_name(packet, size, at);
+        if at + 10 > size {
+            break;
+        }
+        let type_ = __big16(packet + at);
+        let length = __big16(packet + at + 8);
+        at += 10;
+        if at + length > size {
+            break;
+        }
+        if type_ == kind && length == if kind == 1 { 4 } else { 16 } {
+            out.push(__own(__string_of(packet + at, length)));
+        }
+        at += length;
+    }
+    out
+}
+
+fn __net_timed_out() -> i64 {
+    -110
+}
+
+// TLS would have to be written, and there is no library of the system to take it from.
+fn __https(url: &__Url, method: &string, headers: &[(string, string)], body: &string, deadline: i64) -> result<HttpResponse, string> uses io {
+    err("https needs TLS, which Graft does not have on Linux: use http, or a proxy that does TLS in between")
+}

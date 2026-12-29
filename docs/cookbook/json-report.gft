@@ -1,0 +1,25 @@
+// Reads a list of orders as JSON from the standard input and prints what each customer has
+// spent. The types say what the text has to look like, and an error names the place.
+// usage: json-report < orders.json
+
+struct Item { name: string, price: f64, count: i64 }
+
+struct Order { customer: string, items: vec<Item>, note: option<string> }
+
+fn main() {
+    let orders: vec<Order> = match from_json(read_input()) {
+        ok(orders) => orders,
+        err(why) => {
+            eprint("this is no list of orders: {why}");
+            return;
+        }
+    };
+    let mut spent = new_map();
+    for order in orders {
+        spent[order.customer] += order.items.map(|i| i.price * to_f64(i.count)).sum();
+        if let some(note) = order.note { print("note from {order.customer}: {note}"); }
+    }
+    for (customer, sum) in spent.entries().sorted_by_key(|(name, _)| name) {
+        print("{customer:<8} {sum:>8.2}");
+    }
+}

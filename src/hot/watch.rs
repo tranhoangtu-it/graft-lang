@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{Applied, Image, Takes, MAIN};
+use super::{Applied, Image, Takes};
 use crate::check;
 use crate::diag::Diagnostic;
 use crate::json::escape;
@@ -59,40 +59,7 @@ impl Teller {
             list(&a.unused),
             list(&a.kept)
         );
-        let mut said = Vec::new();
-        if !a.live.is_empty() {
-            said.push(format!("{} from now on ({ms:.0} ms)", a.live.join(", ")));
-        }
-        if a.waiting.iter().any(|n| n == MAIN) {
-            said.push(
-                "what changed in `main` waits for the next start, for the variables around \
-                 its loop are others now, or it has none"
-                    .into(),
-            );
-        }
-        let others: Vec<&str> = a
-            .waiting
-            .iter()
-            .map(String::as_str)
-            .filter(|n| *n != MAIN)
-            .collect();
-        if !others.is_empty() {
-            said.push(format!("the next start brings {}", others.join(", ")));
-        }
-        if !a.kept.is_empty() {
-            said.push(format!(
-                "a loop that is running in {} goes on as it was, for the variables around it are \
-                 others now",
-                a.kept.join(", ")
-            ));
-        }
-        if !a.unused.is_empty() {
-            said.push(format!("nothing calls {}", a.unused.join(", ")));
-        }
-        if said.is_empty() {
-            said.push("nothing to change".into());
-        }
-        self.says("applied", &fields, &said.join("; "));
+        self.says("applied", &fields, &a.told(took));
     }
 
     fn refused(&self, diags: &[Diagnostic]) {
@@ -141,7 +108,7 @@ pub fn run(
         teller.refused(&diags);
         return Ok(1);
     }
-    let sigs = check::signatures(&project.items);
+    let sigs = check::signatures_of(&project);
     let mut image = Image::new(&project, &sigs)?;
     let streams = [Stdio::inherit(), Stdio::inherit(), Stdio::inherit()];
     let mut running = Running(image.start(args, streams)?);
@@ -175,7 +142,7 @@ pub fn run(
             Err(why) => teller.failed(&why),
             Ok((_, diags)) if !diags.is_empty() => teller.refused(&diags),
             Ok((project, _)) => {
-                let sigs = check::signatures(&project.items);
+                let sigs = check::signatures_of(&project);
                 match image.replace(&project, &sigs, Takes::Changes) {
                     Ok(applied) => teller.applied(&applied, start.elapsed()),
                     Err(why) => teller.failed(&why),

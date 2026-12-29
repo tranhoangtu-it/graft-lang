@@ -2,6 +2,7 @@
 
     python tests/faults.py            # every fault, some ten minutes
     python tests/faults.py 48 51      # only these
+    python tests/faults.py hot        # those of one area, with the test program of that name
     python tests/faults.py --list     # what they are
 
 A copy of the project in `target/faults` gets all faults at once, each behind a switch, so it
@@ -91,7 +92,7 @@ FAULTS: list[tuple[str, str, str, str, str]] = [
     ("checker", "check/places.rs", "x[i] = .. while a loop or match looks into x",
      "            self.may_write(var, &spot.path, \"changed\", s, cx);\n",
      "            if !FAULT {\n                self.may_write(var, &spot.path, \"changed\", s, cx);\n            }\n"),
-    ("checker", "check/calls.rs", "a function with effects may be a function value",
+    ("checker", "check/variants.rs", "a function with effects may be a function value",
      "} else if !sig.effects.is_empty() {",
      "} else if !sig.effects.is_empty() && !FAULT {"),
     ("checker", "check/calls.rs", "push(&mut v, x) while a loop looks into v",
@@ -100,9 +101,10 @@ FAULTS: list[tuple[str, str, str, str, str]] = [
     ("checker", "check/stmts.rs", "code after an endless loop counts as reachable (correct programs refused)",
      "cond.kind == Kind::Bool && cond.val == \"true\";",
      "cond.kind == Kind::Bool && cond.val == \"true\" && !FAULT;"),
-    ("checker", "check/matches.rs", "a match over bool need not cover both",
-     "            (None, Ty::Bool) => [\"true\", \"false\"]",
-     "            (None, Ty::Bool) if FAULT => Vec::new(),\n            (None, Ty::Bool) => [\"true\", \"false\"]"),
+    ("checker", "check/cases.rs", "a match over bool need not cover both",
+     "        if ty == Ty::Bool {\n            return Some(vec![",
+     "        if ty == Ty::Bool && FAULT {\n            return Some(vec![(Case::Bool(true), vec![])]);\n        }\n"
+     "        if ty == Ty::Bool {\n            return Some(vec!["),
     ("checker", "check/places.rs", "v[0].name can be moved out of its list",
      "        if spot.movable != Movable::Yes {\n            let why",
      "        if FAULT && spot.movable == Movable::Element && n.kind == Kind::Field {\n            return;\n        }\n        if spot.movable != Movable::Yes {\n            let why"),
@@ -158,11 +160,11 @@ FAULTS: list[tuple[str, str, str, str, str]] = [
      "            if nodes.iter().any(|n| assigns(n, name)) {",
      "            if nodes.iter().any(|n| assigns(n, name)) && !FAULT {"),
     ("lowering", "lower/matches.rs", "what a pattern leaves out with `_` is leaked",
-     "                if part.in_cell || self.layouts.is_owned(part.ty) {",
-     "                if (part.in_cell || self.layouts.is_owned(part.ty)) && !FAULT {"),
+     "        if p.kind != Kind::Pattern || p.kids.is_empty() {\n            return self.drop_value(place, ty);",
+     "        if p.kind != Kind::Pattern || p.kids.is_empty() {\n            if FAULT { return Ok(()); }\n            return self.drop_value(place, ty);"),
     ("lowering", "lower/matches.rs", "the cell of a recursive variant is leaked by a match",
-     "                    self.out.push(Stmt::Do(free));",
-     "                    if !FAULT {\n                        self.out.push(Stmt::Do(free));\n                    }"),
+     "            self.out.push(Stmt::Do(free));",
+     "            if !FAULT {\n                self.out.push(Stmt::Do(free));\n            }"),
     ("lowering", "lower/exprs.rs", "[S { .. }; n] fills an array of structs wrongly",
      "                    step: 8 * stride as i32,",
      "                    step: if FAULT { 8 } else { 8 * stride as i32 },"),
@@ -239,8 +241,8 @@ FAULTS: list[tuple[str, str, str, str, str]] = [
      "        0x6000_0020,",
      "        if FAULT { 0xE000_0020 } else { 0x6000_0020 },"),
     ("linker", "pe.rs", "Windows: the NX flag is missing",
-     "    put16(&mut out, 0x8160);",
-     "    put16(&mut out, if FAULT { 0x8060 } else { 0x8160 });"),
+     "if hot { 0x8100 } else { 0x8160 }",
+     "if hot { 0x8100 } else if FAULT { 0x8060 } else { 0x8160 }"),
     ("linker", "link.rs", "runtime errors name the first file for all files",
      "        let slot = file.min(files.len());",
      "        let slot = if FAULT { 0 } else { file.min(files.len()) };"),
@@ -385,6 +387,42 @@ FAULTS: list[tuple[str, str, str, str, str]] = [
     ("patch", "patch.rs", "a stale delete is accepted",
      "    check_hash(target, op)?;\n    if idx.len() == 1 {",
      "    if !FAULT {\n        check_hash(target, op)?;\n    }\n    if idx.len() == 1 {"),
+    ("hot", "lower/doors.rs", "a loop takes over a variable that was moved away",
+     "own if round.dead.contains(&own) => '-',",
+     "own if !FAULT && round.dead.contains(&own) => '-',"),
+    ("hot", "lower/doors.rs", "a loop takes over a variable that may have been moved away",
+     "own if round.maybe.contains(&own) => '?',",
+     "own if !FAULT && round.maybe.contains(&own) => '?',"),
+    ("hot", "lower/doors.rs", "two names for one thing are taken for two things",
+     "let known = self.words.iter().position(|w| w == l);",
+     "let known = self.words.iter().position(|w| w == l && !FAULT);"),
+    ("hot", "lower/doors.rs", "a loop takes over a variable that never got a value",
+     "if v.is_unset {",
+     "if v.is_unset && !FAULT {"),
+    ("hot", "lower/doors.rs", "a loop goes on with values of another shape",
+     "keys.key.push_str(&makeup(types, self.types));",
+     "if !FAULT { keys.key.push_str(&makeup(types, self.types)); }"),
+    ("hot", "build.rs", "functions go by their name alone",
+     "    makeup(types, sigs)\n}",
+     "    if FAULT { String::new() } else { makeup(types, sigs) }\n}"),
+    ("hot", "lower/values.rs", "what is in the frame is not reached by its address",
+     "if !is_steady(&base) || self.is_hot && matches!(base, Expr::Addr(..)) {",
+     "if !is_steady(&base) || self.is_hot && !FAULT && matches!(base, Expr::Addr(..)) {"),
+    ("hot", "lower/control.rs", "an inner loop forgets what the loop around it needs",
+     "            l.hidden = Hidden {\n                kind: kind.to_string(),\n                words,",
+     "            l.hidden = Hidden {\n                kind: kind.to_string(),\n                words: if FAULT { Vec::new() } else { words },"),
+    ("hot", "codegen/doors.rs", "a loop hands over one variable too few",
+     "for (i, l) in door_.words.iter().enumerate() {",
+     "for (i, l) in door_.words.iter().enumerate().skip(usize::from(FAULT)) {"),
+    ("hot", "hot.rs", "the tables of a new version leave out where loops go on",
+     "if is_other || takes == Takes::Loops || addresses[*slot] == 0 {",
+     "if !FAULT && (is_other || takes == Takes::Loops) || addresses[*slot] == 0 {"),
+    ("hot", "hot.rs", "new functions keep the places of old ones",
+     "        if takes == Takes::Changes {\n            for (slot, at) in version.slots",
+     "        if takes == Takes::Changes && !FAULT {\n            for (slot, at) in version.slots"),
+    ("hot", "codegen/plan.rs", "a loop that comes in looks for parameters where the caller of the old code put them",
+     "let needs_slots = in_regs || !f.doors.is_empty();",
+     "let needs_slots = in_regs || !f.doors.is_empty() && !FAULT;"),
 ]
 
 SWITCH = """//! Faults for testing the tests. GRAFT_FAULT=<number> turns one on.
@@ -448,7 +486,7 @@ def place_faults() -> None:
     (source / "fault.rs").write_text(SWITCH % "\n".join(library), encoding="utf-8", newline="\n")
     lib = source / "lib.rs"
     lib.write_text(lib.read_text(encoding="utf-8") + "\npub(crate) mod fault;\n", encoding="utf-8", newline="\n")
-    files = 'SHARED.iter().copied().chain([("", system)])'
+    files = 'shared.chain([("", system)])'
     replace(source / "prelude.rs", files, f"{files}.map(|(m, s)| (m, crate::fault::library(s)))")
 
 
@@ -481,7 +519,9 @@ def fails(program: str, number: int) -> bool:
 
 
 def main() -> None:
-    chosen = [int(a) for a in sys.argv[1:] if a.isdigit()] or range(1, len(FAULTS) + 1)
+    area = next((a for a in sys.argv[1:] if a.isalpha()), None)
+    every = [n for n in range(1, len(FAULTS) + 1) if area in (None, FAULTS[n - 1][0])]
+    chosen = [int(a) for a in sys.argv[1:] if a.isdigit()] or every
     if "--list" in sys.argv:
         for number in chosen:
             area, file, what, _, _ = FAULTS[number - 1]
@@ -490,6 +530,8 @@ def main() -> None:
     copy_project()
     place_faults()
     programs = build()
+    if area in programs:
+        programs = {area: programs[area]}
     names = sorted(programs, key=lambda name: (SLOW.index(name) + 1 if name in SLOW else 0, name))
     broken = [name for name in names if fails(programs[name], 0)]
     if broken:

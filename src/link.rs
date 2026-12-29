@@ -148,6 +148,8 @@ pub(crate) struct ImagePlan {
     pub tail: Vec<u8>,
     /// Size of the finished file; the tail is padded with zeros up to it.
     pub file_len: usize,
+    /// The words that hold the addresses of functions of other libraries, by their symbols.
+    pub foreign: Vec<(String, usize)>,
 }
 
 /// FNV-1a: function names are short and come from the user's own sources, so a
@@ -256,13 +258,19 @@ pub(crate) struct Hot<'a> {
 pub(crate) enum HotPart<'a> {
     /// The executable the program starts with. `path` is the file of the area as the system
     /// wants it, with its end, and `len` how long it is.
-    Image { path: &'a [u8], len: usize },
+    /// `foreign` are the functions of other libraries a later version could use.
+    Image {
+        path: &'a [u8],
+        len: usize,
+        foreign: &'a [String],
+    },
     /// The code and data of a later version, which will lie at this address. The state of
     /// the runtime and the imports are those of the executable.
     Later {
         at: u64,
         bss: u64,
         imports: Option<u64>,
+        foreign: &'a [(String, u64)],
     },
 }
 
@@ -275,6 +283,15 @@ pub(crate) struct HotPlaces {
     pub doors: Vec<u64>,
     pub bss: u64,
     pub imports: Option<u64>,
+    pub foreign: Vec<(String, u64)>,
+}
+
+/// The table that a function of another library is reached through is called like this, with
+/// the names of both after it.
+pub(crate) const FOREIGN: &str = "import ";
+
+pub(crate) fn foreign_symbol(library: &str, name: &str) -> String {
+    format!("{FOREIGN}{library} {name}")
 }
 
 /// Where the table of versions starts in the area.
@@ -406,19 +423,25 @@ fn assemble(
     let image = match hot {
         Some(Hot {
             area,
-            part: HotPart::Image { path, len },
+            part: HotPart::Image { path, len, foreign },
             ..
-        }) => Some((*area, *path, *len)),
+        }) => Some((*area, *path, *len, *foreign)),
         _ => None,
     };
     let later = match hot {
         Some(Hot {
-            part: HotPart::Later { at, bss, imports },
+            part:
+                HotPart::Later {
+                    at,
+                    bss,
+                    imports,
+                    foreign,
+                },
             ..
-        }) => Some((*at, *bss, *imports)),
+        }) => Some((*at, *bss, *imports, *foreign)),
         _ => None,
     };
-    let mapped = image.map(|(area, _, len)| (area, len as u64));
+    let mapped = image.map(|(area, _, len, _)| (area, len as u64));
     let rt = match os {
         Os::Windows => pe::runtime(&program.entry, mapped),
         Os::Linux => elf::runtime(&program.entry, mapped),
@@ -460,6 +483,8 @@ fn assemble(
     for f in functions() {
         addresses.extend(f.code.pointers.iter().map(|(at, _)| layout.rdata_len + at));
         addresses.extend(f.code.entries.iter().map(|(at, _)| layout.rdata_len + at));
+        let others = f.code.functions.iter().chain(&f.code.tables);
+        addresses.extend(others.map(|(at, _)| layout.rdata_len + at));
         for name in &f.code.values {
             value_at.entry(name).or_insert_with(|| {
                 values.push(name);
@@ -510,7 +535,7 @@ fn assemble(
         Os::Linux => elf::address_list_len(addresses.len()),
     };
     let path_at = align(list_at + list_len, 8);
-    let path = image.map_or(&[][..], |(_, path, _)| path);
+    let path = image.map_or(&[][..], |(_, path, ..)| path);
     // A section cannot be empty.
     let rdata_len = match path.is_empty() {
         true => (list_at + list_len).max(8),
@@ -521,8 +546,25 @@ fn assemble(
         addresses.clear();
     }
     let plan = match (os, later) {
-        (_, Some((at, bss, imports))) => later_plan(text_len, rdata_len, at, bss, imports),
-        (Os::Windows, _) => pe::plan(text_len, rdata_len, &addresses, image.is_some()),
+        (_, Some((at, bss, imports, foreign))) => {
+            let place =
+                |(name, address): &(String, u64)| (name.clone(), address.wrapping_sub(at) as usize);
+            ImagePlan {
+                foreign: foreign.iter().map(place).collect(),
+                ..later_plan(text_len, rdata_len, at, bss, imports)
+            }
+        }
+        (Os::Windows, _) => {
+            let mut foreign: Vec<&str> = match image {
+                Some((.., all)) => all.iter().map(String::as_str).collect(),
+                None => functions()
+                    .flat_map(|f| f.code.foreign.iter().map(String::as_str))
+                    .collect(),
+            };
+            foreign.sort_unstable();
+            foreign.dedup();
+            pe::plan(text_len, rdata_len, &addresses, image.is_some(), &foreign)
+        }
         (Os::Linux, _) => elf::plan(text_len, rdata_len, !addresses.is_empty(), image.is_some()),
     };
 
@@ -557,6 +599,13 @@ fn assemble(
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
                 Target::Rt(Rt::MulMod) => mul_mod_off as i64 - next as i64,
                 Target::Bss(offset) => from_text(plan.bss_va + offset),
+                Target::Table(n) if n.starts_with(FOREIGN) => {
+                    let mut known = plan.foreign.iter();
+                    let at = known
+                        .find_map(|(name, at)| (name == n).then_some(*at))
+                        .ok_or_else(|| format!("no library has `{n}`"))?;
+                    from_text(at)
+                }
                 Target::Table(n) => {
                     let at = table_at
                         .get(n.as_str())
@@ -625,6 +674,19 @@ fn assemble(
             let at = base + r.at;
             write_record(out, plan.rdata_fo + at, r.line, name - at);
         }
+        for (word, table) in &f.code.tables {
+            let at = plan.rdata_fo + base + word;
+            let target = table_at.get(table.as_str()).copied();
+            let target = target.ok_or_else(|| format!("undefined table `{table}`"))?;
+            let address = plan.base + (plan.rdata_va + target) as u64;
+            out[at..at + 8].copy_from_slice(&address.to_le_bytes());
+        }
+        for (word, function) in &f.code.functions {
+            let at = plan.rdata_fo + base + word;
+            let step = step_of.get(function.as_str()).copied();
+            let code = code_at(step.map_or_else(|| offset_of(function), Ok)?);
+            out[at..at + 8].copy_from_slice(&code);
+        }
         if let (Some(site), Some(name)) = (f.code.site, name) {
             write_record(
                 out,
@@ -662,6 +724,11 @@ fn assemble(
         doors: door_places,
         bss: address(plan.bss_va),
         imports: plan.import_table_va.map(address),
+        foreign: plan
+            .foreign
+            .into_iter()
+            .map(|(name, at)| (name, address(at)))
+            .collect(),
     })
 }
 
@@ -689,6 +756,7 @@ fn later_plan(
         tail_fo: rdata + rdata_len,
         tail: Vec::new(),
         file_len: rdata + rdata_len,
+        foreign: Vec::new(),
     }
 }
 

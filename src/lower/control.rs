@@ -319,6 +319,9 @@ impl<'a> Lowerer<'a> {
             _ => &s.kids[0],
         };
         let noted = self.ty(s)?;
+        if let Some(next) = self.line_source(items) {
+            return self.for_lines(s, &items.kids[0], next, first, second);
+        }
         let spot = self.spot(items)?;
         if let Ty::Named("map" | "BTreeMap", _) = spot.ty {
             // The entries of a map are pairs.

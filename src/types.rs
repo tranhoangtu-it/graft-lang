@@ -54,6 +54,24 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BTreeSet",
 ];
 
+/// The type of the library for what the system holds open. A value owns it: the library
+/// closes it when the value goes away (`__drop_socket`) and makes another handle for the same
+/// thing where a copy is needed (`__clone_socket`).
+pub(crate) const SOCKET: &str = "__Socket";
+
+/// The types of the library that have functions of their own and that a program may
+/// declare anew.
+pub(crate) const LIBRARY_TYPES: [&str; 8] = [
+    "IpAddr",
+    "TcpListener",
+    "TcpStream",
+    "UdpSocket",
+    "SocketAddr",
+    "Shutdown",
+    "HttpRequest",
+    "HttpResponse",
+];
+
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
 
@@ -62,6 +80,44 @@ pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
 
 /// The type of whole numbers of any size.
 pub(crate) const BIG: Ty = Ty::Named("big", &[]);
+/// The full name of the type of a JSON value. No program can declare one of that name;
+/// `Value` means it where the program has no type of its own called so.
+pub(crate) const JSON_VALUE: &str = "std::Value";
+/// The type of an open file, which the compiler closes where its owner ends.
+pub(crate) const FILE: &str = "std::File";
+
+/// Types of the library under names that programs often give their own types: the full
+/// name, which no program can declare, and what means it where the program has no type
+/// of its own called so.
+const GUARDED: [(&str, &[&str]); 18] = [
+    (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
+    ("std::Duration", &["Duration", "time::Duration"]),
+    ("std::Instant", &["Instant", "time::Instant"]),
+    ("std::SystemTime", &["SystemTime", "time::SystemTime"]),
+    ("std::DateTime", &["DateTime"]),
+    ("std::File", &["File", "fs::File"]),
+    ("std::OpenOptions", &["OpenOptions", "fs::OpenOptions"]),
+    ("std::Metadata", &["Metadata", "fs::Metadata"]),
+    ("std::DirEntry", &["DirEntry", "fs::DirEntry"]),
+    (
+        "std::PathBuf",
+        &["PathBuf", "Path", "path::Path", "path::PathBuf"],
+    ),
+    ("std::Command", &["Command", "process::Command"]),
+    ("std::Stdio", &["Stdio", "process::Stdio"]),
+    ("std::ExitStatus", &["ExitStatus", "process::ExitStatus"]),
+    ("std::Output", &["Output", "process::Output"]),
+    ("std::Child", &["Child", "process::Child"]),
+    ("std::ChildStdin", &["ChildStdin", "process::ChildStdin"]),
+    ("std::ChildStdout", &["ChildStdout", "process::ChildStdout"]),
+    ("std::ChildStderr", &["ChildStderr", "process::ChildStderr"]),
+];
+
+/// The full name of the type of the library that `name` means.
+pub(crate) fn guarded_type(name: &str) -> Option<&'static str> {
+    let found = GUARDED.iter().find(|(_, known)| known.contains(&name));
+    found.map(|(full, _)| *full)
+}
 
 /// The names tuples go by in the tables of types, from two values up. A struct with
 /// fields called `0`, `1` and so on is what a tuple is.
@@ -212,6 +268,10 @@ pub enum Ty {
     Ref(&'static Ty, bool),
     /// `fn(A, B) -> C`: a function without effects.
     Fn(&'static [Ty], &'static Ty),
+    /// `dyn Shape`: a value of any type that has this trait, on the heap, with one owner
+    /// at a time. It is the trait, by name, with its type arguments. The words are the
+    /// address of the value and that of the table with what its type does.
+    Dyn(&'static str, &'static [Ty]),
     /// A type parameter of the function or type being checked.
     Param(&'static str),
     /// A type the checker has not worked out yet. No finished tree contains one.
@@ -288,6 +348,8 @@ impl Ty {
             Ty::Named(name, []) => name.to_string(),
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
+            Ty::Dyn(name, []) => format!("dyn {name}"),
+            Ty::Dyn(name, args) => format!("dyn {name}<{}>", list(args)),
             Ty::Vec(e) => format!("vec<{}>", e.name()),
             Ty::Ref(t, true) => format!("&mut {}", t.name()),
             Ty::Ref(t, false) => format!("&{}", t.name()),
@@ -322,6 +384,7 @@ impl Ty {
             Ty::Slice(e, m) => Ty::Slice(one(e, change), m),
             Ty::Vec(e) => Ty::Vec(one(e, change)),
             Ty::Named(name, args) if !args.is_empty() => Ty::Named(name, all(args, change)),
+            Ty::Dyn(name, args) if !args.is_empty() => Ty::Dyn(name, all(args, change)),
             Ty::Ref(t, m) => Ty::Ref(one(t, change), m),
             Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),
             _ => self,
@@ -348,7 +411,7 @@ impl Ty {
         found(self)
             || match self {
                 Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Vec(t) | Ty::Ref(t, _) => t.any(found),
-                Ty::Named(_, args) => args.iter().any(|t| t.any(found)),
+                Ty::Named(_, args) | Ty::Dyn(_, args) => args.iter().any(|t| t.any(found)),
                 Ty::Fn(params, ret) => params.iter().any(|t| t.any(found)) || ret.any(found),
                 _ => false,
             }
@@ -501,6 +564,9 @@ mod tests {
             Ty::named("json::Value"),
             Ty::Fn(&[], &Ty::Unit),
             Ty::Fn(Ty::leak_all(&[Ty::I64, STR_REF]), &Ty::Bool),
+            Ty::Dyn("shapes::Shape", &[]),
+            Ty::Ref(Ty::Dyn("Shape", &[]).leak(), true),
+            Ty::Vec(Ty::Dyn("Handler", Ty::leak_all(&[Ty::I64])).leak()),
         ];
         for t in all {
             assert_eq!(Ty::parse(&t.name()), Some(t), "{}", t.name());

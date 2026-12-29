@@ -9,10 +9,10 @@ use crate::ast::Node;
 use crate::check;
 use crate::defs::{self, Signatures, Unread, LIBRARY, RESERVED_PREFIX};
 use crate::lexer::SyntaxError;
-use crate::link::Os;
+use crate::link::{foreign_symbol, Os};
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
-use crate::types::Whole;
+use crate::types::{guarded_type, Whole};
 
 /// The path the diagnostics of the library carry.
 pub const PATH: &str = "<library>";
@@ -49,10 +49,32 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/process.gft")),
+    ("", include_str!("prelude/time.gft")),
+    ("", include_str!("prelude/files.gft")),
+    ("", include_str!("prelude/json.gft")),
+    ("Value", include_str!("prelude/json_value.gft")),
+    ("", include_str!("prelude/net.gft")),
+    ("SocketAddr", include_str!("prelude/socket_addr.gft")),
+    ("IpAddr", include_str!("prelude/ip_addr.gft")),
+    ("TcpListener", include_str!("prelude/tcp_listener.gft")),
+    ("TcpStream", include_str!("prelude/tcp_stream.gft")),
+    ("UdpSocket", include_str!("prelude/udp_socket.gft")),
+    ("", include_str!("prelude/http.gft")),
+    ("", include_str!("prelude/http_server.gft")),
+    ("", include_str!("prelude/http_client.gft")),
+    ("HttpRequest", include_str!("prelude/http_request.gft")),
+    ("HttpResponse", include_str!("prelude/http_response.gft")),
+    ("string", include_str!("prelude/utf8.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
+const WINDOWS_MORE: &str = include_str!("prelude/system_windows.gft");
+const LINUX_MORE: &str = include_str!("prelude/system_linux.gft");
+const NET_WINDOWS: &str = include_str!("prelude/net_windows.gft");
+const NET_LINUX: &str = include_str!("prelude/net_linux.gft");
+const HTTPS_WINDOWS: &str = include_str!("prelude/https_windows.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -79,17 +101,19 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => WINDOWS,
-        Os::Linux => LINUX,
+        Os::Windows => vec![WINDOWS, WINDOWS_MORE, NET_WINDOWS, HTTPS_WINDOWS],
+        Os::Linux => vec![LINUX, LINUX_MORE, NET_LINUX],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain([("", system)])
+    shared.chain(system.into_iter().map(|text| ("", text)))
 }
 
 /// Gives an item of the library its full name.
 fn in_library(mut item: Node, module: &str) -> Node {
     if !item.kind.is_type_item() {
         item.val = full_name(&item.val, module);
+    } else if let Some(full) = guarded_type(&item.val) {
+        item.val = full.to_string();
     }
     item
 }
@@ -119,6 +143,11 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
     let mut start = None;
     let mut at = 0;
     for (above, line) in (0..).zip(file.split_inclusive('\n')) {
+        // Most lines are inside of an item or are comments, which neither starts nor ends one.
+        if let [b' ' | b'/' | b'\n' | b'\r', ..] = line.as_bytes() {
+            at += line.len();
+            continue;
+        }
         let text = line.trim_end();
         let begins = ["fn ", "struct ", "enum ", "const "]
             .iter()
@@ -147,11 +176,36 @@ fn name_of(text: &str, module: &str) -> Option<String> {
 }
 
 fn full_name(name: &str, module: &str) -> String {
-    match module {
-        _ if name.starts_with(RESERVED_PREFIX) => name.to_string(),
-        "" => format!("{LIBRARY}::{name}"),
-        m => format!("{LIBRARY}::{m}::{name}"),
+    if name.starts_with(RESERVED_PREFIX) {
+        return name.to_string();
     }
+    // Without `format!`: this is done for every function of the library in every run.
+    let mut full = String::with_capacity(LIBRARY.len() + module.len() + name.len() + 4);
+    for part in [LIBRARY, module, name] {
+        if !part.is_empty() {
+            if !full.is_empty() {
+                full.push_str("::");
+            }
+            full.push_str(part);
+        }
+    }
+    full
+}
+
+/// The symbols of all functions of other libraries that the library calls, for a program that
+/// can get any of its code while it runs.
+pub(crate) fn foreign(os: Os) -> Vec<String> {
+    const CALL: &str = "__foreign(\"";
+    let names = |text: &'static str| {
+        text.split(CALL).skip(1).filter_map(|rest| {
+            let mut parts = rest.split('"');
+            Some(foreign_symbol(parts.next()?, parts.nth(1)?))
+        })
+    };
+    let mut all: Vec<String> = sources(os).flat_map(|(_, text)| names(text)).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// The library for one system.
@@ -170,7 +224,8 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        let mut unread = HashMap::new();
+        // Room for all, so that the table is not made anew while it fills.
+        let mut unread = HashMap::with_capacity(2400);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {
@@ -222,13 +277,12 @@ impl Library {
         let Some(function) = self.sigs.unread.get(name) else {
             return Ok(None);
         };
-        let item = function
-            .parsed
-            .get_or_init(|| {
-                let item = parse_one(function.text, function.file, function.module)?;
-                move_down(&item, function.above);
-                Ok(item)
-            })
+        let read = || {
+            let item = parse_one(function.text, function.file, function.module)?;
+            move_down(&item, function.above);
+            Ok(item)
+        };
+        let item = (**function.parsed.get_or_init(|| Box::new(read())))
             .as_ref()
             .map_err(Clone::clone)?;
         // One thread at a time writes notes, and nobody reads them before.
@@ -277,11 +331,8 @@ mod tests {
             assert_eq!(library.sigs.unread.len(), functions);
             // What is read of a function before it is called says the same of its types.
             for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
-                let declared = library.sigs.unread[&item.val].declaration();
-                let module = crate::defs::module_of(&item.val);
-                let module = module.strip_prefix(LIBRARY).unwrap_or(module);
-                let alone =
-                    parse_one(&declared, 0, module.trim_start_matches("::")).expect("it parses");
+                let unread = &library.sigs.unread[&item.val];
+                let alone = parse_one(&unread.declaration(), 0, unread.module).expect("it parses");
                 let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }

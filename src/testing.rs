@@ -18,7 +18,7 @@ use crate::json::escape;
 use crate::link::{self, Os};
 use crate::par::par_map;
 use crate::parser::parse_file;
-use crate::project::{file_names, Project, SourceFile};
+use crate::project::{file_names, packages_of, Project, SourceFile};
 use crate::runner::{self, Input};
 use crate::types::Ty;
 
@@ -91,10 +91,13 @@ fn driver(tests: &[&Node]) -> Result<String, String> {
 /// at a time. The outcomes are in the order of the source.
 pub fn run(mut project: Project, filter: &str) -> Result<Vec<Outcome>, TestError> {
     let failed = TestError::Failed;
+    // The tests of a package are run where it is written.
+    let packages = packages_of(&project.files);
+    let is_own = |i: &Node| !packages.contains(i.val.split("::").next().unwrap_or_default());
     let tests: Vec<&Node> = project
         .items
         .iter()
-        .filter(|i| is_test(i) && i.val.contains(filter))
+        .filter(|i| is_test(i) && is_own(i) && i.val.contains(filter))
         .collect();
     if tests.is_empty() {
         return Ok(Vec::new());
@@ -108,7 +111,7 @@ pub fn run(mut project: Project, filter: &str) -> Result<Vec<Outcome>, TestError
         f.val = DRIVER.to_string();
         f
     }));
-    let mut sigs = check::signatures(&project.items);
+    let mut sigs = check::signatures_of(&project);
     if let Some(d) = project.items.last() {
         // The driver is part of the runtime.
         sigs.runtime = true;

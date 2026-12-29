@@ -2,24 +2,27 @@
 
 use super::types::looked_at;
 use super::values::Place;
-use super::{add, Lowerer, R};
+use super::{add, internal, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt};
 use crate::layout::Part;
-use crate::types::Ty;
+use crate::types::{Ty, FILE};
 
 impl Lowerer<'_> {
     pub(super) fn glue(&mut self, glue: Glue, ty: Ty, symbol: String) -> R<Func> {
         let takes = match glue {
-            Glue::Start(_) => 0,
+            Glue::Start(_) | Glue::Taken(_) => 0,
             Glue::Drop | Glue::Clone | Glue::Hash => 1,
-            Glue::DropRest | Glue::Equal | Glue::Order | Glue::Show => 2,
+            Glue::DropRest | Glue::Equal | Glue::Order | Glue::Show | Glue::Say(_) => 2,
+            Glue::Json | Glue::Read => 2,
         };
         let mut params = self.word_locals(takes);
         self.ret = match glue {
-            Glue::Drop | Glue::DropRest | Glue::Start(_) => Ty::Unit,
+            Glue::Drop | Glue::DropRest | Glue::Start(_) | Glue::Taken(_) => Ty::Unit,
             Glue::Clone => ty,
-            Glue::Equal | Glue::Order | Glue::Hash | Glue::Show => Ty::I64,
+            Glue::Equal | Glue::Order | Glue::Hash | Glue::Show | Glue::Say(_) => Ty::I64,
+            Glue::Json => Ty::I64,
+            Glue::Read => Ty::with_args("option", &[ty]),
         };
         if self.layouts.width(self.ret)? > 1 {
             let at = self.word_local();
@@ -35,7 +38,11 @@ impl Lowerer<'_> {
             Glue::Order => self.order_glue(ty, param(0), param(1))?,
             Glue::Hash => self.hash_glue(ty, param(0))?,
             Glue::Show => self.show_glue(ty, params[0], param(1))?,
+            Glue::Json => self.json_glue(ty, params[0], param(1))?,
+            Glue::Read => self.read_glue(ty, param(0), param(1))?,
             Glue::Start(f) => self.start_glue(ty, f)?,
+            Glue::Say(inside) => self.say_glue(ty, inside, param(0), param(1))?,
+            Glue::Taken(f) => return internal(format!("`{f}` is no glue")),
         }
         let title = symbol.clone();
         Ok(self.finish(symbol, title, params))
@@ -77,6 +84,9 @@ impl Lowerer<'_> {
     }
 
     fn drop_glue(&mut self, ty: Ty, value: Expr) -> R<()> {
+        if let Ty::Dyn(..) = ty {
+            return self.drop_object(ty, value);
+        }
         if let Ty::Vec(e) = ty {
             let stmts = self.aside(|s| {
                 s.for_elements(value.clone(), *e, |s, at| s.drop_value(&Place::at(at), *e))?;
@@ -86,6 +96,10 @@ impl Lowerer<'_> {
             })?;
             self.out.push(Stmt::If(value, stmts, Vec::new()));
             return Ok(());
+        }
+        if matches!(ty, Ty::Named(FILE, _)) {
+            let close = self.runtime("__file_drop", vec![value.clone()]);
+            self.out.push(Stmt::Do(close));
         }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;
@@ -116,6 +130,9 @@ impl Lowerer<'_> {
     }
 
     fn clone_glue(&mut self, ty: Ty, value: Expr) -> R<()> {
+        if let Ty::Dyn(..) = ty {
+            return self.clone_object(ty, value);
+        }
         if let Ty::Vec(e) = ty {
             // A list of its own always has room for something, see `heap.gft`.
             let empty = Expr::bin(Bin::Eq, value.clone().len(), Expr::Const(0));
@@ -140,6 +157,11 @@ impl Lowerer<'_> {
             });
             self.return_word(made);
             return Ok(());
+        }
+        if matches!(ty, Ty::Named(FILE, _)) {
+            let symbol = self.symbol_of("__file_clone", &[]);
+            let words = self.result_of(Callee::Fn(symbol), vec![value], ty)?;
+            return self.give(words);
         }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;

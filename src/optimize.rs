@@ -30,8 +30,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
 use crate::closure;
-use crate::codegen::{FnCode, DIVIDE_ERROR, INDEX_ERROR};
-use crate::defs::{is_implied, Signatures};
+use crate::codegen::{self, FnCode, DIVIDE_ERROR, INDEX_ERROR};
+use crate::defs::{is_implied, last_part, own_part, Signatures};
 use crate::instance::Instance;
 use crate::link::Os;
 use crate::lower::{self, FindItem, Made};
@@ -85,7 +85,9 @@ pub(crate) fn compile(
                     next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
                     units.add(made.func, made.file, made.line);
                 }
-                Made::Table(code) => {
+                Made::Table(mut code) => {
+                    let needs = std::mem::take(&mut code.needs);
+                    next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
                     tables.insert(code.name.clone(), code);
                 }
             }
@@ -93,7 +95,8 @@ pub(crate) fn compile(
         closure::ends(&next)?;
         wave = next;
     }
-    units.study();
+    let shown = tables.values().flat_map(|t| &t.functions);
+    units.study(shown.map(|(_, name)| name.as_str()));
     let first = start.map_or_else(|| entry.to_string(), Instance::symbol);
     let roots = closure::ALWAYS.map(Instance::symbol);
     let roots = roots
@@ -106,13 +109,18 @@ pub(crate) fn compile(
     while !pending.is_empty() {
         let made = map(&pending, |unit| compile_unit(&units, *unit))?;
         pending.clear();
-        for code in &made {
-            for name in emit::named(&code.relocs) {
-                if let Some(unit) = units.find(name).filter(|u| wanted.insert(*u)) {
-                    pending.push(unit);
-                } else if let Some(table) = tables.remove(name) {
-                    codes.push(table);
-                }
+        let mut names: Vec<String> = made
+            .iter()
+            .flat_map(|code| emit::named(&code.relocs).map(str::to_string))
+            .collect();
+        while let Some(name) = names.pop() {
+            if let Some(unit) = units.find(&name) {
+                pending.extend(wanted.insert(unit).then_some(unit));
+            } else if let Some(table) = tables.remove(&name) {
+                // It can have the addresses of functions and of other tables.
+                let inside = table.functions.iter().chain(&table.tables);
+                names.extend(inside.map(|(_, name)| name.clone()));
+                codes.push(table);
             }
         }
         codes.extend(made);
@@ -123,7 +131,20 @@ pub(crate) fn compile(
 /// A block of the frame can hold the address of another one.
 const MAX_PROMOTIONS: usize = 4;
 
+/// The code of a unit. One that the passes make a mistake with is compiled as in a development
+/// build instead, but not while the compiler itself is tested.
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
+    let fast = fast_unit(units, unit);
+    if fast.is_ok() || cfg!(debug_assertions) {
+        return fast;
+    }
+    let mut code = codegen::gen_fn(&units.whole(unit))?;
+    let own = &units.all[unit as usize];
+    (code.file, code.line) = (own.file, own.line);
+    Ok(code)
+}
+
+fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let mut g = build::graph(units, unit)?;
     let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions) || on("noverify") && std::env::var("GRAFT_DUMP").is_ok() {
         true => verify::verify(g, pass).inspect_err(|_| if let Ok(dir) = std::env::var("GRAFT_DUMP") {
@@ -224,7 +245,16 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     // What printing, comparing and making a value of the type calls, which no code names.
     let mut reached = HashSet::new();
     let mut pending = vec![start];
-    pending.extend(index.iter().filter(|(n, _)| is_implied(n)).map(|(_, i)| *i));
+    // The functions a trait asks for are found by the type of a value.
+    let traits = items.iter().filter(|i| i.kind == Kind::Trait);
+    let asked: HashSet<&str> = traits
+        .flat_map(|t| t.kids.iter().filter(|m| m.kind == Kind::Fn))
+        .map(|m| m.val.as_str())
+        .collect();
+    let is_asked =
+        |name: &str| own_part(name) != last_part(name) && asked.contains(last_part(name));
+    let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
+    pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
         if reached.insert(i) {
             let mut names = Vec::new();

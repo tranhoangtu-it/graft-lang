@@ -1,0 +1,5 @@
+[
+  {"customer": "Linh", "items": [{"name": "tea", "price": 2.5, "count": 4}], "note": "by noon, please"},
+  {"customer": "An", "items": [{"name": "cup", "price": 7.25, "count": 2}, {"name": "tea", "price": 2.5, "count": 1}]},
+  {"customer": "Linh", "items": []}
+]

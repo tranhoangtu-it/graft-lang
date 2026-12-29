@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{Kind, Node};
-use crate::defs::last_part;
+use crate::defs::{last_part, without_types};
 use crate::hash::Hasher;
 
 /// The position a function reference stands for: a name (its first
@@ -21,11 +21,13 @@ pub(super) fn resolve(names: &Names, count: usize, name: &str) -> Option<usize> 
 /// `.parse` can all mean the same function.
 pub(super) fn name_hash(name: &str) -> u64 {
     let mut h = Hasher::new();
+    let (name, _) = without_types(name);
     h.write_str(last_part(name.trim_start_matches('.')));
     h.finish()
 }
 
-pub(super) fn called_names(f: &Node) -> Vec<u64> {
+/// `implied` are names that it does not mention itself.
+pub(super) fn called_names(f: &Node, implied: &[String]) -> Vec<u64> {
     fn walk(n: &Node, out: &mut Vec<u64>) {
         if matches!(n.kind, Kind::Call | Kind::Var) {
             out.push(name_hash(&n.val));
@@ -36,6 +38,7 @@ pub(super) fn called_names(f: &Node) -> Vec<u64> {
     }
     let mut out = Vec::new();
     walk(f, &mut out);
+    out.extend(implied.iter().map(|name| name_hash(name)));
     out.sort_unstable();
     out.dedup();
     out

@@ -9,12 +9,13 @@ use crate::ast::Kind;
 use crate::check;
 use crate::closure::{self, Closed};
 use crate::codegen::FnCode;
-use crate::defs::is_generic;
+use crate::defs::{is_generic, Signatures};
+use crate::diag::Diagnostic;
 use crate::instance::Instance;
 use crate::link;
 use crate::lower;
 use crate::printer;
-use crate::project;
+use crate::project::{self, Project};
 
 impl Session {
     pub(super) fn fill_lines(&mut self) {
@@ -50,7 +51,7 @@ impl Session {
         out.extend(instances.iter().map(|(what, code)| {
             let place = match what {
                 Instance::Fn(name, _) => generic.get(name),
-                Instance::Glue(..) | Instance::Table(..) => None,
+                Instance::Glue(..) | Instance::Table(..) | Instance::Object(..) => None,
             };
             match place {
                 Some(&(file, line)) => link::Placed { code, file, line },
@@ -83,6 +84,18 @@ impl Session {
         )?;
         let entry = start.map_or_else(|| "main".to_string(), Instance::symbol);
         Ok((entry, found))
+    }
+
+    /// The project, if it can be run, for who compiles it in another way than `build`.
+    pub(crate) fn runnable(&mut self) -> Result<(&Project, &Signatures), Vec<Diagnostic>> {
+        if !self.bad.is_empty() {
+            return Err(self.diagnostics());
+        }
+        if let Some(d) = check::check_main(&self.project) {
+            return Err(vec![d]);
+        }
+        self.fill_lines();
+        Ok((&self.project, &self.sigs))
     }
 
     pub fn build(&mut self, out: &Path) -> Result<BuildReport, BuildError> {

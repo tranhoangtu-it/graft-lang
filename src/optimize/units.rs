@@ -340,6 +340,15 @@ impl Units {
         at
     }
 
+    /// The function with its lambdas inside, as it was before it was added.
+    pub(super) fn whole(&self, unit: u32) -> Func {
+        let own = &self.all[unit as usize];
+        Func {
+            inner: own.inner.iter().map(|i| self.whole(*i)).collect(),
+            ..own.func.clone()
+        }
+    }
+
     fn facts(&self, unit: &Unit) -> Facts {
         let mut facts = Facts::default();
         let mut writes = Writes::Nothing;
@@ -385,7 +394,13 @@ impl Units {
     }
 
     /// Works out what holds for each function, when all of them are there.
-    pub(super) fn study(&mut self) {
+    /// `shown` are the functions whose addresses are in a table.
+    pub(super) fn study<'s>(&mut self, shown: impl Iterator<Item = &'s str>) {
+        for name in shown {
+            if let Some(at) = self.find(name) {
+                self.all[at as usize].is_value = true;
+            }
+        }
         let facts = par_map(&self.all, |unit| self.facts(unit));
         // Who calls whom, the other way round.
         let mut callers: Vec<Vec<u32>> = vec![Vec::new(); self.all.len()];

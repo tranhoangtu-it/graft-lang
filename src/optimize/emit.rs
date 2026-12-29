@@ -20,6 +20,7 @@ use crate::codegen::{
     Record, DIVIDE_ERROR, INDEX_ERROR, MAX_FRAME_SLOTS,
 };
 use crate::ir::{Bin, Cell, Un};
+use crate::link::FOREIGN;
 
 /// The registers instructions work in: for what is worked out, and for two parts of an
 /// address or the operand of a shift or a division.
@@ -58,6 +59,8 @@ pub(super) struct Emit<'a> {
     labels: Vec<Label>,
     cold: Vec<Cold>,
     values: Vec<String>,
+    /// The functions of other libraries that are read from the table of imports.
+    foreign: Vec<String>,
     /// Where the records of functions are in the data.
     records: Vec<(u32, usize)>,
 }
@@ -109,6 +112,7 @@ pub(super) fn emit(
         labels,
         cold: Vec::new(),
         values: Vec::new(),
+        foreign: Vec::new(),
         records: Vec::new(),
     };
     e.enter();
@@ -136,6 +140,9 @@ pub(super) fn emit(
         values: e.values,
         entries: Vec::new(),
         doors: Vec::new(),
+        foreign: e.foreign,
+        functions: Vec::new(),
+        tables: Vec::new(),
         file: own.file,
         line: own.line,
     })
@@ -414,7 +421,12 @@ impl Emit<'_> {
         match &self.g.symbols[i as usize] {
             Symbol::Text(t) => asm::Target::Data(self.data.text_object(t)),
             Symbol::Data(cell) => asm::Target::Data(self.data.object(cell)),
-            Symbol::Table(name) => asm::Target::Table(name.clone()),
+            Symbol::Table(name) => {
+                if name.starts_with(FOREIGN) && !self.foreign.contains(name) {
+                    self.foreign.push(name.clone());
+                }
+                asm::Target::Table(name.clone())
+            }
             Symbol::Site(unit) => asm::Target::Data(self.record(*unit)),
             Symbol::Code(unit) => asm::Target::Func(name(*unit)),
             Symbol::Value(unit) => {
@@ -494,6 +506,7 @@ impl Emit<'_> {
                     asm::Target::Bss(at) => {
                         at.checked_add_signed(offset as isize).map(asm::Target::Bss)
                     }
+                    asm::Target::Table(name) if offset == 0 => Some(asm::Target::Table(name)),
                     _ => None,
                 };
                 match far {

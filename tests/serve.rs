@@ -427,8 +427,73 @@ const FORMS: &[(&str, &[&str])] = &[
     (
         "b::all",
         &[
-            "fn all(n: i64) -> i64 {\n    let p = pair(n);\n    let mut list = twice(p.left + STEP);\n    sort_by(&mut list, less);\n    return list[0] + scaled(3) + around(\"a\");\n}\n",
+            "fn all(n: i64) -> i64 {\n    let p = pair(n);\n    let mut list = twice(p.left + STEP);\n    sort_by(&mut list, less);\n    return list[0] + scaled(3) + around(\"a\") + figures(n) + both(Disc { r: n, label: \"d\" });\n}\n",
         ],
+    ),
+    (
+        "b::Figure",
+        &[
+            "trait Figure {\n    fn size(self: &Self) -> i64;\n    fn name(self: &Self) -> string;\n}\n",
+            "trait Figure {\n    fn name(self: &Self) -> string;\n    fn size(self: &Self) -> i64;\n}\n",
+            "trait Figure {\n    fn name(self: &Self) -> string;\n    fn grow(self: &mut Self, by: i64);\n    fn size(self: &Self) -> i64;\n}\n",
+            "trait Figure: Debug {\n    fn size(self: &Self) -> i64;\n    fn name(self: &Self) -> string;\n}\n",
+        ],
+    ),
+    (
+        "b::Disc",
+        &[
+            "struct Disc {\n    r: i64,\n    label: string,\n}\n",
+            "struct Disc {\n    label: string,\n    r: i64,\n}\n",
+        ],
+    ),
+    (
+        "b::Disc::size",
+        &[
+            "fn Disc::size(self: &Disc) -> i64 {\n    return self.r * STEP;\n}\n",
+            "fn Disc::size(self: &Disc) -> i64 {\n    return self.r + 1;\n}\n",
+        ],
+    ),
+    (
+        "b::Disc::name",
+        &[
+            "fn Disc::name(self: &Disc) -> string {\n    return clone(self.label);\n}\n",
+            "fn Disc::name(self: &Disc) -> string {\n    return \"disc\";\n}\n",
+        ],
+    ),
+    (
+        "b::Disc::grow",
+        &["fn Disc::grow(self: &mut Disc, by: i64) {\n    self.r += by;\n}\n"],
+    ),
+    ("b::Dot", &["struct Dot;\n", "enum Dot { Dot, Other }\n"]),
+    (
+        "b::Dot::size",
+        &["fn Dot::size(self: &Dot) -> i64 {\n    return 1;\n}\n"],
+    ),
+    (
+        "b::Dot::name",
+        &["fn Dot::name(self: &Dot) -> string {\n    return \"dot\";\n}\n"],
+    ),
+    (
+        "b::Dot::grow",
+        &["fn Dot::grow(self: &mut Dot, by: i64) {\n    let _ = by;\n}\n"],
+    ),
+    (
+        "b::figures",
+        &[
+            "fn figures(n: i64) -> i64 {\n    let list: vec<dyn Figure> = [Disc { r: n, label: \"a\" }, Disc { r: 2, label: \"bc\" }];\n    let mut sum = 0;\n    for f in list {\n        sum += f.size() + len(f.name());\n    }\n    return sum;\n}\n",
+            "fn figures(n: i64) -> i64 {\n    let one = Disc { r: n, label: \"abc\" };\n    let lent: &dyn Figure = &one;\n    return lent.size() + len(lent.name());\n}\n",
+        ],
+    ),
+    (
+        "b::both",
+        &[
+            "fn both<T: Figure>(t: T) -> i64 {\n    let boxed: dyn Figure = t;\n    return boxed.size() + part(&boxed);\n}\n",
+            "fn both<T: Figure>(t: T) -> i64 {\n    return part(&t) + len(t.name());\n}\n",
+        ],
+    ),
+    (
+        "b::part",
+        &["fn part<T: Figure>(t: &T) -> i64 {\n    return t.size();\n}\n"],
     ),
 ];
 
@@ -512,6 +577,21 @@ fn valid_edit(
         }
     };
     edit.map(|o| retarget(o, &f, &by))
+}
+
+/// What a careful agent puts in never leads to an error, or the test above would build little.
+#[test]
+fn every_form_fits_with_the_first_ones_of_the_others() {
+    for (name, forms) in FORMS {
+        for form in *forms {
+            let mut s = start(1);
+            assert_eq!(json_of(&s.diagnostics()), Vec::<String>::new());
+            let hash = s.tree(name).expect("it is there")[0].hash.clone();
+            s.patch(&[op("replace", name, Some(&hash), None, Some(form))])
+                .expect("it applies");
+            assert_eq!(json_of(&s.diagnostics()), Vec::<String>::new(), "{form}");
+        }
+    }
 }
 
 /// The outline says where each function sits in the canonical text of its

@@ -1,0 +1,40 @@
+// Errors as values: an enum that says what went wrong, `?` to hand it on, and
+// one place that turns it into a message.
+// usage: error-handling < transfers   (lines of: from to amount)
+
+enum TransferError { Unknown(string), NotEnough { has: i64, needs: i64 }, Malformed }
+
+fn message(e: &TransferError) -> string {
+    match e {
+        TransferError::Unknown(name) => "there is no account {name}",
+        TransferError::NotEnough { has, needs } => "only {has}, but {needs} needed",
+        TransferError::Malformed => "expected: from to amount",
+    }
+}
+
+fn balance(accounts: &map<string, i64>, name: &string) -> result<i64, TransferError> {
+    accounts.get(name).ok_or(TransferError::Unknown(name.clone()))
+}
+
+fn transfer(accounts: &mut map<string, i64>, line: &string) -> result<unit, TransferError> {
+    let words = line.words();
+    if words.len() != 3 { return err(TransferError::Malformed); }
+    let [from, to, amount] = words;
+    let some(amount) = amount.parse_i64() else { return err(TransferError::Malformed); };
+    let has = balance(accounts, from)?;
+    balance(accounts, to)?;
+    if has < amount { return err(TransferError::NotEnough { has, needs: amount }); }
+    accounts[from] -= amount;
+    accounts[to] += amount;
+    ok()
+}
+
+fn main() {
+    let mut accounts = new_map();
+    accounts["ada"] = 100;
+    accounts["bob"] = 20;
+    while let some(line) = read_line() {
+        if let err(why) = transfer(&mut accounts, line) { print("{line}: {message(why)}"); }
+    }
+    print(accounts);
+}

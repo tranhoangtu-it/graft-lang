@@ -31,11 +31,31 @@ fn read_to_end(from: &Stdin, bytes: &mut vec<i64>) -> result<i64, string> uses i
     ok(count)
 }
 
+// The next line, which a `for` over `lines` asks for one by one.
+fn next_line(from: &mut Stdin) -> option<result<string, string>> uses io {
+    match std::read_line() {
+        some(line) => some(ok(line)),
+        none => none,
+    }
+}
+
 // The lines of the input that are left.
 fn lines(from: &Stdin) -> vec<result<string, string>> uses io {
     let mut out: vec<result<string, string>> = [];
     while let some(line) = std::read_line() {
         out.push(ok(line));
+    }
+    out
+}
+
+fn lines_while(from: &Stdin, make: fn(result<string, string>) -> string, wanted: fn(&string) -> bool) -> vec<string> uses io {
+    let mut out: vec<string> = [];
+    while let some(line) = std::read_line() {
+        let line = make(ok(line));
+        if !wanted(&line) {
+            break;
+        }
+        out.push(line);
     }
     out
 }

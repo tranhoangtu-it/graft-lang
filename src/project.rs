@@ -1,7 +1,9 @@
 //! A project is a file, or a directory with a `main.gft`. Every other file beside
 //! that is a module: what `json.gft` declares is called `json::parse` from outside.
-//! So is a directory, all its files together.
+//! So is a directory, all its files together. A project with a `graft.toml` has these
+//! in `src/`, and the files of its packages, each package a module of its name.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use crate::ast::Node;
 use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
 use crate::lexer::{is_name, SyntaxError};
+use crate::package::{self, Mode};
 use crate::parser::{parse_all, ParsedFile};
 
 pub struct SourceFile {
@@ -17,6 +20,9 @@ pub struct SourceFile {
     pub text: String,
     /// The module its items are in, empty at the root.
     pub module: String,
+    /// For a file of a package, the name runtime errors show it by, as `lib/lib.gft`;
+    /// empty for a file of the project itself. Only these are written to.
+    pub shown: String,
 }
 
 impl SourceFile {
@@ -26,7 +32,12 @@ impl SourceFile {
             path: path.into(),
             text: text.into(),
             module: String::new(),
+            shown: String::new(),
         }
+    }
+
+    pub fn is_of_package(&self) -> bool {
+        !self.shown.is_empty()
     }
 }
 
@@ -36,19 +47,34 @@ pub struct Project {
     pub items: Vec<Node>,
 }
 
+/// The names of the packages whose files are among `files`.
+pub fn packages_of(files: &[SourceFile]) -> HashSet<String> {
+    let of = |f: &SourceFile| f.shown.split_once('/').map(|(name, _)| name.to_string());
+    files.iter().filter_map(of).collect()
+}
+
 /// The files' names as runtime errors show them: with `/`, and without the
-/// directories they all share, so a build does not depend on where it is done.
+/// directories they all share, so a build does not depend on where it is done. Those of
+/// a package are named by the package.
 pub fn file_names(files: &[SourceFile]) -> Vec<String> {
     let paths: Vec<String> = files.iter().map(|f| f.path.replace('\\', "/")).collect();
     let folder = |p: &str| p.rfind('/').map_or(0, |i| i + 1);
-    let mut shared = paths.first().map_or("", |p| &p[..folder(p)]);
-    for p in &paths {
+    let own = || {
+        let all = paths.iter().zip(files);
+        all.filter(|(_, f)| !f.is_of_package()).map(|(p, _)| p)
+    };
+    let mut shared = own().next().map_or("", |p| &p[..folder(p)]);
+    for p in own() {
         while !p.starts_with(shared) {
             shared = &shared[..folder(&shared[..shared.len() - 1])];
         }
     }
     let skip = shared.len();
-    paths.iter().map(|p| p[skip..].to_string()).collect()
+    let name = |(p, f): (&String, &SourceFile)| match f.is_of_package() {
+        true => f.shown.clone(),
+        false => p[skip..].to_string(),
+    };
+    paths.iter().zip(files).map(name).collect()
 }
 
 /// The module of a file by its path from the root of the project, with `/` between
@@ -98,7 +124,7 @@ fn stays_inside(link: &Path, from_root: &str) -> Result<(), String> {
 }
 
 /// Adds the source files in `folder` and below it, each with its path from the root.
-fn collect_folder(
+pub(crate) fn collect_folder(
     folder: &Path,
     from_root: &str,
     out: &mut Vec<(PathBuf, String)>,
@@ -131,14 +157,50 @@ fn collect_folder(
     Ok(())
 }
 
-/// Where the files of a project are.
-pub(crate) fn source_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(collect_paths(path)?.into_iter().map(|(p, _)| p).collect())
+/// A file of a project: where it is, its module, and its name if a package has it.
+struct Found {
+    path: PathBuf,
+    module: String,
+    shown: String,
 }
 
-fn collect_paths(path: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+impl Found {
+    fn own(path: PathBuf, module: String) -> Found {
+        Found {
+            path,
+            module,
+            shown: String::new(),
+        }
+    }
+}
+
+/// The files whose change is a change of the program. Nothing is fetched to find them.
+pub(crate) fn source_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let found = collect_paths(path, Some(Mode::Offline)).or_else(|_| collect_paths(path, None))?;
+    let mut paths: Vec<PathBuf> = found.into_iter().map(|f| f.path).collect();
+    if let Some(root) = package::root_of(path) {
+        paths.push(root.join(package::MANIFEST));
+        paths.push(root.join(package::manifest::LOCK));
+    }
+    Ok(paths)
+}
+
+/// The files of the project in a folder, those of its packages among them: where each is,
+/// its module, and its name if a package has it. Nothing is fetched to find them.
+pub(crate) fn listed(root: &Path) -> Result<Vec<(PathBuf, String, String)>, String> {
+    let found = collect_paths(root, Some(Mode::Offline)).or_else(|_| collect_paths(root, None))?;
+    let parts = found.into_iter().map(|f| (f.path, f.module, f.shown));
+    Ok(parts.collect())
+}
+
+/// The files of the program `path` stands for. With `packages` those of the packages it
+/// depends on are among them.
+fn collect_paths(path: &Path, packages: Option<Mode>) -> Result<Vec<Found>, String> {
+    if let Some(root) = package::root_of(path) {
+        return collect_project(&root, packages);
+    }
     if path.is_file() {
-        return Ok(vec![(path.to_path_buf(), String::new())]);
+        return Ok(vec![Found::own(path.to_path_buf(), String::new())]);
     }
     if !path.is_dir() {
         return Err(format!("`{}` is not a file or directory", path.display()));
@@ -149,10 +211,80 @@ fn collect_paths(path: &Path) -> Result<Vec<(PathBuf, String)>, String> {
         return Err(format!("no .gft files in `{}`", path.display()));
     }
     out.into_iter()
-        .map(|(path, from_root)| Ok((path, module_of_path(&from_root)?)))
+        .map(|(path, from_root)| Ok(Found::own(path, module_of_path(&from_root)?)))
         .collect()
 }
 
+/// The same for a folder with a `graft.toml`.
+fn collect_project(root: &Path, packages: Option<Mode>) -> Result<Vec<Found>, String> {
+    // Paths are shown as they were given, and `./src` says no more than `src`.
+    let root = match root.as_os_str() == "." {
+        true => Path::new(""),
+        false => root,
+    };
+    // Whether a `lib.gft` is the root or a module of that name is what a package changes.
+    let module_in = |from_root: &str| match from_root {
+        "lib.gft" => Ok(String::new()),
+        other => module_of_path(other),
+    };
+    let sources = |folder: &Path| {
+        let mut out = Vec::new();
+        let src = folder.join("src");
+        if src.is_dir() {
+            collect_folder(&src, "", &mut out)?;
+        }
+        Ok::<_, String>(out)
+    };
+    let mut found = Vec::new();
+    for (path, from_root) in sources(root)? {
+        found.push(Found::own(path, module_in(&from_root)?));
+    }
+    if found.is_empty() {
+        return Err(format!(
+            "the project has no .gft files in `{}`",
+            root.join("src").display()
+        ));
+    }
+    let Some(mode) = packages else {
+        return Ok(found);
+    };
+    let packages = package::dependencies(root, mode)?;
+    for package in &packages {
+        let name = &package.name;
+        if let Some(own) = found
+            .iter()
+            .find(|f| f.shown.is_empty() && f.module.split("::").next() == Some(name.as_str()))
+        {
+            return Err(format!(
+                "`{}` is module `{name}`, and there is a package of that name; rename the file or the folder",
+                own.path.display()
+            ));
+        }
+        let before = found.len();
+        for (path, from_root) in sources(&package.folder)? {
+            // Its own program is not part of the one that depends on it.
+            if from_root == "main.gft" {
+                continue;
+            }
+            let module = module_in(&from_root).map_err(|e| format!("package `{name}`: {e}"))?;
+            let module = match module.as_str() {
+                "" => name.clone(),
+                inside => format!("{name}::{inside}"),
+            };
+            found.push(Found {
+                path: PathBuf::from(package::plain(&path)),
+                module,
+                shown: format!("{name}/{from_root}"),
+            });
+        }
+        if found.len() == before {
+            return Err(format!(
+                "package `{name}` has nothing to offer: it needs a `src/lib.gft`"
+            ));
+        }
+    }
+    Ok(found)
+}
 pub fn syntax_diag(file: &str, text: &str, e: &SyntaxError) -> Diagnostic {
     Diagnostic {
         code: e.code.to_string(),
@@ -248,13 +380,22 @@ pub fn write_all(files: &[(String, String)]) -> Result<(), String> {
 
 /// Reads every file, then parses them in parallel (results keep file order).
 pub fn read_and_parse(path: &Path) -> Result<Loaded, String> {
-    let paths = collect_paths(path)?;
-    let mut files = Vec::with_capacity(paths.len());
-    for (p, module) in paths {
+    parse_files(collect_paths(path, Some(Mode::Build))?)
+}
+
+/// Like `read_and_parse`, without the files of packages: what `graft fmt` rewrites.
+pub fn read_and_parse_own(path: &Path) -> Result<Loaded, String> {
+    parse_files(collect_paths(path, None)?)
+}
+
+fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
+    let mut files = Vec::with_capacity(found.len());
+    for f in found {
         files.push(SourceFile {
-            text: read_text(&p)?,
-            path: p.display().to_string(),
-            module,
+            text: read_text(&f.path)?,
+            path: f.path.display().to_string(),
+            module: f.module,
+            shown: f.shown,
         });
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();

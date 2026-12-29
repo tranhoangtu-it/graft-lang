@@ -1,0 +1,3 @@
+server.port = 8080
+server.host = (not set)
+log.level = info

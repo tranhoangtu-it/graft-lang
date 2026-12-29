@@ -1,0 +1,22 @@
+// An answer, of a server or to a client.
+
+fn with_status(r: HttpResponse, status: i64) -> HttpResponse {
+    let mut r = r;
+    r.status = status;
+    r
+}
+
+// The answer with one more header. A header of the same name is replaced.
+fn with_header(r: HttpResponse, name: &string, value: &string) -> HttpResponse {
+    let mut r = r;
+    let wanted = name.to_lower();
+    if wanted != "set-cookie" {
+        r.headers.retain(|h| h.0.to_lower() != wanted);
+    }
+    r.headers.push((clone(name), clone(value)));
+    r
+}
+
+fn header(r: &HttpResponse, name: &string) -> option<string> {
+    __find_header(&r.headers, name)
+}
