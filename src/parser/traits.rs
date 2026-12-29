@@ -213,6 +213,21 @@ fn declared(toks: &[Token], word: &T) -> HashMap<String, Vec<String>> {
     found
 }
 
+/// Whether the type that goes on after a `[` says how many elements it has.
+fn has_length(rest: &[Token]) -> bool {
+    let mut depth = 0;
+    for tok in rest {
+        match tok.t {
+            T::LBracket => depth += 1,
+            T::RBracket if depth == 0 => return false,
+            T::RBracket => depth -= 1,
+            T::Semi if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// The fields of the structs of the file.
 fn read_fields(toks: &[Token]) -> HashMap<String, Vec<String>> {
     declared(toks, &T::Struct)
@@ -488,9 +503,12 @@ impl Parser {
         }
         if has_types {
             self.fields = read_fields(&self.toks);
-            for w in self.toks.windows(3) {
+            for (at, w) in self.toks.windows(3).enumerate() {
                 if let (T::Ident(name), T::Colon, T::LBracket) = (&w[0].t, &w[1].t, &w[2].t) {
-                    self.array_fields.push(name.clone());
+                    // `[T; 4]` says how many there are; `[T]` is a list of any length.
+                    if has_length(&self.toks[at + 3..]) {
+                        self.array_fields.push(name.clone());
+                    }
                 }
             }
         }

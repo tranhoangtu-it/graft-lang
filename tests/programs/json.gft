@@ -89,9 +89,12 @@ fn once(bad: string) uses io {
         }
         err(e) => print(e),
     }
-    let broken: result<Q, string> = from_json(text.replace(bad, "0"));
-    if broken.is_ok() && bad != "" { print("accepted {bad}"); }
-    if let err(e) = broken { print(e); }
+    // Putting `0` in the place of nothing would put it between all characters.
+    if bad != "" {
+        let broken: result<Q, string> = from_json(text.replace(bad, "0"));
+        if broken.is_ok() { print("accepted {bad}"); }
+        if let err(e) = broken { print(e); }
+    }
     let w: result<(W, U, char, vec<u8>, f64, u64, i8), string> = from_json(
         "[[\"a\",2],null,\"é\",[1,255],3,18446744073709551615,-128]",
     );

@@ -30,13 +30,14 @@ fn abs(x: f64) -> f64 {
     __own(__word(x) & 0x7FFFFFFFFFFFFFFF)
 }
 
-// The greater one. What is not a number gives way to the other one.
+// The greater one. What is not a number gives way to the other one, and of two that are
+// equal, as the two zeros are, it is the second.
 fn max(a: f64, b: f64) -> f64 {
-    if a != a || b > a { b } else { a }
+    if a != a || b >= a { b } else { a }
 }
 
 fn min(a: f64, b: f64) -> f64 {
-    if a != a || b < a { b } else { a }
+    if a != a || b <= a { b } else { a }
 }
 
 fn recip(x: f64) -> f64 {

@@ -141,11 +141,11 @@ fn signum(x: f32) -> f32 {
 
 // The greater one. What is not a number gives way to the other one.
 fn max(a: f32, b: f32) -> f32 {
-    if a != a || b > a { b } else { a }
+    if a != a || b >= a { b } else { a }
 }
 
 fn min(a: f32, b: f32) -> f32 {
-    if a != a || b < a { b } else { a }
+    if a != a || b <= a { b } else { a }
 }
 
 fn recip(x: f32) -> f32 {

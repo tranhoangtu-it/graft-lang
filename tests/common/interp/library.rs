@@ -552,8 +552,13 @@ impl<'a> Machine<'a> {
                 Val::option(at.and_then(|i| v.get(i)).cloned())
             }
             ("to_f64" | "to_i64", [v @ (Val::Int(_) | Val::Float(_))]) => v.clone(),
-            ("min", [Val::Float(x), Val::Float(y)]) => Val::Float(x.min(*y)),
-            ("max", [Val::Float(x), Val::Float(y)]) => Val::Float(x.max(*y)),
+            // Of two that are equal, as the two zeros are, the second: Rust leaves that open.
+            ("min", [Val::Float(x), Val::Float(y)]) => {
+                Val::Float(if x.is_nan() || y <= x { *y } else { *x })
+            }
+            ("max", [Val::Float(x), Val::Float(y)]) => {
+                Val::Float(if x.is_nan() || y >= x { *y } else { *x })
+            }
             ("min", [x, y]) => if y.order(x) == Some(Ordering::Less) {
                 y
             } else {
