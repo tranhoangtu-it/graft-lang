@@ -495,3 +495,48 @@ fn a_project_written_like_one_of_rust_works_as_it_is() {
     let tests = stdout(&folder.graft(&["test"]));
     assert!(tests.contains("1 passed, 0 failed"), "{tests}");
 }
+
+/// The same program under the names it would have in Rust. Its files are only read.
+#[test]
+fn a_project_in_rust_runs_as_it_is_and_is_never_written_to() {
+    let main = include_str!("shop/main.gft").replace("store::{", "stock::store::{");
+    let main = main
+        .replace("mod store;", "mod stock;")
+        .replace("use crate::stock", "use stock");
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/main.rs", main.as_str()),
+        ("src/model.rs", include_str!("shop/model.gft")),
+        ("src/report.rs", include_str!("shop/report.gft")),
+        ("src/stock/mod.rs", "pub mod store;\n"),
+        ("src/stock/store.rs", include_str!("shop/store.gft")),
+        (
+            "src/bin/other.rs",
+            "fn main() { this is another program }\n",
+        ),
+    ];
+    let folder = Folder::new("shop-in-rust", &files);
+    let run = |args: &[&str]| {
+        let out = folder.graft(&[&["run", "."], args].concat());
+        (out.status.code(), stdout(&out) + &stderr(&out))
+    };
+    assert_eq!(
+        run(&["add", "apple", "1.25", "10"]),
+        (Some(0), String::new())
+    );
+    assert_eq!(run(&["value"]), (Some(0), "12.50\n".to_string()));
+    let tests = stdout(&folder.graft(&["test", "."]));
+    assert!(tests.contains("1 passed, 0 failed"), "{tests}");
+    for command in [&["check", ".", "--fix"][..], &["fmt", ".", "--write"]] {
+        let out = folder.graft(command);
+        assert!(
+            stderr(&out).contains("is a file of Rust"),
+            "{}",
+            stderr(&out)
+        );
+    }
+    assert_eq!(folder.read("src/main.rs"), main);
+}

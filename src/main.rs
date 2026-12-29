@@ -343,10 +343,7 @@ fn cmd_check(args: &[String]) -> i32 {
     if a.has("--fix") {
         return match load_and_check(&path, true) {
             Err(e) => fail(&e),
-            Ok((_, diags)) => {
-                print_diags(&diags, !a.has("--json"));
-                i32::from(!diags.is_empty())
-            }
+            Ok((proj, diags)) => report(&proj, &diags, !a.has("--json")),
         };
     }
     let t0 = Instant::now();
@@ -362,7 +359,7 @@ fn cmd_check(args: &[String]) -> i32 {
         }
     }
     let elapsed = t0.elapsed();
-    print_diags(&diags, !a.has("--json"));
+    let code = report(&proj, &diags, !a.has("--json"));
     if a.has("--time") {
         eprintln!(
             "time: read+parse {t_load:?}, check {:?}, total {elapsed:?}",
@@ -370,6 +367,20 @@ fn cmd_check(args: &[String]) -> i32 {
         );
     }
     release_at_exit(proj);
+    code
+}
+
+/// Says what is wrong with a project. A program without errors is compiled as well: what a
+/// function of the library can't do with a type shows only there.
+fn report(proj: &project::Project, diags: &[Diagnostic], as_text: bool) -> i32 {
+    if diags.is_empty() && proj.items.iter().any(|i| i.val == MAIN) {
+        let sigs = check::signatures_of(proj);
+        if let Err(why) = build::compile(link::Os::host(), &proj.items, &sigs, MAIN) {
+            fail(&why);
+            return 1;
+        }
+    }
+    print_diags(diags, as_text);
     i32::from(!diags.is_empty())
 }
 
