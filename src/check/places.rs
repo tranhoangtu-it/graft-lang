@@ -419,6 +419,9 @@ impl<'s> Checker<'s> {
         if let Some(ty) = self.const_of_param(n, root, cx) {
             return Some(Looked::made(ty));
         }
+        if let Some(ty) = self.number_param(n, cx) {
+            return Some(Looked::made(ty));
+        }
         if let Some((full, c)) = self.sigs.find_constant(root, cx.module) {
             let ty = self.fields(n, root, c.ty, fields, cx)?;
             cx.note_target(n, &full, &[]);

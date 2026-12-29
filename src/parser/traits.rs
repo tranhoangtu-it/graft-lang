@@ -405,7 +405,9 @@ fn done(v: Node, out: &str) -> Option<Node> {
 
 /// Type parameters without what they have to have, which says nothing in a type.
 pub(super) fn without_bounds(mut generics: Node) -> Node {
-    generics.kids.iter_mut().for_each(|p| p.kids.clear());
+    let others = |p: &&mut Node| !super::lengths::is_number(p);
+    let bounds = generics.kids.iter_mut().filter(others);
+    bounds.for_each(|p| p.kids.clear());
     generics
 }
 

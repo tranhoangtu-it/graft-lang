@@ -306,6 +306,8 @@ pub struct Signatures {
     /// The functions whose first parameter is of any type, by their own names.
     pub(crate) every: HashMap<String, String>,
     pub(crate) consts: HashMap<String, ConstDef>,
+    /// The constants that are a plain number, which can stand among type arguments.
+    numbers: HashMap<String, &'static str>,
     /// The functions of the library, whose types are read when they are asked for.
     pub(crate) unread: HashMap<String, Unread>,
     /// The kinds of value the library has a function of some name for, from the
@@ -787,7 +789,14 @@ impl Signatures {
             if args.is_empty() && generics.contains(&name) {
                 return Some(Ty::Param(name));
             }
-            let full = self.find_type(name, module).unwrap_or(name);
+            let full = match self.find_type(name, module) {
+                None if args.is_empty() => {
+                    let mut meant = self.candidates(name, module).into_iter().flatten();
+                    let number = meant.find_map(|full| self.numbers.get(&full).copied());
+                    number.unwrap_or(name)
+                }
+                found => found.unwrap_or(name),
+            };
             let args: Vec<Ty> = args
                 .iter()
                 .map(|a| self.resolve_type(*a, module, generics))
@@ -1221,6 +1230,11 @@ pub(crate) fn build(
             members: Vec::new(),
         };
         sigs.types.insert(item.val.clone(), def);
+    }
+    for item in kept().filter(|n| n.kind == Kind::Const) {
+        if let Some(value) = item.kids.get(1).filter(|v| v.kind == Kind::Int) {
+            sigs.numbers.insert(item.val.clone(), intern(&value.val));
+        }
     }
     for item in kept().filter(|n| n.kind == Kind::Trait) {
         let def = TraitDef {

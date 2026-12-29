@@ -115,7 +115,10 @@ impl Parser {
             self.arrays.push(len as u32);
             Ty::Arr(elem.leak(), len as u32)
         } else {
-            self.expr(0)?;
+            let len = self.expr(0)?;
+            if len.kind == Kind::Var {
+                self.named_lengths.push((len.val, elem));
+            }
             Ty::Vec(elem.leak())
         };
         self.expect(T::RBracket)?;
@@ -205,7 +208,10 @@ impl Parser {
                 }
                 continue;
             }
-            args.push(habits::on_the_heap(habits::kept(self.type_value()?)));
+            args.push(match self.number_arg()? {
+                Some(number) => number,
+                None => habits::on_the_heap(habits::kept(self.type_value()?)),
+            });
             if !self.eat(&T::Comma)? {
                 break;
             }

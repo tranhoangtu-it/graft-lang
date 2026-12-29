@@ -11,6 +11,7 @@ use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
 use crate::layout::{makeup, Part};
 use crate::link::STATIC_SLOT;
+use crate::parser::{number_of, CONST};
 use crate::types::{Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// A list of at least this many constants is copied from read-only data.
@@ -659,6 +660,12 @@ impl<'a> Lowerer<'a> {
         let Some((full, args)) = self.target(n) else {
             return internal(format!("`{}` was not looked up", n.val));
         };
+        if full == CONST {
+            return match args.first().copied().and_then(number_of) {
+                Some(number) => Ok(vec![Expr::Const(number)]),
+                None => internal(format!("`{}` is no number", n.val)),
+            };
+        }
         if self.types.variant(full).is_some() {
             return self.variant(n, full, args);
         }

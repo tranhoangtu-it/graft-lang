@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::defs::{last_part, written_type, Member, Signatures};
 use crate::diag::Fix;
+use crate::parser::number_of;
 use crate::patch::PatchOp;
 use crate::suggest::closest;
 use crate::types::{intern, is_tuple, Ty, BUILTIN_TYPES};
@@ -55,6 +56,13 @@ impl Checker<'_> {
         if !self.names_exist(n, ty, cx) {
             return None;
         }
+        // Only a type parameter with `const` takes a number.
+        let holds = |t: Ty| matches!(t.element(), Some(e) if number_of(e).is_some());
+        if number_of(ty.target()).is_some() || ty.any(&mut |t| holds(t)) {
+            let msg = "a number stands here where a type is called for".to_string();
+            self.error(cx, "E0504", n, msg, None);
+            return None;
+        }
         let write = |better: String| {
             let what = format!("write `{better}`");
             Fix::new(what, PatchOp::replace(cx.path_str(), n.hash(), better))
@@ -82,6 +90,7 @@ impl Checker<'_> {
                 return false;
             };
             wrong = match sigs.type_def(name) {
+                None if number_of(t).is_some() => None,
                 None => Some((name, None)),
                 Some(def) if def.generics.len() != args.len() => {
                     Some((name, Some((def.generics.len(), args.len()))))

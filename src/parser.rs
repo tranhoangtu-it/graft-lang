@@ -11,6 +11,7 @@ mod habits;
 mod handles;
 mod imports;
 mod items;
+mod lengths;
 mod macros;
 mod numbered;
 mod operators;
@@ -31,6 +32,7 @@ use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use elements::ONLY_THERE;
 pub(crate) use exprs::{binary_strength, UNARY};
+pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
 pub use settle::settle;
 
@@ -419,6 +421,12 @@ struct Parser {
     /// The functions for operators so far, by their names, each with what stands on the right
     /// side.
     operands: HashMap<String, Vec<(Ty, Node)>>,
+    /// The arrays of the type that was read last whose length has a name.
+    named_lengths: Vec<lengths::Length>,
+    /// The structs with such a field, by name.
+    sized: HashMap<String, lengths::Sized>,
+    /// The variables with such a length that the function begins with.
+    asked: Vec<Node>,
     /// Which type parameters of the types of the file stand for a type that their bound says, as
     /// `F: Fn(i64) -> bool` does. They are no parameters here.
     told: HashMap<String, Vec<bool>>,
@@ -485,6 +493,9 @@ impl Parser {
             also: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
+            named_lengths: Vec::new(),
+            sized: HashMap::new(),
+            asked: Vec::new(),
             told: HashMap::new(),
             elements: HashMap::new(),
             numbers: Vec::new(),
@@ -520,6 +531,7 @@ impl Parser {
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
             told: mem::take(&mut self.told),
+            sized: mem::take(&mut self.sized),
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,

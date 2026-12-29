@@ -295,6 +295,13 @@ impl Parser {
                 }
                 continue;
             }
+            if *self.peek() == T::Const {
+                params.push(self.number_param()?);
+                if !self.eat(&T::Comma)? {
+                    break;
+                }
+                continue;
+            }
             let (name, s, e) = self.ident("a type parameter")?;
             let is = match self.eat(&T::Colon)? {
                 true => self.bounds()?,
@@ -354,13 +361,15 @@ impl Parser {
         self.expect(T::LParen)?;
         let pstart = self.cur().start;
         let mut params = Vec::new();
+        let mut lengths = Vec::new();
         let close = self.list(&T::RParen, |p| {
+            p.named_lengths.clear();
             params.push(p.param()?);
+            lengths.push(mem::take(&mut p.named_lengths));
             Ok(())
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
-        let generics = self.anonymous.take().filter(|g| !g.is_empty());
-        let generics = generics.map(|g| Node::new(Kind::Generics, "", g).at(at));
+        let mut generics = self.anonymous.take().unwrap_or_default();
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
@@ -389,6 +398,9 @@ impl Parser {
         };
         let effects = self.effects()?;
         self.skip_where()?;
+        self.asked = Self::ask_lengths(&mut generics, count, [&params, &ret], &lengths);
+        let generics =
+            (!generics.is_empty()).then(|| Node::new(Kind::Generics, "", generics).at(at));
         Ok(Header {
             start,
             name,
@@ -426,7 +438,17 @@ impl Parser {
             lambdas: self.lambdas,
         });
         let apart = mem::take(&mut self.apart);
+        let asked = mem::take(&mut self.asked);
         let mut body = self.block()?;
+        for number in asked.into_iter().rev() {
+            if body
+                .kids
+                .iter()
+                .any(|s| super::lengths::mentions(s, &number.val))
+            {
+                body.kids.insert(0, number);
+            }
+        }
         for (names, whole) in apart.into_iter().rev() {
             let span = body.span;
             let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
@@ -726,7 +748,16 @@ impl Parser {
         }
         let starts = mem::take(&mut self.starts);
         self.lengths.clear();
-        let (mut kids, end_comments, end) = self.members("struct", Self::field)?;
+        let mut named = Vec::new();
+        let (mut kids, end_comments, end) = self.members("struct", |p| {
+            p.named_lengths.clear();
+            let field = p.field()?;
+            named.push(mem::take(&mut p.named_lengths));
+            Ok(field)
+        })?;
+        if let Some(generics) = &generics {
+            self.keep_lengths(&name, generics, &kids, &named);
+        }
         let lengths = mem::take(&mut self.lengths);
         if starts && !lengths.is_empty() && generics.is_none() {
             self.start_with_arrays(&name, &kids, &lengths);

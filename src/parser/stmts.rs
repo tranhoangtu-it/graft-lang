@@ -401,6 +401,14 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
         self.default_for = outer;
+        let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
+            Some(sized) => {
+                let node = Node::new(Kind::Type, sized.name(), vec![]).at(ty.span);
+                node.ty.set(sized);
+                node
+            }
+            None => ty,
+        };
         let is_known = ty
             .ty
             .get()

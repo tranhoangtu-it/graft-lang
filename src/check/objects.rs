@@ -4,6 +4,7 @@
 use crate::ast::{type_params, Kind, Node};
 use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
+use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
 use crate::suggest::closest;
 use crate::traits::SELF;
@@ -93,6 +94,9 @@ impl Checker<'_> {
         let Ty::Dyn(name, args) = of else {
             return true;
         };
+        if number_type(of).is_some() {
+            return true;
+        }
         if let Some(def) = self.sigs.trait_def(name) {
             let takes = def.generics.len();
             if takes != args.len() {
@@ -212,6 +216,10 @@ impl Checker<'_> {
     /// Whether a type has the trait `of`, or what it lacks.
     fn has_trait(&mut self, ty: Ty, of: Ty, cx: &mut Cx<'_>) -> Result<(), Lack> {
         let ty = cx.resolve(ty);
+        if number_type(of).is_some() && !matches!(ty, Ty::Infer(_) | Ty::Param(_)) {
+            let msg = || Lack::new(format!("a number stands here, not `{}`", ty.name()));
+            return number_of(ty).map(|_| ()).ok_or_else(msg);
+        }
         let known: Vec<Ty> = match ty {
             Ty::Infer(_) => return Ok(()),
             Ty::Dyn(..) => vec![ty],
@@ -468,13 +476,13 @@ impl Checker<'_> {
 
     /// The types between `<` and `>` of `make::<Dog>()`. `_` leaves one open.
     pub(super) fn written_types(&mut self, n: &Node, text: &str, cx: &mut Cx<'_>) -> Vec<Ty> {
-        let written = match Ty::parse(&format!("({text})")) {
-            Some(all) => all.tuple_parts().map_or(vec![all], <[Ty]>::to_vec),
-            None => Vec::new(),
+        let written = match Ty::parse(&format!("written<{text}>")) {
+            Some(Ty::Named(_, all)) => all,
+            _ => &[],
         };
         let mut types = Vec::with_capacity(written.len());
         for ty in written {
-            let ty = self.sigs.resolve_type(ty, cx.module, &cx.generics);
+            let ty = self.sigs.resolve_type(*ty, cx.module, &cx.generics);
             let ty = ty.map(&mut |t| matches!(t, Ty::Named("_", _)).then(|| cx.fresh()));
             if !self.names_exist(n, ty, cx) {
                 return Vec::new();
@@ -539,6 +547,17 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The value of a type parameter that stands for a number: its type, noted in `n`.
+    pub(super) fn number_param<'a>(&self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
+        let of_it = |(p, of): &(Ty, Ty)| match p {
+            Ty::Param(name) if *name == n.val => number_type(*of),
+            _ => None,
+        };
+        let ty = cx.bounds.iter().find_map(of_it)?;
+        cx.note_target(n, CONST, &[Ty::Param(crate::types::intern(&n.val))]);
+        Some(ty)
     }
 
     /// The constant `T::NAME` of a type parameter: its type, noted in `n`. `None` when `name` is

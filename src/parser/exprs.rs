@@ -691,7 +691,24 @@ impl Parser {
                 name = format!("{own}{rest}");
             }
         }
-        let types = self.turbofish()?;
+        let mut types = self.turbofish()?;
+        // `Grid::new()` where `type Grid = Vec<Vec<char>>;`
+        if let (true, Some((alias, last))) = (types.is_empty(), name.split_once("::")) {
+            if let Some(ty) = self.aliased(alias, &[]) {
+                if matches!(ty, Ty::Vec(_) | Ty::String) && matches!(last, "new" | "with_capacity")
+                    || library_name(ty).is_some() && matches!(last, "new" | "default")
+                {
+                    let _capacity = self.arguments(&mut Vec::new())?;
+                    let name = format!("empty::<{}>", ty.name());
+                    let span = self.span(s, self.last_end);
+                    return Ok(Node::new(Kind::Call, name, vec![]).at(span));
+                }
+                if let Ty::Named(own, args) = ty {
+                    name = format!("{}::{last}", owner_name(own));
+                    types = args.to_vec();
+                }
+            }
+        }
         // `Vec::<i64>::new()`
         if !types.is_empty() && *self.peek() == T::Colon && *self.peek2() == T::Colon {
             self.bump()?;

@@ -6,7 +6,7 @@ use crate::ast::{
 };
 use crate::defs::{last_part, own_part};
 use crate::names;
-use crate::parser::{binary_strength, UNARY};
+use crate::parser::{binary_strength, number_type, UNARY};
 use crate::template;
 use crate::types::is_tuple;
 
@@ -574,6 +574,14 @@ impl Printer {
             n.kids.last().into_iter().for_each(|g| self.starts(g));
             self.text("<");
             self.separated(params, |p, param| {
+                let bound = param.kids.first().and_then(|b| b.ty.get());
+                if let Some(ty) = bound.and_then(number_type) {
+                    p.text("const ");
+                    p.name(param);
+                    p.text(": ");
+                    p.text(&ty.name());
+                    return;
+                }
                 p.name(param);
                 p.bounds(&param.kids);
             });
