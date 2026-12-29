@@ -84,23 +84,26 @@ fn new_binary_heap<T>() -> BinaryHeap<T> {
     BinaryHeap { items: new_heap() }
 }
 
-// A map whose keys are in order.
+// A map whose keys are in order. They lie in short lists one after the other, none of them
+// empty, and the values beside them in the same way.
 struct BTreeMap<K, V> {
-    keys: vec<K>,
-    values: vec<V>,
+    keys: vec<vec<K>>,
+    values: vec<vec<V>>,
+    size: i64,
 }
 
-// A set whose values are in order.
+// A set whose values are in order, in short lists one after the other.
 struct BTreeSet<T> {
-    items: vec<T>,
+    items: vec<vec<T>>,
+    size: i64,
 }
 
 fn new_btree_map<K, V>() -> BTreeMap<K, V> {
-    BTreeMap { keys: [], values: [] }
+    BTreeMap { keys: [], values: [], size: 0 }
 }
 
 fn new_btree_set<T>() -> BTreeSet<T> {
-    BTreeSet { items: [] }
+    BTreeSet { items: [], size: 0 }
 }
 
 fn new_deque<T>() -> deque<T> {

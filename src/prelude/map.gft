@@ -178,6 +178,15 @@ fn values<K, V>(m: &map<K, V>) -> vec<V> {
     clone(m.values)
 }
 
+// What `m.keys().first()` and `m.values().first()` stand for, without a list of all of them.
+fn __map_first_key<K, V>(m: &map<K, V>) -> option<K> {
+    m.keys.first()
+}
+
+fn __map_first_value<K, V>(m: &map<K, V>) -> option<V> {
+    m.values.first()
+}
+
 fn entries<K, V>(m: &map<K, V>) -> vec<(K, V)> {
     zip(m.keys, m.values)
 }

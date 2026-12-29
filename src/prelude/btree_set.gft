@@ -1,70 +1,138 @@
-// Functions of `BTreeSet`: its values lie in order. To add one or to take one out moves
-// those after it.
+// Functions of `BTreeSet`: its values lie in order in short lists. To add one or to take
+// one out moves only those after it in the same list.
 
 // Whether the value is new.
 fn insert<T>(s: &mut BTreeSet<T>, x: T) -> bool {
-    let i = s.items.lower_bound(&x);
-    if i < len(s.items) && s.items[i] == x {
+    if s.size == 0 {
+        s.items.push([x]);
+        s.size = 1;
+        return true;
+    }
+    let c = __btree_list(s.items, &x);
+    let i = s.items[c].lower_bound(&x);
+    if i < len(s.items[c]) && s.items[c][i] == x {
         return false;
     }
-    s.items.insert(i, x);
+    s.items[c].insert(i, x);
+    s.size += 1;
+    if len(s.items[c]) > 256 {
+        let rest = __cut_off(&mut s.items[c], 128);
+        s.items.insert(c + 1, rest);
+    }
     true
 }
 
 fn contains<T>(s: &BTreeSet<T>, x: &T) -> bool {
-    s.items.binary_search(x).is_ok()
+    __btree_find(s.items, x).1 >= 0
+}
+
+fn __btree_set_take<T>(s: &mut BTreeSet<T>, c: i64, i: i64) -> T {
+    let x = s.items[c].remove(i);
+    s.size -= 1;
+    if len(s.items[c]) == 0 {
+        s.items.remove(c);
+    }
+    x
 }
 
 // Whether the value was there.
 fn remove<T>(s: &mut BTreeSet<T>, x: &T) -> bool {
-    match s.items.binary_search(x) {
-        ok(i) => {
-            s.items.remove(i);
-            true
-        }
-        err(_) => false,
+    let (c, i) = __btree_find(s.items, x);
+    if i >= 0 {
+        let _ = __btree_set_take(s, c, i);
     }
+    i >= 0
 }
 
 fn clear<T>(s: &mut BTreeSet<T>) {
-    s.items.clear();
+    *s = new_btree_set();
 }
 
 fn is_empty<T>(s: &BTreeSet<T>) -> bool {
-    len(s.items) == 0
+    s.size == 0
 }
 
 fn to_vec<T>(s: &BTreeSet<T>) -> vec<T> {
-    clone(s.items)
+    __btree_joined(s.items, s.size)
+}
+
+// The set of a list whose values are in order, each of them once.
+fn __btree_set_of<T>(items: &[T]) -> BTreeSet<T> {
+    BTreeSet { items: items.chunks(128), size: len(items) }
+}
+
+fn __btree_value<T>(s: &BTreeSet<T>, at: (i64, i64)) -> option<T> {
+    let (c, i) = at;
+    if c < 0 || c >= len(s.items) { none } else { some(clone(s.items[c][i])) }
+}
+
+fn first<T>(s: &BTreeSet<T>) -> option<T> {
+    __btree_value(s, (0, 0))
+}
+
+fn last<T>(s: &BTreeSet<T>) -> option<T> {
+    __btree_value(s, __btree_before(s.items, (len(s.items), 0)))
+}
+
+// What `s.range(from..).first()` and the like stand for, without a list of all of them.
+fn __btree_set_first_from<T>(s: &BTreeSet<T>, from: &T) -> option<T> {
+    __btree_value(s, __btree_cut(s.items, from, false))
+}
+
+fn __btree_set_last_before<T>(s: &BTreeSet<T>, to: &T) -> option<T> {
+    __btree_value(s, __btree_before(s.items, __btree_cut(s.items, to, false)))
+}
+
+fn __btree_set_last_up_to<T>(s: &BTreeSet<T>, to: &T) -> option<T> {
+    __btree_value(s, __btree_before(s.items, __btree_cut(s.items, to, true)))
 }
 
 fn pop_first<T>(s: &mut BTreeSet<T>) -> option<T> {
-    if len(s.items) == 0 { none } else { some(s.items.remove(0)) }
+    if s.size == 0 { none } else { some(__btree_set_take(s, 0, 0)) }
 }
 
 fn pop_last<T>(s: &mut BTreeSet<T>) -> option<T> {
-    s.items.pop()
+    if s.size == 0 {
+        return none;
+    }
+    let c = len(s.items) - 1;
+    some(__btree_set_take(s, c, len(s.items[c]) - 1))
+}
+
+// The values from one position up to another, which is not among them.
+fn __btree_set_part<T>(s: &BTreeSet<T>, from: (i64, i64), to: (i64, i64)) -> vec<T> {
+    let mut out: vec<T> = [];
+    let (mut c, mut i) = from;
+    while c < to.0 || c == to.0 && i < to.1 {
+        out.push(clone(s.items[c][i]));
+        i += 1;
+        if i == len(s.items[c]) {
+            c += 1;
+            i = 0;
+        }
+    }
+    out
 }
 
 // The values from `from` on up to `to`, which is not among them.
 fn range_to<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
-    s.items[s.items.lower_bound(from)..s.items.lower_bound(to)]
+    __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, false))
 }
 
 fn range_through<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
-    s.items[s.items.lower_bound(from)..s.items.upper_bound(to)]
+    __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, true))
 }
 
 fn range_from<T>(s: &BTreeSet<T>, from: &T) -> vec<T> {
-    s.items[s.items.lower_bound(from)..]
+    __btree_set_part(s, __btree_cut(s.items, from, false), (len(s.items), 0))
 }
 
 fn range_before<T>(s: &BTreeSet<T>, to: &T) -> vec<T> {
-    s.items[..s.items.lower_bound(to)]
+    __btree_set_part(s, (0, 0), __btree_cut(s.items, to, false))
 }
 
 fn range_up_to<T>(s: &BTreeSet<T>, to: &T) -> vec<T> {
-    s.items[..s.items.upper_bound(to)]
+    __btree_set_part(s, (0, 0), __btree_cut(s.items, to, true))
 }
 
 fn union<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
@@ -76,11 +144,11 @@ fn union<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
 }
 
 fn intersection<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
-    BTreeSet { items: filter(a.items, |x| b.contains(x)) }
+    __btree_set_of(filter(a.to_vec(), |x| b.contains(x)))
 }
 
 fn difference<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
-    BTreeSet { items: filter(a.items, |x| !b.contains(x)) }
+    __btree_set_of(filter(a.to_vec(), |x| !b.contains(x)))
 }
 
 fn symmetric_difference<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
@@ -88,7 +156,7 @@ fn symmetric_difference<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
 }
 
 fn is_subset<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
-    a.items.all(|x| b.contains(x))
+    a.to_vec().all(|x| b.contains(x))
 }
 
 fn is_superset<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
@@ -96,7 +164,7 @@ fn is_superset<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
 }
 
 fn is_disjoint<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
-    !a.items.any(|x| b.contains(x))
+    !a.to_vec().any(|x| b.contains(x))
 }
 
 fn append<T>(s: &mut BTreeSet<T>, more: &[T]) {
@@ -106,13 +174,25 @@ fn append<T>(s: &mut BTreeSet<T>, more: &[T]) {
 }
 
 fn retain<T>(s: &mut BTreeSet<T>, wanted: fn(&T) -> bool) {
-    let kept = filter(s.items, wanted);
-    s.items = kept;
+    let kept = filter(s.to_vec(), wanted);
+    *s = __btree_set_of(kept);
+}
+
+fn __same_btree_set<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
+    a.size == b.size && a.to_vec() == b.to_vec()
+}
+
+fn __order_btree_set<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> i64 {
+    __order_lists(a.to_vec(), b.to_vec())
+}
+
+fn __hash_btree_set<T>(s: &BTreeSet<T>) -> i64 {
+    __hash(s.to_vec())
 }
 
 fn __show_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
     let mut text = __add(out, __word("{"));
-    for i, x in s.items {
+    for i, x in s.to_vec() {
         if i > 0 {
             text = __add(text, __word(", "));
         }

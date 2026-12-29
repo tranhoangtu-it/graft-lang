@@ -71,11 +71,12 @@ impl Lowerer<'_> {
             Ty::F64 => Expr::bin(Bin::FEq, a, b),
             Ty::String => self.runtime("__same_text", vec![a, b]),
             Ty::Named("map", types) => self.library("__same_map", types, vec![a, b]),
-            Ty::Named(name @ ("deque" | "heap"), types) => {
-                let function = if name == "heap" {
-                    "__same_heap"
-                } else {
-                    "__same_deque"
+            Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {
+                let function = match name {
+                    "heap" => "__same_heap",
+                    "BTreeMap" => "__same_btree_map",
+                    "BTreeSet" => "__same_btree_set",
+                    _ => "__same_deque",
                 };
                 self.library(function, types, vec![a, b])
             }
@@ -112,11 +113,12 @@ impl Lowerer<'_> {
             Ty::String => self.runtime("__order_text", vec![a, b]),
             BIG => self.runtime("__order_big", vec![a, b]),
             Ty::Named("Reverse", _) => self.glue_call(Glue::Order, ty, vec![b, a]),
-            Ty::Named(name @ ("deque" | "heap"), types) => {
-                let function = if name == "heap" {
-                    "__order_heap"
-                } else {
-                    "__order_deque"
+            Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {
+                let function = match name {
+                    "heap" => "__order_heap",
+                    "BTreeMap" => "__order_btree_map",
+                    "BTreeSet" => "__order_btree_set",
+                    _ => "__order_deque",
                 };
                 self.library(function, types, vec![a, b])
             }
@@ -150,11 +152,12 @@ impl Lowerer<'_> {
             Ty::F64 => self.runtime("__hash_float", vec![a]),
             Ty::String => self.runtime("__hash_text", vec![a]),
             Ty::Named("map", types) => self.library("__hash_map", types, vec![a]),
-            Ty::Named(name @ ("deque" | "heap"), types) => {
-                let function = if name == "heap" {
-                    "__hash_heap"
-                } else {
-                    "__hash_deque"
+            Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {
+                let function = match name {
+                    "heap" => "__hash_heap",
+                    "BTreeMap" => "__hash_btree_map",
+                    "BTreeSet" => "__hash_btree_set",
+                    _ => "__hash_deque",
                 };
                 self.library(function, types, vec![a])
             }

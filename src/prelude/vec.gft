@@ -1050,7 +1050,7 @@ fn to_set<T>(v: &[T]) -> set<T> {
 fn to_btree_set<T>(v: &[T]) -> BTreeSet<T> {
     let mut items = sorted(v);
     items.dedup();
-    BTreeSet { items }
+    __btree_set_of(items)
 }
 
 fn to_btree_map<K, V>(v: &[(K, V)]) -> BTreeMap<K, V> {
@@ -1060,8 +1060,7 @@ fn to_btree_map<K, V>(v: &[(K, V)]) -> BTreeMap<K, V> {
     for n, i in order {
         // The last one of a key counts.
         if n + 1 == len(order) || v[order[n + 1]].0 != v[i].0 {
-            out.keys.push(clone(v[i].0));
-            out.values.push(clone(v[i].1));
+            __btree_add_last(&mut out, clone(v[i].0), clone(v[i].1));
         }
     }
     out

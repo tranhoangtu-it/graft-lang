@@ -7,11 +7,13 @@ thường làm việc theo từng bước nhỏ: sửa một chỗ, xem chương
 tiếp. Graft là một thử nghiệm nhằm rút ngắn từng bước đó.
 
 Khi sửa một hàm trong dự án có 10.000 hàm nhỏ, chỉ khoảng 0,1 ms sau là biết có lỗi hay không, và
-khoảng 3 ms là có file chạy mới. Lỗi được trả về dưới dạng JSON, nhiều lỗi có sẵn bản vá để AI áp dụng
-luôn. Trình biên dịch tự sinh mã máy x86-64 cho Windows và Linux, không phụ thuộc thư viện ngoài nào.
+khoảng 3 ms là có file chạy mới. Nhiều lỗi có sẵn bản vá để áp dụng luôn, còn những chỗ đã rõ ý, chẳng
+hạn thiếu một chữ `mut`, thì chương trình vẫn chạy bình thường. Trình biên dịch tự sinh mã máy x86-64 cho
+Windows và Linux, không phụ thuộc thư viện ngoài nào.
 
-Graft học được rất nhiều từ Rust. Cú pháp gần giống Rust, quy tắc sở hữu cũng lấy từ Rust nhưng đơn
-giản hơn, và trình biên dịch được viết bằng Rust.
+Graft học được rất nhiều từ Rust. Nó đọc được phần lớn những gì có trong một chương trình Rust thông
+thường và hiểu đúng như Rust hiểu, quy tắc sở hữu cũng lấy từ Rust nhưng đơn giản hơn, và trình biên dịch
+được viết bằng Rust.
 
 > [!NOTE]
 > Đây mới là phiên bản thử nghiệm 0.0.1, dành cho ai muốn tìm hiểu xem một ngôn ngữ và AI có thể làm
@@ -45,7 +47,7 @@ khi có lỗi sửa được tự động thì hiện nút để sửa luôn:
 ## Lỗi kèm bản vá
 
 Chương trình dưới đây có một lỗi: hàm `greet` in ra màn hình, mà trong Graft hàm nào in ra màn hình thì
-phải nói rõ ở dòng khai báo.
+phải nói rõ ở dòng khai báo. Công cụ nào cần biết mọi lỗi thì dùng `--json`, lỗi sẽ kèm theo bản vá:
 
 ```console
 $ cat hello.gft
@@ -57,7 +59,7 @@ fn main() uses io {
     greet(7);
 }
 
-$ graft check hello.gft
+$ graft check hello.gft --json
 {"ok":false,"errors":1,"diagnostics":[{"code":"E0301","severity":"error",
  "message":"`greet` calls `print` which has effect `io`, but `greet` does not declare it",
  "file":"hello.gft","span":{"start":{"line":2,"col":5},"end":{"line":2,"col":13}},
@@ -70,12 +72,13 @@ $ graft check hello.gft
 Phần `patch` ở cuối chính là cách sửa. AI chỉ cần gửi lại nguyên phần đó cho `graft patch` là chương
 trình biên dịch được. Bản vá có ghi mã băm của đoạn code mà nó được viết cho; nếu đoạn đó đã đổi thì
 Graft từ chối, nên không có chuyện sửa nhầm chỗ. Khi có nhiều lỗi, `graft fix` tự áp dụng những bản vá
-chắc chắn đúng và chỉ để lại những lỗi cần người viết quyết định.
+chắc chắn đúng và chỉ để lại những lỗi cần người viết quyết định. Nếu không có `--json`, lệnh
+`graft run hello.gft` in luôn ra số 7, kèm một dòng ghi chú rằng nó đã hiểu `greet` như thể có `uses io`.
 
 ## Ngôn ngữ
 
-Nếu từng xem qua code Rust, bạn sẽ thấy khá quen. Chương trình dưới đây đếm xem trong một file, từ nào
-xuất hiện nhiều nhất:
+Nếu từng xem qua code Rust, bạn sẽ thấy quen, chỉ là ngắn hơn. Chương trình dưới đây đếm xem trong một
+file, từ nào xuất hiện nhiều nhất:
 
 ```rust
 fn count(text: &string) -> vec<(string, i64)> {
@@ -92,18 +95,25 @@ fn main() -> result<unit, string> {
 }
 ```
 
-Điểm khác rõ nhất là `uses io`. Hàm nào in ra màn hình hoặc đọc file đều phải ghi điều đó ở dòng khai
-báo, và hàm gọi đến nó cũng vậy. Nhờ thế chỉ cần đọc dòng đầu là biết `most_common` không in gì và cũng
-không đọc file.
+Danh sách có sẵn những hàm mà ở ngôn ngữ khác phải đi qua iterator, giá trị được cho mượn mà không cần
+đánh dấu, và `main` lúc nào cũng được in. Những hàm khác, nếu in ra màn hình hoặc đọc file, thì ghi
+`uses io` ở dòng khai báo, và hàm gọi đến nó cũng vậy. Nhờ thế chỉ cần đọc dòng đầu là biết `count` không
+in gì và cũng không đọc file.
 
 Graft không có bộ gom rác. Mỗi `vec`, `map` hoặc `string` thuộc về một biến, một trường hay một phần tử
 và được giải phóng cùng với nơi chứa nó. Bạn có thể cho hàm khác mượn trong lúc gọi, hoặc đặt tên khác
 cho một phần của nó để sửa cho tiện, nhưng không cất được phần mượn vào giá trị khác hay trả nó về. Rust
 làm được cả hai việc này nhờ lifetime; Graft bỏ bớt để ngôn ngữ được gọn.
 
-Ngôn ngữ có struct, enum đi với `match`, hàm và kiểu generic, cùng `option` và `result` với dấu `?` để
-xử lý lỗi. Thư viện đi kèm lo phần chuỗi, danh sách, bảng tra, toán và file. Mỗi thư mục là một dự án,
-mỗi file trong đó là một module, và `graft test` chạy những hàm có tên bắt đầu bằng `test_`.
+Ngôn ngữ có struct, enum và bộ giá trị đi với `match`, hàm viết tại chỗ, hàm và kiểu generic, cùng
+`option` và `result` với dấu `?` để xử lý lỗi. Thư viện đi kèm lo phần chuỗi, danh sách, bảng tra, tập
+hợp, hàng đợi, số nguyên lớn tùy ý, số học, toán và file. Mỗi thư mục là một dự án, mỗi file trong đó là
+một module, và `graft test` chạy những hàm có tên bắt đầu bằng `test_`.
+
+Ai biết Rust thì cứ viết như vẫn viết. Bộ kiểm thử biên dịch 51 chương trình vốn viết bằng Rust, trong đó
+24 chương trình là lời giải của những AI chưa từng nghe đến Graft, rồi so kết quả in ra với cùng chương
+trình đó do `rustc` biên dịch. Trait object, macro và iterator tự viết, lifetime trong cấu trúc dữ liệu và
+đa luồng thì chưa có; gặp những thứ đó, trình biên dịch báo rõ là nó chưa biết.
 
 Số nguyên khi tràn sẽ quay vòng. Nếu chia cho 0 hoặc truy cập ngoài danh sách, chương trình dừng lại với
 mã thoát 101 và cho biết lỗi nằm ở dòng nào.
@@ -156,8 +166,8 @@ tiếp một chương trình đã có, ba AI còn lại chỉ có trang mô tả
 ## Những gì còn thiếu
 
 Graft chưa có hệ thống gói, nên một chương trình chỉ gồm code của chính nó và thư viện đi kèm. Ngôn ngữ
-chưa có đa luồng, chưa có thư viện mạng, chưa có closure, và số nguyên chỉ có loại 64 bit. macOS và ARM
-chưa được hỗ trợ. Ngoài trình soạn thảo nhỏ đi kèm thì chưa có phần mở rộng cho các trình soạn thảo khác.
+chưa có đa luồng, chưa có thư viện mạng, chưa có trait object và macro. macOS và ARM chưa được hỗ trợ.
+Ngoài trình soạn thảo nhỏ đi kèm thì chưa có phần mở rộng cho các trình soạn thảo khác.
 
 Graft được thiết kế và viết bằng Claude Code, dưới sự định hướng của
 [Trần Hoàng Tú](https://github.com/tranhoangtu-it), và phát hành theo [giấy phép MIT](../LICENSE).

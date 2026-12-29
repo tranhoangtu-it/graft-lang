@@ -306,6 +306,10 @@ impl<'a> Lowerer<'a> {
                 Some([key, value]) if first.is_none() => (Some(*key), *value),
                 _ => (first, second),
             };
+            if let Ty::Named("BTreeMap", _) = spot.ty {
+                self.for_ordered(s, spot.place, first, second, noted)?;
+                return self.leave(mark);
+            }
             self.for_entries(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
@@ -456,18 +460,14 @@ impl<'a> Lowerer<'a> {
         noted: Ty,
     ) -> R<()> {
         let map = self.steady_place(map);
-        let key_ty = match s.target.get().map(|t| self.concrete(t)) {
-            Some(Ty::Named(_, [k])) => *k,
-            _ => return internal("a loop over a map without keys"),
-        };
-        let step = |l: &Self, t: Ty| -> R<i64> { Ok(8 * l.layouts.stride(t.target())? as i64) };
+        let key_ty = self.key_type(s)?;
         let keys = {
-            let step = step(self, key_ty)?;
+            let step = self.step_of(key_ty)?;
             self.walk(map.word(0), step)
         };
         let values = match first {
             Some(_) => {
-                let step = step(self, noted)?;
+                let step = self.step_of(noted)?;
                 let at = self.word_local();
                 self.set(at, add(map.word(1), 8));
                 Some(Walk {
@@ -479,24 +479,104 @@ impl<'a> Lowerer<'a> {
             None => None,
         };
         self.enter_loop(&s.kids[1..], None)?;
-        let body = self.aside(|l| {
+        let value_at = values.as_ref().map(|walk| walk.at);
+        let body = self.entry_round(s, (first, second), (key_ty, noted), keys.at, value_at)?;
+        let mut next = vec![keys.next()];
+        next.extend(values.iter().map(Walk::next));
+        self.out.push(Stmt::Loop {
+            cond: keys.cond(),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
+    }
+
+    fn key_type(&self, s: &'a Node) -> R<Ty> {
+        match s.target.get().map(|t| self.concrete(t)) {
+            Some(Ty::Named(_, [k])) => Ok(*k),
+            _ => internal("a loop over a map without keys"),
+        }
+    }
+
+    fn step_of(&self, ty: Ty) -> R<i64> {
+        Ok(8 * self.layouts.stride(ty.target())? as i64)
+    }
+
+    /// One round of a loop over the entries of a map, whose key and value lie at the
+    /// addresses in two locals.
+    fn entry_round(
+        &mut self,
+        s: &'a Node,
+        (first, second): (Option<&'a str>, &'a str),
+        (key_ty, value_ty): (Ty, Ty),
+        key_at: Local,
+        value_at: Option<Local>,
+    ) -> R<Vec<Stmt>> {
+        self.aside(|l| {
             let mark = l.vars.len();
             let (key, value) = match first {
                 Some(key) => (key, Some(second)),
                 None => (second, None),
             };
-            l.loop_var(key, key_ty, Expr::Get(keys.at))?;
-            if let (Some(value), Some(walk)) = (value, &values) {
-                l.loop_var(value, noted, Expr::Get(walk.at))?;
+            l.loop_var(key, key_ty, Expr::Get(key_at))?;
+            if let (Some(value), Some(at)) = (value, value_at) {
+                l.loop_var(value, value_ty, Expr::Get(at))?;
             }
             l.round(&s.kids[1])?;
             l.vars.truncate(mark);
             Ok(())
-        })?;
-        let mut next = vec![keys.next()];
-        next.extend(values.iter().map(Walk::next));
+        })
+    }
+
+    /// A loop over the entries of a map in order, which lie in many short lists.
+    fn for_ordered(
+        &mut self,
+        s: &'a Node,
+        map: Place,
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let map = self.steady_place(map);
+        let key_ty = self.key_type(s)?;
+        let key_step = self.step_of(key_ty)?;
+        let lists = self.walk(map.word(0), 8);
+        let [at, end] = [(); 2].map(|()| self.word_local());
+        self.set(at, Expr::Const(0));
+        self.set(end, Expr::Const(0));
+        // What goes to the first entry of the next list.
+        let list = self.word_local();
+        let bytes = Expr::bin(Bin::Mul, Expr::Get(list).load(0), Expr::Const(key_step));
+        let mut enter = vec![
+            Stmt::Set(list, Expr::Get(lists.at).load(0)),
+            Stmt::Set(at, add(Expr::Get(list), 8)),
+            Stmt::Set(end, Expr::bin(Bin::Add, Expr::Get(at), bytes)),
+            lists.next(),
+        ];
+        let mut next = vec![Stmt::Set(at, add(Expr::Get(at), key_step))];
+        let mut value_at = None;
+        if first.is_some() {
+            let [values, value] = [(); 2].map(|()| self.word_local());
+            self.set(values, add(map.word(1), 8));
+            self.set(value, Expr::Const(0));
+            enter.push(Stmt::Set(value, add(Expr::Get(values).load(0), 8)));
+            enter.push(Stmt::Set(values, add(Expr::Get(values), 8)));
+            next.push(Stmt::Set(
+                value,
+                add(Expr::Get(value), self.step_of(noted)?),
+            ));
+            value_at = Some(value);
+        }
+        self.out
+            .push(Stmt::If(lists.cond(), enter.clone(), Vec::new()));
+        self.enter_loop(&s.kids[1..], None)?;
+        let body = self.entry_round(s, (first, second), (key_ty, noted), at, value_at)?;
+        let is_over = Expr::bin(Bin::Eq, Expr::Get(at), Expr::Get(end));
+        let go_on = vec![Stmt::If(lists.cond(), enter, Vec::new())];
+        next.push(Stmt::If(is_over, go_on, Vec::new()));
         self.out.push(Stmt::Loop {
-            cond: keys.cond(),
+            cond: Expr::bin(Bin::Lt, Expr::Get(at), Expr::Get(end)),
             body,
             next,
         });

@@ -37,8 +37,44 @@ impl<'a> Lowerer<'a> {
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
         }
+        if let Some((n, name, types)) = self.short_way(n, name) {
+            let (callee, args, ret) = self.prepared(n, name, types)?;
+            return self.invoke(callee, args, ret);
+        }
         let (callee, args, ret) = self.prepared(n, name, types)?;
         self.invoke(callee, args, ret)
+    }
+
+    /// `m.keys().first()` needs no list of all keys: the function for both calls in one, with
+    /// the inner one, whose arguments it takes.
+    fn short_way(
+        &self,
+        n: &'a Node,
+        outer: &str,
+    ) -> Option<(&'a Node, &'static str, &'static [Ty])> {
+        let is_first = match outer {
+            "std::vec::first" => true,
+            "std::vec::last" => false,
+            _ => return None,
+        };
+        let inner = n.kids.first().filter(|k| k.kind == Kind::Call)?;
+        let (name, types) = self.target(inner)?;
+        let both = match (name, is_first) {
+            ("std::map::keys", true) => "__map_first_key",
+            ("std::map::values", true) => "__map_first_value",
+            ("std::BTreeMap::keys", true) => "__btree_first_key",
+            ("std::BTreeMap::keys", false) => "__btree_last_key",
+            ("std::BTreeMap::values", true) => "__btree_first_value",
+            ("std::BTreeMap::values", false) => "__btree_last_value",
+            ("std::BTreeMap::range_from", true) => "__btree_first_from",
+            ("std::BTreeMap::range_before", false) => "__btree_last_before",
+            ("std::BTreeMap::range_up_to", false) => "__btree_last_up_to",
+            ("std::BTreeSet::range_from", true) => "__btree_set_first_from",
+            ("std::BTreeSet::range_before", false) => "__btree_set_last_before",
+            ("std::BTreeSet::range_up_to", false) => "__btree_set_last_up_to",
+            _ => return None,
+        };
+        Some((inner, both, types))
     }
 
     /// `a + b` for a type of the program that has a function for it.
@@ -181,6 +217,11 @@ impl<'a> Lowerer<'a> {
             ),
             Ty::Named("BTreeMap", types) => (
                 "std::BTreeMap::entries",
+                types,
+                vec![self.borrowed(spot.place, spot.ty)?],
+            ),
+            Ty::Named("BTreeSet", types) => (
+                "std::BTreeSet::to_vec",
                 types,
                 vec![self.borrowed(spot.place, spot.ty)?],
             ),
@@ -364,6 +405,8 @@ impl<'a> Lowerer<'a> {
                 let [front, back] = both;
                 Ok(Expr::bin(Bin::Add, front, back))
             }
+            Ty::Named("BTreeMap", _) => Ok(self.steady_place(spot.place).word(2)),
+            Ty::Named("BTreeSet", _) => Ok(self.steady_place(spot.place).word(1)),
             // The first word of a map or a set is its list of keys.
             _ => Ok(spot.place.word(0).load(0)),
         }
