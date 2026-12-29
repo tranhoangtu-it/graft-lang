@@ -166,6 +166,11 @@ impl<'s> Checker<'s> {
             };
             return self.call_function(n, function, callee, None, want, cx);
         }
+        if written.ends_with("::try_from") {
+            if let Some(made) = self.tried_wide(n, written, cx) {
+                return made;
+            }
+        }
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let written = match written.split_once("::") {
             Some((owner, last))
@@ -243,11 +248,6 @@ impl<'s> Checker<'s> {
         if is_builtin(name) {
             if let Some(result) = self.special(n, name, want, cx) {
                 return result;
-            }
-        }
-        if name.ends_with("::try_from") {
-            if let Some(made) = self.tried_wide(n, name, cx) {
-                return made;
             }
         }
         if name.ends_with("::from") && self.sigs.find_function(name, cx.module).is_none() {

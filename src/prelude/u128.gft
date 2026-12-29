@@ -48,7 +48,7 @@ fn __wide_div_long(a: u128, b: u128) -> u128 {
     let zeros = __zeros(b.hi);
     let top = __wide_shl(b, zeros);
     let half = __wide_shr(a, 1);
-    let mut guess = __divide(top.hi, half.lo, half.hi) >> 63 - zeros;
+    let mut guess = to_u64(__divide(top.hi, half.lo, half.hi)) >> 63 - zeros;
     if guess != 0 {
         guess -= 1;
     }
