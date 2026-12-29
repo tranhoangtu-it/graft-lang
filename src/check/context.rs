@@ -139,7 +139,7 @@ pub(super) struct Access {
     pub(super) var: usize,
     /// The fields after the variable.
     pub(super) path: String,
-    write: bool,
+    pub(super) write: bool,
     /// The loop or the arm that takes the variable apart.
     taker: Option<usize>,
 }

@@ -10,14 +10,13 @@ use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
 /// functions itself, so `x.iter()` is read as `x`.
-pub(super) const SAYS_NOTHING: [&str; 12] = [
+pub(super) const SAYS_NOTHING: [&str; 11] = [
     "iter",
     "into_iter",
     "copied",
     "cloned",
     "as_str",
     "as_slice",
-    "as_bytes",
     "as_ref",
     "as_mut",
     "as_deref",
@@ -103,6 +102,11 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("String" | "str", []) => Ty::String,
         ("usize" | "isize" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32", []) => Ty::I64,
         ("f32", []) => Ty::F64,
+        // It can grow further than these.
+        ("i128" | "u128", []) => Ty::named("big"),
+        ("io::Stdin" | "io::StdinLock" | "Stdin" | "StdinLock", _) => Ty::named("Stdin"),
+        ("io::Stdout" | "io::StdoutLock" | "Stdout" | "StdoutLock", _) => Ty::named("Stdout"),
+        ("io::BufReader" | "io::BufWriter" | "BufReader" | "BufWriter", [inner]) => *inner,
         ("Vec", [_]) => Ty::Vec(elem(args)?),
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
@@ -176,6 +180,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     if matches!(owner, "Option" | "Result") {
         return Ok(call(variant(last), args));
     }
+    let owner = owner.strip_prefix("io::").unwrap_or(owner);
+    if matches!(owner, "BufReader" | "BufWriter" | "LineWriter") && !args.is_empty() {
+        return Ok(args.swap_remove(args.len() - 1));
+    }
     if matches!((last, args.len()), ("new", 0) | ("with_capacity", 1)) {
         return Ok(match owner {
             "String" => empty(Kind::Str),
@@ -198,9 +206,12 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         ("f64", "from", 1) => "to_f64",
         ("i64" | "usize" | "u64" | "i32" | "u32", "from", 1) => "to_i64",
+        ("i128" | "u128", "from", 1) => "big",
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
+        ("io", "stdin" | "stdout", 0) => last,
+        ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         // The functions of these types are in modules of the library.
         ("usize" | "u64" | "i32" | "u32", ..) => return Ok(call(&format!("i64::{last}"), args)),
         ("String" | "str", ..) => return Ok(call(&format!("string::{last}"), args)),
@@ -237,10 +248,24 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
     match name {
         "iter_mut" if count == 1 => Node::new(Kind::Ref, "&mut", args),
+        "as_bytes" if count == 1 => call(".bytes", args),
+        // As many as the string has.
+        "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
+            call(&format!(".{name}"), args.swap_remove(0).kids)
+        }
         "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
         "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
         "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
+        "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
+        // `thread::Builder::new().stack_size(n).spawn(f).unwrap().join()`
+        "join" if on(Kind::Call, ".unwrap", 1) && args[0].kids[0].val == ".spawn" => {
+            let mut spawned = args.swap_remove(0).kids.swap_remove(0).kids;
+            call("std::call", spawned.split_off(1))
+        }
+        "join" if on(Kind::Call, "thread::spawn", 1) || on(Kind::Call, "std::thread::spawn", 1) => {
+            call("std::call", args.swap_remove(0).kids)
+        }
         "unwrap_or" | "unwrap_or_default" | "unwrap_or_else" | "map" | "map_or" | "is_some"
         | "is_none" | "ok_or" | "and_then"
             if of_some(&args[0]).is_some() =>
@@ -288,6 +313,36 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         }
         _ => call(&format!(".{name}"), args),
     }
+}
+
+/// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
+pub(super) fn writes(n: &Node) -> bool {
+    let known = [".write_text", ".write_line", ".flush"];
+    n.kind == Kind::Call && known.contains(&n.val.as_str())
+}
+
+/// `(a as u128 * b as u128) % m as u128` as a number that is no larger than `m`: that
+/// needs no large number on the way.
+pub(super) fn remainder(n: &Node) -> Option<Node> {
+    let sides = |n: &Node, op: &str| {
+        let is_it = n.kind == Kind::Binary && n.val == op;
+        is_it.then(|| (n.kids[0].clone(), n.kids[1].clone()))
+    };
+    let small = |n: Node| {
+        let is_large = n.kind == Kind::Call && n.val == "big" && n.kids.len() == 1;
+        is_large.then(|| n.kids.into_iter().next()).flatten()
+    };
+    let (product, m) = sides(n, "%")?;
+    let (a, b) = sides(&product, "*")?;
+    Some(call("i64::mul_mod", vec![small(a)?, small(b)?, small(m)?]))
+}
+
+/// `list[index]`. A string has its bytes as elements, so no list of them is made.
+pub(super) fn element(mut list: Node, index: Node) -> Node {
+    if list.kind == Kind::Call && list.val == ".bytes" && index.kind != Kind::Range {
+        list = list.kids.swap_remove(0);
+    }
+    Node::new(Kind::Index, "", vec![list, looked_at(index)])
 }
 
 fn is_place(n: &Node) -> bool {
@@ -468,6 +523,42 @@ impl Parser {
                 .iter()
                 .take_while(|t| t.t != T::Fn)
                 .any(|t| asks(&t.t))
+    }
+
+    /// Whether what follows only asks a variable for its length and for single elements, which
+    /// a string gives like a list of its bytes.
+    pub(super) fn is_only_indexed(&self, name: &str) -> bool {
+        let rest: Vec<&T> = self.toks[self.pos..]
+            .iter()
+            .map(|t| &t.t)
+            .take_while(|t| **t != T::Fn)
+            .collect();
+        let is_element = |from: usize| {
+            let mut depth = 0;
+            for t in &rest[from..] {
+                match t {
+                    T::LBracket | T::LParen => depth += 1,
+                    T::RBracket | T::RParen => depth -= 1,
+                    T::DotDot | T::DotDotEq if depth == 1 => return false,
+                    _ => {}
+                }
+                if depth == 0 {
+                    return true;
+                }
+            }
+            false
+        };
+        rest.iter().enumerate().all(|(i, t)| {
+            let T::Ident(word) = t else {
+                return true;
+            };
+            match word.strip_prefix(name) {
+                Some("") => rest.get(i + 1) == Some(&&T::LBracket) && is_element(i + 1),
+                Some(".len" | ".is_empty") => true,
+                Some(asked) => !asked.starts_with('.'),
+                None => true,
+            }
+        })
     }
 
     /// What `.collect()` makes, by the type of the variable or the result it goes to, when it

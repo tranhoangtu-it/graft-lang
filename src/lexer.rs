@@ -20,6 +20,8 @@ macro_rules! fixed_tokens {
             Str(String),
             /// The same for one with an escaped brace, in which braces are only braces.
             Plain(String),
+            /// `b"text"`: the bytes of a text.
+            Bytes(String),
             /// The name of a loop or a lifetime, without its `'`.
             Label(String),
             $($name,)*
@@ -138,7 +140,7 @@ impl T {
             T::Ident(s) => format!("identifier `{s}`"),
             T::Int(s) | T::Float(s) => format!("number `{s}`"),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
-            T::Str(_) | T::Plain(_) => "a string literal".to_string(),
+            T::Str(_) | T::Plain(_) | T::Bytes(_) => "a string literal".to_string(),
             T::Label(s) => format!("label `'{s}`"),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
@@ -274,6 +276,14 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
     ))
 }
 
+/// The types of whole numbers in Rust.
+const INTEGERS: [&str; 12] = [
+    "i64", "usize", "u64", "i32", "u32", "u8", "isize", "i8", "i16", "u16", "i128", "u128",
+];
+
+/// What stands after the digits of a number that can grow further than an `i64`.
+pub(crate) const LARGE: &str = "i128";
+
 /// Where the next token starts at or after `at`, past spaces and `//` comments.
 fn next_token(src: &str, at: usize) -> usize {
     let mut rest = &src[at..];
@@ -343,6 +353,13 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     if radix != 10 {
         let end = digits(start + 2, |c| c.is_ascii_alphanumeric());
         let text = src[start + 2..end].replace('_', "");
+        // `0xFFu64`: no digit is called `u` or `i`.
+        let suffix = text.find(['u', 'i']).unwrap_or(text.len());
+        let is_type = |s: &str| s.is_empty() || INTEGERS.contains(&s);
+        let text = match is_type(&text[suffix..]) {
+            true => text[..suffix].to_string(),
+            false => text,
+        };
         return match u64::from_str_radix(&text, radix) {
             Ok(v) => Ok((T::Int(format!("0x{v:x}")), end)),
             Err(_) => Err(fail(
@@ -370,11 +387,7 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     }
     let text = src[start..end].replace('_', "");
     // `10i64`, `0usize`, `1.0f64`: the type of a number is plain to see from what it is for.
-    let suffix = [
-        "i64", "usize", "u64", "i32", "u32", "u8", "isize", "f64", "f32",
-    ]
-    .into_iter()
-    .find(|s| {
+    let suffix = INTEGERS.into_iter().chain(["f64", "f32"]).find(|s| {
         let rest = &b[end..];
         rest.starts_with(s.as_bytes())
             && !rest[s.len()..]
@@ -405,6 +418,9 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         };
     }
     // i64::MIN magnitude (2^63) is allowed so that `-9223372036854775808` works.
+    if suffix.is_some_and(|s| s.ends_with("128")) {
+        return Ok((T::Int(format!("{text}{LARGE}")), end));
+    }
     match text.parse::<u64>() {
         // Canonical decimal text, so `007` and `7` are the same tree.
         Ok(v) if v <= 1u64 << 63 => Ok((T::Int(v.to_string()), end)),
@@ -598,6 +614,11 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     false => T::Str(text),
                 };
                 push(toks, &mut pending, t, i, end);
+                i = end;
+            }
+            b'b' if b.get(i + 1) == Some(&b'"') => {
+                let (text, end) = lex_quoted(src, i + 1)?;
+                push(toks, &mut pending, T::Bytes(text), i, end);
                 i = end;
             }
             // `b'a'` is the number of a byte, and so is `'a'`.

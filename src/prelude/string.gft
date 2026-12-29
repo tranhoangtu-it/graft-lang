@@ -248,6 +248,15 @@ fn split(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
     }
 }
 
+fn write_text(to: &mut string, text: &string) {
+    to += text;
+}
+
+fn write_line(to: &mut string, text: &string) {
+    to += text;
+    to.push('\n');
+}
+
 // The lines without their line breaks. A line break at the end starts no new line.
 fn lines(s: &string) -> vec<string> {
     let mut out: vec<string> = [];

@@ -1,0 +1,19 @@
+// The standard output under the name Rust has for it.
+struct Stdout {
+    file: i64,
+}
+
+fn lock(to: &Stdout) -> Stdout {
+    clone(to)
+}
+
+fn write_text(to: &Stdout, text: &string) uses io {
+    print_text(text);
+}
+
+fn write_line(to: &Stdout, text: &string) uses io {
+    print(text);
+}
+
+// What was printed comes out in time without it.
+fn flush(to: &Stdout) {}

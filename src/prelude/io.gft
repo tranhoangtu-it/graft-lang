@@ -56,6 +56,19 @@ fn read_line() -> option<string> uses io {
     some(__own(line))
 }
 
+fn stdin() -> Stdin {
+    Stdin { file: 0 }
+}
+
+fn stdout() -> Stdout {
+    Stdout { file: 1 }
+}
+
+// What the function gives. A program is one thread with a deep stack.
+fn call<T>(f: fn() -> T) -> result<T, string> {
+    ok(f())
+}
+
 // All of the input that is left.
 fn read_input() -> string uses io {
     let h = __heap();

@@ -283,6 +283,12 @@ fn fold<T, A>(v: &[T], start: A, f: fn(A, &T) -> A) -> A {
     out
 }
 
+fn for_each<T>(v: &[T], f: fn(&T)) {
+    for x in v {
+        f(x);
+    }
+}
+
 fn any<T>(v: &[T], wanted: fn(&T) -> bool) -> bool {
     for x in v {
         if wanted(x) {
@@ -633,6 +639,29 @@ fn rotate_left<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
 
 fn rotate_right<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
     rotate_left(v, len(v) - n);
+}
+
+// The parts between the elements that `at` finds.
+fn split<T>(v: &[T], at: fn(&T) -> bool) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let mut part: vec<T> = [];
+    for x in v {
+        if at(x) {
+            out.push(take(&mut part));
+        } else {
+            part.push(clone(x));
+        }
+    }
+    out.push(part);
+    out
+}
+
+fn strip_prefix<T>(v: &[T], w: &[T]) -> option<vec<T>> {
+    if starts_with(v, w) { some(v[len(w)..]) } else { none }
+}
+
+fn strip_suffix<T>(v: &[T], w: &[T]) -> option<vec<T>> {
+    if ends_with(v, w) { some(v[..len(v) - len(w)]) } else { none }
 }
 
 fn starts_with<T>(v: &[T], w: &[T]) -> bool {

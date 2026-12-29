@@ -26,8 +26,6 @@ pub(super) enum Writable {
     Constant,
     /// It belongs to a value made on the spot.
     Temporary,
-    /// It is a variable around the lambda.
-    Outside,
 }
 
 /// Whether the value can be taken out of its place.
@@ -288,9 +286,10 @@ impl<'s> Checker<'s> {
             _ if info.mutable => (Writable::Yes, Movable::Yes),
             _ => (Writable::Fixed, Movable::Yes),
         };
-        let (writable, movable) = match var < cx.outside {
-            true => (Writable::Outside, Movable::Borrowed),
-            false => (writable, movable),
+        // A lambda can run more than once, so what is around it stays there.
+        let movable = match var < cx.outside {
+            true => Movable::Borrowed,
+            false => movable,
         };
         let ty = self.fields(n, root, declared.target(), fields, cx)?;
         if !assigning {
@@ -672,13 +671,6 @@ impl<'s> Checker<'s> {
                 false
             }
             Writable::Temporary => true,
-            Writable::Outside => {
-                let msg = format!(
-                    "a lambda only looks at the variables around it, so it cannot change `{name}`; a `for` loop can"
-                );
-                self.error(cx, "E0408", n, msg, None);
-                false
-            }
         }
     }
 
@@ -755,6 +747,10 @@ impl<'s> Checker<'s> {
         let Some((var, path)) = spot.and_then(|s| Some((s.var?, s.path.as_str()))) else {
             return;
         };
+        if var < cx.outside {
+            // What a lambda changes is lent to it, so there has to be something.
+            self.still_there(s, var, path, cx);
+        }
         self.may_write(var, path, "changed", s, cx);
         cx.note_write(var, path, None);
         // The variable has a value again; a field of something moved away has none.

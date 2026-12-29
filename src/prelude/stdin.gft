@@ -1,0 +1,41 @@
+// The standard input and output under the names Rust has for them.
+struct Stdin {
+    file: i64,
+}
+
+fn lock(from: &Stdin) -> Stdin {
+    clone(from)
+}
+
+// Adds the next line to `text`, with its line break, and gives how many bytes that are.
+fn read_line(from: &Stdin, text: &mut string) -> result<i64, string> uses io {
+    let some(line) = std::read_line() else {
+        return ok(0);
+    };
+    text += line;
+    text.push('\n');
+    ok(len(line) + 1)
+}
+
+// Adds all of the input that is left to `text`.
+fn read_to_string(from: &Stdin, text: &mut string) -> result<i64, string> uses io {
+    let more = read_input();
+    text += more;
+    ok(len(more))
+}
+
+fn read_to_end(from: &Stdin, bytes: &mut vec<i64>) -> result<i64, string> uses io {
+    let more = read_input().bytes();
+    let count = len(more);
+    append(bytes, more);
+    ok(count)
+}
+
+// The lines of the input that are left.
+fn lines(from: &Stdin) -> vec<result<string, string>> uses io {
+    let mut out: vec<result<string, string>> = [];
+    while let some(line) = std::read_line() {
+        out.push(ok(line));
+    }
+    out
+}

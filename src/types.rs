@@ -28,6 +28,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "Ordering",
     "Reverse",
     "BinaryHeap",
+    "Stdin",
+    "Stdout",
 ];
 
 /// The types of the library whose fields are for the library alone.

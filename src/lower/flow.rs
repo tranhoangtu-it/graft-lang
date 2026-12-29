@@ -80,7 +80,7 @@ fn root(n: &Node) -> Option<&str> {
     }
 }
 
-/// Collects the variables that a `match`, or another variable, changes in place.
+/// Collects the variables that a `match`, a lambda or another variable changes in place.
 pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     let lent = match n.kind {
         Kind::Match => n.kids.first(),
@@ -89,6 +89,11 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     };
     if let Some(lent) = lent.filter(|l| l.kind == Kind::Ref && l.val == "&mut") {
         names.extend(root(lent));
+    }
+    if n.kind == Kind::Lambda {
+        if let Some(Ty::Named(changed, _)) = n.target.get() {
+            names.extend(changed.split_whitespace());
+        }
     }
     for k in &n.kids {
         changed_in_place(k, names);

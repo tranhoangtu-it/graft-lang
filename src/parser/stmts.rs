@@ -142,13 +142,13 @@ impl Parser {
 
     /// The statements that end in `;`, up to it: an assignment, a jump, or an
     /// expression, which is returned as it is.
-    fn simple_stmt(&mut self) -> R<Node> {
+    pub(super) fn simple_stmt(&mut self) -> R<Node> {
         let start = self.cur().start;
         match self.peek() {
             T::Return => {
                 self.bump()?;
                 let mut kids = Vec::new();
-                if !matches!(self.peek(), T::Semi | T::Comma | T::RBrace) {
+                if !matches!(self.peek(), T::Semi | T::Comma | T::RBrace | T::RParen) {
                     kids.push(self.expr(0)?);
                 }
                 return Ok(Node::new(Kind::Return, "", kids).at(self.span(start, self.last_end)));
@@ -247,6 +247,15 @@ impl Parser {
         };
         self.expect(T::Assign)?;
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        // `&v[a..b]` is a copy of that part.
+        if init.kind == Kind::Ref && init.kids[0].kind == Kind::Index {
+            if init.kids[0].kids[1].kind == Kind::Range {
+                init = habits::looked_at(init);
+            }
+        }
+        if init.val == ".bytes" && !mutable && !has_parts && self.is_only_indexed(&name) {
+            init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
+        }
         if mutable {
             init = habits::copied(init);
         }

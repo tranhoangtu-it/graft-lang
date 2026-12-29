@@ -1,5 +1,5 @@
 //! Lambdas: functions written where they are handed over. One can look at the variables
-//! around it, which are lent to it for that call.
+//! around it and change them, which are lent to it for that call.
 
 use std::collections::HashSet;
 
@@ -11,8 +11,13 @@ use super::context::Cx;
 use super::types::Position;
 use super::Checker;
 
-/// A variable around a lambda that it uses, and the fields after it.
-pub(super) type Around = (usize, String);
+/// A variable around a lambda that it uses.
+pub(super) struct Around {
+    pub(super) var: usize,
+    /// The fields after it: only that part is used.
+    pub(super) path: String,
+    pub(super) changes: bool,
+}
 
 impl Checker<'_> {
     /// `|a, b| value` where a value of type `want` is called for.
@@ -62,15 +67,23 @@ impl Checker<'_> {
         cx.ret = outer_ret;
         cx.flow = flow;
         let around = Self::used_around(first, mark, cx);
-        for (var, path) in &around {
-            cx.note_use(*var, path);
+        for a in &around {
+            cx.note_use(a.var, &a.path);
         }
+        // Lowering keeps what a lambda changes where both find it.
+        let changed: HashSet<&str> = around
+            .iter()
+            .filter(|a| a.changes)
+            .map(|a| cx.vars[a.var].name)
+            .collect();
+        let changed: Vec<&str> = changed.into_iter().collect();
+        cx.note_target(n, &changed.join(" "), &[]);
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
         cx.looks_around = stays;
         if stays && !is_lent {
             let what = match around.first() {
-                Some((var, _)) => format!("uses `{}` from around it", cx.vars[*var].name),
+                Some(a) => format!("uses `{}` from around it", cx.vars[a.var].name),
                 None => "has effects".to_string(),
             };
             let msg = format!(
@@ -86,9 +99,17 @@ impl Checker<'_> {
     pub(super) fn used_around(first: usize, mark: usize, cx: &Cx<'_>) -> Vec<Around> {
         let mut around: Vec<Around> = Vec::new();
         for seen in cx.logged(mark..cx.mark()) {
-            let place = (seen.var, seen.path);
-            if place.0 < first && !around.contains(&place) {
-                around.push(place);
+            if seen.var >= first {
+                continue;
+            }
+            let known = |a: &&mut Around| a.var == seen.var && a.path == seen.path;
+            match around.iter_mut().find(known) {
+                Some(a) => a.changes |= seen.write,
+                None => around.push(Around {
+                    var: seen.var,
+                    path: seen.path,
+                    changes: seen.write,
+                }),
             }
         }
         around
@@ -191,9 +212,23 @@ impl Checker<'_> {
     }
 }
 
-/// Whether the block ends in an `if` that has no value.
+/// Whether the block ends in an `if` or a `match` that has no value.
 fn ends_in_statement(body: &Node) -> bool {
-    body.kids
-        .last()
-        .is_some_and(|s| s.kind == Kind::If && s.kids.len() == 2)
+    body.kids.last().is_some_and(is_statement)
+}
+
+fn is_statement(n: &Node) -> bool {
+    // A branch that ends in a jump goes along with the others.
+    let has_none = |b: &Node| match b.kids.last() {
+        Some(s) => is_statement(s) || !is_value(s) && !matches!(s.kind, Kind::If | Kind::Match),
+        None => true,
+    };
+    match n.kind {
+        Kind::If => n.kids.len() == 2 || n.kids[1..].iter().all(|b| has_none(b)),
+        Kind::Match => n.kids[1..]
+            .iter()
+            .filter_map(|arm| arm.kids.last())
+            .all(has_none),
+        _ => false,
+    }
 }

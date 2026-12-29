@@ -1,7 +1,7 @@
 //! Expressions.
 
 use crate::ast::{Kind, Node};
-use crate::lexer::{SyntaxError, T};
+use crate::lexer::{SyntaxError, LARGE, T};
 use crate::names;
 use crate::template;
 use crate::types::{tuple_name, Ty};
@@ -64,6 +64,8 @@ fn macro_name(name: &str) -> Option<&'static str> {
         "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
         "assert" | "debug_assert" | "assert_ne" => "assert",
         "assert_eq" | "debug_assert_eq" => "assert_eq",
+        "write" => ".write_text",
+        "writeln" => ".write_line",
         _ => return None,
     })
 }
@@ -75,6 +77,20 @@ fn called_macro(name: &str, mut args: Vec<Node>) -> Node {
         let right = args.remove(1);
         let left = args.remove(0);
         args.insert(0, Node::new(Kind::Binary, "!=", vec![left, right]));
+    }
+    if matches!(name, "write" | "writeln") && !args.is_empty() {
+        // `&mut out`: it is the receiver.
+        let to = match args.remove(0) {
+            mut borrow if borrow.kind == Kind::Ref => borrow.kids.swap_remove(0),
+            to => to,
+        };
+        template::take_names_out("format", &mut args);
+        let text = match args.len() {
+            0 => Node::new(Kind::Str, "", vec![]),
+            1 => args.swap_remove(0),
+            _ => Node::new(Kind::Call, "format", args),
+        };
+        return Node::new(Kind::Call, function, vec![to, text]);
     }
     if args.is_empty() && function == "panic" {
         args.push(Node::new(Kind::Str, name, vec![]));
@@ -225,13 +241,15 @@ impl Parser {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
-                    let index = habits::looked_at(index);
-                    Node::new(Kind::Index, "", vec![n, index]).at(self.span(start, end))
+                    habits::element(n, index).at(self.span(start, end))
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
                     let value = habits::as_option(n);
-                    Node::new(Kind::Try, "", vec![value]).at(self.span(start, end))
+                    match habits::writes(&value) {
+                        true => value,
+                        false => Node::new(Kind::Try, "", vec![value]).at(self.span(start, end)),
+                    }
                 }
                 T::Dot => {
                     self.bump()?;
@@ -280,8 +298,13 @@ impl Parser {
             let bits = Node::new(Kind::Int, bits, vec![]).at(span);
             return Ok(Node::new(Kind::Binary, "&", vec![value, bits]).at(span));
         }
+        let whole = |s: &str| matches!(s, "i64" | "usize" | "isize" | "u64" | "i32");
+        if let Some(product) = habits::remainder(&value).filter(|_| whole(&name)) {
+            return Ok(product.at(span));
+        }
         let function = match name.as_str() {
             "char" => "to_char",
+            "i128" | "u128" => "big",
             "i64" | "usize" | "isize" | "u64" | "i32" | "u8" | "u16" | "u32" => "to_i64",
             "f64" | "f32" => "to_f64",
             _ => {
@@ -376,7 +399,7 @@ impl Parser {
                 self.expect(T::RParen)?;
                 return Ok(inner);
             }
-            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::True | T::False => {
+            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
             T::LBrace => {
@@ -396,6 +419,21 @@ impl Parser {
         }
         let (t, _, end) = self.bump()?;
         let (kind, val) = match t {
+            T::Bytes(text) => {
+                let span = self.span(start, end);
+                let text = Node::new(Kind::Str, text, vec![]).at(span);
+                return Ok(Node::new(Kind::Call, ".bytes", vec![text]).at(span));
+            }
+            T::Int(d) if d.ends_with(LARGE) => {
+                let digits = d.trim_end_matches(LARGE);
+                let kind = match digits.parse::<i64>() {
+                    Ok(_) => Kind::Int,
+                    Err(_) => Kind::Str,
+                };
+                let span = self.span(start, end);
+                let number = Node::new(kind, digits, vec![]).at(span);
+                return Ok(Node::new(Kind::Call, "big", vec![number]).at(span));
+            }
             T::Int(d) => (Kind::Int, d),
             T::Float(d) => (Kind::Float, d),
             T::Char(c) => (Kind::Char, c),
@@ -447,7 +485,8 @@ impl Parser {
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
-            let value = self.expr(0)?;
+            // `|x| sum += x` is the block with that statement.
+            let value = self.simple_stmt()?;
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };

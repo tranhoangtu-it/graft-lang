@@ -492,11 +492,11 @@ impl<'s> Checker<'s> {
             }
             if is_lambda {
                 let around = Self::used_around(outer, mark, cx);
-                lent.extend(around.into_iter().map(|(var, path)| Lent {
+                lent.extend(around.into_iter().map(|a| Lent {
                     arg: i,
-                    var,
-                    path,
-                    mutable: false,
+                    var: a.var,
+                    path: a.path,
+                    mutable: a.changes,
                 }));
             }
         }

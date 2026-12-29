@@ -248,11 +248,11 @@ impl<'s> Checker<'s> {
         let Some(at) = cx.path.last().map(|p| p.1) else {
             return;
         };
-        for (var, path) in around {
+        for a in around {
             cx.held.push(Held {
-                var,
-                path,
-                mutable: false,
+                var: a.var,
+                path: a.path,
+                mutable: a.changes,
                 by: format!("`{}`", s.val),
                 taker: None,
                 names: Some(vec![&s.val]),

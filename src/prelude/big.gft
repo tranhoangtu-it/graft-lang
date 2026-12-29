@@ -1,6 +1,10 @@
 // Whole numbers of any size. `limbs` are the digits to the base 1,000,000,000, the lowest
 // first and the highest not zero. All of them have the sign of the number; 0 has none.
 
+fn big(n: &big) -> big {
+    clone(n)
+}
+
 fn __big_of(n: i64) -> big {
     let mut limbs: vec<i64> = [];
     let mut left = n;
@@ -272,6 +276,49 @@ fn pow(base: &big, exponent: i64, __line: i64, __site: i64) -> big {
         }
     }
     out
+}
+
+fn signum(n: &big) -> i64 {
+    if n < 0 { -1 } else if n > 0 { 1 } else { 0 }
+}
+
+fn abs_diff(a: &big, b: &big) -> big {
+    abs(a - b)
+}
+
+// What is left of `n` after taking `m` as often as needed: from 0 to `m - 1` for any `n`.
+fn rem_euclid(n: &big, m: &big, __line: i64, __site: i64) -> big {
+    let rest = __big_rem(n, m, __line, __site);
+    if rest >= 0 { rest } else { rest + abs(m) }
+}
+
+// A number can grow to any size, so there is no end to stop at.
+fn saturating_add(a: &big, b: &big) -> big {
+    a + b
+}
+
+fn saturating_sub(a: &big, b: &big) -> big {
+    a - b
+}
+
+fn saturating_mul(a: &big, b: &big) -> big {
+    a * b
+}
+
+fn checked_add(a: &big, b: &big) -> option<big> {
+    some(a + b)
+}
+
+fn checked_sub(a: &big, b: &big) -> option<big> {
+    some(a - b)
+}
+
+fn checked_mul(a: &big, b: &big) -> option<big> {
+    some(a * b)
+}
+
+fn checked_div(a: &big, b: &big) -> option<big> {
+    if b == 0 { none } else { some(a / b) }
 }
 
 fn gcd(a: &big, b: &big) -> big {

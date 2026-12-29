@@ -41,6 +41,8 @@ const SHARED: &[(&str, &str)] = &[
     ("heap", include_str!("prelude/priority.gft")),
     ("BinaryHeap", include_str!("prelude/binary_heap.gft")),
     ("big", include_str!("prelude/big.gft")),
+    ("Stdin", include_str!("prelude/stdin.gft")),
+    ("Stdout", include_str!("prelude/stdout.gft")),
 ];
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
