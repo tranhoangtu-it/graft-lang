@@ -1,0 +1,29 @@
+// Workers take jobs from one queue and send back what they found, as in a small job server.
+
+struct Found { job: i64, worker: i64, sum: i64 }
+
+fn main() {
+    let (jobs, queue) = mpsc::channel();
+    let queue = arc::new(mutex::new(queue));
+    let (done, results) = mpsc::channel();
+    let mut workers = [];
+    for worker in 0..3 {
+        let (queue, done) = (queue.clone(), done.clone());
+        workers.push(thread::spawn(|| {
+            while let ok(job) = queue.lock().unwrap().recv() {
+                let sum = (1..job + 1).map(|n| n * n).sum();
+                done.send(Found { job, worker, sum }).unwrap();
+            }
+        }));
+    }
+    for job in 1..=9 { jobs.send(job * 1000).unwrap(); }
+    // The workers stop when nobody can send a job any more, and the loop when no worker is left.
+    drop(jobs);
+    drop(done);
+    let mut all = [];
+    for found in results { all.push(found); }
+    for w in workers { w.join().unwrap(); }
+    for f in all.sorted_by_key(|f| f.job) { print("{f.job:>5} {f.sum:>14}"); }
+    let used = all.map(|f| f.worker).unique().len();
+    print(if used >= 1 && used <= 3 { "done" } else { "who was that?" });
+}

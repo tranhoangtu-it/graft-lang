@@ -5,8 +5,8 @@ description: Measured build times and running times of Graft, C, Rust and Go on 
 
 # Graft compared with C, Rust and Go
 
-C, Go and Rust are mature languages that do far more than Graft. Graft can build quickly partly
-because it does so little, and the tables below show what that brings and what it costs. They were
+C, Go and Rust are mature languages that do far more than Graft, and Graft can build quickly partly
+because it does less. The tables below show what that brings and what it costs. They were
 measured on {{date}} on one Windows 11 computer with a Ryzen 7 7800X3D, with
 {{versions}}. The fastest of several runs counts. Another computer, system or version will give
 other numbers.
@@ -33,14 +33,16 @@ For a program of a few lines, the times were these.
 
 ## Running speed
 
-Compiled C, Rust and Go run faster than Graft. On these six programs Graft with `--release` took
-{{ratio:min}} to {{ratio:max}} times as long as the fastest of the others. Their optimisers are the
-result of many years of work, while Graft folds constants and inlines very small functions.
+With `--release`, Graft took {{ratio:go:min}} to {{ratio:go:max}} times as long as Go on these
+{{run-programs}} programs, and {{ratio:min}} to {{ratio:max}} times as long as the fastest of all four
+others. The compilers for C and Rust do more: they work on several numbers at once and know many more
+ways to rewrite a loop, which shows most in the product of two matrices.
 
 {{table:run}}
 
-The last program sorts two million numbers and counts them in a map. The library of C has no map, so
-C is left out there.
+The library of C has no map, so C is left out where one is needed. Every version of a program does the
+same work in the same way, with what the library of its language offers. These are small programs, and a
+large one can behave quite differently.
 
 ## Agents writing programs
 
@@ -50,11 +52,8 @@ the [one page guide](../guide.md). The programs were then run with inputs the ag
 
 {{table:agents}}
 
-Every program in all three languages gave the right answers. The agents that wrote Graft needed more
-runs of the compiler and wrote more lines than the others. This is a small experiment with one family
-of models and one kind of problem, and it shows that an agent can write correct Graft from one page,
-which is all it shows. The scripts, the problems and the programs are in
-[`benchmarks/agents`](../../benchmarks/agents).
+{{agents:note}} This is a small experiment with one family of models and one kind of problem. The
+scripts, the problems and the programs are in [`benchmarks/agents`](../../benchmarks/agents).
 
 ## Repeating the measurements
 
@@ -78,6 +77,6 @@ together and has crates.io. Go is quick to learn, has a large standard library a
 systems. C runs practically everywhere and has decades of libraries. All three run on macOS and on
 ARM, where Graft does not, and they have been stable for years.
 
-Graft is worth trying for a command line tool or a computation on x86-64 Windows or Linux that needs
-only a standard library, especially when an agent writes it and builds it over and over. What it does
-not have is listed under [limits](../language.md#limits).
+Graft is worth trying for a command line tool, a small server or a computation on x86-64 Windows or
+Linux that needs only a standard library, especially when an agent writes it and builds it over and
+over. What it does not have is listed under [limits](../language.md#limits).

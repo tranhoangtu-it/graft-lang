@@ -1,0 +1,22 @@
+// Runs an expensive function for many numbers on all cores, and says how far it is.
+// The work is handed out by `par_map`, and a counter that all threads share keeps the score.
+
+static DONE: atomic<u64> = atomic::new(to_u64(0));
+
+fn steps(start: i64) -> i64 uses io {
+    let mut n = start;
+    let mut count = 0;
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        count += 1;
+    }
+    DONE.fetch_add(1);
+    count
+}
+
+fn main() {
+    let numbers = (1..30001).to_vec();
+    let counts = numbers.par_map(|n| steps(n));
+    let (longest, at) = counts.zip(numbers).max();
+    print("{DONE.load()} numbers, the longest way starts at {at} and takes {longest} steps");
+}

@@ -104,19 +104,27 @@ def table(head: list[str], rows: list[list[str]]) -> str:
 
 
 RUN_PROGRAMS = {
-    "fib": "`fib(38)`",
-    "loop": "arithmetic loop",
-    "calls": "small calls in a loop",
-    "sieve": "growing list and sieve",
+    "fib": "`fib(38)`, calls that call themselves",
+    "loop": "arithmetic in a loop",
+    "calls": "small functions called in a loop",
+    "sieve": "a growing list and a sieve",
     "mandel": "Mandelbrot set",
-    "sorted": "sort and count",
+    "nbody": "planets that attract each other",
+    "matrix": "product of two matrices",
+    "tree": "trees of two million nodes",
+    "map": "a million keys in a map",
+    "sorted": "sorting two million numbers and counting them",
+    "text": "a text of 27 MB, put together and read",
+    "split": "six million bytes of input, split and added up",
 }
 FASTEST_OF = ["C, gcc -O2", "C, clang -O2", "Rust, -O", "Go"]
 
 
-def ratios(run: dict) -> list[float]:
+def ratios(run: dict, others: list[str]) -> list[float]:
+    """The time of Graft for each program, divided by that of the fastest of the others."""
     graft = run["Graft --release"]
-    return [graft[p] / min(run[r][p] for r in FASTEST_OF if p in run[r]) for p in RUN_PROGRAMS]
+    known = [p for p in RUN_PROGRAMS if any(p in run[r] for r in others)]
+    return [graft[p] / min(run[r][p] for r in others if p in run[r]) for p in known]
 
 
 def placeholders(data: dict) -> dict:
@@ -153,8 +161,11 @@ def placeholders(data: dict) -> dict:
         "release-note": release_note,
         "date": data["run"]["date"],
         "versions": f"{', '.join(named[:-1])} and {named[-1]}",
-        "ratio:min": f"{min(ratios(run)):.1f}",
-        "ratio:max": f"{max(ratios(run)):.1f}",
+        "ratio:min": f"{min(ratios(run, FASTEST_OF)):.1f}",
+        "ratio:max": f"{max(ratios(run, FASTEST_OF)):.1f}",
+        "ratio:go:min": f"{min(ratios(run, ['Go'])):.1f}",
+        "ratio:go:max": f"{max(ratios(run, ['Go'])):.1f}",
+        "run-programs": str(len(RUN_PROGRAMS)),
         "rust-programs": str(len(rust)),
         "recipes": str(len(recipe_names())),
         "agents:model": f"`{agents['model']}`",
@@ -179,10 +190,10 @@ def placeholders(data: dict) -> dict:
             ],
         ),
         "table:run": table(
-            ["", *RUN_PROGRAMS.values()],
+            ["", *FASTEST_OF, "Graft --release"],
             [
-                [label, *(milliseconds(run[label].get(p)) for p in RUN_PROGRAMS)]
-                for label in (*FASTEST_OF, "Graft --release")
+                [what, *(milliseconds(run[label].get(p)) for label in (*FASTEST_OF, "Graft --release"))]
+                for p, what in RUN_PROGRAMS.items()
             ],
         ),
     }

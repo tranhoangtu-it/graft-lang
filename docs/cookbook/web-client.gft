@@ -1,0 +1,30 @@
+// Asks a web service for JSON and reads the answer into a struct. So that it runs without a
+// network, the service is a thread of the same program.
+
+struct Weather { city: string, degrees: f64, rain: bool }
+
+fn weather(req: &Request) -> Response {
+    let city = req.query_param("city").unwrap_or("");
+    let known = [("Hue", 24.5, true), ("Oslo", -3.0, false)];
+    match known.find(|(name, _, _)| name == city) {
+        some((city, degrees, rain)) => json(to_json(Weather { city, degrees, rain })),
+        none => respond(404, "no weather for `{city}`"),
+    }
+}
+
+fn main() -> result<unit, string> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    thread::spawn(|| serve_on(listener, |req| weather(req)));
+    for city in ["Hue", "Oslo", "Atlantis"] {
+        let answer = http_get("http://{address}/weather?city={city}")?;
+        if answer.status != 200 {
+            print("{answer.status}: {answer.body}");
+            continue;
+        }
+        let now: Weather = from_json(answer.body)?;
+        let sky = if now.rain { "rain" } else { "no rain" };
+        print("{now.city}: {now.degrees:.1} degrees, {sky}");
+    }
+    ok()
+}
