@@ -389,29 +389,35 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         (last, args.len()),
         ("new" | "default", 0) | ("with_capacity", 1)
     ) {
-        return Ok(match owner {
-            "String" => empty(Kind::Str),
-            "Vec" => empty(Kind::ArrayLit),
-            "HashMap" => call("new_map", vec![]),
-            "HashSet" => call("new_set", vec![]),
-            "BTreeMap" => call("new_btree_map", vec![]),
-            "BTreeSet" => call("new_btree_set", vec![]),
-            "VecDeque" => call("new_deque", vec![]),
-            "BinaryHeap" => call("new_binary_heap", vec![]),
-            // `u64::default()` is the zero of that type, `bool::default()` is `false`.
-            "bool" if last == "default" => Node::new(Kind::Bool, "false", vec![]),
-            "f64" if last == "default" => Node::new(Kind::Float, "0.0", vec![]),
-            number if last == "default" && converts_to(number).is_some() => {
-                let kind = if number == "f32" {
+        let made = match owner {
+            "String" => Some(empty(Kind::Str)),
+            "Vec" => Some(empty(Kind::ArrayLit)),
+            "HashMap" => Some(call("new_map", vec![])),
+            "HashSet" => Some(call("new_set", vec![])),
+            "BTreeMap" => Some(call("new_btree_map", vec![])),
+            "BTreeSet" => Some(call("new_btree_set", vec![])),
+            "VecDeque" => Some(call("new_deque", vec![])),
+            "BinaryHeap" => Some(call("new_binary_heap", vec![])),
+            // `bool::default()` is `false`, and that of a number with a point is its zero.
+            "bool" if last == "default" => Some(Node::new(Kind::Bool, "false", vec![])),
+            "f64" if last == "default" => Some(Node::new(Kind::Float, "0.0", vec![])),
+            "f32" | "char" if last == "default" => {
+                let kind = if owner == "f32" {
                     Kind::Float
                 } else {
                     Kind::Int
                 };
                 let zero = Node::new(kind, "0", vec![]);
-                call(converts_to(number).unwrap_or("to_i64"), vec![zero])
+                converts_to(owner).map(|to| call(to, vec![zero]))
             }
-            _ => return Err(args),
-        });
+            _ => None,
+        };
+        match made {
+            Some(made) => return Ok(made),
+            // `Default::default()`, a whole number or a type of the program: read further on.
+            None if last == "default" => {}
+            None => return Err(args),
+        }
     }
     let to = match (owner, last, args.len()) {
         ("process::Command", "new", 1) => "Command::new",
