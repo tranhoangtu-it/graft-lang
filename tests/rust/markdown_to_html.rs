@@ -44,7 +44,8 @@ fn parse(input: &str) -> Vec<Block> {
             blocks.push(Block::List { ordered, items });
             continue;
         }
-        let mut para = Vec::new();
+        let mut para = vec![line.trim().to_string()];
+        i += 1;
         while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].starts_with(['#', '>', '`']) && list_item(lines[i]).is_none() { para.push(lines[i].trim().to_string()); i += 1; }
         blocks.push(Block::Paragraph(para));
     }

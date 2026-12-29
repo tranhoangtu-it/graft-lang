@@ -554,7 +554,7 @@ impl Parser {
                 self.expect(T::RParen)?;
                 return Ok(inner);
             }
-            T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
+            T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
@@ -584,6 +584,12 @@ impl Parser {
         }
         let (t, _, end) = self.bump()?;
         let (kind, val) = match t {
+            T::Raw(bytes) => {
+                let span = self.span(start, end);
+                let number = |b: u8| Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                let numbers = bytes.into_iter().map(number).collect();
+                return Ok(Node::new(Kind::ArrayLit, "", numbers).at(span));
+            }
             T::Bytes(text) => {
                 let span = self.span(start, end);
                 let text = Node::new(Kind::Str, text, vec![]).at(span);

@@ -24,6 +24,8 @@ macro_rules! fixed_tokens {
             Typed(Box<(String, &'static str)>),
             /// `b"text"`: the bytes of a text.
             Bytes(String),
+            /// `b"\xFF\x00"`: bytes that are no text.
+            Raw(Vec<u8>),
             /// The name of a loop or a lifetime, without its `'`.
             Label(String),
             $($name,)*
@@ -144,7 +146,7 @@ impl T {
             T::Int(s) | T::Float(s) => format!("number `{s}`"),
             T::Typed(n) => format!("number `{}`", n.0),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
-            T::Str(_) | T::Plain(_) | T::Bytes(_) => "a string literal".to_string(),
+            T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) => "a string literal".to_string(),
             T::Label(s) => format!("label `'{s}`"),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
@@ -687,17 +689,9 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                 i = end;
             }
             b'b' if b.get(i + 1) == Some(&b'"') && bytes_of(&src[i + 2..]).is_some() => {
-                // Bytes that are no text are a list of numbers.
                 let (bytes, len) = bytes_of(&src[i + 2..]).unwrap_or_default();
                 let end = i + 2 + len;
-                push(toks, &mut pending, T::LBracket, i, end);
-                for (k, byte) in bytes.iter().enumerate() {
-                    if k > 0 {
-                        push(toks, &mut pending, T::Comma, i, end);
-                    }
-                    push(toks, &mut pending, T::Int(byte.to_string()), i, end);
-                }
-                push(toks, &mut pending, T::RBracket, i, end);
+                push(toks, &mut pending, T::Raw(bytes), i, end);
                 i = end;
             }
             b'b' if b.get(i + 1) == Some(&b'"') => {

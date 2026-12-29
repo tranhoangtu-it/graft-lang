@@ -94,7 +94,7 @@ fn the_grammar_agrees_with_the_lexer() {
             }
             let found = scopes(spans, start);
             let wanted: &[&str] = match token.t {
-                T::Str(_) | T::Plain(_) | T::Bytes(_) => &["string.quoted"],
+                T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) => &["string.quoted"],
                 T::Char(_) => &["string.quoted.single"],
                 T::Int(_) | T::Float(_) | T::Typed(_) => &["constant.numeric"],
                 T::Fn | T::Struct | T::Enum | T::Const | T::Let => &["storage."],
