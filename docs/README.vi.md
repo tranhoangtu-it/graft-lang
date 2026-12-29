@@ -27,17 +27,14 @@ struct Note { id: i64, text: string }
 
 fn main() {
     let mut notes: vec<Note> = [];
-    serve(
-        "127.0.0.1:8080",
-        |req| match (req.method, req.path) {
-            ("GET", "/notes") => json(to_json(notes)),
-            ("POST", "/notes") => {
-                notes.push(Note { id: notes.len() + 1, text: req.body });
-                json(to_json(notes)).with_status(201)
-            }
-            _ => not_found(),
-        },
-    );
+    serve("127.0.0.1:8080", |req| match (req.method, req.path) {
+        ("GET", "/notes") => json(to_json(notes)),
+        ("POST", "/notes") => {
+            notes.push(Note { id: notes.len() + 1, text: req.body });
+            json(to_json(notes)).with_status(201)
+        }
+        _ => not_found(),
+    });
 }
 ```
 

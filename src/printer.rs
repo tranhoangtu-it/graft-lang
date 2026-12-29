@@ -350,12 +350,14 @@ fn compound(s: &Node) -> Option<(&str, &Node)> {
 /// An argument that has its own lines when it is too long for one, so that the
 /// parentheses around it need none.
 fn breaks_itself(args: &[&Node]) -> bool {
-    // The block of a lambda at the end goes on below the line of the call.
+    // The block of a lambda at the end goes on below the line of the call, and so does a
+    // `match` that is all of it.
     let has_block = |n: &&Node| {
-        n.kind == Kind::Lambda
-            && n.kids
-                .last()
-                .is_some_and(|body| lambda_value(body).is_none())
+        let has_lines = |body: &Node| match lambda_value(body) {
+            Some(value) => value.kind == Kind::Match,
+            None => true,
+        };
+        n.kind == Kind::Lambda && n.kids.last().is_some_and(has_lines)
     };
     args.last().is_some_and(has_block)
         || matches!(args, [one] if match one.kind {

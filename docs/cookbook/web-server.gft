@@ -9,16 +9,13 @@ fn main() {
         return;
     };
     let mut notes: vec<string> = [];
-    serve(
-        address,
-        |req| match (req.method, req.path) {
-            ("GET", "/") => html("<h1>Notes</h1><p>See <a href=\"/notes\">/notes</a>.</p>"),
-            ("GET", "/notes") => json(to_json(notes)),
-            ("POST", "/notes") => {
-                notes.push(req.body);
-                json(to_json(notes)).with_status(201)
-            }
-            _ => not_found(),
-        },
-    );
+    serve(address, |req| match (req.method, req.path) {
+        ("GET", "/") => html("<h1>Notes</h1><p>See <a href=\"/notes\">/notes</a>.</p>"),
+        ("GET", "/notes") => json(to_json(notes)),
+        ("POST", "/notes") => {
+            notes.push(req.body);
+            json(to_json(notes)).with_status(201)
+        }
+        _ => not_found(),
+    });
 }

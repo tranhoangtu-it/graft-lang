@@ -1178,18 +1178,15 @@ it.
 ```rust
 fn main() {
     match args().first() {
-        some(address) => serve(
-            address,
-            |req| match (req.method, req.path) {
-                ("GET", "/") => text("hello"),
-                ("POST", "/echo") => text(req.body).with_status(201),
-                ("GET", path) if path.starts_with("/files/") => serve_file(
-                    "public",
-                    &path[7..path.len()],
-                ),
-                _ => not_found(),
-            },
-        ),
+        some(address) => serve(address, |req| match (req.method, req.path) {
+            ("GET", "/") => text("hello"),
+            ("POST", "/echo") => text(req.body).with_status(201),
+            ("GET", path) if path.starts_with("/files/") => serve_file(
+                "public",
+                &path[7..path.len()],
+            ),
+            _ => not_found(),
+        }),
         none => print("give an address, such as 127.0.0.1:8080"),
     }
 }
