@@ -955,8 +955,11 @@ impl Printer {
     /// `print("{a} of {len(b)}")`. False when there are none.
     fn filled_in(&mut self, n: &Node, level: usize) -> bool {
         if let Some(values) = template::spread_out(&n.val, &n.kids) {
-            self.starts(&n.kids[0]);
             self.arguments(values, level);
+            if self.mode == Mode::Number {
+                // The template is made from the first value on.
+                n.kids[0].line.set(values[0].line.get());
+            }
             return true;
         }
         let found = template::put_values_in(&n.val, &n.kids, |value| {

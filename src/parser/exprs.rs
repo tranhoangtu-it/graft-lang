@@ -226,7 +226,14 @@ impl Parser {
                 }
                 T::Dot => {
                     self.bump()?;
-                    let (path, _, end) = self.path("a field or a function")?;
+                    let (path, _, end) = match self.peek() {
+                        // Part of a tuple, with a space before its number.
+                        T::Int(_) | T::Float(_) => match self.bump()? {
+                            (T::Int(path) | T::Float(path), start, end) => (path, start, end),
+                            _ => return self.err("E0002", "expected a field".to_string()),
+                        },
+                        _ => self.path("a field or a function")?,
+                    };
                     if *self.peek() == T::LParen {
                         self.method(n, &path, end)?
                     } else {

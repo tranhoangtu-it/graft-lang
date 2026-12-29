@@ -54,7 +54,7 @@ fn add_row(rows: &mut vec<vec<string>>, row: vec<string>) -> result<unit, string
     if row == [""] { return ok(); }
     if !rows.is_empty() && row.len() != rows[0].len() {
         let line = rows.len() + 1;
-        return err(format("row {line} has {row.len()} values, not {rows[0].len()}"));
+        return err("row {line} has {row.len()} values, not {rows[0].len()}");
     }
     rows.push(row);
     ok()
@@ -65,7 +65,7 @@ fn column(table: &Table, name: &string) -> result<i64, string> {
         some(i) => ok(i),
         none => {
             let known = table.columns.join(", ");
-            err(format("there is no column `{name}`; there are {known}"))
+            err("there is no column `{name}`; there are {known}")
         }
     }
 }

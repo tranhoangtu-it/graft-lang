@@ -33,7 +33,7 @@ impl Folder {
 
     /// The JSON a command prints about the whole folder.
     fn reply(&self, args: &[&str]) -> Json {
-        let out = stdout(&self.graft(args));
+        let out = stdout(&self.graft(&[args, &["--json"]].concat()));
         json::parse(out.trim()).unwrap_or_else(|e| panic!("{e}: {out}"))
     }
 
@@ -90,7 +90,7 @@ struct Item { name: string, count: i64 }
 
 fn make(name: string, count: i64) -> Item { Item { name, count } }
 
-fn show(i: &Item) -> string { format(\"{i.name}={i.count}\") }
+fn show(i: &Item) -> string { \"{i.name}={i.count}\" }
 
 fn test_an_item_is_shown_with_its_count() { assert_eq(show(make(\"a\", 1)), \"a=1\"); }
 ";
@@ -101,7 +101,7 @@ const PUT: &str = "fn put(x: i64) -> i64 { get(x) + 1 }\n";
 fn files_and_folders_beside_main_are_modules_of_one_program() {
     let main = "fn main() {
     let it: item::Item = item::make(\"q\", item::LIMIT);
-    print(\"{item::show(it)} {net::put(4)}\");
+    print(item::show(it), net::put(4));
 }
 ";
     let files = [
@@ -125,11 +125,11 @@ fn files_and_folders_beside_main_are_modules_of_one_program() {
 fn a_method_is_found_beside_the_type_of_its_value() {
     let main = "struct Own { n: i64 }
 
-fn show(o: &Own) -> string { format(\"own {o.n}\") }
+fn show(o: &Own) -> string { \"own {o.n}\" }
 
 fn main() {
     let it = item::make(\"q\", 2);
-    print(\"{it.show()} {}\", Own { n: 1 }.show());
+    print(it.show(), Own { n: 1 }.show());
     for x in [item::make(\"r\", 3)] { print(x.show()); }
 }
 ";
@@ -198,8 +198,8 @@ fn an_effect_is_declared_all_the_way_up() {
     }
     src += "\nfn main() { f39(); }\n";
     let folder = Folder::new("effects", &[("main.gft", &src)]);
-    let fixed = folder.graft(&["fix", ".", "--human"]);
-    assert_eq!(fixed.status.code(), Some(0), "{}", stdout(&fixed));
+    let fixed = folder.graft(&["fix", "."]);
+    assert_eq!(fixed.status.code(), Some(0), "{}", stderr(&fixed));
     let want = src
         .replace("() {", "() uses io {")
         .replace("main() uses io {", "main() {");
@@ -256,7 +256,7 @@ fn a_whole_folder_is_formatted_and_patched() {
     assert_eq!(stdout(&folder.graft(&["run", "."])), "4\n");
     let again = folder.graft(&["patch", ".", "patch.json"]);
     assert_eq!(again.status.code(), Some(1));
-    assert!(stdout(&again).contains("E0902"), "{}", stdout(&again));
+    assert!(stderr(&again).contains("E0902"), "{}", stderr(&again));
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn test_wrong() {
 }
 ";
     let folder = Folder::new("tests", &[("half.gft", src)]);
-    let ran = folder.graft(&["test", "half.gft"]);
+    let ran = folder.graft(&["test", "half.gft", "--json"]);
     assert_eq!(ran.status.code(), Some(1));
     let reply = json::parse(stdout(&ran).trim()).expect("JSON");
     let count = |key: &str| reply.get(key).and_then(Json::as_usize);
@@ -364,7 +364,7 @@ fn samples() -> PathBuf {
 #[test]
 fn the_samples_are_canonical_and_pass_their_own_tests() {
     for (name, tests) in [("wordcount.gft", 1), ("json", 4), ("csv-report", 7)] {
-        let reply = graft(&samples(), &["test", name], "");
+        let reply = graft(&samples(), &["test", name, "--json"], "");
         let reply = json::parse(stdout(&reply).trim()).expect("JSON");
         assert_eq!(reply.get("ok"), Some(&Json::Bool(true)), "{name}");
         let passed = reply.get("passed").and_then(Json::as_usize);

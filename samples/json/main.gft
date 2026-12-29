@@ -8,21 +8,21 @@ fn part(value: json::Value, path: &string) -> result<json::Value, string> {
             json::Value::Object(fields) => {
                 match get(fields, name) {
                     some(field) => field,
-                    none => return err(format("there is no `{name}`; there are {keys(fields)}")),
+                    none => return err("there is no `{name}`; there are {keys(fields)}"),
                 }
             }
             json::Value::List(items) => {
                 match parse_i64(name) {
                     some(i) => {
                         if i < 0 || i >= len(items) {
-                            return err(format("there is no item {i} in a list of {len(items)}"));
+                            return err("there is no item {i} in a list of {len(items)}");
                         }
                         clone(items[i])
                     }
-                    none => return err(format("`{name}` is not a position in a list")),
+                    none => return err("`{name}` is not a position in a list"),
                 }
             }
-            _ => return err(format("there is nothing in `{at}` to look for `{name}`")),
+            _ => return err("there is nothing in `{at}` to look for `{name}`"),
         };
     }
     ok(at)

@@ -352,6 +352,7 @@ fn the_release_flag_drops_functions_in_the_built_program() {
     let functions = |release: bool| -> usize {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_graft"));
         cmd.arg("build")
+            .arg("--json")
             .arg(&source)
             .arg("-o")
             .arg(dir.join("p.out"));

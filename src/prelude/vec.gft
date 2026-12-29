@@ -214,6 +214,11 @@ fn join<T>(v: &[T], between: &string) -> string {
     __own(text)
 }
 
+// A list of its own with the same elements.
+fn to_vec<T>(v: &[T]) -> vec<T> {
+    clone(v)
+}
+
 // An empty list with room for some elements.
 fn __room<T>(count: i64) -> vec<T> {
     let empty: vec<T> = [];

@@ -13,6 +13,7 @@ use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
 use crate::names;
+use crate::template;
 use crate::types::is_tuple;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -161,5 +162,8 @@ fn expr(n: &mut Node) {
     }
     for k in &mut n.kids {
         expr(k);
+    }
+    if n.kind == Kind::Call {
+        template::take_names_out(&n.val, &mut n.kids);
     }
 }

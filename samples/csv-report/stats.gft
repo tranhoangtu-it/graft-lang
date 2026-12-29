@@ -11,7 +11,7 @@ fn groups(table: &csv::Table, by: i64, of: i64) -> result<vec<Group>, string> {
             some(n) => n,
             none => {
                 let line = i + 2;
-                return err(format("row {line}: `{row[of]}` is not a number"));
+                return err("row {line}: `{row[of]}` is not a number");
             }
         };
         if !position.contains(row[by]) {

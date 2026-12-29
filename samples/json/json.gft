@@ -31,12 +31,8 @@ fn fail<T>(r: &Reader, wanted: &string) -> result<T, string> {
         }
         column += 1;
     }
-    let found = if r.at < len(r.text) {
-        format("`{slice(r.text, r.at, r.at + 1)}`")
-    } else {
-        "the end"
-    };
-    err(format("line {line}, column {column}: expected {wanted}, found {found}"))
+    let found = if r.at < len(r.text) { "`{slice(r.text, r.at, r.at + 1)}`" } else { "the end" };
+    err("line {line}, column {column}: expected {wanted}, found {found}")
 }
 
 // The next byte, or -1 at the end.
@@ -77,7 +73,7 @@ fn read_value(r: &mut Reader) -> result<Value, string> {
 
 fn read_word(r: &mut Reader, word: &string, value: Value) -> result<Value, string> {
     for byte in word {
-        if peek(r) != byte { return fail(r, format("`{word}`")); }
+        if peek(r) != byte { return fail(r, "`{word}`"); }
         r.at += 1;
     }
     ok(value)
@@ -230,7 +226,7 @@ fn write_text(out: &mut string, text: &string) {
             '\n' => append(&mut out, "\\n"),
             '\t' => append(&mut out, "\\t"),
             '\r' => append(&mut out, "\\r"),
-            0..=31 => append(&mut out, format("\\u{byte:04x}")),
+            0..=31 => append(&mut out, "\\u{byte:04x}"),
             _ => push(&mut out, byte),
         }
     }
