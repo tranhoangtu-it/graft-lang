@@ -304,11 +304,10 @@ fn lines(s: &string) -> vec<string> {
     let mut out: vec<string> = [];
     let mut from = 0;
     while from < len(s) {
-        let mut to = __find_part(s, "\n", from);
-        if to < 0 {
-            to = len(s);
-        }
-        let end = if to > from && s[to - 1] == '\r' { to - 1 } else { to };
+        let found = __find_part(s, "\n", from);
+        let to = if found < 0 { len(s) } else { found };
+        // A `\r` is part of a line break only with the `\n` after it.
+        let end = if found > from && s[found - 1] == '\r' { found - 1 } else { to };
         push(&mut out, __part(s, from, end));
         from = to + 1;
     }
@@ -522,10 +521,10 @@ fn split_terminator(s: &string, at: &string, __line: i64, __site: i64) -> vec<st
     parts
 }
 
+// The parts from the last one on. What stands between them is looked for from the end, which
+// makes a difference where it overlaps itself.
 fn rsplit(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
-    let mut parts = split(s, at);
-    parts.reverse();
-    parts
+    __before_spots(s, __spots_back(s, at))
 }
 
 fn rsplit_once(s: &string, at: &string) -> option<(string, string)> {
@@ -784,6 +783,9 @@ fn split_once(s: &string, at: &string) -> option<(string, string)> {
 
 // Like `split`, but gives at most `count` parts; the last one is all that is left.
 fn splitn(s: &string, count: i64, at: &string) -> vec<string> {
+    if len(at) == 0 && count > 0 {
+        return __between_spots(s, __spots(s, at).take(count - 1));
+    }
     let mut out: vec<string> = [];
     let mut from = 0;
     while len(out) < count - 1 {

@@ -40,6 +40,7 @@ fn read_line() -> option<string> uses io {
     }
     let h = __shared();
     let mut line = __word("");
+    let mut ended = false;
     loop {
         let from = __peek(h + 320) + __peek(h + 328);
         let end = __peek(h + 320) + __peek(h + 336);
@@ -50,6 +51,7 @@ fn read_line() -> option<string> uses io {
         line = __add_bytes(line, from, at - from);
         if at < end {
             __poke(h + 328, at + 1 - __peek(h + 320));
+            ended = true;
             break;
         }
         __poke(h + 328, __peek(h + 336));
@@ -57,8 +59,9 @@ fn read_line() -> option<string> uses io {
             break;
         }
     }
+    // A `\r` is part of a line break only with the `\n` after it.
     let len = __peek(line);
-    if len > 0 && __peek8(line + 7 + len) == '\r' {
+    if ended && len > 0 && __peek8(line + 7 + len) == '\r' {
         __poke(line, len - 1);
     }
     some(__own(line))

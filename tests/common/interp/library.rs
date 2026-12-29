@@ -827,9 +827,9 @@ impl<'a> Machine<'a> {
             "split" => Val::list(split(s, rest[0].str())),
             "lines" => {
                 let mut parts = split(s, b"\n");
-                if parts.last().is_some_and(|p| p.str().is_empty()) {
-                    parts.pop();
-                }
+                // What follows the last line break is a line if there is something, and it
+                // has no line break that a `\r` could be part of.
+                let last = parts.pop().filter(|p| !p.str().is_empty());
                 let without = |p: Val| {
                     Val::bytes(
                         p.str()
@@ -837,7 +837,7 @@ impl<'a> Machine<'a> {
                             .map_or_else(|| p.str().to_vec(), <[u8]>::to_vec),
                     )
                 };
-                Val::list(parts.into_iter().map(without).collect())
+                Val::list(parts.into_iter().map(without).chain(last).collect())
             }
             "words" => {
                 let parts = words(s).into_iter();
