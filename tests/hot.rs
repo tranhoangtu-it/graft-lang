@@ -310,6 +310,157 @@ fn a_mistake_in_new_code_is_reported_with_its_line() {
     assert_eq!((said, code), (Vec::new(), Some(101)));
 }
 
+/// A function with variables of many kinds around a loop that starts like this.
+fn with_loop(start: &str, label: &str) -> String {
+    let program = r#"
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+struct Report { share: f64, name: String, lines: Vec<String> }
+
+fn work(a: i64, b: &str, c: Vec<i64>, d: f64, e: bool, f: &mut Vec<String>) -> Report uses io {
+    let mut seen: HashMap<String, i64> = HashMap::new();
+    let mut grid = [0; 4];
+    let mut text = String::new();
+    let pair = (1, "two".to_string());
+    let add = |x: i64| x + a;
+    let first = &c;
+    let mut last = Some("none".to_string());
+    let list: Vec<i64> = (10..40).collect();
+    let words: Vec<String> = "a b c d e f g h i j k".split(' ').map(String::from).collect();
+    let sizes: HashMap<i64, i64> = (0..20).map(|i| (i, i * i)).collect();
+    let ordered: BTreeMap<i64, String> = (0..20).map(|i| (i, i.to_string())).collect();
+    let picked: HashSet<i64> = (0..20).collect();
+    let steps = (0..60).step_by(3);
+    let mut total = 0;
+    let mut other = String::new();
+    START
+        let Some(line) = read_line() else { break };
+        total += 1;
+        *seen.entry(line.clone()).or_insert(0) += 1;
+        grid[(total % 4) as usize] += add(total);
+        text.push_str(&line);
+        let before = last.take();
+        last = Some(line.clone());
+        f.push(line);
+        println!("LABEL {total} {} {text} {:?} {} {} {} {:?} {:?} {}", seen.len(), grid, pair.1, first.len(), add(1), before, last, f.len());
+    }
+    println!("{b} {e} {} {} {} {} {}", list.len(), words.len(), sizes.len(), ordered.len(), picked.len());
+    other += &text;
+    Report { share: d / total as f64, name: other, lines: words }
+}
+
+fn main() {
+    let mut all = Vec::new();
+    let r = work(5, "b", vec![1, 2, 3], 2.5, true, &mut all);
+    println!("{} {} {} {}", r.share, r.name, r.lines.len(), all.join("+"));
+    println!("{}", heap_live());
+}
+"#;
+    program.replace("START", start).replace("LABEL", label)
+}
+
+#[test]
+fn every_kind_of_loop_goes_on_in_new_code() {
+    let starts = [
+        "loop {",
+        "while total < 100 {",
+        "for i in 0..50 {\n        other += &i.to_string();",
+        "for i in a..=a * 9 {\n        other += &i.to_string();",
+        "for x in &list {\n        other += &x.to_string();",
+        "for (i, x) in list.iter().enumerate() {\n        other += &(i as i64 * x).to_string();",
+        "for w in words.clone() {\n        other += &w;",
+        "for w in &words {\n        other += w;",
+        "for c in \"một hai ba bốn năm\".chars() {\n        other.push(c);",
+        "for b in \"one two three four\".bytes() {\n        other += &b.to_string();",
+        "for (k, v) in &sizes {\n        other += &(k * v).to_string();",
+        "for (k, v) in &ordered {\n        other += &format!(\"{k}{v}\");",
+        "for k in picked.iter() {\n        other += &k.to_string();",
+        "for k in steps {\n        other += &k.to_string();",
+        "for k in list.iter().map(|x| x * 2) {\n        other += &k.to_string();",
+    ];
+    let wrong = in_parallel(&starts, |start| {
+        let input = ["x", "yy", "x", "z", "w"];
+        let (old, new) = (with_loop(start, "old"), with_loop(start, "new"));
+        let mut calm = Live::start(&old);
+        let told: Vec<String> = input.iter().map(|line| calm.ask(line)).collect();
+        let (end, _) = calm.end();
+        // The order of a map differs from run to run.
+        let is_settled = !start.contains("sizes") && !start.contains("picked");
+        let mut live = Live::start(&old);
+        for (k, line) in input.iter().enumerate() {
+            if k == 2 {
+                let applied = live.edit(&new);
+                if applied.live != ["work"] || !applied.kept.is_empty() {
+                    return Some(format!("{start}: {applied:?}"));
+                }
+            }
+            let said = live.ask(line);
+            // The third round has begun before the edit.
+            let want = match k > 2 {
+                true => told[k].replacen("old", "new", 1),
+                false => told[k].clone(),
+            };
+            if said != want {
+                return Some(format!("{start}: round {k} says {said:?}, not {want:?}"));
+            }
+        }
+        let (said, code) = live.end();
+        let is_same = match is_settled {
+            true => said == end,
+            false => said.len() == end.len() && said.last() == end.last(),
+        };
+        (!is_same || code != Some(0)).then(|| format!("{start}: ends with {said:?}, not {end:?}"))
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The second program has the same variables around its loop as the first, but not the same
+/// state of them. Then nothing goes over.
+#[test]
+fn a_loop_does_not_go_on_where_its_variables_would_be_in_another_state() {
+    let around = |before: &str, body: &str| {
+        format!(
+            "fn main() {{\n    let mut kept: Vec<String> = Vec::new();\n    {before}\n    while let Some(line) = read_line() {{\n        {body}\n    }}\n    println!(\"{{}} {{}}\", kept.len(), heap_live());\n}}\n"
+        )
+    };
+    let name = "let name = \"Ann\".to_string();";
+    let cases = [
+        (
+            "moved away",
+            around(&format!("{name}\n    kept.push(name);"), "println!(\"{line}\");"),
+            around(&format!("{name}\n    kept.push(name.clone());"), "println!(\"{line} {name}\");"),
+        ),
+        (
+            "moved away on one of two ways",
+            around(&format!("{name}\n    if kept.is_empty() {{ kept.push(name); }}"), "println!(\"{line}\");"),
+            around(&format!("{name}\n    if kept.is_empty() {{ kept.push(name.clone()); }}"), "println!(\"{line} {name}\");"),
+        ),
+        (
+            "another name for something else",
+            around("let a = vec![1]; let b = vec![1, 2]; let r = &a;", "println!(\"{line} {}\", r.len());"),
+            around("let a = vec![1]; let b = vec![1, 2]; let r = &b;", "println!(\"{line} {} {} {}\", r.len(), a.len(), b.len());"),
+        ),
+        (
+            "without a value",
+            around("let x: i64;", "if line == \"set\" { x = 1; println!(\"{x}\"); break; }\n        println!(\"{line}\");"),
+            around("let x: i64 = 7;", "println!(\"{line} {x}\");"),
+        ),
+    ];
+    for (what, old, new) in cases {
+        let mut calm = Live::start(&old);
+        let told = ["a", "b", "c"].map(|line| calm.ask(line));
+        let end = calm.end();
+        let mut live = Live::start(&old);
+        let first = live.ask("a");
+        let applied = live.edit(&new);
+        assert_eq!(applied.live, names(&[]), "{what}");
+        assert_eq!(applied.waiting, names(&["main"]), "{what}");
+        let said = [first, live.ask("b"), live.ask("c")];
+        assert_eq!(said, told, "{what}");
+        assert_eq!(live.end(), end, "{what}");
+    }
+}
+
 // ---- the command ------------------------------------------------------------
 
 #[test]
