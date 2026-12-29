@@ -6,6 +6,7 @@
 //! and what every name refers to. Lowering reads the notes and works out nothing
 //! about types again.
 
+mod binds;
 mod calls;
 mod changes;
 mod constants;
@@ -25,6 +26,7 @@ use crate::defs;
 use crate::diag::{line_col, Diagnostic, Fix, Pos};
 use crate::hash::to_hex;
 use crate::layout::Layouts;
+use crate::names;
 use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{Project, SourceFile};
@@ -502,7 +504,7 @@ impl<'s> Checker<'s> {
         /// nothing here.
         fn variables(n: &Node, layouts: &Layouts<'_>) -> usize {
             let own = match (n.kind, n.ty.get()) {
-                (Kind::Let | Kind::LetMut, Some(Ty::Named(..))) => {
+                (Kind::Let | Kind::LetMut | Kind::LetTuple, Some(Ty::Named(..))) => {
                     n.ty.get().and_then(|t| layouts.width(t).ok()).unwrap_or(0)
                 }
                 _ => 0,
@@ -610,13 +612,19 @@ impl<'s> Checker<'s> {
         self.error(cx, "E0201", n, msg, fix);
     }
 
-    /// A fix that declares the variable of a `let` with `let mut`.
-    fn make_mutable(&self, cx: &Cx<'_>, decl: Option<&Node>) -> Option<Fix> {
-        let node = decl.filter(|d| d.kind == Kind::Let)?;
+    /// A fix that declares the variable `name` of a `let` with `mut`.
+    fn make_mutable(&self, cx: &Cx<'_>, decl: Option<&Node>, name: &str) -> Option<Fix> {
+        let node = decl.filter(|d| matches!(d.kind, Kind::Let | Kind::LetTuple))?;
         let mut m = node.clone();
-        m.kind = Kind::LetMut;
+        let how = if node.kind == Kind::LetTuple {
+            m.val = names::with_mut(&node.val, name);
+            format!("declare `{name}` as `mut {name}`")
+        } else {
+            m.kind = Kind::LetMut;
+            format!("declare `{name}` with `let mut`")
+        };
         Some(Fix::new(
-            format!("declare `{}` with `let mut`", node.val),
+            how,
             PatchOp::replace(cx.path_of(node)?, node.hash(), printer::print_snippet(&m)),
         ))
     }

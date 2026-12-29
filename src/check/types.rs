@@ -7,7 +7,7 @@ use crate::defs::{last_part, written_type, Member, Signatures};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::suggest::closest;
-use crate::types::{intern, Ty, BUILTIN_TYPES};
+use crate::types::{intern, is_tuple, Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
 use super::{foreign, Checker};
@@ -180,9 +180,9 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
         (Ty::Unit, Position::Result) => None,
         (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
         (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
-        (Ty::Named(_, args), _) => args
+        (Ty::Named(name, args), _) => args
             .iter()
-            .filter(|t| **t != Ty::Unit)
+            .filter(|t| **t != Ty::Unit || is_tuple(name))
             .find_map(|t| misplaced(*t, Position::Stored)),
         (Ty::Fn(params, ret), _) => params
             .iter()

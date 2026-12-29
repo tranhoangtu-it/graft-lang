@@ -13,6 +13,34 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "i64", "f64", "bool", "unit", "vec", "string", "map", "option", "result",
 ];
 
+/// The names tuples go by in the tables of types, from two values up. A struct with
+/// fields called `0`, `1` and so on is what a tuple is.
+const TUPLES: [&str; 7] = [
+    "(,)",
+    "(,,)",
+    "(,,,)",
+    "(,,,,)",
+    "(,,,,,)",
+    "(,,,,,,)",
+    "(,,,,,,,)",
+];
+
+/// The most values a tuple can have.
+pub const MAX_TUPLE: usize = TUPLES.len() + 1;
+
+/// The names of the values of a tuple, which are those of its type parameters too.
+pub(crate) const TUPLE_FIELDS: [&str; MAX_TUPLE] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+
+/// The name of the type of tuples with `count` values.
+pub fn tuple_name(count: usize) -> Option<&'static str> {
+    TUPLES.get(count.checked_sub(2)?).copied()
+}
+
+/// Whether a type or a struct literal of this name is a tuple.
+pub fn is_tuple(name: &str) -> bool {
+    name.starts_with('(')
+}
+
 /// The one shared copy of `value`, so `Ty` can stay `Copy`. The sets only grow
 /// by distinct names and types, which are few and small.
 fn shared<T: ?Sized + Eq + Hash + 'static>(
@@ -111,6 +139,19 @@ impl Ty {
         Ty::Named(intern(name), Ty::leak_all(args))
     }
 
+    /// `(A, B)`, or `None` for too few or too many types.
+    pub fn tuple(types: &[Ty]) -> Option<Ty> {
+        Some(Ty::Named(tuple_name(types.len())?, Ty::leak_all(types)))
+    }
+
+    /// The types of the values of a tuple.
+    pub fn tuple_parts(self) -> Option<&'static [Ty]> {
+        match self {
+            Ty::Named(name, types) if is_tuple(name) => Some(types),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> String {
         match self {
             Ty::I64 => "i64".to_string(),
@@ -122,6 +163,7 @@ impl Ty {
             Ty::Slice(e, true) => format!("&mut [{}]", e.name()),
             Ty::Slice(e, false) => format!("&[{}]", e.name()),
             Ty::Named(name, []) => name.to_string(),
+            Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
             Ty::Vec(e) => format!("vec<{}>", e.name()),
             Ty::Ref(t, true) => format!("&mut {}", t.name()),
@@ -307,6 +349,7 @@ mod tests {
             Ty::Arr(pt.leak(), 4096),
             Ty::Slice(&Ty::Bool, false),
             Ty::Slice(&Ty::Bool, true),
+            Ty::tuple(&[Ty::I64, Ty::Vec(pt.leak())]).expect("two are fine"),
             pt,
             Ty::with_args("map", &[Ty::String, Ty::Vec(pt.leak())]),
             Ty::named("json::Value"),
@@ -318,7 +361,7 @@ mod tests {
         }
         assert_eq!(intern("Pt").as_ptr(), intern("Pt").as_ptr());
         for bad in [
-            "", "a.b", "1x", "[i64]", "[i64; x]", "vec<", "vec<i64", "&", "fn",
+            "", "a.b", "1x", "(i64,)", "(i64, x", "[i64]", "[i64; x]", "vec<", "vec<i64", "&", "fn",
         ] {
             assert_eq!(Ty::parse(bad), None, "{bad}");
         }

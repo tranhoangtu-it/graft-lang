@@ -11,6 +11,7 @@ use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
 use crate::json::{self, escape, Json};
 use crate::parser::{in_module, parse_snippet, settle};
+use crate::types::is_tuple;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchOp {
@@ -253,8 +254,10 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
 
 /// What a node has a list of, for the nodes that something can be added to or taken
 /// from, and how many children come before it.
-fn list_of(kind: Kind) -> Option<(Category, usize, &'static str)> {
-    match kind {
+fn list_of(n: &Node) -> Option<(Category, usize, &'static str)> {
+    match n.kind {
+        // A tuple of another length is another type; it is replaced as a whole.
+        Kind::StructLit if is_tuple(&n.val) => None,
         Kind::Block => Some((Category::Stmt, 0, "statements")),
         Kind::Match => Some((Category::Arm, 1, "arms")),
         Kind::Struct => Some((Category::Param, 0, "fields")),
@@ -297,7 +300,7 @@ fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
     let snip = snippet(op)?;
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
-    let Some((what, first, plural)) = list_of(target.kind) else {
+    let Some((what, first, plural)) = list_of(target) else {
         return Err(
             "E0906 insert target must be a block, a `match`, a struct, a struct literal, an enum or `params` (or \"\" to add an item)"
                 .to_string(),
@@ -338,7 +341,7 @@ fn delete(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
     let parent_idx = &idx[..idx.len() - 1];
     let child = idx[idx.len() - 1];
     let parent = node_at(items, parent_idx);
-    let is_listed = list_of(parent.kind).is_some_and(|(what, first, _)| {
+    let is_listed = list_of(parent).is_some_and(|(what, first, _)| {
         child >= first && category(target.kind).is_some_and(|c| c == what)
     });
     if !is_listed {

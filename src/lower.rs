@@ -24,6 +24,7 @@ mod exprs;
 mod flow;
 mod glue;
 mod matches;
+mod names;
 mod show;
 mod stmts;
 mod types;

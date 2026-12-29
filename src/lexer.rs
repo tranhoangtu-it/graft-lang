@@ -381,8 +381,8 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
 }
 
 /// The index just past the keyword or the name at `start`: letters, digits and `_`,
-/// in a name with `.` or `::` between parts, so `p.a.x` and `json::parse` are one
-/// name each.
+/// in a name with `.` or `::` between parts, so `p.a.x`, `pair.0` and `json::parse` are
+/// one name each.
 fn word_end(src: &str, start: usize) -> usize {
     let b = src.as_bytes();
     let starts_word = |i: usize| {
@@ -397,7 +397,8 @@ fn word_end(src: &str, start: usize) -> usize {
         if T::keyword(&src[start..i]).is_some() {
             return i;
         }
-        if b.get(i) == Some(&b'.') && starts_word(i + 1) {
+        let is_number = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+        if b.get(i) == Some(&b'.') && (starts_word(i + 1) || is_number(i + 1)) {
             i += 1;
         } else if b[i..].starts_with(b"::") && starts_word(i + 2) {
             i += 2;
@@ -495,6 +496,15 @@ pub(crate) fn lex_all(src: &str, errors: &mut Vec<SyntaxError>) -> Vec<Token> {
     toks
 }
 
+/// Whether the last token can end a value that a `.` reads a part of.
+fn ends_value(toks: &[Token]) -> bool {
+    let last = toks.last().map(|t| &t.t);
+    matches!(
+        last,
+        Some(T::RParen | T::RBracket | T::Question | T::Ident(_))
+    )
+}
+
 /// Reads the tokens from the offset `at` on, and the end of the input.
 fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxError> {
     let b = src.as_bytes();
@@ -558,6 +568,14 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
             b'0'..=b'9' => {
                 let (number, end) = lex_number(src, i)?;
                 push(toks, &mut pending, number, i, end);
+                i = end;
+            }
+            // `f(x).0` and `v[i].1.name`
+            b'.' if b.get(i + 1).is_some_and(u8::is_ascii_digit) && ends_value(toks) => {
+                push(toks, &mut pending, T::Dot, i, i + 1);
+                let end = word_end(src, i + 1);
+                let path = T::Ident(src[i + 1..end].to_string());
+                push(toks, &mut pending, path, i + 1, end);
                 i = end;
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {

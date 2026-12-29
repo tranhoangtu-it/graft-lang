@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
-use crate::types::{intern, Ty, BUILTIN_TYPES};
+use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS};
 
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
@@ -409,7 +409,9 @@ impl Signatures {
     /// The names of all types as they are written in `module`.
     pub(crate) fn type_names(&self, module: &str) -> Vec<&str> {
         let all = self.tables().flat_map(|t| t.types.keys());
-        all.map(|full| written_in(full, module)).collect()
+        all.filter(|full| !is_tuple(full))
+            .map(|full| written_in(full, module))
+            .collect()
     }
 
     pub(crate) fn constant_names(&self, module: &str) -> Vec<&str> {
@@ -497,7 +499,30 @@ pub fn signatures(items: &[Node]) -> Signatures {
 
 /// The declarations of the library itself.
 pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
-    build(items, None).0
+    let mut sigs = build(items, None).0;
+    for count in 2..=MAX_TUPLE {
+        if let Some(name) = tuple_name(count) {
+            sigs.types.insert(name.to_string(), tuple_def(count));
+        }
+    }
+    sigs
+}
+
+/// A tuple of `count` values: a struct with a type parameter for each field.
+fn tuple_def(count: usize) -> TypeDef {
+    let names = &TUPLE_FIELDS[..count];
+    let field = |name: &&'static str| Member {
+        name: (*name).to_string(),
+        slots: vec![Slot {
+            ty: Ty::Param(name),
+            indirect: false,
+        }],
+    };
+    TypeDef {
+        generics: names.to_vec(),
+        is_enum: false,
+        members: names.iter().map(field).collect(),
+    }
 }
 
 /// Whether an item may not have the name it has, whatever else is declared.

@@ -9,6 +9,8 @@
 //! - Const (item): type, value               - Param, ParamMut: type
 //! - Let/LetMut: type, init                  - Assign: value
 //! - AssignIndex: target, value              - If: cond, then, else
+//! - LetTuple (`val` is `(a, mut b)`): type, init
+//! - AssignTuple: the places, then the value - a tuple is a StructLit called `(,)`
 //! - While: cond, body                       - Return: value
 //! - ForRange (`val` is the variable): from, to, body; ForThrough is `a..=b`
 //! - ForEach (`val` is the variable, or two of them): items, body
@@ -98,6 +100,10 @@ pub enum Kind {
     ForThrough,
     /// A parameter that is a variable of the function: `mut name: type`.
     ParamMut,
+    /// `let (a, mut b) = value;`; `val` is what stands between `let` and `=`.
+    LetTuple,
+    /// `(a, v[i]) = value;`
+    AssignTuple,
 }
 
 impl Kind {
@@ -162,6 +168,8 @@ impl Kind {
             Kind::FieldInit => "field_init",
             Kind::ForThrough => "for_through",
             Kind::ParamMut => "param_mut",
+            Kind::LetTuple => "let_tuple",
+            Kind::AssignTuple => "assign_tuple",
         }
     }
 }
@@ -291,7 +299,7 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::Fn => &["params", "ret", "effects", "body", "generics"],
         Kind::Const => &["type", "value"],
         Kind::Param | Kind::ParamMut => &["type"],
-        Kind::Let | Kind::LetMut => &["type", "init"],
+        Kind::Let | Kind::LetMut | Kind::LetTuple => &["type", "init"],
         Kind::Assign => &["value"],
         Kind::If => &["cond", "then", "else"],
         Kind::While => &["cond", "body"],
@@ -372,7 +380,9 @@ pub fn category(kind: Kind) -> Option<Category> {
         Kind::Block => Some(Category::Block),
         Kind::Let
         | Kind::LetMut
+        | Kind::LetTuple
         | Kind::Assign
+        | Kind::AssignTuple
         | Kind::If
         | Kind::Match
         | Kind::While

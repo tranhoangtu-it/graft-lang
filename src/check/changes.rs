@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, module_of, LIBRARY};
+use crate::names;
 use crate::types::Ty;
 
 use super::context::Cx;
@@ -29,9 +30,9 @@ struct Reach<'a> {
 /// The variables a loop, or an arm of a `match`, declares.
 fn declares(n: &Node, name: &str) -> bool {
     match n.kind {
-        Kind::ForRange | Kind::ForThrough | Kind::ForEach => n.val.split(", ").any(|v| v == name),
+        Kind::ForRange | Kind::ForThrough | Kind::ForEach => names::all(&n.val).any(|v| v == name),
         Kind::Arm => n.kids.iter().any(|p| {
-            let has_name = |b: &Node| b.val == name;
+            let has_name = |b: &Node| names::all(&b.val).any(|v| v == name);
             p.kind == Kind::Pattern && (has_name(p) || p.kids.iter().any(has_name))
         }),
         _ => false,
@@ -60,6 +61,7 @@ impl Checker<'_> {
         let here = match n.kind {
             Kind::Assign => n.val.split('.').next() == Some(name),
             Kind::AssignIndex => is_in(&n.kids[0]),
+            Kind::AssignTuple => n.kids[..n.kids.len() - 1].iter().any(is_in),
             Kind::Ref => n.val == "&mut" && is_in(n),
             Kind::Call => {
                 let function = last_part(n.val.trim_start_matches('.'));
@@ -81,7 +83,8 @@ impl Checker<'_> {
                 return true;
             }
             // From here on the name is that of another variable.
-            if matches!(k.kind, Kind::Let | Kind::LetMut) && k.val == name {
+            let is_let = matches!(k.kind, Kind::Let | Kind::LetMut | Kind::LetTuple);
+            if is_let && names::all(&k.val).any(|v| v == name) {
                 return false;
             }
         }
@@ -97,14 +100,15 @@ impl Checker<'_> {
             patterns
                 .iter()
                 .flat_map(|p| p.kids.iter().filter(|b| b.kind == Kind::Bind).chain([p]))
-                .any(|b| self.changes(body, &b.val, reach))
+                .flat_map(|b| names::all(&b.val))
+                .any(|name| self.changes(body, name, reach))
         })
     }
 
     /// Whether the body of a loop changes the elements it is given.
     fn loop_changes(&self, s: &Node, reach: &Reach<'_>) -> bool {
-        let name = s.val.rsplit(", ").next().unwrap_or(&s.val);
-        self.changes(&s.kids[1], name, reach)
+        let (_, element) = names::of_loop(&s.val);
+        names::all(element).any(|name| self.changes(&s.kids[1], name, reach))
     }
 
     /// The modules of all types a value of type `ty` can have inside.

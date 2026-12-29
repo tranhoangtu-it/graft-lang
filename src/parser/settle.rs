@@ -12,6 +12,7 @@
 use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
+use crate::types::is_tuple;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
@@ -115,6 +116,12 @@ fn stmt(s: &mut Node, tail: Tail) {
 
 /// The blocks inside an expression.
 fn expr(n: &mut Node) {
+    if n.kind == Kind::StructLit && is_tuple(&n.val) {
+        // Whatever a patch called them, the values of a tuple are numbered.
+        for (i, part) in n.kids.iter_mut().enumerate() {
+            part.val = i.to_string();
+        }
+    }
     if matches!(n.kind, Kind::If | Kind::Match) {
         stmt(n, Tail::Value);
         return;

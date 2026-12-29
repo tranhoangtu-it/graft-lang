@@ -1,6 +1,6 @@
 //! Statements and blocks.
 
-use super::exprs::is_place;
+use super::exprs::{is_place, Spot};
 use super::flow::{can_leave, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
@@ -119,7 +119,7 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn stmt(&mut self, s: &'a Node) -> R<()> {
         match s.kind {
-            Kind::Let | Kind::LetMut => return self.let_(s),
+            Kind::Let | Kind::LetMut | Kind::LetTuple => return self.let_(s),
             Kind::If => return self.if_(s, None),
             Kind::Match => return self.match_(s, None),
             Kind::While => return self.while_(s),
@@ -134,6 +134,7 @@ impl<'a> Lowerer<'a> {
         match s.kind {
             Kind::Assign => self.assign(s)?,
             Kind::AssignIndex => self.assign_place(s)?,
+            Kind::AssignTuple => self.assign_tuple(s)?,
             Kind::ExprStmt => self.run(&s.kids[0])?,
             _ => self.run(s)?,
         }
@@ -163,15 +164,18 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         }
         let ty = self.ty(s)?;
-        if init.kind == Kind::Ref {
+        if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
             let spot = self.spot(init)?;
             if !matches!(ty, Ty::Ref(..) | Ty::Slice(..)) {
                 let mut values = self.read(spot.place, ty)?;
                 self.leave_with(mark, &mut values)?;
-                return self.declare(&s.val, ty, values);
+                return self.declare_all(&s.val, ty, values);
             }
             let place = self.steady_place(spot.place);
             self.leave(mark)?;
+            if s.kind == Kind::LetTuple {
+                return self.declare_seen(&s.val, ty, place, Self::name_place);
+            }
             self.vars.push(Var::plain(&s.val, spot.ty, place));
             return Ok(());
         }
@@ -186,7 +190,7 @@ impl<'a> Lowerer<'a> {
         }
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
-        self.declare(&s.val, ty, values)
+        self.declare_all(&s.val, ty, values)
     }
 
     // ---- assignment -------------------------------------------------------
@@ -199,9 +203,14 @@ impl<'a> Lowerer<'a> {
                 return self.add_to(s, &parts);
             }
         }
-        let mut values = self.value_of(&s.kids[0], ty)?;
-        let Some(target) = self.variable(&s.val)? else {
-            return internal(format!("no variable `{}`", s.val));
+        let values = self.value_of(&s.kids[0], ty)?;
+        self.store_name(&s.val, ty, values)
+    }
+
+    /// Gives a variable, or a field of one, a new value.
+    fn store_name(&mut self, path: &str, ty: Ty, mut values: Vec<Expr>) -> R<()> {
+        let Some(target) = self.variable(path)? else {
+            return internal(format!("no variable `{path}`"));
         };
         let width = self.layouts.width(ty)?;
         let place = match target.owner {
@@ -270,7 +279,12 @@ impl<'a> Lowerer<'a> {
             };
             return self.write(place, vec![new]);
         }
-        let mut values = self.value_of(value, ty)?;
+        let values = self.value_of(value, ty)?;
+        self.store_place(target, ty, values)
+    }
+
+    /// Gives an element or a field of anything a new value.
+    fn store_place(&mut self, target: &'a Node, ty: Ty, mut values: Vec<Expr>) -> R<()> {
         let mut guards = Vec::new();
         if can_leave(target) {
             self.guard(&mut values, ty, &mut guards)?;
@@ -287,6 +301,58 @@ impl<'a> Lowerer<'a> {
         self.release(&guards)?;
         let place = self.replaced(place, ty, &mut values)?;
         self.write(place, values)
+    }
+
+    /// `(a, v[i]) = value;`
+    fn assign_tuple(&mut self, s: &'a Node) -> R<()> {
+        let Some((value, targets)) = s.kids.split_last() else {
+            return internal("an assignment without a value");
+        };
+        let ty = self.ty(s)?;
+        let mut values = self.value_of(value, ty)?;
+        if self.flow.stopped {
+            return Ok(());
+        }
+        if let Some(words) = self.plain_words(targets)? {
+            return self.write(Place::Words(words), values);
+        }
+        if !self.layouts.is_owned(ty) {
+            // Storing the first may change what the others are made of.
+            for v in values.iter_mut().filter(|v| !matches!(v, Expr::Const(_))) {
+                self.hold(v);
+            }
+        }
+        let whole = self.kept(values, ty)?;
+        let shape = self.layouts.shape(ty)?;
+        for (target, member) in targets.iter().zip(&shape.members) {
+            let part = &member[0];
+            let own = self.take(Spot {
+                place: self.part(&whole.place, part),
+                ty: part.ty,
+                owner: whole.owner.map(|(var, first)| (var, first + part.at)),
+            })?;
+            match target.kind {
+                Kind::Var => self.store_name(&target.val, part.ty, own)?,
+                _ => self.store_place(target, part.ty, own)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// The words of the variables, when all of them are kept in locals and own nothing.
+    fn plain_words(&mut self, targets: &[Node]) -> R<Option<Vec<Expr>>> {
+        let mut words = Vec::new();
+        for t in targets.iter() {
+            let is_name = t.kind == Kind::Var && !t.val.contains('.');
+            let Some(spot) = self.variable(&t.val)?.filter(|_| is_name) else {
+                return Ok(None);
+            };
+            match spot.place {
+                Place::Words(own) if !self.layouts.is_owned(spot.ty) => words.extend(own),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(words))
     }
 
     // ---- leaving the function ---------------------------------------------

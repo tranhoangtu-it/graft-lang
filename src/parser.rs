@@ -12,6 +12,7 @@ use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
+use crate::types::MAX_TUPLE;
 
 pub(crate) use exprs::{binary_strength, UNARY};
 pub use settle::settle;
@@ -22,6 +23,11 @@ static EOF_TOKEN: T = T::Eof;
 
 /// Words that are no names although they are not keywords everywhere.
 const RESERVED: [&str; 6] = ["as", "loop", "self", "async", "await", "yield"];
+
+/// What to say about a tuple of `count` values.
+fn tuple_size(count: usize) -> String {
+    format!("a tuple has from 2 to {MAX_TUPLE} values, not {count}; more are better kept in a struct, where they have names")
+}
 
 /// Limits that keep every recursive walk (checker, codegen, printer) well inside
 /// the stack, so absurd input yields a diagnostic instead of a crash.

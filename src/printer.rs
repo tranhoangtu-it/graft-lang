@@ -3,8 +3,10 @@
 
 use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
 use crate::defs::last_part;
+use crate::names;
 use crate::parser::{binary_strength, UNARY};
 use crate::template;
+use crate::types::is_tuple;
 
 const INDENT: &str = "    ";
 /// Binding strength of `if` and `match`, below every operator, and of what cannot
@@ -140,7 +142,12 @@ fn only(b: &Node) -> Option<&Node> {
 /// value of a `match` that has one.
 fn bare_body(body: &Node, tail: Tail) -> Option<&Node> {
     only(body).filter(|s| match s.kind {
-        Kind::Return | Kind::Break | Kind::Continue | Kind::Assign | Kind::AssignIndex => true,
+        Kind::Return
+        | Kind::Break
+        | Kind::Continue
+        | Kind::Assign
+        | Kind::AssignIndex
+        | Kind::AssignTuple => true,
         // `if` and `match` in parentheses would be a value.
         Kind::ExprStmt => tail == Tail::Nobody && strength(&s.kids[0]) != LOOSE,
         _ => is_value(s),
@@ -209,6 +216,20 @@ fn while_let(s: &Node) -> Option<(&Node, &Node, &Node)> {
     leaves.then_some((pattern, &step.kids[0], body))
 }
 
+/// Whether `n` is the variable `text` names, or the tuple of all it names.
+fn is_named(n: &Node, text: &str) -> bool {
+    match names::parts(text) {
+        None => n.kind == Kind::Var && n.val == text,
+        Some(parts) => {
+            let same = |(part, text): (&Node, &str)| is_named(&part.kids[0], text);
+            n.kind == Kind::StructLit
+                && is_tuple(&n.val)
+                && n.kids.len() == parts.len()
+                && n.kids.iter().zip(parts).all(same)
+        }
+    }
+}
+
 fn is_forever(s: &Node) -> bool {
     s.kids[0].kind == Kind::Bool && s.kids[0].val == "true"
 }
@@ -220,13 +241,12 @@ fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
         return None;
     };
     let (pattern, then, otherwise) = one_pattern(init)?;
-    let [bind] = pattern.kids.as_slice() else {
-        return None;
-    };
-    let hands_on = only(then).is_some_and(|v| v.kind == Kind::Var && v.val == s.val);
+    let names = names::kept(pattern.kids.iter().map(|b| b.val.as_str()));
+    let hands_on = only(then).is_some_and(|v| is_named(v, &s.val));
     let last = otherwise.kids.last()?;
     let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
-    let fits = s.kind == Kind::Let && ty.val == "_" && bind.val == s.val && hands_on && leaves;
+    let is_let = matches!(s.kind, Kind::Let | Kind::LetTuple);
+    let fits = is_let && ty.val == "_" && names == s.val && hands_on && leaves;
     fits.then_some((pattern, &init.kids[0], otherwise))
 }
 
@@ -573,7 +593,7 @@ impl Printer {
     fn stmt(&mut self, s: &Node, level: usize, tail: Tail) {
         self.starts(s);
         match s.kind {
-            Kind::Let | Kind::LetMut => {
+            Kind::Let | Kind::LetMut | Kind::LetTuple => {
                 if let Some((pattern, value, otherwise)) = let_else(s) {
                     self.starts_whole(s);
                     self.text("let ");
@@ -692,6 +712,14 @@ impl Printer {
                 self.text(&s.val);
                 self.text("= ");
                 self.expr(&s.kids[1], 0, level);
+            }
+            Kind::AssignTuple => {
+                if let Some((value, places)) = s.kids.split_last() {
+                    self.text("(");
+                    self.separated(places, |p, n| p.expr(n, 0, level));
+                    self.text(") = ");
+                    self.expr(value, 0, level);
+                }
             }
             Kind::Return => {
                 self.text("return");
@@ -1002,6 +1030,13 @@ impl Printer {
                 self.text("; ");
                 self.expr(&n.kids[1], 0, level);
                 self.text("]");
+            }
+            Kind::StructLit if is_tuple(&n.val) => {
+                let values: Vec<&Node> = n.kids.iter().collect();
+                self.list(["(", ")"], "", &values, level, |p, part, l| {
+                    p.starts(part);
+                    p.expr(&part.kids[0], 0, l);
+                });
             }
             Kind::StructLit => {
                 self.text(&n.val);

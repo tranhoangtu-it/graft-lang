@@ -1,7 +1,6 @@
 //! `match`: finding the arm, and what its pattern binds.
 
 use super::exprs::Spot;
-use super::flow::Var;
 use super::stmts::Want;
 use super::values::Place;
 use super::{internal, Lowerer, R};
@@ -129,17 +128,12 @@ impl<'a> Lowerer<'a> {
         }
         let Some((full, _)) = self.target(p) else {
             let ty = self.ty(p)?;
-            if let Ty::Ref(..) = ty {
-                let place = subject.place.clone();
-                self.vars.push(Var::plain(&p.val, subject.ty, place));
-                return Ok(());
+            if takes && self.layouts.is_owned(ty) {
+                let values = self.take(subject.clone())?;
+                return self.declare_all(&p.val, ty, values);
             }
-            let values = if takes {
-                self.take(subject.clone())?
-            } else {
-                self.read(subject.place.clone(), ty)?
-            };
-            return self.declare(&p.val, ty, values);
+            let place = subject.place.clone();
+            return self.declare_seen(&p.val, ty, place, Self::name_place);
         };
         let Some((_, _, at)) = self.types.variant(full).filter(|_| !p.kids.is_empty()) else {
             return Ok(());
@@ -154,22 +148,20 @@ impl<'a> Lowerer<'a> {
             }
             let ty = self.ty(b)?;
             let place = self.part(&subject.place, part);
-            if let Ty::Ref(..) = ty {
+            if !self.layouts.is_owned(ty) {
                 let place = self.steady_place(place);
-                self.vars.push(Var::plain(&b.val, part.ty, place));
+                self.declare_seen(&b.val, ty, place, Self::name_place)?;
                 continue;
             }
             let mut values = self.read(place, ty)?;
-            if self.layouts.is_owned(ty) {
-                took = true;
-                if part.in_cell {
-                    self.hold_all(&mut values);
-                    let cell = subject.place.word(part.at);
-                    let free = self.runtime("__free", vec![cell]);
-                    self.out.push(Stmt::Do(free));
-                }
+            took = true;
+            if part.in_cell {
+                self.hold_all(&mut values);
+                let cell = subject.place.word(part.at);
+                let free = self.runtime("__free", vec![cell]);
+                self.out.push(Stmt::Do(free));
             }
-            self.declare(&b.val, ty, values)?;
+            self.declare_all(&b.val, ty, values)?;
         }
         if took {
             for part in left {

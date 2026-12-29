@@ -80,7 +80,7 @@ fn root(n: &Node) -> Option<&str> {
 pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     let lent = match n.kind {
         Kind::Match => n.kids.first(),
-        Kind::Let | Kind::LetMut => n.kids.get(1),
+        Kind::Let | Kind::LetMut | Kind::LetTuple => n.kids.get(1),
         _ => None,
     };
     if let Some(lent) = lent.filter(|l| l.kind == Kind::Ref && l.val == "&mut") {
@@ -93,8 +93,18 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
 
 /// Whether a variable called `name` gets a new value somewhere below `n`.
 fn assigns(n: &Node, name: &str) -> bool {
-    (n.kind == Kind::Assign && n.val.split('.').next() == Some(name))
-        || n.kids.iter().any(|k| assigns(k, name))
+    let is_name = |path: &str| path.split('.').next() == Some(name);
+    let here = match n.kind {
+        Kind::Assign => is_name(&n.val),
+        Kind::AssignTuple => {
+            let places = &n.kids[..n.kids.len() - 1];
+            places
+                .iter()
+                .any(|p| p.kind == Kind::Var && is_name(&p.val))
+        }
+        _ => false,
+    };
+    here || n.kids.iter().any(|k| assigns(k, name))
 }
 
 /// Whether evaluating the expression can leave the block it is in.

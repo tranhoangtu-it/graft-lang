@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
-use crate::types::Ty;
+use crate::types::{is_tuple, Ty};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
@@ -316,8 +316,16 @@ impl<'s> Checker<'s> {
                         self.error(cx, "E0510", init, msg, None);
                     }
                     let want = def.members[at].slots[0].ty.subst(&def.generics, &args);
-                    let what = format!("field `{}`", init.val);
-                    self.child(init, 0, cx, |c, v, cx| c.expect(v, want, &what, cx));
+                    let what = match is_tuple(name) {
+                        true => format!("`.{}` of the tuple", init.val),
+                        false => format!("field `{}`", init.val),
+                    };
+                    self.child(init, 0, cx, |c, v, cx| {
+                        let got = c.expect(v, want, &what, cx);
+                        if got == Some(Ty::Unit) && is_tuple(name) {
+                            c.error(cx, "E0207", v, "this holds no value".to_string(), None);
+                        }
+                    });
                 }
                 None => {
                     self.child(init, 0, cx, |c, v, cx| c.look(v, None, cx));
@@ -430,7 +438,7 @@ impl<'s> Checker<'s> {
 
     /// A fix that writes the type `ty` into the `let` that declares a variable.
     pub(super) fn declare_as(&self, cx: &Cx<'_>, decl: Option<&Node>, ty: Ty) -> Option<Fix> {
-        let node = decl?;
+        let node = decl.filter(|d| d.kind != Kind::LetTuple)?;
         let mut path = cx.path_of(node)?;
         path.push_str("/type");
         Some(Fix::new(

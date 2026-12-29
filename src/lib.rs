@@ -23,6 +23,7 @@ mod layout;
 pub mod lexer;
 pub mod link;
 pub mod lower;
+mod names;
 pub mod optimize;
 pub mod par;
 pub mod parser;

@@ -5,6 +5,7 @@
 use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Diagnostic;
+use crate::names;
 use crate::types::Ty;
 
 use super::places::Looked;
@@ -162,7 +163,7 @@ fn bound_in(arm: &Node) -> impl Iterator<Item = &str> {
             [] => std::slice::from_ref(p).iter(),
             names => names.iter(),
         })
-        .map(|n| n.val.as_str())
+        .flat_map(|n| names::all(&n.val))
 }
 
 /// Whether one of the statements mentions one of the names, before it gives that name to
@@ -178,10 +179,14 @@ fn any_mentions(statements: &[Node], names: &[&str]) -> bool {
     false
 }
 
-/// Leaves out the name that a `let` gives to another variable.
+fn is_let(s: &Node) -> bool {
+    matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple)
+}
+
+/// Leaves out the names that a `let` gives to other variables.
 fn renamed(s: &Node, names: &mut Vec<&str>) {
-    if matches!(s.kind, Kind::Let | Kind::LetMut) {
-        names.retain(|n| *n != s.val);
+    if is_let(s) {
+        names.retain(|n| !names::all(&s.val).any(|new| new == *n));
     }
 }
 
@@ -202,12 +207,11 @@ fn is_used_later<'a>(
                 let from = if i == 0 { since } else { 0 };
                 for s in n.kids.get(from..at).unwrap_or_default() {
                     // What borrows from a borrow counts with it.
-                    let borrows = matches!(s.kind, Kind::Let | Kind::LetMut)
-                        && s.kids[1].kind == Kind::Ref
-                        && mentions(&s.kids[1], &names);
+                    let borrows =
+                        is_let(s) && s.kids[1].kind == Kind::Ref && mentions(&s.kids[1], &names);
                     renamed(s, &mut names);
                     if borrows {
-                        names.push(&s.val);
+                        names.extend(names::all(&s.val));
                     }
                 }
                 let mut after = names.clone();
@@ -228,7 +232,8 @@ fn is_used_later<'a>(
         }
         n = &n.kids[at];
         // An assignment writes when everything in it has been worked out.
-        if i + 1 == path.len() && matches!(n.kind, Kind::Assign | Kind::AssignIndex) {
+        let assigns = matches!(n.kind, Kind::Assign | Kind::AssignIndex | Kind::AssignTuple);
+        if i + 1 == path.len() && assigns {
             return false;
         }
     }
@@ -359,6 +364,21 @@ impl<'a> Cx<'a> {
         self.vars.push(var);
     }
 
+    /// Whether an expression is a place whose value cannot be taken out of it: an element,
+    /// or part of something that is borrowed.
+    pub(super) fn is_lent(&self, n: &Node) -> bool {
+        match n.kind {
+            Kind::Index => true,
+            Kind::Field => self.is_lent(&n.kids[0]),
+            Kind::Var => {
+                let root = n.val.split('.').next().unwrap_or(&n.val);
+                let ty = self.lookup(root).and_then(|v| self.vars[v].ty);
+                matches!(ty, Some(Ty::Ref(..)))
+            }
+            _ => false,
+        }
+    }
+
     /// The names of the variables in scope.
     pub(super) fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
         self.scope.iter().map(|&v| self.vars[v].name)
@@ -486,10 +506,13 @@ impl<'a> Cx<'a> {
         let inner = std::mem::take(&mut t.moved_on);
         for (var, node) in binds {
             if let Some(ty) = self.vars[var].ty {
-                let seen = Ty::Ref(self.resolve(ty).leak(), false);
-                self.vars[var].ty = Some(seen);
+                self.vars[var].ty = Some(Ty::Ref(self.resolve(ty).leak(), false));
                 self.vars[var].lender = Some(from);
-                self.note(node, seen);
+            }
+            // A node that names the parts of a tuple is there for each of them.
+            match node.ty.get() {
+                Some(Ty::Ref(..)) | None => {}
+                Some(ty) => self.note(node, Ty::Ref(self.resolve(ty).leak(), false)),
             }
         }
         for t in inner {

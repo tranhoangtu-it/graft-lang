@@ -3,6 +3,7 @@
 use crate::ast::{Kind, Node};
 use crate::lexer::{SyntaxError, T};
 use crate::template;
+use crate::types::tuple_name;
 
 use super::{Parser, MAX_HEIGHT, R};
 
@@ -47,6 +48,20 @@ fn binary_operator(t: &T) -> Option<&'static str> {
         T::Percent => "%",
         _ => return None,
     })
+}
+
+const CALLED_BY_NAME: &str =
+    "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
+
+/// The tuple of these values, or how many there are when that is no good.
+pub(super) fn tuple(values: Vec<Node>) -> Result<Node, usize> {
+    let name = tuple_name(values.len()).ok_or(values.len())?;
+    let part = |(i, value): (usize, Node)| {
+        let span = value.span;
+        Node::new(Kind::FieldInit, i.to_string(), vec![value]).at(span)
+    };
+    let parts = values.into_iter().enumerate().map(part).collect();
+    Ok(Node::new(Kind::StructLit, name, parts))
 }
 
 impl Parser {
@@ -160,11 +175,7 @@ impl Parser {
                 T::LParen
                     if matches!(n.kind, Kind::Index | Kind::Field | Kind::Call | Kind::Var) =>
                 {
-                    return self.err(
-                        "E0009",
-                        "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`"
-                            .to_string(),
-                    );
+                    return self.err("E0009", CALLED_BY_NAME.to_string());
                 }
                 _ => return Ok(n),
             };
@@ -203,6 +214,9 @@ impl Parser {
             }
             None => (receiver, path),
         };
+        if name.starts_with(|c: char| c.is_ascii_digit()) {
+            return self.err("E0009", CALLED_BY_NAME.to_string());
+        }
         let start = receiver.span.start;
         let mut kids = vec![receiver];
         let end = self.arguments(&mut kids)?;
@@ -242,12 +256,8 @@ impl Parser {
             T::LParen => {
                 self.bump()?;
                 let inner = self.in_header(false, |p| p.expr(0))?;
-                if *self.peek() == T::Comma {
-                    return self.err(
-                        "E0002",
-                        "there are no tuples; declare a struct for values that belong together"
-                            .to_string(),
-                    );
+                if self.eat(&T::Comma)? {
+                    return self.tuple(inner, start);
                 }
                 self.expect(T::RParen)?;
                 return Ok(inner);
@@ -283,6 +293,21 @@ impl Parser {
             t => (Kind::Bool, (t == T::True).to_string()),
         };
         Ok(Node::new(kind, val, vec![]).at(self.span(start, end)))
+    }
+
+    /// `(a, b)`, with the first value and the comma already read.
+    fn tuple(&mut self, first: Node, start: u32) -> R<Node> {
+        let mut values = vec![first];
+        let end = self.in_header(false, |p| {
+            p.list(&T::RParen, |p| {
+                values.push(p.expr(0)?);
+                Ok(())
+            })
+        })?;
+        match tuple(values) {
+            Ok(n) => Ok(n.at(self.span(start, end))),
+            Err(count) => self.err("E0002", super::tuple_size(count)),
+        }
     }
 
     /// What starts with a name: a variable, a call or a struct literal.
@@ -364,7 +389,14 @@ impl Parser {
                 "a struct literal gives every field; there is no `..`".to_string(),
             );
         }
-        let (field, start, end) = self.ident("a field name")?;
+        // The values of a tuple are numbered, which matters to patches only.
+        let (field, start, end) = match self.peek() {
+            T::Int(_) if *self.peek2() == T::Colon => match self.bump()? {
+                (T::Int(number), start, end) => (number, start, end),
+                _ => return self.err("E0002", "expected a field name".to_string()),
+            },
+            _ => self.ident("a field name")?,
+        };
         let value = if self.eat(&T::Colon)? {
             self.expr(0)?
         } else {

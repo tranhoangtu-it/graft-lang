@@ -1,9 +1,12 @@
 //! Statements, blocks and patterns.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
+use super::exprs::tuple;
 use super::{Parser, R};
+use crate::names;
+use crate::types::{is_tuple, tuple_name};
 
 /// The operator of `a += b`, for the tokens that have one.
 fn compound(t: &T) -> Option<&'static str> {
@@ -133,7 +136,14 @@ impl Parser {
                 None => return Ok(target),
             },
         };
-        if !matches!(target.kind, Kind::Var | Kind::Index | Kind::Field) {
+        let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Index | Kind::Field);
+        let places = match target.kind {
+            Kind::StructLit if is_tuple(&target.val) && op.is_empty() => {
+                target.kids.iter().map(|part| &part.kids[0]).collect()
+            }
+            _ => vec![&target],
+        };
+        if !places.into_iter().all(is_place) {
             return self.err(
                 "E0002",
                 "only a variable, a field or an element can be assigned to".to_string(),
@@ -142,6 +152,11 @@ impl Parser {
         self.bump()?;
         let value = self.expr(0)?;
         let span = self.span(start, value.span.end);
+        if target.kind == Kind::StructLit {
+            let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
+            kids.push(value);
+            return Ok(Node::new(Kind::AssignTuple, "", kids).at(span));
+        }
         if target.kind != Kind::Var {
             return Ok(Node::new(Kind::AssignIndex, op, vec![target, value]).at(span));
         }
@@ -160,13 +175,14 @@ impl Parser {
         if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::LParen {
             return self.let_else(start);
         }
-        if *self.peek() == T::LParen {
+        let is_tuple = *self.peek() == T::LParen;
+        if is_tuple && mutable {
             return self.err(
                 "E0002",
-                "there are no tuples; return a struct and bind it to one name".to_string(),
+                "`mut` stands before each variable that changes: `let (mut a, b) = ..`".to_string(),
             );
         }
-        let (name, _, _) = self.ident("a variable name")?;
+        let name = self.names(true)?;
         let ty = if self.eat(&T::Colon)? {
             self.ty()?
         } else {
@@ -176,37 +192,85 @@ impl Parser {
         self.expect(T::Assign)?;
         let init = self.expr(0)?;
         let (_, end) = self.expect(T::Semi)?;
-        let kind = if mutable { Kind::LetMut } else { Kind::Let };
+        let kind = match (is_tuple, mutable) {
+            (true, _) => Kind::LetTuple,
+            (_, true) => Kind::LetMut,
+            _ => Kind::Let,
+        };
         Ok(Node::new(kind, name, vec![ty, init]).at(self.span(start, end)))
     }
 
-    /// `let some(x) = value else { .. };` is `let x = match value { some(x) => x, _ => { .. } };`
+    /// A new variable, or `(a, b)` for the parts of a tuple, as text. With `can_change` a
+    /// part can have a `mut` before it.
+    fn names(&mut self, can_change: bool) -> R<String> {
+        self.nested(|p| {
+            if !p.eat(&T::LParen)? {
+                return Ok(p.ident("a variable name")?.0);
+            }
+            let mut parts = Vec::new();
+            p.list(&T::RParen, |p| {
+                let mutable = can_change && p.eat(&T::Mut)?;
+                let part = p.names(can_change)?;
+                parts.push(match mutable && !is_tuple(&part) {
+                    true => format!("mut {part}"),
+                    false => part,
+                });
+                Ok(())
+            })?;
+            if tuple_name(parts.len()).is_none() {
+                return p.err("E0002", super::tuple_size(parts.len()));
+            }
+            Ok(format!("({})", parts.join(", ")))
+        })
+    }
+
+    /// The tuple of the variables that `text` names, or the one variable.
+    fn named(&self, text: &str, span: Span) -> R<Node> {
+        let Some(parts) = names::parts(text) else {
+            return Ok(Node::new(Kind::Var, text, vec![]).at(span));
+        };
+        let values = parts
+            .into_iter()
+            .map(|p| self.named(p, span))
+            .collect::<R<Vec<Node>>>()?;
+        match tuple(values) {
+            Ok(n) => Ok(n.at(span)),
+            Err(count) => self.err("E0002", super::tuple_size(count)),
+        }
+    }
+
+    /// `let some(x) = value else { .. };` is `let x = match value { some(x) => x, _ => { .. } };`,
+    /// and `let some((a, b)) = ..` is `let (a, b) = match value { some((a, b)) => (a, b), .. };`
     fn let_else(&mut self, start: u32) -> R<Node> {
         let pattern = self.pattern()?;
-        let [bind] = pattern.kids.as_slice() else {
+        let name = names::kept(pattern.kids.iter().map(|b| b.val.as_str()));
+        if name == "()" {
             return self.err(
                 "E0002",
-                "`let` with a pattern binds exactly one variable; use `match` for others"
-                    .to_string(),
+                "this `let` gives nothing a name; use `if let` or `match`".to_string(),
             );
-        };
-        let bind = bind.clone();
+        }
+        let names_at = pattern.span;
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
         self.expect(T::Else)?;
         let otherwise = self.block()?;
         let (_, end) = self.expect(T::Semi)?;
         let span = self.span(start, end);
-        let bound = Node::new(Kind::Var, bind.val.clone(), vec![]).at(bind.span);
-        let take = Node::new(Kind::Block, "", vec![bound]).at(bind.span);
+        let bound = self.named(&name, names_at)?;
+        let take = Node::new(Kind::Block, "", vec![bound]).at(names_at);
         let arms = vec![
             value,
             Node::new(Kind::Arm, "", vec![pattern, take]).at(span),
             self.otherwise(otherwise),
         ];
         let init = Node::new(Kind::Match, "", arms).at(span);
-        let ty = Node::new(Kind::Type, "_", vec![]).at(bind.span);
-        Ok(Node::new(Kind::Let, bind.val, vec![ty, init]).at(span))
+        let ty = Node::new(Kind::Type, "_", vec![]).at(names_at);
+        let kind = match is_tuple(&name) {
+            true => Kind::LetTuple,
+            false => Kind::Let,
+        };
+        Ok(Node::new(kind, name, vec![ty, init]).at(span))
     }
 
     /// The arm `_ => { .. }`.
@@ -298,18 +362,13 @@ impl Parser {
         Ok(Node::new(Kind::While, "", vec![cond, body]).at(self.span(start, end)))
     }
 
-    /// `for i in a..b { }`, `for x in items { }`, `for i, x in items { }`
+    /// `for i in a..b { }`, `for x in items { }`, `for i, x in items { }`, and with the
+    /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
     fn for_stmt(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
-        let parens = self.eat(&T::LParen)?;
-        let (mut names, _, _) = self.ident("a variable name")?;
-        let pair = self.eat(&T::Comma)?;
-        if pair {
-            let (second, _, _) = self.ident("a variable name")?;
-            names = format!("{names}, {second}");
-        }
-        if parens {
-            self.expect(T::RParen)?;
+        let mut names = self.names(false)?;
+        if self.eat(&T::Comma)? {
+            names = format!("{names}, {}", self.names(false)?);
         }
         self.expect(T::In)?;
         let items = self.header_expr()?;
@@ -319,7 +378,7 @@ impl Parser {
             let end = body.span.end;
             return Ok(Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end)));
         }
-        if pair {
+        if names.contains(',') {
             return self.err(
                 "E0002",
                 "a loop over a range of numbers has one variable".to_string(),
@@ -408,6 +467,10 @@ impl Parser {
 
     pub(super) fn pattern(&mut self) -> R<Node> {
         let start = self.cur().start;
+        if *self.peek() == T::LParen {
+            let names = self.binds()?;
+            return Ok(Node::new(Kind::Pattern, names, vec![]).at(self.span(start, self.last_end)));
+        }
         if let T::Ident(_) = self.peek() {
             let (name, _, mut end) = self.path("a pattern")?;
             let mut binds = Vec::new();
@@ -419,8 +482,9 @@ impl Parser {
             }
             if self.eat(&T::LParen)? {
                 end = self.list(&T::RParen, |p| {
-                    let (bind, s, e) = p.bind()?;
-                    binds.push(Node::new(Kind::Bind, bind, vec![]).at(p.span(s, e)));
+                    let start = p.cur().start;
+                    let bind = p.binds()?;
+                    binds.push(Node::new(Kind::Bind, bind, vec![]).at(p.span(start, p.last_end)));
                     Ok(())
                 })?;
             }
@@ -441,16 +505,29 @@ impl Parser {
         Ok(Node::new(Kind::RangePattern, "", vec![from, to]).at(self.span(start, end)))
     }
 
-    /// A variable in a pattern.
-    fn bind(&mut self) -> R<(String, u32, u32)> {
-        if !matches!(self.peek(), T::Ident(_)) || *self.peek2() == T::LParen {
-            return self.err(
-                "E0002",
-                "a pattern holds only variable names; look deeper with a `match` inside the arm"
-                    .to_string(),
-            );
-        }
-        self.ident("a variable name")
+    /// A variable in a pattern, or `(a, b)` for the parts of a tuple.
+    fn binds(&mut self) -> R<String> {
+        self.nested(|p| {
+            if p.eat(&T::LParen)? {
+                let mut parts = Vec::new();
+                p.list(&T::RParen, |p| {
+                    parts.push(p.binds()?);
+                    Ok(())
+                })?;
+                if tuple_name(parts.len()).is_none() {
+                    return p.err("E0002", super::tuple_size(parts.len()));
+                }
+                return Ok(format!("({})", parts.join(", ")));
+            }
+            if !matches!(p.peek(), T::Ident(_)) || *p.peek2() == T::LParen {
+                return p.err(
+                    "E0002",
+                    "a pattern holds only variable names; look deeper with a `match` inside the arm"
+                        .to_string(),
+                );
+            }
+            Ok(p.ident("a variable name")?.0)
+        })
     }
 
     /// A literal in a pattern.

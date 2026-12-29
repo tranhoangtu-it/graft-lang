@@ -241,6 +241,12 @@ impl Val {
                 show_all(out, items);
                 put(out, "]");
             }
+            Val::Struct(name, fields) if name.starts_with('(') => {
+                put(out, "(");
+                let values: Vec<Val> = fields.iter().map(|(_, v)| v.clone()).collect();
+                show_all(out, &values);
+                put(out, ")");
+            }
             Val::Struct(name, fields) if fields.is_empty() => put(out, &format!("{name} {{}}")),
             Val::Struct(name, fields) => {
                 put(out, &format!("{name} {{ "));

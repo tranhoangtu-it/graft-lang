@@ -7,6 +7,7 @@ use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
 use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::names;
 use crate::types::Ty;
 
 /// The rounds of a loop over neighbouring values in memory.
@@ -253,17 +254,14 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
-    /// Declares the variable of a loop for the value at an address. `noted` is what
-    /// the checker declared it as.
-    fn loop_var(&mut self, name: &'a str, noted: Ty, at: Expr) -> R<()> {
-        if name == "_" {
-            return Ok(());
-        }
-        let (ty, place) = match noted {
-            Ty::Ref(t, true) => (*t, Place::at(at)),
-            Ty::Ref(t, false) => (*t, Place::at(at)),
-            t => (t, Place::at(at)),
-        };
+    /// Declares the variables of a loop for the value at an address. `noted` is what the
+    /// checker declared them as.
+    fn loop_var(&mut self, names: &'a str, noted: Ty, at: Expr) -> R<()> {
+        self.declare_seen(names, noted, Place::at(at), Self::loop_name)
+    }
+
+    fn loop_name(&mut self, name: &'a str, noted: Ty, place: Place) -> R<()> {
+        let ty = noted.target();
         let one = self.layouts.width(ty)? == 1;
         let place = match (noted, place) {
             // One word that does not change during the round is read once.
@@ -278,10 +276,7 @@ impl<'a> Lowerer<'a> {
     /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
     pub(super) fn for_each(&mut self, s: &'a Node) -> R<()> {
         let mark = self.vars.len();
-        let (first, second) = match s.val.split_once(", ") {
-            Some((a, b)) => (Some(a), b),
-            None => (None, s.val.as_str()),
-        };
+        let (first, second) = names::of_loop(&s.val);
         let items = match s.kids[0].kind {
             Kind::Ref => &s.kids[0].kids[0],
             _ => &s.kids[0],
@@ -289,6 +284,11 @@ impl<'a> Lowerer<'a> {
         let noted = self.ty(s)?;
         let spot = self.spot(items)?;
         if let Ty::Named("map", _) = spot.ty {
+            // The entries of a map are pairs.
+            let (first, second) = match names::parts(second).as_deref() {
+                Some([key, value]) if first.is_none() => (Some(*key), *value),
+                _ => (first, second),
+            };
             self.for_entries(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
@@ -335,7 +335,7 @@ impl<'a> Lowerer<'a> {
                 let mut values = l.read(Place::at(at), noted)?;
                 l.hold_all(&mut values);
                 l.out.push(list.next());
-                l.declare(second, noted, values)?;
+                l.declare_all(second, noted, values)?;
             } else if is_text {
                 let byte = l.steady(Expr::LoadByte(Box::new(at), 0));
                 let place = Place::Words(vec![byte]);

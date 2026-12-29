@@ -720,7 +720,10 @@ impl<'a> Lowerer<'a> {
 
 /// Whether evaluating the node may change something.
 fn acts(n: &Node) -> bool {
-    matches!(n.kind, Kind::Call | Kind::Assign | Kind::AssignIndex) || n.kids.iter().any(acts)
+    matches!(
+        n.kind,
+        Kind::Call | Kind::Assign | Kind::AssignIndex | Kind::AssignTuple
+    ) || n.kids.iter().any(acts)
 }
 
 /// Whether the node is made of literals only.

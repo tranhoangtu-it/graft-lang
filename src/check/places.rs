@@ -439,7 +439,17 @@ impl<'s> Checker<'s> {
                     let head = &n.val[..n.val.len() - path.len()];
                     format!("{head}{}", parts.join("."))
                 });
-                let msg = format!("struct `{name}` has no field `{field}`; its fields are {list}");
+                let msg = match ty.tuple_parts() {
+                    Some(parts) => format!(
+                        "a `{}` has no `.{field}`; its values are `.0` to `.{}`",
+                        ty.name(),
+                        parts.len() - 1
+                    ),
+                    None => {
+                        format!("struct `{name}` has no field `{field}`; its fields are {list}")
+                    }
+                };
+                let fix = fix.filter(|_| ty.tuple_parts().is_none());
                 self.error(cx, "E0512", n, msg, fix);
                 return None;
             };
@@ -589,7 +599,7 @@ impl<'s> Checker<'s> {
                 let decl = spot.var.and_then(|v| cx.vars[v].decl);
                 let param = spot.var.and_then(|v| Self::make_param_mutable(cx.f, v));
                 let is_param = param.is_some();
-                let fix = self.make_mutable(cx, decl).or(param);
+                let fix = self.make_mutable(cx, decl, name).or(param);
                 let msg = if is_param {
                     format!(
                         "cannot change `{name}`: the parameter was not declared as `mut {name}`"
@@ -670,6 +680,11 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0207", s, msg, None);
         }
         cx.note(s, target.ty);
+        self.renew(s, &target, cx);
+    }
+
+    /// Notes that a variable, or a field of one, gets a new value.
+    pub(super) fn renew<'a>(&mut self, s: &'a Node, target: &Looked, cx: &mut Cx<'a>) {
         let spot = target.spot.as_ref();
         if !self.writable(s, spot, cx) {
             return;
@@ -718,15 +733,7 @@ impl<'s> Checker<'s> {
                 .map(|l| l.ty)
         });
         if s.val.is_empty() {
-            // The value is worked out before the place, which has to find everything it
-            // names where it was.
-            for seen in cx.logged(start..mark) {
-                if cx.was_changed(mark..cx.mark(), seen.var, &seen.path) {
-                    self.child(s, 0, cx, |c, t, cx| {
-                        c.still_there(t, seen.var, &seen.path, cx)
-                    });
-                }
-            }
+            self.places_kept(s, start..mark, cx);
         }
         let (Some(target), Some(got)) = (target, got) else {
             return;
@@ -734,7 +741,47 @@ impl<'s> Checker<'s> {
         if !s.val.is_empty() {
             self.operand_types(s, &s.val, target.ty, got, 1, cx);
         }
-        if s.kids[0].kind == Kind::Index && target.spot.is_none() {
+        let changed_since = target
+            .var_and_path()
+            .filter(|(var, path)| !s.val.is_empty() && cx.was_changed(mark..cx.mark(), *var, path));
+        self.change(&s.kids[0], s, &target, cx);
+        if let Some((var, _)) = changed_since {
+            let msg = format!(
+                "the value changes `{}`, which this adds to; work the value out first",
+                cx.vars[var].name
+            );
+            self.error(cx, "E0404", s, msg, None);
+        }
+    }
+
+    /// The value of an assignment is worked out before the places it goes to, which have to
+    /// find everything they name where it was. The places are what the log says about
+    /// `marks`.
+    pub(super) fn places_kept<'a>(
+        &mut self,
+        s: &'a Node,
+        marks: std::ops::Range<usize>,
+        cx: &mut Cx<'a>,
+    ) {
+        let end = marks.end;
+        for seen in cx.logged(marks) {
+            if cx.was_changed(end..cx.mark(), seen.var, &seen.path) {
+                self.child(s, 0, cx, |c, t, cx| {
+                    c.still_there(t, seen.var, &seen.path, cx)
+                });
+            }
+        }
+    }
+
+    /// Notes that the element or the field `place` changes. `s` is the node to blame.
+    pub(super) fn change<'a>(
+        &mut self,
+        place: &Node,
+        s: &'a Node,
+        target: &Looked,
+        cx: &mut Cx<'a>,
+    ) {
+        if place.kind == Kind::Index && target.spot.is_none() {
             let msg = "a byte of a string cannot be assigned; build a new string".to_string();
             self.error(cx, "E0407", s, msg, None);
             return;
@@ -744,14 +791,6 @@ impl<'s> Checker<'s> {
         }
         if let (Some(var), Some(spot)) = (target.var(), &target.spot) {
             self.may_write(var, &spot.path, "changed", s, cx);
-            let changed_since = cx.was_changed(mark..cx.mark(), var, &spot.path);
-            if changed_since && !s.val.is_empty() {
-                let msg = format!(
-                    "the value changes `{}`, which this adds to; work the value out first",
-                    cx.vars[var].name
-                );
-                self.error(cx, "E0404", s, msg, None);
-            }
             cx.note_write(var, &spot.path, None);
         }
     }

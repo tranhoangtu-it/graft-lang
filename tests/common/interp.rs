@@ -365,18 +365,41 @@ impl<'a> Machine<'a> {
         self.vars.push((name.to_string(), place));
     }
 
+    /// Gives a place a name, or the parts of a tuple theirs.
+    fn bind(&mut self, names: &str, place: Place) {
+        let Some(inside) = names.strip_prefix('(').and_then(|n| n.strip_suffix(')')) else {
+            let name = names.trim_start_matches("mut ");
+            self.vars.push((name.to_string(), place));
+            return;
+        };
+        for (i, part) in pieces(inside).into_iter().enumerate() {
+            self.bind(part, place.then(Step::Field(i.to_string())));
+        }
+    }
+
     fn stmt(&mut self, s: &'a Node) -> R<Val> {
         self.tick()?;
         match s.kind {
             // Another name for the place, or a copy when the checker says so.
-            Kind::Let | Kind::LetMut if matches!(s.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..))) => {
+            Kind::Let | Kind::LetMut | Kind::LetTuple
+                if matches!(s.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..))) =>
+            {
                 let place = self.place(&s.kids[1])?;
-                self.vars.push((s.val.clone(), place));
+                self.bind(&s.val, place);
             }
-            Kind::Let | Kind::LetMut => {
+            Kind::Let | Kind::LetMut | Kind::LetTuple => {
                 let v = self.eval(&s.kids[1])?;
                 self.not_too_large(&v)?;
-                self.declare(&s.val, v);
+                let place = self.new_place(v);
+                self.bind(&s.val, place);
+            }
+            Kind::AssignTuple => {
+                let (value, targets) = s.kids.split_last().expect("a value");
+                let v = self.eval(value)?;
+                self.not_too_large(&v)?;
+                for (i, t) in targets.iter().enumerate() {
+                    self.store(t, v.step(&Step::Field(i.to_string())).clone())?;
+                }
             }
             Kind::Assign => {
                 let v = self.eval(&s.kids[0])?;
@@ -457,7 +480,12 @@ impl<'a> Machine<'a> {
             Val::Str(b) => b.len(),
             list => list.items().len(),
         };
-        let names: Vec<&str> = s.val.split(',').map(str::trim).collect();
+        let mut names = pieces(&s.val);
+        if let ([both], true) = (&names[..], is_map) {
+            if let Some(inside) = both.strip_prefix('(').and_then(|n| n.strip_suffix(')')) {
+                names = pieces(inside);
+            }
+        }
         for i in 0..count {
             self.tick()?;
             let (slots, vars) = (self.slots.len(), self.vars.len());
@@ -476,10 +504,10 @@ impl<'a> Machine<'a> {
                 } else {
                     (self.new_place(Val::Int(i as i64)), element)
                 };
-                self.vars.push((first.to_string(), first_place));
-                self.vars.push((second.to_string(), second_place));
+                self.bind(first, first_place);
+                self.bind(second, second_place);
             } else {
-                self.vars.push((names[0].to_string(), element));
+                self.bind(names[0], element);
             }
             let more = self.round(&s.kids[1])?;
             self.slots.truncate(slots);
@@ -508,6 +536,12 @@ impl<'a> Machine<'a> {
         }
         let value = self.eval(&s.kids[1])?;
         self.not_too_large(&value)?;
+        self.store(target, value)
+    }
+
+    /// Gives a place a new value.
+    fn store(&mut self, target: &'a Node, value: Val) -> R<()> {
+        let mark = self.slots.len();
         if target.kind == Kind::Index {
             let base = self.place(&target.kids[0])?;
             if matches!(self.read(&base), Val::Map(_)) {
@@ -640,6 +674,9 @@ impl<'a> Machine<'a> {
             Some(Ty::Named(full, _)) => full.to_string(),
             _ => n.val.clone(),
         };
+        if full.starts_with('(') {
+            return Ok(Val::Struct(Rc::from(full), Rc::new(given)));
+        }
         let fields = members(self.structs[full.as_str()])
             .iter()
             .map(|f| {
@@ -681,7 +718,7 @@ impl<'a> Machine<'a> {
             }
         }
         let Some(Ty::Named(full, _)) = p.target.get() else {
-            self.vars.push((p.val.clone(), subject.clone()));
+            self.bind(&p.val, subject.clone());
             return Ok(true);
         };
         if let Some(c) = self.consts.get(full).copied() {
@@ -700,7 +737,7 @@ impl<'a> Machine<'a> {
         for (i, b) in p.kids.iter().enumerate() {
             if b.val != "_" {
                 let place = subject.then(Step::Item(i));
-                self.vars.push((b.val.clone(), place));
+                self.bind(&b.val, place);
             }
         }
         Ok(true)
@@ -769,6 +806,26 @@ impl<'a> Machine<'a> {
             (l, r) => panic!("interpreter: {l:?} {op} {r:?}"),
         })
     }
+}
+
+/// The parts of a list of names between commas that stand in no parentheses.
+fn pieces(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut open = 0;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => open += 1,
+            ')' => open -= 1,
+            ',' if open == 0 => {
+                parts.push(text[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    parts
 }
 
 /// Whether a loop or a pattern binds something that can be changed in its place. What

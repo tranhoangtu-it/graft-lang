@@ -2,8 +2,10 @@
 
 use crate::ast::{is_value, Kind, Node};
 use crate::defs::last_part;
+use crate::names;
 use crate::types::Ty;
 
+use super::binds::Source;
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
 use super::places::{Looked, Movable};
 use super::types::Position;
@@ -43,9 +45,10 @@ impl<'s> Checker<'s> {
 
     pub(super) fn stmt<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         match s.kind {
-            Kind::Let | Kind::LetMut => self.let_(s, cx),
+            Kind::Let | Kind::LetMut | Kind::LetTuple => self.let_(s, cx),
             Kind::Assign => self.assign(s, cx),
             Kind::AssignIndex => self.assign_place(s, cx),
+            Kind::AssignTuple => self.assign_tuple(s, cx),
             Kind::If => self.if_(s, None, cx),
             Kind::Match => self.match_(s, None, cx),
             Kind::While => self.while_(s, cx),
@@ -159,7 +162,7 @@ impl<'s> Checker<'s> {
                 mutable,
                 by: format!("`{}`", s.val),
                 taker: None,
-                names: Some(vec![&s.val]),
+                names: Some(names::all(&s.val).collect()),
                 depth: cx.path.len() - 1,
                 since: at.1 + 1,
             });
@@ -168,18 +171,18 @@ impl<'s> Checker<'s> {
         if let Some(t) = ty {
             cx.note(s, t);
         }
-        cx.declare(Var {
-            name: &s.val,
-            ty,
+        let source = Source {
             mutable: false,
             decl: None,
             lender: Some(x),
-            taker: None,
-        });
+        };
+        self.bind(&s.val, ty, s, source, cx);
     }
 
     fn let_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
-        if s.kids[1].kind == Kind::Ref && s.val != "_" {
+        // What stays where it is can still be taken apart to look at the parts.
+        let stays = s.kind == Kind::LetTuple && cx.is_lent(&s.kids[1]);
+        if (s.kids[1].kind == Kind::Ref || stays) && s.val != "_" {
             return self.let_borrow(s, cx);
         }
         let written = s.kids[0].val != "_";
@@ -220,14 +223,12 @@ impl<'s> Checker<'s> {
         if let Some(t) = ty {
             cx.note(s, t);
         }
-        cx.declare(Var {
-            name: &s.val,
-            ty,
+        let source = Source {
             mutable: s.kind == Kind::LetMut,
             decl: Some(s),
             lender: None,
-            taker: None,
-        });
+        };
+        self.bind(&s.val, ty, s, source, cx);
     }
 
     fn return_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
@@ -440,10 +441,7 @@ impl<'s> Checker<'s> {
         let lent = items.kind == Kind::Ref;
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
         let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
-        let (first, second) = match s.val.split_once(", ") {
-            Some((a, b)) => (Some(a), b),
-            None => (None, s.val.as_str()),
-        };
+        let (mut first, mut second) = names::of_loop(&s.val);
         let mut held = None;
         let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(Ty::I64), None);
@@ -463,9 +461,13 @@ impl<'s> Checker<'s> {
                 depth: 0,
                 since: 0,
             });
-            // One name over a map stands for its keys.
             if first.is_none() && elements.is_map {
-                value_ty = key_ty;
+                match names::parts(second).as_deref() {
+                    // The entries of a map are pairs.
+                    Some([key, value]) => (first, second) = (Some(*key), *value),
+                    // One name stands for its keys.
+                    _ => value_ty = key_ty,
+                }
             }
             if let (Some(k), Some(v)) = (key_ty, value_ty) {
                 cx.note(s, v);
@@ -482,22 +484,22 @@ impl<'s> Checker<'s> {
         let is_list = shape.is_some_and(|(l, _)| cx.resolve(l.ty).element().is_some());
         let lender = (holds && taker.is_none() && is_list).then_some(items);
         cx.held.extend(held);
-        for (name, ty, lender) in first
-            .map(|f| (f, key_ty, None))
-            .into_iter()
-            .chain([(second, value_ty, lender)])
-        {
-            cx.declare(Var {
-                name,
-                ty,
-                mutable: false,
-                decl: None,
-                lender,
-                taker: None,
-            });
+        let source = |lender| Source {
+            mutable: false,
+            decl: None,
+            lender,
+        };
+        if let Some(first) = first {
+            self.bind(first, key_ty, s, source(None), cx);
         }
+        let from = cx.vars.len();
+        self.bind(second, value_ty, s, source(lender), cx);
         if let Some(taker) = taker {
-            cx.bound_by(taker, cx.vars.len() - 1, s);
+            for var in from..cx.vars.len() {
+                if cx.vars[var].ty.is_some_and(|t| self.sigs.is_owned(t)) {
+                    cx.bound_by(taker, var, s);
+                }
+            }
         }
         self.child(s, 1, cx, Self::block);
         cx.scope.truncate(scope);

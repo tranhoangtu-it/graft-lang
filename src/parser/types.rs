@@ -71,14 +71,20 @@ impl Parser {
                 if self.eat(&T::RParen)? {
                     return Ok(Ty::Unit);
                 }
-                let inner = self.type_value()?;
-                if *self.peek() == T::Comma {
-                    let msg =
-                        "there are no tuples; declare a struct for values that belong together";
-                    return self.err("E0002", msg.to_string());
+                let first = self.type_value()?;
+                if !self.eat(&T::Comma)? {
+                    self.expect(T::RParen)?;
+                    return Ok(first);
                 }
-                self.expect(T::RParen)?;
-                Ok(inner)
+                let mut types = vec![first];
+                self.list(&T::RParen, |p| {
+                    types.push(p.type_value()?);
+                    Ok(())
+                })?;
+                match Ty::tuple(&types) {
+                    Some(ty) => Ok(ty),
+                    None => self.err("E0002", super::tuple_size(types.len())),
+                }
             }
             _ => self.named_type(),
         }

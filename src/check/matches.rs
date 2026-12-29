@@ -5,10 +5,12 @@ use std::collections::HashSet;
 
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, TypeDef};
+use crate::names;
 use crate::suggest::suggest;
 use crate::types::Ty;
 
-use super::context::{Cx, Held, Var};
+use super::binds::Source;
+use super::context::{Cx, Held};
 use super::places::{Looked, Movable};
 use super::{foreign, Checker};
 
@@ -38,6 +40,16 @@ struct Subject<'s, 'a> {
     /// Its variants, for an enum, and the type arguments.
     def: Option<(&'static str, &'s TypeDef, &'static [Ty])>,
     mode: Mode,
+}
+
+impl<'a> Subject<'_, 'a> {
+    fn source(&self) -> Source<'a> {
+        Source {
+            mutable: false,
+            decl: None,
+            lender: self.lender,
+        }
+    }
 }
 
 /// The number a literal pattern stands for.
@@ -118,7 +130,9 @@ impl<'s> Checker<'s> {
             _ => None,
         };
         let value = &n.kids[0];
-        let supported = def.is_some() || matches!(ty, Ty::I64 | Ty::Bool | Ty::String);
+        let supported = def.is_some()
+            || ty.tuple_parts().is_some()
+            || matches!(ty, Ty::I64 | Ty::Bool | Ty::String);
         if !supported {
             let hint = match ty {
                 Ty::F64 => "; compare numbers with a point by `if`",
@@ -240,13 +254,16 @@ impl<'s> Checker<'s> {
             });
         }
         if let (Some(taker), [pattern, _]) = (taker, arm.kids.as_slice()) {
-            let names = match pattern.kids.as_slice() {
+            let nodes = match pattern.kids.as_slice() {
                 [] => std::slice::from_ref(pattern),
-                names => names,
+                nodes => nodes,
             };
-            for (var, name) in (first..cx.vars.len()).zip(names) {
+            let nodes = nodes
+                .iter()
+                .flat_map(|n| names::all(&n.val).map(move |_| n));
+            for (var, node) in (first..cx.vars.len()).zip(nodes) {
                 if cx.vars[var].ty.is_some_and(|t| self.sigs.is_owned(t)) {
-                    cx.bound_by(taker, var, name);
+                    cx.bound_by(taker, var, node);
                 }
             }
         }
@@ -285,7 +302,19 @@ impl<'s> Checker<'s> {
         }
         match p.kind {
             Kind::Pattern if p.val == "_" => covered.all = true,
-            Kind::Pattern => self.name_pattern(p, subject, covered, cx),
+            Kind::Pattern => {
+                self.name_pattern(p, subject, covered, cx);
+                let mut names: Vec<&str> = match p.kids.as_slice() {
+                    [] => names::all(&p.val).collect(),
+                    binds => binds.iter().flat_map(|b| names::all(&b.val)).collect(),
+                };
+                names.retain(|n| *n != "_");
+                names.sort_unstable();
+                if let Some(twice) = names.windows(2).find(|w| w[0] == w[1]) {
+                    let msg = format!("`{}` is bound twice in one pattern", twice[0]);
+                    self.error(cx, "E0103", p, msg, None);
+                }
+            }
             Kind::RangePattern => {
                 if subject.ty != Ty::I64 {
                     self.wrong_pattern(p, subject.ty, cx);
@@ -439,14 +468,7 @@ impl<'s> Checker<'s> {
         covered.all = true;
         let ty = self.view(subject.ty, subject.mode);
         cx.note(p, ty);
-        cx.declare(Var {
-            name: &p.val,
-            ty: Some(ty),
-            mutable: false,
-            decl: None,
-            lender: subject.lender,
-            taker: None,
-        });
+        self.bind(&p.val, Some(ty), p, subject.source(), cx);
     }
 
     fn variant_pattern<'a>(
@@ -483,21 +505,9 @@ impl<'s> Checker<'s> {
             if let Some(ty) = ty {
                 cx.note(b, ty);
             }
-            if b.val != "_" && p.kids[..i].iter().any(|o| o.val == b.val) {
-                let msg = format!("`{}` is bound twice in one pattern", b.val);
-                cx.path.push((Kind::Pattern, i));
-                self.error(cx, "E0103", b, msg, None);
-                cx.path.pop();
-            }
-            cx.declare(Var {
-                name: &b.val,
-                // What is not named is not looked into.
-                ty: if b.val == "_" { None } else { ty },
-                mutable: false,
-                decl: None,
-                lender: subject.lender,
-                taker: None,
-            });
+            cx.path.push((Kind::Pattern, i));
+            self.bind(&b.val, ty, b, subject.source(), cx);
+            cx.path.pop();
         }
     }
 

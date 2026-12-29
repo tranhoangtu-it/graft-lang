@@ -8,7 +8,7 @@ use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Piece, Side, Spec};
-use crate::types::Ty;
+use crate::types::{is_tuple, Ty};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -258,15 +258,24 @@ impl<'a> Lowerer<'a> {
         let shape = self.layouts.shape(ty)?;
         let place = self.lent(value, ty)?;
         if !shape.is_enum {
-            let mut lead = format!("{} {{ ", crate::defs::last_part(name));
+            let is_tuple = is_tuple(name);
+            let mut lead = match is_tuple {
+                true => "(".to_string(),
+                false => format!("{} {{ ", crate::defs::last_part(name)),
+            };
             for (m, parts) in def.members.iter().zip(&shape.members) {
-                self.show_text(out, &format!("{lead}{}: ", m.name));
+                match is_tuple {
+                    true => self.show_text(out, &lead),
+                    false => self.show_text(out, &format!("{lead}{}: ", m.name)),
+                }
                 let at = self.part(&place, &parts[0]);
                 self.show_at(out, parts[0].ty, at)?;
                 lead = ", ".to_string();
             }
             let end = if shape.members.is_empty() {
                 lead.trim_end().to_string() + "}"
+            } else if is_tuple {
+                ")".to_string()
             } else {
                 " }".to_string()
             };
