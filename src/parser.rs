@@ -18,6 +18,7 @@ mod macros;
 mod modules;
 mod numbered;
 mod operators;
+mod own_names;
 mod patterns;
 mod settle;
 mod sockets;
@@ -215,6 +216,7 @@ fn parse_with(
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
+    let has_own = own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
     p.beside = beside;
@@ -242,7 +244,13 @@ fn parse_with(
         }
     }
     if !errors.is_empty() {
+        if has_own {
+            own_names::unmark(&mut errors);
+        }
         return Err(errors);
+    }
+    if has_own {
+        own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
     }
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();

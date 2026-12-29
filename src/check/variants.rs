@@ -79,7 +79,12 @@ impl<'s> Checker<'s> {
             return None;
         };
         let member = &def.members[at];
-        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        // `ok::<i64, string>(n)` says what nothing else may say.
+        let written = cx.type_args.take().filter(|_| n.kind == Kind::Call);
+        let args: Vec<Ty> = match written.filter(|w| w.len() == def.generics.len()) {
+            Some(written) => written,
+            None => def.generics.iter().map(|_| cx.fresh()).collect(),
+        };
         let ty = Ty::with_args(found.owner, &args);
         self.adopt(ty, want, cx);
         cx.note_target(n, &format!("{}::{}", found.owner, member.name), &args);
