@@ -182,6 +182,9 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         }
         let ty = self.ty(s)?;
+        if check::chained(ty).is_some() {
+            return self.let_chain(&s.val, init, ty);
+        }
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
             let mut spot = self.spot(init)?;
             let to = ty.target();
@@ -196,6 +199,14 @@ impl<'a> Lowerer<'a> {
                 let mut values = self.read(spot.place, ty)?;
                 self.leave_with(mark, &mut values)?;
                 return self.declare_all(&s.val, ty, values);
+            }
+            if s.kind == Kind::LetMut {
+                let place = self.steady_place(spot.place);
+                let word = self.word_of(place, ty)?;
+                let at = self.word_local();
+                self.set(at, word);
+                self.leave(mark)?;
+                return self.declare_cursor(&s.val, ty, at);
             }
             let place = self.steady_place(spot.place);
             self.leave(mark)?;
@@ -217,6 +228,11 @@ impl<'a> Lowerer<'a> {
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
         let var = self.vars.len();
+        if let (Ty::Ref(..), Kind::LetMut) = (ty, s.kind) {
+            let at = self.word_local();
+            self.set(at, values.remove(0));
+            return self.declare_cursor(&s.val, ty, at);
+        }
         self.declare_all(&s.val, ty, values)?;
         if crate::ast::is_unset(init) {
             self.moved(var, 0, self.layouts.width(ty)?);
@@ -225,11 +241,28 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// A variable that stands for the place whose word is in the local, and later for others.
+    fn declare_cursor(&mut self, name: &'a str, ty: Ty, at: Local) -> R<()> {
+        let place = self.place_of(Expr::Get(at), ty)?;
+        self.vars.push(Var {
+            cursor: Some((at, ty)),
+            ..Var::plain(name, ty.target(), place)
+        });
+        Ok(())
+    }
+
     // ---- assignment -------------------------------------------------------
 
     /// `name = value;`, where the name may be a path of fields.
     fn assign(&mut self, s: &'a Node) -> R<()> {
         let ty = self.ty(s)?;
+        if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
+            if let Some((at, _)) = self.vars[var].cursor {
+                let address = self.value_of(&s.kids[0], ty)?.remove(0);
+                self.set(at, address);
+                return Ok(());
+            }
+        }
         if ty == Ty::String {
             if let Some(parts) = added(s) {
                 return self.add_to(s, &parts);
@@ -243,6 +276,11 @@ impl<'a> Lowerer<'a> {
     fn store_name(&mut self, path: &str, ty: Ty, mut values: Vec<Expr>) -> R<()> {
         let Some(target) = self.variable(path)? else {
             return internal(format!("no variable `{path}`"));
+        };
+        // Another handle, or a value behind the one that is there.
+        let target = match target.ty.behind().is_some() {
+            true => self.through(target, ty),
+            false => target,
         };
         let width = self.layouts.width(ty)?;
         let place = match target.owner {
@@ -296,7 +334,8 @@ impl<'a> Lowerer<'a> {
         let [target, value] = s.kids.as_slice() else {
             return internal("an assignment without two sides");
         };
-        let ty = self.ty(target)?;
+        // A call can give the place.
+        let ty = self.ty(target)?.target();
         if !s.val.is_empty() {
             // The place comes first, as in `x = x + value`. Nothing in the value changes
             // what it is part of.

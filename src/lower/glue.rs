@@ -6,7 +6,7 @@ use super::{add, internal, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Local, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, FILE};
+use crate::types::{end_and_copy, Ty};
 
 impl Lowerer<'_> {
     pub(super) fn glue(&mut self, glue: Glue, ty: Ty, symbol: String) -> R<Func> {
@@ -97,9 +97,9 @@ impl Lowerer<'_> {
             self.out.push(Stmt::If(value, stmts, Vec::new()));
             return Ok(());
         }
-        if matches!(ty, Ty::Named(FILE, _)) {
-            let close = self.runtime("__file_drop", vec![value.clone()]);
-            self.out.push(Stmt::Do(close));
+        if let Some((end, _)) = end_and_copy(ty) {
+            let end = self.runtime(end, vec![value.clone()]);
+            self.out.push(Stmt::Do(end));
         }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;
@@ -158,8 +158,8 @@ impl Lowerer<'_> {
             self.return_word(made);
             return Ok(());
         }
-        if matches!(ty, Ty::Named(FILE, _)) {
-            let symbol = self.symbol_of("__file_clone", &[]);
+        if let Some((_, copy)) = end_and_copy(ty) {
+            let symbol = self.symbol_of(copy, &[]);
             let words = self.result_of(Callee::Fn(symbol), vec![value], ty)?;
             return self.give(words);
         }

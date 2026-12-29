@@ -333,12 +333,12 @@ fn rotate_right(a: i64, n: i64) -> i64 {
     rotate_left(a, -n)
 }
 
-fn try_from(n: i64) -> result<i64, string> {
+fn try_from(n: i64) -> result<i64, TryFromIntError> {
     ok(n)
 }
 
 // The number that is written in the digits of another base, from 2 to 36.
-fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<i64, string> {
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<i64, ParseIntError> {
     if base < 2 || base > 36 {
         panic("the digits of a number are for a base from 2 to 36, not {}", base);
     }
@@ -354,12 +354,12 @@ fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<i64
             _ => none,
         };
         let some(sum) = next else {
-            return err("`" + s + "` is not a number in base " + to_string(base));
+            return err(__int_error(s, base, MAX, true));
         };
         out = sum;
     }
     if len(s) == from || !negative && out == MIN {
-        return err("`" + s + "` is not a number in base " + to_string(base));
+        return err(__int_error(s, base, MAX, true));
     }
     ok(if negative { out } else { -out })
 }

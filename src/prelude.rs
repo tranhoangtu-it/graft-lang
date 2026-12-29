@@ -21,6 +21,8 @@ pub const PATH: &str = "<library>";
 /// the source. Types and names starting with `__` are in no module.
 const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/core.gft")),
+    ("", include_str!("prelude/error.gft")),
+    ("error", include_str!("prelude/any_error.gft")),
     ("", include_str!("prelude/heap.gft")),
     ("", include_str!("prelude/output.gft")),
     ("", include_str!("prelude/number.gft")),
@@ -34,6 +36,7 @@ const SHARED: &[(&str, &str)] = &[
     ("option", include_str!("prelude/option.gft")),
     ("result", include_str!("prelude/result.gft")),
     ("vec", include_str!("prelude/vec.gft")),
+    ("iter", include_str!("prelude/iter.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("map", include_str!("prelude/map.gft")),
@@ -49,6 +52,23 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/threads.gft")),
+    ("vec", include_str!("prelude/par.gft")),
+    ("thread", include_str!("prelude/thread.gft")),
+    ("joiner", include_str!("prelude/joiner.gft")),
+    ("scope", include_str!("prelude/scope.gft")),
+    ("arc", include_str!("prelude/arc.gft")),
+    ("weak", include_str!("prelude/weak.gft")),
+    ("mutex", include_str!("prelude/mutex.gft")),
+    ("poisoned", include_str!("prelude/poisoned.gft")),
+    ("rwlock", include_str!("prelude/rwlock.gft")),
+    ("condvar", include_str!("prelude/condvar.gft")),
+    ("barrier", include_str!("prelude/barrier.gft")),
+    ("atomic", include_str!("prelude/atomic.gft")),
+    ("once_lock", include_str!("prelude/once_lock.gft")),
+    ("mpsc", include_str!("prelude/mpsc.gft")),
+    ("sender", include_str!("prelude/sender.gft")),
+    ("receiver", include_str!("prelude/receiver.gft")),
     ("", include_str!("prelude/process.gft")),
     ("", include_str!("prelude/time.gft")),
     ("", include_str!("prelude/files.gft")),
@@ -225,7 +245,7 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     let load = || {
         let mut declared = Vec::new();
         // Room for all, so that the table is not made anew while it fills.
-        let mut unread = HashMap::with_capacity(2400);
+        let mut unread = HashMap::with_capacity(2700);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {
@@ -237,10 +257,7 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
             }
         }
         let mut sigs = defs::library_signatures(&declared);
-        for name in unread.keys() {
-            sigs.note_receiver(name);
-        }
-        sigs.unread = unread;
+        sigs.set_unread(unread);
         Ok(Library {
             sigs,
             checked: Mutex::new(HashSet::new()),
@@ -282,9 +299,8 @@ impl Library {
             move_down(&item, function.above);
             Ok(item)
         };
-        let item = (**function.parsed.get_or_init(|| Box::new(read())))
-            .as_ref()
-            .map_err(Clone::clone)?;
+        let parsed = function.parsed.get_or_init(|| Box::new(read()));
+        let item = (**parsed).as_ref().map_err(Clone::clone)?;
         // One thread at a time writes notes, and nobody reads them before.
         let mut checked = self
             .checked
@@ -322,7 +338,8 @@ mod tests {
             let mut functions = 0;
             for item in &whole.items {
                 if item.kind == Kind::Fn {
-                    let alone = library.function(&item.val).expect("it is correct");
+                    let alone = library.function(&item.val);
+                    let alone = alone.unwrap_or_else(|why| panic!("{}: {why}", item.val));
                     let facts = |n: &Node| (n.hash(), n.line.get());
                     assert_eq!(alone.map(facts), Some(facts(item)), "{}", item.val);
                     functions += 1;
@@ -332,7 +349,14 @@ mod tests {
             // What is read of a function before it is called says the same of its types.
             for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
                 let unread = &library.sigs.unread[&item.val];
-                let alone = parse_one(&unread.declaration(), 0, unread.module).expect("it parses");
+                let declared = unread.declaration();
+                // `ParseIntError::to_string` says itself where it belongs.
+                let own = format!("fn {}::", unread.module);
+                let module = match declared.starts_with(&own) {
+                    true => "",
+                    false => unread.module,
+                };
+                let alone = parse_one(&declared, 0, module).expect("it parses");
                 let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }

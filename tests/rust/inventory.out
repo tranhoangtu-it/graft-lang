@@ -1,0 +1,8 @@
+cost: 7.50
+total: 67.50
+gadget        5    10.00
+widget        7     2.50
+error: unknown item: gizmo
+error: not enough gadget: requested 50, available 5 / OutOfStock { item: "gadget", requested: 50, available: 5 }
+added widget x10; added gadget x5; removed widget x3
+fatal: invalid quantity

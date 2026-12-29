@@ -1,0 +1,110 @@
+// A place that gets its value once, from whoever asks first. Its block starts with a word that
+// says how far that is, and has the value from byte 16 on. The word is 0 when nobody asked
+// yet, 1 while somebody works the value out, 2 when others wait for that, and 3 when it is
+// there. A `static` has such a word too, in which the address of the value takes the place
+// of the 3.
+fn new<T>() -> once_lock<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 0);
+    __own(at)
+}
+
+// Whether it is up to the caller to work the value out. If not, it is there.
+fn __begin_once(at: i64) -> bool {
+    loop {
+        let state = __exchange_if(at, 0, 1);
+        if state == 0 {
+            return true;
+        }
+        if state > 2 {
+            return false;
+        }
+        if __threads() {
+            if state == 2 || __exchange_if(at, 1, 2) == 1 {
+                __about_to_wait();
+                __sleep_on(at, 2, -1);
+            }
+        } else {
+            __fatal("error: a value that is worked out once needs itself for that\n");
+        }
+    }
+}
+
+fn __end_once(at: i64, state: i64) {
+    let before = __exchange(at, state);
+    if __threads() && before == 2 {
+        __wake(at, -1);
+    }
+}
+
+fn __set_once<T>(at: i64, value: T) {
+    __put_value(at + 16, value);
+    __end_once(at, 3);
+}
+
+fn set<T>(o: &once_lock<T>, value: T) -> result<unit, T> uses io {
+    let at = __word(o);
+    if !__begin_once(at) {
+        return err(value);
+    }
+    __set_once(at, value);
+    ok()
+}
+
+fn get<T>(o: &once_lock<T>) -> option<&mut T> {
+    if __look(__word(o)) == 3 { some(__own(__word(o) + 16)) } else { none }
+}
+
+fn get_or_init<T>(o: &once_lock<T>, make: fn() -> T) -> &mut T {
+    let at = __word(o);
+    if __look(at) != 3 && __begin_once(at) {
+        __set_once(at, make());
+    }
+    __own(at + 16)
+}
+
+fn into_inner<T>(o: once_lock<T>) -> option<T> {
+    let at = __word(o);
+    __forget(o);
+    let value = if __peek(at) == 3 { some(__take_value(at + 16)) } else { none };
+    __free(at);
+    value
+}
+
+fn __drop_once_lock<T>(o: &once_lock<T>) {
+    let at = __word(o);
+    if at == 0 {
+        return;
+    }
+    if __peek(at) == 3 {
+        let value: T = __take_value(at + 16);
+        drop(value);
+    }
+    __free(at);
+}
+
+fn __show_once_lock<T>(out: i64, o: &once_lock<T>) -> i64 {
+    let shown = __add(out, __word("OnceLock("));
+    let shown = match o.get() {
+        some(value) => __show(shown, *value),
+        none => __add(shown, __word("<uninit>")),
+    };
+    __add_byte(shown, ')')
+}
+
+// Where the value of a `static` is, whose word is at `slot`.
+fn __static<T>(slot: i64, make: fn() -> T) -> i64 {
+    let at = __peek(slot);
+    if at > 2 { at } else { __make_static(slot, make) }
+}
+
+fn __make_static<T>(slot: i64, make: fn() -> T) -> i64 {
+    if __begin_once(slot) {
+        let like: vec<T> = [];
+        let at = __alloc(__stride(like));
+        __put_value(at, make());
+        __end_once(slot, at);
+    }
+    __peek(slot)
+}

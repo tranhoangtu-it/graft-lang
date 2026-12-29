@@ -25,7 +25,8 @@ fn known_type(name: &str, args: &[Ty]) -> Option<Ty> {
             Ty::with_args("map", &[arg(0)?, arg(1)?])
         }
         "HashSet" | "BTreeSet" | "Set" | "set" => Ty::with_args("map", &[arg(0)?, Ty::Bool]),
-        "Box" | "Rc" | "Arc" => arg(0)?,
+        "Box" | "Rc" => arg(0)?,
+        "Arc" => Ty::with_args("arc", &[arg(0)?]),
         _ => return None,
     })
 }
@@ -230,6 +231,11 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
 }
 
 /// An argument without its `&`.
+/// `&mut n`
+pub(super) fn lent(n: &Node) -> Node {
+    Node::new(Kind::Ref, "&mut", vec![peeled(n)])
+}
+
 fn peeled(n: &Node) -> Node {
     if n.kind == Kind::Ref {
         n.kids[0].clone()

@@ -14,7 +14,7 @@ const EXIT: &str = "__exit";
 
 /// Functions of the library for what happens seldom, called by those that are called often. The
 /// code for such a call stands aside, and what is around it does not mind it.
-const SELDOM: [&str; 11] = [
+const SELDOM: [&str; 16] = [
     "__grow",
     "__alloc_new",
     "__alloc_large",
@@ -26,6 +26,11 @@ const SELDOM: [&str; 11] = [
     "__flush",
     "__write",
     "__is_console",
+    "__lock_late",
+    "__make_static",
+    "__give_back",
+    "__take_back",
+    "__inherit_pages",
 ];
 
 /// Below this many functions one thread looks at them all.
@@ -262,6 +267,15 @@ fn each_stmt<'s>(stmts: &'s [Stmt], f: &mut impl FnMut(&'s Stmt), g: &mut impl F
     }
 }
 
+/// What a routine writes to. At those that threads talk to each other with, a thread sees what
+/// others wrote anywhere.
+pub(super) fn routine_writes(rt: Rt) -> Writes {
+    match rt {
+        Rt::MulMod | Rt::Heap | Rt::ThreadHeap(_) => Writes::Nothing,
+        _ => Writes::Anything,
+    }
+}
+
 /// What the statement itself writes to.
 fn writes_of(s: &Stmt) -> Writes {
     match s {
@@ -350,10 +364,11 @@ impl Units {
         let lambdas = std::mem::take(&mut func.inner);
         let inner = lambdas.into_iter().map(|f| self.add(f, file, line));
         let inner = inner.collect();
-        let at = self.all.len() as u32;
-        self.names.insert(func.symbol.clone(), at);
+        // One that is there already is another one in a program with threads.
+        let next = self.all.len() as u32;
+        let at = *self.names.entry(func.symbol.clone()).or_insert(next);
         let calls_itself_last = returns_own_call(&func.body, &func.symbol, func.params.len());
-        self.all.push(Unit {
+        let unit = Unit {
             file,
             line,
             inner,
@@ -370,7 +385,11 @@ impl Units {
             is_at_the_end: AT_THE_END.contains(&func.symbol.as_str()),
             calls_itself_last,
             func,
-        });
+        };
+        match self.all.get_mut(at as usize) {
+            Some(old) => *old = unit,
+            None => self.all.push(unit),
+        }
         at
     }
 
@@ -410,8 +429,8 @@ impl Units {
                         facts.calls_values = true;
                         facts.writes = Writes::Anything;
                     }
-                    Expr::Call(Callee::Rt(rt), _) if *rt == Rt::System => {
-                        facts.writes = Writes::Anything;
+                    Expr::Call(Callee::Rt(rt), _) => {
+                        facts.writes = facts.writes.max(routine_writes(*rt));
                     }
                     Expr::FnValue(name) => facts.values.extend(self.find(name)),
                     Expr::InnerValue(i) | Expr::InnerCode(i) => {
@@ -504,8 +523,8 @@ impl Units {
                         Some(at) => self.all[at as usize].writes,
                         None => Writes::Anything,
                     },
-                    Callee::Rt(Rt::MulMod | Rt::Heap) => Writes::Nothing,
-                    _ => Writes::Anything,
+                    Callee::Rt(rt) => routine_writes(*rt),
+                    Callee::Local(_) => Writes::Anything,
                 });
             }
         });

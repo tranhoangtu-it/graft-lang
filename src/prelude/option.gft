@@ -137,6 +137,34 @@ fn zip<T, U>(o: option<T>, other: option<U>) -> option<(T, U)> {
     }
 }
 
+// The value where it is, to be changed.
+fn as_mut<T>(o: &mut option<T>) -> option<&mut T> {
+    match o {
+        some(x) => some(x),
+        none => none,
+    }
+}
+
+// The value where it is; what `f` gives is put there if there is none.
+fn get_or_insert_with<T>(o: &mut option<T>, f: fn() -> T) -> &mut T {
+    if is_none(o) {
+        o = some(f());
+    }
+    match o {
+        some(x) => x,
+        none => panic("nothing was put there"),
+    }
+}
+
+// Puts a value there, whatever was there before.
+fn insert<T>(o: &mut option<T>, x: T) -> &mut T {
+    o = some(x);
+    match o {
+        some(y) => y,
+        none => panic("nothing was put there"),
+    }
+}
+
 fn flatten<T>(o: option<option<T>>) -> option<T> {
     match o {
         some(inner) => inner,

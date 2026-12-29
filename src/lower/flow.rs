@@ -6,14 +6,16 @@
 //! those where it is dead.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use super::doors::Hidden;
+use super::lazy::Lazy;
 use super::stmts::Want;
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::instance::Glue;
-use crate::ir::{Expr, Stmt};
+use crate::ir::{Expr, Local, Stmt};
 use crate::types::Ty;
 
 pub(super) struct Var<'a> {
@@ -29,6 +31,11 @@ pub(super) struct Var<'a> {
     /// The rest of a list a loop takes apart: the words are the list and the first
     /// position that is still in it.
     pub(super) is_rest: bool,
+    /// It stands for one place after the other: this holds the word that is the current one,
+    /// as a value of this type.
+    pub(super) cursor: Option<(Local, Ty)>,
+    /// It stands for a chain, which is no value.
+    pub(super) lazy: Option<Rc<Lazy>>,
     /// It was declared without a value.
     pub(super) is_unset: bool,
 }
@@ -43,6 +50,8 @@ impl<'a> Var<'a> {
             owners: Vec::new(),
             is_lent: false,
             is_rest: false,
+            cursor: None,
+            lazy: None,
             is_unset: false,
         }
     }
@@ -85,7 +94,27 @@ fn root(n: &Node) -> Option<&str> {
     match n.kind {
         Kind::Var => Some(n.val.split('.').next().unwrap_or(&n.val)),
         Kind::Field | Kind::Ref => root(&n.kids[0]),
+        Kind::Unary if n.val == "*" => root(&n.kids[0]),
         _ => None,
+    }
+}
+
+/// Whether a variable comes to stand for another place that is only looked at.
+fn has_cursor(n: &Node) -> bool {
+    let is_lent = |k: &Node| k.kind == Kind::Ref && k.val == "&";
+    n.kind == Kind::Assign && n.kids.iter().any(is_lent) || n.kids.iter().any(has_cursor)
+}
+
+/// Collects the variables that parts of are looked at by such a variable.
+pub(super) fn looked_into<'a>(body: &'a Node, names: &mut HashSet<&'a str>) {
+    fn collect<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
+        if n.kind == Kind::Match {
+            names.extend(n.kids.first().and_then(root));
+        }
+        n.kids.iter().for_each(|k| collect(k, names));
+    }
+    if has_cursor(body) {
+        collect(body, names);
     }
 }
 
@@ -96,12 +125,51 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
         Kind::Let | Kind::LetMut | Kind::LetTuple => n.kids.get(1),
         _ => None,
     };
+    // `let mut at = &list;` and `at = &other;`
+    if let (Kind::LetMut | Kind::Assign, Some(place)) = (n.kind, n.kids.last()) {
+        names.extend(root(place).filter(|_| place.kind == Kind::Ref));
+    }
     if let Some(lent) = lent.filter(|l| l.kind == Kind::Ref && l.val == "&mut") {
         names.extend(root(lent));
     }
+    // What gives a place in what it was lent, or a place itself as a value.
+    let gives_place = |n: &Node| {
+        n.ty.get()
+            .is_some_and(|t| t.any(&mut |t| matches!(t, Ty::Ref(..))))
+    };
+    if n.kind == Kind::Call && gives_place(n) {
+        names.extend(n.kids.iter().filter_map(root));
+    } else if n.kind == Kind::Call {
+        // What goes on after a chain that took some of its values.
+        let function = match n.target.get() {
+            Some(Ty::Named(name, _)) => name,
+            _ => "",
+        };
+        if function.starts_with("std::iter::") {
+            let first = usize::from(matches!(
+                function,
+                "std::iter::by_ref" | "std::iter::next" | "std::iter::peek" | "std::iter::next_if"
+            ));
+            let lent = n.kids.iter().enumerate();
+            let stays =
+                |k: &Node| matches!(k.target.get(), Some(Ty::Named(crate::check::IN_PLACE, _)));
+            let lent = lent.filter(|(i, k)| *i < first || k.kind == Kind::Ref || stays(k));
+            names.extend(lent.filter_map(|(_, k)| root(k)));
+        }
+    } else if n.kind == Kind::ForEach {
+        let is_chain = matches!(n.target.get(), Some(Ty::Named(crate::check::TAKEN, _)));
+        let items = n.kids.first().filter(|k| k.kind == Kind::Ref && is_chain);
+        names.extend(items.and_then(root));
+    } else {
+        let lent = |k: &&Node| k.kind == Kind::Ref && (k.val == "&mut" || n.kind == Kind::Block);
+        names.extend(n.kids.iter().filter(lent).filter_map(root));
+    }
     if n.kind == Kind::Lambda {
         if let Some(Ty::Named(changed, _)) = n.target.get() {
-            names.extend(changed.split_whitespace());
+            // What a thread takes along is marked in another way, see `once.rs`.
+            let changed = changed.split_whitespace();
+            let changed = changed.map(|name| name.trim_start_matches('!'));
+            names.extend(changed.filter(|name| !name.starts_with(['=', '+'])));
         }
     }
     for k in &n.kids {
@@ -139,7 +207,11 @@ impl<'a> Lowerer<'a> {
     // ---- variables --------------------------------------------------------
 
     pub(super) fn find(&self, name: &str) -> Option<usize> {
-        self.vars.iter().rposition(|v| v.name == name)
+        let known = self.vars[self.base..].iter();
+        known
+            .rev()
+            .position(|v| v.name == name)
+            .map(|i| self.vars.len() - 1 - i)
     }
 
     /// Whether a variable is better kept in the frame than in locals of its own.
@@ -157,6 +229,13 @@ impl<'a> Lowerer<'a> {
 
     /// Declares a variable that takes over the value.
     pub(super) fn declare(&mut self, name: &'a str, ty: Ty, mut values: Vec<Expr>) -> R<()> {
+        if let (Ty::Ref(inner, _), 1) = (ty, values.len()) {
+            // Another name for a place.
+            let at = self.steady(values.remove(0));
+            let place = self.place_of(at, ty)?;
+            self.vars.push(Var::plain(name, *inner, place));
+            return Ok(());
+        }
         let width = self.layouts.width(ty)?;
         if values.len() != width {
             return internal(format!("`{name}` does not fit its value"));

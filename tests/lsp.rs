@@ -762,6 +762,84 @@ fn renaming_what_is_written_as_in_rust() {
     e.close();
 }
 
+const THREADS: &str = r#"use std::sync::{Arc, Mutex};
+use std::thread;
+
+struct Shared {
+    names: Mutex<Vec<String>>,
+    best: Mutex<i64>,
+}
+
+impl Shared {
+    fn note(&self, name: String) {
+        self.names.lock().unwrap().push(name);
+    }
+}
+
+fn main() {
+    let shared = Arc::new(Shared { names: Mutex::new(Vec::new()), best: Mutex::new(0) });
+    let mut threads = Vec::new();
+    for id in 0..3 {
+        let own = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            own.note(format!("thread {id}"));
+            {
+                let mut best = own.best.lock().unwrap();
+                *best = (*best).max(id);
+            }
+            *own.best.lock().unwrap() += id;
+        }));
+    }
+    for t in threads {
+        t.join().unwrap();
+    }
+    println!("{} {}", shared.names.lock().unwrap().len(), shared.best.lock().unwrap());
+}
+"#;
+
+#[test]
+fn renaming_what_threads_share() {
+    let dir = Dir::new("shared");
+    let path = dir.write("a.gft", THREADS);
+    let mut e = Editor::start(None);
+    assert_eq!(e.open(&path, THREADS), Vec::<Json>::new());
+    let cases = [
+        ("own =", "mine", "own.", "*mine.best.lock().unwrap() += id;"),
+        (
+            "names:",
+            "words",
+            "names",
+            "self.words.lock().unwrap().push(name);",
+        ),
+        ("best =", "most", "*best", "*most = (*most).max(id);"),
+        ("note(&self", "keep", "note(", "own.keep(format!"),
+        ("id in", "k", "{id}", "format!(\"thread {k}\")"),
+    ];
+    for (what, new, before, after) in cases {
+        let edit = e.here(
+            "textDocument/rename",
+            &path,
+            position(THREADS, what, 0),
+            &format!(",\"newName\":\"{new}\""),
+        );
+        let renamed = edited(THREADS, edits_for(&edit, &path));
+        assert!(
+            renamed.contains(after) && !renamed.contains(before),
+            "{what} -> {new}:\n{renamed}"
+        );
+    }
+    // After a dot there is what the `Arc` leads to.
+    let typed = "        shared.\n        let own = Arc";
+    let text = THREADS.replace("        let own = Arc", typed);
+    e.change(&path, &text);
+    let place = position(&text, typed, 15);
+    let found = labels(&e.here("textDocument/completion", &path, place, ""));
+    for name in ["names", "best", "note", "clone"] {
+        assert!(found.iter().any(|f| f == name), "no {name} in {found:?}");
+    }
+    e.close();
+}
+
 #[test]
 fn completion_and_signature_help() {
     let (_dir, main, _geo, mut e) = shapes("complete");

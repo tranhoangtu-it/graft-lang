@@ -17,6 +17,7 @@
 //! canonical text has the short ones in it. A literal with `\\{` in it is just a text.
 
 use crate::ast::{Category, Kind, Node, Span};
+use crate::defs::RESERVED_PREFIX;
 use crate::parser::parse_snippet;
 
 /// How to write one value.
@@ -384,6 +385,24 @@ pub(crate) fn filled(text: &Node) -> Option<Node> {
     Some(Node::new(Kind::Call, "format", kids).at(text.span))
 }
 
+/// A template without values as the text it stands for: `"{{"` is a brace.
+pub(crate) fn plain(text: Node) -> Node {
+    if text.kind != Kind::Str || !text.val.contains(['{', '}']) {
+        return text;
+    }
+    let texts = split(&text.val).ok().and_then(|raw| {
+        let part = |r: Raw| match r {
+            Raw::Text(t) => Some(t),
+            Raw::Hole(..) => None,
+        };
+        raw.into_iter().map(part).collect::<Option<String>>()
+    });
+    match texts {
+        Some(val) => Node { val, ..text },
+        None => text,
+    }
+}
+
 /// The format with `*` for a width or digits that a variable or an argument says, as in
 /// `>w$.d$`, and what these are.
 fn without_names(spec: &str) -> (String, Vec<String>) {
@@ -615,6 +634,44 @@ pub(crate) fn meant(text: &str, is_known: impl Fn(&str) -> bool) -> Option<(Stri
     }
     template.push_str(&escape(rest));
     (!values.is_empty() && template != "{}").then_some((template, values))
+}
+
+/// The template with the names between its braces that `is_named` knows written with the
+/// prefix no name of a program has.
+pub(crate) fn with_reserved(template: &str, is_named: impl Fn(&str) -> bool) -> String {
+    let Ok(raw) = split(template) else {
+        return template.to_string();
+    };
+    let own = |name: &str| match is_named(name) {
+        true => format!("{RESERVED_PREFIX}{name}"),
+        false => name.to_string(),
+    };
+    let mut out = String::new();
+    for r in raw {
+        match r {
+            Raw::Text(t) => out.push_str(&escape(&t)),
+            Raw::Hole(name, how) => {
+                let mut parts = how.split('$').peekable();
+                let mut spec = String::new();
+                while let Some(part) = parts.next() {
+                    if parts.peek().is_none() {
+                        spec.push_str(part);
+                        break;
+                    }
+                    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                    let start = part.rfind(|c| !is_word(c)).map_or(0, |at| {
+                        at + part[at..].chars().next().map_or(1, char::len_utf8)
+                    });
+                    spec.push_str(&format!("{}{}$", &part[..start], own(&part[start..])));
+                }
+                out.push_str(&match spec.as_str() {
+                    "" => format!("{{{}}}", own(&name)),
+                    spec => format!("{{{}:{spec}}}", own(&name)),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The template that stands for `text` itself.

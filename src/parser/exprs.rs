@@ -7,7 +7,9 @@ use crate::template;
 use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
+use super::handles::unstarred;
 use super::items::owner_name;
+use super::macros::macro_name;
 use super::traits::OF_INPUT;
 use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
 
@@ -88,54 +90,6 @@ pub(super) fn fits(value: Node, patterns: Vec<Node>, span: Span) -> Node {
     Node::new(Kind::Match, "", arms).at(span)
 }
 
-/// The function that does what a macro of Rust does.
-fn macro_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "println" => "print",
-        "eprintln" => "eprint",
-        "format" => "format",
-        "print" => "print_text",
-        "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
-        "assert" | "debug_assert" | "assert_ne" => "assert",
-        "assert_eq" | "debug_assert_eq" => "assert_eq",
-        "write" => ".write_text",
-        "writeln" => ".write_line",
-        _ => return None,
-    })
-}
-
-/// What the call of a macro of Rust stands for.
-fn called_macro(name: &str, mut args: Vec<Node>) -> Node {
-    let function = macro_name(name).unwrap_or(name);
-    if name == "assert_ne" && args.len() > 1 {
-        let right = args.remove(1);
-        let left = args.remove(0);
-        args.insert(0, Node::new(Kind::Binary, "!=", vec![left, right]));
-    }
-    if matches!(name, "write" | "writeln") && !args.is_empty() {
-        // `&mut out`: it is the receiver.
-        let to = match args.remove(0) {
-            mut borrow if borrow.kind == Kind::Ref => borrow.kids.swap_remove(0),
-            to => to,
-        };
-        template::take_names_out("format", &mut args);
-        let text = match args.len() {
-            0 => Node::new(Kind::Str, "", vec![]),
-            1 => args.swap_remove(0),
-            _ => Node::new(Kind::Call, "format", args),
-        };
-        return Node::new(Kind::Call, function, vec![to, text]);
-    }
-    if args.is_empty() && function == "panic" {
-        args.push(Node::new(Kind::Str, name, vec![]));
-    }
-    template::take_names_out(function, &mut args);
-    if function == "print_text" && args.len() > 1 {
-        args = vec![Node::new(Kind::Call, "format", args)];
-    }
-    Node::new(Kind::Call, function, args)
-}
-
 /// The tuple of these values, or how many there are when that is no good.
 pub(super) fn tuple(values: Vec<Node>) -> Result<Node, usize> {
     let name = tuple_name(values.len()).ok_or(values.len())?;
@@ -169,7 +123,8 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            let sides = vec![habits::looked_at(lhs), habits::looked_at(rhs)];
+            let [left, right] = [lhs, rhs].map(|side| unstarred(habits::looked_at(side)));
+            let sides = habits::sides(op, left, right);
             lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
                 return self.too_deep();
@@ -234,7 +189,7 @@ impl Parser {
         Ok(n)
     }
 
-    fn unary(&mut self) -> R<Node> {
+    pub(super) fn unary(&mut self) -> R<Node> {
         self.nested(Self::unary_inner)
     }
 
@@ -248,12 +203,7 @@ impl Parser {
                 let span = self.span(start, target.span.end);
                 Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
             }
-            // A borrowed variable stands for the value it borrows, so there is
-            // nothing for `*` to say.
-            T::Star => {
-                self.bump()?;
-                self.unary()
-            }
+            T::Star => self.star(start),
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
@@ -263,6 +213,21 @@ impl Parser {
                 Ok(Node::new(Kind::Unary, op, vec![operand]).at(span))
             }
             _ => self.postfix(),
+        }
+    }
+
+    /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
+    /// called for the value.
+    pub(super) fn gives_place(&self, n: &Node) -> bool {
+        let own = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
+        match n.kind {
+            Kind::Call => {
+                own.ends_with("_mut")
+                    || self.lenders.iter().any(|l| l == own)
+                    || n.val.starts_with('.') && self.gives_place(&n.kids[0])
+            }
+            Kind::Try => self.gives_place(&n.kids[0]),
+            _ => false,
         }
     }
 
@@ -277,6 +242,9 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
+            if matches!(self.peek(), T::Dot | T::LBracket) {
+                n = unstarred(n);
+            }
             n = match self.peek() {
                 T::LBracket if *self.peek2() == T::DotDot && self.is_all() => {
                     // `v[..]` is all of it.
@@ -293,14 +261,6 @@ impl Parser {
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
-                    // `list.get_mut(i)?` is the place itself.
-                    if let Some((key, list)) = changes::place_to_change(&n) {
-                        let span = self.span(start, end);
-                        let there = Node::new(Kind::Try, "", vec![key]).at(span);
-                        let place = Node::new(Kind::Index, "", vec![list, there]).at(span);
-                        n = changes::lent(place);
-                        continue;
-                    }
                     let value = habits::as_option(n);
                     match habits::writes(&value) {
                         true => value,
@@ -309,6 +269,7 @@ impl Parser {
                 }
                 T::Dot => {
                     let starts_over = self.iter_until == self.last_end;
+                    let goes_on = self.chain_until == self.last_end;
                     self.bump()?;
                     let (path, _, end) = match self.peek() {
                         // Part of a tuple, with a space before its number.
@@ -321,6 +282,9 @@ impl Parser {
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
                         self.starts_over = starts_over;
+                        if goes_on {
+                            self.chain_until = 0;
+                        }
                         self.method(n, &path, &types, end)?
                     } else {
                         let span = self.span(start, end);
@@ -399,7 +363,11 @@ impl Parser {
         let mut kids = vec![receiver];
         let wants_option = matches!(name, "and_then" | "filter_map");
         let around = std::mem::replace(&mut self.gives_to_option, wants_option);
+        // What stands in the arguments is no part of this chain.
+        let goes_on = std::mem::replace(&mut self.chain_until, u32::MAX) == 0;
+        self.for_thread = name == "spawn";
         let end = self.arguments(&mut kids);
+        self.for_thread = false;
         self.gives_to_option = around;
         let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
@@ -415,11 +383,23 @@ impl Parser {
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
         }
+        Self::without_orders(&mut kids);
+        // Rust gives an `Option` there.
+        let of_own = self.beside.next && habits::is_made(&kids[0]);
+        let name = match goes_on || of_own {
+            true => habits::of_rust(name, kids.len()),
+            false => name,
+        };
+        let begins = matches!(name, "iter" | "into_iter") && kids.len() == 1;
+        self.chain_until = if goes_on || begins { end } else { u32::MAX };
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        // A function `iter` of the program can be meant.
+        let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         let n = match name {
+            _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             _ if self.sockets => sockets::method(name, kids, &self.readers)
                 .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
@@ -428,6 +408,12 @@ impl Parser {
         if name == "as_str" {
             self.said_str = Some(self.pos);
         }
+        // What gives its values one by one is made a list by `collect` only.
+        let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
+        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+            true => Node::new(Kind::Call, ".to_vec", vec![n]),
+            false => n,
+        };
         // One that says nothing leaves the value as it was.
         Ok(match n.span.end {
             0 => n.at(self.span(start, end)),
@@ -468,10 +454,16 @@ impl Parser {
                 return self.loop_(String::new())
             }
             T::LBracket => return self.array_literal(),
-            // What a lambda uses from around it is only lent in any case.
+            // What a lambda uses from around it is only lent in any case, unless it goes to a
+            // thread. But one that changes a number changes a copy of its own.
             T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
                 self.bump()?;
-                return self.lambda();
+                let for_thread = std::mem::take(&mut self.for_thread);
+                let mut lambda = self.lambda()?;
+                if for_thread || lambda.kids.last().is_some_and(super::handles::changes) {
+                    lambda.val = "move".to_string();
+                }
+                return Ok(lambda);
             }
             T::Ident(_) => return self.name(),
             T::Lt => {
@@ -585,7 +577,11 @@ impl Parser {
             self.block()?
         } else {
             // `|x| sum += x` is the block with that statement.
-            let mut value = self.simple_stmt()?;
+            let mut value = match self.peek() {
+                T::For => self.for_stmt()?,
+                T::While => self.while_stmt()?,
+                _ => self.simple_stmt()?,
+            };
             if wants_option && *self.peek() == T::RParen && self.said_str == Some(self.pos) {
                 value = self.as_option(value);
             }
@@ -637,6 +633,14 @@ impl Parser {
             self.bump()?;
             self.bump()?;
             let (last, _, end) = self.path("a function")?;
+            // Its type is written nowhere else, so it goes with the call.
+            let is_empty = matches!(last.as_str(), "new" | "default" | "with_capacity");
+            if let Some(ty) = habits::type_of(&name, &types).filter(|_| is_empty) {
+                let _capacity = self.arguments(&mut Vec::new())?;
+                let name = format!("empty::<{}>", ty.name());
+                let span = self.span(s, self.last_end);
+                return Ok(Node::new(Kind::Call, name, vec![]).at(span));
+            }
             (name, e) = (format!("{name}::{last}"), end);
         }
         if name == "loop" {
@@ -693,10 +697,17 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let known = self.shared_function(&name, args);
+                if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
+                    if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
+                        let ends = ["sender", "receiver"].map(|end| Ty::with_args(end, &[*ty]));
+                        self.ends = Ty::tuple(&ends);
+                    }
+                }
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let mut n = match habits::function(&name, args) {
+                let mut n = match known.or_else(|args| habits::function(&name, args)) {
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
@@ -706,6 +717,10 @@ impl Parser {
                     }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
+                if n.val == "print" {
+                    let shown = std::mem::take(&mut n.kids).into_iter();
+                    n.kids = shown.map(habits::as_element).collect();
+                }
                 template::take_names_out(&n.val, &mut n.kids);
                 Ok(n.at(self.span(s, end)))
             }
@@ -719,9 +734,7 @@ impl Parser {
             }
             T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
                 self.bump()?;
-                let mut args = Vec::new();
-                let end = self.arguments(&mut args)?;
-                let mut made = called_macro(&name, args);
+                let (mut made, end) = self.called_macro(&name)?;
                 // What `Display` writes to is a text, also in a file with sockets.
                 if self.sockets && !self.shows {
                     sockets::written(&mut made);
@@ -751,7 +764,10 @@ impl Parser {
             }
             _ => Ok(match habits::variable(&name) {
                 Some(known) => known.at(self.span(s, e)),
-                None => var(self, &name),
+                None => var(
+                    self,
+                    name.rsplit_once("mpsc::").map_or(&name, |(_, last)| last),
+                ),
             }),
         }
     }

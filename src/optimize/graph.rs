@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+use crate::asm::Rt;
 use crate::ir::{Bin, Cell, Un};
+use crate::link::{Os, STATIC_SLOT};
 
 /// The numbers and small keys here come from the compiler itself, so a quick hash will do.
 #[derive(Default)]
@@ -63,15 +65,26 @@ pub(super) enum Symbol {
     Heap,
 }
 
+impl Symbol {
+    /// Whether what is there stays the same while the program runs.
+    pub(super) fn is_fixed(&self) -> bool {
+        match self {
+            Symbol::Heap => false,
+            Symbol::Table(name) => !name.starts_with(STATIC_SLOT),
+            _ => true,
+        }
+    }
+}
+
 /// What a call goes to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Target {
     Unit(u32),
     /// The same for a lambda, whose value is the last argument.
     Lambda(u32),
-    Runtime(crate::asm::Rt),
-    /// The routine that calls the function of the system at an address.
-    System,
+    Runtime(Rt),
+    /// A routine that comes with the executable, by its name.
+    Routine(&'static str),
     /// The function whose value is the last argument.
     Value,
 }
@@ -96,6 +109,8 @@ pub(super) enum Op {
     Param(u32),
     /// The value of the lambda this is, by which it finds what it uses from around it.
     Env,
+    /// The address of the words the runtime keeps the state of this thread in.
+    State(Os),
     Bin(Bin),
     Un(Un),
     /// `a + b * scale`, with a scale the processor has.
@@ -124,6 +139,9 @@ pub(super) enum Op {
         count: u32,
         step: i32,
     },
+    /// What other threads see as one step, on the word at `a`: with `b`, and with `c` for the
+    /// new word of a `Cas`. Nothing that is read from memory is moved to its other side.
+    Atomic(Rt),
     /// Stops the program unless `a < b`, both without a sign.
     InRange(u32),
     /// Stops the program if `a` is 0.
@@ -146,6 +164,7 @@ impl Op {
                 | Op::Frame(..)
                 | Op::Param(_)
                 | Op::Env
+                | Op::State(_)
                 | Op::Bin(_)
                 | Op::Un(_)
                 | Op::Scaled(_)
@@ -162,7 +181,12 @@ impl Op {
     pub(super) fn writes(self) -> bool {
         matches!(
             self,
-            Op::Store(_) | Op::Poke(_) | Op::StoreByte(_) | Op::Fill { .. } | Op::Call(_)
+            Op::Store(_)
+                | Op::Poke(_)
+                | Op::StoreByte(_)
+                | Op::Fill { .. }
+                | Op::Call(_)
+                | Op::Atomic(_)
         )
     }
 

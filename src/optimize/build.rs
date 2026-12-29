@@ -12,7 +12,7 @@ mod statements;
 use super::fold::Simple;
 use super::graph::{Blk, End, Fault, Graph, Loop, Op, QuickMap, Symbol, Target, Val, NONE};
 use super::memory::{self, Memory, Writes};
-use super::units::Units;
+use super::units::{routine_writes, Units};
 use crate::asm::Rt;
 use crate::ir::{Bin, Callee, Expr, Func};
 
@@ -454,13 +454,20 @@ impl<'a> Builder<'a> {
         let units = self.units;
         let (unit, env) = match callee {
             Callee::Rt(Rt::Heap) => return Ok(self.g.symbol(Symbol::Heap)),
-            Callee::Rt(rt) => return Ok(self.call_out(Target::Runtime(*rt), words)),
+            Callee::Rt(Rt::ThreadHeap(os)) => return Ok(self.pure(Op::State(*os), [NONE; 3])),
+            Callee::Rt(rt @ (Rt::System | Rt::MulMod)) => {
+                return Ok(self.call_out(Target::Runtime(*rt), words));
+            }
+            Callee::Rt(rt) => return Ok(self.atomic(*rt, &words)),
             Callee::Fn(name) => match units.find(name) {
                 Some(unit) => (unit, NONE),
-                None if name == crate::pe::CALL => {
-                    return Ok(self.call_out(Target::System, words));
+                None => {
+                    let known = [crate::pe::CALL, crate::link::START_THREAD];
+                    let Some(routine) = known.into_iter().find(|r| r == name) else {
+                        return Err(format!("internal error: no function `{name}`"));
+                    };
+                    return Ok(self.call_out(Target::Routine(routine), words));
                 }
-                None => return Err(format!("internal error: no function `{name}`")),
             },
             Callee::Local(local) => {
                 let vars = self.own()?.vars;
@@ -500,7 +507,7 @@ impl<'a> Builder<'a> {
     fn call_out(&mut self, target: Target, args: Vec<Val>) -> Val {
         let writes = match target {
             Target::Unit(unit) | Target::Lambda(unit) => self.units.all[unit as usize].writes,
-            Target::Runtime(Rt::MulMod) => Writes::Nothing,
+            Target::Runtime(rt) => routine_writes(rt),
             _ => Writes::Anything,
         };
         for a in &args {
@@ -510,6 +517,17 @@ impl<'a> Builder<'a> {
         self.g.calls.push((target, args));
         let i = (self.g.calls.len() - 1) as u32;
         self.placed(Op::Call(i), [NONE; 3])
+    }
+
+    /// Something that is one step for all threads. What memory holds is not known after it.
+    fn atomic(&mut self, rt: Rt, words: &[Val]) -> Val {
+        let mut args = [NONE; 3];
+        for (to, word) in args.iter_mut().zip(words) {
+            self.escapes(*word);
+            *to = *word;
+        }
+        self.others_write(Writes::Anything);
+        self.act(Op::Atomic(rt), args)
     }
 
     /// The code a function value stands for, when that is known.

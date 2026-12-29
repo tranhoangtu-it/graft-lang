@@ -133,6 +133,11 @@ fn uses(g: &Graph, order: &[Blk]) -> Uses {
                 Op::Scaled(_) | Op::Div { .. } | Op::InRange(_) => {
                     (u.as_whole[a as usize], u.as_whole[second as usize]) = (true, true);
                 }
+                Op::Atomic(_) => {
+                    for a in g.args(*v).into_iter().filter(|a| *a != NONE) {
+                        u.as_whole[a as usize] = true;
+                    }
+                }
                 Op::NotZero(_) => u.as_whole[a as usize] = true,
                 Op::Select => {
                     u.as_whole[a as usize] = true;

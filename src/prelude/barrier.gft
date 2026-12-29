@@ -1,0 +1,32 @@
+// Where threads wait until so many of them are there. Its block has how often they all were,
+// how many are there now, and how many it takes.
+fn new(count: i64) -> barrier {
+    let at = __alloc(24);
+    __poke(at, 0);
+    __poke(at + 8, 0);
+    __poke(at + 16, if count < 1 { 1 } else { count });
+    __own(at)
+}
+
+// Says for one of the threads that it was the last one.
+fn wait(b: &barrier) -> bool uses io {
+    let at = __word(b);
+    let round = __peek(at);
+    if __fetch_add(at + 8, 1) + 1 == __peek(at + 16) {
+        __poke(at + 8, 0);
+        __fetch_add(at, 1);
+        __wake(at, -1);
+        return true;
+    }
+    __about_to_wait();
+    while __look(at) == round {
+        __sleep_on(at, round, -1);
+    }
+    false
+}
+
+fn __drop_barrier(b: &barrier) {
+    if __word(b) != 0 {
+        __free(__word(b));
+    }
+}

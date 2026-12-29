@@ -12,15 +12,20 @@ mod cases;
 mod changes;
 mod constants;
 mod context;
+mod conversions;
 mod exprs;
 mod foreign;
+mod handles;
+mod iterators;
 mod json;
 mod lambdas;
+mod lending;
 mod matches;
 mod objects;
 mod places;
 mod special;
 mod stmts;
+mod threads;
 mod types;
 mod variants;
 
@@ -44,6 +49,9 @@ use types::Position;
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::overlap;
+pub(crate) use conversions::{ANY_ERROR, SAME};
+pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
+pub(crate) use lambdas::acts;
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
 pub(crate) use special::{number_type, raw_op};
@@ -95,6 +103,7 @@ pub(crate) fn check_noting(
         asking: Vec::new(),
         open_lets: HashSet::new(),
         known: HashMap::new(),
+        passed: None,
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -129,6 +138,9 @@ struct Checker<'s> {
     open_lets: HashSet<usize>,
     /// What an earlier look at the function found out about them.
     known: HashMap<usize, Ty>,
+    /// The fields that were followed last lie behind a handle, which says whether they can
+    /// change.
+    passed: Option<places::Writable>,
 }
 
 /// How often a function is looked at again because more is known about its variables.
@@ -361,6 +373,9 @@ impl<'s> Checker<'s> {
         // What a name meant the last time it was checked may be no more.
         fn forget(n: &Node) {
             n.target.clear();
+            if n.ty.behind().is_some() {
+                n.ty.clear();
+            }
             n.kids.iter().for_each(forget);
         }
         forget(item);
@@ -543,6 +558,7 @@ impl<'s> Checker<'s> {
                     || matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
                 decl: None,
                 lender: None,
+                of: None,
                 taker: None,
             });
         }
@@ -570,6 +586,11 @@ impl<'s> Checker<'s> {
             self.error(&cx, "E0205", body, msg, None);
         }
         self.close_notes(self.diags.len() == before, &mut cx);
+        cx.path = vec![(Kind::Fn, 3)];
+        if self.diags.len() == before {
+            self.check_generator(f, &cx);
+            self.chains_in_place(f, &cx);
+        }
         self.check_frame_size(f);
         if self.diags.len() == before {
             self.check_value_sizes(f);
@@ -637,7 +658,8 @@ impl<'s> Checker<'s> {
 
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
-    fn close_notes(&mut self, is_clean: bool, cx: &mut Cx<'_>) {
+    fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
+        self.settle_leaving(cx);
         self.keep_promises(cx);
         for (open, mut doubt) in std::mem::take(&mut cx.doubts) {
             let ty = cx.resolve(open);
@@ -657,7 +679,7 @@ impl<'s> Checker<'s> {
         let mut reported = false;
         for n in std::mem::take(&mut cx.open) {
             for note in [&n.ty, &n.target] {
-                let Some(ty) = note.get().filter(|t| t.is_open()) else {
+                let Some(ty) = note.whole().filter(|t| t.is_open()) else {
                     continue;
                 };
                 let ty = cx.resolve(ty);
@@ -667,6 +689,12 @@ impl<'s> Checker<'s> {
                     _ => None,
                 });
                 note.set(ty);
+                let is_type = std::ptr::eq(note, &n.ty);
+                if is_type && lending::keeps_place(ty) && !reported && is_clean {
+                    reported = true;
+                    let path = cx.path_of(n).unwrap_or_default();
+                    self.emit("E0403", lending::KEPT.to_string(), n.span, path, None);
+                }
                 if ty.is_open() && !reported && is_clean {
                     reported = true;
                     let msg = format!(

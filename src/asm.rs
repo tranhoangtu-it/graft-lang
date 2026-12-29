@@ -13,6 +13,20 @@ pub enum Rt {
     MulMod,
     /// `heap()`: address of the writable, zeroed words the runtime keeps its state in.
     Heap,
+    /// The same in a program with threads, each of which has a state of its own, found
+    /// through a register of the thread.
+    ThreadHeap(crate::link::Os),
+    /// `swap(at, new)`: stores a word and gives the one before, as one step for all threads.
+    Swap,
+    /// `cas(at, old, new)`: stores `new` if `old` is there, and gives what was there.
+    Cas,
+    /// `fetch_add(at, n)`: adds to a word and gives the one before.
+    FetchAdd,
+    /// `look(at)`: the word at an address, which another thread may change at any time. It is
+    /// read anew each time.
+    Look,
+    /// `pause()`: tells the processor that this waits for another thread.
+    Pause,
 }
 
 #[derive(Clone, Debug)]
@@ -826,6 +840,45 @@ impl Asm {
             target: Target::Func(name.to_string()),
         });
         self.imm32(0);
+    }
+
+    /// The word the thread register of the system leads to: the address of the state of the
+    /// thread.
+    pub fn load_thread_state(&mut self, dst: Reg, os: crate::link::Os) {
+        // mov dst, gs:[..] or fs:[..]
+        let (register, at) = match os {
+            crate::link::Os::Windows => (0x65, crate::pe::THREAD_STATE),
+            crate::link::Os::Linux => (0x64, crate::elf::THREAD_STATE),
+        };
+        let to = dst as u8;
+        self.raw(&[
+            register,
+            0x48 | (to >> 3) << 2,
+            0x8B,
+            0x04 | (to & 7) << 3,
+            0x25,
+        ]);
+        self.raw(&at.to_le_bytes());
+    }
+
+    /// A routine of a few instructions that is no call: `rax` works out the answer, with the
+    /// address in `at` and, for `cas`, the new word in `new`. What is added, stored or
+    /// expected is in `rax` before.
+    pub fn in_place(&mut self, rt: Rt, at: Reg, new: Reg) {
+        let at = Mem::at(at, 0);
+        match rt {
+            Rt::Look => self.mem_op(true, &[0x8B], Reg::Rax as u8, at),
+            Rt::Swap => self.mem_op(true, &[0x87], Reg::Rax as u8, at), // xchg
+            Rt::Cas => {
+                self.raw(&[0xF0]); // lock cmpxchg
+                self.mem_op(true, &[0x0F, 0xB1], new as u8, at);
+            }
+            Rt::FetchAdd => {
+                self.raw(&[0xF0]); // lock xadd
+                self.mem_op(true, &[0x0F, 0xC1], Reg::Rax as u8, at);
+            }
+            _ => self.raw(&[0xF3, 0x90]), // pause
+        }
     }
 
     /// Resolves label jumps; returns the code and the relocations left for the linker.

@@ -1,0 +1,16 @@
+Ok(7.0)
+Err("no number: invalid float literal")
+Err("nothing given")
+Err("101 is too big")
+Err("too much altogether")
+500 is too big / TooBig(500.0)
+grown to 3.5
+none there
+["square 3.5", "shape"]
+square 3.5
+48
+5.5
+4
+4 9 16 
+3 29
+Some("square 2")

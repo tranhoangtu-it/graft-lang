@@ -45,17 +45,17 @@ fn back<T>(d: &deque<T>) -> option<T> {
     if len(d.back) > 0 { d.back.last() } else { d.front.first() }
 }
 
-// The position itself if there is something, for who changes it there.
-fn place_of<T>(d: &deque<T>, i: i64) -> option<i64> {
-    if i >= 0 && i < len(d) { some(i) } else { none }
+// Elements where they are, to be changed.
+fn get_mut<T>(d: &mut deque<T>, i: i64) -> option<&mut T> {
+    if i >= 0 && i < len(d) { some(&mut d[i]) } else { none }
 }
 
-fn first_place<T>(d: &deque<T>) -> option<i64> {
-    place_of(d, 0)
+fn front_mut<T>(d: &mut deque<T>) -> option<&mut T> {
+    get_mut(d, 0)
 }
 
-fn last_place<T>(d: &deque<T>) -> option<i64> {
-    place_of(d, len(d) - 1)
+fn back_mut<T>(d: &mut deque<T>) -> option<&mut T> {
+    get_mut(d, len(d) - 1)
 }
 
 // Where the element at a position lies: the first list goes the other way round. `step` is

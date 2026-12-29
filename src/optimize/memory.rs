@@ -115,7 +115,7 @@ impl Builder<'_> {
 
     /// Whether what is there can never change.
     fn is_fixed(&self, base: Val) -> bool {
-        matches!(self.g.op(base), Op::Symbol(i) if self.g.symbols[i as usize] != Symbol::Heap)
+        matches!(self.g.op(base), Op::Symbol(i) if self.g.symbols[i as usize].is_fixed())
     }
 
     /// A call or a loop that writes to memory: what others can't reach stays.

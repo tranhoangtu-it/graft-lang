@@ -2,7 +2,7 @@
 //! types worked out so far, which values have been moved away and which are
 //! borrowed by an enclosing loop or match, or by another variable.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
@@ -10,6 +10,8 @@ use crate::diag::Diagnostic;
 use crate::names;
 use crate::types::Ty;
 
+use super::conversions::{becomes_error, Leaving};
+use super::iterators::Used;
 use super::places::Looked;
 
 pub(super) struct Var<'a> {
@@ -22,6 +24,8 @@ pub(super) struct Var<'a> {
     pub(super) decl: Option<&'a Node>,
     /// What the `match` or the loop that made it looks into.
     pub(super) lender: Option<&'a Node>,
+    /// The variable that is part of, going through others that only look.
+    pub(super) of: Option<usize>,
     /// The loop or the arm that took its value out of another variable.
     pub(super) taker: Option<usize>,
 }
@@ -103,6 +107,8 @@ pub(super) struct Loop<'a> {
     pub(super) continues: Vec<Flow<'a>>,
     /// Uses of what a variable held when a round of the loop began.
     pub(super) uses: Vec<(usize, String)>,
+    /// Where the part of the log starts that is about its rounds.
+    pub(super) mark: usize,
 }
 
 /// A variable that is looked into: by a loop or a match around the current point, or by
@@ -124,12 +130,15 @@ pub(super) struct Held<'a> {
     /// with the statement that declares the name.
     pub(super) depth: usize,
     pub(super) since: usize,
+    /// Set for a variable that stands for one place after the other: what else those are in.
+    pub(super) cursor: Option<(usize, Vec<usize>)>,
 }
 
 impl Held<'_> {
     /// Whether it looks into this part of a variable or into something around it.
     pub(super) fn has(&self, var: usize, path: &str) -> bool {
         self.var == var && overlap(&self.path, path)
+            || matches!(&self.cursor, Some((_, also)) if also.contains(&var))
     }
 }
 
@@ -153,6 +162,15 @@ pub(crate) fn overlap(a: &str, b: &str) -> bool {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     };
     within(a, b) || within(b, a)
+}
+
+/// The variable that an expression names a part of.
+fn root(n: &Node) -> Option<&str> {
+    match n.kind {
+        Kind::Var => n.val.split('.').next(),
+        Kind::Ref | Kind::Field | Kind::Index | Kind::Unary => root(&n.kids[0]),
+        _ => None,
+    }
 }
 
 /// Whether an expression or a statement mentions one of the variables.
@@ -212,6 +230,20 @@ fn renamed(s: &Node, names: &mut Vec<&str>) {
     }
 }
 
+/// Whether a function mentions a variable of this name behind the node `at`.
+pub(super) fn mentioned_after(function: &Node, at: &Node, name: &str) -> bool {
+    fn go(n: &Node, at: &Node, name: &str, is_after: &mut bool) -> bool {
+        if std::ptr::eq(n, at) {
+            *is_after = true;
+            return false;
+        }
+        let is_name = matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign)
+            && n.val.split('.').next() == Some(name);
+        *is_after && is_name || n.kids.iter().any(|k| go(k, at, name, is_after))
+    }
+    go(function, at, name, &mut false)
+}
+
 /// The innermost block on the way down that a `return`, a `break` or a `continue` leaves
 /// for good after the current point, by its place in `path`, and where that is in the
 /// block. A loop on the way would only start again.
@@ -263,7 +295,10 @@ fn is_used_later<'a>(
                 let from = if i == 0 { since } else { 0 };
                 for s in n.kids.get(from..at).unwrap_or_default() {
                     // What borrows from a borrow counts with it.
-                    let looks = |s: &Node| matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda);
+                    let is_place = |s: &Node| s.ty.get().is_some_and(super::lending::has_place);
+                    let looks = |s: &Node| {
+                        matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda) || is_place(s)
+                    };
                     let borrows = is_let(s) && looks(s) && mentions(&s.kids[1], &names);
                     renamed(s, &mut names);
                     if borrows {
@@ -359,6 +394,12 @@ pub(super) struct Cx<'a> {
     pub(super) looks_around: bool,
     /// The variables that hold such a lambda, which can do no more than be called.
     pub(super) closures: HashSet<usize>,
+    /// The scopes around this point whose threads can use what is around them.
+    pub(super) scopes: Vec<super::threads::ThreadScope<'a>>,
+    /// The lambda that comes next is for a thread of the innermost scope.
+    pub(super) in_scope: bool,
+    /// Where the part of the log starts that is about the lambda around this point.
+    pub(super) lambda_mark: usize,
     /// The variables that are a `&mut dyn` which can have been made of a value of a known type.
     /// It has no room for one of another type.
     pub(super) lent_objects: HashSet<usize>,
@@ -372,6 +413,31 @@ pub(super) struct Cx<'a> {
     /// What library functions ask of types, with the error if one is not like that. In
     /// its message `_` stands for the type.
     pub(super) demands: Vec<Demand>,
+    /// The types of what is made of something else if that can be done, and of the errors that
+    /// go with them, as long as the first is not known. The third says by which function a
+    /// type of the program does that.
+    pub(super) readings: Vec<(Ty, Ty, &'static str)>,
+    /// Errors that leave the function by a `?` and whose types are not known yet.
+    pub(super) leaving: Vec<Leaving<'a>>,
+    /// The places that values which are places themselves were made of, in the order in
+    /// which that was found, and whether they were lent to be changed.
+    pub(super) lent: Vec<(usize, String, bool)>,
+    /// Those that were lent to the last call, to be changed.
+    pub(super) lent_to_call: Vec<(usize, String)>,
+    /// What the chains made so far use, by the addresses of their nodes, and what the last
+    /// call does.
+    pub(super) chains: HashMap<usize, Vec<Used>>,
+    pub(super) used_by_call: Vec<Used>,
+    /// The function of `iter` whose arguments come next, if it is one.
+    pub(super) called: Option<String>,
+    /// The variables that a variable which stands for a place looks into.
+    pub(super) origins: HashMap<usize, Vec<usize>>,
+    /// The variables that can stand for another place later.
+    pub(super) cursors: HashSet<usize>,
+    /// The names whose places were copied for a value, by the addresses of their nodes.
+    pub(super) copied: HashSet<usize>,
+    /// How many parameters the function or the lambda around this point has.
+    pub(super) params: usize,
 }
 
 impl<'a> Cx<'a> {
@@ -433,11 +499,25 @@ impl<'a> Cx<'a> {
             lends: false,
             looks_around: false,
             closures: HashSet::new(),
+            scopes: Vec::new(),
+            in_scope: false,
+            lambda_mark: 0,
             lent_objects: HashSet::new(),
             type_args: None,
             open_slots: Vec::new(),
             doubts: Vec::new(),
             demands: Vec::new(),
+            readings: Vec::new(),
+            leaving: Vec::new(),
+            lent: Vec::new(),
+            lent_to_call: Vec::new(),
+            chains: HashMap::new(),
+            used_by_call: Vec::new(),
+            called: None,
+            origins: HashMap::new(),
+            cursors: HashSet::new(),
+            copied: HashSet::new(),
+            params: if is_fn { f.kids[0].kids.len() } else { 0 },
         }
     }
 
@@ -473,13 +553,27 @@ impl<'a> Cx<'a> {
             .find(|&v| self.vars[v].name == name)
     }
 
+    /// The variables that an expression mentions, by the names they have at this point.
+    pub(super) fn mentioned_in(&self, n: &Node) -> Vec<usize> {
+        let mut found = Vec::new();
+        for &var in self.scope.iter().rev() {
+            let name = self.vars[var].name;
+            let is_hidden = |v: &usize| self.vars[*v].name == name;
+            if !found.iter().any(is_hidden) && mentions(n, &[name]) {
+                found.push(var);
+            }
+        }
+        found.reverse();
+        found
+    }
+
     /// The function a name calls when it is a variable that holds one.
     pub(super) fn callable(&self, name: &str) -> Option<(usize, Ty)> {
         let var = self.lookup(name)?;
         // One that is only looked at, as in `all.map(|f| f(1))`, is called all the same.
         let ty = self.resolve(self.vars[var].ty?).target();
         let ty = self.resolve(ty);
-        matches!(ty, Ty::Fn(..)).then_some((var, ty))
+        matches!(ty.called_once().unwrap_or(ty), Ty::Fn(..)).then_some((var, ty))
     }
 
     /// Whether an expression is a lambda, or a variable with one that uses something from
@@ -513,7 +607,10 @@ impl<'a> Cx<'a> {
             .is_some_and(|(var, path)| path.is_empty() && self.lent_objects.contains(&var))
     }
 
-    pub(super) fn declare(&mut self, var: Var<'a>) {
+    pub(super) fn declare(&mut self, mut var: Var<'a>) {
+        // It can have the name of what it looks into, which is meant up to here.
+        let of = var.lender.and_then(root).and_then(|name| self.lookup(name));
+        var.of = of.map(|of| self.vars[of].of.unwrap_or(of));
         if var.name != "_" {
             self.scope.push(self.vars.len());
         }
@@ -821,22 +918,37 @@ impl<'a> Cx<'a> {
         if self.unify(want, got) {
             return true;
         }
+        // A plain function will do where one is called for that runs only once.
+        let once = self.resolve(want).called_once();
+        if let (Some(function), Ty::Fn(..)) = (once, self.resolve(got)) {
+            let fits = self.unify(function, got);
+            self.note(n, want);
+            return fits;
+        }
         // That a borrowed list has to be copied is said when its value is taken.
         if let (Ty::Vec(a), Ty::Slice(b, _)) = (self.resolve(want), self.resolve(got)) {
             return self.unify(*a, *b);
         }
         let want = self.resolve(want);
-        let is_number = want.is_whole() && self.resolve(got) == Ty::Char;
+        let got = self.resolve(got);
+        let is_number = want.is_whole() && got == Ty::Char;
         if is_number {
             self.note(n, want);
         }
-        is_number
+        is_number || becomes_error(want, got)
     }
 
     /// Notes the type of a node; one that is not complete yet is noted again at
     /// the end.
     pub(super) fn note(&mut self, n: &'a Node, ty: Ty) {
         let ty = self.resolve(ty);
+        // That it is behind a handle was found out when it was looked at.
+        if n.ty
+            .behind()
+            .is_some_and(|(_, value)| self.resolve(value) == ty)
+        {
+            return;
+        }
         n.ty.set(ty);
         if ty.is_open() {
             self.open.push(n);

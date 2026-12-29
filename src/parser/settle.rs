@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{is_value, Kind, Node};
+use crate::ast::{is_static, is_value, Kind, Node};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -25,13 +25,29 @@ enum Tail {
     Return,
 }
 
-/// Gives every block of an item the one form its last expression has in the tree.
+/// Gives an item that was put together from pieces the one form it has in the tree.
 pub fn settle(item: &mut Node) {
+    settle_blocks(item);
+    if super::statics::settle_kind(item) {
+        settle_blocks(item);
+    }
+    if item.kind == Kind::Fn {
+        super::handles::settle_stars(item);
+    }
+}
+
+/// Gives every block of an item the one form its last expression has in the tree.
+pub(super) fn settle_blocks(item: &mut Node) {
     match item.kind {
         Kind::Fn => {
             if item.val == "main" {
                 item.kids[2].kids.retain(|e| e.val != "io");
             }
+            if is_static(item) && settle_value(&mut item.kids[3]) {
+                return;
+            }
+            let cursors = cursors(&item.kids[3]);
+            copy_kept(&mut item.kids[3], &cursors);
             let returns = item.kids[1].val != "unit";
             let tail = if returns { Tail::Return } else { Tail::Nobody };
             block(&mut item.kids[3], tail);
@@ -40,12 +56,102 @@ pub fn settle(item: &mut Node) {
             if let Some(value) = item.kids.pop() {
                 item.kids.push(habits::looked_at(value));
             }
+            copy_kept(&mut item.kids[1], &[]);
             expr(&mut item.kids[1]);
         }
         _ => {}
     }
 }
 
+/// The body of a `static` that is one value stays that, also if it is an `if`. False when
+/// there is more in it.
+fn settle_value(body: &mut Node) -> bool {
+    let is_one = |s: &Node| {
+        let is_choice = matches!(s.kind, Kind::If | Kind::Match);
+        s.kind == Kind::Return && s.kids.len() == 1 || is_choice || is_value(s)
+    };
+    let has_no_comments = body.end_comments.is_empty();
+    let is_value =
+        has_no_comments && matches!(&body.kids[..], [s] if s.comments.is_empty() && is_one(s));
+    let Some(mut value) = is_value.then(|| body.kids.pop()).flatten() else {
+        return false;
+    };
+    if value.kind == Kind::Return {
+        value = value.kids.swap_remove(0);
+    }
+    let mut value = habits::looked_at(value);
+    copy_kept(&mut value, &[]);
+    expr(&mut value);
+    let span = value.span;
+    body.kids
+        .push(Node::new(Kind::Return, "", vec![value]).at(span));
+    true
+}
+
+/// How a value is a place that is lent, itself or in the ways through an `if` or a `match`.
+fn lends(n: &Node) -> Option<&str> {
+    match n.kind {
+        Kind::Ref => Some(&n.val),
+        Kind::If | Kind::Match => n.kids[1..].iter().find_map(lends),
+        Kind::Arm | Kind::Block => n.kids.last().and_then(lends),
+        _ => None,
+    }
+}
+
+/// The variables that stand for one place after the other, and how: `let mut at = &list;`
+/// and later `at = &node.next;`.
+fn cursors(body: &Node) -> Vec<(String, String)> {
+    fn collect<'n>(n: &'n Node, declared: &mut Vec<&'n str>, moved: &mut Vec<(&'n str, &'n str)>) {
+        let value = n.kids.last();
+        match n.kind {
+            Kind::LetMut if value.is_some_and(|v| habits::is_place(v) || lends(v).is_some()) => {
+                declared.push(&n.val);
+                // Without a `*` before its name it never stands for what is there.
+                let is_one = value.is_some_and(|v| v.kind == Kind::Ref && v.val == "&mut");
+                moved.extend(is_one.then_some((n.val.as_str(), "&mut")));
+            }
+            Kind::Assign => moved.extend(value.and_then(lends).map(|how| (n.val.as_str(), how))),
+            _ => {}
+        }
+        n.kids.iter().for_each(|k| collect(k, declared, moved));
+    }
+    let (mut declared, mut moved) = (Vec::new(), Vec::new());
+    collect(body, &mut declared, &mut moved);
+    moved.retain(|(name, _)| declared.contains(name));
+    let own = |(name, how): (&str, &str)| (name.to_string(), how.to_string());
+    moved.into_iter().map(own).collect()
+}
+
+/// What a variable or a place gets is its own: `&x` there is a copy, unless the variable is
+/// one that stands for other places.
+fn copy_kept(n: &mut Node, cursors: &[(String, String)]) {
+    let how = match n.kind {
+        Kind::LetMut | Kind::Assign => cursors.iter().find(|(name, _)| *name == n.val),
+        _ => None,
+    };
+    let gets = matches!(
+        n.kind,
+        Kind::LetMut | Kind::Assign | Kind::AssignIndex | Kind::AssignTuple
+    );
+    if let Some(value) = gets.then(|| n.kids.pop()).flatten() {
+        let is_lent = value.kind == Kind::Ref && value.val == "&";
+        let span = value.span;
+        n.kids.push(match how {
+            Some((_, how)) if habits::is_place(&value) => {
+                Node::new(Kind::Ref, how.as_str(), vec![value]).at(span)
+            }
+            Some(_) => value,
+            None => habits::copied(value),
+        });
+        // `let mut parts: &[i64] = &list;`
+        if let (true, None, Kind::LetMut, Some(ty)) = (is_lent, how, n.kind, n.kids[0].ty.get()) {
+            let kept = habits::kept(ty);
+            n.kids[0].val = kept.name();
+            n.kids[0].ty.set(kept);
+        }
+    }
+    n.kids.iter_mut().for_each(|k| copy_kept(k, cursors));
+}
 fn wrap(kind: Kind, mut value: Node) -> Node {
     let comments = mem::take(&mut value.comments);
     let span = value.span;
@@ -119,16 +225,6 @@ fn stmt(s: &mut Node, tail: Tail) {
             if s.kind == Kind::ForEach {
                 plain_loop(s);
             }
-            // What a variable gets is its own.
-            let gets = matches!(
-                s.kind,
-                Kind::LetMut | Kind::Assign | Kind::AssignIndex | Kind::AssignTuple
-            );
-            if gets {
-                if let Some(value) = s.kids.pop() {
-                    s.kids.push(habits::copied(value));
-                }
-            }
             for k in &mut s.kids {
                 if k.kind == Kind::Block {
                     block(k, Tail::Nobody);
@@ -184,6 +280,21 @@ fn expr(n: &mut Node) {
             block(body, Tail::Value);
         }
         return;
+    }
+    // `list.iter_mut().find(..)` gives one of them where it is.
+    let found = match n.val.as_str() {
+        ".find" => Some(".find_mut"),
+        ".first" | ".next" => Some(".first_mut"),
+        ".last" => Some(".last_mut"),
+        ".nth" => Some(".get_mut"),
+        _ => None,
+    };
+    let is_searched =
+        matches!(n.kids.first(), Some(k) if k.kind == Kind::Call && k.val == ".iter_mut");
+    if let (Kind::Call, Some(name), true) = (n.kind, found, is_searched) {
+        let list = n.kids.remove(0).kids.swap_remove(0);
+        n.kids.insert(0, list);
+        n.val = name.to_string();
     }
     // What a function, a field or an index belongs to is the place itself.
     let has_base = matches!(n.kind, Kind::Index | Kind::Field)

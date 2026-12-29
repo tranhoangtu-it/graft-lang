@@ -1,0 +1,27 @@
+// Functions that Rust has in `std::thread`.
+
+// Starts a thread that runs `f`, which takes along what it uses.
+fn spawn<T>(f: once<fn() -> T>) -> joiner<T> uses io {
+    __own(__start_task(f, 0))
+}
+
+
+// Lets others go first.
+fn yield_now() uses io {
+    __give_way();
+}
+
+// How many threads can run at the same time.
+fn available_parallelism() -> result<i64, string> uses io {
+    ok(__cores())
+}
+
+// Runs `f`, which can start threads that use what is around the scope, and waits for them.
+fn scope<T>(f: fn(&scope) -> T) -> T uses io {
+    let at = __alloc(8);
+    __poke(at, 0);
+    let threads: scope = __own(at);
+    let value = f(threads);
+    __wait_for_all(at);
+    value
+}

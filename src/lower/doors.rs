@@ -24,6 +24,9 @@ pub(super) struct Hidden {
     pub(super) kind: String,
     pub(super) words: Vec<Expr>,
     pub(super) types: Vec<Ty>,
+    /// It goes through values that are made one by one: how far that is stands in no variable
+    /// the later code could take over.
+    pub(super) stays: bool,
 }
 
 /// Collects the words of a door, and the text that has to be the same on both sides.
@@ -81,6 +84,9 @@ impl Lowerer<'_> {
         let mut keys = Keys::default();
         let mut types = vec![self.ret];
         for l in &self.loops {
+            if l.hidden.stays {
+                return None;
+            }
             keys.key
                 .push_str(&format!("[{} {}", l.hidden.kind, l.label));
             types.extend(&l.hidden.types);
@@ -92,7 +98,7 @@ impl Lowerer<'_> {
         }
         let round = self.loops.last()?;
         for (at, v) in self.vars[..vars].iter().enumerate() {
-            if v.is_unset {
+            if v.is_unset || v.lazy.is_some() {
                 return None;
             }
             keys.key.push_str(&format!(";{}:{}", v.name, v.ty.name()));

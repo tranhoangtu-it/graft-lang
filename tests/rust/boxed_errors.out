@@ -1,0 +1,10 @@
+Config { name: "server", port: 8080, ratio: 0.75, tags: ["a", "b", "c"], verbose: true }
+server 8080 3
+error: number too large to fit in target type
+error: invalid digit found in string
+error: invalid float literal
+error: provided string was not `true` or `false`
+error: line 2: expected key=value, got "what"
+error: unknown key: color
+error: missing name
+17

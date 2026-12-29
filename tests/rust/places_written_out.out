@@ -1,0 +1,17 @@
+Some(2)
+Some(1) 7
+Some([1])
+None
+[4, 5] 1
+4
+   5|1
+6
+6
+Some(P { a: 2, b: "y" })
+P { a: 2, b: "y" } 3
+y
+P { a: 2, b: "y" } true
+Some(5)
+5
+5 5
+1 x

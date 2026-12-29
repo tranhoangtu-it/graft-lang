@@ -9,7 +9,16 @@ use crate::ast::{Kind, Node};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, JSON_VALUE, U64};
+use crate::types::{is_tuple, Ty, BIG, ERROR, JSON_VALUE, U64};
+
+/// What the ends of a channel give when the other one is gone or not ready.
+const CHANNEL_ERRORS: [&str; 5] = [
+    "SendError",
+    "TrySendError",
+    "RecvError",
+    "TryRecvError",
+    "RecvTimeoutError",
+];
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -43,6 +52,14 @@ impl<'a> Lowerer<'a> {
     /// strings stand in quotes.
     pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
         Ok(match ty {
+            ty if ty.handle().is_some() => match ty.behind() {
+                // `print(shared)` is what is shared, as it would be by itself.
+                Some((inner, _)) => {
+                    let value = self.seen_behind(value, inner)?;
+                    self.shown(out, inner, value, inside)?
+                }
+                None => self.show_handle(out, ty, value)?,
+            },
             U64 => self.runtime("__show_large", vec![out, value]),
             Ty::I64 | Ty::Int(_) => self.runtime("__show_int", vec![out, value]),
             Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),
@@ -56,6 +73,31 @@ impl<'a> Lowerer<'a> {
             Ty::Fn(..) => {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
+            }
+            // What is at the place.
+            Ty::Ref(inner, _) => {
+                let at = self.steady(value);
+                let place = self.place_of(at, ty)?;
+                let word = self.borrowed(place, *inner)?;
+                self.shown(out, *inner, word, inside)?
+            }
+            // It has both texts already.
+            ERROR => {
+                let place = self.lent(value, ty)?;
+                let text = place.word(usize::from(inside));
+                self.runtime("__add", vec![out, text])
+            }
+            Ty::Named(name, types) if CHANNEL_ERRORS.contains(&name) => {
+                // What the ends of a channel say.
+                let text = match (name, inside) {
+                    ("SendError", true) => Expr::Text("SendError { .. }".to_string()),
+                    _ => {
+                        let how = Expr::Const(i64::from(inside));
+                        let function = crate::types::intern(&format!("__text_of_{name}"));
+                        self.library(function, types, vec![value, how])
+                    }
+                };
+                self.runtime("__add", vec![out, text])
             }
             // As Rust writes it, also with `{:?}`.
             Ty::Named(name @ ("SocketAddr" | "IpAddr"), _) if self.types.is_library_type(name) => {
@@ -102,7 +144,7 @@ impl<'a> Lowerer<'a> {
         let mut types = Vec::with_capacity(args.len());
         let mut words = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
-            let ty = self.ty(a)?;
+            let ty = self.ty(a)?.target();
             let word = self.after(&mut words, |s| s.lend_apart(a, ty, &args[i + 1..]))?;
             types.push(ty);
             words.push(word);
@@ -242,7 +284,7 @@ impl<'a> Lowerer<'a> {
 
     /// `to_string(value)`
     pub(super) fn string_of(&mut self, a: &'a Node) -> R<Expr> {
-        let ty = self.ty(a)?;
+        let ty = self.ty(a)?.target();
         let word = self.lend(a, ty)?;
         if ty == Ty::String {
             return Ok(self.runtime("__clone_text", vec![word]));
@@ -384,7 +426,7 @@ impl<'a> Lowerer<'a> {
                 lead = ", ".to_string();
             }
             let end = if shape.members.is_empty() {
-                lead.trim_end().to_string() + "}"
+                lead.trim_end_matches(['{', ' ']).to_string()
             } else if is_tuple {
                 ")".to_string()
             } else {

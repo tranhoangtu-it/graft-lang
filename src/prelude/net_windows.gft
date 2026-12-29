@@ -21,7 +21,7 @@ fn __int32(answer: i64) -> i64 {
 // Has to run once before anything else. The function that tells errors is looked up here,
 // so that looking it up later cannot change the last error.
 fn __net_init() {
-    let done = __heap() + 4096 + 8 * 199;
+    let done = __heap() + 5688;
     if __peek(done) != 0 {
         return;
     }

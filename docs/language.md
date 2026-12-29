@@ -52,6 +52,8 @@ line in a note. `graft fix` writes it into the file.
 | `heap<T>` | gives its least value first: `new_heap()` |
 | `option<T>` | `some(x)` or `none` |
 | `result<T, E>` | `ok(x)` or `err(e)` |
+| `error` | an error of any kind: its text and what caused it |
+| `iter<T>` | values that come one by one, as the result of a function |
 | `range` | `a..b` without `b`, `a..=b` with it |
 | `big` | an integer of any size: `big(1)` |
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
@@ -138,6 +140,44 @@ fn main() {
 `|a, b| value` is a function without a name. It sees the variables around it and can change them;
 as long as it is still used, nothing else can. It can be kept in a variable and handed to a
 function, but not returned or stored, if it uses something from around it.
+
+## Values one by one
+
+A type of the program with a function `next` that gives an `option` gives its values one by one,
+and there need not be an end to them. A loop goes through it, and so do the functions above, which
+then ask for no more values than they need. `a..` is such a source as well, and `from_fn(f)`,
+`successors(first, f)`, `repeat(x)`, `repeat_with(f)` and `list.cycle()` are others; those four are
+written with `std::iter::` before them. `scan`, `inspect`, `peekable` with `peek` and `next_if`, and
+`by_ref`, which leaves the rest for later, are there for them too.
+
+```rust
+struct Fibonacci { a: i64, b: i64 }
+
+fn Fibonacci::next(self: &mut Fibonacci) -> option<i64> {
+    let now = self.a;
+    self.a = self.b;
+    self.b += now;
+    some(now)
+}
+
+fn primes() -> iter<i64> { (2..).filter(|n| (2..n).all(|d| n % d != 0)) }
+
+fn main() {
+    let fibonacci = Fibonacci { a: 0, b: 1 };
+    for i, x in fibonacci { if i == 5 { break; } else { print_text("{x} "); } }
+    print(primes().take_while(|p| p < 20).to_vec());
+    let mut even = Fibonacci { a: 0, b: 1 }.filter(|x| x % 2 == 0);
+    print(even.next().unwrap(), even.next().unwrap(), even.take(3).to_vec());
+}
+```
+
+`to_vec` makes a list of the values. Such a chain is no value: it can be used where it is made or get
+a name with `let`, and a function can end in one, whose result is an `iter<T>`. It can't be kept in a
+struct or handed to a function, which take a list or the type with the function `next`. A loop over a
+type that has a function `into_iter` goes through what that gives.
+
+When the functions in a chain for a list do something besides giving a value, such as printing, they
+are called value by value as well, in the order Rust has.
 
 ## Printing
 
@@ -279,8 +319,46 @@ the same. A method is also looked for in the module where the type of the value 
 
 A variable can be another name for a place: after `let item = &mut shelf.items[i];`, a change of
 `item.count` changes the list. Up to the last mention of `item`, the list can't be used in any
-other way. With `&` instead of `&mut` it can be read but not changed. A borrow can't be stored in
-another value or returned, so there are no lifetimes to write.
+other way. With `&` instead of `&mut` it can be read but not changed. One that is declared with
+`let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
+`*at = none;` changes what it stands for.
+
+A function can return a place in what it was lent to change, as `&mut T`, `option<&mut T>` or
+`result<&mut T, E>`, and `get_mut`, `first_mut`, `last_mut` and `find_mut` of lists, `get_mut` and
+`or_insert` of maps and `as_mut` of an `option` do. As long as the result is used, what was lent
+for it is not free. A `&T` that is returned is a copy. A borrow can't be kept in a struct, a list
+or a map, so there are no lifetimes to write.
+
+```rust
+struct Account { name: string, cents: i64 }
+
+struct Node { value: i64, next: option<Node> }
+
+fn account(all: &mut vec<Account>, name: &string) -> &mut Account {
+    if all.position(|a| a.name == name).is_none() {
+        all.push(Account { name: name.clone(), cents: 0 });
+    }
+    all.find_mut(|a| a.name == name).unwrap()
+}
+
+fn add_last(list: &mut option<Node>, value: i64) {
+    let mut at = &mut list;
+    while let some(node) = at { at = &mut node.next; }
+    *at = some(Node { value, next: none });
+}
+
+fn main() {
+    let mut all: vec<Account> = [];
+    account(&mut all, "ann").cents += 250;
+    let bob = account(&mut all, "bob");
+    bob.cents -= 50;
+    account(&mut all, "ann").cents *= 2;
+    for a in all { print(a.name, a.cents); }
+    let mut list = none;
+    for i in 1..=3 { add_last(&mut list, i * i); }
+    print(list.unwrap().next.unwrap().value);
+}
+```
 
 `for x in list` and `match value` leave the list and the value in place if they are used again
 later. Then `x` is only looked at, and to keep it you write `clone(x)`. If nothing uses them again,
@@ -323,6 +401,51 @@ fn main() {
     }
 }
 ```
+
+`?` also turns an error into the kind the function returns. A function of that type whose name is
+`from` or starts with `from_`, and that takes the other error, says how; `impl From<A> for B` is
+read as such a function. `Report::from(x)` and `x.into()` find it in the same way, by the type of `x`.
+Where an `error` is called for, any value will do: it keeps the text of the value for `{}` and the one
+for `{:?}`, and what the function `source` of its type gives. `Box<dyn Error>` is read as `error`.
+
+```rust
+enum Trouble { Number(ParseIntError), Range(i64) }
+
+fn Trouble::to_string(self: &Trouble) -> string {
+    match self {
+        Trouble::Number(why) => "no number: {why}",
+        Trouble::Range(n) => "{n} is not a percentage",
+    }
+}
+
+fn Trouble::from(why: ParseIntError) -> Trouble { Trouble::Number(why) }
+
+fn percentage(text: &string) -> result<i64, Trouble> {
+    let n: i64 = text.trim().parse()?;
+    if n > 100 { err(Trouble::Range(n)) } else { ok(n) }
+}
+
+fn total(texts: &[string]) -> result<i64, error> {
+    if texts.is_empty() { return err("nothing to add"); }
+    let mut sum = 0;
+    for t in texts { sum += percentage(t)?; }
+    ok(sum)
+}
+
+fn main() {
+    for texts in [["20", " 30"], ["7", "x"], ["101"], []] {
+        match total(texts) {
+            ok(n) => print(n),
+            err(why) => print("{why}, or {why:?}"),
+        }
+    }
+}
+```
+
+`text.parse()` gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
+function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFloatError`, a
+`ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
+`TryFromIntError` for a number that does not fit.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong
@@ -562,6 +685,83 @@ fn main() {
     print(date.add_days(3), date.weekday(), date.to_utc());
 }
 ```
+
+## Threads
+
+Rust programs with threads work as they are. `thread::spawn` starts a thread with a function, `join()`
+waits for its end and gives what the function gave, and what several threads need lies in an `Arc`,
+behind a `Mutex` if it changes. `graft fmt` writes these with small letters, like the other types of
+the library.
+
+```rust
+fn main() {
+    let found = arc::new(mutex::new([]));
+    let mut threads = [];
+    for part in 0..4 {
+        let found = found.clone();
+        threads.push(thread::spawn(|| {
+            let mine = (part * 25..part * 25 + 25).filter(|n| is_prime(*n));
+            let count = mine.len();
+            found.lock().unwrap().append(mine);
+            count
+        }));
+    }
+    let counts = threads.map(|t| t.join().unwrap());
+    print(counts, found.lock().unwrap().len());
+    let (to, from) = mpsc::channel();
+    for word in ["ash", "birch", "alder"] {
+        let to = to.clone();
+        thread::spawn(|| to.send(word.len()).unwrap());
+    }
+    drop(to);
+    print(from.sum());
+}
+```
+For the most common case there is a short form. `list.par_map(f)` is `map` on all cores: it hands out
+the elements to threads, waits for all of them and gives the results in the order of the list. `f` can
+look at everything around it, but it can't change any of it.
+
+```rust
+fn main() {
+    let limits = [10, 100, 1000, 10000];
+    print(limits.par_map(|n| primes(n).len()));
+}
+```
+
+A thread that is started with `spawn` can go on longer than the function that starts it, so its
+function takes along what it uses: numbers are copied, and everything else moves there. What is only
+lent to the function around it can't go along, nor can a lock that is held; the error says what to
+write instead. In `thread::scope(|s| ..)` the threads started with `s.spawn` end before the scope does.
+They can look at what was there before the scope, and one of them at a time can change a part of it.
+So two threads can never get at the same value while one of them changes it, unless there is a lock
+or an atomic number in between.
+
+The library has `Arc` and `Weak`, `Mutex`, `RwLock`, `Condvar`, `Barrier`, `AtomicBool` and the atomic
+numbers, `mpsc::channel` and `mpsc::sync_channel` with `send`, `try_send`, `recv`, `try_recv`, `recv_timeout`,
+`iter` and `try_iter`, and `thread::sleep`, `thread::yield_now` and `thread::available_parallelism`. They have
+the names and the functions of Rust. The `Ordering` of an atomic step can be left out; all steps are
+as strict as with `SeqCst`. A thread has a stack of 16 MiB.
+
+What the whole program shares can be a `static`. A `static` whose value has to be worked out by a
+function gets it when somebody first asks for it, and keeps it until the program ends. It can't be
+assigned to, so one that changes holds a lock or an atomic number:
+
+```rust
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| read_words("words.txt"));
+static SEEN: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+```
+
+`OnceLock` is there as well, for a value that is only known later. A thread that asks while another one
+is still at work on the value waits for it. When the code of a running program is replaced, each
+`static` keeps what it has.
+
+What one call of `print` or `println!` writes stays together. When `main` returns, the program ends, also
+if other threads are still at work. A runtime error in any thread ends the whole program with the usual
+message and exit code 101, where Rust would end only that thread. So `join()` and `lock()` never give an
+error, and no lock is ever poisoned.
+
+A program without threads has nothing of all this in it, and is as small and as fast as before.
 
 ## Modules
 
@@ -805,7 +1005,8 @@ The server is one thread that goes from connection to connection, so a slow clie
 but a handler that takes long holds up everybody, and one that panics ends the program. A request
 may have 16 KiB of headers and 1 MiB of body, has to arrive within 30 seconds, and an idle
 connection is closed after 60; at 1,000 connections the one that has waited longest makes room.
-`serve_on(listener, handler)` takes a socket that listens already, and
+To answer on several cores, start threads that each call `serve_on` with a `try_clone()` of one
+listener. `serve_on(listener, handler)` takes a socket that listens already, and
 `serve_with(listener, limits, handler)` other limits as well: `http_limits()` gives the usual ones,
 with the fields `max_head`, `max_body`, `max_connections`, `request_timeout_ms`, `idle_timeout_ms`
 and `write_timeout_ms`.
@@ -854,14 +1055,26 @@ Change what the loop in `main` does, and the loop goes on in the new code from i
 A changed function counts from its next call on. A loop that is running moves to the new code at the
 end of a round, provided that the variables around it have the same names and types as before. If they
 do not, for example because a new variable was declared before the loop, the loop goes on as it was,
-the line says so, and the rest of the change still counts. The same holds for structs: code that is
-running with values of the old shape is never mixed with code for the new one. A program with errors
-changes nothing; the errors are shown, and the program goes on as it was until they are gone.
+the line says so, and the rest of the change still counts. A lambda that was handed over before, such
+as the one a web server calls for every request, gets its new code too if it uses the same variables
+around it. The same holds for structs: code that is running with values of the old shape is never
+mixed with code for the new one. A loop over values that are made one by one goes on as it was, since
+only the old code knows how far they are. A program with errors changes nothing; the errors are shown,
+and the program goes on as it was until they are gone.
+
+To look into a program that is running, put `dbg!(..)` around a value and save: from then on the value
+is written to the standard error output each time it is worked out, with its place and its text, as in
+`[main.gft:9] tick = 41`. `dbg!` gives the value back, so it can stand anywhere, and no function has to
+say `uses io` for it.
 
 With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
-`failed`) and the names of the functions in `live`, `waiting`, `kept` and `unused`. The browser editor
+`failed`) and the names of the functions in `live`, `waiting`, `kept`, `inside` (their
+lambdas are live) and `unused`. The browser editor
 does the same with its button "Live", without saving first. Programs that run like this are a little
 slower, because every call looks up where the newest code is.
+
+The threads of a program take part in this in the same way. Only a change that starts the first thread
+of a program, or takes away the last one, waits for the next start.
 
 ## Documentation without a network
 
@@ -891,15 +1104,24 @@ in another way, such as a variable bound from `last_mut`, cannot be renamed eith
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless
 something that belongs to one round is lent to the next. Other recursion uses the stack, which is
-64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
+64 MiB, and 16 MiB in a thread. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-A `dyn` can't be asked what type it is of (`dyn Any`), a `dyn` of one trait does not become one of
-another that the first builds on, and `&mut dyn` can't be given a new value as a whole. A trait has no
-types of its own that others can name (`Self::Item`); it takes them as type parameters.
+A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`downcast_ref`), and
+`&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
+(`Self::Item`); it takes them as type parameters.
 
-There are no macros of your own, iterators of your own or threads, and there is no TLS of Graft's own,
-see Network.
+Type parameters stand for types only, not for numbers such as the length of an array. `x[i]` works for
+the types of the library and can't be defined for others. A pattern for a list names all of its
+elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
+through a type with a function `into_iter`. There is no `{:#?}`.
+
+There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
+only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`
+or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
+of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.
+
+There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
 that declares it, also in a package.
 

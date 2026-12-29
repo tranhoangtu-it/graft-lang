@@ -8,10 +8,10 @@ use crate::ast::{int_value, Kind, Node};
 use crate::check::{self, evaluate, Value, FRESH};
 use crate::defs::module_of;
 use crate::instance::Instance;
-use crate::ir::{Bin, Cell, Expr, Stmt, Un};
-use crate::layout::Part;
-use crate::types::JSON_VALUE;
-use crate::types::{Ty, BIG, U64};
+use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
+use crate::layout::{makeup, Part};
+use crate::link::STATIC_SLOT;
+use crate::types::{Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -44,8 +44,21 @@ impl<'a> Lowerer<'a> {
     /// Where the value of an expression is. What is made on the spot and owns
     /// something is kept until the statement ends.
     pub(super) fn spot(&mut self, n: &'a Node) -> R<Spot> {
+        let spot = self.spot_itself(n)?;
+        match n.ty.behind() {
+            Some((_, value)) => {
+                let value = self.concrete(value);
+                Ok(self.through(spot, value))
+            }
+            None => Ok(spot),
+        }
+    }
+
+    /// The same, for a handle not yet what the expression stands for.
+    fn spot_itself(&mut self, n: &'a Node) -> R<Spot> {
         match n.kind {
             Kind::Ref => return self.spot(&n.kids[0]),
+            Kind::Unary if n.val == "*" => return self.spot(&n.kids[0]),
             Kind::Var => {
                 if let Some(spot) = self.variable(&n.val)? {
                     return Ok(spot);
@@ -61,8 +74,19 @@ impl<'a> Lowerer<'a> {
             Kind::Index => return self.element(n),
             _ => {}
         }
-        let ty = self.ty(n)?;
-        let values = self.value_of(n, ty)?;
+        let (ty, _) = self.made(n)?;
+        let values = self.value_itself(n)?;
+        if let Ty::Ref(inner, _) = ty {
+            // It gives a place: the word is the address.
+            let word = values.into_iter().next().unwrap_or(Expr::Const(0));
+            let at = self.steady(word);
+            return Ok(Spot {
+                place: self.place_of(at, ty)?,
+                ty: *inner,
+                owner: None,
+            });
+        }
+        let values = self.sized(values, n, ty)?;
         self.kept(values, ty)
     }
 
@@ -89,6 +113,21 @@ impl<'a> Lowerer<'a> {
         let (root, fields) = path.split_once('.').unwrap_or((path, ""));
         let spot = match self.find(root) {
             Some(var) => {
+                if let Some((at, of)) = self.vars[var].cursor {
+                    // The one it stands for now, whatever it does later.
+                    let ty = self.vars[var].ty;
+                    let mut now = Expr::Get(at);
+                    self.hold(&mut now);
+                    let spot = Spot {
+                        place: self.place_of(now, of)?,
+                        ty,
+                        owner: None,
+                    };
+                    return match fields.is_empty() {
+                        true => Ok(Some(spot)),
+                        false => self.fields(spot, fields).map(Some),
+                    };
+                }
                 let v = &self.vars[var];
                 Spot {
                     place: v.place.clone(),
@@ -115,6 +154,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         for name in path.split('.') {
+            spot = self.through_all(spot);
             if let Some((_, at)) = self.types.numbered(spot.ty, name) {
                 let part = self.layouts.shape(spot.ty)?.members[0][at];
                 spot = Spot {
@@ -336,6 +376,12 @@ impl<'a> Lowerer<'a> {
 
     /// The word that stands for a value that is only looked at, see `borrowed`.
     pub(super) fn lend(&mut self, n: &'a Node, ty: Ty) -> R<Expr> {
+        let ty = ty.target();
+        if ty == ERROR && self.is_other_error(n)? {
+            let made = self.error_of(n)?;
+            let place = self.kept(made, ERROR)?.place;
+            return self.borrowed(place, ERROR);
+        }
         if ty == Ty::String && n.kind != Kind::Ref && self.ty(n)? == Ty::Char {
             return self.added(n);
         }
@@ -366,7 +412,10 @@ impl<'a> Lowerer<'a> {
 
     /// The words of a value that is one word.
     pub(super) fn word(&mut self, n: &'a Node) -> R<Expr> {
-        let mut values = self.value(n)?;
+        let mut values = match self.gives_place(n) {
+            true => self.spot(n)?.place.words(1),
+            false => self.value(n)?,
+        };
         match values.pop() {
             Some(v) if values.is_empty() => Ok(v),
             _ if self.flow.stopped => Ok(Expr::Const(0)),
@@ -377,6 +426,17 @@ impl<'a> Lowerer<'a> {
     /// The words of a value of type `ty`, whatever they are when evaluating it
     /// never ends.
     pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        if let Ty::Ref(..) = ty {
+            let place = self.spot(n)?.place;
+            return Ok(vec![match self.flow.stopped {
+                true => Expr::Const(0),
+                false => self.word_of(place, ty)?,
+            }]);
+        }
+        if self.gives_place(n) {
+            let spot = self.spot(n)?;
+            return self.take(spot);
+        }
         if let Ty::Dyn(..) = ty {
             let own = self.ty(n)?;
             if own != ty {
@@ -387,7 +447,14 @@ impl<'a> Lowerer<'a> {
                 };
             }
         }
-        let mut values = self.value(n)?;
+        let values = match ty == ERROR && self.is_other_error(n)? {
+            true => self.error_of(n)?,
+            false => self.value(n)?,
+        };
+        self.sized(values, n, ty)
+    }
+
+    fn sized(&mut self, mut values: Vec<Expr>, n: &Node, ty: Ty) -> R<Vec<Expr>> {
         let width = self.layouts.width(ty)?;
         if self.flow.stopped {
             values.resize(width, Expr::Const(0));
@@ -403,7 +470,64 @@ impl<'a> Lowerer<'a> {
         Ok(values)
     }
 
+    /// The word that is a place as a value of the type `ty`, a borrow: the address, or what
+    /// is there when that is one word which is only looked at.
+    pub(super) fn word_of(&mut self, place: Place, ty: Ty) -> R<Expr> {
+        match ty {
+            Ty::Ref(inner, false) => self.borrowed(place, *inner),
+            _ => place.address(),
+        }
+    }
+
+    /// The place that such a word is.
+    pub(super) fn place_of(&self, word: Expr, ty: Ty) -> R<Place> {
+        match ty {
+            Ty::Ref(inner, false) => self.lent(word, *inner),
+            _ => Ok(Place::at(word)),
+        }
+    }
+
+    /// Whether the node is a call or the like that gives a place and not a value.
+    fn gives_place(&self, n: &Node) -> bool {
+        !is_place(n)
+            && n.kind != Kind::Ref
+            && matches!(n.ty.get().map(|t| self.concrete(t)), Some(Ty::Ref(..)))
+    }
+
+    /// Whether a value that goes where an `error` is called for has to be made one.
+    fn is_other_error(&self, n: &Node) -> R<bool> {
+        Ok(!matches!(self.ty(looked_into(n))?, ERROR | Ty::Unit))
+    }
+
+    /// What is no `error` as one, where one is called for. The value itself stays.
+    fn error_of(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let ty = self.ty(looked_into(n))?;
+        let word = self.lend(n, ty)?;
+        let symbol = self.symbol_of(check::ANY_ERROR, Ty::leak_all(&[ty]));
+        self.result_of(Callee::Fn(symbol), vec![word], ERROR)
+    }
+
     fn value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if n.ty.behind().is_some() {
+            let spot = self.spot(n)?;
+            return self.take(spot);
+        }
+        let values = self.value_itself(n)?;
+        if n.kind == Kind::Var && n.ty.get().and_then(Ty::called_once).is_some() {
+            // The name of a function, or a variable that holds a plain one.
+            let is_once = match self.find(&n.val) {
+                Some(var) => self.vars[var].ty.called_once().is_some(),
+                None => self.target(n).is_none(),
+            };
+            if let (false, [function]) = (is_once, values.as_slice()) {
+                return Ok(vec![self.plain_once(function.clone())?]);
+            }
+        }
+        Ok(values)
+    }
+
+    /// The same, for a handle not yet what the expression stands for.
+    fn value_itself(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let one = |e| Ok(vec![e]);
         match n.kind {
             Kind::Int if self.ty(n)? == BIG => {
@@ -440,6 +564,10 @@ impl<'a> Lowerer<'a> {
                 let spot = self.spot(n)?;
                 self.take(spot)
             }
+            Kind::Unary if n.val == "*" => {
+                let spot = self.spot(n)?;
+                self.take(spot)
+            }
             Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
             Kind::Unary => one(self.unary(n)?),
             Kind::Binary => one(self.binary(n)?),
@@ -455,6 +583,8 @@ impl<'a> Lowerer<'a> {
             Kind::If | Kind::Match | Kind::Loop => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
             Kind::Range => self.range(n),
+            // `best = &x;` for something that is copied.
+            Kind::Ref => self.value(&n.kids[0]),
             _ => internal(format!("a {} is no value", n.kind.name())),
         }
     }
@@ -479,19 +609,42 @@ impl<'a> Lowerer<'a> {
         // `T::NAME` is the one of the type that the parameter stands for.
         let own = args.first().and_then(|ty| self.types.const_for(full, *ty));
         let full = own.map_or(full, |own| crate::types::intern(&own));
-        let Some(def) = self.sigs.constant(full) else {
-            return Ok(None);
-        };
-        let whole = Spot {
-            place: Place::Words(self.constant(full)?),
-            ty: def.ty,
-            owner: None,
+        let whole = match self.sigs.constant(full) {
+            Some(def) => Spot {
+                place: Place::Words(self.constant(full)?),
+                ty: def.ty,
+                owner: None,
+            },
+            None => match self.sigs.function(full).filter(|f| f.is_static) {
+                Some(f) => self.static_spot(full, f.ret)?,
+                None => return Ok(None),
+            },
         };
         let spot = match n.val.split_once('.') {
             Some((_, fields)) => self.fields(whole, fields)?,
             None => whole,
         };
         Ok(Some(spot))
+    }
+
+    /// Where a `static` is, which is worked out here if nobody has asked for it before.
+    fn static_spot(&mut self, full: &'static str, ty: Ty) -> R<Spot> {
+        // Later code with another type of the same name has another place.
+        let type_ = match self.is_hot {
+            true => makeup(vec![ty], self.types),
+            false => String::new(),
+        };
+        let slot = Expr::Table(format!("{STATIC_SLOT}{full} {type_}"));
+        let make = Expr::FnValue(self.symbol_of(full, &[]));
+        let at = self.library("__static", Ty::leak_all(&[ty]), vec![slot, make]);
+        Ok(Spot {
+            place: Place::Memory {
+                base: self.steady(at),
+                offset: 0,
+            },
+            ty,
+            owner: None,
+        })
     }
 
     /// A name that is no variable or constant: a variant without values or a
@@ -965,6 +1118,14 @@ impl<'a> Lowerer<'a> {
         let ty = Ty::Arr(elem.leak(), len);
         self.vars.push(super::Var::plain(name, ty, place));
         Ok(())
+    }
+}
+
+/// What stands under a `&`.
+fn looked_into(n: &Node) -> &Node {
+    match n.kind {
+        Kind::Ref => looked_into(&n.kids[0]),
+        _ => n,
     }
 }
 

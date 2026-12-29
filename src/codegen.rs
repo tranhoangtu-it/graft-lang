@@ -62,6 +62,8 @@ pub struct FnCode {
     pub values: Vec<String>,
     /// Words in `data` that hold the address of a place in `code`.
     pub entries: Vec<(usize, usize)>,
+    /// Whether it is other code in a program with threads.
+    pub knows_threads: bool,
     /// The loops that later code can take over: what they need, which is empty for one that
     /// nobody can take over, and where in `code` one that comes from earlier code comes in.
     pub doors: Vec<(String, usize)>,
@@ -69,6 +71,9 @@ pub struct FnCode {
     pub foreign: Vec<String>,
     /// Words in `data` that hold the address of the code of another function, by its symbol.
     pub functions: Vec<(usize, String)>,
+    /// Its lambdas that later code can take the place of: the symbol, what both have to agree
+    /// about, and where in `code` it starts.
+    pub lambdas: Vec<(String, String, usize)>,
     /// Words in `data` that hold the address of a table, by its symbol.
     pub tables: Vec<(usize, String)>,
     /// Where it was when it was compiled.
@@ -131,6 +136,8 @@ struct Output {
     entries: Vec<(usize, Label)>,
     ways: Vec<Way>,
     foreign: Vec<String>,
+    functions: Vec<(usize, String)>,
+    lambdas: Vec<(String, String, Label)>,
 }
 
 struct Gen<'a> {
@@ -153,6 +160,7 @@ struct Gen<'a> {
     /// One for each door.
     ways: Vec<Way>,
     foreign: Vec<String>,
+    functions: Vec<(usize, String)>,
 }
 
 type Res = Result<(), String>;
@@ -261,6 +269,10 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
     let doors = ways
         .map(|(d, way)| (d.key.clone(), out.a.position(way.comes_in).unwrap_or(0)))
         .collect();
+    let lambdas = std::mem::take(&mut out.lambdas)
+        .into_iter()
+        .filter_map(|(symbol, key, start)| Some((symbol, key, out.a.position(start)?)))
+        .collect();
     let (code, relocs) = out.a.finish()?;
     Ok(FnCode {
         name: f.symbol.clone(),
@@ -274,9 +286,11 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         table: None,
         values: out.values,
         entries,
+        knows_threads: f.knows_threads,
         doors,
         foreign: out.foreign,
-        functions: Vec::new(),
+        functions: out.functions,
+        lambdas,
         tables: Vec::new(),
         file: 0,
         line: 0,
@@ -324,6 +338,7 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         inner,
         ways,
         foreign: std::mem::take(&mut out.foreign),
+        functions: std::mem::take(&mut out.functions),
     };
     g.function_body(&f.body)?;
     g.a.bind(epilogue);
@@ -343,9 +358,15 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         entries: g.entries,
         ways: g.ways,
         foreign: g.foreign,
+        functions: g.functions,
+        lambdas: std::mem::take(&mut out.lambdas),
     };
     for (lambda, label) in f.inner.iter().zip(inner) {
         out.a.bind(label);
+        if !lambda.key.is_empty() {
+            let found = (lambda.symbol.clone(), lambda.key.clone(), label);
+            out.lambdas.push(found);
+        }
         let ways = std::mem::take(&mut out.ways);
         write_fn(lambda, out)?;
         out.ways = ways;
@@ -369,9 +390,11 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         table: Some(at),
         values: Vec::new(),
         entries: Vec::new(),
+        knows_threads: false,
         doors: Vec::new(),
         foreign: Vec::new(),
         functions: Vec::new(),
+        lambdas: Vec::new(),
         tables: Vec::new(),
         file: u32::MAX,
         line: 0,
@@ -501,6 +524,12 @@ impl Gen<'_> {
             Loc::Reg(r) => self.a.mov_rr(to, r),
             Loc::Slot(d) | Loc::Block(d) => self.a.load(to, d),
         }
+    }
+
+    /// The symbol by which the newest code of a lambda is found, if it can get other code.
+    fn newest(&self, lambda: usize) -> Option<String> {
+        let lambda = self.func.inner.get(lambda)?;
+        (!lambda.key.is_empty()).then(|| lambda.symbol.clone())
     }
 
     /// Offset in this function's data of the record that says which function
@@ -830,10 +859,16 @@ impl Gen<'_> {
             Expr::InnerValue(i) => {
                 let at = self.data.bytes.len();
                 self.data.bytes.extend_from_slice(&[0; 8]);
-                self.entries.push((at, self.inner[*i]));
+                match self.newest(*i) {
+                    Some(symbol) => self.functions.push((at, symbol)),
+                    None => self.entries.push((at, self.inner[*i])),
+                }
                 self.a.lea_data(Reg::Rax, at);
             }
-            Expr::InnerCode(i) => self.a.lea_label(Reg::Rax, self.inner[*i]),
+            Expr::InnerCode(i) => match self.newest(*i) {
+                Some(symbol) => self.a.lea_func(Reg::Rax, &symbol),
+                None => self.a.lea_label(Reg::Rax, self.inner[*i]),
+            },
             Expr::Addr(..) | Expr::Elem { .. } => {
                 let m = self.address(e)?;
                 self.a.lea_mem(Reg::Rax, m);
@@ -949,6 +984,14 @@ impl Gen<'_> {
             self.a.lea_bss(Reg::Rax, 0);
             return Ok(());
         }
+        if let Callee::Rt(
+            rt @ (Rt::ThreadHeap(_) | Rt::Swap | Rt::Cas | Rt::FetchAdd | Rt::Look | Rt::Pause),
+        ) = callee
+        {
+            self.register_arguments(args)?;
+            self.in_place(*rt);
+            return Ok(());
+        }
         if register_args(args.len()) && !matches!(callee, Callee::Rt(_)) {
             self.register_arguments(args)?;
             return self.call_target(callee);
@@ -982,6 +1025,16 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// A routine of a few instructions, with its arguments in `rdi`, `rsi` and `r8`.
+    fn in_place(&mut self, rt: Rt) {
+        if let Rt::ThreadHeap(os) = rt {
+            return self.a.load_thread_state(Reg::Rax, os);
+        }
+        if let Rt::Swap | Rt::Cas | Rt::FetchAdd = rt {
+            self.a.mov_rr(Reg::Rax, Reg::Rsi);
+        }
+        self.a.in_place(rt, Reg::Rdi, Reg::R8);
+    }
     /// Puts arguments into their registers.
     ///
     /// Without calls inside the arguments, each one is computed and moved

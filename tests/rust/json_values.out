@@ -1,0 +1,9 @@
+{"name":"graft","tags":["a","b\"c"],"n":-1.5,"ok":true,"none":null,"deep":{"x":[1,2,[3]]}}
+Some(-1.5)
+Some(List([Num(1.0), Num(2.0), List([Num(3.0)])]))
+Err("line 1: expected ',', found end")
+Err("line 1: expected ':', found '1'")
+Err("line 1: expected ',', found '2'")
+Err("unknown word \"tru\"")
+Err("unterminated string")
+[("bool", 1), ("list", 3), ("null", 1), ("num", 4), ("object", 2), ("str", 3)]

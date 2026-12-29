@@ -5,10 +5,12 @@ use std::mem;
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
+use super::handles::settle_stars;
+use super::settle::settle_blocks;
 use super::traits::{self, Bounds};
 use super::{habits, settle, Parser, R};
 use crate::traits::library_name;
-use crate::types::{is_tuple, Ty, BUILTIN_TYPES};
+use crate::types::{is_tuple, Ty, BUILTIN_TYPES, ERROR};
 
 /// What stands before the body of a function.
 pub(super) struct Header {
@@ -76,15 +78,23 @@ impl Parser {
         let mut generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         let mut ty = self.ty()?;
         let mut of_trait = "";
+        let mut made_of = None;
+        let mut changes = false;
         let mut trait_args: &[Ty] = &[];
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
+                made_of = args.first().copied().filter(|_| of_trait == "From");
                 trait_args = args;
             }
             self.known_trait(of_trait)?;
             self.bump()?;
             ty = self.ty()?;
+            // `impl IntoIterator for &Grid`
+            if let (Some(Ty::Ref(of, mutable)), "IntoIterator") = (ty.ty.get(), of_trait) {
+                ty.ty.set(*of);
+                changes = mutable;
+            }
         }
         for (name, bounds) in self.bounds_ahead()? {
             add_bounds(&mut generics, &name, bounds);
@@ -117,6 +127,11 @@ impl Parser {
                 self.expect(T::Assign)?;
                 let is = self.kept_type()?.ty.get().unwrap_or(of);
                 self.expect(T::Semi)?;
+                // What a loop goes through is a list, whatever gives its values in Rust.
+                let is = match is {
+                    Ty::Named("deque", [elem]) if own == "IntoIter" => Ty::Vec(elem),
+                    is => is,
+                };
                 self.aliases.insert(format!("Self::{own}"), (vec![], is));
                 continue;
             }
@@ -129,6 +144,12 @@ impl Parser {
         }
         self.shows = false;
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
+        if let Some(from) = made_of {
+            items = self.made_from(&owner, from, items)?;
+        }
+        if of_trait == "IntoIterator" {
+            items = self.gone_through(&owner, changes, items)?;
+        }
         for item in items.iter_mut().filter(|_| !owner.is_empty()) {
             item.val = format!("{owner}::{}", item.val);
         }
@@ -159,13 +180,18 @@ impl Parser {
             }
         }
         // What is never changed is a constant.
-        if self.is_word("static") && matches!(self.peek2(), T::Ident(_)) {
-            return self.const_item();
+        if self.is_word("static") && matches!(self.peek2(), T::Ident(_) | T::Mut) {
+            return self.static_item();
         }
         match self.peek() {
             T::Fn => self.fn_item(),
             T::Struct => self.struct_item(),
             T::Enum => self.enum_item(),
+            // Any function can run when it is asked for the value of a constant.
+            T::Const if *self.peek2() == T::Fn => {
+                self.bump()?;
+                self.fn_item()
+            }
             T::Const => self.const_item(),
             T::Ident(w) if w == "trait" => self.trait_item(),
             other => {
@@ -234,7 +260,8 @@ impl Parser {
                 true => self.bounds()?,
                 false => Bounds::default(),
             };
-            match is.ty {
+            // `E: Error` says no more than that there is a text for it.
+            match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
                 Some(ty) => {
                     self.aliases.insert(name, (vec![], ty));
@@ -297,7 +324,23 @@ impl Parser {
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
-            self.kept_type()?
+            // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
+            let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
+            let is_lent = *self.peek() == T::Amp;
+            let ty = self.kept_type()?;
+            let known = ty.ty.get().filter(|_| is_lent);
+            if let Some(fixed) = known.filter(|t| t.is_fixed()) {
+                let place = Ty::Ref(fixed.leak(), true);
+                let place_type = Node::new(Kind::Type, place.name(), vec![]).at(ty.span);
+                place_type.ty.set(place);
+                place_type
+            } else if let (true, Some(Ty::Named("deque", [elem]))) = (is_iterator, ty.ty.get()) {
+                let list = Node::new(Kind::Type, Ty::Vec(elem).name(), vec![]).at(ty.span);
+                list.ty.set(Ty::Vec(elem));
+                list
+            } else {
+                ty
+            }
         } else {
             let p = self.last_end;
             let unit = Node::new(Kind::Type, "unit", vec![]).at(self.span(p, p));
@@ -330,6 +373,7 @@ impl Parser {
         } = self.header()?;
         self.tails = false;
         self.returned = ret.ty.get();
+        self.cursors.clear();
         let mut lengths = mem::take(&mut self.arrays);
         lengths.reverse();
         self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {
@@ -362,13 +406,16 @@ impl Parser {
             self.tails = true;
         }
         if self.tails || f.val == "main" {
-            settle(&mut f);
+            settle_blocks(&mut f);
+        }
+        if self.keeps_stars {
+            settle_stars(&mut f);
         }
         Ok(f)
     }
 
     /// The name of a function or a constant, or of one that belongs to a type: `Name::f`.
-    fn function_name(&mut self) -> R<(String, u32, u32)> {
+    pub(super) fn function_name(&mut self) -> R<(String, u32, u32)> {
         let is_of_type = |w: &str| {
             let parts: Vec<&str> = w.split("::").collect();
             matches!(parts.as_slice(), [ty, f]
@@ -715,12 +762,7 @@ impl Parser {
         let (_, start, _) = self.bump()?;
         let (name, _, _) = self.function_name()?;
         self.expect(T::Colon)?;
-        let ty = self.type_node(habits::kept)?;
-        self.expect(T::Assign)?;
-        let value = habits::looked_at(self.expr(0)?);
-        let (_, end) = self.expect(T::Semi)?;
-        let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
-        settle(&mut item);
-        Ok(item)
+        let ty = self.type_node(super::statics::kept_type)?;
+        self.constant(start, name, ty)
     }
 }

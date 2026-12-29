@@ -133,6 +133,12 @@ fn get<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<V> {
     if i < 0 { none } else { some(clone(m.values[c][i])) }
 }
 
+// The value under a key where it is, to be changed.
+fn get_mut<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> option<&mut V> {
+    let (c, i) = __btree_find(m.keys, key);
+    if i < 0 { none } else { some(&mut m.values[c][i]) }
+}
+
 fn get_or<K, V>(m: &BTreeMap<K, V>, key: &K, other: V) -> V {
     let (c, i) = __btree_find(m.keys, key);
     if i < 0 { other } else { clone(m.values[c][i]) }
@@ -160,11 +166,6 @@ fn remove<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> option<V> {
     }
     let (_, value) = __btree_take(m, c, i);
     some(value)
-}
-
-// The key itself if it is there, for who changes its value.
-fn place_of<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<K> {
-    if contains(m, key) { some(clone(key)) } else { none }
 }
 
 fn clear<K, V>(m: &mut BTreeMap<K, V>) {
@@ -300,18 +301,18 @@ fn range_up_to<K, V>(m: &BTreeMap<K, V>, to: &K) -> vec<(K, V)> {
     __btree_part(m, (0, 0), __btree_cut(m.keys, to, true))
 }
 
-fn or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, value: V) -> V {
+fn or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, value: V) -> &mut V {
     if !contains(m, key) {
         insert(m, clone(key), value);
     }
-    clone(m[key])
+    &mut m[key]
 }
 
-fn or_insert_with<K, V>(m: &mut BTreeMap<K, V>, key: K, value: fn() -> V) -> V {
+fn or_insert_with<K, V>(m: &mut BTreeMap<K, V>, key: K, value: fn() -> V) -> &mut V {
     if !contains(m, key) {
         insert(m, clone(key), value());
     }
-    clone(m[key])
+    &mut m[key]
 }
 
 fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &V) -> bool) {

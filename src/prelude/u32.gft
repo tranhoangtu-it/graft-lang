@@ -123,20 +123,23 @@ fn read(s: &string) -> option<u32> {
     }
 }
 
-fn parsed(s: &string) -> result<u32, string> {
-    parse(s)
-}
-
-fn try_from(n: i64) -> result<u32, string> {
-    match __fitting_u32(n) {
-        some(m) => ok(m),
-        none => err("out of range integral type conversion attempted"),
+fn parsed(s: &string) -> result<u32, ParseIntError> {
+    match read(s) {
+        some(n) => ok(n),
+        none => err(__int_error(s, 10, MAX, MIN < 0)),
     }
 }
 
-fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u32, string> {
+fn try_from(n: i64) -> result<u32, TryFromIntError> {
+    match __fitting_u32(n) {
+        some(m) => ok(m),
+        none => err(__too_large_or_small(n)),
+    }
+}
+
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u32, ParseIntError> {
     match i64::from_str_radix(s, base) {
-        ok(n) => try_from(n),
-        err(why) => err(why),
+        ok(n) if __fitting_u32(n).is_some() && (MIN < 0 || s[0] != '-') => ok(n),
+        _ => err(__int_error(s, base, MAX, MIN < 0)),
     }
 }

@@ -1,0 +1,23 @@
+"12" -> 24
+" 7 " -> 14
+"x" -> parse: invalid digit found in string | Parse(ParseIntError { kind: InvalidDigit }) | parse: invalid digit found in string <- invalid digit found in string
+"" -> parse: cannot parse integer from empty string | Parse(ParseIntError { kind: Empty }) | parse: cannot parse integer from empty string <- cannot parse integer from empty string
+"-4" -> negative | Other("negative") | negative
+"0" -> zero in "0" | Other("zero in \"0\"") | zero in "0"
+"175" -> 175 not in 0..=150 | Range { low: 0, high: 150, got: 175 } | 175 not in 0..=150
+"101" -> io: db error 101 | Io("db error 101") | io: db error 101
+"99999999999" -> parse: number too large to fit in target type | Parse(ParseIntError { kind: PosOverflow }) | parse: number too large to fit in target type <- number too large to fit in target type
+Ok(6) Err(Parse(ParseIntError { kind: InvalidDigit }))
+Ok([2, 4]) Err(Io("db error 300"))
+Err("empty list") Err("twenty") Err("parse: invalid digit found in string")
+err db error 500
+ok 5
+Err("3 is odd")
+Ok(8)
+Err(TryFromIntError(PosOverflow))
+200
+5 5.0 abc
+Err(Parse(ParseIntError { kind: InvalidDigit }))
+Err(Parse(ParseIntError { kind: InvalidDigit })) true
+13
+too big

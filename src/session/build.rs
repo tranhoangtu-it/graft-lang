@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{map_work, BuildError, BuildReport, Session};
-use crate::ast::Kind;
 use crate::check;
 use crate::closure::{self, Closed};
 use crate::codegen::FnCode;
@@ -110,7 +109,7 @@ impl Session {
         let missing: Vec<usize> = (0..self.slots.len())
             .filter(|&i| {
                 let item = &self.project.items[i];
-                item.kind == Kind::Fn && self.slots[i].code.is_none() && !is_generic(item)
+                self.slots[i].code.is_none() && lower::has_code(item)
             })
             .collect();
         let items = &self.project.items;

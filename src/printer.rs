@@ -1,7 +1,9 @@
 //! Canonical printer: the one and only text form of a tree. No options, so two
 //! programs with the same tree always print byte-identical text.
 
-use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
+use crate::ast::{
+    category, is_static, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE, LAZY,
+};
 use crate::defs::{last_part, own_part};
 use crate::names;
 use crate::parser::{binary_strength, UNARY};
@@ -207,6 +209,20 @@ fn one_pattern(n: &Node) -> Option<(&Node, &Node, &Node)> {
     let fits =
         n.kind == Kind::Match && is_plain && first.comments.is_empty() && names_variant && is_rest;
     fits.then_some((pattern, then, otherwise))
+}
+
+/// The block of `match 0 { _ => { .. } }`, which is how one stands in the tree that has
+/// variables of its own and belongs to nothing.
+fn own_block(n: &Node) -> Option<&Node> {
+    let [value, arm] = n.kids.as_slice() else {
+        return None;
+    };
+    let [any, body] = arm.kids.as_slice() else {
+        return None;
+    };
+    let is_plain = n.end_comments.is_empty() && arm.comments.is_empty();
+    let is_any = any.kind == Kind::Pattern && any.val == "_" && any.kids.is_empty();
+    (value.kind == Kind::Int && value.val == "0" && is_plain && is_any).then_some(body)
 }
 
 /// A loop without an end around a `match` that leaves it, which is `while let`: the
@@ -546,6 +562,7 @@ impl Printer {
                 self.text(";");
             }
             Kind::Trait => self.trait_item(n),
+            _ if is_static(n) => self.static_item(n),
             _ => self.fn_item(n),
         }
         self.newline();
@@ -696,6 +713,44 @@ impl Printer {
         self.effects(&f.kids[2]);
     }
 
+    /// `static NAME: type = value;`
+    fn static_item(&mut self, f: &Node) {
+        let is_lazy = f.kids[2].val == LAZY;
+        self.text("static ");
+        self.text(own_part(&f.val));
+        self.text(": ");
+        self.starts(&f.kids[1]);
+        if is_lazy {
+            self.text("LazyLock<");
+        }
+        self.name(&f.kids[1]);
+        if is_lazy {
+            self.text(">");
+        }
+        if !f.kids[2].kids.is_empty() {
+            self.text(" ");
+        }
+        self.effects(&f.kids[2]);
+        self.text(" = ");
+        let body = &f.kids[3];
+        if is_lazy {
+            self.text("LazyLock::new(|| ");
+        }
+        let value = only(body).filter(|s| s.kind == Kind::Return);
+        match value.and_then(|s| s.kids.first()) {
+            Some(value) => {
+                self.starts(body);
+                self.starts(&body.kids[0]);
+                self.expr(value, 0, 0);
+            }
+            None => self.block(body, 0, Tail::Return),
+        }
+        if is_lazy {
+            self.text(")");
+        }
+        self.text(";");
+    }
+
     fn fn_item(&mut self, f: &Node) {
         self.fn_header(f, 0);
         self.text(" ");
@@ -797,7 +852,15 @@ impl Printer {
                 self.text(";");
             }
             Kind::If => self.if_chain(s, level, tail),
-            Kind::Match => self.match_(s, level, tail),
+            Kind::Match => match own_block(s) {
+                Some(body) => {
+                    self.starts(&s.kids[0]);
+                    self.starts(&s.kids[1]);
+                    self.starts(&s.kids[1].kids[0]);
+                    self.block(body, level, tail);
+                }
+                None => self.match_(s, level, tail),
+            },
             Kind::While => {
                 if let Some((pattern, value, body)) = while_let(s) {
                     self.starts_whole(s);
@@ -886,6 +949,10 @@ impl Printer {
                 self.expr(value, 0, level);
             }
             Kind::AssignIndex => {
+                // What is at the place, not the place that the variable stands for.
+                if s.kids[0].kind == Kind::Var {
+                    self.text("*");
+                }
                 self.expr(&s.kids[0], 0, level);
                 self.text(" ");
                 self.text(&s.val);
@@ -1327,6 +1394,9 @@ impl Printer {
                 let Some((body, params)) = n.kids.split_last() else {
                     return;
                 };
+                if n.val == "move" {
+                    self.text("move ");
+                }
                 self.text("|");
                 self.separated(params, |p, param| {
                     p.text(&param.val);

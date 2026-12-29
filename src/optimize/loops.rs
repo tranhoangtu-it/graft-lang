@@ -7,9 +7,9 @@
 //! Only what the loop writes and calls itself counts as a change of memory. A loop that waits
 //! for another thread has to call something in every round.
 
-use super::graph::{Blk, End, Graph, Loop, Op, Symbol, Target, Val, NONE};
+use super::graph::{Blk, End, Graph, Loop, Op, Target, Val, NONE};
 use super::memory::Writes;
-use super::units::Units;
+use super::units::{routine_writes, Units};
 use crate::ir::Bin;
 
 /// What a loop writes to.
@@ -55,11 +55,12 @@ fn stores(g: &Graph, units: &Units, blocks: &[Blk]) -> Stores {
                     found.places.push((base, at, 1));
                     Writes::Nothing
                 }
-                Op::Poke(_) => Writes::Anything,
+                // Other threads can have written anything meanwhile.
+                Op::Poke(_) | Op::Atomic(_) => Writes::Anything,
                 Op::Fill { .. } => Writes::Values,
                 Op::Call(i) => match g.calls[i as usize].0 {
                     Target::Unit(unit) | Target::Lambda(unit) => units.all[unit as usize].writes,
-                    Target::Runtime(crate::asm::Rt::MulMod) => Writes::Nothing,
+                    Target::Runtime(rt) => routine_writes(rt),
                     _ => Writes::Anything,
                 },
                 _ => Writes::Nothing,
@@ -84,7 +85,7 @@ fn block_of(g: &Graph, v: Val) -> Option<u32> {
 /// Whether the loop can change what is loaded.
 fn is_changed(g: &Graph, stores: &Stores, v: Val) -> bool {
     let base = g.args(v)[0];
-    if matches!(g.op(base), Op::Symbol(i) if g.symbols[i as usize] != Symbol::Heap) {
+    if matches!(g.op(base), Op::Symbol(i) if g.symbols[i as usize].is_fixed()) {
         return false;
     }
     let (at, size) = match g.op(v) {

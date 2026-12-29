@@ -1,13 +1,14 @@
 //! `if`, `&&` and `||`, `?` and loops.
 
 use super::doors::Hidden;
+use super::exprs::Spot;
 use super::flow::Var;
 use super::stmts::Want;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
-use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
 use crate::types::{Ty, RANGE};
 
@@ -53,6 +54,15 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn if_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
         let cond = self.condition(&n.kids[0])?;
+        if let Expr::Const(c) = cond {
+            // Known in a function with type parameters, for these types, and in one that asks
+            // whether there are threads. Nothing the other branch needs has to be there.
+            return match (c != 0, n.kids.get(2)) {
+                (true, _) => self.branch(&n.kids[1], want),
+                (false, Some(b)) => self.branch(b, want),
+                (false, None) => Ok(()),
+            };
+        }
         let yes = self.way(|s| s.branch(&n.kids[1], want))?;
         let no = match n.kids.get(2) {
             Some(b) => self.way(|s| s.branch(b, want))?,
@@ -61,12 +71,7 @@ impl<'a> Lowerer<'a> {
         let mut ways = [yes, no];
         self.meet(&mut ways)?;
         let [(yes, _), (no, _)] = ways;
-        match cond {
-            // Known in a function with type parameters, for these types.
-            Expr::Const(0) => self.out.extend(no),
-            Expr::Const(_) => self.out.extend(yes),
-            cond => self.out.push(Stmt::If(cond, yes, no)),
-        }
+        self.out.push(Stmt::If(cond, yes, no));
         Ok(())
     }
 
@@ -74,6 +79,13 @@ impl<'a> Lowerer<'a> {
     pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
         let all = n.val == "&&";
         let left = self.word(&n.kids[0])?;
+        if let Expr::Const(c) = left {
+            // Known beforehand, as whether there are threads, so that only one side is needed.
+            return match (c != 0) == all {
+                true => self.condition(&n.kids[1]),
+                false => Ok(left),
+            };
+        }
         let mut right = Expr::Const(0);
         let result = self.word_local();
         let (mut stmts, flow) = self.way(|s| {
@@ -106,6 +118,9 @@ impl<'a> Lowerer<'a> {
     /// `value?`
     pub(super) fn propagate(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let from = self.ty(&n.kids[0])?;
+        if let (Ty::Ref(..), Ty::Ref(..)) = (from, self.ty(n)?) {
+            return self.propagate_place(n);
+        }
         let mut values = self.value_of(&n.kids[0], from)?;
         self.hold_all(&mut values);
         // `none` comes before `some`, and `ok` before `err`.
@@ -119,8 +134,12 @@ impl<'a> Lowerer<'a> {
             let mut words = vec![Expr::Const(0); target.width];
             words[0] = Expr::Const(bad as i64);
             for (a, b) in source.members[bad].iter().zip(&target.members[bad]) {
-                for k in 0..a.width {
-                    words[b.at + k] = values[a.at + k].clone();
+                let mut error = values[a.at..a.at + a.width].to_vec();
+                if let Some((function, types)) = s.target(n) {
+                    error = s.converted(function, types, a.ty, error)?;
+                }
+                for (k, word) in error.into_iter().enumerate() {
+                    words[b.at + k] = word;
                 }
             }
             s.after(&mut words, |s| s.free_down_to(0))?;
@@ -135,6 +154,52 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// `place?` for an `option` that stays where it is: the place of what is in there.
+    fn propagate_place(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let spot = self.spot(&n.kids[0])?;
+        let place = self.steady_place(spot.place);
+        let failed = Expr::bin(Bin::Eq, place.word(0), Expr::Const(0));
+        let (stmts, _) = self.way(|s| {
+            // `none`, whatever the function returns otherwise.
+            let mut words = vec![Expr::Const(0); s.layouts.width(s.ret)?];
+            s.after(&mut words, |s| s.free_down_to(0))?;
+            s.give(words)?;
+            s.flow.stopped = true;
+            Ok(())
+        })?;
+        self.out.push(Stmt::If(failed, stmts, Vec::new()));
+        let shape = self.layouts.shape(spot.ty)?;
+        let part = shape.members[1][0];
+        let place = self.part(&place, &part);
+        let ty = self.ty(n)?;
+        Ok(vec![self.word_of(place, ty)?])
+    }
+
+    /// What a function makes of an error.
+    fn converted(
+        &mut self,
+        function: &'static str,
+        types: &'static [Ty],
+        ty: Ty,
+        error: Vec<Expr>,
+    ) -> R<Vec<Expr>> {
+        let Some(sig) = self.sigs.function(function) else {
+            return internal(format!("no signature of `{function}`"));
+        };
+        let ret = sig.ret.subst(&sig.generics, types);
+        let is_lent = matches!(sig.params[0], Ty::Ref(..));
+        let callee = Callee::Fn(self.symbol_of(function, types));
+        if !is_lent {
+            return self.result_of(callee, error, ret);
+        }
+        let mark = self.vars.len();
+        let place = self.kept(error, ty)?.place;
+        let word = self.borrowed(place, ty)?;
+        let mut made = self.result_of(callee, vec![word], ret)?;
+        self.leave_with(mark, &mut made)?;
+        Ok(made)
+    }
+
     // ---- loops ------------------------------------------------------------
 
     /// What the loop that has just begun needs besides the variables of the program.
@@ -144,6 +209,7 @@ impl<'a> Lowerer<'a> {
                 kind: kind.to_string(),
                 words,
                 types,
+                stays: false,
             };
         }
     }
@@ -311,6 +377,11 @@ impl<'a> Lowerer<'a> {
 
     /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
     pub(super) fn for_each(&mut self, s: &'a Node) -> R<()> {
+        let is_own = matches!(self.target(s), Some((name, _)) if name.ends_with("::into_iter"));
+        // What the functions of a chain do shows between the rounds.
+        if is_own || self.is_chain(&s.kids[0])? || self.is_acting(&s.kids[0]) {
+            return self.for_chain(s);
+        }
         self.names_line = self.line(s);
         let mark = self.vars.len();
         let (first, second) = names::of_loop(&s.val);
@@ -338,6 +409,10 @@ impl<'a> Lowerer<'a> {
         }
         if spot.ty == RANGE {
             self.for_numbers(s, spot.place, first, second)?;
+            return self.leave(mark);
+        }
+        if let Ty::Named("receiver", types) = spot.ty {
+            self.for_received(s, spot, types, first, second, noted)?;
             return self.leave(mark);
         }
         let is_taken = matches!(self.target(s), Some((TAKEN, _)));
@@ -421,6 +496,70 @@ impl<'a> Lowerer<'a> {
         }
         self.end_loop(list.cond(), body, next, true);
         self.leave(mark)
+    }
+
+    /// A loop over what comes out of a channel, which waits for it in each round.
+    fn for_received(
+        &mut self,
+        s: &'a Node,
+        spot: Spot,
+        types: &'static [Ty],
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let ty = spot.ty;
+        let place = match self.target(s) {
+            // It goes when the loop is over.
+            Some((TAKEN, _)) => {
+                let values = self.take(spot)?;
+                self.kept(values, ty)?.place
+            }
+            _ => self.steady_place(spot.place),
+        };
+        let word = place.word(0);
+        let i = self.word_local();
+        if first.is_some() {
+            self.set(i, Expr::Const(0));
+        }
+        self.enter_loop(&s.kids[1..], None)?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let next = Ty::with_args("option", &[noted]);
+            let callee = Callee::Fn(l.symbol_of("__next_received", types));
+            let mut words = l.result_of(callee, vec![word], next)?;
+            l.hold_all(&mut words);
+            let is_over = Expr::bin(Bin::Eq, words[0].clone(), Expr::Const(0));
+            l.out
+                .push(Stmt::If(is_over, vec![Stmt::Break(0)], Vec::new()));
+            if let Some(name) = first {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            let shape = l.layouts.shape(next)?;
+            let values = match shape.members[1].first() {
+                Some(p) => words[p.at..p.at + p.width].to_vec(),
+                None => Vec::new(),
+            };
+            l.declare_all(second, noted, values)?;
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        let mut next = Vec::new();
+        if first.is_some() {
+            next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
+        }
+        self.out.push(Stmt::Loop {
+            cond: Expr::Const(1),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
     }
 
     /// A loop over the numbers of a range.

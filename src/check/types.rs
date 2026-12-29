@@ -59,7 +59,9 @@ impl Checker<'_> {
             let what = format!("write `{better}`");
             Fix::new(what, PatchOp::replace(cx.path_str(), n.hash(), better))
         };
-        if let Some((msg, better)) = misplaced(ty, at) {
+        // The library says what its functions for chains take.
+        let is_library = self.sigs.runtime && matches!(ty, Ty::Named("iter", _));
+        if let Some((msg, better)) = misplaced(ty, at).filter(|_| !is_library) {
             let fix = better.map(write);
             self.error(cx, "E0401", n, msg, fix);
             return None;
@@ -202,6 +204,12 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
             inner => misplaced(inner, Position::Stored),
         },
         (Ty::Slice(e, _), Position::Parameter) => misplaced(*e, Position::Stored),
+        // A place in what the function was lent.
+        (Ty::Ref(t, true), Position::Result | Position::Variable)
+            if !matches!(*t, Ty::Ref(..) | Ty::Slice(..) | Ty::Unit | Ty::Arr(..)) =>
+        {
+            misplaced(*t, Position::Stored)
+        }
         (Ty::Ref(..) | Ty::Slice(..), _) => {
             let what = match at {
                 Position::Result => "a function cannot return a borrow; return the value itself, made with `clone` if need be, or a position",
@@ -214,10 +222,22 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
         (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
         (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
         (Ty::Dyn(_, args), _) => args.iter().find_map(|t| misplaced(*t, Position::Stored)),
-        (Ty::Named(name, args), _) => args
-            .iter()
-            .filter(|t| **t != Ty::Unit || is_tuple(name))
-            .find_map(|t| misplaced(*t, Position::Stored)),
+        (Ty::Named("iter", [inner]), Position::Result) => misplaced(*inner, Position::Stored),
+        (Ty::Named("iter", _), _) => Some((
+            "what gives its values one by one is known by its type only as the result of a function; a parameter takes a `vec`, and a field the type that has the function `next`".to_string(),
+            None,
+        )),
+        (Ty::Named(name, args), _) => {
+            // `option<&mut T>`, `result<(i64, &mut T), string>`
+            let hands_on = matches!(name, "option" | "result") || is_tuple(name);
+            let inside = match at {
+                Position::Result | Position::Variable if hands_on => at,
+                _ => Position::Stored,
+            };
+            args.iter()
+                .filter(|t| **t != Ty::Unit || is_tuple(name))
+                .find_map(|t| misplaced(*t, inside))
+        }
         (Ty::Fn(params, ret), _) => params
             .iter()
             .find_map(|t| misplaced(*t, Position::Parameter))

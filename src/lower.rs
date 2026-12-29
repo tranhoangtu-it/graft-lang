@@ -24,12 +24,15 @@ mod doors;
 mod exprs;
 mod flow;
 mod glue;
+mod handles;
 mod json;
 mod lambdas;
+mod lazy;
 mod lines;
 mod matches;
 mod names;
 mod objects;
+mod once;
 mod show;
 mod stmts;
 mod types;
@@ -56,21 +59,26 @@ use values::Place;
 
 type R<X> = Result<X, String>;
 
-/// Machine code for one item: `None` for items that produce none by themselves,
-/// which is everything but functions without type parameters.
+/// Whether an item has code by itself. One with type parameters has some for the types it is
+/// used with, and one whose values come one by one is put in where it is called.
+pub(crate) fn has_code(item: &Node) -> bool {
+    item.kind == Kind::Fn && !defs::is_generic(item) && !defs::is_generator(item)
+}
+
+/// Machine code for one item: `None` for items that produce none by themselves.
 pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if !has_code(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs, false).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, None, false).map(Some)
 }
 
 /// The same for a program that gets other code while it runs.
 fn compile_hot_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if !has_code(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs, true).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, None, true).map(Some)
 }
 
 /// Functions per parallel work item.
@@ -112,15 +120,24 @@ pub(crate) enum Made {
     Table(FnCode),
 }
 
+/// What the code of a function depends on besides the function.
+#[derive(Clone, Copy)]
+pub(crate) struct Mode {
+    /// The program has threads.
+    pub(crate) threads: bool,
+    /// It can get other code while it runs.
+    pub(crate) is_hot: bool,
+}
+
 /// Machine code for something that exists because it is used.
 pub(crate) fn compile_instance(
     what: Instance,
     os: Os,
+    mode: Mode,
     sigs: &Signatures,
     find: FindItem<'_>,
-    is_hot: bool,
 ) -> R<FnCode> {
-    match lower_instance(what, os, sigs, find, is_hot)? {
+    match lower_instance(what, os, mode, sigs, find)? {
         Made::Function(lowered) => compile_lowered(&lowered),
         Made::Table(code) => Ok(code),
     }
@@ -130,9 +147,9 @@ pub(crate) fn compile_instance(
 pub(crate) fn lower_instance(
     what: Instance,
     os: Os,
+    mode: Mode,
     sigs: &Signatures,
     find: FindItem<'_>,
-    is_hot: bool,
 ) -> R<Made> {
     let symbol = what.symbol();
     let in_no_file = |func| {
@@ -150,12 +167,16 @@ pub(crate) fn lower_instance(
                 return Ok(in_no_file(func));
             }
             if let Some(item) = find(name) {
-                return lower_function(item, &symbol, args, sigs, sigs, is_hot).map(Made::Function);
+                return lower_function(item, &symbol, args, sigs, sigs, None, mode.is_hot)
+                    .map(Made::Function);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
-                    let made = lower_function(item, &symbol, args, &library.sigs, sigs, false)?;
+                    let threads = mode.threads.then_some(os);
+                    let sigs_there = &library.sigs;
+                    let made =
+                        lower_function(item, &symbol, args, sigs_there, sigs, threads, false)?;
                     Ok(Made::Function(Lowered {
                         file: u32::MAX,
                         ..made
@@ -203,17 +224,20 @@ fn compile_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
     is_hot: bool,
 ) -> R<FnCode> {
-    compile_lowered(&lower_function(item, symbol, args, sigs, types, is_hot)?)
+    compile_lowered(&lower_function(
+        item, symbol, args, sigs, types, threads, is_hot,
+    )?)
 }
 
 /// A function of the program without type parameters. None for other items.
 pub(crate) fn lower_item(item: &Node, sigs: &Signatures) -> R<Option<Lowered>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if !has_code(item) {
         return Ok(None);
     }
-    lower_function(item, &item.val, &[], sigs, sigs, false).map(Some)
+    lower_function(item, &item.val, &[], sigs, sigs, None, false).map(Some)
 }
 
 /// `sigs` holds the functions the item can call, `types` the types of the program,
@@ -224,11 +248,12 @@ fn lower_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
     is_hot: bool,
 ) -> R<Lowered> {
     check::ensure_typed(item, sigs)?;
     Ok(Lowered {
-        func: function(item, symbol, args, sigs, types, is_hot)?,
+        func: function(item, symbol, args, sigs, types, threads, is_hot)?,
         file: item.span.file,
         line: item.line.get(),
     })
@@ -241,6 +266,7 @@ pub(crate) fn function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
     is_hot: bool,
 ) -> R<Func> {
     let Some(sig) = sigs.function(&f.val) else {
@@ -252,6 +278,7 @@ pub(crate) fn function(
     lowerer.args = args;
     lowerer.is_hot = is_hot;
     lowerer.first_line = f.line.get();
+    lowerer.threads = threads;
     lowerer.function(f, &sig.params, sig.wants_place)
 }
 
@@ -297,6 +324,14 @@ struct Lowerer<'a> {
     around: Option<Around<'a>>,
     /// The line of the last list whose elements got names.
     names_line: u32,
+    /// The first variable of the function whose code is being put in here.
+    base: usize,
+    /// The line to blame for all of that.
+    at_line: Option<u32>,
+    /// The system, for a function of the library in a program with threads.
+    threads: Option<Os>,
+    /// Whether the function asks for that.
+    knows_threads: bool,
     /// Whether the program can get other code while it runs, see `doors.rs`.
     is_hot: bool,
     doors: Vec<Door>,
@@ -334,6 +369,10 @@ impl<'a> Lowerer<'a> {
             outer: Vec::new(),
             around: None,
             names_line: 0,
+            base: 0,
+            at_line: None,
+            threads: None,
+            knows_threads: false,
             is_hot: false,
             doors: Vec::new(),
         }
@@ -343,6 +382,7 @@ impl<'a> Lowerer<'a> {
         let body = &f.kids[3];
         self.title.clone_from(&f.val);
         flow::changed_in_place(body, &mut self.in_memory);
+        flow::looked_into(body, &mut self.in_memory);
         let mut params = Vec::new();
         for (p, ty) in f.kids[0].kids.iter().zip(types) {
             let ty = self.concrete(*ty);
@@ -385,7 +425,9 @@ impl<'a> Lowerer<'a> {
             needs: std::mem::take(&mut self.needs),
             inner: std::mem::take(&mut self.inner),
             env: None,
+            knows_threads: self.knows_threads,
             doors: std::mem::take(&mut self.doors),
+            key: String::new(),
         }
     }
 
@@ -458,7 +500,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn line(&self, n: &Node) -> u32 {
-        n.line.get().saturating_sub(self.first_line)
+        self.at_line
+            .unwrap_or_else(|| n.line.get().saturating_sub(self.first_line))
     }
 
     /// The two words that say which place of the program to blame: this one, or

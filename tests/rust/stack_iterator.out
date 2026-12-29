@@ -1,0 +1,6 @@
+Some(40) 4
+Some(42)
+[11, 21, 31]
+10 20 30 
+3 Stack { head: Some(Node { value: 10, next: Some(Node { value: 20, next: Some(Node { value: 30, next: None }) }) }), len: 3 }
+10;20;30;None

@@ -5,7 +5,7 @@
 use crate::asm::{Asm, Cc, Reg};
 use crate::link::{
     align, foreign_symbol, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END,
-    FAULT, FOREIGN, STACK_BYTES,
+    FAULT, FOREIGN, STACK_BYTES, START_THREAD, THREAD_MAIN,
 };
 
 /// Where the image would like to be. The system moves it to a random place, which
@@ -87,15 +87,65 @@ struct Idata {
     foreign: Vec<(String, usize)>,
 }
 
+/// The slot for values of a thread that `__begin` takes for the state of the runtime. The
+/// system hands out the lower ones first, so nobody else gets it.
+pub(crate) const THREAD_SLOT: u32 = 63;
+/// Where that slot is, from what the register `gs` leads to.
+pub(crate) const THREAD_STATE: u32 = 0x1480 + 8 * THREAD_SLOT;
+
 /// `mapped` says where a program that gets other code while it runs finds it, and how much
 /// room there is.
-pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>) -> Runtime {
+pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>, threads: bool) -> Runtime {
+    let mut called = vec![(HANDLER, runtime_handler()), (CALL, runtime_call())];
+    if threads {
+        called.push((START_THREAD, runtime_start_thread()));
+        called.push((THREAD_ENTRY, runtime_thread_entry()));
+    }
     Runtime {
-        entry: runtime_entry(entry, mapped),
+        entry: runtime_entry(entry, mapped, threads),
         system: runtime_system(),
         heap: runtime_heap(),
-        called: vec![(HANDLER, runtime_handler()), (CALL, runtime_call())],
+        called,
     }
+}
+
+/// Where the system starts a thread.
+const THREAD_ENTRY: &str = "thread entry";
+
+/// `start_thread(create, stack, state, 0, 0)`: asks `CreateThread` for a thread with so many
+/// bytes of stack, which finds its state of the runtime at the address `state`.
+fn runtime_start_thread() -> Asm {
+    let mut a = Asm::new();
+    a.prologue();
+    a.sub_rsp(48);
+    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    a.raw(&[0x31, 0xC9]); // xor ecx, ecx (nobody else gets the handle)
+    a.load(Reg::Rdx, 24);
+    a.lea_func(Reg::R8, THREAD_ENTRY);
+    a.load(Reg::R9, 32);
+    // STACK_SIZE_PARAM_IS_A_RESERVATION, and no place for its number
+    a.store_rsp_imm(32, 0x10000);
+    a.store_rsp_imm(40, 0);
+    a.load(Reg::Rax, 16);
+    a.call_reg(Reg::Rax);
+    a.epilogue();
+    a
+}
+
+/// `entry(state)` as the system calls it: `__thread_main` does not come back.
+fn runtime_thread_entry() -> Asm {
+    let mut a = Asm::new();
+    a.raw(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 40
+    store_thread_state(&mut a, 0x0C); // rcx
+    a.call_func(THREAD_MAIN);
+    a.raw(&[0xCC]);
+    a
+}
+
+/// `mov gs:[..], rax` or `rcx`, as the byte for the register says.
+fn store_thread_state(a: &mut Asm, register: u8) {
+    a.raw(&[0x65, 0x48, 0x89, register, 0x25]);
+    a.raw(&THREAD_STATE.to_le_bytes());
 }
 
 /// Calls the function at an address the way Windows wants it: `(address, a, b, ..)` with
@@ -134,9 +184,13 @@ const STACK_OVERFLOW: [u8; 4] = [0xFD, 0x00, 0x00, 0xC0];
 
 /// Process entry: align the stack, call `__begin` with the address of the handler, the
 /// entry function, then `__end`, which does not come back.
-fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>) -> Asm {
+fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>, threads: bool) -> Asm {
     let mut a = Asm::new();
     a.raw(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 40 (aligns to 16, leaves shadow space)
+    if threads {
+        a.lea_bss(Reg::Rax, 0);
+        store_thread_state(&mut a, 0x04); // rax
+    }
     map_area(&mut a, mapped);
     a.lea_func(Reg::Rdi, HANDLER);
     a.call_func(BEGIN);

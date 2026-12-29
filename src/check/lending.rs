@@ -1,0 +1,339 @@
+//! Places that are lent on: `&mut place` as a value. A function can return one, or an
+//! `option` of one, when the place is in what it was lent itself. Whoever gets it looks into
+//! the arguments of the call as long as it is used.
+
+use crate::ast::{Kind, Node};
+use crate::defs::Signatures;
+use crate::types::Ty;
+
+use super::context::{Cx, Held};
+use super::places::{Looked, Movable, Spot, Writable};
+use super::Checker;
+
+/// What to say about a place in a list or a map.
+pub(super) const KEPT: &str = "a place that was lent cannot be kept in a list or a map; keep the values themselves, or their positions";
+
+/// Whether a value of this type is, or has in it, a place that was lent.
+pub(super) fn has_place(ty: Ty) -> bool {
+    match ty {
+        Ty::Ref(..) => true,
+        Ty::Vec(e) => has_place(*e),
+        Ty::Named(_, args) => args.iter().any(|a| has_place(*a)),
+        _ => false,
+    }
+}
+
+/// Whether a list or another type that keeps its values has places in it.
+pub(super) fn keeps_place(ty: Ty) -> bool {
+    ty.any(&mut |t| match t {
+        Ty::Vec(e) => has_place(*e),
+        Ty::Named(name, args) => {
+            !matches!(name, "option" | "result")
+                && !crate::types::is_tuple(name)
+                && args.iter().any(|a| has_place(*a))
+        }
+        _ => false,
+    })
+}
+
+/// Whether the node names a place.
+fn is_place(n: &Node) -> bool {
+    matches!(n.kind, Kind::Var | Kind::Field | Kind::Index | Kind::Ref)
+}
+
+/// The variable that a place is in.
+fn root(n: &Node) -> Option<&str> {
+    match n.kind {
+        Kind::Var => n.val.split('.').next(),
+        Kind::Field | Kind::Index | Kind::Ref => root(&n.kids[0]),
+        _ => None,
+    }
+}
+
+/// Whether a function of the library handles values whatever they are, so that one can be a
+/// place. Others copy them.
+pub(super) fn hands_on(full: &str) -> bool {
+    let function = full
+        .strip_prefix("std::option::")
+        .or(full.strip_prefix("std::result::"));
+    function.is_some_and(|f| !matches!(f, "unwrap_or_default" | "zip"))
+}
+
+impl<'s> Checker<'s> {
+    /// The place `n` where a `&mut T` is called for, or a `&T` if it is not `mutable`. `inner`
+    /// is that `T`, if it is known.
+    pub(super) fn lent_on<'a>(
+        &mut self,
+        n: &'a Node,
+        inner: Option<Ty>,
+        mutable: bool,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let looked = self.peel(n, inner, cx)?;
+        let got = cx.resolve(looked.ty);
+        if let Some(want) = inner.filter(|want| !cx.unify(*want, got)) {
+            let as_place = |t: Ty| Ty::Ref(cx.resolve(t).leak(), mutable);
+            let (want, got) = (as_place(want), as_place(got));
+            let msg = format!("expected `{}`, found `{}`", want.name(), got.name());
+            self.error(cx, "E0201", n, msg, None);
+            return None;
+        }
+        // A lock changes in the hands of whoever looks at it.
+        if mutable && !got.is_fixed() && !self.writable(n, looked.spot.as_ref(), cx) {
+            return None;
+        }
+        if let Some((var, path)) = looked.var_and_path() {
+            if mutable {
+                self.may_write(var, path, "lent", n, cx);
+                cx.note_write(var, path, None);
+            }
+            cx.lent.push((var, path.to_string(), mutable));
+        }
+        let ty = Ty::Ref(got.leak(), mutable);
+        cx.note(n, ty);
+        Some(ty)
+    }
+
+    /// Whether `value` has to lend its place on where a `want` is called for.
+    pub(super) fn lends_on(value: &Node, want: Option<Ty>) -> Option<(Ty, bool)> {
+        match want {
+            Some(Ty::Ref(t, mutable)) if is_place(value) => Some((*t, mutable)),
+            _ => None,
+        }
+    }
+
+    /// Whether a value is a variable that stands for a place which can be changed, and what is
+    /// there cannot be taken out of it. Its value is the place then.
+    pub(super) fn passes_on(&self, n: &Node, cx: &mut Cx<'_>) -> bool {
+        let var = cx.lookup(&n.val).filter(|_| n.kind == Kind::Var);
+        let ty = var.and_then(|v| cx.vars[v].ty).map(|t| cx.resolve(t));
+        let (Some(var), Some(ty)) = (var, ty.filter(|_| !self.sigs.runtime)) else {
+            return false;
+        };
+        let owned = self.sigs.is_owned(ty.target());
+        if !owned && Self::is_to_change(var, cx) {
+            cx.copied.insert(std::ptr::from_ref(n) as usize);
+        }
+        owned && matches!(ty, Ty::Ref(_, true))
+    }
+
+    /// Whether the variable stands for something that was lent to be changed, or for part of it.
+    fn is_to_change(var: usize, cx: &Cx<'_>) -> bool {
+        matches!(cx.vars[var].ty, Some(Ty::Ref(_, true)))
+            || cx
+                .origins
+                .get(&var)
+                .is_some_and(|from| from.iter().any(|v| Self::is_to_change(*v, cx)))
+    }
+
+    /// `place?` where the value cannot be taken out of its place: what is in there is looked at
+    /// where it is. The type of that, if this is such a place.
+    pub(super) fn looked_at_inside<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
+        if !matches!(n.kind, Kind::Var | Kind::Field | Kind::Index) || self.sigs.runtime {
+            return None;
+        }
+        let looked = self.look(n, None, cx)?;
+        let ty = cx.resolve(looked.ty);
+        let stays = looked
+            .spot
+            .as_ref()
+            .is_some_and(|s| s.movable != Movable::Yes && s.writable != Writable::Constant);
+        let Ty::Named("option", [inside]) = ty else {
+            return None;
+        };
+        if !stays || inside.is_open() || !self.sigs.is_owned(*inside) {
+            return None;
+        }
+        self.lent_on(n, Some(ty), false, cx)?;
+        Some(Ty::Ref(inside, false))
+    }
+
+    /// The name of the variable whose place was copied for the value of a `let`.
+    pub(super) fn copied_place<'n>(decl: &'n Node, cx: &Cx<'_>) -> Option<&'n str> {
+        fn find<'n>(n: &'n Node, copied: &std::collections::HashSet<usize>) -> Option<&'n str> {
+            let is_it = copied.contains(&(std::ptr::from_ref(n) as usize));
+            match is_it {
+                true => Some(&n.val),
+                false => n.kids.iter().find_map(|k| find(k, copied)),
+            }
+        }
+        find(decl.kids.get(1)?, &cx.copied)
+    }
+
+    /// What a call that gives a place was found to be: the place itself.
+    pub(super) fn as_place(inner: Ty, mutable: bool, since: usize, cx: &Cx<'_>) -> Looked {
+        let (var, path) = match cx.lent[since..].first() {
+            Some((var, path, _)) => (Some(*var), path.clone()),
+            None => (None, String::new()),
+        };
+        let spot = Spot {
+            var,
+            path,
+            writable: match mutable {
+                true => Writable::Yes,
+                false => Writable::Shared,
+            },
+            movable: Movable::Borrowed,
+        };
+        Looked {
+            ty: inner,
+            spot: Some(spot),
+        }
+    }
+
+    /// Notes that a call which returns a `ret` can return a place in what was lent to it.
+    pub(super) fn note_lent(ret: Ty, cx: &mut Cx<'_>) {
+        let lent = std::mem::take(&mut cx.lent_to_call);
+        if has_place(cx.resolve(ret)) {
+            cx.lent
+                .extend(lent.into_iter().map(|(var, path)| (var, path, true)));
+        }
+    }
+
+    /// The variables from `first` on were made of the places lent since `since`, which are
+    /// not free as long as one of the names is used. The names are known below the node at
+    /// `depth` of the current path, from its child `from` on.
+    pub(super) fn hold_lent<'a>(
+        since: usize,
+        first: usize,
+        by: &str,
+        (depth, from): (usize, usize),
+        cx: &mut Cx<'a>,
+    ) {
+        let lenders: Vec<(usize, String, bool)> = cx.lent[since..].to_vec();
+        let vars = first..cx.vars.len();
+        let names: Vec<&'a str> = cx.vars[vars.clone()].iter().map(|v| v.name).collect();
+        for var in vars {
+            let from = lenders.iter().map(|(v, ..)| *v).collect();
+            cx.origins.insert(var, from);
+        }
+        for (i, (var, path, mutable)) in lenders.iter().enumerate() {
+            if lenders[..i].contains(&lenders[i]) {
+                continue;
+            }
+            cx.held.push(Held {
+                var: *var,
+                path: path.clone(),
+                mutable: *mutable,
+                by: by.to_string(),
+                taker: None,
+                names: Some(names.clone()),
+                depth,
+                since: from,
+                cursor: None,
+            });
+        }
+    }
+
+    /// Whether a place in the variable is still there when the function is over: it belongs
+    /// to the caller.
+    fn outlives(var: usize, cx: &Cx<'_>) -> bool {
+        let is_param = (cx.outside..cx.outside + cx.params).contains(&var);
+        if is_param {
+            return cx.vars[var]
+                .ty
+                .is_some_and(|t| has_place(t) || matches!(t, Ty::Slice(_, true)));
+        }
+        match cx.origins.get(&var) {
+            Some(from) => {
+                !from.is_empty()
+                    && from
+                        .iter()
+                        .all(|v| *v < cx.outside || Self::outlives(*v, cx))
+            }
+            None => false,
+        }
+    }
+
+    /// Reports a place among those lent since `since` that is gone when the function returns.
+    pub(super) fn outlive_the_call(&mut self, n: &Node, since: usize, cx: &Cx<'_>) {
+        let gone = cx.lent[since..]
+            .iter()
+            .find(|(var, ..)| *var >= cx.outside && !Self::outlives(*var, cx));
+        if let Some((var, ..)) = gone {
+            let msg = format!(
+                "`{}` belongs to this function and is gone when it returns, so no place in it can be returned; only one in a parameter that is a `&mut` can",
+                cx.vars[*var].name
+            );
+            self.error(cx, "E0401", n, msg, None);
+        }
+    }
+
+    /// The variables of the function that the places are in which the variable declared by `s`
+    /// comes to stand for later. Those that are not known yet have to be made of these.
+    pub(super) fn moves_to(&self, s: &Node, cx: &Cx<'_>) -> Vec<usize> {
+        fn collect(n: &Node, name: &str, cx: &Cx<'_>, found: &mut Vec<usize>) {
+            if n.kind == Kind::Assign && n.val == name {
+                let var = root(&n.kids[0]).and_then(|r| cx.lookup(r));
+                found.extend(var.filter(|v| !found.contains(v)));
+            }
+            n.kids.iter().for_each(|k| collect(k, name, cx, found));
+        }
+        let mut found = Vec::new();
+        if let Some(body) = cx.f.kids.get(3) {
+            collect(body, &s.val, cx, &mut found);
+        }
+        found
+    }
+
+    /// `at = &node.next;`: from here on the variable stands for that place.
+    pub(super) fn point_elsewhere<'a>(&mut self, s: &'a Node, var: usize, cx: &mut Cx<'a>) {
+        let (inner, mutable) = match cx.vars[var].ty.map(|t| cx.resolve(t)) {
+            Some(Ty::Ref(inner, mutable)) => (*inner, mutable),
+            _ => return,
+        };
+        cx.note(s, Ty::Ref(inner.leak(), mutable));
+        let since = cx.lent.len();
+        let place = Ty::Ref(inner.leak(), mutable);
+        // What it stood for so far is free again.
+        let of_it = |h: &Held<'_>| matches!(&h.cursor, Some((of, _)) if *of == var);
+        let own = cx.held.iter().position(of_it);
+        let names = own.and_then(|i| cx.held[i].names.replace(Vec::new()));
+        let got = self.child(s, 0, cx, |c, v, cx| c.expect(v, place, "place", cx));
+        if let Some(i) = own {
+            cx.held[i].names = names;
+        }
+        if got.is_none() {
+            return;
+        }
+        self.stays_within(s, var, since, cx);
+    }
+
+    /// Reports a place among those lent since `since` that the variable cannot come to stand
+    /// for, because nothing watches over it as long as the variable is used.
+    pub(super) fn stays_within(&mut self, s: &Node, var: usize, since: usize, cx: &Cx<'_>) {
+        let known = cx.held.iter().find_map(|h| match &h.cursor {
+            Some((of, also)) if *of == var => Some((h.var, also.clone())),
+            _ => None,
+        });
+        let is_known = |v: usize| {
+            v == var
+                || known
+                    .as_ref()
+                    .is_some_and(|(first, also)| *first == v || also.contains(&v))
+        };
+        let mut from = cx.lent[since..].iter().map(|(v, ..)| *v);
+        let fits = var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, cx));
+        if !fits {
+            let msg = format!(
+                "`{0}` can only come to stand for places in what it started with, or in a variable from before the `let` of `{0}`",
+                s.val
+            );
+            self.error(cx, "E0403", s, msg, None);
+        }
+    }
+
+    /// Whether the variable is one of these, or was made of them.
+    fn stems_from(var: usize, is_known: &dyn Fn(usize) -> bool, cx: &Cx<'_>) -> bool {
+        is_known(var)
+            || cx.origins.get(&var).is_some_and(|from| {
+                !from.is_empty() && from.iter().all(|v| Self::stems_from(*v, is_known, cx))
+            })
+    }
+
+    /// Whether a type argument can be a place in a call of this function.
+    pub(super) fn takes_places(&self, full: &str, ty: Ty) -> bool {
+        let _: &'s Signatures = self.sigs;
+        matches!(ty, Ty::Ref(_, true)) && hands_on(full)
+    }
+}

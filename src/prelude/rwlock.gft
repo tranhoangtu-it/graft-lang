@@ -1,0 +1,119 @@
+// A value that many threads can look at together, or one can change. Its block starts with
+// how many look at it, or -1 while one changes it. Then comes how many wait, and from byte
+// 16 on the value. Should the lock go before who holds it, 2^40 is added to the first word.
+fn new<T>(value: T) -> rwlock<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 0);
+    __poke(at + 8, 0);
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+fn __try_shared(at: i64) -> bool {
+    loop {
+        let held = __look(at);
+        if held < 0 {
+            return false;
+        }
+        if __exchange_if(at, held, held + 1) == held {
+            return true;
+        }
+    }
+}
+
+// Sleeps until something changes about a lock that somebody holds.
+fn __wait_for_change(at: i64) {
+    __fetch_add(at + 8, 1);
+    __about_to_wait();
+    let held = __peek(at);
+    if held != 0 {
+        __sleep_on(at, held, -1);
+    }
+    __fetch_add(at + 8, -1);
+}
+
+fn read<T>(l: &rwlock<T>) -> result<read_guard<T>, poisoned<read_guard<T>>> {
+    let at = __word(l);
+    while !__try_shared(at) {
+        __wait_for_change(at);
+    }
+    ok(__own(at))
+}
+
+fn write<T>(l: &rwlock<T>) -> result<write_guard<T>, poisoned<write_guard<T>>> {
+    let at = __word(l);
+    while __exchange_if(at, 0, -1) != 0 {
+        __wait_for_change(at);
+    }
+    ok(__own(at))
+}
+
+fn try_read<T>(l: &rwlock<T>) -> result<read_guard<T>, string> {
+    if __try_shared(__word(l)) { ok(__own(__word(l))) } else { err("WouldBlock") }
+}
+
+fn try_write<T>(l: &rwlock<T>) -> result<write_guard<T>, string> {
+    if __exchange_if(__word(l), 0, -1) == 0 { ok(__own(__word(l))) } else { err("WouldBlock") }
+}
+
+// The value for its only owner.
+fn get_mut<T>(l: &rwlock<T>) -> result<write_guard<T>, poisoned<write_guard<T>>> {
+    write(l)
+}
+
+fn into_inner<T>(l: rwlock<T>) -> result<T, poisoned<T>> {
+    let at = __word(l);
+    __forget(l);
+    let value: T = __take_value(at + 16);
+    __free(at);
+    ok(value)
+}
+
+fn is_poisoned<T>(l: &rwlock<T>) -> bool {
+    false
+}
+
+fn __drop_rwlock<T>(l: &rwlock<T>) {
+    let at = __word(l);
+    if at != 0 && __fetch_add(at, 1 << 40) == 0 {
+        let like: mutex<T> = __own(at);
+        __free_held(at, like);
+        __forget(like);
+    }
+}
+
+fn __let_go_of<T>(at: i64, change: i64, like: &mutex<T>) {
+    let before = __fetch_add(at, change);
+    if before + change == 1 << 40 {
+        __free_held(at, like);
+    } else if before + change == 0 && __peek(at + 8) != 0 {
+        __wake(at, -1);
+    }
+}
+
+fn __drop_read_guard<T>(g: &read_guard<T>) {
+    let at = __word(g);
+    if at != 0 {
+        let like: mutex<T> = __own(at);
+        __let_go_of(at, -1, like);
+        __forget(like);
+    }
+}
+
+fn __drop_write_guard<T>(g: &write_guard<T>) {
+    let at = __word(g);
+    if at != 0 {
+        let like: mutex<T> = __own(at);
+        __let_go_of(at, 1, like);
+        __forget(like);
+    }
+}
+
+fn __show_rwlock<T>(out: i64, l: &rwlock<T>) -> i64 {
+    let shown = match l.try_read() {
+        ok(held) => __show(__add(out, __word("RwLock { data: ")), *held),
+        err(_) => __add(out, __word("RwLock { data: \"<locked>\"")),
+    };
+    __add(shown, __word(", poisoned: false, .. }"))
+}

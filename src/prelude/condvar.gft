@@ -1,0 +1,76 @@
+// Where threads that hold a mutex wait until another one says that something has changed.
+// Its block has a number that changes with every call, and how many wait.
+fn new() -> condvar {
+    let at = __alloc(16);
+    __poke(at, 0);
+    __poke(at + 8, 0);
+    __own(at)
+}
+
+// Lets go of the mutex and waits. False when the time was over before anybody called.
+fn __wait_for_call(at: i64, lock: i64, ms: i64) -> bool {
+    let calls = __look(at);
+    __fetch_add(at + 8, 1);
+    __unlock(lock);
+    __about_to_wait();
+    __sleep_on(at, calls, ms);
+    __fetch_add(at + 8, -1);
+    let is_called = __look(at) != calls;
+    __lock(lock);
+    is_called
+}
+
+fn wait<T>(c: &condvar, held: guard<T>) -> result<guard<T>, poisoned<guard<T>>> uses io {
+    __wait_for_call(__word(c), __word(held), -1);
+    ok(held)
+}
+
+// Waits as long as `goes_on` holds for the value.
+fn wait_while<T>(c: &condvar, held: guard<T>, goes_on: fn(&mut T) -> bool) -> result<guard<T>, poisoned<guard<T>>> uses io {
+    let mut held = held;
+    while goes_on(&mut *held) {
+        __wait_for_call(__word(c), __word(held), -1);
+    }
+    ok(held)
+}
+
+// Also says whether the time was over.
+fn wait_timeout<T>(c: &condvar, held: guard<T>, time: Duration) -> result<(guard<T>, bool), poisoned<guard<T>>> uses io {
+    let is_called = __wait_for_call(__word(c), __word(held), __ms_of(time));
+    ok((held, !is_called))
+}
+
+fn wait_timeout_while<T>(c: &condvar, held: guard<T>, time: Duration, goes_on: fn(&mut T) -> bool) -> result<(guard<T>, bool), poisoned<guard<T>>> uses io {
+    let mut held = held;
+    let end = clock_ns() + __ms_of(time) * 1000000;
+    while goes_on(&mut *held) {
+        let left = (end - clock_ns() + 999999) / 1000000;
+        if left <= 0 {
+            return ok((held, true));
+        }
+        __wait_for_call(__word(c), __word(held), left);
+    }
+    ok((held, false))
+}
+
+fn notify_one(c: &condvar) uses io {
+    let at = __word(c);
+    if __look(at + 8) != 0 {
+        __fetch_add(at, 1);
+        __wake(at, 1);
+    }
+}
+
+fn notify_all(c: &condvar) uses io {
+    let at = __word(c);
+    if __look(at + 8) != 0 {
+        __fetch_add(at, 1);
+        __wake(at, -1);
+    }
+}
+
+fn __drop_condvar(c: &condvar) {
+    if __word(c) != 0 {
+        __free(__word(c));
+    }
+}

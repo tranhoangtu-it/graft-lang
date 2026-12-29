@@ -8,9 +8,9 @@ use std::mem;
 use crate::ast::{is_value, Kind, Node, Span};
 use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, SELF};
-use crate::types::{Ty, STR_REF};
+use crate::types::{Ty, ERROR, STR_REF};
 
-use super::{Parser, R};
+use super::{handles, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
 /// tokens, and the names of its type parameters.
@@ -109,15 +109,7 @@ const EVERY_TYPE: [&str; 56] = [
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 7] = [
-    "Debug",
-    "Hash",
-    "Index",
-    "IndexMut",
-    "Iterator",
-    "IntoIterator",
-    "Drop",
-];
+const UNKNOWN: [&str; 5] = ["Debug", "Hash", "Index", "IndexMut", "Drop"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -374,19 +366,42 @@ impl Parser {
     pub(super) fn look_ahead(&mut self) {
         let (mut has_types, mut has_traits, mut has_uses, mut has_aliases) =
             (false, false, false, false);
+        let mut function = 0;
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
-                T::Struct => has_types = true,
+                T::Arrow => {
+                    // `-> &mut T`, `-> Option<&'a mut T>`
+                    let ret = self.toks[i..]
+                        .iter()
+                        .take_while(|t| t.t != T::LBrace)
+                        .take(12);
+                    if ret.clone().any(|t| t.t == T::Amp) && ret.clone().any(|t| t.t == T::Mut) {
+                        if let Some(T::Ident(name)) = self.toks.get(function + 1).map(|t| &t.t) {
+                            let own = name.rsplit("::").next().unwrap_or(name);
+                            self.lenders.push(own.to_string());
+                        }
+                    }
+                }
+                T::Struct | T::Enum => {
+                    has_types |= t.t == T::Struct;
+                    if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
+                        self.beside.declares(name);
+                    }
+                }
                 T::Ident(w) => match w.as_str() {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
-                    _ => {}
+                    w if handles::is_hint(w) => self.keeps_stars = true,
+                    w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },
                 T::Fn => {
+                    function = i;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
-                        self.has_next |= own == "next";
+                        self.beside.next |= own == "next";
+                        self.beside.iter |= own == "iter";
+                        self.beside.has_function(own);
                         if OF_INPUT.contains(&own) {
                             self.functions.push(own.to_string());
                         }
@@ -401,6 +416,9 @@ impl Parser {
         }
         if has_traits {
             self.traits = read_traits(&self.toks);
+            for name in self.traits.keys() {
+                self.beside.declares_trait(name);
+            }
         }
         if has_types {
             self.fields = read_fields(&self.toks);
@@ -415,9 +433,14 @@ impl Parser {
         }
     }
 
+    /// Whether the program declares a trait of this name.
+    fn is_own_trait(&self, name: &str) -> bool {
+        self.beside.traits.iter().any(|t| t == name)
+    }
+
     /// Refuses a trait that a type cannot have functions for.
     pub(super) fn known_trait(&self, name: &str) -> R<()> {
-        if !UNKNOWN.contains(&name) || self.traits.contains_key(name) {
+        if !UNKNOWN.contains(&name) || self.is_own_trait(name) {
             return Ok(());
         }
         self.err(
@@ -601,12 +624,27 @@ impl Parser {
     /// `A + B` after a type parameter or before what a value can do.
     pub(super) fn bounds(&mut self) -> R<Bounds> {
         let mut found = Bounds::default();
+        let (mut is_once, mut is_kept) = (false, false);
         loop {
+            match self.peek() {
+                T::Ident(w) => match w.rsplit("::").next() {
+                    Some("FnOnce") => is_once = true,
+                    Some("Send") => is_kept = true,
+                    _ => {}
+                },
+                T::Label(l) => is_kept |= l == "static",
+                _ => {}
+            }
             self.bound(&mut found)?;
             if !self.eat(&T::Plus)? {
-                return Ok(found);
+                break;
             }
         }
+        if let (Some(f @ Ty::Fn(..)), true, true) = (found.ty, is_once, is_kept) {
+            // One that goes to another thread or outlives its place owns what it uses.
+            found.ty = Some(Ty::with_args("once", &[f]));
+        }
+        Ok(found)
     }
 
     fn bound(&mut self, found: &mut Bounds) -> R<()> {
@@ -626,7 +664,7 @@ impl Parser {
         let name = path.rsplit("::").next().unwrap_or(&path);
         let is_of_rust = match path.split_once("::") {
             Some((module, _)) => OF_RUST.contains(&module),
-            None => !self.traits.contains_key(name),
+            None => !self.is_own_trait(name),
         };
         if matches!(name, "Fn" | "FnMut" | "FnOnce") {
             let ty = self.function_type()?;
@@ -660,7 +698,7 @@ impl Parser {
             ("Write", []) if path.contains("fmt") => Some(Ty::String),
             ("Write", []) => Some(Ty::named("Stdout")),
             // `Box<dyn Error>`
-            ("Error", []) => Some(Ty::String),
+            ("Error", []) => Some(ERROR),
             ("AsRef", [Ty::String]) => Some(STR_REF),
             _ => None,
         };
@@ -734,7 +772,9 @@ impl Parser {
         while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
             let of = p.type_value()?;
             p.expect(T::Colon)?;
-            let bounds = p.bounds()?;
+            let mut bounds = p.bounds()?;
+            // `E: Error` says no more than that there is a text for it.
+            bounds.ty = bounds.ty.filter(|t| *t != ERROR);
             if let Ty::Named(name, []) = of {
                 found.push((name.to_string(), bounds));
             }

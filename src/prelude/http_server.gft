@@ -487,7 +487,16 @@ fn __make_room(clients: &mut vec<__Client>) {
 fn __take_new(listener: i64, clients: &mut vec<__Client>, limits: &HttpLimits, now: i64) uses io {
     let room = __alloc(128);
     for _ in 0..64 {
+        // Several threads can serve one listener. If another one takes the connection just
+        // now, `accept` of Windows waits for the next one here, although it should not, and
+        // the clients of this thread would wait with it.
+        if __threads() {
+            __lock(__shared() + 6296);
+        }
         let socket = __net_accept(listener, room);
+        if __threads() {
+            __unlock(__shared() + 6296);
+        }
         if socket < 0 {
             // Out of handles, say: not to be asked again at once.
             if !__net_would_block(socket) {

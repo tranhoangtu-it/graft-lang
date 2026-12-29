@@ -33,8 +33,8 @@ use crate::closure;
 use crate::codegen::{self, FnCode, DIVIDE_ERROR, INDEX_ERROR};
 use crate::defs::{is_implied, last_part, own_part, Signatures};
 use crate::instance::Instance;
-use crate::link::Os;
-use crate::lower::{self, FindItem, Made};
+use crate::link::{Os, THREAD_MAIN};
+use crate::lower::{self, FindItem, Made, Mode};
 use crate::par::{par_map, par_spread};
 use crate::types::Ty;
 
@@ -67,6 +67,12 @@ pub(crate) fn compile(
     let mut tables: HashMap<String, FnCode> = HashMap::new();
     let mut seen: HashSet<Instance> = HashSet::new();
     let reporters = [INDEX_ERROR, DIVIDE_ERROR].map(|name| Instance::Fn(name, &[]));
+    // What is lowered in another way when the program has threads.
+    let mut aware: Vec<Instance> = Vec::new();
+    let mut mode = Mode {
+        threads: false,
+        is_hot: false,
+    };
     let mut wave: Vec<Instance> = start.into_iter().chain(reporters).collect();
     wave.extend(closure::ALWAYS);
     wave.retain(|i| seen.insert(*i));
@@ -77,11 +83,18 @@ pub(crate) fn compile(
         units.add(made.func, made.file, made.line);
     }
     while !wave.is_empty() {
-        let made = map(&wave, |i| lower::lower_instance(*i, os, sigs, find, false))?;
+        if !mode.threads && wave.contains(&Instance::Fn(THREAD_MAIN, &[])) {
+            mode.threads = true;
+            wave.append(&mut aware);
+        }
+        let made = map(&wave, |i| lower::lower_instance(*i, os, mode, sigs, find))?;
         let mut next = Vec::new();
-        for made in made {
+        for (instance, made) in wave.iter().zip(made) {
             match made {
                 Made::Function(mut made) => {
+                    if made.func.knows_threads {
+                        aware.push(*instance);
+                    }
                     let needs = std::mem::take(&mut made.func.needs);
                     next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
                     units.add(made.func, made.file, made.line);
@@ -102,7 +115,10 @@ pub(crate) fn compile(
     let roots = closure::ALWAYS.map(Instance::symbol);
     let roots = roots
         .iter()
-        .chain([&first])
+        .map(String::as_str)
+        .chain([first.as_str()])
+        // Nobody calls it, and by it the linker knows that every thread has its own state.
+        .chain(mode.threads.then_some(THREAD_MAIN))
         .filter_map(|name| units.find(name));
     let roots: Vec<u32> = roots.collect();
     // What a function calls in the end is known when its code is there.

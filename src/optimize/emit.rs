@@ -16,7 +16,7 @@ mod divide;
 mod operands;
 
 use crate::asm::forms::{Place, Point, Source, Xmm};
-use crate::asm::{self, Alu, Asm, Cc, Label, Mem, Reg, Reloc, Sse};
+use crate::asm::{self, Alu, Asm, Cc, Label, Mem, Reg, Reloc, Rt, Sse};
 use crate::codegen::{
     alu_of, register_args, shift_of, sse_of, take_stack, Data, FnCode, Record, MAX_FRAME_SLOTS,
 };
@@ -140,6 +140,8 @@ pub(super) fn emit(
         values: e.values,
         entries: Vec::new(),
         doors: Vec::new(),
+        knows_threads: own.func.knows_threads,
+        lambdas: Vec::new(),
         foreign: e.foreign,
         functions: Vec::new(),
         tables: Vec::new(),
@@ -445,6 +447,34 @@ impl Emit<'_> {
                     }
                 }
             }
+            Op::State(os) => {
+                let d = self.result(v);
+                self.a.load_thread_state(d, os);
+                self.give(v, d);
+            }
+            Op::Atomic(rt) => {
+                let at = if a == NONE {
+                    SPARE
+                } else {
+                    self.word(a, SPARE)
+                };
+                if rt == Rt::Look {
+                    let d = self.result(v);
+                    self.a.get(d, Place::Mem(Mem::at(at, 0)));
+                    self.give(v, d);
+                    return Ok(());
+                }
+                let new = if c == NONE {
+                    OTHER
+                } else {
+                    self.word(c, OTHER)
+                };
+                if b != NONE {
+                    self.word_to(WORK, b);
+                }
+                self.a.in_place(rt, at, new);
+                self.give(v, WORK);
+            }
             Op::Call(i) => self.call(v, i)?,
         }
         Ok(())
@@ -665,7 +695,7 @@ impl Emit<'_> {
                 self.a.call_func(&units.all[*unit as usize].func.symbol);
             }
             Target::Runtime(rt) => self.a.call_rt(*rt),
-            Target::System => self.a.call_func(crate::pe::CALL),
+            Target::Routine(name) => self.a.call_func(name),
             Target::Value => self.a.call_at_r10(),
         }
         for (i, to) in saved.iter().enumerate() {
