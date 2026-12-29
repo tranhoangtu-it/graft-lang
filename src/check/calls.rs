@@ -413,9 +413,11 @@ impl<'s> Checker<'s> {
             let names = self.sigs.function_names(m);
             suggest(name, names.into_iter().filter(|n| !n.contains("::")))
         });
-        let known = match &near {
-            Some(best) => vec![best.name.as_str()],
-            None => self.sigs.function_names(cx.module),
+        let handle = first.and_then(|l| cx.resolve(l.ty).handle());
+        let known = match (&near, handle) {
+            (Some(best), _) => vec![best.name.as_str()],
+            (None, Some(kind)) => self.sigs.functions_for(kind),
+            (None, None) => self.sigs.function_names(cx.module),
         };
         let variants = self.sigs.variant_names(cx.module);
         let variants = variants.iter().map(String::as_str);

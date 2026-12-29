@@ -78,6 +78,13 @@ impl<'a> Lowerer<'a> {
     pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
         let all = n.val == "&&";
         let left = self.word(&n.kids[0])?;
+        if let Expr::Const(c) = left {
+            // Known beforehand, as whether there are threads, so that only one side is needed.
+            return match (c != 0) == all {
+                true => self.condition(&n.kids[1]),
+                false => Ok(left),
+            };
+        }
         let mut right = Expr::Const(0);
         let result = self.word_local();
         let (mut stmts, flow) = self.way(|s| {

@@ -135,6 +135,11 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
     let mut start = None;
     let mut at = 0;
     for (above, line) in (0..).zip(file.split_inclusive('\n')) {
+        // Nearly all lines are inside of an item, or comments.
+        if !matches!(line.as_bytes()[0], b'f' | b's' | b'e' | b'c' | b'}' | b']') {
+            at += line.len();
+            continue;
+        }
         let text = line.trim_end();
         let begins = ["fn ", "struct ", "enum ", "const "]
             .iter()
@@ -170,6 +175,9 @@ fn full_name(name: &str, module: &str) -> String {
     }
 }
 
+/// Room for the functions there are, so that the table of them is made at once.
+const LIKELY_FUNCTIONS: usize = 1500;
+
 /// The library for one system.
 pub(crate) struct Library {
     pub(crate) sigs: Signatures,
@@ -186,7 +194,7 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        let mut unread = HashMap::new();
+        let mut unread = HashMap::with_capacity(LIKELY_FUNCTIONS);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {
@@ -198,10 +206,7 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
             }
         }
         let mut sigs = defs::library_signatures(&declared);
-        for name in unread.keys() {
-            sigs.note_receiver(name);
-        }
-        sigs.unread = unread;
+        sigs.set_unread(unread);
         Ok(Library {
             sigs,
             checked: Mutex::new(HashSet::new()),
@@ -241,10 +246,10 @@ impl Library {
         let item = function
             .parsed
             .get_or_init(|| {
-                let item = parse_one(function.text, function.file, function.module)?;
-                move_down(&item, function.above);
-                Ok(item)
+                let read = parse_one(function.text, function.file, function.module);
+                Box::new(read.inspect(|item| move_down(item, function.above)))
             })
+            .as_ref()
             .as_ref()
             .map_err(Clone::clone)?;
         // One thread at a time writes notes, and nobody reads them before.

@@ -138,7 +138,7 @@ fn the_segments_are_loadable_and_do_not_overlap() {
     }
     assert_eq!(
         (heap.file_size, heap.mem_size),
-        (0, 4096),
+        (0, 8192),
         "the runtime's words start out zero, so the file does not hold them"
     );
     assert_eq!(

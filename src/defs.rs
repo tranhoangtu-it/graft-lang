@@ -217,9 +217,11 @@ pub(crate) struct Unread {
     /// Lines of the file before it.
     pub(crate) above: u32,
     pub(crate) text: &'static str,
-    sig: OnceLock<Option<FnSig>>,
+    /// Boxed as the next one is: few are ever read, and the table of all is made whenever
+    /// the compiler starts.
+    sig: OnceLock<Option<Box<FnSig>>>,
     /// All of it, once a program calls it.
-    pub(crate) parsed: OnceLock<Result<Node, String>>,
+    pub(crate) parsed: OnceLock<Box<Result<Node, String>>>,
 }
 
 impl Unread {
@@ -232,6 +234,13 @@ impl Unread {
             sig: OnceLock::new(),
             parsed: OnceLock::new(),
         }
+    }
+
+    /// Its name, if it belongs to a kind of value.
+    fn name(&self) -> Option<&'static str> {
+        let rest = self.text.strip_prefix("fn ")?;
+        let name = &rest[..rest.find(['(', '<'])?];
+        (!self.module.is_empty() && !name.starts_with(RESERVED_PREFIX)).then_some(name)
     }
 
     /// The function without what it does.
@@ -254,7 +263,7 @@ pub struct Signatures {
     pub(crate) unread: HashMap<String, Unread>,
     /// The kinds of value the library has a function of some name for, from the
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
-    receivers: HashMap<String, Vec<String>>,
+    receivers: HashMap<&'static str, Vec<&'static str>>,
     /// Where to look for what this table does not have.
     base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
@@ -363,9 +372,9 @@ impl Signatures {
             let read = || {
                 let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
-                Some(self.sig_of(item, module_of(name)))
+                Some(Box::new(self.sig_of(item, module_of(name))))
             };
-            return unread.sig.get_or_init(read).as_ref();
+            return unread.sig.get_or_init(read).as_deref();
         }
         self.base.and_then(|b| b.function(name))
     }
@@ -373,13 +382,26 @@ impl Signatures {
     /// Notes for which kinds of value there is a function with this full name.
     pub(crate) fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            let kinds = self
-                .receivers
-                .entry(last_part(full).to_string())
-                .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
+            self.note_kind(intern(last_part(full)), intern(kind));
         }
+    }
+
+    /// Notes that there is a function of this name for this kind of value.
+    pub(crate) fn note_kind(&mut self, function: &'static str, kind: &'static str) {
+        let kinds = self.receivers.entry(function).or_default();
+        let at = kinds.partition_point(|k| *k <= kind);
+        kinds.insert(at, kind);
+    }
+
+    /// The functions of the library by their full names, with nothing read of them yet.
+    pub(crate) fn set_unread(&mut self, unread: HashMap<String, Unread>) {
+        self.receivers.reserve(unread.len());
+        for function in unread.values() {
+            if let Some(name) = function.name() {
+                self.note_kind(name, function.module);
+            }
+        }
+        self.unread = unread;
     }
 
     /// The type with this full name.
@@ -391,7 +413,7 @@ impl Signatures {
     }
 
     /// The kinds of value the library has a function called `name` for.
-    pub(crate) fn receivers(&self, name: &str) -> Option<&[String]> {
+    pub(crate) fn receivers(&self, name: &str) -> Option<&[&'static str]> {
         match self.receivers.get(name) {
             Some(r) => Some(r),
             None => self.base.and_then(|b| b.receivers(name)),
@@ -607,6 +629,11 @@ impl Signatures {
             .tables()
             .flat_map(|t| t.fns.keys().chain(t.unread.keys()))
         {
+            // What a lock or a channel can do is only meant where there is one.
+            let kind = full.strip_prefix("std::").and_then(|f| f.split_once("::"));
+            if kind.is_some_and(|(kind, _)| HANDLES.contains(&kind)) {
+                continue;
+            }
             // `sqrt(x)` finds the function of the library by the type of `x`.
             names.push(match library(full) {
                 true => last_part(full),
@@ -615,6 +642,19 @@ impl Signatures {
         }
         names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
         names
+    }
+
+    /// The functions the library has for one kind of value.
+    pub(crate) fn functions_for(&self, kind: &str) -> Vec<&str> {
+        let own = |full: &'_ str| {
+            let rest = full.strip_prefix("std::")?.strip_prefix(kind)?;
+            Some(full.len() - rest.strip_prefix("::")?.len())
+        };
+        let all = self
+            .tables()
+            .flat_map(|t| t.fns.keys().chain(t.unread.keys()));
+        all.filter_map(|full| own(full).map(|at| &full[at..]))
+            .collect()
     }
 
     /// The names of all types as they are written in `module`.
