@@ -16,7 +16,7 @@ use crate::names;
 use crate::template;
 use crate::types::is_tuple;
 
-use super::habits;
+use super::{changes, habits};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
@@ -189,7 +189,7 @@ fn expr(n: &mut Node) {
     let has_base = matches!(n.kind, Kind::Index | Kind::Field)
         || n.kind == Kind::Call && n.val.starts_with('.');
     if has_base && n.kids[0].kind == Kind::Ref {
-        let base = habits::place_of(n.kids.remove(0));
+        let base = changes::place_of(n.kids.remove(0));
         n.kids.insert(0, base);
     }
     if matches!(n.kind, Kind::Binary | Kind::Index) {

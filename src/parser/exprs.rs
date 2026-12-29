@@ -6,7 +6,8 @@ use crate::names;
 use crate::template;
 use crate::types::{tuple_name, Ty};
 
-use super::{habits, Parser, MAX_HEIGHT, R};
+use super::traits::OF_INPUT;
+use super::{changes, habits, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -463,7 +464,8 @@ impl Parser {
                 let text = Node::new(Kind::Str, text, vec![]).at(span);
                 return Ok(Node::new(Kind::Call, ".bytes", vec![text]).at(span));
             }
-            T::Typed(digits, of_type) => {
+            T::Typed(number) => {
+                let (digits, of_type) = *number;
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
                 let is_long = function == "big" && digits.parse::<i64>().is_err();
                 let kind = if is_long { Kind::Str } else { Kind::Int };
@@ -603,8 +605,8 @@ impl Parser {
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
                 // `lines()` are those of the input.
-                let of_input = ["lines", "words", "ints", "floats", "chars"];
-                if args.is_empty() && of_input.contains(&name.as_str()) && !self.declares(&name) {
+                let of_input = OF_INPUT.contains(&name.as_str()) && !self.functions.contains(&name);
+                if args.is_empty() && of_input {
                     let span = self.span(s, end);
                     let input = Node::new(Kind::Call, "read_input", vec![]).at(span);
                     let call = Node::new(Kind::Call, format!(".{name}"), vec![input]);
@@ -732,11 +734,6 @@ impl Parser {
         Ok(Node::new(Kind::Match, "", vec![others, arm]).at(span))
     }
 
-    /// Whether the file has a function of this name.
-    fn declares(&self, name: &str) -> bool {
-        self.functions.contains(name)
-    }
-
     /// Whether `[..]` comes next.
     fn is_all(&self) -> bool {
         self.toks
@@ -797,7 +794,7 @@ impl Parser {
 
 /// `base.path`, joined to the name or the field path that `base` ends in.
 fn field(base: Node, path: &str) -> Node {
-    let base = habits::place_of(base);
+    let base = changes::place_of(base);
     match base.kind {
         Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),
         Kind::Field => Node::new(Kind::Field, format!("{}.{path}", base.val), base.kids),

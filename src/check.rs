@@ -20,6 +20,7 @@ mod places;
 mod special;
 mod stmts;
 mod types;
+mod variants;
 
 use std::collections::HashSet;
 

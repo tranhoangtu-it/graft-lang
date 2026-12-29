@@ -441,7 +441,7 @@ impl<'s> Checker<'s> {
     fn variant_literal<'a>(
         &mut self,
         n: &'a Node,
-        found: super::calls::Variant,
+        found: super::variants::Variant,
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {

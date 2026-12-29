@@ -2,15 +2,17 @@
 //! next one that starts a line is read again: one precise error for each, and none that
 //! only follows from another.
 
+mod changes;
 mod exprs;
 mod habits;
 mod items;
+mod patterns;
 mod settle;
 mod stmts;
 mod traits;
 mod types;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
@@ -70,11 +72,7 @@ pub(crate) fn parse_all(
         return Err(errors);
     }
     let mut p = Parser::new(toks, file);
-    p.read_aliases();
-    p.traits = traits::read_traits(&p.toks);
-    p.functions = traits::read_functions(&p.toks);
-    p.fields = traits::read_fields(&p.toks);
-    p.opened = traits::read_opened(&p.toks);
+    p.look_ahead();
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
@@ -230,8 +228,8 @@ struct Parser {
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
-    /// The names of the functions of the file.
-    functions: HashSet<String>,
+    /// The functions of the file that go by a name which is read in another way otherwise.
+    functions: Vec<String>,
     /// The fields of the structs of the file.
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
@@ -250,11 +248,8 @@ struct Parser {
 
 impl Parser {
     fn new(toks: Vec<Token>, file: u32) -> Parser {
-        let is_next =
-            |t: &Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("next"));
-        let has_next = toks.windows(2).any(|w| w[0].t == T::Fn && is_next(&w[1]));
         Parser {
-            has_next,
+            has_next: false,
             toks,
             pos: 0,
             file,
@@ -272,7 +267,7 @@ impl Parser {
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
-            functions: HashSet::new(),
+            functions: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),

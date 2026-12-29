@@ -1,0 +1,235 @@
+//! Patterns: what stands before the `=>` of an arm, and between `let` and `=`.
+
+use crate::ast::{Kind, Node};
+use crate::lexer::T;
+use crate::types::{tuple_name, Ty};
+
+use super::{habits, Parser, R};
+
+impl Parser {
+    /// `if cond` after the patterns of an arm.
+    pub(super) fn guard(&mut self) -> R<Option<Node>> {
+        let start = self.cur().start;
+        if !self.eat(&T::If)? {
+            return Ok(None);
+        }
+        let cond = self.expr(0)?;
+        let span = self.span(start, cond.span.end);
+        Ok(Some(Node::new(Kind::Guard, "", vec![cond]).at(span)))
+    }
+
+    /// `pattern | pattern`
+    pub(super) fn patterns(&mut self) -> R<Vec<Node>> {
+        let mut all = vec![self.pattern()?];
+        while self.eat(&T::Pipe)? {
+            all.push(self.pattern()?);
+        }
+        Ok(all)
+    }
+
+    pub(super) fn pattern(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        self.skip_borrow()?;
+        if *self.peek() == T::LParen {
+            let mut n = self.tuple_pattern()?;
+            n.kind = Kind::Pattern;
+            return Ok(n);
+        }
+        if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::At {
+            let mut named = self.named_pattern()?;
+            named.kind = Kind::Pattern;
+            return Ok(named);
+        }
+        if let T::Ident(_) = self.peek() {
+            let (mut name, _, mut end) = self.path("a pattern")?;
+            if let (Some((Ty::Named(own, _), _)), Some(rest)) =
+                (&self.of_type, name.strip_prefix("Self::"))
+            {
+                name = format!("{own}::{rest}");
+            }
+            if let (Some((Ty::Named(own, _), _)), "Self") = (&self.of_type, name.as_str()) {
+                name = own.to_string();
+            }
+            if let Some(whole) = self.opened.get(&name) {
+                name = whole.clone();
+            }
+            let mut binds = Vec::new();
+            if *self.peek() == T::LBrace && !self.header {
+                self.bump()?;
+                end = self.list(&T::RBrace, |p| {
+                    binds.push(p.field_pattern()?);
+                    Ok(())
+                })?;
+            }
+            if self.eat(&T::LParen)? {
+                end = self.list(&T::RParen, |p| {
+                    binds.push(p.inner_pattern()?);
+                    Ok(())
+                })?;
+            }
+            let name = habits::variant(&name);
+            return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
+        }
+        let from = self.literal()?;
+        let is_open = *self.peek() == T::DotDot;
+        if !is_open && *self.peek() != T::DotDotEq {
+            return Ok(from);
+        }
+        self.bump()?;
+        let mut to = self.literal()?;
+        if is_open {
+            // `1..5` is `1..=4`.
+            let last = to.val.parse::<i64>().ok().filter(|_| to.kind == Kind::Int);
+            let Some(last) = last.and_then(|n| n.checked_sub(1)).filter(|n| *n >= 0) else {
+                return self.err(
+                    "E0002",
+                    "a range in a pattern includes its end; write `a..=b`".to_string(),
+                );
+            };
+            to.val = last.to_string();
+        }
+        let end = to.span.end;
+        Ok(Node::new(Kind::RangePattern, "", vec![from, to]).at(self.span(start, end)))
+    }
+
+    /// `name`, `name: pattern` or `..` between the braces of a pattern.
+    fn field_pattern(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        if self.eat(&T::DotDot)? {
+            let span = self.span(start, self.last_end);
+            return Ok(Node::new(Kind::FieldInit, "..", vec![]).at(span));
+        }
+        self.skip_borrow()?;
+        let mutable = self.eat(&T::Mut)?;
+        let (name, _, _) = self.ident("a field name")?;
+        let pattern = if self.eat(&T::Colon)? {
+            self.inner_pattern()?
+        } else {
+            let own = match mutable {
+                true => format!("mut {name}"),
+                false => name.clone(),
+            };
+            Node::new(Kind::Bind, own, vec![]).at(self.span(start, self.last_end))
+        };
+        let span = self.span(start, self.last_end);
+        Ok(Node::new(Kind::FieldInit, name, vec![pattern]).at(span))
+    }
+
+    /// What stands inside of a pattern: a variable, or another pattern.
+    pub(super) fn inner_pattern(&mut self) -> R<Node> {
+        self.nested(|p| {
+            let start = p.cur().start;
+            let first = p.one_inner_pattern()?;
+            if *p.peek() != T::Pipe {
+                return Ok(first);
+            }
+            let mut all = vec![first];
+            while p.eat(&T::Pipe)? {
+                all.push(p.one_inner_pattern()?);
+            }
+            Ok(Node::new(Kind::OneOf, "", all).at(p.span(start, p.last_end)))
+        })
+    }
+
+    /// `n @ 1..=9` is `n` with the condition that it is one of these.
+    fn named_pattern(&mut self) -> R<Node> {
+        let (name, start, end) = self.ident("a variable name")?;
+        self.expect(T::At)?;
+        let what = self.inner_pattern()?;
+        let span = self.span(start, self.last_end);
+        let value = Node::new(Kind::Var, name.clone(), vec![]).at(span);
+        self.also.push(super::exprs::fits(value, vec![what], span));
+        Ok(Node::new(Kind::Bind, name, vec![]).at(self.span(start, end)))
+    }
+
+    fn one_inner_pattern(&mut self) -> R<Node> {
+        self.skip_borrow()?;
+        let start = self.cur().start;
+        let mutable = self.eat(&T::Mut)?;
+        // What starts with a capital letter is a constant or a variant.
+        let is_name = |w: &str| {
+            w.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                && !w.contains([':', '.'])
+                && !crate::ast::is_known_variant(w)
+        };
+        match self.peek() {
+            T::LParen => self.tuple_pattern(),
+            T::Ident(_) if *self.peek2() == T::At => self.named_pattern(),
+            T::Ident(w) if mutable || is_name(w) && *self.peek2() != T::LParen => {
+                let (name, _, end) = self.ident("a variable name")?;
+                let name = match mutable {
+                    true => format!("mut {name}"),
+                    false => name,
+                };
+                Ok(Node::new(Kind::Bind, name, vec![]).at(self.span(start, end)))
+            }
+            _ => self.pattern(),
+        }
+    }
+
+    /// `(a, b)`: names for the parts of a tuple, as one text, or patterns for them.
+    pub(super) fn tuple_pattern(&mut self) -> R<Node> {
+        let (start, _) = self.expect(T::LParen)?;
+        let mut parts = Vec::new();
+        let end = self.list(&T::RParen, |p| {
+            parts.push(p.inner_pattern()?);
+            Ok(())
+        })?;
+        let span = self.span(start, end);
+        // `Err(())`: there is nothing to look at.
+        if parts.is_empty() {
+            return Ok(Node::new(Kind::Bind, "_", vec![]).at(span));
+        }
+        // Parentheses around one pattern.
+        if parts.len() == 1 {
+            return Ok(parts.swap_remove(0).at(span));
+        }
+        let Some(name) = tuple_name(parts.len()) else {
+            return self.err("E0002", super::tuple_size(parts.len()));
+        };
+        if parts.iter().all(|p| p.kind == Kind::Bind) {
+            let names: Vec<&str> = parts.iter().map(|p| p.val.as_str()).collect();
+            let names = format!("({})", names.join(", "));
+            return Ok(Node::new(Kind::Bind, names, vec![]).at(span));
+        }
+        Ok(Node::new(Kind::Pattern, name, parts).at(span))
+    }
+
+    /// A literal in a pattern.
+    fn literal(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        let negative = self.eat(&T::Minus)?;
+        self.negated = negative;
+        // What is matched says of what type it is.
+        if let T::Typed(number) = self.peek() {
+            let digits = T::Int(number.0.clone());
+            self.toks[self.pos].t = digits;
+        }
+        let fits = match self.peek() {
+            T::Int(_) => true,
+            T::Char(_) | T::Str(_) | T::Plain(_) | T::True | T::False => !negative,
+            _ => false,
+        };
+        if !fits {
+            return self.err(
+                "E0002",
+                format!(
+                    "expected a pattern (a variant, a number, a character, a string or `_`), found {}",
+                    self.peek().describe()
+                ),
+            );
+        }
+        if let T::Str(text) | T::Plain(text) = self.peek() {
+            // Braces are only braces here.
+            let text = Node::new(Kind::Str, text.clone(), vec![]);
+            let (_, start, end) = self.bump()?;
+            return Ok(text.at(self.span(start, end)));
+        }
+        let n = self.primary()?;
+        if !negative {
+            return Ok(n);
+        }
+        let end = n.span.end;
+        Ok(Node::new(Kind::Unary, "-", vec![n]).at(self.span(start, end)))
+    }
+}

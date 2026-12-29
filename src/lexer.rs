@@ -21,7 +21,7 @@ macro_rules! fixed_tokens {
             /// The same for one with an escaped brace, in which braces are only braces.
             Plain(String),
             /// A whole number with the name of its type behind it, if that is not `i64`.
-            Typed(String, &'static str),
+            Typed(Box<(String, &'static str)>),
             /// `b"text"`: the bytes of a text.
             Bytes(String),
             /// The name of a loop or a lifetime, without its `'`.
@@ -141,7 +141,8 @@ impl T {
     pub fn describe(&self) -> String {
         match self {
             T::Ident(s) => format!("identifier `{s}`"),
-            T::Int(s) | T::Float(s) | T::Typed(s, _) => format!("number `{s}`"),
+            T::Int(s) | T::Float(s) => format!("number `{s}`"),
+            T::Typed(n) => format!("number `{}`", n.0),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
             T::Str(_) | T::Plain(_) | T::Bytes(_) => "a string literal".to_string(),
             T::Label(s) => format!("label `'{s}`"),
@@ -308,7 +309,7 @@ const INTEGERS: [&str; 12] = [
 
 fn whole(digits: String, of_type: Option<&'static str>) -> T {
     match of_type {
-        Some(name) if !matches!(name, "i64" | "isize") => T::Typed(digits, name),
+        Some(name) if !matches!(name, "i64" | "isize") => T::Typed(Box::new((digits, name))),
         _ => T::Int(digits),
     }
 }

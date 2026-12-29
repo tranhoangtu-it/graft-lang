@@ -59,7 +59,10 @@ impl Checker<'_> {
             let ty = self.child(n, i, cx, |c, b, cx| c.lambda_param(b, given, cx));
             types.push(ty.unwrap_or_else(|| cx.fresh()));
         }
-        self.child(n, binds.len(), cx, |c, b, cx| c.lambda_body(b, ret, cx));
+        let is_expected = expected.is_some();
+        self.child(n, binds.len(), cx, |c, b, cx| {
+            c.lambda_body(b, ret, is_expected, cx);
+        });
         cx.scope.truncate(scope);
         cx.held.truncate(held);
         cx.outside = outside;
@@ -151,7 +154,7 @@ impl Checker<'_> {
         Some(cx.resolve(ty))
     }
 
-    fn lambda_body<'a>(&mut self, body: &'a Node, ret: Ty, cx: &mut Cx<'a>) {
+    fn lambda_body<'a>(&mut self, body: &'a Node, ret: Ty, is_expected: bool, cx: &mut Cx<'a>) {
         let ends_in_value = |b: &Node| {
             let last = b.kids.last();
             last.is_some_and(|s| is_value(s) || matches!(s.kind, Kind::If | Kind::Match))
@@ -161,7 +164,11 @@ impl Checker<'_> {
             // An `if` without `else` at the end is a statement.
             Ty::Infer(_) if !ends_in_value(body) || ends_in_statement(body) => {
                 self.block(body, cx);
-                if cx.flow.reachable && !cx.unify(ret, Ty::Unit) {
+                // One that nobody expects anything of and that never gets to its end gives
+                // nothing either.
+                let is_open = matches!(cx.resolve(ret), Ty::Infer(_));
+                let ends = cx.flow.reachable || is_open && !is_expected;
+                if ends && !cx.unify(ret, Ty::Unit) {
                     let msg = "some ways through this lambda give a value, and this one none";
                     self.error(cx, "E0208", body, msg.to_string(), None);
                 }

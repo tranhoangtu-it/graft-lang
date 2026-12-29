@@ -2,7 +2,7 @@
 //! of functions. A trait says that types have certain functions; here a type just has them,
 //! so what is written for a trait belongs to the type, and the rest says nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
@@ -26,6 +26,9 @@ const UNKNOWN: [&str; 7] = [
     "Drop",
 ];
 
+/// Functions for a text that take that of the input when they are given none.
+pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
+
 /// Where the brace closes that opens at `from`.
 fn closing(toks: &[Token], from: usize) -> usize {
     let mut open = 0;
@@ -43,7 +46,7 @@ fn closing(toks: &[Token], from: usize) -> usize {
 }
 
 /// Every `trait` of the file with the functions it has bodies for.
-pub(super) fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
+fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
     let mut traits = HashMap::new();
     for i in 0..toks.len().saturating_sub(1) {
         let (T::Ident(word), T::Ident(name)) = (&toks[i].t, &toks[i + 1].t) else {
@@ -103,23 +106,14 @@ fn declared(toks: &[Token], word: &T) -> HashMap<String, Vec<String>> {
     found
 }
 
-/// The names of the functions of the file.
-pub(super) fn read_functions(toks: &[Token]) -> HashSet<String> {
-    let name = |w: &[Token]| match (&w[0].t, &w[1].t) {
-        (T::Fn, T::Ident(name)) => Some(name.clone()),
-        _ => None,
-    };
-    toks.windows(2).filter_map(name).collect()
-}
-
 /// The fields of the structs of the file.
-pub(super) fn read_fields(toks: &[Token]) -> HashMap<String, Vec<String>> {
+fn read_fields(toks: &[Token]) -> HashMap<String, Vec<String>> {
     declared(toks, &T::Struct)
 }
 
 /// The variants that `use Name::*;` and `use Name::{A, B};` let stand without `Name::`,
 /// each with its whole name.
-pub(super) fn read_opened(toks: &[Token]) -> HashMap<String, String> {
+fn read_opened(toks: &[Token]) -> HashMap<String, String> {
     let enums = declared(toks, &T::Enum);
     let mut opened = HashMap::new();
     for i in 0..toks.len().saturating_sub(4) {
@@ -247,6 +241,46 @@ fn done(v: Node, out: &str) -> Option<Node> {
 }
 
 impl Parser {
+    /// What a file declares can matter before the place where it does. Most files have
+    /// little of that, so one look at every token says what to look for.
+    pub(super) fn look_ahead(&mut self) {
+        let (mut has_types, mut has_traits, mut has_uses, mut has_aliases) =
+            (false, false, false, false);
+        for (i, t) in self.toks.iter().enumerate() {
+            match &t.t {
+                T::Struct => has_types = true,
+                T::Ident(w) => match w.as_str() {
+                    "trait" => has_traits = true,
+                    "use" => has_uses = true,
+                    "type" => has_aliases = true,
+                    _ => {}
+                },
+                T::Fn => {
+                    if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
+                        let own = name.rsplit("::").next().unwrap_or(name);
+                        self.has_next |= own == "next";
+                        if OF_INPUT.contains(&own) {
+                            self.functions.push(own.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if has_aliases {
+            self.read_aliases();
+        }
+        if has_traits {
+            self.traits = read_traits(&self.toks);
+        }
+        if has_types {
+            self.fields = read_fields(&self.toks);
+        }
+        if has_uses {
+            self.opened = read_opened(&self.toks);
+        }
+    }
+
     /// Refuses a trait that a type cannot have functions for.
     pub(super) fn known_trait(&self, name: &str) -> R<()> {
         if !UNKNOWN.contains(&name) {
