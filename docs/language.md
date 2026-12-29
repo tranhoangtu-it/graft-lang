@@ -1288,7 +1288,8 @@ A type parameter with `T: number` stands for a number, not for a type of your ow
 `min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). As a value,
 a part such as `v[a..b]` is a copy.
 
-How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
+The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
+`names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
 width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
 `{:x}` of a negative one has 16 digits.
 

@@ -1102,7 +1102,9 @@ impl<'a> Lowerer<'a> {
         let count = n.kids.len();
         let stride = self.layouts.stride(elem)?;
         let step = Expr::Const(8 * stride as i64);
-        if count >= MIN_COPIED && n.kids.iter().all(is_literal) {
+        // What becomes a `dyn` lies in a cell of its own, with the table of its type.
+        let has_objects = elem.any(&mut |t| matches!(t, Ty::Dyn(..)));
+        if count >= MIN_COPIED && !has_objects && n.kids.iter().all(is_literal) {
             if let Ok(value) = evaluate(self.sigs, "", n, self.ty(n)?) {
                 let mut cells = Vec::new();
                 self.cells(&value, self.ty(n)?, &mut cells)?;

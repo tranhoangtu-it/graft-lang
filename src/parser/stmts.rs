@@ -867,6 +867,11 @@ impl Parser {
         if !inclusive && *self.peek() != T::DotDot {
             let body = self.body_of(&changing)?;
             let end = body.span.end;
+            if changing.is_empty() {
+                if let Some(all) = changes::for_each_place(&names, &items, &body) {
+                    return Ok(all.at(self.span(start, end)));
+                }
+            }
             let mut n =
                 Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end));
             super::settle::plain_loop(&mut n);

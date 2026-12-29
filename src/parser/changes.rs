@@ -103,6 +103,48 @@ pub(super) fn as_loop(n: &Node) -> Option<Node> {
     Some(each)
 }
 
+/// `for p in [&mut a, &mut b] { p.x += 1; }` as its body for one place after the other: no list
+/// can hold them. `[a, b]` holds places too when the body changes `p`, which has no `mut`. `None`
+/// for any other loop, and for one that something leaves early.
+pub(super) fn for_each_place(name: &str, items: &Node, body: &Node) -> Option<Node> {
+    fn leaves(n: &Node) -> bool {
+        matches!(n.kind, Kind::Break | Kind::Continue) || n.kids.iter().any(leaves)
+    }
+    fn changes(n: &Node, name: &str) -> bool {
+        let is_it = matches!(n.kind, Kind::Assign) && n.val.split('.').next() == Some(name);
+        is_it || n.kids.iter().any(|k| changes(k, name))
+    }
+    let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Field);
+    let is_lent = |k: &Node| k.kind == Kind::Ref && k.val == "&mut" && is_place(&k.kids[0]);
+    if items.kind != Kind::ArrayLit || items.kids.is_empty() || leaves(body) {
+        return None;
+    }
+    let are_lent = items.kids.iter().all(is_lent);
+    if !are_lent && !(items.kids.iter().all(is_place) && changes(body, name)) {
+        return None;
+    }
+    let span = items.span;
+    // `{ .. }` for its own sake
+    let alone = |body: Node| {
+        let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
+        let arm = Node::new(Kind::Arm, "", vec![any, body]).at(span);
+        let value = Node::new(Kind::Int, "0", vec![]).at(span);
+        Node::new(Kind::Match, "", vec![value, arm]).at(span)
+    };
+    let each = items.kids.iter().map(|k| {
+        let place = match k.kind {
+            Kind::Ref => k.clone(),
+            _ => Node::new(Kind::Ref, "&mut", vec![k.clone()]).at(k.span),
+        };
+        let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
+        let own = Node::new(Kind::Let, name, vec![unknown, place]).at(span);
+        let mut body = body.clone();
+        body.kids.insert(0, own);
+        alone(body)
+    });
+    Some(alone(Node::new(Kind::Block, "", each.collect()).at(span)))
+}
+
 /// The names and the list of a loop that changes what is in it.
 pub(super) fn changed_in_loop(names: String, items: Node) -> (String, Node) {
     let of = |n: &Node, name: &str| n.kind == Kind::Call && n.val == name && n.kids.len() == 1;

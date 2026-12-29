@@ -1,0 +1,3 @@
+use std::fmt::{Debug, Display};
+fn show<T: Display + ?Sized>(x: &T) -> String { format!("[{x:>4}]") } fn all(xs: &[&dyn Display]) -> String { xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("|") } fn dbg_all(xs: &[Box<dyn Debug>]) { for x in xs { print!("{x:?};"); } println!(); }
+fn main() { println!("{} {}", show("ab"), show(&5)); println!("{}", all(&[&1, &"x", &2.5, &'c'])); dbg_all(&[Box::new(1), Box::new("s"), Box::new(vec![1])]); let many: Vec<Box<dyn Display>> = vec![Box::new(1), Box::new(2), Box::new(3), Box::new(4), Box::new("five")]; println!("{}", many.iter().map(|m| format!("{m}")).collect::<String>()); let nested: Vec<Vec<Box<dyn Debug>>> = vec![vec![Box::new(1), Box::new(2), Box::new(3), Box::new(4)], vec![]]; println!("{nested:?}"); }
