@@ -157,3 +157,26 @@ fn the_tests_of_the_recipe_about_tests_pass() {
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success(), "{said}");
 }
+
+/// The compiler carries the recipes with it, and none may be left out.
+#[test]
+fn the_guide_command_has_every_recipe() {
+    let guide = |args: &[&str]| {
+        let ran = Command::new(env!("CARGO_BIN_EXE_graft"))
+            .arg("guide")
+            .args(args)
+            .output()
+            .expect("graft starts");
+        assert!(ran.status.success(), "{args:?}");
+        String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n")
+    };
+    let listed = guide(&["examples"]);
+    let listed: Vec<&str> = listed
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    assert_eq!(listed, recipes(), "see the list in src/guide.rs");
+    for name in recipes() {
+        assert_eq!(Some(guide(&["examples", &name])), text(&name, "gft"));
+    }
+}

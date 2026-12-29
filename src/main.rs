@@ -16,6 +16,8 @@ use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
 use graft::{ast, bench_gen, build, check, link, optimize, patch, printer, project, serve};
 
+mod guide;
+
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
 
@@ -40,6 +42,8 @@ usage:
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft gen-bench <functions> <dir>               write a synthetic project for timing
+  graft guide [topic|list|examples [name]]        the language on one page, its topics and
+                                                  example programs, without a network
   graft --version                                 the version of the compiler
 
   What is plain, such as a missing `mut` or a value that has to be copied, is read as it is
@@ -159,6 +163,7 @@ fn run(args: &[String]) -> i32 {
         },
         Some("ide") => cmd_ide(&args[1..]),
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
+        Some("guide") => guide::run(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             0
