@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{Kind, Node};
-use crate::defs::last_part;
+use crate::defs::{last_part, without_types};
 use crate::hash::Hasher;
 
 /// The position a function reference stands for: a name (its first
@@ -21,6 +21,7 @@ pub(super) fn resolve(names: &Names, count: usize, name: &str) -> Option<usize> 
 /// `.parse` can all mean the same function.
 pub(super) fn name_hash(name: &str) -> u64 {
     let mut h = Hasher::new();
+    let (name, _) = without_types(name);
     h.write_str(last_part(name.trim_start_matches('.')));
     h.finish()
 }

@@ -12,8 +12,8 @@ use crate::types::{Ty, STR_REF};
 
 use super::{Parser, R};
 
-/// The functions a trait has a body for, each with its tokens, and the names of its type
-/// parameters.
+/// The functions a trait has a body for and the constants it has a value for, each with its
+/// tokens, and the names of its type parameters.
 #[derive(Clone, Default)]
 pub(super) struct Given {
     generics: Vec<String>,
@@ -255,6 +255,19 @@ fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
     let mut given = Vec::new();
     let mut at = 0;
     while at < toks.len() {
+        if toks[at].t == T::Const {
+            // `const NAME: type = value;`
+            let ends = |t: &&Token| t.t != T::Semi;
+            let whole = toks[at..].iter().take_while(ends).count();
+            let last = (at + whole).min(toks.len() - 1);
+            if let Some(T::Ident(name)) = toks.get(at + 1).map(|t| &t.t) {
+                if toks[at..last].iter().any(|t| t.t == T::Assign) {
+                    given.push((name.clone(), toks[at..=last].to_vec()));
+                }
+            }
+            at = last + 1;
+            continue;
+        }
         if toks[at].t != T::Fn {
             at += 1;
             continue;

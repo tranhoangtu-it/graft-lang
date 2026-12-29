@@ -131,6 +131,13 @@ fn written_in<'n>(full: &'n str, module: &str) -> &'n str {
     in_library.unwrap_or(full)
 }
 
+/// The name of a function that is called without the types written after it, as in
+/// `make::<Dog>`, and those.
+pub(crate) fn without_types(name: &str) -> (&str, Option<&str>) {
+    let all = name.strip_suffix('>').and_then(|n| n.split_once("::<"));
+    all.map_or((name, None), |(name, types)| (name, Some(types)))
+}
+
 /// A full name without its module.
 pub fn last_part(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, last)| last)
@@ -352,6 +359,10 @@ impl Signatures {
                 let ty = self.resolve_type(written_type(&item.kids[0]), module, &[]);
                 let value = item.kids[1].clone();
                 self.consts.insert(item.val.clone(), ConstDef { ty, value });
+                if let Some(at) = item.val.find('<') {
+                    self.impls
+                        .insert(item.val[at..].to_string(), item.val.clone());
+                }
             }
             _ => {}
         }
@@ -854,7 +865,14 @@ fn trait_def(sigs: &Signatures, item: &Node) -> TraitDef {
             sig: sigs.sig_of(f, module, &around),
             at,
         });
+    let consts = item.kids.iter().filter(|c| c.kind == Kind::Const);
     TraitDef {
+        consts: consts
+            .map(|c| {
+                let ty = sigs.resolve_type(written_type(&c.kids[0]), module, &around);
+                (c.val.clone(), ty)
+            })
+            .collect(),
         methods: methods.collect(),
         above: item.kids[0]
             .kids

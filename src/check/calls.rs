@@ -3,7 +3,9 @@
 //! arguments.
 
 use crate::ast::{Kind, Node};
-use crate::defs::{can_be_own, is_builtin, module_of, FnSig, Signatures, RESERVED_PREFIX};
+use crate::defs::{
+    can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
+};
 use crate::printer::print_snippet;
 use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
@@ -103,13 +105,25 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let method = n.val.starts_with('.');
-        let written = n.val.trim_start_matches('.');
+        let (written, types) = without_types(&n.val);
+        cx.type_args = types.map(|t| self.written_types(n, t, cx));
+        let written = written.trim_start_matches('.');
         if let Some((param, function)) = self.of_param(written, cx) {
             // `T::new(a)` for a type parameter `T`.
             let sigs: &'s Signatures = self.sigs;
             let found = self.function_by_trait(param, function, cx);
             let found = found.and_then(|(full, of)| Some((sigs.function(&full)?, full, of)));
             let Some((sig, full, of)) = found else {
+                if function == "default" && n.kids.is_empty() {
+                    let full = "std::empty".to_string();
+                    let callee = Callee {
+                        sig: sigs.function(&full)?,
+                        full,
+                        fits: true,
+                        of: None,
+                    };
+                    return self.call_function(n, "empty", callee, None, Some(param), cx);
+                }
                 self.unknown_function(n, function, true, None, cx);
                 return None;
             };
@@ -273,6 +287,10 @@ impl<'s> Checker<'s> {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
+        let is_number = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == Ty::I64);
+        if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
+            return None;
+        }
         self.call_function(n, name, callee, first, want, cx)
     }
 
@@ -573,6 +591,10 @@ impl<'s> Checker<'s> {
             return Some(sig.ret);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+        let written = std::mem::take(&mut cx.type_args).unwrap_or_default();
+        if !self.take_types(n, name, &written, &args, cx) {
+            return None;
+        }
         let params: Vec<Ty> = sig
             .params
             .iter()

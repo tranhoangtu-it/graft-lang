@@ -302,6 +302,16 @@ fn is_used_later<'a>(
     mentions(n, &names)
 }
 
+/// A type that has to have a trait, which is looked at when all types are known.
+pub(super) struct Promise<'a> {
+    pub(super) ty: Ty,
+    pub(super) of: Ty,
+    /// The node to blame.
+    pub(super) by: &'a Node,
+    /// A number in it can be of any kind, since nobody wrote down which.
+    pub(super) is_open: bool,
+}
+
 /// What a function of the library asks of a type, and the error if the type is not like that.
 pub(super) type Demand = (Ty, fn(&Signatures, Ty) -> bool, Diagnostic);
 
@@ -312,7 +322,7 @@ pub(super) struct Cx<'a> {
     /// Which traits its type parameters have.
     pub(super) bounds: Vec<(Ty, Ty)>,
     /// Types that have to have a trait, and the node that says so.
-    pub(super) promises: Vec<(Ty, Ty, &'a Node)>,
+    pub(super) promises: Vec<Promise<'a>>,
     pub(super) effects: Vec<&'a str>,
     /// Effects whose absence was already reported.
     pub(super) reported: Vec<String>,
@@ -352,6 +362,8 @@ pub(super) struct Cx<'a> {
     /// The variables that are a `&mut dyn` which can have been made of a value of a known type.
     /// It has no room for one of another type.
     pub(super) lent_objects: HashSet<usize>,
+    /// The types written at the call that is being read: `make::<Dog>()`.
+    pub(super) type_args: Option<Vec<Ty>>,
     /// The parameters of the function that is called next where it can put a value of any type.
     pub(super) open_slots: Vec<usize>,
     /// Errors about values of a type that was not known yet, which are none if it turns
@@ -422,6 +434,7 @@ impl<'a> Cx<'a> {
             looks_around: false,
             closures: HashSet::new(),
             lent_objects: HashSet::new(),
+            type_args: None,
             open_slots: Vec::new(),
             doubts: Vec::new(),
             demands: Vec::new(),

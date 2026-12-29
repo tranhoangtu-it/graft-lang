@@ -469,9 +469,12 @@ impl<'a> Lowerer<'a> {
 
     /// The constant `n` names, or a field of one.
     fn constant_spot(&mut self, n: &Node) -> R<Option<Spot>> {
-        let Some((full, _)) = self.target(n) else {
+        let Some((full, args)) = self.target(n) else {
             return Ok(None);
         };
+        // `T::NAME` is the one of the type that the parameter stands for.
+        let own = args.first().and_then(|ty| self.types.const_for(full, *ty));
+        let full = own.map_or(full, |own| crate::types::intern(&own));
         let Some(def) = self.sigs.constant(full) else {
             return Ok(None);
         };

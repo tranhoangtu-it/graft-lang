@@ -9,7 +9,7 @@ use crate::suggest::closest;
 use crate::traits::SELF;
 use crate::types::{Ty, BUILTIN_TYPES};
 
-use super::context::Cx;
+use super::context::{Cx, Promise};
 use super::types::Position;
 use super::Checker;
 
@@ -36,6 +36,26 @@ fn listed(names: &[&str]) -> String {
         [] => String::new(),
         [one] => format!("`{one}`"),
         [before @ .., last] => format!("`{}` and `{last}`", before.join("`, `")),
+    }
+}
+
+/// Whether a whole number, or a list of them, is written so that nothing says of what kind it
+/// is. In Rust it is an `i32` then, unless something later says otherwise.
+fn is_open_number(n: &Node, cx: &Cx<'_>) -> bool {
+    match n.kind {
+        Kind::Int => true,
+        Kind::Ref | Kind::Unary | Kind::ArrayRepeat => is_open_number(&n.kids[0], cx),
+        Kind::Binary | Kind::ArrayLit => {
+            !n.kids.is_empty() && n.kids.iter().all(|k| is_open_number(k, cx))
+        }
+        Kind::Var => {
+            let decl = cx.lookup(&n.val).and_then(|v| cx.vars[v].decl);
+            let is_let =
+                |d: &&Node| matches!(d.kind, Kind::Let | Kind::LetMut) && d.kids[0].val == "_";
+            decl.filter(is_let)
+                .is_some_and(|d| is_open_number(&d.kids[1], cx))
+        }
+        _ => false,
     }
 }
 
@@ -167,6 +187,14 @@ impl Checker<'_> {
             }
             return builds_on;
         }
+        let first = self
+            .sigs
+            .dispatched(want)
+            .first()
+            .map(|(_, m)| m.name.clone());
+        if got == Ty::I64 && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
+            return true;
+        }
         if let Err(lack) = self.has_trait(got, want, cx) {
             self.error(cx, lack.code, n, lack.msg, lack.fix);
         }
@@ -225,6 +253,16 @@ impl Checker<'_> {
                 continue;
             };
             let name = last_part(owner);
+            let missing = def.consts.iter().find(|(c, _)| {
+                let own = sigs.own_name(ty, c);
+                own.is_none_or(|full| sigs.constant(&full).is_none())
+            });
+            if let Some((c, _)) = missing {
+                return Err(Lack::new(format!(
+                    "`{0}` does not have the trait `{name}`: it has no constant `{c}`; write it in `impl {name} for {0} {{ .. }}`",
+                    ty.name()
+                )));
+            }
             // What depends on them has to be looked at again when one of them changes.
             self.implied
                 .extend(def.methods.iter().map(|m| m.name.clone()));
@@ -391,6 +429,56 @@ impl Checker<'_> {
         self.error(cx, "E0406", n, msg.to_string(), None);
     }
 
+    // ---- types written at a call ------------------------------------------
+
+    /// The types between `<` and `>` of `make::<Dog>()`. `_` leaves one open.
+    pub(super) fn written_types(&mut self, n: &Node, text: &str, cx: &mut Cx<'_>) -> Vec<Ty> {
+        let written = match Ty::parse(&format!("({text})")) {
+            Some(all) => all.tuple_parts().map_or(vec![all], <[Ty]>::to_vec),
+            None => Vec::new(),
+        };
+        let mut types = Vec::with_capacity(written.len());
+        for ty in written {
+            let ty = self.sigs.resolve_type(ty, cx.module, &cx.generics);
+            let ty = ty.map(&mut |t| matches!(t, Ty::Named("_", _)).then(|| cx.fresh()));
+            if !self.names_exist(n, ty, cx) {
+                return Vec::new();
+            }
+            types.push(ty);
+        }
+        types
+    }
+
+    /// Makes the written types those of the type parameters `args` of the function `name`.
+    pub(super) fn take_types(
+        &mut self,
+        n: &Node,
+        name: &str,
+        written: &[Ty],
+        args: &[Ty],
+        cx: &mut Cx<'_>,
+    ) -> bool {
+        // `F: Fn(i64)` says what `F` is and is no parameter here; Rust has `_` for it.
+        let known = written.iter().filter(|t| !matches!(t, Ty::Infer(_)));
+        let known: Vec<Ty> = match written.len() == args.len() {
+            true => written.to_vec(),
+            false => known.copied().collect(),
+        };
+        if known.len() > args.len() {
+            let msg = format!(
+                "`{name}` takes {} type argument(s), found {}",
+                args.len(),
+                known.len()
+            );
+            self.error(cx, "E0505", n, msg, None);
+            return false;
+        }
+        for (arg, ty) in args.iter().zip(known) {
+            cx.unify(*arg, ty);
+        }
+        true
+    }
+
     // ---- type parameters --------------------------------------------------
 
     /// The function called `name` that a value has by the trait of its `dyn` or of its type
@@ -418,16 +506,72 @@ impl Checker<'_> {
         }
     }
 
+    /// The constant `T::NAME` of a type parameter: its type, noted in `n`. `None` when `name` is
+    /// no such name.
+    pub(super) fn const_of_param<'a>(
+        &self,
+        n: &'a Node,
+        name: &str,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let (param, name) = self.of_param(name, cx)?;
+        let mut all = cx.bounds.iter().filter(|(p, _)| *p == param);
+        let (of, ty) = all.find_map(|(_, of)| self.sigs.const_of(*of, name))?;
+        let Ty::Dyn(owner, _) = of else {
+            return None;
+        };
+        cx.note_target(n, &format!("{owner}::{name}"), &[param]);
+        Some(ty)
+    }
+
     /// Notes that the type `ty` has to have the trait `of`, which is looked at when all types
     /// of the function are known. `n` is the node to blame.
     pub(super) fn promise<'a>(&self, ty: Ty, of: Ty, n: &'a Node, cx: &mut Cx<'a>) {
-        cx.promises.push((ty, of, n));
+        let is_open = !self.sigs.impls.is_empty() && n.kids.iter().any(|a| is_open_number(a, cx));
+        cx.promises.push(Promise {
+            ty,
+            of,
+            by: n,
+            is_open,
+        });
+    }
+
+    /// Reports a whole number whose kind nobody wrote down, where the program has a function
+    /// for several kinds. True when it is fine.
+    pub(super) fn is_kind_known(&mut self, n: &Node, function: &str, cx: &Cx<'_>) -> bool {
+        if !self.sigs.has_both_kinds(function) || !is_open_number(n, cx) {
+            return true;
+        }
+        let msg = format!(
+            "this number can be an `i32` or an `i64`, and there is a `{function}` for each; say which it is where it gets a name, as in `let n: i32 = 5;`"
+        );
+        self.error(cx, "E0210", n, msg, None);
+        false
     }
 
     pub(super) fn keep_promises(&mut self, cx: &mut Cx<'_>) {
-        for (ty, of, n) in std::mem::take(&mut cx.promises) {
+        for Promise {
+            ty,
+            of,
+            by: n,
+            is_open,
+        } in std::mem::take(&mut cx.promises)
+        {
             let (ty, of) = (cx.resolve(ty), cx.resolve(of));
-            if let Err(lack) = self.has_trait(ty, of, cx) {
+            let found = match self.sigs.dispatched(of).first() {
+                Some((_, m)) if is_open && self.sigs.has_both_kinds(&m.name) => {
+                    Err(Lack {
+                        code: "E0210",
+                        msg: format!(
+                            "a number here can be an `i32` or an `i64`, and there is a `{}` for each; say which it is where it gets a name, as in `let n: i32 = 5;`",
+                            m.name
+                        ),
+                        fix: None,
+                    })
+                }
+                _ => self.has_trait(ty, of, cx),
+            };
+            if let Err(lack) = found {
                 let path = cx.path_of(n).unwrap_or_default();
                 self.emit(lack.code, lack.msg, n.span, path, lack.fix);
             }

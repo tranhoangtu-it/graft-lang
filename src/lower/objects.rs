@@ -235,7 +235,10 @@ impl Lowerer<'_> {
             matches!(t, Ty::Dyn(n, _) if *n == owner) && m.name == method.name
         };
         let Some(at) = functions.iter().position(is_it) else {
-            return internal(format!("`{name}` is in no table"));
+            return Err(format!(
+                "`{name}` needs the type of a value, and is called for a `{}`, whose type is not known: a type parameter stands for that somewhere",
+                of.name()
+            ));
         };
         let sig = &method.sig;
         let fill = |t: &Ty| t.subst(&sig.generics, args);

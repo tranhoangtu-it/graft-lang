@@ -23,6 +23,8 @@ pub struct TraitDef {
     /// The traits it builds on. A type with this one has those as well.
     pub above: Vec<Ty>,
     pub methods: Vec<Method>,
+    /// The constants it asks for, with their types.
+    pub consts: Vec<(String, Ty)>,
 }
 
 /// A function that a trait asks for.
@@ -135,6 +137,26 @@ impl Signatures {
         })
     }
 
+    /// The constant called `name` that a type with the trait `of` has: the trait it is from and
+    /// its type.
+    pub(crate) fn const_of(&self, of: Ty, name: &str) -> Option<(Ty, Ty)> {
+        self.lineage(of).into_iter().find_map(|t| {
+            let Ty::Dyn(owner, _) = t else {
+                return None;
+            };
+            let consts = &self.trait_def(owner)?.consts;
+            Some((t, consts.iter().find(|(n, _)| n == name)?.1))
+        })
+    }
+
+    /// The full name of the constant that a constant of a trait is for the type `ty`.
+    pub(crate) fn const_for(&self, full: &str, ty: Ty) -> Option<String> {
+        let (of, name) = full.rsplit_once("::")?;
+        let def = self.traits.get(of)?;
+        def.consts.iter().find(|(n, _)| n == name)?;
+        self.own_name(ty, name)
+    }
+
     /// The functions a `dyn` value brings along, in the order they have in its table.
     pub(crate) fn dispatched(&self, of: Ty) -> Vec<(Ty, &Method)> {
         let mut all = Vec::new();
@@ -183,6 +205,12 @@ impl Signatures {
         }
         let full = self.every.get(function)?;
         Some((full.clone(), self.function(full)?))
+    }
+
+    /// Whether the program has a function of this name for an `i32` and another for an `i64`.
+    pub(crate) fn has_both_kinds(&self, function: &str) -> bool {
+        let has = |kind: &str| self.impls.contains_key(&format!("<{kind}>::{function}"));
+        !self.impls.is_empty() && has("i32") && has("i64")
     }
 
     /// Whether the program has a function of this name for a type.

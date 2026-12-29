@@ -678,6 +678,12 @@ impl Parser {
                 }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,
+                    // `make::<Dog>()` says what nothing else may say.
+                    Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
+                        let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        let name = format!("{name}::<{}>", all.join(", "));
+                        Node::new(Kind::Call, name, args)
+                    }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
                 template::take_names_out(&n.val, &mut n.kids);
