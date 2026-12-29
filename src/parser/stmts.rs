@@ -298,9 +298,12 @@ impl Parser {
                 .push(Node::new(Kind::Let, name, vec![ty, lent]).at(span));
             return Ok(Node::new(Kind::ExprStmt, "", vec![init]).at(span));
         }
-        // `&v[a..b]` is a copy of that part.
-        let is_part = |n: &Node| n.kind == Kind::Index && n.kids[1].kind == Kind::Range;
-        if init.kind == Kind::Ref && is_part(&init.kids[0]) {
+        // `&v[a..b]` is a copy of that part, and `&[1, 2]` is a list of its own.
+        let is_new = |n: &Node| match n.kind {
+            Kind::Index => n.kids[1].kind == Kind::Range,
+            kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
+        };
+        if init.kind == Kind::Ref && is_new(&init.kids[0]) {
             init = habits::looked_at(init);
         }
         if init.val == ".bytes" && !mutable && !has_parts && self.is_only_indexed(&name) {
@@ -434,6 +437,37 @@ impl Parser {
     /// and `let some((a, b)) = ..` is `let (a, b) = match value { some((a, b)) => (a, b), .. };`
     fn let_else(&mut self, start: u32) -> R<Node> {
         let pattern = self.pattern()?;
+        let cond = self.also_wanted();
+        self.expect(T::Assign)?;
+        let value = habits::as_option(self.expr(0)?);
+        // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
+        let otherwise = match self.eat(&T::Else)? {
+            true => Some(self.block()?),
+            false => None,
+        };
+        let (_, end) = self.expect(T::Semi)?;
+        self.taken_apart(pattern, cond, value, otherwise, self.span(start, end))
+    }
+
+    /// The condition for the names before an `@` in the pattern that was just read.
+    fn also_wanted(&mut self) -> Option<Node> {
+        let conds = std::mem::take(&mut self.also);
+        let both = conds.into_iter().reduce(|a, b| {
+            let span = a.span;
+            Node::new(Kind::Binary, "&&", vec![a, b]).at(span)
+        })?;
+        let span = both.span;
+        Some(Node::new(Kind::Guard, "", vec![both]).at(span))
+    }
+
+    fn taken_apart(
+        &mut self,
+        pattern: Node,
+        cond: Option<Node>,
+        value: Node,
+        otherwise: Option<Node>,
+        span: Span,
+    ) -> R<Node> {
         let bound = crate::ast::binding(&pattern);
         let name = names::kept(bound.iter().map(|b| b.val.as_str()));
         let changing: Vec<String> = bound.iter().flat_map(|b| names::changing(&b.val)).collect();
@@ -444,15 +478,6 @@ impl Parser {
             );
         }
         let names_at = pattern.span;
-        self.expect(T::Assign)?;
-        let value = habits::as_option(self.expr(0)?);
-        // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
-        let otherwise = match self.eat(&T::Else)? {
-            true => Some(self.block()?),
-            false => None,
-        };
-        let (_, end) = self.expect(T::Semi)?;
-        let span = self.span(start, end);
         // `let Some(x) = list.get_mut(i) else { .. };`
         let (mut pattern, mut value, mut name) = (pattern, value, name);
         if let (Some((key, list)), [inside]) = (changes::place_to_change(&value), &pattern.kids[..])
@@ -468,9 +493,10 @@ impl Parser {
         let changing = changing.iter().filter(|_| value.kind != Kind::Ref);
         let name = changing.fold(name, |all, one| names::with_mut(&all, one));
         let take = Node::new(Kind::Block, "", vec![bound]).at(names_at);
+        let parts = [Some(pattern), cond, Some(take)];
         let mut arms = vec![
             value,
-            Node::new(Kind::Arm, "", vec![pattern, take]).at(span),
+            Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span),
         ];
         arms.extend(otherwise.map(|b| self.otherwise(b)));
         let init = Node::new(Kind::Match, "", arms).at(span);
@@ -503,7 +529,9 @@ impl Parser {
     fn if_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::If)?;
         if self.eat(&T::Let)? {
-            let pattern = self.pattern()?;
+            // Its braces are its own, also where those of a block come next.
+            let pattern = self.in_header(false, Self::pattern)?;
+            let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let mut value = habits::as_option(self.header_expr()?);
             let mut then = self.block()?;
@@ -526,7 +554,8 @@ impl Parser {
                 Node::new(Kind::Block, "", vec![]).at(self.span(p, p))
             };
             let span = self.span(start, self.last_end);
-            let arm = Node::new(Kind::Arm, "", vec![pattern, then]).at(span);
+            let parts = [Some(pattern), cond, Some(then)];
+            let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
             let arms = vec![value, arm, self.otherwise(otherwise)];
             return Ok(Node::new(Kind::Match, "", arms).at(span));
         }
@@ -558,7 +587,8 @@ impl Parser {
     fn while_stmt(&mut self) -> R<Node> {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
-            let pattern = self.pattern()?;
+            let pattern = self.in_header(false, Self::pattern)?;
+            let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let mut value = self.header_expr()?;
             let mut body = self.block()?;
@@ -571,7 +601,8 @@ impl Parser {
             let span = self.span(start, self.last_end);
             let leave = Node::new(Kind::Break, "", vec![]).at(span);
             let leave = Node::new(Kind::Block, "", vec![leave]).at(span);
-            let arm = Node::new(Kind::Arm, "", vec![pattern, body]).at(span);
+            let parts = [Some(pattern), cond, Some(body)];
+            let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
             let arms = vec![value, arm, self.otherwise(leave)];
             let step = Node::new(Kind::Match, "", arms).at(span);
             let always = Node::new(Kind::Bool, "true", vec![]).at(self.span(start, after));
@@ -588,6 +619,23 @@ impl Parser {
     /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
     fn for_stmt(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
+        // `for Point { x, y } in points { .. }`
+        self.skip_borrow()?;
+        let of_type = matches!(self.peek(), T::Ident(_));
+        if of_type && matches!(self.peek2(), T::LBrace | T::LParen) {
+            let pattern = self.in_header(false, Self::pattern)?;
+            self.expect(T::In)?;
+            let items = self.header_expr()?;
+            let mut body = self.block()?;
+            let each = Node::new(Kind::Var, "each", vec![]).at(pattern.span);
+            let span = pattern.span;
+            let parts = self.taken_apart(pattern, None, each, None, span)?;
+            body.kids.insert(0, parts);
+            let end = body.span.end;
+            return Ok(
+                Node::new(Kind::ForEach, "each", vec![items, body]).at(self.span(start, end))
+            );
+        }
         let mut names = self.loop_names()?;
         if self.eat(&T::Comma)? {
             names = format!("{names}, {}", self.loop_names()?);
@@ -680,7 +728,11 @@ impl Parser {
             // `some(x)` finds the position, and `x` is what is there.
             let is_simple = |arm: &Node| {
                 let p = &arm.kids[0];
-                let is_one = |k: &Node| k.kind == Kind::Bind && names::parts(&k.val).is_none();
+                let is_flat = |text: &str| match names::parts(text) {
+                    Some(parts) => parts.iter().all(|p| names::parts(p).is_none()),
+                    None => true,
+                };
+                let is_one = |k: &Node| k.kind == Kind::Bind && is_flat(&k.val);
                 p.kids.is_empty()
                     || p.val == "some"
                         && match (&p.kids[..], &arm.kids[1..]) {
@@ -699,8 +751,7 @@ impl Parser {
                         [pattern, guard, body] => {
                             let name = pattern.kids.first().map(|k| k.val.clone());
                             if changes::changed_where_it_is(pattern, body, &list) {
-                                let name = name.unwrap_or_default();
-                                changes::found_in(guard, names::variable(&name).0, &list);
+                                changes::found_in(guard, &name.unwrap_or_default(), &list);
                             }
                         }
                         _ => {}

@@ -638,6 +638,14 @@ impl<'s> Checker<'s> {
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)
             }
+            // `text.chars().rev().collect()` where a string is called for.
+            (Ty::String, Ty::Vec(Ty::Char | Ty::String))
+                if n.kind == Kind::Call && n.val.starts_with('.') =>
+            {
+                let nothing = Node::new(Kind::Str, "", vec![]);
+                let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
+                Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
+            }
             // Input that is not as it should be ends the program.
             _ if holds && n.kind == Kind::Call && is_input(n) => {
                 let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);

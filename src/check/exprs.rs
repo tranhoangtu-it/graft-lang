@@ -500,6 +500,8 @@ impl<'s> Checker<'s> {
         let same = match (ty, want.map(|t| cx.resolve(t))) {
             (Ty::Named(a, _), Some(Ty::Named(b, _))) => a == b,
             (Ty::Vec(_), Some(Ty::Vec(_))) => true,
+            // `fold(Vec::new(), ..)`, whose lambda has to know what is in the list.
+            (Ty::Infer(_), Some(want @ Ty::Vec(_))) => !want.is_open(),
             _ => false,
         };
         if let (true, Some(want)) = (same, want) {

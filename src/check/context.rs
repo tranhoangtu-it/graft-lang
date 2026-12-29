@@ -157,6 +157,24 @@ pub(crate) fn overlap(a: &str, b: &str) -> bool {
 
 /// Whether an expression or a statement mentions one of the variables.
 fn mentions(n: &Node, names: &[&str]) -> bool {
+    // What gives one of the names to another variable for the last of its parts.
+    let own: Vec<&str> = match n.kind {
+        Kind::Block => return any_mentions(&n.kids, names),
+        Kind::Lambda => {
+            let (_, binds) = n.kids.split_last().unwrap_or((n, &[]));
+            binds.iter().flat_map(|b| names::all(&b.val)).collect()
+        }
+        Kind::Arm => bound_in(n).collect(),
+        Kind::ForEach => names::all(&n.val).collect(),
+        _ => Vec::new(),
+    };
+    if own.iter().any(|o| names.contains(o)) {
+        let left: Vec<&str> = names.iter().copied().filter(|n| !own.contains(n)).collect();
+        // The condition of an arm knows the names already, and what a loop goes over not yet.
+        let first = if n.kind == Kind::ForEach { 1 } else { 0 };
+        return n.kids[..first].iter().any(|k| mentions(k, names))
+            || n.kids[first..].iter().any(|k| mentions(k, &left));
+    }
     let is_name = matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign);
     let root = n.val.split('.').next().unwrap_or(&n.val);
     is_name && names.contains(&root) || n.kids.iter().any(|k| mentions(k, names))

@@ -358,7 +358,12 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
     let n = match choice {
         0 => {
             let ty = if r.chance(25) { "_" } else { pick(r, TYPES) };
-            let init = expr(r, 2);
+            let mut init = expr(r, 2);
+            // `&[1, 2]` as the value of a variable is the list.
+            let is_list = |n: &Node| matches!(n.kind, Kind::ArrayLit | Kind::ArrayRepeat);
+            if init.kind == Kind::Ref && is_list(&init.kids[0]) {
+                init = init.kids.swap_remove(0);
+            }
             let (kind, names) = match r.below(5) {
                 0 | 1 => (Kind::Let, name(r).to_string()),
                 2 | 3 => (Kind::LetMut, name(r).to_string()),

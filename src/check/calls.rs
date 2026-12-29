@@ -745,6 +745,10 @@ impl<'s> Checker<'s> {
             return None;
         }
         let spot = looked.spot.as_ref();
+        // `Parser::new(text).parse()`: a value of its own, gone after the call.
+        if mutable && receiver && spot.is_none() && self.makes_own(a) {
+            return None;
+        }
         if mutable {
             if !self.writable(a, spot, cx) {
                 return None;
@@ -755,6 +759,19 @@ impl<'s> Checker<'s> {
         }
         let spot = spot?;
         Some((spot.var?, spot.path.clone(), mutable))
+    }
+
+    /// Whether the value is made here by the program itself. What a function of the library
+    /// gives can be the copy of something that is meant to change.
+    fn makes_own(&self, a: &Node) -> bool {
+        match (a.kind, a.target.get()) {
+            (Kind::StructLit, _) => true,
+            (Kind::Call, Some(Ty::Named(function, _))) => {
+                function.split("::").next() != Some(crate::defs::LIBRARY)
+                    && self.sigs.function(function).is_some()
+            }
+            _ => false,
+        }
     }
 
     /// An argument that is handed over as a value.

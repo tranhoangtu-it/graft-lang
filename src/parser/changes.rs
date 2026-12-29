@@ -66,22 +66,32 @@ pub(super) fn changed_where_it_is(pattern: &mut Node, body: &mut Node, list: &No
     true
 }
 
-/// The same place in the condition of an arm: `level.0` is `list[level_at].0` there.
-pub(super) fn found_in(cond: &mut Node, name: &str, list: &Node) {
+/// The same place in the condition of an arm: `level.0` is `list[level_at].0` there, and
+/// `n` of `(x, n)` is `list[x_at].1`.
+pub(super) fn found_in(cond: &mut Node, names: &str, list: &Node) {
     for k in &mut cond.kids {
-        found_in(k, name, list);
+        found_in(k, names, list);
     }
     if cond.kind != Kind::Var {
         return;
     }
+    let first = crate::names::all(names).next().unwrap_or("it");
     let mut parts = cond.val.split('.');
-    if parts.next() != Some(name) {
-        return;
-    }
+    let root = parts.next();
+    let is_it = |text: &str| Some(crate::names::variable(text).0) == root;
+    let field = match crate::names::parts(names) {
+        Some(all) => match all.iter().position(|p| is_it(p)) {
+            Some(at) => Some(at.to_string()),
+            None => return,
+        },
+        None if is_it(names) => None,
+        None => return,
+    };
     let span = cond.span;
-    let at = Node::new(Kind::Var, format!("{name}_at"), vec![]).at(span);
+    let at = Node::new(Kind::Var, format!("{first}_at"), vec![]).at(span);
     let place = Node::new(Kind::Index, "", vec![list.clone(), at]).at(span);
-    *cond = parts.fold(place, |of, field| {
+    let fields = field.into_iter().chain(parts.map(str::to_string));
+    *cond = fields.fold(place, |of, field| {
         Node::new(Kind::Field, field, vec![of]).at(span)
     });
 }

@@ -598,10 +598,15 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'_>,
     ) -> Option<Elements> {
         let ty = cx.resolve(items.ty);
+        // The values of these are only ever looked at.
+        let stays = matches!(
+            ty.target(),
+            Ty::Named("set" | "BTreeSet" | "deque" | "heap", _) | Ty::String | RANGE
+        );
         let mutable = if lent {
             s.kids[0].val == "&mut"
         } else {
-            self.changes_lent(s, items, cx)
+            !stays && self.changes_lent(s, items, cx)
         };
         if mutable {
             cx.path.push((Kind::ForEach, 0));

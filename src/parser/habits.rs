@@ -427,6 +427,27 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
                 None => call(&format!(".{name}"), args),
             }
         }
+        // `m.entry(k).and_modify(change).or_insert(value)`
+        "or_default" | "or_insert" | "or_insert_with"
+            if on(Kind::Call, ".and_modify", 2) && args[0].kids[0].val == ".entry" =>
+        {
+            let value = args.split_off(1).pop();
+            let mut changed = args.swap_remove(0).kids;
+            let change = changed.pop();
+            let mut all = changed.swap_remove(0).kids;
+            all.extend(change);
+            all.push(value.unwrap_or_else(|| call("empty", vec![])));
+            match name {
+                "or_insert_with" => call(".modify_or_insert_with", all),
+                _ => call(".modify_or_insert", all),
+            }
+        }
+        // A character in upper case can be several in Rust, to which others are added.
+        "chain" if on(Kind::Call, ".to_uppercase", 1) || on(Kind::Call, ".to_lowercase", 1) => {
+            let first = args.remove(0);
+            args.insert(0, Node::new(Kind::ArrayLit, "", vec![first]));
+            call(".chain", args)
+        }
         "or_default" | "or_insert" | "or_insert_with" if on(Kind::Call, ".entry", 2) => {
             if args.get(1).is_none_or(is_start) {
                 let place = args.swap_remove(0).kids;
@@ -703,7 +724,9 @@ impl Parser {
         let mut params = Vec::new();
         if self.eat(&T::Lt)? {
             self.list(&T::Gt, |p| {
-                params.push(p.ident("a type parameter")?.0);
+                if !p.skip_lifetime()? {
+                    params.push(p.ident("a type parameter")?.0);
+                }
                 Ok(())
             })?;
         }

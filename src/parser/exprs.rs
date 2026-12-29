@@ -282,6 +282,14 @@ impl Parser {
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
+                    // `list.get_mut(i)?` is the place itself.
+                    if let Some((key, list)) = changes::place_to_change(&n) {
+                        let span = self.span(start, end);
+                        let there = Node::new(Kind::Try, "", vec![key]).at(span);
+                        let place = Node::new(Kind::Index, "", vec![list, there]).at(span);
+                        n = changes::lent(place);
+                        continue;
+                    }
                     let value = habits::as_option(n);
                     match habits::writes(&value) {
                         true => value,

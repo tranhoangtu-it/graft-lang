@@ -280,6 +280,17 @@ fn filter_map<T, U>(v: &[T], f: fn(&T) -> option<U>) -> vec<U> {
     out
 }
 
+// What `f` gives for the first element for which it gives something.
+fn find_map<T, U>(v: &[T], f: fn(&T) -> option<U>) -> option<U> {
+    for x in v {
+        let found = f(x);
+        if found.is_some() {
+            return found;
+        }
+    }
+    none
+}
+
 fn flat_map<T, U>(v: &[T], f: fn(&T) -> vec<U>) -> vec<U> {
     let mut out: vec<U> = [];
     for x in v {
