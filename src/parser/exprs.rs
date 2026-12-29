@@ -372,7 +372,11 @@ impl Parser {
         }
         let start = receiver.span.start;
         let mut kids = vec![receiver];
-        let end = self.arguments(&mut kids)?;
+        let wants_option = matches!(name, "and_then" | "filter_map");
+        let around = std::mem::replace(&mut self.gives_to_option, wants_option);
+        let end = self.arguments(&mut kids);
+        self.gives_to_option = around;
+        let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         if is_place && kids.len() == 1 && habits::only_looks(name) {
             self.lent_until = end;
@@ -390,7 +394,13 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
-        let n = habits::method(name, kids, &wanted);
+        let n = match name {
+            "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
+            _ => habits::method(name, kids, &wanted),
+        };
+        if name == "as_str" {
+            self.said_str = Some(self.pos);
+        }
         // One that says nothing leaves the value as it was.
         Ok(match n.span.end {
             0 => n.at(self.span(start, end)),
@@ -539,11 +549,15 @@ impl Parser {
         }
         let returned = self.returned.take();
         self.lambdas += 1;
+        let wants_option = std::mem::take(&mut self.gives_to_option);
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
             // `|x| sum += x` is the block with that statement.
-            let value = self.simple_stmt()?;
+            let mut value = self.simple_stmt()?;
+            if wants_option && *self.peek() == T::RParen && self.said_str == Some(self.pos) {
+                value = self.as_option(value);
+            }
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
@@ -643,6 +657,9 @@ impl Parser {
                         Some(n) => Ok(n.at(at)),
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
+                }
+                if let Some(read) = habits::read_as(&name, &types) {
+                    name = read;
                 }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,

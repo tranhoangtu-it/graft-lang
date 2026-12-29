@@ -138,10 +138,11 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
         // What went wrong is told by a text here.
-        ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
+        ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
         (
             "io::Error"
+            | "serde_json::Error"
             | "num::ParseIntError"
             | "ParseIntError"
             | "num::ParseFloatError"
@@ -203,6 +204,19 @@ pub(super) fn call(name: &str, args: Vec<Node>) -> Node {
     Node::new(Kind::Call, name, args)
 }
 
+/// The name of `serde_json::from_str::<Person>` here, which keeps the type it reads.
+pub(super) fn read_as(name: &str, types: &[Ty]) -> Option<String> {
+    let known = match name {
+        "from_json" | "serde_json::from_str" => "from_json",
+        "from_value" | "serde_json::from_value" => "from_value",
+        _ => return None,
+    };
+    let [ty] = types else {
+        return None;
+    };
+    Some(format!("{known}::<{}>", ty.name()))
+}
+
 /// What a call of an associated function of Rust stands for, such as `String::new()`.
 pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>> {
     let empty = |kind: Kind| Node::new(kind, "", vec![]);
@@ -240,6 +254,11 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         });
     }
     let to = match (owner, last, args.len()) {
+        ("serde_json", "from_str", 1) => "from_json",
+        ("serde_json", "from_value", 1) => "from_value",
+        ("serde_json", "to_string", 1) => "try_to_json",
+        ("serde_json", "to_string_pretty", 1) => "try_to_json_pretty",
+        ("serde_json", "to_value", 1) => "to_value",
         ("String", "from", 1) => "to_string",
         ("Vec", "from", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
@@ -731,7 +750,16 @@ impl Parser {
     pub(super) fn skip_imports(&mut self) -> R<()> {
         loop {
             let of_rust = |w: &str| {
-                let known = ["std", "core", "alloc", "self", "super", "crate"];
+                let known = [
+                    "std",
+                    "core",
+                    "alloc",
+                    "self",
+                    "super",
+                    "crate",
+                    "serde",
+                    "serde_json",
+                ];
                 let mut parts = w.split("::");
                 known.contains(&parts.next().unwrap_or_default())
                     || self

@@ -379,6 +379,45 @@ is changed by `m[key] += 1` or `m[key].push(x)` starts from 0, `""` or an empty 
 any type. The entries keep the order in which they were added, except that `remove` puts the last
 entry in the place of the one that goes.
 
+## JSON
+
+`to_json(x)` and `x.to_json_pretty()` write a value of any type as a text, and `from_json` reads one
+back as the type that is wanted, which follows from where the value goes or is written as
+`from_json::<Person>(text)`. Nothing has to be derived or declared for a type. The text is the one
+`serde_json` writes: a struct is an object with its fields, a variant without values is its name and
+one with values an object with the name as the key, `none` is `null`, and a map is an object. The
+result of reading is a `result` that says what is wrong and where.
+
+`parse_json(text)` gives a `Value` for any text. `v["user"]["name"]` and `v[0]` look inside, and give
+`null` where there is nothing. `as_i64`, `as_u64`, `as_f64`, `as_bool`, `as_str`, `as_array`,
+`as_object` and `get(key)` give an `option`; `str`, `int`, `float`, `bool` and `list` give the value
+itself, or something empty where it is of another kind. A `Value` prints as its text. Its variants
+are `Null`, `Bool`, `Int`, `Uint` for a whole number that only a `u64` has room for, `Float`,
+`String`, `Array` and `Object`, and the keys of an object keep their order. A program with a type of
+its own called `Value` keeps its own.
+
+```rust
+struct User { name: string, age: u8, mail: option<string> }
+
+fn main() {
+    let users: result<vec<User>, string> = from_json("[{\"name\":\"Ada\",\"age\":36}]");
+    match users {
+        ok(users) => print(to_json(users)),
+        err(why) => print(why),
+    }
+    let wrong: result<User, string> = from_json("{\"name\":\"Ada\",\"age\":300}");
+    print("{wrong:?}");
+    let mut v = parse_json("{\"items\":[{\"n\":1},{\"n\":2}]}").unwrap();
+    for item in v["items"].list() { print(item["n"].int()); }
+    v["total"] = Value::Int(2);
+    print(v);
+}
+```
+
+What Rust programs write for `serde_json` is read as this: `serde_json::from_str`, `to_string`,
+`to_string_pretty`, `to_value`, `from_value` and `serde_json::Value`, and
+`#[derive(Serialize, Deserialize)]`.
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module
@@ -500,6 +539,10 @@ something that belongs to one round is lent to the next. Other recursion uses th
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
 There are no trait objects, macros of your own, iterators of your own, threads, network functions or
-packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+packages.
+
+JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
+`json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the
+last value counts, also when a struct is read, where `serde` would refuse it. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

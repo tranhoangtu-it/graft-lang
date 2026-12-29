@@ -5,7 +5,7 @@ use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Piece};
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, SEALED_TYPES};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, JSON_VALUE, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -350,6 +350,13 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0212", &n.kids[at], msg, None);
                 cx.path.pop();
             }
+            if spec.quoted && ty.is_some_and(|t| t.target() == Ty::named(JSON_VALUE)) {
+                let at = from + 1 + i;
+                let msg = "a JSON value is written as its text by `{}`; `{:?}` is not for it";
+                cx.path.push((n.kind, at));
+                self.error(cx, "E0212", &n.kids[at], msg.to_string(), None);
+                cx.path.pop();
+            }
             if let Some((what, takes, ty)) = wrong {
                 let at = from + 1 + i;
                 let msg = format!("`{what}` writes an `{takes}`, found `{}`", ty.name());
@@ -444,6 +451,22 @@ impl<'s> Checker<'s> {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
                 self.lend(n, 1, None, cx);
                 Ty::I64
+            }
+            // Writes a value as JSON at the end of a string, and gives the word the
+            // string has then.
+            "__to_json" => {
+                self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "string", cx));
+                self.lend(n, 1, None, cx);
+                Ty::I64
+            }
+            // Reads a JSON value as the `option` of the type its place calls for.
+            "__read_as" => {
+                self.lend(n, 0, None, cx);
+                self.child(n, 1, cx, |c, a, cx| c.expect(a, WORD, "address", cx));
+                match want {
+                    Some(t) => t,
+                    None => cx.fresh(),
+                }
             }
             // Frees what an element of the list owns that lies at an address.
             "__drop_at" => {

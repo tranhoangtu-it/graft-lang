@@ -8,7 +8,7 @@ use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, U64};
+use crate::types::{is_tuple, Ty, BIG, JSON_VALUE, U64};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -51,7 +51,9 @@ impl<'a> Lowerer<'a> {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
-            Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
+            Ty::Named(name, types)
+                if (!inside || name == JSON_VALUE) && self.own(name, "to_string").is_some() =>
+            {
                 let Some(function) = self.own(name, "to_string") else {
                     return internal(format!("no text for `{name}`"));
                 };

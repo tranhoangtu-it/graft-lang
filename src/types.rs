@@ -62,6 +62,9 @@ pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
 
 /// The type of whole numbers of any size.
 pub(crate) const BIG: Ty = Ty::Named("big", &[]);
+/// The full name of the type of a JSON value. No program can declare one of that name;
+/// `Value` means it where the program has no type of its own called so.
+pub(crate) const JSON_VALUE: &str = "std::Value";
 
 /// The names tuples go by in the tables of types, from two values up. A struct with
 /// fields called `0`, `1` and so on is what a tuple is.

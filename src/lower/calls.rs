@@ -549,6 +549,24 @@ impl<'a> Lowerer<'a> {
                 let [out] = out;
                 Ok(vec![self.shown(out, ty, word, name == "__show")?])
             }
+            "__to_json" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?;
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let [out] = out;
+                Ok(vec![self.json_text(out, ty, word)?])
+            }
+            "__read_as" => {
+                let value_ty = self.ty(a)?;
+                let mut both = [self.lend(a, value_ty)?];
+                let why = self.after(&mut both, |s| s.word(&n.kids[1]))?;
+                let [value] = both;
+                let Ty::Named("option", [wanted]) = self.ty(n)? else {
+                    return internal("what is read from JSON is no option");
+                };
+                self.json_read(*wanted, value, why)
+            }
             "__put_value" => {
                 let mut at = [self.word(a)?];
                 let ty = self.ty(&n.kids[1])?;

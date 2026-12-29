@@ -7,7 +7,7 @@ use crate::defs::RESERVED_PREFIX;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer::print_snippet;
-use crate::types::{Ty, SEALED_TYPES};
+use crate::types::{Ty, JSON_VALUE, SEALED_TYPES};
 
 use super::context::{overlap, Cx, Held, Moved};
 use super::{foreign, Checker};
@@ -559,6 +559,11 @@ impl<'s> Checker<'s> {
             self.index_kept(n, base.as_ref(), mark, cx);
             return Some(element(base?, *value));
         }
+        if let Some(json @ Ty::Named(JSON_VALUE, _)) = container {
+            self.child(n, 1, cx, |c, k, cx| c.json_index(k, cx));
+            self.index_kept(n, base.as_ref(), mark, cx);
+            return Some(element(base?, json));
+        }
         self.child(n, 1, cx, |c, i, cx| c.expect(i, Ty::I64, "index", cx));
         self.index_kept(n, base.as_ref(), mark, cx);
         let (base, container) = (base?, container?);
@@ -707,7 +712,9 @@ impl<'s> Checker<'s> {
         match n.kind {
             Kind::Ref | Kind::Field => self.freshen(&n.kids[0]),
             Kind::Index => {
-                if let Some(Ty::Named("map" | "BTreeMap", _)) = n.kids[0].ty.get().map(Ty::target) {
+                if let Some(Ty::Named("map" | "BTreeMap" | JSON_VALUE, _)) =
+                    n.kids[0].ty.get().map(Ty::target)
+                {
                     n.target.set(Ty::named(FRESH));
                 }
                 self.freshen(&n.kids[0]);

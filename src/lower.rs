@@ -23,6 +23,7 @@ mod control;
 mod exprs;
 mod flow;
 mod glue;
+mod json;
 mod lambdas;
 mod matches;
 mod names;

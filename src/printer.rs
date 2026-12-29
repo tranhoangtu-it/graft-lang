@@ -472,6 +472,8 @@ impl Printer {
                 let Some(types) = numbered(n) else {
                     return;
                 };
+                // The one variant stands where the struct does.
+                members(n).iter().for_each(|m| self.starts(m));
                 self.text("struct ");
                 self.text(last_part(&n.val));
                 self.generics(n);

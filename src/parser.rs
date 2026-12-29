@@ -2,6 +2,7 @@
 //! next one that starts a line is read again: one precise error for each, and none that
 //! only follows from another.
 
+mod as_str;
 mod changes;
 mod exprs;
 mod habits;
@@ -218,6 +219,10 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// Where the last `as_str()` that was left out ended.
+    said_str: Option<usize>,
+    /// Whether a lambda that is read here has to give an `option`.
+    gives_to_option: bool,
     /// The function that is read now is called on such a one.
     starts_over: bool,
     /// Whether the file has a function `next` of its own.
@@ -278,6 +283,8 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            said_str: None,
+            gives_to_option: false,
             starts_over: false,
             of_type: None,
             aliases: HashMap::new(),

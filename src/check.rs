@@ -14,6 +14,7 @@ mod constants;
 mod context;
 mod exprs;
 mod foreign;
+mod json;
 mod lambdas;
 mod matches;
 mod places;

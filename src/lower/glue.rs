@@ -13,13 +13,14 @@ impl Lowerer<'_> {
         let takes = match glue {
             Glue::Start(_) => 0,
             Glue::Drop | Glue::Clone | Glue::Hash => 1,
-            Glue::DropRest | Glue::Equal | Glue::Order | Glue::Show => 2,
+            Glue::DropRest | Glue::Equal | Glue::Order | Glue::Show | Glue::Json | Glue::Read => 2,
         };
         let mut params = self.word_locals(takes);
         self.ret = match glue {
             Glue::Drop | Glue::DropRest | Glue::Start(_) => Ty::Unit,
             Glue::Clone => ty,
-            Glue::Equal | Glue::Order | Glue::Hash | Glue::Show => Ty::I64,
+            Glue::Equal | Glue::Order | Glue::Hash | Glue::Show | Glue::Json => Ty::I64,
+            Glue::Read => Ty::with_args("option", &[ty]),
         };
         if self.layouts.width(self.ret)? > 1 {
             let at = self.word_local();
@@ -35,6 +36,8 @@ impl Lowerer<'_> {
             Glue::Order => self.order_glue(ty, param(0), param(1))?,
             Glue::Hash => self.hash_glue(ty, param(0))?,
             Glue::Show => self.show_glue(ty, params[0], param(1))?,
+            Glue::Json => self.json_glue(ty, params[0], param(1))?,
+            Glue::Read => self.read_glue(ty, param(0), param(1))?,
             Glue::Start(f) => self.start_glue(ty, f)?,
         }
         let title = symbol.clone();

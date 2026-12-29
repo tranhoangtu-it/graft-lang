@@ -12,7 +12,7 @@ use crate::lexer::SyntaxError;
 use crate::link::Os;
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
-use crate::types::Whole;
+use crate::types::{Whole, JSON_VALUE};
 
 /// The path the diagnostics of the library carry.
 pub const PATH: &str = "<library>";
@@ -49,6 +49,8 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/json.gft")),
+    ("Value", include_str!("prelude/json_value.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
@@ -90,6 +92,8 @@ fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
 fn in_library(mut item: Node, module: &str) -> Node {
     if !item.kind.is_type_item() {
         item.val = full_name(&item.val, module);
+    } else if full_name(&item.val, "") == JSON_VALUE {
+        item.val = JSON_VALUE.to_string();
     }
     item
 }

@@ -471,7 +471,8 @@ impl Parser {
         let pattern = self.pattern()?;
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
-        let value = habits::as_option(self.expr(0)?);
+        let value = self.expr(0)?;
+        let value = self.as_option(value);
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
             true => Some(self.block()?),
@@ -565,7 +566,8 @@ impl Parser {
             let pattern = self.in_header(false, Self::pattern)?;
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
-            let mut value = habits::as_option(self.header_expr()?);
+            let value = self.header_expr()?;
+            let mut value = self.as_option(value);
             let mut then = self.block()?;
             let mut pattern = pattern;
             if let Some((key, list)) = changes::place_to_change(&value) {
@@ -736,10 +738,14 @@ impl Parser {
     fn match_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Match)?;
         let mut kids = vec![self.header_expr()?];
+        let said_str = self.said_str == Some(self.pos);
         self.expect(T::LBrace)?;
         // A look at the first arm says what the value is.
         if matches!(self.peek(), T::Ident(w) if matches!(habits::variant(w), "some" | "none")) {
-            let value = habits::as_option(kids.swap_remove(0));
+            let mut value = habits::as_option(kids.swap_remove(0));
+            if said_str {
+                value = habits::call(".as_text", vec![value]);
+            }
             kids.push(value);
         }
         let mut end_comments = Vec::new();

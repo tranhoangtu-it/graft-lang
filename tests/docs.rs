@@ -56,6 +56,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",
         "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
+        "[{\"name\":\"Ada\",\"age\":36,\"mail\":null}]\nErr(\"invalid value: integer `300`, expected u8 at `age`\")\n1\n2\n{\"items\":[{\"n\":1},{\"n\":2}],\"total\":2}\n",
         "42\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();

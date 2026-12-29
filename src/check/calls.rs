@@ -100,8 +100,23 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
-        let method = n.val.starts_with('.');
         let written = n.val.trim_start_matches('.');
+        let (written, asked) = self.read_as(n, written, cx)?;
+        let got = self.call_as(n, written, asked.or(want), cx)?;
+        if let Some(asked) = asked {
+            cx.unify(got, asked);
+        }
+        Some(got)
+    }
+
+    fn call_as<'a>(
+        &mut self,
+        n: &'a Node,
+        written: &str,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let method = n.val.starts_with('.');
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let written = match written.split_once("::") {
             Some((owner, last))
