@@ -1,6 +1,6 @@
 //! From checked items to an executable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
 use crate::check;
@@ -120,6 +120,13 @@ impl Compilation {
     pub(crate) fn codes(&self) -> impl Iterator<Item = &FnCode> {
         let instances = self.instances.iter().map(|(_, code)| code.as_ref());
         self.functions.iter().chain(instances)
+    }
+
+    /// How many functions of `items` have code of their own.
+    pub fn count_of(&self, items: &[Node]) -> usize {
+        let names: HashSet<&str> = items.iter().map(|i| i.val.as_str()).collect();
+        let is_own = |f: &&FnCode| names.contains(f.name.as_str());
+        self.codes().filter(is_own).count()
     }
 
     /// What each of them is handed and gives, down to the fields of the types in that, in

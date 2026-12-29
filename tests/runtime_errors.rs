@@ -41,7 +41,7 @@ fn the_end_of_the_stack_is_an_error_like_others() {
     let chain = "enum Chain { End, Link(i64, Chain) }\n\
         fn main() uses io {\n\
             let mut c = Chain::End;\n\
-            for i in 0..3000000 { c = Chain::Link(i, c); }\n\
+            for i in 0..5000000 { c = Chain::Link(i, c); }\n\
             print(\"before\");\n\
         }\n";
     // Every frame is larger than what the system watches below the stack.
@@ -61,7 +61,7 @@ fn the_end_of_the_stack_is_an_error_like_others() {
 }
 
 #[test]
-fn an_error_in_a_function_put_in_place_of_its_call_has_the_line_of_the_call() {
+fn an_error_in_a_function_put_in_place_of_its_call_keeps_its_own_line() {
     let src = "fn ratio(a: i64, b: i64) -> i64 {\n\
         \x20   return a / b;\n\
         }\n\
@@ -71,9 +71,11 @@ fn an_error_in_a_function_put_in_place_of_its_call_has_the_line_of_the_call() {
         \x20   print(1);\n\
         \x20   print(ratio(3, z));\n\
         }\n";
-    let ran = run_tier(src, true);
-    let place = "error: division by zero\n  at test.gft:8 in main\n";
-    assert_eq!((ran.err.as_str(), ran.code), (place, 101));
+    for release in [false, true] {
+        let ran = run_tier(src, release);
+        let place = "error: division by zero\n  at test.gft:2 in ratio\n";
+        assert_eq!((ran.err.as_str(), ran.code), (place, 101));
+    }
 }
 
 #[test]

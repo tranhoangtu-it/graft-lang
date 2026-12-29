@@ -447,7 +447,10 @@ fn cmd_build(args: &[String]) -> i32 {
             "{{\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{}}}",
             escape(&out_path.display().to_string()),
             exe.len(),
-            items.len()
+            match is_release {
+                true => code.count_of(items),
+                false => items.len(),
+            }
         );
     }
     if a.has("--time") {

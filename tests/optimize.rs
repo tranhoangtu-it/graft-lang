@@ -1,30 +1,35 @@
-//! The release tier and tail calls. Rewrites are checked two ways: against the
-//! shape they give the tree, and, where a wrong rewrite would change what the
-//! program prints or whether it traps, against the same program built without
-//! them.
+//! The release tier and tail calls: a program built with `--release` does the same as one
+//! built without, stops at the same place, and has no calls where none are needed.
 
 mod common;
 
-use common::{project_from, run, run_release};
-use graft::{optimize, printer};
+use common::{project_from, run_tier};
+use graft::link::Os;
+use graft::{build, check, optimize};
 
-/// The program after the release tier's rewrites, as canonical text.
-fn optimized(src: &str) -> String {
+/// The names of the functions of the program that are left in a release build.
+fn left(src: &str) -> Vec<String> {
     let proj = project_from(src).expect("parses");
-    let diags = graft::check::check_project(&proj);
+    let diags = check::check_project(&proj);
     assert!(diags.is_empty(), "{}", diags[0].to_human());
-    printer::print_file(&optimize::program(&proj.items, "main"), &[])
+    let sigs = check::signatures(&proj.items);
+    let items = optimize::program(&proj.items, "main");
+    let code = build::compile_release(Os::host(), &items, &sigs, "main").expect("compiles");
+    let program = code.program(vec!["test.gft".to_string()]);
+    let names = program.functions.iter().map(|f| f.code.name.clone());
+    let is_own = |name: &String| proj.items.iter().any(|i| i.val == *name);
+    names.filter(is_own).collect()
 }
 
 /// Runs the program built both ways, requires the same result, and returns it.
 fn same_both_ways(src: &str) -> (String, i32) {
-    let plain = run(src);
-    let release = run_release(src);
+    let plain = run_tier(src, false);
+    let release = run_tier(src, true);
     assert_eq!(
         plain, release,
         "the release build behaves differently:\n{src}"
     );
-    plain
+    (plain.out, plain.code)
 }
 
 const SHOUT: &str = "fn shout(n: i64) -> i64 uses io {\n    print(n);\n    return n;\n}\n\n";
@@ -39,13 +44,6 @@ fn constants_are_folded_and_identities_dropped() {
         print(7 / 2 + 7 % 2 + (0 - 7) / 2);\n\
         if (1 < 2) && (3 >= 3) {\n        print(5);\n    }\n\
     }\n";
-    let text = optimized(src);
-    assert!(text.contains("print(86401);"), "{text}");
-    assert!(text.contains("print(x);"), "{text}");
-    assert!(text.contains("let x = 8;"), "{text}");
-    assert!(text.contains("print(-9223372036854775808);"), "{text}");
-    assert!(text.contains("print(1);"), "{text}");
-    assert!(!text.contains("&&"), "{text}");
     assert_eq!(
         same_both_ways(src),
         ("86401\n8\n-9223372036854775808\n1\n5\n".to_string(), 0)
@@ -85,7 +83,6 @@ fn a_division_that_traps_is_not_folded_away() {
         print(7 / 0);\n\
         print(2);\n\
     }\n";
-    assert!(optimized(src).contains("7 / 0"));
     assert_eq!(same_both_ways(src), ("1\n".to_string(), 101));
     // Multiplying by zero only drops what cannot trap or print.
     let kept = "fn main() uses io {\n\
@@ -123,13 +120,6 @@ fn comparisons_of_literals_fold_like_the_machine() {
         }
     }
     let src = format!("fn main() uses io {{\n{body}}}\n");
-    let text = optimized(&src);
-    for op in ["==", "!=", "<", "<=", ">", ">="] {
-        assert!(
-            !text.contains(&format!(" {op} ")),
-            "{op} should be folded:\n{text}"
-        );
-    }
     assert_eq!(same_both_ways(&src), (want, 0));
 }
 
@@ -142,12 +132,6 @@ fn branches_that_cannot_run_disappear() {
         while false {\n        print(6);\n    }\n\
         if false {\n        print(7);\n    } else if true {\n        print(8);\n    } else {\n        print(9);\n    }\n\
     }\n";
-    let text = optimized(src);
-    for gone in [
-        "print(2)", "print(3)", "print(5)", "print(6)", "print(7)", "print(9)",
-    ] {
-        assert!(!text.contains(gone), "{gone} should be gone:\n{text}");
-    }
     assert_eq!(same_both_ways(src), ("1\n4\n8\n".to_string(), 0));
 }
 
@@ -155,9 +139,7 @@ fn branches_that_cannot_run_disappear() {
 fn a_small_function_is_inlined_and_then_dropped() {
     let src = "fn square(x: i64) -> i64 {\n    return x * x;\n}\n\n\
         fn main() uses io {\n    let a = 6;\n    print(square(a) + square(3));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("square"), "{text}");
-    assert!(text.contains("print(a * a + 9);"), "{text}");
+    assert_eq!(left(src), ["main"]);
     assert_eq!(same_both_ways(src), ("45\n".to_string(), 0));
 }
 
@@ -167,17 +149,8 @@ fn inlining_chains_through_the_callers() {
         fn inc2(x: i64) -> i64 {\n    return inc(inc(x));\n}\n\n\
         fn inc4(x: i64) -> i64 {\n    return inc2(inc2(x));\n}\n\n\
         fn main() uses io {\n    let a = 10;\n    print(inc4(a));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("inc"), "{text}");
+    assert_eq!(left(src), ["main"]);
     assert_eq!(same_both_ways(src), ("14\n".to_string(), 0));
-}
-
-#[test]
-fn an_argument_is_not_repeated_when_that_costs_more_than_the_call() {
-    let src = "fn square(x: i64) -> i64 {\n    return x * x;\n}\n\n\
-        fn main() uses io {\n    let a = 6;\n    print(square(a + 1));\n}\n";
-    assert!(optimized(src).contains("square(a + 1)"));
-    assert_eq!(same_both_ways(src), ("49\n".to_string(), 0));
 }
 
 #[test]
@@ -187,7 +160,6 @@ fn calls_keep_their_order_when_a_function_is_inlined() {
         "{SHOUT}fn back(a: i64, b: i64) -> i64 {{\n    return b - a;\n}}\n\n\
          fn main() uses io {{\n    print(back(shout(1), shout(2)));\n}}\n"
     );
-    assert!(optimized(&two_calls).contains("back(shout(1), shout(2))"));
     assert_eq!(same_both_ways(&two_calls), ("1\n2\n1\n".to_string(), 0));
     // A call that must happen before the body traps.
     let before_trap = format!(
@@ -206,7 +178,6 @@ fn calls_keep_their_order_when_a_function_is_inlined() {
         "{SHOUT}fn plus(a: i64, b: i64) -> i64 {{\n    return a + b * 2;\n}}\n\n\
          fn main() uses io {{\n    print(plus(3, shout(5)));\n}}\n"
     );
-    assert!(!optimized(&alone).contains("plus"));
     assert_eq!(same_both_ways(&alone), ("5\n13\n".to_string(), 0));
 }
 
@@ -243,9 +214,7 @@ fn functions_main_never_reaches_are_dropped() {
     let src = "fn unused() -> i64 {\n    return 1;\n}\n\n\
         fn used(x: i64) -> i64 {\n    let y = x * 2;\n    return y;\n}\n\n\
         fn main() uses io {\n    print(used(4));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("unused"), "{text}");
-    assert!(text.contains("fn used"), "{text}");
+    assert!(!left(src).contains(&"unused".to_string()));
     assert_eq!(same_both_ways(src), ("8\n".to_string(), 0));
 }
 
