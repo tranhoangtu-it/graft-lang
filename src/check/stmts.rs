@@ -242,6 +242,16 @@ impl<'s> Checker<'s> {
             (true, Some(want), Some(got)) => {
                 self.child(s, 1, cx, |c, x, cx| {
                     if !c.goes_into(x, want, got, cx) {
+                        // `let counts: [u32; 26] = count(text);`: what a function gives is a
+                        // list that knows its length by itself.
+                        if let (Ty::Arr(e, _), Ty::Vec(g)) = (want, got) {
+                            if cx.unify(*e, *g) {
+                                let fix = c.declare_as(cx, Some(s), got);
+                                let msg = "a function gives a `vec`".to_string();
+                                c.error(cx, "E0201", x, msg, fix);
+                                return;
+                            }
+                        }
                         c.mismatch(cx, x, want, got, "initial value");
                     }
                 });

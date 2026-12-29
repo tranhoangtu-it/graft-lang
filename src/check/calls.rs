@@ -788,6 +788,7 @@ impl<'s> Checker<'s> {
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
             let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
+            let is_any = is_any || Self::is_numeric(ty, cx);
             if !ty.is_whole() && !ty.has_point() && ty != BIG && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);

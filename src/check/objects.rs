@@ -7,7 +7,7 @@ use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
 use crate::suggest::closest;
-use crate::traits::SELF;
+use crate::traits::{NUMERIC, SELF};
 use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::{Cx, Promise};
@@ -94,7 +94,7 @@ impl Checker<'_> {
         let Ty::Dyn(name, args) = of else {
             return true;
         };
-        if number_type(of).is_some() {
+        if number_type(of).is_some() || of == NUMERIC {
             return true;
         }
         if let Some(def) = self.sigs.trait_def(name) {
@@ -219,6 +219,16 @@ impl Checker<'_> {
         if number_type(of).is_some() && !matches!(ty, Ty::Infer(_) | Ty::Param(_)) {
             let msg = || Lack::new(format!("a number stands here, not `{}`", ty.name()));
             return number_of(ty).map(|_| ()).ok_or_else(msg);
+        }
+        if of == NUMERIC && !matches!(ty, Ty::Infer(_) | Ty::Param(_)) {
+            let msg = || {
+                Lack::new(format!(
+                    "a function that calculates with values of any type takes numbers, not `{}`; write one for that type",
+                    ty.name()
+                ))
+            };
+            let is_number = ty.is_whole() || ty.has_point();
+            return is_number.then_some(()).ok_or_else(msg);
         }
         let known: Vec<Ty> = match ty {
             Ty::Infer(_) => return Ok(()),
@@ -547,6 +557,11 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Whether it is a type parameter that stands for one of the types of numbers.
+    pub(super) fn is_numeric(ty: Ty, cx: &Cx<'_>) -> bool {
+        matches!(ty, Ty::Param(_)) && cx.bounds.contains(&(ty, NUMERIC))
     }
 
     /// The value of a type parameter that stands for a number: its type, noted in `n`.

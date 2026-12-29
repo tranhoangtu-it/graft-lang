@@ -167,7 +167,7 @@ impl<'s> Checker<'s> {
         }
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
-            "-" => ty.is_whole() || ty.has_point() || ty == BIG,
+            "-" => ty.is_whole() || ty.has_point() || ty == BIG || Self::is_numeric(ty, cx),
             _ => ty.is_whole() || ty == Ty::Bool,
         };
         if fits {
@@ -306,6 +306,7 @@ impl<'s> Checker<'s> {
         let result = match op {
             "+" if ty == Ty::String => true,
             "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
+            "+" | "-" | "*" | "/" if Self::is_numeric(ty, cx) => true,
             "+" | "-" | "*" | "/" => ty.is_whole() || ty.has_point(),
             _ => ty.is_whole(),
         };
@@ -318,7 +319,7 @@ impl<'s> Checker<'s> {
             (Ty::Bool, "^") => "; between `bool`s write `!=`",
             (Ty::Vec(_), "+") => "; `append` adds the elements of one `vec` to another",
             (Ty::Param(_), _) => {
-                "; a value of a type parameter can be compared, cloned, hashed and printed"
+                "; a value of a type parameter can be compared, cloned, hashed and printed, and with `T: number` it is one of the numbers"
             }
             (Ty::Infer(_), _) => "; its type is not known here, declare it with one",
             _ => "",

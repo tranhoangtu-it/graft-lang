@@ -7,7 +7,7 @@ use std::mem;
 
 use crate::ast::{is_value, Kind, Node, Span};
 use crate::lexer::{Token, T};
-use crate::traits::{DEBUG, DISPLAY, SELF};
+use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
 use super::{handles, Parser, R};
@@ -35,7 +35,12 @@ impl Bounds {
     /// The traits that a type has only if the program says so.
     pub(super) fn own(self) -> Vec<Node> {
         let mut own = self.traits;
-        own.retain(|t| !matches!(t.ty.get(), Some(DISPLAY | DEBUG)));
+        // `Add + Mul` is one thing to have.
+        let mut is_numeric = false;
+        own.retain(|t| match t.ty.get() {
+            Some(NUMERIC) => !std::mem::replace(&mut is_numeric, true),
+            of => !matches!(of, Some(DISPLAY | DEBUG)),
+        });
         own
     }
 }
@@ -48,7 +53,7 @@ const OF_RUST: [&str; 19] = [
 
 /// Traits of Rust that every type has here, or that say nothing. One that is not among them
 /// is a trait of the program.
-const EVERY_TYPE: [&str; 56] = [
+const EVERY_TYPE: [&str; 43] = [
     "Clone",
     "Copy",
     "PartialEq",
@@ -74,30 +79,17 @@ const EVERY_TYPE: [&str; 56] = [
     "BorrowMut",
     "ToOwned",
     "FromStr",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "Neg",
     "Not",
     "BitAnd",
     "BitOr",
     "BitXor",
     "Shl",
     "Shr",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
     "Index",
     "IndexMut",
     "Deref",
     "DerefMut",
     "Drop",
-    "Sum",
-    "Product",
     "Extend",
     "FromIterator",
     "Iterator",
@@ -105,6 +97,23 @@ const EVERY_TYPE: [&str; 56] = [
     "Read",
     "Write",
     "BufRead",
+];
+
+/// Traits by which a type parameter stands for something to calculate with.
+const CALCULATES: [&str; 13] = [
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "Sum",
+    "Product",
 ];
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
@@ -771,6 +780,8 @@ impl Parser {
             _ if !is_of_rust => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
             _ if is.is_some() && name != "Error" => vec![],
             "Display" | "ToString" => vec![DISPLAY],
+            // Only numbers have operators that work the same for all of them.
+            _ if CALCULATES.contains(&name) => vec![NUMERIC],
             "Debug" => vec![DEBUG],
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],

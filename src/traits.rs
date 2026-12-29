@@ -16,6 +16,8 @@ pub(crate) const SELF: &str = "Self";
 /// with `{:?}`. Every type has them.
 pub(crate) const DISPLAY: Ty = Ty::Dyn("Display", &[]);
 pub(crate) const DEBUG: Ty = Ty::Dyn("Debug", &[]);
+/// What a type parameter has that stands for one of the types of numbers.
+pub(crate) const NUMERIC: Ty = Ty::Dyn("number", &[]);
 
 #[derive(Debug, Default)]
 pub struct TraitDef {

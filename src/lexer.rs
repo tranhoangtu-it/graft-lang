@@ -699,7 +699,10 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     let ch = src[i..].chars().next().unwrap_or('?');
                     return Err(SyntaxError {
                         code: "E0001",
-                        msg: format!("unexpected character `{ch}`"),
+                        msg: match ch {
+                            '$' => "a program has no macros of its own; write a function, with `<T>` after its name if it takes several types, or write out what the macro stands for".to_string(),
+                            _ => format!("unexpected character `{ch}`"),
+                        },
                         start: i as u32,
                         end: (i + ch.len_utf8()) as u32,
                     });
