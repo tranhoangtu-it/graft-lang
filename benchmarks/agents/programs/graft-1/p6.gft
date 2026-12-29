@@ -1,0 +1,93 @@
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Circle {
+    x: f64,
+    y: f64,
+    r: f64,
+}
+
+fn dist(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx = ax - bx;
+    let dy = ay - by;
+    return sqrt(dx * dx + dy * dy);
+}
+
+fn inside(c: Circle, p: Point) -> bool {
+    return dist(c.x, c.y, p.x, p.y) <= c.r + 0.0000001;
+}
+
+fn across(a: Point, b: Point) -> Circle {
+    let x = (a.x + b.x) / 2.0;
+    let y = (a.y + b.y) / 2.0;
+    return Circle { x, y, r: dist(x, y, a.x, a.y) };
+}
+
+fn through(a: Point, b: Point, c: Point) -> Circle {
+    let bx = b.x - a.x;
+    let by = b.y - a.y;
+    let cx = c.x - a.x;
+    let cy = c.y - a.y;
+    let d = 2.0 * (bx * cy - by * cx);
+    if abs(d) <= 0.00000000001 * (bx * bx + by * by + cx * cx + cy * cy) {
+        let mut best = across(a, b);
+        let ac = across(a, c);
+        if ac.r > best.r {
+            best = ac;
+        }
+        let bc = across(b, c);
+        if bc.r > best.r {
+            best = bc;
+        }
+        return best;
+    }
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    let ux = (cy * b2 - by * c2) / d;
+    let uy = (bx * c2 - cx * b2) / d;
+    return Circle { x: a.x + ux, y: a.y + uy, r: sqrt(ux * ux + uy * uy) };
+}
+
+fn number(text: &string) -> f64 {
+    let mut t = clone(text);
+    if t.starts_with("+") {
+        t = t.slice(1, len(t));
+    }
+    return t.parse_f64().unwrap();
+}
+
+fn main() uses io {
+    let w = read_input().words();
+    let n = w[0].parse_i64().unwrap();
+    let mut p: vec<Point> = [];
+    for i in 0..n {
+        p.push(Point { x: number(w[1 + 2 * i]), y: number(w[2 + 2 * i]) });
+    }
+    let mut seed = 12345;
+    let mut i = n - 1;
+    while i > 0 {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        p.swap(i, seed / 7 % (i + 1));
+        i -= 1;
+    }
+    let mut c = Circle { x: p[0].x, y: p[0].y, r: 0.0 };
+    for i in 1..n {
+        if !inside(c, p[i]) {
+            c = Circle { x: p[i].x, y: p[i].y, r: 0.0 };
+            for j in 0..i {
+                if !inside(c, p[j]) {
+                    c = across(p[i], p[j]);
+                    for k in 0..j {
+                        if !inside(c, p[k]) {
+                            c = through(p[i], p[j], p[k]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("{:.6}", c.r);
+}
+

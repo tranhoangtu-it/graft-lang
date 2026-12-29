@@ -1,0 +1,136 @@
+struct Ratio {
+    n: i64,
+    d: i64,
+}
+
+struct Parser {
+    s: string,
+    pos: i64,
+    bad: bool,
+    by_zero: bool,
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn make(n: i64, d: i64) -> Ratio {
+    let mut g = gcd(abs(n), abs(d));
+    if d < 0 {
+        g = -g;
+    }
+    return Ratio { n: n / g, d: d / g };
+}
+
+// The next byte that is not a space, or 0 at the end.
+fn peek(p: &mut Parser) -> i64 {
+    while p.pos < len(p.s) && is_space(p.s[p.pos]) {
+        p.pos += 1;
+    }
+    if p.pos < len(p.s) {
+        return p.s[p.pos];
+    }
+    return 0;
+}
+
+fn expr(p: &mut Parser, depth: i64) -> Ratio {
+    let mut v = term(&mut p, depth);
+    while !p.bad {
+        let op = peek(&mut p);
+        if op != '+' && op != '-' {
+            break;
+        }
+        p.pos += 1;
+        let w = term(&mut p, depth);
+        if !p.by_zero && !p.bad {
+            let mut other = w.n;
+            if op == '-' {
+                other = -other;
+            }
+            v = make(v.n * w.d + other * v.d, v.d * w.d);
+        }
+    }
+    return v;
+}
+
+fn term(p: &mut Parser, depth: i64) -> Ratio {
+    let mut v = factor(&mut p, depth);
+    while !p.bad {
+        let op = peek(&mut p);
+        if op != '*' && op != '/' {
+            break;
+        }
+        p.pos += 1;
+        let w = factor(&mut p, depth);
+        if op == '/' && w.n == 0 {
+            p.by_zero = true;
+        }
+        if !p.by_zero && !p.bad {
+            if op == '*' {
+                v = make(v.n * w.n, v.d * w.d);
+            } else {
+                v = make(v.n * w.d, v.d * w.n);
+            }
+        }
+    }
+    return v;
+}
+
+fn factor(p: &mut Parser, depth: i64) -> Ratio {
+    let mut negative = false;
+    let mut c = peek(&mut p);
+    while c == '-' {
+        negative = !negative;
+        p.pos += 1;
+        c = peek(&mut p);
+    }
+    let mut v = Ratio { n: 0, d: 1 };
+    if c == '(' {
+        p.pos += 1;
+        if depth >= 100000 {
+            p.bad = true;
+            return v;
+        }
+        v = expr(&mut p, depth + 1);
+        if peek(&mut p) == ')' {
+            p.pos += 1;
+        } else {
+            p.bad = true;
+        }
+    } else if is_digit(c) {
+        let mut x = 0;
+        while p.pos < len(p.s) && is_digit(p.s[p.pos]) {
+            x = x * 10 + p.s[p.pos] - '0';
+            p.pos += 1;
+        }
+        v.n = x;
+    } else {
+        p.bad = true;
+    }
+    if negative {
+        v.n = -v.n;
+    }
+    return v;
+}
+
+fn main() uses io {
+    while let some(line) = read_line() {
+        let mut p = Parser { s: line, pos: 0, bad: false, by_zero: false };
+        let v = expr(&mut p, 0);
+        if peek(&mut p) != 0 || p.pos < len(p.s) {
+            p.bad = true;
+        }
+        if p.bad {
+            print("syntax error");
+        } else if p.by_zero {
+            print("division by zero");
+        } else if v.d == 1 {
+            print(v.n);
+        } else {
+            print("{}/{}", v.n, v.d);
+        }
+    }
+}

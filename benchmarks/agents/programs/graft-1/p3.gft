@@ -1,0 +1,50 @@
+// The product of two residues modulo x^k - c1*x^(k-1) - ... - ck.
+fn reduce(t: &mut vec<i64>, c: &[i64], m: i64) {
+    let k = len(c);
+    while len(t) > k {
+        let top = t.pop().unwrap();
+        let i = len(t);
+        for j in 1..=k {
+            t[i - j] = (t[i - j] + top * c[j - 1]) % m;
+        }
+    }
+}
+
+fn main() uses io {
+    let w = read_input().words();
+    let k = w[0].parse_i64().unwrap();
+    let n = w[1].parse_i64().unwrap();
+    let m = w[2].parse_i64().unwrap();
+    let mut c: vec<i64> = [];
+    let mut a: vec<i64> = [];
+    for i in 0..k {
+        c.push((w[3 + i].parse_i64().unwrap() % m + m) % m);
+        a.push((w[3 + k + i].parse_i64().unwrap() % m + m) % m);
+    }
+    let mut r = [0; k];
+    r[0] = 1 % m;
+    let mut bit = 62;
+    while bit >= 0 {
+        let mut t = [0; 2 * k - 1];
+        for i in 0..k {
+            for j in 0..k {
+                t[i + j] = (t[i + j] + r[i] * r[j]) % m;
+            }
+        }
+        reduce(&mut t, c, m);
+        if (n >> bit & 1) == 1 {
+            t.insert(0, 0);
+            reduce(&mut t, c, m);
+        }
+        while len(t) < k {
+            t.push(0);
+        }
+        r = t;
+        bit -= 1;
+    }
+    let mut ans = 0;
+    for i in 0..k {
+        ans = (ans + r[i] * a[i]) % m;
+    }
+    print(ans);
+}

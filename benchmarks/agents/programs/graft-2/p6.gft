@@ -1,0 +1,94 @@
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Circle {
+    x: f64,
+    y: f64,
+    r: f64,
+}
+
+fn distance(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx = ax - bx;
+    let dy = ay - by;
+    return sqrt(dx * dx + dy * dy);
+}
+
+fn outside(c: Circle, p: Point) -> bool {
+    return distance(c.x, c.y, p.x, p.y) > c.r + 1e-8;
+}
+
+fn across(a: Point, b: Point) -> Circle {
+    let x = (a.x + b.x) / 2.0;
+    let y = (a.y + b.y) / 2.0;
+    return Circle { x, y, r: distance(a.x, a.y, b.x, b.y) / 2.0 };
+}
+
+fn through(a: Point, b: Point, c: Point) -> Circle {
+    let bx = b.x - a.x;
+    let by = b.y - a.y;
+    let cx = c.x - a.x;
+    let cy = c.y - a.y;
+    let d = 2.0 * (bx * cy - by * cx);
+    // Relative to the lengths, so that rounding noise of far points counts as zero.
+    if abs(d) <= 1e-12 * sqrt((bx * bx + by * by) * (cx * cx + cy * cy)) {
+        // On one line: the two points that are farthest apart decide.
+        let mut best = across(a, b);
+        let other = across(a, c);
+        if other.r > best.r {
+            best = other;
+        }
+        let last = across(b, c);
+        if last.r > best.r {
+            best = last;
+        }
+        return best;
+    }
+    let bb = bx * bx + by * by;
+    let cc = cx * cx + cy * cy;
+    let ux = (cy * bb - by * cc) / d;
+    let uy = (bx * cc - cx * bb) / d;
+    return Circle { x: a.x + ux, y: a.y + uy, r: sqrt(ux * ux + uy * uy) };
+}
+
+fn main() uses io {
+    let parts = read_input().words();
+    let n = parts[0].parse_i64().unwrap();
+    let mut points: vec<Point> = [];
+    for i in 0..n {
+        let x = parts[1 + 2 * i].parse_f64().unwrap();
+        let y = parts[2 + 2 * i].parse_f64().unwrap();
+        points.push(Point { x, y });
+    }
+    let mut seed = 12345;
+    for i in 1..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        let j = (seed >> 8) % (i + 1);
+        points.swap(i, j);
+    }
+    let mut circle = Circle { x: points[0].x, y: points[0].y, r: 0.0 };
+    for i in 1..n {
+        let p = points[i];
+        if outside(circle, p) {
+            circle = Circle { x: p.x, y: p.y, r: 0.0 };
+            for j in 0..i {
+                let q = points[j];
+                if outside(circle, q) {
+                    circle = across(p, q);
+                    for k in 0..j {
+                        let s = points[k];
+                        if outside(circle, s) {
+                            circle = through(p, q, s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut radius = 0.0;
+    for p in points {
+        radius = max(radius, distance(circle.x, circle.y, p.x, p.y));
+    }
+    print("{:.6}", radius);
+}

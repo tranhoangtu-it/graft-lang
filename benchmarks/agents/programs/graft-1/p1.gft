@@ -1,0 +1,30 @@
+fn digit_sum(x: i64) -> i64 {
+    let mut n = x;
+    let mut s = 0;
+    while n > 0 {
+        s += n % 10;
+        n /= 10;
+    }
+    return s;
+}
+
+fn main() uses io {
+    let n = read_input().trim().parse_i64().unwrap();
+    let mut count = 0;
+    let mut run = 0;
+    let mut best = 0;
+    let mut start = 0;
+    for i in 1..=n {
+        if i % digit_sum(i) == 0 {
+            count += 1;
+            run += 1;
+            if run > best {
+                best = run;
+                start = i - run + 1;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    print("{} {} {}", count, best, start);
+}

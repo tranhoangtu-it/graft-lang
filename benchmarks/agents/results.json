@@ -1,0 +1,753 @@
+{
+ "date": "2026-12-29",
+ "model": "claude-sonnet-5-6",
+ "agents": [
+  {
+   "language": "graft",
+   "agent": "graft-1",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 40.950800001155585,
+     "failed": [],
+     "lines": 29,
+     "slowest_ms": 54.53210003906861
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 35.40470002917573,
+     "failed": [],
+     "lines": 23,
+     "slowest_ms": 17.31560000916943
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 35.28790001291782,
+     "failed": [],
+     "lines": 49,
+     "slowest_ms": 3.621599986217916
+    },
+    "p4": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 64.48859994998202,
+     "failed": [],
+     "lines": 164,
+     "slowest_ms": 183.38950001634657
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 48.35549998097122,
+     "failed": [],
+     "lines": 50,
+     "slowest_ms": 8.298100030515343
+    },
+    "p6": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 152.1129000466317,
+     "failed": [],
+     "lines": 85,
+     "slowest_ms": 4.305900016333908
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 30.308299988973886,
+     "failed": [],
+     "lines": 37,
+     "slowest_ms": 3.9305000100284815
+    },
+    "p8": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 48.502700054086745,
+     "failed": [],
+     "lines": 128,
+     "slowest_ms": 3.803999978117645
+    }
+   },
+   "usage": {
+    "tokens": 129047,
+    "tool_uses": 9,
+    "seconds": 92.9
+   }
+  },
+  {
+   "language": "graft",
+   "agent": "graft-2",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 33.83410000242293,
+     "failed": [],
+     "lines": 29,
+     "slowest_ms": 53.67870000191033
+    },
+    "p2": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 46.86879995279014,
+     "failed": [],
+     "lines": 25,
+     "slowest_ms": 16.917500004637986
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 29.74770002765581,
+     "failed": [],
+     "lines": 52,
+     "slowest_ms": 3.9174999692477286
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 95.65319999819621,
+     "failed": [],
+     "lines": 170,
+     "slowest_ms": 181.55049998313189
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 29.72710004542023,
+     "failed": [],
+     "lines": 45,
+     "slowest_ms": 6.854099978227168
+    },
+    "p6": {
+     "calls": 5,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 84.23570002196357,
+     "failed": [],
+     "lines": 88,
+     "slowest_ms": 4.059900005813688
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 32.929400040302426,
+     "failed": [],
+     "lines": 38,
+     "slowest_ms": 4.239099973347038
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 33.14650000538677,
+     "failed": [],
+     "lines": 132,
+     "slowest_ms": 3.946900018490851
+    }
+   },
+   "usage": {
+    "tokens": 129889,
+    "tool_uses": 16,
+    "seconds": 100.5
+   }
+  },
+  {
+   "language": "graft",
+   "agent": "graft-3",
+   "programs": {
+    "p1": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 52.43719997815788,
+     "failed": [],
+     "lines": 29,
+     "slowest_ms": 53.48689999664202
+    },
+    "p2": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 46.87550000380725,
+     "failed": [],
+     "lines": 33,
+     "slowest_ms": 17.532199970446527
+    },
+    "p3": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 86.00190008291975,
+     "failed": [],
+     "lines": 54,
+     "slowest_ms": 3.7210999871604145
+    },
+    "p4": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 62.10460001602769,
+     "failed": [],
+     "lines": 165,
+     "slowest_ms": 187.08979996154085
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 29.20560003258288,
+     "failed": [],
+     "lines": 51,
+     "slowest_ms": 8.258200017735362
+    },
+    "p6": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 87.9160999902524,
+     "failed": [],
+     "lines": 84,
+     "slowest_ms": 4.119199991691858
+    },
+    "p7": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 46.06859997147694,
+     "failed": [],
+     "lines": 39,
+     "slowest_ms": 4.072100040502846
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 271.28889999585226,
+     "failed": [],
+     "lines": 121,
+     "slowest_ms": 3.488499962259084
+    }
+   },
+   "usage": {
+    "tokens": 127908,
+    "tool_uses": 8,
+    "seconds": 92.8
+   }
+  },
+  {
+   "language": "rust",
+   "agent": "rust-1",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 411.67869995115325,
+     "failed": [],
+     "lines": 26,
+     "slowest_ms": 30.40089999558404
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 513.0563999991864,
+     "failed": [],
+     "lines": 24,
+     "slowest_ms": 16.278699971735477
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 576.2311000144109,
+     "failed": [],
+     "lines": 49,
+     "slowest_ms": 4.848600015975535
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 582.0862000109628,
+     "failed": [],
+     "lines": 108,
+     "slowest_ms": 29.67090002493933
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 481.97119997348636,
+     "failed": [],
+     "lines": 37,
+     "slowest_ms": 6.084399996325374
+    },
+    "p6": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 804.1757000028156,
+     "failed": [],
+     "lines": 76,
+     "slowest_ms": 4.439100041054189
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 560.6872999924235,
+     "failed": [],
+     "lines": 41,
+     "slowest_ms": 4.657200013753027
+    },
+    "p8": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1289.1739999176934,
+     "failed": [],
+     "lines": 128,
+     "slowest_ms": 4.949699970893562
+    }
+   },
+   "usage": {
+    "tokens": 117011,
+    "tool_uses": 14,
+    "seconds": 89.4
+   }
+  },
+  {
+   "language": "rust",
+   "agent": "rust-2",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 395.5306999851018,
+     "failed": [],
+     "lines": 26,
+     "slowest_ms": 26.675799977965653
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 479.6517999493517,
+     "failed": [],
+     "lines": 24,
+     "slowest_ms": 15.858700033277273
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 577.6533000171185,
+     "failed": [],
+     "lines": 53,
+     "slowest_ms": 4.699899989645928
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 544.9542999849655,
+     "failed": [],
+     "lines": 113,
+     "slowest_ms": 30.360199976712465
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 499.72079996950924,
+     "failed": [],
+     "lines": 40,
+     "slowest_ms": 6.196899979840964
+    },
+    "p6": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 801.7036999226548,
+     "failed": [],
+     "lines": 81,
+     "slowest_ms": 4.687500011641532
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 542.4479000503197,
+     "failed": [],
+     "lines": 41,
+     "slowest_ms": 4.602900007739663
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 533.2487999694422,
+     "failed": [],
+     "lines": 157,
+     "slowest_ms": 4.822499991860241
+    }
+   },
+   "usage": {
+    "tokens": 116249,
+    "tool_uses": 13,
+    "seconds": 80.3
+   }
+  },
+  {
+   "language": "rust",
+   "agent": "rust-3",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 445.3607000177726,
+     "failed": [],
+     "lines": 22,
+     "slowest_ms": 15.133699984289706
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 566.0607000463642,
+     "failed": [],
+     "lines": 24,
+     "slowest_ms": 16.279399977065623
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 802.6823999825865,
+     "failed": [],
+     "lines": 47,
+     "slowest_ms": 4.621100029908121
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 653.3756000571884,
+     "failed": [],
+     "lines": 109,
+     "slowest_ms": 30.37440002663061
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 524.1544000455178,
+     "failed": [],
+     "lines": 40,
+     "slowest_ms": 6.3785999664105475
+    },
+    "p6": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 529.5760000008158,
+     "failed": [],
+     "lines": 78,
+     "slowest_ms": 4.534600011538714
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 558.6963999667205,
+     "failed": [],
+     "lines": 40,
+     "slowest_ms": 4.4840999762527645
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 551.7907000030391,
+     "failed": [],
+     "lines": 117,
+     "slowest_ms": 4.935200035106391
+    }
+   },
+   "usage": {
+    "tokens": 115655,
+    "tool_uses": 13,
+    "seconds": 86.0
+   }
+  },
+  {
+   "language": "go",
+   "agent": "go-1",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1056.2282999744639,
+     "failed": [],
+     "lines": 30,
+     "slowest_ms": 15.466900018509477
+    },
+    "p2": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1579.4753999798559,
+     "failed": [],
+     "lines": 20,
+     "slowest_ms": 19.35560000129044
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1021.5865999343805,
+     "failed": [],
+     "lines": 54,
+     "slowest_ms": 5.627300008200109
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1396.949800022412,
+     "failed": [],
+     "lines": 115,
+     "slowest_ms": 31.283800024539232
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1782.649600005243,
+     "failed": [],
+     "lines": 20,
+     "slowest_ms": 5.997299973387271
+    },
+    "p6": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1530.99519998068,
+     "failed": [],
+     "lines": 64,
+     "slowest_ms": 6.641499989200383
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1088.779899990186,
+     "failed": [],
+     "lines": 41,
+     "slowest_ms": 7.470000011380762
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 987.4071999802254,
+     "failed": [],
+     "lines": 118,
+     "slowest_ms": 6.064600020181388
+    }
+   },
+   "usage": {
+    "tokens": 111480,
+    "tool_uses": 7,
+    "seconds": 90.7
+   }
+  },
+  {
+   "language": "go",
+   "agent": "go-2",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1165.9503999981098,
+     "failed": [],
+     "lines": 23,
+     "slowest_ms": 33.095199964009225
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1166.1732999491505,
+     "failed": [],
+     "lines": 19,
+     "slowest_ms": 19.15409998036921
+    },
+    "p3": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1096.9886999810115,
+     "failed": [],
+     "lines": 66,
+     "slowest_ms": 5.78130001667887
+    },
+    "p4": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1627.7810000465252,
+     "failed": [],
+     "lines": 120,
+     "slowest_ms": 31.244599958881736
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1159.7550999722444,
+     "failed": [],
+     "lines": 20,
+     "slowest_ms": 5.750900018028915
+    },
+    "p6": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1576.0693000047468,
+     "failed": [],
+     "lines": 66,
+     "slowest_ms": 6.379999977070838
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1281.419199949596,
+     "failed": [],
+     "lines": 42,
+     "slowest_ms": 7.694399973843247
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1140.0370000046678,
+     "failed": [],
+     "lines": 107,
+     "slowest_ms": 6.250599981285632
+    }
+   },
+   "usage": {
+    "tokens": 114505,
+    "tool_uses": 21,
+    "seconds": 95.1
+   }
+  },
+  {
+   "language": "go",
+   "agent": "go-3",
+   "programs": {
+    "p1": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1037.4981999048032,
+     "failed": [],
+     "lines": 24,
+     "slowest_ms": 35.143000015523285
+    },
+    "p2": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1088.2162999478169,
+     "failed": [],
+     "lines": 19,
+     "slowest_ms": 19.023600034415722
+    },
+    "p3": {
+     "calls": 3,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1610.4656000388786,
+     "failed": [],
+     "lines": 54,
+     "slowest_ms": 5.900199990719557
+    },
+    "p4": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1100.7697000168264,
+     "failed": [],
+     "lines": 82,
+     "slowest_ms": 32.081699988339096
+    },
+    "p5": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1138.5333000216633,
+     "failed": [],
+     "lines": 20,
+     "slowest_ms": 5.746700044255704
+    },
+    "p6": {
+     "calls": 4,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 2173.020400106907,
+     "failed": [],
+     "lines": 69,
+     "slowest_ms": 6.631999975070357
+    },
+    "p7": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 1005.6223000283353,
+     "failed": [],
+     "lines": 41,
+     "slowest_ms": 7.5048000435344875
+    },
+    "p8": {
+     "calls": 2,
+     "refused": 0,
+     "first_compiles": true,
+     "compile_ms": 866.8919999618083,
+     "failed": [],
+     "lines": 132,
+     "slowest_ms": 5.747399991378188
+    }
+   },
+   "usage": {
+    "tokens": 114260,
+    "tool_uses": 20,
+    "seconds": 93.6
+   }
+  }
+ ]
+}

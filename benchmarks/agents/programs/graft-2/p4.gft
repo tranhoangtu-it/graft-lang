@@ -1,0 +1,177 @@
+// a and b are below m, and m is at most 4e18, so sums do not overflow.
+fn mul_mod(a: i64, b: i64, m: i64) -> i64 {
+    if m < 3_000_000_000 {
+        return a * b % m;
+    }
+    let mut x = a;
+    let mut y = b;
+    let mut r = 0;
+    while y > 0 {
+        if y & 1 == 1 {
+            r += x;
+            if r >= m {
+                r -= m;
+            }
+        }
+        x += x;
+        if x >= m {
+            x -= m;
+        }
+        y >>= 1;
+    }
+    return r;
+}
+
+fn pow_mod(base: i64, exponent: i64, m: i64) -> i64 {
+    let mut b = base % m;
+    let mut e = exponent;
+    let mut r = 1;
+    while e > 0 {
+        if e & 1 == 1 {
+            r = mul_mod(r, b, m);
+        }
+        b = mul_mod(b, b, m);
+        e >>= 1;
+    }
+    return r;
+}
+
+// Miller-Rabin with bases that decide every number of 64 bits.
+fn is_prime(n: i64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    let bases = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+    for p in bases {
+        if n % p == 0 {
+            return n == p;
+        }
+    }
+    let mut d = n - 1;
+    let mut s = 0;
+    while d % 2 == 0 {
+        d /= 2;
+        s += 1;
+    }
+    for a in bases {
+        let mut x = pow_mod(a, d, n);
+        if x != 1 && x != n - 1 {
+            let mut witness = true;
+            for _ in 1..s {
+                x = mul_mod(x, x, n);
+                if x == n - 1 {
+                    witness = false;
+                    break;
+                }
+            }
+            if witness {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn step(x: i64, c: i64, n: i64) -> i64 {
+    let v = mul_mod(x, x, n) + c;
+    if v >= n {
+        return v - n;
+    }
+    return v;
+}
+
+// Brent's form of Pollard's rho; n is odd and composite.
+fn find_factor(n: i64) -> i64 {
+    let mut c = 1;
+    loop {
+        let mut y = 2;
+        let mut x = y;
+        let mut saved = y;
+        let mut g = 1;
+        let mut r = 1;
+        let mut q = 1;
+        while g == 1 {
+            x = y;
+            for _ in 0..r {
+                y = step(y, c, n);
+            }
+            let mut k = 0;
+            while k < r && g == 1 {
+                saved = y;
+                for _ in 0..min(128, r - k) {
+                    y = step(y, c, n);
+                    q = mul_mod(q, abs(x - y), n);
+                }
+                g = gcd(q, n);
+                k += 128;
+            }
+            r *= 2;
+        }
+        if g == n {
+            g = 1;
+            while g == 1 {
+                saved = step(saved, c, n);
+                g = gcd(abs(x - saved), n);
+            }
+        }
+        if g != n {
+            return g;
+        }
+        c += 1;
+    }
+}
+
+fn split_into(n: i64, out: &mut vec<i64>) {
+    if n == 1 {
+        return;
+    }
+    if is_prime(n) {
+        out.push(n);
+        return;
+    }
+    let f = find_factor(n);
+    split_into(f, out);
+    split_into(n / f, out);
+}
+
+fn main() uses io {
+    for word in read_input().words() {
+        let n = word.parse_i64().unwrap();
+        let mut factors: vec<i64> = [];
+        let mut rest = n;
+        let mut p = 2;
+        while p < 1000 && p * p <= rest {
+            while rest % p == 0 {
+                factors.push(p);
+                rest /= p;
+            }
+            p += 1;
+        }
+        split_into(rest, &mut factors);
+        factors.sort();
+        let mut line = format("{} = ", n);
+        let mut i = 0;
+        while i < len(factors) {
+            let mut j = i;
+            while j < len(factors) && factors[j] == factors[i] {
+                j += 1;
+            }
+            if i > 0 {
+                line.append(" * ");
+            }
+            line.append(to_string(factors[i]));
+            if j - i > 1 {
+                line.append(format("^{}", j - i));
+            }
+            i = j;
+        }
+        print(line);
+    }
+}

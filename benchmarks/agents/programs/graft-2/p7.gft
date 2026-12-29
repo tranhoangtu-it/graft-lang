@@ -1,0 +1,38 @@
+fn main() uses io {
+    let parts = read_input().words();
+    let rows = parts[0].parse_i64().unwrap();
+    let cols = parts[1].parse_i64().unwrap();
+    let states = 1 << cols;
+    // Bit c of a state says that the next cell to be seen in column c is taken.
+    let mut ways = [0; states];
+    ways[0] = 1;
+    for r in 0..rows {
+        for c in 0..cols {
+            let free = parts[2 + r][c] == '.';
+            let right = c + 1 < cols && parts[2 + r][c + 1] == '.';
+            let down = r + 1 < rows && parts[3 + r][c] == '.';
+            let bit = 1 << c;
+            let mut next = [0; states];
+            for s in 0..states {
+                let w = ways[s];
+                if w == 0 {
+                    continue;
+                }
+                if s & bit != 0 {
+                    next[s ^ bit] += w;
+                } else if !free {
+                    next[s] += w;
+                } else {
+                    if down {
+                        next[s | bit] += w;
+                    }
+                    if right && s & (bit << 1) == 0 {
+                        next[s | (bit << 1)] += w;
+                    }
+                }
+            }
+            ways = next;
+        }
+    }
+    print(ways[0]);
+}

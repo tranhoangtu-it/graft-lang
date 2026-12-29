@@ -1,0 +1,130 @@
+struct Frac {
+    n: i64,
+    d: i64,
+}
+
+struct State {
+    pos: i64,
+    bad: bool,
+    zero: bool,
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn make(n: i64, d: i64) -> Frac {
+    let mut g = gcd(abs(n), abs(d));
+    if d < 0 {
+        g = -g;
+    }
+    return Frac { n: n / g, d: d / g };
+}
+
+fn peek(s: &string, st: &mut State) -> i64 {
+    while st.pos < len(s) && (s[st.pos] == ' ' || s[st.pos] == '\r') {
+        st.pos += 1;
+    }
+    if st.pos < len(s) {
+        return s[st.pos];
+    }
+    return 0;
+}
+
+fn apply(op: i64, a: Frac, b: Frac, st: &mut State) -> Frac {
+    if st.bad || st.zero {
+        return Frac { n: 0, d: 1 };
+    }
+    if op == '+' {
+        return make(a.n * b.d + b.n * a.d, a.d * b.d);
+    }
+    if op == '-' {
+        return make(a.n * b.d - b.n * a.d, a.d * b.d);
+    }
+    if op == '*' {
+        return make(a.n * b.n, a.d * b.d);
+    }
+    if b.n == 0 {
+        st.zero = true;
+        return Frac { n: 0, d: 1 };
+    }
+    return make(a.n * b.d, a.d * b.n);
+}
+
+fn expr(s: &string, st: &mut State) -> Frac {
+    let mut v = term(s, &mut st);
+    while !st.bad {
+        let op = peek(s, &mut st);
+        if op != '+' && op != '-' {
+            break;
+        }
+        st.pos += 1;
+        let t = term(s, &mut st);
+        v = apply(op, v, t, &mut st);
+    }
+    return v;
+}
+
+fn term(s: &string, st: &mut State) -> Frac {
+    let mut v = factor(s, &mut st);
+    while !st.bad {
+        let op = peek(s, &mut st);
+        if op != '*' && op != '/' {
+            break;
+        }
+        st.pos += 1;
+        let t = factor(s, &mut st);
+        v = apply(op, v, t, &mut st);
+    }
+    return v;
+}
+
+fn factor(s: &string, st: &mut State) -> Frac {
+    let mut negative = false;
+    while peek(s, &mut st) == '-' {
+        negative = !negative;
+        st.pos += 1;
+    }
+    let ch = peek(s, &mut st);
+    let mut v = Frac { n: 0, d: 1 };
+    if ch == '(' {
+        st.pos += 1;
+        v = expr(s, &mut st);
+        if peek(s, &mut st) == ')' {
+            st.pos += 1;
+        } else {
+            st.bad = true;
+        }
+    } else if is_digit(ch) {
+        while st.pos < len(s) && is_digit(s[st.pos]) {
+            v.n = v.n * 10 + s[st.pos] - '0';
+            st.pos += 1;
+        }
+    } else {
+        st.bad = true;
+    }
+    if negative {
+        v.n = -v.n;
+    }
+    return v;
+}
+
+fn main() uses io {
+    while let some(line) = read_line() {
+        let mut st = State { pos: 0, bad: false, zero: false };
+        let v = expr(line, &mut st);
+        let _ = peek(line, &mut st);
+        if st.bad || st.pos < len(line) {
+            print("syntax error");
+        } else if st.zero {
+            print("division by zero");
+        } else if v.d == 1 {
+            print(v.n);
+        } else {
+            print("{}/{}", v.n, v.d);
+        }
+    }
+}

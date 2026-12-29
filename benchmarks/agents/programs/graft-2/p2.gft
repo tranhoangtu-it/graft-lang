@@ -1,0 +1,25 @@
+fn main() uses io {
+    let parts = read_input().words();
+    let n = parts[0].parse_i64().unwrap();
+    let a = parts[1].parse_i64().unwrap();
+    let b = parts[2].parse_i64().unwrap();
+    let c = parts[3].parse_i64().unwrap();
+    let d = parts[4].parse_i64().unwrap();
+    // cnt[y] starts as the number of all x with a/b < x/y < c/d; the sieve
+    // then removes those that are not in lowest terms.
+    let mut cnt = [0; n + 1];
+    for y in 1..=n {
+        cnt[y] = (c * y - 1) / d - a * y / b;
+    }
+    let mut total = 0;
+    for y in 1..=n {
+        let here = cnt[y];
+        total += here;
+        let mut m = 2 * y;
+        while m <= n {
+            cnt[m] -= here;
+            m += y;
+        }
+    }
+    print(total);
+}

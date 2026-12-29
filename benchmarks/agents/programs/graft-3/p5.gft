@@ -1,0 +1,52 @@
+const BASE: i64 = 1_000_000;
+
+fn main() uses io {
+    let n = read_input().trim().parse_i64().unwrap();
+    let mut fact = [1];
+    let mut total = [0];
+    for i in 1..=n {
+        let mut carry = 0;
+        for limb in &mut fact {
+            let v = limb * i + carry;
+            limb = v % BASE;
+            carry = v / BASE;
+        }
+        while carry > 0 {
+            fact.push(carry % BASE);
+            carry /= BASE;
+        }
+        while len(total) < len(fact) {
+            total.push(0);
+        }
+        let mut c = 0;
+        for j in 0..len(total) {
+            let mut v = total[j] + c;
+            if j < len(fact) {
+                v += fact[j];
+            }
+            total[j] = v % BASE;
+            c = v / BASE;
+        }
+        if c > 0 {
+            total.push(c);
+        }
+    }
+    let mut digits = 0;
+    let mut sum = 0;
+    let top = len(total) - 1;
+    for j, limb in total {
+        let mut v = limb;
+        let mut d = 0;
+        while v > 0 {
+            sum += v % 10;
+            v /= 10;
+            d += 1;
+        }
+        if j == top {
+            digits += d;
+        } else {
+            digits += 6;
+        }
+    }
+    print("{} {}", digits, sum);
+}

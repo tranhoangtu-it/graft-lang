@@ -1,0 +1,46 @@
+const BASE: i64 = 1_000_000_000;
+
+fn main() uses io {
+    let n = read_input().trim().parse_i64().unwrap();
+    // Big numbers, lowest limb first.
+    let mut fact = [1];
+    let mut sum = [0];
+    for i in 1..=n {
+        let mut carry = 0;
+        for limb in &mut fact {
+            let v = limb * i + carry;
+            limb = v % BASE;
+            carry = v / BASE;
+        }
+        while carry > 0 {
+            fact.push(carry % BASE);
+            carry /= BASE;
+        }
+        while len(sum) < len(fact) {
+            sum.push(0);
+        }
+        let mut over = 0;
+        for j in 0..len(sum) {
+            let mut v = sum[j] + over;
+            if j < len(fact) {
+                v += fact[j];
+            }
+            sum[j] = v % BASE;
+            over = v / BASE;
+        }
+        if over > 0 {
+            sum.push(over);
+        }
+    }
+    let top = len(sum) - 1;
+    let mut digits = 9 * top + len(to_string(sum[top]));
+    let mut total = 0;
+    for limb in sum {
+        let mut v = limb;
+        while v > 0 {
+            total += v % 10;
+            v /= 10;
+        }
+    }
+    print("{} {}", digits, total);
+}

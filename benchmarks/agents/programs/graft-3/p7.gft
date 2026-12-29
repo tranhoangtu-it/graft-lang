@@ -1,0 +1,39 @@
+fn main() uses io {
+    let w = read_input().words();
+    let r = w[0].parse_i64().unwrap();
+    let c = w[1].parse_i64().unwrap();
+    let size = 1 << c;
+    // Bit j of a state: the cell of column j that is next in line is already covered.
+    let mut ways = [0; size];
+    ways[0] = 1;
+    for i in 0..r {
+        let row = clone(w[2 + i]);
+        for j in 0..c {
+            let blocked = row[j] == '#';
+            let right = j + 1 < c && row[j + 1] != '#';
+            let below = i + 1 < r && w[3 + i][j] != '#';
+            let bit = 1 << j;
+            let mut next = [0; size];
+            for s in 0..size {
+                let v = ways[s];
+                if v == 0 {
+                    continue;
+                }
+                if (s & bit) != 0 {
+                    next[s ^ bit] += v;
+                } else if blocked {
+                    next[s] += v;
+                } else {
+                    if below {
+                        next[s | bit] += v;
+                    }
+                    if right && (s & (bit << 1)) == 0 {
+                        next[s | (bit << 1)] += v;
+                    }
+                }
+            }
+            ways = next;
+        }
+    }
+    print(ways[0]);
+}

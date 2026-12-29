@@ -1,0 +1,37 @@
+fn main() uses io {
+    let w = read_input().words();
+    let rows = w[0].parse_i64().unwrap();
+    let cols = w[1].parse_i64().unwrap();
+    let size = 1 << cols;
+    let mut dp = [0; size];
+    dp[0] = 1;
+    for r in 0..rows {
+        for c in 0..cols {
+            let bit = 1 << c;
+            let free = w[2 + r][c] == '.';
+            let down = r + 1 < rows && w[3 + r][c] == '.';
+            let right = c + 1 < cols && w[2 + r][c + 1] == '.';
+            let mut next = [0; size];
+            for mask in 0..size {
+                let v = dp[mask];
+                if v == 0 {
+                    continue;
+                }
+                if (mask & bit) != 0 {
+                    next[mask ^ bit] += v;
+                } else if !free {
+                    next[mask] += v;
+                } else {
+                    if down {
+                        next[mask | bit] += v;
+                    }
+                    if right && (mask & (bit << 1)) == 0 {
+                        next[mask | (bit << 1)] += v;
+                    }
+                }
+            }
+            dp = next;
+        }
+    }
+    print(dp[0]);
+}

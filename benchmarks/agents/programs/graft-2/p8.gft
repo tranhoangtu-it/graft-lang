@@ -1,0 +1,142 @@
+struct Frac {
+    num: i64,
+    den: i64,
+}
+
+// With eval off the text is only checked, so nothing is worked out for a line
+// that turns out not to be an expression.
+struct Parser {
+    text: string,
+    pos: i64,
+    eval: bool,
+    bad: bool,
+    zero: bool,
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        return a;
+    }
+    return gcd(b, a % b);
+}
+
+fn reduce(num: i64, den: i64) -> Frac {
+    let g = gcd(abs(num), abs(den));
+    let mut n = num / g;
+    let mut d = den / g;
+    if d < 0 {
+        n = -n;
+        d = -d;
+    }
+    return Frac { num: n, den: d };
+}
+
+fn peek(p: &mut Parser) -> i64 {
+    while p.pos < len(p.text) && p.text[p.pos] == ' ' {
+        p.pos += 1;
+    }
+    if p.pos < len(p.text) {
+        return p.text[p.pos];
+    }
+    return 0;
+}
+
+fn apply(p: &mut Parser, op: i64, a: Frac, b: Frac) -> Frac {
+    if !p.eval || p.zero {
+        return Frac { num: 0, den: 1 };
+    }
+    if op == '+' {
+        return reduce(a.num * b.den + b.num * a.den, a.den * b.den);
+    }
+    if op == '-' {
+        return reduce(a.num * b.den - b.num * a.den, a.den * b.den);
+    }
+    if op == '*' {
+        return reduce(a.num * b.num, a.den * b.den);
+    }
+    if b.num == 0 {
+        p.zero = true;
+        return Frac { num: 0, den: 1 };
+    }
+    return reduce(a.num * b.den, a.den * b.num);
+}
+
+fn expression(p: &mut Parser) -> Frac {
+    let mut value = term(p);
+    loop {
+        let op = peek(p);
+        if p.bad || (op != '+' && op != '-') {
+            return value;
+        }
+        p.pos += 1;
+        let other = term(p);
+        value = apply(p, op, value, other);
+    }
+}
+
+fn term(p: &mut Parser) -> Frac {
+    let mut value = factor(p);
+    loop {
+        let op = peek(p);
+        if p.bad || (op != '*' && op != '/') {
+            return value;
+        }
+        p.pos += 1;
+        let other = factor(p);
+        value = apply(p, op, value, other);
+    }
+}
+
+fn factor(p: &mut Parser) -> Frac {
+    let mut negative = false;
+    while peek(p) == '-' {
+        negative = !negative;
+        p.pos += 1;
+    }
+    let mut value = Frac { num: 0, den: 1 };
+    let c = peek(p);
+    if c == '(' {
+        p.pos += 1;
+        value = expression(p);
+        if peek(p) == ')' {
+            p.pos += 1;
+        } else {
+            p.bad = true;
+        }
+    } else if is_digit(c) {
+        while p.pos < len(p.text) && is_digit(p.text[p.pos]) {
+            value.num = value.num * 10 + p.text[p.pos] - '0';
+            p.pos += 1;
+        }
+    } else {
+        p.bad = true;
+    }
+    if negative {
+        value.num = -value.num;
+    }
+    return value;
+}
+
+fn solve(line: string) -> string {
+    let mut p = Parser { text: line, pos: 0, eval: false, bad: false, zero: false };
+    let _ = expression(&mut p);
+    if p.bad || peek(&mut p) != 0 || p.pos < len(p.text) {
+        return "syntax error";
+    }
+    p.pos = 0;
+    p.eval = true;
+    let v = expression(&mut p);
+    if p.zero {
+        return "division by zero";
+    }
+    if v.den == 1 {
+        return to_string(v.num);
+    }
+    return format("{}/{}", v.num, v.den);
+}
+
+fn main() uses io {
+    while let some(line) = read_line() {
+        print(solve(line));
+    }
+}

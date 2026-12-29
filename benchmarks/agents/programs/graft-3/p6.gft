@@ -1,0 +1,90 @@
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+struct Circle {
+    x: f64,
+    y: f64,
+    r: f64,
+}
+
+fn dist(x: f64, y: f64, p: Point) -> f64 {
+    let dx = p.x - x;
+    let dy = p.y - y;
+    return sqrt(dx * dx + dy * dy);
+}
+
+fn outside(c: Circle, p: Point) -> bool {
+    return dist(c.x, c.y, p) > c.r + 0.0000001;
+}
+
+fn two(a: Point, b: Point) -> Circle {
+    let x = (a.x + b.x) / 2.0;
+    let y = (a.y + b.y) / 2.0;
+    return Circle { x, y, r: max(dist(x, y, a), dist(x, y, b)) };
+}
+
+fn three(a: Point, b: Point, c: Point) -> Circle {
+    let bx = b.x - a.x;
+    let by = b.y - a.y;
+    let cx = c.x - a.x;
+    let cy = c.y - a.y;
+    let d = 2.0 * (bx * cy - by * cx);
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    if abs(d) <= 0.000000000001 * (b2 + c2) {
+        let mut best = two(a, b);
+        let ac = two(a, c);
+        if ac.r > best.r {
+            best = ac;
+        }
+        let bc = two(b, c);
+        if bc.r > best.r {
+            best = bc;
+        }
+        return best;
+    }
+    let ux = (cy * b2 - by * c2) / d;
+    let uy = (bx * c2 - cx * b2) / d;
+    let x = a.x + ux;
+    let y = a.y + uy;
+    return Circle { x, y, r: sqrt(ux * ux + uy * uy) };
+}
+
+fn main() uses io {
+    let w = read_input().words();
+    let n = w[0].parse_i64().unwrap();
+    let mut p: vec<Point> = [];
+    for i in 0..n {
+        let x = w[1 + 2 * i].parse_f64().unwrap();
+        let y = w[2 + 2 * i].parse_f64().unwrap();
+        p.push(Point { x, y });
+    }
+    let mut seed = 12345;
+    let mut i = n - 1;
+    while i > 0 {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        p.swap(i, seed / 65536 % (i + 1));
+        i -= 1;
+    }
+    let mut c = Circle { x: p[0].x, y: p[0].y, r: 0.0 };
+    for i in 1..n {
+        if !outside(c, p[i]) {
+            continue;
+        }
+        c = Circle { x: p[i].x, y: p[i].y, r: 0.0 };
+        for j in 0..i {
+            if !outside(c, p[j]) {
+                continue;
+            }
+            c = two(p[i], p[j]);
+            for k in 0..j {
+                if outside(c, p[k]) {
+                    c = three(p[i], p[j], p[k]);
+                }
+            }
+        }
+    }
+    print("{:.6}", c.r);
+}

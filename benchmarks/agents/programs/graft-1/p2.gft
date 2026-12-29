@@ -1,0 +1,23 @@
+fn main() uses io {
+    let w = read_input().words();
+    let n = w[0].parse_i64().unwrap();
+    let a = w[1].parse_i64().unwrap();
+    let b = w[2].parse_i64().unwrap();
+    let c = w[3].parse_i64().unwrap();
+    let d = w[4].parse_i64().unwrap();
+    let mut r = [0; n + 1];
+    for y in 1..=n {
+        r[y] = (c * y - 1) / d - a * y / b;
+    }
+    let mut total = 0;
+    for y in 1..=n {
+        let v = r[y];
+        total += v;
+        let mut m = 2 * y;
+        while m <= n {
+            r[m] -= v;
+            m += y;
+        }
+    }
+    print(total);
+}
