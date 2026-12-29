@@ -313,7 +313,7 @@ impl<'a> Machine<'a> {
                 let floats = || v.iter().map(Val::float);
                 match (name, is_float) {
                     ("sum", false) => Val::Int(ints().fold(0, i64::wrapping_add)),
-                    ("sum", true) => Val::Float(floats().fold(0.0, |a, b| a + b)),
+                    ("sum", true) => Val::Float(floats().fold(-0.0, |a, b| a + b)),
                     (_, false) => Val::Int(ints().fold(1, i64::wrapping_mul)),
                     (_, true) => Val::Float(floats().fold(1.0, |a, b| a * b)),
                 }
