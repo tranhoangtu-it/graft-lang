@@ -42,6 +42,7 @@ async function install() {
   const tar = windows ? path.join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
   execFileSync(tar, ["-xf", archive], { cwd: vendor, stdio: "inherit" });
   fs.rmSync(saved);
+  if (!windows) fs.chmodSync(exe, 0o755);
 }
 
 module.exports = { exe, install };
