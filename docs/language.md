@@ -57,6 +57,7 @@ line in a note. `graft fix` writes it into the file.
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
 | `struct`, `enum` | types of your own, see below |
 | `fn(A, B) -> C` | a function, given to another one by its name or as a lambda |
+| `dyn Shape` | a value of any type that has the trait `Shape`, see [Traits](#traits) |
 
 `u8`, `u16`, `u32`, `u64` (also as `usize`), `i8`, `i16` and `i32` are integers that are kept in 64
 bits like an `i64` and go together with it. The type says what is different: `>>`, `/`, `%` and `<`
@@ -354,9 +355,77 @@ fn main() {
 }
 ```
 
-Type parameters need no bounds. A value of type `T` can be compared, cloned, printed and used as a
-key of a map, whatever `T` turns out to be, and a function is checked with only that in mind. The
-types are never written at a call: they follow from the arguments and from what is expected.
+Type parameters need no bounds for what every value can do. A value of type `T` can be compared,
+cloned, printed and used as a key of a map, whatever `T` turns out to be, and a function is checked
+with only that in mind. What else a `T` has to have is said with a trait, as in `T: Shape`, see
+[Traits](#traits). The types are hardly ever written at a call: they follow from the arguments and
+from what is expected.
+
+## Traits
+
+```rust
+trait Shape: Display {
+    fn area(self: &Self) -> f64;
+    fn grow(self: &mut Self, by: f64);
+}
+
+struct Circle { r: f64 }
+
+struct Label { text: string, wide: f64 }
+
+fn Circle::area(self: &Circle) -> f64 { f64::PI * self.r * self.r }
+
+fn Circle::grow(self: &mut Circle, by: f64) { self.r += by; }
+
+fn Circle::to_string(self: &Circle) -> string { "circle of {self.r}" }
+
+fn Label::area(self: &Label) -> f64 { self.wide }
+
+fn Label::grow(self: &mut Label, by: f64) { self.wide += by; }
+
+fn Label::to_string(self: &Label) -> string { self.text.clone() }
+
+fn grow_twice(shape: &mut dyn Shape) {
+    shape.grow(0.5);
+    shape.grow(0.5);
+}
+
+fn largest<T: Shape>(shapes: &[T]) -> f64 { shapes.map(|s| s.area()).max() }
+
+fn main() {
+    let mut shapes: vec<dyn Shape> = [Circle { r: 1 }, Label { text: "hello", wide: 5 }];
+    shapes.push(Circle { r: 0.5 });
+    for s in &mut shapes { s.grow(1); }
+    for s in shapes { print("{s} has {s.area():.2}"); }
+    let mut one = Circle { r: 2 };
+    grow_twice(&mut one);
+    print("{one} {largest([one]):.1}");
+}
+```
+
+A trait names functions that a type can have, and a type has the trait when it has these functions:
+`impl Shape for Circle { .. }` is read as the functions of `Circle` that are in it. A function that
+stands with a body in the trait belongs to every type whose `impl` leaves it out. An `impl` can also
+be for a type of the library, as in `impl Shape for i64`, or with `impl<T> Shape for T` for all.
+
+`dyn Shape` is the type of a value of which only that is known. It can be kept anywhere, in a list, a
+map or a field, and has one owner like a `string`. A value of a type with the trait becomes one where
+a `dyn Shape` is called for, or with `x as dyn Shape`. `Box<dyn Shape>` and `Rc<dyn Shape>` are the
+same. A parameter `&dyn Shape` or `&mut dyn Shape` takes a borrow of any value whose type has the
+trait. Since such a borrow can be of a `Circle`, a `Label` can't be put in its place.
+
+Which function a call means is found when the program runs. So it can be any that takes `self`, but
+none with type parameters of its own, and none that takes or gives another `Self`. Two values of type
+`dyn Shape` can't be compared, and they can be printed if the trait says so: with `{}` after
+`trait Shape: Display`, with `{:?}` after `trait Shape: Debug`. After the `:` can also stand other
+traits of the program, whose functions the type has to have as well. `trait Handler<E>` has type
+parameters like a struct, and `dyn Handler<Click>` names them.
+
+`T: Shape` after the name of a function lets it call the functions of the trait on a `T`, and
+`T::new(..)` and `T::NAME` are the function and the constant that the type has. This is worked out
+when the program is built, so nothing has to be found when it runs. Where nothing else says what `T`
+is, it is written at the call: `make::<Circle>()`. A function that prints says so with `uses io` in
+the trait as well, because whoever calls it there can't see which one it will be.
 
 ## Maps
 
@@ -499,7 +568,10 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-There are no trait objects, macros of your own, iterators of your own, threads, network functions or
-packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+A `dyn` can't be asked what type it is of (`dyn Any`), a `dyn` of one trait does not become one of
+another that the first builds on, and `&mut dyn` can't be given a new value as a whole. A trait has no
+types of its own that others can name (`Self::Item`); it takes them as type parameters.
+
+There are no macros of your own, iterators of your own, threads, network functions or packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

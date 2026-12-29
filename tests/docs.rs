@@ -55,6 +55,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "[\"grafts\", \"twig\", \"blossom\", \"blossom\"]\nblossom\n4\n",
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",
+        "circle of 2 has 12.57\nhello has 6.00\ncircle of 1.5 has 7.07\ncircle of 3 28.3\n",
         "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
         "42\n",
     ];

@@ -51,10 +51,6 @@ pub enum Kind {
     /// One variant of an enum.
     Variant,
     Const,
-    /// `trait Name { fn area(self: &Self) -> f64; }`
-    Trait,
-    /// The names of traits after a `:`.
-    Bounds,
     Generics,
     /// The name of a type parameter.
     TypeParam,
@@ -101,8 +97,6 @@ pub enum Kind {
     Ref,
     /// `value?`
     Try,
-    /// `value as dyn Shape`
-    As,
     /// `Name { field: value, .. }`; `val` is the struct name.
     StructLit,
     /// One `field: value` of a struct literal.
@@ -128,6 +122,13 @@ pub enum Kind {
     Labeled,
     /// `loop { .. }` with a value, which a `break` gives; `val` is its name.
     Loop,
+    // The hash of a node has the number of its kind in it, so new ones come at the end.
+    /// `trait Name { fn area(self: &Self) -> f64; }`
+    Trait,
+    /// The names of traits after a `:`.
+    Bounds,
+    /// `value as dyn Shape`
+    As,
 }
 
 impl Kind {
