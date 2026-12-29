@@ -208,7 +208,12 @@ impl<'a> Lowerer<'a> {
         }
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
-        self.declare_all(&s.val, ty, values)
+        let var = self.vars.len();
+        self.declare_all(&s.val, ty, values)?;
+        if crate::ast::is_unset(init) {
+            self.moved(var, 0, self.layouts.width(ty)?);
+        }
+        Ok(())
     }
 
     // ---- assignment -------------------------------------------------------

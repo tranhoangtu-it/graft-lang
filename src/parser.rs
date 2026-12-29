@@ -247,6 +247,14 @@ struct Parser {
     /// How many elements the arrays among its fields have, for an array of arrays the inner
     /// one first.
     lengths: Vec<(String, u32)>,
+    /// The lengths of all arrays in the types read so far, since somebody asked last.
+    arrays: Vec<u32>,
+    /// How many lambdas there are around this point.
+    lambdas: u32,
+    /// The fields of structs that are arrays.
+    array_fields: Vec<String>,
+    /// What the type of the variable being read says about arrays.
+    default_for: Option<habits::DefaultFor>,
     /// The variant with `#[default]` of the enum being read.
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
@@ -284,6 +292,10 @@ impl Parser {
             starts: false,
             lengths: Vec::new(),
             first_variant: T::Eof,
+            arrays: Vec::new(),
+            lambdas: 0,
+            array_fields: Vec::new(),
+            default_for: None,
             also: Vec::new(),
         }
     }

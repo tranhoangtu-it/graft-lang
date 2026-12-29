@@ -212,6 +212,33 @@ fn renamed(s: &Node, names: &mut Vec<&str>) {
     }
 }
 
+/// The innermost block on the way down that a `return`, a `break` or a `continue` leaves
+/// for good after the current point, by its place in `path`, and where that is in the
+/// block. A loop on the way would only start again.
+fn leaves_at(n: &Node, path: &[(Kind, usize)]) -> Option<(usize, usize)> {
+    let mut n = n;
+    let mut found = None;
+    for (level, (_, at)) in path.iter().enumerate() {
+        match n.kind {
+            Kind::While | Kind::Loop | Kind::ForEach | Kind::ForRange | Kind::ForThrough => {
+                return None;
+            }
+            Kind::Block => {
+                let jumps =
+                    |s: &Node| matches!(s.kind, Kind::Return | Kind::Break | Kind::Continue);
+                let later = n.kids.iter().enumerate().skip(*at);
+                if let Some((end, _)) = later.filter(|(_, s)| jumps(s)).next() {
+                    found = Some((level, end + 1));
+                }
+            }
+            Kind::Lambda => return None,
+            _ => {}
+        }
+        n = &n.kids[*at];
+    }
+    found
+}
+
 /// Whether one of the names may still be used after the current point. The point is at
 /// the end of `path`, which leads down from `n`; the names are known in there from the
 /// statement after `since` on.
@@ -222,8 +249,15 @@ fn is_used_later<'a>(
     mut names: Vec<&'a str>,
 ) -> bool {
     let mut n = n;
+    let left = leaves_at(n, path);
     for (i, (_, on_the_way)) in path.iter().enumerate() {
         let at = *on_the_way;
+        // What comes after a block that is left before its end is not reached from here.
+        let (is_reached, end) = match left {
+            Some((level, _)) if i < level => (false, 0),
+            Some((level, end)) if i == level => (true, end),
+            _ => (true, n.kids.len()),
+        };
         match n.kind {
             Kind::Block => {
                 let from = if i == 0 { since } else { 0 };
@@ -238,7 +272,7 @@ fn is_used_later<'a>(
                 }
                 let mut after = names.clone();
                 renamed(&n.kids[at], &mut after);
-                if any_mentions(&n.kids[at + 1..], &after) {
+                if is_reached && any_mentions(&n.kids[at + 1..end.max(at + 1)], &after) {
                     return true;
                 }
             }
@@ -255,6 +289,7 @@ fn is_used_later<'a>(
                     return true;
                 }
             }
+            _ if !is_reached => {}
             _ => return mentions(n, &names),
         }
         n = &n.kids[at];

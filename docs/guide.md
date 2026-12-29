@@ -24,10 +24,12 @@ fn main() {
 ```
 
 Lists and ranges have what iterators have and give lists at once. `max min` give the value, `first last
-pop find position read_line` an option. A missing entry of a map starts from 0, `""` or `[]`; there are
-`new_set() new_deque() new_heap()` too, a heap with the least first. A whole number is an `i64`, `big`
-has no end. `let n: i64 = s.parse();` reads a number. `print` puts spaces between its values, and shows
-a list as `[1, 2]`. `s[i]` is a byte, `s[a..b]` a copy.
+pop find position read_line` an option. To change an entry a map lacks adds it: `count[w] += 1` starts
+from 0, `groups[k].push(x)` from `[]`. To read one that may be missing use `get`. There are `new_set()
+new_deque() new_heap()` too, a heap with the least first. A whole number is an `i64`, `big` has no end.
+`let n: i64 = s.parse();` reads a number. `print` puts spaces between its values, and shows a list as
+`[1, 2]`. `s[i]` is a byte, `s[a..b]` a copy. `write_file(path, text)` and `read_file(path)` give a
+`result`.
 
 Built with optimisation, a billion plain steps take about a second, and a million insertions into a
 map, a `BTreeMap` or a heap, or sorting a million values, about half a second or less.

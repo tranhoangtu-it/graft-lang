@@ -52,6 +52,9 @@ fn binary_operator(t: &T) -> Option<&'static str> {
     })
 }
 
+const NO_LENGTH: &str =
+    "an array is a list here, so this does not say how many elements it has; write them, as in `[0; 4]`";
+
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
 
@@ -263,7 +266,13 @@ impl Parser {
 
     /// A value followed by any number of `.field`, `.function(..)`, `[index]` and `?`.
     fn postfix(&mut self) -> R<Node> {
-        let mut n = self.primary()?;
+        let n = self.primary()?;
+        self.postfix_of(n)
+    }
+
+    /// The same after a value that was read already.
+    pub(super) fn postfix_of(&mut self, n: Node) -> R<Node> {
+        let mut n = n;
         loop {
             let start = n.span.start;
             n = match self.peek() {
@@ -529,6 +538,7 @@ impl Parser {
             self.ty()?;
         }
         let returned = self.returned.take();
+        self.lambdas += 1;
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
@@ -538,6 +548,7 @@ impl Parser {
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
         self.returned = returned;
+        self.lambdas -= 1;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
@@ -619,6 +630,19 @@ impl Parser {
                     let input = Node::new(Kind::Call, "read_input", vec![]).at(span);
                     let call = Node::new(Kind::Call, format!(".{name}"), vec![input]);
                     return Ok(call.at(span));
+                }
+                if args.is_empty()
+                    && (name == "Default::default" || name.ends_with("default::Default::default"))
+                {
+                    let at = self.span(s, end);
+                    let value = match &self.default_for {
+                        Some(of) => of.value(self.lambdas),
+                        None => habits::function("Default::default", vec![]).ok(),
+                    };
+                    return match value {
+                        Some(n) => Ok(n.at(at)),
+                        None => self.err("E0005", NO_LENGTH.to_string()),
+                    };
                 }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,
@@ -769,6 +793,9 @@ impl Parser {
         } else {
             Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
         };
+        if value.kind == Kind::Call && value.val == "empty" && self.array_fields.contains(&field) {
+            return self.err("E0005", NO_LENGTH.to_string());
+        }
         let end = value.span.end;
         Ok(Node::new(Kind::FieldInit, field, vec![value]).at(self.span(start, end)))
     }

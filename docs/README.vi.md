@@ -73,7 +73,7 @@ Phần `patch` ở cuối chính là cách sửa. AI chỉ cần gửi lại ngu
 trình biên dịch được. Bản vá có ghi mã băm của đoạn code mà nó được viết cho; nếu đoạn đó đã đổi thì
 Graft từ chối, nên không có chuyện sửa nhầm chỗ. Khi có nhiều lỗi, `graft fix` tự áp dụng những bản vá
 chắc chắn đúng và chỉ để lại những lỗi cần người viết quyết định. Nếu không có `--json`, lệnh
-`graft run hello.gft` in luôn ra số 7, kèm một dòng ghi chú rằng nó đã hiểu `greet` như thể có `uses io`.
+`graft run hello.gft` in luôn ra số 7 và hiểu `greet` như thể có `uses io`.
 
 ## Ngôn ngữ
 

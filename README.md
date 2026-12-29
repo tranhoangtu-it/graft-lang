@@ -84,8 +84,8 @@ and send several fixes of one check in one patch
 
 When there are many errors, `graft fix hello.gft` does the whole round by itself: it applies the
 fixes it is sure of, checks again, and goes on until only those errors are left that need a
-decision. Without `--json`, `graft run hello.gft` would have printed the 7 right away, with a note
-that it read `greet` as if it were declared with `uses io`.
+decision. Without `--json`, `graft run hello.gft` would have printed the 7 right away, and read `greet`
+as if it were declared with `uses io`.
 
 Starting a new process for every step would take longer than the work itself, so agents can
 use `graft serve` instead. It keeps the project in memory and takes its commands as lines of

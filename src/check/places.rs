@@ -343,6 +343,9 @@ impl<'s> Checker<'s> {
         let name = cx.vars[var].name;
         let whole = part_name(name, &m.path);
         let msg = match m.taker {
+            None if crate::ast::is_unset(m.by) => {
+                format!("`{whole}` has no value yet; give it one on every way that leads here")
+            }
             Some(_) => format!(
                 "a loop or a `match` before this took `{whole}` apart and moved what it found on; let it work on `clone(&{whole})`, or clone what it keeps"
             ),
@@ -350,7 +353,7 @@ impl<'s> Checker<'s> {
                 "`{whole}` was moved away before this; a value has one owner, so pass `&{whole}` to lend it or `clone(&{whole})` to hand over a copy"
             ),
         };
-        let fix = clone_where_moved(cx, &m, &whole);
+        let fix = clone_where_moved(cx, &m, &whole).filter(|_| !crate::ast::is_unset(m.by));
         let ty = cx.resolve(m.ty);
         self.error_if_owned(ty, "E0602", n, (cx.path_str(), msg), fix, cx);
     }

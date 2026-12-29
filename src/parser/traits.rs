@@ -275,6 +275,11 @@ impl Parser {
         }
         if has_types {
             self.fields = read_fields(&self.toks);
+            for w in self.toks.windows(3) {
+                if let (T::Ident(name), T::Colon, T::LBracket) = (&w[0].t, &w[1].t, &w[2].t) {
+                    self.array_fields.push(name.clone());
+                }
+            }
         }
         if has_uses {
             self.opened = read_opened(&self.toks);

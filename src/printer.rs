@@ -659,7 +659,8 @@ impl Printer {
                     self.text(";");
                     return;
                 }
-                self.text(if s.kind == Kind::LetMut {
+                let has_value = !crate::ast::is_unset(&s.kids[1]);
+                self.text(if s.kind == Kind::LetMut && has_value {
                     "let mut "
                 } else {
                     "let "
@@ -670,8 +671,10 @@ impl Printer {
                     self.text(": ");
                     self.text(&s.kids[0].val);
                 }
-                self.text(" = ");
-                self.expr(&s.kids[1], 0, level);
+                if has_value {
+                    self.text(" = ");
+                    self.expr(&s.kids[1], 0, level);
+                }
                 self.text(";");
             }
             Kind::If => self.if_chain(s, level, tail),

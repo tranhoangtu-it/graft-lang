@@ -32,8 +32,8 @@ are sure, checks again and goes on until none is left; the guesses stay in its r
 
 Some of the sure fixes only say what is plain anyway: a missing `mut` or `&mut`, a value that has to
 be copied, an effect that has to be declared, a whole number where one with a point belongs. If a
-program has no other errors, `check`, `build`, `run` and `test` read it as if these were fixed, say
-so in a note, and leave the file as it is. With `--json` every error is reported.
+program has no other errors, `check`, `build`, `run` and `test` read it as if these were fixed and leave
+the file as it is. `check` says so in a note. With `--json` every error is reported.
 
 A file with several syntax errors reports the first one of each item. As long as there are syntax
 errors, nothing else is checked.

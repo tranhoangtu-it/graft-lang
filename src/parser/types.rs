@@ -117,6 +117,7 @@ impl Parser {
         let is_plain = matches!(self.peek(), T::Int(_)) && *self.peek2() == T::RBracket;
         let ty = if is_plain {
             let (len, _, _) = self.array_len()?;
+            self.arrays.push(len as u32);
             Ty::Arr(elem.leak(), len as u32)
         } else {
             self.expr(0)?;

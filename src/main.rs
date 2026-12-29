@@ -223,7 +223,7 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
         return Ok((proj, diags));
     }
     if !fix {
-        return Ok(read_as_meant(path, proj, diags));
+        return Ok(read_as_meant(path, proj, diags, false));
     }
     let Ok(mut session) = Session::open(Path::new(path)) else {
         return Ok((proj, diags));
@@ -242,11 +242,13 @@ fn is_sure(d: &Diagnostic) -> bool {
 }
 
 /// The project with what is plain put right in memory, if no error is left then. Otherwise
-/// the errors that are more than that.
+/// the errors that are more than that. With `tells` a note says what that was; a program that
+/// runs says nothing but what it prints itself.
 fn read_as_meant(
     path: &str,
     proj: project::Project,
     diags: Vec<Diagnostic>,
+    tells: bool,
 ) -> (project::Project, Vec<Diagnostic>) {
     let Ok(mut session) = Session::open(Path::new(path)) else {
         return (proj, diags);
@@ -261,25 +263,27 @@ fn read_as_meant(
         let shown: Vec<Diagnostic> = diags.iter().filter(is_left).cloned().collect();
         return (proj, if shown.is_empty() { diags } else { shown });
     }
-    // The first check has the lines of the file, and one fix can lead to the next.
-    const SHOWN: usize = 1;
-    let mut said: Vec<String> = Vec::new();
-    for d in &diags {
-        let how = d
-            .fix
-            .as_ref()
-            .map_or(d.message.as_str(), |f| f.description.as_str());
-        said.push(format!("line {}: {how}", d.start.line));
+    if tells {
+        // The first check has the lines of the file, and one fix can lead to the next.
+        const SHOWN: usize = 1;
+        let mut said: Vec<String> = Vec::new();
+        for d in &diags {
+            let how = d
+                .fix
+                .as_ref()
+                .map_or(d.message.as_str(), |f| f.description.as_str());
+            said.push(format!("line {}: {how}", d.start.line));
+        }
+        let more = fixed.len().max(said.len()).saturating_sub(SHOWN);
+        said.truncate(SHOWN);
+        if more > 0 {
+            said.push(format!("{more} more"));
+        }
+        eprintln!(
+            "note: read as meant, nothing to do ({}); --fix writes it down",
+            said.join(" and ")
+        );
     }
-    let more = fixed.len().max(said.len()).saturating_sub(SHOWN);
-    said.truncate(SHOWN);
-    if more > 0 {
-        said.push(format!("{more} more"));
-    }
-    eprintln!(
-        "note: read as meant, nothing to do ({}); --fix writes it down",
-        said.join(" and ")
-    );
     (session.into_project(), Vec::new())
 }
 
@@ -316,7 +320,7 @@ fn cmd_check(args: &[String]) -> i32 {
     if diags.is_empty() {
         diags = check::check_project(&proj);
         if diags.iter().any(is_sure) && !a.has("--json") {
-            (proj, diags) = read_as_meant(&path, proj, diags);
+            (proj, diags) = read_as_meant(&path, proj, diags, true);
         }
     }
     let elapsed = t0.elapsed();

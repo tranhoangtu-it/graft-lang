@@ -28,3 +28,31 @@ Token đọc thêm là trang ngôn ngữ (gần 20.000 ký tự). Thời gian l�
 - Tám bài cũ, và **tám bài mới do một AI khác soạn mà người làm ngôn ngữ không xem** cho tới lúc chấm.
 - Mỗi ngôn ngữ ba AI trở lên cho mỗi bộ đề, cùng lời giao việc, chạy xen kẽ.
 - Đạt khi trung bình của Graft thấp hơn cả Rust và Go ở cả ba số đo, trong khi số bài đúng không thấp hơn và thời gian biên dịch không tăng.
+
+## Lần đo thứ nhất trên bài chưa ai xem
+
+Tám bài mới, 84 đầu vào ẩn, ba AI cho mỗi ngôn ngữ, cả chín chạy cùng lúc.
+
+| Trung bình mỗi AI | Graft | Rust | Go |
+|---|---:|---:|---:|
+| Token | 142.790 | 132.786 | 127.960 |
+| Thời gian, giây | 219 | 136 | 125 |
+| Số dòng | 758 | 881 | 1.039 |
+| Bài đúng | 23/24 | 24/24 | 24/24 |
+
+Chỉ đạt số dòng. Trước đó Graft thắng cả ba trên tám bài cũ, nhưng đó là những bài đã dùng để cải tiến ngôn ngữ.
+
+Nguyên nhân tìm được khi đọc nhật ký từng AI:
+
+- `BTreeMap` và `BTreeSet` dời cả mảng ở mỗi lần thêm, và `keys().next()` chép toàn bộ khóa. Một bài quá giờ, một AI phải viết lại hai chương trình.
+- Những cách viết Rust thông thường mà Graft chưa đọc được. Trong 24 chương trình Rust của ba AI kia chỉ 8 chương trình biên dịch được nguyên văn.
+- AI viết từng bài rồi thử từng bài vì không biết ngôn ngữ, và tự đo tốc độ vì không ai nói cho biết.
+
+Đã sửa sau lần đo:
+
+- Map và set có thứ tự nằm trong các khối ngắn; phần tử đầu, cuối và kề một khóa được lấy thẳng.
+- `text += ..` nối tại chỗ cả khi vế phải nhắc tới cùng một struct.
+- 22 trong 24 chương trình Rust đó nay chạy nguyên văn và đúng mọi đầu vào. Hai chương trình còn lại bị từ chối với lỗi rõ ràng.
+- Năm chỗ trước đây có thể cho kết quả khác Rust mà không báo: `impl Ord` và `impl Default` tự viết bị bỏ qua trong hàm thư viện, thứ tự các phần tử bằng nhau trong `BinaryHeap`, điều kiện `n @ 1..=9` trong `if let`, và độ rộng `{x:>5}` với kiểu có `Display` riêng (nay là lỗi).
+- `graft serve` dịch lại mã phụ thuộc khi `X::cmp`, `X::default` hay `X::to_string` được thêm vào.
+- Trang hướng dẫn ghi tốc độ đo được. Lời khuyên viết hết rồi mới biên dịch chuyển sang phần quy tắc chung cho cả ba ngôn ngữ.

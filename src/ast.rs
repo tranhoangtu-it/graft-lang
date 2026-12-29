@@ -393,6 +393,14 @@ pub fn patterns(arm: &Node) -> &[Node] {
     &arm.kids[..arm.kids.len().saturating_sub(others)]
 }
 
+/// The value of `let x;`.
+pub fn is_unset(n: &Node) -> bool {
+    n.kind == Kind::Call && n.val == UNSET && n.kids.is_empty()
+}
+
+/// The function that stands for the value of `let x;`.
+pub const UNSET: &str = "std::unset";
+
 /// Whether a word in a pattern is a variant of `option` or `result`, and no variable.
 pub fn is_known_variant(word: &str) -> bool {
     matches!(word, "some" | "none" | "ok" | "err")

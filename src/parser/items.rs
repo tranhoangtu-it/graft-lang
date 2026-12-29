@@ -248,6 +248,8 @@ impl Parser {
             Ok(())
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
+        self.arrays.clear();
+        let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
             self.kept_type()?
         } else {
@@ -260,6 +262,17 @@ impl Parser {
         self.skip_where()?;
         self.tails = false;
         self.returned = ret.ty.get();
+        let mut lengths = mem::take(&mut self.arrays);
+        lengths.reverse();
+        self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {
+            whole: if gives_array {
+                lengths.clone()
+            } else {
+                Vec::new()
+            },
+            all: lengths,
+            lambdas: self.lambdas,
+        });
         let apart = mem::take(&mut self.apart);
         let mut body = self.block()?;
         for (names, whole) in apart.into_iter().rev() {
@@ -270,6 +283,7 @@ impl Parser {
             body.kids.insert(0, parts);
         }
         self.returned = None;
+        self.default_for = None;
         self.aliases = aliases;
         let end = body.span.end;
         let mut kids = vec![params, ret, effects, body];

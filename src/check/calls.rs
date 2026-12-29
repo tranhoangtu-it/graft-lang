@@ -117,6 +117,7 @@ impl<'s> Checker<'s> {
         };
         // A program may have a function of its own by that name.
         let name = match foreign::same(written, n.kids.len(), method) {
+            Some(known) if method && is_builtin(known) => known,
             Some(known) if !self.is_declared(written, cx.module) => known,
             _ => written,
         };
@@ -153,6 +154,11 @@ impl<'s> Checker<'s> {
                 return self.make_variant(n, found, want, cx);
             }
         }
+        let name = match (name, want.map(Ty::target)) {
+            ("new_map", Some(Ty::Named("BTreeMap", _))) => "new_btree_map",
+            ("new_set", Some(Ty::Named("BTreeSet", _))) => "new_btree_set",
+            _ => name,
+        };
         // The first argument decides between functions of the same name.
         let first = if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
@@ -160,7 +166,30 @@ impl<'s> Checker<'s> {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
             Some(looked?)
         };
+        // `groups[key].push(x)` for a new map: what is added to at the end is a list.
+        if let Some(open @ Ty::Infer(_)) = first.as_ref().map(|l| cx.resolve(l.ty)) {
+            let elem = cx.fresh();
+            let list = match name {
+                "push" => Some(Ty::Vec(elem.leak())),
+                "push_back" | "push_front" => Some(Ty::with_args("deque", &[elem])),
+                _ => None,
+            };
+            if let Some(list) = list {
+                cx.unify(open, list);
+            }
+        }
         let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
+        // The same for what the library has under another name.
+        let of_library =
+            |c: &Callee<'_>| c.fits && c.full.split("::").next() == Some(crate::defs::LIBRARY);
+        let known = foreign::same(written, n.kids.len(), method).filter(|k| method && *k != name);
+        let known = known.and_then(|k| self.resolve_callee(n, k, method, first.as_ref(), cx));
+        let found = match known {
+            Some(known) if of_library(&known) && !found.as_ref().is_some_and(of_library) => {
+                Some(known)
+            }
+            _ => found,
+        };
         // What Rust calls the same for one kind of value has another name here.
         let other = match name {
             "find" => Some("index_of"),
@@ -293,7 +322,13 @@ impl<'s> Checker<'s> {
             _ => None,
         });
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
-        let known: Vec<Callee<'s>> = [own, inside, plain, beside, special, wider, library]
+        // `text.trim()` is what the library has for a text, also in a program with a function
+        // `trim`, and even inside of that one.
+        let names = match method && got.and_then(receiver_module).is_some() {
+            true => [own, special, wider, inside, plain, beside, library],
+            false => [own, inside, plain, beside, special, wider, library],
+        };
+        let known: Vec<Callee<'s>> = names
             .into_iter()
             .flatten()
             .filter_map(|full| {

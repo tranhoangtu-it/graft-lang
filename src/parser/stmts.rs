@@ -113,6 +113,18 @@ impl Parser {
                 return Ok(s.at(self.span(start, end)));
             }
         };
+        // `match value { .. }.unwrap();`
+        let is_value = matches!(node.kind, Kind::If | Kind::Match);
+        if is_value && matches!(self.peek(), T::Dot | T::Question) {
+            let whole = self.postfix_of(node)?;
+            if matches!(self.peek(), T::RBrace | T::Eof) {
+                self.tails = true;
+                return Ok(whole);
+            }
+            let (_, end) = self.expect(T::Semi)?;
+            let span = self.span(start, end);
+            return Ok(Node::new(Kind::ExprStmt, "", vec![whole]).at(span));
+        }
         // A loop with a value is one at the end of a block.
         if node.kind == Kind::Loop {
             if matches!(self.peek(), T::RBrace | T::Eof) {
@@ -201,7 +213,11 @@ impl Parser {
             }
             _ => {}
         }
-        let mut target = self.expr(0)?;
+        // Before the block of a loop `a..b` belongs to the loop.
+        let mut target = match self.header {
+            true => self.expr(0)?,
+            false => self.ranged()?,
+        };
         if *self.peek() == T::Assign || compound(self.peek()).is_some() {
             target = changes::place_of(target);
         }
@@ -276,14 +292,26 @@ impl Parser {
             );
         }
         let name = self.names(true)?;
+        self.arrays.clear();
         let ty = if self.eat(&T::Colon)? {
             self.ty()?
         } else {
             let p = self.last_end;
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
         };
+        // `let x;` gets its value later.
+        if *self.peek() == T::Semi && !has_parts {
+            let (_, end) = self.expect(T::Semi)?;
+            let span = self.span(start, end);
+            let unset = Node::new(Kind::Call, crate::ast::UNSET, vec![]).at(span);
+            return Ok(Node::new(Kind::LetMut, name, vec![ty, unset]).at(span));
+        }
         self.expect(T::Assign)?;
+        let arrays = std::mem::take(&mut self.arrays);
+        let of_this = habits::DefaultFor::new(ty.ty.get(), arrays, self.lambdas);
+        let outer = self.default_for.replace(of_this);
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        self.default_for = outer;
         if name.starts_with('[') && self.eat(&T::Else)? {
             init = self.of_length(&name, init)?;
         }

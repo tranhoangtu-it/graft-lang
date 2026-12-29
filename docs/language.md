@@ -66,8 +66,9 @@ keep their keys in order, and `BinaryHeap` gives its greatest value first. The f
 and the ones next to a given key are found without a look at the others: `m.keys().first()`,
 `m.last()`, `m.range(key..).first()`, `m.range(..key).last()`.
 
-A variable gets its type from its value, and `let v: vec<string> = [];` spells it out where the
-value doesn't say enough. Variables stay as they are unless they are declared with `let mut`. An
+A variable gets its type from its value, or from what happens to it later in the function: `let mut v
+= [];` is a list of whatever is put into it. `let v: vec<string> = [];` spells it out where nothing says
+it. Variables stay as they are unless they are declared with `let mut`. An
 integer literal is also accepted where an `f64` is wanted. Other conversions are written out:
 `to_f64(n)`, `to_i64(x)`, `to_string(x)`, or `x as f64`. `to_i64` rounds towards zero.
 
@@ -485,7 +486,8 @@ number of heap blocks in use; it has no effect.
 
 A path is text in UTF-8 on Windows and any bytes on Linux. `/` works in paths on both.
 
-A program may define a function with the same name as one of the library's. Its own comes first.
+A program may define a function with the same name as one of the library's. Its own comes first, but
+after a dot the library's does if it has one for that kind of value: `s.trim()` is always the library's.
 The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_eq`, `clone`,
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.

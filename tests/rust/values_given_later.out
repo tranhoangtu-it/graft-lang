@@ -1,0 +1,12 @@
+Some("hi") Some("") None
+Some("AB")
+[0, 0, 0, 0, 0]
+[Ok("ab0123456789c"), Ok("b0123456789c"), Ok("0123456789"), New, New]
+[New, New, New, Missing, New]
+[New, New, New, New, Active]
+A B60 C!
+[[[], []], [[8], [7]], [[], []]] 2
+[[0, 0, 0], [0, 0, 0]]
+0
+[20, 30]
+[0, 10]

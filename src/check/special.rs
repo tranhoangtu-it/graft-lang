@@ -476,7 +476,7 @@ impl<'s> Checker<'s> {
                 Ty::Bool
             }
             // An empty value of the type its place calls for, and the number a string is.
-            "__start" | "__parsed" => {
+            "__start" | "__unset" | "__parsed" => {
                 for i in 0..n.kids.len() {
                     self.lend(n, i, None, cx);
                 }

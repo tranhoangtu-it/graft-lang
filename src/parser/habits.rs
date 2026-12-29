@@ -276,6 +276,50 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     Ok(call(to, args))
 }
 
+/// Which arrays there are in the type of a variable. An array inside of something else is
+/// read as a list, and does not say any more how many elements it starts with.
+#[derive(Clone)]
+pub(super) struct DefaultFor {
+    /// The lengths if the type is an array, the outer one first.
+    pub(super) whole: Vec<u32>,
+    pub(super) all: Vec<u32>,
+    /// How many lambdas there were around the variable.
+    pub(super) lambdas: u32,
+}
+
+impl DefaultFor {
+    pub(super) fn new(ty: Option<Ty>, all: Vec<u32>, lambdas: u32) -> DefaultFor {
+        let mut whole = Vec::new();
+        let mut inner = ty;
+        while let Some(Ty::Arr(elem, count)) = inner {
+            whole.push(count);
+            inner = Some(*elem);
+        }
+        DefaultFor {
+            whole,
+            all,
+            lambdas,
+        }
+    }
+
+    /// What `Default::default()` is at a point with so many lambdas around it. `None` when
+    /// that cannot be told.
+    pub(super) fn value(&self, lambdas: u32) -> Option<Node> {
+        let lengths = match (self.lambdas == lambdas, self.all.as_slice()) {
+            (true, _) => &self.whole,
+            (_, []) => &self.all,
+            // `(0..n).map(|_| Default::default())` for a list of arrays.
+            (_, [_]) if self.whole.is_empty() => &self.all,
+            _ => return None,
+        };
+        let empty = call("empty", vec![]);
+        Some(lengths.iter().rev().fold(empty, |value, count| {
+            let count = Node::new(Kind::Int, count.to_string(), vec![]);
+            Node::new(Kind::ArrayRepeat, "", vec![value, count])
+        }))
+    }
+}
+
 /// Whether a map gives a new entry this value anyway.
 fn is_start(value: &Node) -> bool {
     match value.kind {
@@ -524,6 +568,12 @@ fn maker(name: Node) -> Node {
 /// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
 pub(super) fn writes(n: &Node) -> bool {
     let known = [".write_text", ".write_line", ".flush"];
+    let ends_so = |block: &Node| block.kids.last().is_some_and(writes);
+    if n.kind == Kind::Match {
+        return n.kids[1..]
+            .iter()
+            .all(|arm| arm.kids.last().is_some_and(ends_so));
+    }
     let is_added = n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char;
     if n.kind == Kind::Call && is_added {
         return true;

@@ -221,6 +221,18 @@ impl<'s> Checker<'s> {
             (true, want, _) => want,
             (false, _, got) => got.map(|t| cx.resolve(t)),
         };
+        if let Some(open) = ty.filter(|t| t.is_open()) {
+            let at = std::ptr::from_ref(s) as usize;
+            self.open_lets.insert(at);
+            if let Some(known) = self.known.get(&at) {
+                let known = known.map(&mut |t| match t {
+                    Ty::Infer(_) => Some(cx.fresh()),
+                    _ => None,
+                });
+                cx.unify(open, known);
+                ty = Some(cx.resolve(open));
+            }
+        }
         if ty == Some(Ty::Unit) && s.val != "_" {
             let msg = format!(
                 "`{}` would hold nothing: this value is of type `unit`",
@@ -244,7 +256,17 @@ impl<'s> Checker<'s> {
         if is_lambda && cx.looks_around {
             cx.closures.insert(cx.vars.len());
         }
+        let var = cx.vars.len();
         self.bind(&s.val, ty, s, source, cx);
+        if let (true, Some(ty)) = (crate::ast::is_unset(&s.kids[1]), ty) {
+            cx.note_moved(Moved {
+                var,
+                path: String::new(),
+                by: &s.kids[1],
+                taker: None,
+                ty,
+            });
+        }
         let Some(at) = cx.path.last().map(|p| p.1) else {
             return;
         };

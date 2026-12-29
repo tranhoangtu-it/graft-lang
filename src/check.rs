@@ -22,7 +22,7 @@ mod stmts;
 mod types;
 mod variants;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{members, type_params, Kind, Node, Span};
 use crate::defs;
@@ -34,7 +34,7 @@ use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{Project, SourceFile};
 use crate::suggest::closest;
-use crate::types::{Ty, BUILTIN_TYPES};
+use crate::types::{Ty, BUILTIN_TYPES, RANGE};
 
 use context::{Cx, Var};
 use types::Position;
@@ -79,6 +79,8 @@ pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Dia
         project,
         sigs,
         diags: Vec::new(),
+        open_lets: HashSet::new(),
+        known: HashMap::new(),
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -104,7 +106,14 @@ struct Checker<'s> {
     project: &'s Project,
     sigs: &'s Signatures,
     diags: Vec<Diagnostic>,
+    /// The `let`s of the function, by address, whose type was not complete where they stand.
+    open_lets: HashSet<usize>,
+    /// What an earlier look at the function found out about them.
+    known: HashMap<usize, Ty>,
 }
+
+/// How often a function is looked at again because more is known about its variables.
+const MAX_LOOKS: usize = 4;
 
 /// Functions per parallel work item; below `PARALLEL_MIN` the thread cost is not worth it.
 const CHUNK: usize = 256;
@@ -298,6 +307,13 @@ impl<'s> Checker<'s> {
 
     /// Reports an error at the current node.
     fn error(&mut self, cx: &Cx<'_>, code: &str, n: &Node, msg: String, fix: Option<Fix>) {
+        let is_unknown = ["`_`", "`&_`", "`&mut _`"].iter().any(|t| msg.contains(t));
+        let msg = match is_unknown && !msg.contains("write") {
+            true => format!(
+                "{msg}; nothing says what type it is: write it where the variable is declared, as in `let mut v: vec<(i64, string)> = [];`"
+            ),
+            false => msg,
+        };
         self.emit(code, msg, n.span, cx.path_str(), fix);
     }
 
@@ -325,8 +341,44 @@ impl<'s> Checker<'s> {
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
-            _ => self.check_fn(item),
+            _ => {
+                let before = self.diags.len();
+                self.check_fn(item);
+                // `let mut found = [];` says nothing about what is in the list, and what does
+                // can come after the first use of it.
+                for _ in 1..MAX_LOOKS {
+                    if self.diags.len() == before || !self.learned(item) {
+                        break;
+                    }
+                    self.diags.truncate(before);
+                    forget(item);
+                    self.check_fn(item);
+                }
+            }
         }
+    }
+
+    /// Whether more is known now about variables whose types were not complete.
+    fn learned(&mut self, f: &Node) -> bool {
+        fn collect(n: &Node, open: &HashSet<usize>, found: &mut HashMap<usize, Ty>) {
+            let at = std::ptr::from_ref(n) as usize;
+            if let (true, Some(ty)) = (open.contains(&at), n.ty.get()) {
+                // What is not known has another number in every look.
+                let ty = ty.map(&mut |t| matches!(t, Ty::Infer(_)).then_some(Ty::Infer(0)));
+                if ty != Ty::Infer(0) {
+                    found.insert(at, ty);
+                }
+            }
+            n.kids.iter().for_each(|k| collect(k, open, found));
+        }
+        if self.open_lets.is_empty() {
+            return false;
+        }
+        let mut found = HashMap::new();
+        collect(f, &self.open_lets, &mut found);
+        let has_more = found != self.known;
+        self.known = found;
+        has_more
     }
 
     /// Reports type parameters that are declared twice.
@@ -638,6 +690,30 @@ impl<'s> Checker<'s> {
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)
             }
+            // `name.map(trim)`, where `trim` only looks at what it is handed.
+            (Ty::Fn(wants, _), Ty::Fn(has, _))
+                if n.kind == Kind::Var && wants.len() == has.len() =>
+            {
+                let pairs = || wants.iter().zip(has);
+                let lends = |(w, h): (&Ty, &Ty)| matches!(h, Ty::Ref(t, false) if *t == w);
+                let fits = pairs().all(|(w, h)| w == h || lends((w, h)));
+                let names: Vec<String> = (0..wants.len()).map(|i| format!("x{i}")).collect();
+                let args = pairs().zip(&names).map(|(pair, name)| {
+                    let var = Node::new(Kind::Var, name.as_str(), vec![]);
+                    match lends(pair) {
+                        true => Node::new(Kind::Ref, "&", vec![var]),
+                        false => var,
+                    }
+                });
+                let call = Node::new(Kind::Call, n.val.clone(), args.collect());
+                let body = Node::new(Kind::Block, "", vec![call]);
+                let binds = names
+                    .iter()
+                    .map(|x| Node::new(Kind::Bind, x.as_str(), vec![]));
+                let lambda = Node::new(Kind::Lambda, "", binds.chain([body]).collect());
+                let how = format!("hand `{}` a look at each value", n.val);
+                fits.then(|| self.swap(cx, n, &lambda, how))
+            }
             // `text.chars().rev().collect()` where a string is called for.
             (Ty::String, Ty::Vec(Ty::Char | Ty::String))
                 if n.kind == Kind::Call && n.val.starts_with('.') =>
@@ -645,6 +721,11 @@ impl<'s> Checker<'s> {
                 let nothing = Node::new(Kind::Str, "", vec![]);
                 let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
+            }
+            // `(0..3).flat_map(|n| 0..n)`
+            (Ty::Vec(_), RANGE) => {
+                let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }
             // Input that is not as it should be ends the program.
             _ if holds && n.kind == Kind::Call && is_input(n) => {

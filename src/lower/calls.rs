@@ -471,6 +471,10 @@ impl<'a> Lowerer<'a> {
             }
             return self.raw_words(name, words);
         }
+        if name == "__unset" {
+            let ty = self.ty(n)?;
+            return Ok(vec![Expr::Const(0); self.layouts.width(ty)?]);
+        }
         if name == "__start" {
             let ty = self.ty(n)?;
             return self.start_value(ty);

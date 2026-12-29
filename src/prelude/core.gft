@@ -186,6 +186,11 @@ fn empty<T>() -> T {
     __start()
 }
 
+// The value of `let x;`, which has none: the checker sees to it that nobody asks for it.
+fn unset<T>() -> T {
+    __unset()
+}
+
 // Takes the value out of a place and leaves an empty one: 0, "", [] or `none`.
 fn take<T>(place: &mut T) -> T {
     replace(place, __start())
