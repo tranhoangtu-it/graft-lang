@@ -1,0 +1,40 @@
+// A socket that waits for connections.
+
+fn bind<A>(address: &A) -> result<TcpListener, string> uses io {
+    let socket = __open_at(&format("{}", address), true)?;
+    ok(TcpListener { socket })
+}
+
+fn accept(l: &TcpListener) -> result<(TcpStream, SocketAddr), string> uses io {
+    // Whoever waits for the program to say that it is ready has to see it.
+    __flush(1);
+    let room = __alloc(128);
+    let socket = __net_accept(__socket_of(&l.socket), room);
+    let out = if socket < 0 {
+        err(__net_text(socket))
+    } else {
+        ok((TcpStream { socket: __new_socket(socket) }, __address_in(room)))
+    };
+    __free(room);
+    out
+}
+
+// What `for stream in listener.incoming()` takes in every round.
+fn next_incoming(l: &TcpListener) -> option<result<TcpStream, string>> uses io {
+    some(match TcpListener::accept(l) {
+        ok((stream, _)) => ok(stream),
+        err(why) => err(why),
+    })
+}
+
+fn local_addr(l: &TcpListener) -> result<SocketAddr, string> uses io {
+    __name_of(__socket_of(&l.socket), false)
+}
+
+fn set_nonblocking(l: &TcpListener, on: bool) -> result<unit, string> uses io {
+    __net_result(__net_nonblocking(__socket_of(&l.socket), on))
+}
+
+fn try_clone(l: &TcpListener) -> result<TcpListener, string> uses io {
+    ok(TcpListener { socket: __other_socket(&l.socket)? })
+}

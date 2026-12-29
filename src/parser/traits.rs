@@ -267,6 +267,7 @@ impl Parser {
                 _ => {}
             }
         }
+        (self.sockets, self.readers) = super::sockets::look(&self.toks);
         if has_aliases {
             self.read_aliases();
         }

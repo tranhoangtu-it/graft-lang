@@ -1,0 +1,20 @@
+// A length of time, as far as the time limits of sockets need it.
+struct Duration {
+    nanos: i64,
+}
+
+fn from_secs(secs: u64) -> Duration {
+    Duration { nanos: secs * 1000000000 }
+}
+
+fn from_millis(millis: u64) -> Duration {
+    Duration { nanos: millis * 1000000 }
+}
+
+fn as_millis(d: &Duration) -> u64 {
+    d.nanos / 1000000
+}
+
+fn as_secs(d: &Duration) -> u64 {
+    d.nanos / 1000000000
+}

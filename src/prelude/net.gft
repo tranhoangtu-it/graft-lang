@@ -1,0 +1,525 @@
+// Sockets, with the names Rust has for them. What differs between the systems is in
+// `net_windows.gft` and `net_linux.gft`. An address is kept as the bytes the system takes
+// for it, in a string.
+
+// What a socket variable holds. The compiler closes it when the variable goes out of
+// scope and makes another one for the same connection where a copy is needed. `block` is
+// the address of five words: the socket, and for what was read ahead the address, how much
+// it holds, and where the bytes that are left start and end. 0 is a variable moved away.
+struct __Socket {
+    block: i64,
+}
+
+struct TcpListener {
+    socket: __Socket,
+}
+
+struct TcpStream {
+    socket: __Socket,
+}
+
+struct UdpSocket {
+    socket: __Socket,
+}
+
+struct SocketAddr {
+    ip: string,
+    port: u16,
+}
+
+// Which way of a connection `shutdown` ends.
+enum Shutdown {
+    Read,
+    Write,
+    Both,
+}
+
+fn __new_socket(socket: i64) -> __Socket {
+    __Socket { block: __new_block(socket) }
+}
+
+fn __new_block(socket: i64) -> i64 {
+    let block = __alloc(40);
+    __poke(block, socket);
+    __poke(block + 8, 0);
+    __poke(block + 16, 0);
+    __poke(block + 24, 0);
+    __poke(block + 32, 0);
+    block
+}
+
+fn __drop_socket(block: i64) {
+    if block == 0 {
+        return;
+    }
+    __net_close(__peek(block));
+    if __peek(block + 8) != 0 {
+        __free(__peek(block + 8));
+    }
+    __free(block);
+}
+
+fn __clone_socket(block: i64) -> i64 {
+    if block == 0 {
+        return 0;
+    }
+    let socket = __net_dup(__peek(block));
+    if socket < 0 {
+        __fatal("error: cannot make another handle for a socket\n");
+    }
+    __new_block(socket)
+}
+
+fn __socket_of(s: &__Socket) -> i64 {
+    __peek(s.block)
+}
+
+fn __other_socket(s: &__Socket) -> result<__Socket, string> {
+    let socket = __net_dup(__socket_of(s));
+    if socket < 0 {
+        return err(__net_text(socket));
+    }
+    ok(__new_socket(socket))
+}
+
+fn __net_result(code: i64) -> result<unit, string> {
+    if code < 0 { err(__net_text(code)) } else { ok() }
+}
+
+// ---- addresses ----------------------------------------------------------------
+
+fn __push_byte(to: &mut string, byte: i64) {
+    __poke(__at(to), __add_byte(__word(to), byte));
+}
+
+fn __port_digits(text: &string, most: i64) -> option<i64> {
+    if len(text) == 0 || len(text) > 5 {
+        return none;
+    }
+    let mut n = 0;
+    for b in text {
+        if b < '0' || b > '9' {
+            return none;
+        }
+        n = n * 10 + b - '0';
+    }
+    if n > most { none } else { some(n) }
+}
+
+// The four bytes of `a.b.c.d`.
+fn __ip4(text: &string) -> option<string> {
+    let parts = text.split(".");
+    if len(parts) != 4 {
+        return none;
+    }
+    let mut out: string = "";
+    for part in parts {
+        if len(part) > 1 && part[0] == '0' {
+            return none;
+        }
+        let some(n) = __port_digits(&part, 255) else {
+            return none;
+        };
+        __push_byte(&mut out, n);
+    }
+    some(out)
+}
+
+// The groups of one side of an IPv6 address, two bytes each.
+fn __groups(text: &string, out: &mut string) -> bool {
+    if len(text) == 0 {
+        return true;
+    }
+    let parts = text.split(":");
+    for i, part in parts {
+        if i == len(parts) - 1 && part.contains(".") {
+            let some(last) = __ip4(&part) else {
+                return false;
+            };
+            out.append(last);
+            continue;
+        }
+        if len(part) == 0 || len(part) > 4 {
+            return false;
+        }
+        let mut n = 0;
+        for c in part {
+            let some(d) = to_char(c).to_digit(16) else {
+                return false;
+            };
+            n = n * 16 + d;
+        }
+        __push_byte(out, n >> 8);
+        __push_byte(out, n & 255);
+    }
+    true
+}
+
+// The sixteen bytes of an IPv6 address.
+fn __ip6(text: &string) -> option<string> {
+    let mut head: string = "";
+    let mut tail: string = "";
+    if let some(at) = text.index_of("::") {
+        if !__groups(&text.slice(0, at), &mut head) || !__groups(&text.slice(at + 2, len(text)), &mut tail) {
+            return none;
+        }
+        if len(head) + len(tail) > 14 {
+            return none;
+        }
+        while len(head) + len(tail) < 16 {
+            __push_byte(&mut head, 0);
+        }
+        head.append(tail);
+    } else if !__groups(text, &mut head) {
+        return none;
+    }
+    if len(head) == 16 { some(head) } else { none }
+}
+
+fn __address(family: i64, port: i64, ip: &string) -> string {
+    let mut out: string = "";
+    for b in [family, 0, port >> 8, port & 255] {
+        __push_byte(&mut out, b);
+    }
+    if len(ip) == 16 {
+        for _ in 0..4 {
+            __push_byte(&mut out, 0);
+        }
+    }
+    out += ip;
+    let size = if len(ip) == 16 { 28 } else { 16 };
+    while len(out) < size {
+        __push_byte(&mut out, 0);
+    }
+    out
+}
+
+fn __address4(ip: &string, port: i64) -> string {
+    __address(2, port, ip)
+}
+
+fn __address6(ip: &string, port: i64) -> string {
+    __address(__INET6, port, ip)
+}
+
+fn __is_four(address: &string) -> bool {
+    address[0] == 2
+}
+
+fn __family(address: &string) -> i64 {
+    if __is_four(address) { 4 } else { 6 }
+}
+
+fn __set_port(address: &mut string, port: i64) {
+    __poke8(__word(address) + 10, port >> 8);
+    __poke8(__word(address) + 11, port & 255);
+}
+
+// IPv6 as it is written: the longest run of zero groups is left out.
+fn __show6(at: i64) -> string {
+    let mut groups: vec<i64> = [];
+    for i in 0..8 {
+        groups.push(__peek8(at + 2 * i) << 8 | __peek8(at + 2 * i + 1));
+    }
+    if groups[0..5].all(|g| g == 0) && groups[5] == 0xFFFF {
+        return "::ffff:{__peek8(at + 12)}.{__peek8(at + 13)}.{__peek8(at + 14)}.{__peek8(at + 15)}";
+    }
+    let mut from = -1;
+    let mut long = 1;
+    let mut run = 0;
+    for i in 0..8 {
+        run = if groups[i] == 0 { run + 1 } else { 0 };
+        if run > long {
+            long = run;
+            from = i + 1 - run;
+        }
+    }
+    let mut out: string = "";
+    let mut i = 0;
+    while i < 8 {
+        if i == from {
+            out += "::";
+            i += long;
+            continue;
+        }
+        if len(out) > 0 && out[len(out) - 1] != ':' {
+            out.push(':');
+        }
+        out += format("{:x}", groups[i]);
+        i += 1;
+    }
+    out
+}
+
+// The address the system wrote into a room of 8 and 112 bytes.
+fn __address_in(room: i64) -> SocketAddr {
+    let at = room + 8;
+    let port = __peek8(at + 2) << 8 | __peek8(at + 3);
+    let ip = if __peek8(at) == 2 {
+        "{__peek8(at + 4)}.{__peek8(at + 5)}.{__peek8(at + 6)}.{__peek8(at + 7)}"
+    } else {
+        __show6(at + 8)
+    };
+    SocketAddr { ip, port }
+}
+
+fn __name_of(socket: i64, peer: bool) -> result<SocketAddr, string> {
+    let room = __alloc(128);
+    let code = __net_name(socket, peer, room);
+    let out = if code < 0 { err(__net_text(code)) } else { ok(__address_in(room)) };
+    __free(room);
+    out
+}
+
+// The host and the port of `host:port`, `[v6]:port` or `("host", port)`.
+fn __split_address(text: &string) -> result<(string, i64), string> {
+    let mut host: string = "";
+    let mut port: string = "";
+    if text.starts_with("(\"") && text.ends_with(")") {
+        if let some(at) = text.index_of("\", ") {
+            host = text.slice(2, at);
+            port = text.slice(at + 3, len(text) - 1);
+        }
+    } else if text.starts_with("[") {
+        if let some(at) = text.index_of("]:") {
+            host = text.slice(1, at);
+            port = text.slice(at + 2, len(text));
+        }
+    } else if let some(at) = text.rfind(":") {
+        host = text.slice(0, at);
+        port = text.slice(at + 1, len(text));
+        if host.contains(":") {
+            host.clear();
+        }
+    }
+    let some(number) = __port_digits(&port, 65535) else {
+        return err("`{text}` is not an address such as `127.0.0.1:80`");
+    };
+    if len(host) == 0 || host.contains("\0") {
+        return err("`{text}` is not an address such as `127.0.0.1:80`");
+    }
+    ok((host, number))
+}
+
+fn __resolve_address(address: &string) -> result<vec<string>, string> uses io {
+    let (host, port) = __split_address(address)?;
+    __resolve(&host, port)
+}
+
+// ---- listening and connecting -------------------------------------------------
+
+// A socket that listens (1) or only takes datagrams (0) at the first address that works.
+fn __open_at(address: &string, listening: bool) -> result<__Socket, string> uses io {
+    let mut why = -1;
+    for at in __resolve_address(address)? {
+        let socket = __net_socket(__family(&at), !listening);
+        if socket < 0 {
+            why = socket;
+            continue;
+        }
+        if listening {
+            __net_reuse(socket);
+        }
+        let mut code = __net_bind(socket, &at);
+        if code == 0 && listening {
+            code = __net_listen(socket);
+        }
+        if code == 0 {
+            return ok(__new_socket(socket));
+        }
+        __net_close(socket);
+        why = code;
+    }
+    err("cannot use `{address}`: {__net_text(why)}")
+}
+
+// Connects within `ms` milliseconds, or as long as the system tries with 0.
+fn __connect_one(socket: i64, at: &string, ms: i64) -> i64 {
+    if ms <= 0 {
+        return __net_connect(socket, at);
+    }
+    __net_nonblocking(socket, true);
+    let mut code = __net_connect(socket, at);
+    // Under way: `EINPROGRESS` on Linux.
+    if __net_would_block(code) || code == -115 {
+        let list = __alloc(32);
+        __poll_set(list, 0, socket, true);
+        let ready = __net_poll(list, 1, ms);
+        code = if ready > 0 {
+            __net_pending(socket)
+        } else if ready == 0 {
+            __net_timed_out()
+        } else {
+            ready
+        };
+        __free(list);
+    }
+    __net_nonblocking(socket, false);
+    code
+}
+
+fn __connect_any(all: &[string], ms: i64) -> result<__Socket, i64> {
+    let mut why = -1;
+    for at in all {
+        let socket = __net_socket(__family(&at), false);
+        if socket < 0 {
+            why = socket;
+            continue;
+        }
+        let code = __connect_one(socket, &at, ms);
+        if code == 0 {
+            return ok(__new_socket(socket));
+        }
+        __net_close(socket);
+        why = code;
+    }
+    err(why)
+}
+
+fn __connect_to(address: &string, ms: i64) -> result<TcpStream, string> uses io {
+    let all = __resolve_address(address)?;
+    __flush(1);
+    match __connect_any(&all, ms) {
+        ok(socket) => ok(TcpStream { socket }),
+        err(code) => err("cannot connect to `{address}`: {__net_text(code)}"),
+    }
+}
+
+// Takes up to `count` bytes: those read ahead first, else what comes next.
+fn __stream_recv(s: &TcpStream, to: i64, count: i64) -> i64 {
+    let block = s.socket.block;
+    let from = __peek(block + 24);
+    let held = __peek(block + 32) - from;
+    if held > 0 {
+        let n = min(held, count);
+        __copy(__peek(block + 8) + from, to, n);
+        __poke(block + 24, from + n);
+        return n;
+    }
+    __flush(1);
+    __net_recv(__peek(block), to, count)
+}
+
+// Everything up to the end of the connection, at the end of `out`.
+fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, string> {
+    let room = __alloc(65536);
+    let mut got = __stream_recv(s, room, 65536);
+    while got > 0 {
+        __add_to(out, room, got);
+        got = __stream_recv(s, room, 65536);
+    }
+    __free(room);
+    if got < 0 {
+        return err(__net_text(got));
+    }
+    ok()
+}
+
+// Reads ahead into the buffer of the stream. Gives what `recv` gives.
+fn __fill(block: i64) -> i64 {
+    let mut buffer = __peek(block + 8);
+    if buffer == 0 {
+        buffer = __alloc(4096);
+        __poke(block + 8, buffer);
+        __poke(block + 16, 4096);
+    }
+    let from = __peek(block + 24);
+    let held = __peek(block + 32) - from;
+    if held == 0 {
+        __poke(block + 24, 0);
+        __poke(block + 32, 0);
+    } else if from > 0 && __peek(block + 32) == __peek(block + 16) {
+        __copy(buffer + from, buffer, held);
+        __poke(block + 24, 0);
+        __poke(block + 32, held);
+    } else if __peek(block + 32) == __peek(block + 16) {
+        let larger = __alloc(2 * held);
+        __copy(buffer, larger, held);
+        __free(buffer);
+        buffer = larger;
+        __poke(block + 8, buffer);
+        __poke(block + 16, 2 * held);
+    }
+    let end = __peek(block + 32);
+    __flush(1);
+    let got = __net_recv(__peek(block), buffer + end, __peek(block + 16) - end);
+    if got > 0 {
+        __poke(block + 32, end + got);
+    }
+    got
+}
+
+// The bytes up to and with the next line break, or what is left at the end.
+fn __next_bytes_line(s: &TcpStream) -> result<string, string> {
+    let block = s.socket.block;
+    let mut line: string = "";
+    loop {
+        let from = __peek(block + 24);
+        let end = __peek(block + 32);
+        let buffer = __peek(block + 8);
+        let mut at = from;
+        while at < end && __peek8(buffer + at) != '\n' {
+            at += 1;
+        }
+        let found = at < end;
+        let upto = if found { at + 1 } else { end };
+        __add_to(&mut line, buffer + from, upto - from);
+        __poke(block + 24, upto);
+        if found {
+            return ok(line);
+        }
+        let got = __fill(block);
+        if got < 0 {
+            return err(__net_text(got));
+        }
+        if got == 0 {
+            return ok(line);
+        }
+    }
+}
+
+fn __send_all(socket: i64, from: i64, count: i64) -> i64 {
+    let mut sent = 0;
+    while sent < count {
+        let n = __net_send(socket, from + sent, count - sent);
+        if n < 0 {
+            return n;
+        }
+        sent += n;
+    }
+    0
+}
+
+// The bytes of a list as they lie side by side, in a block of their own.
+fn __packed(data: &[u8]) -> i64 {
+    let room = __alloc(len(data) + 1);
+    for i in 0..len(data) {
+        __poke8(room + i, data[i]);
+    }
+    room
+}
+
+fn __set_timeout(socket: i64, writing: bool, limit: option<Duration>) -> result<unit, string> {
+    let ms = match limit {
+        some(d) => {
+            let ms = d.as_millis();
+            if ms <= 0 {
+                return err("cannot set a 0 duration timeout");
+            }
+            ms
+        }
+        none => 0,
+    };
+    __net_result(__net_timeout(socket, writing, ms))
+}
+
+fn __udp_target(s: &UdpSocket, address: &string) -> result<string, string> uses io {
+    // Of the addresses of a name one of the kind the socket has.
+    let own = __name_of(__socket_of(&s.socket), false)?;
+    for at in __resolve_address(address)? {
+        if __is_four(&at) == own.is_ipv4() {
+            return ok(at);
+        }
+    }
+    err("`{address}` has no address the socket can reach")
+}

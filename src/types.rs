@@ -54,6 +54,24 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BTreeSet",
 ];
 
+/// The type of the library for what the system holds open. A value owns it: the library
+/// closes it when the value goes away (`__drop_socket`) and makes another handle for the same
+/// thing where a copy is needed (`__clone_socket`).
+pub(crate) const SOCKET: &str = "__Socket";
+
+/// The types of the library that have functions of their own and that a program may
+/// declare anew.
+pub(crate) const LIBRARY_TYPES: [&str; 8] = [
+    "TcpListener",
+    "TcpStream",
+    "UdpSocket",
+    "SocketAddr",
+    "Shutdown",
+    "Duration",
+    "HttpRequest",
+    "HttpResponse",
+];
+
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
 

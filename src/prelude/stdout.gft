@@ -17,3 +17,25 @@ fn write_line(to: &Stdout, text: &string) uses io {
 
 // What was printed comes out in time without it.
 fn flush(to: &Stdout) {}
+
+fn write_string(to: &Stdout, text: &string) -> result<unit, string> uses io {
+    print_text(text);
+    ok()
+}
+
+fn write_all(to: &Stdout, data: &[u8]) -> result<unit, string> uses io {
+    let room = __packed(data);
+    __put(room, len(data));
+    __free(room);
+    ok()
+}
+
+fn write_formatted(to: &Stdout, text: &string) -> result<unit, string> uses io {
+    print_text(text);
+    ok()
+}
+
+fn write_formatted_line(to: &Stdout, text: &string) -> result<unit, string> uses io {
+    print(text);
+    ok()
+}

@@ -49,10 +49,19 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/net.gft")),
+    ("SocketAddr", include_str!("prelude/socket_addr.gft")),
+    ("TcpListener", include_str!("prelude/tcp_listener.gft")),
+    ("TcpStream", include_str!("prelude/tcp_stream.gft")),
+    ("UdpSocket", include_str!("prelude/udp_socket.gft")),
+    ("Duration", include_str!("prelude/duration.gft")),
+    ("string", include_str!("prelude/utf8.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
+const NET_WINDOWS: &str = include_str!("prelude/net_windows.gft");
+const NET_LINUX: &str = include_str!("prelude/net_linux.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -79,11 +88,11 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => WINDOWS,
-        Os::Linux => LINUX,
+        Os::Windows => [WINDOWS, NET_WINDOWS],
+        Os::Linux => [LINUX, NET_LINUX],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain([("", system)])
+    shared.chain(system.map(|text| ("", text)))
 }
 
 /// Gives an item of the library its full name.

@@ -4,7 +4,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
 use super::exprs::tuple;
-use super::{changes, habits, Parser, R};
+use super::{changes, habits, sockets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
@@ -678,6 +678,13 @@ impl Parser {
         let items = self.header_expr()?;
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
+        if self.sockets && !inclusive && !names.contains(['(', ',']) {
+            if let Some((step, count)) = sockets::pieces(&items, &self.readers) {
+                let body = self.body_of(&changing)?;
+                let span = self.span(start, body.span.end);
+                return Ok(sockets::one_by_one(&names, step, count, body, span));
+            }
+        }
         if !inclusive && *self.peek() != T::DotDot {
             let body = self.body_of(&changing)?;
             let end = body.span.end;

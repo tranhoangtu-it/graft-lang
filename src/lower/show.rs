@@ -51,6 +51,12 @@ impl<'a> Lowerer<'a> {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
+            // As Rust writes it, also with `{:?}`.
+            Ty::Named("SocketAddr", _) if self.types.is_library_type("SocketAddr") => {
+                let call = self.runtime("std::SocketAddr::to_string", vec![value]);
+                let text = self.kept(vec![call], Ty::String)?.place.word(0);
+                self.runtime("__add", vec![out, text])
+            }
             Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
                 let Some(function) = self.own(name, "to_string") else {
                     return internal(format!("no text for `{name}`"));

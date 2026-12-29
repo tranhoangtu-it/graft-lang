@@ -309,7 +309,12 @@ impl<'s> Checker<'s> {
         }
         let got = first.map(|l| cx.resolve(l.ty));
         let in_library = |m: &str| format!("{}::{m}::{name}", crate::defs::LIBRARY);
-        let special = got.and_then(receiver_module).map(in_library);
+        let of_library = got.and_then(|t| match t {
+            Ty::Named(ty, _) if sigs.is_library_type(ty) => Some(ty),
+            _ => None,
+        });
+        let receiver = got.and_then(receiver_module).or(of_library);
+        let special = receiver.map(in_library);
         let wider = got.and_then(wider_module).map(in_library);
         // `shape.area()` also finds the function beside the type of `shape`.
         let beside = got
@@ -324,7 +329,7 @@ impl<'s> Checker<'s> {
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
-        let names = match method && got.and_then(receiver_module).is_some() {
+        let names = match method && receiver.is_some() {
             true => [own, special, wider, inside, plain, beside, library],
             false => [own, inside, plain, beside, special, wider, library],
         };

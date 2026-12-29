@@ -1,0 +1,180 @@
+// One end of a connection.
+
+fn connect<A>(address: &A) -> result<TcpStream, string> uses io {
+    __connect_to(&format("{}", address), 0)
+}
+
+fn connect_timeout<A>(address: &A, limit: Duration) -> result<TcpStream, string> uses io {
+    __connect_to(&format("{}", address), max(limit.as_millis(), 1))
+}
+
+fn read(s: &TcpStream, into: &mut [u8]) -> result<u64, string> uses io {
+    let count = min(len(into), 65536);
+    if count == 0 {
+        return ok(0);
+    }
+    let room = __alloc(count);
+    let got = __stream_recv(s, room, count);
+    for i in 0..got {
+        into[i] = __peek8(room + i);
+    }
+    __free(room);
+    if got < 0 {
+        return err(__net_text(got));
+    }
+    ok(got)
+}
+
+fn read_exact(s: &TcpStream, into: &mut [u8]) -> result<unit, string> uses io {
+    let count = len(into);
+    let room = __alloc(count + 1);
+    let mut have = 0;
+    while have < count {
+        let got = __stream_recv(s, room + have, count - have);
+        if got <= 0 {
+            __free(room);
+            return err(if got == 0 { "failed to fill whole buffer" } else { __net_text(got) });
+        }
+        have += got;
+    }
+    for i in 0..count {
+        into[i] = __peek8(room + i);
+    }
+    __free(room);
+    ok()
+}
+
+fn read_to_end(s: &TcpStream, out: &mut vec<u8>) -> result<u64, string> uses io {
+    let mut all: string = "";
+    let done = __read_all(s, &mut all);
+    for b in all {
+        out.push(b);
+    }
+    done?;
+    ok(len(all))
+}
+
+fn read_to_string(s: &TcpStream, out: &mut string) -> result<u64, string> uses io {
+    let mut all: string = "";
+    __read_all(s, &mut all)?;
+    if !__is_text(&all) {
+        return err("stream did not contain valid UTF-8");
+    }
+    out += all;
+    ok(len(all))
+}
+
+fn read_line(s: &TcpStream, out: &mut string) -> result<u64, string> uses io {
+    let line = __next_bytes_line(s)?;
+    if !__is_text(&line) {
+        return err("stream did not contain valid UTF-8");
+    }
+    out += line;
+    ok(len(line))
+}
+
+// What `for line in reader.lines()` takes in every round.
+fn next_line(s: &TcpStream) -> option<result<string, string>> uses io {
+    let mut line: string = "";
+    match TcpStream::read_line(s, &mut line) {
+        ok(0) => none,
+        ok(_) => {
+            if line.ends_with("\n") {
+                let _ = line.pop();
+                if line.ends_with("\r") {
+                    let _ = line.pop();
+                }
+            }
+            some(ok(line))
+        }
+        err(why) => some(err(why)),
+    }
+}
+
+fn write(s: &TcpStream, data: &[u8]) -> result<u64, string> uses io {
+    let room = __packed(data);
+    let sent = __net_send(__socket_of(&s.socket), room, len(data));
+    __free(room);
+    if sent < 0 {
+        return err(__net_text(sent));
+    }
+    ok(sent)
+}
+
+fn write_all(s: &TcpStream, data: &[u8]) -> result<unit, string> uses io {
+    let room = __packed(data);
+    let code = __send_all(__socket_of(&s.socket), room, len(data));
+    __free(room);
+    __net_result(code)
+}
+
+// What `write_all(text.as_bytes())` is read as.
+fn write_string(s: &TcpStream, text: &string) -> result<unit, string> uses io {
+    __net_result(__send_all(__socket_of(&s.socket), __word(text) + 8, len(text)))
+}
+
+// What `write!` is read as in a program with sockets.
+fn write_formatted(s: &TcpStream, text: &string) -> result<unit, string> uses io {
+    TcpStream::write_string(s, text)
+}
+
+// Everything is sent at once.
+fn flush(s: &TcpStream) {}
+
+fn shutdown(s: &TcpStream, how: Shutdown) -> result<unit, string> uses io {
+    let which = match how {
+        Shutdown::Read => 0,
+        Shutdown::Write => 1,
+        Shutdown::Both => 2,
+    };
+    __net_result(__net_shutdown(__socket_of(&s.socket), which))
+}
+
+fn peer_addr(s: &TcpStream) -> result<SocketAddr, string> uses io {
+    __name_of(__socket_of(&s.socket), true)
+}
+
+fn local_addr(s: &TcpStream) -> result<SocketAddr, string> uses io {
+    __name_of(__socket_of(&s.socket), false)
+}
+
+fn set_read_timeout(s: &TcpStream, limit: option<Duration>) -> result<unit, string> uses io {
+    __set_timeout(__socket_of(&s.socket), false, limit)
+}
+
+fn set_write_timeout(s: &TcpStream, limit: option<Duration>) -> result<unit, string> uses io {
+    __set_timeout(__socket_of(&s.socket), true, limit)
+}
+
+fn set_nonblocking(s: &TcpStream, on: bool) -> result<unit, string> uses io {
+    __net_result(__net_nonblocking(__socket_of(&s.socket), on))
+}
+
+fn set_nodelay(s: &TcpStream, on: bool) -> result<unit, string> uses io {
+    // IPPROTO_TCP and TCP_NODELAY
+    __net_result(__net_set(__socket_of(&s.socket), 6, 1, if on { 1 } else { 0 }))
+}
+
+fn try_clone(s: &TcpStream) -> result<TcpStream, string> uses io {
+    ok(TcpStream { socket: __other_socket(&s.socket)? })
+}
+
+// `reader.lines().map(make).take_while(wanted)`, which takes no line after the first one
+// that is not wanted.
+fn lines_while(s: &TcpStream, make: fn(result<string, string>) -> string, wanted: fn(&string) -> bool) -> vec<string> uses io {
+    let mut out: vec<string> = [];
+    while let some(line) = TcpStream::next_line(s) {
+        let line = make(line);
+        if !wanted(&line) {
+            break;
+        }
+        out.push(line);
+    }
+    out
+}
+
+fn write_formatted_line(s: &TcpStream, text: &string) -> result<unit, string> uses io {
+    let mut line = clone(text);
+    line.push('\n');
+    TcpStream::write_string(s, &line)
+}

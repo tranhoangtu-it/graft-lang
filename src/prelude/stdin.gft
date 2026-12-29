@@ -39,3 +39,22 @@ fn lines(from: &Stdin) -> vec<result<string, string>> uses io {
     }
     out
 }
+
+fn next_line(from: &Stdin) -> option<result<string, string>> uses io {
+    let some(line) = std::read_line() else {
+        return none;
+    };
+    some(ok(line))
+}
+
+fn lines_while(from: &Stdin, make: fn(result<string, string>) -> string, wanted: fn(&string) -> bool) -> vec<string> uses io {
+    let mut out: vec<string> = [];
+    while let some(line) = std::read_line() {
+        let line = make(ok(line));
+        if !wanted(&line) {
+            break;
+        }
+        out.push(line);
+    }
+    out
+}

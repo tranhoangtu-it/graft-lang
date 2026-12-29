@@ -9,7 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, U64};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, SOCKET, U64};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
@@ -180,6 +180,10 @@ impl Lowerer<'_> {
                 let step = Expr::Const(8 * self.layouts.stride(*e)? as i64);
                 return Ok(vec![self.runtime("__copy_list", vec![list, step])]);
             }
+            Ty::Named(SOCKET, _) => {
+                let socket = place.word(0);
+                return Ok(vec![self.runtime("__clone_socket", vec![socket])]);
+            }
             _ => {}
         }
         if !self.layouts.is_owned(ty) {
@@ -195,6 +199,11 @@ impl Lowerer<'_> {
     pub(super) fn drop_value(&mut self, place: &Place, ty: Ty) -> R<()> {
         let is_literal = matches!(place, Place::Words(w) if matches!(w[..], [Expr::Text(_)]));
         if is_literal || !self.layouts.is_owned(ty) {
+            return Ok(());
+        }
+        if let Ty::Named(SOCKET, _) = ty {
+            let call = self.runtime("__drop_socket", vec![place.word(0)]);
+            self.out.push(Stmt::Do(call));
             return Ok(());
         }
         let owned_elements = matches!(ty, Ty::Vec(e) if self.layouts.is_owned(*e));
