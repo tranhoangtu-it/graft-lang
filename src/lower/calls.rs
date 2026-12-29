@@ -12,7 +12,7 @@ use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::link::foreign_symbol;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE, U128, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, RANGE, U128, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -464,7 +464,7 @@ impl<'a> Lowerer<'a> {
                     }
                     (Ty::F64, U64) => self.runtime("__large_to_f64", vec![value]),
                     (Ty::F64, _) if from.is_whole() => Expr::Un(Un::ToFloat, Box::new(value)),
-                    (Ty::I64, Ty::F64) => self.whole_part(value),
+                    (Ty::I64 | LEN, Ty::F64) => self.whole_part(value),
                     (U64, Ty::F64) => self.runtime("__f64_to_large", vec![value]),
                     (Ty::Int(kind), Ty::F64) => {
                         let greatest = (1i64 << (kind.bits() - u32::from(kind.is_signed()))) - 1;

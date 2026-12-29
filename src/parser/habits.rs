@@ -279,8 +279,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "f64::consts::E" | "consts::E" => named("f64::E"),
         "f32::consts::PI" => named("f32::PI"),
         "f32::consts::E" => named("f32::E"),
-        // No list is longer, and it stays greater than all others among numbers of any kind.
-        "usize::MAX" | "isize::MAX" => named("i64::MAX"),
+        "usize::MAX" => named("u64::MAX"),
+        "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),

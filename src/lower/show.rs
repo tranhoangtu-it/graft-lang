@@ -274,7 +274,7 @@ impl<'a> Lowerer<'a> {
             (_, _, Some(base)) if ty.is_whole() || ty.is_wide() => {
                 let word = match ty {
                     // The bits a negative one has.
-                    Ty::Int(kind) if kind.is_signed() => {
+                    Ty::Int(kind) if kind.is_signed() && kind.bits() < 64 => {
                         Expr::bin(Bin::And, word, Expr::Const((1 << kind.bits()) - 1))
                     }
                     _ => word,

@@ -6,7 +6,8 @@ use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
 use crate::types::{
-    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, ORDERING, SEALED_TYPES, U128,
+    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, LEN, ORDERING, SEALED_TYPES,
+    U128,
 };
 
 use super::context::Cx;
@@ -270,7 +271,7 @@ impl<'s> Checker<'s> {
             self.child(n, 0, cx, |c, a, cx| {
                 c.gone_through(a, elem, Some(looked), false, cx)
             });
-            return Some(Ty::I64);
+            return Some(LEN);
         }
         let has_length = ty.element().is_some()
             || ty == Ty::String
@@ -284,7 +285,7 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", n, msg, None);
             return None;
         }
-        Some(Ty::I64)
+        Some(LEN)
     }
 
     fn conversion<'a>(
