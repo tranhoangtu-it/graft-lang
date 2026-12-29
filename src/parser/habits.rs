@@ -625,6 +625,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.insert(0, first);
             call(&format!(".{name}"), args)
         }
+        // `file.take(100).read_to_string(&mut text)`
+        "read_to_string" if count == 2 && on(Kind::Call, ".take", 2) => {
+            let text = args.pop();
+            args = args.swap_remove(0).kids;
+            if args[0].kind == Kind::Call && args[0].val == ".by_ref" {
+                args[0] = args[0].kids[0].clone();
+            }
+            args.extend(text);
+            call(".read_part", args)
+        }
         // What a function for `Display` writes with.
         "write_str" | "pad" if count == 2 => call(".write_text", args),
         "write_char" if count == 2 => call(".push", args),
@@ -937,9 +947,22 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         Some(Ty::Named("BTreeSet", _)) => ".to_btree_set",
         Some(Ty::Named("deque", _)) => ".to_deque",
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
-        Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",
-        Some(Ty::Named("option", [Ty::Vec(_)])) => ".all_some",
-
+        Some(Ty::Named("result", [Ty::Vec(_) | Ty::Named("_", _), _])) => ".all_ok",
+        Some(Ty::Named("option", [Ty::Vec(_) | Ty::Named("_", _)])) => ".all_some",
+        // `.collect::<Result<HashMap<_, _>, _>>()`: what all of them make, if none went wrong.
+        Some(Ty::Named(kind @ ("result" | "option"), [inside, ..])) => {
+            let span = list.span;
+            let all = if kind == "result" {
+                ".all_ok"
+            } else {
+                ".all_some"
+            };
+            let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+            let made = collected(new(Kind::Var, "all", vec![]), Some(*inside));
+            let body = new(Kind::Block, "", vec![made]);
+            let make = new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body]);
+            return call(".map", vec![call(all, vec![list]), make]);
+        }
         // What comes out of a function for lists is one already.
         _ if is_other(&list) => ".to_vec",
         _ => return list,

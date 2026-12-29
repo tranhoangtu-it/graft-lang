@@ -462,7 +462,7 @@ impl Parser {
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.beside.next |= own == "next";
-                        self.beside.reads |= own == "read";
+
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
@@ -844,6 +844,24 @@ impl Parser {
         let p = self;
         let mut found = Vec::new();
         while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
+            if *p.peek() == T::Lt {
+                // `<T as FromStr>::Err: Debug` says nothing about `T`.
+                let mut depth = 0;
+                while depth > 0 || !matches!(p.peek(), T::Comma | T::LBrace | T::Semi | T::Eof) {
+                    match p.peek() {
+                        T::Lt | T::LParen => depth += 1,
+                        T::Gt | T::RParen => depth -= 1,
+                        T::Shr => depth -= 2,
+                        T::Eof => break,
+                        _ => {}
+                    }
+                    p.bump()?;
+                }
+                if !p.eat(&T::Comma)? {
+                    break;
+                }
+                continue;
+            }
             let of = p.type_value()?;
             p.expect(T::Colon)?;
             let mut bounds = p.bounds()?;

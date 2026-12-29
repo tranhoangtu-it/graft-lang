@@ -34,7 +34,7 @@ fn kind_of(ty: Ty) -> Option<&'static str> {
             "std::ChildStderr" => "child_stderr",
             "TcpStream" => "tcp_stream",
             "std::Cursor" => "cursor",
-            "std::BufReader" => "buf_reader",
+            "std::ReadAhead" => "read_ahead",
             _ => return None,
         },
         _ => return None,
@@ -80,10 +80,7 @@ impl Signatures {
             }
             _ => false,
         };
-        [
-            has(WRITE).then_some("Write"),
-            has(READ).then_some("Read"),
-        ]
+        [has(WRITE).then_some("Write"), has(READ).then_some("Read")]
     }
 
     /// Why a type has none of these traits, in the words of a program.

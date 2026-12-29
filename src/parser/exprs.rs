@@ -445,9 +445,7 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
-            "flush" if self.streams.has_own && kids.len() == 1 => {
-                habits::call(".flush_all", kids)
-            }
+            "flush" if self.streams.has_own && kids.len() == 1 => habits::call(".flush_all", kids),
             _ if self.sockets || self.streams.has_own || !self.readers.is_empty() => {
                 let is_lent = kids.first().is_some_and(|k| k.kind == Kind::Ref);
                 // A text can be lent as well, where no socket is near.

@@ -16,6 +16,8 @@ pub(super) struct Streams {
     /// The file has a writer of its own, whose errors `?` passes on.
     pub(super) has_own: bool,
 
+    /// It has a reader of its own, which `BufReader::new` keeps what it read ahead for.
+    pub(super) has_reader: bool,
     /// It asks an error for its kind.
     pub(super) asks_kind: bool,
 }
@@ -55,6 +57,7 @@ pub(super) fn look(toks: &[Token]) -> Streams {
             of_io |= last == "Write" && from.contains("io");
         } else if next == Some(&T::For) && !word.contains("fmt") {
             found.has_own |= last == "Write";
+            found.has_reader |= last == "Read";
         }
     }
     found.is_text &= !of_io;
@@ -133,6 +136,10 @@ impl Parser {
             let mut all = generics.into_iter().flat_map(|g| &g.kids);
             all.any(|g| g.val == name && g.kids.iter().any(is_stream))
         };
+        // The types of a function of the library are read without what it does.
+        if body.kids.is_empty() {
+            return;
+        }
         for p in &mut params.kids {
             let Some(ty @ Ty::Named(name, [])) = p.kids[0].ty.get() else {
                 continue;
@@ -169,10 +176,11 @@ impl Parser {
                 Ok(new("Cursor::new", vec![bytes]))
             }
             (Some("BufReader"), Some("new" | "with_capacity"), count)
-                if self.beside.reads && count > 0 =>
+                if self.streams.has_reader && count > 0 =>
             {
-                Ok(new("BufReader::new", args.split_off(count - 1)))
+                Ok(new("ReadAhead::new", args.split_off(count - 1)))
             }
+            (Some("Cursor"), Some("new"), 1) => Ok(new("Cursor::new", args)),
             // An error is its text here.
             (Some("Error"), Some("new"), 2) if args[0].val.contains("ErrorKind::") => {
                 let is_told = !args[0].val.ends_with("ErrorKind::Other") && self.streams.asks_kind;

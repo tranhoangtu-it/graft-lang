@@ -910,7 +910,8 @@ impl Signatures {
         let Ty::Named(name, args) = ty else {
             return None;
         };
-        if let ("mutex" | "rwlock" | "refcell" | "cell" | "arc" | "atomic", [inner]) = (name, args) {
+        if let ("mutex" | "rwlock" | "refcell" | "cell" | "arc" | "atomic", [inner]) = (name, args)
+        {
             let full = || intern(&format!("{LIBRARY}::{name}::default"));
             return self.has_start(*inner).then(full);
         }

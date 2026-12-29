@@ -194,6 +194,41 @@ fn has_escaped_brace(source: &str) -> bool {
     false
 }
 
+/// The bytes of a literal such as `b"\xFF\x00"` after its opening quote, and where it ends. `None`
+/// if they are the text that stands there, which is the usual case.
+fn bytes_of(text: &str) -> Option<(Vec<u8>, usize)> {
+    let raw = text.as_bytes();
+    let mut out = Vec::new();
+    let mut is_other = false;
+    let mut at = 0;
+    loop {
+        match *raw.get(at)? {
+            b'"' => return is_other.then_some((out, at + 1)),
+            b'\\' if raw.get(at + 1) == Some(&b'x') => {
+                let byte = u8::from_str_radix(text.get(at + 2..at + 4)?, 16).ok()?;
+                is_other |= byte >= 0x80;
+                out.push(byte);
+                at += 4;
+                continue;
+            }
+            b'\\' => {
+                at += 1;
+                out.push(match *raw.get(at)? {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'0' => 0,
+                    // A break in the literal, which says nothing about its bytes.
+                    b'\n' | b'\r' => return None,
+                    other => other,
+                });
+            }
+            byte => out.push(byte),
+        }
+        at += 1;
+    }
+}
+
 /// Reads a string or character literal whose opening quote is at `start`; returns
 /// its decoded contents and the index just past the closing quote.
 fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
@@ -649,6 +684,20 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     false => T::Str(text),
                 };
                 push(toks, &mut pending, t, i, end);
+                i = end;
+            }
+            b'b' if b.get(i + 1) == Some(&b'"') && bytes_of(&src[i + 2..]).is_some() => {
+                // Bytes that are no text are a list of numbers.
+                let (bytes, len) = bytes_of(&src[i + 2..]).unwrap_or_default();
+                let end = i + 2 + len;
+                push(toks, &mut pending, T::LBracket, i, end);
+                for (k, byte) in bytes.iter().enumerate() {
+                    if k > 0 {
+                        push(toks, &mut pending, T::Comma, i, end);
+                    }
+                    push(toks, &mut pending, T::Int(byte.to_string()), i, end);
+                }
+                push(toks, &mut pending, T::RBracket, i, end);
                 i = end;
             }
             b'b' if b.get(i + 1) == Some(&b'"') => {

@@ -95,7 +95,12 @@ fn only_streams(sig: &FnSig, param: Ty) -> bool {
         Ty::Param(sig.generics[*i]) == of
             && matches!(bound, Ty::Dyn(name, _) if crate::streams::is_of_streams(name))
     };
-    let count = sig.params.iter().chain([&sig.ret]).filter(|t| has(t)).count();
+    let count = sig
+        .params
+        .iter()
+        .chain([&sig.ret])
+        .filter(|t| has(t))
+        .count();
     count == 1 && sig.bounds.iter().any(is_one)
 }
 
@@ -505,6 +510,8 @@ impl<'s> Checker<'s> {
                 };
                 c.sig.params.len() == n.kids.len() && (could_take(*p, g) || goes_through)
             }
+            // `reader.read_line(&mut text)` is not the function `read_line()`.
+            (None, Some(_)) => !method,
             _ => true,
         };
         // One for lists serves other collections only where nothing else does.
@@ -805,7 +812,8 @@ impl<'s> Checker<'s> {
                 let param = Ty::Param(sig.generics[*i]);
                 let read = sig.params.iter().zip(&n.kids);
                 let read = read.filter(|(p, _)| p.target() == param);
-                cx.read_from.extend(read.map(|(_, a)| std::ptr::from_ref(a)));
+                cx.read_from
+                    .extend(read.map(|(_, a)| std::ptr::from_ref(a)));
             }
         }
         for (i, of) in &sig.bounds {
@@ -1190,9 +1198,12 @@ impl<'s> Checker<'s> {
             _ => mutable && !receiver && !passed_on,
         };
         let is_read = cx.read_from.iter().any(|r| std::ptr::eq(*r, a));
-        let is_list = matches!(cx.resolve(looked.ty).target(), Ty::Vec(_) | Ty::Slice(..) | Ty::Arr(..));
-        let is_made_here = a.kind == Kind::Ref && looked.spot.is_none();
-        if mutable && is_read && is_list && (is_made_here || a.kind != Kind::Ref) {
+        let is_list = matches!(
+            cx.resolve(looked.ty).target(),
+            Ty::Vec(_) | Ty::Slice(..) | Ty::Arr(..)
+        );
+        let goes_on = a.val == "&mut" && looked.spot.is_some();
+        if mutable && is_read && is_list && !goes_on {
             // `count(&b"a\nb"[..])`: bytes are read from by way of a place in them.
             let cursor = Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
             let better = Node::new(Kind::Ref, "&mut", vec![cursor]);
@@ -1229,11 +1240,7 @@ impl<'s> Checker<'s> {
             return None;
         }
         // `fib(80, &mut HashMap::new())`: what is written into it is gone after the call.
-        if mutable
-            && a.kind == Kind::Ref
-            && spot.is_none()
-            && (self.is_new(inner) || is_stream())
-        {
+        if mutable && a.kind == Kind::Ref && spot.is_none() && (self.is_new(inner) || is_stream()) {
             return None;
         }
         if mutable {

@@ -210,7 +210,7 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// of its own called so.
 const GUARDED: [(&str, &[&str]); 22] = [
     ("std::Cursor", &["Cursor", "io::Cursor"]),
-    ("std::BufReader", &["BufReader", "io::BufReader"]),
+    ("std::ReadAhead", &["ReadAhead"]),
     (
         "std::Stderr",
         &["Stderr", "io::Stderr", "StderrLock", "io::StderrLock"],

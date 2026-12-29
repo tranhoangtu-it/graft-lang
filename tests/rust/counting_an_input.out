@@ -1,0 +1,11 @@
+Counts { lines: 2, words: 4, bytes: 18 }
+Counts { lines: 0, words: 0, bytes: 0 }
+Counts { lines: 1, words: 3, bytes: 5 }
+Counts { lines: 0, words: 0, bytes: 0 }
+[111, 110, 101, 32]
+14 [116, 119, 111]
+4 [111, 110, 101, 32]
+["two", "", "three  é"]
+18
+"one t"
+NotFound

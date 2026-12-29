@@ -1,0 +1,13 @@
+2 "AB\nCD\n" 6
+X
+Y
+2
+<6>!
+AB
+CD
+<5>!
+
+== 2 ==
+8
+4 "one\n"
+"one\ntwo\nthree"

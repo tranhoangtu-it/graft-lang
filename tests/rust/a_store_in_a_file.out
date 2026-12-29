@@ -1,0 +1,12 @@
+replaced Ada
+removed green
+error: no such key: color
+5 writes, 75 bytes
+user:1 is Grace
+  user:1 = Grace
+  user:2 = Linus
+set	user:1	Grace
+set	user:2	Linus
+line 2 is corrupt: "what"
+Corrupt { line: 2, text: "what" }
+true

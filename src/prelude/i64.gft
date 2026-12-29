@@ -526,6 +526,14 @@ fn is_punctuation(byte: i64) -> bool {
     byte > ' ' && byte < 127 && !is_alphanumeric(byte)
 }
 
+fn is_ascii_graphic(code: i64) -> bool {
+    code > ' ' && code < 127
+}
+
+fn is_ascii_control(code: i64) -> bool {
+    code >= 0 && code < ' ' || code == 127
+}
+
 fn is_ascii(code: i64) -> bool {
     code >= 0 && code < 128
 }

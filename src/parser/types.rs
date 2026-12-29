@@ -134,8 +134,12 @@ impl Parser {
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
             return Ok(*of);
         }
-        let keeps = self.beside.reads && name.ends_with("BufReader");
-        let of_rust = || match self.beside.types.contains(&name) || keeps {
+        if let ([inner], true) = (args.as_slice(), self.streams.has_reader) {
+            if name.rsplit("::").next() == Some("BufReader") {
+                return Ok(Ty::with_args("ReadAhead", &[*inner]));
+            }
+        }
+        let of_rust = || match self.beside.types.contains(&name) {
             true => None,
             false => habits::type_of(&name, &args),
         };

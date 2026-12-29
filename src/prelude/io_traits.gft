@@ -446,13 +446,13 @@ fn __cursor__flush(to: &mut Cursor<vec<u8>>) -> result<unit, string> uses io {
 // ---- around another one --------------------------------------------------------
 
 // A reader of the program with what was read of it and not yet asked for.
-struct BufReader<R> {
+struct ReadAhead<R> {
     inner: R,
     kept: string,
     at: i64,
 }
 
-fn __buf_reader__read<R: io::Read>(from: &mut BufReader<R>, count: i64, text: &mut string) -> result<u64, string> uses io {
+fn __read_ahead__read<R: io::Read>(from: &mut ReadAhead<R>, count: i64, text: &mut string) -> result<u64, string> uses io {
     if count > 0 && len(from.kept) == from.at {
         __compact(&mut from.kept, &mut from.at);
         from.inner.__read(8192, &mut from.kept)?;
@@ -462,7 +462,7 @@ fn __buf_reader__read<R: io::Read>(from: &mut BufReader<R>, count: i64, text: &m
     ok(n)
 }
 
-fn __buf_reader__read_up_to<R: io::Read>(from: &mut BufReader<R>, last: i64, text: &mut string) -> result<u64, string> uses io {
+fn __read_ahead__read_up_to<R: io::Read>(from: &mut ReadAhead<R>, last: i64, text: &mut string) -> result<u64, string> uses io {
     let mut start = from.at;
     loop {
         let found = __byte_at(&from.kept, last, start);
