@@ -27,6 +27,26 @@ struct SocketAddr {
     port: u16,
 }
 
+// The kinds of errors that a program with sockets or files tells apart. An error is a
+// text here, and `kind` reads it.
+enum ErrorKind {
+    NotFound,
+    PermissionDenied,
+    ConnectionRefused,
+    ConnectionReset,
+    ConnectionAborted,
+    NotConnected,
+    AddrInUse,
+    AddrNotAvailable,
+    BrokenPipe,
+    AlreadyExists,
+    WouldBlock,
+    TimedOut,
+    UnexpectedEof,
+    InvalidData,
+    Other,
+}
+
 // Which way of a connection `shutdown` ends.
 enum Shutdown {
     Read,

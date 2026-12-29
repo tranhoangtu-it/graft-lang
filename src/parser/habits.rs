@@ -185,6 +185,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
+        name if is_library_variant(of_library(name)) => named(of_library(name)),
         _ => None,
     }
 }
@@ -203,6 +204,10 @@ pub(super) fn variant(name: &str) -> &str {
     }
 }
 
+fn is_library_variant(name: &str) -> bool {
+    name.starts_with("Shutdown::") || name.starts_with("ErrorKind::")
+}
+
 /// `std::net::Shutdown::Both` as `Shutdown::Both`, and likewise the kinds of errors.
 fn of_library(name: &str) -> &str {
     let inside = name.strip_prefix("std::").unwrap_or(name);
@@ -210,7 +215,7 @@ fn of_library(name: &str) -> &str {
         .iter()
         .find_map(|module| inside.strip_prefix(module))
         .unwrap_or(inside);
-    match inside.starts_with("Shutdown::") || inside.starts_with("ErrorKind::") {
+    match is_library_variant(inside) {
         true => inside,
         false => name,
     }
