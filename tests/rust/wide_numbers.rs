@@ -168,4 +168,41 @@ fn main() {
     let mut digits = vec![]; let mut n = 98765432109876543210987654321u128;
     while n > 0 { digits.push((n % 10) as u8); n /= 10; }
     println!("{:?}", digits);
+    names_of_types();
+}
+
+fn factorial(n: u128) -> u128 { (1..=n).product() }
+
+fn fibonacci(n: usize) -> u128 {
+    let mut d = vec![0; n + 1];
+    d[1] = 1;
+    for i in 2..=n { d[i] = d[i - 1] + d[i - 2]; }
+    d[n]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fp(u128);
+impl From<u128> for Fp { fn from(x: u128) -> Fp { Fp(x % 97) } }
+impl std::ops::Mul<u128> for Fp { type Output = Fp; fn mul(self, o: u128) -> Fp { Fp(self.0 * o % 97) } }
+
+type Word = u128;
+
+fn names_of_types() {
+    println!("{} {}", factorial(33), fibonacci(150));
+    println!("{} {}", (1..=30).product::<u128>(), (1..=30).fold(1, |a, b| a * b as i128));
+    println!("{} {} {}", u128::pow(2, 100), u128::max(3, 1 << 80), i128::min(-5, 1 << 80));
+    println!("{:?} {:?} {:?}", Fp::from(1 << 100), Fp(5) * 40, u128::try_from(-5).is_err());
+    println!("{} {}", 7 as Word * Word::MAX.count_ones() as Word, Word::default());
+    println!("{:?}", [5i128, -4].iter().map(|x| x.abs()).fold(0, i128::max));
+    let mut a = 1;
+    for _ in 0..70 { a *= 3; }
+    let b: u128 = a;
+    let limit = 1 << 100;
+    println!("{} {}", b, b < limit);
+    let t = std::thread::spawn(move || (0..1000u128).map(|i| i << 60).sum::<u128>());
+    println!("{}", t.join().unwrap());
+    let add = |y: u128| y + b;
+    println!("{} {}", add(1), 1u64 << 5u128);
+    println!("{:?}", u128::cmp(&3, &(1 << 70)));
+    println!("{:e} {}", 1u128 << 90, u128::MAX as f32);
 }

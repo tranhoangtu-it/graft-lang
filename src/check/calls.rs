@@ -174,6 +174,7 @@ impl<'s> Checker<'s> {
             }
         }
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
+        let whole_name = written;
         let written = match written.split_once("::") {
             Some((owner, last))
                 if BUILTIN_TYPES.contains(&owner)
@@ -189,6 +190,9 @@ impl<'s> Checker<'s> {
         // A program may have a function of its own by that name, and so may a type of it.
         let same = foreign::same(written, n.kids.len(), method);
         let mut looked = None;
+        if whole_name.len() > written.len() && !n.kids.is_empty() {
+            looked = self.of_wide_owner(n, whole_name, cx)?;
+        }
         if method && same.is_some() {
             looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
         }

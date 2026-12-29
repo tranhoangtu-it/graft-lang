@@ -453,6 +453,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         }
         ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
+        (_, "default", 0) if whole(owner).is_some() => {
+            let ty = whole(owner).unwrap_or(Ty::I64);
+            return Ok(call(&format!("empty::<{}>", ty.name()), args));
+        }
+        (_, "from_str", 1) if whole(owner).is_some() => {
+            let types = whole(owner).into_iter().collect::<Vec<Ty>>();
+            return Ok(method("parse", args, &types));
+        }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",

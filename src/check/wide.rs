@@ -162,6 +162,52 @@ impl<'s> Checker<'s> {
         Some(self.call_function(n, "try_into", callee, Some(looked), Some(gives), cx))
     }
 
+    /// The first argument of `u128::max(a, b)`, whose type is said by the name of the function
+    /// alone. `Some(None)` for other types, which go together with the literals they meet.
+    pub(super) fn of_wide_owner<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Looked>> {
+        let owner = name.split_once("::").and_then(|(owner, _)| made_by(owner));
+        let Some(ty) = owner.filter(|t| t.is_wide()) else {
+            return Some(None);
+        };
+        self.child(n, 0, cx, |c, a, cx| {
+            let looked = c.peel(a, Some(ty), cx)?;
+            let got = cx.resolve(looked.ty);
+            if got != ty {
+                c.mismatch(cx, a, ty, got, "argument");
+                return None;
+            }
+            Some(Some(looked))
+        })
+    }
+
+    /// What is looked at in the place of the first part of `n`, an `i64` of which a type `to` is to
+    /// be made, when that says only how it is made of one of 128 bits.
+    pub(super) fn widened_for<'a>(
+        &mut self,
+        n: &'a Node,
+        got: Ty,
+        to: Ty,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let known = |ty: Ty| self.sigs.conversion(ty, to).is_some();
+        if got != Ty::I64 || known(got) {
+            return None;
+        }
+        let wide = [U128, I128].into_iter().find(|ty| known(*ty))?;
+        self.child(n, 0, cx, |c, a, cx| match is_literal(a) {
+            true => c.peel(a, Some(wide), cx),
+            false => {
+                c.mismatch(cx, a, wide, got, "argument");
+                None
+            }
+        })
+    }
+
     /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
     /// 128 bits. Gives the type.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {

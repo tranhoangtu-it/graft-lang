@@ -350,7 +350,9 @@ impl Parser {
         }
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
-        let Some(function) = habits::converts_to(&name) else {
+        // `type Word = u64;`
+        let other = self.aliased(&name, &[]).map(|ty| ty.name());
+        let Some(function) = habits::converts_to(other.as_ref().unwrap_or(&name)) else {
             return Err(SyntaxError {
                 code: "E0002",
                 msg: format!("cannot convert to `{name}`: that is no type of numbers"),
