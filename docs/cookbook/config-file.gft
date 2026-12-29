@@ -1,0 +1,28 @@
+// Reads a configuration file with [sections], key = value lines and # comments.
+// usage: config-file FILE [section.key]..
+
+fn parse(text: &string) -> result<map<string, string>, string> {
+    let mut values = new_map();
+    let mut section = "";
+    for number, line in text.lines() {
+        let line = line.split_once("#").map_or(line.clone(), |(before, _)| before.clone()).trim();
+        if line == "" { continue; }
+        if line.starts_with("[") && line.ends_with("]") {
+            section = line[1..line.len() - 1];
+        } else {
+            let some((key, value)) = line.split_once("=") else {
+                return err("line {number + 1}: expected key = value");
+            };
+            values["{section}.{key.trim()}"] = value.trim();
+        }
+    }
+    ok(values)
+}
+
+fn main() -> result<unit, string> {
+    let args = args();
+    let some(path) = args.first() else { return err("usage: config-file FILE [section.key].."); };
+    let values = parse(read_file(path)?)?;
+    for key in args[1..] { print("{key} = {}", values.get_or(key, "(not set)")); }
+    ok()
+}

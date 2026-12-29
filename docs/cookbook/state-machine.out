@@ -1,0 +1,8 @@
+take: not now
+coin 10: 20 to go
+coin 10: 10 to go
+cancel: returned 20
+coin 20: 10 to go
+coin 20: paid
+take: here it is, change 10
+unknown: kick

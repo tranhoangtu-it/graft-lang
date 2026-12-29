@@ -1,0 +1,5 @@
+link compile
+compile parse
+parse lex
+test link
+package test docs

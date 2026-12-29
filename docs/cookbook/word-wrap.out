@@ -1,0 +1,7 @@
+Graft compiles a program
+to a native executable
+for Windows or Linux.
+The compiler is one
+file.
+
+It has no dependencies.

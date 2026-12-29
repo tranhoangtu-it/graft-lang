@@ -1,0 +1,30 @@
+// Fills the {{name}} places of a template with values given as name=value.
+// usage: text-template FILE name=value..
+
+fn fill(template: &string, values: &map<string, string>) -> result<string, string> {
+    let mut out = "";
+    let mut rest = template.clone();
+    while let some((before, after)) = rest.split_once("{{") {
+        let some((name, tail)) = after.split_once("}}") else { return err("a {{ is not closed"); };
+        let some(value) = values.get(name.trim()) else { return err("no value for {name}"); };
+        out.append(before);
+        out.append(value);
+        rest = tail;
+    }
+    out.append(rest);
+    ok(out)
+}
+
+fn main() -> result<unit, string> {
+    let args = args();
+    let some(path) = args.first() else { return err("usage: text-template FILE name=value.."); };
+    let mut values = new_map();
+    for pair in args[1..] {
+        let some((name, value)) = pair.split_once("=") else {
+            return err("not name=value: {pair}");
+        };
+        values[name] = value;
+    }
+    print_text(fill(read_file(path)?, values)?);
+    ok()
+}

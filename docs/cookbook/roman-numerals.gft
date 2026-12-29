@@ -1,0 +1,58 @@
+// Converts numbers to Roman numerals and back.
+// usage: roman-numerals < values   (one number or numeral on each line)
+
+fn signs() -> vec<(i64, string)> {
+    [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ]
+}
+
+fn to_roman(n: i64) -> string {
+    let mut n = n;
+    let mut out = "";
+    for (value, sign) in signs() {
+        while n >= value {
+            out.append(sign);
+            n -= value;
+        }
+    }
+    out
+}
+
+fn from_roman(text: &string) -> option<i64> {
+    let mut rest = text.clone();
+    let mut n = 0;
+    for (value, sign) in signs() {
+        while let some(tail) = rest.strip_prefix(sign) {
+            n += value;
+            rest = tail;
+        }
+    }
+    if rest == "" && to_roman(n) == text { some(n) } else { none }
+}
+
+fn main() {
+    for line in read_input().words() {
+        match line.parse_i64() {
+            some(n) => print("{n} = {to_roman(n)}"),
+            none => {
+                match from_roman(line) {
+                    some(n) => print("{line} = {n}"),
+                    none => print("{line} is not a numeral"),
+                }
+            }
+        }
+    }
+}

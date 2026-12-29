@@ -1,0 +1,14 @@
+// Shows a file as offsets, bytes in hexadecimal and the printable characters.
+// usage: hex-dump FILE
+
+fn main() -> result<unit, string> {
+    let some(path) = args().first() else { return err("usage: hex-dump FILE"); };
+    let bytes = read_file(path)?.bytes();
+    for row, chunk in bytes.chunks(16) {
+        let hex = chunk.map(|b| "{b:02x}").join(" ");
+        let text = chunk.map(|b| if b >= 32 && b < 127 { to_string(to_char(b)) } else { "." });
+        let shown = text.join("");
+        print("{row * 16:08x}  {hex:<47}  |{shown}|");
+    }
+    ok()
+}

@@ -1,0 +1,23 @@
+// Primes: all up to a limit, a test for large numbers and the factors of a number.
+// usage: primes [LIMIT]
+
+fn sieve(limit: i64) -> vec<i64> {
+    let mut composite = [false; limit + 1];
+    let mut found = [];
+    for n in 2..=limit {
+        if composite[n] { continue; }
+        found.push(n);
+        for m in (n * n..=limit).step_by(n) { composite[m] = true; }
+    }
+    found
+}
+
+fn main() {
+    let limit = args().first().and_then(|a| a.parse_i64()).unwrap_or(100);
+    let primes = sieve(limit);
+    print("{primes.len()} primes up to {limit}, the last is {primes.last().unwrap_or(0)}");
+    // The library has these as well.
+    print(is_prime(1000000007), primes(30));
+    print(360.factors());
+    print(360.divisors().len(), gcd(462, 1071), pow_mod(2, 100, 1000000007));
+}

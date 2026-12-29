@@ -1,0 +1,37 @@
+// Binary search, by hand and with the library, and a search for the smallest
+// answer that satisfies a condition.
+
+fn find(sorted: &[i64], wanted: i64) -> option<i64> {
+    let (mut low, mut high) = (0, sorted.len());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if sorted[middle] < wanted { low = middle + 1; } else { high = middle; }
+    }
+    if sorted.get(low) == some(wanted) { some(low) } else { none }
+}
+
+// The smallest capacity with which the loads can be carried in order in `days`.
+fn capacity(loads: &[i64], days: i64) -> i64 {
+    let (mut low, mut high) = (loads.max(), loads.sum());
+    while low < high {
+        let middle = (low + high) / 2;
+        let (mut needed, mut carried) = (1, 0);
+        for load in loads {
+            if carried + load > middle {
+                needed += 1;
+                carried = 0;
+            }
+            carried += load;
+        }
+        if needed <= days { high = middle; } else { low = middle + 1; }
+    }
+    low
+}
+
+fn main() {
+    let numbers = [2, 3, 5, 7, 11, 13, 17];
+    print("{find(numbers, 11):?} {find(numbers, 4):?}");
+    print("{numbers.binary_search(11):?} {numbers.binary_search(4):?}");
+    print(numbers.lower_bound(6));
+    print(capacity([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 5));
+}

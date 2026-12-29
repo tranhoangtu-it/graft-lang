@@ -1,0 +1,33 @@
+// Orders tasks so that each comes after what it depends on, or names the tasks
+// that are in a circle.
+// usage: topological-order < dependencies   (lines of: task needs..)
+
+fn main() {
+    let mut waiting: BTreeMap<string, i64> = new_btree_map();
+    let mut unlocks: map<string, vec<string>> = new_map();
+    while let some(line) = read_line() {
+        let words = line.words();
+        let some(task) = words.first() else { continue; };
+        waiting[task] += words.len() - 1;
+        for need in words[1..] {
+            waiting[need] += 0;
+            unlocks[need].push(task.clone());
+        }
+    }
+    let mut ready = new_heap();
+    for task, count in waiting { if count == 0 { ready.push(task.clone()); } }
+    let mut order = [];
+    while let some(task) = ready.pop() {
+        for next in unlocks.get_or(task, []) {
+            waiting[next] -= 1;
+            if waiting[next] == 0 { ready.push(next); }
+        }
+        order.push(task);
+    }
+    if order.len() == waiting.len() {
+        print(order.join(" "));
+    } else {
+        let stuck = waiting.entries().filter(|(_, n)| n > 0).map(|(t, _)| t.clone());
+        print("circle among: {}", stuck.join(" "));
+    }
+}

@@ -1,0 +1,5 @@
+options: Options { verbose: true, count: 2, names: ["Ada", "Linus"] }
+hello Ada
+hello Ada
+hello Linus
+hello Linus

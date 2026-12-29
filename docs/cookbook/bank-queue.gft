@@ -1,0 +1,39 @@
+// A discrete event simulation: customers arrive at a bank with a few tellers.
+// A heap gives the events in the order of their time.
+
+struct Random { state: u64 }
+
+// A small generator of its own, so that every run gives the same numbers.
+fn Random::below(self: &mut Random, n: i64) -> i64 {
+    self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    to_i64(self.state >> 33) % n
+}
+
+enum Event { Arrival, Departure }
+
+fn main() {
+    let tellers = 2;
+    let mut random = Random { state: 7 };
+    let mut events = new_heap();
+    let mut time = 0;
+    for _ in 0..20 {
+        time += 1 + random.below(5);
+        events.push((time, Event::Arrival));
+    }
+    let mut waiting = new_deque();
+    let (mut busy, mut served, mut waited) = (0, 0, 0);
+    while let some((now, event)) = events.pop() {
+        match event {
+            Event::Arrival => waiting.push_back(now),
+            Event::Departure => busy -= 1,
+        }
+        while busy < tellers {
+            let some(arrived) = waiting.pop_front() else { break; };
+            busy += 1;
+            served += 1;
+            waited += now - arrived;
+            events.push((now + 2 + random.below(8), Event::Departure));
+        }
+    }
+    print("served {served}, mean wait {to_f64(waited) / to_f64(served):.2}");
+}
