@@ -814,6 +814,13 @@ impl<'s> Checker<'s> {
     /// Whether the value is made here by the program itself. What a function of the library
     /// gives can be the copy of something that is meant to change.
     fn makes_own(&self, a: &Node) -> bool {
+        // What builds something up step by step gives itself back from each step.
+        let is_builder =
+            a.ty.get()
+                .is_some_and(|t| matches!(t, Ty::Named("std::Command" | "std::OpenOptions", _)));
+        if is_builder && a.kind == Kind::Call {
+            return true;
+        }
         match (a.kind, a.target.get()) {
             (Kind::StructLit, _) => true,
             (Kind::Call, Some(Ty::Named(function, _))) => {

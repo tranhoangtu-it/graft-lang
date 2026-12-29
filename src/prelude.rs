@@ -12,7 +12,7 @@ use crate::lexer::SyntaxError;
 use crate::link::Os;
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
-use crate::types::{Whole, JSON_VALUE};
+use crate::types::{guarded_type, Whole};
 
 /// The path the diagnostics of the library carry.
 pub const PATH: &str = "<library>";
@@ -49,12 +49,15 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/process.gft")),
     ("", include_str!("prelude/json.gft")),
     ("Value", include_str!("prelude/json_value.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
+const WINDOWS_PROCESS: &str = include_str!("prelude/process_windows.gft");
+const LINUX_PROCESS: &str = include_str!("prelude/process_linux.gft");
 
 /// The functions of the short whole numbers, which are those of `u32` with other bounds.
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
@@ -81,19 +84,19 @@ fn short_numbers() -> &'static [(&'static str, &'static str)] {
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
     let system = match os {
-        Os::Windows => WINDOWS,
-        Os::Linux => LINUX,
+        Os::Windows => [WINDOWS, WINDOWS_PROCESS],
+        Os::Linux => [LINUX, LINUX_PROCESS],
     };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain([("", system)])
+    shared.chain(system.map(|text| ("", text)))
 }
 
 /// Gives an item of the library its full name.
 fn in_library(mut item: Node, module: &str) -> Node {
     if !item.kind.is_type_item() {
         item.val = full_name(&item.val, module);
-    } else if full_name(&item.val, "") == JSON_VALUE {
-        item.val = JSON_VALUE.to_string();
+    } else if let Some(full) = guarded_type(&item.val) {
+        item.val = full.to_string();
     }
     item
 }
@@ -281,11 +284,8 @@ mod tests {
             assert_eq!(library.sigs.unread.len(), functions);
             // What is read of a function before it is called says the same of its types.
             for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
-                let declared = library.sigs.unread[&item.val].declaration();
-                let module = crate::defs::module_of(&item.val);
-                let module = module.strip_prefix(LIBRARY).unwrap_or(module);
-                let alone =
-                    parse_one(&declared, 0, module.trim_start_matches("::")).expect("it parses");
+                let unread = &library.sigs.unread[&item.val];
+                let alone = parse_one(&unread.declaration(), 0, unread.module).expect("it parses");
                 let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }

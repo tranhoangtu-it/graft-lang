@@ -66,6 +66,27 @@ pub(crate) const BIG: Ty = Ty::Named("big", &[]);
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
 
+/// Types of the library under names that programs often give their own types: the full
+/// name, which no program can declare, and what means it where the program has no type
+/// of its own called so.
+const GUARDED: [(&str, &[&str]); 9] = [
+    (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
+    ("std::Command", &["Command", "process::Command"]),
+    ("std::Stdio", &["Stdio", "process::Stdio"]),
+    ("std::ExitStatus", &["ExitStatus", "process::ExitStatus"]),
+    ("std::Output", &["Output", "process::Output"]),
+    ("std::Child", &["Child", "process::Child"]),
+    ("std::ChildStdin", &["ChildStdin", "process::ChildStdin"]),
+    ("std::ChildStdout", &["ChildStdout", "process::ChildStdout"]),
+    ("std::ChildStderr", &["ChildStderr", "process::ChildStderr"]),
+];
+
+/// The full name of the type of the library that `name` means.
+pub(crate) fn guarded_type(name: &str) -> Option<&'static str> {
+    let found = GUARDED.iter().find(|(_, known)| known.contains(&name));
+    found.map(|(full, _)| *full)
+}
+
 /// The names tuples go by in the tables of types, from two values up. A struct with
 /// fields called `0`, `1` and so on is what a tuple is.
 const TUPLES: [&str; 7] = [

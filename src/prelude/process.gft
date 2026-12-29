@@ -1,0 +1,492 @@
+// Other programs, under the names of `std::process` and `std::env` of Rust. What the
+// system does for them is in `process_windows.gft` and `process_linux.gft`.
+//
+// The arguments of a program are handed to it one by one, and never through a shell.
+
+// What a stream of a child is: that of this program, a pipe to it, or nothing.
+struct Stdio {
+    kind: i64,
+}
+
+fn Stdio::inherit() -> Stdio {
+    Stdio { kind: 0 }
+}
+
+fn Stdio::piped() -> Stdio {
+    Stdio { kind: 1 }
+}
+
+fn Stdio::null() -> Stdio {
+    Stdio { kind: 2 }
+}
+
+// A program to start. `-1` for a stream says that nothing was said about it.
+struct Command {
+    program: string,
+    args: vec<string>,
+    dir: string,
+    names: vec<string>,
+    values: vec<string>,
+    unset: vec<string>,
+    clear: bool,
+    input: i64,
+    output: i64,
+    errors: i64,
+}
+
+fn Command::new<P>(program: &P) -> Command {
+    Command {
+        program: to_string(program),
+        args: [],
+        dir: "",
+        names: [],
+        values: [],
+        unset: [],
+        clear: false,
+        input: -1,
+        output: -1,
+        errors: -1,
+    }
+}
+
+fn Command::arg<P>(c: &mut Command, arg: &P) -> Command {
+    c.args.push(to_string(arg));
+    clone(c)
+}
+
+fn Command::args<P>(c: &mut Command, args: &[P]) -> Command {
+    for arg in args {
+        c.args.push(to_string(arg));
+    }
+    clone(c)
+}
+
+// The folder the program starts in.
+fn Command::current_dir<P>(c: &mut Command, dir: &P) -> Command {
+    c.dir = to_string(dir);
+    clone(c)
+}
+
+fn Command::env<K, V>(c: &mut Command, name: &K, value: &V) -> Command {
+    let name = to_string(name);
+    __command_forget(c, &name);
+    c.names.push(name);
+    c.values.push(to_string(value));
+    clone(c)
+}
+
+fn Command::env_remove<K>(c: &mut Command, name: &K) -> Command {
+    let name = to_string(name);
+    __command_forget(c, &name);
+    c.unset.push(name);
+    clone(c)
+}
+
+// Starts with no variables but those that are given.
+fn Command::env_clear(c: &mut Command) -> Command {
+    c.clear = true;
+    c.names.clear();
+    c.values.clear();
+    c.unset.clear();
+    clone(c)
+}
+
+fn __command_forget(c: &mut Command, name: &string) {
+    let mut i = 0;
+    while i < len(c.names) {
+        if __same_variable(c.names[i], name) {
+            c.names.remove(i);
+            c.values.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    c.unset.retain(|u| u != name);
+}
+
+fn Command::stdin(c: &mut Command, what: Stdio) -> Command {
+    c.input = what.kind;
+    clone(c)
+}
+
+fn Command::stdout(c: &mut Command, what: Stdio) -> Command {
+    c.output = what.kind;
+    clone(c)
+}
+
+fn Command::stderr(c: &mut Command, what: Stdio) -> Command {
+    c.errors = what.kind;
+    clone(c)
+}
+
+// How a program ended: with a code, or by a signal of the system.
+struct ExitStatus {
+    number: i64,
+    signal: i64,
+}
+
+fn ExitStatus::success(s: &ExitStatus) -> bool {
+    s.signal == 0 && s.number == 0
+}
+
+fn ExitStatus::code(s: &ExitStatus) -> option<i32> {
+    if s.signal != 0 {
+        return none;
+    }
+    some(to_i32(s.number))
+}
+
+fn ExitStatus::to_string(s: &ExitStatus) -> string {
+    if s.signal != 0 {
+        return format("signal: {}", s.signal);
+    }
+    format("{}: {}", __status_word(), s.number)
+}
+
+// What a program that has ended left behind.
+struct Output {
+    status: ExitStatus,
+    stdout: vec<u8>,
+    stderr: vec<u8>,
+}
+
+// The pipe into a child. It stands in a table of the runtime, so that `wait` can close
+// it wherever the value of it has gone.
+struct ChildStdin {
+    slot: i64,
+    serial: i64,
+}
+
+// A pipe out of a child, with what was read from it and not yet asked for.
+struct ChildStdout {
+    file: i64,
+    kept: string,
+}
+
+struct ChildStderr {
+    file: i64,
+    kept: string,
+}
+
+struct Child {
+    process: i64,
+    pid: i64,
+    stdin: option<ChildStdin>,
+    stdout: option<ChildStdout>,
+    stderr: option<ChildStderr>,
+    input: ChildStdin,
+    ended: option<ExitStatus>,
+}
+
+// The address of the words of the pipe in this slot: its serial number and its file.
+fn __pipe_at(slot: i64) -> i64 {
+    __heap() + 4096 + 8 * (240 + 2 * slot)
+}
+
+fn __pipe_keep(file: i64) -> ChildStdin {
+    let counter = __heap() + 4096 + 8 * 272;
+    for slot in 0..16 {
+        let at = __pipe_at(slot);
+        if __peek(at) == 0 {
+            let serial = __peek(counter) + 1;
+            __poke(counter, serial);
+            __poke(at, serial);
+            __poke(at + 8, file);
+            return ChildStdin { slot, serial };
+        }
+    }
+    panic("more than 16 pipes into children are open");
+}
+
+// The file of a pipe that is still open, or -1.
+fn __pipe_file(pipe: &ChildStdin) -> i64 {
+    if pipe.slot < 0 {
+        return -1;
+    }
+    let at = __pipe_at(pipe.slot);
+    if __peek(at) != pipe.serial { -1 } else { __peek(at + 8) }
+}
+
+fn __pipe_close(pipe: &ChildStdin) {
+    let file = __pipe_file(pipe);
+    if file >= 0 {
+        __close(file);
+        __poke(__pipe_at(pipe.slot), 0);
+    }
+}
+
+// Closes the pipe, which tells the child that nothing more comes.
+fn ChildStdin::drop(pipe: ChildStdin) {
+    __pipe_close(&pipe);
+}
+
+fn __pipe_write(pipe: &ChildStdin, from: i64, count: i64) -> result<unit, string> {
+    let file = __pipe_file(pipe);
+    if file < 0 {
+        return err("cannot write to the child: the pipe is closed");
+    }
+    let mut at = from;
+    let mut left = count;
+    while left > 0 {
+        let n = __write_some(file, at, left);
+        if n <= 0 {
+            return err("cannot write to the child: nobody reads the pipe any more");
+        }
+        at += n;
+        left -= n;
+    }
+    ok()
+}
+
+fn ChildStdin::write_all(pipe: &mut ChildStdin, bytes: &[u8]) -> result<unit, string> uses io {
+    let mut text = "";
+    for b in bytes {
+        text.push(to_i64(b));
+    }
+    __pipe_write(pipe, __word(text) + 8, len(text))
+}
+
+fn ChildStdin::write_text(pipe: &mut ChildStdin, text: &string) uses io {
+    if let err(why) = __pipe_write(pipe, __word(text) + 8, len(text)) {
+        panic("{}", why);
+    }
+}
+
+fn ChildStdin::write_line(pipe: &mut ChildStdin, text: &string) uses io {
+    let line = text + "\n";
+    ChildStdin::write_text(pipe, &line);
+}
+
+fn ChildStdin::flush(pipe: &mut ChildStdin) uses io {}
+
+// Reads more into what is kept of a pipe. False at its end, where it is closed.
+fn __fill(file: &mut i64, kept: &mut string) -> bool {
+    if *file < 0 {
+        return false;
+    }
+    let block = __alloc(65536);
+    let n = __read(*file, block, 65536);
+    if n > 0 {
+        __poke(__at(kept), __add_bytes(__word(kept), block, n));
+    }
+    __free(block);
+    if n <= 0 {
+        __close(*file);
+        *file = -1;
+        return false;
+    }
+    true
+}
+
+fn __take_line(file: &mut i64, kept: &mut string, text: &mut string) -> i64 {
+    let mut from = 0;
+    loop {
+        let found = __find_part(kept, "\n", from);
+        if found >= 0 {
+            text += kept[0..found + 1];
+            *kept = kept[found + 1..len(kept)];
+            return found + 1;
+        }
+        from = len(kept);
+        if !__fill(file, kept) {
+            break;
+        }
+    }
+    let count = len(kept);
+    text += kept.clone();
+    kept.clear();
+    count
+}
+
+fn __take_all(file: &mut i64, kept: &mut string) -> string {
+    while __fill(file, kept) {}
+    let all = kept.clone();
+    kept.clear();
+    all
+}
+
+fn ChildStdout::read_line(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
+    ok(__take_line(&mut pipe.file, &mut pipe.kept, text))
+}
+
+fn ChildStdout::read_to_string(pipe: &mut ChildStdout, text: &mut string) -> result<i64, string> uses io {
+    let all = __take_all(&mut pipe.file, &mut pipe.kept);
+    text += all;
+    ok(len(all))
+}
+
+fn ChildStdout::lines(pipe: ChildStdout) -> vec<result<string, string>> uses io {
+    let mut from = pipe;
+    let all = __take_all(&mut from.file, &mut from.kept);
+    all.lines().map(|l| ok(clone(l)))
+}
+
+fn ChildStderr::read_line(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
+    ok(__take_line(&mut pipe.file, &mut pipe.kept, text))
+}
+
+fn ChildStderr::read_to_string(pipe: &mut ChildStderr, text: &mut string) -> result<i64, string> uses io {
+    let all = __take_all(&mut pipe.file, &mut pipe.kept);
+    text += all;
+    ok(len(all))
+}
+
+fn ChildStderr::lines(pipe: ChildStderr) -> vec<result<string, string>> uses io {
+    let mut from = pipe;
+    let all = __take_all(&mut from.file, &mut from.kept);
+    all.lines().map(|l| ok(clone(l)))
+}
+
+fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Child, string> {
+    // What was printed so far comes before what the child prints.
+    __flush(1);
+    let pick = |said: i64, otherwise: i64| if said < 0 { otherwise } else { said };
+    let kinds = (pick(c.input, input), pick(c.output, output), pick(c.errors, errors));
+    let (process, pid, into, out, errs) = __spawn(c, kinds.0, kinds.1, kinds.2)?;
+    let mut pipe = ChildStdin { slot: -1, serial: 0 };
+    let mut stdin: option<ChildStdin> = none;
+    if into >= 0 {
+        pipe = __pipe_keep(into);
+        stdin = some(clone(pipe));
+    }
+    let stdout: option<ChildStdout> = if out < 0 { none } else { some(ChildStdout { file: out, kept: "" }) };
+    let stderr: option<ChildStderr> = if errs < 0 { none } else { some(ChildStderr { file: errs, kept: "" }) };
+    ok(Child { process, pid, stdin, stdout, stderr, input: pipe, ended: none })
+}
+
+// Starts the program and goes on while it runs.
+fn Command::spawn(c: &mut Command) -> result<Child, string> uses io {
+    __start_child(c, 0, 0, 0)
+}
+
+// Runs the program to its end, with the streams of this one.
+fn Command::status(c: &mut Command) -> result<ExitStatus, string> uses io {
+    let mut child = __start_child(c, 0, 0, 0)?;
+    Child::wait(&mut child)
+}
+
+// Runs the program to its end and keeps what it writes.
+fn Command::output(c: &mut Command) -> result<Output, string> uses io {
+    let child = __start_child(c, 2, 1, 1)?;
+    Child::wait_with_output(child)
+}
+
+fn Child::id(child: &Child) -> u32 {
+    to_u32(child.pid)
+}
+
+// Closes the pipe into the child and waits until it has ended.
+fn Child::wait(child: &mut Child) -> result<ExitStatus, string> uses io {
+    if let some(status) = child.ended {
+        return ok(clone(status));
+    }
+    __pipe_close(&child.input);
+    child.stdin = none;
+    let (number, signal) = __wait(child.process);
+    let status = ExitStatus { number, signal };
+    child.ended = some(clone(status));
+    ok(status)
+}
+
+// The status if the child has ended, and `none` while it runs.
+fn Child::try_wait(child: &mut Child) -> result<option<ExitStatus>, string> uses io {
+    if let some(status) = child.ended {
+        return ok(some(clone(status)));
+    }
+    if !__has_ended(child.process) {
+        return ok(none);
+    }
+    let (number, signal) = __wait(child.process);
+    let status = ExitStatus { number, signal };
+    child.ended = some(clone(status));
+    ok(some(status))
+}
+
+fn Child::kill(child: &mut Child) -> result<unit, string> uses io {
+    if child.ended.is_some() {
+        return ok();
+    }
+    __kill(child.process)
+}
+
+fn Child::wait_with_output(child: Child) -> result<Output, string> uses io {
+    let mut it = child;
+    __pipe_close(&it.input);
+    let mut out = -1;
+    let mut errs = -1;
+    let mut said = "";
+    let mut complained = "";
+    if let some(pipe) = take(&mut it.stdout) {
+        out = pipe.file;
+        said = clone(pipe.kept);
+    }
+    if let some(pipe) = take(&mut it.stderr) {
+        errs = pipe.file;
+        complained = clone(pipe.kept);
+    }
+    __drain(out, errs, &mut said, &mut complained);
+    let status = Child::wait(&mut it)?;
+    ok(Output { status, stdout: __as_bytes(&said), stderr: __as_bytes(&complained) })
+}
+
+fn __as_bytes(text: &string) -> vec<u8> {
+    let mut out: vec<u8> = [];
+    for i in 0..len(text) {
+        out.push(to_u8(text[i]));
+    }
+    out
+}
+
+// The text bytes stand for, with U+FFFD for what is no UTF-8.
+fn from_utf8_lossy(bytes: &[u8]) -> string {
+    let mut raw = "";
+    for b in bytes {
+        raw.push(to_i64(b));
+    }
+    let start = __word(raw) + 8;
+    let n = len(raw);
+    let mut out = "";
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        let code = c & 0xFFFFFFFF;
+        out.push_char(if code == __NONE { 0xFFFD } else { code });
+        i += c >> 32;
+    }
+    out
+}
+
+fn from_utf8(bytes: &[u8]) -> result<string, string> {
+    let mut raw = "";
+    for b in bytes {
+        raw.push(to_i64(b));
+    }
+    let start = __word(raw) + 8;
+    let n = len(raw);
+    let mut i = 0;
+    while i < n {
+        let c = __decode(start + i, n - i);
+        if c & 0xFFFFFFFF == __NONE {
+            return err("invalid utf-8 sequence");
+        }
+        i += c >> 32;
+    }
+    ok(raw)
+}
+
+// ---- the environment of this program ------------------------------------------
+
+fn env_var(name: &string) -> result<string, string> uses io {
+    env(name).ok_or("environment variable not found")
+}
+
+fn set_env<V>(name: &string, value: &V) uses io {
+    if name == "" || name.contains("=") || name.contains("\0") {
+        panic("`{}` cannot name an environment variable", name);
+    }
+    __set_env(name, to_string(value));
+}
+
+fn remove_env(name: &string) uses io {
+    __remove_env(name);
+}

@@ -254,6 +254,20 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         });
     }
     let to = match (owner, last, args.len()) {
+        ("process::Command", "new", 1) => "Command::new",
+        ("process::Stdio", "piped", 0) => "Stdio::piped",
+        ("process::Stdio", "null", 0) => "Stdio::null",
+        ("process::Stdio", "inherit", 0) => "Stdio::inherit",
+        ("env", "var", 1) => "env_var",
+        ("env", "set_var", 2) => "set_env",
+        ("env", "remove_var", 1) => "remove_env",
+        ("env", "vars", 0) => "env_vars",
+        ("env", "current_dir", 0) => "current_dir",
+        ("env", "set_current_dir", 1) => "set_current_dir",
+        ("env", "current_exe", 0) => "current_exe",
+        ("process", "id", 0) => "process_id",
+        ("String", "from_utf8_lossy", 1) => "from_utf8_lossy",
+        ("String", "from_utf8", 1) => "from_utf8",
         ("serde_json", "from_str", 1) => "from_json",
         ("serde_json", "from_value", 1) => "from_value",
         ("serde_json", "to_string", 1) => "try_to_json",

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
 use crate::types::{
-    intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, JSON_VALUE, MAX_TUPLE, TUPLE_FIELDS,
+    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS,
 };
 
 /// The module the functions of the library live in.
@@ -451,9 +451,7 @@ impl Signatures {
         if self.type_def(name).is_some() {
             return Some(intern(name));
         }
-        // The names under which Rust programs know the JSON value of `serde_json`.
-        let is_json = matches!(name, "Value" | "Json" | "serde_json::Value");
-        (is_json && self.type_def(JSON_VALUE).is_some()).then_some(JSON_VALUE)
+        guarded_type(name).filter(|full| self.type_def(full).is_some())
     }
 
     /// The type with every name in it replaced by its full name, or by the type

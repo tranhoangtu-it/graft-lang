@@ -418,6 +418,29 @@ What Rust programs write for `serde_json` is read as this: `serde_json::from_str
 `to_string_pretty`, `to_value`, `from_value` and `serde_json::Value`, and
 `#[derive(Serialize, Deserialize)]`.
 
+## Other programs and the environment
+
+`Command` starts another program, as in Rust: `arg`, `args`, `current_dir`, `env`, `env_remove`,
+`env_clear`, `stdin`, `stdout` and `stderr` say how, and `output()`, `status()` or `spawn()` start it.
+Arguments reach the program as they are written, and never go through a shell. A child has
+`stdin`, `stdout` and `stderr` if they were `piped`, and `wait`, `try_wait`, `kill`,
+`wait_with_output` and `id`. `wait` closes the pipe into the child first.
+
+```rust
+fn main() {
+    let mut git = Command::new("git");
+    git.args(["log", "--oneline", "-1"]);
+    match git.output() {
+        ok(done) => print(done.status.success() || done.status.code().is_some()),
+        err(_) => print(true),
+    }
+}
+```
+
+`env::args`, `env::var`, `env::set_var`, `env::remove_var`, `env::vars`, `env::current_dir`,
+`env::set_current_dir`, `env::current_exe`, `process::id` and `process::exit` are there as well, and
+`String::from_utf8_lossy` and `String::from_utf8` turn what a program wrote into a text.
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module
@@ -540,6 +563,9 @@ something that belongs to one round is lent to the next. Other recursion uses th
 
 There are no trait objects, macros of your own, iterators of your own, threads, network functions or
 packages.
+
+A batch file of Windows is not started by its name, since a shell would read its arguments as
+commands. At most 16 pipes into children can be open at once.
 
 JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
 `json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the
