@@ -134,6 +134,11 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
     let mut start = None;
     let mut at = 0;
     for (above, line) in (0..).zip(file.split_inclusive('\n')) {
+        // Most lines are inside of an item or are comments, which neither starts nor ends one.
+        if let [b' ' | b'/' | b'\n' | b'\r', ..] = line.as_bytes() {
+            at += line.len();
+            continue;
+        }
         let text = line.trim_end();
         let begins = ["fn ", "struct ", "enum ", "const "]
             .iter()
@@ -162,11 +167,20 @@ fn name_of(text: &str, module: &str) -> Option<String> {
 }
 
 fn full_name(name: &str, module: &str) -> String {
-    match module {
-        _ if name.starts_with(RESERVED_PREFIX) => name.to_string(),
-        "" => format!("{LIBRARY}::{name}"),
-        m => format!("{LIBRARY}::{m}::{name}"),
+    if name.starts_with(RESERVED_PREFIX) {
+        return name.to_string();
     }
+    // Without `format!`: this is done for every function of the library in every run.
+    let mut full = String::with_capacity(LIBRARY.len() + module.len() + name.len() + 4);
+    for part in [LIBRARY, module, name] {
+        if !part.is_empty() {
+            if !full.is_empty() {
+                full.push_str("::");
+            }
+            full.push_str(part);
+        }
+    }
+    full
 }
 
 /// The library for one system.
@@ -185,7 +199,8 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        let mut unread = HashMap::new();
+        // Room for all, so that the table is not made anew while it fills.
+        let mut unread = HashMap::with_capacity(1600);
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
                 match name_of(text, module) {

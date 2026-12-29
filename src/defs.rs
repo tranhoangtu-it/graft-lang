@@ -377,8 +377,8 @@ impl Signatures {
                 .receivers
                 .entry(last_part(full).to_string())
                 .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
+            let at = kinds.partition_point(|k| k.as_str() < kind);
+            kinds.insert(at, kind.to_string());
         }
     }
 
