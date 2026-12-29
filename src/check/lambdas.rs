@@ -28,6 +28,11 @@ pub(crate) fn is_kept(n: &Node) -> bool {
     n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [.., Ty::Bool])))
 }
 
+/// Whether a lambda changes something from around it.
+fn has_state(n: &Node) -> bool {
+    matches!(n.target.get(), Some(Ty::Named(name, _)) if !name.is_empty())
+}
+
 /// A variable around a lambda that it uses.
 pub(super) struct Around {
     pub(super) var: usize,
@@ -236,8 +241,7 @@ impl Checker<'_> {
             Kind::Ref => &n.kids[0],
             _ => n,
         };
-        let is_changing = |l: &Node| matches!(l.target.get(), Some(Ty::Named(name, _)) if !name.is_empty());
-        if of.kind != Kind::Var || !Self::written_lambda(&of.val, cx).is_some_and(is_changing) {
+        if of.kind != Kind::Var || !Self::written_lambda(&of.val, cx).is_some_and(has_state) {
             return Some(());
         }
         let msg = format!(
@@ -246,6 +250,31 @@ impl Checker<'_> {
         );
         self.error(cx, "E0408", n, msg, None);
         None
+    }
+
+    /// Whether an expression names a lambda with a state of its own, which `&mut` hands on.
+    pub(super) fn goes_on(n: &Node, cx: &Cx<'_>) -> bool {
+        n.kind == Kind::Var
+            && Self::written_lambda(&n.val, cx).is_some_and(|l| l.val == "move" && has_state(l))
+    }
+
+    /// Reports a lambda with a state of its own that is handed over by its value and used again.
+    /// In Rust each of them would begin with the same state.
+    pub(super) fn no_second_state(&mut self, call: &Node, a: &Node, cx: &Cx<'_>) {
+        if !Self::goes_on(a, cx) {
+            return;
+        }
+        let is_repeated = cx
+            .lookup(&a.val)
+            .is_some_and(|v| cx.loops.iter().any(|l| v < l.vars));
+        let is_again = || is_repeated || mentioned_after(cx.f, a, &a.val);
+        if is_again() {
+            let msg = format!(
+                "`{0}` changes something of its own, and `{1}` would get a copy of it that begins where this one stands; hand it on with `&mut {0}` to go on with the same one, or write the lambda a second time",
+                a.val, call.val
+            );
+            self.error(cx, "E0408", a, msg, None);
+        }
     }
 
     /// Reports a `move` lambda that changes a number which is used afterwards: in Rust that

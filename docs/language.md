@@ -41,6 +41,7 @@ line in a note. `graft fix` writes it into the file.
 |---|---|
 | `i64` | 64-bit integers: `42`, `1_000_000`, `0xff`, `0b101` |
 | `f64` | floating-point numbers: `1.5`, `2e10` |
+| `f32` | the same with half as many bits, rounded after every step: `let x: f32 = 0.1;` |
 | `bool` | `true`, `false` |
 | `char` | one character: `'a'`, `'é'`, `'\n'`; it can stand wherever a number can |
 | `string` | bytes, normally UTF-8: `"text"`, with `\n \r \t \0 \\ \" \x41 \u{1F600}`; `r"C:\new"` as it is |
@@ -138,8 +139,10 @@ fn main() {
 ```
 
 `|a, b| value` is a function without a name. It sees the variables around it and can change them;
-as long as it is still used, nothing else can. It can be kept in a variable and handed to a
-function, but not returned or stored, if it uses something from around it.
+as long as it is still used, nothing else can. One that is returned, or put into a struct, a list or
+a map, takes copies along of what it uses. If it changes something, it needs a `move` before it, and
+changes the copy. These copies stay in memory until the program ends, so where a program counts the
+owners of something (`Rc::strong_count`, `upgrade`), a lambda that is kept can't have one of them.
 
 ## Values one by one
 
@@ -186,7 +189,10 @@ stands for one of the values that follow, as in `print("{} of {}", a, b)`. After
 to write it. `{:8}` makes the value at least 8 characters wide, `{:<8}`, `{:>8}` and `{:^8}` choose
 the side, `{:*>8}` fills up with `*`, `{:08}` with zeros, `{:.2}` rounds to two digits, `{:>10.2}`
 does both, `{:+}` shows the sign, and `{:x}`, `{:X}`, `{:b}` and `{:o}` write an integer in another
-base. A width can come from a variable: `{x:>w$}`. `{:?}` puts strings and characters in quotes.
+base. A width can come from a variable: `{x:>w$}`. `{:?}` puts strings and characters in quotes, and
+`{:#?}` writes a value over several lines, a line for each part. In `{:.2?}`, `{:4?}` and `{:02x?}` the
+rest is for every number inside of the value. `{:.3}` of a text is its first three characters, and
+`{:e}` writes a number as `1.5e3`.
 Braces that are part of the text are written `\{` and `\}`, or doubled in a template.
 
 Any value can be printed, including lists, maps, structs and enums. `print(a, b, c)` puts a space
@@ -267,6 +273,35 @@ everything, and so does any other name, which then stands for the value. Several
 by `|`, and `if` adds a condition. A `match` has to cover every case. An arm is an expression, a
 statement such as `return x`, or a block.
 
+The elements of a list stand in brackets in a pattern: `[]`, `["add", x, y]`, and with `..` for those in
+between, `[first, .., last]`. `rest @ ..` gives them a name, for a list of its own. Such patterns stand
+in `match`, `if let`, `while let` and `let .. else`, and a `match` has to cover every length.
+
+```rust
+fn sum(list: &[i64]) -> i64 {
+    match list {
+        [] => 0,
+        [first, rest @ ..] => first + sum(rest),
+    }
+}
+
+fn main() {
+    for line in ["add 2 40", "say hello world", "quit", "add 1"] {
+        match line.words() {
+            ["quit"] => print("bye"),
+            ["add", a, b] => print(sum([to_i64(a), to_i64(b)])),
+            ["say", words @ ..] => print(words.join(" ")),
+            [name, ..] => print("`{name}` needs something else"),
+            [] => {}
+        }
+    }
+}
+```
+
+The variants of an enum without values can have numbers, `enum Level { Low = 1, High = 5 }`, and `x as i64`
+gives the number of one, or its place if it has none. `graft fmt` writes the numbers as a function
+`discriminant` of the type.
+
 A type may contain itself, directly or inside a list, as in
 `enum Tree { Leaf, Node(Tree, i64, Tree) }`.
 
@@ -274,7 +309,10 @@ Some functions of a type have a meaning for the language. `to_string` is what `{
 the order for `<`, `sort` and heaps, `eq` decides about `==`, and `add`, `sub`, `mul`, `div`, `rem`
 and `neg` are the operators. `impl Display for Point`, `impl Ord for Point` and
 `impl Add for Point` are read as these. What is written for a trait of your own belongs to the type
-in the same way.
+in the same way. `index` and `index_mut` are what `x[i]` calls, `add_assign` and the like `x += y`,
+`from_iter` what `collect()` makes of a list, and `sum` what the sum of a list is. For another type on
+the right side of an operator the name of the type follows, as in `mul_f64`, and what `2.0 * x` is
+belongs to `f64`.
 
 ## Ownership
 
@@ -369,6 +407,30 @@ and changed all the time.
 
 A value can't be moved out of an element of a list. Use `clone`, `remove`, `pop`, `take(&mut place)`,
 which leaves something empty behind, or `replace(&mut place, new)`; both give back the old value.
+
+## Values with several owners
+
+A value has one owner, and most programs need no more: who shares a value that nobody changes may
+as well have a copy. Where a change has to be seen by all, the value lies in an `arc` with a
+`refcell` inside. `clone` makes one more owner of the same value, `borrow` looks at it and
+`borrow_mut` changes it. Both hold it until the end of the statement or of the variable they are
+given to, and a use that doesn't go together with one that is held ends the program. `cell` is for a
+value that is only read and replaced as a whole, with `get` and `set`.
+
+```rust
+struct Account { owner: string, cents: i64 }
+
+fn main() {
+    let ann = arc::new(refcell::new(Account { owner: "ann", cents: 100 }));
+    let accounts = [ann.clone(), arc::new(refcell::new(Account { owner: "bob", cents: 5 }))];
+    ann.borrow_mut().cents += 20;
+    for a in accounts { print(a.borrow().owner, a.borrow().cents); }
+    print(arc::strong_count(&ann));
+}
+```
+
+`Rc`, `RefCell`, `Cell` and `Weak` are read as these. In a file that has none of the last three and
+doesn't ask who shares a value, as with `Rc::ptr_eq`, an `Rc<T>` is just a `T`.
 
 ## Errors
 
@@ -1102,10 +1164,16 @@ A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`down
 `&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
 (`Self::Item`); it takes them as type parameters.
 
-Type parameters stand for types only, not for numbers such as the length of an array. `x[i]` works for
-the types of the library and can't be defined for others. A pattern for a list names all of its
-elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
-through a type with a function `into_iter`. There is no `{:#?}`.
+Type parameters stand for types only, not for numbers such as the length of an array. A loop with
+`&mut` goes through the types of the library, not through a type with a function `into_iter`. What
+`iter_mut()` gives can be changed in a loop or be one element that is looked for, as with `find` or
+`min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). A part such
+as `v[a..b]` is a copy, except where it is sorted, filled or handed to a function as `&mut v[a..b]` in a
+statement of its own.
+
+How `{:?}` writes a type can't be said (`impl Debug`), nor what happens at its end (`impl Drop`). Where a
+type has a text of its own for `{}`, a width needs that text first: `{:>8}` of `x.to_string()`. An
+integer without a type is an `i64`, so `{:x}` of a negative one has 16 digits.
 
 There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
 only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`

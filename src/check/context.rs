@@ -579,6 +579,7 @@ impl<'a> Cx<'a> {
     /// Whether an expression is a lambda, or a variable with one that uses something from
     /// around it.
     pub(super) fn is_lambda(&self, n: &Node) -> bool {
+        let n = if n.kind == Kind::Ref { &n.kids[0] } else { n };
         n.kind == Kind::Lambda
             || n.kind == Kind::Var
                 && !self.closures.is_empty()

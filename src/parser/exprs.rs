@@ -503,15 +503,13 @@ impl Parser {
                 return self.loop_(String::new())
             }
             T::LBracket => return self.array_literal(),
-            // What a lambda uses from around it is only lent in any case, unless it goes to a
-            // thread. But one that changes a number changes a copy of its own.
+            // What a lambda uses from around it is only lent in most cases, but one that changes
+            // a number changes a copy of its own.
             T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
                 self.bump()?;
-                let for_thread = std::mem::take(&mut self.for_thread);
+                self.for_thread = false;
                 let mut lambda = self.lambda()?;
-                if for_thread || lambda.kids.last().is_some_and(super::handles::changes) {
-                    lambda.val = "move".to_string();
-                }
+                lambda.val = "move".to_string();
                 return Ok(lambda);
             }
             T::Ident(_) => return self.name(),

@@ -205,26 +205,30 @@ fn what_needs_the_type_of_a_value_is_not_called_on_one_without() {
 /// A lambda looks at the variables around it, so nothing may keep it, and through a trait
 /// nobody sees whether something does.
 #[test]
-fn a_lambda_is_not_handed_to_who_could_keep_it() {
+fn a_lambda_that_is_kept_has_copies_and_changes_nothing_around_it() {
     let of = |code: &str| {
         let bus = "trait Bus { fn on(&mut self, f: fn(i64) -> i64); fn ask(&self, f: fn(i64) -> i64) -> i64; }
              struct B { all: vec<fn(i64) -> i64> }
              impl Bus for B { fn on(&mut self, f: fn(i64) -> i64) { self.all.push(f); } fn ask(&self, f: fn(i64) -> i64) -> i64 { f(1) } }
              fn put<T: Bus>(b: &mut T, f: fn(i64) -> i64) { b.on(f); }";
         messages(&format!(
-            "{bus}\nfn f(b: &mut dyn Bus) {{ let k = 5; {code} }}\nfn main() {{}}\n"
+            "{bus}\nfn f(b: &mut dyn Bus) {{ let mut k = 5; {code} k += 1; }}\nfn main() {{}}\n"
         ))
     };
-    let kept = "E0408: this lambda uses `k` from around it, so it can only be called, by a variable or by a function that does not keep it";
-    assert_eq!(of("b.on(|x| x + k);"), [kept]);
+    let none = Vec::<String>::new();
+    assert_eq!(of("b.on(|x| x + k);"), none);
     assert_eq!(
         of("let mut c = B { all: [] }; put(&mut c, |x| x + k);"),
-        [kept]
+        none
     );
-    assert_eq!(
-        of("b.on(|x| x + 1); assert(b.ask(|x| x + k) > 0);"),
-        Vec::<String>::new()
-    );
+    assert_eq!(of("b.on(move |x| { k += x; k });"), none);
+    let kept = "E0408: this lambda changes `k`, which others see as well, so it cannot be kept; with `move` it changes a copy of its own, and an `Rc<RefCell<_>>` is shared";
+    assert_eq!(of("b.on(|x| { k += x; k });"), [kept]);
+    // Who counts the owners would find those of a lambda that is gone.
+    let owner = "let a = arc::new(k); b.on(|x| x + *a); assert(";
+    assert_eq!(of(&format!("{owner}*a > 0);")), none);
+    assert!(of(&format!("{owner}arc::strong_count(&a) > 0);"))[0].starts_with("E0408"));
+    assert_eq!(of("b.on(|x| x + 1); assert(b.ask(|x| x + k) > 0);"), none);
 }
 
 #[test]

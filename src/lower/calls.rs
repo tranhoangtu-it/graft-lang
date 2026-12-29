@@ -230,6 +230,8 @@ impl<'a> Lowerer<'a> {
                     false => address,
                 }])
             }
+            // `run(&mut step)`: a lambda is the address of its block in any case.
+            Ty::Fn(..) if a.kind == Kind::Ref => self.value_of(&a.kids[0], param),
             _ => {
                 let mut values = self.value_of(a, param)?;
                 if leaves {

@@ -11,3 +11,5 @@ next 20
 8
 1 [10, 20, 30, 40]
 Account { owner: "ann!", cents: 150 } Account { owner: "new", cents: 0 }
+true true
+5 6 Cell { value: 0 }

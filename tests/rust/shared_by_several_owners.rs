@@ -56,6 +56,7 @@ fn main() {
     println!("{} {:?}", Rc::strong_count(&list), Rc::try_unwrap(list).unwrap().into_inner());
     let old = a.replace(Account { owner: "new".into(), cents: 0 });
     println!("{:?} {:?}", old, b.borrow());
-    println!("{} {}", a.try_borrow_mut().is_ok(), { let _g = a.borrow(); a.try_borrow_mut().is_err() });
+    let is_free = a.try_borrow_mut().is_ok();
+    println!("{} {}", is_free, { let _g = a.borrow(); a.try_borrow_mut().is_err() });
     let cell = Cell::new(5); let was = cell.replace(6); println!("{} {} {:?}", was, cell.take(), cell);
 }

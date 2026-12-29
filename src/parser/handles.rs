@@ -200,12 +200,6 @@ fn inside(name: &str) -> &str {
     .unwrap_or(name)
 }
 
-/// Whether something is assigned below a node.
-pub(super) fn changes(n: &Node) -> bool {
-    matches!(n.kind, Kind::Assign | Kind::AssignIndex | Kind::AssignTuple)
-        || n.kids.iter().any(changes)
-}
-
 /// How strongly an atomic step is ordered. Here all of them have one order.
 fn is_order(n: &Node) -> bool {
     let last = n.val.rsplit("::").next().unwrap_or(&n.val);

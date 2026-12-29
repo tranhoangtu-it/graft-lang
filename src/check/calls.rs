@@ -960,6 +960,7 @@ impl<'s> Checker<'s> {
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
+            self.no_second_state(n, &n.kids[i], cx);
             let (outer, mark) = (cx.vars.len(), cx.mark());
             if let Ty::Named("iter", [elem]) = *param {
                 let used = self.child(n, i, cx, |c, a, cx| {
@@ -1262,7 +1263,9 @@ impl<'s> Checker<'s> {
         if becomes_error(param, got) {
             return;
         }
-        if a.kind == Kind::Ref {
+        if a.kind == Kind::Ref && Self::goes_on(&a.kids[0], cx) && a.val == "&mut" {
+            cx.note(a, got);
+        } else if a.kind == Kind::Ref {
             let inner = &a.kids[0];
             let owned = looked.spot.is_some() && self.sigs.is_owned(cx.resolve(got));
             let (better, how) = if owned {
