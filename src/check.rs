@@ -13,6 +13,7 @@ mod changes;
 mod constants;
 mod context;
 mod conversions;
+mod copies;
 mod exprs;
 mod foreign;
 mod formats;
@@ -566,9 +567,11 @@ impl<'s> Checker<'s> {
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
         self.check_bounds(f, &mut cx);
+        let mut first = None;
         for (i, p) in f.kids[0].kids.iter().enumerate() {
             cx.path = vec![(Kind::Fn, 0), (Kind::Params, i), (Kind::Param, 0)];
             let ty = self.check_type(&p.kids[0], Position::Parameter, &cx);
+            first = first.or(ty.filter(|_| i == 0));
             if p.val != "_" && f.kids[0].kids[..i].iter().any(|q| q.val == p.val) {
                 cx.path.pop();
                 let msg = format!("parameter `{}` is declared twice", p.val);
@@ -622,6 +625,7 @@ impl<'s> Checker<'s> {
             self.chains_in_place(f, &cx);
         }
         self.check_frame_size(f);
+        self.check_own_clone(f, first);
         if self.diags.len() == before {
             self.check_value_sizes(f);
         }
