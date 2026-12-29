@@ -6,12 +6,12 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 use crate::types::{Ty, Whole, LIBRARY_TYPES};
 
-use super::changes::{lent, place_of, place_to_change};
+use super::changes::{lent, place_of};
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
 /// functions itself, so `x.iter()` is read as `x`.
-pub(super) const SAYS_NOTHING: [&str; 10] = [
+pub(super) const SAYS_NOTHING: [&str; 8] = [
     "iter",
     "into_iter",
     "copied",
@@ -20,18 +20,19 @@ pub(super) const SAYS_NOTHING: [&str; 10] = [
     "as_slice",
     "as_ref",
     "as_deref",
-    "by_ref",
-    "into",
 ];
 
 /// Functions that are read as something else, so that a program cannot have its own.
 pub(super) fn is_taken(function: &str) -> bool {
-    SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect")
+    // `iter` and `into_iter` say what a loop over a type of the program goes through.
+    let is_own = matches!(function, "iter" | "into_iter");
+    !is_own
+        && (SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect" | "into"))
 }
 
 /// Whether `let b = x.name();` leaves `x` where it is.
 pub(super) fn only_looks(name: &str) -> bool {
-    SAYS_NOTHING.contains(&name) && !matches!(name, "into" | "into_iter")
+    SAYS_NOTHING.contains(&name) && name != "into_iter"
 }
 
 /// The names of the types of Rust that go by another one here.
@@ -68,10 +69,34 @@ pub(super) fn gives_element(n: &Node) -> bool {
     of_some(n).is_some()
 }
 
+/// The function that gives an `option`, as `name` does for an iterator in Rust.
+pub(super) fn of_rust(name: &str, count: usize) -> &str {
+    let known = OF_SOME.iter();
+    let mut known = known.filter(|(of, n, _)| &of[1..] == name && *n == count);
+    known.next().map_or(name, |(_, _, some)| &some[1..])
+}
+
+/// `.greatest().unwrap()` is `.max()`.
+fn without_option(n: &Node) -> Option<&'static str> {
+    let mut known = OF_SOME.iter();
+    let known = known.find(|(_, count, some)| n.val == *some && n.kids.len() == *count)?;
+    (n.kind == Kind::Call).then_some(known.0)
+}
+
 /// The value of a `match` or an `if let` that looks for `some`.
 pub(super) fn as_option(mut n: Node) -> Node {
     if let Some(name) = of_some(&n) {
         n.val = name.to_string();
+    }
+    n
+}
+
+/// The same for one whose parts get names.
+pub(super) fn as_matched(n: Node) -> Node {
+    let mut n = as_option(n);
+    // What is found in there is changed where it is.
+    if n.kind == Kind::Call && n.val == ".as_mut" && is_place(&n.kids[0]) {
+        return lent(n.kids.swap_remove(0));
     }
     n
 }
@@ -152,15 +177,16 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         // What went wrong is told by a text here.
         ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
+        ("io::Error" | "serde_json::Error", []) => Ty::String,
         (
-            "io::Error"
-            | "serde_json::Error"
-            | "num::ParseIntError"
-            | "ParseIntError"
+            name @ ("num::ParseIntError"
             | "num::ParseFloatError"
-            | "ParseFloatError",
+            | "num::TryFromIntError"
+            | "num::IntErrorKind"
+            | "ParseBoolError"
+            | "char::ParseCharError"),
             [],
-        ) => Ty::String,
+        ) => Ty::named(crate::defs::last_part(name)),
         ("HashMap", [_, _]) => Ty::with_args("map", args),
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
@@ -173,6 +199,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
             Ty::with_args("deque", &[Ty::String])
         }
         ("Iter" | "IntoIter", [_]) => Ty::with_args("deque", args),
+        ("Peekable", [Ty::Vec(elem)]) => Ty::with_args("deque", &[**elem]),
         ("Peekable", [inner]) => *inner,
         // With its module before it.
         (short, []) if short != name && LIBRARY_TYPES.contains(&short) => Ty::named(short),
@@ -180,6 +207,19 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Box" | "Rc" | "Arc", [inner]) => *inner,
         _ => return None,
     })
+}
+
+/// Whether Rust has an iterator of this name that goes through a list or a text.
+pub(super) fn is_iterator(name: &str) -> bool {
+    let known = [
+        "Iter",
+        "IntoIter",
+        "Chars",
+        "CharIndices",
+        "Lines",
+        "SplitWhitespace",
+    ];
+    known.contains(&crate::defs::last_part(name))
 }
 
 /// A constructor or a constant of a type of Rust.
@@ -211,7 +251,7 @@ pub(super) fn variant(name: &str) -> &str {
         "None" | "Option::None" => "none",
         "Ok" | "Result::Ok" => "ok",
         "Err" | "Result::Err" => "err",
-        _ => ["std::cmp::", "cmp::"]
+        _ => ["std::cmp::", "cmp::", "std::num::", "num::"]
             .iter()
             .find_map(|root| name.strip_prefix(root))
             .unwrap_or_else(|| of_library(name)),
@@ -354,12 +394,15 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
-        ("iter", "successors", 2) => last,
+        ("iter", "successors", 2) => "std::iter::successors",
         ("iter", "once", 1) => return Ok(Node::new(Kind::ArrayLit, "", args)),
         ("iter", "empty", 0) => return Ok(empty(Kind::ArrayLit)),
-        // Only so many of them are ever needed.
-        ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
+        ("iter", "repeat" | "repeat_with" | "from_fn", 1) => {
+            return Ok(call(&format!("std::iter::{last}"), args));
+        }
         ("Default" | "default::Default", "default", 0) => "empty",
+        ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
+        | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
@@ -473,7 +516,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.insert(0, list);
             call(".change_each", args)
         }
-        "as_mut" | "as_deref_mut" if count == 1 => lent(args.swap_remove(0)),
+        "as_deref_mut" if count == 1 => call(".as_mut", args),
         "as_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
@@ -482,10 +525,22 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
         "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
         "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
+        "parse" if matches!(types, [Ty::Bool]) => call(".try_bool", args),
+        "parse" if matches!(types, [Ty::Char]) => call(".try_char", args),
+        "parse" if matches!(types, [Ty::String]) => call(".try_string", args),
         "parse" if matches!(types, [Ty::Int(_)]) => {
             call(&format!("{}::parsed", types[0].name()), args)
         }
+        // What `FromStr` says about a type of the program.
+        "parse" if matches!(types, [Ty::Named(name, _)] if name.starts_with(char::is_uppercase)) => {
+            call(&format!("{}::from_str", types[0].name()), args)
+        }
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
+        "unwrap" | "expect" if without_option(&args[0]).is_some() && !is_made(&args[0]) => {
+            let mut found = args.swap_remove(0);
+            found.val = without_option(&found).unwrap_or_default().to_string();
+            found
+        }
         "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
         "unwrap" | "expect"
             if on(Kind::Call, "std::call", 1) && args[0].kids[0].kind == Kind::Var =>
@@ -523,7 +578,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".write_text", args)
         }
         // `.map(Some)`: what makes a value, as a function.
-        "map" | "and_then" | "map_err" if count == 2 && makes_value(&args[1]) => {
+        "map" | "and_then" | "map_err" | "flat_map" | "filter_map"
+            if count == 2 && makes_value(&args[1]) =>
+        {
             let made = args.swap_remove(1);
             args.push(maker(made));
             call(&format!(".{name}"), args)
@@ -573,19 +630,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.extend(ends.kids.into_iter().map(looked_at));
             call(function, args)
         }
-        "take" if on(Kind::Call, "successors", 2) => {
-            args.splice(0..1, args[0].kids.clone());
-            call("first_successors", args)
-        }
-        "take_while" if on(Kind::Call, "successors", 2) => {
-            args.splice(0..1, args[0].kids.clone());
-            call("successors_while", args)
-        }
         "concat" if count == 1 => {
             args.push(Node::new(Kind::Str, "", vec![]));
             call(".join", args)
         }
-        "peekable" if count == 1 => call(".to_deque", args),
         // The first of what was made for it; a variable goes on with the rest.
         "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
         "next_back" if count == 1 => match is_place(&args[0]) {
@@ -596,15 +644,6 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "is_digit" if count == 2 && args[1].val == "10" => {
             args.truncate(1);
             call(".is_digit", args)
-        }
-        "unwrap" | "expect" if place_to_change(&args[0]).is_some() => {
-            match place_to_change(&args[0]) {
-                Some((key, list)) => {
-                    let there = call(".unwrap", vec![key]);
-                    lent(Node::new(Kind::Index, "", vec![list, there]))
-                }
-                None => call(&format!(".{name}"), args),
-            }
         }
         // `m.entry(k).and_modify(change).or_insert(value)`
         "or_default" | "or_insert" | "or_insert_with"
@@ -651,23 +690,27 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
     if of_two && (owner == "cmp" || owner == "std::cmp") {
         return Some(function_of(&["a", "b"], |args| method(last, args, &[])));
     }
-    let is_type = matches!(
-        owner,
-        "String"
-            | "str"
-            | "char"
-            | "Vec"
-            | "Option"
-            | "Result"
-            | "ToString"
-            | "Clone"
-            | "Into"
-            | "f64"
-            | "i64"
-            | "HashMap"
-            | "HashSet"
-            | "VecDeque"
-    ) || whole(owner).is_some();
+    // `.map_err(AppError::from)`: which function that is follows from the value.
+    let converts = last == "from" && owner.starts_with(char::is_uppercase);
+    let is_type = converts
+        || matches!(
+            owner,
+            "String"
+                | "str"
+                | "char"
+                | "Vec"
+                | "Option"
+                | "Result"
+                | "ToString"
+                | "Clone"
+                | "Into"
+                | "f64"
+                | "i64"
+                | "HashMap"
+                | "HashSet"
+                | "VecDeque"
+        )
+        || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
         return None;
     }
@@ -682,6 +725,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
     Some(function_of(&["x"], |args| {
         match function(name, args.clone()) {
             Ok(known) if last == "from" => known,
+            _ if converts => call(name, args),
             _ => method(last, args, &[]),
         }
     }))
@@ -722,10 +766,13 @@ fn function_of(names: &[&str], value: impl FnOnce(Vec<Node>) -> Node) -> Node {
     )
 }
 
-/// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or `Reverse`.
+/// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or a variant or
+/// a struct of the program. Where a function is called for it can be nothing else.
 fn makes_value(n: &Node) -> bool {
-    let known = ["some", "ok", "err", "Reverse"];
-    n.kind == Kind::Var && known.contains(&variant(&n.val))
+    let known = ["some", "ok", "err"];
+    let last = n.val.rsplit("::").next().unwrap_or(&n.val);
+    let is_declared = last.starts_with(char::is_uppercase) && !n.val.contains('.');
+    n.kind == Kind::Var && (known.contains(&variant(&n.val)) || is_declared)
 }
 
 /// `|x| Some(x)` for `Some`.
@@ -806,6 +853,56 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         _ => return list,
     };
     call(to, vec![list])
+}
+
+/// Whether a chain of calls starts with something that gives its values one by one, for all
+/// that can be seen. `has_own` is whether the program has such types itself.
+pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
+    const SOURCES: [&str; 4] = [
+        "std::iter::from_fn",
+        "std::iter::successors",
+        "std::iter::repeat",
+        "std::iter::repeat_with",
+    ];
+    const ONE_BY_ONE: [&str; 4] = [".cycle", ".by_ref", ".scan", ".inspect"];
+    match n.kind {
+        Kind::Range => n.val == "a..",
+        Kind::Call if SOURCES.contains(&&*n.val) || ONE_BY_ONE.contains(&&*n.val) => true,
+        Kind::Call if n.val.starts_with('.') => {
+            let mut kids = n.kids.iter();
+            kids.next().is_some_and(|k| is_lazy(k, has_own))
+                || matches!(&*n.val, ".zip" | ".chain") && kids.any(|k| is_lazy(k, has_own))
+        }
+        Kind::Call | Kind::Var | Kind::Field | Kind::Ref | Kind::StructLit => has_own,
+        _ => false,
+    }
+}
+
+/// Whether the last call makes a list of a text, which no type of a program would do under
+/// these names.
+pub(super) fn is_list(n: &Node) -> bool {
+    let known = [
+        ".chars",
+        ".char_indices",
+        ".bytes",
+        ".words",
+        ".lines",
+        ".split",
+        ".splitn",
+        ".split_whitespace",
+    ];
+    n.kind == Kind::Call && known.contains(&n.val.as_str())
+}
+
+/// Whether a chain of calls starts with a value of a type of the program.
+pub(super) fn is_made(n: &Node) -> bool {
+    let is_type = |name: &str| name.split("::").any(|p| p.starts_with(char::is_uppercase));
+    match n.kind {
+        Kind::StructLit => is_type(&n.val),
+        Kind::Call if n.val.starts_with('.') => n.kids.first().is_some_and(is_made),
+        Kind::Call => is_type(&n.val),
+        _ => false,
+    }
 }
 
 /// Whether the value need not be a list, although a loop can go over it.
@@ -993,11 +1090,10 @@ impl Parser {
             matches!(t, T::Ident(w)
                 if w.strip_prefix(name).is_some_and(|rest| rest == ".next" || rest == ".by_ref"))
         };
-        !self.has_next
-            && self.toks[self.pos..]
-                .iter()
-                .take_while(|t| t.t != T::Fn)
-                .any(|t| asks(&t.t))
+        self.toks[self.pos..]
+            .iter()
+            .take_while(|t| t.t != T::Fn)
+            .any(|t| asks(&t.t))
     }
 
     /// Whether what follows only asks a variable for its length and for single elements, which

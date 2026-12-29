@@ -26,7 +26,7 @@ use crate::asm::Target;
 use crate::ast::{Kind, Node};
 use crate::build::{self, Compilation};
 use crate::codegen::FnCode;
-use crate::defs::Signatures;
+use crate::defs::{is_generator, Signatures};
 use crate::link::{self, Hot, HotPart, Os, HOT_TABLES};
 use crate::prelude;
 use crate::project::{self, Project};
@@ -594,21 +594,35 @@ fn hashes(project: &Project) -> HashMap<String, u64> {
     items.map(|i| (i.val.clone(), i.hash())).collect()
 }
 
-/// The functions that are new or changed, or that use a type or a constant that is.
+/// The functions that are new or changed, or that use a type or a constant that is. One whose
+/// values come one by one has no code, and counts as part of those that use it.
 fn changed(
     project: &Project,
     before: &HashMap<String, u64>,
     after: &HashMap<String, u64>,
 ) -> Vec<String> {
     let differs = |i: &&Node| before.get(&i.val) != after.get(&i.val);
-    let others: HashSet<&str> = project
-        .items
-        .iter()
-        .filter(|i| i.kind != Kind::Fn)
+    let is_part = |i: &&Node| i.kind != Kind::Fn || is_generator(i);
+    let parts = project.items.iter().filter(is_part);
+    let mut others: HashSet<&str> = parts
+        .clone()
         .filter(differs)
         .map(|i| i.val.as_str())
         .collect();
-    let functions = project.items.iter().filter(|i| i.kind == Kind::Fn);
+    // One of them can use another.
+    loop {
+        let known = others.len();
+        let more: Vec<&str> = parts
+            .clone()
+            .filter(|i| i.kind == Kind::Fn && !others.contains(i.val.as_str()) && uses(i, &others))
+            .map(|i| i.val.as_str())
+            .collect();
+        others.extend(more);
+        if others.len() == known {
+            break;
+        }
+    }
+    let functions = project.items.iter().filter(|i| !is_part(i));
     functions
         .filter(|f| differs(f) || !others.is_empty() && uses(f, &others))
         .map(|f| f.val.clone())

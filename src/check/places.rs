@@ -7,9 +7,10 @@ use crate::defs::RESERVED_PREFIX;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer::print_snippet;
-use crate::types::{Ty, JSON_VALUE, SEALED_TYPES};
+use crate::types::{Ty, ERROR, JSON_VALUE, SEALED_TYPES};
 
 use super::context::{overlap, Cx, Held, Moved};
+use super::conversions::becomes_error;
 use super::{foreign, Checker};
 
 /// Types that one type may be made of. Two of a kind in every level double it each time.
@@ -117,9 +118,27 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        let known = want.map(|t| cx.resolve(t));
+        if let Some((inner, mutable)) = Self::lends_on(n, known) {
+            return self.lent_on(n, Some(inner), mutable, cx);
+        }
+        let is_open = matches!(known, None | Some(Ty::Infer(_)));
+        if is_open && self.passes_on(n, cx) {
+            return self.lent_on(n, None, true, cx);
+        }
         cx.giving = Some(n);
         let looked = self.look(n, want, cx)?;
-        self.consume(n, &looked, cx);
+        // What gives a place gives it on, unless the value there is called for.
+        if let (Some(place @ Ty::Ref(..)), None | Some(Ty::Infer(_) | Ty::Ref(..))) =
+            (n.ty.get(), known)
+        {
+            return Some(place);
+        }
+        // What an `error` is made of is only looked at.
+        let is_error = want.map(|t| cx.resolve(t)) == Some(ERROR);
+        if !(is_error && becomes_error(ERROR, cx.resolve(looked.ty))) {
+            self.consume(n, &looked, cx);
+        }
         Some(looked.ty)
     }
 
@@ -131,6 +150,7 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        let since = cx.lent.len();
         let looked = match n.kind {
             Kind::Var => self.named(n, false, cx)?,
             Kind::Field | Kind::Index => self.place(n, cx)?,
@@ -146,6 +166,9 @@ impl<'s> Checker<'s> {
             return None;
         }
         cx.note(n, looked.ty);
+        if let (Ty::Ref(inner, mutable), None) = (cx.resolve(looked.ty), &looked.spot) {
+            return Some(Self::as_place(*inner, mutable, since, cx));
+        }
         if let Some((var, path)) = looked.var_and_path() {
             cx.note_look(var, path);
         }
@@ -680,7 +703,15 @@ impl<'s> Checker<'s> {
                 let decl = spot.var.and_then(|v| cx.vars[v].decl);
                 let param = spot.var.and_then(|v| Self::make_param_mutable(cx.f, v));
                 let is_param = param.is_some();
+                let from = decl.and_then(|d| Self::copied_place(d, cx));
                 let fix = self.make_mutable(cx, decl, name).or(param);
+                if let Some(from) = from {
+                    let msg = format!(
+                        "`{name}` is a copy of what `{from}` stands for, so a change of it would be lost; to change it there write `let {name}: &mut _ = ..`"
+                    );
+                    self.error(cx, "E0203", n, msg, None);
+                    return false;
+                }
                 let msg = if is_param {
                     format!(
                         "cannot change `{name}`: the parameter was not declared as `mut {name}`"
@@ -752,18 +783,34 @@ impl<'s> Checker<'s> {
 
     /// `name = value;`, where the name may be a path of fields.
     pub(super) fn assign<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
-        let target = self.named(s, true, cx);
+        if let Some(var) = cx.lookup(&s.val).filter(|v| cx.cursors.contains(v)) {
+            self.point_elsewhere(s, var, cx);
+            return;
+        }
+        self.assign_to(s, s, 0, cx);
+    }
+
+    /// The same for the name in `name`, with the value in the child `at` of the statement.
+    fn assign_to<'a>(&mut self, s: &'a Node, name: &'a Node, at: usize, cx: &mut Cx<'a>) {
+        let target = self.named(name, true, cx);
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         if matches!(want, Some(Ty::Arr(..) | Ty::Slice(..))) {
             let msg = format!(
                 "cannot assign a whole array to `{}`; assign its elements one by one",
-                s.val
+                name.val
             );
             self.error(cx, "E0402", s, msg, None);
             return;
         }
-        let got = self.child(s, 0, cx, |c, v, cx| {
-            let got = c.value(v, want, cx)?;
+        let since = cx.lent.len();
+        let got = self.child(s, at, cx, |c, v, cx| {
+            // `best = &x;` for something that is copied.
+            let is_seen = v.kind == Kind::Ref && v.val == "&";
+            let is_copied = want.is_some_and(|t| !c.sigs.is_owned(t));
+            let got = match is_seen && is_copied {
+                true => c.peel(v, want, cx)?.ty,
+                false => c.value(v, want, cx)?,
+            };
             if let Some(want) = want {
                 if !c.goes_into(v, want, got, cx) {
                     c.mismatch(cx, v, want, got, "assigned value");
@@ -774,11 +821,17 @@ impl<'s> Checker<'s> {
         let Some(target) = target else {
             return;
         };
+        if let Some(var) = target
+            .var()
+            .filter(|_| super::lending::has_place(target.ty))
+        {
+            self.stays_within(s, var, since, cx);
+        }
         if got == Some(Ty::Unit) {
             let msg = "this value holds nothing that could be assigned".to_string();
             self.error(cx, "E0207", s, msg, None);
         }
-        cx.note(s, target.ty);
+        cx.note(name, target.ty);
         self.renew(s, &target, cx);
     }
 
@@ -822,6 +875,10 @@ impl<'s> Checker<'s> {
 
     /// `place[index] = value;`, `value.field = value;` and `place op= value;`
     pub(super) fn assign_place<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        if s.val.is_empty() && s.kids[0].kind == Kind::Var {
+            self.assign_to(s, &s.kids[0], 1, cx);
+            return;
+        }
         let start = cx.mark();
         let target = self.child(s, 0, cx, |c, t, cx| c.look(t, None, cx));
         let mark = cx.mark();

@@ -1,0 +1,120 @@
+// What can go wrong, under the names Rust has for it. `{}` and `{:?}` write what they
+// write there.
+
+// Any error: what it says, how `{:?}` writes it, and the one that caused it.
+struct error {
+    text: string,
+    shown: string,
+    source: option<error>,
+}
+
+enum IntErrorKind {
+    Empty,
+    InvalidDigit,
+    PosOverflow,
+    NegOverflow,
+    Zero,
+}
+
+// Why a text is no whole number.
+struct ParseIntError {
+    kind: IntErrorKind,
+}
+
+// Why a number is none of a smaller kind.
+enum TryFromIntError {
+    TryFromIntError(IntErrorKind),
+}
+
+enum FloatErrorKind {
+    Empty,
+    Invalid,
+}
+
+struct ParseFloatError {
+    kind: FloatErrorKind,
+}
+
+struct ParseBoolError {}
+
+enum CharErrorKind {
+    EmptyString,
+    TooManyChars,
+}
+
+struct ParseCharError {
+    kind: CharErrorKind,
+}
+
+// An error as one of any kind.
+fn any_error<E>(e: &E) -> error {
+    error { text: to_string(e), shown: format("{e:?}"), source: __source(e) }
+}
+
+fn __overflow(kind: &IntErrorKind) -> string {
+    match kind {
+        IntErrorKind::Empty => "cannot parse integer from empty string",
+        IntErrorKind::InvalidDigit => "invalid digit found in string",
+        IntErrorKind::PosOverflow => "number too large to fit in target type",
+        IntErrorKind::NegOverflow => "number too small to fit in target type",
+        IntErrorKind::Zero => "number would be zero for non-zero type",
+    }
+}
+
+fn ParseIntError::to_string(e: &ParseIntError) -> string {
+    __overflow(e.kind)
+}
+
+fn ParseIntError::kind(e: &ParseIntError) -> IntErrorKind {
+    e.kind
+}
+
+fn TryFromIntError::to_string(e: &TryFromIntError) -> string {
+    let TryFromIntError(kind) = e;
+    __overflow(kind)
+}
+
+fn ParseFloatError::to_string(e: &ParseFloatError) -> string {
+    match e.kind {
+        FloatErrorKind::Empty => "cannot parse float from empty string",
+        FloatErrorKind::Invalid => "invalid float literal",
+    }
+}
+
+fn ParseBoolError::to_string(e: &ParseBoolError) -> string {
+    "provided string was not `true` or `false`"
+}
+
+fn ParseCharError::to_string(e: &ParseCharError) -> string {
+    match e.kind {
+        CharErrorKind::EmptyString => "cannot parse char from empty string",
+        CharErrorKind::TooManyChars => "too many characters in string",
+    }
+}
+
+// Why a text in digits of some base is no number from `-limit - 1`, or from 0 if it has no
+// `signed` ones, to `limit`. What comes first in the text counts.
+fn __int_error(s: &string, base: i64, limit: u64, signed: bool) -> ParseIntError {
+    let n = len(s);
+    let negative = signed && starts_with(s, "-");
+    let from = if negative || starts_with(s, "+") { 1 } else { 0 };
+    let greatest: u64 = if negative { limit + 1 } else { limit };
+    let mut value: u64 = 0;
+    for i in from..n {
+        let c = s[i];
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_letter(c) { (c | 32) - 'a' + 10 } else { 36 };
+        if digit >= base {
+            break;
+        }
+        if value > (greatest - digit) / base {
+            let kind = if negative { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow };
+            return ParseIntError { kind };
+        }
+        value = value * base + digit;
+    }
+    ParseIntError { kind: if n == 0 { IntErrorKind::Empty } else { IntErrorKind::InvalidDigit } }
+}
+
+fn __too_large_or_small(n: i64) -> TryFromIntError {
+    TryFromIntError(if n < 0 { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow })
+}

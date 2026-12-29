@@ -69,6 +69,7 @@ impl<'s> Checker<'s> {
             Kind::Match => self.match_value(n, want, cx),
             Kind::Loop => self.loop_value(n, want, cx),
             Kind::Lambda => self.lambda(n, want, cx),
+            Kind::Range if n.val == "a.." => Some(self.open_range(n, cx)),
             Kind::Range => {
                 if n.kids.len() < 2 {
                     let msg = "a range without a start or an end can only say which part of a list or a string is meant: `v[1..]`"
@@ -78,6 +79,9 @@ impl<'s> Checker<'s> {
                 }
                 self.ends(n, cx);
                 Some(RANGE)
+            }
+            Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {
+                self.lent_on(n, None, true, cx)
             }
             Kind::Ref => {
                 self.stray_borrow(n, cx);
@@ -340,6 +344,10 @@ impl<'s> Checker<'s> {
             return None;
         }
         let elem = cx.resolve(elem);
+        if super::lending::has_place(elem) {
+            self.error(cx, "E0403", n, super::lending::KEPT.to_string(), None);
+            return None;
+        }
         let fixed = !repeat || n.kids[1].kind == Kind::Int;
         if !(in_place && fixed && matches!(want, Some(Ty::Arr(..)))) {
             return Some(Ty::Vec(elem.leak()));
@@ -521,8 +529,12 @@ impl<'s> Checker<'s> {
 
     /// `value?`: what an `option` or a `result` holds, or an early return.
     fn propagate<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
-        let _ = want;
-        let got = self.child(n, 0, cx, |c, x, cx| c.value(x, None, cx))?;
+        let want = Self::tried(&n.kids[0], want, cx);
+        let inside = self.child(n, 0, cx, |c, x, cx| c.looked_at_inside(x, cx));
+        let got = match inside {
+            Some(ty) => Ty::with_args("option", &[ty]),
+            None => self.child(n, 0, cx, |c, x, cx| c.value(x, want, cx))?,
+        };
         let got = cx.resolve(got);
         let (inner, error) = match got {
             Ty::Named("option", [t]) => (*t, None),
@@ -550,15 +562,7 @@ impl<'s> Checker<'s> {
         let fits = match (ret, error) {
             (Ty::Named("option", _), None) => true,
             (Ty::Named("result", [_, wanted]), Some(e)) => {
-                if !cx.unify(*wanted, e) {
-                    let msg = format!(
-                        "`?` would return the error `{}`, but the function returns `{}`; turn it into a `{}` first, with `match`",
-                        cx.resolve(e).name(),
-                        ret.name(),
-                        wanted.name()
-                    );
-                    self.error(cx, "E0802", n, msg, None);
-                }
+                self.leave_with(n, *wanted, e, cx);
                 true
             }
             _ => false,

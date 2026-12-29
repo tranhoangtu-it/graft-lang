@@ -1,0 +1,127 @@
+//! What gives its values one by one: where such a chain can stand, and what is refused
+//! because nothing says that it ends or because something would be gone.
+
+mod common;
+
+use common::{diag_codes, project_from, run_tier};
+use graft::check::check_project;
+
+const HEAD: &str = "struct Up { n: i64 }
+
+fn Up::next(self: &mut Up) -> option<i64> {
+    self.n += 1;
+    some(self.n)
+}
+";
+
+fn codes(body: &str) -> Vec<String> {
+    diag_codes(&format!("{HEAD}\n{body}"))
+}
+
+#[test]
+fn a_chain_is_used_in_the_function_that_makes_it() {
+    for fine in [
+        "fn main() { print(Up { n: 0 }.take(3).to_vec()); }",
+        "fn main() { let mut it = Up { n: 0 }.map(|x| x * 2); print(it.next().unwrap()); print(it.take(2).to_vec()); }",
+        "fn f(n: i64) -> iter<i64> { Up { n }.filter(|x| x % 2 == 0) }\n\nfn main() { print(f(3).take(2).to_vec()); }",
+        "fn main() { let mut u = Up { n: 0 }; for x in &mut u { if x == 3 { break; } } print(u.n); }",
+    ] {
+        assert_eq!(codes(fine), Vec::<String>::new(), "{fine}");
+    }
+    for wrong in [
+        "struct Keeps { it: iter<i64> }",
+        "fn f(it: iter<i64>) {}",
+        "fn main() { let all = [Up { n: 0 }.take(3)]; }",
+        "fn main() { let pair = (Up { n: 0 }.take(3), 1); }",
+        "fn f(v: vec<i64>) {}\n\nfn main() { f(Up { n: 0 }.map(|x| x)); }",
+        "fn f(n: i64) -> iter<i64> { if n > 0 { return Up { n }.take(1); } Up { n }.take(2) }",
+        "fn f(n: i64) -> iter<i64> { f(n).take(1) }",
+    ] {
+        assert!(!codes(wrong).is_empty(), "accepted: {wrong}");
+    }
+}
+
+#[test]
+fn a_function_that_gives_values_one_by_one_does_not_say_that_it_gives_a_list() {
+    let src = format!("{HEAD}\nfn f() -> vec<i64> {{ Up {{ n: 0 }}.map(|x| x + 1) }}\n");
+    let project = project_from(&src).expect("it parses");
+    let found = check_project(&project);
+    let fix = found[0].fix.as_ref().expect("a fix");
+    assert!(
+        fix.sure && fix.patch[0].with.as_deref() == Some("iter<i64>"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn what_a_chain_goes_through_stays_as_it_is_until_it_is_done() {
+    let refused = [
+        "let mut v = [1, 2]; let mut it = v.cycle(); v.push(3); print(it.next().unwrap());",
+        "let mut v = [1, 2]; for x in v.cycle().take(5) { v.push(x); }",
+        "let mut u = Up { n: 0 }; let mut it = u.by_ref().map(|x| x + 1); u.n = 7; print(it.next().unwrap());",
+        "let mut k = 1; let mut it = Up { n: 0 }.map(|x| x * k); k = 5; print(it.next().unwrap());",
+    ];
+    for body in refused {
+        assert!(
+            !codes(&format!("fn main() {{ {body} }}")).is_empty(),
+            "accepted: {body}"
+        );
+    }
+    let fine = "let mut k = 1; let mut it = Up { n: 0 }.map(|x| x * k); print(it.next().unwrap()); k = 5; print(k);";
+    assert_eq!(
+        codes(&format!("fn main() {{ {fine} }}")),
+        Vec::<String>::new()
+    );
+}
+
+/// Values nobody asked for are freed as well, wherever a chain stops.
+#[test]
+fn a_chain_that_stops_early_frees_everything() {
+    let src = r#"struct Names { n: i64, all: vec<string> }
+
+fn Names::next(self: &mut Names) -> option<string> {
+    self.n += 1;
+    let name = "name {self.n}";
+    self.all.push(name.clone());
+    some(name)
+}
+
+fn new(n: i64) -> Names { Names { n, all: ["x{n}"] } }
+
+fn work() -> i64 {
+    let words = "a bc def ghij".words();
+    let mut sum = 0;
+    sum += new(0).take(3).map(|s| s + "!").to_vec().len();
+    sum += new(1).find(|s| s.ends_with("4")).unwrap().len();
+    sum += new(2).filter(|s| s.len() > 6).take(2).join(",").len();
+    sum += new(3).take_while(|s| !s.ends_with("6")).len();
+    sum += new(4).skip(2).step_by(2).take(2).flat_map(|s| s.split(" ")).to_vec().len();
+    sum += new(5).flat_map(|s| s.split(" ")).take(3).to_vec().len();
+    sum += new(6).zip(words).map(|(a, b)| a + b).to_vec().len();
+    sum += words.zip(new(7)).skip(1).first().unwrap().0.len();
+    sum += words.cycle().chain(new(8)).take(9).to_vec().len();
+    sum += new(9).scan("", |all, s| { all.push('x'); if len(all) > 3 { none } else { some(s + all) } }).to_vec().len();
+    let mut it = new(10).peekable();
+    sum += it.peek().unwrap().len();
+    if let some(s) = it.next_if(|s| s.len() > 1) { sum += s.len(); }
+    for i, s in new(11) { if i == 2 { break; } if i == 0 { continue; } sum += s.len(); }
+    sum += new(12).position(|s| s == "name 14").unwrap();
+    sum += to_i64(new(13).any(|s| s.len() == 7));
+    let mut n = 0;
+    let made = words.map(|w| { n += 1; "{w}{n}" }).find(|w| w.len() == 3);
+    sum + made.unwrap().len() + n
+}
+
+fn main() {
+    let first = work();
+    let before = heap_live();
+    for _ in 0..3 { assert_eq(work(), first); }
+    print(heap_live() - before, first);
+}
+"#;
+    let ran = [false, true].map(|release| run_tier(src, release));
+    for r in &ran {
+        assert!(r.out.starts_with("0 "), "{} {}", r.out, r.err);
+        assert_eq!(r.out, ran[0].out);
+    }
+}

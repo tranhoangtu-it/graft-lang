@@ -8,7 +8,7 @@ use crate::lexer::{is_name, SyntaxError, T};
 use super::traits::{self, Bounds};
 use super::{habits, settle, Parser, R};
 use crate::traits::library_name;
-use crate::types::{is_tuple, Ty, BUILTIN_TYPES};
+use crate::types::{is_tuple, Ty, BUILTIN_TYPES, ERROR};
 
 /// What stands before the body of a function.
 pub(super) struct Header {
@@ -76,15 +76,23 @@ impl Parser {
         let mut generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         let mut ty = self.ty()?;
         let mut of_trait = "";
+        let mut made_of = None;
+        let mut changes = false;
         let mut trait_args: &[Ty] = &[];
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
+                made_of = args.first().copied().filter(|_| of_trait == "From");
                 trait_args = args;
             }
             self.known_trait(of_trait)?;
             self.bump()?;
             ty = self.ty()?;
+            // `impl IntoIterator for &Grid`
+            if let (Some(Ty::Ref(of, mutable)), "IntoIterator") = (ty.ty.get(), of_trait) {
+                ty.ty.set(*of);
+                changes = mutable;
+            }
         }
         for (name, bounds) in self.bounds_ahead()? {
             add_bounds(&mut generics, &name, bounds);
@@ -117,6 +125,11 @@ impl Parser {
                 self.expect(T::Assign)?;
                 let is = self.kept_type()?.ty.get().unwrap_or(of);
                 self.expect(T::Semi)?;
+                // What a loop goes through is a list, whatever gives its values in Rust.
+                let is = match is {
+                    Ty::Named("deque", [elem]) if own == "IntoIter" => Ty::Vec(elem),
+                    is => is,
+                };
                 self.aliases.insert(format!("Self::{own}"), (vec![], is));
                 continue;
             }
@@ -129,6 +142,12 @@ impl Parser {
         }
         self.shows = false;
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
+        if let Some(from) = made_of {
+            items = self.made_from(&owner, from, items)?;
+        }
+        if of_trait == "IntoIterator" {
+            items = self.gone_through(&owner, changes, items)?;
+        }
         for item in items.iter_mut().filter(|_| !owner.is_empty()) {
             item.val = format!("{owner}::{}", item.val);
         }
@@ -234,7 +253,8 @@ impl Parser {
                 true => self.bounds()?,
                 false => Bounds::default(),
             };
-            match is.ty {
+            // `E: Error` says no more than that there is a text for it.
+            match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
                 Some(ty) => {
                     self.aliases.insert(name, (vec![], ty));
@@ -297,7 +317,16 @@ impl Parser {
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
-            self.kept_type()?
+            // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
+            let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
+            let ty = self.kept_type()?;
+            if let (true, Some(Ty::Named("deque", [elem]))) = (is_iterator, ty.ty.get()) {
+                let list = Node::new(Kind::Type, Ty::Vec(elem).name(), vec![]).at(ty.span);
+                list.ty.set(Ty::Vec(elem));
+                list
+            } else {
+                ty
+            }
         } else {
             let p = self.last_end;
             let unit = Node::new(Kind::Type, "unit", vec![]).at(self.span(p, p));
@@ -330,6 +359,7 @@ impl Parser {
         } = self.header()?;
         self.tails = false;
         self.returned = ret.ty.get();
+        self.cursors.clear();
         let mut lengths = mem::take(&mut self.arrays);
         lengths.reverse();
         self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {

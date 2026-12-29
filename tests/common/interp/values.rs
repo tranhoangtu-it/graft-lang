@@ -363,7 +363,7 @@ impl Val {
                 show_all(out, &values);
                 put(out, ")");
             }
-            Val::Struct(name, fields) if fields.is_empty() => put(out, &format!("{name} {{}}")),
+            Val::Struct(name, fields) if fields.is_empty() => put(out, name),
             Val::Struct(name, fields) => {
                 put(out, &format!("{name} {{ "));
                 for (i, (field, v)) in fields.iter().enumerate() {

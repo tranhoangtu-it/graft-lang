@@ -78,7 +78,7 @@ impl Parser {
                 _ => {}
             }
         }
-        habits::gives_option_in_rust(last)
+        habits::gives_option_in_rust(last) && !self.beside.elements.iter().any(|e| e == last)
     }
 
     /// Whether the variable, whose value was just read, is taken for an `option` in the rest

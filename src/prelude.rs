@@ -21,6 +21,8 @@ pub const PATH: &str = "<library>";
 /// the source. Types and names starting with `__` are in no module.
 const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/core.gft")),
+    ("", include_str!("prelude/error.gft")),
+    ("error", include_str!("prelude/any_error.gft")),
     ("", include_str!("prelude/heap.gft")),
     ("", include_str!("prelude/output.gft")),
     ("", include_str!("prelude/number.gft")),
@@ -34,6 +36,7 @@ const SHARED: &[(&str, &str)] = &[
     ("option", include_str!("prelude/option.gft")),
     ("result", include_str!("prelude/result.gft")),
     ("vec", include_str!("prelude/vec.gft")),
+    ("iter", include_str!("prelude/iter.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("map", include_str!("prelude/map.gft")),
@@ -332,7 +335,14 @@ mod tests {
             // What is read of a function before it is called says the same of its types.
             for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
                 let unread = &library.sigs.unread[&item.val];
-                let alone = parse_one(&unread.declaration(), 0, unread.module).expect("it parses");
+                let declared = unread.declaration();
+                // `ParseIntError::to_string` says itself where it belongs.
+                let own = format!("fn {}::", unread.module);
+                let module = match declared.starts_with(&own) {
+                    true => "",
+                    false => unread.module,
+                };
+                let alone = parse_one(&declared, 0, module).expect("it parses");
                 let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }

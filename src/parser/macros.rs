@@ -66,7 +66,7 @@ fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
         show_options(&mut args, elements);
         let text = match args.len() {
             0 => Node::new(Kind::Str, "", vec![]),
-            1 => args.swap_remove(0),
+            1 => template::plain(args.swap_remove(0)),
             _ => Node::new(Kind::Call, "format", args),
         };
         return Node::new(Kind::Call, function, vec![to, text]);

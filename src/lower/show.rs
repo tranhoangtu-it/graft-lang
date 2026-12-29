@@ -9,7 +9,7 @@ use crate::ast::{Kind, Node};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, JSON_VALUE, U64};
+use crate::types::{is_tuple, Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -56,6 +56,12 @@ impl<'a> Lowerer<'a> {
             Ty::Fn(..) => {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
+            }
+            // It has both texts already.
+            ERROR => {
+                let place = self.lent(value, ty)?;
+                let text = place.word(usize::from(inside));
+                self.runtime("__add", vec![out, text])
             }
             // As Rust writes it, also with `{:?}`.
             Ty::Named(name @ ("SocketAddr" | "IpAddr"), _) if self.types.is_library_type(name) => {
@@ -384,7 +390,7 @@ impl<'a> Lowerer<'a> {
                 lead = ", ".to_string();
             }
             let end = if shape.members.is_empty() {
-                lead.trim_end().to_string() + "}"
+                lead.trim_end_matches(['{', ' ']).to_string()
             } else if is_tuple {
                 ")".to_string()
             } else {

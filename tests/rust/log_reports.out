@@ -1,0 +1,7 @@
+rises 2
+total 27
+a:11 b:7 c:9
+error: line 2: no `=` in "b 7"
+error: bad number: invalid digit found in string
+error: nothing in there
+gone

@@ -52,6 +52,8 @@ line in a note. `graft fix` writes it into the file.
 | `heap<T>` | gives its least value first: `new_heap()` |
 | `option<T>` | `some(x)` or `none` |
 | `result<T, E>` | `ok(x)` or `err(e)` |
+| `error` | an error of any kind: its text and what caused it |
+| `iter<T>` | values that come one by one, as the result of a function |
 | `range` | `a..b` without `b`, `a..=b` with it |
 | `big` | an integer of any size: `big(1)` |
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
@@ -138,6 +140,44 @@ fn main() {
 `|a, b| value` is a function without a name. It sees the variables around it and can change them;
 as long as it is still used, nothing else can. It can be kept in a variable and handed to a
 function, but not returned or stored, if it uses something from around it.
+
+## Values one by one
+
+A type of the program with a function `next` that gives an `option` gives its values one by one,
+and there need not be an end to them. A loop goes through it, and so do the functions above, which
+then ask for no more values than they need. `a..` is such a source as well, and `from_fn(f)`,
+`successors(first, f)`, `repeat(x)`, `repeat_with(f)` and `list.cycle()` are others; those four are
+written with `std::iter::` before them. `scan`, `inspect`, `peekable` with `peek` and `next_if`, and
+`by_ref`, which leaves the rest for later, are there for them too.
+
+```rust
+struct Fibonacci { a: i64, b: i64 }
+
+fn Fibonacci::next(self: &mut Fibonacci) -> option<i64> {
+    let now = self.a;
+    self.a = self.b;
+    self.b += now;
+    some(now)
+}
+
+fn primes() -> iter<i64> { (2..).filter(|n| (2..n).all(|d| n % d != 0)) }
+
+fn main() {
+    let fibonacci = Fibonacci { a: 0, b: 1 };
+    for i, x in fibonacci { if i == 5 { break; } else { print_text("{x} "); } }
+    print(primes().take_while(|p| p < 20).to_vec());
+    let mut even = Fibonacci { a: 0, b: 1 }.filter(|x| x % 2 == 0);
+    print(even.next().unwrap(), even.next().unwrap(), even.take(3).to_vec());
+}
+```
+
+`to_vec` makes a list of the values. Such a chain is no value: it can be used where it is made or get
+a name with `let`, and a function can end in one, whose result is an `iter<T>`. It can't be kept in a
+struct or handed to a function, which take a list or the type with the function `next`. A loop over a
+type that has a function `into_iter` goes through what that gives.
+
+When the functions in a chain for a list do something besides giving a value, such as printing, they
+are called value by value as well, in the order Rust has.
 
 ## Printing
 
@@ -279,8 +319,46 @@ the same. A method is also looked for in the module where the type of the value 
 
 A variable can be another name for a place: after `let item = &mut shelf.items[i];`, a change of
 `item.count` changes the list. Up to the last mention of `item`, the list can't be used in any
-other way. With `&` instead of `&mut` it can be read but not changed. A borrow can't be stored in
-another value or returned, so there are no lifetimes to write.
+other way. With `&` instead of `&mut` it can be read but not changed. One that is declared with
+`let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
+`*at = none;` changes what it stands for.
+
+A function can return a place in what it was lent to change, as `&mut T`, `option<&mut T>` or
+`result<&mut T, E>`, and `get_mut`, `first_mut`, `last_mut` and `find_mut` of lists, `get_mut` and
+`or_insert` of maps and `as_mut` of an `option` do. As long as the result is used, what was lent
+for it is not free. A `&T` that is returned is a copy. A borrow can't be kept in a struct, a list
+or a map, so there are no lifetimes to write.
+
+```rust
+struct Account { name: string, cents: i64 }
+
+struct Node { value: i64, next: option<Node> }
+
+fn account(all: &mut vec<Account>, name: &string) -> &mut Account {
+    if all.position(|a| a.name == name).is_none() {
+        all.push(Account { name: name.clone(), cents: 0 });
+    }
+    all.find_mut(|a| a.name == name).unwrap()
+}
+
+fn add_last(list: &mut option<Node>, value: i64) {
+    let mut at = &mut list;
+    while let some(node) = at { at = &mut node.next; }
+    *at = some(Node { value, next: none });
+}
+
+fn main() {
+    let mut all: vec<Account> = [];
+    account(&mut all, "ann").cents += 250;
+    let bob = account(&mut all, "bob");
+    bob.cents -= 50;
+    account(&mut all, "ann").cents *= 2;
+    for a in all { print(a.name, a.cents); }
+    let mut list = none;
+    for i in 1..=3 { add_last(&mut list, i * i); }
+    print(list.unwrap().next.unwrap().value);
+}
+```
 
 `for x in list` and `match value` leave the list and the value in place if they are used again
 later. Then `x` is only looked at, and to keep it you write `clone(x)`. If nothing uses them again,
@@ -323,6 +401,51 @@ fn main() {
     }
 }
 ```
+
+`?` also turns an error into the kind the function returns. A function of that type whose name is
+`from` or starts with `from_`, and that takes the other error, says how; `impl From<A> for B` is
+read as such a function. `Report::from(x)` and `x.into()` find it in the same way, by the type of `x`.
+Where an `error` is called for, any value will do: it keeps the text of the value for `{}` and the one
+for `{:?}`, and what the function `source` of its type gives. `Box<dyn Error>` is read as `error`.
+
+```rust
+enum Trouble { Number(ParseIntError), Range(i64) }
+
+fn Trouble::to_string(self: &Trouble) -> string {
+    match self {
+        Trouble::Number(why) => "no number: {why}",
+        Trouble::Range(n) => "{n} is not a percentage",
+    }
+}
+
+fn Trouble::from(why: ParseIntError) -> Trouble { Trouble::Number(why) }
+
+fn percentage(text: &string) -> result<i64, Trouble> {
+    let n: i64 = text.trim().parse()?;
+    if n > 100 { err(Trouble::Range(n)) } else { ok(n) }
+}
+
+fn total(texts: &[string]) -> result<i64, error> {
+    if texts.is_empty() { return err("nothing to add"); }
+    let mut sum = 0;
+    for t in texts { sum += percentage(t)?; }
+    ok(sum)
+}
+
+fn main() {
+    for texts in [["20", " 30"], ["7", "x"], ["101"], []] {
+        match total(texts) {
+            ok(n) => print(n),
+            err(why) => print("{why}, or {why:?}"),
+        }
+    }
+}
+```
+
+`text.parse()` gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
+function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFloatError`, a
+`ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
+`TryFromIntError` for a number that does not fit.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong
@@ -848,8 +971,9 @@ do not, for example because a new variable was declared before the loop, the loo
 the line says so, and the rest of the change still counts. A lambda that was handed over before, such
 as the one a web server calls for every request, gets its new code too if it uses the same variables
 around it. The same holds for structs: code that is running with values of the old shape is never
-mixed with code for the new one. A program with errors
-changes nothing; the errors are shown, and the program goes on as it was until they are gone.
+mixed with code for the new one. A loop over values that are made one by one goes on as it was, since
+only the old code knows how far they are. A program with errors changes nothing; the errors are shown,
+and the program goes on as it was until they are gone.
 
 With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
 `failed`) and the names of the functions in `live`, `waiting`, `kept`, `inside` (their
@@ -888,12 +1012,16 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-A `dyn` can't be asked what type it is of (`dyn Any`), a `dyn` of one trait does not become one of
-another that the first builds on, and `&mut dyn` can't be given a new value as a whole. A trait has no
-types of its own that others can name (`Self::Item`); it takes them as type parameters.
+A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`downcast_ref`), and
+`&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
+(`Self::Item`); it takes them as type parameters.
 
-There are no macros of your own, iterators of your own or threads, and there is no TLS of Graft's own,
-see Network.
+Type parameters stand for types only, not for numbers such as the length of an array. `x[i]` works for
+the types of the library and can't be defined for others. A pattern for a list names all of its
+elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
+through a type with a function `into_iter`. There is no `{:#?}`.
+
+There are no macros of your own or threads, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
 that declares it, also in a package.
 

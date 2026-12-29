@@ -19,12 +19,30 @@ use crate::types::{
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
 
-/// Whether `{}`, `==`, `<` or an entry that a map lacks look for a function of this name for
+/// Whether a loop, `parse`, `{}`, `==`, `<` or an entry that a map lacks look for a function of this name for
 /// the values of a type, which no code has to call.
 pub(crate) fn is_implied(name: &str) -> bool {
-    let implied = ["to_string", "eq", "cmp", "partial_cmp", "default"];
+    let implied = [
+        "to_string",
+        "eq",
+        "cmp",
+        "partial_cmp",
+        "default",
+        "from_str",
+        "try_from",
+        "source",
+        "next",
+        "into_iter",
+    ];
     name.rsplit_once("::")
         .is_some_and(|(_, function)| implied.contains(&function))
+}
+
+/// The type that a function called `Name::from` or `Name::from_text` makes a value of.
+fn converts_to(full: &str) -> Option<&str> {
+    let (owner, function) = full.rsplit_once("::")?;
+    let is_one = function == "from" || function.starts_with("from_");
+    is_one.then_some(owner)
 }
 
 /// Names that start with this belong to the runtime: only the library may define
@@ -277,6 +295,12 @@ pub struct Signatures {
     /// The kinds of value the library has a function of some name for, from the
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
     receivers: HashMap<String, Vec<String>>,
+    /// The functions by which a type of the program is made of something else, by that type:
+    /// `AppError::from` and those whose names go on after `from_`.
+    conversions: HashMap<String, Vec<String>>,
+    /// The functions of the program whose result gives values one by one, which are put in
+    /// where they are called, and whether they are typed.
+    generators: HashMap<String, (Node, OnceLock<Result<(), String>>)>,
     /// Where to look for what this table does not have.
     pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
@@ -317,7 +341,9 @@ pub(crate) fn written_bound(n: &Node) -> Ty {
 /// mean dependents need no recheck.
 pub fn signature_hash(f: &Node) -> u64 {
     let mut h = Hasher::new();
-    if f.kind != Kind::Fn {
+    // What gives values one by one is put in where it is called.
+    let is_put_in = is_generator(f) && module_of(&f.val).split("::").next() != Some(LIBRARY);
+    if f.kind != Kind::Fn || is_put_in {
         h.write_u64(f.hash());
         return h.finish();
     }
@@ -346,6 +372,12 @@ pub(crate) fn is_generic(item: &Node) -> bool {
     item.kind == Kind::Fn && !type_params(item).is_empty()
 }
 
+/// Whether an item is a function whose result gives values one by one. There is no code for
+/// it by itself.
+pub(crate) fn is_generator(item: &Node) -> bool {
+    item.kind == Kind::Fn && matches!(item.kids[1].ty.get(), Some(Ty::Named("iter", _)))
+}
+
 impl Signatures {
     /// Enters `item`, replacing whatever had the same name. Types are entered by
     /// `signatures` only, since all others depend on them.
@@ -355,6 +387,15 @@ impl Signatures {
         match item.kind {
             Kind::Fn => {
                 let sig = self.sig_of(item, module, &[]);
+                if let Some(owner) = converts_to(&item.val).filter(|_| sig.params.len() == 1) {
+                    let known = self.conversions.entry(owner.to_string()).or_default();
+                    known.push(item.val.clone());
+                    known.sort_unstable();
+                }
+                if is_generator(item) {
+                    let own = (item.clone(), OnceLock::new());
+                    self.generators.insert(item.val.clone(), own);
+                }
                 self.note_impl(&item.val, module);
                 if !self.traits.is_empty() && is_for_every(&sig) {
                     let own = last_part(&item.val).to_string();
@@ -400,6 +441,10 @@ impl Signatures {
 
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
+        self.generators.remove(name);
+        if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
+            known.retain(|full| full != name);
+        }
         self.types.remove(name);
         self.traits.remove(name);
         self.consts.remove(name);
@@ -473,6 +518,37 @@ impl Signatures {
                 kinds.insert(at, kind.to_string());
             }
         }
+    }
+
+    /// The function with this full name if its result gives values one by one, with its types.
+    pub(crate) fn generator(&self, name: &str) -> Result<Option<&Node>, String> {
+        let Some((item, typed)) = self.generators.get(name) else {
+            return Ok(None);
+        };
+        // One thread writes the types, and nobody reads them before.
+        let typed = typed.get_or_init(|| crate::check::ensure_typed(item, self));
+        typed.clone().map(|()| Some(item))
+    }
+
+    /// The function that makes a value of type `to` of one of type `from`, with its type
+    /// arguments.
+    pub(crate) fn conversion(&self, from: Ty, to: Ty) -> Option<(&str, &FnSig, Vec<Ty>)> {
+        let Ty::Named(owner, _) = to else {
+            return None;
+        };
+        let known = self.conversions.get(owner)?;
+        let fitting = |is_exact: bool| {
+            known.iter().find_map(|full| {
+                let sig = self.fns.get(full)?;
+                let mut args = vec![None; sig.generics.len()];
+                let fits = sig.params[0].target().fits(from, &sig.generics, &mut args)
+                    && sig.ret.fits(to, &sig.generics, &mut args);
+                let args: Vec<Ty> = args.into_iter().collect::<Option<_>>()?;
+                let same = sig.params[0].target().subst(&sig.generics, &args) == from;
+                (fits && (same || !is_exact)).then_some((full.as_str(), sig, args))
+            })
+        };
+        fitting(true).or_else(|| fitting(false))
     }
 
     /// Whether `name` is a type of the library with functions of its own that the program

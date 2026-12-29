@@ -205,7 +205,13 @@ impl Parser {
             // nothing for `*` to say.
             T::Star => {
                 self.bump()?;
-                self.unary()
+                let value = self.unary()?;
+                // What a function lends is another name for a place; this is what is there.
+                if !self.gives_place(&value) {
+                    return Ok(value);
+                }
+                let span = self.span(start, value.span.end);
+                Ok(Node::new(Kind::Call, "clone", vec![value]).at(span))
             }
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
@@ -216,6 +222,21 @@ impl Parser {
                 Ok(Node::new(Kind::Unary, op, vec![operand]).at(span))
             }
             _ => self.postfix(),
+        }
+    }
+
+    /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
+    /// called for the value.
+    fn gives_place(&self, n: &Node) -> bool {
+        let own = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
+        match n.kind {
+            Kind::Call => {
+                own.ends_with("_mut")
+                    || self.lenders.iter().any(|l| l == own)
+                    || n.val.starts_with('.') && self.gives_place(&n.kids[0])
+            }
+            Kind::Try => self.gives_place(&n.kids[0]),
+            _ => false,
         }
     }
 
@@ -246,14 +267,6 @@ impl Parser {
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
-                    // `list.get_mut(i)?` is the place itself.
-                    if let Some((key, list)) = changes::place_to_change(&n) {
-                        let span = self.span(start, end);
-                        let there = Node::new(Kind::Try, "", vec![key]).at(span);
-                        let place = Node::new(Kind::Index, "", vec![list, there]).at(span);
-                        n = changes::lent(place);
-                        continue;
-                    }
                     let value = habits::as_option(n);
                     match habits::writes(&value) {
                         true => value,
@@ -262,6 +275,7 @@ impl Parser {
                 }
                 T::Dot => {
                     let starts_over = self.iter_until == self.last_end;
+                    let goes_on = self.chain_until == self.last_end;
                     self.bump()?;
                     let (path, _, end) = match self.peek() {
                         // Part of a tuple, with a space before its number.
@@ -274,6 +288,9 @@ impl Parser {
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
                         self.starts_over = starts_over;
+                        if goes_on {
+                            self.chain_until = 0;
+                        }
                         self.method(n, &path, &types, end)?
                     } else {
                         let span = self.span(start, end);
@@ -352,6 +369,8 @@ impl Parser {
         let mut kids = vec![receiver];
         let wants_option = matches!(name, "and_then" | "filter_map");
         let around = std::mem::replace(&mut self.gives_to_option, wants_option);
+        // What stands in the arguments is no part of this chain.
+        let goes_on = std::mem::replace(&mut self.chain_until, u32::MAX) == 0;
         let end = self.arguments(&mut kids);
         self.gives_to_option = around;
         let end = end?;
@@ -368,11 +387,22 @@ impl Parser {
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
         }
+        // Rust gives an `Option` there.
+        let of_own = self.beside.next && habits::is_made(&kids[0]);
+        let name = match goes_on || of_own {
+            true => habits::of_rust(name, kids.len()),
+            false => name,
+        };
+        let begins = matches!(name, "iter" | "into_iter") && kids.len() == 1;
+        self.chain_until = if goes_on || begins { end } else { u32::MAX };
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        // A function `iter` of the program can be meant.
+        let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         let n = match name {
+            _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             _ if self.sockets => sockets::method(name, kids, &self.readers)
                 .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
@@ -381,6 +411,12 @@ impl Parser {
         if name == "as_str" {
             self.said_str = Some(self.pos);
         }
+        // What gives its values one by one is made a list by `collect` only.
+        let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
+        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+            true => Node::new(Kind::Call, ".to_vec", vec![n]),
+            false => n,
+        };
         // One that says nothing leaves the value as it was.
         Ok(match n.span.end {
             0 => n.at(self.span(start, end)),

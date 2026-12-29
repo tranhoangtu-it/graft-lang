@@ -38,6 +38,15 @@ impl<'a> Lowerer<'a> {
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
         }
+        if let Some(function) = name.strip_prefix("std::iter::") {
+            if check::chained(self.ty(n)?).is_some() {
+                return internal("a chain as a value");
+            }
+            return self.chain_ends(n, function);
+        }
+        if let Some(values) = self.in_order(n, name)? {
+            return Ok(values);
+        }
         if let Some((n, name, types)) = self.short_way(n, name) {
             let (callee, args, ret) = self.prepared(n, name, types)?;
             return self.invoke(callee, args, ret);
@@ -107,7 +116,11 @@ impl<'a> Lowerer<'a> {
     /// The function of this name that the program has for the type. In a function of the
     /// library the names are those of the library, but the types are those of the program.
     pub(super) fn own(&self, of: &'static str, function: &str) -> Option<&'static str> {
-        let full = self.types.own_name(Ty::Named(of, &[]), function)?;
+        // The errors of the library have functions of their own.
+        let full = match crate::types::is_error(of) && BUILTIN_TYPES.contains(&of) {
+            true => format!("{LIBRARY}::{of}::{function}"),
+            false => self.types.own_name(Ty::Named(of, &[]), function)?,
+        };
         let is_there = self.types.function(&full).is_some();
         is_there.then(|| crate::types::intern(&full))
     }
@@ -174,6 +187,7 @@ impl<'a> Lowerer<'a> {
     ) -> R<Vec<Expr>> {
         match param {
             Ty::Ref(t, false) => Ok(vec![self.lend(a, *t)?]),
+            Ty::Slice(..) if self.is_chain(a)? => Ok(vec![self.collected(a)?]),
             Ty::Slice(..) => {
                 let spot = self.spot(a)?;
                 Ok(vec![self.as_list(spot)?])
@@ -362,6 +376,10 @@ impl<'a> Lowerer<'a> {
             }
             "assert" => self.assert(n)?,
             "assert_eq" => self.assert_eq(n)?,
+            check::SAME => {
+                let value = arg()?;
+                return self.value_of(value, self.ty(value)?);
+            }
             "len" => return Ok(vec![self.length(arg()?)?]),
             "clone" => {
                 let spot = self.spot(arg()?)?;
@@ -410,6 +428,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn length(&mut self, a: &'a Node) -> R<Expr> {
+        if self.is_chain(a)? {
+            return self.count_of(a);
+        }
         let spot = self.spot(a)?;
         if let Ty::Arr(_, len) = spot.ty {
             return Ok(Expr::Const(i64::from(len)));
@@ -549,14 +570,44 @@ impl<'a> Lowerer<'a> {
                 let text = self.lend(a, Ty::String)?;
                 let ty = self.ty(n)?;
                 let read = match ty {
-                    Ty::Named(_, [Ty::F64]) => "std::string::parse_f64",
-                    Ty::Named(_, [Ty::Int(kind)]) => {
-                        crate::types::intern(&format!("std::{}::read", kind.name()))
+                    Ty::Named(_, [Ty::F64, _]) => "std::string::try_f64",
+                    Ty::Named(_, [Ty::Bool, _]) => "std::string::try_bool",
+                    Ty::Named(_, [Ty::Char, _]) => "std::string::try_char",
+                    Ty::Named(_, [Ty::String, _]) => "std::string::try_string",
+                    Ty::Named(_, [Ty::Int(kind), _]) => {
+                        crate::types::intern(&format!("std::{}::parsed", kind.name()))
                     }
-                    _ => "std::string::parse_i64",
+                    Ty::Named(_, [Ty::Named(name, _), _]) => {
+                        crate::types::intern(&format!("{name}::from_str"))
+                    }
+                    _ => "std::string::try_i64",
                 };
                 let symbol = self.symbol_of(read, &[]);
                 self.result_of(Callee::Fn(symbol), vec![text], ty)
+            }
+            "__tried" => {
+                let (from, ty) = (self.ty(a)?, self.ty(n)?);
+                let function = match ty {
+                    Ty::Named(_, [Ty::Named(name, _), _]) => format!("{name}::try_from"),
+                    Ty::Named(_, [to, _]) => format!("std::{}::try_from", to.name()),
+                    _ => return internal("no type to try"),
+                };
+                let value = self.value_of(a, from)?;
+                let symbol = self.symbol_of(crate::types::intern(&function), &[]);
+                self.result_of(Callee::Fn(symbol), value, ty)
+            }
+            "__source" => {
+                let (ty, whole) = (self.ty(a)?, self.ty(n)?);
+                let source = match ty {
+                    Ty::Named(name, _) => self.own(name, "source"),
+                    _ => None,
+                };
+                let Some(function) = source else {
+                    return Ok(vec![Expr::Const(0); self.layouts.width(whole)?]);
+                };
+                let value = self.lend(a, ty)?;
+                let symbol = self.symbol_of(function, &[]);
+                self.result_of(Callee::Fn(symbol), vec![value], whole)
             }
             "__number" => {
                 let number = self.word(a)?;

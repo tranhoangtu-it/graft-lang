@@ -1,0 +1,8 @@
+web -> Running { pid: 100, ticks: 0 }
+web -> Running { pid: 100, ticks: 1 }
+error: cannot handle Tick in state Idle
+web -> Running { pid: 100, ticks: 2 }
+web -> Stopped(2)
+error: unknown machine 'cache'
+[Idle, Running { pid: 100, ticks: 0 }, Running { pid: 100, ticks: 1 }, Running { pid: 100, ticks: 2 }]
+Stopped(2)

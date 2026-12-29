@@ -39,6 +39,16 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "i8",
     "i16",
     "i32",
+    "iter",
+    "error",
+    "ParseIntError",
+    "ParseFloatError",
+    "ParseBoolError",
+    "ParseCharError",
+    "TryFromIntError",
+    "IntErrorKind",
+    "FloatErrorKind",
+    "CharErrorKind",
 ];
 
 /// The types of the library whose fields are for the library alone.
@@ -52,8 +62,20 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BinaryHeap",
     "BTreeMap",
     "BTreeSet",
+    "iter",
+    "error",
+    "ParseIntError",
+    "ParseFloatError",
+    "ParseCharError",
 ];
 
+/// An error of any kind, `Box<dyn Error>` in Rust: what it says and how `{:?}` writes it.
+pub(crate) const ERROR: Ty = Ty::Named("error", &[]);
+
+/// Whether it is one of the errors the library has, which have a text for `{}`.
+pub(crate) fn is_error(name: &str) -> bool {
+    name == "error" || name.starts_with(char::is_uppercase) && name.ends_with("Error")
+}
 /// The type of the library for what the system holds open. A value owns it: the library
 /// closes it when the value goes away (`__drop_socket`) and makes another handle for the same
 /// thing where a copy is needed (`__clone_socket`).
@@ -385,7 +407,11 @@ impl Ty {
             Ty::Vec(e) => Ty::Vec(one(e, change)),
             Ty::Named(name, args) if !args.is_empty() => Ty::Named(name, all(args, change)),
             Ty::Dyn(name, args) if !args.is_empty() => Ty::Dyn(name, all(args, change)),
-            Ty::Ref(t, m) => Ty::Ref(one(t, change), m),
+            // To look at a place that was lent is to look at what is there.
+            Ty::Ref(t, m) => match one(t, change) {
+                Ty::Ref(inner, k) if !matches!(*t, Ty::Ref(..)) => Ty::Ref(inner, m && *k),
+                inner => Ty::Ref(inner, m),
+            },
             Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),
             _ => self,
         }
@@ -404,6 +430,27 @@ impl Ty {
                 .copied(),
             _ => None,
         })
+    }
+
+    /// Whether `other` is this type with something in the place of its type parameters `names`,
+    /// which is put into `args`. All whole numbers go together.
+    pub(crate) fn fits(self, other: Ty, names: &[&'static str], args: &mut [Option<Ty>]) -> bool {
+        let all = |a: &[Ty], b: &[Ty], args: &mut [Option<Ty>]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.fits(*b, names, args))
+        };
+        match (self, other) {
+            (Ty::Param(name), _) if names.contains(&name) => {
+                let at = names.iter().position(|n| *n == name).unwrap_or(0);
+                *args[at].get_or_insert(other) == other || matches!(other, Ty::Infer(_))
+            }
+            // What is not known yet can still be anything.
+            (_, Ty::Infer(_)) => true,
+            (Ty::Vec(a), Ty::Vec(b)) => a.fits(*b, names, args),
+            (Ty::Named(n, a), Ty::Named(m, b)) => n == m && all(a, b, args),
+            (Ty::Fn(a, r), Ty::Fn(b, s)) => all(a, b, args) && r.fits(*s, names, args),
+            (Ty::Ref(a, m), Ty::Ref(b, k)) => m == k && a.fits(*b, names, args),
+            _ => self == other || self.is_whole() && other.is_whole(),
+        }
     }
 
     /// Whether `found` holds for this type or any part of it.

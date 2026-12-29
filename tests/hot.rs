@@ -317,6 +317,43 @@ fn main() {
 }
 
 #[test]
+fn a_change_in_what_gives_values_one_by_one_is_one_in_those_that_use_it() {
+    let text = r#"
+struct Steps { at: i64, by: i64 }
+
+impl Iterator for Steps {
+    type Item = i64;
+    fn next(&mut self) -> Option<i64> { self.at += self.by; Some(self.at) }
+}
+
+fn some_of(by: i64) -> iter<i64> { Steps { at: 0, by }.take(3) }
+fn all_of(by: i64) -> iter<i64> { some_of(by).map(|x| x + 1) }
+
+fn answer(line: &str) -> String {
+    let mut said = String::new();
+    for x in all_of(line.len() as i64) { said += &format!("{x} "); }
+    said
+}
+
+fn main() {
+    let mut lines = 0;
+    while let Some(line) = read_line() {
+        lines += 1;
+        println!("{}{lines}", answer(&line));
+    }
+}
+"#;
+    let mut live = Live::start(text);
+    assert_eq!(live.ask("ab"), "3 5 7 1");
+    let shorter = text.replace("take(3)", "take(2)");
+    assert_eq!(live.edit(&shorter).live, names(&["answer"]));
+    assert_eq!(live.ask("ab"), "3 5 2");
+    let other = shorter.replace("self.at += self.by", "self.at += 10 * self.by");
+    assert_eq!(live.edit(&other).live, names(&["Steps::next"]));
+    assert_eq!(live.ask("ab"), "21 41 3");
+}
+
+#[test]
 fn a_program_takes_hundreds_of_changes() {
     let mut live = Live::start(ECHO);
     for k in 1..=600 {

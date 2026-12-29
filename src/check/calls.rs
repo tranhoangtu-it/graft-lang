@@ -11,6 +11,7 @@ use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
 
 use super::context::{overlap, Cx};
+use super::conversions::becomes_error;
 use super::places::{Looked, Movable};
 use super::variants::Variant;
 use super::{foreign, Checker};
@@ -170,6 +171,7 @@ impl<'s> Checker<'s> {
                 self.count(n, name, params.len(), cx)?;
                 let kept = self.kept_lambdas(n, params, *ret, cx);
                 self.arguments(n, params, None, &kept, cx);
+                Self::note_lent(*ret, cx);
                 return Some(*ret);
             }
         }
@@ -193,6 +195,11 @@ impl<'s> Checker<'s> {
                 return result;
             }
         }
+        if name.ends_with("::from") && self.sigs.find_function(name, cx.module).is_none() {
+            if let Some(made) = self.made_from(n, name, want, cx) {
+                return made;
+            }
+        }
         if !method {
             let found = self.find_variant(name, cx.module);
             // `Shape::unit()` can be a function of the type as well.
@@ -207,6 +214,9 @@ impl<'s> Checker<'s> {
             ("new_set", Some(Ty::Named("BTreeSet", _))) => "new_btree_set",
             _ => name,
         };
+        if method && name == "into" && n.kids.len() == 1 {
+            return self.wanted_of(n, want, cx);
+        }
         // The first argument decides between functions of the same name.
         let first = if looked.is_some() {
             looked
@@ -373,14 +383,25 @@ impl<'s> Checker<'s> {
         }
         let got = first.map(|l| cx.resolve(l.ty));
         let in_library = |m: &str| format!("{}::{m}::{name}", crate::defs::LIBRARY);
+        // What gives its values one by one, and a list where only that will do.
+        let is_chain = got.is_some_and(|t| self.is_chain(t));
+        let is_endless = matches!(name, "cycle" | "scan" | "inspect" | "by_ref");
+        let of_chains = got
+            .filter(|t| is_chain || is_endless && (t.element().is_some() || t.items().is_some()));
+        let of_chains = of_chains.map(|_| in_library("iter"));
         let of_library = got.and_then(|t| match t {
             Ty::Named(ty, _) if sigs.is_library_type(ty) => Some(ty),
             _ => None,
         });
         let receiver = got.and_then(receiver_module).or(of_library);
-        let special = receiver.map(in_library);
-        let wider = got.and_then(wider_module).map(in_library);
-        // `shape.area()` also finds the function beside the type of `shape`.
+        let special = match is_chain {
+            true => of_chains.clone(),
+            false => receiver.map(in_library),
+        };
+        let wider = match is_chain {
+            true => Some(in_library("vec")),
+            false => got.and_then(wider_module).map(in_library),
+        }; // `shape.area()` also finds the function beside the type of `shape`.
         let beside = got
             .filter(|_| method)
             .and_then(module_of_type)
@@ -403,8 +424,12 @@ impl<'s> Checker<'s> {
         // `trim`, and even inside of that one.
         let names = match method && (receiver.is_some() || got.and_then(receiver_module).is_some())
         {
-            true => [own, special, wider, inside, package, plain, beside, library],
-            false => [own, inside, package, plain, beside, special, wider, library],
+            true => [
+                own, special, wider, inside, package, plain, beside, library, of_chains,
+            ],
+            false => [
+                own, inside, package, plain, beside, special, wider, library, of_chains,
+            ],
         };
         let known: Vec<Callee<'s>> = names
             .into_iter()
@@ -427,7 +452,14 @@ impl<'s> Checker<'s> {
             })
             .collect();
         let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
-            (Some(p), Some(g)) => c.sig.params.len() == n.kids.len() && could_take(*p, g),
+            (Some(p), Some(g)) => {
+                let goes_through = match p {
+                    Ty::Named("iter", _) => self.values_of(g).is_some(),
+                    Ty::Slice(_, false) => is_chain && c.full.starts_with("std::vec::"),
+                    _ => false,
+                };
+                c.sig.params.len() == n.kids.len() && (could_take(*p, g) || goes_through)
+            }
             _ => true,
         };
         // One for lists serves other collections only where nothing else does.
@@ -459,6 +491,16 @@ impl<'s> Checker<'s> {
         }
         if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
             let ty = cx.resolve(l.ty);
+            if name == "as_mut" && n.kids.len() == 1 && !matches!(ty, Ty::Infer(_)) {
+                // What is in a `Box` stands for itself.
+                let fix = self.swap(cx, n, &foreign::lent(&n.kids[0]), "lend it".to_string());
+                let msg = format!(
+                    "`as_mut` looks into an `option`; a `{}` is lent with `&mut`",
+                    ty.name()
+                );
+                self.error(cx, "E0403", n, msg, Some(fix));
+                return;
+            }
             let kinds = kinds.join("`, `");
             let msg = format!(
                 "there is no `{name}` for `{}`, only for `{kinds}`",
@@ -577,6 +619,17 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        let beside = self.chain_beside(n, &callee.full, cx);
+        let sigs: &'s Signatures = self.sigs;
+        if let Some((full, sig)) = beside.and_then(|f| sigs.function(&f).map(|s| (f, s))) {
+            let callee = Callee {
+                full,
+                sig,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
+        }
         if callee.full == "std::vec::flatten" {
             // What is there among options and results is as good as lists of one element.
             let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
@@ -596,6 +649,29 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
+            // Up to the first that is missing or went wrong.
+            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let kind = match elem.map(|e| cx.resolve(e)) {
+                Some(Ty::Named("option", _)) => Some("some"),
+                Some(Ty::Named("result", _)) => Some("ok"),
+                _ => None,
+            };
+            let sigs: &'s Signatures = self.sigs;
+            let other = kind.map(|kind| format!("{}_{kind}", callee.full));
+            if let Some((full, sig)) = other.and_then(|f| sigs.function(&f).map(|s| (f, s))) {
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
+        if Self::is_of_chains(&callee.full) {
+            cx.called = Some(callee.full.clone());
+        }
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -607,6 +683,8 @@ impl<'s> Checker<'s> {
             cx.note_target(n, &callee.full, &[]);
             let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
             self.arguments(n, &sig.params, first, &kept, cx);
+            Self::note_chain(n, sig.ret, cx);
+            Self::note_lent(sig.ret, cx);
             return Some(sig.ret);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
@@ -638,10 +716,20 @@ impl<'s> Checker<'s> {
             None => self.kept_lambdas(n, &sig.params, sig.ret, cx),
         };
         self.arguments(n, &params, first, &kept, cx);
+        Self::note_chain(n, ret, cx);
+        if !Self::is_of_chains(&callee.full) {
+            for a in &args {
+                if self.only_here(n, *a, true, cx) {
+                    return None;
+                }
+            }
+        }
+        Self::note_lent(ret, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
-            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) {
+            let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
+            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -649,6 +737,9 @@ impl<'s> Checker<'s> {
         }
         for a in &args {
             if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
+                if self.takes_places(&callee.full, ty) {
+                    continue;
+                }
                 let msg = format!(
                     "`{name}` works on any type of value, but not on the borrowed list `{}`; `clone` makes a `vec` of it",
                     ty.name()
@@ -696,11 +787,31 @@ impl<'s> Checker<'s> {
     /// What some functions of the library ask of the types they are used with. One that is
     /// not known yet is looked at when the function around the call has been read.
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
+        let read = match (full, args) {
+            ("std::string::parse", [t, e]) => Some((*t, *e, "from_str")),
+            ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
+            _ => None,
+        };
+        if read.is_some() {
+            cx.readings.extend(read);
+            self.settle_readings(cx);
+        }
         let (ty, fits, what): (Ty, fn(&Signatures, Ty) -> bool, &str) = match (full, args) {
-            ("std::string::parse", [t]) => (
+            ("std::string::parse", [t, _]) => (
                 *t,
-                |_, t| t.is_whole() || t == Ty::F64,
-                "`parse` reads an `i64` or an `f64`, not a `_`",
+                |sigs, t| match t {
+                    Ty::Named(name, _) => sigs.function(&format!("{name}::from_str")).is_some(),
+                    t => t.is_scalar() || t == Ty::String,
+                },
+                "`parse` reads a number, a `bool` or a type with a function `from_str`, not a `_`",
+            ),
+            ("std::try_into", [_, t, _]) => (
+                *t,
+                |sigs, t| match t {
+                    Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
+                    t => t.is_whole(),
+                },
+                "`try_into` makes a whole number or a type with a function `try_from`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
                 *r,
@@ -769,7 +880,7 @@ impl<'s> Checker<'s> {
     /// Checks the arguments of a call against the parameter types. `first` is what
     /// looking at the first one found, if that was done already. `kept` are the lambdas
     /// among them that the function could keep.
-    fn arguments<'a>(
+    pub(super) fn arguments<'a>(
         &mut self,
         n: &'a Node,
         params: &[Ty],
@@ -778,6 +889,14 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) {
         let start = cx.mark();
+        // Whether what the values come from goes on after the call.
+        let called = cx.called.take();
+        let keeps = matches!(
+            called.as_deref(),
+            Some(
+                "std::iter::next" | "std::iter::by_ref" | "std::iter::peek" | "std::iter::next_if"
+            )
+        );
         let mut lent: Vec<Lent> = Vec::new();
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
@@ -790,6 +909,19 @@ impl<'s> Checker<'s> {
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             let (outer, mark) = (cx.vars.len(), cx.mark());
+            if let Ty::Named("iter", [elem]) = *param {
+                let used = self.child(n, i, cx, |c, a, cx| {
+                    c.gone_through(a, *elem, known, keeps, cx)
+                });
+                let all = used.into_iter();
+                lent.extend(all.map(|(var, path, mutable)| Lent {
+                    arg: i,
+                    var,
+                    path,
+                    mutable,
+                }));
+                continue;
+            }
             let is_slot = open_slots.contains(&i);
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, (receiver, is_slot), known, cx)
@@ -801,6 +933,9 @@ impl<'s> Checker<'s> {
                     path,
                     mutable,
                 });
+            }
+            if !cx.readings.is_empty() {
+                self.settle_readings(cx);
             }
             if is_lambda {
                 let around = Self::used_around(outer, mark, cx);
@@ -814,9 +949,13 @@ impl<'s> Checker<'s> {
         }
         marks.push(cx.mark());
         self.lent_apart(n, &lent, &marks, cx);
-        for l in lent.iter().filter(|l| l.mutable) {
+        let used = lent.iter().map(|l| (l.var, l.path.clone(), l.mutable));
+        cx.used_by_call = used.collect();
+        let changed: Vec<Lent> = lent.into_iter().filter(|l| l.mutable).collect();
+        for l in &changed {
             cx.note_write(l.var, &l.path, None);
         }
+        cx.lent_to_call = changed.into_iter().map(|l| (l.var, l.path)).collect();
     }
 
     /// The borrows made for one call must not disturb each other.
@@ -891,6 +1030,11 @@ impl<'s> Checker<'s> {
             }
         };
         let got = cx.resolve(looked.ty);
+        if let (Ty::Slice(e, false), true) = (target, self.is_chain(got)) {
+            // A list is made of what is left.
+            self.gone_through(a, *e, Some(looked), false, cx);
+            return None;
+        }
         let fits = match target {
             Ty::Slice(e, _) => {
                 let items = got.element().or(got.items().filter(|_| !mutable));
@@ -912,7 +1056,10 @@ impl<'s> Checker<'s> {
             self.no_other_object(a, cx);
             return None;
         }
-        cx.note(a, if a.kind == Kind::Ref { param } else { got });
+        // One that gives a place stays what it is.
+        if a.kind == Kind::Ref || !matches!(a.ty.get(), Some(Ty::Ref(_, true))) {
+            cx.note(a, if a.kind == Kind::Ref { param } else { got });
+        }
         let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
         // A parameter that is a `&mut` already is handed on by its name.
         let passed_on = looked.is_lent_whole(&cx.vars);
@@ -988,6 +1135,21 @@ impl<'s> Checker<'s> {
         known: Option<Looked>,
         cx: &mut Cx<'a>,
     ) {
+        let param = cx.resolve(param);
+        if let Ty::Ref(inner, true) = param {
+            match Self::lends_on(a, Some(param)) {
+                Some(_) => self.lent_on(a, Some(*inner), true, cx),
+                None => self.expect(a, param, "argument", cx),
+            };
+            return;
+        }
+        let is_place = a.kind == Kind::Ref && a.val == "&mut";
+        if matches!(param, Ty::Infer(_)) && known.is_none() && (is_place || self.passes_on(a, cx)) {
+            if let Some(ty) = self.lent_on(a, None, true, cx) {
+                cx.unify(param, ty);
+            }
+            return;
+        }
         cx.giving = Some(a);
         let looked = match known {
             Some(l) => Some(l),
@@ -1025,6 +1187,9 @@ impl<'s> Checker<'s> {
         }
         if !self.goes_into(a, param, got, cx) {
             self.wrong_argument(a, param, got, &looked, cx);
+            return;
+        }
+        if becomes_error(param, got) {
             return;
         }
         if a.kind == Kind::Ref {

@@ -11,6 +11,14 @@ use super::context::Cx;
 use super::types::Position;
 use super::Checker;
 
+/// The type argument in the note on a lambda that does something besides giving a value.
+const ACTS: &[Ty] = &[Ty::Unit];
+
+/// Whether the argument is a lambda that does something besides giving a value.
+pub(crate) fn acts(n: &Node) -> bool {
+    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [Ty::Unit])))
+}
+
 /// A variable around a lambda that it uses.
 pub(super) struct Around {
     pub(super) var: usize,
@@ -53,16 +61,30 @@ impl Checker<'_> {
         let flow = cx.flow.clone();
         let acts = std::mem::take(&mut cx.acts);
         let mark = cx.mark();
+        let since = cx.lent.len();
+        let params = std::mem::replace(&mut cx.params, 0);
         let mut types = Vec::with_capacity(binds.len());
         for i in 0..binds.len() {
             let given = expected.map(|(params, _)| params[i]);
             let ty = self.child(n, i, cx, |c, b, cx| c.lambda_param(b, given, cx));
             types.push(ty.unwrap_or_else(|| cx.fresh()));
         }
+        cx.params = cx.vars.len() - first;
         let is_expected = expected.is_some();
         self.child(n, binds.len(), cx, |c, b, cx| {
             c.lambda_body(b, ret, is_expected, cx);
         });
+        if super::lending::has_place(cx.resolve(ret)) {
+            self.outlive_the_call(n, since, cx);
+        }
+        // What is in a parameter comes from the argument.
+        let around: Vec<(usize, String, bool)> = cx
+            .lent
+            .drain(since..)
+            .filter(|(v, ..)| *v < first)
+            .collect();
+        cx.lent.extend(around);
+        cx.params = params;
         cx.scope.truncate(scope);
         cx.held.truncate(held);
         cx.outside = outside;
@@ -80,7 +102,10 @@ impl Checker<'_> {
             .map(|a| cx.vars[a.var].name)
             .collect();
         let changed: Vec<&str> = changed.into_iter().collect();
-        cx.note_target(n, &changed.join(" "), &[]);
+        // And in which order several of them do something shows.
+        let is_acting = cx.acts || !changed.is_empty();
+        let args = if is_acting { ACTS } else { &[] };
+        cx.note_target(n, &changed.join(" "), args);
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
         cx.looks_around = stays;

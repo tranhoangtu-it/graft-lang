@@ -125,6 +125,12 @@ fn get<K, V>(m: &map<K, V>, key: &K) -> option<V> {
     if i < 0 { none } else { some(clone(m.values[i])) }
 }
 
+// The value under a key where it is, to be changed.
+fn get_mut<K, V>(m: &mut map<K, V>, key: &K) -> option<&mut V> {
+    let i = __find(m, key, __hash(key));
+    if i < 0 { none } else { some(&mut m.values[i]) }
+}
+
 // A copy of the value under a key, or `other` if there is none.
 fn get_or<K, V>(m: &map<K, V>, key: &K, other: V) -> V {
     let i = __find(m, key, __hash(key));
@@ -159,11 +165,6 @@ fn clear<K, V>(m: &mut map<K, V>) {
     clear(&mut m.values);
     clear(&mut m.hashes);
     m.slots = [];
-}
-
-// The key itself if it is there, for who changes its value.
-fn place_of<K, V>(m: &map<K, V>, key: &K) -> option<K> {
-    if contains(m, key) { some(clone(key)) } else { none }
 }
 
 fn is_empty<K, V>(m: &map<K, V>) -> bool {
@@ -217,18 +218,18 @@ fn __hash_map<K, V>(m: &map<K, V>) -> i64 {
 }
 
 // A copy of the value under a key, which is `value` from now on if there was none.
-fn or_insert<K, V>(m: &mut map<K, V>, key: K, value: V) -> V {
+fn or_insert<K, V>(m: &mut map<K, V>, key: K, value: V) -> &mut V {
     if !contains(m, key) {
         insert(m, clone(key), value);
     }
-    clone(m[key])
+    &mut m[key]
 }
 
-fn or_insert_with<K, V>(m: &mut map<K, V>, key: K, value: fn() -> V) -> V {
+fn or_insert_with<K, V>(m: &mut map<K, V>, key: K, value: fn() -> V) -> &mut V {
     if !contains(m, key) {
         insert(m, clone(key), value());
     }
-    clone(m[key])
+    &mut m[key]
 }
 
 // Keeps the entries that are wanted.

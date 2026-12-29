@@ -1,0 +1,16 @@
+no 9
+7 1
+Ok(43) Err("no item 8")
+Some(Item { id: 7, name: "", count: 1, tags: [] })
+[Item { id: 1, name: "first", count: 43, tags: [] }, Item { id: 2, name: "i2", count: 70, tags: ["hot"] }, Item { id: 3, name: "i3-x", count: -2, tags: [] }]
+103 0
+102 107 0
+[['.', '.', '.'], ['.', '#', '.']]
+[18, 0, 9, 0] 4
+("xy", 2)
+{1: [4, 6]}
+[10, 4, 13]
+Some(11) [11, 2, 14]
+Some(6) Some(6)
+Some("n!")
+Some("n!") None

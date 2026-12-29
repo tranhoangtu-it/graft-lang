@@ -26,6 +26,7 @@ mod flow;
 mod glue;
 mod json;
 mod lambdas;
+mod lazy;
 mod lines;
 mod matches;
 mod names;
@@ -56,10 +57,15 @@ use values::Place;
 
 type R<X> = Result<X, String>;
 
-/// Machine code for one item: `None` for items that produce none by themselves,
-/// which is everything but functions without type parameters.
+/// Whether an item has code by itself. One with type parameters has some for the types it is
+/// used with, and one whose values come one by one is put in where it is called.
+pub(crate) fn has_code(item: &Node) -> bool {
+    item.kind == Kind::Fn && !defs::is_generic(item) && !defs::is_generator(item)
+}
+
+/// Machine code for one item: `None` for items that produce none by themselves.
 pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if !has_code(item) {
         return Ok(None);
     }
     compile_function(item, &item.val, &[], sigs, sigs, false).map(Some)
@@ -67,7 +73,7 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
 
 /// The same for a program that gets other code while it runs.
 fn compile_hot_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if !has_code(item) {
         return Ok(None);
     }
     compile_function(item, &item.val, &[], sigs, sigs, true).map(Some)
@@ -241,6 +247,10 @@ struct Lowerer<'a> {
     around: Option<Around<'a>>,
     /// The line of the last list whose elements got names.
     names_line: u32,
+    /// The first variable of the function whose code is being put in here.
+    base: usize,
+    /// The line to blame for all of that.
+    at_line: Option<u32>,
     /// Whether the program can get other code while it runs, see `doors.rs`.
     is_hot: bool,
     doors: Vec<Door>,
@@ -278,6 +288,8 @@ impl<'a> Lowerer<'a> {
             outer: Vec::new(),
             around: None,
             names_line: 0,
+            base: 0,
+            at_line: None,
             is_hot: false,
             doors: Vec::new(),
         }
@@ -287,6 +299,7 @@ impl<'a> Lowerer<'a> {
         let body = &f.kids[3];
         self.title.clone_from(&f.val);
         flow::changed_in_place(body, &mut self.in_memory);
+        flow::looked_into(body, &mut self.in_memory);
         let mut params = Vec::new();
         for (p, ty) in f.kids[0].kids.iter().zip(types) {
             let ty = self.concrete(*ty);
@@ -403,7 +416,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn line(&self, n: &Node) -> u32 {
-        n.line.get().saturating_sub(self.first_line)
+        self.at_line
+            .unwrap_or_else(|| n.line.get().saturating_sub(self.first_line))
     }
 
     /// The two words that say which place of the program to blame: this one, or

@@ -148,42 +148,19 @@ fn exchange<T>(a: &mut T, b: &mut T) {
 // The value is over here.
 fn drop<T>(x: T) {}
 
-// `first`, and what `next` makes of each one as long as it gives something.
-fn successors<T>(first: option<T>, next: fn(&T) -> option<T>) -> vec<T> {
-    first_successors(first, next, 9223372036854775807)
-}
-
-// At most `count` of them.
-fn first_successors<T>(first: option<T>, next: fn(&T) -> option<T>, count: i64) -> vec<T> {
-    let mut out: vec<T> = [];
-    if count < 1 {
-        return out;
-    }
-    let mut at = first;
-    while let some(x) = at {
-        at = if len(out) + 1 < count { next(x) } else { none };
-        out.push(x);
-    }
-    out
-}
-
-// Those before the first one that is not wanted.
-fn successors_while<T>(first: option<T>, next: fn(&T) -> option<T>, wanted: fn(&T) -> bool) -> vec<T> {
-    let mut out: vec<T> = [];
-    let mut at = first;
-    while let some(x) = at {
-        if !wanted(x) {
-            break;
-        }
-        at = next(x);
-        out.push(x);
-    }
-    out
+// Values that come one by one, see `iter.gft`.
+struct iter<T> {
+    rest: vec<T>,
 }
 
 // A value to start from: 0, "", [], none, or a struct of these.
 fn empty<T>() -> T {
     __start()
+}
+
+// The value as one of the type its place calls for, if it fits.
+fn try_into<S, T, E>(x: S) -> result<T, E> {
+    __tried(x)
 }
 
 // The value of `let x;`, which has none: the checker sees to it that nobody asks for it.

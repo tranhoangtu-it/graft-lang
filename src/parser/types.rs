@@ -131,7 +131,11 @@ impl Parser {
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
             return Ok(*of);
         }
-        if let Some(ty) = self.aliased(&name, &args).or(habits::type_of(&name, &args)) {
+        let of_rust = || match self.beside.types.contains(&name) {
+            true => None,
+            false => habits::type_of(&name, &args),
+        };
+        if let Some(ty) = self.aliased(&name, &args).or_else(of_rust) {
             return Ok(ty);
         }
         let wrong = |msg: String| {

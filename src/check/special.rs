@@ -5,7 +5,7 @@ use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Piece};
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, JSON_VALUE, SEALED_TYPES};
+use crate::types::{is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, JSON_VALUE, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -124,6 +124,9 @@ impl<'s> Checker<'s> {
             "clone" => self.takes(n, name, 1, cx).and_then(|()| {
                 let looked = self.lend(n, 0, want, cx)?;
                 let ty = cx.resolve(looked.ty);
+                if self.only_here(n, ty, true, cx) {
+                    return None;
+                }
                 Some(match ty.element() {
                     Some(e) => Ty::Vec(e.leak()),
                     None => ty,
@@ -213,9 +216,17 @@ impl<'s> Checker<'s> {
     fn length<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
+        // `numbers.count()` takes them all.
+        if self.is_chain(ty) && n.val.starts_with('.') {
+            let elem = self.values_of(ty)?;
+            self.child(n, 0, cx, |c, a, cx| {
+                c.gone_through(a, elem, Some(looked), false, cx)
+            });
+            return Some(Ty::I64);
+        }
         let has_length = ty.element().is_some()
             || ty == Ty::String
-            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG);
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name));
         if !has_length {
             let msg = format!(
                 "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
@@ -508,7 +519,11 @@ impl<'s> Checker<'s> {
                 Ty::Bool
             }
             // An empty value of the type its place calls for, and the number a string is.
-            "__start" | "__unset" | "__parsed" => {
+            "__source" => {
+                self.lend(n, 0, None, cx);
+                Ty::with_args("option", &[ERROR])
+            }
+            "__start" | "__unset" | "__parsed" | "__tried" => {
                 for i in 0..n.kids.len() {
                     self.lend(n, i, None, cx);
                 }

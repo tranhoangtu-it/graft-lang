@@ -651,21 +651,47 @@ fn big(s: &string, __line: i64, __site: i64) -> big {
     __big_in(s)
 }
 
-// The number a text is, of the type its place calls for.
-fn parse<T>(s: &string) -> result<T, string> {
-    let number: option<T> = __parsed(s);
-    match number {
-        some(x) => ok(x),
-        none => err("`" + s + "` is not a number"),
+// The value a text is, of the type its place calls for, or the error that goes with that.
+fn parse<T, E>(s: &string) -> result<T, E> {
+    __parsed(s)
+}
+
+fn try_i64(s: &string) -> result<i64, ParseIntError> {
+    match parse_i64(s) {
+        some(n) => ok(n),
+        none => err(__int_error(s, 10, i64::MAX, true)),
     }
 }
 
-fn try_i64(s: &string) -> result<i64, string> {
-    parse(s)
+fn try_f64(s: &string) -> result<f64, ParseFloatError> {
+    match parse_f64(s) {
+        some(x) => ok(x),
+        none => {
+            let kind = if len(s) == 0 { FloatErrorKind::Empty } else { FloatErrorKind::Invalid };
+            err(ParseFloatError { kind })
+        }
+    }
 }
 
-fn try_f64(s: &string) -> result<f64, string> {
-    parse(s)
+fn try_bool(s: &string) -> result<bool, ParseBoolError> {
+    match s {
+        "true" => ok(true),
+        "false" => ok(false),
+        _ => err(ParseBoolError {}),
+    }
+}
+
+fn try_char(s: &string) -> result<char, ParseCharError> {
+    let all = chars(s);
+    match len(all) {
+        0 => err(ParseCharError { kind: CharErrorKind::EmptyString }),
+        1 => ok(all[0]),
+        _ => err(ParseCharError { kind: CharErrorKind::TooManyChars }),
+    }
+}
+
+fn try_string(s: &string) -> result<string, string> {
+    ok(clone(s))
 }
 
 // ---- parts ------------------------------------------------------------------

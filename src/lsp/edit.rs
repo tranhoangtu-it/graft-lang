@@ -7,7 +7,7 @@ use crate::ast::{locate_with, node_at, Kind, Node};
 use crate::diag::{Diagnostic, Fix};
 use crate::json::escape;
 use crate::lexer::is_name;
-use crate::parser::parse_all;
+use crate::parser::{parse_all, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 
@@ -108,7 +108,8 @@ fn apply(proj: &Proj, op: &PatchOp) -> Option<(usize, String)> {
         op.fits_item(&old[i]).ok()?;
     }
     let mut items = old.to_vec();
-    let change = patch::apply_in_place(&mut items, op, &find).ok()?;
+    let beside = Beside::of(old);
+    let change = patch::apply_in_place(&mut items, op, &beside, &find).ok()?;
     let changed = match change {
         Change::Item(i) | Change::Removed(i) | Change::Added(i) => i,
     };

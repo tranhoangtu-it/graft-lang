@@ -1,0 +1,4 @@
+6 via a -> c -> b -> d
+None
+true
+["a", "b", "c", "d"]

@@ -1,0 +1,18 @@
+Err(ParseIntError { kind: Empty })
+Err(ParseIntError { kind: InvalidDigit })
+Err(ParseIntError { kind: PosOverflow })
+Err(ParseIntError { kind: NegOverflow })
+Err(ParseIntError { kind: InvalidDigit })
+Err(ParseIntError { kind: InvalidDigit })
+Err(ParseIntError { kind: InvalidDigit })
+Err(ParseFloatError { kind: Empty })
+Err(ParseFloatError { kind: Invalid })
+Err(ParseBoolError)
+Err(ParseCharError { kind: TooManyChars })
+Err(ParseCharError { kind: EmptyString })
+Err(TryFromIntError(PosOverflow))
+Err(ParseIntError { kind: InvalidDigit })
+cannot parse integer from empty string | invalid digit found in string | number too large to fit in target type | number too small to fit in target type | cannot parse float from empty string
+invalid float literal | provided string was not `true` or `false` | too many characters in string | cannot parse char from empty string | number too large to fit in target type
+Err("text") text Err(Mine) mine
+[ invalid digit found in string] [ParseIntError { kind: InvalidDigit }]
