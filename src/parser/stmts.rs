@@ -122,6 +122,10 @@ impl Parser {
                 return Ok(whole);
             }
             let (_, end) = self.expect(T::Semi)?;
+            // What was called on it may have said nothing.
+            if matches!(whole.kind, Kind::If | Kind::Match) {
+                return Ok(whole);
+            }
             let span = self.span(start, end);
             return Ok(Node::new(Kind::ExprStmt, "", vec![whole]).at(span));
         }
