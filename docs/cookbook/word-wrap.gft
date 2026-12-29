@@ -1,0 +1,25 @@
+// Wraps paragraphs to a width, without cutting words.
+// usage: word-wrap [WIDTH] < text
+
+fn wrap(words: &[string], width: i64) -> vec<string> {
+    let mut lines = [];
+    let mut line = "";
+    for word in words {
+        if line != "" && line.len() + 1 + word.len() > width {
+            lines.push(line);
+            line = "";
+        }
+        if line != "" { line.push(' '); }
+        line.append(word);
+    }
+    if line != "" { lines.push(line); }
+    lines
+}
+
+fn main() {
+    let width = args().first().and_then(|a| a.parse_i64()).unwrap_or(72);
+    for i, paragraph in read_input().split("\n\n") {
+        if i > 0 { print(""); }
+        for line in wrap(paragraph.words(), width) { print(line); }
+    }
+}

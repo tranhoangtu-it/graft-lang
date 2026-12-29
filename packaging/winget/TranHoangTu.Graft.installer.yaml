@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
+PackageIdentifier: TranHoangTu.Graft
+PackageVersion: @VERSION@
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: graft\graft.exe
+    PortableCommandAlias: graft
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/tranhoangtu-it/graft-lang/releases/download/v@VERSION@/graft-windows-x86_64.zip
+    InstallerSha256: @SHA_WINDOWS@
+ManifestType: installer
+ManifestVersion: 1.9.0

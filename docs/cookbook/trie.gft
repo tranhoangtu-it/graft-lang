@@ -1,0 +1,52 @@
+// A trie: store words and list those that start with a prefix. The nodes are in
+// one list and refer to each other by index.
+// usage: trie PREFIX.. < words
+
+struct Node { next: BTreeMap<char, i64>, is_word: bool }
+
+struct Trie { nodes: vec<Node> }
+
+fn Trie::new() -> Trie { Trie { nodes: [Node { next: new_btree_map(), is_word: false }] } }
+
+fn Trie::insert(self: &mut Trie, word: &string) {
+    let mut at = 0;
+    for c in word.chars() {
+        at = match self.nodes[at].next.get(c) {
+            some(next) => next,
+            none => {
+                let next = self.nodes.len();
+                self.nodes.push(Node { next: new_btree_map(), is_word: false });
+                self.nodes[at].next[c] = next;
+                next
+            }
+        };
+    }
+    self.nodes[at].is_word = true;
+}
+
+fn Trie::collect(self: &Trie, at: i64, word: &mut string, out: &mut vec<string>) {
+    if self.nodes[at].is_word { out.push(word.clone()); }
+    for c, next in self.nodes[at].next {
+        word.push(c);
+        self.collect(next, word, out);
+        word.pop();
+    }
+}
+
+fn Trie::with_prefix(self: &Trie, prefix: &string) -> vec<string> {
+    let mut at = 0;
+    for c in prefix.chars() {
+        let some(next) = self.nodes[at].next.get(c) else { return []; };
+        at = next;
+    }
+    let mut out = [];
+    let mut word = prefix.clone();
+    self.collect(at, &mut word, &mut out);
+    out
+}
+
+fn main() {
+    let mut trie = Trie::new();
+    for word in read_input().words() { trie.insert(word); }
+    for prefix in args() { print("{prefix}: {}", trie.with_prefix(prefix).join(" ")); }
+}

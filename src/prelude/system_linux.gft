@@ -1,0 +1,533 @@
+// Processes on Linux: `fork`, `execve` and `wait4`, without a shell and without a
+// library of the system.
+
+fn __status_word() -> string {
+    "exit status"
+}
+
+fn __same_variable(a: &string, b: &string) -> bool {
+    a == b
+}
+
+// The address of the list of the variables, which ends with a 0. It is the one the
+// program started with until a variable changes.
+fn __variables() -> i64 {
+    let own = __peek(__shared() + 6280);
+    if own != 0 {
+        return own;
+    }
+    let start = __peek(__heap() + 280);
+    start + 16 + __peek(start) * 8
+}
+
+// The bytes of a string with a zero behind them, in a block of its own.
+fn __c_text(text: &string) -> i64 {
+    __c_path(text)
+}
+
+// The variables of this program, each as `name=value`.
+fn __environment() -> vec<string> {
+    let mut at = __variables();
+    let mut out: vec<string> = [];
+    while __peek(at) != 0 {
+        out.push(__c_string(__peek(at)));
+        at += 8;
+    }
+    out
+}
+
+fn __name_of(entry: &string) -> string {
+    let at = __find_part(entry, "=", 1);
+    if at < 0 { entry.clone() } else { entry[0..at] }
+}
+
+fn env_vars() -> vec<(string, string)> uses io {
+    let mut out: vec<(string, string)> = [];
+    for entry in __environment() {
+        let name = __name_of(entry);
+        let from = if len(name) < len(entry) { len(name) + 1 } else { len(entry) };
+        let value = entry[from..len(entry)];
+        out.push((name, value));
+    }
+    out
+}
+
+// A list of addresses of texts, ended by a 0, as `execve` takes it.
+fn __c_list(texts: &[string]) -> i64 {
+    let list = __alloc(len(texts) * 8 + 8);
+    for i, text in texts {
+        __poke(list + i * 8, __c_text(text));
+    }
+    __poke(list + len(texts) * 8, 0);
+    list
+}
+
+fn __free_list(list: i64) {
+    let mut at = list;
+    while __peek(at) != 0 {
+        __free(__peek(at));
+        at += 8;
+    }
+    __free(list);
+}
+
+// Notes another list of variables. The old one stays, as text of it may be in use.
+fn __keep_variables(entries: &[string]) {
+    __poke(__shared() + 6280, __c_list(entries));
+}
+
+fn __set_env(name: &string, value: &string) {
+    __lock_children();
+    let mut entries = __environment();
+    entries.retain(|e| __name_of(e) != name);
+    entries.push(name + "=" + value);
+    __keep_variables(entries);
+    __unlock_children();
+}
+
+fn __remove_env(name: &string) {
+    __lock_children();
+    let mut entries = __environment();
+    entries.retain(|e| __name_of(e) != name);
+    __keep_variables(entries);
+    __unlock_children();
+}
+
+fn current_dir() -> result<string, string> uses io {
+    let block = __alloc(65536);
+    let n = __system(79, block, 65536, 0, 0, 0, 0, 0);
+    if n <= 0 {
+        __free(block);
+        return err("cannot find the current folder");
+    }
+    let path = __c_string(block);
+    __free(block);
+    ok(path)
+}
+
+fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
+    let path = to_string(path);
+    let code = -__with_path(80, path, 0, 0);
+    if code != 0 {
+        return err(__file_error("enter", path, code));
+    }
+    ok()
+}
+
+// The program that runs.
+fn current_exe() -> result<string, string> uses io {
+    let block = __alloc(65536);
+    let n = __with_path(89, "/proc/self/exe", block, 65535);
+    if n <= 0 {
+        __free(block);
+        return err("cannot find the program that runs");
+    }
+    __poke8(block + n, 0);
+    let path = __c_string(block);
+    __free(block);
+    ok(path)
+}
+
+fn process_id() -> u32 uses io {
+    to_u32(__system(39, 0, 0, 0, 0, 0, 0, 0))
+}
+
+// Sets what happens for signal `number`: 0 as the system has it, 1 nothing.
+fn __signal(number: i64, what: i64) {
+    let action = __heap() + 640;
+    __poke(action, what);
+    __poke(action + 8, 0);
+    __poke(action + 16, 0);
+    __poke(action + 24, 0);
+    __system(13, number, action, 0, 8, 0, 0, 0);
+}
+
+// The two ends of a new pipe, which are closed in a program that is started.
+fn __new_pipe() -> (i64, i64) {
+    let ends = __heap() + 512;
+    __poke(ends, 0);
+    // O_CLOEXEC
+    __system(293, ends, 524288, 0, 0, 0, 0, 0);
+    let both = __peek(ends);
+    (both & 0xFFFFFFFF, both >> 32 & 0xFFFFFFFF)
+}
+
+// The file a child gets for stream `stream`, and the one that stays here or -1.
+fn __child_stream(stream: i64, kind: i64) -> (i64, i64) {
+    if kind == 0 {
+        return (stream, -1);
+    }
+    if kind == 1 {
+        let (read, write) = __new_pipe();
+        return if stream == 0 { (read, write) } else { (write, read) };
+    }
+    (__open("/dev/null", if stream == 0 { 0 } else { 1 }), -1)
+}
+
+// The files that may be the program a command names, in the order they are tried.
+fn __candidates(c: &Command, variables: &[string]) -> vec<string> {
+    if c.program.contains("/") {
+        return [c.program.clone()];
+    }
+    let mut path = "/usr/local/bin:/usr/bin:/bin";
+    for entry in variables {
+        if entry.starts_with("PATH=") {
+            path = entry[5..len(entry)];
+        }
+    }
+    let mut out: vec<string> = [];
+    for folder in path.split(":") {
+        let folder = if folder == "" { "." } else { folder.clone() };
+        out.push(folder + "/" + c.program);
+    }
+    out
+}
+
+fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), string> {
+    let mut words = c.args.clone();
+    words.insert(0, c.program.clone());
+    for word in words {
+        if word.contains("\0") {
+            return err(format("cannot run `{}`: an argument has a zero byte in it", c.program));
+        }
+    }
+    let mut variables: vec<string> = [];
+    if !c.clear {
+        for entry in __environment() {
+            let name = __name_of(entry);
+            if !c.names.contains(name) && !c.unset.contains(name) {
+                variables.push(entry.clone());
+            }
+        }
+    }
+    for i, name in c.names {
+        if name == "" || name.contains("=") || (name + c.values[i]).contains("\0") {
+            return err(format("cannot run `{}`: that cannot be an environment variable", c.program));
+        }
+        variables.push(name + "=" + c.values[i]);
+    }
+    let candidates = __candidates(c, variables);
+    let (child_in, mine_in) = __child_stream(0, input);
+    let (child_out, mine_out) = __child_stream(1, output);
+    let (child_err, mine_err) = __child_stream(2, errors);
+    // Writing to a child that has ended is an error to report, not the end of this one.
+    if input == 1 {
+        __signal(13, 1);
+    }
+    // All the child needs is made before it, as it does nothing but call the system.
+    let paths = __c_list(candidates);
+    let args = __c_list(words);
+    let env = __c_list(variables);
+    let folder = if c.dir == "" { 0 } else { __c_text(c.dir) };
+    let (report_from, report_to) = __new_pipe();
+    let pid = __system(57, 0, 0, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        let code = __in_child(paths, args, env, folder, child_in, child_out, child_err);
+        __poke(__heap() + 512, code);
+        __system(1, report_to, __heap() + 512, 8, 0, 0, 0, 0);
+        __system(231, 127, 0, 0, 0, 0, 0, 0);
+    }
+    __close(report_to);
+    let mut code = 0;
+    if pid < 0 {
+        code = -pid;
+    } else {
+        let answer = __heap() + 512;
+        __poke(answer, 0);
+        if __read(report_from, answer, 8) == 8 {
+            code = __peek(answer);
+            __system(61, pid, answer, 0, 0, 0, 0, 0);
+        }
+    }
+    __close(report_from);
+    __free_list(paths);
+    __free_list(args);
+    __free_list(env);
+    if folder != 0 {
+        __free(folder);
+    }
+    for end in [(child_in, input), (child_out, output), (child_err, errors)] {
+        if end.1 != 0 {
+            __close(end.0);
+        }
+    }
+    if code != 0 {
+        for mine in [mine_in, mine_out, mine_err] {
+            if mine >= 0 {
+                __close(mine);
+            }
+        }
+        return err(format("cannot run `{}`: {}", c.program, __error_text(code)));
+    }
+    ok((pid, pid, mine_in, mine_out, mine_err))
+}
+
+fn __put_file(file: i64, number: i64) {
+    if file != number {
+        __system(33, file, number, 0, 0, 0, 0, 0);
+    }
+}
+
+// What the child does between `fork` and the new program. Gives the number of the
+// error when there is none to run. It takes no memory, since only this thread is in the
+// child and another one may have been at the lists of the heap.
+fn __in_child(paths: i64, args: i64, env: i64, folder: i64, input: i64, output: i64, errors: i64) -> i64 {
+    if folder != 0 {
+        let entered = __system(80, folder, 0, 0, 0, 0, 0, 0);
+        if entered != 0 {
+            return -entered;
+        }
+    }
+    // A file the child keeps as it is must not be replaced before it was copied, which
+    // the numbers from 0 to 2 cannot be, since they were taken before.
+    __put_file(input, 0);
+    __put_file(output, 1);
+    __put_file(errors, 2);
+    __signal(13, 0);
+    let mut at = paths;
+    let mut code = 2;
+    while __peek(at) != 0 {
+        let answer = -__system(59, __peek(at), args, env, 0, 0, 0, 0);
+        // Another folder of the path may have it.
+        if answer != 2 && answer != 20 {
+            code = answer;
+            if answer != 13 {
+                break;
+            }
+        }
+        at += 8;
+    }
+    code
+}
+
+fn __has_ended(process: i64) -> bool {
+    // A `siginfo_t`, whose number of the child stays 0 while it runs. WEXITED, WNOHANG
+    // and WNOWAIT leave it to `wait4`.
+    let info = __heap() + 640;
+    __poke(info + 16, 0);
+    __system(247, 1, process, info, 0x01000005, 0, 0, 0);
+    __peek(info + 16) & 0xFFFFFFFF != 0
+}
+
+fn __wait(process: i64) -> (i64, i64) {
+    let answer = __heap() + 512;
+    __poke(answer, 0);
+    while __system(61, process, answer, 0, 0, 0, 0, 0) == -4 {}
+    let status = __peek(answer) & 0xFFFF;
+    let signal = status & 127;
+    if signal != 0 { (0, signal) } else { (status >> 8, 0) }
+}
+
+fn __kill(process: i64) -> result<unit, string> {
+    let answer = __system(62, process, 9, 0, 0, 0, 0, 0);
+    if answer != 0 {
+        return err(format("cannot end the child: {}", __error_text(-answer)));
+    }
+    ok()
+}
+
+// Reads both pipes of a child to their ends, whichever has something first.
+fn __drain(out: i64, errs: i64, said: &mut string, complained: &mut string) {
+    let mut a = out;
+    let mut b = errs;
+    while a >= 0 && b >= 0 {
+        // Two `pollfd`s, each a file with POLLIN asked and the answer behind it.
+        let polled = __heap() + 640;
+        __poke(polled, a | 1 << 32);
+        __poke(polled + 8, b | 1 << 32);
+        if __system(7, polled, 2, -1, 0, 0, 0, 0) <= 0 {
+            continue;
+        }
+        if __peek(polled) >> 48 != 0 {
+            __fill(&mut a, said);
+        }
+        if __peek(polled + 8) >> 48 != 0 {
+            __fill(&mut b, complained);
+        }
+    }
+    while __fill(&mut a, said) {}
+    while __fill(&mut b, complained) {}
+}
+
+// ---- the clock and the time zone ----------------------------------------------
+
+// Nanoseconds since the start of 1970 in UTC.
+fn __wall_ns() -> i64 {
+    __clock(0)
+}
+
+// A number of `count` bytes with the highest first, with its sign.
+fn __big_end(at: i64, count: i64) -> i64 {
+    let mut n = if __peek8(at) >= 128 { -1 } else { 0 };
+    for i in 0..count {
+        n = n << 8 | __peek8(at + i);
+    }
+    n
+}
+
+// How many minutes the local time is ahead of UTC at a moment, from the list of
+// changes in `/etc/localtime`. After its last change the last offset holds.
+fn __offset_at(secs: i64) -> i64 uses io {
+    let zone = match read_file("/etc/localtime") {
+        ok(text) => text,
+        err(_) => "",
+    };
+    if len(zone) < 44 || !zone.starts_with("TZif") {
+        return 0;
+    }
+    let base = __word(zone) + 8;
+    let mut at = base;
+    let mut size = 4;
+    // From version 2 on there is a second part with times of eight bytes.
+    if zone[4] != 0 {
+        let skipped = __big_end(at + 32, 4) * 4 + __big_end(at + 32, 4) + __big_end(at + 36, 4) * 6 + __big_end(at + 40, 4) + __big_end(at + 28, 4) * 8 + __big_end(at + 24, 4) + __big_end(at + 20, 4);
+        at += 44 + skipped;
+        size = 8;
+    }
+    let count = __big_end(at + 32, 4);
+    let types = __big_end(at + 36, 4);
+    let times = at + 44;
+    let kinds = times + count * size;
+    let offsets = kinds + count;
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = (low + high) / 2;
+        if __big_end(times + middle * size, size) <= secs { low = middle + 1; } else { high = middle; }
+    }
+    let kind = if low == 0 { 0 } else { __peek8(kinds + low - 1) };
+    if kind >= types {
+        return 0;
+    }
+    __big_end(offsets + kind * 6, 4) / 60
+}
+
+// ---- files and folders --------------------------------------------------------
+
+fn __separator() -> string {
+    "/"
+}
+
+fn __is_separator(byte: i64) -> bool {
+    byte == '/'
+}
+
+fn __prefix_end(path: &string) -> i64 {
+    0
+}
+
+fn __is_absolute(path: &string) -> bool {
+    path.starts_with("/")
+}
+
+// Opens a file as the options say. Gives its number, or a negative error number.
+fn __open_with(path: &string, o: &OpenOptions) -> i64 {
+    let writes = o.write || o.append;
+    // O_CLOEXEC; O_RDWR, O_WRONLY or O_RDONLY
+    let mut flags = 524288 | if o.read && writes { 2 } else if writes { 1 } else { 0 };
+    if o.append {
+        flags = flags | 1024;
+    }
+    if o.truncate {
+        flags = flags | 512;
+    }
+    // O_CREAT, and O_EXCL for a new one
+    if o.create_new {
+        flags = flags | 192;
+    } else if o.create {
+        flags = flags | 64;
+    }
+    __with_path(2, path, flags, 438)
+}
+
+fn __duplicate(file: i64) -> i64 {
+    // F_DUPFD_CLOEXEC, from 3 on
+    __system(72, file, 1030, 3, 0, 0, 0, 0)
+}
+
+fn __sync(file: i64) -> i64 {
+    -__system(74, file, 0, 0, 0, 0, 0, 0)
+}
+
+fn __seek(file: i64, at: i64) -> i64 {
+    let answer = __system(8, file, at, 0, 0, 0, 0, 0);
+    if __is_error(answer) { -answer } else { 0 }
+}
+
+fn __set_length(file: i64, size: i64) -> i64 {
+    -__system(77, file, size, 0, 0, 0, 0, 0)
+}
+
+// A `struct stat`: the mode at 24, the size at 48, the time it was written at 88.
+fn __read_stat(at: i64) -> Metadata {
+    let mode = __peek(at + 24) & 61440;
+    let kind = if mode == 16384 { 2 } else if mode == 40960 { 3 } else { 1 };
+    Metadata { kind, size: __peek(at + 48), secs: __peek(at + 88), nanos: __peek(at + 96) }
+}
+
+fn __metadata_of(file: i64) -> result<Metadata, string> {
+    let data = __alloc(144);
+    let code = -__system(5, file, data, 0, 0, 0, 0, 0);
+    let found = __read_stat(data);
+    __free(data);
+    if code != 0 {
+        return err(format("cannot look at the file: {}", __error_text(code)));
+    }
+    ok(found)
+}
+
+fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+    let data = __alloc(144);
+    let code = -__with_path(if follow { 4 } else { 6 }, path, data, 0);
+    let found = __read_stat(data);
+    __free(data);
+    if code != 0 {
+        return err(__file_error("look at", path, code));
+    }
+    ok(found)
+}
+
+fn __remove_dir(path: &string) -> i64 {
+    -__with_path(84, path, 0, 0)
+}
+
+fn __remove_link(path: &string) -> result<unit, string> {
+    let code = __remove_file(path);
+    if code != 0 {
+        return err(__file_error("remove", path, code));
+    }
+    ok()
+}
+
+fn __rename(from: &string, to: &string) -> i64 {
+    let old = __c_path(from);
+    let new = __c_path(to);
+    let code = -__system(82, old, new, 0, 0, 0, 0, 0);
+    __free(old);
+    __free(new);
+    code
+}
+
+fn __same_file(a: &string, b: &string) -> bool {
+    let first = __heap() + 640;
+    let data = __alloc(288);
+    let same = __with_path(4, a, data, 0) == 0 && __with_path(4, b, data + 144, 0) == 0 && __peek(data) == __peek(data + 144) && __peek(data + 8) == __peek(data + 152);
+    __free(data);
+    same
+}
+
+// A program that is copied stays one that can be run.
+fn __keep_permissions(from: &string, to: &string) {
+    let data = __alloc(144);
+    if __with_path(4, from, data, 0) == 0 {
+        __with_path(90, to, __peek(data + 24) & 4095, 0);
+    }
+    __free(data);
+}
+
+fn __temp_folder() -> string uses io {
+    match env("TMPDIR") {
+        some(path) if path != "" => clone(&path),
+        _ => "/tmp",
+    }
+}

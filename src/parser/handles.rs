@@ -29,9 +29,8 @@ const GIVES: [&str; 14] = [
 ];
 
 /// What can be imported by its last name and is called by that.
-const IMPORTED: [(&str, &str); 7] = [
+const IMPORTED: [(&str, &str); 6] = [
     ("spawn", "thread::spawn"),
-    ("sleep", "thread::sleep"),
     ("scope", "thread::scope"),
     ("yield_now", "thread::yield_now"),
     ("available_parallelism", "thread::available_parallelism"),
@@ -42,8 +41,7 @@ const IMPORTED: [(&str, &str); 7] = [
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
 pub(super) fn is_hint(word: &str) -> bool {
     let ends = ["lock", "read", "write", "upgrade", "Arc", "arc", "uard"];
-    word.ends_with(|c: char| matches!(c, 'k' | 'd' | 'e' | 'c'))
-        && ends.iter().any(|e| word.ends_with(e))
+    word.ends_with(['k', 'd', 'e', 'c']) && ends.iter().any(|e| word.ends_with(e))
 }
 
 /// Whether an expression is a `*` with what it stands before.
@@ -232,7 +230,7 @@ impl Parser {
             ("ScopedJoinHandle" | "thread::ScopedJoinHandle", [_]) => to("joiner"),
             ("Scope" | "thread::Scope", _) => Some(Ty::Named("scope", &[])),
             // These have the same name here.
-            ("RecvError" | "TryRecvError" | "RecvTimeoutError" | "Duration", []) => to(name),
+            ("RecvError" | "TryRecvError" | "RecvTimeoutError", []) => to(name),
             ("SendError" | "TrySendError", [_]) => to(name),
             (_, []) => Some(Ty::with_args("atomic", &[atomic_kind(name)?])),
             _ => None,
@@ -259,7 +257,7 @@ impl Parser {
             "RwLock" => "rwlock",
             "Condvar" => "condvar",
             "Barrier" => "barrier",
-            "mpsc" | "thread" | "Duration" => owner,
+            "mpsc" | "thread" => owner,
             _ if atomic_kind(owner).is_some() => "atomic",
             _ => return Err(args),
         };
@@ -268,6 +266,7 @@ impl Parser {
         }
         Ok(match (own, last, args.len()) {
             ("arc", "clone", 1) => habits::call("clone", args),
+            ("thread", "sleep", 1) => habits::call("sleep", args),
             ("arc", "from", 1) => habits::call("arc::new", args),
             ("atomic", "new", 1) => {
                 let kind = atomic_kind(owner).unwrap_or(Ty::I64);

@@ -188,3 +188,25 @@ fn a_function_nobody_checked_is_compiled_for_many_types_at_once() {
         compiled(Os::host(), &src);
     }
 }
+
+/// Whether the file has this name with a zero after it, as import tables have them.
+fn names(image: &[u8], name: &str) -> bool {
+    let wanted = [name.as_bytes(), &[0]].concat();
+    image.windows(wanted.len()).any(|w| w == wanted)
+}
+
+#[test]
+fn an_executable_names_the_functions_of_windows_it_calls_and_no_others() {
+    let image = |src: &str| {
+        let built = compiled(Os::Windows, src);
+        built.link(files()).expect("links")
+    };
+    let plain = image("fn main() { print(1); }");
+    let sleeps = image("fn main() { sleep_ms(1); }");
+    assert!(names(&plain, "WriteFile") && !names(&plain, "Sleep"));
+    assert!(names(&sleeps, "Sleep") && names(&sleeps, "KERNEL32.dll"));
+    // What looks functions up while it runs is taken for harmful by some scanners.
+    for image in [plain, sleeps] {
+        assert!(!names(&image, "GetProcAddress") && !names(&image, "LoadLibraryA"));
+    }
+}

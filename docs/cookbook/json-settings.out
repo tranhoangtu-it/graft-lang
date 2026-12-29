@@ -1,0 +1,12 @@
+port 8080, 1 tag
+{
+  "name": "shop",
+  "port": 8080,
+  "tags": [
+    "a"
+  ],
+  "log": {
+    "level": "debug",
+    "file": "shop.log"
+  }
+}

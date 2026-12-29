@@ -253,8 +253,8 @@ fn leaves_at(n: &Node, path: &[(Kind, usize)]) -> Option<(usize, usize)> {
             Kind::Block => {
                 let jumps =
                     |s: &Node| matches!(s.kind, Kind::Return | Kind::Break | Kind::Continue);
-                let later = n.kids.iter().enumerate().skip(*at);
-                if let Some((end, _)) = later.filter(|(_, s)| jumps(s)).next() {
+                let mut later = n.kids.iter().enumerate().skip(*at);
+                if let Some((end, _)) = later.find(|(_, s)| jumps(s)) {
                     found = Some((level, end + 1));
                 }
             }
@@ -329,6 +329,16 @@ fn is_used_later<'a>(
     mentions(n, &names)
 }
 
+/// A type that has to have a trait, which is looked at when all types are known.
+pub(super) struct Promise<'a> {
+    pub(super) ty: Ty,
+    pub(super) of: Ty,
+    /// The node to blame.
+    pub(super) by: &'a Node,
+    /// A number in it can be of any kind, since nobody wrote down which.
+    pub(super) is_open: bool,
+}
+
 /// What a function of the library asks of a type, and the error if the type is not like that.
 pub(super) type Demand = (Ty, fn(&Signatures, Ty) -> bool, Diagnostic);
 
@@ -336,6 +346,10 @@ pub(super) struct Cx<'a> {
     pub(super) f: &'a Node,
     pub(super) module: &'a str,
     pub(super) generics: Vec<&'static str>,
+    /// Which traits its type parameters have.
+    pub(super) bounds: Vec<(Ty, Ty)>,
+    /// Types that have to have a trait, and the node that says so.
+    pub(super) promises: Vec<Promise<'a>>,
     pub(super) effects: Vec<&'a str>,
     /// Effects whose absence was already reported.
     pub(super) reported: Vec<String>,
@@ -378,6 +392,13 @@ pub(super) struct Cx<'a> {
     pub(super) in_scope: bool,
     /// Where the part of the log starts that is about the lambda around this point.
     pub(super) lambda_mark: usize,
+    /// The variables that are a `&mut dyn` which can have been made of a value of a known type.
+    /// It has no room for one of another type.
+    pub(super) lent_objects: HashSet<usize>,
+    /// The types written at the call that is being read: `make::<Dog>()`.
+    pub(super) type_args: Option<Vec<Ty>>,
+    /// The parameters of the function that is called next where it can put a value of any type.
+    pub(super) open_slots: Vec<usize>,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
@@ -389,7 +410,17 @@ pub(super) struct Cx<'a> {
 impl<'a> Cx<'a> {
     pub(super) fn new(f: &'a Node, sigs: &Signatures) -> Cx<'a> {
         let module = crate::defs::module_of(&f.val);
-        let generics = crate::defs::generic_names(f);
+        let mut generics = crate::defs::generic_names(f);
+        if f.kind == Kind::Trait {
+            generics.push(crate::traits::SELF);
+        }
+        let mut bounds = Vec::new();
+        for p in crate::ast::type_params(f) {
+            for bound in &p.kids {
+                let of = sigs.resolve_type(crate::defs::written_bound(bound), module, &generics);
+                bounds.push((Ty::Param(crate::types::intern(&p.val)), of));
+            }
+        }
         let is_fn = f.kind == Kind::Fn;
         let ret = if is_fn {
             sigs.resolve_type(crate::defs::written_type(&f.kids[1]), module, &generics)
@@ -407,6 +438,8 @@ impl<'a> Cx<'a> {
             f,
             module,
             generics,
+            bounds,
+            promises: Vec::new(),
             effects,
             reported: Vec::new(),
             ret,
@@ -436,6 +469,9 @@ impl<'a> Cx<'a> {
             scopes: Vec::new(),
             in_scope: false,
             lambda_mark: 0,
+            lent_objects: HashSet::new(),
+            type_args: None,
+            open_slots: Vec::new(),
             doubts: Vec::new(),
             demands: Vec::new(),
         }
@@ -490,7 +526,9 @@ impl<'a> Cx<'a> {
     /// The function a name calls when it is a variable that holds one.
     pub(super) fn callable(&self, name: &str) -> Option<(usize, Ty)> {
         let var = self.lookup(name)?;
-        let ty = self.resolve(self.vars[var].ty?);
+        // One that is only looked at, as in `all.map(|f| f(1))`, is called all the same.
+        let ty = self.resolve(self.vars[var].ty?).target();
+        let ty = self.resolve(ty);
         matches!(ty.called_once().unwrap_or(ty), Ty::Fn(..)).then_some((var, ty))
     }
 
@@ -503,6 +541,26 @@ impl<'a> Cx<'a> {
                 && self
                     .lookup(&n.val)
                     .is_some_and(|v| self.closures.contains(&v))
+    }
+
+    /// Declares a parameter of the function or of a lambda.
+    pub(super) fn declare_param(&mut self, var: Var<'a>) {
+        self.note_object(var.ty);
+        self.declare(var);
+    }
+
+    /// Notes that the next variable, of type `ty`, can be made of a value of a known type.
+    pub(super) fn note_object(&mut self, ty: Option<Ty>) {
+        if matches!(ty, Some(Ty::Ref(Ty::Dyn(..), true))) {
+            self.lent_objects.insert(self.vars.len());
+        }
+    }
+
+    /// Whether a place is all of such a variable.
+    pub(super) fn is_lent_object(&self, looked: &Looked) -> bool {
+        looked
+            .var_and_path()
+            .is_some_and(|(var, path)| path.is_empty() && self.lent_objects.contains(&var))
     }
 
     pub(super) fn declare(&mut self, mut var: Var<'a>) {
@@ -783,7 +841,9 @@ impl<'a> Cx<'a> {
                 true
             }
             (Ty::Vec(x), Ty::Vec(y)) => self.unify(*x, *y),
-            (Ty::Named(n, x), Ty::Named(m, y)) => n == m && all(self, x, y),
+            (Ty::Named(n, x), Ty::Named(m, y)) | (Ty::Dyn(n, x), Ty::Dyn(m, y)) => {
+                n == m && all(self, x, y)
+            }
             (Ty::Fn(x, r), Ty::Fn(y, s)) => all(self, x, y) && self.unify(*r, *s),
             (Ty::Ref(x, m), Ty::Ref(y, k)) | (Ty::Slice(x, m), Ty::Slice(y, k)) => {
                 m == k && self.unify(*x, *y)

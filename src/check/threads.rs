@@ -162,6 +162,12 @@ impl<'s> Checker<'s> {
         if !self.sigs.is_owned(ty) {
             return Some((How::Own, ty));
         }
+        if let Ty::Named(name @ ("SocketAddr" | "IpAddr"), _) = ty {
+            // These are copied wherever they go in Rust.
+            if self.sigs.is_library_type(name) {
+                return Some((How::Copy, ty));
+            }
+        }
         if var < cx.outside {
             let msg = format!(
                 "`{name}` belongs to what is around this lambda, which can run more than once; give each thread a copy: `let {name} = {name}.clone();` in the lambda"

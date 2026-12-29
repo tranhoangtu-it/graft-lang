@@ -1,0 +1,14 @@
+Order { id: 1, total: 225.0, tags: ["checked"] }
+order 2 rejected
+Order { id: 3, total: 60.0, tags: ["checked"] }
+[3, 3, 2]
+Some(3) None None
+[3, 12]
+["yo ann", "yo bo"]
+[]
+["Good day, cy."]
+Good day, you.
+yo you
+...
+ahoj ty
+Good day, x.

@@ -358,3 +358,66 @@ fn bad_requests_are_refused_and_an_idle_connection_blocks_nobody() {
     assert_eq!(outline.get("ok"), Some(&Json::Bool(true)));
     quit(s);
 }
+
+#[test]
+fn a_program_goes_on_while_it_is_edited() {
+    let s = start("live");
+    let client = std::cell::RefCell::new(Client::connect(&s.host));
+    let live = |what: &str| {
+        api(
+            &mut client.borrow_mut(),
+            &s,
+            &format!("{{\"cmd\":\"live\",{what}}}"),
+        )
+    };
+    let r = live("\"do\":\"read\"");
+    assert_eq!(r.get("ok"), Some(&Json::Bool(false)), "nothing runs yet");
+    let edit = |text: &str| {
+        let mut client = client.borrow_mut();
+        let tree = api(&mut client, &s, "{\"cmd\":\"tree\",\"fn\":\"main\"}");
+        let nodes = tree.get("nodes").and_then(Json::as_arr).expect("its nodes");
+        let hash = nodes[0].get("hash").and_then(Json::as_str).expect("a hash");
+        let patch = format!(
+            "{{\"op\":\"replace\",\"at\":\"main\",\"expect_hash\":\"{hash}\",\"with\":{}}}",
+            json::escape(text)
+        );
+        let body = format!("{{\"cmd\":\"patch\",\"patch\":[{patch}]}}");
+        let r = api(&mut client, &s, &body);
+        assert_eq!(r.get("ok"), Some(&Json::Bool(true)), "{r:?}");
+    };
+    let main = |greeting: &str| {
+        format!("fn main() uses io {{\n    let mut n = 0;\n    while let Some(line) = read_line() {{\n        n = add(n, 1);\n        print(\"{greeting}\", n, line);\n    }}\n}}\n")
+    };
+    edit(&main("hello"));
+    assert_eq!(live("\"do\":\"start\"").get("ok"), Some(&Json::Bool(true)));
+    let mut next = 0;
+    let mut all = String::new();
+    let mut said = |want: &str| {
+        let start = Instant::now();
+        while !all.contains(want) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{all:?} has no {want:?}"
+            );
+            let r = live(&format!("\"do\":\"read\",\"from\":{next}"));
+            all += r.get("text").and_then(Json::as_str).expect("a text");
+            next = r.get("next").and_then(Json::as_usize).expect("a place");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    live("\"do\":\"input\",\"text\":\"một\\n\"");
+    said("hello 1 một\n");
+    edit(&main("xin chào"));
+    let r = live("\"do\":\"apply\"");
+    let told = r
+        .get("told")
+        .and_then(Json::as_str)
+        .expect("what became of it");
+    assert!(told.starts_with("main from now on"), "{told}");
+    live("\"do\":\"input\",\"text\":\"a\\nb\\n\"");
+    said("hello 2 a\n");
+    said("xin chào 3 b\n");
+    assert_eq!(live("\"do\":\"stop\"").get("ok"), Some(&Json::Bool(true)));
+    assert_eq!(live("\"do\":\"read\"").get("ok"), Some(&Json::Bool(false)));
+    quit(s);
+}

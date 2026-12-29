@@ -9,7 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, U64};
+use crate::types::{end_and_copy, Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, SOCKET, U64};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
@@ -84,6 +84,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Equal, looked_at(ty), vec![a, b]),
         })
     }
@@ -130,6 +131,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
         })
     }
@@ -138,13 +140,16 @@ impl Lowerer<'_> {
     fn own_of(&self, ty: Ty, function: &str) -> Option<&'static str> {
         match ty {
             Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name) => self.own(name, function),
+            Ty::Dyn(name, _) => self.own(name, function),
             _ => None,
         }
     }
 
     /// A call of the function by which the program compares values of a type.
     fn own_relation(&mut self, ty: Ty, function: &str, a: &Expr, b: &Expr) -> Option<Expr> {
-        let (Some(function), Ty::Named(_, types)) = (self.own_of(ty, function), ty) else {
+        let (Some(function), Ty::Named(_, types) | Ty::Dyn(_, types)) =
+            (self.own_of(ty, function), ty)
+        else {
             return None;
         };
         let symbol = self.symbol_of(function, types);
@@ -173,6 +178,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a])
             }
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Hash, looked_at(ty), vec![a]),
         })
     }
@@ -191,6 +197,10 @@ impl Lowerer<'_> {
                 }
                 let step = Expr::Const(8 * self.layouts.stride(*e)? as i64);
                 return Ok(vec![self.runtime("__copy_list", vec![list, step])]);
+            }
+            Ty::Named(SOCKET, _) => {
+                let socket = place.word(0);
+                return Ok(vec![self.runtime("__clone_socket", vec![socket])]);
             }
             _ => {}
         }
@@ -212,6 +222,11 @@ impl Lowerer<'_> {
         if is_literal || !self.layouts.is_owned(ty) {
             return Ok(());
         }
+        if let Ty::Named(SOCKET, _) = ty {
+            let call = self.runtime("__drop_socket", vec![place.word(0)]);
+            self.out.push(Stmt::Do(call));
+            return Ok(());
+        }
         let owned_elements = matches!(ty, Ty::Vec(e) if self.layouts.is_owned(*e));
         if matches!(ty, Ty::String | Ty::Vec(_)) && !owned_elements {
             let call = self.runtime("__drop_list", vec![place.word(0)]);
@@ -223,7 +238,7 @@ impl Lowerer<'_> {
             self.out.push(Stmt::Do(call));
             return Ok(());
         }
-        if let (Ty::Named(..), Place::Words(_)) = (ty, place) {
+        if let (Ty::Named(..), Place::Words(_), None) = (ty, place, end_and_copy(ty)) {
             let shape = self.layouts.shape(ty)?;
             if !shape.is_enum {
                 return self.drop_parts(place, &shape.members);

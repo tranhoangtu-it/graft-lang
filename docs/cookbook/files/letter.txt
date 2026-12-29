@@ -1,0 +1,2 @@
+Dear {{name}},
+you owe {{ total }} euros.

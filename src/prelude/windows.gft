@@ -10,36 +10,14 @@
 //  20 GetSystemTimeAsFileTime
 //  21 QueryPerformanceCounter                 22 QueryPerformanceFrequency
 //  23 SetThreadStackGuarantee                 24 AddVectoredExceptionHandler
-//  25 GetFullPathNameW   26 LoadLibraryA       27 GetProcAddress
+//  25 GetFullPathNameW
 //  and in a program that gets other code while it runs
-//  28 CreateFileMappingW 29 MapViewOfFileEx
-// All other functions are found by their name when they are needed, see `__foreign`.
+//  26 CreateFileMappingW 27 MapViewOfFileEx
+// `__foreign(library, name)` is the address of any other function, for `__call`. The two are
+// literals; the linker puts what a program uses into the table of its executable.
 // Many of them answer with 32 bits and leave the upper half undefined.
 fn __is_true(answer: i64) -> bool {
     answer & 0xFFFFFFFF != 0
-}
-
-// The address of a function of the system, 0 if there is none. The address is looked up
-// once and kept in word `k` of those that begin at 4096, so each function has a `k` of its
-// own below 512:
-//   0 to 9 this file, 10 to 99 threads, 100 to 199 the network, 200 to 299 processes and time
-fn __foreign(k: i64, library: &string, name: &string) -> i64 {
-    let kept = __heap() + 4096 + 8 * k;
-    if __peek(kept) == 0 {
-        let from = __system(26, __with_zero(library), 0, 0, 0, 0, 0, 0);
-        if from != 0 {
-            __poke(kept, __system(27, from, __with_zero(name), 0, 0, 0, 0, 0));
-        }
-    }
-    __peek(kept)
-}
-
-// A short text with a zero behind it, in the scratch. Not every literal has one there.
-fn __with_zero(text: &string) -> i64 {
-    let at = __heap() + 512;
-    __copy(__word(text) + 8, at, len(text));
-    __poke8(at + len(text), 0);
-    at
 }
 
 fn __last_error() -> i64 {
@@ -543,9 +521,9 @@ const __STATE_BYTES: i64 = 8192;
 // and gives the others back.
 fn __claim_slot() {
     let own = __heap();
-    let alloc = __foreign(10, "kernel32.dll", "TlsAlloc");
-    let free = __foreign(11, "kernel32.dll", "TlsFree");
-    let set = __foreign(12, "kernel32.dll", "TlsSetValue");
+    let alloc = __foreign("kernel32.dll", "TlsAlloc");
+    let free = __foreign("kernel32.dll", "TlsFree");
+    let set = __foreign("kernel32.dll", "TlsSetValue");
     let mut taken = 0;
     loop {
         let slot = __call(alloc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
@@ -567,7 +545,7 @@ fn __claim_slot() {
 }
 
 fn __new_thread(state: i64) {
-    let create = __foreign(13, "kernel32.dll", "CreateThread");
+    let create = __foreign("kernel32.dll", "CreateThread");
     let thread = __start_thread(create, 16777216, state, 0, 0);
     if thread == 0 {
         __fatal("error: the system starts no more threads\n");
@@ -579,29 +557,17 @@ fn __ready_thread() {
     let kept = __heap() + 248;
     __poke(kept, 65536);
     __system(23, kept, 0, 0, 0, 0, 0, 0);
-    // What the end of the thread needs is looked up now: then the heap words may belong to
-    // another one already, and only reading what is kept there does no harm.
-    __exit_thread();
-    __wake_one();
-}
-
-fn __exit_thread() -> i64 {
-    __foreign(14, "kernel32.dll", "ExitThread")
-}
-
-fn __wake_one() -> i64 {
-    __foreign(16, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressSingle")
 }
 
 fn __end_thread() {
-    __call(__exit_thread(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "ExitThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
-// The stack is the system's own, and see `__ready_thread`.
+// The stack is the system's own, and the end of a thread uses none of its words.
 fn __until_gone(state: i64) {}
 
 fn __sleep_on(at: i64, value: i64, ms: i64) {
-    let wait = __foreign(15, "api-ms-win-core-synch-l1-2-0.dll", "WaitOnAddress");
+    let wait = __foreign("api-ms-win-core-synch-l1-2-0.dll", "WaitOnAddress");
     let kept = __heap() + 248;
     __poke(kept, value);
     // INFINITE is the largest number of 32 bits.
@@ -611,21 +577,21 @@ fn __sleep_on(at: i64, value: i64, ms: i64) {
 
 fn __wake(at: i64, count: i64) {
     let wake = if count == 1 {
-        __wake_one()
+        __foreign("api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressSingle")
     } else {
-        __foreign(17, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressAll")
+        __foreign("api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressAll")
     };
     __call(wake, at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
 fn __give_way() {
-    __call(__foreign(19, "kernel32.dll", "SwitchToThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SwitchToThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
 // How many threads can run at the same time.
 fn __cores() -> i64 {
     // ALL_PROCESSOR_GROUPS
-    let count = __foreign(18, "kernel32.dll", "GetActiveProcessorCount");
+    let count = __foreign("kernel32.dll", "GetActiveProcessorCount");
     __call(count, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF
 }
 
@@ -633,7 +599,7 @@ fn __cores() -> i64 {
 fn sleep_ms(ms: i64) uses io {
     __flush(1);
     if ms > 0 {
-        let sleep = __foreign(0, "kernel32.dll", "Sleep");
+        let sleep = __foreign("kernel32.dll", "Sleep");
         __call(sleep, if ms > 0x7FFFFFFF { 0x7FFFFFFF } else { ms }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }
@@ -645,9 +611,9 @@ fn __hot_map(path: i64, at: i64, len: i64) {
     // GENERIC_READ and GENERIC_EXECUTE, while others may write to it and delete it.
     let file = __system(7, path, 0xA0000000, 7, 0, 3, 0, 0);
     // PAGE_EXECUTE_READ
-    let mapping = __system(28, file, 0, 0x20, 0, 0, 0, 0);
+    let mapping = __system(26, file, 0, 0x20, 0, 0, 0, 0);
     // FILE_MAP_READ and FILE_MAP_EXECUTE
-    if __system(29, mapping, 0x24, 0, 0, len, at, 0) != at {
+    if __system(27, mapping, 0x24, 0, 0, len, at, 0) != at {
         __system(0, 178, 0, 0, 0, 0, 0, 0);
     }
 }

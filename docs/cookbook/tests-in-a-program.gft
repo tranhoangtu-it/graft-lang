@@ -1,0 +1,39 @@
+// Tests live next to the code: every function whose name starts with `test_` is
+// run by `graft test`.
+// usage: graft test tests-in-a-program.gft
+
+// Turns a title into the part of a web address.
+fn slug(title: &string) -> string {
+    let words = title.to_lower().split(|c| !c.is_alphanumeric());
+    words.filter(|w| w != "").join("-")
+}
+
+fn parse_duration(text: &string) -> result<i64, string> {
+    let some(unit) = text.chars().last() else { return err("empty"); };
+    let seconds = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        _ => return err("unknown unit {unit}"),
+    };
+    let number = text[..text.len() - 1].parse_i64().ok_or("not a number: {text}")?;
+    ok(number * seconds)
+}
+
+fn main() {
+    print(slug("Hello, World!"));
+    let two_hours = parse_duration("2h");
+    print("{two_hours:?}");
+}
+
+fn test_slug() {
+    assert_eq(slug("  A b--C "), "a-b-c");
+    assert_eq(slug("!!"), "");
+}
+
+fn test_duration() -> result<unit, string> {
+    assert_eq(parse_duration("90s")?, 90);
+    assert_eq(parse_duration("2m")?, 120);
+    assert(parse_duration("5d").is_err(), "a day is not a unit here");
+    ok()
+}

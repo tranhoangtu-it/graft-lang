@@ -7,6 +7,7 @@ use crate::types::{is_tuple, Ty, BIG, RANGE, SEALED_TYPES};
 
 use super::calls::bytes_of_character;
 use super::context::Cx;
+use super::types::Position;
 use super::{foreign, Checker};
 
 /// Whether the node is made of integer literals only, so that it can stand for a
@@ -56,6 +57,14 @@ impl<'s> Checker<'s> {
             Kind::ArrayLit | Kind::ArrayRepeat => self.array(n, want, false, cx),
             Kind::StructLit => self.struct_literal(n, want, cx),
             Kind::Try => self.propagate(n, want, cx),
+            Kind::As => {
+                let to = self.child(n, 1, cx, |c, t, cx| c.check_type(t, Position::Variable, cx));
+                self.child(n, 0, cx, |c, x, cx| match to {
+                    Some(to) => c.expect(x, to, "value", cx),
+                    None => c.value(x, None, cx),
+                });
+                to
+            }
             Kind::If => self.if_value(n, want, cx),
             Kind::Match => self.match_value(n, want, cx),
             Kind::Loop => self.loop_value(n, want, cx),
@@ -260,6 +269,7 @@ impl<'s> Checker<'s> {
                 let msg = "functions cannot be compared".to_string();
                 self.error(cx, "E0201", n, msg, None);
             }
+            self.comparable(n, ty, cx);
             return Some(Ty::Bool);
         }
         let result = match op {
@@ -318,7 +328,7 @@ impl<'s> Checker<'s> {
                         c.error(cx, "E0207", x, "this holds no value".to_string(), None);
                         return None;
                     }
-                    if !cx.takes(x, elem, got) {
+                    if !c.goes_into(x, elem, got, cx) {
                         c.mismatch(cx, x, elem, got, "element");
                         return None;
                     }

@@ -1,0 +1,38 @@
+// A todo list kept in the file todo.txt.
+// usage: todo-list add TEXT.. | done NUMBER | list
+
+struct Task { done: bool, text: string }
+
+const FILE: string = "todo.txt";
+
+fn load() -> result<vec<Task>, string> uses io {
+    if !exists(FILE) { return ok([]); }
+    let lines = read_file(FILE)?.lines();
+    ok(lines.map(|l| Task { done: l.starts_with("x "), text: l[2..] }))
+}
+
+fn save(tasks: &[Task]) -> result<unit, string> uses io {
+    let lines = tasks.map(|t| (if t.done { "x " } else { "- " }) + t.text + "\n");
+    write_file(FILE, lines.join(""))
+}
+
+fn main() -> result<unit, string> {
+    let args = args();
+    let mut tasks = load()?;
+    match args.first().unwrap_or("list") {
+        "add" => tasks.push(Task { done: false, text: args[1..].join(" ") }),
+        "done" => {
+            let number = args.get(1).unwrap_or("").parse_i64().ok_or("done needs a number")?;
+            if number < 1 || number > tasks.len() { return err("there is no task {number}"); }
+            tasks[number - 1].done = true;
+        }
+        "list" => {
+            for i, task in tasks {
+                let mark = if task.done { 'x' } else { ' ' };
+                print("{i + 1}. [{mark}] {task.text}");
+            }
+        }
+        other => return err("unknown command: {other}"),
+    }
+    save(tasks)
+}

@@ -1,0 +1,21 @@
+// Where a socket is: an address and a port.
+
+fn ip(a: &SocketAddr) -> IpAddr {
+    IpAddr { text: clone(a.ip) }
+}
+
+fn port(a: &SocketAddr) -> u16 {
+    a.port
+}
+
+fn is_ipv6(a: &SocketAddr) -> bool {
+    a.ip.contains(":")
+}
+
+fn is_ipv4(a: &SocketAddr) -> bool {
+    !a.ip.contains(":")
+}
+
+fn to_string(a: &SocketAddr) -> string {
+    if a.ip.contains(":") { "[{a.ip}]:{a.port}" } else { "{a.ip}:{a.port}" }
+}

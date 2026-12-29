@@ -19,15 +19,33 @@ fn __lock(at: i64) {
 }
 
 fn __lock_late(at: i64) {
-    // Most are free again before going to sleep would be worth it.
+    if !__soon_free(at) {
+        __lock_asleep(at);
+    }
+}
+
+// Most locks are free again before going to sleep would be worth it.
+fn __soon_free(at: i64) -> bool {
     for _ in 0..200 {
         if __peek(at) == 0 && __exchange_if(at, 0, 1) == 0 {
-            return;
+            return true;
         }
         __pause();
     }
+    false
+}
+
+fn __lock_asleep(at: i64) {
     while __exchange(at, 2) != 0 {
         __sleep_on(at, 2, -1);
+    }
+}
+
+// The same for a lock of the program, which may be held for long.
+fn __lock_of_program(at: i64) {
+    if __exchange_if(at, 0, 1) != 0 && !__soon_free(at) {
+        __about_to_wait();
+        __lock_asleep(at);
     }
 }
 
@@ -89,7 +107,6 @@ fn __new_state() -> i64 {
         __poke(state + 280, __peek(own + 280));
         __poke(state + 352, __peek(own + 352));
         __copy(own + 360, state + 360, 24);
-        __copy(own + 4096, state + 4096, 4096);
         __lock(shared + 472);
         __poke(state + 400, __peek(shared + 488));
         __poke(shared + 488, state);
@@ -195,6 +212,11 @@ fn __inherit_pages() {
         state = __peek(state + 408);
     }
     __unlock(shared + 472);
+}
+
+// What stands for the copy of a `dyn` whose value has one owner for good.
+fn __no_copy() {
+    panic("there is no copy of this value, which holds a lock or an end of a channel; to share it, keep it in an `Arc`");
 }
 
 // ---- threads ---------------------------------------------------------------------

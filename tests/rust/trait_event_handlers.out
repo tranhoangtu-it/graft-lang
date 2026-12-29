@@ -1,0 +1,12 @@
+registered keys
+registered clicks
+registered timer
+timer: 1 left
+timer: 0 left
+typed "Hi"
+handler clicks
+handler timer
+clicks: 1
+keys: 2
+timer: 2
+unhandled: [Click(-1, 5), Tick, Quit]

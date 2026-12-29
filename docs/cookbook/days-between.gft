@@ -1,0 +1,30 @@
+// Days between two dates written year-month-day, and the weekday of each.
+// usage: days-between < dates   (two dates on each line)
+
+// Days since 1970-01-01, for the calendar used today.
+fn day_number(date: &string) -> option<i64> {
+    let parts = date.split("-").filter_map(|p| p.parse_i64());
+    if parts.len() != 3 { return none; }
+    let [y, m, d] = parts;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    some(era * 146097 + day_of_era - 719468)
+}
+
+fn weekday(day: i64) -> string {
+    let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    clone(&names[(day + 3).rem_euclid(7)])
+}
+
+fn main() {
+    while let some(line) = read_line() {
+        let words = line.words();
+        if words.len() != 2 { continue; }
+        let [a, b] = words;
+        let (some(x), some(y)) = (day_number(a), day_number(b)) else { continue; };
+        print("{a} ({weekday(x)}) to {b} ({weekday(y)}): {y - x} days");
+    }
+}

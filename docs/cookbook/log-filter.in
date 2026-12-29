@@ -1,0 +1,5 @@
+12:00:01 INFO started
+12:00:02 DEBUG cache warm
+12:00:05 WARN disk at 91%
+12:00:09 ERROR write failed
+12:00:10 INFO retrying

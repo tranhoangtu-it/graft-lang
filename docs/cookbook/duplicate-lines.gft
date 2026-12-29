@@ -1,0 +1,10 @@
+// Reports lines that occur more than once, with the line numbers.
+// usage: duplicate-lines < file
+
+fn main() {
+    let mut found: map<string, vec<i64>> = new_map();
+    for number, line in read_input().lines() { found[line].push(number + 1); }
+    for line, numbers in found {
+        if numbers.len() > 1 { print("{numbers.len()}x {line:?} at {numbers}"); }
+    }
+}

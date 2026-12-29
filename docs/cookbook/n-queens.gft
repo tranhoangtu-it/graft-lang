@@ -1,0 +1,29 @@
+// Places N queens so that none attacks another, by backtracking.
+// usage: n-queens [N]
+
+fn place(n: i64, rows: &mut vec<i64>, found: &mut vec<vec<i64>>) {
+    let row = rows.len();
+    if row == n {
+        found.push(clone(rows));
+        return;
+    }
+    for column in 0..n {
+        let is_free = (0..row).all(|r| rows[r] != column && (rows[r] - column).abs() != row - r);
+        if is_free {
+            rows.push(column);
+            place(n, rows, found);
+            rows.pop();
+        }
+    }
+}
+
+fn main() {
+    let n = args().first().and_then(|a| a.parse_i64()).unwrap_or(8);
+    let mut found = [];
+    let mut rows = [];
+    place(n, &mut rows, &mut found);
+    print("{found.len()} solutions for {n}");
+    if let some(first) = found.first() {
+        for column in first { print(".".repeat(column) + "Q" + ".".repeat(n - column - 1)); }
+    }
+}

@@ -1,0 +1,20 @@
+// What a client has asked.
+
+// The value of the header with this name, whatever the case of its letters.
+fn header(r: &HttpRequest, name: &string) -> option<string> {
+    __find_header(&r.headers, name)
+}
+
+// The value of `name` in what follows the `?` of the address.
+fn query_param(r: &HttpRequest, name: &string) -> option<string> {
+    for part in r.query.split("&") {
+        let (key, value) = match part.split_once("=") {
+            some(pair) => pair,
+            none => (clone(part), ""),
+        };
+        if __url_decode(&key, true).unwrap_or("") == name {
+            return __url_decode(&value, true);
+        }
+    }
+    none
+}

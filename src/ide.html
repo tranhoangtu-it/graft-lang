@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Graft IDE</title>
 <style>
-:root {
+:root { color-scheme: dark;
   --bg: #0f1115; --panel: #151821; --raised: #1b1f2b; --line: #252a38;
   --text: #cfd3dc; --dim: #6b7385; --accent: #7aa2f7; --red: #f7768e;
   --green: #9ece6a; --yellow: #e0af68; --purple: #bb9af7; --cyan: #7dcfff;
@@ -21,6 +21,7 @@ button:hover { border-color: #3a4157; background: #222738; }
 button:disabled { opacity: .45; cursor: default; }
 button.run { background: #1f3a2a; border-color: #2d5a3f; color: #b9e6a0; }
 button.run:hover { background: #26482f; }
+button.live.on { background: #4a2330; border-color: var(--red); color: #ffd0d8; }
 kbd { font: 11px var(--mono); color: var(--dim); margin-left: 6px; }
 input { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
   border-radius: 5px; padding: 3px 8px; outline: none; }
@@ -110,6 +111,13 @@ input:focus { border-color: var(--accent); }
 .log .lh b { color: var(--text); }
 .log pre { margin: 4px 0 0; font: 12.5px var(--mono); white-space: pre-wrap; color: #bfe3a8; }
 .log.bad pre { color: var(--red); }
+#live { display: none; border-bottom: 1px solid var(--line); padding: 4px 14px 8px; }
+#live .lh { display: flex; gap: 12px; align-items: baseline; font: 12px var(--mono); color: var(--dim); }
+#live .lh b { color: var(--text); }
+#live-told { flex: 1; color: var(--yellow); }
+#live-out { margin: 4px 0; font: 12.5px var(--mono); white-space: pre-wrap; color: #bfe3a8;
+  height: 128px; overflow: auto; }
+#live-in { width: 100%; font: 12.5px var(--mono); }
 table { border-collapse: collapse; width: 100%; font: 12px var(--mono); }
 td, th { text-align: left; padding: 1px 14px; white-space: pre; }
 th { color: var(--dim); font-weight: 500; position: sticky; top: 0; background: var(--panel); }
@@ -129,6 +137,7 @@ tr.root td { color: var(--accent); }
     <span id="project"></span>
     <span id="speed" title="time the compiler spent on the last edit"></span>
     <button id="run" class="run" title="Build and run (F5)">▶ Run<kbd>F5</kbd></button>
+    <button id="golive" class="live" title="Keep the program running while you edit: every change without errors goes to it at once (F6)">● Live<kbd>F6</kbd></button>
     <button id="build" title="Build the executable next to the sources">Build</button>
     <button id="save" title="Write every file back in canonical form (Ctrl+S)">Save<kbd>Ctrl+S</kbd></button>
   </div>
@@ -167,7 +176,14 @@ tr.root td { color: var(--accent); }
     </div>
     <div id="panels">
       <div class="panel on" id="p-problems"></div>
-      <div class="panel" id="p-output"></div>
+      <div class="panel" id="p-output">
+        <div id="live">
+          <div class="lh"><b id="live-state"></b><span id="live-told"></span></div>
+          <pre id="live-out"></pre>
+          <input id="live-in" placeholder="input for the program, Enter sends a line" spellcheck="false">
+        </div>
+        <div id="logs"></div>
+      </div>
       <div class="panel" id="p-tree"></div>
     </div>
   </div>
@@ -413,7 +429,7 @@ function renderTree() {
   box.append(el('table', {}, el('thead', {}, el('tr', {}, ...['node', 'kind', 'value', 'hash', 'path'].map((h) => el('th', {}, h)))), el('tbody', {}, ...rows)));
 }
 function log(title, body, bad) {
-  const box = $('#p-output');
+  const box = $('#logs');
   const t = new Date().toLocaleTimeString();
   box.prepend(el('div', { class: 'log' + (bad ? ' bad' : '') },
     el('div', { class: 'lh' }, t + '  ', el('b', {}, title)), body ? el('pre', {}, body) : ''));
@@ -522,6 +538,7 @@ async function commitOnce() {
   }
   S.unsaved = true; S.syntax = null; S.failed = null;
   takeDiags(r);
+  if (!r.errors) applyLive();
   status('checked in ' + us(r.us) + ' · ' + r.rechecked + (r.rechecked === 1 ? ' function' : ' functions') + ' rechecked · round trip ' + r.ms.toFixed(1) + ' ms');
   await refreshOutline();
   if (idx() < 0) return;
@@ -572,6 +589,7 @@ ta.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
   else if (e.key === 'F5') { e.preventDefault(); runProgram(); }
+  else if (e.key === 'F6') { e.preventDefault(); toggleLive(); }
 });
 
 // ---------------------------------------------------------------- actions
@@ -581,6 +599,7 @@ async function applyFix(d) {
   speed(r);
   if (!r.ok) { status('fix not applied: ' + r.error); return; }
   S.unsaved = true; takeDiags(r);
+  if (!r.errors) applyLive();
   status('fix applied: ' + d.fix.description + ' · ' + us(r.us));
   await refreshOutline();
   await loadCurrent();
@@ -592,6 +611,7 @@ async function fixAll() {
   if (!r.ok) { status('not fixed: ' + r.error); return; }
   if (r.fixed.length) S.unsaved = true;
   takeDiags(r);
+  if (!r.errors) applyLive();
   log('fixed ' + r.fixed.length + ' in ' + us(r.us), r.fixed.map((f) => f.node + ': ' + f.fix).join('\n'));
   await refreshOutline();
   await loadCurrent();
@@ -613,6 +633,57 @@ async function runProgram() {
     (r.stdout + r.stderr) || '(no output)', r.timed_out || r.exit !== 0);
   status('ran: ' + note);
 }
+// ---------------------------------------------------------------- a program that runs meanwhile
+const live = { on: false, next: 0, timer: 0 };
+function showLive(state) { $('#live-state').textContent = state; }
+async function toggleLive() {
+  if (live.on) {
+    await post({ cmd: 'live', do: 'stop' });
+    endLive('stopped');
+    return;
+  }
+  if (!await flush()) return;
+  const r = await call({ cmd: 'live', do: 'start' });
+  if (r.diagnostics) { takeDiags(r); renderProblems(); renderCode(); setTab('problems'); status('cannot run: ' + S.diags.length + ' error(s)'); return; }
+  if (!r.ok) { log('run failed', r.error, true); return; }
+  live.on = true; live.next = 0;
+  $('#live').style.display = 'block'; $('#live-out').textContent = ''; $('#live-told').textContent = '';
+  $('#golive').classList.add('on'); $('#golive').firstChild.textContent = '■ Stop';
+  showLive('running'); setTab('output'); status('running; edits go to the program at once');
+  readLive();
+}
+function endLive(state) {
+  live.on = false; clearTimeout(live.timer);
+  $('#golive').classList.remove('on'); $('#golive').firstChild.textContent = '● Live';
+  showLive(state); status('the program is over: ' + state);
+}
+async function readLive() {
+  const r = await post({ cmd: 'live', do: 'read', from: live.next });
+  if (!live.on) return;
+  if (!r.ok) { endLive(r.error); return; }
+  if (r.text) {
+    const box = $('#live-out'), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    const text = box.textContent + r.text;
+    box.textContent = text.length > 200000 ? text.slice(-150000) : text;
+    if (atEnd) box.scrollTop = box.scrollHeight;
+  }
+  live.next = r.next;
+  // What it said last can come after it is over.
+  if (!r.running && !r.text) { endLive('exit code ' + r.exit); return; }
+  live.timer = setTimeout(readLive, 80);
+}
+async function applyLive() {
+  if (!live.on) return;
+  const r = await post({ cmd: 'live', do: 'apply' });
+  if (live.on) $('#live-told').textContent = r.ok ? '⚡ ' + r.told : r.error;
+}
+$('#golive').addEventListener('click', toggleLive);
+$('#live-in').addEventListener('keydown', async (e) => {
+  if (e.key !== 'Enter' || !live.on) return;
+  const text = $('#live-in').value; $('#live-in').value = '';
+  await post({ cmd: 'live', do: 'input', text: text + '\n' });
+});
+
 async function buildProgram() {
   if (!await flush()) return;
   const r = await call({ cmd: 'build' });

@@ -36,6 +36,8 @@ struct Subject<'s, 'a> {
     /// Its variants, for an enum, and the type arguments.
     def: Option<Enum<'s>>,
     mode: Mode,
+    /// Whether it is a variable of `Cx::lent_objects`.
+    is_lent_object: bool,
 }
 
 impl<'a> Subject<'_, 'a> {
@@ -242,6 +244,7 @@ impl<'s> Checker<'s> {
             lender: (mode != Mode::Take).then_some(value),
             def,
             mode,
+            is_lent_object: cx.is_lent_object(looked),
         })
     }
 
@@ -458,6 +461,7 @@ impl<'s> Checker<'s> {
         let part = Subject {
             ty,
             def: self.enum_of(ty),
+            is_lent_object: false,
             ..*whole
         };
         self.pattern(p, &part, cx);
@@ -590,6 +594,9 @@ impl<'s> Checker<'s> {
         // Any other name is a variable that stands for the whole value.
         let ty = self.view(subject.ty, subject.mode);
         cx.note(p, ty);
+        if subject.is_lent_object {
+            cx.note_object(Some(ty));
+        }
         self.bind(&p.val, Some(ty), p, subject.source(), cx);
     }
 

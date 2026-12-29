@@ -17,7 +17,7 @@ mod inline;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
-use crate::defs::is_implied;
+use crate::defs::{is_implied, last_part, own_part};
 use crate::types::{Ty, U64};
 
 /// What `a op b` is for whole numbers: they wrap, and a shift counts modulo 64. A
@@ -116,7 +116,16 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     // What printing, comparing and making a value of the type calls, which no code names.
     let mut reached = HashSet::new();
     let mut pending = vec![start];
-    pending.extend(index.iter().filter(|(n, _)| is_implied(n)).map(|(_, i)| *i));
+    // The functions a trait asks for are found by the type of a value.
+    let traits = items.iter().filter(|i| i.kind == Kind::Trait);
+    let asked: HashSet<&str> = traits
+        .flat_map(|t| t.kids.iter().filter(|m| m.kind == Kind::Fn))
+        .map(|m| m.val.as_str())
+        .collect();
+    let is_asked =
+        |name: &str| own_part(name) != last_part(name) && asked.contains(last_part(name));
+    let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
+    pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
         if reached.insert(i) {
             let mut names = Vec::new();

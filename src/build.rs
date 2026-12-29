@@ -1,16 +1,17 @@
 //! From checked items to an executable.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ast::{Kind, Node};
 use crate::check;
 use crate::closure::{self, Closed, Compiled};
 use crate::codegen::FnCode;
 use crate::defs::{is_generic, Signatures};
-use crate::instance::Instance;
+use crate::instance::{Glue, Instance};
+use crate::layout::makeup;
 use crate::link::{self, Os, Placed, Program};
 use crate::lower;
-use crate::types::{Ty, BUILTIN_TYPES};
+use crate::types::Ty;
 
 /// All the code of one program.
 pub struct Compilation {
@@ -54,7 +55,7 @@ fn compile_with(
         .find(|i| i.val == entry)
         .ok_or_else(|| format!("internal error: no function `{entry}`"))?;
     let start = closure::entry(start)?;
-    let functions = lower::compile_items(items, sigs)?;
+    let functions = lower::compile_items(items, sigs, more.is_some())?;
     let generic: HashMap<&str, &Node> = items
         .iter()
         .filter(|i| is_generic(i))
@@ -71,6 +72,7 @@ fn compile_with(
         &|name| generic.get(name).copied(),
         needed.chain(start).chain(more),
         &mut Compiled::default(),
+        more.is_some(),
     )?;
     Ok(Compilation {
         os,
@@ -122,7 +124,7 @@ impl Compilation {
 /// What a function is handed and gives, with everything the types of the program in that
 /// are made of.
 fn interface(instance: Instance, sigs: &Signatures) -> String {
-    let mut types: Vec<Ty> = match instance {
+    let types: Vec<Ty> = match instance {
         Instance::Fn(name, args) => match sigs.function(name) {
             Some(sig) => {
                 let all = sig.params.iter().chain([&sig.ret]);
@@ -130,25 +132,14 @@ fn interface(instance: Instance, sigs: &Signatures) -> String {
             }
             None => args.to_vec(),
         },
+        Instance::Glue(Glue::Taken(name), ty) => {
+            let sig = sigs.function(name);
+            let all = sig.iter().flat_map(|s| s.params.iter().chain([&s.ret]));
+            [ty].into_iter().chain(all.copied()).collect()
+        }
         Instance::Glue(_, ty) => vec![ty],
         Instance::Table(..) => Vec::new(),
+        Instance::Object(ty, of) => vec![ty, of],
     };
-    let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
-    let mut seen: HashSet<&str> = HashSet::new();
-    while let Some(ty) = types.pop() {
-        ty.any(&mut |part| {
-            if let Ty::Named(name, _) = part {
-                let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
-                if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
-                    for m in &def.members {
-                        let slots: Vec<String> = m.slots.iter().map(|s| s.ty.name()).collect();
-                        text.push(format!("{name}.{} {}", m.name, slots.join(" ")));
-                        types.extend(m.slots.iter().map(|s| s.ty));
-                    }
-                }
-            }
-            false
-        });
-    }
-    text.join(";")
+    makeup(types, sigs)
 }

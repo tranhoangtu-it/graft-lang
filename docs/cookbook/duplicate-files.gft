@@ -1,0 +1,18 @@
+// Finds files with the same content in a folder and the folders inside it.
+// usage: duplicate-files FOLDER
+
+fn walk(folder: &string, found: &mut map<string, vec<string>>) -> result<unit, string> uses io {
+    for name in list_dir(folder)?.sorted() {
+        let path = "{folder}/{name}";
+        if is_dir(path) { walk(path, found)?; } else { found[read_file(path)?].push(path); }
+    }
+    ok()
+}
+
+fn main() -> result<unit, string> {
+    let folder = args().first().unwrap_or(".");
+    let mut found = new_map();
+    walk(folder, &mut found)?;
+    for _, paths in found { if paths.len() > 1 { print(paths.join(" = ")); } }
+    ok()
+}

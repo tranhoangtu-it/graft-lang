@@ -13,7 +13,7 @@ fn new<T>(value: T) -> mutex<T> {
 // Waits until nobody else holds it. A mistake in a thread ends the program, so no mutex is
 // ever left behind in the middle of a change, and there is no error.
 fn lock<T>(m: &mutex<T>) -> result<guard<T>, poisoned<guard<T>>> {
-    __lock(__word(m));
+    __lock_of_program(__word(m));
     ok(__own(__word(m)))
 }
 

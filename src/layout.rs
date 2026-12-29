@@ -11,11 +11,11 @@
 //! address of its length, which the elements follow.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::defs::Signatures;
-use crate::types::Ty;
+use crate::types::{Ty, BUILTIN_TYPES, CHILD_STDIN, SOCKET};
 
 /// Most words a value may take. Larger ones would not fit a stack of any use, and structs
 /// that hold each other twice over grow with every level.
@@ -79,6 +79,8 @@ impl<'a> Layouts<'a> {
     fn width_at(&self, ty: Ty, depth: usize) -> R<usize> {
         match ty {
             Ty::Unit => Ok(0),
+            // The address of the value and that of its table.
+            Ty::Dyn(..) => Ok(2),
             Ty::Named(..) => Ok(self.shape_at(ty, depth)?.width),
             Ty::Param(_) | Ty::Infer(_) => Err(format!("internal error: size of `{}`", ty.name())),
             _ => Ok(1),
@@ -102,7 +104,7 @@ impl<'a> Layouts<'a> {
     /// The words that can hold the address of something a value owns.
     pub(crate) fn owners(&self, ty: Ty) -> R<Vec<usize>> {
         Ok(match ty {
-            Ty::String | Ty::Vec(_) => vec![0],
+            Ty::String | Ty::Vec(_) | Ty::Dyn(..) => vec![0],
             Ty::Named(..) => self.shape(ty)?.owners.clone(),
             _ => Vec::new(),
         })
@@ -168,6 +170,12 @@ impl<'a> Layouts<'a> {
         }
         let mut parts = members.iter().flatten();
         let has_map = parts.any(|p: &Part| !p.in_cell && self.has_map(p.ty));
+        // The word says what is closed, so moving the value away has to clear it.
+        match name {
+            SOCKET => owners.push(0),
+            CHILD_STDIN => owners.push(1),
+            _ => {}
+        }
         owners.sort_unstable();
         owners.dedup();
         Ok(Rc::new(Shape {
@@ -178,4 +186,42 @@ impl<'a> Layouts<'a> {
             has_map,
         }))
     }
+}
+
+/// The names of types, with everything the types of the program among them are made of. Where
+/// that is the same, values of them look the same in memory.
+pub(crate) fn makeup(mut types: Vec<Ty>, sigs: &Signatures) -> String {
+    let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut types_of_traits: Vec<Ty> = Vec::new();
+    while let Some(ty) = types.pop() {
+        ty.any(&mut |part| {
+            if let Ty::Dyn(name, _) = part {
+                // A table has the functions of the trait in their order.
+                if seen.insert(name) {
+                    text.extend(sigs.lineage(part).iter().map(|t| t.name()));
+                    for (of, m) in sigs.dispatched(part) {
+                        let types: Vec<Ty> =
+                            m.sig.params.iter().chain([&m.sig.ret]).copied().collect();
+                        let names: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        text.push(format!("{}.{} {}", of.name(), m.name, names.join(" ")));
+                        types_of_traits.extend(types);
+                    }
+                }
+            }
+            if let Ty::Named(name, _) = part {
+                let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
+                if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
+                    for m in &def.members {
+                        let slots: Vec<String> = m.slots.iter().map(|s| s.ty.name()).collect();
+                        text.push(format!("{name}.{} {}", m.name, slots.join(" ")));
+                        types.extend(m.slots.iter().map(|s| s.ty));
+                    }
+                }
+            }
+            false
+        });
+        types.append(&mut types_of_traits);
+    }
+    text.join(";")
 }

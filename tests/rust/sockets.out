@@ -1,0 +1,13 @@
+request ["GET / HTTP/1.1", "Host: x"]
+"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+line [one]
+line [two]
+line [three and 4]
+line [tail]
+5 "ping\n"
+no data in time
+pong
+refused
+bad address
+8 8 datagram true
+again

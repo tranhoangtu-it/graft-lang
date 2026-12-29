@@ -1,0 +1,25 @@
+{
+  "version": "@VERSION@",
+  "description": "Compiler for Graft, a small compiled language for programs written by AI agents",
+  "homepage": "https://github.com/tranhoangtu-it/graft-lang",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/tranhoangtu-it/graft-lang/releases/download/v@VERSION@/graft-windows-x86_64.zip",
+      "hash": "@SHA_WINDOWS@"
+    }
+  },
+  "extract_dir": "graft",
+  "bin": "graft.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/tranhoangtu-it/graft-lang/releases/download/v$version/graft-windows-x86_64.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS"
+    }
+  }
+}

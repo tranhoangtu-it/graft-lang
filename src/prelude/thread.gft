@@ -5,10 +5,6 @@ fn spawn<T>(f: once<fn() -> T>) -> joiner<T> uses io {
     __own(__start_task(f, 0))
 }
 
-// Stands still for this long.
-fn sleep(time: Duration) uses io {
-    sleep_ms(__ms_of(time));
-}
 
 // Lets others go first.
 fn yield_now() uses io {

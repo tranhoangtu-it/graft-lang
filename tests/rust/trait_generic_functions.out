@@ -1,0 +1,15 @@
+3
+0
+100
+Cat { lives: 9, fed: 3 } Cow { fed: 8 }
+Cat { lives: 9, fed: 3 } says MEOW!
+("cow", "cat with 9 lives")
+meow moo meow
+0
+0
+meow/moo
+1 2
+["cow", "cat with 9 lives", "cow"] Cow { fed: 8 }
+cat with 9 lives, cow, cat with 1 lives
+3
+0meow 1moo 2meow 

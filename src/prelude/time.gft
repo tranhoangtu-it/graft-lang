@@ -1,0 +1,543 @@
+// Time: `Duration`, `Instant` and `SystemTime` of Rust, and `DateTime` for dates,
+// which Rust leaves to others. The clocks of the system and the time zone are in
+// `system_windows.gft` and `system_linux.gft`.
+
+// A length of time, never negative. `nanos` is below a thousand million.
+struct Duration {
+    secs: i64,
+    nanos: i64,
+}
+
+const Duration::ZERO: Duration = Duration { secs: 0, nanos: 0 };
+
+const Duration::MAX: Duration = Duration { secs: 9223372036854775807, nanos: 999999999 };
+
+fn __duration(secs: i64, nanos: i64, __line: i64, __site: i64) -> Duration {
+    let secs = secs + nanos / 1000000000;
+    if secs < 0 || nanos < 0 {
+        panic("a duration cannot be negative or longer than it can hold");
+    }
+    Duration { secs, nanos: nanos % 1000000000 }
+}
+
+fn Duration::new(secs: u64, nanos: u32, __line: i64, __site: i64) -> Duration {
+    __duration(to_i64(secs), to_i64(nanos))
+}
+
+fn Duration::from_secs(secs: u64, __line: i64, __site: i64) -> Duration {
+    __duration(to_i64(secs), 0)
+}
+
+fn Duration::from_millis(ms: u64, __line: i64, __site: i64) -> Duration {
+    let ms = to_i64(ms);
+    __duration(ms / 1000, ms % 1000 * 1000000)
+}
+
+fn Duration::from_micros(us: u64, __line: i64, __site: i64) -> Duration {
+    let us = to_i64(us);
+    __duration(us / 1000000, us % 1000000 * 1000)
+}
+
+fn Duration::from_nanos(ns: u64, __line: i64, __site: i64) -> Duration {
+    let ns = to_i64(ns);
+    __duration(ns / 1000000000, ns % 1000000000)
+}
+
+fn Duration::from_secs_f64(seconds: f64, __line: i64, __site: i64) -> Duration {
+    if !(seconds >= 0.0 && seconds < 9.2e18) {
+        panic("`from_secs_f64` takes seconds that are not negative, found {}", seconds);
+    }
+    let whole = to_i64(seconds);
+    __duration(whole, to_i64(((seconds - to_f64(whole)) * 1e9).round()))
+}
+
+fn Duration::as_secs(d: &Duration) -> u64 {
+    to_u64(d.secs)
+}
+
+fn Duration::as_millis(d: &Duration) -> u64 {
+    to_u64(d.secs * 1000 + d.nanos / 1000000)
+}
+
+fn Duration::as_micros(d: &Duration) -> u64 {
+    to_u64(d.secs * 1000000 + d.nanos / 1000)
+}
+
+fn Duration::as_nanos(d: &Duration) -> u64 {
+    to_u64(d.secs * 1000000000 + d.nanos)
+}
+
+fn Duration::as_secs_f64(d: &Duration) -> f64 {
+    to_f64(d.secs) + to_f64(d.nanos) / 1e9
+}
+
+fn Duration::as_secs_f32(d: &Duration) -> f64 {
+    Duration::as_secs_f64(d)
+}
+
+fn Duration::subsec_millis(d: &Duration) -> u32 {
+    to_u32(d.nanos / 1000000)
+}
+
+fn Duration::subsec_micros(d: &Duration) -> u32 {
+    to_u32(d.nanos / 1000)
+}
+
+fn Duration::subsec_nanos(d: &Duration) -> u32 {
+    to_u32(d.nanos)
+}
+
+fn Duration::is_zero(d: &Duration) -> bool {
+    d.secs == 0 && d.nanos == 0
+}
+
+fn Duration::checked_add(a: &Duration, b: Duration) -> option<Duration> {
+    let nanos = a.nanos + b.nanos;
+    let secs = a.secs + b.secs + nanos / 1000000000;
+    if secs < 0 {
+        return none;
+    }
+    some(Duration { secs, nanos: nanos % 1000000000 })
+}
+
+fn Duration::checked_sub(a: &Duration, b: Duration) -> option<Duration> {
+    let mut secs = a.secs - b.secs;
+    let mut nanos = a.nanos - b.nanos;
+    if nanos < 0 {
+        nanos += 1000000000;
+        secs -= 1;
+    }
+    if secs < 0 {
+        return none;
+    }
+    some(Duration { secs, nanos })
+}
+
+fn Duration::saturating_add(a: &Duration, b: Duration) -> Duration {
+    Duration::checked_add(a, b).unwrap_or(Duration { secs: 9223372036854775807, nanos: 999999999 })
+}
+
+fn Duration::saturating_sub(a: &Duration, b: Duration) -> Duration {
+    Duration::checked_sub(a, b).unwrap_or(Duration { secs: 0, nanos: 0 })
+}
+
+fn Duration::add(a: Duration, b: Duration, __line: i64, __site: i64) -> Duration {
+    let some(sum) = Duration::checked_add(&a, b) else {
+        panic("overflow when adding durations");
+    };
+    sum
+}
+
+fn Duration::sub(a: Duration, b: Duration, __line: i64, __site: i64) -> Duration {
+    let some(rest) = Duration::checked_sub(&a, b) else {
+        panic("overflow when subtracting durations");
+    };
+    rest
+}
+
+fn Duration::mul(a: Duration, times: u32, __line: i64, __site: i64) -> Duration {
+    let times = to_i64(times);
+    let nanos = a.nanos * times;
+    if times != 0 && a.secs > (9223372036854775807 - nanos / 1000000000) / times {
+        panic("overflow when multiplying a duration");
+    }
+    Duration { secs: a.secs * times + nanos / 1000000000, nanos: nanos % 1000000000 }
+}
+
+fn Duration::div(a: Duration, by: u32, __line: i64, __site: i64) -> Duration {
+    let by = to_i64(by);
+    if by == 0 {
+        panic("divide by zero when dividing a duration");
+    }
+    let rest = a.secs % by * 1000000000 + a.nanos;
+    Duration { secs: a.secs / by, nanos: rest / by }
+}
+
+// As `{:?}` of Rust writes it: in the largest unit that has a whole part.
+fn Duration::to_string(d: &Duration) -> string {
+    if d.secs > 0 {
+        return __with_fraction(d.secs, d.nanos, 9, "s");
+    }
+    if d.nanos >= 1000000 {
+        return __with_fraction(d.nanos / 1000000, d.nanos % 1000000, 6, "ms");
+    }
+    if d.nanos >= 1000 {
+        return __with_fraction(d.nanos / 1000, d.nanos % 1000, 3, "µs");
+    }
+    format("{}ns", d.nanos)
+}
+
+fn __with_fraction(whole: i64, rest: i64, digits: i64, unit: &string) -> string {
+    if rest == 0 {
+        return format("{}{}", whole, unit);
+    }
+    let all = to_string(rest);
+    let text = ("0".repeat(digits - len(all)) + all).trim_end_matches("0");
+    format("{}.{}{}", whole, text, unit)
+}
+
+fn sleep(how_long: Duration) uses io {
+    sleep_ms(__ms_of(how_long));
+}
+
+// The thousandths of a second in this time, rounded up. No more than 285 years, so that the
+// end of a wait is a time the clock can show.
+fn __ms_of(time: Duration) -> i64 {
+    if time.secs > 9000000000 {
+        return 9000000000000;
+    }
+    time.secs * 1000 + (time.nanos + 999999) / 1000000
+}
+
+// A moment of a clock that only goes forward.
+struct Instant {
+    ns: i64,
+}
+
+fn Instant::now() -> Instant uses io {
+    Instant { ns: clock_ns() }
+}
+
+fn Instant::elapsed(since: &Instant) -> Duration uses io {
+    let now = Instant { ns: clock_ns() };
+    Instant::duration_since(&now, clone(since))
+}
+
+fn Instant::duration_since(later: &Instant, earlier: Instant) -> Duration {
+    let ns = if later.ns > earlier.ns { later.ns - earlier.ns } else { 0 };
+    Duration { secs: ns / 1000000000, nanos: ns % 1000000000 }
+}
+
+fn Instant::saturating_duration_since(later: &Instant, earlier: Instant) -> Duration {
+    Instant::duration_since(later, earlier)
+}
+
+fn Instant::checked_duration_since(later: &Instant, earlier: Instant) -> option<Duration> {
+    if later.ns < earlier.ns {
+        return none;
+    }
+    some(Instant::duration_since(later, earlier))
+}
+
+fn Instant::sub(later: Instant, earlier: Instant) -> Duration {
+    Instant::duration_since(&later, earlier)
+}
+
+fn Instant::add(moment: Instant, d: Duration) -> Instant {
+    Instant { ns: moment.ns + d.secs * 1000000000 + d.nanos }
+}
+
+// A moment of the clock of the system, as seconds and what is left since 1970 in UTC.
+struct SystemTime {
+    secs: i64,
+    nanos: i64,
+}
+
+const SystemTime::UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
+
+const UNIX_EPOCH: SystemTime = SystemTime { secs: 0, nanos: 0 };
+
+// From nanoseconds since 1970, which may be negative.
+fn __system_time(ns: i64) -> SystemTime {
+    SystemTime { secs: ns.div_euclid(1000000000), nanos: ns.rem_euclid(1000000000) }
+}
+
+fn SystemTime::now() -> SystemTime uses io {
+    __system_time(__wall_ns())
+}
+
+// The time from `earlier` to `later`. The error says that it lies the other way round.
+fn SystemTime::duration_since(later: &SystemTime, earlier: SystemTime) -> result<Duration, string> {
+    let mut secs = later.secs - earlier.secs;
+    let mut nanos = later.nanos - earlier.nanos;
+    if nanos < 0 {
+        nanos += 1000000000;
+        secs -= 1;
+    }
+    if secs < 0 {
+        return err("second time provided was later than self");
+    }
+    ok(Duration { secs, nanos })
+}
+
+fn SystemTime::elapsed(since: &SystemTime) -> result<Duration, string> uses io {
+    let now = __system_time(__wall_ns());
+    SystemTime::duration_since(&now, clone(since))
+}
+
+fn SystemTime::add(moment: SystemTime, d: Duration) -> SystemTime {
+    let nanos = moment.nanos + d.nanos;
+    SystemTime { secs: moment.secs + d.secs + nanos / 1000000000, nanos: nanos % 1000000000 }
+}
+
+fn SystemTime::sub(moment: SystemTime, d: Duration) -> SystemTime {
+    let mut secs = moment.secs - d.secs;
+    let mut nanos = moment.nanos - d.nanos;
+    if nanos < 0 {
+        nanos += 1000000000;
+        secs -= 1;
+    }
+    SystemTime { secs, nanos }
+}
+
+// ---- dates --------------------------------------------------------------------
+
+// A date and a time of day, as they are read `offset` minutes east of UTC.
+struct DateTime {
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+    nanos: i64,
+    offset: i64,
+}
+
+// Days from 1970-01-01 to a date, and the date so many days after it. Years count as
+// they did before 1582 too.
+fn __days_of(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let of_era = y - era * 400;
+    let from_march = (month + 9) % 12;
+    let of_year = (153 * from_march + 2) / 5 + day - 1;
+    let day_of_era = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    era * 146097 + day_of_era - 719468
+}
+
+fn __date_of(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let day_of_era = z - era * 146097;
+    let of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365;
+    let of_year = day_of_era - (365 * of_era + of_era / 4 - of_era / 100);
+    let from_march = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * from_march + 2) / 5 + 1;
+    let month = if from_march < 10 { from_march + 3 } else { from_march - 9 };
+    let year = of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
+}
+
+// The date and time at `secs` seconds after 1970 in UTC, read `offset` minutes east.
+fn __date_time(secs: i64, nanos: i64, offset: i64) -> DateTime {
+    let there = secs + offset * 60;
+    let days = there.div_euclid(86400);
+    let rest = there - days * 86400;
+    let (year, month, day) = __date_of(days);
+    DateTime { year, month, day, hour: rest / 3600, minute: rest / 60 % 60, second: rest % 60, nanos, offset }
+}
+
+fn DateTime::days_in_month(year: i64, month: i64) -> i64 {
+    let next = if month == 12 { __days_of(year + 1, 1, 1) } else { __days_of(year, month + 1, 1) };
+    next - __days_of(year, month, 1)
+}
+
+// A date and time in UTC, or an error when there is none such.
+fn DateTime::new(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> result<DateTime, string> {
+    if month < 1 || month > 12 || day < 1 || day > DateTime::days_in_month(year, month) {
+        return err(format("there is no date {}-{:02}-{:02}", year, month, day));
+    }
+    if hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+        return err(format("there is no time {:02}:{:02}:{:02}", hour, minute, second));
+    }
+    ok(DateTime { year, month, day, hour, minute, second, nanos: 0, offset: 0 })
+}
+
+// Seconds since 1970 in UTC.
+fn DateTime::timestamp(d: &DateTime) -> i64 {
+    __days_of(d.year, d.month, d.day) * 86400 + d.hour * 3600 + d.minute * 60 + d.second - d.offset * 60
+}
+
+fn DateTime::from_timestamp(secs: i64) -> DateTime {
+    __date_time(secs, 0, 0)
+}
+
+fn DateTime::from_system_time(t: SystemTime) -> DateTime {
+    __date_time(t.secs, t.nanos, 0)
+}
+
+fn DateTime::to_system_time(d: &DateTime) -> SystemTime {
+    SystemTime { secs: DateTime::timestamp(d), nanos: d.nanos }
+}
+
+// The same moment as it is read `minutes` east of UTC.
+fn DateTime::with_offset(d: &DateTime, minutes: i64) -> DateTime {
+    __date_time(DateTime::timestamp(d), d.nanos, minutes)
+}
+
+fn DateTime::to_utc(d: &DateTime) -> DateTime {
+    DateTime::with_offset(d, 0)
+}
+
+// The same moment in the time zone of the system.
+fn DateTime::to_local(d: &DateTime) -> DateTime uses io {
+    let secs = DateTime::timestamp(d);
+    __date_time(secs, d.nanos, __offset_at(secs))
+}
+
+// Now, in UTC.
+fn DateTime::now() -> DateTime uses io {
+    DateTime::from_system_time(__system_time(__wall_ns()))
+}
+
+// Now, in the time zone of the system.
+fn DateTime::local_now() -> DateTime uses io {
+    let now = DateTime::from_system_time(__system_time(__wall_ns()));
+    DateTime::to_local(&now)
+}
+
+// 1 for Monday to 7 for Sunday.
+fn DateTime::weekday(d: &DateTime) -> i64 {
+    (__days_of(d.year, d.month, d.day) + 3).rem_euclid(7) + 1
+}
+
+// 1 for the first of January.
+fn DateTime::day_of_year(d: &DateTime) -> i64 {
+    __days_of(d.year, d.month, d.day) - __days_of(d.year, 1, 1) + 1
+}
+
+fn DateTime::add_seconds(d: &DateTime, seconds: i64) -> DateTime {
+    __date_time(DateTime::timestamp(d) + seconds, d.nanos, d.offset)
+}
+
+fn DateTime::add_days(d: &DateTime, days: i64) -> DateTime {
+    DateTime::add_seconds(d, days * 86400)
+}
+
+// Seconds from `earlier` to `later`, negative the other way round.
+fn DateTime::seconds_since(later: &DateTime, earlier: &DateTime) -> i64 {
+    DateTime::timestamp(later) - DateTime::timestamp(earlier)
+}
+
+// Calendar days from the date of `earlier` to that of `later`, as each is written.
+fn DateTime::days_since(later: &DateTime, earlier: &DateTime) -> i64 {
+    __days_of(later.year, later.month, later.day) - __days_of(earlier.year, earlier.month, earlier.day)
+}
+
+// Two of them are compared by the moment they stand for.
+fn DateTime::cmp(a: &DateTime, b: &DateTime) -> Ordering {
+    let left = (DateTime::timestamp(a), a.nanos);
+    let right = (DateTime::timestamp(b), b.nanos);
+    left.cmp(right)
+}
+
+fn DateTime::eq(a: &DateTime, b: &DateTime) -> bool {
+    DateTime::timestamp(a) == DateTime::timestamp(b) && a.nanos == b.nanos
+}
+
+fn DateTime::date(d: &DateTime) -> string {
+    let year = if d.year >= 0 && d.year <= 9999 { format("{:04}", d.year) } else { format("{:+05}", d.year) };
+    format("{}-{:02}-{:02}", year, d.month, d.day)
+}
+
+// ISO 8601, such as `2026-12-29T15:04:05Z` or `2026-12-29T22:04:05.250+07:00`.
+fn DateTime::to_string(d: &DateTime) -> string {
+    let mut text = format("{}T{:02}:{:02}:{:02}", DateTime::date(d), d.hour, d.minute, d.second);
+    if d.nanos != 0 {
+        let fraction = format("{:09}", d.nanos).trim_end_matches("0");
+        text += "." + fraction;
+    }
+    if d.offset == 0 {
+        return text + "Z";
+    }
+    let sign = if d.offset < 0 { "-" } else { "+" };
+    let minutes = d.offset.abs();
+    format("{}{}{:02}:{:02}", text, sign, minutes / 60, minutes % 60)
+}
+
+// The number that `count` digits from `at` on are, or -1.
+fn __digits_at(text: &string, at: i64, count: i64) -> i64 {
+    if at + count > len(text) {
+        return -1;
+    }
+    let mut n = 0;
+    for i in at..at + count {
+        let c = text[i];
+        if c < '0' || c > '9' {
+            return -1;
+        }
+        n = n * 10 + c - '0';
+    }
+    n
+}
+
+// Reads ISO 8601: a date, then perhaps `T` or a space, a time, and `Z` or `+07:00`.
+// Without an offset the time is taken to be in UTC.
+fn DateTime::parse(text: &string) -> result<DateTime, string> {
+    let wrong = format("`{}` is no date as in `2026-12-29T15:04:05Z`", text);
+    let year = __digits_at(text, 0, 4);
+    let month = __digits_at(text, 5, 2);
+    let day = __digits_at(text, 8, 2);
+    if year < 0 || month < 0 || day < 0 || text[4] != '-' || text[7] != '-' {
+        return err(wrong);
+    }
+    let mut at = 10;
+    let mut hour = 0;
+    let mut minute = 0;
+    let mut second = 0;
+    let mut nanos = 0;
+    let mut offset = 0;
+    if at < len(text) {
+        if text[at] != 'T' && text[at] != 't' && text[at] != ' ' {
+            return err(wrong);
+        }
+        hour = __digits_at(text, at + 1, 2);
+        minute = __digits_at(text, at + 4, 2);
+        if hour < 0 || minute < 0 || text[at + 3] != ':' {
+            return err(wrong);
+        }
+        at += 6;
+        if at < len(text) && text[at] == ':' {
+            second = __digits_at(text, at + 1, 2);
+            if second < 0 {
+                return err(wrong);
+            }
+            at += 3;
+            if at < len(text) && text[at] == '.' {
+                at += 1;
+                let mut scale = 100000000;
+                let from = at;
+                while at < len(text) && text[at] >= '0' && text[at] <= '9' {
+                    nanos += (text[at] - '0') * scale;
+                    scale /= 10;
+                    at += 1;
+                }
+                if at == from {
+                    return err(wrong);
+                }
+            }
+        }
+    }
+    if at < len(text) {
+        if text[at] == 'Z' || text[at] == 'z' {
+            at += 1;
+        } else if text[at] == '+' || text[at] == '-' {
+            let hours = __digits_at(text, at + 1, 2);
+            if hours < 0 || hours > 23 {
+                return err(wrong);
+            }
+            let mut after = at + 3;
+            if after < len(text) && text[after] == ':' {
+                after += 1;
+            }
+            let mut minutes = 0;
+            if after < len(text) {
+                minutes = __digits_at(text, after, 2);
+                after += 2;
+            }
+            if minutes < 0 || minutes > 59 {
+                return err(wrong);
+            }
+            offset = (hours * 60 + minutes) * if text[at] == '-' { -1 } else { 1 };
+            at = after;
+        }
+    }
+    if at != len(text) {
+        return err(wrong);
+    }
+    let mut out = DateTime::new(year, month, day, hour, minute, second)?;
+    out.nanos = nanos;
+    out.offset = offset;
+    ok(out)
+}

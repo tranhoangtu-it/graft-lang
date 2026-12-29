@@ -1,0 +1,72 @@
+// An expression calculator with + - * / parentheses and unary minus, by
+// recursive descent.
+// usage: calculator < expressions
+
+struct Parser { chars: vec<char>, at: i64 }
+
+fn Parser::peek(self: &Parser) -> char { self.chars.get(self.at).unwrap_or('\0') }
+
+fn Parser::take(self: &mut Parser, wanted: char) -> bool {
+    let found = self.peek() == wanted;
+    if found { self.at += 1; }
+    found
+}
+
+fn Parser::sum(self: &mut Parser) -> result<f64, string> {
+    let mut value = self.product()?;
+    loop {
+        if self.take('+') {
+            value += self.product()?;
+        } else if self.take('-') {
+            value -= self.product()?;
+        } else {
+            return ok(value);
+        }
+    }
+}
+
+fn Parser::product(self: &mut Parser) -> result<f64, string> {
+    let mut value = self.factor()?;
+    loop {
+        if self.take('*') {
+            value *= self.factor()?;
+        } else if self.take('/') {
+            let by = self.factor()?;
+            if by == 0.0 { return err("division by zero"); }
+            value /= by;
+        } else {
+            return ok(value);
+        }
+    }
+}
+
+fn Parser::factor(self: &mut Parser) -> result<f64, string> {
+    if self.take('-') { return ok(-self.factor()?); }
+    if self.take('(') {
+        let value = self.sum()?;
+        if !self.take(')') { return err("missing )"); }
+        return ok(value);
+    }
+    let mut digits = "";
+    while self.peek().is_digit() || self.peek() == '.' {
+        digits.push(self.peek());
+        self.at += 1;
+    }
+    digits.parse_f64().ok_or("expected a number at {self.at + 1}")
+}
+
+fn evaluate(text: &string) -> result<f64, string> {
+    let mut parser = Parser { chars: text.chars().filter(|c| !c.is_space()), at: 0 };
+    let value = parser.sum()?;
+    if parser.at < parser.chars.len() { return err("unexpected {parser.peek()}"); }
+    ok(value)
+}
+
+fn main() {
+    while let some(line) = read_line() {
+        match evaluate(line) {
+            ok(value) => print("{line} = {value}"),
+            err(why) => print("{line}: {why}"),
+        }
+    }
+}

@@ -1,0 +1,21 @@
+// Joins two tables on a key: every order with the name of its customer.
+// The input has the customers, an empty line, and the orders.
+// usage: join-tables < input
+
+fn main() {
+    let mut names = new_map();
+    while let some(line) = read_line() {
+        let some((id, name)) = line.split_once(" ") else { break; };
+        names[id] = name;
+    }
+    let mut spent = new_map();
+    while let some(line) = read_line() {
+        let words = line.words();
+        if words.len() != 3 { continue; }
+        let [order, id, amount] = words;
+        let name = names.get_or(id, "(unknown)");
+        print("order {order}: {name}, {amount}");
+        spent[name] += amount.parse_i64().unwrap_or(0);
+    }
+    for (name, total) in spent.entries().sorted() { print("{name}: {total}"); }
+}

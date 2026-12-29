@@ -1,0 +1,386 @@
+// The HTTP client. `http://` goes over a socket of its own; `https://` needs TLS, which
+// is left to the system where it has it, see `__https`.
+
+// Where a request goes: the parts of its address.
+struct __Url {
+    secure: bool,
+    host: string,
+    port: i64,
+    // The path with what follows the `?`.
+    path: string,
+}
+
+// No answer is taken that is larger than this.
+const __MOST_ANSWER: i64 = 67108864;
+
+fn http_get(url: &string) -> result<HttpResponse, string> uses io {
+    http_request("GET", url, &[], "", 30000)
+}
+
+fn http_post(url: &string, body: &string) -> result<HttpResponse, string> uses io {
+    http_request("POST", url, &[("Content-Type", "text/plain; charset=utf-8")], body, 30000)
+}
+
+// Any request, with headers of its own and a limit for the whole of it in milliseconds.
+// Redirects are followed, at most ten. Every status is an answer; only what keeps an
+// answer from arriving is an error.
+fn http_request(method: &string, url: &string, headers: &[(string, string)], body: &string, timeout_ms: i64) -> result<HttpResponse, string> uses io {
+    if !__is_token(method) {
+        return err("`{method}` is not a method of HTTP");
+    }
+    for (name, value) in headers {
+        if !__is_token(name) || !__is_value(value) {
+            return err("the header `{name:?}` cannot be sent: it has a line break or another character that no header has");
+        }
+    }
+    let mut target = __parse_url(url)?;
+    let mut method = clone(method);
+    let mut body = clone(body);
+    let mut headers = clone(headers);
+    let deadline = __now() + max(timeout_ms, 1);
+    for _ in 0..11 {
+        let answer = if target.secure {
+            __https(&target, &method, &headers, &body, deadline)?
+        } else {
+            __http(&target, &method, &headers, &body, deadline)?
+        };
+        let status = answer.status;
+        let moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+        let some(to) = __find_header(&answer.headers, "location") else {
+            return ok(answer);
+        };
+        if !moved {
+            return ok(answer);
+        }
+        let next = __parse_url(&__resolve_url(&target, &to))?;
+        if target.secure && !next.secure {
+            return err("`{url}` redirects from https to http, which is not followed");
+        }
+        // What has been sent to be done once is only asked for afterwards.
+        if status == 303 && method != "HEAD" || (status == 301 || status == 302) && method == "POST" {
+            method = "GET";
+            body = "";
+            headers.retain(|h| !h.0.to_lower().starts_with("content-"));
+        }
+        // Secrets are for the server they were meant for.
+        if next.host != target.host || next.port != target.port || next.secure != target.secure {
+            headers.retain(|h| {
+                let name = h.0.to_lower();
+                name != "authorization" && name != "cookie" && name != "proxy-authorization" && name != "host"
+            });
+        }
+        target = next;
+    }
+    err("`{url}` redirects more than ten times")
+}
+
+fn __parse_url(url: &string) -> result<__Url, string> {
+    for b in url {
+        if b <= 32 || b == 127 {
+            return err("an address has no space or line break in it: `{url:?}`");
+        }
+    }
+    let lower = url.to_lower();
+    let secure = lower.starts_with("https://");
+    if !secure && !lower.starts_with("http://") {
+        return err("`{url}` does not start with `http://` or `https://`");
+    }
+    let mut rest = url.slice(if secure { 8 } else { 7 }, len(url));
+    if let some(at) = rest.index_of("#") {
+        rest = rest.slice(0, at);
+    }
+    let mut end = len(rest);
+    for i in 0..len(rest) {
+        if rest[i] == '/' || rest[i] == '?' {
+            end = i;
+            break;
+        }
+    }
+    let authority = rest.slice(0, end);
+    let mut path = rest.slice(end, len(rest));
+    if !path.starts_with("/") {
+        path = "/" + path;
+    }
+    if authority.contains("@") {
+        return err("a name and a password do not belong into the address; send an `Authorization` header");
+    }
+    let mut host = clone(authority);
+    let mut port = if secure { 443 } else { 80 };
+    let colon = authority.rfind(":");
+    if let some(at) = colon {
+        // Not one of the colons of an IPv6 address.
+        if !authority.slice(at, len(authority)).contains("]") {
+            host = authority.slice(0, at);
+            let digits = authority.slice(at + 1, len(authority));
+            let some(number) = __port_digits(&digits, 65535) else {
+                return err("`{url}` has a port that is no number up to 65535");
+            };
+            port = number;
+        }
+    }
+    if host.starts_with("[") && host.ends_with("]") {
+        host = host.slice(1, len(host) - 1);
+    }
+    if len(host) == 0 {
+        return err("`{url}` names no host");
+    }
+    ok(__Url { secure, host, port, path })
+}
+
+// Host and port as they are written in the `Host` header.
+fn __authority(url: &__Url) -> string {
+    let host = if url.host.contains(":") { "[{url.host}]" } else { clone(url.host) };
+    if url.port == if url.secure { 443 } else { 80 } { host } else { "{host}:{url.port}" }
+}
+
+// The address that `to`, as a `Location` header says it, stands for.
+fn __resolve_url(from: &__Url, to: &string) -> string {
+    let lower = to.to_lower();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return clone(to);
+    }
+    let scheme = if from.secure { "https:" } else { "http:" };
+    if to.starts_with("//") {
+        return scheme + to;
+    }
+    let start = "{scheme}//{__authority(from)}";
+    if to.starts_with("/") {
+        return start + to;
+    }
+    let path = clone(from.path.split("?")[0]);
+    let folder = match path.rfind("/") {
+        some(at) => path.slice(0, at + 1),
+        none => "/",
+    };
+    if to.starts_with("?") {
+        return start + path + to;
+    }
+    start + folder + to
+}
+
+// The bytes of a request after its first line: what this side says and the headers.
+fn __header_lines(headers: &[(string, string)]) -> string {
+    let mut out: string = "";
+    for (name, value) in headers {
+        let lower = name.to_lower();
+        if lower == "content-length" || lower == "transfer-encoding" || lower == "connection" {
+            continue;
+        }
+        out += "{name}: {value}\r\n";
+    }
+    out
+}
+
+// Status and headers of an answer, from its first line to the empty one.
+fn __parse_answer(head: &string) -> result<HttpResponse, string> {
+    let lines = head.split("\r\n");
+    let first = lines[0].split(" ");
+    if len(first) < 2 || !first[0].starts_with("HTTP/1.") {
+        return err("the server did not answer in HTTP/1");
+    }
+    let some(status) = __port_digits(&first[1], 999) else {
+        return err("the server did not answer in HTTP/1");
+    };
+    let mut headers: vec<(string, string)> = [];
+    for i in 1..len(lines) {
+        let line = clone(lines[i]);
+        if let some(colon) = line.index_of(":") {
+            headers.push((line.slice(0, colon).trim(), line.slice(colon + 1, len(line)).trim()));
+        }
+    }
+    ok(HttpResponse { status, headers, body: "" })
+}
+
+// Waits until the socket is ready, but not beyond the deadline.
+fn __ready(socket: i64, writing: bool, deadline: i64) -> result<unit, string> uses io {
+    let list = __alloc(32);
+    let left = deadline - __now();
+    let mut ready = 0;
+    if left > 0 {
+        __poll_set(list, 0, socket, writing);
+        ready = __net_poll(list, 1, min(left, 0x7FFFFFFF));
+    }
+    __free(list);
+    if ready > 0 {
+        ok()
+    } else if ready == 0 {
+        err("timed out")
+    } else {
+        err(__net_text(ready))
+    }
+}
+
+// The chunks from `at` on, added to `body`. Gives where the next one starts, or -1 when
+// the last one has been seen.
+fn __chunks(data: &string, at: i64, body: &mut string) -> result<i64, string> {
+    let mut at = at;
+    loop {
+        let end = __line_end(data, at);
+        if end < 0 {
+            return ok(at);
+        }
+        let size = __chunk_size(&data.slice(at, end));
+        if size < 0 {
+            return err("the server sent a chunk without a size");
+        }
+        if size == 0 {
+            return ok(-1);
+        }
+        if size > __MOST_ANSWER - len(body) {
+            return err("the answer is too large");
+        }
+        if len(data) - end - 2 < size + 2 {
+            return ok(at);
+        }
+        __add_to(body, __word(data) + 8 + end + 2, size);
+        at = end + 2 + size + 2;
+    }
+}
+
+// Sends a request over a connection that is there and takes the answer.
+fn __http_exchange(socket: i64, request: &string, head_only: bool, deadline: i64) -> result<HttpResponse, string> uses io {
+    let mut sent = 0;
+    while sent < len(request) {
+        __ready(socket, true, deadline)?;
+        let n = __net_send(socket, __word(request) + 8 + sent, len(request) - sent);
+        if n < 0 {
+            if !__net_would_block(n) {
+                // The server may have answered before it closed; that is read below.
+                break;
+            }
+            continue;
+        }
+        sent += n;
+    }
+    let room = __alloc(65536);
+    let answer = __receive(socket, room, head_only, deadline);
+    __free(room);
+    answer
+}
+
+fn __receive(socket: i64, room: i64, head_only: bool, deadline: i64) -> result<HttpResponse, string> uses io {
+    let mut data: string = "";
+    let mut answer = HttpResponse { status: 0, headers: [], body: "" };
+    // How the body ends: -1 with the connection, -2 with a chunk of size 0, else after
+    // this many bytes.
+    let mut framing = -1;
+    let mut at = 0;
+    loop {
+        __ready(socket, false, deadline)?;
+        let n = __net_recv(socket, room, 65536);
+        if n < 0 {
+            if __net_would_block(n) {
+                continue;
+            }
+            return err(__net_text(n));
+        }
+        if n > 0 {
+            __add_to(&mut data, room, n);
+        }
+        while answer.status == 0 {
+            let end = __find_part(&data, "\r\n\r\n", at);
+            if end < 0 {
+                if len(data) - at > 65536 {
+                    return err("the headers of the answer are too large");
+                }
+                break;
+            }
+            let head = __parse_answer(&data.slice(at, end))?;
+            at = end + 4;
+            // What says that more is to come is passed over.
+            if head.status < 200 {
+                continue;
+            }
+            answer = head;
+            if let some(how) = __find_header(&answer.headers, "transfer-encoding") {
+                framing = if how.to_lower().ends_with("chunked") { -2 } else { -1 };
+            } else if let some(size) = __find_header(&answer.headers, "content-length") {
+                let some(size) = __port_length(&size) else {
+                    return err("the answer is too large or its length is no number");
+                };
+                framing = size;
+            }
+            if head_only || answer.status == 204 || answer.status == 304 {
+                framing = 0;
+            }
+        }
+        if answer.status != 0 {
+            if framing == -2 {
+                at = __chunks(&data, at, &mut answer.body)?;
+                if at < 0 {
+                    return ok(answer);
+                }
+                __cut_front(&mut data, at);
+                at = 0;
+            } else {
+                let count = if framing < 0 { len(data) - at } else { min(len(data) - at, framing - len(answer.body)) };
+                if count > 0 {
+                    __add_to(&mut answer.body, __word(&data) + 8 + at, count);
+                }
+                data.clear();
+                at = 0;
+                if framing >= 0 && len(answer.body) >= framing {
+                    return ok(answer);
+                }
+                if len(answer.body) > __MOST_ANSWER {
+                    return err("the answer is too large");
+                }
+            }
+        }
+        if len(data) > __MOST_ANSWER {
+            return err("the answer is too large");
+        }
+        if n == 0 {
+            if answer.status != 0 && framing == -1 {
+                return ok(answer);
+            }
+            return err("the server closed the connection before the answer was complete");
+        }
+    }
+}
+
+// The number of a `Content-Length` header.
+fn __port_length(text: &string) -> option<i64> {
+    if len(text) == 0 || len(text) > 12 {
+        return none;
+    }
+    let mut n = 0;
+    for b in text {
+        if b < '0' || b > '9' {
+            return none;
+        }
+        n = n * 10 + b - '0';
+    }
+    if n > __MOST_ANSWER { none } else { some(n) }
+}
+
+fn __http(url: &__Url, method: &string, headers: &[(string, string)], body: &string, deadline: i64) -> result<HttpResponse, string> uses io {
+    let mut request = "{method} {url.path} HTTP/1.1\r\n";
+    if __find_header(headers, "host").is_none() {
+        request += "Host: {__authority(url)}\r\n";
+    }
+    if __find_header(headers, "user-agent").is_none() {
+        request += "User-Agent: graft\r\n";
+    }
+    if len(body) > 0 || method == "POST" || method == "PUT" || method == "PATCH" {
+        request += "Content-Length: {len(body)}\r\n";
+    }
+    request += "Connection: close\r\n";
+    request += __header_lines(headers);
+    request += "\r\n";
+    request += body;
+    let all = __resolve(&url.host, url.port)?;
+    let some_time = deadline - __now();
+    if some_time <= 0 {
+        return err("cannot connect to `{url.host}`: timed out");
+    }
+    __flush(1);
+    match __connect_any(&all, some_time) {
+        ok(connection) => {
+            let socket = __socket_of(&connection);
+            __net_nonblocking(socket, true);
+            __http_exchange(socket, &request, method == "HEAD", deadline)
+        }
+        err(code) => err("cannot connect to `{url.host}:{url.port}`: {__net_text(code)}"),
+    }
+}

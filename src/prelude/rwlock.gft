@@ -25,6 +25,7 @@ fn __try_shared(at: i64) -> bool {
 // Sleeps until something changes about a lock that somebody holds.
 fn __wait_for_change(at: i64) {
     __fetch_add(at + 8, 1);
+    __about_to_wait();
     let held = __peek(at);
     if held != 0 {
         __sleep_on(at, held, -1);

@@ -9,7 +9,7 @@ use super::flow::{changed_in_place, Flow, Loop, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::Node;
-use crate::ir::{Expr, Func, Local, Stmt};
+use crate::ir::{Door, Expr, Func, Local, Stmt};
 use crate::names;
 use crate::types::Ty;
 
@@ -43,6 +43,7 @@ pub(super) struct Body<'a> {
     place: Option<(Local, Local)>,
     inner: Vec<Func>,
     around: Option<Around<'a>>,
+    doors: Vec<Door>,
 }
 
 impl<'a> Body<'a> {
@@ -62,6 +63,7 @@ impl<'a> Body<'a> {
             place: None,
             inner: Vec::new(),
             around: None,
+            doors: Vec::new(),
         }
     }
 }
@@ -84,6 +86,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.place, &mut other.place);
         swap(&mut self.inner, &mut other.inner);
         swap(&mut self.around, &mut other.around);
+        swap(&mut self.doors, &mut other.doors);
     }
 
     /// Lowers a function that stands inside of the current one.
@@ -214,6 +217,7 @@ impl<'a> Lowerer<'a> {
             inner: std::mem::take(&mut self.inner),
             env: Some(env),
             knows_threads: false,
+            doors: Vec::new(),
         };
         Ok((func, around.given))
     }

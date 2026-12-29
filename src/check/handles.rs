@@ -115,7 +115,8 @@ impl Checker<'_> {
         looked: Looked,
         cx: &mut Cx<'a>,
     ) -> Looked {
-        if cx.resolve(looked.ty).behind().is_none() {
+        // The end of a handle is its own, also where some type has a `drop` for itself.
+        if name == "drop" || cx.resolve(looked.ty).behind().is_none() {
             return looked;
         }
         self.through_until(n, looked, cx, |ty| {

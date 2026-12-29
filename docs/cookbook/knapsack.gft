@@ -1,0 +1,38 @@
+// 0/1 knapsack: the most value that fits, and which items give it.
+// usage: knapsack < items   (first line: capacity, then lines: name weight value)
+
+struct Item { name: string, weight: i64, value: i64 }
+
+fn main() {
+    let capacity = read_int();
+    let mut items = [];
+    while let some(line) = read_line() {
+        let words = line.words();
+        if words.len() != 3 { continue; }
+        let [name, w, v] = words;
+        items.push(Item {
+            name,
+            weight: w.parse_i64().unwrap_or(0),
+            value: v.parse_i64().unwrap_or(0),
+        });
+    }
+    // best[i][c] is the most value from the first i items with room c.
+    let mut best = [[0; capacity + 1]];
+    for i, item in items {
+        let mut row = clone(best[i]);
+        for c in item.weight..=capacity {
+            row[c] = row[c].max(best[i][c - item.weight] + item.value);
+        }
+        best.push(row);
+    }
+    let mut room = capacity;
+    let mut taken = [];
+    for i in (0..items.len()).rev() {
+        if best[i + 1][room] != best[i][room] {
+            taken.push(items[i].name.clone());
+            room -= items[i].weight;
+        }
+    }
+    let names = taken.rev().join(", ");
+    print("value {best[items.len()][capacity]}: {names}");
+}

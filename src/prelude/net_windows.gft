@@ -1,0 +1,270 @@
+// Sockets on Windows, see `net.gft`. The functions of `ws2_32.dll` are found when they are
+// first needed, in words 100 to 199 of `__foreign`. Each function here gives a number that
+// is not negative, or the number of the error with a minus before it.
+
+// Another number for IPv6 on each system.
+const __INET6: i64 = 23;
+
+fn __call3(f: i64, a: i64, b: i64, c: i64) -> i64 {
+    __call(f, a, b, c, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+fn __call6(f: i64, a: i64, b: i64, c: i64, d: i64, e: i64, g: i64) -> i64 {
+    __call(f, a, b, c, d, e, g, 0, 0, 0, 0, 0)
+}
+
+// Most answers are numbers of 32 bits, with what is left of the register undefined.
+fn __int32(answer: i64) -> i64 {
+    answer << 32 >> 32
+}
+
+// Has to run once before anything else. The function that tells errors is looked up here,
+// so that looking it up later cannot change the last error.
+fn __net_init() {
+    let done = __heap() + 5688;
+    if __peek(done) != 0 {
+        return;
+    }
+    __foreign("ws2_32.dll", "WSAGetLastError");
+    let data = __alloc(512);
+    __call3(__foreign("ws2_32.dll", "WSAStartup"), 514, data, 0);
+    __free(data);
+    __poke(done, 1);
+}
+
+fn __net_failure() -> i64 {
+    -__int32(__call3(__foreign("ws2_32.dll", "WSAGetLastError"), 0, 0, 0))
+}
+
+// The answer of a function that gives 0 for success.
+fn __net_done(answer: i64) -> i64 {
+    if __int32(answer) == 0 { 0 } else { __net_failure() }
+}
+
+fn __net_socket(family: i64, udp: bool) -> i64 {
+    __net_init();
+    let family = if family == 4 { 2 } else { __INET6 };
+    let kind = if udp { 2 } else { 1 };
+    // Overlapped, and not handed on to other programs that are started.
+    let socket = __call6(__foreign("ws2_32.dll", "WSASocketW"), family, kind, 0, 0, 0, 129);
+    if socket == -1 { __net_failure() } else { socket }
+}
+
+fn __net_close(socket: i64) {
+    __call3(__foreign("ws2_32.dll", "closesocket"), socket, 0, 0);
+}
+
+fn __net_dup(socket: i64) -> i64 {
+    let info = __alloc(640);
+    let current = __foreign("kernel32.dll", "GetCurrentProcessId");
+    let process = __call3(current, 0, 0, 0) & 0xFFFFFFFF;
+    let mut made = __net_done(__call3(__foreign("ws2_32.dll", "WSADuplicateSocketW"), socket, process, info));
+    if made == 0 {
+        made = __call6(__foreign("ws2_32.dll", "WSASocketW"), -1, -1, -1, info, 0, 129);
+        if made == -1 {
+            made = __net_failure();
+        }
+    }
+    __free(info);
+    made
+}
+
+fn __net_bind(socket: i64, address: &string) -> i64 {
+    __net_done(__call3(__foreign("ws2_32.dll", "bind"), socket, __word(address) + 8, len(address)))
+}
+
+fn __net_listen(socket: i64) -> i64 {
+    __net_done(__call3(__foreign("ws2_32.dll", "listen"), socket, 128, 0))
+}
+
+// `room` has 8 bytes for the length of the address and 112 for the address.
+fn __net_accept(socket: i64, room: i64) -> i64 {
+    __poke(room, 112);
+    let made = __call3(__foreign("ws2_32.dll", "accept"), socket, room + 8, room);
+    if made == -1 { __net_failure() } else { made }
+}
+
+fn __net_connect(socket: i64, address: &string) -> i64 {
+    __net_done(__call3(__foreign("ws2_32.dll", "connect"), socket, __word(address) + 8, len(address)))
+}
+
+fn __net_send(socket: i64, from: i64, count: i64) -> i64 {
+    let sent = __int32(__call6(__foreign("ws2_32.dll", "send"), socket, from, count, 0, 0, 0));
+    if sent < 0 { __net_failure() } else { sent }
+}
+
+fn __net_recv(socket: i64, to: i64, count: i64) -> i64 {
+    let got = __int32(__call6(__foreign("ws2_32.dll", "recv"), socket, to, count, 0, 0, 0));
+    if got >= 0 {
+        return got;
+    }
+    let code = __net_failure();
+    // Reading after `shutdown` gives the end, as elsewhere.
+    if code == -10058 { 0 } else { code }
+}
+
+fn __net_send_to(socket: i64, from: i64, count: i64, address: &string) -> i64 {
+    let to = __word(address) + 8;
+    let sent = __int32(__call6(__foreign("ws2_32.dll", "sendto"), socket, from, count, 0, to, len(address)));
+    if sent < 0 { __net_failure() } else { sent }
+}
+
+fn __net_recv_from(socket: i64, to: i64, count: i64, room: i64) -> i64 {
+    __poke(room, 112);
+    let got = __int32(__call6(__foreign("ws2_32.dll", "recvfrom"), socket, to, count, 0, room + 8, room));
+    if got < 0 { __net_failure() } else { got }
+}
+
+fn __net_shutdown(socket: i64, how: i64) -> i64 {
+    __net_done(__call3(__foreign("ws2_32.dll", "shutdown"), socket, how, 0))
+}
+
+// The address of this end, or of the other one.
+fn __net_name(socket: i64, peer: bool, room: i64) -> i64 {
+    __poke(room, 112);
+    let f = if peer { __foreign("ws2_32.dll", "getpeername") } else { __foreign("ws2_32.dll", "getsockname") };
+    __net_done(__call3(f, socket, room + 8, room))
+}
+
+fn __net_set(socket: i64, level: i64, option: i64, value: i64) -> i64 {
+    let at = __alloc(16);
+    __poke(at, value);
+    let answer = __call6(__foreign("ws2_32.dll", "setsockopt"), socket, level, option, at, 4, 0);
+    let code = __net_done(answer);
+    __free(at);
+    code
+}
+
+// How long reading or writing may take, in milliseconds; 0 is for ever.
+fn __net_timeout(socket: i64, writing: bool, ms: i64) -> i64 {
+    let option = if writing { 0x1005 } else { 0x1006 };
+    __net_set(socket, 0xFFFF, option, min(ms, 0x7FFFFFFF))
+}
+
+fn __net_broadcast(socket: i64, on: bool) -> i64 {
+    __net_set(socket, 0xFFFF, 32, if on { 1 } else { 0 })
+}
+
+// Nothing to do: two programs cannot listen at one port by chance here.
+fn __net_reuse(socket: i64) {}
+
+fn __net_nonblocking(socket: i64, on: bool) -> i64 {
+    let at = __alloc(16);
+    __poke(at, if on { 1 } else { 0 });
+    let code = __net_done(__call3(__foreign("ws2_32.dll", "ioctlsocket"), socket, 0x8004667E, at));
+    __free(at);
+    code
+}
+
+// What went wrong with a connection that was not waited for.
+fn __net_pending(socket: i64) -> i64 {
+    let room = __alloc(16);
+    __poke(room, 0);
+    __poke(room + 8, 4);
+    let answer = __call6(__foreign("ws2_32.dll", "getsockopt"), socket, 0xFFFF, 0x1007, room, room + 8, 0);
+    let mut code = __net_done(answer);
+    if code == 0 {
+        code = -__int32(__peek(room));
+    }
+    __free(room);
+    code
+}
+
+// ---- waiting for many ---------------------------------------------------------
+
+// Bytes of one entry of the list that `__net_poll` looks at.
+const __POLL_ENTRY: i64 = 16;
+
+// Entry `i` of the list waits to read, or to write.
+fn __poll_set(list: i64, i: i64, socket: i64, writing: bool) {
+    let at = list + 16 * i;
+    __poke(at, socket);
+    __poke(at + 8, if writing { 0x10 } else { 0x100 });
+}
+
+// 0 when nothing is there, else 1 to go on reading or writing, 3 when the other side is
+// gone as well.
+fn __poll_got(list: i64, i: i64) -> i64 {
+    let got = __peek(list + 16 * i + 8) >> 16 & 0xFFFF;
+    if got == 0 { 0 } else if got & 7 != 0 { 3 } else { 1 }
+}
+
+// Waits until one of them is ready, at most `ms` milliseconds; -1 is for ever.
+fn __net_poll(list: i64, count: i64, ms: i64) -> i64 {
+    __net_init();
+    let n = __int32(__call3(__foreign("ws2_32.dll", "WSAPoll"), list, count, ms));
+    if n < 0 { __net_failure() } else { n }
+}
+
+// ---- errors -------------------------------------------------------------------
+
+fn __net_would_block(code: i64) -> bool {
+    code == -10035
+}
+
+fn __net_text(code: i64) -> string {
+    match -code {
+        10013 => "permission denied",
+        10035 => "would block",
+        10048 => "address in use",
+        10049 => "address not available",
+        10050 | 10051 => "network unreachable",
+        10053 => "connection aborted",
+        10054 => "connection reset",
+        10057 => "not connected",
+        10058 => "broken pipe",
+        10060 => "timed out",
+        10061 => "connection refused",
+        10065 => "host unreachable",
+        10040 => "the message is too long",
+        10024 => "too many open sockets",
+        10022 => "the socket does not allow this",
+        _ => format("system error {}", -code),
+    }
+}
+
+// ---- names --------------------------------------------------------------------
+
+// The addresses a name stands for, each as the system takes it.
+fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
+    __net_init();
+    let mut hints = __alloc(48);
+    for i in 0..6 {
+        __poke(hints + i * 8, 0);
+    }
+    // Only one answer for each address, not one for each kind of socket.
+    __poke(hints + 8, 1);
+    let name = __alloc(len(host) + 1);
+    __copy(__word(host) + 8, name, len(host));
+    __poke8(name + len(host), 0);
+    let found = __alloc(16);
+    __poke(found, 0);
+    let f = __foreign("ws2_32.dll", "getaddrinfo");
+    let failed = __int32(__call(f, name, 0, hints, found, 0, 0, 0, 0, 0, 0, 0));
+    let mut out: vec<string> = [];
+    let mut at = __peek(found);
+    while failed == 0 && at != 0 {
+        let size = __peek(at + 16);
+        let address = __peek(at + 32);
+        if size >= 16 && size <= 28 {
+            let mut bytes = __own(__string_of(address, size));
+            __set_port(&mut bytes, port);
+            out.push(bytes);
+        }
+        at = __peek(at + 40);
+    }
+    if __peek(found) != 0 {
+        __call3(__foreign("ws2_32.dll", "freeaddrinfo"), __peek(found), 0, 0);
+    }
+    __free(found);
+    __free(name);
+    __free(hints);
+    if len(out) == 0 {
+        return err("unknown host `{host}`");
+    }
+    ok(out)
+}
+
+fn __net_timed_out() -> i64 {
+    -10060
+}

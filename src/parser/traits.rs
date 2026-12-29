@@ -5,14 +5,107 @@
 use std::collections::HashMap;
 use std::mem;
 
-use crate::ast::{is_value, Kind, Node};
+use crate::ast::{is_value, Kind, Node, Span};
 use crate::lexer::{Token, T};
+use crate::traits::{DEBUG, DISPLAY, SELF};
 use crate::types::{Ty, STR_REF};
 
 use super::{handles, Parser, R};
 
-/// The functions a trait has a body for, each with its tokens.
-pub(super) type Given = Vec<(String, Vec<Token>)>;
+/// The functions a trait has a body for and the constants it has a value for, each with its
+/// tokens, and the names of its type parameters.
+#[derive(Clone, Default)]
+pub(super) struct Given {
+    generics: Vec<String>,
+    functions: Vec<(String, Vec<Token>)>,
+}
+
+/// What stands after the `:` of a type parameter, or after `impl` or `dyn`.
+#[derive(Default)]
+pub(super) struct Bounds {
+    /// The type it says something is, as `Fn(A) -> B` does.
+    pub(super) ty: Option<Ty>,
+    /// The traits of the program, and those by which a value is written out.
+    pub(super) traits: Vec<Node>,
+    /// One that says nothing, since every type has it.
+    of_every: Option<String>,
+}
+
+impl Bounds {
+    /// The traits that a type has only if the program says so.
+    pub(super) fn own(self) -> Vec<Node> {
+        let mut own = self.traits;
+        own.retain(|t| !matches!(t.ty.get(), Some(DISPLAY | DEBUG)));
+        own
+    }
+}
+
+/// The modules of Rust that traits are in.
+const OF_RUST: [&str; 19] = [
+    "std", "core", "alloc", "any", "borrow", "clone", "cmp", "convert", "default", "error", "fmt",
+    "hash", "io", "iter", "marker", "ops", "panic", "str", "string",
+];
+
+/// Traits of Rust that every type has here, or that say nothing. One that is not among them
+/// is a trait of the program.
+const EVERY_TYPE: [&str; 56] = [
+    "Clone",
+    "Copy",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Hash",
+    "Default",
+    "Send",
+    "Sync",
+    "Sized",
+    "Unpin",
+    "UnwindSafe",
+    "RefUnwindSafe",
+    "Any",
+    "Into",
+    "From",
+    "TryFrom",
+    "TryInto",
+    "AsRef",
+    "AsMut",
+    "Borrow",
+    "BorrowMut",
+    "ToOwned",
+    "FromStr",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "Not",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "Shr",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "Index",
+    "IndexMut",
+    "Deref",
+    "DerefMut",
+    "Drop",
+    "Sum",
+    "Product",
+    "Extend",
+    "FromIterator",
+    "Iterator",
+    "IntoIterator",
+    "Read",
+    "Write",
+    "BufRead",
+];
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
@@ -58,7 +151,23 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
         let Some(open) = (i..toks.len()).find(|k| toks[*k].t == T::LBrace) else {
             continue;
         };
-        traits.insert(name.clone(), given_in(&toks[open + 1..closing(toks, open)]));
+        // `<A, B: C>` after the name.
+        let header = &toks[i + 2..open];
+        let is_open = header.first().is_some_and(|t| t.t == T::Lt);
+        let list = header.iter().take_while(|t| is_open && t.t != T::Gt);
+        let starts = |pair: &[&Token]| matches!(pair[0].t, T::Lt | T::Comma);
+        let generics = list.collect::<Vec<_>>();
+        let generics = generics.windows(2).filter(|p| starts(p));
+        let given = Given {
+            generics: generics
+                .filter_map(|p| match &p[1].t {
+                    T::Ident(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+            functions: given_in(&toks[open + 1..closing(toks, open)]),
+        };
+        traits.insert(name.clone(), given);
     }
     traits
 }
@@ -150,10 +259,23 @@ fn read_opened(toks: &[Token]) -> HashMap<String, String> {
     opened
 }
 
-fn given_in(toks: &[Token]) -> Given {
-    let mut given = Given::new();
+fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
+    let mut given = Vec::new();
     let mut at = 0;
     while at < toks.len() {
+        if toks[at].t == T::Const {
+            // `const NAME: type = value;`
+            let ends = |t: &&Token| t.t != T::Semi;
+            let whole = toks[at..].iter().take_while(ends).count();
+            let last = (at + whole).min(toks.len() - 1);
+            if let Some(T::Ident(name)) = toks.get(at + 1).map(|t| &t.t) {
+                if toks[at..last].iter().any(|t| t.t == T::Assign) {
+                    given.push((name.clone(), toks[at..=last].to_vec()));
+                }
+            }
+            at = last + 1;
+            continue;
+        }
         if toks[at].t != T::Fn {
             at += 1;
             continue;
@@ -240,6 +362,12 @@ fn done(v: Node, out: &str) -> Option<Node> {
     }
 }
 
+/// Type parameters without what they have to have, which says nothing in a type.
+pub(super) fn without_bounds(mut generics: Node) -> Node {
+    generics.kids.iter_mut().for_each(|p| p.kids.clear());
+    generics
+}
+
 impl Parser {
     /// What a file declares can matter before the place where it does. Most files have
     /// little of that, so one look at every token says what to look for.
@@ -268,6 +396,7 @@ impl Parser {
                 _ => {}
             }
         }
+        (self.sockets, self.readers) = super::sockets::look(&self.toks);
         if has_aliases {
             self.read_aliases();
         }
@@ -289,7 +418,7 @@ impl Parser {
 
     /// Refuses a trait that a type cannot have functions for.
     pub(super) fn known_trait(&self, name: &str) -> R<()> {
-        if !UNKNOWN.contains(&name) {
+        if !UNKNOWN.contains(&name) || self.traits.contains_key(name) {
             return Ok(());
         }
         self.err(
@@ -298,11 +427,21 @@ impl Parser {
         )
     }
 
-    /// The functions that `name` has bodies for and that are not among `items`.
-    pub(super) fn functions_given(&mut self, name: &str, items: &[Node]) -> R<Vec<Node>> {
+    /// The functions that the trait `name<args>` has bodies for and that are not among
+    /// `items`.
+    pub(super) fn functions_given(
+        &mut self,
+        name: &str,
+        args: &[Ty],
+        items: &[Node],
+    ) -> R<Vec<Node>> {
         let given = self.traits.get(name).cloned().unwrap_or_default();
+        let outer = self.aliases.clone();
+        for (own, ty) in given.generics.into_iter().zip(args) {
+            self.aliases.insert(own, (vec![], *ty));
+        }
         let mut more = Vec::new();
-        for (function, mut toks) in given {
+        for (function, mut toks) in given.functions {
             if items.iter().any(|i| i.val == function) {
                 continue;
             }
@@ -321,25 +460,148 @@ impl Parser {
             self.pos = pos;
             more.push(item?);
         }
+        self.aliases = outer;
         Ok(more)
     }
 
-    /// `trait Name { .. }`, of which nothing is left: its functions belong to the types.
-    pub(super) fn skip_trait(&mut self) -> R<()> {
-        while !matches!(self.peek(), T::LBrace | T::Eof) {
-            self.bump()?;
+    /// `trait Name<T>: Other { fn f(&self); .. }`. A function with a body belongs to each type
+    /// that has none of its own, so here only what it takes and gives is left of it.
+    pub(super) fn trait_item(&mut self) -> R<Node> {
+        let (_, start, _) = self.bump()?;
+        let (name, _, _) = self.ident("a trait name")?;
+        let generics = self.generics()?.map(without_bounds);
+        let from = self.last_end;
+        let above = match self.eat(&T::Colon)? {
+            true => self.bounds()?.traits,
+            false => Vec::new(),
+        };
+        let above = Node::new(Kind::Bounds, "", above).at(self.span(from, self.last_end));
+        self.skip_where()?;
+        self.expect(T::LBrace)?;
+        let outer = self.of_type.replace((Ty::named(SELF), Vec::new()));
+        let mut kids = vec![above];
+        while *self.peek() != T::RBrace {
+            if *self.peek() == T::Eof {
+                let msg = "expected `}` to close the trait, found end of input".to_string();
+                return self.err("E0002", msg);
+            }
+            kids.push(self.commented(Self::trait_member)?);
         }
-        let end = closing(&self.toks, self.pos);
-        while self.pos <= end && *self.peek() != T::Eof {
-            self.bump()?;
-        }
-        Ok(())
+        self.of_type = outer;
+        let end_comments = self.take_comments();
+        let (_, end) = self.expect(T::RBrace)?;
+        kids.extend(generics);
+        Ok(Node::new(Kind::Trait, name, kids)
+            .at(self.span(start, end))
+            .with_end_comments(end_comments))
     }
 
-    /// `A + B` after a type parameter or before what a value can do. What says which type
-    /// that is gives the type.
-    pub(super) fn bounds(&mut self) -> R<Option<Ty>> {
-        let mut found = None;
+    /// What a trait asks for: `fn f(&self) -> T;`, `const N: T;` or `type T;`
+    fn trait_member(&mut self) -> R<Node> {
+        while *self.peek() == T::Hash {
+            self.attribute()?;
+        }
+        let start = self.cur().start;
+        if self.is_word("type") {
+            self.bump()?;
+            let (name, _, _) = self.ident("a type name")?;
+            while !matches!(self.peek(), T::Semi | T::Eof) {
+                self.bump()?;
+            }
+            let (_, end) = self.expect(T::Semi)?;
+            return Ok(Node::new(Kind::TypeParam, name, vec![]).at(self.span(start, end)));
+        }
+        if self.eat(&T::Const)? {
+            let (name, _, _) = self.ident("a constant name")?;
+            self.expect(T::Colon)?;
+            let ty = self.type_node(super::habits::kept)?;
+            if self.eat(&T::Assign)? {
+                self.expr(0)?;
+            }
+            let (_, end) = self.expect(T::Semi)?;
+            return Ok(Node::new(Kind::Const, name, vec![ty]).at(self.span(start, end)));
+        }
+        if *self.peek() != T::Fn {
+            let msg = format!(
+                "a trait holds functions, constants and types, found {}",
+                self.peek().describe()
+            );
+            return self.err("E0002", msg);
+        }
+        let aliases = self.aliases.clone();
+        let header = self.header()?;
+        self.aliases = aliases;
+        self.apart.clear();
+        self.arrays.clear();
+        if *self.peek() == T::LBrace {
+            // It was read already, with its comments.
+            let comments = self.loose.len();
+            let end = closing(&self.toks, self.pos);
+            while self.pos <= end && *self.peek() != T::Eof {
+                self.bump()?;
+            }
+            self.loose.truncate(comments);
+        } else {
+            self.expect(T::Semi)?;
+        }
+        let mut kids = vec![header.params, header.ret, header.effects];
+        kids.extend(header.generics);
+        Ok(Node::new(Kind::Fn, header.name, kids).at(self.span(start, self.last_end)))
+    }
+
+    /// The type of a value that is only known to have some traits.
+    pub(super) fn object_type(&mut self, is_impl: bool) -> R<Ty> {
+        let start = self.cur().start;
+        let bounds = self.bounds()?;
+        if let Some(ty) = bounds.ty {
+            return Ok(ty);
+        }
+        let written = bounds.traits.iter().find_map(|t| t.ty.get());
+        let every = bounds.of_every.clone();
+        let own = bounds.own();
+        if let (true, Some(params)) = (is_impl, &mut self.anonymous) {
+            // `x: impl Shape` is `x: T` of a function with a type parameter `T: Shape`.
+            let taken = |name: &str| {
+                let is_it = |p: &Node| p.val == name;
+                let of_type = self.of_type.as_ref().map_or(&[][..], |(_, all)| all);
+                params.iter().chain(of_type).any(is_it) || self.fields.contains_key(name)
+            };
+            let names = ["T", "U", "V", "W", "X", "Y", "Z"];
+            if let Some(name) = names.into_iter().find(|n| !taken(n)) {
+                let span = Span {
+                    file: self.file,
+                    start,
+                    end: self.last_end,
+                };
+                params.push(Node::new(Kind::TypeParam, name, own).at(span));
+                return Ok(Ty::named(name));
+            }
+        }
+        match (own.as_slice(), written) {
+            ([one], _) => Ok(one.ty.get().unwrap_or(DEBUG)),
+            ([], Some(shown)) => Ok(shown),
+            ([], None) => {
+                let name = every.unwrap_or_default();
+                let msg = match name.as_str() {
+                    "Any" => "what type a value has cannot be asked later, so there is no `dyn Any`; an `enum` holds one of several types, and `match` tells which".to_string(),
+                    _ => format!("`{name}` says nothing here, since every type has it; an `enum` holds a value of one of several types, and `<T>` after the name of a function takes any"),
+                };
+                self.err("E0005", msg)
+            }
+            (several, _) => {
+                let names: Vec<&str> = several.iter().map(|n| n.val.as_str()).collect();
+                let msg = format!(
+                    "a `dyn` names one trait; declare one that has them all, as in `trait Both: {} {{}}`",
+                    names.join(" + ")
+                );
+                self.err("E0005", msg)
+            }
+        }
+    }
+
+    /// `A + B` after a type parameter or before what a value can do.
+    pub(super) fn bounds(&mut self) -> R<Bounds> {
+        let mut found = Bounds::default();
         let (mut is_once, mut is_kept) = (false, false);
         loop {
             match self.peek() {
@@ -351,19 +613,19 @@ impl Parser {
                 T::Label(l) => is_kept |= l == "static",
                 _ => {}
             }
-            found = found.or(self.bound()?);
+            self.bound(&mut found)?;
             if !self.eat(&T::Plus)? {
                 break;
             }
         }
-        Ok(match found {
+        if let (Some(f @ Ty::Fn(..)), true, true) = (found.ty, is_once, is_kept) {
             // One that goes to another thread or outlives its place owns what it uses.
-            Some(f @ Ty::Fn(..)) if is_once && is_kept => Some(Ty::with_args("once", &[f])),
-            found => found,
-        })
+            found.ty = Some(Ty::with_args("once", &[f]));
+        }
+        Ok(found)
     }
 
-    fn bound(&mut self) -> R<Option<Ty>> {
+    fn bound(&mut self, found: &mut Bounds) -> R<()> {
         // `for<'a> Fn(&'a T)`
         if self.eat(&T::For)? {
             self.expect(T::Lt)?;
@@ -374,12 +636,18 @@ impl Parser {
         }
         self.eat(&T::Question)?;
         if self.skip_lifetime()? {
-            return Ok(None);
+            return Ok(());
         }
-        let (path, _, _) = self.path("a bound")?;
+        let (path, start, _) = self.path("a trait")?;
         let name = path.rsplit("::").next().unwrap_or(&path);
+        let is_of_rust = match path.split_once("::") {
+            Some((module, _)) => OF_RUST.contains(&module),
+            None => !self.traits.contains_key(name),
+        };
         if matches!(name, "Fn" | "FnMut" | "FnOnce") {
-            return self.function_type().map(Some);
+            let ty = self.function_type()?;
+            found.ty.get_or_insert(ty);
+            return Ok(());
         }
         let mut args = Vec::new();
         if self.eat(&T::Lt)? {
@@ -398,7 +666,8 @@ impl Parser {
             }
             self.close_angle()?;
         }
-        Ok(match (name, args.as_slice()) {
+        let is = match (name, args.as_slice()) {
+            _ if !is_of_rust => None,
             ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
                 Some(Ty::Vec(item.leak()))
             }
@@ -409,9 +678,32 @@ impl Parser {
             // `Box<dyn Error>`
             ("Error", []) => Some(Ty::String),
             ("AsRef", [Ty::String]) => Some(STR_REF),
-            ("ToString" | "Display", []) => None,
             _ => None,
-        })
+        };
+        let named = match name {
+            _ if !is_of_rust => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
+            _ if is.is_some() && name != "Error" => vec![],
+            "Display" | "ToString" => vec![DISPLAY],
+            "Debug" => vec![DEBUG],
+            // What a trait that builds on it can count on.
+            "Error" => vec![DISPLAY, DEBUG],
+            _ if EVERY_TYPE.contains(&name) || path.contains("::") => {
+                found.of_every = Some(name.to_string());
+                vec![]
+            }
+            _ => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
+        };
+        if let Some(ty) = is {
+            found.ty.get_or_insert(ty);
+        }
+        let span = self.span(start, self.last_end);
+        for of in named {
+            let text = of.name();
+            let node = Node::new(Kind::Type, text.trim_start_matches("dyn "), vec![]).at(span);
+            node.ty.set(of);
+            found.traits.push(node);
+        }
+        Ok(())
     }
 
     /// `(A, B) -> C` after `fn` or `Fn`.
@@ -430,9 +722,9 @@ impl Parser {
         Ok(Ty::Fn(Ty::leak_all(&params), ret.leak()))
     }
 
-    /// The bounds after `where` that say which type a parameter is. They come after the
-    /// types they are needed for, so they are read ahead.
-    pub(super) fn bounds_ahead(&mut self) -> R<Vec<(String, Ty)>> {
+    /// The bounds after `where` for the type parameters. They come after the types they are
+    /// needed for, so they are read ahead.
+    pub(super) fn bounds_ahead(&mut self) -> R<Vec<(String, Bounds)>> {
         let rest = &self.toks[self.pos..];
         let ends = |t: &&Token| !matches!(t.t, T::LBrace | T::Semi | T::Eof);
         let before = rest.iter().take_while(ends);
@@ -445,12 +737,22 @@ impl Parser {
         };
         let mut p = Parser::new(rest[at + 1..].to_vec(), self.file);
         p.aliases = self.aliases.clone();
+        p.traits = mem::take(&mut self.traits);
+        let found = p.bounds_of_params();
+        self.traits = p.traits;
+        found
+    }
+
+    /// `T: A + B, U: C` up to the body.
+    fn bounds_of_params(&mut self) -> R<Vec<(String, Bounds)>> {
+        let p = self;
         let mut found = Vec::new();
         while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
             let of = p.type_value()?;
             p.expect(T::Colon)?;
-            if let (Ty::Named(name, []), Some(ty)) = (of, p.bounds()?) {
-                found.push((name.to_string(), ty));
+            let bounds = p.bounds()?;
+            if let Ty::Named(name, []) = of {
+                found.push((name.to_string(), bounds));
             }
             if !p.eat(&T::Comma)? {
                 break;

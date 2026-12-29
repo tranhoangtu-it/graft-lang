@@ -198,6 +198,7 @@ impl Checker<'_> {
             decl: None,
             lender: None,
         };
+        cx.note_object(Some(ty));
         self.bind(&b.val, Some(ty), b, source, cx);
         Some(cx.resolve(ty))
     }
@@ -255,6 +256,11 @@ impl Checker<'_> {
         while let Some(t) = pending.pop() {
             let found = t.any(&mut |part| match part {
                 Ty::Fn(..) => true,
+                // Of any type that has the trait, so perhaps of one with a function in it.
+                Ty::Dyn(..) => {
+                    let mut types = self.sigs.types.values().flat_map(|def| &def.members);
+                    types.any(|m| m.slots.iter().any(|s| has_plain(s.ty)))
+                }
                 Ty::Named(name, _) if seen.insert(name) => {
                     if let Some(def) = self.sigs.type_def(name) {
                         pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
@@ -269,6 +275,11 @@ impl Checker<'_> {
         }
         false
     }
+}
+
+/// Whether a function is written into a type.
+fn has_plain(ty: Ty) -> bool {
+    ty.any(&mut |t| matches!(t, Ty::Fn(..)))
 }
 
 /// Whether the block ends in an `if` or a `match` that has no value.

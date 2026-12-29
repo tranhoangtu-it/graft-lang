@@ -300,5 +300,6 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool, hot: 
         tail_fo: file_len,
         tail: Vec::new(),
         file_len,
+        foreign: Vec::new(),
     }
 }

@@ -10,7 +10,7 @@ use crate::codegen::FnCode;
 use crate::defs::{written_type, Signatures};
 use crate::instance::{Glue, Instance};
 use crate::link::{Os, BEGIN, END, FAULT, THREAD_MAIN};
-use crate::lower::{compile_instance, FindItem};
+use crate::lower::{compile_instance, FindItem, Mode};
 use crate::par::par_map;
 use crate::types::Ty;
 
@@ -57,13 +57,15 @@ pub fn entry(function: &Node) -> Result<Option<Instance>, String> {
 
 /// The code of all instances that `roots`, and what they need in turn, call for.
 /// They are in the order of their names, so the same program always gives the same
-/// executable. `own` keeps what belongs to this program only.
+/// executable. `own` keeps what belongs to this program only. `is_hot` is for a program that
+/// gets other code while it runs.
 pub fn close(
     os: Os,
     sigs: &Signatures,
     find: FindItem<'_>,
     roots: impl IntoIterator<Item = Instance>,
     own: &mut Compiled,
+    is_hot: bool,
 ) -> Result<Closed, String> {
     let mut seen: HashSet<Instance> = HashSet::new();
     let mut found = Vec::new();
@@ -85,7 +87,8 @@ pub fn close(
                 !code.knows_threads
             });
         }
-        let codes = compile_all(os, threads, sigs, find, &wave, own)?;
+        let mode = Mode { threads, is_hot };
+        let codes = compile_all(os, mode, sigs, find, &wave, own)?;
         let mut next: Vec<Instance> = Vec::new();
         for (instance, code) in wave.into_iter().zip(codes) {
             next.extend(code.needs.iter().copied().filter(|i| seen.insert(*i)));
@@ -104,7 +107,7 @@ fn too_large(instance: Instance) -> String {
     let (what, name) = match instance {
         Instance::Fn(name, _) => ("function", name),
         Instance::Table(name, _) => ("constant", name),
-        Instance::Glue(_, ty) => {
+        Instance::Glue(_, ty) | Instance::Object(ty, _) => {
             let mut name = "vec";
             ty.any(&mut |t| match t {
                 Ty::Named(n, _) => {
@@ -123,7 +126,7 @@ fn too_large(instance: Instance) -> String {
 
 fn compile_all(
     os: Os,
-    threads: bool,
+    mode: Mode,
     sigs: &Signatures,
     find: FindItem<'_>,
     wave: &[Instance],
@@ -133,13 +136,13 @@ fn compile_all(
         let shared = shared().lock().unwrap_or_else(PoisonError::into_inner);
         wave.iter()
             .map(|i| match i.is_shared() {
-                true => shared.get(&(os, threads, *i)).cloned(),
+                true => shared.get(&(os, mode.threads, *i)).cloned(),
                 false => own.get(i).cloned(),
             })
             .collect()
     };
     let missing: Vec<usize> = (0..wave.len()).filter(|i| codes[*i].is_none()).collect();
-    let compile = |i: &usize| compile_instance(wave[*i], os, threads, sigs, find).map(Arc::new);
+    let compile = |i: &usize| compile_instance(wave[*i], os, mode, sigs, find).map(Arc::new);
     let made: Vec<Result<Arc<FnCode>, String>> = if missing.len() < PARALLEL_MIN {
         missing.iter().map(compile).collect()
     } else {
@@ -149,9 +152,9 @@ fn compile_all(
     for (i, code) in missing.into_iter().zip(made) {
         let code = code?;
         if wave[i].is_shared() {
-            shared.insert((os, threads, wave[i]), code.clone());
+            shared.insert((os, mode.threads, wave[i]), code.clone());
             if !code.knows_threads {
-                shared.insert((os, !threads, wave[i]), code.clone());
+                shared.insert((os, !mode.threads, wave[i]), code.clone());
             }
         } else if code.knows_threads {
             // It would be kept for a later version of the program, with or without threads.

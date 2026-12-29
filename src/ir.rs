@@ -191,6 +191,20 @@ pub enum Stmt {
     /// Goes on with the next round of it.
     Continue(usize),
     Return(Option<Expr>),
+    /// Goes on in later code of this function, if there is some: the last statement of the
+    /// `next` of a loop, see [`Func::doors`].
+    Door(usize),
+}
+
+/// A place in a function where a loop that is running can be taken over by later code.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Door {
+    /// Two loops with the same key can stand for each other.
+    pub key: String,
+    /// The word locals that go through it.
+    pub words: Vec<Local>,
+    /// The block they are written to.
+    pub record: Local,
 }
 
 /// One function, ready for code generation.
@@ -218,6 +232,8 @@ pub struct Func {
     pub env: Option<Local>,
     /// Whether it is another function in a program with threads.
     pub knows_threads: bool,
+    /// The loops that later code can take over.
+    pub doors: Vec<Door>,
 }
 
 impl Expr {

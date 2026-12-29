@@ -62,7 +62,12 @@
 //   504     the last error of a call with a path (Windows)
 //   512     scratch for larger answers of the system
 //   1024    scratch for a text on its way to the console (Windows), up to 4096
-//   4096    addresses of functions of the system, see `__foreign` in `windows.gft`, up to 8192
+//   5688    whether the sockets of Windows are ready
+//   6016    the pipes into children, up to 6272, where their serial numbers come from. These
+//           count for all threads, and so do the next two
+//   6280    the variables of the environment after a change (Linux)
+//   6288    the lock of all that has to do with children
+//   6416    words that stay zero, up to 8192
 //
 // A block is a power of two in size. Those of up to 64 KiB lie in chunks of 1 MiB, at an
 // address that is a multiple of that. A chunk has 16 pages of 64 KiB, and all blocks of a
