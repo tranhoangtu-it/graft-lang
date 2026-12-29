@@ -425,6 +425,23 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.truncate(1);
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
         }
+        // A place in a list up to its end, or from its start.
+        "drain" | "splice" | "replace_range"
+            if count >= 2 && matches!(args[1].val.as_str(), "a.." | "..b" | "..") =>
+        {
+            let ends = args.remove(1);
+            let (list, span) = (args[0].clone(), ends.span);
+            let zero = || Node::new(Kind::Int, "0", vec![]).at(span);
+            let length = || call("len", vec![list.clone()]).at(span);
+            let mut kids = ends.kids;
+            match ends.val.as_str() {
+                "a.." => kids.push(length()),
+                "..b" => kids.insert(0, zero()),
+                _ => kids = vec![zero(), length()],
+            }
+            args.insert(1, Node::new(Kind::Range, "a..b", kids).at(span));
+            method(name, args, types)
+        }
         // `m.range(a..b)`: the bounds are keys, which need not be numbers.
         "range" if count == 2 && args[1].kind == Kind::Range => {
             let ends = args.swap_remove(1);

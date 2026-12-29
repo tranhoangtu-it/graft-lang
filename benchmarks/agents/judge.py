@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 PROGRAMS = [f"p{i}" for i in range(1, 9)]
@@ -52,7 +53,9 @@ def judge(folder: Path, tests: Path, work: Path) -> dict:
         calls = [e for e in log if e["program"] == name]
         entry: dict = {"calls": len(calls), "refused": sum(not e["compiles"] for e in calls),
                        "first_compiles": bool(calls) and calls[0]["compiles"],
-                       "compile_ms": sum(e["compile_ms"] for e in calls), "failed": []}
+                       "compile_ms": sum(e["compile_ms"] for e in calls), "failed": [],
+                       # Right word by word, but with other spaces.
+                       "spacing": []}
         out["programs"][name] = entry
         if not source.is_file():
             entry["failed"] = ["no program"]
@@ -65,24 +68,27 @@ def judge(folder: Path, tests: Path, work: Path) -> dict:
             continue
         slowest = 0.0
         for given in sorted(tests.glob(f"{name}-*.in")):
-            text = given.read_text(encoding="utf-8")
-            want = given.with_suffix(".out").read_text(encoding="utf-8")
+            # As bytes: as text the line ends would be others on Windows.
+            fed = given.read_bytes()
+            want = given.with_suffix(".out").read_bytes().decode("utf-8").replace("\r\n", "\n")
             times = []
             for _ in range(3):
                 start = time.perf_counter()
                 try:
-                    done = subprocess.run([str(exe)], input=text, capture_output=True, text=True, encoding="utf-8",
-                                          errors="replace", timeout=SECONDS)
+                    done = subprocess.run([str(exe)], input=fed, capture_output=True, timeout=SECONDS)
                 except subprocess.TimeoutExpired:
                     entry["failed"].append(f"{given.stem}: too slow")
                     break
                 times.append((time.perf_counter() - start) * 1000)
+                got, errors = (b.decode("utf-8", "replace").replace("\r\n", "\n") for b in (done.stdout, done.stderr))
                 if done.returncode != 0:
-                    entry["failed"].append(f"{given.stem}: exit code {done.returncode}: {done.stderr[:200]}")
+                    entry["failed"].append(f"{given.stem}: exit code {done.returncode}: {errors[:200]}")
                     break
-                if not agrees(done.stdout, want, tolerance.get(name)):
+                if not agrees(got, want, tolerance.get(name)):
                     entry["failed"].append(f"{given.stem}: wrong")
                     break
+                if name not in tolerance and got.rstrip("\n") != want.rstrip("\n") and given.stem not in entry["spacing"]:
+                    entry["spacing"].append(given.stem)
             if times:
                 slowest = max(slowest, min(times))
         entry["slowest_ms"] = slowest
@@ -99,7 +105,8 @@ def main() -> None:
     tests, folders = Path(args[0]), [Path(a) for a in args[1:]]
     work = Path(tempfile.mkdtemp(prefix="graft-judge-"))
     try:
-        results = [judge(f, tests, work) for f in folders]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda f: judge(f, tests, work), folders))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"{'agent':<10} {'right':>6} {'first':>6} {'refused':>8} {'calls':>6} {'compiler':>9} {'lines':>6}")
@@ -111,6 +118,8 @@ def main() -> None:
         for name, p in r["programs"].items():
             for why in p["failed"]:
                 print(f"    {name}: {why}")
+            if p["spacing"]:
+                print(f"    {name}: other spaces in {', '.join(p['spacing'])}")
     if target:
         target.write_text(json.dumps(results, indent=1) + "\n", encoding="utf-8", newline="\n")
 

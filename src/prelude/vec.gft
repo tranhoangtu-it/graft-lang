@@ -692,6 +692,17 @@ fn split_off<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> vec<T> {
     out
 }
 
+// Puts copies of other elements where these were, and gives those that were there.
+fn splice<T>(v: &mut vec<T>, r: range, others: &[T], __line: i64, __site: i64) -> vec<T> {
+    let end = r.from + r.count;
+    let out = slice(v, r.from, end);
+    let rest = slice(v, end, len(v));
+    v.truncate(r.from);
+    v.append(others);
+    v.append(rest);
+    out
+}
+
 // Takes the elements at these places out of the list.
 fn drain<T>(v: &mut vec<T>, r: range, __line: i64, __site: i64) -> vec<T> {
     let out = slice(v, r.from, r.from + r.count);
