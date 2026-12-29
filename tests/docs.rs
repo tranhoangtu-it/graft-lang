@@ -55,6 +55,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "Dot: 0.00\nCircle(1.0): 3.14\nBox { width: 2.0, height: 3.0 }: 6.00\na few 8, an even number many\n2.5\n3\n",
         "[\"grafts\", \"twig\", \"blossom\", \"blossom\"]\nblossom\n4\n",
         "ann 500\nbob -50\n4\n",
+        "first and second\nsecond is over\nfirst is over\n",
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
         "50\nno number: invalid digit found in string, or Number(ParseIntError { kind: InvalidDigit })\n101 is not a percentage, or Range(101)\nnothing to add, or \"nothing to add\"\n",
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",

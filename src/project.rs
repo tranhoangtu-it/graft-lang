@@ -13,7 +13,7 @@ use crate::defs::LIBRARY;
 use crate::diag::{line_col, Diagnostic};
 use crate::lexer::{is_name, SyntaxError};
 use crate::package::{self, Mode};
-use crate::parser::{parse_all, ParsedFile};
+use crate::parser::{parse_one_of, ParsedFile};
 
 pub struct SourceFile {
     pub path: String,
@@ -399,7 +399,10 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
         });
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
-    let parsed = crate::par::par_map(&indexed, |&(i, f)| parse_all(&f.text, i as u32, &f.module));
+    let ends = files.len() > 1 && files.iter().any(|f| f.text.contains("Drop for "));
+    let parsed = crate::par::par_map(&indexed, |&(i, f)| {
+        parse_one_of(&f.text, i as u32, &f.module, ends)
+    });
     Ok(Loaded { files, parsed })
 }
 

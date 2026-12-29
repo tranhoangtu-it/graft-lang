@@ -4,7 +4,8 @@
 //! none. A struct is the words of its fields in the order they are declared. An
 //! enum is the position of its variant, followed by as many words as its largest
 //! variant needs. A value that contains its own type lies in a heap cell of its
-//! own, and one word holds the address.
+//! own, and one word holds the address. A value of a type with a function `drop` has a last
+//! word that says that the function has to run; it is 0 when the value was moved away.
 //!
 //! A borrow is one word: for `&T` the value itself when that is one word, else its
 //! address; for `&mut T` always the address. A list, borrowed or not, is the
@@ -15,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::defs::Signatures;
+use crate::ir::Expr;
 use crate::types::{Ty, BUILTIN_TYPES, CHILD_STDIN, SOCKET};
 
 /// Most words a value may take. Larger ones would not fit a stack of any use, and structs
@@ -48,6 +50,19 @@ pub(crate) struct Shape {
     pub(crate) owners: Vec<usize>,
     /// Whether there is a map among the words.
     has_map: bool,
+    /// The word that is not 0 as long as a function `drop` has to run for the value.
+    pub(crate) alive: Option<usize>,
+}
+
+impl Shape {
+    /// The words of a value whose parts are still to come.
+    pub(crate) fn nothing(&self) -> Vec<Expr> {
+        let mut words = vec![Expr::Const(0); self.width];
+        if let Some(alive) = self.alive {
+            words[alive] = Expr::Const(1);
+        }
+        words
+    }
 }
 
 pub(crate) struct Layouts<'a> {
@@ -176,6 +191,9 @@ impl<'a> Layouts<'a> {
             CHILD_STDIN => owners.push(1),
             _ => {}
         }
+        let alive = self.sigs.destructor(ty).map(|_| width);
+        owners.extend(alive);
+        width += usize::from(alive.is_some());
         owners.sort_unstable();
         owners.dedup();
         Ok(Rc::new(Shape {
@@ -184,6 +202,7 @@ impl<'a> Layouts<'a> {
             members,
             owners,
             has_map,
+            alive,
         }))
     }
 }
@@ -212,6 +231,9 @@ pub(crate) fn makeup(mut types: Vec<Ty>, sigs: &Signatures) -> String {
             if let Ty::Named(name, _) = part {
                 let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
                 if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
+                    if sigs.destructor(part).is_some() {
+                        text.push(format!("{name} ends"));
+                    }
                     for m in &def.members {
                         let slots: Vec<String> = m.slots.iter().map(|s| s.ty.name()).collect();
                         text.push(format!("{name}.{} {}", m.name, slots.join(" ")));

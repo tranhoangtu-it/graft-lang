@@ -370,6 +370,24 @@ and changed all the time.
 A value can't be moved out of an element of a list. Use `clone`, `remove`, `pop`, `take(&mut place)`,
 which leaves something empty behind, or `replace(&mut place, new)`; both give back the old value.
 
+A type can have a function `drop`, as with `impl Drop for Name` in Rust. It runs when the value goes
+away: at the end of the scope of its owner, in the opposite order of the declarations, or where a
+new value takes its place. `drop(x)` lets a value go before that. Such a value has one owner for
+good, so the compiler never adds a copy of it. What `drop` does isn't in the signatures of the
+functions in which a value goes away.
+
+```rust
+struct Step { name: string }
+
+fn Step::drop(self: &mut Step) uses io { print("{self.name} is over"); }
+
+fn main() {
+    let first = Step { name: "first" };
+    let second = Step { name: "second" };
+    print("{first.name} and {second.name}");
+}
+```
+
 ## Errors
 
 A function that can fail returns a `result`, or an `option` if there is nothing to explain. `?`
@@ -1107,7 +1125,8 @@ the types of the library and can't be defined for others. A pattern for a list n
 elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
 through a type with a function `into_iter`. There is no `{:#?}`.
 
-There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
+When a program ends with a runtime error or with `exit`, no function `drop` runs any more; Rust runs
+them for a panic. There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
 only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
 of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.

@@ -137,6 +137,12 @@ fn zip<T, U>(o: option<T>, other: option<U>) -> option<(T, U)> {
     }
 }
 
+// The value where it is, only to look at it.
+fn seen<T>(o: &option<T>) -> option<&mut T> {
+    let at = __at(o);
+    if __peek(at) == 0 { none } else { some(__own(at + 8)) }
+}
+
 // The value where it is, to be changed.
 fn as_mut<T>(o: &mut option<T>) -> option<&mut T> {
     match o {

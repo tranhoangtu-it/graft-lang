@@ -699,6 +699,7 @@ impl<'a> Lowerer<'a> {
                 let shape = self.layouts.shape(ty)?;
                 let parts: Vec<Part> = shape.members.iter().map(|m| m[0]).collect();
                 self.part_cells(all, &parts, to)?;
+                to.extend(shape.alive.map(|_| Cell::Word(1)));
             }
             (Value::Variant(at, all), _) => {
                 let shape = self.layouts.shape(ty)?;
@@ -706,6 +707,9 @@ impl<'a> Lowerer<'a> {
                 to.push(Cell::Word(*at as i64));
                 self.part_cells(all, &shape.members[*at], to)?;
                 to.resize(end, Cell::Word(0));
+                if shape.alive.is_some() {
+                    to[end - 1] = Cell::Word(1);
+                }
             }
             (Value::Group(all), _) => {
                 let Some(elem) = ty.element() else {
@@ -940,7 +944,7 @@ impl<'a> Lowerer<'a> {
         if let Some((def, owner, at)) = self.types.variant(name) {
             let names = def.names_inside(at);
             let shape = self.layouts.shape(Ty::with_args(owner, args))?;
-            let mut words = vec![Expr::Const(0); shape.width];
+            let mut words = shape.nothing();
             words[0] = Expr::Const(at as i64);
             let place = |init: &&'a Node| names.iter().position(|f| *f == init.val);
             let fields: Vec<(Part, &'a Node)> = n
@@ -960,7 +964,7 @@ impl<'a> Lowerer<'a> {
             };
             fields.push((shape.members[at][0], &init.kids[0]));
         }
-        self.compose(vec![Expr::Const(0); shape.width], &fields)
+        self.compose(shape.nothing(), &fields)
     }
 
     /// A value of an enum.
@@ -969,7 +973,7 @@ impl<'a> Lowerer<'a> {
             return internal(format!("no variant `{full}`"));
         };
         let shape = self.layouts.shape(Ty::with_args(owner, args))?;
-        let mut words = vec![Expr::Const(0); shape.width];
+        let mut words = shape.nothing();
         words[0] = Expr::Const(at as i64);
         let fields: Vec<(Part, &'a Node)> =
             shape.members[at].iter().copied().zip(&n.kids).collect();

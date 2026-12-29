@@ -109,7 +109,7 @@ const EVERY_TYPE: [&str; 56] = [
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 5] = ["Debug", "Hash", "Index", "IndexMut", "Drop"];
+const UNKNOWN: [&str; 4] = ["Debug", "Hash", "Index", "IndexMut"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -401,6 +401,7 @@ impl Parser {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.beside.next |= own == "next";
                         self.beside.iter |= own == "iter";
+                        self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
                         if OF_INPUT.contains(&own) {
                             self.functions.push(own.to_string());

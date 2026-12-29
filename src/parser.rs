@@ -61,6 +61,8 @@ pub struct Beside {
     pub next: bool,
     /// There is a function `iter`, which `x.iter()` can call.
     pub iter: bool,
+    /// A type has a function `drop`, so when a value goes away can matter.
+    pub ends: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
     /// Types that bear the name of one of Rust's iterators.
@@ -86,6 +88,7 @@ impl Beside {
             Kind::Fn => {
                 self.next |= own == "next";
                 self.iter |= own == "iter";
+                self.ends |= own == "drop";
                 self.has_function(own);
             }
             Kind::Struct | Kind::Enum => self.declares(own),
@@ -140,6 +143,21 @@ pub(crate) fn parse_all(
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     parse_with(src, file, module, Beside::default())
+}
+
+/// The same for one of several files. `ends` is whether a type in any of them has a function
+/// `drop`.
+pub(crate) fn parse_one_of(
+    src: &str,
+    file: u32,
+    module: &str,
+    ends: bool,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    let beside = Beside {
+        ends,
+        ..Beside::default()
+    };
+    parse_with(src, file, module, beside)
 }
 
 fn parse_with(

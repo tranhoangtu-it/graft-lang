@@ -398,8 +398,17 @@ impl Parser {
         };
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
+        // `node.next.as_ref().unwrap()` leaves the value where it is.
+        let is_opened = *self.peek() == T::Dot
+            && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
+        let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
         let n = match name {
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
+            _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
+            // The list goes away with what is done to it, which can show.
+            "into_iter" if self.beside.ends && is_place && *self.peek() == T::Dot => {
+                Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
+            }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             _ if self.sockets => sockets::method(name, kids, &self.readers)
                 .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),

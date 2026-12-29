@@ -143,6 +143,11 @@ impl Parser {
             items.push(f);
         }
         self.shows = false;
+        let is_end = |f: &Node| f.val == "drop" && f.kids[0].kids.len() == 1;
+        if of_trait != "Drop" && items.iter().any(|f| f.kind == Kind::Fn && is_end(f)) {
+            let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
+            return self.err("E0009", msg.to_string());
+        }
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {
             items = self.made_from(&owner, from, items)?;

@@ -1,0 +1,89 @@
+drop temp in if
+long
+13
+drop temp in match
+drop temp in let
+11
+1 2
+drop yy
+drop x
+ta tb
+shadow
+two p1 p2
+drop p2
+drop p1
+two tb shadow
+drop shadow
+drop tb
+drop m1
+old m1 again
+drop m1 again
+drop m1 third
+removed
+drop m2
+[1, 2]
+drop b1
+drop b2
+drop f1
+drop f3
+drop f2
+Some(2)
+n1 n2
+drop n1
+drop n2
+drop s3
+Some(2)
+stack with 2
+popping s2
+drop s2
+popping s1
+drop s1
+chained
+drop ok
+true
+true
+drop err
+drop pick b
+pick a
+drop pick a
+drop pick a
+pick b
+drop pick b
+after
+drop q0
+queue 2
+[2, 2]
+one
+drop c1
+one
+drop c2
+["c1", "c2"]
+drop loop
+got loop
+drop k0
+drop k2
+Some(N("k1"))
+a
+drop z
+set
+drop a
+1
+drop default
+some
+made
+drop mm
+drop mm
+2
+drop mm
+drop mm
+drop block
+end
+drop made
+drop some
+drop other
+drop k1
+drop loop
+drop q1
+drop q2
+drop after
+drop ta

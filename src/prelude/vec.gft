@@ -479,8 +479,24 @@ fn skip_while<T>(v: &[T], wanted: fn(&T) -> bool) -> vec<T> {
 
 // Keeps the elements that are wanted, in place.
 fn retain<T>(v: &mut vec<T>, wanted: fn(&T) -> bool) {
-    let kept = filter(v, wanted);
-    *v = kept;
+    let list = __word(v);
+    let step = __stride(v);
+    let count = len(v);
+    let mut kept = 0;
+    for i in 0..count {
+        let at = list + 8 + i * step;
+        if wanted(v[i]) {
+            if kept != i {
+                __copy(at, list + 8 + kept * step, step);
+            }
+            kept += 1;
+        } else if __owns(v) {
+            __drop_at(at, v);
+        }
+    }
+    if kept != count {
+        __poke(list, kept);
+    }
 }
 
 // The elements that are wanted, and the others.
@@ -955,13 +971,24 @@ fn unique<T>(v: &[T]) -> vec<T> {
 
 // Leaves one of several equal elements that stand side by side.
 fn dedup<T>(v: &mut vec<T>) {
-    let mut out: vec<T> = [];
-    for i, x in v {
-        if i == 0 || x != v[i - 1] {
-            out.push(clone(x));
+    let list = __word(v);
+    let step = __stride(v);
+    let count = len(v);
+    let mut kept = min(count, 1);
+    for i in 1..count {
+        let at = list + 8 + i * step;
+        if v[i] != v[kept - 1] {
+            if kept != i {
+                __copy(at, list + 8 + kept * step, step);
+            }
+            kept += 1;
+        } else if __owns(v) {
+            __drop_at(at, v);
         }
     }
-    *v = out;
+    if kept != count {
+        __poke(list, kept);
+    }
 }
 
 // How often each element is there, by the element.

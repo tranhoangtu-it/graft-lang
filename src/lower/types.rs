@@ -210,6 +210,9 @@ impl Lowerer<'_> {
         if ty.handle().is_some() {
             return Ok(vec![self.clone_handle(ty, place.word(0))?]);
         }
+        if self.types.destructor(ty).is_some() {
+            return self.no_copy_of(ty);
+        }
         let word = self.borrowed(place, ty)?;
         let callee = Callee::Fn(self.need(Instance::Glue(Glue::Clone, ty)));
         self.result_of(callee, vec![word], ty)
@@ -238,7 +241,8 @@ impl Lowerer<'_> {
             self.out.push(Stmt::Do(call));
             return Ok(());
         }
-        if let (Ty::Named(..), Place::Words(_), None) = (ty, place, end_and_copy(ty)) {
+        let has_end = end_and_copy(ty).is_some() || self.types.destructor(ty).is_some();
+        if let (Ty::Named(..), Place::Words(_), false) = (ty, place, has_end) {
             let shape = self.layouts.shape(ty)?;
             if !shape.is_enum {
                 return self.drop_parts(place, &shape.members);

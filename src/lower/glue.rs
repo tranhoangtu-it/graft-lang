@@ -101,7 +101,18 @@ impl Lowerer<'_> {
             let end = self.runtime(end, vec![value.clone()]);
             self.out.push(Stmt::Do(end));
         }
-        let place = self.lent(value, ty)?;
+        let mut place = self.lent(value, ty)?;
+        let alive = self.layouts.shape(ty)?.alive;
+        if let (Some((full, args)), Some(alive)) = (self.types.destructor(ty), alive) {
+            if let Place::Words(words) = place {
+                place = self.boxed(words)?;
+            }
+            let symbol = self.symbol_of(full, args);
+            let call = Expr::call(&symbol, vec![place.address()?]);
+            let is_alive = place.word(alive);
+            self.out
+                .push(Stmt::If(is_alive, vec![Stmt::Do(call)], Vec::new()));
+        }
         let tag = self.tag(ty, &place)?;
         self.for_members(ty, &tag, |s, _, parts| {
             for p in parts {

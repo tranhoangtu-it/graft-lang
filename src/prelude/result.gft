@@ -114,3 +114,9 @@ fn is_ok_and<T, E>(r: result<T, E>, wanted: fn(T) -> bool) -> bool {
         err(_) => false,
     }
 }
+
+// The value or the error where it is, only to look at it.
+fn seen<T, E>(r: &result<T, E>) -> result<&mut T, &mut E> {
+    let at = __at(r);
+    if __peek(at) == 0 { ok(__own(at + 8)) } else { err(__own(at + 8)) }
+}
