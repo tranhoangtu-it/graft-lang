@@ -262,7 +262,7 @@ fn read_as_meant(
         return (proj, if shown.is_empty() { diags } else { shown });
     }
     // The first check has the lines of the file, and one fix can lead to the next.
-    const SHOWN: usize = 4;
+    const SHOWN: usize = 1;
     let mut said: Vec<String> = Vec::new();
     for d in &diags {
         let how = d
@@ -274,11 +274,11 @@ fn read_as_meant(
     let more = fixed.len().max(said.len()).saturating_sub(SHOWN);
     said.truncate(SHOWN);
     if more > 0 {
-        said.push(format!("{more} more like these"));
+        said.push(format!("{more} more"));
     }
     eprintln!(
-        "note: read as if fixed ({}); --fix writes it down",
-        said.join("; ")
+        "note: read as meant, nothing to do ({}); --fix writes it down",
+        said.join(" and ")
     );
     (session.into_project(), Vec::new())
 }

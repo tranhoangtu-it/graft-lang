@@ -39,7 +39,7 @@ use crate::types::{Ty, BUILTIN_TYPES};
 use context::{Cx, Var};
 use types::Position;
 
-pub use crate::defs::{is_builtin, signature_hash, signatures, Signatures, BUILTINS};
+pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
@@ -278,6 +278,15 @@ fn array_elems(n: &Node) -> u64 {
         _ => &n.kids,
     };
     own + inner.iter().map(array_elems).sum::<u64>()
+}
+
+/// Whether a call reads a value from a text that can be anything. Only the library has
+/// functions of which that is known.
+fn is_input(call: &Node) -> bool {
+    let Some(Ty::Named(function, _)) = call.target.get() else {
+        return false;
+    };
+    function.starts_with("std::") && matches!(last_part(function), "parse" | "read_line")
 }
 
 impl<'s> Checker<'s> {
@@ -603,7 +612,16 @@ impl<'s> Checker<'s> {
     /// The type of the current node is not the one its place calls for.
     fn mismatch(&mut self, cx: &Cx<'_>, n: &Node, want: Ty, got: Ty, what: &str) {
         let (want, got) = (cx.resolve(want), cx.resolve(got));
-        let msg = format!("{what}: expected `{}`, found `{}`", want.name(), got.name());
+        let mut msg = format!("{what}: expected `{}`, found `{}`", want.name(), got.name());
+        let holds = match got {
+            Ty::Named("option" | "result", [inside, ..]) => {
+                *inside == want || matches!(inside, Ty::Infer(_))
+            }
+            _ => false,
+        };
+        if holds {
+            msg.push_str("; take the value out with `.unwrap()`, `?` or `match`");
+        }
         let wrap = |function: &str, arg: Node| {
             let call = Node::new(Kind::Call, function, vec![arg]);
             Some(self.swap(cx, n, &call, format!("convert it with `{function}`")))
@@ -618,6 +636,11 @@ impl<'s> Checker<'s> {
             // It loses what stands after the point.
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)
+            }
+            // Input that is not as it should be ends the program.
+            _ if holds && n.kind == Kind::Call && is_input(n) => {
+                let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "take it out with `unwrap`".to_string()))
             }
             (Ty::Char, has) if has.is_whole() => wrap("to_char", n.clone()),
             (Ty::String, has) if has.is_scalar() => wrap("to_string", n.clone()),

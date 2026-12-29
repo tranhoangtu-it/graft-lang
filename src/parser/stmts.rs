@@ -239,6 +239,9 @@ impl Parser {
         if matches!(self.peek(), T::Ident(_)) && has_pattern {
             return self.let_else(start);
         }
+        if *self.peek() == T::LParen && !mutable && self.has_inner_pattern() {
+            return self.let_else(start);
+        }
         let has_parts = matches!(self.peek(), T::LParen | T::LBracket);
         if has_parts && mutable {
             return self.err(
@@ -255,6 +258,9 @@ impl Parser {
         };
         self.expect(T::Assign)?;
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        if name.starts_with('[') && self.eat(&T::Else)? {
+            init = self.of_length(&name, init)?;
+        }
         // `let x = m.entry(k).or_insert(1);` is a name for the place it is in then.
         if init.kind == Kind::Call && matches!(init.val.as_str(), ".or_insert" | ".or_insert_with")
         {
@@ -299,6 +305,50 @@ impl Parser {
             _ => Kind::Let,
         };
         Ok(Node::new(kind, name, vec![ty, init]).at(self.span(start, end)))
+    }
+
+    /// Whether the parts of the tuple that comes next are more than names, as in
+    /// `(Some(a), Some(b))`.
+    fn has_inner_pattern(&self) -> bool {
+        let mut open = 0;
+        for pair in self.toks[self.pos..].windows(2) {
+            match (&pair[0].t, &pair[1].t) {
+                (T::Ident(_), T::LParen | T::LBrace) => return true,
+                (T::LParen, _) => open += 1,
+                (T::RParen, _) => open -= 1,
+                (T::Assign | T::Semi | T::Eof, _) => return false,
+                _ => {}
+            }
+            if open == 0 {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// What follows the `else` of `let [a, b] = list else { .. };`: the list if it has as many
+    /// elements as there are names, which is
+    /// `match list { parts if len(parts) == 2 => parts, _ => { .. } }`.
+    fn of_length(&mut self, names: &str, list: Node) -> R<Node> {
+        let otherwise = self.block()?;
+        let span = self.span(list.span.start, self.last_end);
+        let count = names::parts(names).map_or(0, |parts| parts.len());
+        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+        let parts = || new(Kind::Var, "parts", vec![]);
+        let length = new(Kind::Call, "len", vec![parts()]);
+        let wanted = new(Kind::Int, &count.to_string(), vec![]);
+        let fits = new(Kind::Binary, "==", vec![length, wanted]);
+        let arm = vec![
+            new(Kind::Pattern, "parts", vec![]),
+            new(Kind::Guard, "", vec![fits]),
+            new(Kind::Block, "", vec![parts()]),
+        ];
+        let arms = vec![
+            habits::copied(list),
+            new(Kind::Arm, "", arm),
+            self.otherwise(otherwise),
+        ];
+        Ok(new(Kind::Match, "", arms))
     }
 
     /// Reads the value of a variable of type `wanted`.
@@ -360,6 +410,7 @@ impl Parser {
         let pattern = self.pattern()?;
         let bound = crate::ast::binding(&pattern);
         let name = names::kept(bound.iter().map(|b| b.val.as_str()));
+        let changing: Vec<String> = bound.iter().flat_map(|b| names::changing(&b.val)).collect();
         if name == "()" {
             return self.err(
                 "E0002",
@@ -388,6 +439,8 @@ impl Parser {
             }
         }
         let bound = self.named(&name, names_at)?;
+        let changing = changing.iter().filter(|_| value.kind != Kind::Ref);
+        let name = changing.fold(name, |all, one| names::with_mut(&all, one));
         let take = Node::new(Kind::Block, "", vec![bound]).at(names_at);
         let mut arms = vec![
             value,
@@ -396,9 +449,10 @@ impl Parser {
         arms.extend(otherwise.map(|b| self.otherwise(b)));
         let init = Node::new(Kind::Match, "", arms).at(span);
         let ty = Node::new(Kind::Type, "_", vec![]).at(names_at);
-        let kind = match is_tuple(&name) {
-            true => Kind::LetTuple,
-            false => Kind::Let,
+        let (kind, name) = match names::variable(&name) {
+            (one, true) => (Kind::LetMut, one),
+            (all, _) if is_tuple(all) => (Kind::LetTuple, all),
+            (one, _) => (Kind::Let, one),
         };
         Ok(Node::new(kind, name, vec![ty, init]).at(span))
     }
@@ -508,16 +562,18 @@ impl Parser {
     /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
     fn for_stmt(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
-        let mut names = self.names(false)?;
+        let mut names = self.loop_names()?;
         if self.eat(&T::Comma)? {
-            names = format!("{names}, {}", self.names(false)?);
+            names = format!("{names}, {}", self.loop_names()?);
         }
+        let changing = names::changing(&names);
+        let names = names.replace("mut ", "");
         self.expect(T::In)?;
         let items = self.header_expr()?;
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
         if !inclusive && *self.peek() != T::DotDot {
-            let body = self.block()?;
+            let body = self.body_of(&changing)?;
             let end = body.span.end;
             let mut n =
                 Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end));
@@ -536,13 +592,34 @@ impl Parser {
             true => Node::new(Kind::Var, "i64::MAX", vec![]).at(items.span),
             false => self.header_expr()?,
         };
-        let body = self.block()?;
+        let body = self.body_of(&changing)?;
         let end = body.span.end;
         let kind = match inclusive {
             true => Kind::ForThrough,
             false => Kind::ForRange,
         };
         Ok(Node::new(kind, names, vec![items, to, body]).at(self.span(start, end)))
+    }
+
+    fn loop_names(&mut self) -> R<String> {
+        Ok(match self.eat(&T::Mut)? {
+            true => format!("mut {}", self.names(false)?),
+            false => self.names(true)?,
+        })
+    }
+
+    /// The body of a loop. A variable of the loop that changes, as in `for mut x in items`, is
+    /// one of the body that starts with that value: `let mut x = x;`.
+    fn body_of(&mut self, changing: &[String]) -> R<Node> {
+        let mut body = self.block()?;
+        let span = body.span;
+        let own = changing.iter().map(|name| {
+            let ty = Node::new(Kind::Type, "_", vec![]).at(span);
+            let value = Node::new(Kind::Var, name.as_str(), vec![]).at(span);
+            Node::new(Kind::LetMut, name.as_str(), vec![ty, value]).at(span)
+        });
+        body.kids.splice(0..0, own);
+        Ok(body)
     }
 
     /// `match value { pattern => { .. } .. }`, as a statement or a value.

@@ -493,6 +493,13 @@ impl<'s> Checker<'s> {
     }
 
     fn no_fields(&mut self, n: &Node, prefix: &str, ty: Ty, field: &str, cx: &Cx<'_>) {
+        if let Ty::Infer(_) = ty {
+            let msg = format!(
+                "the type of `{prefix}` is not known here, so neither is its `{field}`; write it where the variable is made, as in `let mut m: map<string, (i64, i64)> = new_map();`"
+            );
+            self.error(cx, "E0513", n, msg, None);
+            return;
+        }
         let hint = match ty {
             Ty::Named("map", _) => {
                 "not a struct; there are `m[key]`, `get`, `keys(m)`, `values(m)` and `len(m)`"

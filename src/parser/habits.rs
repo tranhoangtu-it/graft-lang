@@ -252,6 +252,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("io", "stdin" | "stdout", 0) => last,
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
+        ("fs", "read_to_string", 1) => "read_file",
+        ("fs", "write", 2) => "write_file",
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
         ("isize", ..) => return Ok(call(&format!("i64::{last}"), args)),

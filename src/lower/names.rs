@@ -46,10 +46,9 @@ impl<'a> Lowerer<'a> {
         leaf: fn(&mut Self, &'a str, Ty, Place) -> R<()>,
     ) -> R<()> {
         let Some(parts) = names::parts(text) else {
-            return if text == "_" {
-                Ok(())
-            } else {
-                leaf(self, text, seen, place)
+            return match names::variable(text) {
+                ("_", _) => Ok(()),
+                (name, _) => leaf(self, name, seen, place),
             };
         };
         if names::is_list(text) {

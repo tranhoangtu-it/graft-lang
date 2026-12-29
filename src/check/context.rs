@@ -516,7 +516,10 @@ impl<'a> Cx<'a> {
     /// Notes that a taker binds a variable.
     pub(super) fn bound_by(&mut self, taker: usize, var: usize) {
         self.vars[var].taker = Some(taker);
-        self.takers[taker].binds.push(var);
+        let t = &mut self.takers[taker];
+        t.binds.push(var);
+        // What can be changed is a value of its own, not a look at one.
+        t.is_stale |= self.vars[var].mutable;
     }
 
     /// Notes that `node` has the type of something with one owner that a taker finds.

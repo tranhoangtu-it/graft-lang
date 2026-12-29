@@ -619,7 +619,10 @@ impl Gen {
             let mut pattern = name.clone();
             let is_rest = rest == Some(i);
             if !slots.is_empty() && !is_rest {
-                let names: Vec<String> = slots.iter().map(|slot| self.bind(slot, hold)).collect();
+                let names: Vec<String> = slots
+                    .iter()
+                    .map(|slot| self.bind_inside(slot, hold))
+                    .collect();
                 pattern = held(name, &names);
             }
             let body = body(self);

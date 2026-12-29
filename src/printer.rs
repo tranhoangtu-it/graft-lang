@@ -255,11 +255,20 @@ fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
     let (pattern, then, otherwise) = one_pattern(init)?;
     let bound = crate::ast::binding(pattern);
     let names = names::kept(bound.iter().map(|b| b.val.as_str()));
-    let hands_on = only(then).is_some_and(|v| is_named(v, &s.val));
+    let hands_on = only(then).is_some_and(|v| is_named(v, &names));
+    // The same ones can be changed, in the pattern and after it.
+    let changing: Vec<String> = bound.iter().flat_map(|b| names::changing(&b.val)).collect();
+    let all = changing
+        .iter()
+        .fold(names, |all, one| names::with_mut(&all, one));
+    let own = match s.kind {
+        Kind::LetMut => format!("mut {}", s.val),
+        _ => s.val.clone(),
+    };
     let last = otherwise.kids.last()?;
     let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
-    let is_let = matches!(s.kind, Kind::Let | Kind::LetTuple);
-    let fits = is_let && ty.val == "_" && names == s.val && hands_on && leaves;
+    let is_let = matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple);
+    let fits = is_let && ty.val == "_" && all == own && hands_on && leaves;
     fits.then_some((pattern, &init.kids[0], otherwise))
 }
 

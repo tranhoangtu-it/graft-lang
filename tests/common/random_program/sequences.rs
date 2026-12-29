@@ -22,6 +22,18 @@ impl Gen {
         }
     }
 
+    /// The same for a value inside of a pattern, where a variable can be one that changes.
+    pub(super) fn bind_inside(&mut self, ty: &T, hold: Hold) -> String {
+        // One with an owner would take the value out of what is matched.
+        let is_copy = hold != Hold::Change && !self.types.is_owned(ty);
+        if !is_copy || self.rng.pct(75) {
+            return self.bind(ty, hold);
+        }
+        let name = self.fresh("b");
+        self.declare(&name, ty, Hold::Own, true, 0);
+        format!("mut {name}")
+    }
+
     /// A pattern for part of the values of a variant, or one with a condition.
     pub(super) fn narrower(
         &mut self,
@@ -46,7 +58,7 @@ impl Gen {
                     p
                 }
                 _ if looks && self.types.is_owned(slot) => "_".to_string(),
-                _ => self.bind(slot, hold),
+                _ => self.bind_inside(slot, hold),
             });
         }
         let pattern = held(name, &patterns);
@@ -85,7 +97,7 @@ impl Gen {
                 for (i, t) in parts.iter().enumerate() {
                     all.push(match i == at {
                         true => self.narrow(t, hold, deep - 1)?,
-                        false => self.bind(t, hold),
+                        false => self.bind_inside(t, hold),
                     });
                 }
                 Some(format!("({})", all.join(", ")))
@@ -101,7 +113,7 @@ impl Gen {
                         false => None,
                     };
                     is_narrow |= inner.is_some();
-                    all.push(inner.unwrap_or_else(|| self.bind(t, hold)));
+                    all.push(inner.unwrap_or_else(|| self.bind_inside(t, hold)));
                 }
                 is_narrow.then(|| held(name, &all))
             }
@@ -298,6 +310,10 @@ impl Gen {
         self.read.insert(v.id);
         let value = self.lambda(&[(T::Int, Hold::Own)], &v.ty, 2);
         let (name, body) = value[1..].split_once('|')?;
+        // It would leave the lambda that has no value to give.
+        if body.contains('?') {
+            return None;
+        }
         let (f, x) = (self.fresh("f"), self.rng.below(9));
         let i = self.types.number(&v.ty);
         let call = match self.rng.below(3) {

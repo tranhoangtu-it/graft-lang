@@ -44,6 +44,20 @@ pub(crate) fn variable(text: &str) -> (&str, bool) {
     }
 }
 
+/// The variables that have a `mut`.
+pub(crate) fn changing(text: &str) -> Vec<String> {
+    let mut words = text
+        .split(['(', ')', '[', ']', ',', ' '])
+        .filter(|w| !w.is_empty());
+    let mut found = Vec::new();
+    while let Some(word) = words.next() {
+        if word == "mut" {
+            found.extend(words.next().map(str::to_string));
+        }
+    }
+    found
+}
+
 /// All variables in it, `_` among them, in order.
 pub(crate) fn all(text: &str) -> impl Iterator<Item = &str> {
     text.split(['(', ')', '[', ']', ',', ' '])
@@ -96,6 +110,7 @@ mod tests {
         assert_eq!(of_loop("i, [a, b]"), (Some("i"), "[a, b]"));
         assert_eq!(variable("mut a"), ("a", true));
         assert_eq!(all("(a, (_, mut c))").collect::<Vec<_>>(), ["a", "_", "c"]);
+        assert_eq!(changing("mut i, (a, (_, mut c))"), ["i", "c"]);
         assert_eq!(kept(["(a, _)"].into_iter()), "a");
         assert_eq!(kept(["(a, _)", "b"].into_iter()), "(a, b)");
         assert_eq!(of_loop("i, (a, b)"), (Some("i"), "(a, b)"));
