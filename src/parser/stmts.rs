@@ -345,6 +345,14 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
         self.default_for = outer;
+        let is_known = ty
+            .ty
+            .get()
+            .is_some_and(|t| !matches!(t, Ty::Named("option" | "_", _)));
+        let is_used = || self.is_used_as_value(&name) && !self.is_used_as_option(&name, is_of_rust);
+        if is_known || ty.ty.get().is_none() && is_element && is_used() {
+            init = habits::as_element(init);
+        }
         if is_element && habits::gives_element(&init) {
             let is_option = matches!(ty.ty.get(), Some(Ty::Named("option", _)));
             if is_option || self.is_used_as_option(&name, is_of_rust) {

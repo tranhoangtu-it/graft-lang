@@ -122,7 +122,7 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            let sides = vec![habits::looked_at(lhs), habits::looked_at(rhs)];
+            let sides = habits::sides(op, habits::looked_at(lhs), habits::looked_at(rhs));
             lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
                 return self.too_deep();
@@ -703,6 +703,10 @@ impl Parser {
                     }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
+                if n.val == "print" {
+                    let shown = std::mem::take(&mut n.kids).into_iter();
+                    n.kids = shown.map(habits::as_element).collect();
+                }
                 template::take_names_out(&n.val, &mut n.kids);
                 Ok(n.at(self.span(s, end)))
             }

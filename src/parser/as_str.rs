@@ -81,6 +81,68 @@ impl Parser {
         habits::gives_option_in_rust(last) && !self.beside.elements.iter().any(|e| e == last)
     }
 
+    /// Whether something is done with the variable in the rest of its block that no `option`
+    /// allows: arithmetic, or writing it with `{}`.
+    pub(super) fn is_used_as_value(&self, name: &str) -> bool {
+        let rest = &self.toks[self.pos..];
+        let is_operator = |t: Option<&T>| {
+            matches!(
+                t,
+                Some(
+                    T::Plus
+                        | T::Minus
+                        | T::Star
+                        | T::Slash
+                        | T::Percent
+                        | T::Lt
+                        | T::Gt
+                        | T::Le
+                        | T::Ge
+                )
+            )
+        };
+        let at = |i: usize| rest.get(i).map(|t| &t.t);
+        let mut open = 0;
+        for (i, t) in rest.iter().enumerate() {
+            match &t.t {
+                T::LBrace => open += 1,
+                T::RBrace if open == 0 => return false,
+                T::RBrace => open -= 1,
+                T::Ident(w) if w == name => {
+                    let before = i.checked_sub(1).and_then(at);
+                    if is_operator(before) || is_operator(at(i + 1)) {
+                        return true;
+                    }
+                }
+                T::Str(text) => {
+                    let ways = [
+                        format!("{{{name}}}"),
+                        format!("{{{name}:"),
+                        format!("{name}$"),
+                    ];
+                    let is_shown = ways.iter().any(|w| text.contains(w));
+                    if is_shown && !text.contains(&format!("{{{name}:?}}")) {
+                        return true;
+                    }
+                    let ends = |t: &T| matches!(t, T::Semi | T::Eof);
+                    let args = rest[i..].iter().take_while(|t| !ends(&t.t));
+                    let args: Vec<&T> = args.map(|t| &t.t).collect();
+                    let is_alone = |w: &[&T]| {
+                        w[0] == &T::Comma
+                            && matches!(w[1], T::Ident(w) if w == name)
+                            && matches!(w[2], T::Comma | T::RParen)
+                    };
+                    let has_holes = text.contains('{') && !text.contains(":?}");
+                    if has_holes && args.windows(3).any(is_alone) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Whether the variable, whose value was just read, is taken for an `option` in the rest
     /// of its block. `is_of_rust` says whether there was an iterator of Rust in that value:
     /// then `{:?}` writes it as one.
@@ -99,7 +161,9 @@ impl Parser {
                 T::Ident(w) if w == "Some" || w == "None" => in_pattern = true,
                 T::Assign if in_pattern && is_name(at(i + 1)) => return true,
                 T::Match if is_name(at(i + 1)) => return true,
-                T::EqEq | T::NotEq if i > 0 && is_name(at(i - 1)) => {
+                T::EqEq | T::NotEq | T::Lt | T::Gt | T::Le | T::Ge
+                    if i > 0 && is_name(at(i - 1)) =>
+                {
                     if matches!(at(i + 1), Some(T::Ident(w)) if w == "Some" || w == "None") {
                         return true;
                     }

@@ -22,8 +22,8 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
     })
 }
 
-/// `println!("{:?}", v.iter().max())` writes `Some(3)`. `elements` are the places of the
-/// values that end in such a call.
+/// `println!("{:?}", v.iter().max())` writes `Some(3)`, and `{}` the element. `elements` are the
+/// places of the values that end in such a call.
 fn show_options(args: &mut [Node], elements: &[Span]) {
     if elements.is_empty() {
         return;
@@ -42,8 +42,11 @@ fn show_options(args: &mut [Node], elements: &[Span]) {
         };
         next += spec.takes();
         let value = next.checked_sub(1).and_then(|i| values.get_mut(i));
-        if let Some(value) = value.filter(|v| spec.quoted && elements.contains(&v.span)) {
-            *value = habits::as_option(value.clone());
+        if let Some(value) = value.filter(|v| elements.contains(&v.span)) {
+            *value = match spec.quoted {
+                true => habits::as_option(value.clone()),
+                false => habits::as_element(value.clone()),
+            };
         }
     }
 }
@@ -146,7 +149,7 @@ impl Parser {
                 }
                 let is_element = p.ends_in_element();
                 let value = p.ranged()?;
-                if is_element && habits::gives_element(&value) {
+                if is_element {
                     elements.push(value.span);
                 }
                 args.push(value);

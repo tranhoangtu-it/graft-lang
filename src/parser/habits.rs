@@ -83,6 +83,30 @@ fn without_option(n: &Node) -> Option<&'static str> {
     (n.kind == Kind::Call).then_some(known.0)
 }
 
+/// The element itself where a call of an iterator of Rust gives an `Option` with it, for a
+/// place that has no use for one, as in `v.iter().max() + 1`. An empty list ends the program.
+pub(super) fn as_element(mut n: Node) -> Node {
+    if let Some(name) = without_option(&n).filter(|_| !is_made(&n)) {
+        n.val = name.to_string();
+    }
+    n
+}
+
+/// The sides of an operator: elements, unless both are an `Option`, which compare as well.
+pub(super) fn sides(op: &str, lhs: Node, rhs: Node) -> Vec<Node> {
+    let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float | Kind::Char | Kind::Str);
+    let both = without_option(&lhs).is_some() && without_option(&rhs).is_some();
+    let takes_elements = match op {
+        "==" | "!=" => is_number(&lhs) || is_number(&rhs),
+        "&&" | "||" => false,
+        _ => !both,
+    };
+    match takes_elements {
+        true => vec![as_element(lhs), as_element(rhs)],
+        false => vec![lhs, rhs],
+    }
+}
+
 /// The value of a `match` or an `if let` that looks for `some`.
 pub(super) fn as_option(mut n: Node) -> Node {
     if let Some(name) = of_some(&n) {
