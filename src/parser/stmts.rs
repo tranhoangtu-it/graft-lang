@@ -267,10 +267,9 @@ impl Parser {
             return Ok(Node::new(Kind::ExprStmt, "", vec![init]).at(span));
         }
         // `&v[a..b]` is a copy of that part.
-        if init.kind == Kind::Ref && init.kids[0].kind == Kind::Index {
-            if init.kids[0].kids[1].kind == Kind::Range {
-                init = habits::looked_at(init);
-            }
+        let is_part = |n: &Node| n.kind == Kind::Index && n.kids[1].kind == Kind::Range;
+        if init.kind == Kind::Ref && is_part(&init.kids[0]) {
+            init = habits::looked_at(init);
         }
         if init.val == ".bytes" && !mutable && !has_parts && self.is_only_indexed(&name) {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);

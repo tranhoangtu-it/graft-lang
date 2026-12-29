@@ -6,9 +6,11 @@ memory. The language itself is described in [language.md](language.md).
 
 ## Errors
 
-`graft check <file or folder>` prints one JSON object. The exit code is 0 when there are no errors,
-1 when there are some, and 2 when the command itself could not be carried out; the object has an
-`error` then instead of `diagnostics`.
+`graft check <file or folder>` prints nothing when there is no error, and otherwise a few lines for
+each: the message, the place and the fix. With `--json`, which `build`, `test`, `fix`, `fmt` and
+`patch` know as well, it prints one JSON object. The exit code is 0 when there are no errors, 1 when
+there are some, and 2 when the command itself could not be carried out; the object has an `error`
+then instead of `diagnostics`.
 
 ```json
 {"ok":false,"errors":1,"diagnostics":[{
@@ -25,7 +27,13 @@ memory. The language itself is described in [language.md](language.md).
 `node` says where the error is in the tree, `span` where it is in the text, with lines and columns
 counted from 1. A `fix` has a patch that can be sent back as it is. `sure` is `false` when the
 compiler only guesses, for example at the name that was meant. `graft fix` applies the fixes that
-are sure, checks again and goes on until none is left; the guesses stay in its report.
+are sure, checks again and goes on until none is left; the guesses stay in its report. The option
+`--fix` of `check`, `build`, `run` and `test` does the same before the command goes on.
+
+Some of the sure fixes only say what is plain anyway: a missing `mut` or `&mut`, a value that has to
+be copied, an effect that has to be declared, a whole number where one with a point belongs. If a
+program has no other errors, `check`, `build`, `run` and `test` read it as if these were fixed, say
+so in a note, and leave the file as it is. With `--json` every error is reported.
 
 A file with several syntax errors reports the first one of each item. As long as there are syntax
 errors, nothing else is checked.
@@ -120,7 +128,7 @@ long answers are folded here.
 > {"cmd":"open","path":"hello.gft"}
 < {"ok":true,"functions":2,"errors":1,"diagnostics":[{"code":"E0301","severity":"error",
   "message":"`greet` calls `print` which has effect `io`, but `greet` does not declare it",
-  "file":"hello.gft","span":{"start":{"line":2,"col":5},"end":{"line":2,"col":13}},
+  "file":"hello.gft","span":{"start":{"line":1,"col":20},"end":{"line":1,"col":28}},
   "node":"greet/body/0/expr",
   "fix":{"description":"declare effect `io` on `greet`","sure":true,
   "patch":[{"op":"replace","at":"greet/effects","expect_hash":"045edc2c665f4acf",
@@ -129,7 +137,7 @@ long answers are folded here.
   "with":"uses io"},{"op":"insert","at":"","with":"// Twice as much.\nfn twice(n: i64) -> i64 {\n    n * 2\n}"}]}
 < {"ok":true,"applied":2,"rechecked":3,"errors":0,"diagnostics":[],"us":95}
 > {"cmd":"print","fn":"twice"}
-< {"ok":true,"text":"// Twice as much.\nfn twice(n: i64) -> i64 {\n    return n * 2;\n}\n","us":4}
+< {"ok":true,"text":"// Twice as much.\nfn twice(n: i64) -> i64 { n * 2 }\n","us":4}
 > {"cmd":"run"}
 < {"ok":true,"exit":0,"timed_out":false,"stdout":"7\n","stderr":"","truncated":false,
   "run_us":9300,"bytes":9216,"regenerated":3,"us":14100}

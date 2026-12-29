@@ -803,6 +803,18 @@ fn sorted<T>(v: &[T]) -> vec<T> {
     out
 }
 
+fn sorted_by<T, R>(v: &[T], comes: fn(&T, &T) -> R) -> vec<T> {
+    let mut out = to_vec(v);
+    out.sort_by(comes);
+    out
+}
+
+fn sorted_by_key<T, K>(v: &[T], key: fn(&T) -> K) -> vec<T> {
+    let mut out = to_vec(v);
+    out.sort_by_key(key);
+    out
+}
+
 fn __step(what: &string, n: i64, __line: i64, __site: i64) {
     if n < 1 {
         panic("`{}` takes at least 1, found {}", what, n);

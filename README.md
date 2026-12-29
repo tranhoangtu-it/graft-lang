@@ -122,40 +122,17 @@ If you have seen Rust before, most of this will look familiar. The program shows
 come up most in the files it is given:
 
 ```rust
-struct Entry {
-    word: string,
-    times: i64,
+fn count(text: &string) -> vec<(string, i64)> {
+    let words = text.to_lower().words().filter(|w| w.is_letter());
+    words.counts().entries().sorted_by_key(|(_, times)| -times)
 }
 
-fn count(text: &string) -> vec<Entry> {
-    let mut seen: map<string, i64> = new_map();
-    for word in words(to_lower(text)) {
-        if word.is_letter() {
-            seen[word] = seen.get_or(word, 0) + 1;
-        }
-    }
-    let mut entries: vec<Entry> = [];
-    for word, times in seen {
-        entries.push(Entry { word: clone(word), times });
-    }
-    entries.sort_by(more_often);
-    return entries;
-}
-
-fn more_often(a: &Entry, b: &Entry) -> bool {
-    return a.times > b.times;
-}
-
-fn main() -> result<unit, string> uses io {
+fn main() -> result<unit, string> {
     for path in args() {
-        let mut entries = count(read_file(path)?);
-        entries.truncate(3);
-        print("{}:", path);
-        for e in entries {
-            print("{:>6}  {}", e.times, e.word);
-        }
+        print("{path}:");
+        for (word, times) in count(read_file(path)?).take(3) { print("{times:>6}  {word}"); }
     }
-    return ok();
+    ok()
 }
 ```
 

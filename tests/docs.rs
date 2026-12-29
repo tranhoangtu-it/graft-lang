@@ -9,6 +9,7 @@ use graft::check::check_project;
 use graft::printer;
 
 const LANGUAGE: &str = include_str!("../docs/language.md");
+const GUIDE: &str = include_str!("../docs/guide.md");
 const PROTOCOL: &str = include_str!("../docs/protocol.md");
 const README: &str = include_str!("../README.md");
 const README_VI: &str = include_str!("../docs/README.vi.md");
@@ -27,7 +28,7 @@ fn programs(page: &str) -> Vec<String> {
 #[test]
 fn every_program_in_the_pages_compiles_and_is_canonical() {
     for (page, text, at_least) in [
-        ("docs/language.md", LANGUAGE, 9),
+        ("docs/language.md", LANGUAGE, 10),
         ("README.md", README, 1),
         ("docs/README.vi.md", README_VI, 1),
     ] {
@@ -47,17 +48,28 @@ fn the_programs_of_the_language_page_print_what_they_should() {
     let printed: Vec<(String, i32)> = programs(LANGUAGE).iter().map(|src| run(src)).collect();
     let want = [
         "gcd of 12 and 18 is 6\ngcd of 24 and 18 is 6\ngcd of 36 and 18 is 18\n",
-        "Point { x: 3, y: -4 } has x =    3 and 0.67\n[1.5, 2.0]\nab    |0042|ff\n",
+        "THE CAT AND THE HAT AND THE MAT\n55 25 [25, 16, 9, 4, 1]\n(\"the\", 3)\n55 [4, 9] Some(16)\n",
+        "Point { x: 3, y: -4 } has x =    3 and 0.67\n[1.5, 2.0] text c\nab    |0042|ff\n",
         "area: 42\n",
-        "Dot: 0.00\nCircle(1.0): 3.14\nBox(Size { width: 2.0, height: 3.0 }): 6.00\na few\n3.0\n",
+        "Dot: 0.00\nCircle(1.0): 3.14\nBox { width: 2.0, height: 3.0 }: 6.00\na few 8, an even number many\n2.5\n3\n",
         "[\"grafts\", \"twig\", \"blossom\", \"blossom\"]\nblossom\n4\n",
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
-        "some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" }\n",
-        "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2\nnone\nand cat hat the \n",
+        "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",
+        "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
         "42\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();
     assert_eq!(printed, want);
+}
+
+/// The page for agents is written the short way, which is not the canonical one.
+#[test]
+fn the_program_of_the_guide_does_what_it_should() {
+    let program = programs(GUIDE).swap_remove(0);
+    let input = "3 2\n1 2\n3 4\n5 6\n0 0\n3 4\n1 1\nb,a,b\n";
+    for ran in common::run_everywhere("guide", &program, input) {
+        assert_eq!(ran.out, "  a 1\n  b 2\n3 3 [6] 5.00\n6 1\n", "{}", ran.err);
+    }
 }
 
 /// The requests and the answers of the session on the protocol page.

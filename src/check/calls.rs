@@ -347,6 +347,11 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0102", n, msg, None);
             return;
         }
+        if n.kids.is_empty() && self.sigs.receivers(name).is_some() {
+            let msg = format!("`{name}` works on a value: `x.{name}()`");
+            self.error(cx, "E0202", n, msg, None);
+            return;
+        }
         let written = |new: &str| {
             if method {
                 format!(".{new}")

@@ -224,7 +224,7 @@ fn is_statement(n: &Node) -> bool {
         None => true,
     };
     match n.kind {
-        Kind::If => n.kids.len() == 2 || n.kids[1..].iter().all(|b| has_none(b)),
+        Kind::If => n.kids.len() == 2 || n.kids[1..].iter().all(has_none),
         Kind::Match => n.kids[1..]
             .iter()
             .filter_map(|arm| arm.kids.last())

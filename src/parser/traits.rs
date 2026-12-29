@@ -2,7 +2,7 @@
 //! of functions. A trait says that types have certain functions; here a type just has them,
 //! so what is written for a trait belongs to the type, and the rest says nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
@@ -101,6 +101,15 @@ fn declared(toks: &[Token], word: &T) -> HashMap<String, Vec<String>> {
         }
     }
     found
+}
+
+/// The names of the functions of the file.
+pub(super) fn read_functions(toks: &[Token]) -> HashSet<String> {
+    let name = |w: &[Token]| match (&w[0].t, &w[1].t) {
+        (T::Fn, T::Ident(name)) => Some(name.clone()),
+        _ => None,
+    };
+    toks.windows(2).filter_map(name).collect()
 }
 
 /// The fields of the structs of the file.

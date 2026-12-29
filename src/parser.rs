@@ -10,7 +10,7 @@ mod stmts;
 mod traits;
 mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
@@ -72,6 +72,7 @@ pub(crate) fn parse_all(
     let mut p = Parser::new(toks, file);
     p.read_aliases();
     p.traits = traits::read_traits(&p.toks);
+    p.functions = traits::read_functions(&p.toks);
     p.fields = traits::read_fields(&p.toks);
     p.opened = traits::read_opened(&p.toks);
     let mut items = Vec::new();
@@ -229,6 +230,8 @@ struct Parser {
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
+    /// The names of the functions of the file.
+    functions: HashSet<String>,
     /// The fields of the structs of the file.
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
@@ -269,6 +272,7 @@ impl Parser {
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
+            functions: HashSet::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),
@@ -296,6 +300,7 @@ impl Parser {
             has_next: self.has_next,
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
+            functions: mem::take(&mut self.functions),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
             ..Parser::new(mem::take(&mut self.toks), self.file)

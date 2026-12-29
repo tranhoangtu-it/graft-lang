@@ -257,16 +257,24 @@ fn read_as_meant(
         let shown: Vec<Diagnostic> = diags.iter().filter(is_left).cloned().collect();
         return (proj, if shown.is_empty() { diags } else { shown });
     }
-    let mut lines: Vec<usize> = diags.iter().map(|d| d.start.line).collect();
-    lines.dedup();
-    let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
+    // The first check has the lines of the file, and one fix can lead to the next.
+    const SHOWN: usize = 4;
+    let mut said: Vec<String> = Vec::new();
+    for d in &diags {
+        let how = d
+            .fix
+            .as_ref()
+            .map_or(d.message.as_str(), |f| f.description.as_str());
+        said.push(format!("line {}: {how}", d.start.line));
+    }
+    let more = fixed.len().max(said.len()).saturating_sub(SHOWN);
+    said.truncate(SHOWN);
+    if more > 0 {
+        said.push(format!("{more} more like these"));
+    }
     eprintln!(
-        "note: {} read as meant, line {}; --fix writes it down",
-        match fixed.len() {
-            1 => "1 slip".to_string(),
-            n => format!("{n} slips"),
-        },
-        lines.join(", ")
+        "note: read as if fixed ({}); --fix writes it down",
+        said.join("; ")
     );
     (session.into_project(), Vec::new())
 }

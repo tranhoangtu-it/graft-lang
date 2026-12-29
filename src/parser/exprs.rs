@@ -602,6 +602,14 @@ impl Parser {
                 }
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
+                // `lines()` are those of the input.
+                let of_input = ["lines", "words", "ints", "floats", "chars"];
+                if args.is_empty() && of_input.contains(&name.as_str()) && !self.declares(&name) {
+                    let span = self.span(s, end);
+                    let input = Node::new(Kind::Call, "read_input", vec![]).at(span);
+                    let call = Node::new(Kind::Call, format!(".{name}"), vec![input]);
+                    return Ok(call.at(span));
+                }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,
                     Err(args) => Node::new(Kind::Call, name, args),
@@ -722,6 +730,11 @@ impl Parser {
         let named = Node::new(Kind::Pattern, "others", vec![]).at(span);
         let arm = Node::new(Kind::Arm, "", vec![named, body]).at(span);
         Ok(Node::new(Kind::Match, "", vec![others, arm]).at(span))
+    }
+
+    /// Whether the file has a function of this name.
+    fn declares(&self, name: &str) -> bool {
+        self.functions.contains(name)
     }
 
     /// Whether `[..]` comes next.

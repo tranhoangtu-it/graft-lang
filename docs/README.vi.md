@@ -78,33 +78,17 @@ Nếu từng xem qua code Rust, bạn sẽ thấy khá quen. Chương trình dư
 xuất hiện nhiều nhất:
 
 ```rust
-fn most_common(text: &string) -> option<string> {
-    let mut seen: map<string, i64> = new_map();
-    let mut best = none;
-    let mut most = 0;
-    for word in words(to_lower(text)) {
-        if !word.is_letter() {
-            continue;
-        }
-        let times = seen.get_or(word, 0) + 1;
-        seen[word] = times;
-        if times > most {
-            most = times;
-            best = some(word);
-        }
-    }
-    return best;
+fn count(text: &string) -> vec<(string, i64)> {
+    let words = text.to_lower().words().filter(|w| w.is_letter());
+    words.counts().entries().sorted_by_key(|(_, times)| -times)
 }
 
-fn main() -> result<unit, string> uses io {
+fn main() -> result<unit, string> {
     for path in args() {
-        let text = read_file(path)?;
-        match most_common(text) {
-            some(word) => print("{}: {}", path, word),
-            none => print("{}: không có từ nào", path),
-        }
+        print("{path}:");
+        for (word, times) in count(read_file(path)?).take(3) { print("{times:>6}  {word}"); }
     }
-    return ok();
+    ok()
 }
 ```
 
