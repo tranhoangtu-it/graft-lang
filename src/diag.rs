@@ -75,7 +75,7 @@ const MAX_MESSAGE: usize = 1000;
 const MAX_FIX: usize = 100;
 
 /// A message without its middle, if it is too long.
-fn shortened(message: &str) -> String {
+pub(crate) fn shortened(message: &str) -> String {
     let count = message.chars().count();
     if count <= MAX_MESSAGE {
         return message.to_string();

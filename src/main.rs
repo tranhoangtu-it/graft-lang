@@ -14,7 +14,7 @@ use graft::parser::ParsedFile;
 use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
-use graft::{ast, bench_gen, build, check, link, optimize, patch, printer, project, serve};
+use graft::{ast, bench_gen, build, check, link, lsp, optimize, patch, printer, project, serve};
 
 const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
@@ -39,6 +39,7 @@ usage:
                                                   none is left, then report what remains
   graft serve                                     keep a project in memory; JSON lines on stdin/stdout
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
+  graft lsp                                       the language server for editors, on stdin/stdout
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft --version                                 the version of the compiler
 
@@ -158,6 +159,11 @@ fn run(args: &[String]) -> i32 {
             Err(code) => code,
         },
         Some("ide") => cmd_ide(&args[1..]),
+        // Editors add `--stdio` of their own accord.
+        Some("lsp") => match Args::parse(&args[1..], "graft lsp [--stdio]", 0) {
+            Ok(_) => lsp::serve(),
+            Err(code) => code,
+        },
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");

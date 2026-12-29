@@ -24,6 +24,7 @@ mod layout;
 pub mod lexer;
 pub mod link;
 pub mod lower;
+pub mod lsp;
 mod names;
 pub mod optimize;
 pub mod par;
