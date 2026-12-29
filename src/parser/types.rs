@@ -111,6 +111,9 @@ impl Parser {
             true => self.type_args()?,
             false => Vec::new(),
         };
+        if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
+            return Ok(*of);
+        }
         if let Some(ty) = self.aliased(&name, &args).or(habits::type_of(&name, &args)) {
             return Ok(ty);
         }

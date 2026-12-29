@@ -63,14 +63,14 @@ pub fn module_of_path(path: &str) -> Result<String, String> {
     if folders.is_empty() && names == ["main"] {
         return Ok(String::new());
     }
-    let wrong = names
-        .iter()
-        .enumerate()
-        .find(|(i, n)| !is_name(n) || (*i == 0 && **n == LIBRARY));
+    let wrong = names.iter().enumerate().find(|(i, n)| {
+        let is_type = n.starts_with(|c: char| c.is_ascii_uppercase());
+        !is_name(n) || is_type || (*i == 0 && **n == LIBRARY)
+    });
     match wrong {
         None => Ok(names.join("::")),
         Some((_, name)) => Err(format!(
-            "`{path}` belongs to a module by the name of its {}, but `{name}` cannot be one; use letters, digits and `_`, and not `{LIBRARY}`",
+            "`{path}` belongs to a module by the name of its {}, but `{name}` cannot be one; use letters, of which the first is a small one, digits and `_`, and not `{LIBRARY}`",
             if folders.is_empty() { "file" } else { "folder" }
         )),
     }

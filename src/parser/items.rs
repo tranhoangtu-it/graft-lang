@@ -1,17 +1,13 @@
 //! Declarations: functions, structs, enums and constants.
 
 use crate::ast::{Kind, Node};
-use crate::lexer::{SyntaxError, T};
+use crate::lexer::{is_name, SyntaxError, T};
 
 use super::{habits, settle, Parser, R};
 use crate::types::Ty;
 
 /// Words that start a declaration in other languages, with what to write here.
 const FOREIGN: &[(&str, &str)] = &[
-    (
-        "impl",
-        "there are no `impl` blocks: write plain functions; `f(a, b)` can also be called as `a.f(b)`",
-    ),
     (
         "trait",
         "there are no traits: every type can be compared, ordered, cloned, hashed and printed",
@@ -37,6 +33,52 @@ const FOREIGN: &[(&str, &str)] = &[
 ];
 
 impl Parser {
+    /// The next item, or the functions of an `impl`.
+    pub(super) fn items(&mut self) -> R<Vec<Node>> {
+        match self.is_word("impl") {
+            true => self.functions_of_type(),
+            false => Ok(vec![self.item()?]),
+        }
+    }
+
+    /// `impl<T> Name<T> { fn .. }`: the functions belong to the type, as if each was written
+    /// `fn Name::f<T>(..)`.
+    fn functions_of_type(&mut self) -> R<Vec<Node>> {
+        let above = self.take_spaced_comments();
+        self.bump()?;
+        let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
+        let ty = self.ty()?;
+        if *self.peek() == T::For {
+            return self.err(
+                "E0002",
+                "there are no traits: every type can be compared, ordered, cloned, hashed and printed; write the functions into `impl Type { .. }`".to_string(),
+            );
+        }
+        let (Some(of), Some(Ty::Named(name, _))) = (ty.ty.get(), ty.ty.get()) else {
+            return self.err(
+                "E0002",
+                "an `impl` is for a type of the program".to_string(),
+            );
+        };
+        self.expect(T::LBrace)?;
+        self.of_type = Some((of, generics));
+        let mut items = Vec::new();
+        while !matches!(self.peek(), T::RBrace | T::Eof) {
+            let mut f = self.item()?;
+            if !matches!(f.kind, Kind::Fn) {
+                return self.err("E0002", "an `impl` holds nothing but functions".to_string());
+            }
+            f.val = format!("{name}::{}", f.val);
+            items.push(f);
+        }
+        self.of_type = None;
+        self.expect(T::RBrace)?;
+        if let Some(first) = items.first_mut() {
+            first.comments.splice(0..0, above);
+        }
+        Ok(items)
+    }
+
     pub(super) fn item(&mut self) -> R<Node> {
         let above = self.take_spaced_comments();
         self.gather(above, Self::bare_item)
@@ -145,12 +187,19 @@ impl Parser {
 
     fn fn_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Fn)?;
-        let (name, _, _) = self.ident("a function name")?;
+        let (name, _, _) = self.function_name()?;
         if habits::is_taken(&name) {
             let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
             return self.err("E0009", msg);
         }
-        let generics = self.generics()?;
+        let mut generics = self.generics()?;
+        if let Some((_, of_type)) = &self.of_type {
+            if !of_type.is_empty() {
+                let own = generics.map_or(Vec::new(), |g| g.kids);
+                let all = [of_type.clone(), own].concat();
+                generics = Some(Node::new(Kind::Generics, "", all).at(self.span(start, start)));
+            }
+        }
         self.expect(T::LParen)?;
         let pstart = self.cur().start;
         let mut params = Vec::new();
@@ -182,9 +231,56 @@ impl Parser {
         Ok(f)
     }
 
+    /// The name of a function, or of one that belongs to a type: `Name::f`.
+    fn function_name(&mut self) -> R<(String, u32, u32)> {
+        let is_of_type = |w: &str| {
+            let parts: Vec<&str> = w.split("::").collect();
+            matches!(parts.as_slice(), [ty, f]
+                if ty.starts_with(|c: char| c.is_ascii_uppercase()) && is_name(f))
+        };
+        match self.peek() {
+            T::Ident(w) if is_of_type(w) => self.path("a function name"),
+            _ => self.ident("a function name"),
+        }
+    }
+
+    /// `self`, `&self`, `&mut self` or `mut self` in an `impl`.
+    fn own_param(&mut self) -> R<Option<Node>> {
+        let Some((of, _)) = self.of_type else {
+            return Ok(None);
+        };
+        let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        let is_self = |i: usize| matches!(at(i), Some(T::Ident(w)) if w == "self");
+        let is_label = |i: usize| matches!(at(i), Some(T::Label(_)));
+        let skip = usize::from(is_label(1));
+        let (count, kind, ty) = match self.peek() {
+            T::Amp if is_self(1 + skip) => (2 + skip, Kind::Param, Ty::Ref(of.leak(), false)),
+            T::Amp if at(1 + skip) == Some(&T::Mut) && is_self(2 + skip) => {
+                (3 + skip, Kind::Param, Ty::Ref(of.leak(), true))
+            }
+            T::Mut if is_self(1) => (2, Kind::ParamMut, of),
+            _ if is_self(0) && at(1) != Some(&T::Colon) => (1, Kind::Param, of),
+            _ => return Ok(None),
+        };
+        let start = self.cur().start;
+        for _ in 0..count {
+            self.bump()?;
+        }
+        let span = self.span(start, self.last_end);
+        let node = Node::new(Kind::Type, ty.name(), vec![]).at(span);
+        node.ty.set(ty);
+        Ok(Some(Node::new(kind, "self", vec![node]).at(span)))
+    }
+
     /// `name: type`, a parameter or a field.
     pub(super) fn param(&mut self) -> R<Node> {
-        if self.is_word("self")
+        if let Some(own) = self.own_param()? {
+            return Ok(own);
+        }
+        // As the canonical text has it: `self: &Name`.
+        let is_own = self.is_word("self") && *self.peek2() == T::Colon
+            || *self.peek() == T::Mut && matches!(self.peek2(), T::Ident(w) if w == "self");
+        if self.is_word("self") && !is_own
             || (*self.peek() == T::Amp && matches!(self.peek2(), T::Ident(w) if w == "self"))
         {
             return self.err(
@@ -194,7 +290,10 @@ impl Parser {
             );
         }
         let mutable = self.eat(&T::Mut)?;
-        let (name, s, _) = self.ident("a parameter name")?;
+        let (name, s, _) = match is_own {
+            true => self.path("a parameter name")?,
+            false => self.ident("a parameter name")?,
+        };
         self.expect(T::Colon)?;
         let t = self.ty()?;
         let e = t.span.end;

@@ -78,16 +78,35 @@ fn is_for_own_type(item: &Node) -> bool {
     )
 }
 
+/// Whether a part of a name is that of a type of the program that functions belong to, as in
+/// `Stack::push`. The name of a module does not start with a capital letter.
+fn is_type_part(part: &str) -> bool {
+    part.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
 /// The module of a full name, empty at the root.
 pub fn module_of(name: &str) -> &str {
-    name.rsplit_once("::").map_or("", |(module, _)| module)
+    let owner = name.rsplit_once("::").map_or("", |(owner, _)| owner);
+    let (outer, last) = owner.rsplit_once("::").unwrap_or(("", owner));
+    match is_type_part(last) && outer != LIBRARY {
+        true => outer,
+        false => owner,
+    }
+}
+
+/// A full name as it is written in its module.
+pub fn own_part(name: &str) -> &str {
+    match module_of(name) {
+        "" => name,
+        module => &name[module.len() + 2..],
+    }
 }
 
 /// How the full name is written in `module`.
 fn written_in<'n>(full: &'n str, module: &str) -> &'n str {
     let owner = module_of(full);
     if owner.is_empty() || owner == module {
-        return last_part(full);
+        return own_part(full);
     }
     let in_library = full
         .strip_prefix(LIBRARY)
@@ -544,7 +563,8 @@ fn tuple_def(count: usize) -> TypeDef {
 /// Whether an item may not have the name it has, whatever else is declared.
 pub(crate) fn is_reserved(item: &Node) -> bool {
     let name = last_part(&item.val);
-    (is_builtin(name) && !is_for_own_type(item))
+    let is_of_type = own_part(&item.val) != name && !name.starts_with(RESERVED_PREFIX);
+    (is_builtin(name) && !is_of_type && !is_for_own_type(item))
         || (item.kind.is_type_item() && BUILTIN_TYPES.contains(&name))
         || module_of(&item.val).split("::").next() == Some(LIBRARY)
 }

@@ -110,7 +110,7 @@ impl<'s> Checker<'s> {
                 return Some(*ret);
             }
         }
-        if can_be_own(name) && !n.kids.is_empty() {
+        if (can_be_own(name) || method && is_builtin(name)) && !n.kids.is_empty() {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
@@ -126,7 +126,11 @@ impl<'s> Checker<'s> {
             }
         }
         if !method {
-            if let Some(found) = self.find_variant(name, cx.module) {
+            let found = self.find_variant(name, cx.module);
+            // `Shape::unit()` can be a function of the type as well.
+            let is_function =
+                |v: &Variant| v.at.is_none() && self.sigs.find_function(name, cx.module).is_some();
+            if let Some(found) = found.filter(|v| !is_function(v)) {
                 return self.make_variant(n, found, want, cx);
             }
         }
@@ -201,8 +205,13 @@ impl<'s> Checker<'s> {
             .filter(|_| method)
             .and_then(module_of_type)
             .map(|m| format!("{m}::{name}"));
+        // The functions written into an `impl` of the type come before all others.
+        let own = got.and_then(|t| match t {
+            Ty::Named(ty, _) => Some(format!("{ty}::{name}")),
+            _ => None,
+        });
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
-        let known: Vec<Callee<'s>> = [inside, plain, beside, special, wider, library]
+        let known: Vec<Callee<'s>> = [own, inside, plain, beside, special, wider, library]
             .into_iter()
             .flatten()
             .filter_map(|full| {

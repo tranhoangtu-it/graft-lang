@@ -2,7 +2,7 @@
 //! programs with the same tree always print byte-identical text.
 
 use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
-use crate::defs::last_part;
+use crate::defs::{last_part, own_part};
 use crate::names;
 use crate::parser::{binary_strength, UNARY};
 use crate::template;
@@ -539,7 +539,7 @@ impl Printer {
 
     fn fn_item(&mut self, f: &Node) {
         self.text("fn ");
-        self.text(last_part(&f.val));
+        self.text(own_part(&f.val));
         self.generics(f);
         self.starts(&f.kids[0]);
         let params: Vec<&Node> = f.kids[0].kids.iter().collect();

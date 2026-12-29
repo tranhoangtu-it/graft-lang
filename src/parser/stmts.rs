@@ -582,7 +582,12 @@ impl Parser {
             return Ok(n);
         }
         if let T::Ident(_) = self.peek() {
-            let (name, _, mut end) = self.path("a pattern")?;
+            let (mut name, _, mut end) = self.path("a pattern")?;
+            if let (Some((Ty::Named(own, _), _)), Some(rest)) =
+                (&self.of_type, name.strip_prefix("Self::"))
+            {
+                name = format!("{own}::{rest}");
+            }
             let mut binds = Vec::new();
             if *self.peek() == T::LBrace && !self.header {
                 return self.err(

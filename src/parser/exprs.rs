@@ -477,6 +477,14 @@ impl Parser {
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
         let (mut name, s, mut e) = self.path("a name")?;
+        if let Some((Ty::Named(own, _), _)) = &self.of_type {
+            if let Some(rest) = name
+                .strip_prefix("Self")
+                .filter(|r| r.is_empty() || r.starts_with("::"))
+            {
+                name = format!("{own}{rest}");
+            }
+        }
         let types = self.turbofish()?;
         // `Vec::<i64>::new()`
         if !types.is_empty() && *self.peek() == T::Colon && *self.peek2() == T::Colon {

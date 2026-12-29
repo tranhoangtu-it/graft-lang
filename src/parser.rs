@@ -73,11 +73,11 @@ pub(crate) fn parse_all(
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
-            T::Eof => Ok(None),
-            _ => p.item().map(Some),
+            T::Eof => Ok(Vec::new()),
+            _ => p.items(),
         });
         match item {
-            Ok(item) => items.extend(item.map(|i| in_module(i, module))),
+            Ok(all) => items.extend(all.into_iter().map(|i| in_module(i, module))),
             Err(e) => {
                 errors.push(e);
                 if errors.len() == MAX_ERRORS {
@@ -205,6 +205,9 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// The type an `impl` around the current function is for, with its type parameters. It
+    /// is what `self` and `Self` stand for.
+    of_type: Option<(Ty, Vec<Node>)>,
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
 }
@@ -224,6 +227,7 @@ impl Parser {
             wanted: None,
             returned: None,
             lent_until: 0,
+            of_type: None,
             aliases: HashMap::new(),
         }
     }
