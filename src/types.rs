@@ -28,6 +28,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "Ordering",
     "Reverse",
     "BinaryHeap",
+    "BTreeMap",
+    "BTreeSet",
     "Stdin",
     "Stdout",
     "u8",
@@ -40,8 +42,17 @@ pub const BUILTIN_TYPES: &[&str] = &[
 ];
 
 /// The types of the library whose fields are for the library alone.
-pub(crate) const SEALED_TYPES: &[&str] =
-    &["map", "range", "set", "deque", "heap", "big", "BinaryHeap"];
+pub(crate) const SEALED_TYPES: &[&str] = &[
+    "map",
+    "range",
+    "set",
+    "deque",
+    "heap",
+    "big",
+    "BinaryHeap",
+    "BTreeMap",
+    "BTreeSet",
+];
 
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
@@ -387,8 +398,8 @@ impl Ty {
     pub fn items(self) -> Option<Ty> {
         match self {
             RANGE => Some(Ty::I64),
-            Ty::Named("set" | "deque" | "heap", [t]) => Some(*t),
-            Ty::Named("map", [key, value]) => Ty::tuple(&[*key, *value]),
+            Ty::Named("set" | "deque" | "heap" | "BTreeSet", [t]) => Some(*t),
+            Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }
     }

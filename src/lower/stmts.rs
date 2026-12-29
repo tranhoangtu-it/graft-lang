@@ -312,8 +312,8 @@ impl<'a> Lowerer<'a> {
         if can_leave(target) {
             self.guard(&mut values, ty, &mut guards)?;
         }
-        let into_map =
-            target.kind == Kind::Index && matches!(self.ty(&target.kids[0])?, Ty::Named("map", _));
+        let into_map = target.kind == Kind::Index
+            && matches!(self.ty(&target.kids[0])?, Ty::Named("map" | "BTreeMap", _));
         let place = self.after(&mut values, |s| {
             if into_map {
                 let base = s.spot(&target.kids[0])?;

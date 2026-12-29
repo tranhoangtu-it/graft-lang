@@ -44,6 +44,18 @@ struct Callee<'s> {
     fits: bool,
 }
 
+/// Which argument of a function for texts says what to look for, where that need not be a
+/// text.
+fn pattern_at(function: &str) -> Option<usize> {
+    match function.strip_prefix("std::string::")? {
+        "split" | "contains" | "index_of" | "rfind" | "starts_with" | "ends_with"
+        | "trim_matches" | "trim_start_matches" | "trim_end_matches" | "split_once" | "replace"
+        | "strip_prefix" | "strip_suffix" | "count" => Some(1),
+        "splitn" => Some(2),
+        _ => None,
+    }
+}
+
 /// The library keeps functions for one kind of value in a module named after it.
 fn receiver_module(ty: Ty) -> Option<&'static str> {
     Some(match ty {
@@ -407,6 +419,36 @@ impl<'s> Checker<'s> {
                 return Some(sig.ret);
             }
         }
+        if let Some(at) = pattern_at(&callee.full).filter(|at| *at < n.kids.len()) {
+            // What to look for in a text: another one, a character, one of several, or one
+            // for which a function says so.
+            let what = match &n.kids[at] {
+                r if r.kind == Kind::Ref => &r.kids[0],
+                a => a,
+            };
+            let kind = match what.kind {
+                Kind::Lambda => Some("where"),
+                Kind::Var | Kind::ArrayLit => {
+                    let looked = self.child(n, at, cx, |c, a, cx| c.peel(a, None, cx))?;
+                    match cx.resolve(looked.ty) {
+                        Ty::Fn(..) => Some("where"),
+                        ty if ty.element().is_some() => Some("any"),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let sigs: &'s Signatures = self.sigs;
+            let other = kind.map(|kind| format!("{}_{kind}", callee.full));
+            if let Some((full, sig)) = other.and_then(|f| sigs.function(&f).map(|s| (f, s))) {
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         if callee.full == "std::vec::flatten" {
             // What is there among options and results is as good as lists of one element.
             let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
@@ -667,6 +709,10 @@ impl<'s> Checker<'s> {
             }
             _ => cx.takes(a, target, got),
         };
+        if target == Ty::String && got == Ty::Char && !mutable {
+            // A character stands for the text that is made of it.
+            return None;
+        }
         if !fits {
             self.wrong_argument(a, param, got, &looked, cx);
             return None;

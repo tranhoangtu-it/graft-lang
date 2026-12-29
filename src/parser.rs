@@ -217,6 +217,10 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// Where an `x.iter()` ends that is read as `x`.
+    iter_until: u32,
+    /// The function that is read now is called on such a one.
+    starts_over: bool,
     /// Whether the file has a function `next` of its own.
     has_next: bool,
     /// The type an `impl` around the current function is for, with its type parameters. It
@@ -229,6 +233,8 @@ struct Parser {
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
     opened: HashMap<String, String>,
+    /// Statements that belong behind the current one.
+    after: Vec<Node>,
     /// The parts of parameters that are taken apart, and the names of those.
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
@@ -258,12 +264,15 @@ impl Parser {
             wanted: None,
             returned: None,
             lent_until: 0,
+            iter_until: u32::MAX,
+            starts_over: false,
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),
+            after: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
             also: Vec::new(),

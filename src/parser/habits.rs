@@ -10,7 +10,7 @@ use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
 /// functions itself, so `x.iter()` is read as `x`.
-pub(super) const SAYS_NOTHING: [&str; 11] = [
+pub(super) const SAYS_NOTHING: [&str; 10] = [
     "iter",
     "into_iter",
     "copied",
@@ -18,7 +18,6 @@ pub(super) const SAYS_NOTHING: [&str; 11] = [
     "as_str",
     "as_slice",
     "as_ref",
-    "as_mut",
     "as_deref",
     "by_ref",
     "into",
@@ -139,6 +138,8 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Result", [_, _]) => Ty::with_args("result", args),
         ("HashMap", [_, _]) => Ty::with_args("map", args),
         ("HashSet", [_]) => Ty::with_args("set", args),
+        ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
+        ("BTreeSet", [_]) => Ty::with_args("BTreeSet", args),
         ("VecDeque", [_]) => Ty::with_args("deque", args),
         // What gives one value after the other is a deque, of which the first is taken.
         ("Chars", []) => Ty::with_args("deque", &[Ty::Char]),
@@ -193,7 +194,11 @@ fn call(name: &str, args: Vec<Node>) -> Node {
 /// What a call of an associated function of Rust stands for, such as `String::new()`.
 pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>> {
     let empty = |kind: Kind| Node::new(kind, "", vec![]);
-    let name = short(name);
+    let of_iter = name.strip_prefix("std::").unwrap_or(name);
+    let name = match of_iter.starts_with("iter::") {
+        true => of_iter,
+        false => short(name),
+    };
     let Some((owner, last)) = name.rsplit_once("::") else {
         let renamed = variant(name);
         return match renamed == name {
@@ -215,6 +220,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             "Vec" => empty(Kind::ArrayLit),
             "HashMap" => call("new_map", vec![]),
             "HashSet" => call("new_set", vec![]),
+            "BTreeMap" => call("new_btree_map", vec![]),
+            "BTreeSet" => call("new_btree_set", vec![]),
             "VecDeque" => call("new_deque", vec![]),
             "BinaryHeap" => call("new_binary_heap", vec![]),
             _ => return Err(args),
@@ -225,9 +232,16 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("Vec", "from", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
+        ("BTreeMap", "from" | "from_iter", 1) => ".to_btree_map",
+        ("BTreeSet", "from" | "from_iter", 1) => ".to_btree_set",
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
+        ("iter", "successors", 2) => last,
+        ("iter", "once", 1) => return Ok(Node::new(Kind::ArrayLit, "", args)),
+        ("iter", "empty", 0) => return Ok(empty(Kind::ArrayLit)),
+        // Only so many of them are ever needed.
+        ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
         ("Default" | "default::Default", "default", 0) => "empty",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
@@ -255,15 +269,17 @@ fn is_start(value: &Node) -> bool {
         Kind::Str | Kind::ArrayLit => value.val.is_empty() && value.kids.is_empty(),
         Kind::Call => value.kids.is_empty() && value.val.starts_with("new_"),
         // `or_insert_with(Vec::new)`
-        Kind::Var => TYPES
-            .iter()
-            .any(|t| value.val.strip_prefix(t) == Some("::new")),
+        // `Vec::new` as a function
+        Kind::Lambda => matches!(&value.kids[..], [body] if is_start(&body.kids[0])),
         _ => false,
     }
 }
 
 /// What `receiver.name::<types>(args)` is called here. `args` starts with the receiver.
 pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
+    // The function says whether it changes what it is called on.
+    let receiver = place_of(args.remove(0));
+    args.insert(0, receiver);
     let count = args.len();
     let inner = args[0].val.clone();
     let on = |kind: Kind, val: &str, count: usize| {
@@ -273,7 +289,14 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         return args.swap_remove(0);
     }
     match name {
-        "iter_mut" if count == 1 => Node::new(Kind::Ref, "&mut", args),
+        // What it is to change is found where it is, by a loop or a pattern.
+        "iter_mut" if count == 1 => call(".iter_mut", args),
+        "for_each" if count == 2 && on(Kind::Call, ".iter_mut", 1) => {
+            let list = lent(args.remove(0).kids.swap_remove(0));
+            args.insert(0, list);
+            call(".change_each", args)
+        }
+        "as_mut" | "as_deref_mut" if count == 1 => lent(args.swap_remove(0)),
         "as_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
@@ -317,6 +340,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.push(text);
             call(".write_text", args)
         }
+        "take" if on(Kind::Call, "std::iter::repeat", 1) => {
+            let value = args.remove(0).kids;
+            args.splice(0..0, value);
+            Node::new(Kind::ArrayRepeat, "", args)
+        }
         // `x.zip(1..)` counts along.
         "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
             let from = args.swap_remove(1).kids;
@@ -326,6 +354,27 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "drain" if count == 2 && args[1].kind == Kind::Range && args[1].kids.is_empty() => {
             args.truncate(1);
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
+        }
+        // `m.range(a..b)`: the bounds are keys, which need not be numbers.
+        "range" if count == 2 && args[1].kind == Kind::Range => {
+            let ends = args.swap_remove(1);
+            let function = match ends.val.as_str() {
+                "a..b" => ".range_to",
+                "a..=b" => ".range_through",
+                "a.." => ".range_from",
+                "..b" => ".range_before",
+                _ => ".range_up_to",
+            };
+            args.extend(ends.kids.into_iter().map(looked_at));
+            call(function, args)
+        }
+        "take" if on(Kind::Call, "successors", 2) => {
+            args.splice(0..1, args[0].kids.clone());
+            call("first_successors", args)
+        }
+        "take_while" if on(Kind::Call, "successors", 2) => {
+            args.splice(0..1, args[0].kids.clone());
+            call("successors_while", args)
         }
         "concat" if count == 1 => {
             args.push(Node::new(Kind::Str, "", vec![]));
@@ -343,21 +392,20 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.truncate(1);
             call(".is_digit", args)
         }
-        "unwrap" if on(Kind::Call, ".get_mut", 2) => {
-            let place = args.swap_remove(0).kids;
-            Node::new(Kind::Index, "", place.into_iter().map(looked_at).collect())
-        }
-        "unwrap" if on(Kind::Call, ".last_mut", 1) => {
-            let list = args.swap_remove(0).kids.swap_remove(0);
-            let one = Node::new(Kind::Int, "1", vec![]);
-            let len = call(".len", vec![list.clone()]);
-            let last = Node::new(Kind::Binary, "-", vec![len, one]);
-            Node::new(Kind::Index, "", vec![list, last])
+        "unwrap" | "expect" if place_to_change(&args[0]).is_some() => {
+            match place_to_change(&args[0]) {
+                Some((key, list)) => {
+                    let there = call(".unwrap", vec![key]);
+                    lent(Node::new(Kind::Index, "", vec![list, there]))
+                }
+                None => call(&format!(".{name}"), args),
+            }
         }
         "or_default" | "or_insert" | "or_insert_with" if on(Kind::Call, ".entry", 2) => {
             if args.get(1).is_none_or(is_start) {
                 let place = args.swap_remove(0).kids;
-                return Node::new(Kind::Index, "", place.into_iter().map(looked_at).collect());
+                let place = place.into_iter().map(looked_at).collect();
+                return lent(Node::new(Kind::Index, "", place));
             }
             let value = args.swap_remove(1);
             let mut all = args.swap_remove(0).kids;
@@ -385,9 +433,17 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
             | "Into"
             | "f64"
             | "i64"
+            | "HashMap"
+            | "HashSet"
+            | "VecDeque"
     ) || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
         return None;
+    }
+    if last == "new" {
+        let made = function(name, vec![]).ok()?;
+        let body = Node::new(Kind::Block, "", vec![made]);
+        return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
     let x = Node::new(Kind::Var, "x", vec![]);
     let value = match function(name, vec![x.clone()]) {
@@ -425,8 +481,104 @@ pub(super) fn remainder(n: &Node) -> Option<Node> {
     Some(call("i64::mul_mod", vec![small(a)?, small(b)?, small(m)?]))
 }
 
+/// `&mut place`
+fn lent(place: Node) -> Node {
+    let span = place.span;
+    let place = match place.kind {
+        Kind::Ref => return place,
+        _ => place,
+    };
+    Node::new(Kind::Ref, "&mut", vec![place]).at(span)
+}
+
+/// The place itself of `&place` and `&mut place`, where it is clear what is done with it.
+pub(super) fn place_of(mut n: Node) -> Node {
+    while n.kind == Kind::Ref {
+        n = n.kids.swap_remove(0);
+    }
+    n
+}
+
+/// Where something is that is to be changed, for a call that gives an `Option<&mut T>`: the
+/// key or the position, which may be none, and what it is in.
+pub(super) fn place_to_change(n: &Node) -> Option<(Node, Node)> {
+    if n.kind != Kind::Call {
+        return None;
+    }
+    let (list, key) = match (n.val.as_str(), n.kids.as_slice()) {
+        (".find", [all, found]) if all.kind == Kind::Call && all.val == ".iter_mut" => {
+            let list = all.kids[0].clone();
+            let key = call(".position", vec![list.clone(), found.clone()]);
+            (list, key)
+        }
+        (".get_mut", [list, key]) => {
+            let key = call(".place_of", vec![list.clone(), key.clone()]);
+            (list.clone(), key)
+        }
+        (".last_mut" | ".back_mut", [list]) => {
+            (list.clone(), call(".last_place", vec![list.clone()]))
+        }
+        (".first_mut" | ".front_mut", [list]) => {
+            (list.clone(), call(".first_place", vec![list.clone()]))
+        }
+        _ => return None,
+    };
+    is_place(&place_of(list.clone())).then(|| (key, place_of(list)))
+}
+
+/// The value and the body of an arm `some(x) => { .. }` for something that is to be changed
+/// where it is: `x` is then another name for the place.
+pub(super) fn changed_where_it_is(pattern: &mut Node, body: &mut Node, list: &Node) -> bool {
+    let [inside] = pattern.kids.as_slice() else {
+        return false;
+    };
+    if pattern.val != "some" || inside.kind != Kind::Bind {
+        return false;
+    }
+    let (at, name) = named_place(inside, list);
+    pattern.kids = vec![Node::new(Kind::Bind, at, vec![]).at(pattern.span)];
+    body.kids.insert(0, name);
+    true
+}
+
+/// What the position of `bind` in `list` is called, and `let bind = &mut list[position];`
+pub(super) fn named_place(bind: &Node, list: &Node) -> (String, Node) {
+    let span = bind.span;
+    let first = crate::names::all(&bind.val).next().unwrap_or("it");
+    let at = format!("{}_at", first.trim_start_matches("mut "));
+    let position = Node::new(Kind::Var, at.clone(), vec![]).at(span);
+    let place = Node::new(Kind::Index, "", vec![list.clone(), position]).at(span);
+    let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
+    let kind = match crate::names::parts(&bind.val) {
+        Some(_) => Kind::LetTuple,
+        None => Kind::Let,
+    };
+    let name = Node::new(kind, bind.val.clone(), vec![unknown, lent(place)]).at(span);
+    (at, name)
+}
+
+/// The names and the list of a loop that changes what is in it.
+pub(super) fn changed_in_loop(names: String, items: Node) -> (String, Node) {
+    let of = |n: &Node, name: &str| n.kind == Kind::Call && n.val == name && n.kids.len() == 1;
+    if of(&items, ".iter_mut") {
+        return (names, lent(place_of(items.kids[0].clone())));
+    }
+    if of(&items, ".values_mut") {
+        return (
+            format!("(_, {names})"),
+            lent(place_of(items.kids[0].clone())),
+        );
+    }
+    if of(&items, ".enumerate") && of(&items.kids[0], ".iter_mut") {
+        let list = lent(place_of(items.kids[0].kids[0].clone()));
+        return (names, call(".enumerate", vec![list]).at(items.span));
+    }
+    (names, items)
+}
+
 /// `list[index]`. A string has its bytes as elements, so no list of them is made.
-pub(super) fn element(mut list: Node, index: Node) -> Node {
+pub(super) fn element(list: Node, index: Node) -> Node {
+    let mut list = place_of(list);
     if list.kind == Kind::Call && list.val == ".bytes" && index.kind != Kind::Range {
         list = list.kids.swap_remove(0);
     }
@@ -446,6 +598,8 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         }
         Some(Ty::Named("set", _)) => ".to_set",
         Some(Ty::Named("map", _)) => ".to_map",
+        Some(Ty::Named("BTreeMap", _)) => ".to_btree_map",
+        Some(Ty::Named("BTreeSet", _)) => ".to_btree_set",
         Some(Ty::Named("deque", _)) => ".to_deque",
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
         Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",

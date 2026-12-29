@@ -45,6 +45,30 @@ fn back<T>(d: &deque<T>) -> option<T> {
     if len(d.back) > 0 { d.back.last() } else { d.front.first() }
 }
 
+// The position itself if there is something, for who changes it there.
+fn place_of<T>(d: &deque<T>, i: i64) -> option<i64> {
+    if i >= 0 && i < len(d) { some(i) } else { none }
+}
+
+fn first_place<T>(d: &deque<T>) -> option<i64> {
+    place_of(d, 0)
+}
+
+fn last_place<T>(d: &deque<T>) -> option<i64> {
+    place_of(d, len(d) - 1)
+}
+
+// Where the element at a position lies: the first list goes the other way round. `step` is
+// how far the elements lie apart.
+fn __deque_place(front: i64, back: i64, i: i64, step: i64, __line: i64, __site: i64) -> i64 {
+    let n = __peek(front);
+    let m = __peek(back);
+    if i < 0 || i >= n + m {
+        __index_error(i, n + m, __line, __site);
+    }
+    if i < n { front + 8 + (n - 1 - i) * step } else { back + 8 + (i - n) * step }
+}
+
 fn is_empty<T>(d: &deque<T>) -> bool {
     len(d) == 0
 }

@@ -161,6 +161,11 @@ fn clear<K, V>(m: &mut map<K, V>) {
     m.slots = [];
 }
 
+// The key itself if it is there, for who changes its value.
+fn place_of<K, V>(m: &map<K, V>, key: &K) -> option<K> {
+    if contains(m, key) { some(clone(key)) } else { none }
+}
+
 fn is_empty<K, V>(m: &map<K, V>) -> bool {
     len(m) == 0
 }

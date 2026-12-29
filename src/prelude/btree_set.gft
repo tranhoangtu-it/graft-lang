@@ -1,0 +1,122 @@
+// Functions of `BTreeSet`: its values lie in order. To add one or to take one out moves
+// those after it.
+
+// Whether the value is new.
+fn insert<T>(s: &mut BTreeSet<T>, x: T) -> bool {
+    let i = s.items.lower_bound(&x);
+    if i < len(s.items) && s.items[i] == x {
+        return false;
+    }
+    s.items.insert(i, x);
+    true
+}
+
+fn contains<T>(s: &BTreeSet<T>, x: &T) -> bool {
+    s.items.binary_search(x).is_ok()
+}
+
+// Whether the value was there.
+fn remove<T>(s: &mut BTreeSet<T>, x: &T) -> bool {
+    match s.items.binary_search(x) {
+        ok(i) => {
+            s.items.remove(i);
+            true
+        }
+        err(_) => false,
+    }
+}
+
+fn clear<T>(s: &mut BTreeSet<T>) {
+    s.items.clear();
+}
+
+fn is_empty<T>(s: &BTreeSet<T>) -> bool {
+    len(s.items) == 0
+}
+
+fn to_vec<T>(s: &BTreeSet<T>) -> vec<T> {
+    clone(s.items)
+}
+
+fn pop_first<T>(s: &mut BTreeSet<T>) -> option<T> {
+    if len(s.items) == 0 { none } else { some(s.items.remove(0)) }
+}
+
+fn pop_last<T>(s: &mut BTreeSet<T>) -> option<T> {
+    s.items.pop()
+}
+
+// The values from `from` on up to `to`, which is not among them.
+fn range_to<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
+    s.items[s.items.lower_bound(from)..s.items.lower_bound(to)]
+}
+
+fn range_through<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
+    s.items[s.items.lower_bound(from)..s.items.upper_bound(to)]
+}
+
+fn range_from<T>(s: &BTreeSet<T>, from: &T) -> vec<T> {
+    s.items[s.items.lower_bound(from)..]
+}
+
+fn range_before<T>(s: &BTreeSet<T>, to: &T) -> vec<T> {
+    s.items[..s.items.lower_bound(to)]
+}
+
+fn range_up_to<T>(s: &BTreeSet<T>, to: &T) -> vec<T> {
+    s.items[..s.items.upper_bound(to)]
+}
+
+fn union<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
+    let mut out = clone(a);
+    for x in b {
+        out.insert(clone(x));
+    }
+    out
+}
+
+fn intersection<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
+    BTreeSet { items: filter(a.items, |x| b.contains(x)) }
+}
+
+fn difference<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
+    BTreeSet { items: filter(a.items, |x| !b.contains(x)) }
+}
+
+fn symmetric_difference<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> BTreeSet<T> {
+    union(difference(a, b), difference(b, a))
+}
+
+fn is_subset<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
+    a.items.all(|x| b.contains(x))
+}
+
+fn is_superset<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
+    is_subset(b, a)
+}
+
+fn is_disjoint<T>(a: &BTreeSet<T>, b: &BTreeSet<T>) -> bool {
+    !a.items.any(|x| b.contains(x))
+}
+
+fn append<T>(s: &mut BTreeSet<T>, more: &[T]) {
+    for x in more {
+        s.insert(clone(x));
+    }
+}
+
+fn retain<T>(s: &mut BTreeSet<T>, wanted: fn(&T) -> bool) {
+    let kept = filter(s.items, wanted);
+    s.items = kept;
+}
+
+fn __show_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
+    let mut text = __add(out, __word("{"));
+    for i, x in s.items {
+        if i > 0 {
+            text = __add(text, __word(", "));
+        }
+        text = __show(text, x);
+    }
+    __add(text, __word("}"))
+}

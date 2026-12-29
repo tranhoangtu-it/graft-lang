@@ -309,13 +309,14 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn show_glue(&mut self, ty: Ty, out: Local, value: Expr) -> R<()> {
         let name = match ty {
-            Ty::Named("map", [key, value_ty]) => {
+            Ty::Named("map" | "BTreeMap", [key, value_ty]) => {
                 return self.show_map(*key, *value_ty, out, value);
             }
-            Ty::Named(name @ ("range" | "set" | "deque" | "heap" | "big"), types) => {
+            Ty::Named(name @ ("range" | "set" | "BTreeSet" | "deque" | "heap" | "big"), types) => {
                 let function = match name {
                     "range" => "__show_range",
                     "set" => "__show_set",
+                    "BTreeSet" => "__show_btree_set",
                     "heap" => "__show_heap",
                     "big" => "__show_whole",
                     _ => "__show_deque",

@@ -1,0 +1,179 @@
+// Functions of `BTreeMap`: the keys lie in order, and their values beside them. To add an
+// entry or to take one out moves those after it.
+fn insert<K, V>(m: &mut BTreeMap<K, V>, key: K, value: V) -> option<V> {
+    let i = m.keys.lower_bound(&key);
+    if i < len(m.keys) && m.keys[i] == key {
+        return some(replace(&mut m.values[i], value));
+    }
+    m.keys.insert(i, key);
+    m.values.insert(i, value);
+    none
+}
+
+// The position of a key, or -1.
+fn __btree_find<K, V>(m: &BTreeMap<K, V>, key: &K) -> i64 {
+    let i = m.keys.lower_bound(key);
+    if i < len(m.keys) && m.keys[i] == key { i } else { -1 }
+}
+
+// The address of the value under a key, for `m[key]`.
+fn __btree_at<K, V>(m: &BTreeMap<K, V>, key: &K, __line: i64, __site: i64) -> i64 {
+    let i = __btree_find(m, key);
+    if i < 0 {
+        let message: string = __own(__show(__word("the map has no key "), key));
+        panic(message);
+    }
+    __word(m.values) + 8 + i * __stride(m.values)
+}
+
+// The address of the value under a key, for `m[key] = value`. A new one is all zeros,
+// which is what a value looks like that was moved away.
+fn __btree_slot<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> i64 {
+    let i = m.keys.lower_bound(key);
+    let step = __stride(m.values);
+    if i == len(m.keys) || m.keys[i] != key {
+        m.keys.insert(i, clone(key));
+        let mut list = __word(m.values);
+        let count = __peek(list);
+        if count == __peek(list - 8) {
+            list = __grow(list, 1, step);
+            __poke(__at(m.values), list);
+        }
+        let at = list + 8 + i * step;
+        __copy_up(at, at + step, (count - i) * step);
+        for w in 0..step / 8 {
+            __poke(at + w * 8, 0);
+        }
+        __poke(list, count + 1);
+    }
+    __word(m.values) + 8 + i * step
+}
+
+fn get<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<V> {
+    let i = __btree_find(m, key);
+    if i < 0 { none } else { some(clone(m.values[i])) }
+}
+
+fn get_or<K, V>(m: &BTreeMap<K, V>, key: &K, other: V) -> V {
+    let i = __btree_find(m, key);
+    if i < 0 { other } else { clone(m.values[i]) }
+}
+
+fn contains<K, V>(m: &BTreeMap<K, V>, key: &K) -> bool {
+    __btree_find(m, key) >= 0
+}
+
+fn remove<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> option<V> {
+    let i = __btree_find(m, key);
+    if i < 0 {
+        return none;
+    }
+    m.keys.remove(i);
+    some(m.values.remove(i))
+}
+
+// The key itself if it is there, for who changes its value.
+fn place_of<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<K> {
+    if contains(m, key) { some(clone(key)) } else { none }
+}
+
+fn clear<K, V>(m: &mut BTreeMap<K, V>) {
+    m.keys.clear();
+    m.values.clear();
+}
+
+fn is_empty<K, V>(m: &BTreeMap<K, V>) -> bool {
+    len(m.keys) == 0
+}
+
+fn keys<K, V>(m: &BTreeMap<K, V>) -> vec<K> {
+    clone(m.keys)
+}
+
+fn values<K, V>(m: &BTreeMap<K, V>) -> vec<V> {
+    clone(m.values)
+}
+
+fn __btree_part<K, V>(m: &BTreeMap<K, V>, from: i64, to: i64) -> vec<(K, V)> {
+    let mut out: vec<(K, V)> = [];
+    for i in from..to {
+        out.push((clone(m.keys[i]), clone(m.values[i])));
+    }
+    out
+}
+
+fn entries<K, V>(m: &BTreeMap<K, V>) -> vec<(K, V)> {
+    __btree_part(m, 0, len(m.keys))
+}
+
+fn first_key_value<K, V>(m: &BTreeMap<K, V>) -> option<(K, V)> {
+    if len(m.keys) == 0 { none } else { some((clone(m.keys[0]), clone(m.values[0]))) }
+}
+
+fn last_key_value<K, V>(m: &BTreeMap<K, V>) -> option<(K, V)> {
+    let i = len(m.keys) - 1;
+    if i < 0 { none } else { some((clone(m.keys[i]), clone(m.values[i]))) }
+}
+
+fn pop_first<K, V>(m: &mut BTreeMap<K, V>) -> option<(K, V)> {
+    if len(m.keys) == 0 { none } else { some((m.keys.remove(0), m.values.remove(0))) }
+}
+
+fn pop_last<K, V>(m: &mut BTreeMap<K, V>) -> option<(K, V)> {
+    match (m.keys.pop(), m.values.pop()) {
+        (some(key), some(value)) => some((key, value)),
+        _ => none,
+    }
+}
+
+// The entries with keys from `from` on up to `to`, which is not among them.
+fn range_to<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K) -> vec<(K, V)> {
+    __btree_part(m, m.keys.lower_bound(from), m.keys.lower_bound(to))
+}
+
+fn range_through<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K) -> vec<(K, V)> {
+    __btree_part(m, m.keys.lower_bound(from), m.keys.upper_bound(to))
+}
+
+fn range_from<K, V>(m: &BTreeMap<K, V>, from: &K) -> vec<(K, V)> {
+    __btree_part(m, m.keys.lower_bound(from), len(m.keys))
+}
+
+fn range_before<K, V>(m: &BTreeMap<K, V>, to: &K) -> vec<(K, V)> {
+    __btree_part(m, 0, m.keys.lower_bound(to))
+}
+
+fn range_up_to<K, V>(m: &BTreeMap<K, V>, to: &K) -> vec<(K, V)> {
+    __btree_part(m, 0, m.keys.upper_bound(to))
+}
+
+fn or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, value: V) -> V {
+    if !contains(m, key) {
+        insert(m, clone(key), value);
+    }
+    clone(m[key])
+}
+
+fn or_insert_with<K, V>(m: &mut BTreeMap<K, V>, key: K, value: fn() -> V) -> V {
+    if !contains(m, key) {
+        insert(m, clone(key), value());
+    }
+    clone(m[key])
+}
+
+fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &V) -> bool) {
+    let mut kept = new_btree_map();
+    for i in 0..len(m.keys) {
+        if wanted(m.keys[i], m.values[i]) {
+            kept.keys.push(clone(m.keys[i]));
+            kept.values.push(clone(m.values[i]));
+        }
+    }
+    *m = kept;
+}
+
+fn append<K, V>(m: &mut BTreeMap<K, V>, more: &[(K, V)]) {
+    for (key, value) in more {
+        m.insert(clone(key), clone(value));
+    }
+}

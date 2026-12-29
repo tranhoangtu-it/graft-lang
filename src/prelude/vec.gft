@@ -144,6 +144,19 @@ fn last<T>(v: &[T]) -> option<T> {
     if len(v) == 0 { none } else { some(clone(v[len(v) - 1])) }
 }
 
+// The position itself if there is something, for who changes it there.
+fn place_of<T>(v: &[T], i: i64) -> option<i64> {
+    if i >= 0 && i < len(v) { some(i) } else { none }
+}
+
+fn first_place<T>(v: &[T]) -> option<i64> {
+    place_of(v, 0)
+}
+
+fn last_place<T>(v: &[T]) -> option<i64> {
+    place_of(v, len(v) - 1)
+}
+
 fn is_empty<T>(v: &[T]) -> bool {
     len(v) == 0
 }
@@ -281,6 +294,88 @@ fn fold<T, A>(v: &[T], start: A, f: fn(A, &T) -> A) -> A {
         out = f(out, x);
     }
     out
+}
+
+// Goes on from value to value as long as `f` gives one.
+fn try_fold<T, A>(v: &[T], start: A, f: fn(A, &T) -> option<A>) -> option<A> {
+    let mut out = start;
+    for x in v {
+        match f(out, x) {
+            some(next) => { out = next; }
+            none => { return none; }
+        }
+    }
+    some(out)
+}
+
+fn try_fold_ok<T, A, E>(v: &[T], start: A, f: fn(A, &T) -> result<A, E>) -> result<A, E> {
+    let mut out = start;
+    for x in v {
+        match f(out, x) {
+            ok(next) => { out = next; }
+            err(why) => { return err(why); }
+        }
+    }
+    ok(out)
+}
+
+fn reduce<T>(v: &[T], f: fn(T, &T) -> T) -> option<T> {
+    if len(v) == 0 {
+        return none;
+    }
+    let mut out = clone(v[0]);
+    for i in 1..len(v) {
+        out = f(out, v[i]);
+    }
+    some(out)
+}
+
+fn map_while<T, U>(v: &[T], f: fn(&T) -> option<U>) -> vec<U> {
+    let mut out: vec<U> = [];
+    for x in v {
+        match f(x) {
+            some(y) => { out.push(y); }
+            none => { return out; }
+        }
+    }
+    out
+}
+
+fn dedup_by_key<T, K>(v: &mut vec<T>, key: fn(&T) -> K) {
+    let mut out: vec<T> = [];
+    for x in v {
+        if len(out) == 0 || key(out[len(out) - 1]) != key(x) {
+            out.push(clone(x));
+        }
+    }
+    v = out;
+}
+
+// The parts of `n` elements, without a shorter one at the end.
+fn chunks_exact<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
+    let mut parts = chunks(v, n);
+    if len(v) % n != 0 {
+        parts.pop();
+    }
+    parts
+}
+
+// The next element of what is left, if `is` says so.
+fn next_if<T>(v: &mut deque<T>, is: fn(&T) -> bool) -> option<T> {
+    match v.front() {
+        some(x) if is(x) => v.pop_front(),
+        _ => none,
+    }
+}
+
+fn next_if_eq<T>(v: &mut deque<T>, x: &T) -> option<T> {
+    if v.front() == some(clone(x)) { v.pop_front() } else { none }
+}
+
+fn change_each<T>(v: &mut [T], f: fn(&mut T)) {
+    for x in &mut v {
+        f(x);
+    }
 }
 
 fn for_each<T>(v: &[T], f: fn(&T)) {
@@ -936,6 +1031,26 @@ fn to_set<T>(v: &[T]) -> set<T> {
     let mut out = new_set();
     for x in v {
         out.insert(clone(x));
+    }
+    out
+}
+
+fn to_btree_set<T>(v: &[T]) -> BTreeSet<T> {
+    let mut items = sorted(v);
+    items.dedup();
+    BTreeSet { items }
+}
+
+fn to_btree_map<K, V>(v: &[(K, V)]) -> BTreeMap<K, V> {
+    let mut out = new_btree_map();
+    let mut order = (0..len(v)).to_vec();
+    order.sort_by(|i, j| v[i].0 < v[j].0);
+    for n, i in order {
+        // The last one of a key counts.
+        if n + 1 == len(order) || v[order[n + 1]].0 != v[i].0 {
+            out.keys.push(clone(v[i].0));
+            out.values.push(clone(v[i].1));
+        }
     }
     out
 }

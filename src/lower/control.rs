@@ -300,7 +300,7 @@ impl<'a> Lowerer<'a> {
         };
         let noted = self.ty(s)?;
         let spot = self.spot(items)?;
-        if let Ty::Named("map", _) = spot.ty {
+        if let Ty::Named("map" | "BTreeMap", _) = spot.ty {
             // The entries of a map are pairs.
             let (first, second) = match names::parts(second).as_deref() {
                 Some([key, value]) if first.is_none() => (Some(*key), *value),
@@ -317,9 +317,10 @@ impl<'a> Lowerer<'a> {
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let elem = match spot.ty {
             // Its values are the keys of a map.
-            Ty::Named("set", [t]) => Some(*t),
+            Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) => Some(*t),
             ty => ty.element(),
         };
+        let is_other = matches!(spot.ty, Ty::Named(..));
         let step = match elem {
             Some(e) => 8 * self.layouts.stride(e)? as i64,
             None => 1,
@@ -339,7 +340,11 @@ impl<'a> Lowerer<'a> {
             });
             walk
         } else {
-            self.walk(spot.place.word(0), step)
+            let list = match is_other {
+                true => self.as_list(spot)?,
+                false => spot.place.word(0),
+            };
+            self.walk(list, step)
         };
         let i = match first {
             Some(name) if name != "_" => {

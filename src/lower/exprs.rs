@@ -229,7 +229,7 @@ impl<'a> Lowerer<'a> {
         }
         let base = self.spot(&n.kids[0])?;
         let line = self.line(n);
-        if let Ty::Named("map", [key, value]) = base.ty {
+        if let Ty::Named(kind @ ("map" | "BTreeMap"), [key, value]) = base.ty {
             let is_fresh = matches!(self.target(n), Some((FRESH, _)));
             if is_fresh && self.types.has_start(*value) {
                 return self.fresh_entry(n, base, *value);
@@ -238,10 +238,29 @@ impl<'a> Lowerer<'a> {
             let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
             words.push(at);
             words.extend(self.blame(n));
-            let found = self.library("__map_at", Ty::leak_all(&[*key, *value]), words);
+            let function = match kind {
+                "map" => "__map_at",
+                _ => "__btree_at",
+            };
+            let found = self.library(function, Ty::leak_all(&[*key, *value]), words);
             return Ok(Spot {
                 place: Place::at(found),
                 ty: *value,
+                owner: None,
+            });
+        }
+        if let Ty::Named("deque", [ty]) = base.ty {
+            // Its two lists, and which of them holds the element.
+            let place = self.steady_place(base.place);
+            let mut words = vec![place.word(0), place.word(1)];
+            let at = self.after(&mut words, |s| s.word(&n.kids[1]))?;
+            words.push(at);
+            words.push(Expr::Const(8 * self.layouts.stride(*ty)? as i64));
+            words.extend(self.blame(n));
+            let found = self.runtime("__deque_place", words);
+            return Ok(Spot {
+                place: Place::at(found),
+                ty: *ty,
                 owner: None,
             });
         }
@@ -305,6 +324,12 @@ impl<'a> Lowerer<'a> {
 
     /// The word that stands for a value that is only looked at, see `borrowed`.
     pub(super) fn lend(&mut self, n: &'a Node, ty: Ty) -> R<Expr> {
+        if ty == Ty::String && n.kind != Kind::Ref && self.ty(n)? == Ty::Char {
+            return self.added(n);
+        }
+        if ty == Ty::String && n.kind == Kind::Ref && self.ty(&n.kids[0])? == Ty::Char {
+            return self.added(&n.kids[0]);
+        }
         let spot = self.spot(n)?;
         self.borrowed(spot.place, ty)
     }

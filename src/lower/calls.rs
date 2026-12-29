@@ -164,7 +164,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The word of the list that a collection is where a list is looked at.
-    fn as_list(&mut self, spot: Spot) -> R<Expr> {
+    pub(super) fn as_list(&mut self, spot: Spot) -> R<Expr> {
         let Some(item) = spot.ty.items() else {
             return Ok(spot.place.word(0));
         };
@@ -176,6 +176,11 @@ impl<'a> Lowerer<'a> {
             ),
             Ty::Named("map", types) => (
                 "std::map::entries",
+                types,
+                vec![self.borrowed(spot.place, spot.ty)?],
+            ),
+            Ty::Named("BTreeMap", types) => (
+                "std::BTreeMap::entries",
                 types,
                 vec![self.borrowed(spot.place, spot.ty)?],
             ),
@@ -598,13 +603,17 @@ impl<'a> Lowerer<'a> {
 
     /// The address of the value of a map under a key, which is added if need be.
     pub(super) fn map_slot(&mut self, n: &'a Node, base: Spot) -> R<Expr> {
-        let Ty::Named("map", types @ [key, _]) = base.ty else {
+        let Ty::Named(kind, types @ [key, _]) = base.ty else {
             return internal("this is no map");
+        };
+        let function = match kind {
+            "BTreeMap" => "__btree_slot",
+            _ => "__map_slot",
         };
         let mut words = vec![base.place.address()?];
         let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
         words.push(at);
-        Ok(self.library("__map_slot", types, words))
+        Ok(self.library(function, types, words))
     }
 
     /// `-1`, 0 or 1 for two words in order.

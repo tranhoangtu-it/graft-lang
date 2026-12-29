@@ -288,6 +288,7 @@ impl Parser {
                     }
                 }
                 T::Dot => {
+                    let starts_over = self.iter_until == self.last_end;
                     self.bump()?;
                     let (path, _, end) = match self.peek() {
                         // Part of a tuple, with a space before its number.
@@ -299,6 +300,7 @@ impl Parser {
                     };
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
+                        self.starts_over = starts_over;
                         self.method(n, &path, &types, end)?
                     } else {
                         let span = self.span(start, end);
@@ -356,6 +358,15 @@ impl Parser {
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         if is_place && kids.len() == 1 && habits::only_looks(name) {
             self.lent_until = end;
+        }
+        // `x.iter().next()` is the first one every time, and leaves `x` as it is.
+        let name = match name {
+            "next" if self.starts_over => "first",
+            "next_back" if self.starts_over => "last",
+            name => name,
+        };
+        if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
+            self.iter_until = end;
         }
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
@@ -773,6 +784,7 @@ impl Parser {
 
 /// `base.path`, joined to the name or the field path that `base` ends in.
 fn field(base: Node, path: &str) -> Node {
+    let base = habits::place_of(base);
     match base.kind {
         Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),
         Kind::Field => Node::new(Kind::Field, format!("{}.{path}", base.val), base.kids),

@@ -84,6 +84,25 @@ fn new_binary_heap<T>() -> BinaryHeap<T> {
     BinaryHeap { items: new_heap() }
 }
 
+// A map whose keys are in order.
+struct BTreeMap<K, V> {
+    keys: vec<K>,
+    values: vec<V>,
+}
+
+// A set whose values are in order.
+struct BTreeSet<T> {
+    items: vec<T>,
+}
+
+fn new_btree_map<K, V>() -> BTreeMap<K, V> {
+    BTreeMap { keys: [], values: [] }
+}
+
+fn new_btree_set<T>() -> BTreeSet<T> {
+    BTreeSet { items: [] }
+}
+
 fn new_deque<T>() -> deque<T> {
     deque { front: [], back: [] }
 }
@@ -121,6 +140,42 @@ fn exchange<T>(a: &mut T, b: &mut T) {
     let y: T = __take_value(__at(b));
     __put_value(__at(a), y);
     __put_value(__at(b), x);
+}
+
+// The value is over here.
+fn drop<T>(x: T) {}
+
+// `first`, and what `next` makes of each one as long as it gives something.
+fn successors<T>(first: option<T>, next: fn(&T) -> option<T>) -> vec<T> {
+    first_successors(first, next, 9223372036854775807)
+}
+
+// At most `count` of them.
+fn first_successors<T>(first: option<T>, next: fn(&T) -> option<T>, count: i64) -> vec<T> {
+    let mut out: vec<T> = [];
+    if count < 1 {
+        return out;
+    }
+    let mut at = first;
+    while let some(x) = at {
+        at = if len(out) + 1 < count { next(x) } else { none };
+        out.push(x);
+    }
+    out
+}
+
+// Those before the first one that is not wanted.
+fn successors_while<T>(first: option<T>, next: fn(&T) -> option<T>, wanted: fn(&T) -> bool) -> vec<T> {
+    let mut out: vec<T> = [];
+    let mut at = first;
+    while let some(x) = at {
+        if !wanted(x) {
+            break;
+        }
+        at = next(x);
+        out.push(x);
+    }
+    out
 }
 
 // A value to start from: 0, "", [], none, or a struct of these.

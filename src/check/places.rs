@@ -540,7 +540,7 @@ impl<'s> Checker<'s> {
                 }
             };
         }
-        if let Some(Ty::Named("map", [key, value])) = container {
+        if let Some(Ty::Named("map" | "BTreeMap", [key, value])) = container {
             self.child(n, 1, cx, |c, k, cx| c.key(k, *key, cx));
             self.index_kept(n, base.as_ref(), mark, cx);
             return Some(element(base?, *value));
@@ -548,6 +548,10 @@ impl<'s> Checker<'s> {
         self.child(n, 1, cx, |c, i, cx| c.expect(i, Ty::I64, "index", cx));
         self.index_kept(n, base.as_ref(), mark, cx);
         let (base, container) = (base?, container?);
+        let container = match container {
+            Ty::Named("deque", [t]) => Ty::Vec(t),
+            other => other,
+        };
         match container {
             // A byte of a string is a plain number, not a place.
             Ty::String => Some(Looked::made(Ty::I64)),
@@ -689,7 +693,7 @@ impl<'s> Checker<'s> {
         match n.kind {
             Kind::Ref | Kind::Field => self.freshen(&n.kids[0]),
             Kind::Index => {
-                if let Some(Ty::Named("map", _)) = n.kids[0].ty.get().map(Ty::target) {
+                if let Some(Ty::Named("map" | "BTreeMap", _)) = n.kids[0].ty.get().map(Ty::target) {
                     n.target.set(Ty::named(FRESH));
                 }
                 self.freshen(&n.kids[0]);

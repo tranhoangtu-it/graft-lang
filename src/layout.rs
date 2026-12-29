@@ -93,7 +93,7 @@ impl<'a> Layouts<'a> {
     /// lies, so such a value needs an address.
     pub(crate) fn has_map(&self, ty: Ty) -> bool {
         match ty {
-            Ty::Named("map", _) => true,
+            Ty::Named("map" | "BTreeMap", _) => true,
             Ty::Named(..) => self.shape(ty).is_ok_and(|shape| shape.has_map),
             _ => false,
         }

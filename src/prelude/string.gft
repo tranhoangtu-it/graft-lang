@@ -316,6 +316,179 @@ fn char_indices(s: &string) -> vec<(i64, char)> {
     out
 }
 
+// ---- by character -------------------------------------------------------------
+
+// The parts between the characters for which `at` says so.
+fn split_where(s: &string, at: fn(char) -> bool) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for (i, c) in char_indices(s) {
+        if at(c) {
+            out.push(__part(s, from, i));
+            from = i + len_utf8(c);
+        }
+    }
+    out.push(__part(s, from, len(s)));
+    out
+}
+
+fn contains_where(s: &string, is: fn(char) -> bool) -> bool {
+    chars(s).any(|c| is(c))
+}
+
+fn index_of_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+    for (i, c) in char_indices(s) {
+        if is(c) {
+            return some(i);
+        }
+    }
+    none
+}
+
+fn rfind_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+    let mut found: option<i64> = none;
+    for (i, c) in char_indices(s) {
+        if is(c) {
+            found = some(i);
+        }
+    }
+    found
+}
+
+fn starts_with_where(s: &string, is: fn(char) -> bool) -> bool {
+    match chars(s).first() {
+        some(c) => is(c),
+        none => false,
+    }
+}
+
+fn ends_with_where(s: &string, is: fn(char) -> bool) -> bool {
+    match chars(s).last() {
+        some(c) => is(c),
+        none => false,
+    }
+}
+
+fn trim_start_matches_where(s: &string, is: fn(char) -> bool) -> string {
+    for (i, c) in char_indices(s) {
+        if !is(c) {
+            return __part(s, i, len(s));
+        }
+    }
+    ""
+}
+
+fn trim_end_matches_where(s: &string, is: fn(char) -> bool) -> string {
+    for (i, c) in char_indices(s).rev() {
+        if !is(c) {
+            return __part(s, 0, i + len_utf8(c));
+        }
+    }
+    ""
+}
+
+fn trim_matches_where(s: &string, is: fn(char) -> bool) -> string {
+    trim_end_matches_where(trim_start_matches_where(s, is), is)
+}
+
+fn count_where(s: &string, is: fn(char) -> bool) -> i64 {
+    chars(s).filter(|c| is(c)).len()
+}
+
+fn replace_where(s: &string, is: fn(char) -> bool, new: &string) -> string {
+    let mut out = "";
+    for c in chars(s) {
+        if is(c) {
+            out += new;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn split_once_where(s: &string, at: fn(char) -> bool) -> option<(string, string)> {
+    for (i, c) in char_indices(s) {
+        if at(c) {
+            return some((__part(s, 0, i), __part(s, i + len_utf8(c), len(s))));
+        }
+    }
+    none
+}
+
+fn splitn_where(s: &string, count: i64, at: fn(char) -> bool) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for (i, c) in char_indices(s) {
+        if len(out) + 1 < count && at(c) {
+            out.push(__part(s, from, i));
+            from = i + len_utf8(c);
+        }
+    }
+    if count > 0 {
+        out.push(__part(s, from, len(s)));
+    }
+    out
+}
+
+fn split_any(s: &string, at: &[char]) -> vec<string> {
+    split_where(s, |c| at.contains(c))
+}
+
+fn contains_any(s: &string, any: &[char]) -> bool {
+    contains_where(s, |c| any.contains(c))
+}
+
+fn index_of_any(s: &string, any: &[char]) -> option<i64> {
+    index_of_where(s, |c| any.contains(c))
+}
+
+fn starts_with_any(s: &string, any: &[char]) -> bool {
+    starts_with_where(s, |c| any.contains(c))
+}
+
+fn ends_with_any(s: &string, any: &[char]) -> bool {
+    ends_with_where(s, |c| any.contains(c))
+}
+
+fn trim_matches_any(s: &string, any: &[char]) -> string {
+    trim_matches_where(s, |c| any.contains(c))
+}
+
+fn trim_start_matches_any(s: &string, any: &[char]) -> string {
+    trim_start_matches_where(s, |c| any.contains(c))
+}
+
+fn trim_end_matches_any(s: &string, any: &[char]) -> string {
+    trim_end_matches_where(s, |c| any.contains(c))
+}
+
+fn replace_any(s: &string, any: &[char], new: &string) -> string {
+    replace_where(s, |c| any.contains(c), new)
+}
+
+// The text without an empty part at the end.
+fn split_terminator(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
+    let mut parts = split(s, at);
+    if parts.last() == some("") {
+        parts.pop();
+    }
+    parts
+}
+
+fn rsplit(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
+    let mut parts = split(s, at);
+    parts.reverse();
+    parts
+}
+
+fn rsplit_once(s: &string, at: &string) -> option<(string, string)> {
+    match rfind(s, at) {
+        some(i) => some((__part(s, 0, i), __part(s, i + len(at), len(s)))),
+        none => none,
+    }
+}
+
 // ---- making others ----------------------------------------------------------
 
 fn replace(s: &string, old: &string, new: &string) -> string {

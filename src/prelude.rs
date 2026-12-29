@@ -41,6 +41,8 @@ const SHARED: &[(&str, &str)] = &[
     ("deque", include_str!("prelude/deque.gft")),
     ("heap", include_str!("prelude/priority.gft")),
     ("BinaryHeap", include_str!("prelude/binary_heap.gft")),
+    ("BTreeMap", include_str!("prelude/btree_map.gft")),
+    ("BTreeSet", include_str!("prelude/btree_set.gft")),
     ("big", include_str!("prelude/big.gft")),
     ("u64", include_str!("prelude/u64.gft")),
     ("u32", U32),
