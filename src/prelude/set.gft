@@ -29,6 +29,13 @@ fn to_vec<T>(s: &set<T>) -> vec<T> {
     s.items.keys()
 }
 
+// Takes all values out and leaves the set empty.
+fn drain<T>(s: &mut set<T>) -> vec<T> {
+    let all = to_vec(s);
+    clear(s);
+    all
+}
+
 fn union<T>(a: &set<T>, b: &set<T>) -> set<T> {
     let mut out = clone(a);
     for x in b {
