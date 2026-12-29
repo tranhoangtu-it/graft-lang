@@ -329,15 +329,3 @@ fn acos(x: f64) -> f64 {
 fn log(x: f64, base: f64) -> f64 {
     ln(x) / ln(base)
 }
-
-fn sinh(x: f64) -> f64 {
-    (exp(x) - exp(-x)) / 2.0
-}
-
-fn cosh(x: f64) -> f64 {
-    (exp(x) + exp(-x)) / 2.0
-}
-
-fn tanh(x: f64) -> f64 {
-    if x > 20.0 { 1.0 } else if x < -20.0 { -1.0 } else { 1.0 - 2.0 / (exp(2.0 * x) + 1.0) }
-}

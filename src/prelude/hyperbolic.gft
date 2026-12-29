@@ -1,0 +1,261 @@
+// The hyperbolic functions of `f64`, their inverses, and `exp_m1` and `ln_1p`. What they
+// give is the closest number there is in nearly every case, and else the one beside it.
+//
+// Which formula is taken in which range, where a function ends (`sinh` and `cosh` are
+// finite up to 710.4758), and what the special numbers give, follows fdlibm. Its notice:
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunSoft, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+//
+// fdlibm rounds on the way, which costs up to two units in the last place. Here the
+// power of e and the logarithm come from `pow.gft` (the method of Arm's Optimized
+// Routines, see there) as sums of two numbers, and what is added to them, divided or
+// rooted is kept in two parts as well (the products and quotients without rounding are
+// those of T. J. Dekker, "A floating-point technique for extending the available
+// precision", 1971), so that only the last addition rounds.
+
+// ---- numbers in two parts -----------------------------------------------------------
+
+// `a + b + more` in two parts, the first of which is the closest number to all of it.
+// `more` is small beside the others.
+fn __sum_of(a: f64, b: f64, more: f64) -> __Sum {
+    let sum = a + b;
+    let back = sum - a;
+    let low = a - (sum - back) + (b - back) + more;
+    let high = sum + low;
+    __Sum { high, low: sum - high + low }
+}
+
+// The square of `x` and what it rounded away. The halves of 26 bits have exact products.
+fn __square_sum(x: f64) -> __Sum {
+    let high: f64 = __own(__word(x) & 0xFFFFFFFFF8000000);
+    let low = x - high;
+    let square = x * x;
+    __Sum { high: square, low: high * high - square + 2.0 * high * low + low * low }
+}
+
+// The square root of `high + low`, where `low` is no more than what `high` rounded away.
+fn __root_sum(high: f64, low: f64) -> __Sum {
+    let root = f64::sqrt(high);
+    let square = __square_sum(root);
+    __Sum { high: root, low: (high - square.high - square.low + low) / (2.0 * root) }
+}
+
+// `(n + n_low) / (d + d_low)`, where the second of each is no more than what the first
+// rounded away.
+fn __quotient_sum(n: f64, n_low: f64, d: f64, d_low: f64) -> __Sum {
+    let q = n / d;
+    let q_high: f64 = __own(__word(q) & 0xFFFFFFFFF8000000);
+    let d_high: f64 = __own(__word(d) & 0xFFFFFFFFF8000000);
+    let q_low = q - q_high;
+    let d_rest = d - d_high;
+    // What the quotient leaves of `n`, without rounding.
+    let left = n - q_high * d_high - q_high * d_rest - q_low * d_high - q_low * d_rest;
+    let more = (left + (n_low - q * d_low)) / d;
+    let high = q + more;
+    __Sum { high, low: q - high + more }
+}
+
+// The natural logarithm of `high + low`, rounded once.
+fn __ln_of_sum(high: f64, low: f64) -> f64 {
+    let l = __ln_sum(__word(high));
+    l.high + (l.low + low / high)
+}
+
+// The natural logarithm of twice `x`, rounded once.
+fn __ln_twice(x: f64) -> f64 {
+    let l = __ln_sum(__word(x));
+    let sum = l.high + __LN2_HIGH;
+    sum + (l.high - sum + __LN2_HIGH + (l.low + __LN2_LOW))
+}
+
+// 2^(n/128) times e^(rest + more) in two parts, for a `rest + more` of 0.0028 at most
+// and a result that is neither huge nor tiny. It is `__exp_rest` of `pow.gft` before its
+// last addition; what is missing is less than 2^-69 of it.
+fn __exp_parts(n: i64, rest: f64, more: f64) -> __Sum {
+    let r = rest + more;
+    let curve = r * r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664
+        + r * (0.008333333333333333 + r * (0.001388888888888889 + r * 0.0001984126984126984)))));
+    let small = more + curve;
+    let part = rest + small;
+    let back = part - rest;
+    let lost = rest - (part - back) + (small - back);
+    let at = (n & 127) * 2;
+    let tail: f64 = __own(__EXP_TABLE[at]);
+    let scale_bits = __EXP_TABLE[at + 1] + (n << 45);
+    let scale: f64 = __own(scale_bits);
+    let scale_high: f64 = __own(scale_bits & 0xFFFFFFFFF8000000);
+    let part_high: f64 = __own(__word(part) & 0xFFFFFFFFF8000000);
+    let main = scale_high * part_high;
+    let others = (scale - scale_high) * part_high + scale * (part - part_high + lost + tail + tail * part);
+    let sum = scale + main;
+    let low = main - (sum - scale) + others;
+    let high = sum + low;
+    __Sum { high, low: sum - high + low }
+}
+
+// e to the power of `x` in two parts, for an `x` between -512 and 512.
+fn __exp_pair(x: f64) -> __Sum {
+    let steps = x * __STEPS + 6755399441055744.0 - 6755399441055744.0;
+    __exp_parts(to_i64(steps), x - steps * __STEP_HIGH, 0.0 - steps * __STEP_LOW)
+}
+
+// Half of e to the power of `x`, times `sign`, for an `x` from 25 on, where e^-x no
+// longer counts beside it. The half is taken from the exponent, so the result is
+// finite as long as it is a number at all, also where e^x is not.
+fn __exp_half(x: f64, sign: f64) -> f64 {
+    if !(x < 1000.0) {
+        return sign * f64::INFINITY;
+    }
+    let steps = x * __STEPS + 6755399441055744.0 - 6755399441055744.0;
+    __exp_rest(to_i64(steps) - 128, x - steps * __STEP_HIGH, 0.0 - steps * __STEP_LOW, sign, x >= 512.0)
+}
+
+// ---- e^x - 1 and ln(1 + x) ----------------------------------------------------------
+
+// e to the power of `x`, less 1, with all its digits also for a small `x`.
+fn exp_m1(x: f64) -> f64 {
+    // Below 2^-54 the answer is `x` to the last digit.
+    if is_nan(x) || abs(x) < 5.551115123125783e-17 {
+        return x;
+    }
+    if x >= 512.0 {
+        return exp(x);
+    }
+    if x <= -40.0 {
+        return -1.0;
+    }
+    // Below 2^-9: x + x^2 / 2! + .. + x^8 / 8!. The sum of two below would round what is
+    // left of a tiny `x` twice.
+    if abs(x) < 0.001953125 {
+        return x + x * x * (0.5 + x * (0.16666666666666666 + x * (0.041666666666666664
+            + x * (0.008333333333333333 + x * (0.001388888888888889 + x * (0.0001984126984126984
+            + x * 0.0000248015873015873))))));
+    }
+    let p = __exp_pair(x);
+    let rest = p.high - 1.0;
+    // What that difference rounded away: the smaller of the two is taken away again.
+    let lost = if x > 0.0 { p.high - rest - 1.0 } else { p.high - (rest + 1.0) };
+    rest + (lost + p.low)
+}
+
+// The natural logarithm of `1 + x`, with all its digits also for a small `x`.
+fn ln_1p(x: f64) -> f64 {
+    if !(x > -1.0 && x < INFINITY) {
+        return if x == -1.0 { -INFINITY } else if x > 0.0 { x } else { NAN };
+    }
+    // Below 2^-20: x - x^2 / 2 + x^3 / 3 - x^4 / 4.
+    if abs(x) < 9.5367431640625e-07 {
+        return x - x * x * (0.5 - x * (0.3333333333333333 - x * 0.25));
+    }
+    let sum = 1.0 + x;
+    let lost = if x >= 1.0 { 1.0 - (sum - x) } else { x - (sum - 1.0) };
+    __ln_of_sum(sum, lost)
+}
+
+// ---- sinh, cosh, tanh ---------------------------------------------------------------
+
+fn sinh(x: f64) -> f64 {
+    let size = abs(x);
+    if !(size < 25.0) {
+        return if is_nan(x) { x } else { __exp_half(size, __with_sign(1.0, x)) };
+    }
+    // Below 2^-8: x + x^3 / 3! + x^5 / 5! + x^7 / 7!.
+    if size < 0.00390625 {
+        let z = x * x;
+        return x + x * z * (0.16666666666666666 + z * (0.008333333333333333 + z * 0.0001984126984126984));
+    }
+    // (e^x - e^-x) / 2, both in two parts.
+    let up = __exp_pair(size);
+    let down = __exp_pair(-size);
+    let rest = up.high - down.high;
+    __with_sign(0.5 * (rest + (up.high - rest - down.high + (up.low - down.low))), x)
+}
+
+fn cosh(x: f64) -> f64 {
+    let size = abs(x);
+    if !(size < 25.0) {
+        return if is_nan(x) { x } else { __exp_half(size, 1.0) };
+    }
+    let up = __exp_pair(size);
+    let down = __exp_pair(-size);
+    let sum = up.high + down.high;
+    0.5 * (sum + (up.high - sum + down.high + (up.low + down.low)))
+}
+
+fn tanh(x: f64) -> f64 {
+    let size = abs(x);
+    // From 20 on the answer is 1 to the last digit.
+    if !(size < 20.0) {
+        return if is_nan(x) { x } else { __with_sign(1.0, x) };
+    }
+    // Below 2^-27 it is `x`, and below 2^-9: x - x^3 / 3 + 2 x^5 / 15 - 17 x^7 / 315.
+    if size < 7.450580596923828e-09 {
+        return x;
+    }
+    if size < 0.001953125 {
+        let z = x * x;
+        return x + x * z * (-0.3333333333333333 + z * (0.13333333333333333 + z * -0.05396825396825397));
+    }
+    // (e^2x - 1) / (e^2x + 1).
+    let p = __exp_pair(2.0 * size);
+    let above = p.high - 1.0;
+    let below = p.high + 1.0;
+    let q = __quotient_sum(above, p.high - above - 1.0 + p.low, below, p.high - below + 1.0 + p.low);
+    __with_sign(q.high, x)
+}
+
+// ---- their inverses -----------------------------------------------------------------
+
+// The number whose `sinh` is `x`: ln(x + sqrt(x^2 + 1)).
+fn asinh(x: f64) -> f64 {
+    let size = abs(x);
+    // Below 2^-26 the answer is `x` to the last digit.
+    if !(size < INFINITY) || size < 1.4901161193847656e-08 {
+        return x;
+    }
+    // From 2^30 on the 1 below the root no longer counts.
+    if size >= 1073741824.0 {
+        return __with_sign(__ln_twice(size), x);
+    }
+    let square = __square_sum(size);
+    let inside = __sum_of(square.high, 1.0, square.low);
+    let root = __root_sum(inside.high, inside.low);
+    let w = __sum_of(root.high, size, root.low);
+    __with_sign(__ln_of_sum(w.high, w.low), x)
+}
+
+// The positive number whose `cosh` is `x`: ln(x + sqrt(x^2 - 1)).
+fn acosh(x: f64) -> f64 {
+    if !(x > 1.0 && x < INFINITY) {
+        return if x == 1.0 { 0.0 } else if x > 1.0 { x } else { NAN };
+    }
+    if x >= 1073741824.0 {
+        return __ln_twice(x);
+    }
+    let square = __square_sum(x);
+    let inside = __sum_of(square.high, -1.0, square.low);
+    let root = __root_sum(inside.high, inside.low);
+    let w = __sum_of(x, root.high, root.low);
+    __ln_of_sum(w.high, w.low)
+}
+
+// The number whose `tanh` is `x`: half of ln((1 + x) / (1 - x)).
+fn atanh(x: f64) -> f64 {
+    let size = abs(x);
+    if !(size < 1.0) {
+        return if size == 1.0 { __with_sign(INFINITY, x) } else { NAN };
+    }
+    // Below 2^-27 the answer is `x` to the last digit.
+    if size < 7.450580596923828e-09 {
+        return x;
+    }
+    let above = 1.0 + size;
+    let below = 1.0 - size;
+    let q = __quotient_sum(above, size - (above - 1.0), below, 1.0 - below - size);
+    __with_sign(0.5 * __ln_of_sum(q.high, q.low), x)
+}

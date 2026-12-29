@@ -174,3 +174,110 @@ fn a_product_and_a_sum_are_rounded_once() {
         assert_eq!(ran.out.lines().collect::<Vec<_>>(), answers);
     }
 }
+
+// ---- sinh, cosh, tanh, their inverses, exp_m1 and ln_1p ---------------------------------
+
+const HYPERBOLIC: &str = include_str!("math/hyperbolic.gft");
+const HYPERBOLIC_ANSWERS: &str = include_str!("math/hyperbolic.txt");
+/// What Rust gives on Windows and on Linux (see `math/rust_hyperbolic.rs`).
+const HYPERBOLIC_RUST: [&str; 2] = [
+    include_str!("math/rust_hyperbolic_windows.txt"),
+    include_str!("math/rust_hyperbolic_linux.txt"),
+];
+
+/// Lines `name x answer`, the numbers as their bits.
+fn hyperbolic_lines(text: &str) -> Vec<(&str, i64, f64)> {
+    let number = |part: Option<&str>| part.and_then(|n| n.parse::<i64>().ok()).expect("bits");
+    let line = |line| {
+        let mut parts = str::split(line, ' ');
+        let name = parts.next().expect("a name");
+        let x = number(parts.next());
+        (name, x, f64::from_bits(number(parts.next()) as u64))
+    };
+    text.lines().map(line).collect()
+}
+
+/// What Graft gives for the numbers of these lines. Every build on every system has to
+/// give the same bits.
+fn hyperbolic_results(tag: &str, cases: &str) -> Vec<f64> {
+    let mut runs = common::run_everywhere(tag, HYPERBOLIC, cases).into_iter();
+    let first = runs.next().expect("a run");
+    assert_eq!((first.err.as_str(), first.code), ("", 0));
+    for other in runs {
+        assert_eq!(other.out, first.out);
+    }
+    let asked = hyperbolic_lines(cases);
+    let got = hyperbolic_lines(&first.out);
+    assert_eq!(got.len(), asked.len());
+    let same = |(a, g): (&(&str, i64, f64), &(&str, i64, f64))| (a.0, a.1) == (g.0, g.1);
+    assert!(asked.iter().zip(&got).all(same));
+    got.into_iter().map(|(_, _, result)| result).collect()
+}
+
+/// How many numbers of its kind lie between two finite numbers.
+fn hyperbolic_distance(name: &str, a: f64, b: f64) -> i64 {
+    let place = |n: f64| match n.to_bits() as i64 {
+        bits if bits < 0 => i64::MIN - bits,
+        bits => bits,
+    };
+    // An `f32` is kept as the `f64` with the same value, whose last 29 bits are 0.
+    let step = if name.ends_with("32") { 1 << 29 } else { 1 };
+    (place(a) - place(b)).abs() / step
+}
+
+#[test]
+fn hyperbolic_results_are_the_closest_number_or_the_one_beside_it() {
+    let cases = hyperbolic_lines(HYPERBOLIC_ANSWERS);
+    let got = hyperbolic_results("hyperbolic", HYPERBOLIC_ANSWERS);
+    let mut per_function: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (&(name, x, answer), &result) in cases.iter().zip(&got) {
+        let x = f64::from_bits(x as u64);
+        let count = per_function.entry(name).or_default();
+        count.0 += 1;
+        if result.to_bits() == answer.to_bits() {
+            continue;
+        }
+        count.1 += 1;
+        // Beside an answer that is infinite or zero there is no number that will do.
+        let is_number = answer.is_finite() && answer != 0.0 && result.is_finite();
+        assert!(is_number, "{name}({x:e}) is {result:e}, not {answer:e}");
+        let off = hyperbolic_distance(name, result, answer);
+        assert!(
+            off <= 1,
+            "{name}({x:e}) is {result:e}, {off} from {answer:e}"
+        );
+    }
+    assert_eq!(per_function.len(), 16);
+    for (name, (count, beside)) in per_function {
+        assert!(count >= 50, "{name} has {count} cases");
+        // Nearly all are the closest number itself.
+        assert!(beside * 100 <= count, "{name}: {beside} of {count}");
+    }
+}
+
+#[test]
+fn hyperbolic_functions_of_special_numbers_give_what_they_give_in_rust() {
+    let got = hyperbolic_results("hyperbolic-special", HYPERBOLIC_RUST[0]);
+    for (system, text) in ["Windows", "Linux"].iter().zip(HYPERBOLIC_RUST) {
+        let cases = hyperbolic_lines(text);
+        assert_eq!(cases.len(), got.len());
+        assert!(cases.len() > 900);
+        for (&(name, x, rust), &result) in cases.iter().zip(&got) {
+            let x = f64::from_bits(x as u64);
+            let said = format!("{name}({x:e}) is {result:e}, in Rust on {system} {rust:e}");
+            if rust.is_nan() {
+                assert!(result.is_nan(), "{said}");
+            } else if rust == 0.0 || rust.is_infinite() {
+                assert_eq!(result.to_bits(), rust.to_bits(), "{said}");
+            } else if name == "atanh" && x == -0.9999999999999999 {
+                // Rust works this one out as ln(1 + 2x / (1 - x)) / 2 and rounds `1 - x` to 2:
+                // it gives -18.368 where the answer is -18.715, and 18.715 for `-x`.
+                assert_eq!(result, -18.714973875118524, "{said}");
+            } else {
+                let is_number = result.is_finite() && result != 0.0;
+                assert!(is_number, "{said}");
+                assert!(hyperbolic_distance(name, result, rust) <= 1, "{said}");
+            }
+        }
+    }
+}

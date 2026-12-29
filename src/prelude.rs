@@ -36,6 +36,7 @@ const SHARED: &[(&str, &str)] = &[
     ("f64", include_str!("prelude/f64.gft")),
     ("f64", include_str!("prelude/math.gft")),
     ("f64", include_str!("prelude/pow.gft")),
+    ("f64", include_str!("prelude/hyperbolic.gft")),
     ("f32", include_str!("prelude/f32.gft")),
     ("Ordering", include_str!("prelude/ordering.gft")),
     ("option", include_str!("prelude/option.gft")),
