@@ -34,6 +34,68 @@ fn without_twins(v: &[Val]) -> Vec<Val> {
     out
 }
 
+/// All orders of the values: each of them first, before all orders of the others.
+fn orders(v: &[Val]) -> Vec<Vec<Val>> {
+    if v.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for (i, first) in v.iter().enumerate() {
+        let others = [&v[..i], &v[i + 1..]].concat();
+        for rest in orders(&others) {
+            out.push([vec![first.clone()], rest].concat());
+        }
+    }
+    out
+}
+
+/// All choices of `size` values: those with the first one, then those without.
+fn choices(v: &[Val], size: usize) -> Vec<Vec<Val>> {
+    if size == 0 {
+        return vec![Vec::new()];
+    }
+    let Some((first, others)) = v.split_first() else {
+        return Vec::new();
+    };
+    let with = choices(others, size - 1).into_iter();
+    let mut out: Vec<Vec<Val>> = with
+        .map(|rest| [vec![first.clone()], rest].concat())
+        .collect();
+    out.extend(choices(others, size));
+    out
+}
+
+/// The prime factors of `n`, found by trying, with their exponents.
+pub(super) fn factors(n: i64) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    let mut left = n;
+    let mut p = 2;
+    while left > 1 {
+        if p > 1 << 20 || p * p > left {
+            // What is left is a prime, or the product of two large ones.
+            let root = (p..).take_while(|d| d * d <= left).find(|d| left % d == 0);
+            let more = root.map_or(vec![left], |d| vec![d, left / d]);
+            for q in more {
+                match out.last_mut() {
+                    Some(last) if last.0 == q => last.1 += 1,
+                    _ => out.push((q, 1)),
+                }
+            }
+            break;
+        }
+        let mut times = 0;
+        while left % p == 0 {
+            left /= p;
+            times += 1;
+        }
+        if times > 0 {
+            out.push((p, times));
+        }
+        p += 1;
+    }
+    out
+}
+
 /// What a value that is none of these gives back.
 fn held(v: &Val) -> Option<&Val> {
     match v {
@@ -196,6 +258,25 @@ impl<'a> Machine<'a> {
                 }
                 Val::Map(out.into())
             }
+            ("counts", []) => {
+                let count = |x: &Val| v.iter().filter(|y| y.same(x)).count();
+                let all = without_twins(&v).into_iter();
+                Val::Map(
+                    all.map(|x| (x.clone(), number(count(&x))))
+                        .collect::<Vec<_>>()
+                        .into(),
+                )
+            }
+            ("permutations", []) => Val::list(orders(&v).into_iter().map(Val::list).collect()),
+            ("combinations", [size]) => {
+                let all = match usize::try_from(size.int()) {
+                    Ok(size) => choices(&v, size),
+                    Err(_) => Vec::new(),
+                };
+                Val::list(all.into_iter().map(Val::list).collect())
+            }
+            ("lower_bound", [x]) => number(v.iter().filter(|y| less(y, x)).count()),
+            ("upper_bound", [x]) => number(v.iter().filter(|y| !less(x, y)).count()),
             ("flatten", []) => Val::list(v.iter().flat_map(|x| x.items().to_vec()).collect()),
             ("enumerate", []) => {
                 let pairs = v.into_iter().enumerate();
@@ -215,6 +296,16 @@ impl<'a> Machine<'a> {
                     "chunks" => v.chunks(size as usize).map(part).collect(),
                     _ => v.windows(size as usize).map(part).collect(),
                 })
+            }
+            ("sum" | "product", []) if matches!(v.first(), Some(Val::Big(_))) => {
+                let mut out = v[0].whole();
+                for x in &v[1..] {
+                    out = match name {
+                        "sum" => out.add(&x.whole()),
+                        _ => out.mul(&x.whole()),
+                    };
+                }
+                Val::Big(out)
             }
             ("sum" | "product", []) => {
                 let is_float = matches!(n.ty.get(), Some(graft::types::Ty::F64));

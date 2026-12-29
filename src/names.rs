@@ -1,16 +1,16 @@
-//! What a `let`, a loop or a pattern gives a value to: one variable, or the parts of a
-//! tuple. The tree keeps it as text in one spelling: `a`, `(a, mut b)`, and for a loop
-//! also `i, x` and `i, (a, b)`.
+//! What a `let`, a loop or a pattern gives a value to: one variable, the parts of a tuple,
+//! or the elements of a list. The tree keeps it as text in one spelling: `a`, `(a, mut b)`,
+//! `[a, b]`, and for a loop also `i, x` and `i, (a, b)`.
 
-/// The pieces between the commas that stand in no parentheses.
+/// The pieces between the commas that stand in no brackets.
 pub(crate) fn split(text: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
     let mut open = 0;
     let mut start = 0;
     for (i, b) in text.bytes().enumerate() {
         match b {
-            b'(' => open += 1,
-            b')' => open -= 1,
+            b'(' | b'[' => open += 1,
+            b')' | b']' => open -= 1,
             b',' if open == 0 => {
                 pieces.push(text[start..i].trim());
                 start = i + 1;
@@ -22,9 +22,16 @@ pub(crate) fn split(text: &str) -> Vec<&str> {
     pieces
 }
 
-/// The parts of `(a, b)`, `None` for a variable.
+/// Whether it names the elements of a list: `[a, b]`.
+pub(crate) fn is_list(text: &str) -> bool {
+    text.starts_with('[')
+}
+
+/// The parts of `(a, b)` or `[a, b]`, `None` for a variable.
 pub(crate) fn parts(text: &str) -> Option<Vec<&str>> {
-    let inside = text.strip_prefix('(')?.strip_suffix(')')?;
+    let inside = text
+        .strip_prefix(['(', '['])
+        .and_then(|rest| rest.strip_suffix([')', ']']))?;
     // `(a, b), (c, d)` is two of them.
     (split(text).len() == 1).then(|| split(inside))
 }
@@ -39,7 +46,7 @@ pub(crate) fn variable(text: &str) -> (&str, bool) {
 
 /// All variables in it, `_` among them, in order.
 pub(crate) fn all(text: &str) -> impl Iterator<Item = &str> {
-    text.split(['(', ')', ',', ' '])
+    text.split(['(', ')', '[', ']', ',', ' '])
         .filter(|w| !w.is_empty() && *w != "mut")
 }
 
@@ -66,7 +73,10 @@ pub(crate) fn with_mut(text: &str, name: &str) -> String {
     match parts(text) {
         Some(parts) => {
             let parts: Vec<String> = parts.iter().map(|p| with_mut(p, name)).collect();
-            format!("({})", parts.join(", "))
+            match is_list(text) {
+                true => format!("[{}]", parts.join(", ")),
+                false => format!("({})", parts.join(", ")),
+            }
         }
         None if text == name => format!("mut {name}"),
         None => text.to_string(),
@@ -82,6 +92,8 @@ mod tests {
         assert_eq!(parts("a"), None);
         assert_eq!(parts("(a, (b, mut c))"), Some(vec!["a", "(b, mut c)"]));
         assert_eq!(parts("(a, b), (c, d)"), None);
+        assert_eq!(parts("[a, (b, c)]"), Some(vec!["a", "(b, c)"]));
+        assert_eq!(of_loop("i, [a, b]"), (Some("i"), "[a, b]"));
         assert_eq!(variable("mut a"), ("a", true));
         assert_eq!(all("(a, (_, mut c))").collect::<Vec<_>>(), ["a", "_", "c"]);
         assert_eq!(kept(["(a, _)"].into_iter()), "a");

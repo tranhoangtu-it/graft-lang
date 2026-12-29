@@ -6,6 +6,7 @@ use crate::ast::{Kind, Node};
 use crate::defs::{
     can_be_own, is_builtin, last_part, module_of, FnSig, Signatures, RESERVED_PREFIX,
 };
+use crate::printer::print_snippet;
 use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES};
 
@@ -278,6 +279,9 @@ impl<'s> Checker<'s> {
                 return None;
             }
         }
+        if callee.full.starts_with("std::string::") {
+            self.no_value_to_find(n, cx);
+        }
         for effect in &sig.effects {
             self.need_effect(cx, n, name, effect);
         }
@@ -316,6 +320,28 @@ impl<'s> Checker<'s> {
             }
         }
         Some(ret)
+    }
+
+    /// `text.replace("{name}", x)` most likely looks for the text itself, not for the value
+    /// of `name`, which could be handed over without a string around it.
+    fn no_value_to_find(&mut self, n: &Node, cx: &mut Cx<'_>) {
+        for (i, a) in n.kids.iter().enumerate().skip(1) {
+            let [template, value] = a.kids.as_slice() else {
+                continue;
+            };
+            if a.kind == Kind::Call && a.val == "format" && template.val == "{}" {
+                let value = print_snippet(value);
+                let text = Node::new(Kind::Str, format!("{{{value}}}"), vec![]);
+                cx.path.push((Kind::Call, i));
+                let how = "take the braces as they are".to_string();
+                let fix = self.swap(cx, a, &text, how).guess();
+                let msg = format!(
+                    "`{{{value}}}` is the value of `{value}`, which needs no string around it; the text itself is written `\\{{{value}}}`"
+                );
+                self.error(cx, "E0212", a, msg, Some(fix));
+                cx.path.pop();
+            }
+        }
     }
 
     /// Checks the arguments of a call against the parameter types. `first` is what

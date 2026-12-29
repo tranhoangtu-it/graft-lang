@@ -157,6 +157,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn let_(&mut self, s: &'a Node) -> R<()> {
+        self.names_line = self.line(s);
         let mark = self.vars.len();
         let init = &s.kids[1];
         if s.val == "_" {

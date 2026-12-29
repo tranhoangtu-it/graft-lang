@@ -929,6 +929,27 @@ impl Printer {
         self.list(["(", ")"], "", &args, level, |p, a, l| p.expr(a, 0, l));
     }
 
+    /// Writes `format("{} of {}", a, b)` as `"{a} of {b}"`. False when some of the values are
+    /// too long for that.
+    fn filled_text(&mut self, n: &Node) -> bool {
+        if n.val != "format" {
+            return false;
+        }
+        let found = template::put_values_in(&n.val, &n.kids, |value| {
+            let mut p = Printer::new(Mode::Write);
+            p.expr(value, 0, 0);
+            p.out
+        });
+        match found {
+            Some((_, text, taken)) if taken.len() + 1 == n.kids.len() => {
+                n.kids.iter().for_each(|k| self.starts_whole(k));
+                self.text(&quoted(&text, '"'));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Writes the arguments of a function that takes a template with the short ones of the
     /// values in their places: `print("{} of {}", a, len(b))` is
     /// `print("{a} of {len(b)}")`. False when there are none.
@@ -996,6 +1017,9 @@ impl Printer {
 
     fn bare_expr(&mut self, n: &Node, level: usize) {
         match n.kind {
+            Kind::Str if template::filled(n).is_some() => {
+                self.text(&quoted(&n.val, '"').replacen('{', "\\{", 1));
+            }
             Kind::Str => self.text(&quoted(&n.val, '"')),
             Kind::Char => self.text(&quoted(&n.val, '\'')),
             Kind::Call if n.val.starts_with('.') => {
@@ -1004,6 +1028,9 @@ impl Printer {
                 self.arguments(&n.kids[1..], level);
             }
             Kind::Call => {
+                if self.filled_text(n) {
+                    return;
+                }
                 self.text(&n.val);
                 if !self.filled_in(n, level) {
                     self.arguments(&n.kids, level);

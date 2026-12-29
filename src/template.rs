@@ -7,10 +7,11 @@
 //! `{:08}` filled up with zeros, `{:.2}` with two digits after the point, `{:x}` as
 //! a hexadecimal number. `{:?}` is the same as `{}`.
 //!
-//! `{name}`, `{point.x}` and `{a + b}` are read as well. In the tree, and so in the
-//! canonical text, the value stands after the template like any other.
+//! `{name}`, `{point.x}` and `{a + b}` are read as well, in any string literal: `"{a}, {b}"`
+//! is `format("{}, {}", a, b)`. In the tree the values stand after the template, and the
+//! canonical text has the short ones in it. A literal with `\\{` in it is just a text.
 
-use crate::ast::{Category, Kind, Node};
+use crate::ast::{Category, Kind, Node, Span};
 use crate::parser::parse_snippet;
 
 /// How to write one value.
@@ -258,46 +259,83 @@ fn operands(n: &Node) -> Vec<&Node> {
     all
 }
 
-/// A template can also be put together, as in `print("{n} = " + rest)`, which is short for
-/// `print("{n} = {rest}")`. Without a value between braces it is left as it is.
-fn put_together(args: &mut Vec<Node>, at: usize) {
-    let parts = operands(&args[at]);
-    let holds_values = |n: &Node| {
-        let raw = match n.kind {
-            Kind::Str => split(&n.val).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let mut holes = raw.iter().filter_map(|r| match r {
-            Raw::Hole(value, _) => Some(value),
-            Raw::Text(_) => None,
-        });
-        let first = holes.next();
-        first.is_some_and(|v| value_in(v).is_some()) && holes.all(|v| value_in(v).is_some())
-    };
-    if parts.len() < 2 || !parts.iter().any(|p| holds_values(p)) {
-        return;
+/// What a string literal with values between braces stands for, as `"{a} of {b}"`: a
+/// `format` of them. `None` for a text that is just a text.
+pub(crate) fn filled(text: &Node) -> Option<Node> {
+    if !text.val.contains('{') {
+        return None;
     }
-    let mut text = String::new();
+    let mut template = String::new();
     let mut values = Vec::new();
-    for p in parts {
-        if p.kind == Kind::Str && split(&p.val).is_ok() {
-            text.push_str(&p.val);
-        } else {
-            text.push_str("{}");
-            values.push(p.clone());
+    for r in split(&text.val).ok()? {
+        match r {
+            Raw::Text(t) => template.push_str(&escape(&t)),
+            Raw::Hole(value, how) => {
+                spec(&how)?;
+                values.push(placed(value_in(&value)?, text));
+                template.push_str(&hole(&how));
+            }
         }
     }
-    // Placeholders without a value would take those meant for others.
-    let named = split(&text).unwrap_or_default();
-    let empty = named
-        .iter()
-        .filter(|r| matches!(r, Raw::Hole(v, _) if v.is_empty()));
-    if empty.count() != values.len() {
+    if values.is_empty() {
+        return None;
+    }
+    let mut kids = vec![Node::new(Kind::Str, template, vec![]).at(text.span)];
+    kids.extend(values);
+    Some(Node::new(Kind::Call, "format", kids).at(text.span))
+}
+
+/// A placeholder with the given format.
+fn hole(spec: &str) -> String {
+    match spec {
+        "" => "{}".to_string(),
+        spec => format!("{{:{spec}}}"),
+    }
+}
+
+/// The template and the values of a `format`, for one that has a template.
+fn formatted(n: &Node) -> Option<(&Node, &[Node])> {
+    let (template, values) = n.kids.split_first()?;
+    let fits = n.kind == Kind::Call && n.val == "format" && template.kind == Kind::Str;
+    fits.then_some((template, values))
+}
+
+/// A template made of several texts and values.
+#[derive(Default)]
+struct Joined {
+    text: String,
+    values: Vec<Node>,
+}
+
+impl Joined {
+    fn add(&mut self, part: &Node) {
+        if let Some((template, values)) = formatted(part) {
+            self.text.push_str(&template.val);
+            self.values.extend_from_slice(values);
+        } else if part.kind == Kind::Str {
+            self.text.push_str(&escape(&part.val));
+        } else {
+            self.text.push_str("{}");
+            self.values.push(part.clone());
+        }
+    }
+
+    fn into_args(self, span: Span) -> impl Iterator<Item = Node> {
+        let template = Node::new(Kind::Str, self.text, vec![]).at(span);
+        std::iter::once(template).chain(self.values)
+    }
+}
+
+/// `print("{n} = " + rest)` is short for `print("{n} = {rest}")`.
+fn put_together(args: &mut Vec<Node>, at: usize) {
+    let parts = operands(&args[at]);
+    if !parts.iter().any(|p| formatted(p).is_some()) {
         return;
     }
+    let mut joined = Joined::default();
+    parts.into_iter().for_each(|p| joined.add(p));
     let span = args[at].span;
-    args[at] = Node::new(Kind::Str, text, vec![]).at(span);
-    args.splice(at + 1..at + 1, values);
+    args.splice(at..=at, joined.into_args(span));
 }
 
 /// `print("sum", a, b)` writes its values with a space between them. It is short for
@@ -311,35 +349,19 @@ fn spread(args: &mut Vec<Node>) {
     if args.len() < 2 || first.kind == Kind::Str && has_holes(&first.val) {
         return;
     }
-    let is_template = |text: &str| {
-        let raw = split(text).unwrap_or_default();
-        let is_value = |r: &Raw| match r {
-            Raw::Hole(value, _) => value_in(value).is_some(),
-            Raw::Text(_) => true,
-        };
-        raw.iter().all(is_value) && raw.iter().any(|r| matches!(r, Raw::Hole(..)))
-    };
-    let mut text = String::new();
-    let mut values = Vec::new();
     let span = first.span;
-    for (i, a) in std::mem::take(args).into_iter().enumerate() {
+    let mut joined = Joined::default();
+    for (i, a) in args.iter().enumerate() {
         if i > 0 {
-            text.push(' ');
+            joined.text.push(' ');
         }
         match a.kind {
-            // The first text is a template in any case, the others if they hold values.
-            Kind::Str if is_template(&a.val) || i == 0 && split(&a.val).is_ok() => {
-                text.push_str(&a.val);
-            }
-            Kind::Str => text.push_str(&escape(&a.val)),
-            _ => {
-                text.push_str("{}");
-                values.push(a);
-            }
+            // The first text is a template by itself, braces and all.
+            Kind::Str if i == 0 && split(&a.val).is_ok() => joined.text.push_str(&a.val),
+            _ => joined.add(a),
         }
     }
-    args.push(Node::new(Kind::Str, text, vec![]).at(span));
-    args.extend(values);
+    args.splice(.., joined.into_args(span));
 }
 
 /// The values of a `print` that has nothing but spaces between them, which is written
@@ -396,10 +418,7 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
                 None => return,
             }
         }
-        text.push_str(&match spec.as_str() {
-            "" => "{}".to_string(),
-            spec => format!("{{:{spec}}}"),
-        });
+        text.push_str(&hole(spec));
     }
     values.extend(given.cloned());
     args.truncate(at + 1);

@@ -275,6 +275,7 @@ impl<'a> Lowerer<'a> {
 
     /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
     pub(super) fn for_each(&mut self, s: &'a Node) -> R<()> {
+        self.names_line = self.line(s);
         let mark = self.vars.len();
         let (first, second) = names::of_loop(&s.val);
         let items = match s.kids[0].kind {

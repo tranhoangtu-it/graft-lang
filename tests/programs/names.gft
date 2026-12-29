@@ -1,0 +1,67 @@
+// Strings with values in them, and names for the elements of a list.
+fn label(p: i64, e: i64) -> string { if e > 1 { "{p}^{e}" } else { "{p}" } }
+
+fn check(n: i64) -> result<i64, string> { if n < 0 { err("bad {n}") } else { ok(n) } }
+
+fn texts() uses io {
+    print(360.factors().map(|(p, e)| label(p, e)).join(" * "), check(-1));
+    let name = "World";
+    let greeting = "Hello, {name}! {1 + 2:>4}|";
+    print(greeting, "x{name}", 5, "end", "{{doubled}} {name}");
+    print("{name} = " + greeting + "}");
+    print("\{name}".len(), "{}", "\{ not }", "100%", "Dear \{name}".replace("\{name}", name));
+    match name {
+        "{name}" => print("no"),
+        _ => print("only {name:>7}", 1),
+    }
+}
+
+fn elements() uses io {
+    let [a, mut b, c] = [1, 2, 3];
+    b += 10;
+    print(a, b, c);
+    let [first, last] = "Ada Lovelace".split(" ");
+    print("{last}, {first}");
+    for [x, y] in [1, 2, 4].windows(2) { print(y - x); }
+    print([[1, 2], [3, 4]].map(|[x, y]| x * y));
+    let mut pairs = [["a", "b"], ["c", "d"]];
+    for [_, y] in &mut pairs { y += "!"; }
+    for i, [x, y] in pairs { print(i, x, y); }
+    let [[p, _], q] = pairs;
+    print(p, q);
+    let [one] = [name_of(1)];
+    print(one);
+    let list = [(1, "one"), (2, "two")];
+    let [(n, _), (_, word)] = &list;
+    print(n, word, list.len());
+}
+
+fn name_of(n: i64) -> string { "number {n}" }
+
+fn main() {
+    texts();
+    elements();
+    print(heap_live());
+    let [u, v] = [1, 2, 3];
+    print(u, v);
+}
+
+//> 2^3 * 3^2 * 5 err("bad -1")
+//> Hello, World!    3| xWorld 5 end {doubled} World
+//> World = Hello, World!    3|}
+//> 6 {} { not } 100% Dear World
+//> only   World 1
+//> 1 12 3
+//> Lovelace, Ada
+//> 1
+//> 2
+//> [2, 12]
+//> 0 a b!
+//> 1 c d!
+//> a ["c", "d!"]
+//> number 1
+//> 1 two 2
+//> 0
+//! error: the list has 3 element(s), and there are names for 2
+//!   at test.gft:45 in main
+//= 101

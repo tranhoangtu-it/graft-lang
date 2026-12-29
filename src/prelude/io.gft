@@ -86,11 +86,11 @@ fn __skip_space() -> bool {
     false
 }
 
-// The next word of the input, or `none` at the end. When nothing else is on its line, the
-// line is over: a `read_line` after it gives the next one.
-fn read_word() -> option<string> uses io {
+// The next word of the input. White space before it, line breaks too, is left out. When
+// nothing else is on its line, the line is over: a `read_line` after it gives the next one.
+fn read_word(__line: i64, __site: i64) -> string uses io {
     if !__skip_space() {
-        return none;
+        panic("the input is over, and something more was to be read");
     }
     let h = __heap();
     let mut word = __word("");
@@ -109,7 +109,7 @@ fn read_word() -> option<string> uses io {
         }
     }
     __end_line();
-    some(__own(word))
+    __own(word)
 }
 
 // Leaves out the white space up to the end of the line, if there is nothing else on it.
@@ -129,26 +129,18 @@ fn __end_line() {
     }
 }
 
-fn __next_word(__line: i64, __site: i64) -> string uses io {
-    match read_word() {
-        some(word) => word,
-        none => panic("the input is over, and one more number was to be read"),
-    }
-}
-
-// The next number of the input. White space before it, line breaks too, is left out.
 fn read_int(__line: i64, __site: i64) -> i64 uses io {
-    __number_in(__next_word())
+    __number_in(read_word())
 }
 
 fn read_float(__line: i64, __site: i64) -> f64 uses io {
-    __float_in(__next_word())
+    __float_in(read_word())
 }
 
 fn read_ints(count: i64, __line: i64, __site: i64) -> vec<i64> uses io {
     let mut out: vec<i64> = [];
     for _ in 0..count {
-        out.push(__number_in(__next_word()));
+        out.push(__number_in(read_word()));
     }
     out
 }
@@ -156,7 +148,7 @@ fn read_ints(count: i64, __line: i64, __site: i64) -> vec<i64> uses io {
 fn read_floats(count: i64, __line: i64, __site: i64) -> vec<f64> uses io {
     let mut out: vec<f64> = [];
     for _ in 0..count {
-        out.push(__float_in(__next_word()));
+        out.push(__float_in(read_word()));
     }
     out
 }

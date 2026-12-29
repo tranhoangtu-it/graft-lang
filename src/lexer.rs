@@ -18,6 +18,8 @@ macro_rules! fixed_tokens {
             Char(String),
             /// Decoded contents of a string literal.
             Str(String),
+            /// The same for one with an escaped brace, in which braces are only braces.
+            Plain(String),
             $($name,)*
             Eof,
         }
@@ -134,7 +136,7 @@ impl T {
             T::Ident(s) => format!("identifier `{s}`"),
             T::Int(s) | T::Float(s) => format!("number `{s}`"),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
-            T::Str(_) => "a string literal".to_string(),
+            T::Str(_) | T::Plain(_) => "a string literal".to_string(),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
         }
@@ -172,6 +174,17 @@ pub struct SyntaxError {
 /// Longest string literal, in bytes.
 pub const MAX_TEXT_BYTES: usize = 65_536;
 
+/// Whether the source of a literal has a `\{` or a `\}`.
+fn has_escaped_brace(source: &str) -> bool {
+    let mut bytes = source.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'\\' && matches!(bytes.next(), Some(b'{' | b'}')) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Reads a string or character literal whose opening quote is at `start`; returns
 /// its decoded contents and the index just past the closing quote.
 fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
@@ -201,7 +214,7 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
                 let Some((_, esc)) = chars.next() else { break };
                 let bad = |problem: &str| {
                     fail(
-                        format!("{problem} in a {what}; use \\n, \\t, \\r, \\0, \\\\, \\\", \\', \\xHH (HH below 80) or \\u{{HEX}}"),
+                        format!("{problem} in a {what}; use \\n, \\t, \\r, \\0, \\\\, \\\", \\', \\{{, \\xHH (HH below 80) or \\u{{HEX}}"),
                         at,
                         at + 1 + esc.len_utf8(),
                     )
@@ -211,7 +224,7 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
                     't' => out.push('\t'),
                     'r' => out.push('\r'),
                     '0' => out.push('\0'),
-                    '\\' | '"' | '\'' => out.push(esc),
+                    '\\' | '"' | '\'' | '{' | '}' => out.push(esc),
                     'x' => {
                         let hex: String = chars.by_ref().take(2).map(|(_, h)| h).collect();
                         match u8::from_str_radix(&hex, 16) {
@@ -557,7 +570,11 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
             }
             b'"' => {
                 let (text, end) = lex_quoted(src, i)?;
-                push(toks, &mut pending, T::Str(text), i, end);
+                let t = match has_escaped_brace(&src[i..end]) {
+                    true => T::Plain(text),
+                    false => T::Str(text),
+                };
+                push(toks, &mut pending, t, i, end);
                 i = end;
             }
             b'\'' => {

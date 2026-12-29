@@ -400,7 +400,12 @@ impl<'s> Checker<'s> {
         let fix = self.did_you_mean(cx, n, root, names.into_iter(), |best| {
             format!("{best}{}", &n.val[root.len()..])
         });
+        let source = &self.project.files[n.span.file as usize].text;
+        let in_text = source.as_bytes().get(n.span.start as usize) == Some(&b'"');
         let hint = match &fix {
+            _ if in_text => {
+                format!("; `{{{root}}}` in a string is its value, `\\{{{root}}}` the text itself")
+            }
             None => self.no_module(root),
             Some(_) => String::new(),
         };

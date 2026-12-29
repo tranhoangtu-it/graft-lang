@@ -2,8 +2,8 @@
 
 use super::flow::Var;
 use super::values::Place;
-use super::{Lowerer, R};
-use crate::ir::Expr;
+use super::{internal, Lowerer, R};
+use crate::ir::{Bin, Expr, Stmt};
 use crate::names;
 use crate::types::Ty;
 
@@ -20,6 +20,9 @@ impl<'a> Lowerer<'a> {
             self.kept(values, ty)?;
             return self.leave(mark);
         };
+        if names::is_list(text) {
+            return self.declare_elements(text, ty, &mut values);
+        }
         if names::all(text).any(|n| n == "_") {
             self.hold_all(&mut values);
         }
@@ -49,6 +52,9 @@ impl<'a> Lowerer<'a> {
                 leaf(self, text, seen, place)
             };
         };
+        if names::is_list(text) {
+            return self.elements_seen(&parts, seen, place, leaf);
+        }
         let shape = self.layouts.shape(seen.target())?;
         for (text, member) in parts.into_iter().zip(&shape.members) {
             let part = &member[0];
@@ -61,6 +67,68 @@ impl<'a> Lowerer<'a> {
             };
             let place = self.part(&place, part);
             self.declare_seen(text, ty, place, leaf)?;
+        }
+        Ok(())
+    }
+
+    /// Stops the program unless the list has `count` elements.
+    fn as_many(&mut self, list: &Expr, count: usize) {
+        let mut words = vec![list.clone().load(0), Expr::Const(count as i64)];
+        words.extend(self.blame_line(self.names_line));
+        let wrong = self.runtime("__names_error", words);
+        let fits = Expr::bin(Bin::Eq, list.clone().load(0), Expr::Const(count as i64));
+        self.out
+            .push(Stmt::If(fits, Vec::new(), vec![Stmt::Do(wrong)]));
+    }
+
+    /// Takes a list apart: its elements go to variables.
+    fn declare_elements(&mut self, text: &'a str, ty: Ty, values: &mut [Expr]) -> R<()> {
+        let (Some(parts), Some(elem), [list]) = (names::parts(text), ty.element(), values) else {
+            return internal("this is no list");
+        };
+        self.hold(list);
+        self.as_many(list, parts.len());
+        let stride = self.layouts.stride(elem)?;
+        let mut elements = Vec::with_capacity(parts.len());
+        for i in 0..parts.len() {
+            let place = Place::at(list.clone()).part(1 + i * stride, stride);
+            let mut words = self.read(place, elem)?;
+            for w in &mut words {
+                self.hold(w);
+            }
+            elements.push(words);
+        }
+        // Only the memory of the list goes: what was in it has other owners now.
+        let free = self.runtime("__drop_list", vec![list.clone()]);
+        self.out.push(Stmt::Do(free));
+        for (part, words) in parts.into_iter().zip(elements) {
+            self.declare_all(part, elem, words)?;
+        }
+        Ok(())
+    }
+
+    /// Names for the elements of a list that stays where it is.
+    fn elements_seen(
+        &mut self,
+        parts: &[&'a str],
+        seen: Ty,
+        place: Place,
+        leaf: fn(&mut Self, &'a str, Ty, Place) -> R<()>,
+    ) -> R<()> {
+        let Some(elem) = seen.target().element() else {
+            return internal("this is no list");
+        };
+        let list = self.steady(place.word(0));
+        self.as_many(&list, parts.len());
+        let stride = self.layouts.stride(elem)?;
+        let ty = match seen {
+            Ty::Ref(_, true) if elem != Ty::Unit => Ty::Ref(elem.leak(), true),
+            _ if self.layouts.is_owned(elem) => Ty::Ref(elem.leak(), false),
+            _ => elem,
+        };
+        for (i, part) in parts.iter().enumerate() {
+            let place = Place::at(list.clone()).part(1 + i * stride, stride);
+            self.declare_seen(part, ty, place, leaf)?;
         }
         Ok(())
     }

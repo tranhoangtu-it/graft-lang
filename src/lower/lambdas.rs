@@ -118,6 +118,7 @@ impl<'a> Lowerer<'a> {
             return internal("a lambda without a body");
         };
         changed_in_place(body, &mut self.in_memory);
+        self.names_line = self.line(n);
         let env = self.word_local();
         self.around = Some(Around {
             env,

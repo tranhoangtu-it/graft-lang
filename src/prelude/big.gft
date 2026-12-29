@@ -243,12 +243,12 @@ fn __big_to_i64(n: &big, __line: i64, __site: i64) -> i64 {
     out
 }
 
+// The closest number, which reading the digits finds.
 fn __big_to_f64(n: &big) -> f64 {
-    let mut out = 0.0;
-    for limb in n.limbs.rev() {
-        out = out * 1e9 + to_f64(limb);
+    match parse_f64(to_string(n)) {
+        some(x) => x,
+        none => 0.0,
     }
-    out
 }
 
 fn abs(n: &big) -> big {

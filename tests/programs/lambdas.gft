@@ -1,0 +1,131 @@
+// Lambdas: functions written where they are handed over.
+struct Step { name: string, run: fn(i64) -> i64 }
+
+fn each<T, U>(xs: &[T], f: fn(&T) -> U) -> vec<U> {
+    let mut out: vec<U> = [];
+    for x in xs { out.push(f(x)); }
+    out
+}
+
+fn twice(f: fn(i64) -> i64, x: i64) -> i64 { f(f(x)) }
+
+fn reduce<T, A>(xs: &[T], start: A, f: fn(A, &T) -> A) -> A {
+    let mut out = start;
+    for x in xs { out = f(out, x); }
+    out
+}
+
+fn double(x: i64) -> i64 { x * 2 }
+
+fn length(s: &string) -> i64 { s.len() }
+
+fn plain() uses io {
+    let xs = [1, 2, 3];
+    let k = 10;
+    print(each(xs, |x| x * k), each(xs, double), twice(double, 5), twice(|x| x + k, 5));
+    let words = ["a", "bb"];
+    let tail = "!";
+    print(each(words, |w| w + tail), each(words, length), words.map(length));
+    print(reduce(xs, 0, |a, x| a + x), reduce(words, "", |a, w| a + w + tail));
+    let pairs = [(1, "x"), (2, "y")];
+    print(each(pairs, |(n, s)| format("{s}{n + k}")), each(pairs, |p| p.1.clone()));
+    print(each(xs, |_| "same"), each([(1, 2)], |(a, b)| (b, a)));
+}
+
+fn nested() uses io {
+    let grid = [[1, 2], [3, 4]];
+    let k = 100;
+    print(each([0, 1], |c| each(grid, |row| row[c] * k + c)));
+    let names = ["one", "two"];
+    print(each([0, 1], |i| each(names, |n| n + names[i])));
+    let point = (3, "three");
+    let numbers: [i64; 4] = [5, 6, 7, 8];
+    print(each([0, 1, 2], |i| numbers[i] + point.0), each(["-"], |s| s + point.1));
+}
+
+fn longer_ones() uses io {
+    let xs = [3, 0, 5];
+    let limit = 4;
+    let named = each(xs, |x| {
+        if x == 0 { return (0, "nothing"); }
+        let mut text = "";
+        for i in 0..x {
+            if i == limit { break; }
+            text.push('0' + i);
+        }
+        (x, text)
+    });
+    print(named);
+    print(each(xs, |x| if x > limit { "more" } else { "less" }));
+    print(each(xs, |x| match x {
+        0 => some("zero"),
+        _ => none,
+    }));
+    let _ = each(xs, |x| print("told", x, limit));
+    let half = |x: i64| -> option<i64> { if x % 2 == 0 { some(x / 2) } else { none } };
+    print(half(8), half(3), each([8, 6], |x| half(x)?.checked()));
+}
+
+fn checked(n: i64) -> option<i64> { if n > 3 { some(n) } else { none } }
+
+fn kept() uses io {
+    let steps = [
+        Step { name: "add", run: |x| x + 1 },
+        Step { name: "square", run: |x| x * x },
+        Step { name: "double", run: double },
+    ];
+    let mut n = 3;
+    for s in steps {
+        let run = s.run;
+        n = run(n);
+        print(s.name, n);
+    }
+}
+
+fn sorting() uses io {
+    let mut words = ["pear", "fig", "banana", "kiwi"];
+    words.sort_by(|a, b| a.len() < b.len());
+    print(words);
+    let order = "zyxkpfb";
+    words.sort_by_key(|w| order.index_of(w.slice(0, 1)));
+    print(words);
+    words.sort_by_key(|w| (-w.len(), w.clone()));
+    print(words, words.max_by_key(|w| w[1]), words.min_by_key(|w| w[1]));
+}
+
+fn main() {
+    plain();
+    nested();
+    longer_ones();
+    kept();
+    sorting();
+    print(heap_live());
+    let v = [1, 2];
+    print(each(v, |x| v[x]));
+}
+
+//> [10, 20, 30] [2, 4, 6] 20 25
+//> ["a!", "bb!"] [1, 2] [1, 2]
+//> 6 a!bb!
+//> ["x11", "y12"] ["x", "y"]
+//> ["same", "same", "same"] [(2, 1)]
+//> [[100, 300], [201, 401]]
+//> [["oneone", "twoone"], ["onetwo", "twotwo"]]
+//> [8, 9, 10] ["-three"]
+//> [(3, "012"), (0, "nothing"), (5, "0123")]
+//> ["less", "less", "more"]
+//> [none, some("zero"), none]
+//> told 3 4
+//> told 0 4
+//> told 5 4
+//> some(4) none [some(4), none]
+//> add 4
+//> square 16
+//> double 32
+//> ["fig", "pear", "kiwi", "banana"]
+//> ["kiwi", "pear", "fig", "banana"]
+//> ["banana", "kiwi", "pear", "fig"] kiwi banana
+//> 0
+//! error: index 2 is out of range for length 2
+//!   at test.gft:104 in main
+//= 101

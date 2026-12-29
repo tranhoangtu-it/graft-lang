@@ -44,11 +44,37 @@ impl Checker<'_> {
             });
             return;
         };
-        let types = ty.and_then(|t| self.parts_of(t, parts.len(), n, cx));
+        let types = ty.and_then(|t| match names::is_list(text) {
+            true => self.element_of(t, n, cx).map(|e| vec![e; parts.len()]),
+            false => self.parts_of(t, parts.len(), n, cx),
+        });
         for (i, part) in parts.into_iter().enumerate() {
             let ty = types.as_ref().map(|t| t[i]);
             self.bind(part, ty, n, source, cx);
         }
+    }
+
+    /// The type of the elements of a list, seen as the list is.
+    fn element_of(&mut self, ty: Ty, n: &Node, cx: &mut Cx<'_>) -> Option<Ty> {
+        let ty = cx.resolve(ty);
+        if let Ty::Infer(_) = ty {
+            let element = cx.fresh();
+            cx.unify(ty, Ty::Vec(element.leak()));
+            return Some(element);
+        }
+        let Some(element) = ty.target().element() else {
+            let msg = format!(
+                "this gives names to the elements of a list, but the value is a `{}`",
+                ty.name()
+            );
+            self.error(cx, "E0703", n, msg, None);
+            return None;
+        };
+        Some(match ty {
+            Ty::Ref(_, true) if element != Ty::Unit => Ty::Ref(element.leak(), true),
+            Ty::Ref(..) if self.sigs.is_owned(element) => Ty::Ref(element.leak(), false),
+            _ => element,
+        })
     }
 
     /// The types of the values of a tuple of `count` values, each seen as the whole is.

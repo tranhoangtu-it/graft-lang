@@ -10,6 +10,7 @@
 mod library;
 mod lists;
 mod values;
+mod whole;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -293,6 +294,7 @@ impl<'a> Machine<'a> {
             Ty::String => Val::text(""),
             Ty::Vec(_) | Ty::Named("deque" | "heap", _) => Val::list(Vec::new()),
             Ty::Named("set", _) => Val::set(Vec::new()),
+            Ty::Named("big", _) => Val::Big(Val::Int(0).whole()),
             Ty::Named("map", _) => Val::Map(Rc::new(Vec::new())),
             Ty::Named(name, types) if name.starts_with('(') => {
                 let values = types.iter().map(|t| self.start_of(*t));
@@ -374,15 +376,15 @@ impl<'a> Machine<'a> {
         } = &self.lambdas[number];
         let (node, function) = (*node, *function);
         let outer = std::mem::replace(&mut self.vars, around.clone());
+        self.running.push(function);
         let (body, binds) = node.kids.split_last().expect("a body");
         for (b, a) in binds.iter().zip(args) {
             let place = match a {
                 Arg::Val(v) => self.new_place(v),
                 Arg::At(place) => place,
             };
-            self.bind(&b.val, place);
+            self.bind(&b.val, place, node)?;
         }
-        self.running.push(function);
         let result = match self.block(body) {
             Ok(v) => v,
             Err(Stop::Return(v)) => v,
@@ -496,15 +498,30 @@ impl<'a> Machine<'a> {
     }
 
     /// Gives a place a name, or the parts of a tuple theirs.
-    fn bind(&mut self, names: &str, place: Place) {
+    fn bind(&mut self, names: &str, place: Place, n: &Node) -> R<()> {
+        if let Some(inside) = names.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+            let parts = pieces(inside);
+            let count = self.read(&place).items().len();
+            if count != parts.len() {
+                let names = parts.len();
+                let why =
+                    format!("the list has {count} element(s), and there are names for {names}");
+                return self.trap(&why, n);
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                self.bind(part, place.then(Step::Item(i)), n)?;
+            }
+            return Ok(());
+        }
         let Some(inside) = names.strip_prefix('(').and_then(|n| n.strip_suffix(')')) else {
             let name = names.trim_start_matches("mut ");
             self.vars.push((name.to_string(), place));
-            return;
+            return Ok(());
         };
         for (i, part) in pieces(inside).into_iter().enumerate() {
-            self.bind(part, place.then(Step::Field(i.to_string())));
+            self.bind(part, place.then(Step::Field(i.to_string())), n)?;
         }
+        Ok(())
     }
 
     fn stmt(&mut self, s: &'a Node) -> R<Val> {
@@ -515,13 +532,13 @@ impl<'a> Machine<'a> {
                 if matches!(s.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..))) =>
             {
                 let place = self.place(&s.kids[1])?;
-                self.bind(&s.val, place);
+                self.bind(&s.val, place, s)?;
             }
             Kind::Let | Kind::LetMut | Kind::LetTuple => {
                 let v = self.eval(&s.kids[1])?;
                 self.not_too_large(&v)?;
                 let place = self.new_place(v);
-                self.bind(&s.val, place);
+                self.bind(&s.val, place, s)?;
             }
             Kind::AssignTuple => {
                 let (value, targets) = s.kids.split_last().expect("a value");
@@ -637,10 +654,10 @@ impl<'a> Machine<'a> {
                 } else {
                     (self.new_place(Val::Int(i as i64)), element)
                 };
-                self.bind(first, first_place);
-                self.bind(second, second_place);
+                self.bind(first, first_place, s)?;
+                self.bind(second, second_place, s)?;
             } else {
-                self.bind(names[0], element);
+                self.bind(names[0], element, s)?;
             }
             let more = self.round(&s.kids[1])?;
             self.slots.truncate(slots);
@@ -700,6 +717,9 @@ impl<'a> Machine<'a> {
     fn eval(&mut self, n: &'a Node) -> R<Val> {
         let v = match n.kind {
             Kind::Int if n.ty.get() == Some(Ty::F64) => Val::Float(whole_number(&n.val) as f64),
+            Kind::Int if n.ty.get() == Some(Ty::Named("big", &[])) => {
+                Val::Big(Val::Int(whole_number(&n.val)).whole())
+            }
             Kind::Int => Val::Int(whole_number(&n.val)),
             Kind::Float => Val::Float(n.val.parse().expect("a number")),
             Kind::Char => Val::Int(n.val.chars().next().map_or(0, |c| i64::from(u32::from(c)))),
@@ -737,6 +757,7 @@ impl<'a> Machine<'a> {
             Kind::Unary => match (n.val.as_str(), self.eval(&n.kids[0])?) {
                 ("-", Val::Int(v)) => Val::Int(v.wrapping_neg()),
                 ("-", Val::Float(v)) => Val::Float(-v),
+                ("-", Val::Big(v)) => Val::Big(v.negated()),
                 ("!", Val::Int(v)) => Val::Int(!v),
                 (_, v) => Val::Bool(!v.truth()),
             },
@@ -864,7 +885,7 @@ impl<'a> Machine<'a> {
             }
         }
         let Some(Ty::Named(full, _)) = p.target.get() else {
-            self.bind(&p.val, subject.clone());
+            self.bind(&p.val, subject.clone(), p)?;
             return Ok(true);
         };
         if let Some(c) = self.consts.get(full).copied() {
@@ -883,7 +904,7 @@ impl<'a> Machine<'a> {
         for (i, b) in p.kids.iter().enumerate() {
             if b.val != "_" {
                 let place = subject.then(Step::Item(i));
-                self.bind(&b.val, place);
+                self.bind(&b.val, place, p)?;
             }
         }
         Ok(true)
@@ -903,6 +924,11 @@ impl<'a> Machine<'a> {
 
     fn operation(&self, op: &str, left: Val, right: Val, n: &Node) -> R<Val> {
         use std::cmp::Ordering::{Equal, Greater, Less};
+        let (left, right) = match (&left, &right) {
+            (Val::Big(_), Val::Int(_)) => (left, Val::Big(right.whole())),
+            (Val::Int(_), Val::Big(_)) => (Val::Big(left.whole()), right),
+            _ => (left, right),
+        };
         let order = |fits: &[std::cmp::Ordering]| {
             let found = left.order(&right);
             Ok(Val::Bool(found.is_some_and(|o| fits.contains(&o))))
@@ -929,6 +955,15 @@ impl<'a> Machine<'a> {
                 "^" => l ^ r,
                 "<<" => l.wrapping_shl((r & 63) as u32),
                 ">>" => l.wrapping_shr((r & 63) as u32),
+                other => panic!("interpreter: unknown operator {other}"),
+            }),
+            (Val::Big(l), Val::Big(r)) => Val::Big(match op {
+                "+" => l.add(&r),
+                "-" => l.add(&r.negated()),
+                "*" => l.mul(&r),
+                "/" | "%" if r.is_zero() => return self.trap("division by zero", n),
+                "/" => l.divide(&r).0,
+                "%" => l.divide(&r).1,
                 other => panic!("interpreter: unknown operator {other}"),
             }),
             (Val::Float(l), Val::Float(r)) => Val::Float(match op {
@@ -961,8 +996,8 @@ fn pieces(text: &str) -> Vec<&str> {
     let mut start = 0;
     for (i, c) in text.char_indices() {
         match c {
-            '(' => open += 1,
-            ')' => open -= 1,
+            '(' | '[' => open += 1,
+            ')' | ']' => open -= 1,
             ',' if open == 0 => {
                 parts.push(text[start..i].trim());
                 start = i + 1;

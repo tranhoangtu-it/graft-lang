@@ -192,7 +192,7 @@ impl<'s> Checker<'s> {
             None
         };
         let got = self.child(s, 1, cx, |c, x, cx| match x.kind {
-            Kind::ArrayLit | Kind::ArrayRepeat if s.val != "_" => {
+            Kind::ArrayLit | Kind::ArrayRepeat if s.val != "_" && s.kind != Kind::LetTuple => {
                 let ty = c.array(x, want, true, cx)?;
                 cx.note(x, ty);
                 Some(ty)

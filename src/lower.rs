@@ -196,6 +196,8 @@ struct Lowerer<'a> {
     /// The functions around the lambda that is being lowered, the innermost last.
     outer: Vec<Body<'a>>,
     around: Option<Around<'a>>,
+    /// The line of the last list whose elements got names.
+    names_line: u32,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -228,6 +230,7 @@ impl<'a> Lowerer<'a> {
             inner: Vec::new(),
             outer: Vec::new(),
             around: None,
+            names_line: 0,
         }
     }
 
@@ -349,9 +352,13 @@ impl<'a> Lowerer<'a> {
     /// The two words that say which place of the program to blame: this one, or
     /// the one this function was called from.
     fn blame(&self, n: &Node) -> [Expr; 2] {
+        self.blame_line(self.line(n))
+    }
+
+    fn blame_line(&self, line: u32) -> [Expr; 2] {
         match self.place {
             Some((line, site)) => [Expr::Get(line), Expr::Get(site)],
-            None => [Expr::Const(i64::from(self.line(n))), Expr::Site],
+            None => [Expr::Const(i64::from(line)), Expr::Site],
         }
     }
 

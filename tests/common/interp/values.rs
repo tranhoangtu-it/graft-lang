@@ -3,6 +3,8 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
+use super::whole::Whole;
+
 /// One step from a value to a part of it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -53,6 +55,7 @@ pub enum Val {
     Range(i64, i64, i64),
     /// In the order the values were added.
     Set(Rc<Vec<Val>>),
+    Big(Whole),
 }
 
 impl Val {
@@ -66,6 +69,15 @@ impl Val {
 
     pub fn list(items: Vec<Val>) -> Val {
         Val::List(Rc::new(items))
+    }
+
+    /// This number as one of any size.
+    pub fn whole(&self) -> Whole {
+        match self {
+            Val::Int(n) => Whole::of(*n),
+            Val::Big(n) => n.clone(),
+            other => panic!("interpreter: expected a whole number, found {other:?}"),
+        }
     }
 
     pub fn set(items: Vec<Val>) -> Val {
@@ -217,6 +229,7 @@ impl Val {
             (Val::Bool(a), Val::Bool(b)) => a == b,
             (Val::Str(a), Val::Str(b)) => a == b,
             (Val::List(a), Val::List(b)) => all(a, b),
+            (Val::Big(a), Val::Big(b)) => a == b,
             (Val::Range(..), Val::Range(..)) => match (self, other) {
                 (Val::Range(a, b, c), Val::Range(x, y, z)) => (a, b, c) == (x, y, z),
                 _ => false,
@@ -254,6 +267,7 @@ impl Val {
         match (self, other) {
             (Val::Int(a), Val::Int(b)) => Some(a.cmp(b)),
             (Val::Float(a), Val::Float(b)) => a.partial_cmp(b),
+            (Val::Big(a), Val::Big(b)) => Some(a.order(b)),
             (Val::Bool(a), Val::Bool(b)) => Some(a.cmp(b)),
             (Val::Str(a), Val::Str(b)) => Some(a.cmp(b)),
             (Val::Unit, Val::Unit) => Some(Ordering::Equal),
@@ -288,6 +302,7 @@ impl Val {
                 put(out, "]");
             }
             Val::Range(..) => Val::list(self.numbers()).show(out, inside),
+            Val::Big(n) => put(out, &n.text()),
             Val::Set(items) => {
                 put(out, "{");
                 show_all(out, items);

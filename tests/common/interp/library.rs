@@ -7,6 +7,7 @@ use graft::ast::{Kind, Node};
 use graft::template::{self, Piece, Side, Spec};
 
 use super::values::{Place, Val};
+use super::whole::Whole;
 use super::{last_part, lists, Arg, Machine, Stop, R};
 
 /// Whether a library function changes its first argument.
@@ -431,7 +432,7 @@ impl<'a> Machine<'a> {
                 Val::Int(if fits { *v as i64 } else { i64::MIN })
             }
             ("to_i64", [Val::Bool(v)]) => Val::Int(i64::from(*v)),
-            ("to_f64" | "to_i64", [v]) => v.clone(),
+            ("to_f64" | "to_i64", [v @ (Val::Int(_) | Val::Float(_))]) => v.clone(),
             ("min", [x, y]) => if y.order(x) == Some(Ordering::Less) {
                 y
             } else {
@@ -482,6 +483,49 @@ impl<'a> Machine<'a> {
             ("pow_mod", [Val::Int(b), Val::Int(e), Val::Int(m)]) => {
                 Val::Int(lists::pow_mod(*b, *e, *m))
             }
+            ("primes", [Val::Int(v)]) => Val::list(
+                (2..=*v)
+                    .filter(|p| lists::is_prime(*p))
+                    .map(Val::Int)
+                    .collect(),
+            ),
+            ("factors" | "divisors", [Val::Int(v)]) if *v < 1 => {
+                let why = format!("only numbers from 1 on have prime factors, found {v}");
+                return self.trap(&why, n);
+            }
+            ("factors", [Val::Int(v)]) => {
+                let pairs = lists::factors(*v).into_iter();
+                let pair = |(p, e): (i64, i64)| Val::tuple(vec![Val::Int(p), Val::Int(e)]);
+                Val::list(pairs.map(pair).collect())
+            }
+            ("divisors", [Val::Int(v)]) => {
+                Val::list((1..=*v).filter(|d| v % d == 0).map(Val::Int).collect())
+            }
+            ("big", [Val::Int(_)]) => Val::Big(a[0].whole()),
+            ("big", [Val::Str(s)]) => {
+                let text = String::from_utf8_lossy(s).into_owned();
+                match Whole::parse(&text) {
+                    Some(v) => Val::Big(v),
+                    None => return self.trap(&format!("`{text}` is not a whole number"), n),
+                }
+            }
+            ("to_i64", [Val::Big(v)]) => match v.text().parse() {
+                Ok(v) => Val::Int(v),
+                Err(_) => return self.trap(&format!("{} does not fit an `i64`", v.text()), n),
+            },
+            ("to_f64", [Val::Big(v)]) => Val::Float(v.text().parse().expect("a number")),
+            ("abs", [Val::Big(v)]) => Val::Big(v.abs()),
+            ("pow", [Val::Big(_), Val::Int(e)]) if *e < 0 => {
+                let why = format!("`pow` of whole numbers takes no negative exponent, found {e}");
+                return self.trap(&why, n);
+            }
+            ("pow", [Val::Big(v), Val::Int(e)]) => Val::Big(v.pow(*e)),
+            ("gcd", [Val::Big(v), Val::Big(w)]) => Val::Big(v.gcd(w)),
+            ("isqrt", [Val::Big(v)]) if v.is_negative() => {
+                return self.trap(&format!("`isqrt` of a negative number: {}", v.text()), n);
+            }
+            ("isqrt", [Val::Big(v)]) => Val::Big(v.isqrt()),
+            ("pow_mod", [Val::Big(b), Val::Big(e), Val::Big(m)]) => Val::Big(b.pow_mod(e, m)),
             ("is_prime", [Val::Int(v)]) => Val::Bool(lists::is_prime(*v)),
             ("isqrt", [Val::Int(v)]) if *v < 0 => {
                 return self.trap(&format!("`isqrt` of a negative number: {v}"), n);

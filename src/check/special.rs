@@ -297,7 +297,8 @@ impl<'s> Checker<'s> {
     /// Only the builtins that write text fill in `{name}`. Anywhere else it would
     /// stay as it is without a word about it.
     pub(super) fn no_template(&mut self, n: &Node, cx: &Cx<'_>) {
-        if !n.val.contains('{') {
+        // One with an escaped brace is not meant as a template.
+        if !n.val.contains('{') || template::filled(n).is_some() {
             return;
         }
         let is_known = |path: &str| {
@@ -308,12 +309,12 @@ impl<'s> Checker<'s> {
             return;
         };
         let msg = format!(
-            "`{{{}}}` is not filled in here, only in what `format`, `print`, `eprint`, `panic` and `assert` are given; braces that are meant to stay are doubled in a `format`",
+            "`{{{}}}` is not filled in, because of the other braces in this text; write those that are meant to stay as `{{{{` and `}}}}`, or this one as `\\{{`",
             crate::printer::print_snippet(&values[0])
         );
         let args = std::iter::once(Node::new(Kind::Str, template, vec![])).chain(values);
         let call = Node::new(Kind::Call, "format", args.collect());
-        let fix = self.swap(cx, n, &call, "make the text with `format`".to_string());
+        let fix = self.swap(cx, n, &call, "double the other braces".to_string());
         self.error(cx, "E0212", n, msg, Some(fix));
     }
 

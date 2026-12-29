@@ -1,0 +1,148 @@
+// Tuples: values that belong together for a moment.
+struct Shape { at: (i64, i64), sizes: vec<(string, f64)> }
+
+const START: (i64, string) = (3, "start");
+
+fn divide(a: i64, b: i64) -> (i64, i64) { (a / b, a % b) }
+
+fn turned<A, B>(pair: (A, B)) -> (B, A) {
+    let (a, b) = pair;
+    (b, a)
+}
+
+fn longer(a: &(string, i64), b: &(string, i64)) -> bool { a.0.len() > b.0.len() }
+
+fn grow(pair: &mut (i64, string)) {
+    pair.0 += 1;
+    pair.1.push('x');
+    (pair.0, pair.1) = (pair.0 * 2, pair.1 + "y");
+}
+
+fn seen(pair: &(string, vec<i64>)) -> i64 {
+    let (name, list) = pair;
+    name.len() + list.len()
+}
+
+fn halves(s: &string) -> option<(string, string)> {
+    if s.len() < 2 { return none; }
+    some((s.slice(0, s.len() / 2), s.slice(s.len() / 2, s.len())))
+}
+
+fn first_half(s: &string) -> string {
+    let some((half, _)) = halves(s) else { return "none"; };
+    half
+}
+
+fn both(s: &string) -> string {
+    let some((left, right)) = halves(s) else { return "none"; };
+    right + left
+}
+
+fn basics() uses io {
+    let (q, r) = divide(17, 5);
+    print(q, r, divide(9, 2).1, divide(9, 2) == (4, 1), (1, "b") < (1, "c"));
+    let mut pair = (1, "one");
+    grow(&mut pair);
+    print(pair, pair.1.len());
+    let (n, mut word) = pair;
+    word.push('!');
+    print(n, word, turned((1, "a")));
+    let ((a, b), c) = ((1, 2.5), ["x"]);
+    print(a, b, c, START.1, START.0);
+    let four = (1, true, "three", (4, 5));
+    print(four, four.3.1);
+    match four {
+        (a, _, c, (d, _)) => print(a, c, d),
+    }
+}
+
+fn swapping() uses io {
+    let (mut a, mut b) = ("p", "q");
+    (a, b) = (b, a);
+    (a, b) = (a + b, a.clone());
+    print(a, b);
+    let (mut x, mut y) = (84, 36);
+    while y != 0 { (x, y) = (y, x % y); }
+    print(x);
+    let mut v = [1, 2, 3];
+    (v[0], v[2]) = (v[2], v[0]);
+    let mut names = ["l", "m", "n"];
+    (names[0], b) = (b, names[1].clone());
+    print(v, names, b);
+    let mut m = new_map();
+    (m["k"], v[1]) = (v[1] * 10, 7);
+    print(m, v);
+    let mut s = Shape { at: (1, 2), sizes: [("w", 1.5)] };
+    (s.at.0, s.at.1) = (s.at.1, s.at.0);
+    s.sizes[0].1 += 1.0;
+    let (name, size) = s.sizes[0];
+    print(s, name, size);
+}
+
+fn loops() uses io {
+    let mut pairs = [("bb", 2), ("a", 1), ("ccc", 3)];
+    for (name, n) in &mut pairs {
+        n *= 10;
+        name.push('.');
+    }
+    pairs.sort_by(longer);
+    for i, (name, n) in pairs { print(i, name, n); }
+    let mut kept: vec<string> = [];
+    for (name, _) in pairs { kept.push(name); }
+    print(kept);
+    let mut grid = new_map();
+    grid[(1, 2)] = "x";
+    grid[(3, 4)] = "y";
+    for (at, what) in grid { print(at, what, at.0 + at.1); }
+    for (r, c), what in grid { print(r * c, what); }
+    print(grid[(3, 4)], grid.contains((1, 3)));
+}
+
+fn in_patterns() uses io {
+    print(first_half("abcd"), first_half("a"), both("abcd"));
+    let mut left = [(1, "one"), (2, "two")];
+    while let some((n, word)) = left.pop() { print(n, word); }
+    if let some((_, right)) = halves("xyz") { print(right); }
+    let found = some((["l"], 5));
+    match found {
+        some((list, n)) => print(list, n),
+        none => {}
+    }
+    print(found, seen(("ab", [1, 2, 3])));
+}
+
+fn main() {
+    basics();
+    swapping();
+    loops();
+    in_patterns();
+    print(heap_live());
+}
+
+//> 3 2 1 true true
+//> (4, "onexy") 5
+//> 4 onexy! ("a", 1)
+//> 1 2.5 ["x"] start 3
+//> (1, true, "three", (4, 5)) 5
+//> 1 three 4
+//> qp q
+//> 12
+//> [3, 2, 1] ["q", "m", "n"] m
+//> {"k": 20} [3, 7, 1]
+//> Shape { at: (2, 1), sizes: [("w", 2.5)] } w 2.5
+//> 0 ccc. 30
+//> 1 bb. 20
+//> 2 a. 10
+//> ["ccc.", "bb.", "a."]
+//> (1, 2) x 3
+//> (3, 4) y 7
+//> 2 x
+//> 12 y
+//> y false
+//> ab none cdab
+//> 2 two
+//> 1 one
+//> yz
+//> ["l"] 5
+//> some((["l"], 5)) 5
+//> 0

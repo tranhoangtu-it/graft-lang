@@ -175,8 +175,8 @@ impl Parser {
         if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::LParen {
             return self.let_else(start);
         }
-        let is_tuple = *self.peek() == T::LParen;
-        if is_tuple && mutable {
+        let has_parts = matches!(self.peek(), T::LParen | T::LBracket);
+        if has_parts && mutable {
             return self.err(
                 "E0002",
                 "`mut` stands before each variable that changes: `let (mut a, b) = ..`".to_string(),
@@ -192,7 +192,7 @@ impl Parser {
         self.expect(T::Assign)?;
         let init = self.ranged()?;
         let (_, end) = self.expect(T::Semi)?;
-        let kind = match (is_tuple, mutable) {
+        let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
             (_, true) => Kind::LetMut,
             _ => Kind::Let,
@@ -200,23 +200,28 @@ impl Parser {
         Ok(Node::new(kind, name, vec![ty, init]).at(self.span(start, end)))
     }
 
-    /// A new variable, or `(a, b)` for the parts of a tuple, as text. With `can_change` a
-    /// part can have a `mut` before it.
+    /// A new variable, `(a, b)` for the parts of a tuple or `[a, b]` for the elements of a
+    /// list, as text. With `can_change` a part can have a `mut` before it.
     pub(super) fn names(&mut self, can_change: bool) -> R<String> {
         self.nested(|p| {
-            if !p.eat(&T::LParen)? {
+            let is_list = p.eat(&T::LBracket)?;
+            if !is_list && !p.eat(&T::LParen)? {
                 return Ok(p.ident("a variable name")?.0);
             }
+            let close = if is_list { T::RBracket } else { T::RParen };
             let mut parts = Vec::new();
-            p.list(&T::RParen, |p| {
+            p.list(&close, |p| {
                 let mutable = can_change && p.eat(&T::Mut)?;
                 let part = p.names(can_change)?;
-                parts.push(match mutable && !is_tuple(&part) {
+                parts.push(match mutable && names::parts(&part).is_none() {
                     true => format!("mut {part}"),
                     false => part,
                 });
                 Ok(())
             })?;
+            if is_list && !parts.is_empty() {
+                return Ok(format!("[{}]", parts.join(", ")));
+            }
             if tuple_name(parts.len()).is_none() {
                 return p.err("E0002", super::tuple_size(parts.len()));
             }
@@ -540,7 +545,7 @@ impl Parser {
         self.negated = negative;
         let fits = match self.peek() {
             T::Int(_) => true,
-            T::Char(_) | T::Str(_) | T::True | T::False => !negative,
+            T::Char(_) | T::Str(_) | T::Plain(_) | T::True | T::False => !negative,
             _ => false,
         };
         if !fits {
@@ -551,6 +556,12 @@ impl Parser {
                     self.peek().describe()
                 ),
             );
+        }
+        if let T::Str(text) | T::Plain(text) = self.peek() {
+            // Braces are only braces here.
+            let text = Node::new(Kind::Str, text.clone(), vec![]);
+            let (_, start, end) = self.bump()?;
+            return Ok(text.at(self.span(start, end)));
         }
         let n = self.primary()?;
         if !negative {

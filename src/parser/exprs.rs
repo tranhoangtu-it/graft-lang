@@ -2,8 +2,9 @@
 
 use crate::ast::{Kind, Node};
 use crate::lexer::{SyntaxError, T};
+use crate::names;
 use crate::template;
-use crate::types::{is_tuple, tuple_name};
+use crate::types::tuple_name;
 
 use super::{Parser, MAX_HEIGHT, R};
 
@@ -331,7 +332,8 @@ impl Parser {
                 self.expect(T::RParen)?;
                 return Ok(inner);
             }
-            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::True | T::False => {}
+            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::True | T::False => {
+            }
             T::Pipe | T::OrOr => return self.lambda(),
             T::LBrace => {
                 return self.err(
@@ -353,7 +355,11 @@ impl Parser {
             T::Int(d) => (Kind::Int, d),
             T::Float(d) => (Kind::Float, d),
             T::Char(c) => (Kind::Char, c),
-            T::Str(text) => (Kind::Str, text),
+            T::Str(text) => {
+                let text = Node::new(Kind::Str, text, vec![]).at(self.span(start, end));
+                return Ok(template::filled(&text).unwrap_or(text));
+            }
+            T::Plain(text) => (Kind::Str, text),
             t => (Kind::Bool, (t == T::True).to_string()),
         };
         Ok(Node::new(kind, val, vec![]).at(self.span(start, end)))
@@ -415,7 +421,7 @@ impl Parser {
         }
         let mutable = self.eat(&T::Mut)?;
         let mut names = self.names(true)?;
-        if mutable && !is_tuple(&names) {
+        if mutable && names::parts(&names).is_none() {
             names = format!("mut {names}");
         }
         let mut kids = Vec::new();
