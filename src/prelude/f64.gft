@@ -101,8 +101,31 @@ fn fract(x: f64) -> f64 {
     x - trunc(x)
 }
 
+// How far the point `x`, `y` is from the origin.
 fn hypot(x: f64, y: f64) -> f64 {
-    sqrt(x * x + y * y)
+    let sum = x * x + y * y;
+    // Nearly every call: no square is beyond the largest number, and none that counts
+    // is below the smallest exponent.
+    if sum >= 1.0261342003245941e-289 && sum <= 1.0715086071862673e301 {
+        return sqrt(sum);
+    }
+    __hypot_rare(abs(x), abs(y))
+}
+
+// The same where a square is no number with all its digits: the sides are taken 2^600
+// times smaller or larger, which changes no digit of them.
+fn __hypot_rare(a: f64, b: f64) -> f64 {
+    // An endless side is endless beside anything, also beside what is not a number.
+    if a == f64::INFINITY || b == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    if a != a || b != b {
+        return f64::NAN;
+    }
+    let room = if a > 1.0 || b > 1.0 { -600 } else { 600 };
+    let u = a * __power_of_two(room);
+    let v = b * __power_of_two(room);
+    f64::sqrt(u * u + v * v) * __power_of_two(-room)
 }
 
 fn is_infinite(x: f64) -> bool {

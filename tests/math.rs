@@ -174,3 +174,44 @@ fn a_product_and_a_sum_are_rounded_once() {
         assert_eq!(ran.out.lines().collect::<Vec<_>>(), answers);
     }
 }
+
+// ---- the angle of a point and how far it is: `atan2` and `hypot` ----------------------
+
+const ANGLES_CHECK: &str = include_str!("math/angles.gft");
+const ANGLES: &str = include_str!("math/angles.txt");
+
+/// What `math/angles.gft` says of every function in each of the builds: its cases, how
+/// far its worst result is from the answer, and how many results are not the answer.
+fn angle_results(tag: &str, cases: &str) -> Vec<BTreeMap<String, [i64; 3]>> {
+    let runs = common::run_everywhere(tag, ANGLES_CHECK, cases);
+    assert!(!runs.is_empty());
+    let of_line = |line: &str| {
+        let mut parts = line.split(' ');
+        let name = parts.next().expect("a name").to_string();
+        let mut number = || parts.next().and_then(|p| p.parse().ok()).expect("a number");
+        (name, [number(), number(), number()])
+    };
+    let of_run = |ran: &common::Ran| {
+        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
+        ran.out.lines().map(of_line).collect()
+    };
+    runs.iter().map(of_run).collect()
+}
+
+#[test]
+fn a_point_has_the_closest_angle_and_a_distance_at_every_size() {
+    let cases = (ANGLES.lines().count() / 2) as i64;
+    assert!(cases >= 1000);
+    for results in angle_results("angles", ANGLES) {
+        // The quotient of the sides is not rounded before its angle is taken, so the
+        // angle is the closest number in all but one case of some thousands.
+        let [count, worst, beside] = results["atan2"];
+        assert_eq!((count, worst), (cases, beside.min(1)));
+        assert!(beside * 500 <= cases, "{beside} of {cases} angles");
+        // The distance is the root of the sum of the squares, as it is in Rust on
+        // Windows: off by one in a tenth of the cases, and never by more, also where
+        // the squares themselves would be no numbers.
+        let [count, worst, _] = results["hypot"];
+        assert_eq!((count, worst), (cases, 1));
+    }
+}
