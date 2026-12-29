@@ -197,7 +197,15 @@ impl<'s> Checker<'s> {
         } else if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
         } else {
-            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
+            // One of the program can want a list of values that become a `dyn`.
+            let own = self.sigs.find_function(name, cx.module).filter(|_| !method);
+            let want = own.and_then(|(_, f)| f.params.first().copied());
+            let want = want.filter(|t| t.any(&mut |t| matches!(t, Ty::Dyn(..))));
+            let want = want.map(|t| match t.target() {
+                Ty::Slice(e, _) => Ty::Vec(e),
+                t => t,
+            });
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx));
             Some(looked?)
         };
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.

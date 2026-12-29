@@ -1,0 +1,289 @@
+//! Traits, values of a type that is known only when the program runs (`dyn Shape`), and type
+//! parameters that have to have a trait.
+
+mod common;
+
+use common::{diag_codes, project_from, run_everywhere};
+use graft::check;
+use graft::parser::parse_file;
+use graft::printer::print_file;
+
+/// A trait with two types: one that owns something and one that does not.
+const SHAPES: &str = "\
+trait Shape { fn area(&self) -> f64; fn grow(&mut self); fn end(self: Box<Self>) -> String; }
+struct Dot { size: f64 }
+struct Text { is: String, more: Vec<String> }
+impl Shape for Dot {
+    fn area(&self) -> f64 { self.size }
+    fn grow(&mut self) { self.size += 1.0; }
+    fn end(self: Box<Self>) -> String { format!(\"dot {}\", self.size) }
+}
+impl Shape for Text {
+    fn area(&self) -> f64 { self.is.len() as f64 }
+    fn grow(&mut self) { self.is.push('x'); self.more.push(self.is.clone()); }
+    fn end(self: Box<Self>) -> String { self.is }
+}
+fn dot(n: i64) -> Box<dyn Shape> { Box::new(Dot { size: n as f64 }) }
+fn text(n: i64) -> Box<dyn Shape> { Box::new(Text { is: \"ab\".repeat(n), more: vec![] }) }
+fn maybe(n: i64) -> Option<Box<dyn Shape>> { if n > 0 { Some(text(n)) } else { None } }
+";
+
+fn messages(src: &str) -> Vec<String> {
+    let project = project_from(src).unwrap_or_else(|d| panic!("{}", d.to_human()));
+    let found = check::check_project(&project).into_iter();
+    found
+        .map(|d| format!("{}: {}", d.code, d.message))
+        .collect()
+}
+
+/// Every value is freed once, by its own type, whatever happens to it.
+#[test]
+fn nothing_is_left_behind_and_nothing_is_freed_twice() {
+    let ways = [
+        // dropped at the end of the scope, in every place that can hold one
+        "let a = dot(1); let b = text(1); print(a.area() + b.area());",
+        "let v = [dot(1), text(2), text(3)]; for s in &v { print(s.area()); }",
+        "let v = [dot(1), text(2), text(3)]; for s in v { print(s.end()); }",
+        "let mut v = [dot(1), text(2)]; for s in &mut v { s.grow(); } print(v[1].area());",
+        "let o = maybe(2); if let some(s) = &o { print(s.area()); }",
+        "let o = maybe(2); if let some(s) = o { print(s.end()); } print(maybe(0).is_none());",
+        // overwritten, moved out, taken, put back
+        "let mut a = text(3); a = dot(2); a = text(1); print(a.area());",
+        "let mut v = [text(1), text(2)]; v[0] = dot(5); v[1] = text(4); print(v[0].area(), v[1].area());",
+        "let mut v = [text(1), text(2), dot(1)]; let s = v.remove(1); let l = v.pop(); print(s.area(), l.is_some(), v.len()); v.clear();",
+        "let mut v = [text(1), text(2), dot(1)]; v.swap(0, 2); v.truncate(1); v.push(text(9)); v.insert(0, dot(3)); print(v.len(), v[2].area());",
+        "let mut o = maybe(3); let s = take(&mut o); print(o.is_none()); if let some(s) = s { o = some(s); } print(o.is_some());",
+        "let mut a = text(2); let b = replace(&mut a, dot(1)); print(a.area(), b.area()); let mut c = b; exchange(&mut a, &mut c); print(a.area(), c.area());",
+        // copies are values of their own
+        "let a = text(2); let mut b = a.clone(); b.grow(); print(a.area(), b.area()); let mut c = dot(1).clone(); c.grow(); print(c.area());",
+        "let v = [dot(1), text(2)]; let w = v.clone(); let big = w.filter(|s| s.area() > 1.0); print(v.len(), w.len(), big.len());",
+        // in a map, a struct and a tuple
+        "let mut m: map<string, dyn Shape> = new_map(); m[\"a\"] = text(1); m[\"a\"] = dot(7); m.insert(\"b\", text(2)); if let some(s) = m.get(\"b\") { print(s.area()); } print(m.remove(\"a\").is_some(), m.len());",
+        "let mut h = Holder { one: text(1), list: [dot(1)], maybe: maybe(2) }; h.one = text(5); h.list.push(text(1)); h.maybe = none; h.one.grow(); print(h.one.area(), h.list.len());",
+        "let (a, b) = (text(1), dot(2)); let pair = (b, a); print(pair.0.area(), pair.1.area());",
+        // only lent, from a value whose type is known
+        "let mut t = Text { is: \"q\".to_string(), more: [] }; let mut d = Dot { size: 0.5 }; twice(&mut t); twice(&mut d); print(t.is, t.more, d.size, look(&t) + look(&d));",
+        "let mut d = Dot { size: 1.0 }; for i in 0..3 { let s: &mut dyn Shape = &mut d; s.grow(); if i == 1 { continue; } s.grow(); } print(d.size);",
+        // a way out in the middle
+        "for n in 0..4 { print(early(n)); }",
+        "for n in [2, 0] { print(asked(n).is_some()); }",
+        "let v = (1..4).map(|n| if n % 2 == 0 { dot(n) } else { text(n) }); print(v.map(|s| s.area()));",
+        "let s = loop { let t = text(2); if t.area() > 1.0 { break t; } }; print(s.end());",
+    ];
+    let helpers = "\
+struct Holder { one: dyn Shape, list: vec<dyn Shape>, maybe: option<dyn Shape> }
+fn twice(s: &mut dyn Shape) { s.grow(); s.grow(); }
+fn look(s: &dyn Shape) -> f64 { s.area() }
+fn early(n: i64) -> f64 { let a = text(n); let v = [dot(n), text(1)]; if n == 1 { return a.area(); } for s in v { if s.area() == 2.0 { return s.area() + 10.0; } } a.area() }
+fn asked(n: i64) -> option<string> { let mut kept = [text(1)]; kept.push(maybe(n)?); let last = kept.pop()?; some(last.end()) }
+";
+    let mut functions = String::new();
+    let mut main = String::from("fn main() uses io {\n");
+    for (i, way) in ways.iter().enumerate() {
+        functions.push_str(&format!("fn way{i}() uses io {{ {way} }}\n"));
+        // What the program keeps for itself is there after the first time.
+        main.push_str(&format!(
+            "way{i}(); let before = heap_live(); way{i}(); print(\"way {i} leaves {{heap_live() - before}}\");\n"
+        ));
+    }
+    let src = format!("{SHAPES}{helpers}{functions}{main}}}\n");
+    assert_eq!(messages(&src), Vec::<String>::new());
+    let all = run_everywhere("objects", &src, "");
+    assert!(!all.is_empty());
+    for ran in &all {
+        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
+        assert_eq!(ran, &all[0], "every way to build it gives the same");
+        let left: Vec<&str> = ran
+            .out
+            .lines()
+            .filter(|l| l.starts_with("way ") && !l.ends_with(" 0"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    let count = all[0].out.lines().filter(|l| l.starts_with("way ")).count();
+    assert_eq!(count, ways.len());
+}
+
+#[test]
+fn a_type_without_what_a_trait_asks_for_is_refused() {
+    let of = |code: &str| messages(&format!("{SHAPES}{code}\nfn main() {{}}\n"));
+    let cases = [
+        // Which functions are missing, and where to write them.
+        (
+            "struct Q; fn f(s: &dyn Shape) {} fn g() { f(&Q); }",
+            "E0514: `Q` does not have the trait `Shape`: it has no `area`, `grow` and `end`; write it in `impl Shape for Q { .. }`",
+        ),
+        (
+            "struct Q; impl Shape for Q { fn area(&self) -> i64 { 1 } fn grow(&mut self) {} fn end(self: Box<Self>) -> String { \"\".to_string() } } fn g() -> Box<dyn Shape> { Box::new(Q) }",
+            "E0514: `Q::area` is a `fn(&Q) -> i64`, and the trait `Shape` asks for a `fn(&Q) -> f64`",
+        ),
+        (
+            "fn f<T: Shape>(t: T) -> f64 { t.area() } fn g() -> f64 { f(5) }",
+            "E0514: `i64` does not have the trait `Shape`: it has no `area`, `grow` and `end`; write it in `impl Shape for i64 { .. }`",
+        ),
+        (
+            "fn f<T: Shape>(t: &T) -> f64 { t.area() } fn g<T>(t: &T) -> f64 { f(t) }",
+            "E0514: nothing says that `T` has the trait `Shape`; write `T: Shape` where the type parameter is declared",
+        ),
+        // Traits that are not there.
+        (
+            "fn f(s: &dyn Shap) {}",
+            "E0504: unknown trait `Shap`; did you mean `Shape`?",
+        ),
+        (
+            "fn f(s: &dyn Dot) {}",
+            "E0504: unknown trait `Dot`; `Dot` is a type and stands without `dyn`",
+        ),
+        (
+            "fn f<T: Drawable>(t: T) {}",
+            "E0504: unknown trait `Drawable`",
+        ),
+        (
+            "fn f(s: &dyn Shape<i64>) {}",
+            "E0505: trait `Shape` takes 0 type argument(s), found 1",
+        ),
+        // One of another type has no room where a value of a known type lies.
+        (
+            "fn f(s: &mut dyn Shape) { s = dot(1); }",
+            "E0406: a `&mut dyn` can stand for a value of a type that whoever lent it knows, so none of another type can take its place; give the new one back, or keep it in a struct or an `option` and change that",
+        ),
+        (
+            "fn g() { let mut d = Dot { size: 1.0 }; let mut e = dot(1); exchange(&mut e, &mut d); }",
+            "E0406: a `&mut dyn` can stand for a value of a type that whoever lent it knows, so none of another type can take its place; give the new one back, or keep it in a struct or an `option` and change that",
+        ),
+        // Nobody knows whether two are of one type.
+        (
+            "fn f(a: &dyn Shape, b: &dyn Shape) -> bool { a == b }",
+            "E0201: a `dyn Shape` cannot be compared, since the types of two can differ; compare what a function of the trait gives",
+        ),
+        (
+            "fn f(v: &mut vec<dyn Shape>) { v.sort(); }",
+            "E0201: values of type `dyn Shape` cannot be compared, since the types of two can differ; go by what a function of the trait gives, as in `sort_by_key(|x| x.name())`",
+        ),
+        (
+            "fn f(a: &dyn Shape) -> string { to_string(a) }",
+            "E0207: a `dyn Shape` cannot be printed, since its trait does not say so; declare `trait Shape: Display` or `trait Shape: Debug`",
+        ),
+    ];
+    for (code, message) in cases {
+        assert_eq!(of(code), [message], "{code}");
+    }
+}
+
+#[test]
+fn what_needs_the_type_of_a_value_is_not_called_on_one_without() {
+    let of = |call: &str| {
+        messages(&format!(
+            "trait Own {{ fn new() -> Self; fn same(&self, other: &Self) -> bool; fn with<T>(&self, t: T) -> T; fn two(&self) -> Self; fn plain(&self) -> i32; }}\n\
+             fn f(o: &dyn Own) {{ {call} }}\nfn main() {{}}\n"
+        ))
+    };
+    assert_eq!(
+        of("let n = o.plain(); assert(n > 0);"),
+        Vec::<String>::new()
+    );
+    let rest = "so it cannot be called on a `dyn Own`, whose type is not known; only a function that takes `&self`, `&mut self` or `self` and otherwise types that are written out can";
+    for (call, why) in [
+        ("let x = o.same(o);", "`same` takes or gives a `Self`"),
+        ("let x = o.two();", "`two` takes or gives a `Self`"),
+        (
+            "let x = o.with(1);",
+            "`with` has type parameters of its own",
+        ),
+    ] {
+        assert_eq!(of(call), [format!("E0515: {why}, {rest}")], "{call}");
+    }
+}
+
+#[test]
+fn a_trait_is_checked_where_it_stands() {
+    for (src, codes) in [
+        ("trait A { fn f(&self); fn f(&self); }", vec!["E0501"]),
+        ("trait A { fn f(&self) -> Nope; }", vec!["E0504"]),
+        ("trait A: Nope { fn f(&self); }", vec!["E0504"]),
+        ("trait A {} trait A {}", vec!["E0103"]),
+        ("trait A {} struct A {}", vec!["E0103"]),
+        ("trait A { let x = 1; }", vec!["E0002"]),
+        ("trait A { fn f(&self) }", vec!["E0002"]),
+        (
+            "trait A { type Out; fn f(&self) -> Self::Out; const N: i32; }",
+            vec![],
+        ),
+        ("trait A: Display + Debug + Clone + Send {}", vec![]),
+        ("trait A<T> { fn f(&self, t: T) -> Vec<T>; }", vec![]),
+        // It says what a function of the types would.
+        ("struct S; impl std::fmt::Debug for S {}", vec!["E0002"]),
+        ("fn f(x: &dyn Any) {}", vec!["E0005"]),
+        (
+            "trait A {} trait B {} fn f(x: &(dyn A + B)) {}",
+            vec!["E0005"],
+        ),
+        ("trait A {} impl A for (i32, i32) {}", vec!["E0002"]),
+    ] {
+        let whole = format!("{src}\nfn main() {{}}\n");
+        assert_eq!(diag_codes(&whole), codes, "{src}");
+    }
+}
+
+/// A function of a type has the effects its trait declares, since whoever calls it by the
+/// trait sees nothing else.
+#[test]
+fn an_effect_has_to_be_declared_in_the_trait() {
+    let src = |of_trait: &str| {
+        format!(
+            "trait Say {{ fn say(self: &Self){of_trait}; }}\n\
+             struct A;\nfn A::say(self: &A) uses io {{ print(1); }}\n\
+             fn all(v: &[dyn Say]) uses io {{ for s in v {{ s.say(); }} }}\n\
+             fn main() {{ all([A]); }}\n"
+        )
+    };
+    assert_eq!(messages(&src(" uses io")), Vec::<String>::new());
+    assert_eq!(
+        messages(&src("")),
+        ["E0301: `A::say` has effect `io`, but `say` of the trait `Say` does not declare it"]
+    );
+}
+
+/// What stands for a trait in canonical text, which leaves out what the compiler sees by
+/// itself.
+#[test]
+fn traits_have_one_canonical_form() {
+    let print = |src: &str| {
+        let file = parse_file(src, 0).expect("it parses");
+        print_file(&file.items, &file.end_comments)
+    };
+    let rust = "\
+/// What can be drawn.
+pub trait Draw<T: Clone>: Named + std::fmt::Display + Send where T: Copy {
+    /// On paper.
+    #[inline]
+    fn draw(&self, on: &mut T, at: [i32; 2]) -> Option<Self::Ink>;
+    fn twice(&mut self, on: &mut T) { /* inside */ self.draw(on); self.draw(on); }
+    const DEPTH: usize = 3;
+    type Ink: Default;
+    // the end
+}
+fn all<T, D>(list: &[Box<dyn Draw<T> + Send>], first: &D, any: impl Named) -> impl Named where D: Draw<T> + ?Sized, T: Clone { any }
+fn cast(d: Dot) -> Vec<Box<dyn Named>> { vec![Box::new(d) as Box<dyn Named>] }
+impl<T: Named> Named for Vec<T> { fn name(&self) -> String { <T as Named>::name(&self[0]) } }
+";
+    let graft = "\
+// What can be drawn.
+trait Draw<T>: Named + Display {
+    // On paper.
+    fn draw(self: &Self, on: &mut T, at: vec<i32>) -> option<Self::Ink>;
+    fn twice(self: &mut Self, on: &mut T);
+    const DEPTH: u64;
+    type Ink;
+    // the end
+}
+
+fn all<T, D: Draw<T>, U: Named>(list: &[dyn Draw<T>], first: &D, any: U) -> dyn Named { any }
+
+fn cast(d: Dot) -> vec<dyn Named> { [d as dyn Named] }
+
+fn <vec>::name<T: Named>(self: &vec<T>) -> string { T::name(&self[0]) }
+";
+    assert_eq!(print(rust), graft);
+    assert_eq!(print(graft), graft);
+}

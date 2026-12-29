@@ -287,8 +287,11 @@ pub(crate) fn written_type(n: &Node) -> Ty {
 /// The trait written after a `:`, with names as written.
 pub(crate) fn written_bound(n: &Node) -> Ty {
     match written_type(n) {
+        ty @ Ty::Dyn(..) => ty,
         Ty::Named(name, args) => Ty::Dyn(name, args),
-        ty => ty,
+        // A patch can put any type there, which is a name like any other then.
+        Ty::Vec(e) => Ty::Dyn("vec", Ty::leak_all(&[*e])),
+        ty => Ty::Dyn(intern(&ty.name()), &[]),
     }
 }
 
