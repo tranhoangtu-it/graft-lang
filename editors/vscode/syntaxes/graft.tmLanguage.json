@@ -1,0 +1,176 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Graft",
+  "scopeName": "source.graft",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#characters" },
+        { "include": "#attributes" },
+        { "include": "#numbers" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.graft", "match": "//.*$" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.graft",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.raw.graft",
+          "begin": "\\br(#+)\"",
+          "end": "\"\\1"
+        },
+        {
+          "name": "string.quoted.raw.graft",
+          "begin": "\\br\"",
+          "end": "\""
+        },
+        {
+          "name": "string.quoted.double.graft",
+          "begin": "\\bb?\"|\"",
+          "end": "\"",
+          "patterns": [
+            { "include": "#escapes" },
+            { "name": "constant.character.escape.brace.graft", "match": "\\{\\{|\\}\\}" },
+            { "include": "#interpolation" }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "name": "constant.character.escape.graft",
+      "match": "\\\\(x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|.)"
+    },
+    "interpolation": {
+      "name": "meta.interpolation.graft",
+      "begin": "\\{",
+      "end": "\\}|(?=\")",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.graft" } },
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.graft" } },
+      "patterns": [
+        {
+          "name": "constant.other.format.graft",
+          "match": ":(?!:)[^{}\"]*(?=\\})"
+        },
+        { "name": "meta.path.graft", "match": "::" },
+        { "include": "#numbers" },
+        { "include": "#characters" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" }
+      ]
+    },
+    "characters": {
+      "patterns": [
+        {
+          "name": "string.quoted.single.graft",
+          "match": "b?'(\\\\(x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]+\\}|.)|[^\\\\'])'"
+        },
+        { "name": "entity.name.label.graft", "match": "'[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    },
+    "attributes": {
+      "name": "meta.attribute.graft",
+      "begin": "#!?\\[",
+      "end": "\\]",
+      "patterns": [
+        { "include": "#strings" },
+        { "include": "#attribute-brackets" }
+      ]
+    },
+    "attribute-brackets": {
+      "begin": "\\[",
+      "end": "\\]",
+      "patterns": [{ "include": "#attribute-brackets" }]
+    },
+    "numbers": {
+      "name": "constant.numeric.graft",
+      "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9_]+)?)(i64|u64|i32|u32|i16|u16|i8|u8|isize|usize|i128|u128|f64|f32)?\\b"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+(?:([A-Z][A-Za-z0-9_]*)(::))?([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.function.graft" },
+            "2": { "name": "entity.name.type.graft" },
+            "4": { "name": "entity.name.function.graft" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.graft" },
+            "2": { "name": "entity.name.type.graft" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.graft",
+          "match": "\\b(if|else|while|for|in|match|break|continue|return|loop)\\b"
+        },
+        {
+          "name": "storage.type.graft",
+          "match": "\\b(fn|struct|enum|const|let|impl|trait|type|static)\\b"
+        },
+        { "name": "storage.modifier.graft", "match": "\\b(mut|pub|move)\\b" },
+        { "name": "keyword.other.graft", "match": "\\b(uses|as|use|mod|where)\\b" },
+        { "name": "constant.language.graft", "match": "\\b(true|false|none|None)\\b" },
+        { "name": "variable.language.graft", "match": "\\b(self|Self)\\b" },
+        { "name": "support.function.graft", "match": "\\b(some|ok|err|Some|Ok|Err)\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.graft",
+          "match": "\\b(i64|u64|i32|u32|i16|u16|i8|u8|f64|bool|char|unit|string|vec|map|option|result|range|set|deque|heap|big)\\b"
+        },
+        {
+          "name": "constant.other.graft",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        },
+        { "name": "entity.name.type.graft", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        { "name": "support.function.macro.graft", "match": "\\b[a-z_]+!(?=\\s*[\\(\\[{])" },
+        {
+          "name": "entity.name.function.graft",
+          "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.graft",
+      "match": "->|=>|\\.\\.=|\\.\\.|::|&&|\\|\\||<<=|>>=|[+\\-*/%&|^!<>=]=?|\\?"
+    },
+    "punctuation": {
+      "name": "punctuation.graft",
+      "match": "[{}()\\[\\];,.:]"
+    }
+  }
+}

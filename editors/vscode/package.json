@@ -1,0 +1,114 @@
+{
+  "name": "graft",
+  "displayName": "Graft",
+  "description": "Graft in VS Code: highlighting, errors and fixes, completion, navigation, renaming and formatting from `graft lsp`, and commands to run and test.",
+  "version": "0.0.1",
+  "publisher": "graft",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:graft"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "graft",
+        "aliases": [
+          "Graft"
+        ],
+        "extensions": [
+          ".gft"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "graft",
+        "scopeName": "source.graft",
+        "path": "./syntaxes/graft.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Graft",
+      "properties": {
+        "graft.path": {
+          "type": "string",
+          "default": "graft",
+          "scope": "machine-overridable",
+          "description": "The `graft` program: its name if it is on the PATH, or the whole path to it."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[graft]": {
+        "editor.tabSize": 4,
+        "editor.insertSpaces": true,
+        "editor.semanticHighlighting.enabled": false
+      }
+    },
+    "commands": [
+      {
+        "command": "graft.run",
+        "title": "Run",
+        "category": "Graft",
+        "icon": "$(play)"
+      },
+      {
+        "command": "graft.runHot",
+        "title": "Run with hot reload",
+        "category": "Graft",
+        "icon": "$(flame)"
+      },
+      {
+        "command": "graft.test",
+        "title": "Test",
+        "category": "Graft",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "graft.restart",
+        "title": "Restart the language server",
+        "category": "Graft"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "graft.run",
+          "when": "editorLangId == graft",
+          "group": "navigation@1"
+        },
+        {
+          "command": "graft.runHot",
+          "when": "editorLangId == graft",
+          "group": "navigation@2"
+        },
+        {
+          "command": "graft.test",
+          "when": "editorLangId == graft",
+          "group": "navigation@3"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "graft.run",
+          "when": "editorLangId == graft"
+        },
+        {
+          "command": "graft.runHot",
+          "when": "editorLangId == graft"
+        },
+        {
+          "command": "graft.test",
+          "when": "editorLangId == graft"
+        }
+      ]
+    }
+  }
+}
