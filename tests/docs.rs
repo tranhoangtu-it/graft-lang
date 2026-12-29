@@ -64,6 +64,8 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "true\n",
         "5050 Some(\"numbers.txt\") Some(\"txt\")\n",
         "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
+        "[9, 6, 6, 4] 25\n13\n",
+        "[4, 25, 168, 1229]\n",
         "42\n",
         "got one\ngot two\n",
         "give an address, such as 127.0.0.1:8080\n",

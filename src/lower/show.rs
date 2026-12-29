@@ -11,6 +11,15 @@ use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
 use crate::types::{is_tuple, Ty, BIG, ERROR, JSON_VALUE, U64};
 
+/// What the ends of a channel give when the other one is gone or not ready.
+const CHANNEL_ERRORS: [&str; 5] = [
+    "SendError",
+    "TrySendError",
+    "RecvError",
+    "TryRecvError",
+    "RecvTimeoutError",
+];
+
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
     Text(String),
@@ -43,6 +52,14 @@ impl<'a> Lowerer<'a> {
     /// strings stand in quotes.
     pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
         Ok(match ty {
+            ty if ty.handle().is_some() => match ty.behind() {
+                // `print(shared)` is what is shared, as it would be by itself.
+                Some((inner, _)) => {
+                    let value = self.seen_behind(value, inner)?;
+                    self.shown(out, inner, value, inside)?
+                }
+                None => self.show_handle(out, ty, value)?,
+            },
             U64 => self.runtime("__show_large", vec![out, value]),
             Ty::I64 | Ty::Int(_) => self.runtime("__show_int", vec![out, value]),
             Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),
@@ -61,6 +78,18 @@ impl<'a> Lowerer<'a> {
             ERROR => {
                 let place = self.lent(value, ty)?;
                 let text = place.word(usize::from(inside));
+                self.runtime("__add", vec![out, text])
+            }
+            Ty::Named(name, types) if CHANNEL_ERRORS.contains(&name) => {
+                // What the ends of a channel say.
+                let text = match (name, inside) {
+                    ("SendError", true) => Expr::Text("SendError { .. }".to_string()),
+                    _ => {
+                        let how = Expr::Const(i64::from(inside));
+                        let function = crate::types::intern(&format!("__text_of_{name}"));
+                        self.library(function, types, vec![value, how])
+                    }
+                };
                 self.runtime("__add", vec![out, text])
             }
             // As Rust writes it, also with `{:?}`.

@@ -1,0 +1,96 @@
+// Something that several owners share, and can only look at. Its block has how many there
+// are, how many blocks lead to it from a `weak`, all owners together counting as one, and
+// from byte 16 on the value.
+fn new<T>(value: T) -> arc<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 1);
+    __poke(at + 8, 1);
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+fn __clone_arc<T>(a: &arc<T>) -> arc<T> {
+    __fetch_add(__word(a), 1);
+    __own(__word(a))
+}
+
+fn __drop_arc<T>(a: &arc<T>) {
+    let at = __word(a);
+    if at != 0 && __fetch_add(at, -1) == 1 {
+        __end_shared(a);
+    }
+}
+
+// The last owner is gone.
+fn __end_shared<T>(a: &arc<T>) {
+    let at = __word(a);
+    let value: T = __take_value(at + 16);
+    drop(value);
+    if __fetch_add(at + 8, -1) == 1 {
+        __free(at);
+    }
+}
+
+fn strong_count<T>(a: &arc<T>) -> i64 {
+    __peek(__word(a))
+}
+
+fn weak_count<T>(a: &arc<T>) -> i64 {
+    __peek(__word(a) + 8) - 1
+}
+
+// Whether both share the same thing, not only equal ones.
+fn ptr_eq<T>(a: &arc<T>, b: &arc<T>) -> bool {
+    __word(a) == __word(b)
+}
+
+fn downgrade<T>(a: &arc<T>) -> weak<T> {
+    __fetch_add(__word(a) + 8, 1);
+    __own(__word(a))
+}
+
+// The value itself, if nobody else shares it.
+fn try_unwrap<T>(a: arc<T>) -> result<T, arc<T>> {
+    let at = __word(a);
+    if __exchange_if(at, 1, 0) != 1 {
+        return err(a);
+    }
+    __forget(a);
+    let value: T = __take_value(at + 16);
+    if __fetch_add(at + 8, -1) == 1 {
+        __free(at);
+    }
+    ok(value)
+}
+
+fn into_inner<T>(a: arc<T>) -> option<T> {
+    match try_unwrap(a) {
+        ok(value) => some(value),
+        err(_) => none,
+    }
+}
+
+// The value, or a copy of it if others share it.
+fn unwrap_or_clone<T>(a: arc<T>) -> T {
+    match try_unwrap(a) {
+        ok(value) => value,
+        err(shared) => clone(*shared),
+    }
+}
+
+// ---- `weak`: finds what is shared as long as somebody owns it ------------------------
+
+fn __clone_weak<T>(w: &weak<T>) -> weak<T> {
+    if __word(w) != 0 {
+        __fetch_add(__word(w) + 8, 1);
+    }
+    __own(__word(w))
+}
+
+fn __drop_weak<T>(w: &weak<T>) {
+    let at = __word(w);
+    if at != 0 && __fetch_add(at + 8, -1) == 1 {
+        __free(at);
+    }
+}

@@ -10,7 +10,7 @@ use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
-use super::{Parser, R};
+use super::{handles, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
 /// tokens, and the names of its type parameters.
@@ -392,7 +392,8 @@ impl Parser {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
-                    _ => {}
+                    w if handles::is_hint(w) => self.keeps_stars = true,
+                    w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },
                 T::Fn => {
                     function = i;
@@ -623,12 +624,27 @@ impl Parser {
     /// `A + B` after a type parameter or before what a value can do.
     pub(super) fn bounds(&mut self) -> R<Bounds> {
         let mut found = Bounds::default();
+        let (mut is_once, mut is_kept) = (false, false);
         loop {
+            match self.peek() {
+                T::Ident(w) => match w.rsplit("::").next() {
+                    Some("FnOnce") => is_once = true,
+                    Some("Send") => is_kept = true,
+                    _ => {}
+                },
+                T::Label(l) => is_kept |= l == "static",
+                _ => {}
+            }
             self.bound(&mut found)?;
             if !self.eat(&T::Plus)? {
-                return Ok(found);
+                break;
             }
         }
+        if let (Some(f @ Ty::Fn(..)), true, true) = (found.ty, is_once, is_kept) {
+            // One that goes to another thread or outlives its place owns what it uses.
+            found.ty = Some(Ty::with_args("once", &[f]));
+        }
+        Ok(found)
     }
 
     fn bound(&mut self, found: &mut Bounds) -> R<()> {

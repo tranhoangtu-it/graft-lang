@@ -9,7 +9,7 @@ use super::flow::{changed_in_place, Flow, Loop, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::Node;
-use crate::ir::{Expr, Func, Local, Stmt};
+use crate::ir::{Door, Expr, Func, Local, Stmt};
 use crate::layout::makeup;
 use crate::names;
 use crate::types::Ty;
@@ -27,6 +27,8 @@ pub(super) struct Around<'a> {
     /// Which words belong to which variable: its name, its type, whether it is reached by its
     /// address, and the places of its words among those given.
     used: Vec<Used<'a>>,
+    /// How many words of the block come before these.
+    pub(super) before: usize,
 }
 
 struct Used<'a> {
@@ -51,9 +53,10 @@ impl Around<'_> {
         let given = std::mem::take(&mut self.given);
         self.given = order.iter().map(|i| given[*i].clone()).collect();
         // The words are read in the order in which they were given.
+        let before = self.before as i32;
         for (i, s) in self.start.iter_mut().enumerate() {
             if let (Stmt::Set(_, read), Some(at)) = (s, order.iter().position(|o| *o == i)) {
-                *read = Expr::Get(self.env).load(8 * (at as i32 + 1));
+                *read = Expr::Get(self.env).load(8 * (before + at as i32));
             }
         }
         key
@@ -77,6 +80,7 @@ pub(super) struct Body<'a> {
     place: Option<(Local, Local)>,
     inner: Vec<Func>,
     around: Option<Around<'a>>,
+    doors: Vec<Door>,
 }
 
 impl<'a> Body<'a> {
@@ -97,6 +101,7 @@ impl<'a> Body<'a> {
             place: None,
             inner: Vec::new(),
             around: None,
+            doors: Vec::new(),
         }
     }
 }
@@ -120,25 +125,41 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.place, &mut other.place);
         swap(&mut self.inner, &mut other.inner);
         swap(&mut self.around, &mut other.around);
+        swap(&mut self.doors, &mut other.doors);
+    }
+
+    /// Lowers a function that stands inside of the current one.
+    pub(super) fn inner_function<X>(
+        &mut self,
+        symbol: String,
+        ret: Ty,
+        lower: impl FnOnce(&mut Self) -> R<X>,
+    ) -> R<X> {
+        let mut other = Body::new(symbol, ret);
+        self.swap(&mut other);
+        self.outer.push(other);
+        let made = lower(self);
+        let Some(mut outer) = self.outer.pop() else {
+            return internal("a lambda in no function");
+        };
+        self.swap(&mut outer);
+        made
     }
 
     /// The value of `|a, b| value`.
     pub(super) fn lambda(&mut self, n: &'a Node) -> R<Expr> {
-        let Ty::Fn(params, ret) = self.ty(n)? else {
+        let ty = self.ty(n)?;
+        if let Some(function) = ty.called_once() {
+            return self.lambda_once(n, function);
+        }
+        let Ty::Fn(params, ret) = ty else {
             return internal("a lambda that is no function");
         };
         let number = self.inner.len();
         // No function can have this name, so no call in it is taken for one of itself.
         let symbol = format!("{} lambda {number}", self.symbol);
-        let mut other = Body::new(symbol, *ret);
-        self.swap(&mut other);
-        self.outer.push(other);
-        let made = self.lambda_body(n, params);
-        let Some(mut outer) = self.outer.pop() else {
-            return internal("a lambda in no function");
-        };
-        self.swap(&mut outer);
-        let (func, given) = made?;
+        let (func, given) =
+            self.inner_function(symbol, *ret, |s| s.lambda_body(n, params, None))?;
         self.inner.push(func);
         if given.is_empty() {
             return Ok(Expr::InnerValue(number));
@@ -150,8 +171,14 @@ impl<'a> Lowerer<'a> {
         Ok(Expr::Addr(block, 0))
     }
 
-    /// The function a lambda is, and the words it needs from around it.
-    fn lambda_body(&mut self, n: &'a Node, types: &[Ty]) -> R<(Func, Vec<Expr>)> {
+    /// The function a lambda is, and the words it needs from around it. What it takes along
+    /// lies in its block before those.
+    pub(super) fn lambda_body(
+        &mut self,
+        n: &'a Node,
+        types: &[Ty],
+        along: Option<&[(&'a str, Ty)]>,
+    ) -> R<(Func, Vec<Expr>)> {
         let Some((body, binds)) = n.kids.split_last() else {
             return internal("a lambda without a body");
         };
@@ -164,7 +191,14 @@ impl<'a> Lowerer<'a> {
             seen: Vec::new(),
             start: Vec::new(),
             used: Vec::new(),
+            before: 1,
         });
+        if let Some(along) = along {
+            let before = self.unpack(env, along)?;
+            if let Some(around) = &mut self.around {
+                around.before = before;
+            }
+        }
         let mut params = Vec::new();
         let mut parts = Vec::new();
         for (b, ty) in binds.iter().zip(types) {
@@ -211,7 +245,8 @@ impl<'a> Lowerer<'a> {
             return internal("a lambda with nothing around it");
         };
         let mut key = String::new();
-        if self.is_hot {
+        // What a thread took along is in no key, so its block stays with the code it has.
+        if self.is_hot && along.is_none() {
             key = around.in_order();
             let used = around.used.iter().map(|u| u.ty);
             let handed = types.iter().copied().chain([self.ret]);
@@ -229,6 +264,7 @@ impl<'a> Lowerer<'a> {
             needs: Vec::new(),
             inner: std::mem::take(&mut self.inner),
             env: Some(env),
+            knows_threads: false,
             doors: Vec::new(),
             key,
         };
@@ -302,8 +338,8 @@ impl<'a> Lowerer<'a> {
         let Some(around) = &mut self.around else {
             return internal("a word from around no lambda");
         };
+        let at = 8 * (around.before + around.given.len()) as i32;
         around.given.push(word);
-        let at = 8 * around.given.len() as i32;
         let read = Expr::Get(around.env).load(at);
         around.start.push(Stmt::Set(local, read));
         Ok(Expr::Get(local))

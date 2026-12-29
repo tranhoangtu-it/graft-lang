@@ -228,7 +228,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         // With its module before it.
         (short, []) if short != name && LIBRARY_TYPES.contains(&short) => Ty::named(short),
         // A type can hold itself as it is.
-        ("Box" | "Rc" | "Arc", [inner]) => *inner,
+        ("Box" | "Rc", [inner]) => *inner,
         _ => return None,
     })
 }
@@ -275,10 +275,17 @@ pub(super) fn variant(name: &str) -> &str {
         "None" | "Option::None" => "none",
         "Ok" | "Result::Ok" => "ok",
         "Err" | "Result::Err" => "err",
-        _ => ["std::cmp::", "cmp::", "std::num::", "num::"]
-            .iter()
-            .find_map(|root| name.strip_prefix(root))
-            .unwrap_or_else(|| of_library(name)),
+        _ => [
+            "std::cmp::",
+            "cmp::",
+            "std::num::",
+            "num::",
+            "std::sync::mpsc::",
+            "mpsc::",
+        ]
+        .iter()
+        .find_map(|root| name.strip_prefix(root))
+        .unwrap_or_else(|| of_library(name)),
     }
 }
 
@@ -426,8 +433,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         }
         ("Default" | "default::Default", "default", 0) => "empty",
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
-        | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
-        ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        | ("Box" | "Rc", "from", 1) => ".into",
+        ("Box" | "Rc", "new", 1) => return Ok(args.swap_remove(0)),
         ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
@@ -733,6 +740,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
                 | "HashMap"
                 | "HashSet"
                 | "VecDeque"
+                | "PoisonError"
         )
         || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -1042,6 +1050,10 @@ impl Parser {
             // `type Pair = [i64; 2];` has a semicolon inside.
             let mut open = 0;
             loop {
+                if let T::Ident(word) = self.peek() {
+                    let word = word.clone();
+                    self.note_import(&word);
+                }
                 match self.bump()?.0 {
                     T::LBracket => open += 1,
                     T::RBracket => open -= 1,

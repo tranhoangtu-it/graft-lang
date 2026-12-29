@@ -80,6 +80,10 @@ pub(crate) const BEGIN: &str = "__begin";
 pub(crate) const FAULT: &str = "__fault";
 /// The one that runs after `main`.
 pub(crate) const END: &str = "__end";
+/// The one every thread but the first runs. A program that has it is one with threads.
+pub(crate) const THREAD_MAIN: &str = "__thread_main";
+/// The routine that asks the system for a thread that runs it, see `threads.gft`.
+pub(crate) const START_THREAD: &str = "__start_thread";
 
 /// A function and the place it is defined, which runtime errors mention.
 #[derive(Clone, Copy)]
@@ -446,9 +450,10 @@ fn assemble(
         _ => None,
     };
     let mapped = image.map(|(area, _, len, _)| (area, len as u64));
+    let threads = (program.functions.iter()).any(|f| f.code.name == THREAD_MAIN);
     let rt = match os {
-        Os::Windows => pe::runtime(&program.entry, mapped),
-        Os::Linux => elf::runtime(&program.entry, mapped),
+        Os::Windows => pe::runtime(&program.entry, mapped, threads),
+        Os::Linux => elf::runtime(&program.entry, mapped, threads),
     };
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
@@ -601,6 +606,7 @@ fn assemble(
                 Target::Rt(Rt::System) => system_off as i64 - next as i64,
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
                 Target::Rt(Rt::MulMod) => mul_mod_off as i64 - next as i64,
+                Target::Rt(rt) => return Err(format!("internal error: {rt:?} is no routine")),
                 Target::Bss(offset) => from_text(plan.bss_va + offset),
                 Target::Table(n) if n.starts_with(FOREIGN) => {
                     let mut known = plan.foreign.iter();

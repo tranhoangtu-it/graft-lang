@@ -1,5 +1,6 @@
 //! The macros of Rust that programs call all the time, such as `println!`, and their arguments.
 
+use super::handles::unstarred;
 use super::{habits, Parser, R};
 use crate::ast::{Kind, Node, Span};
 use crate::defs::RESERVED_PREFIX;
@@ -153,7 +154,7 @@ impl Parser {
                 if let (T::Ident(name), T::Assign) = (p.peek().clone(), p.peek2()) {
                     p.bump()?;
                     p.bump()?;
-                    let value = p.ranged()?;
+                    let value = unstarred(p.ranged()?);
                     named.push(Named {
                         name,
                         value,
@@ -165,7 +166,7 @@ impl Parser {
                     template.get_or_insert((args.len(), text.clone()));
                 }
                 let is_element = p.ends_in_element();
-                let value = p.ranged()?;
+                let value = unstarred(p.ranged()?);
                 if is_element {
                     elements.push(value.span);
                 }

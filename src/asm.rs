@@ -11,6 +11,17 @@ pub enum Rt {
     MulMod,
     /// `heap()`: address of the writable, zeroed words the runtime keeps its state in.
     Heap,
+    /// The same in a program with threads, each of which has a state of its own, found
+    /// through a register of the thread.
+    ThreadHeap(crate::link::Os),
+    /// `swap(at, new)`: stores a word and gives the one before, as one step for all threads.
+    Swap,
+    /// `cas(at, old, new)`: stores `new` if `old` is there, and gives what was there.
+    Cas,
+    /// `fetch_add(at, n)`: adds to a word and gives the one before.
+    FetchAdd,
+    /// `pause()`: tells the processor that this waits for another thread.
+    Pause,
 }
 
 #[derive(Clone, Debug)]
@@ -818,6 +829,18 @@ impl Asm {
             target: Target::Func(name.to_string()),
         });
         self.imm32(0);
+    }
+
+    /// The word the thread register of the system leads to: the address of the state of the
+    /// thread.
+    pub fn load_thread_state(&mut self, os: crate::link::Os) {
+        // mov rax, gs:[..] or fs:[..]
+        let (register, at) = match os {
+            crate::link::Os::Windows => (0x65, crate::pe::THREAD_STATE),
+            crate::link::Os::Linux => (0x64, crate::elf::THREAD_STATE),
+        };
+        self.raw(&[register, 0x48, 0x8B, 0x04, 0x25]);
+        self.raw(&at.to_le_bytes());
     }
 
     /// Resolves label jumps; returns the code and the relocations left for the linker.

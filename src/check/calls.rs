@@ -156,7 +156,11 @@ impl<'s> Checker<'s> {
             looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
         }
         let has_own = looked.as_ref().is_some_and(|l| {
-            let ty = cx.resolve(l.ty);
+            let mut ty = cx.resolve(l.ty);
+            // It can be a function of what an `Arc` or a lock leads to.
+            while let Some((inner, _)) = ty.behind() {
+                ty = cx.resolve(inner);
+            }
             self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
         });
         let name = match same {
@@ -166,19 +170,29 @@ impl<'s> Checker<'s> {
             _ => written,
         };
         if !method {
-            if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
-                cx.note_look(var, "");
-                self.count(n, name, params.len(), cx)?;
-                let kept = self.kept_lambdas(n, params, *ret, cx);
-                self.arguments(n, params, None, &kept, cx);
-                Self::note_lent(*ret, cx);
-                return Some(*ret);
+            if let Some((var, ty)) = cx.callable(name) {
+                let once = ty.called_once();
+                if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
+                    cx.note_look(var, "");
+                    self.count(n, name, params.len(), cx)?;
+                    if once.is_some() {
+                        self.used_up(n, var, ty, cx);
+                    }
+                    let kept = self.kept_lambdas(n, params, *ret, cx);
+                    self.arguments(n, params, None, &kept, cx);
+                    Self::note_lent(*ret, cx);
+                    return Some(*ret);
+                }
             }
         }
         if (can_be_own(name) || method && is_builtin(name)) && !n.kids.is_empty() {
             let looked = match looked.take() {
                 Some(known) => known,
                 None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
+            };
+            let looked = match name {
+                "clone" => looked,
+                _ => self.through(&n.kids[0], looked, cx),
             };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
@@ -218,8 +232,8 @@ impl<'s> Checker<'s> {
             return self.wanted_of(n, want, cx);
         }
         // The first argument decides between functions of the same name.
-        let first = if looked.is_some() {
-            looked
+        let first = if let Some(looked) = looked {
+            Some(self.receiver(&n.kids[0], name, looked, cx))
         } else if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
         } else {
@@ -231,8 +245,8 @@ impl<'s> Checker<'s> {
                 Ty::Slice(e, _) => Ty::Vec(e),
                 t => t,
             });
-            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx));
-            Some(looked?)
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
+            Some(self.receiver(&n.kids[0], name, looked, cx))
         };
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
         if let Some(open @ Ty::Infer(_)) = first.as_ref().map(|l| cx.resolve(l.ty)) {
@@ -534,9 +548,11 @@ impl<'s> Checker<'s> {
             let names = self.sigs.function_names(m);
             suggest(name, names.into_iter().filter(|n| !n.contains("::")))
         });
-        let known = match &near {
-            Some(best) => vec![best.name.as_str()],
-            None => self.sigs.function_names(cx.module),
+        let handle = first.and_then(|l| cx.resolve(l.ty).handle());
+        let known = match (&near, handle) {
+            (Some(best), _) => vec![best.name.as_str()],
+            (None, Some(kind)) => self.sigs.functions_for(kind),
+            (None, None) => self.sigs.function_names(cx.module),
         };
         let variants = self.sigs.variant_names(cx.module);
         let variants = variants.iter().map(String::as_str);
@@ -715,6 +731,7 @@ impl<'s> Checker<'s> {
             Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),
             None => self.kept_lambdas(n, &sig.params, sig.ret, cx),
         };
+        cx.in_scope = callee.full == "std::scope::spawn";
         self.arguments(n, &params, first, &kept, cx);
         Self::note_chain(n, ret, cx);
         if !Self::is_of_chains(&callee.full) {
@@ -723,6 +740,12 @@ impl<'s> Checker<'s> {
                     return None;
                 }
             }
+        }
+        if std::mem::take(&mut cx.in_scope) || callee.full == "std::scope::spawn" {
+            Self::thread_started(n, cx);
+        }
+        if callee.full == "std::vec::par_map" {
+            self.runs_side_by_side(&n.kids[1], cx);
         }
         Self::note_lent(ret, cx);
         self.fitting(n, &callee.full, &args, cx);

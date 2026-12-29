@@ -209,6 +209,20 @@ fn one_pattern(n: &Node) -> Option<(&Node, &Node, &Node)> {
     fits.then_some((pattern, then, otherwise))
 }
 
+/// The block of `match 0 { _ => { .. } }`, which is how one stands in the tree that has
+/// variables of its own and belongs to nothing.
+fn own_block(n: &Node) -> Option<&Node> {
+    let [value, arm] = n.kids.as_slice() else {
+        return None;
+    };
+    let [any, body] = arm.kids.as_slice() else {
+        return None;
+    };
+    let is_plain = n.end_comments.is_empty() && arm.comments.is_empty();
+    let is_any = any.kind == Kind::Pattern && any.val == "_" && any.kids.is_empty();
+    (value.kind == Kind::Int && value.val == "0" && is_plain && is_any).then_some(body)
+}
+
 /// A loop without an end around a `match` that leaves it, which is `while let`: the
 /// pattern, the value and the body.
 fn while_let(s: &Node) -> Option<(&Node, &Node, &Node)> {
@@ -797,7 +811,15 @@ impl Printer {
                 self.text(";");
             }
             Kind::If => self.if_chain(s, level, tail),
-            Kind::Match => self.match_(s, level, tail),
+            Kind::Match => match own_block(s) {
+                Some(body) => {
+                    self.starts(&s.kids[0]);
+                    self.starts(&s.kids[1]);
+                    self.starts(&s.kids[1].kids[0]);
+                    self.block(body, level, tail);
+                }
+                None => self.match_(s, level, tail),
+            },
             Kind::While => {
                 if let Some((pattern, value, body)) = while_let(s) {
                     self.starts_whole(s);
@@ -1331,6 +1353,9 @@ impl Printer {
                 let Some((body, params)) = n.kids.split_last() else {
                     return;
                 };
+                if n.val == "move" {
+                    self.text("move ");
+                }
                 self.text("|");
                 self.separated(params, |p, param| {
                     p.text(&param.val);

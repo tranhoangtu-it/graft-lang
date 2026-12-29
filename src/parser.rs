@@ -7,6 +7,7 @@ mod changes;
 mod conversions;
 mod exprs;
 mod habits;
+mod handles;
 mod imports;
 mod items;
 mod macros;
@@ -247,6 +248,8 @@ pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
 pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
     p.beside = beside.clone();
+    // What it means is known when it is in its place.
+    p.keeps_stars = true;
     let mut node = match cat {
         Category::Item => p.item()?,
         Category::Param => p.commented(Parser::param)?,
@@ -370,6 +373,16 @@ struct Parser {
     also: Vec<Node>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
+    /// Whether a `*` is kept that can matter, see `handles.rs`.
+    keeps_stars: bool,
+    /// Functions of the library that a `use` lets stand by their last name.
+    imported: Vec<&'static str>,
+    /// Whether the file has to do with channels.
+    has_channels: bool,
+    /// The arguments of `spawn` are read.
+    for_thread: bool,
+    /// The type of the ends of the channel that was read last: `channel::<i64>()`.
+    ends: Option<Ty>,
 }
 
 impl Parser {
@@ -417,6 +430,11 @@ impl Parser {
             default_for: None,
             also: Vec::new(),
             conversions: HashMap::new(),
+            keeps_stars: false,
+            imported: Vec::new(),
+            has_channels: false,
+            for_thread: false,
+            ends: None,
         }
     }
 
@@ -443,6 +461,9 @@ impl Parser {
             lenders: mem::take(&mut self.lenders),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
+            keeps_stars: self.keeps_stars,
+            imported: mem::take(&mut self.imported),
+            has_channels: self.has_channels,
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

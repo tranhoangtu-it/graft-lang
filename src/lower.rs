@@ -24,6 +24,7 @@ mod doors;
 mod exprs;
 mod flow;
 mod glue;
+mod handles;
 mod json;
 mod lambdas;
 mod lazy;
@@ -31,6 +32,7 @@ mod lines;
 mod matches;
 mod names;
 mod objects;
+mod once;
 mod show;
 mod stmts;
 mod types;
@@ -68,7 +70,7 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     if !has_code(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs, false).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, None, false).map(Some)
 }
 
 /// The same for a program that gets other code while it runs.
@@ -76,7 +78,7 @@ fn compile_hot_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     if !has_code(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs, true).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, None, true).map(Some)
 }
 
 /// Functions per parallel work item.
@@ -105,13 +107,22 @@ pub fn compile_items(items: &[Node], sigs: &Signatures, is_hot: bool) -> R<Vec<F
 /// Finds a function of the program by its full name.
 pub(crate) type FindItem<'a> = &'a (dyn Fn(&str) -> Option<&'a Node> + Sync);
 
+/// What the code of a function depends on besides the function.
+#[derive(Clone, Copy)]
+pub(crate) struct Mode {
+    /// The program has threads.
+    pub(crate) threads: bool,
+    /// It can get other code while it runs.
+    pub(crate) is_hot: bool,
+}
+
 /// Machine code for something that exists because it is used.
 pub(crate) fn compile_instance(
     what: Instance,
     os: Os,
+    mode: Mode,
     sigs: &Signatures,
     find: FindItem<'_>,
-    is_hot: bool,
 ) -> R<FnCode> {
     let symbol = what.symbol();
     match what {
@@ -122,13 +133,15 @@ pub(crate) fn compile_instance(
                 return written(&func);
             }
             if let Some(item) = find(name) {
-                return compile_function(item, &symbol, args, sigs, sigs, is_hot);
+                return compile_function(item, &symbol, args, sigs, sigs, None, mode.is_hot);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
+                    let threads = mode.threads.then_some(os);
+                    let sigs_there = &library.sigs;
                     let mut code =
-                        compile_function(item, &symbol, args, &library.sigs, sigs, false)?;
+                        compile_function(item, &symbol, args, sigs_there, sigs, threads, false)?;
                     code.file = usize::MAX as u32;
                     Ok(code)
                 }
@@ -175,10 +188,12 @@ fn compile_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
     is_hot: bool,
 ) -> R<FnCode> {
     check::ensure_typed(item, sigs)?;
-    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types, is_hot)?)?;
+    let func = function(item, symbol, args, sigs, types, threads, is_hot)?;
+    let mut code = codegen::gen_fn(&func)?;
     code.file = item.span.file;
     code.line = item.line.get();
     Ok(code)
@@ -191,6 +206,7 @@ pub(crate) fn function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
     is_hot: bool,
 ) -> R<Func> {
     let Some(sig) = sigs.function(&f.val) else {
@@ -202,6 +218,7 @@ pub(crate) fn function(
     lowerer.args = args;
     lowerer.is_hot = is_hot;
     lowerer.first_line = f.line.get();
+    lowerer.threads = threads;
     lowerer.function(f, &sig.params, sig.wants_place)
 }
 
@@ -251,6 +268,10 @@ struct Lowerer<'a> {
     base: usize,
     /// The line to blame for all of that.
     at_line: Option<u32>,
+    /// The system, for a function of the library in a program with threads.
+    threads: Option<Os>,
+    /// Whether the function asks for that.
+    knows_threads: bool,
     /// Whether the program can get other code while it runs, see `doors.rs`.
     is_hot: bool,
     doors: Vec<Door>,
@@ -290,6 +311,8 @@ impl<'a> Lowerer<'a> {
             names_line: 0,
             base: 0,
             at_line: None,
+            threads: None,
+            knows_threads: false,
             is_hot: false,
             doors: Vec::new(),
         }
@@ -342,6 +365,7 @@ impl<'a> Lowerer<'a> {
             needs: std::mem::take(&mut self.needs),
             inner: std::mem::take(&mut self.inner),
             env: None,
+            knows_threads: self.knows_threads,
             doors: std::mem::take(&mut self.doors),
             key: String::new(),
         }

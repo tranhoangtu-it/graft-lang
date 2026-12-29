@@ -25,8 +25,16 @@ enum Tail {
     Return,
 }
 
-/// Gives every block of an item the one form its last expression has in the tree.
+/// Gives an item that was put together from pieces the one form it has in the tree.
 pub fn settle(item: &mut Node) {
+    settle_blocks(item);
+    if item.kind == Kind::Fn {
+        super::handles::settle_stars(item);
+    }
+}
+
+/// Gives every block of an item the one form its last expression has in the tree.
+pub(super) fn settle_blocks(item: &mut Node) {
     match item.kind {
         Kind::Fn => {
             if item.val == "main" {

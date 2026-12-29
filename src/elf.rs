@@ -15,7 +15,7 @@
 use crate::asm::{Asm, Cc, Mem, Reg, Target};
 use crate::link::{
     align, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT,
-    STACK_BYTES,
+    STACK_BYTES, START_THREAD, THREAD_MAIN,
 };
 
 const PAGE: usize = 0x1000;
@@ -43,15 +43,52 @@ const START_STACK: i32 = 280;
 /// system likes.
 const HOT_BASE: usize = 0x1_4000_0000;
 
+/// The word in the state of a thread that holds the address of that state. The register `fs`
+/// of the thread leads to the state, and only a word there can be read by it.
+pub(crate) const THREAD_STATE: u32 = 232;
+
 /// `mapped` says where a program that gets other code while it runs finds it, and how much
 /// room there is.
-pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>) -> Runtime {
+pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>, threads: bool) -> Runtime {
+    let mut called = vec![(HANDLER, runtime_handler()), (RETURN, runtime_return())];
+    if threads {
+        called.push((START_THREAD, runtime_start_thread()));
+    }
     Runtime {
-        entry: runtime_entry(entry, mapped),
+        entry: runtime_entry(entry, mapped, threads),
         system: runtime_system(),
         heap: runtime_heap(),
-        called: vec![(HANDLER, runtime_handler()), (RETURN, runtime_return())],
+        called,
     }
+}
+
+const SYS_CLONE: u8 = 56;
+const SYS_ARCH_PRCTL: u8 = 158;
+const ARCH_SET_FS: u32 = 0x1002;
+
+/// `start_thread(flags, stack, number, state, 0)`: a thread that starts with an empty stack
+/// below the address `stack` and finds its state of the runtime at `state`. The system writes
+/// its number to the address `number` and a zero when it is gone. Gives the number, or a
+/// negative error number.
+fn runtime_start_thread() -> Asm {
+    let mut a = Asm::new();
+    let old = a.new_label();
+    a.prologue();
+    a.load(Reg::Rdi, 16);
+    a.load(Reg::Rsi, 24);
+    a.load(Reg::Rdx, 32);
+    a.raw(&[0x49, 0x89, 0xD2]); // mov r10, rdx
+    a.load(Reg::R8, 40);
+    syscall(&mut a, SYS_CLONE);
+    a.test_rax_rax();
+    a.jcc(Cc::Ne, old);
+    // The new thread, which nothing leads back from.
+    a.raw(&[0x31, 0xED]); // xor ebp, ebp
+    a.call_func(THREAD_MAIN);
+    a.raw(&[0xCC]);
+    a.bind(old);
+    a.epilogue();
+    a
 }
 
 /// The routines the system calls for a signal and goes to afterwards.
@@ -104,7 +141,7 @@ fn syscall(a: &mut Asm, number: u8) {
 /// it here is enough. Without it, programs that fit the stack of a Windows
 /// build would crash on Linux. The hard limit caps the raise; if it is lower,
 /// the stack is simply as large as the system allows.
-fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>) -> Asm {
+fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>, threads: bool) -> Asm {
     let mut a = Asm::new();
     let enough = a.new_label();
     a.raw(&[0x48, 0x89, 0xE1]); // mov rcx, rsp
@@ -128,6 +165,13 @@ fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>) -> Asm {
     syscall(&mut a, SYS_SETRLIMIT);
     a.bind(enough);
     a.raw(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+    if threads {
+        a.lea_bss(Reg::Rsi, 0);
+        a.store_mem(Mem::at(Reg::Rsi, THREAD_STATE as i32), Reg::Rsi);
+        a.raw(&[0xBF]); // mov edi, ARCH_SET_FS
+        a.raw(&ARCH_SET_FS.to_le_bytes());
+        syscall(&mut a, SYS_ARCH_PRCTL);
+    }
     map_area(&mut a, mapped);
     a.lea_func(Reg::Rdi, HANDLER);
     a.lea_func(Reg::Rsi, RETURN);

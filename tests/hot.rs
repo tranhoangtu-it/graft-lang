@@ -746,3 +746,146 @@ fn loops_of_random_programs_can_be_handed_over() {
     let _ = std::fs::remove_dir_all(&scratch);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+const WORKERS: &str = r#"
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+
+fn step(n: i64) -> i64 {
+    n + 1
+}
+
+fn work(id: i64, jobs: mpsc::Receiver<i64>, sum: Arc<Mutex<i64>>, done: mpsc::Sender<i64>) uses io {
+    for job in jobs {
+        let part = step(job) * 1;
+        *sum.lock().unwrap() += part;
+        done.send(id).unwrap();
+    }
+}
+
+fn main() {
+    let sum = Arc::new(Mutex::new(0));
+    let (done, all_done) = mpsc::channel();
+    let mut to = Vec::new();
+    let mut threads = Vec::new();
+    for id in 0..4 {
+        let (send, jobs) = mpsc::channel();
+        let (sum, done) = (sum.clone(), done.clone());
+        to.push(send);
+        threads.push(thread::spawn(move || work(id, jobs, sum, done)));
+    }
+    while let Some(line) = read_line() {
+        let n: i64 = line.trim().parse().unwrap();
+        *sum.lock().unwrap() = 0;
+        for i in 0..100 {
+            to[i % 4].send(n).unwrap();
+        }
+        for _ in 0..100 {
+            all_done.recv().unwrap();
+        }
+        println!("sum {}", sum.lock().unwrap());
+    }
+    drop(to);
+    for t in threads {
+        t.join().unwrap();
+    }
+    println!("over");
+}
+"#;
+
+#[test]
+fn threads_that_run_get_other_functions_too() {
+    let mut live = Live::start(WORKERS);
+    assert_eq!(live.ask("1"), "sum 200");
+    // What the loops of the threads call is another function from the next round on.
+    let applied = live.edit(&WORKERS.replace("n + 1", "n + 2"));
+    assert_eq!(applied.live, names(&["step"]));
+    assert_eq!(live.ask("1"), "sum 300");
+    // Many versions, while the threads wait or are at work.
+    for k in 0..30 {
+        let later = WORKERS.replace("n + 1", &format!("n + {k}"));
+        live.edit(&later);
+        assert_eq!(live.ask("1"), format!("sum {}", 100 * (1 + k)));
+    }
+    // A loop of a thread that was at work before: it goes on in one code or the other.
+    let later = WORKERS.replace("step(job) * 1", "step(job) * 2");
+    live.edit(&later);
+    for _ in 0..20 {
+        let said = live.ask("1");
+        let sum: i64 = said["sum ".len()..].parse().expect("a number");
+        assert!((200..=400).contains(&sum), "{said}");
+    }
+    assert_eq!(live.end(), (names(&["over"]), Some(0)));
+}
+
+/// A thread whose work is a lambda with all that it needs in its block.
+const TOOK_ALONG: &str = r#"
+use std::sync::mpsc;
+use std::thread;
+
+fn main() {
+    let (send, jobs) = mpsc::channel::<i64>();
+    let (done, results) = mpsc::channel();
+    let names = vec!["a".to_string(), "b".to_string()];
+    let by = 3;
+    let worker = thread::spawn(move || {
+        for job in jobs {
+            let name = &names[job as usize % names.len()];
+            done.send(format!("{name} {}", job * by)).unwrap();
+        }
+    });
+    while let Some(line) = read_line() {
+        let n: i64 = line.trim().parse().unwrap();
+        send.send(n).unwrap();
+        println!("{}", results.recv().unwrap());
+    }
+    drop(send);
+    worker.join().unwrap();
+    println!("over");
+}
+"#;
+
+#[test]
+fn what_a_thread_took_along_stays_with_the_code_that_knows_it() {
+    let mut live = Live::start(TOOK_ALONG);
+    assert_eq!(live.ask("1"), "b 3");
+    // The names lie in another order in the block of the new code.
+    let other = TOOK_ALONG
+        .replace(
+            "let name = &names[job as usize % names.len()];",
+            "let more = job * by;",
+        )
+        .replace("{name} {}\", job * by", "{} {}\", more, names[0]");
+    live.edit(&other);
+    for _ in 0..5 {
+        let said = live.ask("1");
+        assert!(said == "b 3" || said == "3 a", "{said}");
+    }
+    assert_eq!(live.end(), (names(&["over"]), Some(0)));
+}
+
+#[test]
+fn a_running_program_does_not_change_whether_it_has_threads() {
+    let with_threads = ECHO.replace("-> String {", "-> String uses io {").replace(
+        "format!(\"<{line}>\")",
+        "let line = line.to_string();\n    let t = std::thread::spawn(move || format!(\"[{line}]\"));\n    t.join().unwrap()",
+    );
+    for (before, after, said) in [
+        (ECHO, with_threads.as_str(), "starts threads now"),
+        (&with_threads, ECHO, "no threads any more"),
+    ] {
+        let mut live = Live::start(before);
+        let first = live.ask("a");
+        let project = project_of(&[("main.gft", after.to_string())]).expect("a right program");
+        let sigs = check::signatures(&project.items);
+        let refused = live.image.replace(&project, &sigs, Takes::Changes);
+        let why = refused.expect_err("it cannot take this");
+        assert!(
+            why.contains(said) && why.contains("start it again"),
+            "{why}"
+        );
+        // It goes on as it was.
+        assert_eq!(live.ask("a"), first.replace('1', "2"));
+        assert_eq!(live.end(), (names(&["over after 2"]), Some(0)));
+    }
+}

@@ -7,6 +7,7 @@ use crate::template;
 use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
+use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
@@ -122,7 +123,8 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            let sides = habits::sides(op, habits::looked_at(lhs), habits::looked_at(rhs));
+            let [left, right] = [lhs, rhs].map(|side| unstarred(habits::looked_at(side)));
+            let sides = habits::sides(op, left, right);
             lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
                 return self.too_deep();
@@ -187,7 +189,7 @@ impl Parser {
         Ok(n)
     }
 
-    fn unary(&mut self) -> R<Node> {
+    pub(super) fn unary(&mut self) -> R<Node> {
         self.nested(Self::unary_inner)
     }
 
@@ -201,18 +203,7 @@ impl Parser {
                 let span = self.span(start, target.span.end);
                 Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
             }
-            // A borrowed variable stands for the value it borrows, so there is
-            // nothing for `*` to say.
-            T::Star => {
-                self.bump()?;
-                let value = self.unary()?;
-                // What a function lends is another name for a place; this is what is there.
-                if !self.gives_place(&value) {
-                    return Ok(value);
-                }
-                let span = self.span(start, value.span.end);
-                Ok(Node::new(Kind::Call, "clone", vec![value]).at(span))
-            }
+            T::Star => self.star(start),
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
@@ -227,7 +218,7 @@ impl Parser {
 
     /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
     /// called for the value.
-    fn gives_place(&self, n: &Node) -> bool {
+    pub(super) fn gives_place(&self, n: &Node) -> bool {
         let own = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
         match n.kind {
             Kind::Call => {
@@ -251,6 +242,9 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
+            if matches!(self.peek(), T::Dot | T::LBracket) {
+                n = unstarred(n);
+            }
             n = match self.peek() {
                 T::LBracket if *self.peek2() == T::DotDot && self.is_all() => {
                     // `v[..]` is all of it.
@@ -371,7 +365,9 @@ impl Parser {
         let around = std::mem::replace(&mut self.gives_to_option, wants_option);
         // What stands in the arguments is no part of this chain.
         let goes_on = std::mem::replace(&mut self.chain_until, u32::MAX) == 0;
+        self.for_thread = name == "spawn";
         let end = self.arguments(&mut kids);
+        self.for_thread = false;
         self.gives_to_option = around;
         let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
@@ -387,6 +383,7 @@ impl Parser {
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
         }
+        Self::without_orders(&mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
         let name = match goes_on || of_own {
@@ -457,10 +454,16 @@ impl Parser {
                 return self.loop_(String::new())
             }
             T::LBracket => return self.array_literal(),
-            // What a lambda uses from around it is only lent in any case.
+            // What a lambda uses from around it is only lent in any case, unless it goes to a
+            // thread. But one that changes a number changes a copy of its own.
             T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
                 self.bump()?;
-                return self.lambda();
+                let for_thread = std::mem::take(&mut self.for_thread);
+                let mut lambda = self.lambda()?;
+                if for_thread || lambda.kids.last().is_some_and(super::handles::changes) {
+                    lambda.val = "move".to_string();
+                }
+                return Ok(lambda);
             }
             T::Ident(_) => return self.name(),
             T::Lt => {
@@ -574,7 +577,11 @@ impl Parser {
             self.block()?
         } else {
             // `|x| sum += x` is the block with that statement.
-            let mut value = self.simple_stmt()?;
+            let mut value = match self.peek() {
+                T::For => self.for_stmt()?,
+                T::While => self.while_stmt()?,
+                _ => self.simple_stmt()?,
+            };
             if wants_option && *self.peek() == T::RParen && self.said_str == Some(self.pos) {
                 value = self.as_option(value);
             }
@@ -690,10 +697,17 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let known = self.shared_function(&name, args);
+                if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
+                    if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
+                        let ends = ["sender", "receiver"].map(|end| Ty::with_args(end, &[*ty]));
+                        self.ends = Ty::tuple(&ends);
+                    }
+                }
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let mut n = match habits::function(&name, args) {
+                let mut n = match known.or_else(|args| habits::function(&name, args)) {
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
@@ -750,7 +764,10 @@ impl Parser {
             }
             _ => Ok(match habits::variable(&name) {
                 Some(known) => known.at(self.span(s, e)),
-                None => var(self, &name),
+                None => var(
+                    self,
+                    name.rsplit_once("mpsc::").map_or(&name, |(_, last)| last),
+                ),
             }),
         }
     }

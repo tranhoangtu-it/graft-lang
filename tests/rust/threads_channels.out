@@ -1,0 +1,17 @@
+338350
+[1, 4, 9, 16, 25]
+3 3 ["from 0", "from 1", "from 2"]
+empty
+timeout
+Ok(7)
+Err(Disconnected) Err(RecvError)
+receiving on a closed channel
+receiving on a closed channel
+item 0
+item 1
+item 2
+sender done
+true
+sending on a closed channel 6
+true
+[1]

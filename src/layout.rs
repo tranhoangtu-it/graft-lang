@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::defs::Signatures;
-use crate::types::{Ty, BUILTIN_TYPES, SOCKET};
+use crate::types::{Ty, BUILTIN_TYPES, CHILD_STDIN, SOCKET};
 
 /// Most words a value may take. Larger ones would not fit a stack of any use, and structs
 /// that hold each other twice over grow with every level.
@@ -170,9 +170,11 @@ impl<'a> Layouts<'a> {
         }
         let mut parts = members.iter().flatten();
         let has_map = parts.any(|p: &Part| !p.in_cell && self.has_map(p.ty));
-        // Its word is what is closed, so moving the value away has to clear it.
-        if name == SOCKET {
-            owners.push(0);
+        // The word says what is closed, so moving the value away has to clear it.
+        match name {
+            SOCKET => owners.push(0),
+            CHILD_STDIN => owners.push(1),
+            _ => {}
         }
         owners.sort_unstable();
         owners.dedup();

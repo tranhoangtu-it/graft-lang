@@ -1,0 +1,123 @@
+// A number or a `bool` that threads change without a lock, each time as one step that all of
+// them see in the same order. Its block has nothing but the value.
+fn new<T>(value: T) -> atomic<T> {
+    let at = __alloc(8);
+    __poke(at, __word(value));
+    __own(at)
+}
+
+fn load<T>(a: &atomic<T>) -> T {
+    __fit(__peek(__word(a)))
+}
+
+fn store<T>(a: &atomic<T>, value: T) uses io {
+    __exchange(__word(a), __word(value));
+}
+
+fn swap<T>(a: &atomic<T>, value: T) -> T uses io {
+    __fit(__exchange(__word(a), __word(value)))
+}
+
+// These give what was there before.
+fn fetch_add<T>(a: &atomic<T>, by: T) -> T uses io {
+    __fit(__fetch_add(__word(a), __word(by)))
+}
+
+fn fetch_sub<T>(a: &atomic<T>, by: T) -> T uses io {
+    __fit(__fetch_add(__word(a), -__word(by)))
+}
+
+fn fetch_max<T>(a: &atomic<T>, other: T) -> T uses io {
+    loop {
+        let word = __peek(__word(a));
+        let now: T = __fit(word);
+        if now >= other || __exchange_if(__word(a), word, __word(other)) == word {
+            return now;
+        }
+    }
+}
+
+fn fetch_min<T>(a: &atomic<T>, other: T) -> T uses io {
+    loop {
+        let word = __peek(__word(a));
+        let now: T = __fit(word);
+        if now <= other || __exchange_if(__word(a), word, __word(other)) == word {
+            return now;
+        }
+    }
+}
+
+fn fetch_and<T>(a: &atomic<T>, bits: T) -> T uses io {
+    loop {
+        let word = __peek(__word(a));
+        if __exchange_if(__word(a), word, word & __word(bits)) == word {
+            return __fit(word);
+        }
+    }
+}
+
+fn fetch_or<T>(a: &atomic<T>, bits: T) -> T uses io {
+    loop {
+        let word = __peek(__word(a));
+        if __exchange_if(__word(a), word, word | __word(bits)) == word {
+            return __fit(word);
+        }
+    }
+}
+
+fn fetch_xor<T>(a: &atomic<T>, bits: T) -> T uses io {
+    loop {
+        let word = __peek(__word(a));
+        if __exchange_if(__word(a), word, word ^ __word(bits)) == word {
+            return __fit(word);
+        }
+    }
+}
+
+// Puts `new` there if `old` is. The answer is what was there, as an error if that was not
+// `old`.
+fn compare_exchange<T>(a: &atomic<T>, old: T, new: T) -> result<T, T> uses io {
+    loop {
+        let word = __peek(__word(a));
+        let now: T = __fit(word);
+        if now != old {
+            return err(now);
+        }
+        if __exchange_if(__word(a), word, __word(new)) == word {
+            return ok(now);
+        }
+    }
+}
+
+fn compare_exchange_weak<T>(a: &atomic<T>, old: T, new: T) -> result<T, T> uses io {
+    compare_exchange(a, old, new)
+}
+
+// Puts there what `change` makes of it, as long as it makes something of it.
+fn fetch_update<T>(a: &atomic<T>, change: fn(T) -> option<T>) -> result<T, T> uses io {
+    loop {
+        let word = __peek(__word(a));
+        let now: T = __fit(word);
+        let some(next) = change(clone(now)) else {
+            return err(now);
+        };
+        if __exchange_if(__word(a), word, __word(next)) == word {
+            return ok(now);
+        }
+    }
+}
+
+fn into_inner<T>(a: atomic<T>) -> T {
+    load(a)
+}
+
+fn __drop_atomic<T>(a: &atomic<T>) {
+    if __word(a) != 0 {
+        __free(__word(a));
+    }
+}
+
+fn __show_atomic<T>(out: i64, a: &atomic<T>) -> i64 {
+    let value: T = load(a);
+    __show(out, value)
+}

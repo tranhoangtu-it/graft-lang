@@ -503,6 +503,7 @@ impl<'s> Checker<'s> {
             breaks: Vec::new(),
             continues: Vec::new(),
             uses: Vec::new(),
+            mark: cx.mark(),
         });
     }
 
@@ -594,6 +595,7 @@ impl<'s> Checker<'s> {
             mutable: false,
             decl: None,
             lender: None,
+            of: None,
             taker: None,
         });
         self.child(s, 2, cx, Self::block);
@@ -606,6 +608,7 @@ impl<'s> Checker<'s> {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         if let Some(looked) = looked.as_ref().filter(|l| {
             let ty = cx.resolve(l.ty);
             self.is_chain(ty) || super::iterators::gone_through(self.sigs, ty).is_some()
@@ -823,6 +826,17 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
+            // Each round waits for the next value. Without `&` the loop takes the receiver
+            // over, so that the senders see its end.
+            Ty::Named("receiver", [t]) => {
+                self.need_effect(cx, s, "recv", "io");
+                Some(Elements {
+                    key: Ty::I64,
+                    value: *t,
+                    taken: own || on_the_spot,
+                    is_map: false,
+                })
+            }
             Ty::Named("map" | "BTreeMap", [k, v]) => Some(Elements {
                 key: if self.sigs.is_owned(*k) {
                     Ty::Ref(k, false)

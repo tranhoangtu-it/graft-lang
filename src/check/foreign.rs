@@ -25,7 +25,8 @@ fn known_type(name: &str, args: &[Ty]) -> Option<Ty> {
             Ty::with_args("map", &[arg(0)?, arg(1)?])
         }
         "HashSet" | "BTreeSet" | "Set" | "set" => Ty::with_args("map", &[arg(0)?, Ty::Bool]),
-        "Box" | "Rc" | "Arc" => arg(0)?,
+        "Box" | "Rc" => arg(0)?,
+        "Arc" => Ty::with_args("arc", &[arg(0)?]),
         _ => return None,
     })
 }

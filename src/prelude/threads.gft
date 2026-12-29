@@ -1,0 +1,304 @@
+// Threads: how they begin and end, what they wait on, and how they share the heap. What the
+// system does for them is in `windows.gft` and `linux.gft`:
+//   __new_thread(state)       starts a thread that finds its heap words at `state`
+//   __ready_thread()          what a new thread asks the system for first
+//   __end_thread()            the last thing a thread does
+//   __until_gone(state)       waits until the thread that had these words needs none of them
+//   __sleep_on(at, value, ms)  sleeps while the word at this address is `value`, for so many
+//                             milliseconds at most if that is not negative; it can return early
+//   __wake(at, count)         wakes so many of those that sleep on an address
+// Everything here is only part of a program that starts a thread.
+
+// ---- locks -----------------------------------------------------------------------
+
+// A word is a lock: 0 is free, 1 taken, and 2 taken while somebody may sleep on it.
+fn __lock(at: i64) {
+    if __exchange_if(at, 0, 1) != 0 {
+        __lock_late(at);
+    }
+}
+
+fn __lock_late(at: i64) {
+    if !__soon_free(at) {
+        __lock_asleep(at);
+    }
+}
+
+// Most locks are free again before going to sleep would be worth it.
+fn __soon_free(at: i64) -> bool {
+    for _ in 0..200 {
+        if __peek(at) == 0 && __exchange_if(at, 0, 1) == 0 {
+            return true;
+        }
+        __pause();
+    }
+    false
+}
+
+fn __lock_asleep(at: i64) {
+    while __exchange(at, 2) != 0 {
+        __sleep_on(at, 2, -1);
+    }
+}
+
+// The same for a lock of the program, which may be held for long.
+fn __lock_of_program(at: i64) {
+    if __exchange_if(at, 0, 1) != 0 && !__soon_free(at) {
+        __about_to_wait();
+        __lock_asleep(at);
+    }
+}
+
+fn __unlock(at: i64) {
+    if __exchange(at, 0) == 2 {
+        __wake(at, 1);
+    }
+}
+
+// Takes the lock of the output (440) or the input (448) unless this thread has it, and says
+// whether it did.
+fn __hold(word: i64) -> bool {
+    let mark = __heap() + word;
+    if __peek(mark) != 0 {
+        return false;
+    }
+    __lock(__shared() + word + 16);
+    __poke(mark, 1);
+    true
+}
+
+fn __let_go(word: i64) {
+    let mark = __heap() + word;
+    if __peek(mark) != 0 {
+        __poke(mark, 0);
+        __unlock(__shared() + word + 16);
+    }
+}
+
+// Before this thread may stand still for long: whoever reads the output sees what was
+// printed so far.
+fn __about_to_wait() {
+    if __peek(__shared() + 264) != 0 {
+        __flush(1);
+    }
+}
+
+// ---- the heap words of each thread -------------------------------------------------
+
+// The words for a new thread: those of one that is over, or new ones.
+fn __new_state() -> i64 {
+    let shared = __shared();
+    __lock(shared + 472);
+    let number = __peek(shared + 496) + 1;
+    __poke(shared + 496, number);
+    let mut state = __peek(shared + 480);
+    if state != 0 {
+        __poke(shared + 480, __peek(state + 408));
+    }
+    __unlock(shared + 472);
+    if state != 0 {
+        __until_gone(state);
+    } else {
+        state = __map(__STATE_BYTES);
+        let own = __heap();
+        __poke(state + 232, state);
+        // What the program was started with, where hashes start, and what was looked up or
+        // worked out before, which stays as it is.
+        __poke(state + 280, __peek(own + 280));
+        __poke(state + 352, __peek(own + 352));
+        __copy(own + 360, state + 360, 24);
+        __lock(shared + 472);
+        __poke(state + 400, __peek(shared + 488));
+        __poke(shared + 488, state);
+        __unlock(shared + 472);
+    }
+    // Another row of numbers for `random` in each thread.
+    __poke(state + 384, __mix(__peek(shared + 352), number) | 1);
+    state
+}
+
+// Hands the words on when a thread is over. The next one that starts, or one that needs
+// memory, takes over what there is.
+fn __retire() {
+    let own = __heap();
+    __take_back(own);
+    // Large blocks are for everybody.
+    for k in 17..27 {
+        let mut chunk = __peek(own + 8 * k);
+        __poke(own + 8 * k, 0);
+        while chunk != 0 {
+            let next = __peek(chunk + 16);
+            __unmap(__peek(chunk + 8), __peek(chunk) + 1048576);
+            chunk = next;
+        }
+    }
+    __poke(own + 216, 0);
+    let shared = __shared();
+    __lock(shared + 472);
+    __poke(own + 408, __peek(shared + 480));
+    __poke(shared + 480, own);
+    __unlock(shared + 472);
+}
+
+fn __live_everywhere() -> i64 {
+    let shared = __shared();
+    let mut sum = __peek(shared + 240);
+    __lock(shared + 472);
+    let mut state = __peek(shared + 488);
+    while state != 0 {
+        sum += __peek(state + 240);
+        state = __peek(state + 400);
+    }
+    __unlock(shared + 472);
+    sum
+}
+
+// ---- blocks that another thread frees ------------------------------------------------
+
+// Hands a block back to the thread whose page it is in, which puts it to use again when it
+// has no other one of this size.
+fn __give_back(owner: i64, block: i64) {
+    loop {
+        let first = __peek(owner + 392);
+        __poke(block, first);
+        if __exchange_if(owner + 392, first, block) == first {
+            return;
+        }
+    }
+}
+
+// Puts the blocks that others handed back where they belong. Only the thread itself may do
+// that, and for one that is over whoever has the lock of those.
+fn __take_back(state: i64) {
+    if __peek(state + 392) == 0 {
+        return;
+    }
+    let mut block = __exchange(state + 392, 0);
+    while block != 0 {
+        let next = __peek(block);
+        let page = (block & -1048576) + (block >> 16 & 15) * 128;
+        __poke(block, __peek(page + 16));
+        __poke(page + 16, block);
+        let live = __peek(page + 8) - 1;
+        __poke(page + 8, live);
+        if __peek(page + 56) == 0 {
+            __link(page, __peek(page + 64));
+        }
+        if live == 0 && (__peek(page + 40) != 0 || __peek(page + 48) != 0) {
+            __unlink(page);
+            __poke(page + 40, __peek(state + 224));
+            __poke(state + 224, page);
+        }
+        block = next;
+    }
+}
+
+// Takes over the pages that nobody uses from the threads that are over.
+fn __inherit_pages() {
+    let own = __heap();
+    let shared = __shared();
+    __lock(shared + 472);
+    let mut state = __peek(shared + 480);
+    while state != 0 {
+        __take_back(state);
+        let mut page = __peek(state + 224);
+        __poke(state + 224, 0);
+        while page != 0 {
+            let next = __peek(page + 40);
+            __poke(page + 40, __peek(own + 224));
+            __poke(own + 224, page);
+            page = next;
+        }
+        state = __peek(state + 408);
+    }
+    __unlock(shared + 472);
+}
+
+// What stands for the copy of a `dyn` whose value has one owner for good.
+fn __no_copy() {
+    panic("there is no copy of this value, which holds a lock or an end of a channel; to share it, keep it in an `Arc`");
+}
+
+// ---- threads ---------------------------------------------------------------------
+
+// What a thread was started for lies in a block:
+//   0       0 while it runs, 1 when it is done, 2 while somebody waits for that, 3 when
+//           nobody will ask, 4 when what it gave was taken
+//   8       the address of the number of threads that a scope waits for, or 0
+//   16      the function it runs, 24 the one around it that keeps what it gives
+//   32      what it gave
+// The first function of every thread but the first one.
+fn __thread_main() {
+    __ready_thread();
+    let task = __peek(__heap() + 416);
+    let run: fn(i64) = __own(__peek(task + 24));
+    run(task);
+    __retire();
+    __end_thread();
+}
+
+fn __start_task<T>(f: once<fn() -> T>, count: i64) -> i64 {
+    let like: vec<T> = [];
+    let task = __alloc(32 + __stride(like));
+    let run: fn(i64) = |task| {
+        let f: once<fn() -> T> = __own(__peek(task + 16));
+        __put_value(task + 32, f());
+        let count = __peek(task + 8);
+        let before = __exchange(task, 1);
+        if before == 2 {
+            __wake(task, 1);
+        } else if before == 3 {
+            let unused: T = __take_value(task + 32);
+            __free(task);
+        }
+        if count != 0 && __fetch_add(count, -1) == 1 {
+            __wake(count, 1);
+        }
+    };
+    __poke(task, 0);
+    __poke(task + 8, count);
+    __poke(task + 16, __word(f));
+    __forget(f);
+    __poke(task + 24, __word(run));
+    let state = __new_state();
+    __poke(state + 416, task);
+    __new_thread(state);
+    task
+}
+
+// Waits until a number of threads is 0.
+fn __wait_for_all(running: i64) {
+    if __peek(running) != 0 {
+        __about_to_wait();
+    }
+    loop {
+        let count = __peek(running);
+        if count == 0 {
+            return;
+        }
+        __sleep_on(running, count, -1);
+    }
+}
+
+// How many threads share the work on so many elements. One that has such a part already does
+// the parts of a part by itself.
+fn __workers(count: i64) -> i64 {
+    if __peek(__heap() + 32) != 0 { 1 } else { min(count, __cores()) }
+}
+
+fn __take_part(does: bool) {
+    __poke(__heap() + 32, if does { 1 } else { 0 });
+}
+
+// A function that was made to run once never does, see `once.rs` of the compiler.
+fn __drop_once<F>(f: &once<F>) {
+    let at = __word(f);
+    if at == 0 {
+        return;
+    }
+    if __peek(at + 8) != 0 {
+        let end: fn() = __own(at + 8);
+        end();
+    }
+    __free(at);
+}

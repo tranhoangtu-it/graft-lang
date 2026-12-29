@@ -1,0 +1,11 @@
+// The threads of `thread::scope`. The block has how many of them still run.
+fn spawn<T>(s: &scope, f: once<fn() -> T>) -> joiner<T> uses io {
+    __fetch_add(__word(s), 1);
+    __own(__start_task(f, __word(s)))
+}
+
+fn __drop_scope(s: &scope) {
+    if __word(s) != 0 {
+        __free(__word(s));
+    }
+}

@@ -12,7 +12,7 @@ fn __same_variable(a: &string, b: &string) -> bool {
 // The address of the list of the variables, which ends with a 0. It is the one the
 // program started with until a variable changes.
 fn __variables() -> i64 {
-    let own = __peek(__heap() + 4096 + 8 * 273);
+    let own = __peek(__shared() + 6280);
     if own != 0 {
         return own;
     }
@@ -73,20 +73,32 @@ fn __free_list(list: i64) {
 
 // Notes another list of variables. The old one stays, as text of it may be in use.
 fn __keep_variables(entries: &[string]) {
-    __poke(__heap() + 4096 + 8 * 273, __c_list(entries));
+    __poke(__shared() + 6280, __c_list(entries));
 }
 
 fn __set_env(name: &string, value: &string) {
+    if __threads() {
+        __lock_children();
+    }
     let mut entries = __environment();
     entries.retain(|e| __name_of(e) != name);
     entries.push(name + "=" + value);
     __keep_variables(entries);
+    if __threads() {
+        __unlock_children();
+    }
 }
 
 fn __remove_env(name: &string) {
+    if __threads() {
+        __lock_children();
+    }
     let mut entries = __environment();
     entries.retain(|e| __name_of(e) != name);
     __keep_variables(entries);
+    if __threads() {
+        __unlock_children();
+    }
 }
 
 fn current_dir() -> result<string, string> uses io {
@@ -258,8 +270,15 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
     ok((pid, pid, mine_in, mine_out, mine_err))
 }
 
+fn __put_file(file: i64, number: i64) {
+    if file != number {
+        __system(33, file, number, 0, 0, 0, 0, 0);
+    }
+}
+
 // What the child does between `fork` and the new program. Gives the number of the
-// error when there is none to run.
+// error when there is none to run. It takes no memory, since only this thread is in the
+// child and another one may have been at the lists of the heap.
 fn __in_child(paths: i64, args: i64, env: i64, folder: i64, input: i64, output: i64, errors: i64) -> i64 {
     if folder != 0 {
         let entered = __system(80, folder, 0, 0, 0, 0, 0, 0);
@@ -269,11 +288,9 @@ fn __in_child(paths: i64, args: i64, env: i64, folder: i64, input: i64, output: 
     }
     // A file the child keeps as it is must not be replaced before it was copied, which
     // the numbers from 0 to 2 cannot be, since they were taken before.
-    for pair in [(input, 0), (output, 1), (errors, 2)] {
-        if pair.0 != pair.1 {
-            __system(33, pair.0, pair.1, 0, 0, 0, 0, 0);
-        }
-    }
+    __put_file(input, 0);
+    __put_file(output, 1);
+    __put_file(errors, 2);
     __signal(13, 0);
     let mut at = paths;
     let mut code = 2;

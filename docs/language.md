@@ -686,6 +686,69 @@ fn main() {
 }
 ```
 
+## Threads
+
+Rust programs with threads work as they are. `thread::spawn` starts a thread with a function, `join()`
+waits for its end and gives what the function gave, and what several threads need lies in an `Arc`,
+behind a `Mutex` if it changes. `graft fmt` writes these with small letters, like the other types of
+the library.
+
+```rust
+fn main() {
+    let found = arc::new(mutex::new([]));
+    let mut threads = [];
+    for part in 0..4 {
+        let found = found.clone();
+        threads.push(thread::spawn(|| {
+            let mine = (part * 25..part * 25 + 25).filter(|n| is_prime(*n));
+            let count = mine.len();
+            found.lock().unwrap().append(mine);
+            count
+        }));
+    }
+    let counts = threads.map(|t| t.join().unwrap());
+    print(counts, found.lock().unwrap().len());
+    let (to, from) = mpsc::channel();
+    for word in ["ash", "birch", "alder"] {
+        let to = to.clone();
+        thread::spawn(|| to.send(word.len()).unwrap());
+    }
+    drop(to);
+    print(from.sum());
+}
+```
+For the most common case there is a short form. `list.par_map(f)` is `map` on all cores: it hands out
+the elements to threads, waits for all of them and gives the results in the order of the list. `f` can
+look at everything around it, but it can't change any of it.
+
+```rust
+fn main() {
+    let limits = [10, 100, 1000, 10000];
+    print(limits.par_map(|n| primes(n).len()));
+}
+```
+
+A thread that is started with `spawn` can go on longer than the function that starts it, so its
+function takes along what it uses: numbers are copied, and everything else moves there. What is only
+lent to the function around it can't go along, nor can a lock that is held; the error says what to
+write instead. In `thread::scope(|s| ..)` the threads started with `s.spawn` end before the scope does.
+They can look at what was there before the scope, and one of them at a time can change a part of it.
+So two threads can never get at the same value while one of them changes it, unless there is a lock
+or an atomic number in between.
+
+The library has `Arc` and `Weak`, `Mutex`, `RwLock`, `Condvar`, `Barrier`, `AtomicBool` and the atomic
+numbers, `mpsc::channel` and `mpsc::sync_channel` with `send`, `try_send`, `recv`, `try_recv`, `recv_timeout`,
+`iter` and `try_iter`, and `thread::sleep`, `thread::yield_now` and `thread::available_parallelism`. They have
+the names and the functions of Rust. The `Ordering` of an atomic step can be left out; all steps are
+as strict as with `SeqCst`. A thread has a stack of 16 MiB.
+
+What one call of `print` or `println!` writes stays together. When `main` returns, the program ends, also
+if other threads are still at work. A runtime error in any thread ends the whole program with the usual
+message and exit code 101, where Rust would end only that thread. So `join()` and `lock()` never give an
+error, and no lock is ever poisoned.
+
+A program without threads has nothing of all this in it, and is as small and as fast as before.
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module
@@ -919,7 +982,8 @@ The server is one thread that goes from connection to connection, so a slow clie
 but a handler that takes long holds up everybody, and one that panics ends the program. A request
 may have 16 KiB of headers and 1 MiB of body, has to arrive within 30 seconds, and an idle
 connection is closed after 60; at 1,000 connections the one that has waited longest makes room.
-`serve_on(listener, handler)` takes a socket that listens already, and
+To answer on several cores, start threads that each call `serve_on` with a `try_clone()` of one
+listener. `serve_on(listener, handler)` takes a socket that listens already, and
 `serve_with(listener, limits, handler)` other limits as well: `http_limits()` gives the usual ones,
 with the fields `max_head`, `max_body`, `max_connections`, `request_timeout_ms`, `idle_timeout_ms`
 and `write_timeout_ms`.
@@ -986,6 +1050,9 @@ lambdas are live) and `unused`. The browser editor
 does the same with its button "Live", without saving first. Programs that run like this are a little
 slower, because every call looks up where the newest code is.
 
+The threads of a program take part in this in the same way. Only a change that starts the first thread
+of a program, or takes away the last one, waits for the next start.
+
 ## Documentation without a network
 
 The compiler carries its documentation, so what it prints fits the version that prints it.
@@ -1014,7 +1081,7 @@ in another way, such as a variable bound from `last_mut`, cannot be renamed eith
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless
 something that belongs to one round is lent to the next. Other recursion uses the stack, which is
-64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
+64 MiB, and 16 MiB in a thread. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
 A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`downcast_ref`), and
@@ -1026,7 +1093,12 @@ the types of the library and can't be defined for others. A pattern for a list n
 elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
 through a type with a function `into_iter`. There is no `{:#?}`.
 
-There are no macros of your own or threads, and there is no TLS of Graft's own, see Network.
+A `static` can't hold a lock or an atomic number; make it in `main` and hand on an `Arc`. A value that
+only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`
+or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
+of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.
+
+There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
 that declares it, also in a package.
 

@@ -43,8 +43,21 @@ impl<'a> Lowerer<'a> {
     /// Where the value of an expression is. What is made on the spot and owns
     /// something is kept until the statement ends.
     pub(super) fn spot(&mut self, n: &'a Node) -> R<Spot> {
+        let spot = self.spot_itself(n)?;
+        match n.ty.behind() {
+            Some((_, value)) => {
+                let value = self.concrete(value);
+                Ok(self.through(spot, value))
+            }
+            None => Ok(spot),
+        }
+    }
+
+    /// The same, for a handle not yet what the expression stands for.
+    fn spot_itself(&mut self, n: &'a Node) -> R<Spot> {
         match n.kind {
             Kind::Ref => return self.spot(&n.kids[0]),
+            Kind::Unary if n.val == "*" => return self.spot(&n.kids[0]),
             Kind::Var => {
                 if let Some(spot) = self.variable(&n.val)? {
                     return Ok(spot);
@@ -60,19 +73,19 @@ impl<'a> Lowerer<'a> {
             Kind::Index => return self.element(n),
             _ => {}
         }
-        let ty = self.ty(n)?;
+        let (ty, _) = self.made(n)?;
+        let values = self.value_itself(n)?;
         if let Ty::Ref(inner, _) = ty {
             // It gives a place: the word is the address.
-            let mut values = self.value(n)?;
-            values.resize(1, Expr::Const(0));
-            let at = self.steady(values.remove(0));
+            let word = values.into_iter().next().unwrap_or(Expr::Const(0));
+            let at = self.steady(word);
             return Ok(Spot {
                 place: self.place_of(at, ty)?,
                 ty: *inner,
                 owner: None,
             });
         }
-        let values = self.value_of(n, ty)?;
+        let values = self.sized(values, n, ty)?;
         self.kept(values, ty)
     }
 
@@ -140,6 +153,7 @@ impl<'a> Lowerer<'a> {
             }
         }
         for name in path.split('.') {
+            spot = self.through_all(spot);
             if let Some((_, at)) = self.types.numbered(spot.ty, name) {
                 let part = self.layouts.shape(spot.ty)?.members[0][at];
                 spot = Spot {
@@ -432,10 +446,14 @@ impl<'a> Lowerer<'a> {
                 };
             }
         }
-        let mut values = match ty == ERROR && self.is_other_error(n)? {
+        let values = match ty == ERROR && self.is_other_error(n)? {
             true => self.error_of(n)?,
             false => self.value(n)?,
         };
+        self.sized(values, n, ty)
+    }
+
+    fn sized(&mut self, mut values: Vec<Expr>, n: &Node, ty: Ty) -> R<Vec<Expr>> {
         let width = self.layouts.width(ty)?;
         if self.flow.stopped {
             values.resize(width, Expr::Const(0));
@@ -489,6 +507,26 @@ impl<'a> Lowerer<'a> {
     }
 
     fn value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if n.ty.behind().is_some() {
+            let spot = self.spot(n)?;
+            return self.take(spot);
+        }
+        let values = self.value_itself(n)?;
+        if n.kind == Kind::Var && n.ty.get().and_then(Ty::called_once).is_some() {
+            // The name of a function, or a variable that holds a plain one.
+            let is_once = match self.find(&n.val) {
+                Some(var) => self.vars[var].ty.called_once().is_some(),
+                None => self.target(n).is_none(),
+            };
+            if let (false, [function]) = (is_once, values.as_slice()) {
+                return Ok(vec![self.plain_once(function.clone())?]);
+            }
+        }
+        Ok(values)
+    }
+
+    /// The same, for a handle not yet what the expression stands for.
+    fn value_itself(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let one = |e| Ok(vec![e]);
         match n.kind {
             Kind::Int if self.ty(n)? == BIG => {
@@ -522,6 +560,10 @@ impl<'a> Lowerer<'a> {
                 },
             },
             Kind::Field | Kind::Index => {
+                let spot = self.spot(n)?;
+                self.take(spot)
+            }
+            Kind::Unary if n.val == "*" => {
                 let spot = self.spot(n)?;
                 self.take(spot)
             }
