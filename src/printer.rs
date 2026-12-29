@@ -13,8 +13,8 @@ const INDENT: &str = "    ";
 /// be split.
 const LOOSE: u8 = 0;
 const TIGHT: u8 = UNARY + 1;
-/// Of `as`, below what stands before a value and above every other operator.
-const CONVERSION: u8 = UNARY - 1;
+/// Of `as`, below nearly every operator: a `<` or a `+` after the type would belong to it.
+const CONVERSION: u8 = 1;
 /// Of `|`, the loosest operator that has a short form with `=`.
 const BIT_OR: u8 = 5;
 

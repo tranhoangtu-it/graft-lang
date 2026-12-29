@@ -287,3 +287,49 @@ fn <vec>::name<T: Named>(self: &vec<T>) -> string { T::name(&self[0]) }
     assert_eq!(print(rust), graft);
     assert_eq!(print(graft), graft);
 }
+
+/// What runs goes on with the tables it has. A function of a type that changes counts for
+/// values that are there already, and one that finds its functions in another order than their
+/// tables have them never gets to see those.
+#[test]
+fn a_running_program_can_get_other_functions_for_its_values() {
+    use graft::hot::Running;
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let version = |of_trait: &str, body: &str, round: &str| {
+        let src = format!(
+            "trait Shape {{ {of_trait} fn size(self: &Self) -> i64; }}\n\
+             struct Dot {{ n: i64 }}\n\
+             fn Dot::size(self: &Dot) -> i64 {{ {body} }}\n\
+             fn Dot::other(self: &Dot) -> i64 {{ 1000 }}\n\
+             fn round(list: &[dyn Shape]) -> i64 {{ {round} }}\n\
+             fn main() {{ let list: vec<dyn Shape> = [Dot {{ n: 1 }}, Dot {{ n: 2 }}]; loop {{ print(round(&list)); sleep_ms(5); }} }}\n"
+        );
+        let project = project_from(&src).unwrap_or_else(|d| panic!("{}", d.to_human()));
+        let sigs = check::signatures(&project.items);
+        assert_eq!(messages(&src), Vec::<String>::new());
+        assert!(check::check_with(&project, &sigs).is_empty());
+        (project, sigs)
+    };
+    let sum = "list.map(|s| s.size()).sum()";
+    let (project, sigs) = version("", "self.n", sum);
+    let mut running = Running::start(&project, &sigs, &[], Stdio::piped).expect("it starts");
+    let out = running.child.stdout.take().expect("its output");
+    let mut lines = BufReader::new(out).lines().map(|l| l.expect("a line"));
+    let mut seen = |wanted: &str, before: &str| {
+        // Some lines from before can still be on their way.
+        let next = lines.by_ref().take(2000).find(|l| l != before);
+        assert_eq!(next.as_deref(), Some(wanted));
+    };
+    seen("3", "");
+    let (project, sigs) = version("", "self.n * 10", sum);
+    let applied = running.apply(&project, &sigs).expect("it changes");
+    assert_eq!(applied.live, ["Dot::size"]);
+    seen("30", "3");
+    let of_trait = "fn other(self: &Self) -> i64;";
+    let other = "list.map(|s| s.size() + s.other()).sum()";
+    let (project, sigs) = version(of_trait, "self.n * 100", other);
+    let applied = running.apply(&project, &sigs).expect("it changes");
+    assert!(applied.waiting.iter().any(|f| f == "round"), "{applied:?}");
+    seen("300", "30");
+}

@@ -189,10 +189,14 @@ impl Signatures {
             };
             return known(of).or_else(others);
         }
-        match ty {
-            Ty::Named(name, _) | Ty::Dyn(name, _) => Some(format!("{name}::{function}")),
-            _ => None,
-        }
+        let (Ty::Named(name, _) | Ty::Dyn(name, _)) = ty else {
+            return None;
+        };
+        let elsewhere = match self.impls.is_empty() {
+            true => None,
+            false => self.impls.get(&format!("<{name}>::{function}")).cloned(),
+        };
+        Some(elsewhere.unwrap_or_else(|| format!("{name}::{function}")))
     }
 
     /// The function of this name that a type has for a trait: one of its own, or one that the
@@ -292,7 +296,8 @@ impl Signatures {
 }
 
 /// What stands for a type of the library in the names of the functions that a program has for
-/// it, as in `<vec>::total`. No module can have this name.
+/// it, as in `<vec>::total`. No module can have this name. What belongs to a type of another
+/// module is named in the same way: `<shapes::Square>::total`.
 pub(crate) fn library_name(ty: Ty) -> Option<String> {
     Some(match ty {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "<vec>".to_string(),

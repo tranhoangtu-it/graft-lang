@@ -7,6 +7,7 @@ use crate::template;
 use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
+use super::items::owner_name;
 use super::traits::OF_INPUT;
 use super::{changes, habits, Parser, MAX_HEIGHT, R};
 
@@ -603,7 +604,7 @@ impl Parser {
     fn name(&mut self) -> R<Node> {
         let (mut name, s, mut e) = self.path("a name")?;
         let owner = self.of_type.as_ref().and_then(|(of, _)| match of {
-            Ty::Named(own, _) if library_name(*of).is_none() => Some((*own).to_string()),
+            Ty::Named(own, _) if library_name(*of).is_none() => Some(owner_name(own)),
             of => library_name(*of),
         });
         if let Some(own) = owner {

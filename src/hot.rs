@@ -298,7 +298,8 @@ impl Version {
         let mut calls = vec![Vec::new(); count];
         for (f, slot) in self.functions().zip(&self.slots) {
             let called = f.relocs.iter().filter_map(|r| match &r.target {
-                Target::Func(name) => Some(name),
+                // The functions in a table are called by whoever has a value with it.
+                Target::Func(name) | Target::Table(name) => Some(name),
                 _ => None,
             });
             let in_table = f.functions.iter().map(|(_, name)| name);

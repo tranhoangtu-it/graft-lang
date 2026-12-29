@@ -386,6 +386,12 @@ impl<'s> Checker<'s> {
             None => own,
         };
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
+        // `shapes::Square::name` that stands in another module than the type.
+        let elsewhere = match !method && !sigs.impls.is_empty() && name.contains("::") {
+            true => sigs.find_function(name, cx.module).map(|(full, _)| full),
+            false => None,
+        };
+        let plain = elsewhere.or(plain);
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
         let names = match method && got.and_then(receiver_module).is_some() {

@@ -98,11 +98,15 @@ fn is_for_own_type(item: &Node) -> bool {
 /// Whether a part of a name is that of a type of the program that functions belong to, as in
 /// `Stack::push`. The name of a module does not start with a capital letter.
 fn is_type_part(part: &str) -> bool {
-    part.starts_with(|c: char| c.is_ascii_uppercase() || c == '<')
+    part.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 /// The module of a full name, empty at the root.
 pub fn module_of(name: &str) -> &str {
+    // `shapes::<vec>::total`, a function for a type that is declared elsewhere.
+    if let Some(at) = name.find('<') {
+        return name[..at].trim_end_matches("::");
+    }
     let owner = name.rsplit_once("::").map_or("", |(owner, _)| owner);
     let (outer, last) = owner.rsplit_once("::").unwrap_or(("", owner));
     match is_type_part(last) && outer != LIBRARY {
@@ -345,10 +349,7 @@ impl Signatures {
         match item.kind {
             Kind::Fn => {
                 let sig = self.sig_of(item, module, &[]);
-                if let Some(at) = item.val.find('<') {
-                    self.impls
-                        .insert(item.val[at..].to_string(), item.val.clone());
-                }
+                self.note_impl(&item.val, module);
                 if !self.traits.is_empty() && is_for_every(&sig) {
                     let own = last_part(&item.val).to_string();
                     self.every.insert(own, item.val.clone());
@@ -359,13 +360,36 @@ impl Signatures {
                 let ty = self.resolve_type(written_type(&item.kids[0]), module, &[]);
                 let value = item.kids[1].clone();
                 self.consts.insert(item.val.clone(), ConstDef { ty, value });
-                if let Some(at) = item.val.find('<') {
-                    self.impls
-                        .insert(item.val[at..].to_string(), item.val.clone());
-                }
+                self.note_impl(&item.val, module);
             }
             _ => {}
         }
+    }
+
+    /// Notes where a function or a constant is that belongs to a type which is not declared in
+    /// the same module, by the full name of the type: `<shapes::Square>::name`.
+    fn note_impl(&mut self, full: &str, module: &str) {
+        let Some((owner, last)) = own_part(full).rsplit_once("::") else {
+            return;
+        };
+        let is_beside = !owner.starts_with('<')
+            && (self.runtime
+                || full
+                    .strip_suffix(last)
+                    .is_some_and(|of| self.types.contains_key(of.trim_end_matches("::"))));
+        if is_beside {
+            return;
+        }
+        let owner = owner.trim_matches(['<', '>']);
+        let of = match BUILTIN_TYPES.contains(&owner) {
+            true => owner,
+            false => match self.find_type(owner, module) {
+                Some(of) => of,
+                None => return,
+            },
+        };
+        self.impls
+            .insert(format!("<{of}>::{last}"), full.to_string());
     }
 
     pub fn remove(&mut self, name: &str) {
@@ -488,10 +512,17 @@ impl Signatures {
                 return Some((full.clone(), f));
             }
         }
-        Self::candidates(name, module)
+        let found = Self::candidates(name, module)
             .into_iter()
             .flatten()
-            .find_map(|full| self.function(&full).map(|f| (full, f)))
+            .find_map(|full| self.function(&full).map(|f| (full, f)));
+        found.or_else(|| {
+            // `shapes::Square::name` that stands in another module than the type.
+            let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
+            let of = self.find_type(of, module)?;
+            let full = self.impls.get(&format!("<{of}>::{last}"))?;
+            Some((full.clone(), self.function(full)?))
+        })
     }
 
     pub(crate) fn find_constant(&self, name: &str, module: &str) -> Option<(String, &ConstDef)> {
@@ -577,7 +608,7 @@ impl Signatures {
         if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
             return None;
         }
-        let full = format!("{name}::default");
+        let full = self.own_name(ty, "default")?;
         let sig = self.function(&full)?;
         let gives = sig.ret.subst(&sig.generics, args) == ty;
         (sig.params.is_empty() && sig.generics.len() == args.len() && gives).then(|| intern(&full))

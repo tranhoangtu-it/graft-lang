@@ -105,8 +105,8 @@ impl<'a> Lowerer<'a> {
 
     /// The function of this name that the program has for the type. In a function of the
     /// library the names are those of the library, but the types are those of the program.
-    pub(super) fn own(&self, of: &str, function: &str) -> Option<&'static str> {
-        let full = format!("{of}::{function}");
+    pub(super) fn own(&self, of: &'static str, function: &str) -> Option<&'static str> {
+        let full = self.types.own_name(Ty::Named(of, &[]), function)?;
         let is_there = self.types.function(&full).is_some();
         is_there.then(|| crate::types::intern(&full))
     }

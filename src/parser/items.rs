@@ -21,6 +21,15 @@ pub(super) struct Header {
     gives_array: bool,
 }
 
+/// What stands for a type of the program in the names of its functions. One of another module is
+/// in brackets, since the function belongs to this one.
+pub(super) fn owner_name(name: &str) -> String {
+    match name.contains("::") {
+        true => format!("<{name}>"),
+        false => name.to_string(),
+    }
+}
+
 /// Adds what `where` says about the type parameter `name`.
 fn add_bounds(generics: &mut [Node], name: &str, bounds: Bounds) {
     if let Some(param) = generics.iter_mut().find(|p| p.val == name) {
@@ -87,7 +96,7 @@ impl Parser {
         let owner = match (library_name(of), of) {
             (Some(name), _) => name,
             (_, Ty::Named(name, _)) if is_param(name) => String::new(),
-            (_, Ty::Named(name, _) | Ty::Dyn(name, _)) if !is_tuple(name) => name.to_string(),
+            (_, Ty::Named(name, _) | Ty::Dyn(name, _)) if !is_tuple(name) => owner_name(name),
             _ => {
                 let msg = format!(
                     "an `impl` is for a type with a name, not for a `{}`; put the value into a struct, as in `struct Name({0});`",
@@ -389,7 +398,7 @@ impl Parser {
                 let ty = self.type_value()?;
                 match (library_name(ty), ty) {
                     (Some(name), _) => name,
-                    (_, Ty::Named(name, _) | Ty::Dyn(name, _)) => name.to_string(),
+                    (_, Ty::Named(name, _) | Ty::Dyn(name, _)) => owner_name(name),
                     _ => return self.err("E0002", format!("`{}` has no functions", ty.name())),
                 }
             }
