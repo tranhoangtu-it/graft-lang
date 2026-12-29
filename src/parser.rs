@@ -32,6 +32,7 @@ use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
+pub(crate) use changes::is_for_part;
 pub(crate) use elements::ONLY_THERE;
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};

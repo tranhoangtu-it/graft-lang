@@ -31,6 +31,11 @@ pub(super) struct Var<'a> {
     /// The rest of a list a loop takes apart: the words are the list and the first
     /// position that is still in it.
     pub(super) is_rest: bool,
+    /// A part of a list that is lent: the words are where its length is as long as that lasts,
+    /// and what was there before.
+    pub(super) is_part: bool,
+    /// The statement of its block that is the last one to use such a part.
+    pub(super) until: Option<usize>,
     /// It stands for one place after the other: this holds the word that is the current one,
     /// as a value of this type.
     pub(super) cursor: Option<(Local, Ty)>,
@@ -50,6 +55,8 @@ impl<'a> Var<'a> {
             owners: Vec::new(),
             is_lent: false,
             is_rest: false,
+            is_part: false,
+            until: None,
             cursor: None,
             lazy: None,
             is_unset: false,
@@ -346,6 +353,13 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         }
         let (ty, place) = (v.ty, v.place.clone());
+        if v.is_part {
+            if !self.is_dead((var, 0)) {
+                let call = self.runtime("__put_length", place.words(2));
+                self.out.push(Stmt::Do(call));
+            }
+            return Ok(());
+        }
         if v.is_rest {
             let args = place.words(2);
             let call = self.glue_call(Glue::DropRest, ty, args);
@@ -392,6 +406,28 @@ impl<'a> Lowerer<'a> {
     pub(super) fn free_down_to(&mut self, mark: usize) -> R<()> {
         for v in (mark..self.vars.len()).rev() {
             self.free_var(v)?;
+        }
+        Ok(())
+    }
+
+    /// Lends a part of a list, which begins `at` this address and has `kept` in front of it.
+    pub(super) fn declare_part(&mut self, at: &Expr, kept: Expr) {
+        self.vars.push(Var {
+            owners: vec![0],
+            is_part: true,
+            ..Var::plain("", Ty::I64, Place::Words(vec![at.clone(), kept]))
+        });
+    }
+
+    /// Ends the loan of the parts of lists among the variables from `mark` on for which
+    /// `is_over` says so.
+    pub(super) fn end_parts(&mut self, mark: usize, is_over: impl Fn(&Var<'a>) -> bool) -> R<()> {
+        for var in (mark..self.vars.len()).rev() {
+            let v = &self.vars[var];
+            if v.is_part && is_over(v) && !self.flow.stopped {
+                self.free_var(var)?;
+                self.moved(var, 0, 1);
+            }
         }
         Ok(())
     }

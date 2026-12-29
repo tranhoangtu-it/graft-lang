@@ -117,6 +117,9 @@ impl Lowerer<'_> {
             if v.is_rest {
                 keys.key.push('r');
             }
+            if v.is_part {
+                keys.key.push('p');
+            }
         }
         if let Some(at) = self.ret_at {
             keys.word(&Expr::Get(at));

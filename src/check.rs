@@ -51,14 +51,14 @@ use types::Position;
 
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
-pub(crate) use context::overlap;
+pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
-pub(crate) use places::FRESH;
+pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
 

@@ -74,6 +74,7 @@ impl Parser {
     /// `fn Name::f<T>(..)`. So do those of `impl Trait for Name<T> { .. }`.
     fn functions_of_type(&mut self) -> R<Vec<Node>> {
         let above = self.take_spaced_comments();
+        let around = self.loose.len();
         self.bump()?;
         // What a type parameter stands for here is over with the `impl`.
         let aliases = self.aliases.clone();
@@ -190,7 +191,9 @@ impl Parser {
         self.aliases = aliases;
         self.expect(T::RBrace)?;
         if let Some(first) = items.first_mut() {
-            first.comments.splice(0..0, above);
+            // Those between the words before the first function as well.
+            let inside = self.loose.drain(around.min(self.loose.len())..);
+            first.comments.splice(0..0, above.into_iter().chain(inside));
         }
         Ok(items)
     }
@@ -695,7 +698,9 @@ impl Parser {
     pub(super) fn effects(&mut self) -> R<Node> {
         let start = self.cur().start;
         let mut kids = Vec::new();
-        if self.eat(&T::Uses)? {
+        // Everywhere else it is a name like any other.
+        if self.is_word("uses") {
+            self.bump()?;
             loop {
                 let (name, s, e) = self.ident("an effect name")?;
                 kids.push(Node::new(Kind::Effect, name, vec![]).at(self.span(s, e)));

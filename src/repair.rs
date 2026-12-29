@@ -77,7 +77,9 @@ fn repair_some(
             let key: Vec<String> = patch.iter().map(PatchOp::to_json).collect();
             // One that is refused was overtaken by a fix nearby. If it is still
             // needed the next check offers it anew.
-            if tried.insert(key.concat()) && patch_with(session, &patch).is_ok() {
+            let key = key.concat();
+            if !tried.contains(&key) && patch_with(session, &patch).is_ok() {
+                tried.insert(key);
                 repaired.push(Repaired {
                     diagnostic,
                     description,

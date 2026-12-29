@@ -46,7 +46,7 @@ fixed_tokens! {
     Fn "fn" Struct "struct" Enum "enum" Const "const" Let "let" Mut "mut"
     If "if" Else "else" While "while" For "for" In "in" Match "match"
     Break "break" Continue "continue" Return "return"
-    True "true" False "false" Uses "uses"
+    True "true" False "false"
     LParen "(" RParen ")" LBrace "{" RBrace "}" LBracket "[" RBracket "]"
     Hash "#" At "@" Comma "," Colon ":" Semi ";" Dot "." DotDot ".." DotDotEq "..=" Question "?"
     Arrow "->" FatArrow "=>"
@@ -78,7 +78,6 @@ impl T {
             "return" => T::Return,
             "true" => T::True,
             "false" => T::False,
-            "uses" => T::Uses,
             _ => return None,
         })
     }

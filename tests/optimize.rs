@@ -534,3 +534,23 @@ fn what_a_round_does_first_is_seen_before_its_check_fails() {
         let at = args().len() + 3;\n    show(&v, at, 2);\n    show(&v, at + 1, 0);\n    show(&v, at + 1, 2);\n}\n";
     assert_eq!(same_both_ways(src), ("0\n9\n1\n9\n0\n".to_string(), 101));
 }
+
+/// `i <= len(v)` is no reason to leave out the check of `v[i]`, and neither is a condition
+/// about a number beside it.
+#[test]
+fn a_condition_that_allows_the_length_itself_keeps_the_check() {
+    for cond in [
+        "i <= len(v)",
+        "len(v) >= i",
+        "i - 1 < len(v)",
+        "i < len(v) + 1",
+        "i + 1 <= len(v) + 1",
+    ] {
+        let src = format!(
+            "fn pick(v: &vec<i64>, i: i64) -> i64 {{\n    if i >= 0 && {cond} {{\n        return v[i];\n    }}\n    -1\n}}\n\n\
+            fn main() uses io {{\n    let mut v = [];\n    for i in 0..5 {{ v.push(i * 7); }}\n\
+                let n = args().len();\n    print(pick(&v, 4 + n), pick(&v, 9 + n));\n    print(pick(&v, 5 + n));\n}}\n"
+        );
+        assert_eq!(same_both_ways(&src), ("28 -1\n".to_string(), 101), "{cond}");
+    }
+}

@@ -385,6 +385,9 @@ impl<'s> Checker<'s> {
         if a.kind != Kind::Ref {
             return self.look(a, want, cx);
         }
+        if a.val == "&mut" && super::places::is_part(&a.kids[0]) {
+            super::places::lend_part(&a.kids[0]);
+        }
         let looked = self.child(a, 0, cx, |c, x, cx| c.look(x, want, cx))?;
         cx.note(a, looked.ty);
         // `m.entry(k).or_default()` adds the entry, even if it is only looked at then.
@@ -1063,6 +1066,16 @@ impl<'s> Checker<'s> {
             }
             // The arguments before it are over when it is borrowed.
             let end = marks[marks.len() - 1];
+            let arg = &n.kids[l.arg];
+            let is_part = arg.kind == Kind::Ref && super::places::is_lent_part(&arg.kids[0]);
+            let looks = |a: &super::context::Access| a.var == l.var && overlap(&a.path, &l.path);
+            if is_part && cx.logged(marks[l.arg + 1]..end).iter().any(looks) {
+                let msg = format!(
+                    "a part of `{name}` is borrowed for this call while an argument after it uses `{name}`; work that argument out first"
+                );
+                self.error(cx, "E0404", n, msg, None);
+                return;
+            }
             if cx.was_changed(marks[l.arg + 1]..end, l.var, &l.path) {
                 let msg = format!(
                     "`{name}` is borrowed for this call while an argument after it changes or takes it; work that argument out first"

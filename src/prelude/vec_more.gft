@@ -30,15 +30,20 @@ fn get_part<T>(v: &[T], from: i64, to: i64) -> option<vec<T>> {
     if from >= 0 && from <= to && to <= len(v) { some(slice(v, from, to)) } else { none }
 }
 
-// Lets `change` work on a list of the elements from `from` up to `to`, and puts what comes of it
-// where they were.
-fn change_part<T>(v: &mut [T], from: i64, to: i64, change: fn(&mut vec<T>), __line: i64, __site: i64) {
-    let mut part = slice(v, from, to);
-    change(&mut part);
-    let mut i = from;
-    for x in part {
-        v[i] = x;
-        i += 1;
+// A part of a list is lent where it is: as long as that lasts, the word before its first
+// element is its length, and what was there is put back afterwards. Nobody can use the list
+// itself in the meantime.
+fn __check_part(list: i64, from: i64, to: i64, __line: i64, __site: i64) {
+    let len = __peek(list);
+    if to < 0 || to > len || from < 0 || from > to {
+        __slice_error(from, to, len, __line, __site);
+    }
+}
+
+// What is there already is not written: an empty list can lie in read-only memory.
+fn __put_length(at: i64, word: i64) {
+    if __peek(at) != word {
+        __poke(at, word);
     }
 }
 

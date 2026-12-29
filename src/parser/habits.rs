@@ -692,10 +692,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // `v[a..b].sort()`
         name if changes::is_for_part(name) && changes::is_part(&args[0]) => {
             let part = args.remove(0);
-            changes::in_part(part, |part| {
-                args.insert(0, part);
-                call(&format!(".{name}"), args)
-            })
+            args.insert(0, changes::lent(part));
+            call(&format!(".{name}"), args)
         }
         // A character in upper case can be several in Rust; here it is one.
         "flat_map" if count == 2 && gives_character(&args[1]) => call(".map", args),

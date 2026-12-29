@@ -29,7 +29,7 @@ pub(super) fn is_part(n: &Node) -> bool {
 
 /// Functions that change the elements of a list where they are, so that Rust has them for a
 /// part of one as well.
-pub(super) fn is_for_part(name: &str) -> bool {
+pub(crate) fn is_for_part(name: &str) -> bool {
     matches!(
         name,
         "sort"
@@ -45,6 +45,10 @@ pub(super) fn is_for_part(name: &str) -> bool {
             | "rotate_right"
             | "copy_from_slice"
             | "clone_from_slice"
+            | "first_mut"
+            | "last_mut"
+            | "select_nth_unstable"
+            | "change_each"
     )
 }
 
@@ -67,47 +71,6 @@ pub(super) fn ends_of(range: Node, list: &Node) -> [Node; 2] {
     [from.unwrap_or_else(|| int("0")), to]
 }
 
-/// `change(v[a..b])`: a part of a list is a list of its own here, which goes back to its place
-/// when it has been changed.
-pub(super) fn in_part(part: Node, change: impl FnOnce(Node) -> Node) -> Node {
-    let span = part.span;
-    let mut kids = part.kids.into_iter();
-    let (Some(list), Some(range)) = (kids.next(), kids.next()) else {
-        return change(Node::new(Kind::Block, "", vec![]));
-    };
-    let ends = ends_of(range, &list);
-    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-    let changed = change(new(Kind::Var, "part", vec![]));
-    let body = new(
-        Kind::Block,
-        "",
-        vec![new(Kind::ExprStmt, "", vec![changed])],
-    );
-    let lambda = new(
-        Kind::Lambda,
-        "",
-        vec![new(Kind::Bind, "part", vec![]), body],
-    );
-    let args = std::iter::once(list).chain(ends).chain([lambda]);
-    call(".change_part", args.collect()).at(span)
-}
-
-/// A statement that hands a part of a list to a function which changes it:
-/// `sort(&mut v[a..b]);`
-pub(super) fn with_part(mut n: Node) -> Node {
-    let is_one = |k: &Node| k.kind == Kind::Ref && k.val == "&mut" && is_part(&k.kids[0]);
-    let mut parts = n.kids.iter().enumerate().filter(|(_, k)| is_one(k));
-    let (Some((at, _)), None, Kind::Call) = (parts.next(), parts.next(), n.kind) else {
-        return n;
-    };
-    let mut lent_part = n.kids[at].clone();
-    let part = lent_part.kids.swap_remove(0);
-    in_part(part, |part| {
-        n.kids[at] = lent(part);
-        n
-    })
-}
-
 /// `v.iter_mut().enumerate().for_each(|(i, x)| ..);` is a loop.
 pub(super) fn as_loop(n: &Node) -> Option<Node> {
     fn leaves(n: &Node) -> bool {
@@ -128,7 +91,7 @@ pub(super) fn as_loop(n: &Node) -> Option<Node> {
     let (items, lambda) = (&n.kids[0], &n.kids[1]);
     let names = &lambda.kids[0].val;
     let mut body = lambda.kids[1].clone();
-    let (names, items) = match super::elements::in_loop(names, items) {
+    let (names, items) = match super::elements::in_loop(names, items, Some(&body)) {
         Some((names, positions, places)) => {
             body.kids.splice(0..0, places);
             (names, positions)

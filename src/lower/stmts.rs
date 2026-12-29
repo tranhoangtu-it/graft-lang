@@ -51,13 +51,26 @@ impl<'a> Lowerer<'a> {
     /// A block whose value nobody takes.
     pub(super) fn block(&mut self, b: &'a Node) -> R<()> {
         let mark = self.vars.len();
-        for s in &b.kids {
+        self.stmts(&b.kids, &b.kids, mark)?;
+        self.leave(mark)
+    }
+
+    /// The first `statements` of a block with `all` of these, whose variables start at `mark`.
+    fn stmts(&mut self, statements: &'a [Node], all: &'a [Node], mark: usize) -> R<()> {
+        for (i, s) in statements.iter().enumerate() {
             if self.flow.stopped {
                 break;
             }
+            let first = self.vars.len();
             self.stmt(s)?;
+            for v in &mut self.vars[first..] {
+                if v.is_part {
+                    v.until = check::last_use(all, i + 1, &s.val).or(Some(i));
+                }
+            }
+            self.end_parts(mark, |v| v.until == Some(i))?;
         }
-        self.leave(mark)
+        Ok(())
     }
 
     /// The value a block ends in.
@@ -66,12 +79,7 @@ impl<'a> Lowerer<'a> {
         let Some((last, before)) = b.kids.split_last() else {
             return internal("a block without a value");
         };
-        for s in before {
-            if self.flow.stopped {
-                break;
-            }
-            self.stmt(s)?;
-        }
+        self.stmts(before, &b.kids, mark)?;
         let ends = matches!(last.kind, Kind::If | Kind::Match) || crate::ast::is_value(last);
         let mut values = Vec::new();
         if !self.flow.stopped {
@@ -184,6 +192,14 @@ impl<'a> Lowerer<'a> {
         let ty = self.ty(s)?;
         if check::chained(ty).is_some() {
             return self.let_chain(&s.val, init, ty);
+        }
+        if init.kind == Kind::Ref && check::is_lent_part(&init.kids[0]) {
+            let (at, kept) = self.part_of_list(&init.kids[0])?;
+            self.leave(mark)?;
+            self.declare_part(&at, kept);
+            let place = Place::Words(vec![at]);
+            self.vars.push(Var::plain(&s.val, ty, place));
+            return Ok(());
         }
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
             let mut spot = self.spot(init)?;

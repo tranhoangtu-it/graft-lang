@@ -27,6 +27,70 @@ fn what_would_break_memory_or_types_is_refused() {
     }
 }
 
+/// A list whose part is lent is not used before that is over: its length and one of its
+/// elements are not where they were.
+#[test]
+fn a_list_stays_alone_as_long_as_a_part_of_it_is_lent() {
+    let bump = "fn bump(v: &mut [i64]) -> i64 { v[0] += 1; v[0] }\n";
+    let cases = [
+        (
+            "E0404",
+            "let row = &mut v[1..3]; print(v.len()); row[0] = 1;",
+        ),
+        ("E0404", "let row = &mut v[1..3]; v.push(1); row[0] = 1;"),
+        (
+            "E0404",
+            "let row = &mut v[1..3]; if row[0] == 1 { row[0] = 2; print(v[0]); }",
+        ),
+        (
+            "E0404",
+            "let row = &mut v[1..3]; let x = &mut row[1]; row[0] = 1; print(v[0]); *x = 2;",
+        ),
+        (
+            "E0404",
+            "let row = &mut v[1..3]; for i in 0..2 { if row[i] == 9 { v.push(1); return; } }",
+        ),
+        (
+            "E0404",
+            "let f = || v.len(); let row = &mut v[1..3]; row[0] = f();",
+        ),
+        ("E0404", "v[0..2].fill(v[3]);"),
+        ("E0404", "add(&mut v[0..2], v[3]);"),
+        ("E0203", "v[1..][0] = 9;"),
+        ("E0203", "let row = &mut v[1..][0..2][0]; *row = 1;"),
+        ("E0403", "let mut row = &mut v[1..]; row[0] = 1;"),
+        (
+            "E0403",
+            "let kept = some(&mut v[1..]); print(kept.is_some());",
+        ),
+        (
+            "E0408",
+            "thread::scope(|s| { let row = &mut v[1..3]; s.spawn(|| { row[0] = 5; }); });",
+        ),
+        (
+            "E0408",
+            "thread::scope(|s| { for c in v.chunks_mut(2) { s.spawn(|| { c[0] = 5; }); } });",
+        ),
+    ];
+    let add = "fn add(v: &mut [i64], n: i64) { v[0] += n; }\n";
+    for (code, body) in cases {
+        let main = main_of(&format!("let mut v: vec<i64> = [1, 2, 3, 4]; {body}"));
+        let found = diag_codes(&format!("{bump}{add}{main}"));
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some(code),
+            "{body}: {found:?}"
+        );
+    }
+    let beyond = run_full(&main_of(
+        "let mut v: vec<i64> = [1, 2, 3, 4]; let row = &mut v[2..5]; row[0] = 1;",
+    ));
+    assert_eq!(beyond.code, 101);
+    assert!(beyond
+        .err
+        .starts_with("error: index 5 is out of range for length 4\n"));
+}
+
 #[test]
 fn every_function_that_takes_a_position_checks_it() {
     for (what, message) in [

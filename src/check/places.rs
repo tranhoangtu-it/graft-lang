@@ -630,6 +630,9 @@ impl<'s> Checker<'s> {
             self.child(n, 1, cx, |c, r, cx| c.ends(r, cx));
             self.index_kept(n, base.as_ref(), mark, cx);
             let container = container?;
+            if let Some(e) = container.element().filter(|_| is_lent_part(n)) {
+                return Some(element(base?, Ty::Slice(e.leak(), true)));
+            }
             return match (container, container.element()) {
                 (Ty::String, _) => Some(Looked::made(Ty::String)),
                 (_, Some(e)) => Some(Looked::made(Ty::Vec(e.leak()))),
@@ -794,6 +797,11 @@ impl<'s> Checker<'s> {
             Writable::Constant => {
                 let msg = "a constant cannot change".to_string();
                 self.error(cx, "E0203", n, msg, None);
+                false
+            }
+            Writable::Temporary if is_in_copy(n) => {
+                let msg = "a part of a list is a copy here, so a change of it would be lost; give the part a name first: `let part = &mut list[a..b];`";
+                self.error(cx, "E0203", n, msg.to_string(), None);
                 false
             }
             Writable::Temporary => true,
@@ -990,7 +998,7 @@ impl<'s> Checker<'s> {
         if !s.val.is_empty() {
             let result = self.operand_types(s, &s.val, target.ty, got, 1, cx);
             let ty = cx.resolve(target.ty);
-            if let Some(result) = result.filter(|r| *r != ty) {
+            if let Some(result) = result.filter(|r| *r != ty && !cx.unify(ty, *r)) {
                 self.child(s, 1, cx, |c, v, cx| {
                     c.mismatch(cx, v, ty, result, "assigned value");
                 });
@@ -1059,6 +1067,33 @@ impl<'s> Checker<'s> {
             cx.note_write(var, &spot.path, None);
         }
     }
+}
+
+/// The note on a part of a list, `v[a..b]`, that is lent to be changed where it is.
+const PART: &str = "part where it is";
+
+/// Whether it names a part of a list.
+pub(super) fn is_part(n: &Node) -> bool {
+    n.kind == Kind::Index && n.kids[1].kind == Kind::Range
+}
+
+/// Whether a place is in a part of a list that is not lent itself: `v[1..][0]`.
+fn is_in_copy(n: &Node) -> bool {
+    match n.kind {
+        Kind::Index if is_part(n) => !is_lent_part(n),
+        Kind::Index | Kind::Field | Kind::Ref | Kind::AssignIndex => is_in_copy(&n.kids[0]),
+        _ => false,
+    }
+}
+
+/// Notes that the part of a list is lent to be changed, and is no list of its own.
+pub(super) fn lend_part(n: &Node) {
+    n.target.set(Ty::named(PART));
+}
+
+/// Whether it is a part of a list that is lent to be changed.
+pub(crate) fn is_lent_part(n: &Node) -> bool {
+    is_part(n) && matches!(n.target.get(), Some(Ty::Named(PART, _)))
 }
 
 /// The note on an element of a map that is added with a value to start from when it is

@@ -21,6 +21,13 @@ fn chain(n: &Node) -> Option<(&Node, Node)> {
         return None;
     }
     let list = n.kids.first().filter(|l| is_place(l))?;
+    if super::changes::is_part(list) {
+        // They are counted from the start of the part.
+        let ends = super::changes::ends_of(list.kids[1].clone(), &list.kids[0]);
+        let all = || Node::new(Kind::Range, "a..b", ends.to_vec()).at(n.span);
+        let positions = n.kids.get(1).cloned().unwrap_or_else(all);
+        return (n.kids.len() < 3).then_some((&list.kids[0], positions));
+    }
     let all = || {
         let int = Node::new(Kind::Int, "0", vec![]).at(n.span);
         let end = call("len", vec![list.clone()]).at(n.span);
@@ -29,11 +36,30 @@ fn chain(n: &Node) -> Option<(&Node, Node)> {
     Some((list, n.kids.get(1).cloned().unwrap_or_else(all)))
 }
 
+/// Whether a variable of this name from around `n` is used in there.
+fn uses(n: &Node, name: &str) -> bool {
+    let is_bound = |n: &Node| {
+        let binds = n.kids.split_last().map_or(&[][..], |(_, binds)| binds);
+        n.kind == Kind::Lambda && binds.iter().any(|b| b.val == name)
+    };
+    let is_it = |val: &str| val.split('.').next() == Some(name);
+    matches!(n.kind, Kind::Var | Kind::Assign | Kind::Call) && is_it(&n.val)
+        || !is_bound(n) && n.kids.iter().any(|k| uses(k, name))
+}
+
+/// A name for a position that none of the nodes uses for something else.
+fn free_name<'n>(nodes: impl Iterator<Item = &'n Node> + Clone) -> String {
+    let is_free = |name: &String| !nodes.clone().any(|n| uses(n, name));
+    let others = (2..).map(|i| format!("at_{i}"));
+    let mut all = std::iter::once("at".to_string()).chain(others);
+    all.find(is_free).unwrap_or_default()
+}
+
 /// `let names = &list[at];`, or with `&mut`.
-fn named(names: &str, list: &Node, how: &str) -> Node {
+fn named(names: &str, list: &Node, how: &str, at: &str) -> Node {
     let span = list.span;
     let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-    let at = new(Kind::Var, "at", vec![]);
+    let at = new(Kind::Var, at, vec![]);
     let element = new(Kind::Index, "", vec![list.clone(), at]);
     let kind = match names::parts(names).is_some() {
         true => Kind::LetTuple,
@@ -48,7 +74,7 @@ fn named(names: &str, list: &Node, how: &str) -> Node {
 }
 
 /// Names for the element at a position, and for the position itself where it is counted.
-fn names_for(names: &str, list: &Node, how: &str, is_counted: bool) -> Option<Vec<Node>> {
+fn names_for(names: &str, list: &Node, how: &str, is_counted: bool, at: &str) -> Option<Vec<Node>> {
     let mut names = names::variable(names).0;
     let mut stmts = Vec::new();
     let parts = names::parts(names);
@@ -58,30 +84,30 @@ fn names_for(names: &str, list: &Node, how: &str, is_counted: bool) -> Option<Ve
         };
         if *i != "_" {
             let unknown = Node::new(Kind::Type, "_", vec![]).at(list.span);
-            let at = Node::new(Kind::Var, "at", vec![]).at(list.span);
+            let at = Node::new(Kind::Var, at, vec![]).at(list.span);
             stmts.push(Node::new(Kind::Let, *i, vec![unknown, at]).at(list.span));
         }
         names = x;
     }
     if names != "_" {
-        stmts.push(named(names, list, how));
+        stmts.push(named(names, list, how, at));
     }
     Some(stmts)
 }
 
 /// The function for an element as one for its position.
-fn by_position(f: Node, list: &Node, how: &str, is_counted: bool) -> Node {
+fn by_position(f: Node, list: &Node, how: &str, is_counted: bool, at: &str) -> Node {
     let span = f.span;
     let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
     let mut stmts = Vec::new();
     if f.kind == Kind::Lambda && f.kids.len() == 2 {
         let mut kids = f.kids.into_iter();
         if let (Some(name), Some(body)) = (kids.next(), kids.next()) {
-            stmts.extend(names_for(&name.val, list, how, is_counted).unwrap_or_default());
+            stmts.extend(names_for(&name.val, list, how, is_counted, at).unwrap_or_default());
             stmts.extend(body.kids);
         }
     } else {
-        let at = new(Kind::Var, "at", vec![]);
+        let at = new(Kind::Var, at, vec![]);
         let element = new(Kind::Index, "", vec![list.clone(), at]);
         stmts.push(new(
             Kind::Call,
@@ -90,7 +116,7 @@ fn by_position(f: Node, list: &Node, how: &str, is_counted: bool) -> Node {
         ));
     }
     let body = new(Kind::Block, "", stmts);
-    new(Kind::Lambda, "", vec![new(Kind::Bind, "at", vec![]), body])
+    new(Kind::Lambda, "", vec![new(Kind::Bind, at, vec![]), body])
 }
 
 /// What `.name(args)` does to such a chain, which is the first of `args`. `Err` with them when
@@ -110,6 +136,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
         return Err(args);
     };
     let list = list.clone();
+    let at = free_name(args.iter());
     let is_whole = args[0].kids.len() == 1;
     if is_counted && !matches!(name, "filter" | "skip" | "take" | "rev" | "step_by") {
         return Err(args);
@@ -128,19 +155,19 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
     let more = args.split_off(1);
     let by = |mut more: Vec<Node>| {
         let f = more.swap_remove(0);
-        vec![by_position(f, &list, "&", is_counted)]
+        vec![by_position(f, &list, "&", is_counted, &at)]
     };
     // The elements themselves are what is compared.
     let copies = || {
         let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids);
-        let at = new(Kind::Var, "at", vec![]);
-        let element = new(Kind::Index, "", vec![list.clone(), at]);
+        let var = new(Kind::Var, &at, vec![]);
+        let element = new(Kind::Index, "", vec![list.clone(), var]);
         let copy = call("clone", vec![new(Kind::Ref, "&", vec![element])]);
         let body = new(Kind::Block, "", vec![copy]);
         vec![new(
             Kind::Lambda,
             "",
-            vec![new(Kind::Bind, "at", vec![]), body],
+            vec![new(Kind::Bind, &at, vec![]), body],
         )]
     };
     Ok(match (name, more.len()) {
@@ -156,7 +183,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
         ("max" | "greatest", 0) => lends(on_positions(".greatest_by_key", copies())),
         ("for_each", 1) if !is_whole => {
             let mut more = more;
-            let change = by_position(more.swap_remove(0), &list, "&mut", is_counted);
+            let change = by_position(more.swap_remove(0), &list, "&mut", is_counted, &at);
             on_positions(".for_each", vec![change])
         }
         ("find", 1) if !is_whole => lends(on_positions(".find", by(more))),
@@ -175,15 +202,73 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
 /// The names of a loop, what it goes through, and what stands at the start of its body.
 pub(super) type InLoop = (String, Node, Vec<Node>);
 
-/// A loop over such a chain: over the positions, with a name for the place at each.
-pub(super) fn in_loop(names: &str, items: &Node) -> Option<InLoop> {
+/// `for part in list.chunks_mut(size)`: over how many there are, with a name for each part.
+fn by_chunks(names: &str, items: &Node, body: Option<&Node>) -> Option<InLoop> {
+    let is_counted = items.kind == Kind::Call && items.val == ".enumerate" && items.kids.len() == 1;
+    let of = if is_counted { &items.kids[0] } else { items };
+    let is_exact = of.val == ".chunks_exact_mut";
+    let (Kind::Call, [list, size]) = (of.kind, of.kids.as_slice()) else {
+        return None;
+    };
+    // The size is looked at for every part.
+    let is_steady = matches!(size.kind, Kind::Int | Kind::Var | Kind::Field);
+    if !(is_exact || of.val == ".chunks_mut") || !is_place(list) || !is_steady {
+        return None;
+    }
+    let parts = names::parts(names);
+    let (i, part) = match (is_counted, parts.as_deref()) {
+        (true, Some([i, part])) => (Some(*i).filter(|i| *i != "_"), *part),
+        (false, None) => (None, names),
+        _ => return None,
+    };
+    let at = match i {
+        Some(i) => i.to_string(),
+        None => free_name([items].into_iter().chain(body)),
+    };
+    let span = items.span;
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let int = |n: &str| new(Kind::Int, n, vec![]);
+    let bin = |op: &str, a: Node, b: Node| new(Kind::Binary, op, vec![a, b]);
+    let len = || call("len", vec![list.clone()]).at(span);
+    let rounded = match is_exact {
+        true => len(),
+        false => bin("-", bin("+", len(), size.clone()), int("1")),
+    };
+    let count = bin("/", rounded, size.clone());
+    let position = || new(Kind::Var, &at, vec![]);
+    let from = bin("*", position(), size.clone());
+    let to = bin("*", bin("+", position(), int("1")), size.clone());
+    let to = match is_exact {
+        true => to,
+        false => call("min", vec![to, len()]).at(span),
+    };
+    let range = new(Kind::Range, "a..b", vec![from, to]);
+    let lent = new(
+        Kind::Ref,
+        "&mut",
+        vec![new(Kind::Index, "", vec![list.clone(), range])],
+    );
+    let unknown = new(Kind::Type, "_", vec![]);
+    let place = new(Kind::Let, part, vec![unknown, lent]);
+    let all = new(Kind::Range, "a..b", vec![int("0"), count]);
+    let stmts = if part == "_" { Vec::new() } else { vec![place] };
+    Some((at, all, stmts))
+}
+
+/// A loop over such a chain: over the positions, with a name for the place at each. The `body`
+/// may need the usual name of a position for something else.
+pub(super) fn in_loop(names: &str, items: &Node, body: Option<&Node>) -> Option<InLoop> {
+    if let Some(parts) = by_chunks(names, items, body) {
+        return Some(parts);
+    }
+    let at = free_name([items].into_iter().chain(body));
     // `for (x, y) in xs.iter_mut().zip(ys)`
     let is_beside = items.kind == Kind::Call && items.val == ".zip" && items.kids.len() == 2;
     if let Some((list, positions)) = items.kids.first().filter(|_| is_beside).and_then(chain) {
         if let Some([x, y]) = names::parts(names).as_deref() {
             let both = call(".zip", vec![positions, items.kids[1].clone()]).at(items.span);
-            let place = named(x, list, "&mut");
-            return Some((format!("(at, {y})"), both, vec![place]));
+            let place = named(x, list, "&mut", &at);
+            return Some((format!("({at}, {y})"), both, vec![place]));
         }
         return None;
     }
@@ -192,15 +277,15 @@ pub(super) fn in_loop(names: &str, items: &Node) -> Option<InLoop> {
         if !is_place(&items.kids[0]) {
             return None;
         }
-        let stmts = names_for(names, &items.kids[0], "&mut", true)?;
+        let stmts = names_for(names, &items.kids[0], "&mut", true, &at)?;
         let range = super::habits::method("range", items.kids.clone(), &[]);
-        return Some(("(at, _)".to_string(), range.at(items.span), stmts));
+        return Some((format!("({at}, _)"), range.at(items.span), stmts));
     }
     // Counted before some were left out.
     if items.kind == Kind::Call && items.val == CHAIN && items.kids.len() == 3 {
         let (list, positions) = chain(items)?;
-        let stmts = names_for(names, list, "&mut", true)?;
-        return Some(("at".to_string(), positions, stmts));
+        let stmts = names_for(names, list, "&mut", true, &at)?;
+        return Some((at, positions, stmts));
     }
     let is_counted = items.kind == Kind::Call && items.val == ".enumerate" && items.kids.len() == 1;
     let of = match is_counted {
@@ -209,13 +294,13 @@ pub(super) fn in_loop(names: &str, items: &Node) -> Option<InLoop> {
     };
     let (list, positions) = chain(of).filter(|_| of.kids.len() == 2)?;
     if !is_counted {
-        let place = named(names, list, "&mut");
-        return Some(("at".to_string(), positions, vec![place]));
+        let place = named(names, list, "&mut", &at);
+        return Some((at, positions, vec![place]));
     }
     match names::parts(names).as_deref() {
         Some([i, x]) => {
-            let place = named(x, list, "&mut");
-            Some((format!("{i}, at"), positions, vec![place]))
+            let place = named(x, list, "&mut", &at);
+            Some((format!("{i}, {at}"), positions, vec![place]))
         }
         _ => None,
     }

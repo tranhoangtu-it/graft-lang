@@ -101,6 +101,43 @@ fn rust_programs_print_the_same() {
     all_agree("rust", cases.collect());
 }
 
+/// The example of a problem in the texts that the agents were given: its input and its output.
+fn example_in(problems: &str, name: &str) -> (String, String) {
+    let of = problems
+        .split("\n== ")
+        .find(|p| p.starts_with(&format!("{name}:")));
+    let of = of.expect("the problem is there");
+    let part = |from: &str, to: &str| {
+        let rest = of.split_once(from).expect("where it starts").1;
+        rest.split_once(to).expect("where it ends").0.to_string()
+    };
+    (
+        part("Example input:\n", "Example output:"),
+        part("Example output:\n", "End of example."),
+    )
+}
+
+/// The same for the everyday problems, whose texts have the examples in them.
+#[test]
+fn everyday_programs_in_rust_give_the_answers_of_the_examples() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmarks/agents/everyday");
+    let problems = std::fs::read_to_string(folder.join("problems.txt")).expect("the problems");
+    let mut cases = Vec::new();
+    for agent in 1..=3 {
+        for program in programs(&format!("benchmarks/agents/everyday/programs/rust-{agent}")) {
+            // These two work with the bits of a `u128`.
+            if program.ends_with("rust-2/p7.rs") || program.ends_with("rust-3/p7.rs") {
+                continue;
+            }
+            let name = program.file_stem().unwrap_or_default().to_string_lossy();
+            let (input, want) = example_in(&problems, &name);
+            cases.push((program, input, want));
+        }
+    }
+    assert_eq!(cases.len(), 22);
+    all_agree("rust-everyday", cases);
+}
+
 /// What agents wrote as solutions of the problems in `benchmarks/agents`.
 #[test]
 fn solutions_in_rust_give_the_answers_of_the_examples() {

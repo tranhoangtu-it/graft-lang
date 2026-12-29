@@ -254,6 +254,14 @@ impl<'s> Checker<'s> {
         };
         let mut lent = Vec::new();
         for a in around {
+            // A part of a list is one as long as the block goes on that lends it, and the thread
+            // may start after that.
+            let ty = cx.vars[a.var].ty.map(|t| cx.resolve(t));
+            if a.var >= first && ty.is_some_and(|t| matches!(t.target(), Ty::Slice(..))) {
+                let msg = "`{}` is a part of a list that is lent inside of the scope, and the thread can go on longer than that; let the thread work on a copy, `let {} = {}.to_vec();`, and give it back, or lend the part before the scope starts";
+                let msg = msg.replace("{}", cx.vars[a.var].name);
+                self.error(cx, "E0408", n, msg, None);
+            }
             // The rounds of a loop inside of the scope, or the runs of a lambda in it.
             let in_loop = cx.loops.iter().find(|l| a.var < l.vars).map(|l| l.mark);
             let in_lambda = (cx.outside > first && a.var < cx.outside).then_some(cx.lambda_mark);

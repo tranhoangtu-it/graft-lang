@@ -70,6 +70,11 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let looked = self.peel(n, inner, cx)?;
+        if n.kind == Kind::Ref && super::places::is_lent_part(&n.kids[0]) {
+            let msg = "a part of a list can be lent to a function or have a name of its own, `let part = &mut list[a..b];`, but it cannot be kept in another value";
+            self.error(cx, "E0403", n, msg.to_string(), None);
+            return None;
+        }
         let got = cx.resolve(looked.ty);
         if let Some(want) = inner.filter(|want| !cx.unify(*want, got)) {
             let as_place = |t: Ty| Ty::Ref(cx.resolve(t).leak(), mutable);
@@ -221,6 +226,7 @@ impl<'s> Checker<'s> {
                 depth,
                 since: from,
                 cursor: None,
+                is_part: false,
             });
         }
     }

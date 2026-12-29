@@ -71,8 +71,9 @@ pub(super) struct Block {
     /// block is written once, before anyone reads it.
     lambda: Option<u32>,
     given: Vec<(i32, Val)>,
-    /// The length of an array, which stays as it is.
+    /// The length of an array, which stays as it is unless a part of the array is lent.
     length: Option<Val>,
+    is_lent: bool,
 }
 
 impl Builder<'_> {
@@ -200,7 +201,8 @@ impl Builder<'_> {
             block.given.push((offset, v));
         }
         if is_poke && offset == 0 {
-            block.length = Some(v);
+            block.is_lent |= block.length.is_some();
+            block.length = (!block.is_lent).then_some(v);
         }
     }
 
