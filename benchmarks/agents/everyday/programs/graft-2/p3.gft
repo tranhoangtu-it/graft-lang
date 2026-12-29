@@ -1,0 +1,76 @@
+struct Rule { action: String, proto: String, sm: i64, sv: i64, dm: i64, dv: i64, lo: i64, hi: i64 }
+
+fn addr(s: &str) -> i64 {
+    let mut v = 0;
+    for p in s.split(".") {
+        let x: i64 = p.parse();
+        v = v * 256 + x;
+    }
+    v
+}
+
+fn net(s: &str) -> (i64, i64) {
+    if s == "any" { return (0, 0); }
+    let parts: Vec<&str> = s.split("/").collect();
+    let n: i64 = parts[1].parse();
+    let m = (0xffffffff_i64 << (32 - n)) & 0xffffffff;
+    (m, addr(parts[0]) & m)
+}
+
+fn main() {
+    let input = read_input();
+    let mut it = input.split_whitespace();
+    let r: i64 = it.next().unwrap().parse();
+    let p: i64 = it.next().unwrap().parse();
+    let x = it.next().unwrap().to_string();
+    let mut rules: Vec<Rule> = Vec::new();
+    for _ in 0..r {
+        let action = it.next().unwrap().to_string();
+        let proto = it.next().unwrap().to_string();
+        let (sm, sv) = net(it.next().unwrap());
+        let (dm, dv) = net(it.next().unwrap());
+        let ports = it.next().unwrap();
+        let mut lo = 0;
+        let mut hi = 65535;
+        if ports != "any" {
+            let q: Vec<&str> = ports.split("-").collect();
+            lo = q[0].parse().unwrap();
+            hi = q[q.len() - 1].parse().unwrap();
+        }
+        rules.push(Rule { action, proto, sm, sv, dm, dv, lo, hi });
+    }
+    let n = rules.len();
+    let mut hits = vec![0; n];
+    for _ in 0..p {
+        let proto = it.next().unwrap();
+        let s = addr(it.next().unwrap());
+        let d = addr(it.next().unwrap());
+        let port: i64 = it.next().unwrap().parse();
+        let mut found = false;
+        for i in 0..n {
+            let a = &rules[i];
+            if port >= a.lo && port <= a.hi && (s & a.sm) == a.sv && (d & a.dm) == a.dv && (a.proto == "any" || a.proto == proto) {
+                hits[i] += 1;
+                print(a.action, i + 1);
+                found = true;
+                break;
+            }
+        }
+        if !found { print(x, "default"); }
+    }
+    for j in 0..n {
+        let b = &rules[j];
+        let mut cov = String::new();
+        for i in 0..j {
+            let a = &rules[i];
+            if (a.proto == "any" || a.proto == b.proto)
+                && (a.sm & b.sm) == a.sm && (b.sv & a.sm) == a.sv
+                && (a.dm & b.dm) == a.dm && (b.dv & a.dm) == a.dv
+                && a.lo <= b.lo && b.hi <= a.hi {
+                cov = format!(" covered {}", i + 1);
+                break;
+            }
+        }
+        print("rule {j + 1} hits {hits[j]}{cov}");
+    }
+}

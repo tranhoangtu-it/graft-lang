@@ -1,0 +1,125 @@
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (n, q) = (head[0], head[1]);
+    let mut ids = new_map();
+    let mut male = Vec::new();
+    let mut parents = Vec::new();
+    for i in 0..n {
+        let w = lines[i + 1].split(" ");
+        ids.insert(w[0], i);
+        male.push(w[1] == "m");
+        parents.push(w[2]);
+    }
+    let mut up = vec![vec![0; n]; 17];
+    let mut kids = vec![Vec::new(); n];
+    let mut root = vec![0; n];
+    let mut depth = vec![0; n];
+    let mut order = Vec::new();
+    for i in 0..n {
+        if parents[i] == "-" {
+            up[0][i] = i;
+            root[i] = i;
+            order.push(i);
+        } else {
+            let p = ids.get(parents[i]).unwrap();
+            up[0][i] = p;
+            kids[p].push(i);
+        }
+    }
+    let mut at = 0;
+    while at < order.len() {
+        let v = order[at];
+        at += 1;
+        for c in kids[v] {
+            depth[c] = depth[v] + 1;
+            root[c] = root[v];
+            order.push(c);
+        }
+    }
+    for k in 1..17 {
+        for v in 0..n {
+            up[k][v] = up[k - 1][up[k - 1][v]];
+        }
+    }
+    for i in 0..q {
+        let w = lines[n + 1 + i].split(" ");
+        let x = ids.get(w[0]).unwrap();
+        let y = ids.get(w[1]).unwrap();
+        if root[x] != root[y] {
+            print("unrelated");
+            continue;
+        }
+        let mut u = x;
+        let mut v = y;
+        if depth[u] < depth[v] {
+            u = y;
+            v = x;
+        }
+        let diff = depth[u] - depth[v];
+        for k in 0..17 {
+            if ((diff >> k) & 1) == 1 {
+                u = up[k][u];
+            }
+        }
+        if u != v {
+            for j in 0..17 {
+                let k = 16 - j;
+                if up[k][u] != up[k][v] {
+                    u = up[k][u];
+                    v = up[k][v];
+                }
+            }
+            u = up[0][u];
+        }
+        let a = depth[x] - depth[u];
+        let b = depth[y] - depth[u];
+        let m = male[x];
+        let pick = |s: &str, t: &str| if m { s.to_string() } else { t.to_string() };
+        if a == 0 && b == 0 {
+            print("self");
+        } else if a == 0 {
+            let word = pick("father", "mother");
+            if b == 1 {
+                print(word);
+            } else if b == 2 {
+                print("grand{word}");
+            } else {
+                print("{b - 2}x great-grand{word}");
+            }
+        } else if b == 0 {
+            let word = pick("son", "daughter");
+            if a == 1 {
+                print(word);
+            } else if a == 2 {
+                print("grand{word}");
+            } else {
+                print("{a - 2}x great-grand{word}");
+            }
+        } else if a == 1 && b == 1 {
+            print(pick("brother", "sister"));
+        } else if a == 1 {
+            let word = pick("uncle", "aunt");
+            if b == 2 {
+                print(word);
+            } else {
+                print("{b - 2}x great-{word}");
+            }
+        } else if b == 1 {
+            let word = pick("nephew", "niece");
+            if a == 2 {
+                print(word);
+            } else {
+                print("{a - 2}x great-{word}");
+            }
+        } else {
+            let d = a.min(b) - 1;
+            let e = (a - b).abs();
+            if e == 0 {
+                print("cousin", d);
+            } else {
+                print("cousin", d, "removed", e);
+            }
+        }
+    }
+}

@@ -85,9 +85,9 @@ fn __parse_url(url: &string) -> result<__Url, string> {
     if !secure && !lower.starts_with("http://") {
         return err("`{url}` does not start with `http://` or `https://`");
     }
-    let mut rest = url.slice(if secure { 8 } else { 7 }, len(url));
+    let mut rest = __slice(url, if secure { 8 } else { 7 }, len(url));
     if let some(at) = rest.index_of("#") {
-        rest = rest.slice(0, at);
+        rest = __slice(rest, 0, at);
     }
     let mut end = len(rest);
     for i in 0..len(rest) {
@@ -96,8 +96,8 @@ fn __parse_url(url: &string) -> result<__Url, string> {
             break;
         }
     }
-    let authority = rest.slice(0, end);
-    let mut path = rest.slice(end, len(rest));
+    let authority = __slice(rest, 0, end);
+    let mut path = __slice(rest, end, len(rest));
     if !path.starts_with("/") {
         path = "/" + path;
     }
@@ -109,9 +109,9 @@ fn __parse_url(url: &string) -> result<__Url, string> {
     let colon = authority.rfind(":");
     if let some(at) = colon {
         // Not one of the colons of an IPv6 address.
-        if !authority.slice(at, len(authority)).contains("]") {
-            host = authority.slice(0, at);
-            let digits = authority.slice(at + 1, len(authority));
+        if !__slice(authority, at, len(authority)).contains("]") {
+            host = __slice(authority, 0, at);
+            let digits = __slice(authority, at + 1, len(authority));
             let some(number) = __port_digits(&digits, 65535) else {
                 return err("`{url}` has a port that is no number up to 65535");
             };
@@ -119,7 +119,7 @@ fn __parse_url(url: &string) -> result<__Url, string> {
         }
     }
     if host.starts_with("[") && host.ends_with("]") {
-        host = host.slice(1, len(host) - 1);
+        host = __slice(host, 1, len(host) - 1);
     }
     if len(host) == 0 {
         return err("`{url}` names no host");
@@ -149,7 +149,7 @@ fn __resolve_url(from: &__Url, to: &string) -> string {
     }
     let path = clone(from.path.split("?")[0]);
     let folder = match path.rfind("/") {
-        some(at) => path.slice(0, at + 1),
+        some(at) => __slice(path, 0, at + 1),
         none => "/",
     };
     if to.starts_with("?") {
@@ -185,7 +185,7 @@ fn __parse_answer(head: &string) -> result<HttpResponse, string> {
     for i in 1..len(lines) {
         let line = clone(lines[i]);
         if let some(colon) = line.index_of(":") {
-            headers.push((line.slice(0, colon).trim(), line.slice(colon + 1, len(line)).trim()));
+            headers.push((__slice(line, 0, colon).trim(), __slice(line, colon + 1, len(line)).trim()));
         }
     }
     ok(HttpResponse { status, headers, body: "" })
@@ -219,7 +219,7 @@ fn __chunks(data: &string, at: i64, body: &mut string) -> result<i64, string> {
         if end < 0 {
             return ok(at);
         }
-        let size = __chunk_size(&data.slice(at, end));
+        let size = __chunk_size(&__slice(data, at, end));
         if size < 0 {
             return err("the server sent a chunk without a size");
         }
@@ -285,7 +285,7 @@ fn __receive(socket: i64, room: i64, head_only: bool, deadline: i64) -> result<H
                 }
                 break;
             }
-            let head = __parse_answer(&data.slice(at, end))?;
+            let head = __parse_answer(&__slice(data, at, end))?;
             at = end + 4;
             // What says that more is to come is passed over.
             if head.status < 200 {

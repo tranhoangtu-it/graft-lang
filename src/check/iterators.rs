@@ -316,6 +316,7 @@ impl<'s> Checker<'s> {
                 depth,
                 since,
                 cursor: None,
+                is_part: false,
             });
         }
     }

@@ -46,14 +46,23 @@ large one can behave quite differently.
 
 ## Agents writing programs
 
-Agents ({{agents:model}}) were given eight mathematical problems and were to solve them in Graft,
-Rust or Go, three agents for each language. The ones for Graft had not seen it before and were given
-the [one page guide](../guide.md). The programs were then run with inputs the agents had not seen.
+Agents ({{agents:model}}) were given eight problems of the kind that comes up at work, such as the bill
+of a car park, the rules of a packet filter, a search with patterns or the windows on a screen, and were
+to solve all of them in Graft, Rust or Go, three agents for each language. The ones for Graft had not
+seen it before and were given the [one page guide](../guide.md). The programs were then run with 82
+inputs the agents had not seen, among them the largest ones allowed.
 
 {{table:agents}}
 
-{{agents:note}} This is a small experiment with one family of models and one kind of problem. The
-scripts, the problems and the programs are in [`benchmarks/agents`](../../benchmarks/agents).
+All programs in all three languages gave the right answers. The tokens are those beyond what every agent
+starts with, and for Graft they include the guide. The agents with Graft wrote the fewest lines. They
+used more tokens and more time than the ones with Rust, mostly because two of the three tried their
+programs with large inputs of their own before they trusted them.
+
+This is a small experiment with one family of models. An earlier one had mathematical problems, and there
+the agents with Graft wrote more lines than the others; the language and the guide have changed since.
+The scripts, the problems, the programs and the results of both are in
+[`benchmarks/agents`](../../benchmarks/agents).
 
 ## Repeating the measurements
 

@@ -11,7 +11,9 @@ fn show() uses io {
     let name = "Đà Nẵng";
     print("{} | {} | {}", name, name.to_upper(), name.to_lower());
     print("{} {}", codes("aé€😀"), letters_in("Tôi ở Huế, 2026!"));
-    let broken = slice("aé€", 2, 5);
+    let mut broken = "";
+    let whole = "aé€";
+    for i in 2..5 { broken.push(whole[i]); }
     print("{} {}", codes(broken), codes(to_upper(broken + "é")));
     print("{} {} {}", is_letter("Huế"), is_letter("a b"), is_letter(""));
     print("{} {} {}", is_digit("2026"), is_digit("-1"), is_digit("٣"));

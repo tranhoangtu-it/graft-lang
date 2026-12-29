@@ -1322,7 +1322,19 @@ impl Printer {
             Kind::Str => self.text(&quoted(&n.val, '"')),
             Kind::Char => self.text(&quoted(&n.val, '\'')),
             Kind::Call if n.val.starts_with('.') => {
-                self.expr(&n.kids[0], TIGHT, level);
+                // `v[a..b].sort()` changes the part where it is.
+                let is_part = |k: &Node| k.kind == Kind::Index && k.kids[1].kind == Kind::Range;
+                let first = match n.kids[0].kind {
+                    Kind::Ref
+                        if n.kids[0].val == "&mut"
+                            && is_part(&n.kids[0].kids[0])
+                            && crate::parser::is_for_part(&n.val[1..]) =>
+                    {
+                        &n.kids[0].kids[0]
+                    }
+                    _ => &n.kids[0],
+                };
+                self.expr(first, TIGHT, level);
                 self.text(&n.val);
                 self.arguments(&n.kids[1..], level);
             }

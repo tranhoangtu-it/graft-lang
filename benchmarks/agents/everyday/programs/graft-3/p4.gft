@@ -1,0 +1,90 @@
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let [r, s, o] = ints(lines[0]);
+    let rows = (1..lines.len()).map(|i| lines[i].split(" ").map(|w| w.to_string()));
+    let mut names = Vec::new();
+    for i in 0..r + s + o {
+        names.push(rows[i][0].clone());
+        if i < r {
+            let k = (rows[i].len() - 3) / 2;
+            for j in 0..k { names.push(rows[i][4 + 2 * j].clone()); }
+        }
+    }
+    names.sort();
+    names.dedup();
+    let n = names.len();
+    let mut id = HashMap::new();
+    for i in 0..n { id.insert(names[i].clone(), i); }
+    let mut yields = vec![0; n];
+    let mut parts: Vec<Vec<(i64, i64)>> = vec![Vec::new(); n];
+    let mut users = vec![0; n];
+    for i in 0..r {
+        let v = id[rows[i][0]];
+        yields[v] = rows[i][1].parse();
+        let k = (rows[i].len() - 3) / 2;
+        for j in 0..k {
+            let q: i64 = rows[i][3 + 2 * j].parse();
+            let u = id[rows[i][4 + 2 * j]];
+            parts[v].push((u, q));
+            users[u] += 1;
+        }
+    }
+    let mut stock = vec![0; n];
+    let mut stocked = vec![false; n];
+    for i in r..r + s {
+        let v = id[rows[i][0]];
+        stock[v] = rows[i][1].parse();
+        stocked[v] = true;
+    }
+    let mut demand = vec![0; n];
+    for i in r + s..r + s + o {
+        let v = id[rows[i][0]];
+        let q: i64 = rows[i][1].parse();
+        demand[v] += q;
+    }
+    let mut runs = vec![0; n];
+    let mut todo = Vec::new();
+    for v in 0..n {
+        if users[v] == 0 { todo.push(v); }
+    }
+    while let Some(v) = todo.pop() {
+        let need = (demand[v] - stock[v]).max(0);
+        if yields[v] > 0 { runs[v] = (need + yields[v] - 1) / yields[v]; }
+        for (u, q) in parts[v].clone() {
+            demand[u] += runs[v] * q;
+            users[u] -= 1;
+            if users[u] == 0 { todo.push(u); }
+        }
+    }
+    for v in 0..n {
+        let need = demand[v] - stock[v];
+        if yields[v] == 0 && need > 0 { print("buy", names[v], need); }
+    }
+    let mut waiting = vec![0; n];
+    let mut after: Vec<Vec<i64>> = vec![Vec::new(); n];
+    for v in 0..n {
+        if runs[v] == 0 { continue; }
+        for (u, _q) in parts[v].clone() {
+            if runs[u] > 0 {
+                waiting[v] += 1;
+                after[u].push(v);
+            }
+        }
+    }
+    let mut heap = new_heap();
+    for v in 0..n {
+        if runs[v] > 0 && waiting[v] == 0 { heap.push(v); }
+    }
+    while let Some(v) = heap.pop() {
+        print("make", names[v], runs[v], runs[v] * yields[v] - (demand[v] - stock[v]));
+        for u in after[v].clone() {
+            waiting[u] -= 1;
+            if waiting[u] == 0 { heap.push(u); }
+        }
+    }
+    for v in 0..n {
+        if stocked[v] && stock[v] > demand[v] { print("left", names[v], stock[v] - demand[v]); }
+    }
+    print("done");
+}

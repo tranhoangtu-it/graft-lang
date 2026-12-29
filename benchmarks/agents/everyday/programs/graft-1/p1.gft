@@ -1,0 +1,36 @@
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (g, f, h, d) = (head[0], head[1], head[2], head[3]);
+    let mut inside = new_map();
+    let mut total = 0;
+    for k in 1..lines.len() {
+        let w = lines[k].split(" ");
+        let t: i64 = w[0].parse();
+        let p = w[2];
+        if w[1] == "in" {
+            if inside.contains_key(p) {
+                print("error", k);
+            } else {
+                inside.insert(p, t);
+            }
+        } else if let Some(u) = inside.remove(p) {
+            let s = t - u;
+            let mut fee = 0;
+            if s > g {
+                let r = s % 1440;
+                let c = if r == 0 { 0 } else if r <= 60 { f } else { f + h * ((r - 60 + 29) / 30) };
+                fee = s / 1440 * d + c.min(d);
+            }
+            total += fee;
+            print(p, s, fee);
+        } else {
+            print("error", k);
+        }
+    }
+    print("total", total);
+    print("inside", inside.len());
+    for (p, u) in inside.entries().sorted() {
+        print(p, u);
+    }
+}

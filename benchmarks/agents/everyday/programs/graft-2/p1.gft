@@ -1,0 +1,36 @@
+fn main() {
+    let [g, f, h, d] = read_ints(4);
+    let input = read_input();
+    let mut inside = BTreeMap::new();
+    let mut total = 0;
+    let mut k = 0;
+    for line in input.lines() {
+        let v = words(line);
+        if v.len() < 3 { continue; }
+        k += 1;
+        let t: i64 = v[0].parse();
+        let p = v[2].to_string();
+        if v[1] == "in" {
+            if inside.contains_key(p) { print("error {k}"); } else { inside.insert(p, t); }
+        } else {
+            match inside.remove(p) {
+                Some(u) => {
+                    let s = t - u;
+                    let mut fee = 0;
+                    if s > g {
+                        let q = s / 1440;
+                        let r = s - 1440 * q;
+                        let c = if r == 0 { 0 } else if r <= 60 { f } else { f + h * ((r - 60 + 29) / 30) };
+                        fee = q * d + d.min(c);
+                    }
+                    total += fee;
+                    print(p, s, fee);
+                }
+                None => print("error {k}"),
+            }
+        }
+    }
+    print("total {total}");
+    print("inside", inside.len());
+    for (p, u) in inside { print(p, u); }
+}

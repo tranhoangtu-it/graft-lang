@@ -1,0 +1,262 @@
+// State kinds: 0 empty moves to a and b, 1 one character of set b then a,
+// 2 start of line, 3 end of line, 4 match.
+struct Re {
+    p: String,
+    i: i64,
+    bad: bool,
+    kind: Vec<i64>,
+    a: Vec<i64>,
+    b: Vec<i64>,
+    sets: Vec<Vec<bool>>,
+}
+
+impl Re {
+    fn state(&mut self, kind: i64, a: i64, b: i64) -> i64 {
+        self.kind.push(kind);
+        self.a.push(a);
+        self.b.push(b);
+        self.kind.len() - 1
+    }
+
+    fn peek(&self) -> i64 {
+        if self.i < self.p.len() { self.p[self.i] as i64 } else { -1 }
+    }
+
+    fn alt(&mut self) -> (i64, i64) {
+        let (mut s, e) = self.cat();
+        if self.peek() != '|' as i64 {
+            return (s, e);
+        }
+        let end = self.state(0, -1, -1);
+        self.a[e] = end;
+        while !self.bad && self.peek() == '|' as i64 {
+            self.i += 1;
+            let (s2, e2) = self.cat();
+            self.a[e2] = end;
+            s = self.state(0, s, s2);
+        }
+        (s, end)
+    }
+
+    fn cat(&mut self) -> (i64, i64) {
+        let start = self.state(0, -1, -1);
+        let mut end = start;
+        while !self.bad {
+            let c = self.peek();
+            if c < 0 || c == '|' as i64 || c == ')' as i64 {
+                break;
+            }
+            let (s, e) = self.item();
+            self.a[end] = s;
+            end = e;
+        }
+        (start, end)
+    }
+
+    fn item(&mut self) -> (i64, i64) {
+        let c = self.p[self.i] as char;
+        self.i += 1;
+        let mut s = 0;
+        let mut e = 0;
+        if c == '(' {
+            let (x, y) = self.alt();
+            s = x;
+            e = y;
+            if self.peek() != ')' as i64 {
+                self.bad = true;
+            }
+            self.i += 1;
+        } else if c == '*' || c == '+' || c == '?' || c == ']' {
+            self.bad = true;
+            return (self.state(0, -1, -1), self.kind.len() - 1);
+        } else if c == '^' || c == '$' {
+            e = self.state(0, -1, -1);
+            s = self.state(if c == '^' { 2 } else { 3 }, e, -1);
+            return (s, e);
+        } else {
+            let mut set = vec![false; 128];
+            if c == '.' {
+                for x in 0..128 {
+                    set[x] = true;
+                }
+            } else if c == '[' {
+                let neg = self.peek() == '^' as i64;
+                if neg {
+                    self.i += 1;
+                }
+                let mut members = 0;
+                while !self.bad {
+                    if members > 0 && self.peek() == ']' as i64 {
+                        self.i += 1;
+                        break;
+                    }
+                    let x = self.member();
+                    let mut y = x;
+                    if !self.bad && self.peek() == '-' as i64 {
+                        self.i += 1;
+                        y = self.member();
+                        if x > y {
+                            self.bad = true;
+                        }
+                    }
+                    if !self.bad {
+                        for z in x..=y {
+                            set[z] = true;
+                        }
+                    }
+                    members += 1;
+                }
+                if neg {
+                    for x in 0..128 {
+                        set[x] = !set[x];
+                    }
+                }
+            } else if c == '\\' {
+                let d = self.peek();
+                if d >= 0 && "\\.[]()|*+?^$".contains(d as u8 as char) {
+                    set[d] = true;
+                } else {
+                    self.bad = true;
+                }
+                self.i += 1;
+            } else {
+                set[c as i64] = true;
+            }
+            self.sets.push(set);
+            e = self.state(0, -1, -1);
+            s = self.state(1, e, self.sets.len() - 1);
+        }
+        let q = self.peek();
+        if !self.bad && (q == '*' as i64 || q == '+' as i64 || q == '?' as i64) {
+            self.i += 1;
+            let out = self.state(0, -1, -1);
+            let split = self.state(0, s, out);
+            if q == '?' as i64 {
+                self.a[e] = out;
+                return (split, out);
+            }
+            self.a[e] = split;
+            if q == '*' as i64 {
+                return (split, out);
+            }
+            return (s, out);
+        }
+        (s, e)
+    }
+
+    fn member(&mut self) -> i64 {
+        let c = self.peek();
+        self.i += 1;
+        if c < 0 || c == ']' as i64 || c == '-' as i64 {
+            self.bad = true;
+            return 0;
+        }
+        if c == '\\' as i64 {
+            let d = self.peek();
+            self.i += 1;
+            if d == '\\' as i64 || d == ']' as i64 || d == '-' as i64 || d == '^' as i64 {
+                return d;
+            }
+            self.bad = true;
+            return 0;
+        }
+        c
+    }
+}
+
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (np, nt) = (head[0], head[1]);
+    let texts = lines[np + 1..np + 1 + nt];
+    for k in 0..np {
+        let mut re = Re { p: lines[k + 1], i: 0, bad: false, kind: Vec::new(), a: Vec::new(), b: Vec::new(), sets: Vec::new() };
+        let (start, end) = re.alt();
+        if re.bad || re.i < re.p.len() {
+            print("bad");
+            continue;
+        }
+        let last = re.state(4, -1, -1);
+        re.a[end] = last;
+        let mut seen = vec![0; re.kind.len()];
+        let mut stamp = 0;
+        let mut matched = 0;
+        let mut fl = 0;
+        let mut fs = 0;
+        let mut fe = 0;
+        let mut stack = Vec::new();
+        for t in 0..nt {
+            let n = texts[t].len();
+            let mut bs = -1;
+            let mut be = 0;
+            let mut cur: Vec<(i64, i64)> = Vec::new();
+            let mut next: Vec<(i64, i64)> = Vec::new();
+            for i in 0..=n {
+                stamp += 1;
+                next.clear();
+                let count = cur.len();
+                for m in 0..=count {
+                    let mut s = i;
+                    if m < count {
+                        let (q, from) = cur[m];
+                        if (bs >= 0 && from > bs) || !re.sets[re.b[q]][texts[t][i - 1]] {
+                            continue;
+                        }
+                        s = from;
+                        stack.push(re.a[q]);
+                    } else {
+                        if bs >= 0 {
+                            continue;
+                        }
+                        stack.push(start);
+                    }
+                    while let Some(x) = stack.pop() {
+                        if x < 0 || seen[x] == stamp {
+                            continue;
+                        }
+                        seen[x] = stamp;
+                        let kind = re.kind[x];
+                        if kind == 0 {
+                            stack.push(re.a[x]);
+                            stack.push(re.b[x]);
+                        } else if kind == 1 {
+                            if i < n {
+                                next.push((x, s));
+                            }
+                        } else if kind == 2 {
+                            if i == 0 {
+                                stack.push(re.a[x]);
+                            }
+                        } else if kind == 3 {
+                            if i == n {
+                                stack.push(re.a[x]);
+                            }
+                        } else if bs < 0 || s < bs {
+                            bs = s;
+                            be = i;
+                        } else if s == bs {
+                            be = i;
+                        }
+                    }
+                }
+                std::mem::swap(&mut cur, &mut next);
+                if cur.is_empty() && bs >= 0 {
+                    break;
+                }
+            }
+            if bs >= 0 {
+                if matched == 0 {
+                    fl = t + 1;
+                    fs = bs + 1;
+                    fe = be - bs;
+                }
+                matched += 1;
+            }
+        }
+        if matched == 0 {
+            print(0);
+        } else {
+            print(matched, fl, fs, fe);
+        }
+    }
+}

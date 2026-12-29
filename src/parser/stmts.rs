@@ -127,7 +127,7 @@ impl Parser {
                             self.tails = true;
                             each
                         }
-                        None => Node::new(Kind::ExprStmt, "", vec![changes::with_part(s)]),
+                        None => Node::new(Kind::ExprStmt, "", vec![s]),
                     },
                     false => s,
                 };
@@ -430,7 +430,7 @@ impl Parser {
         }
         // `&v[a..b]` is a copy of that part, and `&[1, 2]` is a list of its own.
         let is_new = |n: &Node| match n.kind {
-            Kind::Index => n.kids[1].kind == Kind::Range,
+            Kind::Index => n.kids[1].kind == Kind::Range && init.val == "&",
             // `Name` of `struct Name;`
             Kind::Var => {
                 let name = n.val.rsplit("::").next().unwrap_or(&n.val);
@@ -843,17 +843,17 @@ impl Parser {
             let span = items.span;
             items = Node::new(Kind::Ref, "&", vec![items]).at(span);
         }
-        let (names, items) = match elements::in_loop(&names, &items) {
-            Some((names, positions, places)) => {
-                let mut body = self.body_of(&changing)?;
+        if elements::in_loop(&names, &items, None).is_some() {
+            let mut body = self.body_of(&changing)?;
+            if let Some((names, positions, places)) = elements::in_loop(&names, &items, Some(&body))
+            {
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
                 let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);
                 super::settle::plain_loop(&mut each);
                 return Ok(each);
             }
-            None => (names, items),
-        };
+        }
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
         let has_readers = self.sockets || !self.readers.is_empty();

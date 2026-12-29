@@ -1,0 +1,125 @@
+struct Win {
+    x: i64,
+    y: i64,
+    w: i64,
+    h: i64,
+}
+
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (width, height, n) = (head[0], head[1], head[2]);
+    let mut wins: HashMap<String, Win> = new_map();
+    let mut stack: Vec<String> = Vec::new();
+    for k in 1..=n {
+        let f = lines[k].split(" ");
+        let cmd = f[0];
+        if cmd == "click" {
+            let x: i64 = f[1].parse();
+            let y: i64 = f[2].parse();
+            let mut found = -1;
+            if x >= 0 && x < width && y >= 0 && y < height {
+                for j in 0..stack.len() {
+                    let at = stack.len() - 1 - j;
+                    let v = wins.get(stack[at]).unwrap();
+                    if x >= v.x && x < v.x + v.w && y >= v.y && y < v.y + v.h {
+                        found = at;
+                        break;
+                    }
+                }
+            }
+            if found < 0 {
+                print("miss");
+            } else {
+                let id = stack.remove(found);
+                print("hit", id);
+                stack.push(id);
+            }
+            continue;
+        }
+        let id = f[1];
+        let open = wins.contains_key(id);
+        if (cmd == "open") == open {
+            print("error", k);
+            continue;
+        }
+        if cmd == "open" {
+            let x: i64 = f[2].parse();
+            let y: i64 = f[3].parse();
+            let w: i64 = f[4].parse();
+            let h: i64 = f[5].parse();
+            wins.insert(id, Win { x: x, y: y, w: w, h: h });
+            stack.push(id);
+        } else if cmd == "move" {
+            let x: i64 = f[2].parse();
+            let y: i64 = f[3].parse();
+            let v = wins.get(id).unwrap();
+            wins.insert(id, Win { x: x, y: y, w: v.w, h: v.h });
+        } else {
+            let at = stack.position(|s| s == id).unwrap();
+            stack.remove(at);
+            if cmd == "close" {
+                wins.remove(id);
+            } else if cmd == "raise" {
+                stack.push(id);
+            } else {
+                stack.insert(0, id);
+            }
+        }
+    }
+    let mut boxes = Vec::new();
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
+    for j in 0..stack.len() {
+        let id = stack[stack.len() - 1 - j];
+        let v = wins.get(id).unwrap();
+        let x1 = v.x.max(0).min(width);
+        let x2 = (v.x + v.w).max(0).min(width);
+        let y1 = v.y.max(0).min(height);
+        let y2 = (v.y + v.h).max(0).min(height);
+        boxes.push((id, x1, x2, y1, y2));
+        xs.push(x1);
+        xs.push(x2);
+        ys.push(y1);
+        ys.push(y2);
+    }
+    let xs2 = xs.sorted().unique();
+    let ys2 = ys.sorted().unique();
+    let mut next = Vec::new();
+    for r in 0..ys2.len() {
+        let mut row = Vec::new();
+        for c in 0..=xs2.len() {
+            row.push(c);
+        }
+        next.push(row);
+    }
+    let mut covered = 0;
+    for (id, x1, x2, y1, y2) in boxes {
+        let mut area = 0;
+        let c1 = xs2.lower_bound(x1);
+        let c2 = xs2.lower_bound(x2);
+        let r1 = ys2.lower_bound(y1);
+        let r2 = ys2.lower_bound(y2);
+        if c1 < c2 {
+            for r in r1..r2 {
+                let tall = ys2[r + 1] - ys2[r];
+                let mut c = c1;
+                loop {
+                    while next[r][c] != c {
+                        next[r][c] = next[r][next[r][c]];
+                        c = next[r][c];
+                    }
+                    if c >= c2 {
+                        break;
+                    }
+                    area += tall * (xs2[c + 1] - xs2[c]);
+                    next[r][c] = c + 1;
+                    c += 1;
+                }
+            }
+        }
+        covered += area;
+        print(id, area);
+    }
+    print("desktop", width * height - covered);
+}

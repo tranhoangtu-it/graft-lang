@@ -132,6 +132,9 @@ pub(super) struct Held<'a> {
     pub(super) since: usize,
     /// Set for a variable that stands for one place after the other: what else those are in.
     pub(super) cursor: Option<(usize, Vec<usize>)>,
+    /// It is a part of a list, which is lent up to the end of the last statement of the block
+    /// that mentions one of the names.
+    pub(super) is_part: bool,
 }
 
 impl Held<'_> {
@@ -271,6 +274,31 @@ fn leaves_at(n: &Node, path: &[(Kind, usize)]) -> Option<(usize, usize)> {
     found
 }
 
+/// The last of the statements from `since` on that mentions the variable, or another one that
+/// was made of it.
+pub(crate) fn last_use(statements: &[Node], since: usize, name: &str) -> Option<usize> {
+    let mut names = vec![name];
+    let mut last = None;
+    for (i, s) in statements.iter().enumerate().skip(since) {
+        if mentions(s, &names) {
+            last = Some(i);
+        }
+        let borrows = borrows_from(s, &names);
+        renamed(s, &mut names);
+        if borrows {
+            names.extend(names::all(&s.val));
+        }
+    }
+    last
+}
+
+/// Whether a statement declares variables that borrow from one of the names.
+fn borrows_from(s: &Node, names: &[&str]) -> bool {
+    let is_place = |s: &Node| s.ty.get().is_some_and(super::lending::has_place);
+    let looks = |s: &Node| matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda) || is_place(s);
+    is_let(s) && looks(s) && mentions(&s.kids[1], names)
+}
+
 /// Whether one of the names may still be used after the current point. The point is at
 /// the end of `path`, which leads down from `n`; the names are known in there from the
 /// statement after `since` on.
@@ -295,11 +323,7 @@ fn is_used_later<'a>(
                 let from = if i == 0 { since } else { 0 };
                 for s in n.kids.get(from..at).unwrap_or_default() {
                     // What borrows from a borrow counts with it.
-                    let is_place = |s: &Node| s.ty.get().is_some_and(super::lending::has_place);
-                    let looks = |s: &Node| {
-                        matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda) || is_place(s)
-                    };
-                    let borrows = is_let(s) && looks(s) && mentions(&s.kids[1], &names);
+                    let borrows = borrows_from(s, &names);
                     renamed(s, &mut names);
                     if borrows {
                         names.extend(names::all(&s.val));
@@ -797,6 +821,12 @@ impl<'a> Cx<'a> {
         let start = self.path[..h.depth]
             .iter()
             .fold(self.f, |n, (_, i)| &n.kids[*i]);
+        if h.is_part {
+            let last = names
+                .iter()
+                .filter_map(|n| last_use(&start.kids, h.since, n));
+            return last.max() >= self.path.get(h.depth).map(|(_, at)| *at);
+        }
         is_used_later(start, h.since, &self.path[h.depth..], names.clone())
     }
 

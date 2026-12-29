@@ -299,7 +299,8 @@ fn expr(n: &mut Node) {
     // What a function, a field or an index belongs to is the place itself.
     let has_base = matches!(n.kind, Kind::Index | Kind::Field)
         || n.kind == Kind::Call && n.val.starts_with('.');
-    if has_base && n.kids[0].kind == Kind::Ref {
+    let is_part = |k: &Node| k.val == "&mut" && super::changes::is_part(&k.kids[0]);
+    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) {
         let base = changes::place_of(n.kids.remove(0));
         n.kids.insert(0, base);
     }

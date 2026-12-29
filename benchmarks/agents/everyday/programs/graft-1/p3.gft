@@ -1,0 +1,93 @@
+struct Rule {
+    act: String,
+    proto: i64,
+    src: (i64, i64),
+    dst: (i64, i64),
+    ports: (i64, i64),
+}
+
+fn addr(s: &str) -> i64 {
+    let mut v = 0;
+    for part in s.split(".") {
+        let x: i64 = part.parse();
+        v = v * 256 + x;
+    }
+    v
+}
+
+fn net(s: &str) -> (i64, i64) {
+    if s == "any" {
+        return (0, 4294967295);
+    }
+    let w = s.split("/");
+    let n: i64 = w[1].parse();
+    let size = 1 << (32 - n);
+    let lo = addr(w[0]) / size * size;
+    (lo, lo + size - 1)
+}
+
+fn proto(s: &str) -> i64 {
+    if s == "tcp" { 1 } else if s == "udp" { 2 } else { 3 }
+}
+
+fn ports(s: &str) -> (i64, i64) {
+    if s == "any" {
+        return (0, 65535);
+    }
+    let w = s.split("-");
+    let lo: i64 = w[0].parse();
+    let hi: i64 = w[w.len() - 1].parse();
+    (lo, hi)
+}
+
+fn within(a: (i64, i64), b: (i64, i64)) -> bool {
+    a.0 >= b.0 && a.1 <= b.1
+}
+
+fn main() {
+    let lines = read_input().lines();
+    let head = lines[0].split(" ");
+    let r: i64 = head[0].parse();
+    let p: i64 = head[1].parse();
+    let def = head[2];
+    let mut rules: Vec<Rule> = Vec::new();
+    for i in 1..=r {
+        let w = lines[i].split(" ");
+        rules.push(Rule { act: w[0], proto: proto(w[1]), src: net(w[2]), dst: net(w[3]), ports: ports(w[4]) });
+    }
+    let mut hits = vec![0; r];
+    for i in r + 1..r + 1 + p {
+        let w = lines[i].split(" ");
+        let pr = proto(w[0]);
+        let s = addr(w[1]);
+        let d = addr(w[2]);
+        let port: i64 = w[3].parse();
+        let mut found = -1;
+        for j in 0..r {
+            if (rules[j].proto & pr) != 0 && rules[j].src.0 <= s && s <= rules[j].src.1 && rules[j].dst.0 <= d && d <= rules[j].dst.1 && rules[j].ports.0 <= port && port <= rules[j].ports.1 {
+                found = j;
+                break;
+            }
+        }
+        if found < 0 {
+            print(def, "default");
+        } else {
+            hits[found] += 1;
+            print(rules[found].act, found + 1);
+        }
+    }
+    for j in 0..r {
+        let mut by = -1;
+        for i in 0..j {
+            if (rules[j].proto & rules[i].proto) == rules[j].proto && within(rules[j].src, rules[i].src) && within(rules[j].dst, rules[i].dst) && within(rules[j].ports, rules[i].ports) {
+                by = i;
+                break;
+            }
+        }
+        if by < 0 {
+            print("rule", j + 1, "hits", hits[j]);
+        } else {
+            print("rule", j + 1, "hits", hits[j], "covered", by + 1);
+        }
+    }
+}

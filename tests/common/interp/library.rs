@@ -756,6 +756,12 @@ impl<'a> Machine<'a> {
             "is_empty" => Val::Bool(s.is_empty()),
             "slice" => {
                 let (from, to) = self.bounds(rest, s.len(), n)?;
+                for at in [from, to] {
+                    if s.get(at).is_some_and(|b| b & 0xC0 == 0x80) {
+                        let why = format!("byte {at} of the text is inside of a character");
+                        return self.trap(&why, n);
+                    }
+                }
                 Val::bytes(s[from..to].to_vec())
             }
             "starts_with" => Val::Bool(s.starts_with(rest[0].str())),

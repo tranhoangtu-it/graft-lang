@@ -1,0 +1,107 @@
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let [h, w, k] = ints(lines[0]);
+    let mut wall = vec![false; h * w];
+    for y in 0..h {
+        let row = lines[y + 1].as_bytes();
+        for x in 0..w { wall[y * w + x] = row[x] == b'#'; }
+    }
+    let dy = [-1, 0, 1, 0];
+    let dx = [0, 1, 0, -1];
+    let mut pos = Vec::new();
+    let mut dir = Vec::new();
+    let mut progs = Vec::new();
+    let mut at = vec![-1; h * w];
+    let mut longest = 0;
+    for i in 0..k {
+        let p = lines[h + 1 + i].split(" ");
+        let r: i64 = p[0].parse();
+        let c: i64 = p[1].parse();
+        let cell = (r - 1) * w + c - 1;
+        pos.push(cell);
+        at[cell] = i;
+        dir.push(if p[2] == "N" { 0 } else if p[2] == "E" { 1 } else if p[2] == "S" { 2 } else { 3 });
+        let prog = p[3].as_bytes().to_vec();
+        longest = longest.max(prog.len());
+        progs.push(prog);
+    }
+    let mut fails = vec![0; k];
+    let mut failed = 0;
+    let mut first = 0;
+    let mut target = vec![-1; k];
+    let mut state = vec![0; k];
+    let mut wanted = vec![0; h * w];
+    for t in 0..longest {
+        let mut movers = Vec::new();
+        for i in 0..k {
+            state[i] = 0;
+            if t >= progs[i].len() { continue; }
+            let c = progs[i][t];
+            if c == b'L' {
+                dir[i] = (dir[i] + 3) % 4;
+            } else if c == b'R' {
+                dir[i] = (dir[i] + 1) % 4;
+            } else if c == b'F' {
+                let y = pos[i] / w + dy[dir[i]];
+                let x = pos[i] % w + dx[dir[i]];
+                target[i] = -1;
+                if y >= 0 && y < h && x >= 0 && x < w && !wall[y * w + x] {
+                    target[i] = y * w + x;
+                    wanted[y * w + x] += 1;
+                }
+                state[i] = 1;
+                movers.push(i);
+            }
+        }
+        // 1 unknown, 2 on the path, 3 moves, 4 fails
+        for &m in &movers {
+            if state[m] != 1 { continue; }
+            let mut path = Vec::new();
+            let mut i = m;
+            let mut result = 3;
+            loop {
+                if state[i] == 2 { break; }
+                if state[i] == 3 || state[i] == 4 {
+                    result = state[i];
+                    break;
+                }
+                state[i] = 2;
+                path.push(i);
+                let to = target[i];
+                if to < 0 || wanted[to] > 1 {
+                    result = 4;
+                    break;
+                }
+                let j = at[to];
+                if j < 0 { break; }
+                if state[j] == 0 || target[j] == pos[i] {
+                    result = 4;
+                    break;
+                }
+                i = j;
+            }
+            for &p in &path { state[p] = result; }
+        }
+        for &m in &movers {
+            if target[m] >= 0 { wanted[target[m]] = 0; }
+            if state[m] == 3 {
+                at[pos[m]] = -1;
+            } else {
+                fails[m] += 1;
+                failed += 1;
+                if first == 0 { first = t + 1; }
+            }
+        }
+        for &m in &movers {
+            if state[m] == 3 {
+                pos[m] = target[m];
+                at[pos[m]] = m;
+            }
+        }
+    }
+    let letters = ["N", "E", "S", "W"];
+    for i in 0..k { print(pos[i] / w + 1, pos[i] % w + 1, letters[dir[i]], fails[i]); }
+    print("failed {failed}");
+    if first == 0 { print("first none"); } else { print("first {first}"); }
+}

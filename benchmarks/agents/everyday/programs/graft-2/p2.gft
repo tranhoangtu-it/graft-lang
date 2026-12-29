@@ -1,0 +1,57 @@
+fn main() {
+    let input = read_input();
+    let mut it = input.split_whitespace();
+    let r: usize = it.next().unwrap().parse();
+    let c: usize = it.next().unwrap().parse();
+    let mut g: Vec<Vec<char>> = Vec::new();
+    for _ in 0..r { g.push(it.next().unwrap().chars().collect()); }
+    let mut used = vec![vec![false; c]; r];
+    let mut across: Vec<(i64, String)> = Vec::new();
+    let mut down: Vec<(i64, String)> = Vec::new();
+    let mut count = BTreeMap::new();
+    let mut n = 0;
+    for i in 0..r {
+        for j in 0..c {
+            if g[i][j] == '#' { continue; }
+            let a = (j == 0 || g[i][j - 1] == '#') && j + 1 < c && g[i][j + 1] != '#';
+            let d = (i == 0 || g[i - 1][j] == '#') && i + 1 < r && g[i + 1][j] != '#';
+            if a || d { n += 1; }
+            if a {
+                let mut w = String::new();
+                let mut y = j;
+                while y < c && g[i][y] != '#' {
+                    w.push(g[i][y]);
+                    used[i][y] = true;
+                    y += 1;
+                }
+                *count.entry(w.clone()).or_insert(0) += 1;
+                across.push((n, w));
+            }
+            if d {
+                let mut w = String::new();
+                let mut x = i;
+                while x < r && g[x][j] != '#' {
+                    w.push(g[x][j]);
+                    used[x][j] = true;
+                    x += 1;
+                }
+                *count.entry(w.clone()).or_insert(0) += 1;
+                down.push((n, w));
+            }
+        }
+    }
+    print("across");
+    for (k, w) in across { print(k, w); }
+    print("down");
+    for (k, w) in down { print(k, w); }
+    let mut single = 0;
+    for i in 0..r {
+        for j in 0..c {
+            if g[i][j] != '#' && !used[i][j] { single += 1; }
+        }
+    }
+    print("single {single}");
+    for (w, m) in count {
+        if m >= 2 { print("twice", w, m); }
+    }
+}

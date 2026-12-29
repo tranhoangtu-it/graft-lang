@@ -1,0 +1,52 @@
+fn main() {
+    let input = read_input();
+    let lines = input.lines();
+    let [r, c] = ints(lines[0]);
+    let grid = (0..r).map(|i| lines[i + 1].as_bytes().to_vec());
+    let mut across = Vec::new();
+    let mut down = Vec::new();
+    let mut count = BTreeMap::new();
+    let mut n = 0;
+    let mut single = 0;
+    for y in 0..r {
+        for x in 0..c {
+            if grid[y][x] == b'#' { continue; }
+            let left = x > 0 && grid[y][x - 1] != b'#';
+            let right = x + 1 < c && grid[y][x + 1] != b'#';
+            let up = y > 0 && grid[y - 1][x] != b'#';
+            let below = y + 1 < r && grid[y + 1][x] != b'#';
+            if !left && !right && !up && !below { single += 1; }
+            let sa = !left && right;
+            let sd = !up && below;
+            if sa || sd { n += 1; }
+            if sa {
+                let mut w = String::new();
+                let mut i = x;
+                while i < c && grid[y][i] != b'#' {
+                    w.push(grid[y][i] as char);
+                    i += 1;
+                }
+                count[w.clone()] += 1;
+                across.push("{n} {w}".to_string());
+            }
+            if sd {
+                let mut w = String::new();
+                let mut i = y;
+                while i < r && grid[i][x] != b'#' {
+                    w.push(grid[i][x] as char);
+                    i += 1;
+                }
+                count[w.clone()] += 1;
+                down.push("{n} {w}".to_string());
+            }
+        }
+    }
+    print("across");
+    for s in across { print(s); }
+    print("down");
+    for s in down { print(s); }
+    print("single {single}");
+    for (w, m) in count {
+        if m >= 2 { print("twice {w} {m}"); }
+    }
+}

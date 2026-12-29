@@ -405,6 +405,7 @@ impl<'s> Checker<'s> {
             depth: cx.path.len(),
             since: 0,
             cursor: None,
+            is_part: false,
         });
     }
 

@@ -1,0 +1,104 @@
+fn great(g: i64, w: &str) -> String {
+    format!("{g}x great-{w}")
+}
+
+fn main() {
+    let input = read_input();
+    let mut it = input.split_whitespace();
+    let n: usize = it.next().unwrap().parse();
+    let q: usize = it.next().unwrap().parse();
+    let mut name: Vec<&str> = Vec::new();
+    let mut male: Vec<bool> = Vec::new();
+    let mut pname: Vec<&str> = Vec::new();
+    let mut id = HashMap::new();
+    for i in 0..n {
+        let a = it.next().unwrap();
+        name.push(a);
+        id.insert(a, i);
+        male.push(it.next().unwrap() == "m");
+        pname.push(it.next().unwrap());
+    }
+    let mut par: Vec<usize> = (0..n).collect();
+    let mut kids: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut order: Vec<usize> = Vec::new();
+    let mut depth = vec![0; n];
+    let mut root: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        if pname[i] == "-" {
+            order.push(i);
+        } else {
+            par[i] = id[pname[i]];
+            kids[par[i]].push(i);
+        }
+    }
+    let mut at = 0;
+    while at < order.len() {
+        let a = order[at];
+        at += 1;
+        for k in 0..kids[a].len() {
+            let b = kids[a][k];
+            depth[b] = depth[a] + 1;
+            root[b] = root[a];
+            order.push(b);
+        }
+    }
+    let mut up: Vec<Vec<usize>> = vec![par];
+    for k in 1..17 {
+        let row: Vec<usize> = (0..n).map(|v| up[k - 1][up[k - 1][v]]).collect();
+        up.push(row);
+    }
+    for _ in 0..q {
+        let x = id[it.next().unwrap()];
+        let y = id[it.next().unwrap()];
+        if root[x] != root[y] {
+            print("unrelated");
+            continue;
+        }
+        let mut u = x;
+        let mut v = y;
+        if depth[u] < depth[v] {
+            u = y;
+            v = x;
+        }
+        let diff = depth[u] - depth[v];
+        for k in 0..17 {
+            if (diff >> k) & 1 == 1 { u = up[k][u]; }
+        }
+        if u != v {
+            for j in 0..17 {
+                let k = 16 - j;
+                if up[k][u] != up[k][v] {
+                    u = up[k][u];
+                    v = up[k][v];
+                }
+            }
+            u = up[0][u];
+        }
+        let a: i64 = depth[x] - depth[u];
+        let b: i64 = depth[y] - depth[u];
+        let m = male[x];
+        let pick = |s: &str, t: &str| if m { s.to_string() } else { t.to_string() };
+        let ans = if a == 0 {
+            if b == 0 { "self".to_string() }
+            else if b == 1 { pick("father", "mother") }
+            else if b == 2 { pick("grandfather", "grandmother") }
+            else { great(b - 2, pick("grandfather", "grandmother")) }
+        } else if b == 0 {
+            if a == 1 { pick("son", "daughter") }
+            else if a == 2 { pick("grandson", "granddaughter") }
+            else { great(a - 2, pick("grandson", "granddaughter")) }
+        } else if a == 1 {
+            if b == 1 { pick("brother", "sister") }
+            else if b == 2 { pick("uncle", "aunt") }
+            else { great(b - 2, pick("uncle", "aunt")) }
+        } else if b == 1 {
+            if a == 2 { pick("nephew", "niece") }
+            else { great(a - 2, pick("nephew", "niece")) }
+        } else {
+            let d = a.min(b) - 1;
+            let e = (a - b).abs();
+            if e == 0 { format!("cousin {d}") } else { format!("cousin {d} removed {e}") }
+        };
+        print(ans);
+    }
+}

@@ -67,6 +67,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "[{\"name\":\"Ada\",\"age\":36,\"mail\":null}]\nErr(\"invalid value: integer `300`, expected u8 at `age`\")\n1\n2\n{\"items\":[{\"n\":1},{\"n\":2}],\"total\":2}\n",
         "true\n",
         "5050 Some(\"numbers.txt\") Some(\"txt\")\n",
+        "1 ASH\n2 BIRCH\n2 14 1 alder\n",
         "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
         "[9, 6, 6, 4] 25\n13\n",
         "[4, 25, 168, 1229]\n",

@@ -125,6 +125,17 @@ impl<'s> Checker<'s> {
         let mutable = x.val == "&mut";
         // `let mut at = &list;`, which can stand for another place later.
         let is_cursor = s.kind == Kind::LetMut;
+        let is_part = mutable && super::places::is_part(&x.kids[0]);
+        if is_part && s.kind != Kind::Let {
+            let msg = match is_cursor {
+                true => "a name for a part of a list stands for this one part; write `let` without `mut`, and give the next part a name of its own",
+                false => "a part of a list that is to change is not taken apart; change its elements by their index",
+            };
+            self.child(s, 1, cx, |c, x, cx| {
+                c.error(cx, "E0403", x, msg.to_string(), None);
+            });
+            return;
+        }
         let want = match s.kids[0].val.as_str() {
             "_" => None,
             _ => self.child(s, 0, cx, |c, t, cx| {
@@ -184,6 +195,7 @@ impl<'s> Checker<'s> {
                 depth: cx.path.len() - 1,
                 since: at.1 + 1,
                 cursor: is_cursor.then(|| (cx.vars.len(), self.moves_to(s, cx))),
+                is_part,
             });
         }
         let from = ty
@@ -342,6 +354,7 @@ impl<'s> Checker<'s> {
                 depth: cx.path.len() - 1,
                 since: at + 1,
                 cursor: None,
+                is_part: false,
             });
         }
     }
@@ -646,6 +659,7 @@ impl<'s> Checker<'s> {
                 depth: 0,
                 since: 0,
                 cursor: None,
+                is_part: false,
             });
             if first.is_none() && elements.is_map {
                 match names::parts(second).as_deref() {

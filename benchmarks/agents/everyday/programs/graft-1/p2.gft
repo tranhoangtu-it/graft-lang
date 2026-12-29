@@ -1,0 +1,61 @@
+fn main() {
+    let lines = read_input().lines();
+    let head = ints(lines[0]);
+    let (r, c) = (head[0], head[1]);
+    let g = lines[1..];
+    let white = |i: i64, j: i64| i >= 0 && i < r && j >= 0 && j < c && g[i][j] != b'#';
+    let mut across = Vec::new();
+    let mut down = Vec::new();
+    let mut count = new_map();
+    let mut n = 0;
+    let mut single = 0;
+    for i in 0..r {
+        for j in 0..c {
+            if !white(i, j) {
+                continue;
+            }
+            let a = !white(i, j - 1) && white(i, j + 1);
+            let d = !white(i - 1, j) && white(i + 1, j);
+            if !white(i, j - 1) && !white(i, j + 1) && !white(i - 1, j) && !white(i + 1, j) {
+                single += 1;
+            }
+            if a || d {
+                n += 1;
+            }
+            if a {
+                let mut word = String::new();
+                let mut k = j;
+                while white(i, k) {
+                    word.push(g[i][k] as char);
+                    k += 1;
+                }
+                count[word] += 1;
+                across.push((n, word));
+            }
+            if d {
+                let mut word = String::new();
+                let mut k = i;
+                while white(k, j) {
+                    word.push(g[k][j] as char);
+                    k += 1;
+                }
+                count[word] += 1;
+                down.push((n, word));
+            }
+        }
+    }
+    print("across");
+    for (k, word) in across {
+        print(k, word);
+    }
+    print("down");
+    for (k, word) in down {
+        print(k, word);
+    }
+    print("single", single);
+    for (word, m) in count.entries().sorted() {
+        if m >= 2 {
+            print("twice", word, m);
+        }
+    }
+}

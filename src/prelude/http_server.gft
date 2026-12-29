@@ -90,16 +90,16 @@ fn __read_head(c: &mut __Client, head: &string, limits: &HttpLimits) -> i64 {
     let lower = target.to_lower();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         let from = target.index_of("://").unwrap_or(0) + 3;
-        let rest = target.slice(from, len(target));
+        let rest = __slice(target, from, len(target));
         target = match rest.index_of("/") {
-            some(at) => rest.slice(at, len(rest)),
+            some(at) => __slice(rest, at, len(rest)),
             none => "/",
         };
     }
     let mut query: string = "";
     if let some(at) = target.index_of("?") {
-        query = target.slice(at + 1, len(target));
-        target = target.slice(0, at);
+        query = __slice(target, at + 1, len(target));
+        target = __slice(target, 0, at);
     }
     let some(path) = __url_decode(&target, false) else {
         return 400;
@@ -131,11 +131,11 @@ fn __read_head(c: &mut __Client, head: &string, limits: &HttpLimits) -> i64 {
         let some(colon) = line.index_of(":") else {
             return 400;
         };
-        let name = line.slice(0, colon);
+        let name = __slice(line, 0, colon);
         if !__is_token(&name) {
             return 400;
         }
-        let value = line.slice(colon + 1, len(line)).trim();
+        let value = __slice(line, colon + 1, len(line)).trim();
         if !__is_value(&value) {
             return 400;
         }
@@ -284,7 +284,7 @@ fn __serve_input(c: &mut __Client, handler: fn(HttpRequest) -> HttpResponse, now
                 __refuse(c, 431);
                 break;
             }
-            let head = c.input.slice(at, end);
+            let head = __slice(c.input, at, end);
             at = end + 4;
             c.scanned = 0;
             let status = __read_head(c, &head, limits);
@@ -326,7 +326,7 @@ fn __serve_input(c: &mut __Client, handler: fn(HttpRequest) -> HttpResponse, now
                 }
                 break;
             }
-            let line = c.input.slice(at, end);
+            let line = __slice(c.input, at, end);
             at = end + 2;
             // A line break of one byte inside of it is read in two ways by others.
             if line.contains("\n") || line.contains("\r") {

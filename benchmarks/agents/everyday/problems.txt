@@ -1,0 +1,408 @@
+Eight problems. Each one is a program of its own that reads its input from the standard input
+and writes the answer to the standard output, with nothing else around it. Input is ASCII, and
+every input line ends with a newline. Every output line ends with a newline too. All numbers are
+whole, and all of them and all results fit in signed 64-bit integers. "Byte order" means the
+order of the ASCII codes, where a text comes before every longer text that begins with it. A
+program may take 10 seconds, built with optimisation, for the largest input that is allowed. The
+input always has the form that is described; only the faults that a problem names have to be
+handled. Where an input line is described as a list of fields, the fields are separated by
+exactly one space, and the line has no spaces at its start or end, unless the problem says
+otherwise. Output lines follow the same spacing: single spaces between fields and none at the end
+of a line.
+
+In the examples, the lines between "Example input:" and "Example output:" are the input, and the
+lines between "Example output:" and "End of example." are the output, exactly, including spaces.
+
+== p1: car park
+Input: the first line is "G F H D": a free time G in minutes (0 <= G <= 60), the price F of the
+first hour, the price H of every further half hour and the highest price D of one day
+(0 <= F, H <= 1000000, 1 <= D <= 1000000). Then from 0 to 100000 event lines, each one "T in P"
+or "T out P": T is a time in minutes (0 <= T <= 1000000000), never smaller than on the line
+before, and P is a number plate of 1 to 8 upper case letters and digits. The event lines are
+numbered from 1; the first line of the input is not counted.
+
+A car is inside from a successful "in" until the next successful "out" with its plate. An "in"
+for a car that is inside, and an "out" for a car that is not inside, print "error K", K being the
+number of the event line, and change nothing.
+
+A successful "out" at time T of a car that came in at time U has the stay S = T - U. Its fee is:
+  - 0 if S <= G;
+  - otherwise: with q = S / 1440 rounded down (the full days) and r = S - 1440*q (the rest), the
+    fee is q*D plus the smaller of D and c(r), where c(0) = 0, c(r) = F for 1 <= r <= 60, and for
+    r > 60, c(r) = F + H*n with n = (r - 60) / 30 rounded up.
+The free time plays no part once S > G: it is not subtracted from anything, also not from r.
+Output: for every successful "out", when it happens, "P S fee". After the last event: the line
+"total X", X being the sum of all fees; then "inside N", the number of cars still inside; then
+for each of them, in byte order of the plates, "P U", U being the time at which it came in.
+Example input:
+10 300 100 700
+0 in AB1
+5 in ZZ9
+8 out ZZ9
+8 out ZZ9
+100 out AB1
+200 in AB1
+200 in AB1
+300 in C3
+1841 out AB1
+Example output:
+ZZ9 3 0
+error 4
+AB1 100 500
+error 7
+AB1 1641 1400
+total 1900
+inside 1
+C3 300
+End of example.
+
+== p2: crossword entries
+Input: "R C" on the first line (1 <= R, C <= 200), then R lines of exactly C characters: an upper
+case letter for a white cell, "#" for a black one.
+
+An across word is a longest run of white cells next to each other in one row that has at least 2
+cells; it is read from left to right. A down word is the same in a column, read from top to
+bottom. The cells in which at least one word starts are numbered 1, 2, 3, .. row by row from the
+top, and from left to right inside a row. A cell in which an across word and a down word both
+start has one number.
+Output:
+  - the line "across", then one line "N WORD" for every across word, by rising number N of its
+    first cell;
+  - the line "down", then the same for the down words;
+  - the line "single K", K being the number of white cells that belong to no word at all;
+  - then for every text that is the text of two or more words (across and down words counted
+    together) one line "twice WORD M", M being the number of words with that text (it may be
+    more than 2), in byte order of the texts.
+The lines "across", "down" and "single K" are printed also when there are no words.
+Example input:
+4 5
+TO#AT
+OWE#O
+#E##N
+AT#B#
+Example output:
+across
+1 TO
+3 AT
+5 OWE
+6 AT
+down
+1 TO
+2 OWET
+4 TON
+single 1
+twice AT 2
+twice TO 2
+End of example.
+
+== p3: packet filter
+Input: the first line is "R P X": the number of rules (0 <= R <= 200), the number of packets
+(0 <= P <= 100000) and the default action X, "allow" or "deny". Then R rule lines and then P
+packet lines.
+A rule line is "ACTION PROTO SRC DST PORTS":
+  ACTION  allow or deny
+  PROTO   tcp, udp or any
+  SRC     any, or a network "a.b.c.d/n" with a, b, c, d from 0 to 255 and n from 0 to 32
+  DST     the same
+  PORTS   any, or one port "p", or a range "p-q" with p <= q (ports are from 0 to 65535)
+A packet line is "PROTO SRC DST PORT": PROTO is tcp or udp, SRC and DST are addresses "a.b.c.d",
+and PORT is from 0 to 65535. The numbers in the input have no extra leading zeros.
+
+An address is in a network "a.b.c.d/n" if its first n bits, as a 32-bit number with a highest,
+equal the first n bits of a.b.c.d. The other bits of a.b.c.d may be anything and play no part.
+"/0" and "any" hold every address. A rule matches a packet if its PROTO is any or that of the
+packet, the source of the packet is in SRC, the destination is in DST, and PORT is in PORTS. The
+first rule that matches, in input order, decides. The rules are numbered from 1.
+
+A rule J is covered by an earlier rule I if rule I matches every packet that rule J matches,
+where "every packet" means every possible packet, not only those of the input. Only single
+earlier rules count: a rule whose packets are all taken by several earlier rules together, but by
+no one of them alone, is not covered.
+Output: for every packet "A K", where A is the action and K the number of the deciding rule, or
+"A default" if no rule matches, A then being X. After the packets, for every rule in order one
+line "rule J hits N", N being the number of packets that it decided; if rule J is covered, the
+line is "rule J hits N covered I" with the smallest such I.
+Example input:
+4 4 deny
+allow tcp 10.0.0.0/8 any 80-90
+deny any 10.1.2.3/16 192.168.0.1/32 any
+allow tcp 10.1.0.0/16 any 85
+allow udp any any 53
+tcp 10.1.9.9 192.168.0.1 85
+udp 10.1.0.1 192.168.0.1 53
+udp 8.8.8.8 1.2.3.4 53
+tcp 11.0.0.1 1.1.1.1 80
+Example output:
+allow 1
+deny 2
+allow 4
+deny default
+rule 1 hits 1
+rule 2 hits 1
+rule 3 hits 0 covered 1
+rule 4 hits 1
+End of example.
+
+== p4: workshop plan
+Input: "R S O" on the first line (0 <= R <= 20000, 0 <= S <= 20000, 0 <= O <= 20000), then R
+recipe lines, S stock lines and O order lines. Names of items are 1 to 10 lower case letters.
+  recipe line  "NAME Y K q1 i1 q2 i2 .. qK iK": one run of this recipe makes Y units of the item
+               NAME and uses up qj units of the item ij, for every j (1 <= Y <= 1000,
+               1 <= K <= 20, 1 <= qj <= 1000; i1 .. iK are different). All recipes together have
+               at most 100000 ingredients.
+  stock line   "NAME q": q units of the item are on the shelf (0 <= q <= 10^12).
+  order line   "NAME q": q units of the item have to be delivered (1 <= q <= 10^9).
+No item has two recipes or two stock lines; it may have several order lines. No item needs
+itself, neither directly nor through other recipes. An item without a recipe is bought.
+
+The whole work is planned at once. The demand for an item is the sum of its order lines plus, for
+every recipe that uses it, the number of runs of that recipe times the q of this item in it. The
+need is the demand minus the stock, or 0 if the stock is at least the demand. For an item with a
+recipe the number of runs is need / Y rounded up, and the spare is runs*Y - need. For an item
+without a recipe, the need is what has to be bought. (In all inputs used, every demand and every
+runs*Y is at most 10^18.)
+Output:
+  - "buy NAME q" for every item without a recipe whose need q is above 0, in byte order;
+  - then "make NAME runs spare" for every item with at least 1 run. These lines are in the order
+    in which the work can be done: again and again, take among the items with at least 1 run that
+    are not listed yet, and all of whose ingredients that have at least 1 run are already listed,
+    the first one in byte order;
+  - then "left NAME q" for every item with a stock line whose stock is larger than its demand, q
+    being the stock minus the demand, in byte order (spare units do not count here);
+  - then the line "done".
+Example input:
+3 3 2
+table 1 2 4 leg 1 top
+leg 2 1 1 wood
+top 1 2 3 wood 8 glue
+leg 3
+wood 2
+paint 5
+table 2
+leg 1
+Example output:
+buy glue 16
+buy wood 7
+make leg 3 0
+make top 2 0
+make table 2 0
+left paint 5
+done
+End of example.
+
+== p5: family words
+Input: "N Q" on the first line (1 <= N <= 100000, 0 <= Q <= 100000), then N person lines and Q
+question lines.
+A person line is "NAME SEX PARENT": NAME is 1 to 10 lower case letters, SEX is m or f, and PARENT
+is the name of the one parent of this person that is on record, or "-" if none is. All names are
+different, every PARENT has a person line of its own (before or after this one), and nobody is
+their own ancestor.
+A question line is "A B", two names of persons (possibly the same); it asks what A is to B.
+
+The ancestors of a person are the person, the parent, the parent's parent, and so on. If A and B
+have no ancestor in common, the answer is "unrelated". Otherwise let C be the common ancestor
+that is nearest to them, let a be the number of parent steps from A up to C and b the number of
+steps from B up to C. The answer depends on a, b and the sex of A (never on the sex of others).
+Where two words are given as x|y, the first is used when A is m and the second when A is f.
+  a = 0, b = 0       self
+  a = 0, b = 1       father|mother
+  a = 0, b = 2       grandfather|grandmother
+  a = 0, b >= 3      Gx great-grandfather|grandmother    with G = b - 2
+  b = 0, a = 1       son|daughter
+  b = 0, a = 2       grandson|granddaughter
+  b = 0, a >= 3      Gx great-grandson|granddaughter     with G = a - 2
+  a = 1, b = 1       brother|sister
+  a = 1, b = 2       uncle|aunt
+  a = 1, b >= 3      Gx great-uncle|aunt                 with G = b - 2
+  b = 1, a = 2       nephew|niece
+  b = 1, a >= 3      Gx great-nephew|niece               with G = a - 2
+  a >= 2, b >= 2     cousin D, or cousin D removed E     with D = min(a, b) - 1 and
+                     E = the difference between a and b; the first form is used when E = 0
+"Gx" stands for the number G followed by the letter x, then one space, as in
+"2x great-grandmother" or "1x great-uncle".
+Output: one line for each question, in order.
+Example input:
+8 7
+eve f ann
+ann f -
+bob m ann
+cal m bob
+dee f cal
+fay f eve
+gus m -
+hal m dee
+ann hal
+hal ann
+eve dee
+cal fay
+fay dee
+eve eve
+gus ann
+Example output:
+2x great-grandmother
+2x great-grandson
+1x great-aunt
+cousin 1
+cousin 1 removed 1
+self
+unrelated
+End of example.
+
+== p6: robots in step
+Input: "H W K" on the first line (1 <= H, W <= 100, 0 <= K <= 2000), then H lines of W
+characters ("." a free cell, "#" a wall), then K robot lines "r c d PROG": the robot starts in
+row r (1 to H, from the top) and column c (1 to W, from the left), looking in the direction d,
+one of N (towards row 1), E (towards column W), S, W (towards column 1). PROG has 1 to 5000
+characters out of F, L, R and W. The starting cells are free and all different. All programs
+together have at most 200000 characters.
+
+Time goes in ticks 1, 2, 3, .. . In tick t every robot whose program has at least t characters
+carries out character number t; all robots do this at the same moment. A robot whose program has
+ended stays where it is, and it still occupies its cell.
+  L, R   the robot turns a quarter to the left or to the right (from N, L gives W and R gives E)
+  W      the robot waits
+  F      the robot tries to move one cell in its direction. Its target is that cell.
+All moves of a tick are decided together, from the positions at the start of the tick. A move
+fails if
+  - the target is outside the grid or a wall; or
+  - two or more robots have this same cell as their target in this tick (all of them fail); or
+  - the target holds a robot that does not leave it in this tick: one that does not do F in this
+    tick, or whose own move fails; or
+  - the target holds a robot whose target is the cell of this robot (the two would pass through
+    each other; both fail).
+Every other move succeeds. So a robot may move into a cell that is being left in the same tick,
+a whole line of robots may advance together, and three or more robots that move round a closed
+circle, each into the cell of the next, all succeed. A robot whose move fails stays where it is;
+the F is used up all the same, and it counts as one failure of that robot.
+Output: for each robot, in input order, "r c d n": where it is at the end, where it looks, and
+its number of failures. Then "failed X", the number of all failures, and "first T", the number of
+the first tick in which a move failed, or "first none". With no robots the output is "failed 0"
+and "first none".
+Example input:
+3 4 4
+....
+..#.
+....
+1 1 E FFFF
+1 2 E FWF
+3 4 W FRFF
+3 2 E F
+Example output:
+1 3 E 2
+1 4 E 0
+2 4 N 2
+3 2 E 1
+failed 5
+first 1
+End of example.
+
+== p7: line search
+Input: "P T" on the first line (1 <= P <= 10, 0 <= T <= 2000), then P pattern lines, then T text
+lines. A pattern line has 0 to 60 characters with codes 32 to 126, a text line 0 to 100000; all
+text lines together have at most 100000 characters. In these two kinds of lines every space
+counts, also at the start and at the end.
+
+The characters \ . [ ] ( ) | * + ? ^ $ are special. A pattern is one or more parts separated by
+"|". A part is a sequence of zero or more items. An item is an atom, which may be followed by one
+of "*" (the atom any number of times, also none), "+" (once or more) or "?" (not at all or once).
+An atom is
+  - a character that is not special: it matches itself;
+  - "\" followed by a special character: it matches that character;
+  - ".": matches any one character;
+  - "^": matches the empty text at the start of a text line, and nowhere else;
+  - "$": matches the empty text at the end of a text line, and nowhere else;
+  - "(" pattern ")": a group;
+  - a class "[..]" or "[^..]", which matches one character: after "[" or "[^" come one or more
+    members and then "]". A member is one class character, or two class characters with "-"
+    between them, which stands for all codes from the first to the second (the first must not be
+    larger than the second). A class character is any character other than "\", "]" and "-", or
+    one of the pairs "\\", "\]", "\-", "\^", which stand for the second character. "[^..]" matches
+    any character that is in none of the members. A "^" directly after "[" always has this
+    meaning; anywhere else in a class it is an ordinary class character. "[" and all other
+    special characters not named here are ordinary class characters.
+"*", "+" and "?" must follow an atom other than "^" and "$": they cannot start a part, cannot
+follow one another, and cannot follow "^" or "$" (a group may be repeated, whatever it
+contains). A pattern that does not have the form described here is bad: for example "a**", "(a",
+"a)", "]", "[]", "[^]", "[a-]", "[-a]", "[a-c-e]", "[z-a]", "\n" or a single "\" at the end. The
+empty pattern, "()" and "a|" are good.
+
+A pattern matches a piece of a text line (a run of zero or more characters that follow each
+other, at a certain place in the line) in the usual way of regular expressions: one of its parts
+matches the piece, and a part matches it if the piece can be cut into one stretch for each item,
+in order, that the item matches.
+Output: one line for each pattern, in input order:
+  "bad"        the pattern is bad
+  "0"          no text line has a piece that the pattern matches
+  "M L S N"    M is the number of text lines that have such a piece; L is the number (from 1) of
+               the first of them; in that line, S is the first column (from 1) at which a matching
+               piece starts, and N the length of the longest matching piece that starts there. An
+               empty piece may start right after the last character, at column length+1.
+Example input:
+6 4
+ab+
+(a|b)*c
+o.$
+^[^a-y]*$
+x**
+q
+hello
+cabbbab abc
+zz top
+
+Example output:
+1 2 2 4
+1 2 1 1
+1 3 5 2
+1 4 1 0
+bad
+0
+End of example.
+
+== p8: windows on a screen
+Input: "W H N" on the first line (1 <= W, H <= 1000000000, 0 <= N <= 20000), then N command
+lines. The screen consists of the cells (x, y) with 0 <= x < W and 0 <= y < H. A window covers
+the cells with X <= x < X+w and Y <= y < Y+h; it may lie partly or wholly outside the screen.
+The open windows are in a stack from bottom to top. The commands are numbered from 1.
+An ID is 1 to 8 letters or digits. -1000000000 <= X, Y, x, y <= 1000000000 and
+1 <= w, h <= 2000000000.
+
+  open ID X Y w h   opens a window with its corner at (X, Y) on top of the stack
+  close ID          removes the window
+  raise ID          puts the window on top of the stack
+  lower ID          puts the window at the bottom of the stack
+  move ID X Y       gives the window the new corner (X, Y); its size and its place in the stack
+                    stay
+  click x y         if the cell (x, y) is on the screen and some window covers it, the topmost of
+                    these windows is put on top of the stack and "hit ID" is printed with its ID;
+                    otherwise "miss" is printed
+
+"open" with the ID of a window that is open, and close, raise, lower or move with an ID of no open
+window, print "error K", K being the number of the command, and change nothing. After a window
+has been closed its ID may be used again. At most 2000 windows are open at any time.
+Output: the lines of the commands as described. After the last command, one line "ID A" for every
+open window, from the top of the stack to the bottom, A being the number of screen cells that the
+window covers and that no window above it covers (it may be 0). Then "desktop A", the number of
+screen cells that no window covers.
+Example input:
+10 8 10
+open a 0 0 6 5
+open b 4 3 10 10
+open c -2 -2 4 4
+click 5 4
+click 20 4
+open a 1 1 1 1
+lower b
+click 5 4
+move c 8 0
+raise z
+Example output:
+hit b
+miss
+error 6
+hit a
+error 10
+a 30
+c 8
+b 24
+desktop 18
+End of example.

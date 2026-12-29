@@ -204,8 +204,8 @@ impl<'a> Lowerer<'a> {
         Ok(vec![from, Expr::Const(1), count])
     }
 
-    /// `base[from..to]`, a copy of part of a list or a string.
-    fn slice(&mut self, n: &'a Node) -> R<Spot> {
+    /// `base[from..to]`: what is in there, the list or the string, and the ends.
+    fn ends_of(&mut self, n: &'a Node) -> R<(Spot, Vec<Expr>)> {
         let base = self.spot(&n.kids[0])?;
         let range = &n.kids[1];
         let mut words = [base.place.word(0)];
@@ -231,6 +231,34 @@ impl<'a> Lowerer<'a> {
         bounds.push(to);
         let mut words = vec![list];
         words.extend(bounds);
+        Ok((base, words))
+    }
+
+    /// Lends `base[from..to]` to be changed where it is. Gives the word that is the list then,
+    /// and what was in front of the elements.
+    pub(super) fn part_of_list(&mut self, n: &'a Node) -> R<(Expr, Expr)> {
+        let (base, mut words) = self.ends_of(n)?;
+        let Some(elem) = base.ty.element() else {
+            return internal(format!("`{}` has no elements", base.ty.name()));
+        };
+        let step = 8 * self.layouts.stride(elem)? as i64;
+        self.hold_all(&mut words);
+        let [list, from, to] = [0, 1, 2].map(|i| words[i].clone());
+        words.extend(self.blame(n));
+        let check = self.runtime("__check_part", words);
+        self.out.push(Stmt::Do(check));
+        let before = Expr::bin(Bin::Mul, from.clone(), Expr::Const(step));
+        let at = self.steady(Expr::bin(Bin::Add, list, before));
+        let kept = self.steady(Place::at(at.clone()).word(0));
+        let count = Expr::bin(Bin::Sub, to, from);
+        let begin = self.runtime("__put_length", vec![at.clone(), count]);
+        self.out.push(Stmt::Do(begin));
+        Ok((at, kept))
+    }
+
+    /// `base[from..to]`, a copy of part of a list or a string.
+    fn slice(&mut self, n: &'a Node) -> R<Spot> {
+        let (base, mut words) = self.ends_of(n)?;
         words.extend(self.blame(n));
         let ty = self.ty(n)?;
         let part = match base.ty.element() {
@@ -274,6 +302,15 @@ impl<'a> Lowerer<'a> {
 
     /// `base[index]`
     fn element(&mut self, n: &'a Node) -> R<Spot> {
+        if check::is_lent_part(n) {
+            let (at, kept) = self.part_of_list(n)?;
+            self.declare_part(&at, kept);
+            return Ok(Spot {
+                place: Place::Words(vec![at]),
+                ty: self.ty(n)?,
+                owner: None,
+            });
+        }
         if n.kids[1].kind == Kind::Range {
             return self.slice(n);
         }
@@ -578,7 +615,15 @@ impl<'a> Lowerer<'a> {
 
             Kind::Unary => one(self.unary(n)?),
             Kind::Binary => one(self.binary(n)?),
-            Kind::Call => self.call(n),
+            Kind::Call => {
+                let mark = self.vars.len();
+                let mut values = self.call(n)?;
+                if self.vars[mark..].iter().any(|v| v.is_part) {
+                    // The rest of the statement can use the lists again.
+                    self.after(&mut values, |s| s.end_parts(mark, |_| true))?;
+                }
+                Ok(values)
+            }
             Kind::ArrayLit => one(self.list(n)?),
             Kind::ArrayRepeat => one(self.repeated(n)?),
             Kind::StructLit => self.struct_literal(n),
