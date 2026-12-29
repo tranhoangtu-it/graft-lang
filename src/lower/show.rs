@@ -242,7 +242,7 @@ impl<'a> Lowerer<'a> {
                     "range" => "__show_range",
                     "set" => "__show_set",
                     "heap" => "__show_heap",
-                    "big" => "__show_big",
+                    "big" => "__show_whole",
                     _ => "__show_deque",
                 };
                 let more = self.library(function, types, vec![Expr::Get(out), value]);

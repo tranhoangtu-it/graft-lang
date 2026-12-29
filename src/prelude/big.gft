@@ -98,7 +98,7 @@ fn __big_mul(a: &big, b: &big) -> big {
 }
 
 // The quotient and the rest, which has the sign of `a`.
-fn __big_divide(a: &big, b: &big, __line: i64, __site: i64) -> (big, big) {
+fn __big_split(a: &big, b: &big, __line: i64, __site: i64) -> (big, big) {
     let m = len(b.limbs);
     if m == 0 {
         __divide_error(__line, __site);
@@ -158,17 +158,17 @@ fn __big_divide(a: &big, b: &big, __line: i64, __site: i64) -> (big, big) {
         }
         limbs[k] = digit * sign_a * sign_b;
     }
-    let (rest, _) = __big_divide(__trimmed(left), __big_of(scale * sign_a));
+    let (rest, _) = __big_split(__trimmed(left), __big_of(scale * sign_a));
     (__trimmed(limbs), rest)
 }
 
 fn __big_div(a: &big, b: &big, __line: i64, __site: i64) -> big {
-    let (quotient, _) = __big_divide(a, b);
+    let (quotient, _) = __big_split(a, b);
     quotient
 }
 
 fn __big_rem(a: &big, b: &big, __line: i64, __site: i64) -> big {
-    let (_, rest) = __big_divide(a, b);
+    let (_, rest) = __big_split(a, b);
     rest
 }
 
@@ -188,7 +188,7 @@ fn __order_big(a: &big, b: &big) -> i64 {
     0
 }
 
-fn __show_big(out: i64, n: &big) -> i64 {
+fn __show_whole(out: i64, n: &big) -> i64 {
     let count = len(n.limbs);
     if count == 0 {
         return __add_byte(out, '0');
@@ -322,7 +322,7 @@ fn pow_mod(base: &big, exponent: &big, m: &big, __line: i64, __site: i64) -> big
     let two = __big_of(2);
     let mut left = clone(exponent);
     while len(left.limbs) > 0 {
-        let (half, odd) = __big_divide(left, two);
+        let (half, odd) = __big_split(left, two);
         if len(odd.limbs) > 0 {
             out = __big_rem(__big_mul(out, square), m);
         }

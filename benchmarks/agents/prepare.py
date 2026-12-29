@@ -43,8 +43,7 @@ When you are finished, answer with one line for each problem (done or not, and w
 it), and then with at most five lines on what in the language or in the messages of the compiler held
 you up or helped you."""
 NEW = """
-Graft is a new language that you do not know. This is what there is to know about it. The errors of
-its compiler are JSON; where one has a `fix`, that is the change it suggests.
+Graft is a new language that you do not know. This is what there is to know about it.
 
 <guide>
 {guide}

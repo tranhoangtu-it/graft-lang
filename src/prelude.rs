@@ -226,6 +226,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_name_is_declared_twice() {
+        for os in [Os::Windows, Os::Linux] {
+            let whole = project(os).expect("the library parses");
+            let mut names: Vec<&str> = whole.items.iter().map(|i| i.val.as_str()).collect();
+            names.sort_unstable();
+            let twice: Vec<&[&str]> = names.windows(2).filter(|w| w[0] == w[1]).collect();
+            assert!(twice.is_empty(), "{twice:?}");
+        }
+    }
+
+    #[test]
     fn a_function_read_alone_is_the_one_in_its_file() {
         for os in [Os::Windows, Os::Linux] {
             let whole = project(os).expect("the library parses");

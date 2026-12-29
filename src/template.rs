@@ -311,6 +311,14 @@ fn spread(args: &mut Vec<Node>) {
     if args.len() < 2 || first.kind == Kind::Str && has_holes(&first.val) {
         return;
     }
+    let is_template = |text: &str| {
+        let raw = split(text).unwrap_or_default();
+        let is_value = |r: &Raw| match r {
+            Raw::Hole(value, _) => value_in(value).is_some(),
+            Raw::Text(_) => true,
+        };
+        raw.iter().all(is_value) && raw.iter().any(|r| matches!(r, Raw::Hole(..)))
+    };
     let mut text = String::new();
     let mut values = Vec::new();
     let span = first.span;
@@ -319,8 +327,10 @@ fn spread(args: &mut Vec<Node>) {
             text.push(' ');
         }
         match a.kind {
-            // The first text is a template by itself, braces and all.
-            Kind::Str if i == 0 && split(&a.val).is_ok() => text.push_str(&a.val),
+            // The first text is a template in any case, the others if they hold values.
+            Kind::Str if is_template(&a.val) || i == 0 && split(&a.val).is_ok() => {
+                text.push_str(&a.val);
+            }
             Kind::Str => text.push_str(&escape(&a.val)),
             _ => {
                 text.push_str("{}");
