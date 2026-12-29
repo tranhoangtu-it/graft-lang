@@ -210,6 +210,15 @@ fn __panic(message: i64, __line: i64, __site: i64) {
     __stop(__line, __site);
 }
 
+// Writes a value to the errors, with the place in the program and the text it comes from, and
+// gives it back. It is for looking for a mistake, so no function has to declare it.
+fn dbg<T>(x: T, what: &string, __line: i64, __site: i64) -> T {
+    let file: string = __own(__clone_text(__site + __peek(__site + 8)));
+    let said = "[{file}:{__peek(__site) + __line}] {what} = {x:?}\n";
+    __complain(__word(said));
+    x
+}
+
 fn __stop(line: i64, site: i64) {
     __put_text(__word("\n  at "));
     __put_text(site + __peek(site + 8));

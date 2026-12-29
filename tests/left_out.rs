@@ -43,3 +43,42 @@ fn main() {
         "big\n3 5\n  x|\n2\n3 1\n3 Some(3)\n"
     );
 }
+
+#[test]
+fn values_can_be_looked_into_on_their_way() {
+    let text = r#"
+struct P { x: i32, name: String }
+fn sq(x: i32) -> i32 { dbg!(x) * x }
+fn main() {
+    let a = 3;
+    let c = dbg!(sq(a) + 1);
+    dbg!(c, a);
+    dbg!(a);
+    let p = P { x: 1, name: "n".to_string() };
+    dbg!(&p.name);
+    let q = dbg!(p);
+    println!("{} {}", q.x, q.name);
+}
+"#;
+    let folder = common::scratch_dir("dbg");
+    let file = folder.join("main.gft");
+    std::fs::write(&file, text).expect("a file");
+    let ran = Command::new(env!("CARGO_BIN_EXE_graft"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .expect("graft runs");
+    let _ = std::fs::remove_dir_all(&folder);
+    let errors = String::from_utf8_lossy(&ran.stderr).replace("\r\n", "\n");
+    let want = "\
+[main.gft:3] x = 3
+[main.gft:6] sq(a) + 1 = 10
+[main.gft:7] c = 10
+[main.gft:7] a = 3
+[main.gft:8] a = 3
+[main.gft:10] &p.name = \"n\"
+[main.gft:11] p = P { x: 1, name: \"n\" }
+";
+    assert_eq!(errors, want);
+    assert_eq!(String::from_utf8_lossy(&ran.stdout).trim_end(), "1 n");
+}

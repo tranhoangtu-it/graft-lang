@@ -3,7 +3,7 @@
 use crate::ast::{is_value, Kind, Node};
 use crate::defs::last_part;
 use crate::names;
-use crate::types::{Ty, RANGE};
+use crate::types::{is_tuple, Ty, RANGE};
 
 use super::binds::Source;
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
@@ -94,6 +94,11 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
+            // `dbg!(a, b);`
+            Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
+                let given = part.kids.first().unwrap_or(part);
+                matches!(given.target.get(), Some(Ty::Named("std::dbg", _)))
+            }),
             Kind::Call => {
                 let called = match e.target.get() {
                     Some(Ty::Named(name, _)) => name,
@@ -102,11 +107,13 @@ impl<'s> Checker<'s> {
                 };
                 let name = last_part(called);
                 let stops = matches!(name, "unwrap" | "expect" | "unwrap_err");
+                // It writes to the errors, and says so to nobody.
+                let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
                     !f.effects.is_empty() || f.params.iter().any(changes)
                 });
-                !stops && !acts && !Self::is_of_chains(called)
+                !stops && !acts && !looks && !Self::is_of_chains(called)
             }
             _ => true,
         }

@@ -975,6 +975,11 @@ mixed with code for the new one. A loop over values that are made one by one goe
 only the old code knows how far they are. A program with errors changes nothing; the errors are shown,
 and the program goes on as it was until they are gone.
 
+To look into a program that is running, put `dbg!(..)` around a value and save: from then on the value
+is written to the standard error output each time it is worked out, with its place and its text, as in
+`[main.gft:9] tick = 41`. `dbg!` gives the value back, so it can stand anywhere, and no function has to
+say `uses io` for it.
+
 With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
 `failed`) and the names of the functions in `live`, `waiting`, `kept`, `inside` (their
 lambdas are live) and `unused`. The browser editor
