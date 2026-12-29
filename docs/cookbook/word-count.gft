@@ -1,0 +1,16 @@
+// Counts the lines, words and bytes of files, and lists the most frequent words.
+// usage: word-count FILE..
+
+fn main() -> result<unit, string> {
+    let mut seen = new_map();
+    for path in args() {
+        let text = read_file(path)?;
+        print("{text.lines().len():>6} {text.words().len():>6} {text.len():>6} {path}");
+        for word in text.to_lower().split(|c| !c.is_alphanumeric()) {
+            if word != "" { seen[word] += 1; }
+        }
+    }
+    let top = seen.entries().sorted_by_key(|(word, count)| (-count, clone(&word)));
+    for (word, count) in top.take(5) { print("{count:>4} {word}"); }
+    ok()
+}

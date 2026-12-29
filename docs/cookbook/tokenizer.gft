@@ -1,0 +1,48 @@
+// Cuts a line of source text into tokens.
+// usage: tokenizer < source
+
+enum Token { Name(string), Number(i64), Text(string), Symbol(string) }
+
+fn tokens(source: &string) -> result<vec<Token>, string> {
+    let chars = source.chars();
+    let mut out = [];
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let start = i;
+        i += 1;
+        if c.is_space() { continue; }
+        if c.is_letter() || c == '_' {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') { i += 1; }
+            out.push(Token::Name(chars[start..i].map(|c| to_string(c)).join("")));
+        } else if c.is_digit() {
+            while i < chars.len() && chars[i].is_digit() { i += 1; }
+            let text = chars[start..i].map(|c| to_string(c)).join("");
+            out.push(Token::Number(text.parse_i64().ok_or("too large: {text}")?));
+        } else if c == '"' {
+            while i < chars.len() && chars[i] != '"' { i += 1; }
+            if i == chars.len() { return err("a text is not closed"); }
+            out.push(Token::Text(chars[start + 1..i].map(|c| to_string(c)).join("")));
+            i += 1;
+        } else {
+            let mut symbol = to_string(c);
+            if let some(next) = chars.get(i) {
+                if ["==", "!=", "<=", ">=", "->", "&&", "||"].contains("{c}{next}") {
+                    symbol.push(next);
+                    i += 1;
+                }
+            }
+            out.push(Token::Symbol(symbol));
+        }
+    }
+    ok(out)
+}
+
+fn main() {
+    while let some(line) = read_line() {
+        match tokens(line) {
+            ok(found) => { for token in found { print("{token:?}"); } }
+            err(why) => print("error: {why}"),
+        }
+    }
+}

@@ -1,0 +1,4 @@
+fine: f(a[0], {b})
+unexpected ) at column 6: f(a[0)]
+unclosed bracket at column 1: ((x)
+unexpected ) at column 2: x)

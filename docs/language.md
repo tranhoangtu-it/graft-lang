@@ -492,6 +492,14 @@ The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
 
+## Documentation without a network
+
+The compiler carries its documentation, so what it prints fits the version that prints it.
+`graft guide` prints the short page for who knows Rust, `graft guide list` the names of the topics on
+this page and `graft guide <topic>` one of them, such as `graft guide ownership`. `graft guide examples`
+lists complete programs for common tasks, and `graft guide examples word-count` prints the source of
+one, ready to be saved to a file and changed.
+
 ## Limits
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless

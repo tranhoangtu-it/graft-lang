@@ -1,0 +1,33 @@
+// Matrix product and determinant.
+// usage: matrix
+
+fn multiply(a: &[vec<f64>], b: &[vec<f64>]) -> vec<vec<f64>> {
+    a.map(|row| (0..b[0].len()).map(|j| (0..b.len()).map(|k| row[k] * b[k][j]).sum()))
+}
+
+// By elimination, with the largest pivot of each column.
+fn determinant(m: &[vec<f64>]) -> f64 {
+    let mut a = m.map(|row| clone(row));
+    let mut det = 1.0;
+    for i in 0..a.len() {
+        let pivot = (i..a.len()).greatest_by_key(|r| a[r][i].abs()).unwrap_or(i);
+        if a[pivot][i] == 0.0 { return 0.0; }
+        if pivot != i {
+            a.swap(i, pivot);
+            det = -det;
+        }
+        det *= a[i][i];
+        for r in i + 1..a.len() {
+            let factor = a[r][i] / a[i][i];
+            for c in i..a.len() { a[r][c] -= factor * a[i][c]; }
+        }
+    }
+    det
+}
+
+fn main() {
+    let a: vec<vec<f64>> = [[2, 1], [1, 3]];
+    let b: vec<vec<f64>> = [[0, 1], [5, -2]];
+    for row in multiply(a, b) { print(row); }
+    print("{determinant(a):.3} {determinant(b):.3}");
+}

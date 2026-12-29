@@ -3,3 +3,4 @@
 *.pdb
 /.claude/
 __pycache__/
+/site/

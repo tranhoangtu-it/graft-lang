@@ -1,0 +1,18 @@
+// Draws a histogram of numbers in the terminal.
+// usage: histogram < numbers
+
+const BARS: i64 = 5;
+
+fn main() {
+    let values = read_input().ints();
+    if values.len() == 0 { return; }
+    let (low, high) = (values.min(), values.max());
+    let width = (high - low) / BARS + 1;
+    let mut counts = [0; BARS];
+    for v in values { counts[(v - low) / width] += 1; }
+    for i, count in counts {
+        let from = low + i * width;
+        let bar = "#".repeat(count);
+        print("{from:>4} to {from + width - 1:>4} | {bar}");
+    }
+}

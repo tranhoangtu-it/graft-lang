@@ -1,0 +1,20 @@
+// Groups records by a field and totals each group.
+// usage: group-and-count < sales.txt   (lines of: region product amount)
+
+struct Total { count: i64, amount: i64 }
+
+fn main() {
+    let mut totals: map<string, Total> = new_map();
+    for line in read_input().lines() {
+        let words = line.words();
+        if words.len() != 3 { continue; }
+        let [region, _, amount] = words;
+        let mut total = totals.get_or(region, Total { count: 0, amount: 0 });
+        total.count += 1;
+        total.amount += amount.parse_i64().unwrap_or(0);
+        totals[region] = total;
+    }
+    for (region, t) in totals.entries().sorted_by_key(|(_, t)| -t.amount) {
+        print("{region:<6} {t.count:>3} sales {t.amount:>6}");
+    }
+}

@@ -1,0 +1,36 @@
+// Generic types: a stack that keeps its smallest element at hand, and a list of
+// items kept in order.
+
+struct MinStack<T> { items: vec<(T, T)> }
+
+fn push<T>(stack: &mut MinStack<T>, item: T) {
+    let least = match stack.items.last() {
+        some((_, m)) if m < item => clone(&m),
+        _ => clone(item),
+    };
+    stack.items.push((item, least));
+}
+
+fn pop<T>(stack: &mut MinStack<T>) -> option<T> {
+    let (item, _) = stack.items.pop()?;
+    some(item)
+}
+
+fn smallest<T>(stack: &MinStack<T>) -> option<T> {
+    let (_, least) = stack.items.last()?;
+    some(least)
+}
+
+fn insert_sorted<T>(list: &mut vec<T>, item: T) {
+    let at = list.lower_bound(item);
+    list.insert(at, item);
+}
+
+fn main() {
+    let mut numbers = MinStack { items: [] };
+    for n in [5, 3, 7, 1] { push(&mut numbers, n); }
+    print("{smallest(numbers):?} {pop(&mut numbers):?} {smallest(numbers):?}");
+    let mut words = [];
+    for w in ["pear", "fig", "plum", "apple"] { insert_sorted(&mut words, w); }
+    print(words);
+}

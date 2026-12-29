@@ -1,0 +1,17 @@
+// Median and percentiles of the numbers on the standard input.
+// usage: percentiles < numbers
+
+// The value below which the share p of the sorted values lies, between two of
+// them in proportion.
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    let at = p * to_f64(sorted.len() - 1);
+    let low = to_i64(at.floor());
+    let high = (low + 1).min(sorted.len() - 1);
+    sorted[low] + (sorted[high] - sorted[low]) * (at - to_f64(low))
+}
+
+fn main() {
+    let values = read_input().floats().sorted();
+    if values.len() == 0 { return; }
+    for p in [50, 90, 99] { print("p{p}: {percentile(values, to_f64(p) / 100.0):.2}"); }
+}

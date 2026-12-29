@@ -1,0 +1,18 @@
+// The K largest numbers of a long stream, with a heap that never holds more
+// than K of them.
+// usage: top-k [K] < numbers
+
+fn main() {
+    let k = args().first().and_then(|a| a.parse_i64()).unwrap_or(3);
+    let mut heap = new_heap();
+    while let some(line) = read_line() {
+        for x in line.ints() {
+            heap.push(x);
+            // The heap gives its least value first.
+            if heap.len() > k { heap.pop(); }
+        }
+    }
+    let mut top = [];
+    while let some(x) = heap.pop() { top.push(x); }
+    print(top.rev());
+}

@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light dark;
+  --page: #fbfcfa;
+  --text: #1c241f;
+  --quiet: #586459;
+  --line: #d9e0d8;
+  --code: #eef2ec;
+  --link: #17663a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111613;
+    --text: #dfe7e0;
+    --quiet: #9aa89e;
+    --line: #2b352e;
+    --code: #19201b;
+    --link: #7fd69a;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 1rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: break-word;
+}
+
+header, main, footer {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1.1rem;
+}
+
+header { border-bottom: 1px solid var(--line); }
+
+nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.1rem;
+  margin: 0;
+  padding: 0.8rem 0;
+  list-style: none;
+}
+
+nav a[aria-current] { font-weight: 600; }
+
+a { color: var(--link); }
+
+h1, h2, h3 { line-height: 1.25; }
+h1 { font-size: 1.75rem; margin: 1.6rem 0 1rem; }
+h2 { font-size: 1.3rem; margin: 2.2rem 0 0.8rem; }
+h3 { font-size: 1.05rem; margin: 1.6rem 0 0.6rem; }
+
+code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+
+code {
+  background: var(--code);
+  border-radius: 3px;
+  padding: 0.05em 0.3em;
+  font-size: 0.9em;
+}
+
+pre {
+  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.8rem 0.9rem;
+  overflow-x: auto;
+  line-height: 1.45;
+}
+
+pre code { background: none; padding: 0; font-size: 0.85rem; overflow-wrap: normal; }
+
+.table { overflow-x: auto; }
+
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+
+th, td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: normal;
+}
+
+table.numbers td { white-space: nowrap; }
+table.numbers td + td, table.numbers th + th { text-align: right; }
+
+@media (max-width: 30rem) {
+  table { font-size: 0.82rem; }
+  th, td { padding: 0.35rem 0.35rem; }
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  margin-top: 3rem;
+  padding-top: 0.8rem;
+  padding-bottom: 2rem;
+  color: var(--quiet);
+  font-size: 0.9rem;
+}

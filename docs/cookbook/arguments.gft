@@ -1,0 +1,35 @@
+// Reads command line arguments: flags, an option with a value, and file names.
+// usage: arguments [-v] [-n COUNT] NAME..
+
+struct Options { verbose: bool, count: i64, names: vec<string> }
+
+fn parse(args: &[string]) -> result<Options, string> {
+    let mut options = Options { verbose: false, count: 1, names: [] };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "-v" | "--verbose" => options.verbose = true,
+            "-n" => {
+                i += 1;
+                let some(text) = args.get(i) else { return err("-n needs a number"); };
+                options.count = text.parse_i64().ok_or("not a number: {text}")?;
+            }
+            name if name.starts_with("-") => return err("unknown option: {name}"),
+            name => options.names.push(name.clone()),
+        }
+        i += 1;
+    }
+    ok(options)
+}
+
+fn main() {
+    let options = match parse(args()) {
+        ok(options) => options,
+        err(why) => {
+            eprint(why);
+            exit(2);
+        }
+    };
+    if options.verbose { print("options: {options:?}"); }
+    for name in options.names { for _ in 0..options.count { print("hello {name}"); } }
+}

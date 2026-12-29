@@ -1,0 +1,24 @@
+// Integers of any size: factorials, Fibonacci numbers and a large power.
+
+fn factorial(n: i64) -> big {
+    let mut f = big(1);
+    for i in 2..=n { f *= i; }
+    f
+}
+
+fn fibonacci(n: i64) -> big {
+    let (mut a, mut b) = (big(0), big(1));
+    for _ in 0..n { (a, b) = (clone(b), a + b); }
+    a
+}
+
+fn main() {
+    print(factorial(30));
+    print(fibonacci(100));
+    let digits = factorial(1000).to_string();
+    print(
+        "1000! has {digits.len()} digits, their sum is {}",
+        digits.chars().map(|c| c.to_digit(10).unwrap_or(0)).sum(),
+    );
+    print(big(2).pow(127) - 1);
+}

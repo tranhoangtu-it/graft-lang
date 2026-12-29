@@ -1,0 +1,48 @@
+// A state machine as an enum and a `match`: a vending machine that sells one
+// thing for 30.
+// usage: state-machine < events   (coin N, take, cancel)
+
+enum State { Waiting, Paying(i64), Ready(i64) }
+
+enum Event { Coin(i64), Take, Cancel }
+
+const PRICE: i64 = 30;
+
+fn next(state: &State, event: &Event) -> (State, string) {
+    match (state, event) {
+        (State::Waiting, Event::Coin(n)) => next(&State::Paying(0), &Event::Coin(n)),
+        (State::Paying(paid), Event::Coin(n)) => {
+            let total = paid + n;
+            if total >= PRICE {
+                (State::Ready(total - PRICE), "paid")
+            } else {
+                (State::Paying(total), "{PRICE - total} to go")
+            }
+        }
+        (State::Ready(change), Event::Take) => (State::Waiting, "here it is, change {change}"),
+        (State::Paying(paid), Event::Cancel) => (State::Waiting, "returned {paid}"),
+        _ => (clone(state), "not now"),
+    }
+}
+
+fn parse(line: &string) -> option<Event> {
+    match line.words() {
+        words if words.len() == 2 && words[0] == "coin" => some(Event::Coin(words[1].parse_i64()?)),
+        words if words.len() == 1 && words[0] == "take" => some(Event::Take),
+        words if words.len() == 1 && words[0] == "cancel" => some(Event::Cancel),
+        _ => none,
+    }
+}
+
+fn main() {
+    let mut state = State::Waiting;
+    while let some(line) = read_line() {
+        let some(event) = parse(line) else {
+            print("unknown: {line}");
+            continue;
+        };
+        let (new, said) = next(&state, &event);
+        state = new;
+        print("{line}: {said}");
+    }
+}
