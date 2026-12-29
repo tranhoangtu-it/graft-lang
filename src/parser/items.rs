@@ -5,6 +5,8 @@ use std::mem;
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
+use super::handles::settle_stars;
+use super::settle::settle_blocks;
 use super::{habits, settle, traits, Parser, R};
 use crate::types::Ty;
 
@@ -294,7 +296,10 @@ impl Parser {
             self.tails = true;
         }
         if self.tails || f.val == "main" {
-            settle(&mut f);
+            settle_blocks(&mut f);
+        }
+        if self.keeps_stars {
+            settle_stars(&mut f);
         }
         Ok(f)
     }

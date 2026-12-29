@@ -1,12 +1,13 @@
 //! `if`, `&&` and `||`, `?` and loops.
 
+use super::exprs::Spot;
 use super::flow::Var;
 use super::stmts::Want;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
-use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
 use crate::types::{Ty, RANGE};
 
@@ -321,6 +322,10 @@ impl<'a> Lowerer<'a> {
             self.for_numbers(s, spot.place, first, second)?;
             return self.leave(mark);
         }
+        if let Ty::Named("receiver", types) = spot.ty {
+            self.for_received(s, spot, types, first, second, noted)?;
+            return self.leave(mark);
+        }
         let is_taken = matches!(self.target(s), Some((TAKEN, _)));
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let elem = match spot.ty {
@@ -403,6 +408,70 @@ impl<'a> Lowerer<'a> {
         });
         self.leave_loop(true);
         self.leave(mark)
+    }
+
+    /// A loop over what comes out of a channel, which waits for it in each round.
+    fn for_received(
+        &mut self,
+        s: &'a Node,
+        spot: Spot,
+        types: &'static [Ty],
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let ty = spot.ty;
+        let place = match self.target(s) {
+            // It goes when the loop is over.
+            Some((TAKEN, _)) => {
+                let values = self.take(spot)?;
+                self.kept(values, ty)?.place
+            }
+            _ => self.steady_place(spot.place),
+        };
+        let word = place.word(0);
+        let i = self.word_local();
+        if first.is_some() {
+            self.set(i, Expr::Const(0));
+        }
+        self.enter_loop(&s.kids[1..], None)?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let next = Ty::with_args("option", &[noted]);
+            let callee = Callee::Fn(l.symbol_of("__next_received", types));
+            let mut words = l.result_of(callee, vec![word], next)?;
+            l.hold_all(&mut words);
+            let is_over = Expr::bin(Bin::Eq, words[0].clone(), Expr::Const(0));
+            l.out
+                .push(Stmt::If(is_over, vec![Stmt::Break(0)], Vec::new()));
+            if let Some(name) = first {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            let shape = l.layouts.shape(next)?;
+            let values = match shape.members[1].first() {
+                Some(p) => words[p.at..p.at + p.width].to_vec(),
+                None => Vec::new(),
+            };
+            l.declare_all(second, noted, values)?;
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        let mut next = Vec::new();
+        if first.is_some() {
+            next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
+        }
+        self.out.push(Stmt::Loop {
+            cond: Expr::Const(1),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
     }
 
     /// A loop over the numbers of a range.

@@ -86,8 +86,10 @@ impl<'a> Lowerer<'a> {
 
     /// The function that frees what the one in a block took along.
     fn freed(&mut self, along: &[(&'a str, Ty)]) -> R<Func> {
-        let env = self.word_local();
-        self.unpack(env, along)?;
+        // It is called by the word that has its address, the second one of the block.
+        let [env, block] = [self.word_local(), self.word_local()];
+        self.set(block, super::add(Expr::Get(env), -8));
+        self.unpack(block, along)?;
         self.leave(0)?;
         let symbol = std::mem::take(&mut self.symbol);
         let title = self.title.clone();

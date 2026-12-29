@@ -55,6 +55,12 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "joiner",
     "scope",
     "once",
+    "Duration",
+    "SendError",
+    "TrySendError",
+    "RecvError",
+    "TryRecvError",
+    "RecvTimeoutError",
 ];
 
 /// The types whose value is the address of a block that others may know as well, which is

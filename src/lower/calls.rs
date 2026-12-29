@@ -236,6 +236,9 @@ impl<'a> Lowerer<'a> {
                 types,
                 vec![self.borrowed(spot.place, spot.ty)?],
             ),
+            Ty::Named("receiver", types) => {
+                ("std::receiver::to_vec", types, vec![spot.place.word(0)])
+            }
             RANGE => ("std::range::to_vec", &[][..], self.read(spot.place, RANGE)?),
             // The first word of a set and of a heap is the list of what is in it.
             _ => return Ok(spot.place.word(0)),
@@ -542,6 +545,10 @@ impl<'a> Lowerer<'a> {
                 };
                 let symbol = self.symbol_of(read, &[]);
                 self.result_of(Callee::Fn(symbol), vec![text], ty)
+            }
+            "__fit" => {
+                let number = self.word(a)?;
+                Ok(vec![fit(self.ty(n)?, number)])
             }
             "__number" => {
                 let number = self.word(a)?;

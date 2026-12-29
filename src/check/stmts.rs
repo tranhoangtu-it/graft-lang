@@ -530,6 +530,7 @@ impl<'s> Checker<'s> {
             mutable: false,
             decl: None,
             lender: None,
+            of: None,
             taker: None,
         });
         self.child(s, 2, cx, Self::block);
@@ -695,6 +696,17 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
+            // Each round waits for the next value. Without `&` the loop takes the receiver
+            // over, so that the senders see its end.
+            Ty::Named("receiver", [t]) => {
+                self.need_effect(cx, s, "recv", "io");
+                Some(Elements {
+                    key: Ty::I64,
+                    value: *t,
+                    taken: own || on_the_spot,
+                    is_map: false,
+                })
+            }
             Ty::Named("map" | "BTreeMap", [k, v]) => Some(Elements {
                 key: if self.sigs.is_owned(*k) {
                     Ty::Ref(k, false)

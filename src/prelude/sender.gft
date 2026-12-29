@@ -1,0 +1,105 @@
+// The end of a channel where values go in, see `mpsc.gft`.
+
+// Puts a value into the queue of a channel whose lock is held, and lets go of that.
+fn __put_in<T>(at: i64, value: T) {
+    let mut queue: deque<T> = __take_value(at + 24);
+    queue.push_back(value);
+    __put_value(at + 24, queue);
+    __number_changes(at + 80);
+    __number_changes(at + 48);
+    let sleeps = __peek(at + 64) != 0;
+    __unlock(at);
+    if sleeps {
+        __wake(at + 48, 1);
+    }
+}
+
+// Whether there is room for one more value.
+fn __has_room(at: i64) -> bool {
+    let most = __peek(at + 40);
+    most < 0 || __peek(at + 80) - __peek(at + 88) < if most == 0 { 1 } else { most }
+}
+
+// Hands a value over. It comes back as an error if there is no receiver any more.
+fn send<T>(s: &sender<T>, value: T) -> result<unit, SendError<T>> uses io {
+    let at = __word(s);
+    __lock(at);
+    while __peek(at + 16) != 0 && !__has_room(at) {
+        __wait_in(at, 56, 72, -1);
+    }
+    if __peek(at + 16) == 0 {
+        __unlock(at);
+        return err(SendError::SendError(value));
+    }
+    let number = __peek(at + 80) + 1;
+    __put_in(at, value);
+    if __peek(at + 40) != 0 {
+        return ok();
+    }
+    // The receiver has to take it first.
+    __lock(at);
+    while __peek(at + 88) < number && __peek(at + 16) != 0 {
+        __wait_in(at, 56, 72, -1);
+    }
+    if __peek(at + 88) >= number {
+        __unlock(at);
+        return ok();
+    }
+    let mut queue: deque<T> = __take_value(at + 24);
+    let left = queue.pop_front();
+    __put_value(at + 24, queue);
+    __number_changes(at + 88);
+    __unlock(at);
+    match left {
+        some(value) => err(SendError::SendError(value)),
+        none => ok(),
+    }
+}
+
+// The same without waiting for room.
+fn try_send<T>(s: &sender<T>, value: T) -> result<unit, TrySendError<T>> uses io {
+    let at = __word(s);
+    __lock(at);
+    if __peek(at + 16) == 0 {
+        __unlock(at);
+        return err(TrySendError::Disconnected(value));
+    }
+    // Without a queue somebody has to be waiting for the value.
+    let is_awaited = __peek(at + 40) != 0 || __peek(at + 64) != 0;
+    if !__has_room(at) || !is_awaited {
+        __unlock(at);
+        return err(TrySendError::Full(value));
+    }
+    __put_in(at, value);
+    ok()
+}
+
+fn __clone_sender<T>(s: &sender<T>) -> sender<T> {
+    let at = __word(s);
+    __lock(at);
+    __poke(at + 8, __peek(at + 8) + 1);
+    __unlock(at);
+    __own(at)
+}
+
+fn __drop_sender<T>(s: &sender<T>) {
+    let at = __word(s);
+    if at == 0 {
+        return;
+    }
+    __lock(at);
+    let left = __peek(at + 8) - 1;
+    __poke(at + 8, left);
+    __number_changes(at + 48);
+    let has_receiver = __peek(at + 16) != 0;
+    __unlock(at);
+    if left == 0 {
+        if has_receiver {
+            __wake(at + 48, 1);
+        } else {
+            let like: receiver<T> = __own(at);
+            __free_channel(at, like);
+            __forget(like);
+        }
+    }
+}

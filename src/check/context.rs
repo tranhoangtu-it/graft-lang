@@ -22,6 +22,8 @@ pub(super) struct Var<'a> {
     pub(super) decl: Option<&'a Node>,
     /// What the `match` or the loop that made it looks into.
     pub(super) lender: Option<&'a Node>,
+    /// The variable that is part of, going through others that only look.
+    pub(super) of: Option<usize>,
     /// The loop or the arm that took its value out of another variable.
     pub(super) taker: Option<usize>,
 }
@@ -155,6 +157,15 @@ pub(crate) fn overlap(a: &str, b: &str) -> bool {
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     };
     within(a, b) || within(b, a)
+}
+
+/// The variable that an expression names a part of.
+fn root(n: &Node) -> Option<&str> {
+    match n.kind {
+        Kind::Var => n.val.split('.').next(),
+        Kind::Ref | Kind::Field | Kind::Index | Kind::Unary => root(&n.kids[0]),
+        _ => None,
+    }
 }
 
 /// Whether an expression or a statement mentions one of the variables.
@@ -480,7 +491,10 @@ impl<'a> Cx<'a> {
                     .is_some_and(|v| self.closures.contains(&v))
     }
 
-    pub(super) fn declare(&mut self, var: Var<'a>) {
+    pub(super) fn declare(&mut self, mut var: Var<'a>) {
+        // It can have the name of what it looks into, which is meant up to here.
+        let of = var.lender.and_then(root).and_then(|name| self.lookup(name));
+        var.of = of.map(|of| self.vars[of].of.unwrap_or(of));
         if var.name != "_" {
             self.scope.push(self.vars.len());
         }
@@ -809,6 +823,13 @@ impl<'a> Cx<'a> {
     /// the end.
     pub(super) fn note(&mut self, n: &'a Node, ty: Ty) {
         let ty = self.resolve(ty);
+        // That it is behind a handle was found out when it was looked at.
+        if n.ty
+            .behind()
+            .is_some_and(|(_, value)| self.resolve(value) == ty)
+        {
+            return;
+        }
         n.ty.set(ty);
         if ty.is_open() {
             self.open.push(n);

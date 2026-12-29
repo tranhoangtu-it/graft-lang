@@ -341,6 +341,9 @@ impl<'s> Checker<'s> {
         // What a name meant the last time it was checked may be no more.
         fn forget(n: &Node) {
             n.target.clear();
+            if n.ty.behind().is_some() {
+                n.ty.clear();
+            }
             n.kids.iter().for_each(forget);
         }
         forget(item);
@@ -521,6 +524,7 @@ impl<'s> Checker<'s> {
                     || matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
                 decl: None,
                 lender: None,
+                of: None,
                 taker: None,
             });
         }

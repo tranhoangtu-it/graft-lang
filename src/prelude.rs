@@ -52,6 +52,19 @@ const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/threads.gft")),
     ("thread", include_str!("prelude/thread.gft")),
     ("joiner", include_str!("prelude/joiner.gft")),
+    ("scope", include_str!("prelude/scope.gft")),
+    ("arc", include_str!("prelude/arc.gft")),
+    ("weak", include_str!("prelude/weak.gft")),
+    ("mutex", include_str!("prelude/mutex.gft")),
+    ("poisoned", include_str!("prelude/poisoned.gft")),
+    ("rwlock", include_str!("prelude/rwlock.gft")),
+    ("condvar", include_str!("prelude/condvar.gft")),
+    ("barrier", include_str!("prelude/barrier.gft")),
+    ("atomic", include_str!("prelude/atomic.gft")),
+    ("mpsc", include_str!("prelude/mpsc.gft")),
+    ("sender", include_str!("prelude/sender.gft")),
+    ("receiver", include_str!("prelude/receiver.gft")),
+    ("Duration", include_str!("prelude/duration.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");

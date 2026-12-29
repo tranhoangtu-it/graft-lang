@@ -201,7 +201,7 @@ fn __inherit_pages() {
 
 // What a thread was started for lies in a block:
 //   0       0 while it runs, 1 when it is done, 2 while somebody waits for that, 3 when
-//           nobody will ask
+//           nobody will ask, 4 when what it gave was taken
 //   8       the address of the number of threads that a scope waits for, or 0
 //   16      the function it runs, 24 the one around it that keeps what it gives
 //   32      what it gave
@@ -242,4 +242,17 @@ fn __start_task<T>(f: once<fn() -> T>, count: i64) -> i64 {
     __poke(state + 416, task);
     __new_thread(state);
     task
+}
+
+// A function that was made to run once never does, see `once.rs` of the compiler.
+fn __drop_once<F>(f: &once<F>) {
+    let at = __word(f);
+    if at == 0 {
+        return;
+    }
+    if __peek(at + 8) != 0 {
+        let end: fn() = __own(at + 8);
+        end();
+    }
+    __free(at);
 }

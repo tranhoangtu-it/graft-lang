@@ -1,0 +1,49 @@
+// How long something takes.
+struct Duration {
+    ns: i64,
+}
+
+fn from_secs(count: i64) -> Duration {
+    Duration { ns: count * 1000000000 }
+}
+
+fn from_millis(count: i64) -> Duration {
+    Duration { ns: count * 1000000 }
+}
+
+fn from_micros(count: i64) -> Duration {
+    Duration { ns: count * 1000 }
+}
+
+fn from_nanos(count: i64) -> Duration {
+    Duration { ns: count }
+}
+
+fn from_secs_f64(count: f64) -> Duration {
+    Duration { ns: to_i64(count * 1000000000.0) }
+}
+
+fn as_secs(d: &Duration) -> i64 {
+    d.ns / 1000000000
+}
+
+fn as_millis(d: &Duration) -> i64 {
+    d.ns / 1000000
+}
+
+fn as_micros(d: &Duration) -> i64 {
+    d.ns / 1000
+}
+
+fn as_nanos(d: &Duration) -> i64 {
+    d.ns
+}
+
+fn as_secs_f64(d: &Duration) -> f64 {
+    to_f64(d.ns) / 1000000000.0
+}
+
+// In whole milliseconds, never less than it is.
+fn __ms_of(d: Duration) -> i64 {
+    (d.ns + 999999) / 1000000
+}

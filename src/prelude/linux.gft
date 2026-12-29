@@ -355,6 +355,10 @@ fn __wake(at: i64, count: i64) {
     __system(202, at, 129, if count < 0 { 0x7FFFFFFF } else { count }, 0, 0, 0, 0);
 }
 
+fn __give_way() {
+    __system(24, 0, 0, 0, 0, 0, 0, 0);
+}
+
 // How many threads can run at the same time: the bits of the processors this program may use.
 fn __cores() -> i64 {
     let bits = __alloc(1024);

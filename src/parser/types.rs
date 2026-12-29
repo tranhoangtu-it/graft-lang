@@ -139,6 +139,9 @@ impl Parser {
         if let Some(ty) = self.aliased(&name, &args).or(habits::type_of(&name, &args)) {
             return Ok(ty);
         }
+        if let Some(ty) = self.shared_type(&name, &args) {
+            return Ok(ty);
+        }
         let wrong = |msg: String| {
             Err(SyntaxError {
                 code: "E0005",

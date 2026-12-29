@@ -1,0 +1,8 @@
+// What `lock` would give if a thread had stopped in the middle of a change. There is none.
+fn into_inner<G>(p: poisoned<G>) -> G {
+    let word = __word(p);
+    __forget(p);
+    __own(word)
+}
+
+fn __drop_poisoned<G>(p: &poisoned<G>) {}

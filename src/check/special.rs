@@ -500,8 +500,9 @@ impl<'s> Checker<'s> {
                 self.lend(n, 1, left, cx);
                 left.unwrap_or(Ty::I64)
             }
-            // A whole number as a number of the type its place calls for.
-            "__number" => {
+            // A whole number as a number of the type its place calls for, for `__fit` as `as`
+            // does it.
+            "__number" | "__fit" => {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "number", cx));
                 match want {
                     Some(t) => t,

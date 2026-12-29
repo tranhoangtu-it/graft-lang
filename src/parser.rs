@@ -5,6 +5,7 @@
 mod changes;
 mod exprs;
 mod habits;
+mod handles;
 mod items;
 mod patterns;
 mod settle;
@@ -156,6 +157,8 @@ pub(crate) fn number_lines(src: &str, items: &[Node]) {
 /// settled yet, since that depends on where it goes.
 pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
+    // What it means is known when it is in its place.
+    p.keeps_stars = true;
     let mut node = match cat {
         Category::Item => p.item()?,
         Category::Param => p.commented(Parser::param)?,
@@ -259,6 +262,12 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
+    /// Whether a `*` is kept that can matter, see `handles.rs`.
+    keeps_stars: bool,
+    /// Functions of the library that a `use` lets stand by their last name.
+    imported: Vec<&'static str>,
+    /// Whether the file has to do with channels.
+    has_channels: bool,
 }
 
 impl Parser {
@@ -297,6 +306,9 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
+            keeps_stars: false,
+            imported: Vec::new(),
+            has_channels: false,
         }
     }
 
@@ -320,6 +332,9 @@ impl Parser {
             functions: mem::take(&mut self.functions),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
+            keeps_stars: self.keeps_stars,
+            imported: mem::take(&mut self.imported),
+            has_channels: self.has_channels,
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

@@ -1,0 +1,77 @@
+// Channels: values go in at one end, for which there can be many senders, and come out at
+// the other in the same order. The block that both ends know:
+//   0       its lock
+//   8       how many senders there are, 16 whether the receiver is there
+//   24      the values that wait, as a `deque`
+//   40      the most that may wait, 0 when a sender stays until its value is taken, and -1
+//           without a limit
+//   48      a number that changes when a value comes or the last sender goes
+//   56      one that changes when a value is taken or the receiver goes
+//   64      whether the receiver sleeps, 72 how many senders do
+//   80      how many values came, 88 how many were taken
+enum SendError<T> {
+    SendError(T),
+}
+
+enum TrySendError<T> {
+    Full(T),
+    Disconnected(T),
+}
+
+enum RecvError {
+    RecvError,
+}
+
+enum TryRecvError {
+    Empty,
+    Disconnected,
+}
+
+enum RecvTimeoutError {
+    Timeout,
+    Disconnected,
+}
+
+fn channel<T>() -> (sender<T>, receiver<T>) {
+    __new_channel(-1)
+}
+
+// One in which at most `most` values wait.
+fn sync_channel<T>(most: i64) -> (sender<T>, receiver<T>) {
+    __new_channel(most)
+}
+
+fn __new_channel<T>(most: i64) -> (sender<T>, receiver<T>) {
+    let at = __alloc(96);
+    for word in 0..12 {
+        __poke(at + word * 8, 0);
+    }
+    __poke(at + 8, 1);
+    __poke(at + 16, 1);
+    __poke(at + 40, most);
+    let queue: deque<T> = new_deque();
+    __put_value(at + 24, queue);
+    (__own(at), __own(at))
+}
+
+// Sleeps until the number at `at + word` changes, and lets go of the lock meanwhile.
+fn __wait_in(at: i64, word: i64, sleepers: i64, ms: i64) {
+    let number = __peek(at + word);
+    __poke(at + sleepers, __peek(at + sleepers) + 1);
+    __unlock(at);
+    __about_to_wait();
+    __sleep_on(at + word, number, ms);
+    __lock(at);
+    __poke(at + sleepers, __peek(at + sleepers) - 1);
+}
+
+fn __number_changes(at: i64) {
+    __poke(at, __peek(at) + 1);
+}
+
+// Both ends are gone.
+fn __free_channel<T>(at: i64, like: &receiver<T>) {
+    let queue: deque<T> = __take_value(at + 24);
+    drop(queue);
+    __free(at);
+}

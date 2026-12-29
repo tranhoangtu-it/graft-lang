@@ -6,3 +6,13 @@ fn then<T>(holds: bool, value: fn() -> T) -> option<T> {
 fn then_some<T>(holds: bool, value: T) -> option<T> {
     if holds { some(value) } else { none }
 }
+
+// What `wait` of a barrier gives says whether this was the last thread.
+fn is_leader(b: bool) -> bool {
+    b
+}
+
+// The second part of what `wait_timeout` gives says whether the time was over.
+fn timed_out(b: bool) -> bool {
+    b
+}

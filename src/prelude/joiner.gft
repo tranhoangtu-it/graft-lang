@@ -2,30 +2,43 @@
 
 // Waits until the thread is done and gives what it gave. A mistake in a thread ends the
 // whole program, so there is never an error.
-fn join<T>(h: joiner<T>) -> result<T, string> uses io {
+fn join<T>(h: &joiner<T>, __line: i64, __site: i64) -> result<T, string> uses io {
     let task = __word(h);
-    __forget(h);
-    if __peek(task) != 1 {
+    if __peek(task) == 0 {
         __about_to_wait();
     }
-    while __peek(task) != 1 {
+    loop {
+        let state = __peek(task);
+        if state == 1 {
+            break;
+        }
+        if state == 4 {
+            panic("this thread was joined already, and what it gave is gone");
+        }
         __exchange_if(task, 0, 2);
         __sleep_on(task, 2, -1);
     }
+    __poke(task, 4);
     let value: T = __take_value(task + 32);
-    __free(task);
     ok(value)
 }
 
-fn is_finished<T>(h: &joiner<T>) -> bool uses io {
-    __peek(__word(h)) == 1
+fn is_finished<T>(h: &joiner<T>) -> bool {
+    __peek(__word(h)) & 1 == 1
 }
 
-// Nobody will ask for what the thread gives, which goes on.
+// If nobody has asked for what the thread gives, nobody will. It goes on.
 fn __drop_joiner<T>(h: &joiner<T>) {
     let task = __word(h);
-    if task != 0 && __exchange_if(task, 0, 3) == 1 {
+    if task == 0 {
+        return;
+    }
+    let state = __exchange_if(task, 0, 3);
+    if state == 1 {
         let unused: T = __take_value(task + 32);
+        drop(unused);
+    }
+    if state != 0 {
         __free(task);
     }
 }

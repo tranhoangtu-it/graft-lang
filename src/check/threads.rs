@@ -3,7 +3,7 @@
 //! threads of a scope, which waits for them, can use what was there before the scope, and
 //! then only one of them can change it.
 
-use crate::ast::{Kind, Node};
+use crate::ast::Node;
 use crate::types::Ty;
 
 use super::context::{overlap, Cx, Moved, Var};
@@ -52,15 +52,6 @@ impl How {
     }
 }
 
-/// The variable that an expression names a part of.
-fn root(n: &Node) -> Option<&str> {
-    match n.kind {
-        Kind::Var => n.val.split('.').next(),
-        Kind::Ref | Kind::Field | Kind::Index => root(&n.kids[0]),
-        _ => None,
-    }
-}
-
 impl<'s> Checker<'s> {
     /// Declares what the lambda `n` of a thread takes along as variables of its own, and
     /// says how each gets there, for the lowering, with its type.
@@ -99,6 +90,7 @@ impl<'s> Checker<'s> {
                 mutable: v.mutable,
                 decl: v.decl,
                 lender: None,
+                of: None,
                 taker: None,
             });
         }
@@ -116,8 +108,7 @@ impl<'s> Checker<'s> {
             v.ty.map(|t| cx.resolve(t)),
             Some(Ty::Ref(..) | Ty::Slice(..))
         );
-        let of = v.lender.and_then(root).and_then(|name| cx.lookup(name));
-        is_borrow && of.is_some_and(|of| of < first)
+        is_borrow && v.of.is_some_and(|of| of < first)
     }
 
     /// How a thread can have a variable for itself, and the type it has there. Reports one it
@@ -148,14 +139,13 @@ impl<'s> Checker<'s> {
         self.still_there(n, var, "", cx);
         cx.note_use(var, "");
         cx.note_look(var, "");
+        let is_param = var < cx.f.kids[0].kids.len();
         match ty {
             Ty::Arr(e, _) => return Some((How::Copy, Ty::Vec(e))),
             Ty::Ref(t, _) if !self.sigs.is_owned(*t) => return Some((How::Own, *t)),
-            Ty::Ref(t, false)
-                if cx.vars[var].lender.is_some() && self.sigs.without_copy(*t).is_none() =>
-            {
-                // A loop or a `match` of this function looks at it, and nothing of what it is
-                // part of can be handed over.
+            // A loop, a `match` or a lambda of this function looks at it. What it is part of
+            // cannot be handed over, so the thread gets this part for itself.
+            Ty::Ref(t, false) if !is_param && self.sigs.without_copy(*t).is_none() => {
                 return Some((How::Copy, *t));
             }
             Ty::Ref(..) | Ty::Slice(..) => {
@@ -250,8 +240,7 @@ impl<'s> Checker<'s> {
                 is_each: false,
             };
             // `for x in &mut list { s.spawn(|| { *x += 1; }); }`: the list is lent as well.
-            let of = cx.vars[a.var].lender.filter(|_| a.var >= first);
-            if let Some(of) = of.and_then(root).and_then(|name| cx.lookup(name)) {
+            if let Some(of) = cx.vars[a.var].of.filter(|_| a.var >= first) {
                 let repeats = cx.loops.iter().find(|l| of < l.vars).map(|l| l.mark);
                 lent.push(Lending {
                     var: of,

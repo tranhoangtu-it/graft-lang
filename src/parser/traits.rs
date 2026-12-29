@@ -9,7 +9,7 @@ use crate::ast::{is_value, Kind, Node};
 use crate::lexer::{Token, T};
 use crate::types::{Ty, STR_REF};
 
-use super::{Parser, R};
+use super::{handles, Parser, R};
 
 /// The functions a trait has a body for, each with its tokens.
 pub(super) type Given = Vec<(String, Vec<Token>)>;
@@ -253,7 +253,8 @@ impl Parser {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
-                    _ => {}
+                    w if handles::is_hint(w) => self.keeps_stars = true,
+                    w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },
                 T::Fn => {
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {

@@ -598,6 +598,10 @@ fn __wake(at: i64, count: i64) {
     __call(wake, at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
+fn __give_way() {
+    __call(__foreign(19, "kernel32.dll", "SwitchToThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
 // How many threads can run at the same time.
 fn __cores() -> i64 {
     // ALL_PROCESSOR_GROUPS

@@ -766,6 +766,9 @@ impl<'s> Checker<'s> {
     /// `name = value;`, where the name may be a path of fields.
     pub(super) fn assign<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         let target = self.named(s, true, cx);
+        if let Some(target) = (target.as_ref()).filter(|t| cx.resolve(t.ty).behind().is_some()) {
+            return self.assign_handle(s, target, cx);
+        }
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         if matches!(want, Some(Ty::Arr(..) | Ty::Slice(..))) {
             let msg = format!(

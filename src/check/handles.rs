@@ -124,6 +124,31 @@ impl Checker<'_> {
         })
     }
 
+    /// `held = value;` puts another handle there, or a value behind the one that is there.
+    pub(super) fn assign_handle<'a>(&mut self, s: &'a Node, target: &Looked, cx: &mut Cx<'a>) {
+        let whole = cx.resolve(target.ty);
+        let got = self.child(s, 0, cx, |c, v, cx| c.value(v, None, cx));
+        let Some(got) = got else {
+            return;
+        };
+        if cx.resolve(got).handle() == whole.handle() && cx.takes(&s.kids[0], whole, got) {
+            cx.note(s, whole);
+            return self.renew(s, target, cx);
+        }
+        let Some(inner) = Self::step(target, cx) else {
+            return;
+        };
+        let want = cx.resolve(inner.ty);
+        if !cx.takes(&s.kids[0], want, got) {
+            self.child(s, 0, cx, |c, v, cx| {
+                c.mismatch(cx, v, want, got, "assigned value");
+            });
+            return;
+        }
+        s.ty.set_behind(whole, want);
+        self.change(s, s, &inner, cx);
+    }
+
     /// `*place`: what is behind it, or the place itself.
     pub(super) fn starred<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Looked> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;

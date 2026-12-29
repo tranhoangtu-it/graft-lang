@@ -6,6 +6,7 @@ use crate::names;
 use crate::template;
 use crate::types::{tuple_name, Ty};
 
+use super::handles::unstarred;
 use super::traits::OF_INPUT;
 use super::{changes, habits, Parser, MAX_HEIGHT, R};
 
@@ -167,7 +168,8 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            let sides = vec![habits::looked_at(lhs), habits::looked_at(rhs)];
+            let sides = [lhs, rhs].map(|side| unstarred(habits::looked_at(side)));
+            let sides = Vec::from(sides);
             lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
                 return self.too_deep();
@@ -232,7 +234,7 @@ impl Parser {
         Ok(n)
     }
 
-    fn unary(&mut self) -> R<Node> {
+    pub(super) fn unary(&mut self) -> R<Node> {
         self.nested(Self::unary_inner)
     }
 
@@ -246,12 +248,7 @@ impl Parser {
                 let span = self.span(start, target.span.end);
                 Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
             }
-            // A borrowed variable stands for the value it borrows, so there is
-            // nothing for `*` to say.
-            T::Star => {
-                self.bump()?;
-                self.unary()
-            }
+            T::Star => self.star(start),
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
@@ -275,6 +272,9 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
+            if matches!(self.peek(), T::Dot | T::LBracket) {
+                n = unstarred(n);
+            }
             n = match self.peek() {
                 T::LBracket if *self.peek2() == T::DotDot && self.is_all() => {
                     // `v[..]` is all of it.
@@ -386,6 +386,7 @@ impl Parser {
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
         }
+        Self::without_orders(&mut kids);
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
@@ -644,7 +645,8 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
-                let mut n = match habits::function(&name, args) {
+                let known = self.shared_function(&name, args);
+                let mut n = match known.or_else(|args| habits::function(&name, args)) {
                     Ok(known) => known,
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
@@ -663,6 +665,7 @@ impl Parser {
                 self.bump()?;
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
+                let args = args.into_iter().map(unstarred).collect();
                 Ok(called_macro(&name, args).at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {

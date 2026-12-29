@@ -235,6 +235,11 @@ impl<'a> Lowerer<'a> {
         let Some(target) = self.variable(path)? else {
             return internal(format!("no variable `{path}`"));
         };
+        // Another handle, or a value behind the one that is there.
+        let target = match target.ty.behind().is_some() {
+            true => self.through(target, ty),
+            false => target,
+        };
         let width = self.layouts.width(ty)?;
         let place = match target.owner {
             Some((var, at)) => {

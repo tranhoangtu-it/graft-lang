@@ -7,6 +7,7 @@ use crate::lexer::T;
 use crate::types::{Ty, Whole};
 
 use super::changes::{lent, place_of, place_to_change};
+use super::handles::takes_lock;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -162,7 +163,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Iter" | "IntoIter", [_]) => Ty::with_args("deque", args),
         ("Peekable", [inner]) => *inner,
         // A type can hold itself as it is.
-        ("Box" | "Rc" | "Arc", [inner]) => *inner,
+        ("Box" | "Rc", [inner]) => *inner,
         _ => return None,
     })
 }
@@ -255,7 +256,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         // Only so many of them are ever needed.
         ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
         ("Default" | "default::Default", "default", 0) => "empty",
-        ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        ("Box" | "Rc", "new", 1) => return Ok(args.swap_remove(0)),
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
@@ -479,6 +480,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.truncate(1);
             call(".is_digit", args)
         }
+        // The lock is taken only once.
+        "unwrap" | "expect" if on(Kind::Call, ".get_mut", 2) && takes_lock(&args[0].kids[0]) => {
+            let mut place = args.swap_remove(0).kids;
+            let key = looked_at(place.swap_remove(1));
+            lent(Node::new(Kind::Index, "", vec![place.swap_remove(0), key]))
+        }
         "unwrap" | "expect" if place_to_change(&args[0]).is_some() => {
             match place_to_change(&args[0]) {
                 Some((key, list)) => {
@@ -544,6 +551,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
             | "HashMap"
             | "HashSet"
             | "VecDeque"
+            | "PoisonError"
     ) || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
         return None;
@@ -753,6 +761,10 @@ impl Parser {
             // `type Pair = [i64; 2];` has a semicolon inside.
             let mut open = 0;
             loop {
+                if let T::Ident(word) = self.peek() {
+                    let word = word.clone();
+                    self.note_import(&word);
+                }
                 match self.bump()?.0 {
                     T::LBracket => open += 1,
                     T::RBracket => open -= 1,
