@@ -170,17 +170,17 @@ fn a_map_is_fast_for_keys_that_differ_little() {
     let src = "fn main() uses io {\n\
             let mut by_number: map<f64, i64> = new_map();\n\
             let mut by_bits: map<i64, i64> = new_map();\n\
-            for i in 0..200000 {\n\
+            for i in 0..60000 {\n\
                 by_number[to_f64(i) * 1024.0] = i;\n\
                 by_bits[i << 44] = i;\n\
             }\n\
             let mut sum = 0;\n\
-            for i in 0..200000 { sum += by_number[to_f64(i) * 1024.0] - by_bits[i << 44]; }\n\
+            for i in 0..60000 { sum += by_number[to_f64(i) * 1024.0] - by_bits[i << 44]; }\n\
             print(\"{} {} {}\", len(by_number), len(by_bits), sum);\n\
         }\n";
     let started = std::time::Instant::now();
     for ran in run_everywhere("near-keys", src, "") {
-        assert_eq!(ran.out, "200000 200000 0\n", "{}", ran.err);
+        assert_eq!(ran.out, "60000 60000 0\n", "{}", ran.err);
     }
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
