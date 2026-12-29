@@ -1,0 +1,16 @@
+// Reads lines `x y z` and prints `x * y + z` rounded once, all as the bits of the numbers.
+fn main() -> result<unit, string> uses io {
+    while true {
+        match read_line() {
+            some(line) => {
+                let parts = split(line, " ");
+                let x = f64::from_bits(parse_i64(parts[0]).ok_or("not a number")?);
+                let y = f64::from_bits(parse_i64(parts[1]).ok_or("not a number")?);
+                let z = f64::from_bits(parse_i64(parts[2]).ok_or("not a number")?);
+                print(to_bits(x.mul_add(y, z)));
+            }
+            _ => break,
+        }
+    }
+    return ok();
+}

@@ -95,8 +95,37 @@ fn is_infinite(x: f64) -> bool {
     !is_finite(x) && !is_nan(x)
 }
 
+// `x * y + z`, rounded once.
 fn mul_add(x: f64, y: f64, z: f64) -> f64 {
-    x * y + z
+    let product = x * y;
+    let size = abs(product);
+    // The halves below need room at both ends. Without it the product is rounded too.
+    if !(size > 1e-280 && size < 1e290 && abs(x) < 1e290 && abs(y) < 1e290 && abs(z) < 1e290) {
+        return product + z;
+    }
+    // What the product rounded away: each number in two halves of 26 bits, whose
+    // products are exact.
+    let x_split = 134217729.0 * x;
+    let x_high = x_split - (x_split - x);
+    let x_low = x - x_high;
+    let y_split = 134217729.0 * y;
+    let y_high = y_split - (y_split - y);
+    let y_low = y - y_high;
+    let rest = x_high * y_high - product + x_high * y_low + x_low * y_high + x_low * y_low;
+    // And what the sum of the product and `z` rounds away.
+    let sum = product + z;
+    let back = sum - product;
+    let lost = product - (sum - back) + (z - back);
+    // Both of those together, as the closest number or, when that is not exact and its
+    // last bit is 0, as the one on the other side. That bit then says that something
+    // is left, so the last addition rounds as if it saw all of it.
+    let mut small = lost + rest;
+    let part = small - lost;
+    let left = lost - (small - part) + (rest - part);
+    if left != 0.0 && __word(small) & 1 == 0 {
+        small = __own(__word(small) + if left > 0.0 == small > 0.0 { 1 } else { -1 });
+    }
+    sum + small
 }
 
 fn to_radians(x: f64) -> f64 {
