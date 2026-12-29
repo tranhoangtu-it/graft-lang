@@ -185,6 +185,14 @@ pub(crate) fn source_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(paths)
 }
 
+/// The files of the project in a folder, those of its packages among them: where each is,
+/// its module, and its name if a package has it. Nothing is fetched to find them.
+pub(crate) fn listed(root: &Path) -> Result<Vec<(PathBuf, String, String)>, String> {
+    let found = collect_paths(root, Some(Mode::Offline)).or_else(|_| collect_paths(root, None))?;
+    let parts = found.into_iter().map(|f| (f.path, f.module, f.shown));
+    Ok(parts.collect())
+}
+
 /// The files of the program `path` stands for. With `packages` those of the packages it
 /// depends on are among them.
 fn collect_paths(path: &Path, packages: Option<Mode>) -> Result<Vec<Found>, String> {

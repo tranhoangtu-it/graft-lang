@@ -15,8 +15,8 @@ use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
 use graft::{
-    ast, bench_gen, build, check, guide, link, mcp, optimize, package, patch, printer, project,
-    serve,
+    ast, bench_gen, build, check, guide, link, lsp, mcp, optimize, package, patch, printer,
+    project, serve,
 };
 
 const USAGE: &str = "\
@@ -44,6 +44,7 @@ usage:
   graft ide <file|dir> [--port N] [--no-open]     edit, check and run a project in the browser
   graft mcp                                       a server of the Model Context Protocol, for
                                                   assistants: guide, check, run, test
+  graft lsp                                       the language server for editors, on stdin/stdout
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft new [--lib] <name>                        a new project; `graft init` in a folder
   graft add <path|git-url> [--tag t|--rev c|--branch b]
@@ -183,6 +184,11 @@ fn run(args: &[String]) -> i32 {
                 Err(e) => fail(&e),
             }
         }
+        // Editors add `--stdio` of their own accord.
+        Some("lsp") => match Args::parse(&args[1..], "graft lsp [--stdio]", 0) {
+            Ok(_) => lsp::serve(),
+            Err(code) => code,
+        },
         Some("gen-bench") => cmd_gen_bench(&args[1..]),
         Some("guide") => guide::run(&args[1..]),
         Some("-h" | "--help" | "help") | None => {

@@ -710,6 +710,22 @@ this page and `graft guide <topic>` one of them, such as `graft guide ownership`
 lists complete programs for common tasks, and `graft guide examples word-count` prints the source of
 one, ready to be saved to a file and changed.
 
+## Editors
+
+`graft lsp` is a language server for any editor that can use one, and there is an extension for VS
+Code. How to set them up is in [editors/README.md](../editors/README.md). The server works on the
+text the editor holds, saved or not, and reports what `graft check --json` reports for it. A folder
+with a `main.gft` is checked as one project.
+
+The server shows every error of `graft check`, also the plain ones that `graft run` reads as meant,
+such as a missing `mut`; each of those has a quick fix, and one command fixes all of them.
+
+Renaming changes a name everywhere it means the same thing, and only if the program means the same
+afterwards. Otherwise it says why it cannot, for instance because the new name is taken, the file
+has a syntax error, or the name belongs to the library. A function that an operator or `{}` calls,
+such as `add` or `to_string`, keeps its name. Some names in code that is written as in Rust and read
+in another way, such as a variable bound from `last_mut`, cannot be renamed either.
+
 ## Limits
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless
@@ -729,6 +745,8 @@ with `exit` or a panic. `lines()` gives one line at a time only directly after `
 JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
 `json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the
 last value counts, also when a struct is read, where `serde` would refuse it.
+
+The language server does not open the sources of the library and does not highlight by meaning.
 
 These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
