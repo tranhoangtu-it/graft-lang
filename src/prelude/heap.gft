@@ -16,6 +16,7 @@
 //   __hash(x)         a number that is the same for equal values
 //   __show(s, x)      writes a value at the end of the string s, gives its new address
 //   __system(k, ..)   function k of the system, see `windows.gft` and `linux.gft`
+//   __call(a, ..)     the function of the system at address a, with eleven words (Windows)
 //   __heap()          address of the words below, zero at start
 //
 // Heap words (offsets in bytes):
@@ -36,6 +37,7 @@
 //   504     the last error of a call with a path (Windows)
 //   512     scratch for larger answers of the system
 //   1024    scratch for a text on its way to the console (Windows), up to 4096
+//   4096    addresses of functions of the system, see `__foreign` in `windows.gft`, up to 8192
 //
 // A block is a power of two in size. Those of up to 64 KiB lie in chunks of 1 MiB, at an
 // address that is a multiple of that. A chunk has 16 pages of 64 KiB, and all blocks of a

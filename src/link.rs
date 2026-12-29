@@ -118,7 +118,7 @@ const RUNTIME_FILE: &str = "<runtime>";
 
 /// Bytes of writable, zero-filled data every image carries: the words the heap
 /// keeps its state in.
-pub(crate) const BSS_LEN: usize = 4096;
+pub(crate) const BSS_LEN: usize = 8192;
 
 /// The stack of a program on both systems. Only what is used takes memory. Linux leaves
 /// at least twice as much room below the stack.
@@ -411,7 +411,7 @@ fn assemble(
     let mul_mod_off = layout.add(&mul_mod_code, &[], 0);
     let mut func_off: Offsets =
         HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
-    for (name, (code, relocs)) in called.iter().filter(|_| later.is_none()) {
+    for (name, (code, relocs)) in &called {
         func_off.insert(name, layout.add(code, relocs, 0));
     }
     let mut table_at: HashMap<&str, usize> = HashMap::new();

@@ -17,7 +17,7 @@ const TEXT_RVA: usize = 0x1000;
 
 /// The functions of kernel32 a program can call. `prelude/windows.gft` refers to
 /// them by their place in this list.
-const IMPORTS: [&str; 27] = [
+const IMPORTS: [&str; 28] = [
     "ExitProcess",
     "GetStdHandle",
     "WriteFile",
@@ -44,7 +44,8 @@ const IMPORTS: [&str; 27] = [
     "SetThreadStackGuarantee",
     "AddVectoredExceptionHandler",
     "GetFullPathNameW",
-    "Sleep",
+    "LoadLibraryA",
+    "GetProcAddress",
 ];
 
 /// The ones after them in a program that gets other code while it runs.
@@ -74,8 +75,36 @@ pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>) -> Runtime {
         entry: runtime_entry(entry, mapped),
         system: runtime_system(),
         heap: runtime_heap(),
-        called: vec![(HANDLER, runtime_handler())],
+        called: vec![(HANDLER, runtime_handler()), (CALL, runtime_call())],
     }
+}
+
+/// Calls the function at an address the way Windows wants it: `(address, a, b, ..)` with
+/// eleven arguments. Those a function does not have do no harm.
+pub(crate) const CALL: &str = "__call";
+pub(crate) const CALL_WORDS: usize = 12;
+
+fn runtime_call() -> Asm {
+    // The first four arguments go into registers, the others above the room for those.
+    const ROOM: i32 = 96;
+    let mut a = Asm::new();
+    a.prologue();
+    a.sub_rsp(ROOM);
+    a.raw(&[0x48, 0x83, 0xE4, 0xF0]); // and rsp, -16
+    for (i, reg) in [Reg::Rcx, Reg::Rdx, Reg::R8, Reg::R9]
+        .into_iter()
+        .enumerate()
+    {
+        a.load(reg, 24 + 8 * i as i32);
+    }
+    for i in 4..CALL_WORDS as i32 - 1 {
+        a.load(Reg::Rax, 24 + 8 * i);
+        a.store_rsp(8 * i, Reg::Rax);
+    }
+    a.load(Reg::Rax, 16);
+    a.call_reg(Reg::Rax);
+    a.epilogue();
+    a
 }
 
 /// The routine the system calls when a program does what it must not.

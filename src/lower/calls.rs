@@ -621,6 +621,7 @@ impl<'a> Lowerer<'a> {
                 return Ok(Vec::new());
             }
             "__system" => Expr::Call(Callee::Rt(Rt::System), words.collect()),
+            "__call" => Expr::call(crate::pe::CALL, words.collect()),
             "__heap" => Expr::Call(Callee::Rt(Rt::Heap), Vec::new()),
             "__sqrt" => Expr::Un(Un::Sqrt, Box::new(next()?)),
             "__mul_mod" => Expr::Call(Callee::Rt(Rt::MulMod), words.collect()),

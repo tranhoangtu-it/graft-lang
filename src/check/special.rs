@@ -3,6 +3,7 @@
 
 use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
+use crate::pe::CALL_WORDS;
 use crate::template::{self, Piece};
 use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, SEALED_TYPES};
 
@@ -33,6 +34,7 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__peek" | "__peek8" => (&[WORD], WORD),
         "__poke" | "__poke8" => (&[WORD, WORD], Ty::Unit),
         "__system" => (&[WORD; 8], WORD),
+        "__call" => (&[WORD; CALL_WORDS], WORD),
         "__heap" => (&[], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),
         "__mul_mod" => (&[WORD; 3], WORD),
