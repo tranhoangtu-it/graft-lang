@@ -21,6 +21,7 @@
 //! - Field (`val` is the field): base        - Try: value
 //! - ArrayRepeat: value, count               - Ref: target (`val` is `&` or `&mut`)
 //! - StructLit (`val` is the struct): FieldInit nodes; FieldInit: value
+//! - Lambda: its parameters as Bind nodes, with a type if it is written; then a block
 //! - Params, Effects, Generics, Block, Call, ArrayLit: numeric indices
 //!
 //! A name may be a dotted path (`p.a.x`): a variable followed by field names.
@@ -104,6 +105,8 @@ pub enum Kind {
     LetTuple,
     /// `(a, v[i]) = value;`
     AssignTuple,
+    /// `|a, b| value`
+    Lambda,
 }
 
 impl Kind {
@@ -170,6 +173,7 @@ impl Kind {
             Kind::ParamMut => "param_mut",
             Kind::LetTuple => "let_tuple",
             Kind::AssignTuple => "assign_tuple",
+            Kind::Lambda => "lambda",
         }
     }
 }
@@ -412,6 +416,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Field
         | Kind::Try
         | Kind::StructLit
+        | Kind::Lambda
         | Kind::Ref => Some(Category::Expr),
         Kind::Pattern | Kind::RangePattern => Some(Category::Pattern),
         Kind::Params | Kind::Generics | Kind::TypeParam | Kind::Effect | Kind::Bind => None,

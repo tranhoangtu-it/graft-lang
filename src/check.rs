@@ -13,6 +13,7 @@ mod constants;
 mod context;
 mod exprs;
 mod foreign;
+mod lambdas;
 mod matches;
 mod places;
 mod special;
@@ -679,6 +680,7 @@ impl<'s> Checker<'s> {
 
     /// The function needs an effect it does not declare.
     fn need_effect(&mut self, cx: &mut Cx<'_>, n: &Node, callee: &str, effect: &str) {
+        cx.acts = true;
         if cx.effects.contains(&effect) || cx.reported.iter().any(|e| e == effect) {
             return;
         }

@@ -26,6 +26,8 @@ pub(super) enum Writable {
     Constant,
     /// It belongs to a value made on the spot.
     Temporary,
+    /// It is a variable around the lambda.
+    Outside,
 }
 
 /// Whether the value can be taken out of its place.
@@ -272,6 +274,10 @@ impl<'s> Checker<'s> {
             Ty::Ref(..) | Ty::Slice(..) => (Writable::Shared, Movable::Borrowed),
             _ if info.mutable => (Writable::Yes, Movable::Yes),
             _ => (Writable::Fixed, Movable::Yes),
+        };
+        let (writable, movable) = match var < cx.outside {
+            true => (Writable::Outside, Movable::Borrowed),
+            false => (writable, movable),
         };
         let ty = self.fields(n, root, declared.target(), fields, cx)?;
         if !assigning {
@@ -632,6 +638,13 @@ impl<'s> Checker<'s> {
                 false
             }
             Writable::Temporary => true,
+            Writable::Outside => {
+                let msg = format!(
+                    "a lambda only looks at the variables around it, so it cannot change `{name}`; a `for` loop can"
+                );
+                self.error(cx, "E0408", n, msg, None);
+                false
+            }
         }
     }
 

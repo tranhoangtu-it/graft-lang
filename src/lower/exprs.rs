@@ -85,14 +85,19 @@ impl<'a> Lowerer<'a> {
     /// variable.
     pub(super) fn variable(&mut self, path: &str) -> R<Option<Spot>> {
         let (root, fields) = path.split_once('.').unwrap_or((path, ""));
-        let Some(var) = self.find(root) else {
-            return Ok(None);
-        };
-        let v = &self.vars[var];
-        let spot = Spot {
-            place: v.place.clone(),
-            ty: v.ty,
-            owner: (!v.owners.is_empty()).then_some((var, 0)),
+        let spot = match self.find(root) {
+            Some(var) => {
+                let v = &self.vars[var];
+                Spot {
+                    place: v.place.clone(),
+                    ty: v.ty,
+                    owner: (!v.owners.is_empty()).then_some((var, 0)),
+                }
+            }
+            None => match self.from_around(root)? {
+                Some(spot) => spot,
+                None => return Ok(None),
+            },
         };
         if fields.is_empty() {
             return Ok(Some(spot));
@@ -292,6 +297,7 @@ impl<'a> Lowerer<'a> {
             Kind::StructLit => self.struct_literal(n),
             Kind::Try => self.propagate(n),
             Kind::If | Kind::Match => self.chosen(n),
+            Kind::Lambda => one(self.lambda(n)?),
             _ => internal(format!("a {} is no value", n.kind.name())),
         }
     }
@@ -338,7 +344,7 @@ impl<'a> Lowerer<'a> {
             return self.variant(n, full, args);
         }
         let symbol = self.symbol_of(full, args);
-        Ok(vec![Expr::FnAddr(symbol)])
+        Ok(vec![Expr::FnValue(symbol)])
     }
 
     // ---- constants --------------------------------------------------------

@@ -87,7 +87,8 @@ impl<'s> Checker<'s> {
             if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
                 cx.note_look(var, "");
                 self.count(n, name, params.len(), cx)?;
-                self.arguments(n, params, None, cx);
+                let kept = self.kept_lambdas(n, params, *ret);
+                self.arguments(n, params, None, &kept, cx);
                 return Some(*ret);
             }
         }
@@ -282,7 +283,8 @@ impl<'s> Checker<'s> {
         }
         if sig.generics.is_empty() {
             cx.note_target(n, &callee.full, &[]);
-            self.arguments(n, &sig.params, first, cx);
+            let kept = self.kept_lambdas(n, &sig.params, sig.ret);
+            self.arguments(n, &sig.params, first, &kept, cx);
             return Some(sig.ret);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
@@ -294,7 +296,8 @@ impl<'s> Checker<'s> {
         let ret = sig.ret.subst(&sig.generics, &args);
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
-        self.arguments(n, &params, first, cx);
+        let kept = self.kept_lambdas(n, &sig.params, sig.ret);
+        self.arguments(n, &params, first, &kept, cx);
         for a in &args {
             if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
                 let msg = format!(
@@ -308,12 +311,14 @@ impl<'s> Checker<'s> {
     }
 
     /// Checks the arguments of a call against the parameter types. `first` is what
-    /// looking at the first one found, if that was done already.
+    /// looking at the first one found, if that was done already. `kept` are the lambdas
+    /// among them that the function could keep.
     fn arguments<'a>(
         &mut self,
         n: &'a Node,
         params: &[Ty],
         first: Option<Looked>,
+        kept: &[usize],
         cx: &mut Cx<'a>,
     ) {
         let start = cx.mark();
@@ -325,6 +330,9 @@ impl<'s> Checker<'s> {
             marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
             let receiver = i == 0 && n.val.starts_with('.');
+            let is_lambda = n.kids[i].kind == Kind::Lambda;
+            cx.lends = is_lambda && !kept.contains(&i);
+            let (outer, mark) = (cx.vars.len(), cx.mark());
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, receiver, known, cx)
             });
@@ -335,6 +343,15 @@ impl<'s> Checker<'s> {
                     path,
                     mutable,
                 });
+            }
+            if is_lambda {
+                let around = Self::used_around(outer, mark, cx);
+                lent.extend(around.into_iter().map(|(var, path)| Lent {
+                    arg: i,
+                    var,
+                    path,
+                    mutable: false,
+                }));
             }
         }
         marks.push(cx.mark());
@@ -477,6 +494,26 @@ impl<'s> Checker<'s> {
         if param == Ty::F64 && got == Ty::I64 && super::exprs::is_int_literal(a) {
             if let Some(l) = self.look(a, Some(Ty::F64), cx) {
                 got = l.ty;
+            }
+        }
+        // A number is handed over and lent the same way, so a function that takes one also
+        // serves where one is called with a borrow of it.
+        if let (Ty::Fn(wants, _), Ty::Fn(has, ret)) = (param, got) {
+            let alike = |(w, h): (&Ty, &Ty)| match (cx.resolve(*w), *h) {
+                (Ty::Ref(t, false), h) if h.is_scalar() && matches!(*t, Ty::Infer(_)) => {
+                    w.to_owned()
+                }
+                (Ty::Ref(t, false), h) if h.is_scalar() && *t == h => w.to_owned(),
+                _ => h.to_owned(),
+            };
+            if a.kind == Kind::Var && wants.len() == has.len() {
+                let types: Vec<Ty> = wants.iter().zip(has).map(alike).collect();
+                for (t, h) in types.iter().zip(has) {
+                    if let Ty::Ref(t, false) = t {
+                        cx.unify(**t, h.target());
+                    }
+                }
+                got = Ty::Fn(Ty::leak_all(&types), ret);
             }
         }
         if !cx.unify(param, got) {

@@ -23,6 +23,8 @@ pub enum Target {
     Bss(usize),
     /// What a table is the address of, by its symbol.
     Table(String),
+    /// The word that holds the address of a function, by its symbol.
+    Value(String),
     /// The start of the image in memory.
     Image,
     /// The words that say where the image holds addresses, on targets that write
@@ -78,7 +80,8 @@ impl Cc {
 
 /// General-purpose registers the backend uses. `Rax`, `Rcx` and `Rdx` are
 /// scratch inside expressions; `Rbx` and `R12`-`R15` are callee-saved and
-/// hold variables; `Rsi`, `Rdi`, `R8` and `R9` carry call arguments.
+/// hold variables; `Rsi`, `Rdi`, `R8` and `R9` carry call arguments, and `R10` what a
+/// lambda finds its variables by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reg {
     Rax = 0,
@@ -91,6 +94,8 @@ pub enum Reg {
     Rdi = 7,
     R8 = 8,
     R9 = 9,
+    /// Holds the function value while it is called.
+    R10 = 10,
     R12 = 12,
     R13 = 13,
     R14 = 14,
@@ -220,6 +225,24 @@ impl Asm {
 
     pub fn bind(&mut self, l: Label) {
         self.labels[l.0] = Some(self.code.len());
+    }
+
+    /// Where a label is, once it is bound.
+    pub fn position(&self, l: Label) -> Option<usize> {
+        self.labels[l.0]
+    }
+
+    /// lea dst, [rip+disp32] to a label
+    pub fn lea_label(&mut self, dst: Reg, l: Label) {
+        self.rex_w(dst as u8, 0);
+        self.raw(&[0x8D, 0x05 | ((dst as u8 & 7) << 3)]);
+        self.fixups.push((self.code.len(), l));
+        self.imm32(0);
+    }
+
+    /// call [r10]
+    pub fn call_at_r10(&mut self) {
+        self.raw(&[0x41, 0xFF, 0x12]);
     }
 
     /// jmp rel32

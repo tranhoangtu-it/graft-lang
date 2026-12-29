@@ -109,10 +109,12 @@ fn assigns(n: &Node, name: &str) -> bool {
 
 /// Whether evaluating the expression can leave the block it is in.
 pub(super) fn can_leave(n: &Node) -> bool {
-    matches!(
-        n.kind,
-        Kind::Try | Kind::Return | Kind::Break | Kind::Continue
-    ) || n.kids.iter().any(can_leave)
+    match n.kind {
+        Kind::Try | Kind::Return | Kind::Break | Kind::Continue => true,
+        // It leaves itself at most.
+        Kind::Lambda => false,
+        _ => n.kids.iter().any(can_leave),
+    }
 }
 
 impl<'a> Lowerer<'a> {

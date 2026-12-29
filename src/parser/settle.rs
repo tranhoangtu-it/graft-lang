@@ -126,6 +126,12 @@ fn expr(n: &mut Node) {
         stmt(n, Tail::Value);
         return;
     }
+    if n.kind == Kind::Lambda {
+        if let Some(body) = n.kids.last_mut() {
+            block(body, Tail::Value);
+        }
+        return;
+    }
     for k in &mut n.kids {
         expr(k);
     }

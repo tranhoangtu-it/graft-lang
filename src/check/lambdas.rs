@@ -1,0 +1,198 @@
+//! Lambdas: functions written where they are handed over. One can look at the variables
+//! around it, which are lent to it for that call.
+
+use std::collections::HashSet;
+
+use crate::ast::{is_value, Kind, Node};
+use crate::types::Ty;
+
+use super::binds::Source;
+use super::context::Cx;
+use super::types::Position;
+use super::Checker;
+
+/// A variable around a lambda that it uses, and the fields after it.
+pub(super) type Around = (usize, String);
+
+impl Checker<'_> {
+    /// `|a, b| value` where a value of type `want` is called for.
+    pub(super) fn lambda<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let is_lent = std::mem::take(&mut cx.lends);
+        let (_, binds) = n.kids.split_last()?;
+        let expected = match want.map(|t| cx.resolve(t)) {
+            Some(Ty::Fn(params, ret)) => {
+                if params.len() != binds.len() {
+                    let msg = format!(
+                        "this function gets {} value(s), and the lambda names {}",
+                        params.len(),
+                        binds.len()
+                    );
+                    self.error(cx, "E0202", n, msg, None);
+                    return None;
+                }
+                Some((params, *ret))
+            }
+            _ => None,
+        };
+        let ret = expected.map_or_else(|| cx.fresh(), |(_, ret)| ret);
+        let first = cx.vars.len();
+        let (scope, held) = (cx.scope.len(), cx.held.len());
+        let outside = std::mem::replace(&mut cx.outside, first);
+        let loops = std::mem::take(&mut cx.loops);
+        let outer_ret = std::mem::replace(&mut cx.ret, ret);
+        let flow = cx.flow.clone();
+        let acts = std::mem::take(&mut cx.acts);
+        let mark = cx.mark();
+        let mut types = Vec::with_capacity(binds.len());
+        for i in 0..binds.len() {
+            let given = expected.map(|(params, _)| params[i]);
+            let ty = self.child(n, i, cx, |c, b, cx| c.lambda_param(b, given, cx));
+            types.push(ty.unwrap_or_else(|| cx.fresh()));
+        }
+        self.child(n, binds.len(), cx, |c, b, cx| c.lambda_body(b, ret, cx));
+        cx.scope.truncate(scope);
+        cx.held.truncate(held);
+        cx.outside = outside;
+        cx.loops = loops;
+        cx.ret = outer_ret;
+        cx.flow = flow;
+        let around = Self::used_around(first, mark, cx);
+        for (var, path) in &around {
+            cx.note_use(*var, path);
+        }
+        let stays = cx.acts || !around.is_empty();
+        cx.acts |= acts;
+        if stays && !is_lent {
+            let what = match around.first() {
+                Some((var, _)) => format!("uses `{}` from around it", cx.vars[*var].name),
+                None => "has effects".to_string(),
+            };
+            let msg = format!(
+                "this lambda {what}, so it can only be handed to a function that calls it and does not keep it"
+            );
+            self.error(cx, "E0408", n, msg, None);
+        }
+        let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
+        Some(Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak()))
+    }
+
+    /// The variables from before `first` that were used since `mark`.
+    pub(super) fn used_around(first: usize, mark: usize, cx: &Cx<'_>) -> Vec<Around> {
+        let mut around: Vec<Around> = Vec::new();
+        for seen in cx.logged(mark..cx.mark()) {
+            let place = (seen.var, seen.path);
+            if place.0 < first && !around.contains(&place) {
+                around.push(place);
+            }
+        }
+        around
+    }
+
+    /// Declares the variables of a parameter, which gets a value of type `given` if that
+    /// is known.
+    fn lambda_param<'a>(&mut self, b: &'a Node, given: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let written = match b.kids.first() {
+            Some(_) => Some(self.child(b, 0, cx, |c, t, cx| {
+                c.check_type(t, Position::Parameter, cx)
+            })?),
+            None => None,
+        };
+        let ty = match (written, given) {
+            (Some(written), Some(given)) => {
+                // Whether it is lent is not for the lambda to say.
+                if !cx.unify(written.target(), given.target()) {
+                    let msg = format!(
+                        "this gets a `{}`, not a `{}`",
+                        cx.resolve(given).name(),
+                        written.name()
+                    );
+                    self.error(cx, "E0201", b, msg, None);
+                }
+                given
+            }
+            (Some(ty), None) | (None, Some(ty)) => ty,
+            (None, None) => cx.fresh(),
+        };
+        let ty = cx.resolve(ty);
+        cx.note(b, ty);
+        let source = Source {
+            mutable: false,
+            decl: None,
+            lender: None,
+        };
+        self.bind(&b.val, Some(ty), b, source, cx);
+        Some(cx.resolve(ty))
+    }
+
+    fn lambda_body<'a>(&mut self, body: &'a Node, ret: Ty, cx: &mut Cx<'a>) {
+        let ends_in_value = |b: &Node| {
+            let last = b.kids.last();
+            last.is_some_and(|s| is_value(s) || matches!(s.kind, Kind::If | Kind::Match))
+        };
+        match cx.resolve(ret) {
+            Ty::Unit => self.block(body, cx),
+            // An `if` without `else` at the end is a statement.
+            Ty::Infer(_) if !ends_in_value(body) || ends_in_statement(body) => {
+                self.block(body, cx);
+                if cx.flow.reachable && !cx.unify(ret, Ty::Unit) {
+                    let msg = "some ways through this lambda give a value, and this one none";
+                    self.error(cx, "E0208", body, msg.to_string(), None);
+                }
+            }
+            _ => self.block_with(body, Some(ret), cx),
+        }
+    }
+
+    /// The lambdas among the arguments of a call that the function could keep, going by its
+    /// signature: it would have to return them, or put them into something it was lent.
+    pub(super) fn kept_lambdas(&self, n: &Node, params: &[Ty], ret: Ty) -> Vec<usize> {
+        let mut lambdas = (0..n.kids.len()).filter(|i| n.kids[*i].kind == Kind::Lambda);
+        let Some(first) = lambdas.next() else {
+            return Vec::new();
+        };
+        let takes_in = |p: &Ty| match p {
+            Ty::Ref(t, true) | Ty::Slice(t, true) => self.has_function(**t),
+            _ => false,
+        };
+        let keeps = self.has_function(ret) || params.iter().any(takes_in);
+        let is_plain = |i: &usize| matches!(params.get(*i), Some(Ty::Fn(..)));
+        std::iter::once(first)
+            .chain(lambdas)
+            .filter(|i| keeps || !is_plain(i))
+            .collect()
+    }
+
+    /// Whether a value of this type has a function in it.
+    pub(super) fn has_function(&self, ty: Ty) -> bool {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            let found = t.any(&mut |part| match part {
+                Ty::Fn(..) => true,
+                Ty::Named(name, _) if seen.insert(name) => {
+                    if let Some(def) = self.sigs.type_def(name) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                    false
+                }
+                _ => false,
+            });
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Whether the block ends in an `if` that has no value.
+fn ends_in_statement(body: &Node) -> bool {
+    body.kids
+        .last()
+        .is_some_and(|s| s.kind == Kind::If && s.kids.len() == 2)
+}

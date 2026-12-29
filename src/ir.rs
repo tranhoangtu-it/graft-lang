@@ -66,7 +66,7 @@ pub enum Callee {
     Fn(String),
     /// A routine of the runtime stubs.
     Rt(crate::asm::Rt),
-    /// The function whose address the local holds.
+    /// The function the local holds the value of.
     Local(Local),
 }
 
@@ -77,8 +77,13 @@ pub enum Expr {
     Get(Local),
     /// The address `offset` bytes into a block local.
     Addr(Local, i32),
-    /// The address of a function.
-    FnAddr(String),
+    /// A function as a value: the address of a word that holds the address of its code.
+    /// For a lambda the words after that one are what it uses from around it.
+    FnValue(String),
+    /// The same for a lambda of this function that uses nothing from around it.
+    InnerValue(usize),
+    /// The address of the code of a lambda of this function.
+    InnerCode(usize),
     /// The address of a text object in read-only data.
     Text(String),
     /// The address of a list or of plain words in read-only data.
@@ -200,6 +205,11 @@ pub struct Func {
     pub place: Option<(Local, Local)>,
     /// What it calls that is not a plain function of the program.
     pub needs: Vec<Instance>,
+    /// Its lambdas.
+    pub inner: Vec<Func>,
+    /// For a lambda, the local that gets its own value, to find by it what it uses from
+    /// around it.
+    pub env: Option<Local>,
 }
 
 impl Expr {
@@ -253,7 +263,9 @@ impl Expr {
             Expr::Const(_)
             | Expr::Get(_)
             | Expr::Addr(..)
-            | Expr::FnAddr(_)
+            | Expr::FnValue(_)
+            | Expr::InnerValue(_)
+            | Expr::InnerCode(_)
             | Expr::Text(_)
             | Expr::Data(_)
             | Expr::Table(_)
@@ -272,7 +284,9 @@ impl Expr {
     pub fn locals(&self, f: &mut dyn FnMut(Local)) {
         match self {
             Expr::Const(_)
-            | Expr::FnAddr(_)
+            | Expr::FnValue(_)
+            | Expr::InnerValue(_)
+            | Expr::InnerCode(_)
             | Expr::Text(_)
             | Expr::Data(_)
             | Expr::Table(_)

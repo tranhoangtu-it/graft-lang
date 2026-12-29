@@ -48,6 +48,10 @@ pub struct FnCode {
     pub site: Option<usize>,
     /// For a table, which has no code: where in `data` the address points.
     pub table: Option<usize>,
+    /// Functions it uses as values, by symbol.
+    pub values: Vec<String>,
+    /// Words in `data` that hold the address of a place in `code`.
+    pub entries: Vec<(usize, usize)>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -89,6 +93,18 @@ struct ColdPath {
     fault: Fault,
 }
 
+/// What a function and its lambdas are written to together.
+#[derive(Default)]
+struct Output {
+    a: Asm,
+    data: Data,
+    needs: Vec<Instance>,
+    site: Option<usize>,
+    values: Vec<String>,
+    /// Words in the data that hold the address of a label.
+    entries: Vec<(usize, Label)>,
+}
+
 struct Gen<'a> {
     a: Asm,
     func: &'a Func,
@@ -102,6 +118,10 @@ struct Gen<'a> {
     data: Data,
     needs: Vec<Instance>,
     site: Option<usize>,
+    values: Vec<String>,
+    entries: Vec<(usize, Label)>,
+    /// Where the code of each of its lambdas starts.
+    inner: Vec<Label>,
 }
 
 type Res = Result<(), String>;
@@ -171,10 +191,42 @@ fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
             }
         };
     }
+    if let Some(env) = f.env {
+        match locs[env] {
+            Loc::Reg(r) => a.mov_rr(r, Reg::R10),
+            Loc::Slot(d) | Loc::Block(d) => a.store(d, Reg::R10),
+        }
+    }
     locs
 }
 
 pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
+    let mut out = Output {
+        needs: f.needs.clone(),
+        ..Output::default()
+    };
+    write_fn(f, &mut out)?;
+    let entry = |(word, label): &(usize, Label)| Some((*word, out.a.position(*label)?));
+    let entries = out.entries.iter().filter_map(entry).collect();
+    let (code, relocs) = out.a.finish()?;
+    Ok(FnCode {
+        name: f.symbol.clone(),
+        code,
+        relocs,
+        data: out.data.bytes,
+        pointers: out.data.pointers,
+        needs: out.needs,
+        site: out.site,
+        table: None,
+        values: out.values,
+        entries,
+        file: 0,
+        line: 0,
+    })
+}
+
+/// Writes the code of a function, and after it that of its lambdas.
+fn write_fn(f: &Func, out: &mut Output) -> Res {
     let plan = plan(f);
     if plan.memory_slots > MAX_FRAME_SLOTS {
         return Err(format!(
@@ -189,11 +241,12 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         .copied()
         .filter(|r| plan.regs.contains(&Some(*r)))
         .collect();
-    let mut a = Asm::new();
+    let mut a = std::mem::take(&mut out.a);
     let locs = enter(&mut a, f, &plan, &saved);
     let epilogue = a.new_label();
     let top = a.new_label();
     a.bind(top);
+    let inner = f.inner.iter().map(|_| a.new_label()).collect();
     let mut g = Gen {
         a,
         func: f,
@@ -202,9 +255,12 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         epilogue,
         loops: Vec::new(),
         cold: Vec::new(),
-        data: Data::default(),
-        needs: f.needs.clone(),
-        site: None,
+        data: std::mem::take(&mut out.data),
+        needs: std::mem::take(&mut out.needs),
+        site: out.site,
+        values: std::mem::take(&mut out.values),
+        entries: std::mem::take(&mut out.entries),
+        inner,
     };
     g.function_body(&f.body)?;
     g.a.bind(epilogue);
@@ -213,19 +269,20 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
     }
     g.a.epilogue();
     g.cold_paths();
-    let (code, relocs) = g.a.finish()?;
-    Ok(FnCode {
-        name: f.symbol.clone(),
-        code,
-        relocs,
-        data: g.data.bytes,
-        pointers: g.data.pointers,
+    let inner = g.inner;
+    *out = Output {
+        a: g.a,
+        data: g.data,
         needs: g.needs,
         site: g.site,
-        table: None,
-        file: 0,
-        line: 0,
-    })
+        values: g.values,
+        entries: g.entries,
+    };
+    for (lambda, label) in f.inner.iter().zip(inner) {
+        out.a.bind(label);
+        write_fn(lambda, out)?;
+    }
+    Ok(())
 }
 
 /// The data of a table that several functions use.
@@ -241,6 +298,8 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         needs: Vec::new(),
         site: None,
         table: Some(at),
+        values: Vec::new(),
+        entries: Vec::new(),
         file: u32::MAX,
         line: 0,
     }
@@ -652,7 +711,19 @@ impl Gen<'_> {
             Expr::Table(symbol) => {
                 self.a.lea_target(Reg::Rax, Target::Table(symbol.clone()));
             }
-            Expr::FnAddr(symbol) => self.a.lea_func(Reg::Rax, symbol),
+            Expr::FnValue(symbol) => {
+                if !self.values.contains(symbol) {
+                    self.values.push(symbol.clone());
+                }
+                self.a.lea_target(Reg::Rax, Target::Value(symbol.clone()));
+            }
+            Expr::InnerValue(i) => {
+                let at = self.data.bytes.len();
+                self.data.bytes.extend_from_slice(&[0; 8]);
+                self.entries.push((at, self.inner[*i]));
+                self.a.lea_data(Reg::Rax, at);
+            }
+            Expr::InnerCode(i) => self.a.lea_label(Reg::Rax, self.inner[*i]),
             Expr::Addr(..) | Expr::Elem { .. } => {
                 let m = self.address(e)?;
                 self.a.lea_mem(Reg::Rax, m);
@@ -827,14 +898,14 @@ impl Gen<'_> {
         match callee {
             Callee::Fn(symbol) => self.a.call_func(symbol),
             Callee::Rt(rt) => self.a.call_rt(*rt),
-            Callee::Local(l) => match self.locs[*l] {
-                Loc::Reg(r) => self.a.call_reg(r),
-                Loc::Slot(d) => {
-                    self.a.load(Reg::Rax, d);
-                    self.a.call_reg(Reg::Rax);
+            Callee::Local(l) => {
+                match self.locs[*l] {
+                    Loc::Reg(r) => self.a.mov_rr(Reg::R10, r),
+                    Loc::Slot(d) => self.a.load(Reg::R10, d),
+                    Loc::Block(_) => return Err("internal error: call of a block".to_string()),
                 }
-                Loc::Block(_) => return Err("internal error: call of a block".to_string()),
-            },
+                self.a.call_at_r10();
+            }
         }
         Ok(())
     }

@@ -1,0 +1,253 @@
+//! Lambdas: functions inside of a function. The value of one is the address of a block that
+//! starts with the address of its code; what it uses from around it follows, a word or an
+//! address each. While it runs, all of that stays as it was when the block was written.
+
+use std::collections::HashSet;
+
+use super::exprs::Spot;
+use super::flow::{changed_in_place, Flow, Loop, Var};
+use super::values::Place;
+use super::{internal, Lowerer, R};
+use crate::ast::Node;
+use crate::ir::{Expr, Func, Local, Stmt};
+use crate::names;
+use crate::types::Ty;
+
+/// What a lambda knows about the function around it.
+pub(super) struct Around<'a> {
+    /// Holds the address of the block.
+    env: Local,
+    /// The words of the block after the first one, as the function around it has them.
+    given: Vec<Expr>,
+    /// The variables in it.
+    seen: Vec<Var<'a>>,
+    /// What runs first: the words are read once.
+    start: Vec<Stmt>,
+}
+
+/// What belongs to one function while it is lowered, put aside for a lambda in it.
+pub(super) struct Body<'a> {
+    symbol: String,
+    vars: Vec<Var<'a>>,
+    flow: Flow,
+    loops: Vec<Loop>,
+    in_memory: HashSet<&'a str>,
+    locals: Vec<usize>,
+    frozen: Vec<bool>,
+    framed: HashSet<Local>,
+    out: Vec<Stmt>,
+    ret: Ty,
+    ret_at: Option<Local>,
+    place: Option<(Local, Local)>,
+    inner: Vec<Func>,
+    around: Option<Around<'a>>,
+}
+
+impl<'a> Body<'a> {
+    fn new(symbol: String, ret: Ty) -> Body<'a> {
+        Body {
+            symbol,
+            vars: Vec::new(),
+            flow: Flow::default(),
+            loops: Vec::new(),
+            in_memory: HashSet::new(),
+            locals: Vec::new(),
+            frozen: Vec::new(),
+            framed: HashSet::new(),
+            out: Vec::new(),
+            ret,
+            ret_at: None,
+            place: None,
+            inner: Vec::new(),
+            around: None,
+        }
+    }
+}
+
+impl<'a> Lowerer<'a> {
+    /// Goes on with another function, and puts the current one where that was.
+    fn swap(&mut self, other: &mut Body<'a>) {
+        use std::mem::swap;
+        swap(&mut self.symbol, &mut other.symbol);
+        swap(&mut self.vars, &mut other.vars);
+        swap(&mut self.flow, &mut other.flow);
+        swap(&mut self.loops, &mut other.loops);
+        swap(&mut self.in_memory, &mut other.in_memory);
+        swap(&mut self.locals, &mut other.locals);
+        swap(&mut self.frozen, &mut other.frozen);
+        swap(&mut self.framed, &mut other.framed);
+        swap(&mut self.out, &mut other.out);
+        swap(&mut self.ret, &mut other.ret);
+        swap(&mut self.ret_at, &mut other.ret_at);
+        swap(&mut self.place, &mut other.place);
+        swap(&mut self.inner, &mut other.inner);
+        swap(&mut self.around, &mut other.around);
+    }
+
+    /// The value of `|a, b| value`.
+    pub(super) fn lambda(&mut self, n: &'a Node) -> R<Expr> {
+        let Ty::Fn(params, ret) = self.ty(n)? else {
+            return internal("a lambda that is no function");
+        };
+        let number = self.inner.len();
+        // No function can have this name, so no call in it is taken for one of itself.
+        let symbol = format!("{} lambda {number}", self.symbol);
+        let mut other = Body::new(symbol, *ret);
+        self.swap(&mut other);
+        self.outer.push(other);
+        let made = self.lambda_body(n, params);
+        let Some(mut outer) = self.outer.pop() else {
+            return internal("a lambda in no function");
+        };
+        self.swap(&mut outer);
+        let (func, given) = made?;
+        self.inner.push(func);
+        if given.is_empty() {
+            return Ok(Expr::InnerValue(number));
+        }
+        let block = self.local(1 + given.len(), true);
+        let mut words = vec![Expr::InnerCode(number)];
+        words.extend(given);
+        self.write(Place::at(Expr::Addr(block, 0)), words)?;
+        Ok(Expr::Addr(block, 0))
+    }
+
+    /// The function a lambda is, and the words it needs from around it.
+    fn lambda_body(&mut self, n: &'a Node, types: &[Ty]) -> R<(Func, Vec<Expr>)> {
+        let Some((body, binds)) = n.kids.split_last() else {
+            return internal("a lambda without a body");
+        };
+        changed_in_place(body, &mut self.in_memory);
+        let env = self.word_local();
+        self.around = Some(Around {
+            env,
+            given: Vec::new(),
+            seen: Vec::new(),
+            start: Vec::new(),
+        });
+        let mut params = Vec::new();
+        let mut parts = Vec::new();
+        for (b, ty) in binds.iter().zip(types) {
+            if names::parts(&b.val).is_none() {
+                let (name, _) = names::variable(&b.val);
+                self.parameter(name, *ty, &mut params)?;
+                continue;
+            }
+            // The parts are taken out when all parameters have their place.
+            let words = match ty {
+                Ty::Ref(..) => 1,
+                _ => self.layouts.width(*ty)?,
+            };
+            let words = self.word_locals(words);
+            params.extend_from_slice(&words);
+            let words: Vec<Expr> = words.into_iter().map(Expr::Get).collect();
+            parts.push((b.val.as_str(), *ty, words));
+        }
+        if self.layouts.width(self.ret)? > 1 {
+            let at = self.word_local();
+            params.push(at);
+            self.ret_at = Some(at);
+        }
+        for (names, ty, mut words) in parts {
+            if let Ty::Ref(inner, _) = ty {
+                let place = self.lent(words.remove(0), *inner)?;
+                self.declare_seen(names, ty, place, Self::name_place)?;
+            } else {
+                self.declare_all(names, ty, words)?;
+            }
+        }
+        if self.ret == Ty::Unit {
+            self.block(body)?;
+        } else {
+            let mut values = self.block_value(body, self.ret)?;
+            if !self.flow.stopped {
+                self.after(&mut values, |s| s.free_down_to(0))?;
+                self.give(values)?;
+                self.flow.stopped = true;
+            }
+        }
+        self.leave(0)?;
+        let Some(around) = self.around.take() else {
+            return internal("a lambda with nothing around it");
+        };
+        let mut stmts = around.start;
+        stmts.append(&mut self.out);
+        let func = Func {
+            symbol: std::mem::take(&mut self.symbol),
+            title: self.title.clone(),
+            params,
+            locals: std::mem::take(&mut self.locals),
+            body: stmts,
+            place: None,
+            needs: Vec::new(),
+            inner: std::mem::take(&mut self.inner),
+            env: Some(env),
+        };
+        Ok((func, around.given))
+    }
+
+    /// A variable of the function around the lambda.
+    pub(super) fn from_around(&mut self, name: &str) -> R<Option<Spot>> {
+        let Some(around) = &self.around else {
+            return Ok(None);
+        };
+        if let Some(v) = around.seen.iter().find(|v| v.name == name) {
+            return Ok(Some(Spot {
+                place: v.place.clone(),
+                ty: v.ty,
+                owner: None,
+            }));
+        }
+        let Some(mut outer) = self.outer.pop() else {
+            return Ok(None);
+        };
+        self.swap(&mut outer);
+        let found = self.variable(name);
+        let known = self.find(name).map(|v| self.vars[v].name);
+        let further = self.around.as_ref().and_then(|a| {
+            let seen = a.seen.iter().find(|v| v.name == name);
+            seen.map(|v| v.name)
+        });
+        self.swap(&mut outer);
+        self.outer.push(outer);
+        let (Some(spot), Some(name)) = (found?, known.or(further)) else {
+            return Ok(None);
+        };
+        let place = match spot.place {
+            Place::Words(words) => Place::Words(
+                words
+                    .into_iter()
+                    .map(|w| self.given(w))
+                    .collect::<R<Vec<Expr>>>()?,
+            ),
+            place => Place::at(self.given(place.address()?)?),
+        };
+        if let Some(around) = &mut self.around {
+            around.seen.push(Var::plain(name, spot.ty, place.clone()));
+        }
+        Ok(Some(Spot {
+            place,
+            ty: spot.ty,
+            owner: None,
+        }))
+    }
+
+    /// A word of the function around the lambda, inside of the lambda.
+    fn given(&mut self, word: Expr) -> R<Expr> {
+        if matches!(
+            word,
+            Expr::Const(_) | Expr::Text(_) | Expr::Data(_) | Expr::Table(_)
+        ) {
+            return Ok(word);
+        }
+        let local = self.word_local();
+        let Some(around) = &mut self.around else {
+            return internal("a word from around no lambda");
+        };
+        around.given.push(word);
+        let at = 8 * around.given.len() as i32;
+        let read = Expr::Get(around.env).load(at);
+        around.start.push(Stmt::Set(local, read));
+        Ok(Expr::Get(local))
+    }
+}

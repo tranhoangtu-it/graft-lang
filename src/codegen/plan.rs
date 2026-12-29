@@ -81,7 +81,9 @@ impl Usage {
         match e {
             Expr::Const(_)
             | Expr::Addr(..)
-            | Expr::FnAddr(_)
+            | Expr::FnValue(_)
+            | Expr::InnerValue(_)
+            | Expr::InnerCode(_)
             | Expr::Text(_)
             | Expr::Data(_)
             | Expr::Table(_)

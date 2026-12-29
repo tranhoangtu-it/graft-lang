@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node};
 use crate::lexer::{SyntaxError, T};
 use crate::template;
-use crate::types::tuple_name;
+use crate::types::{is_tuple, tuple_name};
 
 use super::{Parser, MAX_HEIGHT, R};
 
@@ -252,6 +252,11 @@ impl Parser {
             T::If => return self.if_stmt(),
             T::Match => return self.match_expr(),
             T::LBracket => return self.array_literal(),
+            // What a lambda uses from around it is only lent in any case.
+            T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
+                self.bump()?;
+                return self.lambda();
+            }
             T::Ident(_) => return self.name(),
             T::LParen => {
                 self.bump()?;
@@ -263,12 +268,7 @@ impl Parser {
                 return Ok(inner);
             }
             T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::True | T::False => {}
-            T::Pipe | T::OrOr => {
-                return self.err(
-                    "E0002",
-                    "there are no closures; write a function and pass its name".to_string(),
-                )
-            }
+            T::Pipe | T::OrOr => return self.lambda(),
             T::LBrace => {
                 return self.err(
                     "E0002",
@@ -308,6 +308,57 @@ impl Parser {
             Ok(n) => Ok(n.at(self.span(start, end))),
             Err(count) => self.err("E0002", super::tuple_size(count)),
         }
+    }
+
+    /// `|a, b| value` or `|a| { .. }`
+    fn lambda(&mut self) -> R<Node> {
+        self.nested(Self::lambda_inner)
+    }
+
+    fn lambda_inner(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        let mut kids = Vec::new();
+        if !self.eat(&T::OrOr)? {
+            self.expect(T::Pipe)?;
+            self.list(&T::Pipe, |p| {
+                kids.push(p.lambda_param()?);
+                Ok(())
+            })?;
+        }
+        if self.eat(&T::Arrow)? {
+            // The value says what it returns.
+            self.ty()?;
+        }
+        let body = if *self.peek() == T::LBrace {
+            self.block()?
+        } else {
+            let value = self.in_header(false, |p| p.expr(0))?;
+            let span = value.span;
+            Node::new(Kind::Block, "", vec![value]).at(span)
+        };
+        let end = body.span.end;
+        kids.push(body);
+        Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
+    }
+
+    /// `a`, `(a, b)` or either with `: type`. A `&` before it says nothing here: a borrowed
+    /// variable stands for the value.
+    fn lambda_param(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        while matches!(self.peek(), T::Amp | T::AndAnd) {
+            self.bump()?;
+            self.eat(&T::Mut)?;
+        }
+        let mutable = self.eat(&T::Mut)?;
+        let mut names = self.names(true)?;
+        if mutable && !is_tuple(&names) {
+            names = format!("mut {names}");
+        }
+        let mut kids = Vec::new();
+        if self.eat(&T::Colon)? {
+            kids.push(self.ty()?);
+        }
+        Ok(Node::new(Kind::Bind, names, kids).at(self.span(start, self.last_end)))
     }
 
     /// What starts with a name: a variable, a call or a struct literal.

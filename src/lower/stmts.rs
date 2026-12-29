@@ -51,7 +51,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The value a block ends in.
-    fn block_value(&mut self, b: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+    pub(super) fn block_value(&mut self, b: &'a Node, ty: Ty) -> R<Vec<Expr>> {
         let mark = self.vars.len();
         let Some((last, before)) = b.kids.split_last() else {
             return internal("a block without a value");

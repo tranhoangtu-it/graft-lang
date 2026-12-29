@@ -22,7 +22,7 @@ type R<X> = Result<X, SyntaxError>;
 static EOF_TOKEN: T = T::Eof;
 
 /// Words that are no names although they are not keywords everywhere.
-const RESERVED: [&str; 6] = ["as", "loop", "self", "async", "await", "yield"];
+const RESERVED: [&str; 7] = ["as", "loop", "self", "async", "await", "yield", "move"];
 
 /// What to say about a tuple of `count` values.
 fn tuple_size(count: usize) -> String {

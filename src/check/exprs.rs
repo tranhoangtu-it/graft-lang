@@ -52,6 +52,7 @@ impl<'s> Checker<'s> {
             Kind::Try => self.propagate(n, want, cx),
             Kind::If => self.if_value(n, want, cx),
             Kind::Match => self.match_value(n, want, cx),
+            Kind::Lambda => self.lambda(n, want, cx),
             Kind::Ref => {
                 self.stray_borrow(n, cx);
                 None
@@ -387,7 +388,17 @@ impl<'s> Checker<'s> {
                 return None;
             }
         };
-        let ret = cx.ret;
+        let mut ret = cx.resolve(cx.ret);
+        if let Ty::Infer(_) = ret {
+            // The first `?` of a lambda says what it returns.
+            let value = cx.fresh();
+            let whole = match error {
+                Some(e) => Ty::with_args("result", &[value, e]),
+                None => Ty::with_args("option", &[value]),
+            };
+            cx.unify(ret, whole);
+            ret = whole;
+        }
         let fits = match (ret, error) {
             (Ty::Named("option", _), None) => true,
             (Ty::Named("result", [_, wanted]), Some(e)) => {

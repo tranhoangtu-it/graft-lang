@@ -232,9 +232,9 @@ impl<'s> Checker<'s> {
     }
 
     fn return_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
-        let ret = cx.ret;
+        let ret = cx.resolve(cx.ret);
         if s.kids.is_empty() {
-            if ret != Ty::Unit {
+            if !cx.unify(ret, Ty::Unit) {
                 let msg = format!("this function returns a `{}`", ret.name());
                 self.error(cx, "E0204", s, msg, None);
             }

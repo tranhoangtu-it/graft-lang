@@ -287,10 +287,20 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         func_off.insert(name, layout.add(code, relocs, 0));
     }
     let mut table_at: HashMap<&str, usize> = HashMap::new();
+    // The functions that are used as values, each with a word that holds its address.
+    let mut values: Vec<&str> = Vec::new();
+    let mut value_at: HashMap<&str, usize> = HashMap::new();
     // The words of the read-only data that hold addresses.
     let mut addresses: Vec<usize> = Vec::new();
     for f in functions() {
         addresses.extend(f.code.pointers.iter().map(|(at, _)| layout.rdata_len + at));
+        addresses.extend(f.code.entries.iter().map(|(at, _)| layout.rdata_len + at));
+        for name in &f.code.values {
+            value_at.entry(name).or_insert_with(|| {
+                values.push(name);
+                values.len() - 1
+            });
+        }
         if let Some(at) = f.code.table {
             table_at.insert(f.code.name.as_str(), layout.rdata_len + at);
         }
@@ -307,7 +317,9 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         .collect();
 
     let text_len = layout.text_len;
-    let list_at = layout.rdata_len + names.bytes.len();
+    let values_at = layout.rdata_len + names.bytes.len();
+    addresses.extend((0..values.len()).map(|i| values_at + 8 * i));
+    let list_at = values_at + 8 * values.len();
     let list_len = match os {
         Os::Windows => 0, // the headers have a list of their own
         Os::Linux => elf::address_list_len(addresses.len()),
@@ -353,6 +365,12 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
                         .ok_or_else(|| format!("undefined constant `{n}`"))?;
                     from_text(plan.rdata_va + at)
                 }
+                Target::Value(n) => {
+                    let at = value_at
+                        .get(n.as_str())
+                        .ok_or_else(|| format!("undefined function `{n}`"))?;
+                    from_text(plan.rdata_va + values_at + 8 * at)
+                }
                 Target::Image => from_text(0),
                 Target::Addresses => from_text(plan.rdata_va + list_at),
             };
@@ -361,6 +379,11 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         }
     }
     out.resize(plan.rdata_fo, 0);
+    let code_at = |offset: usize| (plan.base + (plan.text_va + offset) as u64).to_le_bytes();
+    let offset_of = |name: &str| {
+        let found = func_off.get(name).copied();
+        found.ok_or_else(|| format!("undefined function `{name}`"))
+    };
     for (f, name) in functions().zip(sites) {
         let base = out.len() - plan.rdata_fo;
         out.extend_from_slice(&f.code.data);
@@ -368,6 +391,13 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
             let at = plan.rdata_fo + base + word;
             let address = plan.base + (plan.rdata_va + base + target) as u64;
             out[at..at + 8].copy_from_slice(&address.to_le_bytes());
+        }
+        if !f.code.entries.is_empty() {
+            let own = offset_of(&f.code.name)?;
+            for (word, code) in &f.code.entries {
+                let at = plan.rdata_fo + base + word;
+                out[at..at + 8].copy_from_slice(&code_at(own + code));
+            }
         }
         if let (Some(site), Some(name)) = (f.code.site, name) {
             write_record(
@@ -379,6 +409,9 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         }
     }
     out.extend_from_slice(&names.bytes);
+    for name in values {
+        out.extend_from_slice(&code_at(offset_of(name)?));
+    }
     if os == Os::Linux {
         elf::put_address_list(out, plan.rdata_va, rdata_len, &addresses);
     }

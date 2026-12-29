@@ -262,11 +262,24 @@ fn compound(s: &Node) -> Option<(&str, &Node)> {
 /// An argument that has its own lines when it is too long for one, so that the
 /// parentheses around it need none.
 fn breaks_itself(args: &[&Node]) -> bool {
-    matches!(args, [one] if match one.kind {
-        Kind::ArrayLit | Kind::StructLit | Kind::Call => !one.kids.is_empty(),
-        Kind::If | Kind::Match => true,
-        _ => false,
-    })
+    // The block of a lambda at the end goes on below the line of the call.
+    let has_block = |n: &&Node| {
+        n.kind == Kind::Lambda
+            && n.kids
+                .last()
+                .is_some_and(|body| lambda_value(body).is_none())
+    };
+    args.last().is_some_and(has_block)
+        || matches!(args, [one] if match one.kind {
+            Kind::ArrayLit | Kind::StructLit | Kind::Call => !one.kids.is_empty(),
+            Kind::If | Kind::Match => true,
+            _ => false,
+        })
+}
+
+/// The body of a lambda that is written without braces.
+fn lambda_value(body: &Node) -> Option<&Node> {
+    only(body).filter(|v| is_value(v) || matches!(v.kind, Kind::If | Kind::Match))
 }
 
 fn is_literal(n: &Node) -> bool {
@@ -283,7 +296,7 @@ fn strength(n: &Node) -> u8 {
     match n.kind {
         Kind::Binary => binary_strength(&n.val),
         Kind::Unary | Kind::Ref => UNARY,
-        Kind::If | Kind::Match => LOOSE,
+        Kind::If | Kind::Match | Kind::Lambda => LOOSE,
         _ => TIGHT,
     }
 }
@@ -1051,6 +1064,28 @@ impl Printer {
                 self.list(["{", "}"], " ", &fields, level, |p, f, l| {
                     p.field_init(f, l, several);
                 });
+            }
+            Kind::Lambda => {
+                let Some((body, params)) = n.kids.split_last() else {
+                    return;
+                };
+                self.text("|");
+                self.separated(params, |p, param| {
+                    p.text(&param.val);
+                    if let Some(ty) = param.kids.first() {
+                        p.text(": ");
+                        p.starts(ty);
+                        p.text(&ty.val);
+                    }
+                });
+                self.text("| ");
+                match lambda_value(body) {
+                    Some(value) => {
+                        self.starts(body);
+                        self.expr(value, 0, level);
+                    }
+                    None => self.block(body, level, Tail::Value),
+                }
             }
             Kind::If => self.if_chain(n, level, Tail::Value),
             Kind::Match => self.match_(n, level, Tail::Value),

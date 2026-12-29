@@ -23,6 +23,7 @@ mod control;
 mod exprs;
 mod flow;
 mod glue;
+mod lambdas;
 mod matches;
 mod names;
 mod show;
@@ -45,6 +46,7 @@ use crate::prelude;
 use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
+use lambdas::{Around, Body};
 use values::Place;
 
 type R<X> = Result<X, String>;
@@ -163,6 +165,8 @@ struct Lowerer<'a> {
     types: &'a Signatures,
     layouts: Layouts<'a>,
     symbol: String,
+    /// The name a runtime error gives the function and its lambdas.
+    title: String,
     generics: Vec<&'static str>,
     args: &'static [Ty],
     /// Line of the `fn` keyword; the lines handed on count from it.
@@ -187,6 +191,11 @@ struct Lowerer<'a> {
     /// The line and the record to blame, when the caller handed them on.
     place: Option<(Local, Local)>,
     needs: Vec<Instance>,
+    /// The lambdas of the function.
+    inner: Vec<Func>,
+    /// The functions around the lambda that is being lowered, the innermost last.
+    outer: Vec<Body<'a>>,
+    around: Option<Around<'a>>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -200,6 +209,7 @@ impl<'a> Lowerer<'a> {
             types,
             layouts: Layouts::new(types),
             symbol: String::new(),
+            title: String::new(),
             generics: Vec::new(),
             args: &[],
             first_line: 0,
@@ -215,11 +225,15 @@ impl<'a> Lowerer<'a> {
             ret_at: None,
             place: None,
             needs: Vec::new(),
+            inner: Vec::new(),
+            outer: Vec::new(),
+            around: None,
         }
     }
 
     fn function(&mut self, f: &'a Node, types: &[Ty], wants_place: bool) -> R<Func> {
         let body = &f.kids[3];
+        self.title.clone_from(&f.val);
         flow::changed_in_place(body, &mut self.in_memory);
         let mut params = Vec::new();
         for (p, ty) in f.kids[0].kids.iter().zip(types) {
@@ -255,6 +269,8 @@ impl<'a> Lowerer<'a> {
             body: std::mem::take(&mut self.out),
             place: self.place,
             needs: std::mem::take(&mut self.needs),
+            inner: std::mem::take(&mut self.inner),
+            env: None,
         }
     }
 

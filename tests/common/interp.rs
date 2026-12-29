@@ -59,6 +59,15 @@ pub struct Machine<'a> {
     steps: u64,
     /// Names of the functions being run, the current one last.
     running: Vec<&'a str>,
+    lambdas: Vec<Lambda<'a>>,
+}
+
+/// A lambda with the variables around it and the function it is in. As a value it is a
+/// function called `|` and its number.
+struct Lambda<'a> {
+    node: &'a Node,
+    around: Vec<(String, Place)>,
+    function: &'a str,
 }
 
 /// Returns (stdout, exit code), or `None` when the program runs past the step limit.
@@ -84,6 +93,7 @@ pub fn interpret_full(items: &[Node]) -> Option<Ran> {
         err: String::new(),
         steps: 0,
         running: Vec::new(),
+        lambdas: Vec::new(),
     };
     let main = m.fns["main"];
     let (more, code) = match m.call(main, Vec::new()) {
@@ -266,9 +276,44 @@ impl<'a> Machine<'a> {
     /// Calls a function by its full name with values, as the library does with the
     /// functions it is given.
     fn call_value(&mut self, name: &str, args: Vec<Val>) -> R<Val> {
-        let f = self.fns[name];
         let args = args.into_iter().map(Arg::Val).collect();
-        self.call(f, args)
+        match name.strip_prefix('|') {
+            Some(number) => self.call_lambda(number.parse().expect("a number"), args),
+            None => self.call(self.fns[name], args),
+        }
+    }
+
+    fn call_lambda(&mut self, number: usize, args: Vec<Arg>) -> R<Val> {
+        self.tick()?;
+        if self.running.len() >= MAX_CALL_DEPTH {
+            return Err(Stop::Limit);
+        }
+        let mark = self.slots.len();
+        let Lambda {
+            node,
+            around,
+            function,
+        } = &self.lambdas[number];
+        let (node, function) = (*node, *function);
+        let outer = std::mem::replace(&mut self.vars, around.clone());
+        let (body, binds) = node.kids.split_last().expect("a body");
+        for (b, a) in binds.iter().zip(args) {
+            let place = match a {
+                Arg::Val(v) => self.new_place(v),
+                Arg::At(place) => place,
+            };
+            self.bind(&b.val, place);
+        }
+        self.running.push(function);
+        let result = match self.block(body) {
+            Ok(v) => v,
+            Err(Stop::Return(v)) => v,
+            Err(stop) => return Err(stop),
+        };
+        self.running.pop();
+        self.vars = outer;
+        self.slots.truncate(mark);
+        Ok(result)
     }
 
     fn call_node(&mut self, n: &'a Node) -> R<Val> {
@@ -286,6 +331,13 @@ impl<'a> Machine<'a> {
             (None, Some(Ty::Named(name, _))) => name.to_string(),
             _ => written.to_string(),
         };
+        if let Some(number) = target.strip_prefix('|') {
+            let mut args = Vec::with_capacity(n.kids.len());
+            for a in &n.kids {
+                args.push(Arg::Val(self.eval(a)?));
+            }
+            return self.call_lambda(number.parse().expect("a number"), args);
+        }
         let user = self.fns.get(target.as_str()).copied();
         let mut args = Vec::with_capacity(n.kids.len());
         for (i, a) in n.kids.iter().enumerate() {
@@ -618,6 +670,14 @@ impl<'a> Machine<'a> {
                 other => return Err(Stop::Return(other)),
             },
             Kind::Binary => self.binary(n)?,
+            Kind::Lambda => {
+                self.lambdas.push(Lambda {
+                    node: n,
+                    around: self.vars.clone(),
+                    function: self.running.last().expect("a running function"),
+                });
+                Val::Fn(format!("|{}", self.lambdas.len() - 1))
+            }
             Kind::If => {
                 if self.eval(&n.kids[0])?.truth() {
                     return self.block(&n.kids[1]);

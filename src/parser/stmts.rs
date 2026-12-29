@@ -202,7 +202,7 @@ impl Parser {
 
     /// A new variable, or `(a, b)` for the parts of a tuple, as text. With `can_change` a
     /// part can have a `mut` before it.
-    fn names(&mut self, can_change: bool) -> R<String> {
+    pub(super) fn names(&mut self, can_change: bool) -> R<String> {
         self.nested(|p| {
             if !p.eat(&T::LParen)? {
                 return Ok(p.ident("a variable name")?.0);

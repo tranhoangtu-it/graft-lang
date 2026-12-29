@@ -268,6 +268,12 @@ pub(super) struct Cx<'a> {
     /// What looking at the first argument of a builtin found, if that was done already.
     pub(super) peeled: Option<Looked>,
     log: Vec<Access>,
+    /// How many variables there are outside of the lambda around this point.
+    pub(super) outside: usize,
+    /// Something with an effect was called since the start of the lambda.
+    pub(super) acts: bool,
+    /// The lambda that comes next is handed to a function that does not keep it.
+    pub(super) lends: bool,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
@@ -314,6 +320,9 @@ impl<'a> Cx<'a> {
             giving: None,
             peeled: None,
             log: Vec::new(),
+            outside: 0,
+            acts: false,
+            lends: false,
             doubts: Vec::new(),
         }
     }
