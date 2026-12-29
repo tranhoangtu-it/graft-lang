@@ -8,6 +8,7 @@ mod conversions;
 mod elements;
 mod exprs;
 mod habits;
+mod handles;
 mod imports;
 mod items;
 mod macros;
@@ -16,6 +17,7 @@ mod operators;
 mod patterns;
 mod settle;
 mod sockets;
+mod statics;
 mod stmts;
 mod traits;
 mod types;
@@ -72,6 +74,9 @@ pub struct Beside {
     pub traits: Vec<String>,
     /// Functions of the program such as `as_str`, which say nothing for other values.
     pub says: Vec<String>,
+    /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
+    /// file does not show why.
+    pub stars: bool,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -87,6 +92,7 @@ impl Beside {
 
     pub(crate) fn add(&mut self, item: &Node) {
         let own = crate::defs::last_part(&item.val);
+        self.stars = self.stars || handles::has_star(item);
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
@@ -171,6 +177,7 @@ fn parse_with(
         return Err(errors);
     }
     let mut p = Parser::new(toks, file);
+    p.keeps_stars = beside.stars;
     p.beside = beside;
     p.look_ahead();
     let mut items = Vec::new();
@@ -262,6 +269,8 @@ pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
 pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
     p.beside = beside.clone();
+    // What it means is known when it is in its place.
+    p.keeps_stars = true;
     let mut node = match cat {
         Category::Item => p.item()?,
         Category::Param => p.commented(Parser::param)?,
@@ -394,6 +403,16 @@ struct Parser {
     numbers: Vec<(String, Option<Node>)>,
     /// The next type is declared with `#[derive(PartialOrd)]`.
     ordered: bool,
+    /// Whether a `*` is kept that can matter, see `handles.rs`.
+    keeps_stars: bool,
+    /// Functions of the library that a `use` lets stand by their last name.
+    imported: Vec<&'static str>,
+    /// Whether the file has to do with channels.
+    has_channels: bool,
+    /// The arguments of `spawn` are read.
+    for_thread: bool,
+    /// The type of the ends of the channel that was read last: `channel::<i64>()`.
+    ends: Option<Ty>,
 }
 
 impl Parser {
@@ -445,6 +464,11 @@ impl Parser {
             elements: HashMap::new(),
             numbers: Vec::new(),
             ordered: false,
+            keeps_stars: false,
+            imported: Vec::new(),
+            has_channels: false,
+            for_thread: false,
+            ends: None,
         }
     }
 
@@ -471,6 +495,9 @@ impl Parser {
             lenders: mem::take(&mut self.lenders),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
+            keeps_stars: self.keeps_stars,
+            imported: mem::take(&mut self.imported),
+            has_channels: self.has_channels,
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

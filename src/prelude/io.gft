@@ -6,7 +6,7 @@
 // Whether there is a byte to take from the input buffer, after reading more if
 // need be.
 fn __more_input() -> bool {
-    let h = __heap();
+    let h = __shared();
     if __peek(h + 328) < __peek(h + 336) {
         return true;
     }
@@ -27,10 +27,18 @@ fn __more_input() -> bool {
 
 // The next line of the input without its line break, or `none` at the end.
 fn read_line() -> option<string> uses io {
+    if __threads() {
+        // One thread after the other.
+        if __hold(448) {
+            let line = read_line();
+            __let_go(448);
+            return line;
+        }
+    }
     if !__more_input() {
         return none;
     }
-    let h = __heap();
+    let h = __shared();
     let mut line = __word("");
     loop {
         let from = __peek(h + 320) + __peek(h + 328);
@@ -71,7 +79,14 @@ fn call<T>(f: fn() -> T) -> result<T, string> {
 
 // All of the input that is left.
 fn read_input() -> string uses io {
-    let h = __heap();
+    if __threads() {
+        if __hold(448) {
+            let all = read_input();
+            __let_go(448);
+            return all;
+        }
+    }
+    let h = __shared();
     let mut all = __word("");
     while __more_input() {
         let used = __peek(h + 328);
@@ -83,7 +98,7 @@ fn read_input() -> string uses io {
 
 // Goes to the next byte of the input that is no white space. False at the end.
 fn __skip_space() -> bool {
-    let h = __heap();
+    let h = __shared();
     while __more_input() {
         let base = __peek(h + 320);
         let end = __peek(h + 336);
@@ -102,10 +117,17 @@ fn __skip_space() -> bool {
 // The next word of the input. White space before it, line breaks too, is left out. When
 // nothing else is on its line, the line is over: a `read_line` after it gives the next one.
 fn read_word(__line: i64, __site: i64) -> string uses io {
+    if __threads() {
+        if __hold(448) {
+            let word = read_word();
+            __let_go(448);
+            return word;
+        }
+    }
     if !__skip_space() {
         panic("the input is over, and something more was to be read");
     }
-    let h = __heap();
+    let h = __shared();
     let mut word = __word("");
     while __more_input() {
         let base = __peek(h + 320);
@@ -127,7 +149,7 @@ fn read_word(__line: i64, __site: i64) -> string uses io {
 
 // Leaves out the white space up to the end of the line, if there is nothing else on it.
 fn __end_line() {
-    let h = __heap();
+    let h = __shared();
     while __more_input() {
         let at = __peek(h + 328);
         let byte = __peek8(__peek(h + 320) + at);
@@ -173,7 +195,7 @@ fn random(below: i64, __line: i64, __site: i64) -> i64 uses io {
     if below < 1 {
         panic("`random` takes at least 1, found {}", below);
     }
-    let state = __heap() + 368;
+    let state = __heap() + 384;
     let mut x = __peek(state);
     if x == 0 {
         x = __seed() | 1;

@@ -80,6 +80,10 @@ pub(crate) const BEGIN: &str = "__begin";
 pub(crate) const FAULT: &str = "__fault";
 /// The one that runs after `main`.
 pub(crate) const END: &str = "__end";
+/// The one every thread but the first runs. A program that has it is one with threads.
+pub(crate) const THREAD_MAIN: &str = "__thread_main";
+/// The routine that asks the system for a thread that runs it, see `threads.gft`.
+pub(crate) const START_THREAD: &str = "__start_thread";
 
 /// A function and the place it is defined, which runtime errors mention.
 #[derive(Clone, Copy)]
@@ -117,8 +121,14 @@ impl<'a> Placed<'a> {
 const RUNTIME_FILE: &str = "<runtime>";
 
 /// Bytes of writable, zero-filled data every image carries: the words the heap
-/// keeps its state in.
-pub(crate) const BSS_LEN: usize = 8192;
+/// keeps its state in, and then one for each `static`.
+pub(crate) const BSS_LEN: usize = STATICS_AT + 8 * MAX_STATICS;
+const STATICS_AT: usize = 8192;
+const MAX_STATICS: usize = 1024;
+
+/// The word of a `static` is reached through a symbol that starts like this, with its name
+/// after it.
+pub(crate) const STATIC_SLOT: &str = "static ";
 
 /// The stack of a program on both systems. Only what is used takes memory. Linux leaves
 /// at least twice as much room below the stack.
@@ -273,6 +283,8 @@ pub(crate) enum HotPart<'a> {
         bss: u64,
         imports: Option<u64>,
         foreign: &'a [(String, u64)],
+        /// The words of `static`s that earlier versions have.
+        statics: &'a [String],
     },
 }
 
@@ -288,6 +300,8 @@ pub(crate) struct HotPlaces {
     pub bss: u64,
     pub imports: Option<u64>,
     pub foreign: Vec<(String, u64)>,
+    /// The symbols of the `static`s, in the order of their words.
+    pub statics: Vec<String>,
 }
 
 /// The table that a function of another library is reached through is called like this, with
@@ -440,15 +454,24 @@ fn assemble(
                     bss,
                     imports,
                     foreign,
+                    ..
                 },
             ..
         }) => Some((*at, *bss, *imports, *foreign)),
         _ => None,
     };
+    let mut statics: Vec<String> = match hot {
+        Some(Hot {
+            part: HotPart::Later { statics, .. },
+            ..
+        }) => statics.to_vec(),
+        _ => Vec::new(),
+    };
     let mapped = image.map(|(area, _, len, _)| (area, len as u64));
+    let threads = (program.functions.iter()).any(|f| f.code.name == THREAD_MAIN);
     let rt = match os {
-        Os::Windows => pe::runtime(&program.entry, mapped),
-        Os::Linux => elf::runtime(&program.entry, mapped),
+        Os::Windows => pe::runtime(&program.entry, mapped, threads),
+        Os::Linux => elf::runtime(&program.entry, mapped, threads),
     };
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
@@ -601,7 +624,20 @@ fn assemble(
                 Target::Rt(Rt::System) => system_off as i64 - next as i64,
                 Target::Rt(Rt::Heap) => heap_off as i64 - next as i64,
                 Target::Rt(Rt::MulMod) => mul_mod_off as i64 - next as i64,
+                Target::Rt(rt) => return Err(format!("internal error: {rt:?} is no routine")),
                 Target::Bss(offset) => from_text(plan.bss_va + offset),
+                Target::Table(n) if n.starts_with(STATIC_SLOT) => {
+                    let at = statics.iter().position(|s| s == n).unwrap_or_else(|| {
+                        statics.push(n.clone());
+                        statics.len() - 1
+                    });
+                    if at == MAX_STATICS {
+                        return Err(format!(
+                            "a program has at most {MAX_STATICS} `static`s that call functions for their values; keep some of them together in a struct"
+                        ));
+                    }
+                    from_text(plan.bss_va + STATICS_AT + 8 * at)
+                }
                 Target::Table(n) if n.starts_with(FOREIGN) => {
                     let mut known = plan.foreign.iter();
                     let at = known
@@ -732,6 +768,7 @@ fn assemble(
             .into_iter()
             .map(|(name, at)| (name, address(at)))
             .collect(),
+        statics,
     })
 }
 

@@ -177,6 +177,15 @@ impl Checker<'_> {
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }
+        if let Some(lock) = self.sigs.stays_in_thread(got) {
+            let msg = format!(
+                "a `{}` stays in the thread that made it, which nobody could see of a `{}`; keep the `Arc` with the lock in it",
+                lock.name(),
+                want.name()
+            );
+            self.error(cx, "E0408", n, msg, None);
+            return true;
+        }
         if let Ty::Dyn(..) = got {
             // One of a trait that builds on another becomes one of that.
             if self.sigs.widened(got).contains(&want) {

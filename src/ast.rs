@@ -2,7 +2,8 @@
 //! come from `child_label`, so paths, hashes and patches share one code path.
 //!
 //! Child layouts (index -> label):
-//! - Fn: params, ret, effects, body, and `generics` when it has type parameters
+//! - Fn: params, ret, effects, body, and `generics` when it has type parameters; a `static`
+//!   is one as well, see `is_static`
 //! - Struct (item, `val` is the name): its fields as Param nodes, numeric indices
 //! - Enum (item): its Variant nodes; Variant: the types of its values
 //!   (a struct or an enum with type parameters has them as a last child, Generics)
@@ -329,6 +330,16 @@ impl Node {
             k.feed(h);
         }
     }
+}
+
+/// A `static` whose value has to be worked out when the program runs is a function without
+/// parameters that runs once. The `val` of its effects says so, and which way it is written.
+pub(crate) const STATIC: &str = "static";
+/// `static NAME: LazyLock<T> = LazyLock::new(|| ..);`
+pub(crate) const LAZY: &str = "lazy";
+
+pub(crate) fn is_static(item: &Node) -> bool {
+    item.kind == Kind::Fn && !item.kids[2].val.is_empty()
 }
 
 pub fn child_label(kind: Kind, idx: usize) -> String {

@@ -1,6 +1,7 @@
 //! `if`, `&&` and `||`, `?` and loops.
 
 use super::doors::Hidden;
+use super::exprs::Spot;
 use super::flow::Var;
 use super::stmts::Want;
 use super::values::Place;
@@ -53,6 +54,15 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn if_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
         let cond = self.condition(&n.kids[0])?;
+        if let Expr::Const(c) = cond {
+            // Known in a function with type parameters, for these types, and in one that asks
+            // whether there are threads. Nothing the other branch needs has to be there.
+            return match (c != 0, n.kids.get(2)) {
+                (true, _) => self.branch(&n.kids[1], want),
+                (false, Some(b)) => self.branch(b, want),
+                (false, None) => Ok(()),
+            };
+        }
         let yes = self.way(|s| s.branch(&n.kids[1], want))?;
         let no = match n.kids.get(2) {
             Some(b) => self.way(|s| s.branch(b, want))?,
@@ -61,12 +71,7 @@ impl<'a> Lowerer<'a> {
         let mut ways = [yes, no];
         self.meet(&mut ways)?;
         let [(yes, _), (no, _)] = ways;
-        match cond {
-            // Known in a function with type parameters, for these types.
-            Expr::Const(0) => self.out.extend(no),
-            Expr::Const(_) => self.out.extend(yes),
-            cond => self.out.push(Stmt::If(cond, yes, no)),
-        }
+        self.out.push(Stmt::If(cond, yes, no));
         Ok(())
     }
 
@@ -74,6 +79,13 @@ impl<'a> Lowerer<'a> {
     pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
         let all = n.val == "&&";
         let left = self.word(&n.kids[0])?;
+        if let Expr::Const(c) = left {
+            // Known beforehand, as whether there are threads, so that only one side is needed.
+            return match (c != 0) == all {
+                true => self.condition(&n.kids[1]),
+                false => Ok(left),
+            };
+        }
         let mut right = Expr::Const(0);
         let result = self.word_local();
         let (mut stmts, flow) = self.way(|s| {
@@ -399,6 +411,10 @@ impl<'a> Lowerer<'a> {
             self.for_numbers(s, spot.place, first, second)?;
             return self.leave(mark);
         }
+        if let Ty::Named("receiver", types) = spot.ty {
+            self.for_received(s, spot, types, first, second, noted)?;
+            return self.leave(mark);
+        }
         let is_taken = matches!(self.target(s), Some((TAKEN, _)));
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let elem = match spot.ty {
@@ -480,6 +496,70 @@ impl<'a> Lowerer<'a> {
         }
         self.end_loop(list.cond(), body, next, true);
         self.leave(mark)
+    }
+
+    /// A loop over what comes out of a channel, which waits for it in each round.
+    fn for_received(
+        &mut self,
+        s: &'a Node,
+        spot: Spot,
+        types: &'static [Ty],
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let ty = spot.ty;
+        let place = match self.target(s) {
+            // It goes when the loop is over.
+            Some((TAKEN, _)) => {
+                let values = self.take(spot)?;
+                self.kept(values, ty)?.place
+            }
+            _ => self.steady_place(spot.place),
+        };
+        let word = place.word(0);
+        let i = self.word_local();
+        if first.is_some() {
+            self.set(i, Expr::Const(0));
+        }
+        self.enter_loop(&s.kids[1..], None)?;
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let next = Ty::with_args("option", &[noted]);
+            let callee = Callee::Fn(l.symbol_of("__next_received", types));
+            let mut words = l.result_of(callee, vec![word], next)?;
+            l.hold_all(&mut words);
+            let is_over = Expr::bin(Bin::Eq, words[0].clone(), Expr::Const(0));
+            l.out
+                .push(Stmt::If(is_over, vec![Stmt::Break(0)], Vec::new()));
+            if let Some(name) = first {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            let shape = l.layouts.shape(next)?;
+            let values = match shape.members[1].first() {
+                Some(p) => words[p.at..p.at + p.width].to_vec(),
+                None => Vec::new(),
+            };
+            l.declare_all(second, noted, values)?;
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        let mut next = Vec::new();
+        if first.is_some() {
+            next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
+        }
+        self.out.push(Stmt::Loop {
+            cond: Expr::Const(1),
+            body,
+            next,
+        });
+        self.leave_loop(true);
+        Ok(())
     }
 
     /// A loop over the numbers of a range.

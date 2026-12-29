@@ -78,7 +78,8 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", n, msg, None);
             return None;
         }
-        if mutable && !self.writable(n, looked.spot.as_ref(), cx) {
+        // A lock changes in the hands of whoever looks at it.
+        if mutable && !got.is_fixed() && !self.writable(n, looked.spot.as_ref(), cx) {
             return None;
         }
         if let Some((var, path)) = looked.var_and_path() {

@@ -1,0 +1,24 @@
+// One that leads nowhere yet.
+fn new<T>() -> weak<T> {
+    __own(0)
+}
+
+fn upgrade<T>(w: &weak<T>) -> option<arc<T>> {
+    let at = __word(w);
+    if at == 0 {
+        return none;
+    }
+    loop {
+        let owners = __peek(at);
+        if owners == 0 {
+            return none;
+        }
+        if __exchange_if(at, owners, owners + 1) == owners {
+            return some(__own(at));
+        }
+    }
+}
+
+fn strong_count<T>(w: &weak<T>) -> i64 {
+    if __word(w) == 0 { 0 } else { __peek(__word(w)) }
+}

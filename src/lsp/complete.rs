@@ -166,6 +166,9 @@ fn path_type(proj: &Proj, index: &Index, file: usize, offset: usize, path: &str)
     let local = in_scope(index, file, offset).find(|l| l.name == head)?;
     let mut ty = local.ty?;
     for field in parts {
+        while let Some((inner, _)) = ty.target().behind() {
+            ty = inner;
+        }
         let Ty::Named(owner, args) = ty.target() else {
             return None;
         };
@@ -288,6 +291,10 @@ fn members(proj: &Proj, ty: Ty, items: &mut Items) {
         if fits {
             items.add(name, METHOD, signature, help, 3);
         }
+    }
+    // What an `Arc` or a lock that is held leads to is used as if it stood there.
+    if let Some((inner, _)) = ty.target().behind() {
+        members(proj, inner, items);
     }
 }
 

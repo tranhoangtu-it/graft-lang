@@ -1,9 +1,11 @@
 //! The macros of Rust that programs call all the time, such as `println!`, and their arguments.
 
+use super::handles::unstarred;
 use super::{habits, Parser, R};
 use crate::ast::{Kind, Node, Span};
 use crate::defs::RESERVED_PREFIX;
 use crate::lexer::T;
+use crate::printer::print_snippet;
 use crate::template::{self, Piece};
 
 /// The function that does what a macro of Rust does.
@@ -18,12 +20,13 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
         "assert_eq" | "debug_assert_eq" => "assert_eq",
         "write" => ".write_text",
         "writeln" => ".write_line",
+        "dbg" => "dbg",
         _ => return None,
     })
 }
 
-/// `println!("{:?}", v.iter().max())` writes `Some(3)`. `elements` are the places of the
-/// values that end in such a call.
+/// `println!("{:?}", v.iter().max())` writes `Some(3)`, and `{}` the element. `elements` are the
+/// places of the values that end in such a call.
 fn show_options(args: &mut [Node], elements: &[Span]) {
     if elements.is_empty() {
         return;
@@ -42,8 +45,11 @@ fn show_options(args: &mut [Node], elements: &[Span]) {
         };
         next += spec.takes();
         let value = next.checked_sub(1).and_then(|i| values.get_mut(i));
-        if let Some(value) = value.filter(|v| spec.quoted && elements.contains(&v.span)) {
-            *value = habits::as_option(value.clone());
+        if let Some(value) = value.filter(|v| elements.contains(&v.span)) {
+            *value = match spec.quoted {
+                true => habits::as_option(value.clone()),
+                false => habits::as_element(value.clone()),
+            };
         }
     }
 }
@@ -119,6 +125,21 @@ fn put_named(n: &mut Node, named: &mut [Named]) -> Result<(), String> {
     n.kids.iter_mut().try_for_each(|k| put_named(k, named))
 }
 
+/// `dbg!(a, b)`: each value goes through `dbg`, with its text.
+fn looked_into(args: Vec<Node>) -> Option<Node> {
+    let shown = args.into_iter().map(|a| {
+        let (text, span) = (print_snippet(&a), a.span);
+        let text = Node::new(Kind::Str, text, vec![]).at(span);
+        Node::new(Kind::Call, "dbg", vec![a, text]).at(span)
+    });
+    let mut shown: Vec<Node> = shown.collect();
+    match shown.len() {
+        0 => None,
+        1 => shown.pop(),
+        _ => super::exprs::tuple(shown).ok(),
+    }
+}
+
 impl Parser {
     /// The arguments of the macro `name` and what its call stands for, with where it ends.
     pub(super) fn called_macro(&mut self, name: &str) -> R<(Node, u32)> {
@@ -133,7 +154,7 @@ impl Parser {
                 if let (T::Ident(name), T::Assign) = (p.peek().clone(), p.peek2()) {
                     p.bump()?;
                     p.bump()?;
-                    let value = p.ranged()?;
+                    let value = unstarred(p.ranged()?);
                     named.push(Named {
                         name,
                         value,
@@ -145,14 +166,20 @@ impl Parser {
                     template.get_or_insert((args.len(), text.clone()));
                 }
                 let is_element = p.ends_in_element();
-                let value = p.ranged()?;
-                if is_element && habits::gives_element(&value) {
+                let value = unstarred(p.ranged()?);
+                if is_element {
                     elements.push(value.span);
                 }
                 args.push(value);
                 Ok(())
             })
         })?;
+        if name == "dbg" {
+            return match looked_into(args) {
+                Some(n) => Ok((n, end)),
+                None => self.err("E0002", "`dbg!` takes a value to write".to_string()),
+            };
+        }
         if named.is_empty() {
             return Ok((called_macro(name, args, &elements), end));
         }

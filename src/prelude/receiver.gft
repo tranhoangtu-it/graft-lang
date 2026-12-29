@@ -1,0 +1,127 @@
+// The end of a channel where values come out, see `mpsc.gft`.
+
+// The next value, for which this waits `ms` milliseconds at most, or without an end if that
+// is negative. The error is 0 when the time was over and 1 when no sender is left.
+fn __take_out<T>(r: &receiver<T>, ms: i64) -> result<T, i64> uses io {
+    let at = __word(r);
+    let end = if ms > 0 { clock_ns() + ms * 1000000 } else { 0 };
+    __lock(at);
+    loop {
+        if __peek(at + 80) != __peek(at + 88) {
+            let mut queue: deque<T> = __take_value(at + 24);
+            let next = queue.pop_front();
+            __put_value(at + 24, queue);
+            __number_changes(at + 88);
+            __number_changes(at + 56);
+            let sleepers = __peek(at + 72);
+            // Without a queue one of them waits for this very value.
+            let count = if __peek(at + 40) == 0 { -1 } else { 1 };
+            __unlock(at);
+            if sleepers != 0 {
+                __wake(at + 56, count);
+            }
+            return next.ok_or(0);
+        }
+        if __peek(at + 8) == 0 {
+            __unlock(at);
+            return err(1);
+        }
+        let mut left = ms;
+        if ms > 0 {
+            left = (end - clock_ns() + 999999) / 1000000;
+        }
+        if ms >= 0 && left <= 0 {
+            __unlock(at);
+            return err(0);
+        }
+        __wait_in(at, 48, 64, left);
+    }
+}
+
+// Waits for the next value. An error says that no sender is left.
+fn recv<T>(r: &receiver<T>) -> result<T, RecvError> uses io {
+    match __take_out(r, -1) {
+        ok(value) => ok(value),
+        err(_) => err(RecvError::RecvError),
+    }
+}
+
+// The next value if it is there already.
+fn try_recv<T>(r: &receiver<T>) -> result<T, TryRecvError> uses io {
+    match __take_out(r, 0) {
+        ok(value) => ok(value),
+        err(0) => err(TryRecvError::Empty),
+        err(_) => err(TryRecvError::Disconnected),
+    }
+}
+
+fn recv_timeout<T>(r: &receiver<T>, time: Duration) -> result<T, RecvTimeoutError> uses io {
+    match __take_out(r, __ms_of(time)) {
+        ok(value) => ok(value),
+        err(0) => err(RecvTimeoutError::Timeout),
+        err(_) => err(RecvTimeoutError::Disconnected),
+    }
+}
+
+// What a loop over the channel gets in each round.
+fn __next_received<T>(r: &receiver<T>) -> option<T> uses io {
+    match __take_out(r, -1) {
+        ok(value) => some(value),
+        err(_) => none,
+    }
+}
+
+// All values until no sender is left.
+fn to_vec<T>(r: &receiver<T>) -> vec<T> uses io {
+    let mut out: vec<T> = [];
+    while let some(value) = __next_received(r) {
+        out.push(value);
+    }
+    out
+}
+
+// The values that are there already.
+fn try_iter<T>(r: &receiver<T>) -> vec<T> uses io {
+    let mut out: vec<T> = [];
+    while let ok(value) = __take_out(r, 0) {
+        out.push(value);
+    }
+    out
+}
+
+// The next `count` values, or fewer if no sender is left.
+fn take<T>(r: &receiver<T>, count: i64) -> vec<T> uses io {
+    let mut out: vec<T> = [];
+    while len(out) < count {
+        let some(value) = __next_received(r) else {
+            break;
+        };
+        out.push(value);
+    }
+    out
+}
+
+fn __drop_receiver<T>(r: &receiver<T>) {
+    let at = __word(r);
+    if at == 0 {
+        return;
+    }
+    __lock(at);
+    __poke(at + 16, 0);
+    __number_changes(at + 56);
+    let mut left: deque<T> = new_deque();
+    // A sender that waits for its value to be taken gets it back.
+    if __peek(at + 40) != 0 {
+        left = __take_value(at + 24);
+        let empty: deque<T> = new_deque();
+        __put_value(at + 24, empty);
+    }
+    let senders = __peek(at + 8);
+    __unlock(at);
+    drop(left);
+    if senders == 0 {
+        __free_channel(at, r);
+    } else {
+        __wake(at + 56, -1);
+    }
+}

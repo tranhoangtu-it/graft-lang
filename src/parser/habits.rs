@@ -87,6 +87,30 @@ fn without_option(n: &Node) -> Option<&'static str> {
     (n.kind == Kind::Call).then_some(known.0)
 }
 
+/// The element itself where a call of an iterator of Rust gives an `Option` with it, for a
+/// place that has no use for one, as in `v.iter().max() + 1`. An empty list ends the program.
+pub(super) fn as_element(mut n: Node) -> Node {
+    if let Some(name) = without_option(&n).filter(|_| !is_made(&n)) {
+        n.val = name.to_string();
+    }
+    n
+}
+
+/// The sides of an operator: elements, unless both are an `Option`, which compare as well.
+pub(super) fn sides(op: &str, lhs: Node, rhs: Node) -> Vec<Node> {
+    let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float | Kind::Char | Kind::Str);
+    let both = without_option(&lhs).is_some() && without_option(&rhs).is_some();
+    let takes_elements = match op {
+        "==" | "!=" => is_number(&lhs) || is_number(&rhs),
+        "&&" | "||" => false,
+        _ => !both,
+    };
+    match takes_elements {
+        true => vec![as_element(lhs), as_element(rhs)],
+        false => vec![lhs, rhs],
+    }
+}
+
 /// The value of a `match` or an `if let` that looks for `some`.
 pub(super) fn as_option(mut n: Node) -> Node {
     if let Some(name) = of_some(&n) {
@@ -210,7 +234,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         // With its module before it.
         (short, []) if short != name && LIBRARY_TYPES.contains(&short) => Ty::named(short),
         // A type can hold itself as it is. Whether a value is lent or not makes no difference.
-        ("Box" | "Rc" | "Arc" | "Cow", [inner]) => *inner,
+        ("Box" | "Rc" | "Cow", [inner]) => *inner,
         _ => return None,
     })
 }
@@ -259,10 +283,17 @@ pub(super) fn variant(name: &str) -> &str {
         "None" | "Option::None" => "none",
         "Ok" | "Result::Ok" => "ok",
         "Err" | "Result::Err" => "err",
-        _ => ["std::cmp::", "cmp::", "std::num::", "num::"]
-            .iter()
-            .find_map(|root| name.strip_prefix(root))
-            .unwrap_or_else(|| of_library(name)),
+        _ => [
+            "std::cmp::",
+            "cmp::",
+            "std::num::",
+            "num::",
+            "std::sync::mpsc::",
+            "mpsc::",
+        ]
+        .iter()
+        .find_map(|root| name.strip_prefix(root))
+        .unwrap_or_else(|| of_library(name)),
     }
 }
 
@@ -413,8 +444,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         }
         ("Default" | "default::Default", "default", 0) => "empty",
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
-        | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
-        ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        | ("Box" | "Rc", "from", 1) => ".into",
+        ("Box" | "Rc", "new", 1) => return Ok(args.swap_remove(0)),
         ("Cow", "Owned" | "Borrowed" | "from", 1) => {
             return Ok(call("clone", vec![looked_at(args.swap_remove(0))]));
         }
@@ -744,6 +775,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
                 | "HashMap"
                 | "HashSet"
                 | "VecDeque"
+                | "PoisonError"
         )
         || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -985,6 +1017,18 @@ pub(super) fn on_the_heap(ty: Ty) -> Ty {
     })
 }
 
+/// The type of a constant or a variable: an array has plain values in it, so one of texts or
+/// of other arrays is a list.
+pub(super) fn array_or_list(ty: Ty) -> Ty {
+    match ty {
+        Ty::Arr(elem, count) => match on_the_heap(*elem) {
+            own @ (Ty::Vec(_) | Ty::String | Ty::Dyn(..)) => Ty::Vec(own.leak()),
+            _ => Ty::Arr(elem, count),
+        },
+        other => other,
+    }
+}
+
 /// `&x` as the value of a variable that gets others later: a copy, since a borrow stays
 /// with one place.
 pub(super) fn copied(n: Node) -> Node {
@@ -1069,6 +1113,10 @@ impl Parser {
             // `type Pair = [i64; 2];` has a semicolon inside.
             let mut open = 0;
             loop {
+                if let T::Ident(word) = self.peek() {
+                    let word = word.clone();
+                    self.note_import(&word);
+                }
                 match self.bump()?.0 {
                     T::LBracket => open += 1,
                     T::RBracket => open -= 1,

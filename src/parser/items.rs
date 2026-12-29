@@ -5,6 +5,8 @@ use std::mem;
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
+use super::handles::settle_stars;
+use super::settle::settle_blocks;
 use super::traits::{self, Bounds};
 use super::{habits, operators, settle, Parser, R};
 use crate::traits::library_name;
@@ -197,8 +199,8 @@ impl Parser {
             }
         }
         // What is never changed is a constant.
-        if self.is_word("static") && matches!(self.peek2(), T::Ident(_)) {
-            return self.const_item();
+        if self.is_word("static") && matches!(self.peek2(), T::Ident(_) | T::Mut) {
+            return self.static_item();
         }
         // `const fn` can be called like any other.
         if (*self.peek() == T::Const || self.is_word("unsafe")) && *self.peek2() == T::Fn {
@@ -208,6 +210,11 @@ impl Parser {
             T::Fn => self.fn_item(),
             T::Struct => self.struct_item(),
             T::Enum => self.enum_item(),
+            // Any function can run when it is asked for the value of a constant.
+            T::Const if *self.peek2() == T::Fn => {
+                self.bump()?;
+                self.fn_item()
+            }
             T::Const => self.const_item(),
             T::Ident(w) if w == "trait" => self.trait_item(),
             other => {
@@ -343,8 +350,15 @@ impl Parser {
         let ret = if self.eat(&T::Arrow)? {
             // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
             let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
+            let is_lent = *self.peek() == T::Amp;
             let ty = self.kept_type()?;
-            if let (true, Some(Ty::Named("deque", [elem]))) = (is_iterator, ty.ty.get()) {
+            let known = ty.ty.get().filter(|_| is_lent);
+            if let Some(fixed) = known.filter(|t| t.is_fixed()) {
+                let place = Ty::Ref(fixed.leak(), true);
+                let place_type = Node::new(Kind::Type, place.name(), vec![]).at(ty.span);
+                place_type.ty.set(place);
+                place_type
+            } else if let (true, Some(Ty::Named("deque", [elem]))) = (is_iterator, ty.ty.get()) {
                 let list = Node::new(Kind::Type, Ty::Vec(elem).name(), vec![]).at(ty.span);
                 list.ty.set(Ty::Vec(elem));
                 list
@@ -416,13 +430,16 @@ impl Parser {
             self.tails = true;
         }
         if self.tails || f.val == "main" {
-            settle(&mut f);
+            settle_blocks(&mut f);
+        }
+        if self.keeps_stars {
+            settle_stars(&mut f);
         }
         Ok(f)
     }
 
     /// The name of a function or a constant, or of one that belongs to a type: `Name::f`.
-    fn function_name(&mut self) -> R<(String, u32, u32)> {
+    pub(super) fn function_name(&mut self) -> R<(String, u32, u32)> {
         let is_of_type = |w: &str| {
             let parts: Vec<&str> = w.split("::").collect();
             matches!(parts.as_slice(), [ty, f]
@@ -778,12 +795,7 @@ impl Parser {
         let (_, start, _) = self.bump()?;
         let (name, _, _) = self.function_name()?;
         self.expect(T::Colon)?;
-        let ty = self.type_node(habits::kept)?;
-        self.expect(T::Assign)?;
-        let value = habits::looked_at(self.expr(0)?);
-        let (_, end) = self.expect(T::Semi)?;
-        let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
-        settle(&mut item);
-        Ok(item)
+        let ty = self.type_node(super::statics::kept_type)?;
+        self.constant(start, name, ty)
     }
 }

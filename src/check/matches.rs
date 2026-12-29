@@ -66,6 +66,7 @@ impl<'s> Checker<'s> {
         let since = cx.lent.len();
         let looked = self.child(n, 0, cx, |c, x, cx| c.peel(x, None, cx));
         let lent = since..cx.lent.len();
+        let looked = looked.map(|l| self.through(&n.kids[0], l, cx));
         let Some(looked) = looked else {
             // The arms cannot be understood without the type; nothing after them is
             // known to be reached.

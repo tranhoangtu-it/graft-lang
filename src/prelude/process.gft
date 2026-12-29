@@ -150,8 +150,10 @@ struct Output {
     stderr: vec<u8>,
 }
 
-// The pipe into a child. It stands in a table of the runtime, so that `wait` can close
-// it wherever the value of it has gone.
+// The pipe into a child. It is closed when its owner goes out of scope, which the compiler
+// sees to. It also stands in a table of the runtime, so that `wait` can close it wherever the
+// value of it has gone. A value that was moved away has the serial number 0. In a copy, which
+// stands for a pipe that is only lent, the number is negative, and its end closes nothing.
 struct ChildStdin {
     slot: i64,
     serial: i64,
@@ -176,24 +178,41 @@ struct Child {
     stdin: option<ChildStdin>,
     stdout: option<ChildStdout>,
     stderr: option<ChildStderr>,
-    input: ChildStdin,
+    // The slot and the serial number of the pipe into it, 0 if there is none.
+    input: (i64, i64),
     ended: option<ExitStatus>,
+}
+
+// One thread at a time starts programs, and changes the pipes and variables that are there
+// for all of them. On Windows a child gets every handle that is meant for any child.
+fn __lock_children() {
+    __lock(__shared() + 6288);
+}
+
+fn __unlock_children() {
+    __unlock(__shared() + 6288);
 }
 
 // The address of the words of the pipe in this slot: its serial number and its file.
 fn __pipe_at(slot: i64) -> i64 {
-    __heap() + 4096 + 8 * (240 + 2 * slot)
+    __shared() + 6016 + 16 * slot
 }
 
 fn __pipe_keep(file: i64) -> ChildStdin {
-    let counter = __heap() + 4096 + 8 * 272;
+    let counter = __shared() + 6272;
+    if __threads() {
+        __lock_children();
+    }
     for slot in 0..16 {
         let at = __pipe_at(slot);
         if __peek(at) == 0 {
             let serial = __peek(counter) + 1;
             __poke(counter, serial);
-            __poke(at, serial);
             __poke(at + 8, file);
+            __poke(at, serial);
+            if __threads() {
+                __unlock_children();
+            }
             return ChildStdin { slot, serial };
         }
     }
@@ -201,29 +220,35 @@ fn __pipe_keep(file: i64) -> ChildStdin {
 }
 
 // The file of a pipe that is still open, or -1.
-fn __pipe_file(pipe: &ChildStdin) -> i64 {
-    if pipe.slot < 0 {
-        return -1;
-    }
-    let at = __pipe_at(pipe.slot);
-    if __peek(at) != pipe.serial { -1 } else { __peek(at + 8) }
+fn __pipe_file(slot: i64, serial: i64) -> i64 {
+    let at = __pipe_at(slot);
+    if serial == 0 || __peek(at) != abs(serial) { -1 } else { __peek(at + 8) }
 }
 
-fn __pipe_close(pipe: &ChildStdin) {
-    let file = __pipe_file(pipe);
-    if file >= 0 {
+fn __pipe_close(slot: i64, serial: i64) {
+    let file = __pipe_file(slot, serial);
+    // Another thread may close it too, and one of them does.
+    if file >= 0 && __exchange_if(__pipe_at(slot), serial, 0) == serial {
         __close(file);
-        __poke(__pipe_at(pipe.slot), 0);
     }
+}
+
+// What happens at the end of the owner of a pipe.
+fn __pipe_drop(pipe: &ChildStdin) {
+    if pipe.serial > 0 {
+        __pipe_close(pipe.slot, pipe.serial);
+    }
+}
+
+fn __pipe_clone(pipe: &ChildStdin) -> ChildStdin {
+    ChildStdin { slot: pipe.slot, serial: -abs(pipe.serial) }
 }
 
 // Closes the pipe, which tells the child that nothing more comes.
-fn ChildStdin::drop(pipe: ChildStdin) {
-    __pipe_close(&pipe);
-}
+fn ChildStdin::drop(pipe: ChildStdin) {}
 
 fn __pipe_write(pipe: &ChildStdin, from: i64, count: i64) -> result<unit, string> {
-    let file = __pipe_file(pipe);
+    let file = __pipe_file(pipe.slot, pipe.serial);
     if file < 0 {
         return err("cannot write to the child: the pipe is closed");
     }
@@ -368,16 +393,24 @@ fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Ch
     __flush(1);
     let pick = |said: i64, otherwise: i64| if said < 0 { otherwise } else { said };
     let kinds = (pick(c.input, input), pick(c.output, output), pick(c.errors, errors));
-    let (process, pid, into, out, errs) = __spawn(c, kinds.0, kinds.1, kinds.2)?;
-    let mut pipe = ChildStdin { slot: -1, serial: 0 };
+    if __threads() {
+        __lock_children();
+    }
+    let started = __spawn(c, kinds.0, kinds.1, kinds.2);
+    if __threads() {
+        __unlock_children();
+    }
+    let (process, pid, into, out, errs) = started?;
+    let mut input = (0, 0);
     let mut stdin: option<ChildStdin> = none;
     if into >= 0 {
-        pipe = __pipe_keep(into);
-        stdin = some(clone(pipe));
+        let pipe = __pipe_keep(into);
+        input = (pipe.slot, pipe.serial);
+        stdin = some(pipe);
     }
     let stdout: option<ChildStdout> = if out < 0 { none } else { some(ChildStdout { file: out, kept: "", at: 0 }) };
     let stderr: option<ChildStderr> = if errs < 0 { none } else { some(ChildStderr { file: errs, kept: "", at: 0 }) };
-    ok(Child { process, pid, stdin, stdout, stderr, input: pipe, ended: none })
+    ok(Child { process, pid, stdin, stdout, stderr, input, ended: none })
 }
 
 // Starts the program and goes on while it runs.
@@ -401,13 +434,21 @@ fn Child::id(child: &Child) -> u32 {
     to_u32(child.pid)
 }
 
+// Closes the pipe into the child, but not when it was given away in a program with threads:
+// another one may still write to it, and closes it when it is done.
+fn __close_input(child: &mut Child) {
+    if !__threads() {
+        __pipe_close(child.input.0, child.input.1);
+    }
+    child.stdin = none;
+}
+
 // Closes the pipe into the child and waits until it has ended.
 fn Child::wait(child: &mut Child) -> result<ExitStatus, string> uses io {
     if let some(status) = child.ended {
         return ok(clone(status));
     }
-    __pipe_close(&child.input);
-    child.stdin = none;
+    __close_input(child);
     let (number, signal) = __wait(child.process);
     let status = ExitStatus { number, signal };
     child.ended = some(clone(status));
@@ -437,7 +478,7 @@ fn Child::kill(child: &mut Child) -> result<unit, string> uses io {
 
 fn Child::wait_with_output(child: Child) -> result<Output, string> uses io {
     let mut it = child;
-    __pipe_close(&it.input);
+    __close_input(&mut it);
     let mut out = -1;
     let mut errs = -1;
     let mut said = "";

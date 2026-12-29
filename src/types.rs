@@ -50,7 +50,66 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "IntErrorKind",
     "FloatErrorKind",
     "CharErrorKind",
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
+    "once_lock",
+    "SendError",
+    "TrySendError",
+    "RecvError",
+    "TryRecvError",
+    "RecvTimeoutError",
 ];
+
+/// The types whose value is the address of a block that others may know as well, which is
+/// how threads get at the same thing, with what they are called in messages. The library
+/// says for each what a copy is, if there can be one, and what happens at its end.
+pub(crate) const HANDLES: [&str; 17] = [
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
+    "once_lock",
+];
+
+/// Those of them that change through a `&` and stay where they are. A function that returns
+/// `&Mutex<T>` gives the place of one.
+pub(crate) const FIXED: [&str; 6] = [
+    "mutex",
+    "rwlock",
+    "atomic",
+    "condvar",
+    "barrier",
+    "once_lock",
+];
+
+/// Where what a handle leads to lies in its block.
+pub(crate) const BEHIND: i32 = 16;
 
 /// The types of the library whose fields are for the library alone.
 pub(crate) const SEALED_TYPES: &[&str] = &[
@@ -68,6 +127,23 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "ParseIntError",
     "ParseFloatError",
     "ParseCharError",
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
+    "once_lock",
 ];
 
 /// An error of any kind, `Box<dyn Error>` in Rust: what it says and how `{:?}` writes it.
@@ -108,6 +184,18 @@ pub(crate) const BIG: Ty = Ty::Named("big", &[]);
 pub(crate) const JSON_VALUE: &str = "std::Value";
 /// The type of an open file, which the compiler closes where its owner ends.
 pub(crate) const FILE: &str = "std::File";
+/// The type of the pipe into a child, which is closed in the same way.
+pub(crate) const CHILD_STDIN: &str = "std::ChildStdin";
+
+/// The functions that end and copy a value of this type, for one where there is more to do
+/// than to free or copy its parts.
+pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
+    match ty {
+        Ty::Named(FILE, _) => Some(("__file_drop", "__file_clone")),
+        Ty::Named(CHILD_STDIN, _) => Some(("__pipe_drop", "__pipe_clone")),
+        _ => None,
+    }
+}
 
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
@@ -118,7 +206,7 @@ const GUARDED: [(&str, &[&str]); 18] = [
     ("std::Instant", &["Instant", "time::Instant"]),
     ("std::SystemTime", &["SystemTime", "time::SystemTime"]),
     ("std::DateTime", &["DateTime"]),
-    ("std::File", &["File", "fs::File"]),
+    (FILE, &["File", "fs::File"]),
     ("std::OpenOptions", &["OpenOptions", "fs::OpenOptions"]),
     ("std::Metadata", &["Metadata", "fs::Metadata"]),
     ("std::DirEntry", &["DirEntry", "fs::DirEntry"]),
@@ -131,7 +219,7 @@ const GUARDED: [(&str, &[&str]); 18] = [
     ("std::ExitStatus", &["ExitStatus", "process::ExitStatus"]),
     ("std::Output", &["Output", "process::Output"]),
     ("std::Child", &["Child", "process::Child"]),
-    ("std::ChildStdin", &["ChildStdin", "process::ChildStdin"]),
+    (CHILD_STDIN, &["ChildStdin", "process::ChildStdin"]),
     ("std::ChildStdout", &["ChildStdout", "process::ChildStdout"]),
     ("std::ChildStderr", &["ChildStderr", "process::ChildStderr"]),
 ];
@@ -519,8 +607,39 @@ impl Ty {
     pub fn items(self) -> Option<Ty> {
         match self {
             RANGE => Some(Ty::I64),
-            Ty::Named("set" | "deque" | "heap" | "BTreeSet", [t]) => Some(*t),
+            Ty::Named("set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
+            _ => None,
+        }
+    }
+
+    /// The name of a type whose value leads to something that others may know as well.
+    pub(crate) fn handle(self) -> Option<&'static str> {
+        match self {
+            Ty::Named(name, _) if HANDLES.contains(&name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether it is one of [`FIXED`].
+    pub(crate) fn is_fixed(self) -> bool {
+        self.handle().is_some_and(|name| FIXED.contains(&name))
+    }
+
+    /// The type of the value that one of this type stands for, and whether that can be
+    /// changed through it: a lock that is held stands for what it keeps from others.
+    pub(crate) fn behind(self) -> Option<(Ty, bool)> {
+        match self {
+            Ty::Named("arc" | "read_guard", [t]) => Some((*t, false)),
+            Ty::Named("guard" | "write_guard", [t]) => Some((*t, true)),
+            _ => None,
+        }
+    }
+
+    /// The function in a value of type `once<fn(A) -> B>`.
+    pub(crate) fn called_once(self) -> Option<Ty> {
+        match self {
+            Ty::Named("once", [f @ Ty::Fn(..)]) => Some(*f),
             _ => None,
         }
     }
@@ -534,6 +653,10 @@ impl Ty {
         }
     }
 }
+
+/// What the note of an expression is called that stands for what is behind a handle: first
+/// comes the type of the handle, then that of the value. No type has this name.
+const SEEN_BEHIND: &str = "seen behind";
 
 /// The type the checker found for an expression, kept in its node. The tree is
 /// shared while functions are checked side by side, hence the atomic: only the
@@ -552,6 +675,27 @@ impl TyNote {
     }
 
     pub fn get(&self) -> Option<Ty> {
+        match self.whole() {
+            Some(Ty::Named(SEEN_BEHIND, [_, value])) => Some(*value),
+            ty => ty,
+        }
+    }
+
+    /// Notes that an expression whose value is a handle stands for something behind that.
+    pub(crate) fn set_behind(&self, handle: Ty, value: Ty) {
+        self.set(Ty::with_args(SEEN_BEHIND, &[handle, value]));
+    }
+
+    /// The handle, and what it was taken for, if it was not for the handle itself.
+    pub(crate) fn behind(&self) -> Option<(Ty, Ty)> {
+        match self.whole() {
+            Some(Ty::Named(SEEN_BEHIND, [handle, value])) => Some((*handle, *value)),
+            _ => None,
+        }
+    }
+
+    /// The note with all it says.
+    pub(crate) fn whole(&self) -> Option<Ty> {
         let p = self.0.load(Ordering::Relaxed);
         // SAFETY: the pointer is null or came from `Ty::leak`, which returns
         // references that live for the whole process and are never written to.

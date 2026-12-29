@@ -12,8 +12,8 @@ use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
 use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{
-    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, LIBRARY_TYPES, MAX_TUPLE,
-    SOCKET, TUPLE_FIELDS,
+    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
+    LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,
 };
 
 /// The module the functions of the library live in.
@@ -180,6 +180,8 @@ pub struct FnSig {
     pub effects: Vec<String>,
     /// Takes the place of the call as well, see `PLACE_PARAMS`.
     pub(crate) wants_place: bool,
+    /// It is a `static`: what it gives is worked out once and has a place of its own.
+    pub(crate) is_static: bool,
 }
 
 /// One value inside a struct or a variant.
@@ -270,6 +272,17 @@ impl Unread {
         }
     }
 
+    /// Its name and the kind of value it belongs to, if there is one.
+    fn name(&self) -> Option<(&'static str, &'static str)> {
+        let rest = self.text.strip_prefix("fn ")?;
+        let name = &rest[..rest.find(['(', '<'])?];
+        let (kind, name) = match self.module {
+            "" => name.split_once("::")?,
+            module => (module, name),
+        };
+        (!name.starts_with(RESERVED_PREFIX)).then_some((name, kind))
+    }
+
     /// The function without what it does.
     pub(crate) fn declaration(&self) -> String {
         let end = self.text.find("{\n").or_else(|| self.text.find("{\r"));
@@ -296,7 +309,7 @@ pub struct Signatures {
     pub(crate) unread: HashMap<String, Unread>,
     /// The kinds of value the library has a function of some name for, from the
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
-    receivers: HashMap<String, Vec<String>>,
+    receivers: HashMap<&'static str, Vec<&'static str>>,
     /// The functions by which a type of the program is made of something else, by that type:
     /// `AppError::from` and those whose names go on after `from_`.
     conversions: HashMap<String, Vec<String>>,
@@ -481,6 +494,7 @@ impl Signatures {
             generics,
             bounds,
             wants_place,
+            is_static: crate::ast::is_static(f),
         }
     }
 
@@ -511,15 +525,26 @@ impl Signatures {
     /// Notes for which kinds of value there is a function with this full name.
     pub(crate) fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            let name = last_part(full);
-            if !self.receivers.contains_key(name) {
-                self.receivers.insert(name.to_string(), Vec::new());
-            }
-            if let Some(kinds) = self.receivers.get_mut(name) {
-                let at = kinds.partition_point(|k| k.as_str() < kind);
-                kinds.insert(at, kind.to_string());
+            self.note_kind(intern(last_part(full)), intern(kind));
+        }
+    }
+
+    /// Notes that there is a function of this name for this kind of value.
+    pub(crate) fn note_kind(&mut self, function: &'static str, kind: &'static str) {
+        let kinds = self.receivers.entry(function).or_default();
+        let at = kinds.partition_point(|k| *k <= kind);
+        kinds.insert(at, kind);
+    }
+
+    /// The functions of the library by their full names, with nothing read of them yet.
+    pub(crate) fn set_unread(&mut self, unread: HashMap<String, Unread>) {
+        self.receivers.reserve(unread.len());
+        for function in unread.values() {
+            if let Some((name, kind)) = function.name() {
+                self.note_kind(name, kind);
             }
         }
+        self.unread = unread;
     }
 
     /// The function with this full name if its result gives values one by one, with its types.
@@ -568,7 +593,7 @@ impl Signatures {
     }
 
     /// The kinds of value the library has a function called `name` for.
-    pub(crate) fn receivers(&self, name: &str) -> Option<&[String]> {
+    pub(crate) fn receivers(&self, name: &str) -> Option<&[&'static str]> {
         match self.receivers.get(name) {
             Some(r) => Some(r),
             None => self.base.and_then(|b| b.receivers(name)),
@@ -760,7 +785,7 @@ impl Signatures {
     pub fn is_owned(&self, ty: Ty) -> bool {
         match ty {
             Ty::String | Ty::Vec(_) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => true,
-            Ty::Named(SOCKET, _) => true,
+            Ty::Named(SOCKET | CHILD_STDIN, _) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()
@@ -769,6 +794,48 @@ impl Signatures {
             }),
             _ => false,
         }
+    }
+
+    /// The type of something in a value of this type that has one owner for good, so that
+    /// there can be no copy of it.
+    pub(crate) fn without_copy(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("arc" | "weak" | "sender", _) => {}
+                t if t.handle().is_some() => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The type of something in a value of this type that no other thread may get.
+    pub(crate) fn stays_in_thread(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("guard" | "read_guard" | "write_guard" | "scope", _) => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The function `Name::default()` with which the program says what a value of a type of
@@ -797,6 +864,7 @@ impl Signatures {
             Ty::String | Ty::Vec(_) => true,
             Ty::Named("option", _) => true,
             Ty::Named("range", _) => false,
+            ty if ty.handle().is_some() => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 let mut slots = def.members.iter().flat_map(|m| &m.slots);
                 !def.is_enum
@@ -865,6 +933,11 @@ impl Signatures {
             .tables()
             .flat_map(|t| t.fns.keys().chain(t.unread.keys()))
         {
+            // What a lock or a channel can do is only meant where there is one.
+            let kind = full.strip_prefix("std::").and_then(|f| f.split_once("::"));
+            if kind.is_some_and(|(kind, _)| HANDLES.contains(&kind)) {
+                continue;
+            }
             // `sqrt(x)` finds the function of the library by the type of `x`.
             names.push(match library(full) {
                 true => last_part(full),
@@ -874,6 +947,19 @@ impl Signatures {
         names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
         names.retain(|n| !self.is_private(n, module));
         names
+    }
+
+    /// The functions the library has for one kind of value.
+    pub(crate) fn functions_for(&self, kind: &str) -> Vec<&str> {
+        let own = |full: &'_ str| {
+            let rest = full.strip_prefix("std::")?.strip_prefix(kind)?;
+            Some(full.len() - rest.strip_prefix("::")?.len())
+        };
+        let all = self
+            .tables()
+            .flat_map(|t| t.fns.keys().chain(t.unread.keys()));
+        all.filter_map(|full| own(full).map(|at| &full[at..]))
+            .collect()
     }
 
     /// The names of all types as they are written in `module`.
@@ -986,12 +1072,34 @@ pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
             sigs.types.insert(name.to_string(), tuple_def(count));
         }
     }
+    for name in HANDLES {
+        sigs.types.insert(name.to_string(), handle_def(name));
+    }
     for known in [crate::traits::DISPLAY, crate::traits::DEBUG] {
         if let Ty::Dyn(name, _) = known {
             sigs.traits.insert(name.to_string(), TraitDef::default());
         }
     }
     sigs
+}
+
+/// A type whose value is the address of a block. For who only asks how many words it has and
+/// whether it owns something, it is a struct with a list in it.
+fn handle_def(name: &str) -> TypeDef {
+    let is_plain = matches!(name, "condvar" | "barrier" | "scope");
+    let inside = if is_plain { Ty::I64 } else { Ty::Param("T") };
+    TypeDef {
+        generics: if is_plain { Vec::new() } else { vec!["T"] },
+        is_enum: false,
+        members: vec![Member {
+            name: "block".to_string(),
+            slots: vec![Slot {
+                ty: Ty::Vec(inside.leak()),
+                indirect: false,
+                name: None,
+            }],
+        }],
+    }
 }
 
 /// A tuple of `count` values: a struct with a type parameter for each field.

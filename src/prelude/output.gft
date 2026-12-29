@@ -2,7 +2,11 @@
 // and written when the buffer is full, when the program ends, before it waits for
 // input, and after every print when the output is a console.
 fn __put(address: i64, bytes: i64) {
-    let h = __heap();
+    if __threads() {
+        // Up to the end of the print, so that nothing gets into it.
+        __hold(440);
+    }
+    let h = __shared();
     if __peek(h + 256) == 0 {
         __poke(h + 256, __map(65536));
         if __is_console(1) {
@@ -23,19 +27,23 @@ fn __put(address: i64, bytes: i64) {
 
 // The stream that what is put into the buffer is for.
 fn __current() -> i64 {
-    let stream = __peek(__heap() + 344);
+    let stream = __peek(__shared() + 344);
     if stream == 0 { 1 } else { stream }
 }
 
 // From here on the buffer is for the errors.
 fn __to_errors() {
+    if __threads() {
+        // Nobody else says anything any more.
+        __hold(440);
+    }
     __flush(1);
-    __poke(__heap() + 344, 2);
+    __poke(__shared() + 344, 2);
 }
 
 // What is printed is written at once from now on, whoever reads it.
 fn __unbuffered() {
-    __poke(__heap() + 272, 1);
+    __poke(__shared() + 272, 1);
 }
 
 // Something could not be written. A program that goes on would seem to have done its
@@ -62,7 +70,14 @@ fn __not_written(stream: i64, code: i64) {
 
 // Writes what the buffer holds to a stream: 1 is the output, 2 the errors.
 fn __flush(stream: i64) {
-    let h = __heap();
+    let h = __shared();
+    if __threads() {
+        if __hold(440) {
+            __flush(stream);
+            __let_go(440);
+            return;
+        }
+    }
     let used = __peek(h + 264);
     if used > 0 {
         __poke(h + 264, 0);
@@ -106,8 +121,11 @@ fn __put_int(n: i64) {
 }
 
 fn __printed() {
-    if __peek(__heap() + 272) != 0 {
+    if __peek(__shared() + 272) != 0 {
         __flush(1);
+    }
+    if __threads() {
+        __let_go(440);
     }
 }
 
@@ -143,8 +161,14 @@ fn __quit(code: i64) {
 
 // Writes a text to the errors, after what was printed so far.
 fn __complain(t: i64) {
+    if __threads() {
+        __hold(440);
+    }
     __flush(1);
     __write(2, t + 8, __peek(t));
+    if __threads() {
+        __let_go(440);
+    }
 }
 
 // Ends the program with a message that needs no memory.
@@ -208,6 +232,15 @@ fn __panic(message: i64, __line: i64, __site: i64) {
     __put_text(__word("error: "));
     __put_text(message);
     __stop(__line, __site);
+}
+
+// Writes a value to the errors, with the place in the program and the text it comes from, and
+// gives it back. It is for looking for a mistake, so no function has to declare it.
+fn dbg<T>(x: T, what: &string, __line: i64, __site: i64) -> T {
+    let file: string = __own(__clone_text(__site + __peek(__site + 8)));
+    let said = "[{file}:{__peek(__site) + __line}] {what} = {x:?}\n";
+    __complain(__word(said));
+    x
 }
 
 fn __stop(line: i64, site: i64) {

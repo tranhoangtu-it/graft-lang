@@ -16,6 +16,7 @@ mod conversions;
 mod exprs;
 mod foreign;
 mod formats;
+mod handles;
 mod iterators;
 mod json;
 mod lambdas;
@@ -27,6 +28,7 @@ mod places;
 mod short_floats;
 mod special;
 mod stmts;
+mod threads;
 mod types;
 mod variants;
 
@@ -106,6 +108,7 @@ pub(crate) fn check_noting(
         asking: Vec::new(),
         open_lets: HashSet::new(),
         known: HashMap::new(),
+        passed: None,
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -140,6 +143,9 @@ struct Checker<'s> {
     open_lets: HashSet<usize>,
     /// What an earlier look at the function found out about them.
     known: HashMap<usize, Ty>,
+    /// The fields that were followed last lie behind a handle, which says whether they can
+    /// change.
+    passed: Option<places::Writable>,
 }
 
 /// How often a function is looked at again because more is known about its variables.
@@ -385,6 +391,9 @@ impl<'s> Checker<'s> {
         // What a name meant the last time it was checked may be no more.
         fn forget(n: &Node) {
             n.target.clear();
+            if n.ty.behind().is_some() {
+                n.ty.clear();
+            }
             n.kids.iter().for_each(forget);
         }
         forget(item);
@@ -567,6 +576,7 @@ impl<'s> Checker<'s> {
                     || matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
                 decl: None,
                 lender: None,
+                of: None,
                 taker: None,
             });
         }
@@ -687,7 +697,7 @@ impl<'s> Checker<'s> {
         let mut reported = false;
         for n in std::mem::take(&mut cx.open) {
             for note in [&n.ty, &n.target] {
-                let Some(ty) = note.get().filter(|t| t.is_open()) else {
+                let Some(ty) = note.whole().filter(|t| t.is_open()) else {
                     continue;
                 };
                 let ty = cx.resolve(ty);

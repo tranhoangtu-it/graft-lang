@@ -1,0 +1,80 @@
+// A value that one thread at a time gets at. Its block starts with the lock, see `__lock`,
+// and has the value from byte 16 on. `guard` is the right to use it, which ends when that
+// goes out of scope. Should the mutex go first, 4 is added to the lock, and the guard frees
+// the block.
+fn new<T>(value: T) -> mutex<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 0);
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+// Waits until nobody else holds it. A mistake in a thread ends the program, so no mutex is
+// ever left behind in the middle of a change, and there is no error.
+fn lock<T>(m: &mutex<T>) -> result<guard<T>, poisoned<guard<T>>> {
+    __lock_of_program(__word(m));
+    ok(__own(__word(m)))
+}
+
+fn try_lock<T>(m: &mutex<T>) -> result<guard<T>, string> {
+    if __exchange_if(__word(m), 0, 1) != 0 {
+        return err("WouldBlock");
+    }
+    ok(__own(__word(m)))
+}
+
+// The value for its only owner.
+fn get_mut<T>(m: &mutex<T>) -> result<guard<T>, poisoned<guard<T>>> {
+    lock(m)
+}
+
+fn into_inner<T>(m: mutex<T>) -> result<T, poisoned<T>> {
+    let at = __word(m);
+    __forget(m);
+    let value: T = __take_value(at + 16);
+    __free(at);
+    ok(value)
+}
+
+fn is_poisoned<T>(m: &mutex<T>) -> bool {
+    false
+}
+
+// The last one that knew the block of a lock is gone.
+fn __free_held<T>(at: i64, like: &mutex<T>) {
+    let value: T = __take_value(at + 16);
+    drop(value);
+    __free(at);
+}
+
+fn __drop_mutex<T>(m: &mutex<T>) {
+    let at = __word(m);
+    if at != 0 && __fetch_add(at, 4) == 0 {
+        __free_held(at, m);
+    }
+}
+
+fn __drop_guard<T>(g: &guard<T>) {
+    let at = __word(g);
+    if at == 0 {
+        return;
+    }
+    let before = __exchange(at, 0);
+    if before == 2 {
+        __wake(at, 1);
+    } else if before > 2 {
+        let like: mutex<T> = __own(at);
+        __free_held(at, like);
+        __forget(like);
+    }
+}
+
+// Without waiting for who holds it.
+fn __show_mutex<T>(out: i64, m: &mutex<T>) -> i64 {
+    let shown = match m.try_lock() {
+        ok(held) => __show(__add(out, __word("Mutex { data: ")), *held),
+        err(_) => __add(out, __word("Mutex { data: \"<locked>\"")),
+    };
+    __add(shown, __word(", poisoned: false, .. }"))
+}

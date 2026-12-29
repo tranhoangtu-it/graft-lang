@@ -64,6 +64,8 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "true\n",
         "5050 Some(\"numbers.txt\") Some(\"txt\")\n",
         "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
+        "[9, 6, 6, 4] 25\n13\n",
+        "[4, 25, 168, 1229]\n",
         "42\n",
         "got one\ngot two\n",
         "give an address, such as 127.0.0.1:8080\n",
@@ -73,6 +75,27 @@ fn the_programs_of_the_language_page_print_what_they_should() {
 }
 
 /// The page for agents is written the short way, which is not the canonical one.
+/// The guide is written the way someone who knows Rust writes, so its programs are not in the
+/// form of `graft fmt`, but each of them is right.
+#[test]
+fn every_program_of_the_guide_compiles() {
+    let folder = common::scratch_dir("guide-programs");
+    let found = programs(GUIDE);
+    assert!(found.len() >= 2, "the guide has {}", found.len());
+    for (i, src) in found.iter().enumerate() {
+        let file = folder.join(format!("program{i}.gft"));
+        std::fs::write(&file, src).expect("a file");
+        let checked = std::process::Command::new(env!("CARGO_BIN_EXE_graft"))
+            .arg("check")
+            .arg(&file)
+            .output()
+            .expect("graft runs");
+        let said = String::from_utf8_lossy(&checked.stderr);
+        assert!(checked.status.success(), "{said}\n{src}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_program_of_the_guide_does_what_it_should() {
     let program = programs(GUIDE).swap_remove(0);

@@ -238,7 +238,7 @@ fn __chunks(data: &string, at: i64, body: &mut string) -> result<i64, string> {
 }
 
 // Sends a request over a connection that is there and takes the answer.
-fn __exchange(socket: i64, request: &string, head_only: bool, deadline: i64) -> result<HttpResponse, string> uses io {
+fn __http_exchange(socket: i64, request: &string, head_only: bool, deadline: i64) -> result<HttpResponse, string> uses io {
     let mut sent = 0;
     while sent < len(request) {
         __ready(socket, true, deadline)?;
@@ -379,7 +379,7 @@ fn __http(url: &__Url, method: &string, headers: &[(string, string)], body: &str
         ok(connection) => {
             let socket = __socket_of(&connection);
             __net_nonblocking(socket, true);
-            __exchange(socket, &request, method == "HEAD", deadline)
+            __http_exchange(socket, &request, method == "HEAD", deadline)
         }
         err(code) => err("cannot connect to `{url.host}:{url.port}`: {__net_text(code)}"),
     }

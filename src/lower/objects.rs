@@ -76,9 +76,14 @@ impl Lowerer<'_> {
     pub(super) fn object_words(&mut self, ty: Ty, of: Ty) -> R<Vec<Word>> {
         let bytes = 8 * self.layouts.stride(ty)? as i64;
         let mut words = vec![Word::Number(bytes)];
+        // Nothing can say in time that one of these values has no copy.
+        let has_copy = self.types.without_copy(ty).is_none();
         for (glue, of_text) in [(Glue::Drop, "__drop_list"), (Glue::Clone, "__clone_text")] {
             words.push(match ty {
                 Ty::String => Word::Code(self.need(Instance::Fn(of_text, &[]))),
+                _ if !has_copy && matches!(glue, Glue::Clone) => {
+                    Word::Code(self.need(Instance::Fn("__no_copy", &[])))
+                }
                 _ if self.layouts.is_owned(ty) => Word::Code(self.need(Instance::Glue(glue, ty))),
                 _ => Word::Number(0),
             });

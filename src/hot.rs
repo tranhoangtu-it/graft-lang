@@ -27,7 +27,7 @@ use crate::ast::{Kind, Node};
 use crate::build::{self, Compilation};
 use crate::codegen::FnCode;
 use crate::defs::{is_generator, Signatures};
-use crate::link::{self, Hot, HotPart, Os, HOT_TABLES};
+use crate::link::{self, Hot, HotPart, Os, HOT_TABLES, THREAD_MAIN};
 use crate::prelude;
 use crate::project::{self, Project};
 use crate::testing::Scratch;
@@ -55,10 +55,14 @@ pub struct Image {
     /// The first byte of the area that nothing was written to.
     next: usize,
     version: u8,
+    /// Whether every version is one of a program with threads.
+    has_threads: bool,
     bss: u64,
     imports: Option<u64>,
     /// Where the addresses of functions of other libraries are.
     foreign: Vec<(String, u64)>,
+    /// The `static`s there ever were, in the order of their words. Each keeps its value.
+    statics: Vec<String>,
     /// The place in the tables of every function there ever was, by its symbol and by what
     /// it is handed and gives.
     slots: HashMap<String, usize>,
@@ -232,9 +236,11 @@ impl Image {
             len,
             next,
             version: 0,
+            has_threads: version.has_threads(),
             bss: places.bss,
             imports: places.imports,
             foreign: places.foreign,
+            statics: places.statics,
             slots,
             addresses,
             calls,
@@ -290,6 +296,16 @@ impl Image {
         let mut slots = self.slots.clone();
         let mut addresses = self.addresses.clone();
         let version = Version::new(compilation, sigs, &mut slots, &mut addresses);
+        // Where the runtime keeps its state differs, and the program has begun already.
+        if version.has_threads() != self.has_threads {
+            let what = match self.has_threads {
+                true => "the program starts no threads any more",
+                false => "the program starts threads now",
+            };
+            return Err(format!(
+                "{what}, which one that runs cannot change to; start it again"
+            ));
+        }
         let program = version
             .compilation
             .program(project::file_names(&project.files));
@@ -304,6 +320,7 @@ impl Image {
                 bss: self.bss,
                 imports: self.imports,
                 foreign: &self.foreign,
+                statics: &self.statics,
             },
         };
         let mut code = Vec::new();
@@ -338,6 +355,7 @@ impl Image {
         area.point(number, table).map_err(failed)?;
         self.next = link::align(text + code.len(), PAGE);
         self.version = number;
+        self.statics = places.statics;
         let mut calls = version.calls(addresses.len());
         for (slot, before) in self.calls.iter().enumerate() {
             if !version.slots.contains(&slot) {
@@ -499,6 +517,10 @@ impl Version {
 
     fn functions(&self) -> impl Iterator<Item = &FnCode> {
         self.compilation.codes()
+    }
+
+    fn has_threads(&self) -> bool {
+        self.names.iter().any(|n| n == THREAD_MAIN)
     }
 
     fn slot_of(&self, symbol: &str) -> Option<usize> {

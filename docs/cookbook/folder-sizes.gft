@@ -9,6 +9,7 @@ fn main() -> result<unit, string> {
     write_file(folder.join("notes").join("c.csv"), "1,2,3,4")?;
     let mut sizes = new_map();
     for file in walk(&folder)? {
+        if file.is_dir() { continue; }
         let kind = match file.extension() {
             some(kind) => kind,
             none => "none",

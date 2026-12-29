@@ -177,7 +177,16 @@ fn __with_fraction(whole: i64, rest: i64, digits: i64, unit: &string) -> string 
 }
 
 fn sleep(how_long: Duration) uses io {
-    sleep_ms(how_long.secs * 1000 + (how_long.nanos + 999999) / 1000000);
+    sleep_ms(__ms_of(how_long));
+}
+
+// The thousandths of a second in this time, rounded up. No more than 285 years, so that the
+// end of a wait is a time the clock can show.
+fn __ms_of(time: Duration) -> i64 {
+    if time.secs > 9000000000 {
+        return 9000000000000;
+    }
+    time.secs * 1000 + (time.nanos + 999999) / 1000000
 }
 
 // A moment of a clock that only goes forward.

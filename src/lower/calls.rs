@@ -101,16 +101,26 @@ impl<'a> Lowerer<'a> {
         let Some(spot) = self.variable(&n.val)? else {
             return internal(format!("`{}` was not looked up", n.val));
         };
-        let Ty::Fn(params, ret) = spot.ty else {
+        let once = spot.ty.called_once();
+        let Ty::Fn(params, ret) = once.unwrap_or(spot.ty) else {
             return internal(format!("`{}` is no function", n.val));
         };
         // The variable is read first, whatever the arguments do to it.
-        let mut function = [self.steady(spot.place.word(0))];
+        let word = match once {
+            Some(_) => self.take(spot)?.swap_remove(0),
+            None => spot.place.word(0),
+        };
+        let mut function = [self.steady(word)];
         let args = self.after(&mut function, |s| s.arguments(n, params))?;
         let [Expr::Get(local)] = function else {
             return internal("a function in no local");
         };
-        self.invoke(Callee::Local(local), args, *ret)
+        let mut result = self.invoke(Callee::Local(local), args, *ret)?;
+        if once.is_some() {
+            self.hold_all(&mut result);
+            self.done_once(Expr::Get(local));
+        }
+        Ok(result)
     }
 
     /// The function of this name that the program has for the type. In a function of the
@@ -256,6 +266,9 @@ impl<'a> Lowerer<'a> {
                 types,
                 vec![self.borrowed(spot.place, spot.ty)?],
             ),
+            Ty::Named("receiver", types) => {
+                ("std::receiver::to_vec", types, vec![spot.place.word(0)])
+            }
             RANGE => ("std::range::to_vec", &[][..], self.read(spot.place, RANGE)?),
             // The first word of a set and of a heap is the list of what is in it.
             _ => return Ok(spot.place.word(0)),
@@ -573,7 +586,7 @@ impl<'a> Lowerer<'a> {
                 Ok(vec![Expr::Const(i64::from(self.layouts.is_owned(ty)))])
             }
             "__hash" => {
-                let ty = self.ty(a)?;
+                let ty = self.ty(a)?.target();
                 let word = self.lend(a, ty)?;
                 Ok(vec![self.hash(ty, word)?])
             }
@@ -639,6 +652,10 @@ impl<'a> Lowerer<'a> {
                 let symbol = self.symbol_of(function, &[]);
                 self.result_of(Callee::Fn(symbol), vec![value], whole)
             }
+            "__fit" => {
+                let number = self.word(a)?;
+                Ok(vec![fit(self.ty(n)?, number)])
+            }
             "__number" => {
                 let number = self.word(a)?;
                 Ok(vec![match self.ty(n)? {
@@ -650,7 +667,7 @@ impl<'a> Lowerer<'a> {
             "__show" | "__show_plain" => {
                 let mut out = [self.word(a)?];
                 let value = &n.kids[1];
-                let ty = self.ty(value)?;
+                let ty = self.ty(value)?.target();
                 let word = self.after(&mut out, |s| s.lend(value, ty))?;
                 let [out] = out;
                 Ok(vec![self.shown(out, ty, word, name == "__show")?])
@@ -658,7 +675,7 @@ impl<'a> Lowerer<'a> {
             "__to_json" => {
                 let mut out = [self.word(a)?];
                 let value = &n.kids[1];
-                let ty = self.ty(value)?;
+                let ty = self.ty(value)?.target();
                 let word = self.after(&mut out, |s| s.lend(value, ty))?;
                 let [out] = out;
                 Ok(vec![self.json_text(out, ty, word)?])
@@ -746,7 +763,27 @@ impl<'a> Lowerer<'a> {
             }
             "__system" => Expr::Call(Callee::Rt(Rt::System), words.collect()),
             "__call" => Expr::call(crate::pe::CALL, words.collect()),
-            "__heap" => Expr::Call(Callee::Rt(Rt::Heap), Vec::new()),
+            "__heap" => {
+                self.knows_threads = true;
+                Expr::routine(self.threads.map_or(Rt::Heap, Rt::ThreadHeap), Vec::new())
+            }
+            "__shared" => Expr::routine(Rt::Heap, Vec::new()),
+            "__threads" => {
+                self.knows_threads = true;
+                Expr::Const(i64::from(self.threads.is_some()))
+            }
+            "__exchange" => Expr::routine(Rt::Swap, words.collect()),
+            "__exchange_if" => Expr::routine(Rt::Cas, words.collect()),
+            "__fetch_add" => Expr::routine(Rt::FetchAdd, words.collect()),
+            "__pause" => {
+                self.out
+                    .push(Stmt::Do(Expr::routine(Rt::Pause, Vec::new())));
+                return Ok(Vec::new());
+            }
+            "__start_thread" => {
+                self.need(Instance::Fn(crate::link::THREAD_MAIN, &[]));
+                Expr::call(crate::link::START_THREAD, words.collect())
+            }
             "__sqrt" => Expr::Un(Un::Sqrt, Box::new(next()?)),
             "__mul_mod" => Expr::Call(Callee::Rt(Rt::MulMod), words.collect()),
             _ => return internal(format!("no operation `{name}`")),
@@ -775,7 +812,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn assert_eq(&mut self, n: &'a Node) -> R<()> {
-        let ty = self.ty(&n.kids[0])?;
+        let ty = self.ty(&n.kids[0])?.target();
         let mut both = vec![self.lend_apart(&n.kids[0], ty, &n.kids[1..])?];
         let right = self.after(&mut both, |s| s.lend(&n.kids[1], ty))?;
         both.push(right);

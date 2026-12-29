@@ -7,7 +7,7 @@ use crate::ast::{is_value, Kind, Node};
 use crate::types::Ty;
 
 use super::binds::Source;
-use super::context::Cx;
+use super::context::{mentioned_after, Cx};
 use super::types::Position;
 use super::Checker;
 
@@ -36,8 +36,12 @@ impl Checker<'_> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let is_lent = std::mem::take(&mut cx.lends);
+        let in_scope = std::mem::take(&mut cx.in_scope);
         let (_, binds) = n.kids.split_last()?;
-        let expected = match want.map(|t| cx.resolve(t)) {
+        let want = want.map(|t| cx.resolve(t));
+        // One that runs only once can be kept, and owns what it uses.
+        let once = want.and_then(Ty::called_once);
+        let expected = match once.or(want) {
             Some(Ty::Fn(params, ret)) => {
                 if params.len() != binds.len() {
                     let msg = format!(
@@ -55,6 +59,14 @@ impl Checker<'_> {
         let ret = expected.map_or_else(|| cx.fresh(), |(_, ret)| ret);
         let first = cx.vars.len();
         let (scope, held) = (cx.scope.len(), cx.held.len());
+        let (notes, along) = match once {
+            Some(_) => self.taken_along(n, in_scope, cx),
+            None => Default::default(),
+        };
+        let is_scope = matches!(expected, Some(([Ty::Ref(Ty::Named("scope", _), _)], _)));
+        if is_scope {
+            Self::enter_scope(cx);
+        }
         let outside = std::mem::replace(&mut cx.outside, first);
         let loops = std::mem::take(&mut cx.loops);
         let outer_ret = std::mem::replace(&mut cx.ret, ret);
@@ -63,6 +75,7 @@ impl Checker<'_> {
         let mark = cx.mark();
         let since = cx.lent.len();
         let params = std::mem::replace(&mut cx.params, 0);
+        let lambda_mark = std::mem::replace(&mut cx.lambda_mark, mark);
         let mut types = Vec::with_capacity(binds.len());
         for i in 0..binds.len() {
             let given = expected.map(|(params, _)| params[i]);
@@ -91,6 +104,10 @@ impl Checker<'_> {
         cx.loops = loops;
         cx.ret = outer_ret;
         cx.flow = flow;
+        cx.lambda_mark = lambda_mark;
+        if is_scope {
+            self.leave_scope(cx);
+        }
         let around = Self::used_around(first, mark, cx);
         for a in &around {
             cx.note_use(a.var, &a.path);
@@ -102,10 +119,24 @@ impl Checker<'_> {
             .map(|a| cx.vars[a.var].name)
             .collect();
         let changed: Vec<&str> = changed.into_iter().collect();
+        if once.is_some() {
+            let changed = changed.iter().map(|name| format!("!{name}"));
+            let notes: Vec<String> = notes.into_iter().chain(changed).collect();
+            cx.note_target(n, &notes.join(" "), &along);
+            self.lend_to_thread(n, &around, mark, cx);
+            cx.acts |= acts;
+            cx.looks_around = false;
+            let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
+            let function = Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak());
+            return Some(Ty::with_args("once", &[function]));
+        }
         // And in which order several of them do something shows.
         let is_acting = cx.acts || !changed.is_empty();
         let args = if is_acting { ACTS } else { &[] };
         cx.note_target(n, &changed.join(" "), args);
+        if n.val == "move" {
+            self.no_copy_changes(n, &changed, cx);
+        }
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
         cx.looks_around = stays;
@@ -121,6 +152,23 @@ impl Checker<'_> {
         }
         let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
         Some(Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak()))
+    }
+
+    /// Reports a `move` lambda that changes a number which is used afterwards: in Rust that
+    /// changes a copy, and here there is none.
+    fn no_copy_changes(&mut self, n: &Node, changed: &[&str], cx: &mut Cx<'_>) {
+        for name in changed {
+            let ty = cx.lookup(name).and_then(|v| cx.vars[v].ty);
+            let is_plain = ty.map(|t| cx.resolve(t)).is_some_and(|t| {
+                !matches!(t, Ty::Ref(..) | Ty::Slice(..)) && !self.sigs.is_owned(t)
+            });
+            if is_plain && mentioned_after(cx.f, n, name) {
+                let msg = format!(
+                    "a `move` lambda would change a copy of `{name}` and leave the one that is used later; without `move` it changes `{name}` itself, and `let mut own = {name};` before it makes a copy to change"
+                );
+                self.error(cx, "E0408", n, msg, None);
+            }
+        }
     }
 
     /// The variables from before `first` that were used since `mark`.
@@ -197,6 +245,10 @@ impl Checker<'_> {
                 if ends && !cx.unify(ret, Ty::Unit) {
                     let msg = "some ways through this lambda give a value, and this one none";
                     self.error(cx, "E0208", body, msg.to_string(), None);
+                }
+                if is_open && !ends {
+                    let never = cx.fresh_never();
+                    cx.unify(ret, never);
                 }
             }
             _ => self.block_with(body, Some(ret), cx),

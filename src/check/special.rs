@@ -40,7 +40,12 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__system" => (&[WORD; 8], WORD),
         "__call" => (&[WORD; CALL_WORDS], WORD),
         "__foreign" => (&[Ty::String, Ty::String], WORD),
-        "__heap" => (&[], WORD),
+        "__heap" | "__shared" => (&[], WORD),
+        "__threads" => (&[], Ty::Bool),
+        "__exchange" | "__fetch_add" => (&[WORD; 2], WORD),
+        "__exchange_if" => (&[WORD; 3], WORD),
+        "__pause" => (&[], Ty::Unit),
+        "__start_thread" => (&[WORD; 5], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),
         "__mul_mod" => (&[WORD; 3], WORD),
         _ => return None,
@@ -79,7 +84,7 @@ impl<'s> Checker<'s> {
                     return Some(None);
                 }
                 self.takes(n, name, 1, cx).and_then(|()| {
-                    let l = self.lend(n, 0, None, cx)?;
+                    let l = self.lend_value(n, 0, None, cx)?;
                     let ty = cx.resolve(l.ty);
                     if ty != Ty::String {
                         self.child(n, 0, cx, |c, a, cx| {
@@ -127,10 +132,16 @@ impl<'s> Checker<'s> {
             "len" => self.takes(n, name, 1, cx).and_then(|()| self.length(n, cx)),
             "clone" => self.takes(n, name, 1, cx).and_then(|()| {
                 let looked = self.lend(n, 0, want, cx)?;
+                // A copy of an `arc` shares the same thing, and one of a lock that is held is
+                // a copy of what it keeps.
+                let looked = self.through_until(&n.kids[0], looked, cx, |ty| {
+                    matches!(ty, Ty::Named("arc", _))
+                });
                 let ty = cx.resolve(looked.ty);
                 if self.only_here(n, ty, true, cx) {
                     return None;
                 }
+                self.has_copy(n, ty, cx)?;
                 Some(match ty.element() {
                     Some(e) => Ty::Vec(e.leak()),
                     None => ty,
@@ -183,9 +194,34 @@ impl<'s> Checker<'s> {
         self.child(n, i, cx, |c, a, cx| c.peel(a, want, cx))
     }
 
+    /// The same for the value itself, where a handle stands for what is behind it.
+    fn lend_value<'a>(
+        &mut self,
+        n: &'a Node,
+        i: usize,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let looked = self.lend(n, i, want, cx)?;
+        Some(self.through(&n.kids[i], looked, cx))
+    }
+
+    /// Reports a copy of something that cannot have one.
+    fn has_copy(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> Option<()> {
+        let Some(only) = self.sigs.without_copy(ty) else {
+            return Some(());
+        };
+        let msg = format!(
+            "there is no copy of a `{}`, which has one owner; to share it, keep it in an `Arc` and copy that",
+            only.name()
+        );
+        self.error(cx, "E0201", n, msg, None);
+        None
+    }
+
     /// An argument that is written out for a reader.
     fn shown<'a>(&mut self, n: &'a Node, i: usize, cx: &mut Cx<'a>) -> Option<Looked> {
-        let looked = self.lend(n, i, None, cx)?;
+        let looked = self.lend_value(n, i, None, cx)?;
         let ty = cx.resolve(looked.ty);
         if matches!(ty, Ty::Unit | Ty::Fn(..)) {
             let msg = format!("a value of type `{}` cannot be printed", ty.name());
@@ -218,7 +254,7 @@ impl<'s> Checker<'s> {
     }
 
     fn length<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
-        let looked = self.lend(n, 0, None, cx)?;
+        let looked = self.lend_value(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
         // `numbers.count()` takes them all.
         if self.is_chain(ty) && n.val.starts_with('.') {
@@ -230,7 +266,8 @@ impl<'s> Checker<'s> {
         }
         let has_length = ty.element().is_some()
             || ty == Ty::String
-            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name));
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name))
+                && ty.handle().is_none();
         if !has_length {
             let msg = format!(
                 "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
@@ -259,7 +296,7 @@ impl<'s> Checker<'s> {
         }
         let to = number_type(name)?;
         let hint = Some(to).filter(|t| *t == Ty::F32);
-        let looked = self.lend(n, 0, hint, cx)?;
+        let looked = self.lend_value(n, 0, hint, cx)?;
         let ty = cx.resolve(looked.ty);
         if matches!(ty, Ty::String | BIG) {
             return Some(to);
@@ -287,10 +324,10 @@ impl<'s> Checker<'s> {
 
     /// The two values of `assert_eq`.
     fn same_values<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) {
-        let left = self.lend(n, 0, None, cx);
+        let left = self.lend_value(n, 0, None, cx);
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let left = left.map(|l| cx.resolve(l.ty));
-        let right = self.lend(n, 1, left, cx).map(|l| l.ty);
+        let right = self.lend_value(n, 1, left, cx).map(|l| l.ty);
         self.undisturbed(n, first.as_slice(), cx);
         if let (Some(l), Some(r)) = (left, right) {
             self.operand_types(n, "==", l, r, 1, cx);
@@ -542,8 +579,9 @@ impl<'s> Checker<'s> {
                 self.lend(n, 1, left, cx);
                 left.unwrap_or(Ty::I64)
             }
-            // A whole number as a number of the type its place calls for.
-            "__number" => {
+            // A whole number as a number of the type its place calls for, for `__fit` as `as`
+            // does it.
+            "__number" | "__fit" => {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "number", cx));
                 match want {
                     Some(t) => t,

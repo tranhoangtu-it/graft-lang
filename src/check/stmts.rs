@@ -3,7 +3,7 @@
 use crate::ast::{is_value, Kind, Node};
 use crate::defs::last_part;
 use crate::names;
-use crate::types::{Ty, RANGE};
+use crate::types::{is_tuple, Ty, RANGE};
 
 use super::binds::Source;
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
@@ -94,6 +94,11 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
+            // `dbg!(a, b);`
+            Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
+                let given = part.kids.first().unwrap_or(part);
+                matches!(given.target.get(), Some(Ty::Named("std::dbg", _)))
+            }),
             Kind::Call => {
                 let called = match e.target.get() {
                     Some(Ty::Named(name, _)) => name,
@@ -102,11 +107,13 @@ impl<'s> Checker<'s> {
                 };
                 let name = last_part(called);
                 let stops = matches!(name, "unwrap" | "expect" | "unwrap_err");
+                // It writes to the errors, and says so to nobody.
+                let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
                     !f.effects.is_empty() || f.params.iter().any(changes)
                 });
-                !stops && !acts && !Self::is_of_chains(called)
+                !stops && !acts && !looks && !Self::is_of_chains(called)
             }
             _ => true,
         }
@@ -496,6 +503,7 @@ impl<'s> Checker<'s> {
             breaks: Vec::new(),
             continues: Vec::new(),
             uses: Vec::new(),
+            mark: cx.mark(),
         });
     }
 
@@ -587,6 +595,7 @@ impl<'s> Checker<'s> {
             mutable: false,
             decl: None,
             lender: None,
+            of: None,
             taker: None,
         });
         self.child(s, 2, cx, Self::block);
@@ -599,6 +608,7 @@ impl<'s> Checker<'s> {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         if let Some(looked) = looked.as_ref().filter(|l| {
             let ty = cx.resolve(l.ty);
             self.is_chain(ty) || super::iterators::gone_through(self.sigs, ty).is_some()
@@ -816,6 +826,17 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
+            // Each round waits for the next value. Without `&` the loop takes the receiver
+            // over, so that the senders see its end.
+            Ty::Named("receiver", [t]) => {
+                self.need_effect(cx, s, "recv", "io");
+                Some(Elements {
+                    key: Ty::I64,
+                    value: *t,
+                    taken: own || on_the_spot,
+                    is_map: false,
+                })
+            }
             Ty::Named("map" | "BTreeMap", [k, v]) => Some(Elements {
                 key: if self.sigs.is_owned(*k) {
                     Ty::Ref(k, false)

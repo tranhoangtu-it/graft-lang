@@ -4,8 +4,9 @@
 
 // What a socket variable holds. The compiler closes it when the variable goes out of
 // scope and makes another one for the same connection where a copy is needed. `block` is
-// the address of five words: the socket, and for what was read ahead the address, how much
-// it holds, and where the bytes that are left start and end. 0 is a variable moved away.
+// the address of six words: the socket, and for what was read ahead the address, how much
+// it holds, and where the bytes that are left start and end. The last one is a lock, as
+// several threads can read from one connection. 0 is a variable moved away.
 struct __Socket {
     block: i64,
 }
@@ -64,7 +65,8 @@ fn __new_socket(socket: i64) -> __Socket {
 }
 
 fn __new_block(socket: i64) -> i64 {
-    let block = __alloc(40);
+    let block = __alloc(48);
+    __poke(block + 40, 0);
     __poke(block, socket);
     __poke(block + 8, 0);
     __poke(block + 16, 0);
@@ -413,17 +415,25 @@ fn __connect_to(address: &string, ms: i64) -> result<TcpStream, string> uses io 
 // Takes up to `count` bytes: those read ahead first, else what comes next.
 fn __stream_recv(s: &TcpStream, to: i64, count: i64) -> i64 {
     let block = s.socket.block;
+    if __threads() {
+        __lock(block + 40);
+    }
     let from = __peek(block + 24);
     let held = __peek(block + 32) - from;
+    let mut n = min(held, count);
     if held > 0 {
-        let n = min(held, count);
         __copy(__peek(block + 8) + from, to, n);
         __poke(block + 24, from + n);
-        return n;
+    } else {
+        __flush(1);
+        n = __net_recv(__peek(block), to, count);
     }
-    __flush(1);
-    __net_recv(__peek(block), to, count)
+    if __threads() {
+        __unlock(block + 40);
+    }
+    n
 }
+
 
 // Everything up to the end of the connection, at the end of `out`.
 fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, string> {
@@ -477,6 +487,17 @@ fn __read_ahead(block: i64) -> i64 {
 // The bytes up to and with the next line break, or what is left at the end.
 fn __next_bytes_line(s: &TcpStream) -> result<string, string> {
     let block = s.socket.block;
+    if __threads() {
+        __lock(block + 40);
+    }
+    let line = __line_of(block);
+    if __threads() {
+        __unlock(block + 40);
+    }
+    line
+}
+
+fn __line_of(block: i64) -> result<string, string> {
     let mut line: string = "";
     loop {
         let from = __peek(block + 24);

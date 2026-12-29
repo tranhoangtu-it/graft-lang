@@ -4,6 +4,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
 use super::exprs::tuple;
+use super::handles::{hold_lock, is_star, unstarred, with_lock};
 use super::{changes, elements, habits, sockets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
@@ -303,7 +304,7 @@ impl Parser {
         let is_place = |n: &Node| {
             let is_call = matches!(n.kind, Kind::Call | Kind::Try)
                 && !matches!(&*n.val, "some" | "ok" | "err");
-            matches!(n.kind, Kind::Var | Kind::Index | Kind::Field) || is_call
+            matches!(n.kind, Kind::Var | Kind::Index | Kind::Field) || is_call || is_star(n)
         };
         let places = match target.kind {
             Kind::StructLit if is_tuple(&target.val) && op.is_empty() => {
@@ -400,6 +401,14 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
         self.default_for = outer;
+        let is_known = ty
+            .ty
+            .get()
+            .is_some_and(|t| !matches!(t, Ty::Named("option" | "_", _)));
+        let is_used = || self.is_used_as_value(&name) && !self.is_used_as_option(&name, is_of_rust);
+        if is_known || ty.ty.get().is_none() && is_element && is_used() {
+            init = habits::as_element(init);
+        }
         if is_element && habits::gives_element(&init) {
             let is_option = matches!(ty.ty.get(), Some(Ty::Named("option", _)));
             if is_option || self.is_used_as_option(&name, is_of_rust) {
@@ -443,10 +452,15 @@ impl Parser {
             ty = Node::new(Kind::Type, "&mut _", vec![]).at(ty.span);
             ty.ty.set(Ty::Ref(Ty::named("_").leak(), true));
         }
+        if let Some(ends) = self.ends.take().filter(|_| ty.val == "_" && has_parts) {
+            ty = Node::new(Kind::Type, ends.name(), vec![]).at(ty.span);
+            ty.ty.set(ends);
+        }
         if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
             // `let s: &str = "text";`
-            ty = Node::new(Kind::Type, habits::kept(written).name(), vec![]).at(ty.span);
-            ty.ty.set(habits::kept(written));
+            let of_let = habits::array_or_list(habits::kept(written));
+            ty = Node::new(Kind::Type, of_let.name(), vec![]).at(ty.span);
+            ty.ty.set(of_let);
         }
         if self.lent_until == self.last_end {
             self.tails |= mutable;
@@ -688,7 +702,12 @@ impl Parser {
     }
 
     fn header_expr(&mut self) -> R<Node> {
-        self.in_header(true, |p| p.expr(0))
+        let mut n = unstarred(self.in_header(true, |p| p.expr(0))?);
+        if n.kind == Kind::Ref {
+            let inner = unstarred(n.kids.swap_remove(0));
+            n.kids.push(inner);
+        }
+        Ok(n)
     }
 
     /// `if cond { } else { }`, as a statement or a value. `if let` is the `match`
@@ -705,7 +724,9 @@ impl Parser {
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
-            let value = habits::as_matched(self.as_option(value));
+            let mut value = self.as_option(value);
+            let held = hold_lock(&mut value);
+            let value = habits::as_matched(value);
             let then = self.block()?;
             let otherwise = if self.eat(&T::Else)? {
                 match self.else_part()? {
@@ -723,7 +744,7 @@ impl Parser {
             let parts = [Some(pattern), cond, Some(then)];
             let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
             let arms = vec![value, arm, self.otherwise(otherwise)];
-            return Ok(Node::new(Kind::Match, "", arms).at(span));
+            return Ok(with_lock(held, Node::new(Kind::Match, "", arms).at(span)));
         }
         let cond = self.header_expr()?;
         let then = self.block()?;
@@ -750,13 +771,15 @@ impl Parser {
     }
 
     /// `while cond { }`; `while let` is a loop around the `match` it stands for.
-    fn while_stmt(&mut self) -> R<Node> {
+    pub(super) fn while_stmt(&mut self) -> R<Node> {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
             let pattern = self.in_header(false, Self::pattern)?;
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
-            let value = habits::as_matched(self.header_expr()?);
+            let mut value = self.header_expr()?;
+            let held = hold_lock(&mut value);
+            let value = habits::as_matched(value);
             let body = self.block()?;
             let span = self.span(start, self.last_end);
             let leave = Node::new(Kind::Break, "", vec![]).at(span);
@@ -764,7 +787,7 @@ impl Parser {
             let parts = [Some(pattern), cond, Some(body)];
             let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
             let arms = vec![value, arm, self.otherwise(leave)];
-            let step = Node::new(Kind::Match, "", arms).at(span);
+            let step = with_lock(held, Node::new(Kind::Match, "", arms).at(span));
             let always = Node::new(Kind::Bool, "true", vec![]).at(self.span(start, after));
             let body = Node::new(Kind::Block, "", vec![step]).at(span);
             return Ok(Node::new(Kind::While, "", vec![always, body]).at(span));
@@ -777,7 +800,7 @@ impl Parser {
 
     /// `for i in a..b { }`, `for x in items { }`, `for i, x in items { }`, and with the
     /// parts of a tuple `for (a, b) in items { }` and `for i, (a, b) in items { }`
-    fn for_stmt(&mut self) -> R<Node> {
+    pub(super) fn for_stmt(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
         // `for Point { x, y } in points { .. }`
         self.skip_borrow()?;
@@ -804,7 +827,12 @@ impl Parser {
         let names = names.replace("mut ", "");
         self.expect(T::In)?;
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
-        let items = self.header_expr()?;
+        let mut items = self.header_expr()?;
+        // `for x in receiver.iter()` leaves the receiver where it is.
+        if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
+            let span = items.span;
+            items = Node::new(Kind::Ref, "&", vec![items]).at(span);
+        }
         let (names, items) = match elements::in_loop(names, items) {
             Ok((names, positions, places)) => {
                 let mut body = self.body_of(&changing)?;
@@ -884,6 +912,7 @@ impl Parser {
         let (start, _) = self.expect(T::Match)?;
         let mut kids = vec![self.header_expr()?];
         let said_str = self.said_str == Some(self.pos);
+        let held = hold_lock(&mut kids[0]);
         self.expect(T::LBrace)?;
         // A look at the first arm says what the value is.
         if matches!(self.peek(), T::Ident(w) if matches!(habits::variant(w), "some" | "none")) {
@@ -907,9 +936,10 @@ impl Parser {
             end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
         })?;
-        Ok(Node::new(Kind::Match, "", kids)
+        let whole = Node::new(Kind::Match, "", kids)
             .at(self.span(start, end))
-            .with_end_comments(end_comments))
+            .with_end_comments(end_comments);
+        Ok(with_lock(held, whole))
     }
 
     /// `pattern | pattern => { .. }`; instead of a block an expression or a jump

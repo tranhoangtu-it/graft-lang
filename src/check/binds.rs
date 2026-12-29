@@ -40,6 +40,7 @@ impl Checker<'_> {
                 mutable: source.mutable || is_mut,
                 decl: source.decl,
                 lender: source.lender,
+                of: None,
                 taker: None,
             });
             return;
