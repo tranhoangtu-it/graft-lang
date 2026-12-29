@@ -445,8 +445,18 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
-            _ if self.sockets => sockets::method(name, kids, &self.readers)
-                .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
+            "flush" if self.streams.has_own && kids.len() == 1 => {
+                habits::call(".flush_all", kids)
+            }
+            _ if self.sockets || self.streams.has_own || !self.readers.is_empty() => {
+                let is_lent = kids.first().is_some_and(|k| k.kind == Kind::Ref);
+                // A text can be lent as well, where no socket is near.
+                match name == "lines" && is_lent && !self.sockets {
+                    true => Err(kids),
+                    false => sockets::method(name, kids, &self.readers),
+                }
+                .unwrap_or_else(|kids| habits::method(name, kids, &wanted))
+            }
             _ => habits::method(name, kids, &wanted),
         };
         if name == "as_str" && !says_own {
@@ -790,6 +800,10 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let args = match self.stream_function(&name, args) {
+                    Ok(known) => return Ok(known.at(self.span(s, end))),
+                    Err(args) => args,
+                };
                 let known = self.shared_function(&name, args);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
@@ -831,7 +845,7 @@ impl Parser {
                 self.bump()?;
                 let (mut made, end) = self.called_macro(&name)?;
                 // What `Display` writes to is a text, also in a file with sockets.
-                if self.sockets && !self.shows {
+                if (self.sockets || self.streams.has_own) && !self.shows {
                     sockets::written(&mut made);
                 }
                 Ok(made.at(self.span(s, end)))

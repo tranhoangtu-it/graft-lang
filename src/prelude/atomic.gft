@@ -121,3 +121,8 @@ fn __show_atomic<T>(out: i64, a: &atomic<T>) -> i64 {
     let value: T = load(a);
     __show(out, value)
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> atomic<T> {
+    atomic::new(empty())
+}

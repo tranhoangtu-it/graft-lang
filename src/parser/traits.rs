@@ -53,7 +53,7 @@ const OF_RUST: [&str; 19] = [
 
 /// Traits of Rust that every type has here, or that say nothing. One that is not among them
 /// is a trait of the program.
-const EVERY_TYPE: [&str; 43] = [
+const EVERY_TYPE: [&str; 40] = [
     "Clone",
     "Copy",
     "PartialEq",
@@ -94,9 +94,6 @@ const EVERY_TYPE: [&str; 43] = [
     "FromIterator",
     "Iterator",
     "IntoIterator",
-    "Read",
-    "Write",
-    "BufRead",
 ];
 
 /// Traits by which a type parameter stands for something to calculate with.
@@ -274,8 +271,7 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
                 | "DoubleEndedIterator"
                 | "ExactSizeIterator"
                 | "Into"
-                | "Write"
-        )
+        ) || word.ends_with("fmt::Write")
     };
     let (mut depth, mut told) = (0, Vec::new());
     let mut is_start = false;
@@ -466,6 +462,7 @@ impl Parser {
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.beside.next |= own == "next";
+                        self.beside.reads |= own == "read";
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
@@ -476,6 +473,7 @@ impl Parser {
             }
         }
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
+        self.streams = super::streams::look(&self.toks);
         if has_aliases {
             self.read_aliases();
         }
@@ -766,8 +764,7 @@ impl Parser {
             }
             ("Into", [ty]) => Some(*ty),
             // What a program writes to is a string or, far more often, its output.
-            ("Write", []) if path.contains("fmt") => Some(Ty::String),
-            ("Write", []) => Some(Ty::named("Stdout")),
+            ("Write", []) if path.contains("fmt") || self.streams.is_text => Some(Ty::String),
             // `Box<dyn Error>`
             ("Error", []) => Some(ERROR),
             ("AsRef", [Ty::String]) => Some(STR_REF),
@@ -783,6 +780,7 @@ impl Parser {
             // Only numbers have operators that work the same for all of them.
             _ if CALCULATES.contains(&name) => vec![NUMERIC],
             "Debug" => vec![DEBUG],
+            "Write" | "Read" | "BufRead" => self.stream_trait(name).into_iter().collect(),
             // What a trait that builds on it can count on.
             "Error" => vec![DISPLAY, DEBUG],
             _ if EVERY_TYPE.contains(&name) || path.contains("::") => {

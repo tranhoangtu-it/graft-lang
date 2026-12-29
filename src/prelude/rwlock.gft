@@ -117,3 +117,8 @@ fn __show_rwlock<T>(out: i64, l: &rwlock<T>) -> i64 {
     };
     __add(shown, __word(", poisoned: false, .. }"))
 }
+
+// Around the value that `T` begins with.
+fn default<T>() -> rwlock<T> {
+    rwlock::new(empty())
+}

@@ -386,6 +386,7 @@ impl Parser {
             let p = self.last_end;
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
         };
+        self.note_reader(&name, ty.ty.get(), &[]);
         // `let x;` gets its value later.
         if *self.peek() == T::Semi && !has_parts {
             let (_, end) = self.expect(T::Semi)?;
@@ -855,7 +856,8 @@ impl Parser {
         };
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
-        if self.sockets && !inclusive && !names.contains(['(', ',']) {
+        let has_readers = self.sockets || !self.readers.is_empty();
+        if has_readers && !inclusive && !names.contains(['(', ',']) {
             if let Some((step, count)) = sockets::pieces(&items, &self.readers, made_reader) {
                 let body = self.body_of(&changing)?;
                 let span = self.span(start, body.span.end);

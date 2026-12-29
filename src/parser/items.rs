@@ -377,6 +377,9 @@ impl Parser {
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
         let mut generics = self.anonymous.take().unwrap_or_default();
+        for p in &params.kids {
+            self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
+        }
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let is_iterator = |t: &crate::lexer::Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("Iterator"));
@@ -487,6 +490,11 @@ impl Parser {
         self.default_for = None;
         self.aliases = aliases;
         let end = body.span.end;
+        let mut params = params;
+        Self::lend_streams(&mut params, generics.as_ref(), &body);
+        if !self.shows && matches!(ret.ty.get(), Some(Ty::Named("result", [Ty::Unit, _]))) {
+            super::streams::gives_outcome(&mut body, true);
+        }
         let mut kids = vec![params, ret, effects, body];
         kids.extend(generics);
         let mut f = Node::new(Kind::Fn, name, kids).at(self.span(start, end));

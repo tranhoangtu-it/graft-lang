@@ -1,0 +1,30 @@
+// The functions of `Cursor` and what else makes readers and writers.
+fn Cursor::new<T>(inner: T) -> Cursor<T> {
+    Cursor { inner, at: 0 }
+}
+
+fn Cursor::into_inner<T>(c: Cursor<T>) -> T {
+    c.inner
+}
+
+fn Cursor::get_ref<T>(c: &Cursor<T>) -> T {
+    clone(c.inner)
+}
+
+fn Cursor::position<T>(c: &Cursor<T>) -> u64 {
+    c.at
+}
+
+fn Cursor::set_position<T>(c: &mut Cursor<T>, at: u64) {
+    c.at = to_i64(at);
+}
+
+// A `BufReader` around a reader of the program. Those of the library keep what they read ahead by
+// themselves.
+fn BufReader::new<R: io::Read>(inner: R) -> BufReader<R> {
+    BufReader { inner, kept: "", at: 0 }
+}
+
+fn BufReader::into_inner<R>(from: BufReader<R>) -> R {
+    from.inner
+}

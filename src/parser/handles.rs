@@ -352,6 +352,7 @@ impl Parser {
                 let mut args = args;
                 args.swap_remove(0)
             }
+            (_, "default", 0) => habits::call(&format!("{own}::default"), args),
             ("arc", "clone", 1) => habits::call("clone", args),
             ("thread", "sleep", 1) => habits::call("sleep", args),
             ("arc", "from", 1) => habits::call("arc::new", args),

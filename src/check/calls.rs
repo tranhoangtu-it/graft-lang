@@ -7,6 +7,7 @@ use crate::defs::{
     can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
 };
 use crate::printer::print_snippet;
+use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
 
@@ -83,6 +84,19 @@ fn module_of_type(ty: Ty) -> Option<&'static str> {
         Ty::Named(name, _) => Some(module_of(name)).filter(|m| !m.is_empty()),
         _ => None,
     }
+}
+
+/// Whether a parameter is only read from or written to: nothing else of the function is of its
+/// type, so nothing can take the place of what is there.
+fn only_streams(sig: &FnSig, param: Ty) -> bool {
+    let of = param.target();
+    let has = |t: &Ty| t.any(&mut |t| t == of);
+    let is_one = |(i, bound): &(usize, Ty)| {
+        Ty::Param(sig.generics[*i]) == of
+            && matches!(bound, Ty::Dyn(name, _) if crate::streams::is_of_streams(name))
+    };
+    let count = sig.params.iter().chain([&sig.ret]).filter(|t| has(t)).count();
+    count == 1 && sig.bounds.iter().any(is_one)
 }
 
 /// Whether a value of type `got` could be handed to a parameter of type `param`,
@@ -500,6 +514,19 @@ impl<'s> Checker<'s> {
         };
         let exact = known.iter().position(|c| fits(c) && !is_wide(c));
         let best = exact.or_else(|| known.iter().position(fits));
+        if let (None, Some(got)) = (best.filter(|_| got.is_some()), got.filter(|_| method)) {
+            // What anything has that can be read or written to.
+            let modules = sigs.stream_modules(got.target(), &cx.bounds);
+            let mut all = modules.into_iter().flatten().map(in_library);
+            if let Some((full, sig)) = all.find_map(|f| sigs.function(&f).map(|s| (f, s))) {
+                return Some(Callee {
+                    full,
+                    sig,
+                    fits: true,
+                    of: None,
+                });
+            }
+        }
         let found = known.into_iter().nth(best.unwrap_or(0))?;
         Some(Callee {
             fits: best.is_some(),
@@ -770,9 +797,17 @@ impl<'s> Checker<'s> {
         }
         let slots = sig.params.iter().enumerate().filter(|(i, p)| {
             let is_self = *i == 0 && callee.of.is_some();
-            !is_self && matches!(p, Ty::Ref(Ty::Param(_), true))
+            !is_self && matches!(p, Ty::Ref(Ty::Param(_), true)) && !only_streams(sig, **p)
         });
         cx.open_slots = slots.map(|(i, _)| i).collect();
+        for (i, of) in &sig.bounds {
+            if matches!(*of, READ | BUF_READ) {
+                let param = Ty::Param(sig.generics[*i]);
+                let read = sig.params.iter().zip(&n.kids);
+                let read = read.filter(|(p, _)| p.target() == param);
+                cx.read_from.extend(read.map(|(_, a)| std::ptr::from_ref(a)));
+            }
+        }
         for (i, of) in &sig.bounds {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
         }
@@ -1154,6 +1189,18 @@ impl<'s> Checker<'s> {
             (true, is_mut) => is_mut != mutable,
             _ => mutable && !receiver && !passed_on,
         };
+        let is_read = cx.read_from.iter().any(|r| std::ptr::eq(*r, a));
+        let is_list = matches!(cx.resolve(looked.ty).target(), Ty::Vec(_) | Ty::Slice(..) | Ty::Arr(..));
+        let is_made_here = a.kind == Kind::Ref && looked.spot.is_none();
+        if mutable && is_read && is_list && (is_made_here || a.kind != Kind::Ref) {
+            // `count(&b"a\nb"[..])`: bytes are read from by way of a place in them.
+            let cursor = Node::new(Kind::Call, "Cursor::new", vec![inner.clone()]);
+            let better = Node::new(Kind::Ref, "&mut", vec![cursor]);
+            let fix = self.swap(cx, a, &better, "read them with a `Cursor`".to_string());
+            let msg = "the function reads from this, and bytes are read with a `Cursor`";
+            self.error(cx, "E0405", a, msg.to_string(), Some(fix));
+            return None;
+        }
         if wrong_kind {
             let marker = if mutable { "&mut" } else { "&" };
             let better = Node::new(Kind::Ref, marker, vec![inner.clone()]);
@@ -1174,11 +1221,19 @@ impl<'s> Checker<'s> {
         }
         let spot = looked.spot.as_ref();
         // `Parser::new(text).parse()`: a value of its own, gone after the call.
-        if mutable && receiver && spot.is_none() && self.makes_own(a) {
+        let is_stream = || {
+            let modules = self.sigs.stream_modules(cx.resolve(looked.ty), &cx.bounds);
+            modules.iter().any(Option::is_some)
+        };
+        if mutable && receiver && spot.is_none() && (self.makes_own(a) || is_stream()) {
             return None;
         }
         // `fib(80, &mut HashMap::new())`: what is written into it is gone after the call.
-        if mutable && a.kind == Kind::Ref && spot.is_none() && self.is_new(inner) {
+        if mutable
+            && a.kind == Kind::Ref
+            && spot.is_none()
+            && (self.is_new(inner) || is_stream())
+        {
             return None;
         }
         if mutable {

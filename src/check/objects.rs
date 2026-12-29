@@ -6,6 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
+use crate::streams::{is_of_streams, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
 use crate::types::{Ty, BUILTIN_TYPES};
@@ -295,6 +296,9 @@ impl Checker<'_> {
             let own = |m: &str| sigs.function_of(ty, m);
             let missing = def.methods.iter().filter(|m| own(&m.name).is_none());
             let missing: Vec<&str> = missing.map(|m| m.name.as_str()).collect();
+            if !missing.is_empty() && is_of_streams(owner) {
+                return Err(Lack::new(sigs.no_stream(ty, of)));
+            }
             if !missing.is_empty() {
                 return Err(Lack::new(format!(
                     "`{0}` does not have the trait `{name}`: it has no {1}; write it in `impl {name} for {0} {{ .. }}`",
@@ -627,6 +631,10 @@ impl Checker<'_> {
         } in std::mem::take(&mut cx.promises)
         {
             let (ty, of) = (cx.resolve(ty), cx.resolve(of));
+            if let (Ty::Vec(e @ Ty::Infer(_)), WRITE) = (ty, of) {
+                // `let mut out = Vec::new();`
+                cx.unify(*e, Ty::Int(crate::types::Whole::U8));
+            }
             let found = match self.sigs.dispatched(of).first() {
                 Some((_, m)) if is_open && self.sigs.has_both_kinds(&m.name) => {
                     Err(Lack {

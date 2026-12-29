@@ -6,7 +6,7 @@
 //! more, `Self`, for the type that has it: `Shape::area` for a `Circle` is `Circle::area`,
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
-use crate::defs::{FnSig, Signatures};
+use crate::defs::{FnSig, Signatures, RESERVED_PREFIX};
 use crate::types::{intern, Ty, Whole, BUILTIN_TYPES};
 
 /// The type parameter of a trait that stands for the type which has it.
@@ -100,11 +100,16 @@ impl Signatures {
 
     /// The function of a trait by its full name, such as `Shape::area`.
     pub(crate) fn trait_function(&self, full: &str) -> Option<(&TraitDef, &Method)> {
-        if self.traits.is_empty() {
-            return None;
+        if self.traits.is_empty() || self.runtime {
+            if !crate::streams::is_of_streams(full) {
+                return None;
+            }
+            let (of, name) = full.rsplit_once("::")?;
+            let def = self.trait_def(of)?;
+            return Some((def, def.methods.iter().find(|m| m.name == name)?));
         }
         let (of, name) = full.rsplit_once("::")?;
-        let def = self.traits.get(of)?;
+        let def = self.trait_def(of)?;
         Some((def, def.methods.iter().find(|m| m.name == name)?))
     }
 
@@ -215,6 +220,9 @@ impl Signatures {
     /// The function of this name that a type has for a trait: one of its own, or one that the
     /// program has for every type.
     pub(crate) fn function_of(&self, ty: Ty, function: &str) -> Option<(String, &FnSig)> {
+        if function.starts_with(RESERVED_PREFIX) {
+            return self.stream_function(ty, function);
+        }
         if let Some(full) = self.own_name(ty, function) {
             if let Some(sig) = self.function(&full) {
                 return Some((full, sig));
@@ -246,7 +254,14 @@ impl Signatures {
     ) -> Option<(&'static str, &'static [Ty])> {
         let (full, sig) = self.function_of(ty, name)?;
         let mut is = vec![None; sig.generics.len()];
-        let is_same = |of: Ty| of == ty || self.own_name(of, name).as_ref() == Some(&full);
+        let is_same = |of: Ty| {
+            let is_kind = match (of, ty) {
+                (Ty::Vec(_), Ty::Vec(_)) => true,
+                (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
+                _ => false,
+            };
+            of == ty || is_kind || self.own_name(of, name).as_ref() == Some(&full)
+        };
         match sig.params.first().map(|p| p.target()) {
             Some(of) if matches!(of, Ty::Param(_)) || is_same(of) => {
                 matched(of, ty, &sig.generics, &mut is);

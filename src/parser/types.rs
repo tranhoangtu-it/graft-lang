@@ -134,7 +134,8 @@ impl Parser {
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
             return Ok(*of);
         }
-        let of_rust = || match self.beside.types.contains(&name) {
+        let keeps = self.beside.reads && name.ends_with("BufReader");
+        let of_rust = || match self.beside.types.contains(&name) || keeps {
             true => None,
             false => habits::type_of(&name, &args),
         };

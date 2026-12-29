@@ -406,6 +406,8 @@ pub(super) struct Cx<'a> {
     /// The types written at the call that is being read: `make::<Dog>()`.
     pub(super) type_args: Option<Vec<Ty>>,
     /// The parameters of the function that is called next where it can put a value of any type.
+    /// The arguments of the call that is being read which something is read from.
+    pub(super) read_from: Vec<*const Node>,
     pub(super) open_slots: Vec<usize>,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
@@ -504,6 +506,7 @@ impl<'a> Cx<'a> {
             lambda_mark: 0,
             lent_objects: HashSet::new(),
             type_args: None,
+            read_from: Vec::new(),
             open_slots: Vec::new(),
             doubts: Vec::new(),
             demands: Vec::new(),

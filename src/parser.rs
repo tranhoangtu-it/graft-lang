@@ -20,6 +20,7 @@ mod operators;
 mod patterns;
 mod settle;
 mod sockets;
+mod streams;
 mod statics;
 mod stmts;
 mod traits;
@@ -68,6 +69,8 @@ pub struct ParsedFile {
 pub struct Beside {
     /// There is a function `next`, so that not every value with one is a list.
     pub next: bool,
+    /// There is a function `read`, so that a `BufReader` may be around a reader of the program.
+    pub reads: bool,
     /// There is a function `iter`, which `x.iter()` can call.
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
@@ -104,6 +107,7 @@ impl Beside {
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
+                self.reads |= own == "read";
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
                 self.has_function(own);
@@ -429,6 +433,8 @@ struct Parser {
     chains: Vec<(u32, bool)>,
     /// Whether the function that was declared last gives an iterator.
     gives_iterator: bool,
+    /// What the file says about reading and writing by a trait.
+    streams: streams::Streams,
     /// The arrays of the type that was read last whose length has a name.
     named_lengths: Vec<lengths::Length>,
     /// The structs with such a field, by name.
@@ -503,6 +509,7 @@ impl Parser {
             operands: HashMap::new(),
             chains: Vec::new(),
             gives_iterator: false,
+            streams: streams::Streams::default(),
             named_lengths: Vec::new(),
             sized: HashMap::new(),
             asked: Vec::new(),
@@ -542,6 +549,7 @@ impl Parser {
             opened: mem::take(&mut self.opened),
             told: mem::take(&mut self.told),
             sized: mem::take(&mut self.sized),
+            streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,

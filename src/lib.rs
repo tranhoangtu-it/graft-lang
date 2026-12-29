@@ -41,6 +41,7 @@ pub mod repair;
 pub mod runner;
 pub mod serve;
 pub mod session;
+mod streams;
 mod suggest;
 pub mod template;
 pub mod testing;

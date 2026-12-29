@@ -323,6 +323,10 @@ fn names_stdout(n: &Node) -> bool {
     n.val.contains("stdout") || n.val.contains("stderr") || n.kids.iter().any(names_stdout)
 }
 
+fn names_stdin(n: &Node) -> bool {
+    n.val.contains("stdin") || n.kids.iter().any(names_stdin)
+}
+
 /// What reads a type from JSON is called here, so that the type written after the name stays.
 pub(super) fn json_reader(name: &str) -> Option<&'static str> {
     match name {
@@ -454,9 +458,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
-        ("io", "stdin" | "stdout", 0) => last,
+        ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
+        ("io", "copy", 2) => "copy_stream",
+        ("io", "empty", 0) => "empty_input",
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
-        ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
+        ("io", "read_to_string", 1) if names_stdin(&args[0]) => {
+            return Ok(call("ok", vec![call("read_input", vec![])]))
+        }
+        ("io", "read_to_string", 1) => "read_stream",
         ("fs", "read_to_string", 1) => "read_file",
         ("fs", "write", 2) => {
             let is_bytes = matches!(args[1].kind, Kind::ArrayLit | Kind::ArrayRepeat);

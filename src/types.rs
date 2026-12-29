@@ -208,7 +208,14 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 18] = [
+const GUARDED: [(&str, &[&str]); 22] = [
+    ("std::Cursor", &["Cursor", "io::Cursor"]),
+    ("std::BufReader", &["BufReader", "io::BufReader"]),
+    (
+        "std::Stderr",
+        &["Stderr", "io::Stderr", "StderrLock", "io::StderrLock"],
+    ),
+    ("std::Sink", &["Sink", "io::Sink"]),
     (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
     ("std::Duration", &["Duration", "time::Duration"]),
     ("std::Instant", &["Instant", "time::Instant"]),
