@@ -30,7 +30,7 @@ pub(super) struct Body<'a> {
     symbol: String,
     vars: Vec<Var<'a>>,
     flow: Flow,
-    loops: Vec<Loop>,
+    loops: Vec<Loop<'a>>,
     in_memory: HashSet<&'a str>,
     locals: Vec<usize>,
     frozen: Vec<bool>,

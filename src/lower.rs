@@ -175,7 +175,9 @@ struct Lowerer<'a> {
     /// have to be freed.
     vars: Vec<Var<'a>>,
     flow: Flow,
-    loops: Vec<Loop>,
+    loops: Vec<Loop<'a>>,
+    /// The name of the loop that comes next.
+    label: &'a str,
     /// Names of variables a `match` changes in place, which need an address.
     in_memory: HashSet<&'a str>,
     locals: Vec<usize>,
@@ -218,6 +220,7 @@ impl<'a> Lowerer<'a> {
             vars: Vec::new(),
             flow: Flow::default(),
             loops: Vec::new(),
+            label: "",
             in_memory: HashSet::new(),
             locals: Vec::new(),
             frozen: Vec::new(),

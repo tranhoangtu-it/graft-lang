@@ -63,13 +63,8 @@ impl Parser {
             T::Match => self.match_expr()?,
             T::While => self.while_stmt()?,
             T::For => self.for_stmt()?,
-            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => {
-                let (_, s, e) = self.bump()?;
-                let always = Node::new(Kind::Bool, "true", vec![]).at(self.span(s, e));
-                let body = self.block()?;
-                let end = body.span.end;
-                Node::new(Kind::While, "", vec![always, body]).at(self.span(start, end))
-            }
+            T::Label(_) if *self.peek2() == T::Colon => self.labeled()?,
+            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => self.loop_(String::new())?,
             _ => {
                 let s = self.simple_stmt()?;
                 let ends_block = matches!(self.peek(), T::RBrace | T::Eof);
@@ -91,11 +86,58 @@ impl Parser {
                 return Ok(s.at(self.span(start, end)));
             }
         };
+        // A loop with a value is one at the end of a block.
+        if node.kind == Kind::Loop {
+            if matches!(self.peek(), T::RBrace | T::Eof) {
+                self.tails = true;
+                return Ok(node);
+            }
+            self.expect(T::Semi)?;
+            let span = node.span;
+            return Ok(Node::new(Kind::ExprStmt, "", vec![node]).at(span));
+        }
         // `if .. { } ;` and `match .. { } ;` are common enough; the `;` says nothing.
         if matches!(node.kind, Kind::If | Kind::Match) {
             self.eat(&T::Semi)?;
         }
         Ok(node)
+    }
+
+    /// `'name: ` and a loop.
+    pub(super) fn labeled(&mut self) -> R<Node> {
+        let (label, start, _) = self.bump()?;
+        self.expect(T::Colon)?;
+        let T::Label(label) = label else {
+            return self.err("E0002", "expected a label".to_string());
+        };
+        let node = match self.peek() {
+            T::While => self.while_stmt()?,
+            T::For => self.for_stmt()?,
+            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => {
+                self.loop_(label.clone())?
+            }
+            _ => {
+                let msg = "a label stands before `loop`, `while` or `for`".to_string();
+                return self.err("E0002", msg);
+            }
+        };
+        let span = self.span(start, node.span.end);
+        Ok(match node.kind {
+            Kind::Loop => node.at(span),
+            _ => Node::new(Kind::Labeled, label, vec![node]).at(span),
+        })
+    }
+
+    /// `loop { .. }`, which has a value if a `break` gives one.
+    pub(super) fn loop_(&mut self, label: String) -> R<Node> {
+        let (_, start, e) = self.bump()?;
+        let always = Node::new(Kind::Bool, "true", vec![]).at(self.span(start, e));
+        let body = self.block()?;
+        let span = self.span(start, body.span.end);
+        Ok(match crate::ast::gives_value(&body, &label) {
+            true => Node::new(Kind::Loop, label, vec![body]).at(span),
+            false => Node::new(Kind::While, "", vec![always, body]).at(span),
+        })
     }
 
     /// The statements that end in `;`, up to it: an assignment, a jump, or an
@@ -118,7 +160,17 @@ impl Parser {
                     Kind::Continue
                 };
                 self.bump()?;
-                return Ok(Node::new(kind, "", vec![]).at(self.span(start, self.last_end)));
+                let mut label = String::new();
+                if let T::Label(name) = self.peek() {
+                    label = name.clone();
+                    self.bump()?;
+                }
+                let mut kids = Vec::new();
+                let is_over = matches!(self.peek(), T::Semi | T::Comma | T::RBrace | T::Eof);
+                if kind == Kind::Break && !is_over {
+                    kids.push(self.ranged()?);
+                }
+                return Ok(Node::new(kind, label, kids).at(self.span(start, self.last_end)));
             }
             _ => {}
         }

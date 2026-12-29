@@ -180,10 +180,10 @@ pub enum Stmt {
         body: Vec<Stmt>,
         next: Vec<Stmt>,
     },
-    /// Leaves the innermost loop.
-    Break,
-    /// Goes on with the innermost loop.
-    Continue,
+    /// Leaves the innermost loop, or the one that many loops around it.
+    Break(usize),
+    /// Goes on with the next round of it.
+    Continue(usize),
     Return(Option<Expr>),
 }
 

@@ -92,6 +92,9 @@ impl<'a> Flow<'a> {
 }
 
 pub(super) struct Loop<'a> {
+    pub(super) label: &'a str,
+    /// The type of the value a `break` gives, for a `loop` that has one.
+    pub(super) result: Option<Ty>,
     /// How many variables there were before the loop.
     pub(super) vars: usize,
     pub(super) breaks: Vec<Flow<'a>>,
@@ -276,6 +279,8 @@ pub(super) struct Cx<'a> {
     pub(super) outside: usize,
     /// Something with an effect was called since the start of the lambda.
     pub(super) acts: bool,
+    /// The name of the loop that comes next.
+    pub(super) label: &'a str,
     /// The lambda that comes next is handed to a function that does not keep it.
     pub(super) lends: bool,
     /// Errors about values of a type that was not known yet, which are none if it turns
@@ -329,6 +334,7 @@ impl<'a> Cx<'a> {
             log: Vec::new(),
             outside: 0,
             acts: false,
+            label: "",
             lends: false,
             doubts: Vec::new(),
             demands: Vec::new(),

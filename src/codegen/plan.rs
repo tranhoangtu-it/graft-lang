@@ -73,7 +73,7 @@ impl Usage {
                 self.block(body, loops + 1);
                 self.block(next, loops + 1);
             }
-            Stmt::Break | Stmt::Continue | Stmt::Return(None) => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) => {}
         }
     }
 

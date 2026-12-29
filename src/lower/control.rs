@@ -137,7 +137,7 @@ impl<'a> Lowerer<'a> {
     // ---- loops ------------------------------------------------------------
 
     pub(super) fn while_(&mut self, s: &'a Node) -> R<()> {
-        self.enter_loop(&s.kids)?;
+        self.enter_loop(&s.kids, None)?;
         let mut cond = [Expr::Const(0)];
         let mut body = self.aside(|l| {
             cond = [l.condition(&s.kids[0])?];
@@ -150,7 +150,7 @@ impl<'a> Lowerer<'a> {
         if !simple && !forever {
             body.push(Stmt::If(
                 cond.clone().negated(),
-                vec![Stmt::Break],
+                vec![Stmt::Break(0)],
                 Vec::new(),
             ));
         }
@@ -163,6 +163,22 @@ impl<'a> Lowerer<'a> {
             next: Vec::new(),
         });
         self.leave_loop(!forever);
+        Ok(())
+    }
+
+    /// A `loop` that a `break` gives a value.
+    pub(super) fn loop_value(&mut self, n: &'a Node, want: Want) -> R<()> {
+        self.label = &n.val;
+        self.enter_loop(&n.kids, Some(want))?;
+        let flow = self.flow.clone();
+        let body = self.aside(|l| l.round(&n.kids[0]))?;
+        self.flow = flow;
+        self.out.push(Stmt::Loop {
+            cond: Expr::Const(1),
+            body,
+            next: Vec::new(),
+        });
+        self.leave_loop(false);
         Ok(())
     }
 
@@ -184,7 +200,7 @@ impl<'a> Lowerer<'a> {
         let [from, to] = ends;
         let i = self.word_local();
         self.set(i, from);
-        self.enter_loop(&s.kids[2..])?;
+        self.enter_loop(&s.kids[2..], None)?;
         let body = self.aside(|l| {
             let mark = l.vars.len();
             let place = Place::Words(vec![Expr::Get(i)]);
@@ -333,7 +349,7 @@ impl<'a> Lowerer<'a> {
             }
             _ => None,
         };
-        self.enter_loop(&s.kids[1..])?;
+        self.enter_loop(&s.kids[1..], None)?;
         let body = self.aside(|l| {
             let mark = l.vars.len();
             if let Some((name, i)) = i {
@@ -396,7 +412,7 @@ impl<'a> Lowerer<'a> {
         if first.is_some() {
             self.set(i, Expr::Const(0));
         }
-        self.enter_loop(&s.kids[1..])?;
+        self.enter_loop(&s.kids[1..], None)?;
         let body = self.aside(|l| {
             let mark = l.vars.len();
             for (name, local) in [(first.unwrap_or("_"), i), (second, x)] {
@@ -457,7 +473,7 @@ impl<'a> Lowerer<'a> {
             }
             None => None,
         };
-        self.enter_loop(&s.kids[1..])?;
+        self.enter_loop(&s.kids[1..], None)?;
         let body = self.aside(|l| {
             let mark = l.vars.len();
             let (key, value) = match first {

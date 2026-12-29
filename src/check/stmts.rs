@@ -52,6 +52,10 @@ impl<'s> Checker<'s> {
             Kind::If => self.if_(s, None, cx),
             Kind::Match => self.match_(s, None, cx),
             Kind::While => self.while_(s, cx),
+            Kind::Labeled => {
+                cx.label = &s.val;
+                self.child(s, 0, cx, Self::stmt);
+            }
             Kind::ForRange | Kind::ForThrough => self.for_range(s, cx),
             Kind::ForEach => self.for_each(s, cx),
             Kind::Break | Kind::Continue => self.jump(s, cx),
@@ -252,15 +256,41 @@ impl<'s> Checker<'s> {
         cx.stop();
     }
 
-    fn jump(&mut self, s: &Node, cx: &mut Cx<'_>) {
-        let flow = cx.flow.clone();
-        match cx.loops.last_mut() {
-            Some(l) if s.kind == Kind::Break => l.breaks.push(flow),
-            Some(l) => l.continues.push(flow),
-            None => {
-                let msg = format!("`{}` outside of a loop", s.kind.name());
-                self.error(cx, "E0209", s, msg, None);
+    fn jump<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
+        let at = match s.val.as_str() {
+            "" => cx.loops.len().checked_sub(1),
+            label => cx.loops.iter().rposition(|l| l.label == label),
+        };
+        let Some(at) = at else {
+            let msg = match s.val.as_str() {
+                "" => format!("`{}` outside of a loop", s.kind.name()),
+                label => format!("there is no loop around this with the label `'{label}`"),
+            };
+            self.error(cx, "E0209", s, msg, None);
+            cx.stop();
+            return;
+        };
+        let result = cx.loops[at].result.filter(|_| s.kind == Kind::Break);
+        match (s.kids.is_empty(), result) {
+            (true, None) => {}
+            (false, Some(ty)) => {
+                self.child(s, 0, cx, |c, x, cx| {
+                    c.expect(x, ty, "value of the loop", cx)
+                });
             }
+            (true, Some(_)) => {
+                let msg = "another `break` gives this loop a value, so this one has to as well";
+                self.error(cx, "E0208", s, msg.to_string(), None);
+            }
+            (false, None) => {
+                let msg = "only a `loop` can have a value; a `for` or a `while` may end without a `break`";
+                self.error(cx, "E0208", s, msg.to_string(), None);
+            }
+        }
+        let flow = cx.flow.clone();
+        match s.kind {
+            Kind::Break => cx.loops[at].breaks.push(flow),
+            _ => cx.loops[at].continues.push(flow),
         }
         cx.stop();
     }
@@ -331,8 +361,30 @@ impl<'s> Checker<'s> {
 
     // ---- loops ------------------------------------------------------------
 
+    /// A `loop` that a `break` gives a value.
+    pub(super) fn loop_value<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        self.branches(want, cx, |c, result, cx| {
+            let before = cx.flow.clone();
+            cx.label = &n.val;
+            Self::enter_loop(cx);
+            if let Some(l) = cx.loops.last_mut() {
+                l.result = Some(result);
+            }
+            c.child(n, 0, cx, Self::block);
+            c.leave_loop(&before, None, cx);
+        })
+    }
+
     fn enter_loop(cx: &mut Cx<'_>) {
+        let label = std::mem::take(&mut cx.label);
         cx.loops.push(Loop {
+            label,
+            result: None,
             vars: cx.vars.len(),
             breaks: Vec::new(),
             continues: Vec::new(),

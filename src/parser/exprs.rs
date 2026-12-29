@@ -356,6 +356,10 @@ impl Parser {
         match self.peek() {
             T::If => return self.if_stmt(),
             T::Match => return self.match_expr(),
+            T::Label(_) if *self.peek2() == T::Colon => return self.labeled(),
+            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace && !self.header => {
+                return self.loop_(String::new())
+            }
             T::LBracket => return self.array_literal(),
             // What a lambda uses from around it is only lent in any case.
             T::Ident(w) if w == "move" && matches!(self.peek2(), T::Pipe | T::OrOr) => {
@@ -527,10 +531,6 @@ impl Parser {
                     _ => "write the function call without the `!`",
                 };
                 self.err("E0002", format!("there are no macros; {instead}"))
-            }
-            T::LBrace if name == "loop" && !self.header => {
-                let msg = "a `loop` has no value; declare a variable before it and set that inside";
-                self.err("E0002", msg.to_string())
             }
             // In a header `name {` starts the block, unless a field follows.
             T::LBrace if !self.header || self.field_follows() => {

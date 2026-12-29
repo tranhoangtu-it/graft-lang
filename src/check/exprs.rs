@@ -58,6 +58,7 @@ impl<'s> Checker<'s> {
             Kind::Try => self.propagate(n, want, cx),
             Kind::If => self.if_value(n, want, cx),
             Kind::Match => self.match_value(n, want, cx),
+            Kind::Loop => self.loop_value(n, want, cx),
             Kind::Lambda => self.lambda(n, want, cx),
             Kind::Range => {
                 if n.kids.len() < 2 {

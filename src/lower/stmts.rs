@@ -99,7 +99,7 @@ impl<'a> Lowerer<'a> {
         self.write(Place::Words(locals), values)
     }
 
-    /// The value of an `if` or a `match`.
+    /// The value of an `if`, a `match` or a `loop`.
     pub(super) fn chosen(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let ty = self.ty(n)?;
         let want = Want {
@@ -109,10 +109,14 @@ impl<'a> Lowerer<'a> {
                 self.word_locals(width)
             },
         };
-        if n.kind == Kind::If {
-            self.if_(n, Some(&want))?;
-        } else {
-            self.match_(n, Some(&want))?;
+        match n.kind {
+            Kind::If => self.if_(n, Some(&want))?,
+            Kind::Match => self.match_(n, Some(&want))?,
+            _ => {
+                let locals = want.locals.clone();
+                self.loop_value(n, want)?;
+                return Ok(locals.into_iter().map(Expr::Get).collect());
+            }
         }
         Ok(want.locals.into_iter().map(Expr::Get).collect())
     }
@@ -125,8 +129,11 @@ impl<'a> Lowerer<'a> {
             Kind::While => return self.while_(s),
             Kind::ForRange | Kind::ForThrough => return self.for_range(s),
             Kind::ForEach => return self.for_each(s),
-            Kind::Break => return self.jump(Stmt::Break),
-            Kind::Continue => return self.jump(Stmt::Continue),
+            Kind::Break | Kind::Continue => return self.jump(s),
+            Kind::Labeled => {
+                self.label = &s.val;
+                return self.stmt(&s.kids[0]);
+            }
             Kind::Return => return self.return_(s),
             _ => {}
         }

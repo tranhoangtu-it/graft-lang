@@ -550,12 +550,14 @@ impl Gen<'_> {
                 }
             }
             Stmt::Loop { cond, body, next } => self.loop_(cond, body, next)?,
-            Stmt::Break | Stmt::Continue => {
+            Stmt::Break(outwards) | Stmt::Continue(outwards) => {
                 let (end, next) = *self
                     .loops
-                    .last()
+                    .iter()
+                    .nth_back(*outwards)
                     .ok_or("internal error: a jump outside a loop")?;
-                self.a.jmp(if *s == Stmt::Break { end } else { next });
+                let leaves = matches!(s, Stmt::Break(_));
+                self.a.jmp(if leaves { end } else { next });
             }
             Stmt::Return(value) => {
                 match value {

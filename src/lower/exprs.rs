@@ -384,7 +384,7 @@ impl<'a> Lowerer<'a> {
             Kind::ArrayRepeat => one(self.repeated(n)?),
             Kind::StructLit => self.struct_literal(n),
             Kind::Try => self.propagate(n),
-            Kind::If | Kind::Match => self.chosen(n),
+            Kind::If | Kind::Match | Kind::Loop => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
             Kind::Range => self.range(n),
             _ => internal(format!("a {} is no value", n.kind.name())),

@@ -107,6 +107,7 @@ fn stmt(s: &mut Node, tail: Tail) {
                 }
             }
         }
+        Kind::Labeled => stmt(&mut s.kids[0], Tail::Nobody),
         _ => {
             if s.kind == Kind::ForEach {
                 plain_loop(s);
@@ -155,6 +156,10 @@ fn expr(n: &mut Node) {
     }
     if matches!(n.kind, Kind::If | Kind::Match) {
         stmt(n, Tail::Value);
+        return;
+    }
+    if n.kind == Kind::Loop {
+        block(&mut n.kids[0], Tail::Nobody);
         return;
     }
     if n.kind == Kind::Lambda {

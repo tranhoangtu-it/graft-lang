@@ -115,6 +115,10 @@ pub enum Kind {
     Guard,
     /// `1 | 2` inside of a pattern.
     OneOf,
+    /// `'name: ` before a loop; `val` is the name.
+    Labeled,
+    /// `loop { .. }` with a value, which a `break` gives; `val` is its name.
+    Loop,
 }
 
 impl Kind {
@@ -185,6 +189,8 @@ impl Kind {
             Kind::Range => "range",
             Kind::Guard => "guard",
             Kind::OneOf => "one_of",
+            Kind::Labeled => "labeled",
+            Kind::Loop => "loop",
         }
     }
 }
@@ -322,6 +328,8 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
         Kind::ForEach => &["items", "body"],
         Kind::RangePattern => &["from", "to"],
         Kind::Guard => &["cond"],
+        Kind::Labeled => &["loop"],
+        Kind::Loop => &["body"],
         Kind::Match | Kind::Return | Kind::Try => &["value"],
         Kind::ExprStmt => &["expr"],
         Kind::Unary => &["operand"],
@@ -405,6 +413,26 @@ pub fn binding(p: &Node) -> Vec<&Node> {
     }
 }
 
+/// Whether a `break` with a value leaves the loop with this body and this name.
+pub fn gives_value(body: &Node, label: &str) -> bool {
+    fn inside(n: &Node, label: &str, is_inner: bool) -> bool {
+        let is_loop = matches!(
+            n.kind,
+            Kind::While | Kind::ForRange | Kind::ForThrough | Kind::ForEach | Kind::Loop
+        );
+        let leaves = match n.val.as_str() {
+            "" => !is_inner,
+            name => name == label,
+        };
+        match n.kind {
+            Kind::Lambda => false,
+            Kind::Break if !n.kids.is_empty() && leaves => true,
+            _ => n.kids.iter().any(|k| inside(k, label, is_inner || is_loop)),
+        }
+    }
+    inside(body, label, false)
+}
+
 /// The type parameters an item declares.
 pub fn type_params(item: &Node) -> &[Node] {
     match item.kids.last() {
@@ -433,6 +461,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::AssignTuple
         | Kind::If
         | Kind::Match
+        | Kind::Labeled
         | Kind::While
         | Kind::ForRange
         | Kind::ForThrough
@@ -462,6 +491,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::StructLit
         | Kind::Lambda
         | Kind::Range
+        | Kind::Loop
         | Kind::Ref => Some(Category::Expr),
         Kind::Pattern | Kind::RangePattern | Kind::OneOf => Some(Category::Pattern),
         Kind::Params

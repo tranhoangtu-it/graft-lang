@@ -212,7 +212,8 @@ fn one_pattern(n: &Node) -> Option<(&Node, &Node, &Node)> {
 fn while_let(s: &Node) -> Option<(&Node, &Node, &Node)> {
     let step = only(&s.kids[1]).filter(|_| is_forever(s))?;
     let (pattern, body, otherwise) = one_pattern(step)?;
-    let leaves = only(otherwise).is_some_and(|s| s.kind == Kind::Break);
+    let leaves = only(otherwise)
+        .is_some_and(|s| s.kind == Kind::Break && s.val.is_empty() && s.kids.is_empty());
     leaves.then_some((pattern, &step.kids[0], body))
 }
 
@@ -273,7 +274,7 @@ fn breaks_itself(args: &[&Node]) -> bool {
     args.last().is_some_and(has_block)
         || matches!(args, [one] if match one.kind {
             Kind::ArrayLit | Kind::StructLit | Kind::Call => !one.kids.is_empty(),
-            Kind::If | Kind::Match => true,
+            Kind::If | Kind::Match | Kind::Loop => true,
             _ => false,
         })
 }
@@ -658,6 +659,10 @@ impl Printer {
                 }
                 self.block(&s.kids[1], level, Tail::Nobody);
             }
+            Kind::Labeled => {
+                self.text(&format!("'{}: ", s.val));
+                self.stmt(&s.kids[0], level, Tail::Nobody);
+            }
             Kind::ForRange | Kind::ForThrough => {
                 self.text("for ");
                 self.text(&s.val);
@@ -742,8 +747,16 @@ impl Printer {
                     self.expr(v, 0, level);
                 }
             }
-            Kind::Break => self.text("break"),
-            Kind::Continue => self.text("continue"),
+            Kind::Break | Kind::Continue => {
+                self.text(s.kind.name());
+                if !s.val.is_empty() {
+                    self.text(&format!(" '{}", s.val));
+                }
+                if let Some(v) = s.kids.first() {
+                    self.text(" ");
+                    self.expr(v, 0, level);
+                }
+            }
             Kind::ExprStmt => self.expr(&s.kids[0], 0, level),
             _ => self.expr(s, 0, level),
         }
@@ -1147,6 +1160,13 @@ impl Printer {
             }
             Kind::If => self.if_chain(n, level, Tail::Value),
             Kind::Match => self.match_(n, level, Tail::Value),
+            Kind::Loop => {
+                if !n.val.is_empty() {
+                    self.text(&format!("'{}: ", n.val));
+                }
+                self.text("loop ");
+                self.block(&n.kids[0], level, Tail::Nobody);
+            }
             _ => self.text(&n.val),
         }
     }

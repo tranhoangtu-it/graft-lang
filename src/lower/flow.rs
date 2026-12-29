@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 
+use super::stmts::Want;
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
@@ -54,7 +55,10 @@ pub(super) struct Flow {
     pub(super) stopped: bool,
 }
 
-pub(super) struct Loop {
+pub(super) struct Loop<'a> {
+    label: &'a str,
+    /// Where the value goes that a `break` gives.
+    want: Option<Want>,
     /// How many variables there are outside of it.
     vars: usize,
     /// What is dead whenever a round starts.
@@ -338,7 +342,7 @@ impl<'a> Lowerer<'a> {
 
     /// Starts a loop over the nodes: what they give a new value may be dead now but
     /// not when the second round starts.
-    pub(super) fn enter_loop(&mut self, nodes: &[Node]) -> R<()> {
+    pub(super) fn enter_loop(&mut self, nodes: &[Node], want: Option<Want>) -> R<()> {
         for d in self.flow.dead.clone() {
             let name = self.vars[d.0].name;
             if nodes.iter().any(|n| assigns(n, name)) {
@@ -346,7 +350,10 @@ impl<'a> Lowerer<'a> {
                 self.flow.dead.retain(|x| *x != d);
             }
         }
+        let label = std::mem::take(&mut self.label);
         self.loops.push(Loop {
+            label,
+            want,
             vars: self.vars.len(),
             dead: self.flow.dead.clone(),
             broken: false,
@@ -356,7 +363,12 @@ impl<'a> Lowerer<'a> {
 
     /// Sets to zero what was moved away since the round started, for the next one.
     pub(super) fn end_round(&mut self) -> R<()> {
-        let Some(l) = self.loops.last() else {
+        self.end_round_of(self.loops.len())
+    }
+
+    /// The same for the loop with this many loops around it, itself among them.
+    fn end_round_of(&mut self, depth: usize) -> R<()> {
+        let Some(l) = depth.checked_sub(1).and_then(|at| self.loops.get(at)) else {
             return internal("the end of no loop");
         };
         let (vars, dead) = (l.vars, l.dead.clone());
@@ -378,15 +390,34 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    pub(super) fn jump(&mut self, to: Stmt) -> R<()> {
-        let Some(l) = self.loops.last_mut() else {
+    /// `break` or `continue`, for the loop around it or the one with a label.
+    pub(super) fn jump(&mut self, s: &'a Node) -> R<()> {
+        let at = match s.val.as_str() {
+            "" => self.loops.len().checked_sub(1),
+            label => self.loops.iter().rposition(|l| l.label == label),
+        };
+        let Some(at) = at else {
             return internal("a jump outside of a loop");
         };
-        l.broken |= to == Stmt::Break;
-        let vars = l.vars;
-        self.free_down_to(vars)?;
-        self.end_round()?;
-        self.out.push(to);
+        let target = self.loops[at].want.as_ref();
+        if let (Some(value), Some(want)) = (s.kids.first(), target) {
+            let (ty, locals) = (want.ty, want.locals.clone());
+            let values = self.value_of(value, ty)?;
+            if self.flow.stopped {
+                return Ok(());
+            }
+            let place = Place::Words(locals.into_iter().map(Expr::Get).collect());
+            self.write(place, values)?;
+        }
+        let leaves = s.kind == Kind::Break;
+        self.loops[at].broken |= leaves;
+        self.free_down_to(self.loops[at].vars)?;
+        self.end_round_of(at + 1)?;
+        let outwards = self.loops.len() - 1 - at;
+        self.out.push(match leaves {
+            true => Stmt::Break(outwards),
+            false => Stmt::Continue(outwards),
+        });
         self.flow.stopped = true;
         Ok(())
     }
