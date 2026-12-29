@@ -69,8 +69,12 @@ pub(crate) const JSON_VALUE: &str = "std::Value";
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 9] = [
+const GUARDED: [(&str, &[&str]); 13] = [
     (JSON_VALUE, &["Value", "Json", "serde_json::Value"]),
+    ("std::Duration", &["Duration", "time::Duration"]),
+    ("std::Instant", &["Instant", "time::Instant"]),
+    ("std::SystemTime", &["SystemTime", "time::SystemTime"]),
+    ("std::DateTime", &["DateTime"]),
     ("std::Command", &["Command", "process::Command"]),
     ("std::Stdio", &["Stdio", "process::Stdio"]),
     ("std::ExitStatus", &["ExitStatus", "process::ExitStatus"]),

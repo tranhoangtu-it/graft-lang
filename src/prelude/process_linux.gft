@@ -339,3 +339,56 @@ fn __drain(out: i64, errs: i64, said: &mut string, complained: &mut string) {
     while __fill(&mut a, said) {}
     while __fill(&mut b, complained) {}
 }
+
+// ---- the clock and the time zone ----------------------------------------------
+
+// Nanoseconds since the start of 1970 in UTC.
+fn __wall_ns() -> i64 {
+    __clock(0)
+}
+
+// A number of `count` bytes with the highest first, with its sign.
+fn __big_end(at: i64, count: i64) -> i64 {
+    let mut n = if __peek8(at) >= 128 { -1 } else { 0 };
+    for i in 0..count {
+        n = n << 8 | __peek8(at + i);
+    }
+    n
+}
+
+// How many minutes the local time is ahead of UTC at a moment, from the list of
+// changes in `/etc/localtime`. After its last change the last offset holds.
+fn __offset_at(secs: i64) -> i64 uses io {
+    let zone = match read_file("/etc/localtime") {
+        ok(text) => text,
+        err(_) => "",
+    };
+    if len(zone) < 44 || !zone.starts_with("TZif") {
+        return 0;
+    }
+    let base = __word(zone) + 8;
+    let mut at = base;
+    let mut size = 4;
+    // From version 2 on there is a second part with times of eight bytes.
+    if zone[4] != 0 {
+        let skipped = __big_end(at + 32, 4) * 4 + __big_end(at + 32, 4) + __big_end(at + 36, 4) * 6 + __big_end(at + 40, 4) + __big_end(at + 28, 4) * 8 + __big_end(at + 24, 4) + __big_end(at + 20, 4);
+        at += 44 + skipped;
+        size = 8;
+    }
+    let count = __big_end(at + 32, 4);
+    let types = __big_end(at + 36, 4);
+    let times = at + 44;
+    let kinds = times + count * size;
+    let offsets = kinds + count;
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = (low + high) / 2;
+        if __big_end(times + middle * size, size) <= secs { low = middle + 1; } else { high = middle; }
+    }
+    let kind = if low == 0 { 0 } else { __peek8(kinds + low - 1) };
+    if kind >= types {
+        return 0;
+    }
+    __big_end(offsets + kind * 6, 4) / 60
+}

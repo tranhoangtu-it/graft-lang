@@ -58,6 +58,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
         "[{\"name\":\"Ada\",\"age\":36,\"mail\":null}]\nErr(\"invalid value: integer `300`, expected u8 at `age`\")\n1\n2\n{\"items\":[{\"n\":1},{\"n\":2}],\"total\":2}\n",
         "true\n",
+        "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
         "42\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();

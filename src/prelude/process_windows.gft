@@ -361,3 +361,46 @@ fn __drain(out: i64, errs: i64, said: &mut string, complained: &mut string) {
     while __fill(&mut a, said) {}
     while __fill(&mut b, complained) {}
 }
+
+// ---- the clock and the time zone ----------------------------------------------
+
+// Nanoseconds since the start of 1970 in UTC.
+fn __wall_ns() -> i64 {
+    let answer = __heap() + 512;
+    __system(20, answer, 0, 0, 0, 0, 0, 0);
+    // The system counts tenths of a microsecond since 1601.
+    (__peek(answer) - 116444736000000000) * 100
+}
+
+fn __poke16_at(at: i64, value: i64) {
+    __poke8(at, value);
+    __poke8(at + 1, value >> 8);
+}
+
+// How many minutes the local time is ahead of UTC at a moment, with the rules for
+// summer time that the system knows.
+fn __offset_at(secs: i64) -> i64 uses io {
+    let days = secs.div_euclid(86400);
+    let rest = secs - days * 86400;
+    let (year, month, day) = __date_of(days);
+    if year < 1601 || year > 30827 {
+        return 0;
+    }
+    // Two SYSTEMTIMEs of eight words of 16 bits each.
+    let utc = __heap() + 576;
+    let local = __heap() + 608;
+    __poke16_at(utc, year);
+    __poke16_at(utc + 2, month);
+    __poke16_at(utc + 4, 0);
+    __poke16_at(utc + 6, day);
+    __poke16_at(utc + 8, rest / 3600);
+    __poke16_at(utc + 10, rest / 60 % 60);
+    __poke16_at(utc + 12, rest % 60);
+    __poke16_at(utc + 14, 0);
+    let convert = __kernel(215, "SystemTimeToTzSpecificLocalTime");
+    if !__is_true(__call(convert, 0, utc, local, 0, 0, 0, 0, 0, 0, 0, 0)) {
+        return 0;
+    }
+    let there = __days_of(__peek16(local), __peek16(local + 2), __peek16(local + 6)) * 86400 + __peek16(local + 8) * 3600 + __peek16(local + 10) * 60 + __peek16(local + 12);
+    (there - secs) / 60
+}

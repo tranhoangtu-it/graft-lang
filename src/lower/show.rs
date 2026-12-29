@@ -23,6 +23,11 @@ struct Given {
     digits: Option<Expr>,
 }
 
+/// Types of the library whose text is the same inside of other values, as in Rust.
+fn is_always_text(name: &str) -> bool {
+    matches!(name, JSON_VALUE | "std::Duration" | "std::DateTime")
+}
+
 /// How a variant is written for a reader. Those of the library look as in Rust.
 fn shown_name(owner: &str, variant: &str) -> String {
     let mut letters = variant.chars();
@@ -52,7 +57,7 @@ impl<'a> Lowerer<'a> {
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
             Ty::Named(name, types)
-                if (!inside || name == JSON_VALUE) && self.own(name, "to_string").is_some() =>
+                if (!inside || is_always_text(name)) && self.own(name, "to_string").is_some() =>
             {
                 let Some(function) = self.own(name, "to_string") else {
                     return internal(format!("no text for `{name}`"));

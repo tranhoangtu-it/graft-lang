@@ -441,6 +441,27 @@ fn main() {
 `env::set_current_dir`, `env::current_exe`, `process::id` and `process::exit` are there as well, and
 `String::from_utf8_lossy` and `String::from_utf8` turn what a program wrote into a text.
 
+## Time
+
+`Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.
+The whole numbers of a duration, as `as_millis()` gives them, are `u64`. For dates there is
+`DateTime`, with the fields `year`, `month`, `day`, `hour`, `minute`, `second`, `nanos` and
+`offset`, the minutes east of UTC. `DateTime::now()` is in UTC and `DateTime::local_now()` in the
+time zone of the system; `parse` and `{}` read and write ISO 8601. There are `new`,
+`from_timestamp`, `timestamp`, `weekday` from 1 for Monday, `day_of_year`, `days_in_month`,
+`add_days`, `add_seconds`, `seconds_since`, `days_since`, `to_utc`, `to_local` and `with_offset`,
+and two of them compare by the moment they stand for. On Linux the time zone is the file
+`/etc/localtime`; `TZ` is not looked at.
+
+```rust
+fn main() {
+    let d = Duration::from_millis(1500) + Duration::from_secs(1);
+    print("{d:?} {d.as_millis()}");
+    let date = DateTime::parse("2026-12-29T15:04:05+07:00").unwrap();
+    print(date.add_days(3), date.weekday(), date.to_utc());
+}
+```
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module

@@ -181,6 +181,9 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "usize::MAX" | "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
+        "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
+        "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
+        "time::Duration::ZERO" => named("Duration::ZERO"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
         _ => None,
     }
@@ -255,6 +258,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     }
     let to = match (owner, last, args.len()) {
         ("process::Command", "new", 1) => "Command::new",
+        ("time::Instant", "now", 0) => "Instant::now",
+        ("time::SystemTime", "now", 0) => "SystemTime::now",
+        ("time::Duration", "new", 2) => "Duration::new",
+        ("time::Duration", "from_secs", 1) => "Duration::from_secs",
+        ("time::Duration", "from_millis", 1) => "Duration::from_millis",
+        ("time::Duration", "from_micros", 1) => "Duration::from_micros",
+        ("time::Duration", "from_nanos", 1) => "Duration::from_nanos",
+        ("thread", "sleep", 1) => "sleep",
         ("process::Stdio", "piped", 0) => "Stdio::piped",
         ("process::Stdio", "null", 0) => "Stdio::null",
         ("process::Stdio", "inherit", 0) => "Stdio::inherit",

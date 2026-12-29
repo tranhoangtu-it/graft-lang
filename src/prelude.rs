@@ -50,6 +50,7 @@ const SHARED: &[(&str, &str)] = &[
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
     ("", include_str!("prelude/process.gft")),
+    ("", include_str!("prelude/time.gft")),
     ("", include_str!("prelude/json.gft")),
     ("Value", include_str!("prelude/json_value.gft")),
 ];
