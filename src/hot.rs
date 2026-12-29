@@ -19,6 +19,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use crate::asm::Target;
 use crate::ast::{Kind, Node};
@@ -95,6 +96,47 @@ pub struct Applied {
     /// Those with loops that go on as they were if they are running, for the variables around
     /// them are others now.
     pub kept: Vec<String>,
+}
+
+impl Applied {
+    /// The same in words, for an edit that took this long.
+    pub fn told(&self, took: Duration) -> String {
+        let ms = took.as_secs_f64() * 1000.0;
+        let mut said = Vec::new();
+        if !self.live.is_empty() {
+            said.push(format!("{} from now on ({ms:.0} ms)", self.live.join(", ")));
+        }
+        if self.waiting.iter().any(|n| n == MAIN) {
+            said.push(
+                "what changed in `main` waits for the next start, for the variables around \
+                 its loop are others now, or it has none"
+                    .into(),
+            );
+        }
+        let others: Vec<&str> = self
+            .waiting
+            .iter()
+            .map(String::as_str)
+            .filter(|n| *n != MAIN)
+            .collect();
+        if !others.is_empty() {
+            said.push(format!("the next start brings {}", others.join(", ")));
+        }
+        if !self.kept.is_empty() {
+            said.push(format!(
+                "a loop that is running in {} goes on as it was, for the variables around it are \
+                 others now",
+                self.kept.join(", ")
+            ));
+        }
+        if !self.unused.is_empty() {
+            said.push(format!("nothing calls {}", self.unused.join(", ")));
+        }
+        if said.is_empty() {
+            said.push("nothing to change".into());
+        }
+        said.join("; ")
+    }
 }
 
 /// The code of one version.

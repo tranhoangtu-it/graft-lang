@@ -226,8 +226,8 @@ fn leaves_at(n: &Node, path: &[(Kind, usize)]) -> Option<(usize, usize)> {
             Kind::Block => {
                 let jumps =
                     |s: &Node| matches!(s.kind, Kind::Return | Kind::Break | Kind::Continue);
-                let later = n.kids.iter().enumerate().skip(*at);
-                if let Some((end, _)) = later.filter(|(_, s)| jumps(s)).next() {
+                let mut later = n.kids.iter().enumerate().skip(*at);
+                if let Some((end, _)) = later.find(|(_, s)| jumps(s)) {
                     found = Some((level, end + 1));
                 }
             }

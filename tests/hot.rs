@@ -310,6 +310,63 @@ fn a_mistake_in_new_code_is_reported_with_its_line() {
     assert_eq!((said, code), (Vec::new(), Some(101)));
 }
 
+// ---- the command ------------------------------------------------------------
+
+#[test]
+fn the_command_hands_over_every_change_of_the_files() {
+    let folder = common::scratch_dir("hot-command");
+    let file = folder.join("main.gft");
+    let save = |text: &str| std::fs::write(&file, text).expect("a file");
+    save(ECHO);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_graft"))
+        .args(["run", "--hot", "--json"])
+        .arg(&folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("graft runs");
+    let mut input = child.stdin.take().expect("its input");
+    let mut output = BufReader::new(child.stdout.take().expect("its output"));
+    let mut events = BufReader::new(child.stderr.take().expect("its errors"));
+    let mut ask = |line: &str| {
+        writeln!(input, "{line}").expect("it reads");
+        let mut said = String::new();
+        output.read_line(&mut said).expect("an answer");
+        said.trim_end().to_string()
+    };
+    let mut event = || {
+        let mut said = String::new();
+        events.read_line(&mut said).expect("an event");
+        said
+    };
+    assert_eq!(ask("a"), "1 <a>");
+    save(&ECHO.replace("<{line}>", "({line})"));
+    let said = event();
+    assert!(
+        said.starts_with("{\"hot\":\"applied\",\"live\":[\"answer\"]"),
+        "{said}"
+    );
+    assert_eq!(ask("b"), "2 (b)");
+    save(
+        &ECHO
+            .replace("format!(\"<{line}>\")", "line.len(")
+            .to_string(),
+    );
+    let said = event();
+    assert!(
+        said.starts_with("{\"hot\":\"errors\",\"diagnostics\":[{\"code\":"),
+        "{said}"
+    );
+    assert_eq!(ask("c"), "3 (c)");
+    save(&ECHO.replace("<{line}>", "[{line}]"));
+    assert!(event().contains("\"live\":[\"answer\"]"));
+    assert_eq!(ask("d"), "4 [d]");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 // ---- every loop, handed over ------------------------------------------------
 
 /// What a program prints when all its loops go on in other code after their first round.

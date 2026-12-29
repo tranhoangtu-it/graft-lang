@@ -23,6 +23,10 @@ use crate::json::{self, escape, Json};
 use crate::serve;
 use crate::session::{OpenError, Session};
 
+mod live;
+
+use live::Live;
+
 const PAGE: &str = include_str!("ide.html");
 const TOKEN_PLACEHOLDER: &str = "__GRAFT_TOKEN__";
 const MAX_HEAD_BYTES: usize = 16 * 1024;
@@ -44,6 +48,7 @@ struct Shared {
     project: String,
     exe: PathBuf,
     session: Mutex<Option<Session>>,
+    live: Mutex<Option<Live>>,
     stop: AtomicBool,
 }
 
@@ -107,6 +112,7 @@ impl Ide {
                 project: project.display().to_string(),
                 exe: default_exe(project),
                 session: Mutex::new(Some(session)),
+                live: Mutex::new(None),
                 stop: AtomicBool::new(false),
             }),
         })
@@ -402,7 +408,9 @@ fn api(shared: &Shared, body: &[u8]) -> Response {
                 escape(&shared.exe.display().to_string())
             ));
         }
+        "live" => return Response::json(live::answer(&shared.live, &shared.session, &req)),
         "shutdown" => {
+            *shared.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
             let mut r = Response::json("{\"ok\":true}".to_string());
             r.stop = true;
             return r;
