@@ -82,3 +82,10 @@ fn __hash_deque<T>(d: &deque<T>) -> i64 {
 fn __show_deque<T>(out: i64, d: &deque<T>) -> i64 {
     __show(out, d.to_vec())
 }
+
+// Adds the elements of a list at the end.
+fn append<T>(d: &mut deque<T>, more: &[T]) {
+    for x in more {
+        d.push_back(clone(x));
+    }
+}

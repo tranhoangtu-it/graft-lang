@@ -10,8 +10,8 @@ use std::sync::{Mutex, OnceLock};
 
 /// Type names the language defines, which a declaration may not reuse.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "i64", "f64", "bool", "unit", "vec", "string", "map", "option", "result", "range", "set",
-    "deque", "heap", "big",
+    "i64", "f64", "bool", "char", "unit", "vec", "string", "map", "option", "result", "range",
+    "set", "deque", "heap", "big", "Ordering",
 ];
 
 /// The types of the library whose fields are for the library alone.
@@ -19,6 +19,9 @@ pub(crate) const SEALED_TYPES: &[&str] = &["map", "range", "set", "deque", "heap
 
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
+
+/// What `a.cmp(b)` gives.
+pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
 
 /// The type of whole numbers of any size.
 pub(crate) const BIG: Ty = Ty::Named("big", &[]);
@@ -81,6 +84,8 @@ pub enum Ty {
     I64,
     F64,
     Bool,
+    /// One character, by its number. It can go wherever an `i64` can.
+    Char,
     Unit,
     /// Growable bytes with one owner at a time. The value is the address of an object
     /// `{len, bytes}`, on the heap or, for a literal, in read-only data.
@@ -124,6 +129,7 @@ impl Ty {
             Ty::I64 => &Ty::I64,
             Ty::F64 => &Ty::F64,
             Ty::Bool => &Ty::Bool,
+            Ty::Char => &Ty::Char,
             Ty::Unit => &Ty::Unit,
             Ty::String => &Ty::String,
             _ => shared(&TYPES, &self, |t| Box::leak(Box::new(*t))),
@@ -167,6 +173,7 @@ impl Ty {
             Ty::I64 => "i64".to_string(),
             Ty::F64 => "f64".to_string(),
             Ty::Bool => "bool".to_string(),
+            Ty::Char => "char".to_string(),
             Ty::Unit => "unit".to_string(),
             Ty::String => "string".to_string(),
             Ty::Arr(e, n) => format!("[{}; {n}]", e.name()),
@@ -257,13 +264,24 @@ impl Ty {
 
     /// Plain values of one word that have no address of their own.
     pub fn is_scalar(self) -> bool {
-        matches!(self, Ty::I64 | Ty::F64 | Ty::Bool)
+        matches!(self, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char)
     }
 
     /// Element type of an array, slice or vec.
     pub fn element(self) -> Option<Ty> {
         match self {
             Ty::Arr(e, _) | Ty::Slice(e, _) | Ty::Vec(e) => Some(*e),
+            _ => None,
+        }
+    }
+
+    /// The type of what a loop over a collection of the library gives, which can be handed
+    /// over where a list is looked at. Of a map these are pairs.
+    pub fn items(self) -> Option<Ty> {
+        match self {
+            RANGE => Some(Ty::I64),
+            Ty::Named("set" | "deque" | "heap", [t]) => Some(*t),
+            Ty::Named("map", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }
     }

@@ -545,7 +545,7 @@ impl<'s> Checker<'s> {
     fn key<'a>(&mut self, k: &'a Node, key: Ty, cx: &mut Cx<'a>) {
         let key = cx.resolve(key);
         if let Some(got) = self.look(k, Some(key), cx) {
-            if !cx.unify(key, got.ty) {
+            if !cx.takes(k, key, got.ty) {
                 self.mismatch(cx, k, key, got.ty, "key");
             }
         }
@@ -598,7 +598,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let got = self.value(n, Some(want), cx)?;
-        if !cx.unify(want, got) {
+        if !cx.takes(n, want, got) {
             self.mismatch(cx, n, want, got, what);
         }
         Some(got)
@@ -716,7 +716,7 @@ impl<'s> Checker<'s> {
         let got = self.child(s, 0, cx, |c, v, cx| {
             let got = c.value(v, want, cx)?;
             if let Some(want) = want {
-                if !cx.unify(want, got) {
+                if !cx.takes(v, want, got) {
                     c.mismatch(cx, v, want, got, "assigned value");
                 }
             }
@@ -773,7 +773,7 @@ impl<'s> Checker<'s> {
             if s.val.is_empty() {
                 let got = c.value(v, want, cx)?;
                 if let Some(want) = want {
-                    if !cx.unify(want, got) {
+                    if !cx.takes(v, want, got) {
                         c.mismatch(cx, v, want, got, "assigned value");
                     }
                 }

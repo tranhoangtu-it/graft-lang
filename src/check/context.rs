@@ -279,6 +279,9 @@ pub(super) struct Cx<'a> {
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
+    /// What library functions ask of types, with the error if one is not like that. In
+    /// its message `_` stands for the type.
+    pub(super) demands: Vec<(Ty, fn(&Signatures, Ty) -> bool, Diagnostic)>,
 }
 
 impl<'a> Cx<'a> {
@@ -326,6 +329,7 @@ impl<'a> Cx<'a> {
             acts: false,
             lends: false,
             doubts: Vec::new(),
+            demands: Vec::new(),
         }
     }
 
@@ -639,6 +643,19 @@ impl<'a> Cx<'a> {
             (Ty::Arr(x, n), Ty::Arr(y, k)) => n == k && self.unify(*x, *y),
             _ => false,
         }
+    }
+
+    /// Whether the value `n` of type `got` can go where a `want` is called for. A character
+    /// is a number as well.
+    pub(super) fn takes(&mut self, n: &'a Node, want: Ty, got: Ty) -> bool {
+        if self.unify(want, got) {
+            return true;
+        }
+        let is_number = self.resolve(want) == Ty::I64 && self.resolve(got) == Ty::Char;
+        if is_number {
+            self.note(n, Ty::I64);
+        }
+        is_number
     }
 
     /// Notes the type of a node; one that is not complete yet is noted again at

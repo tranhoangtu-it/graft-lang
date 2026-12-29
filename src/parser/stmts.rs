@@ -4,9 +4,9 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
 use super::exprs::tuple;
-use super::{Parser, R};
+use super::{habits, Parser, R};
 use crate::names;
-use crate::types::{is_tuple, tuple_name};
+use crate::types::{is_tuple, tuple_name, Ty};
 
 /// The operator of `a += b`, for the tokens that have one.
 fn compound(t: &T) -> Option<&'static str> {
@@ -77,6 +77,9 @@ impl Parser {
                 let is_whole = matches!(s.kind, Kind::If | Kind::Match);
                 if (crate::ast::is_value(&s) || is_whole) && ends_block {
                     self.tails = true;
+                    return Ok(s);
+                }
+                if ends_block {
                     return Ok(s);
                 }
                 let (_, end) = self.expect(T::Semi)?;
@@ -190,7 +193,17 @@ impl Parser {
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
         };
         self.expect(T::Assign)?;
-        let init = self.ranged()?;
+        let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        let mut ty = ty;
+        if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
+            // `let s: &str = "text";`
+            ty = Node::new(Kind::Type, habits::kept(written).name(), vec![]).at(ty.span);
+            ty.ty.set(habits::kept(written));
+        }
+        if self.lent_until == self.last_end {
+            let span = init.span;
+            init = Node::new(Kind::Ref, "&", vec![init]).at(span);
+        }
         let (_, end) = self.expect(T::Semi)?;
         let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
@@ -200,10 +213,19 @@ impl Parser {
         Ok(Node::new(kind, name, vec![ty, init]).at(self.span(start, end)))
     }
 
+    /// Reads the value of a variable of type `wanted`.
+    fn for_type<X>(&mut self, wanted: Option<Ty>, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let before = std::mem::replace(&mut self.wanted, wanted);
+        let r = f(self);
+        self.wanted = before;
+        r
+    }
+
     /// A new variable, `(a, b)` for the parts of a tuple or `[a, b]` for the elements of a
     /// list, as text. With `can_change` a part can have a `mut` before it.
     pub(super) fn names(&mut self, can_change: bool) -> R<String> {
         self.nested(|p| {
+            p.skip_borrow()?;
             let is_list = p.eat(&T::LBracket)?;
             if !is_list && !p.eat(&T::LParen)? {
                 return Ok(p.ident("a variable name")?.0);
@@ -257,7 +279,7 @@ impl Parser {
         }
         let names_at = pattern.span;
         self.expect(T::Assign)?;
-        let value = self.expr(0)?;
+        let value = habits::as_option(self.expr(0)?);
         self.expect(T::Else)?;
         let otherwise = self.block()?;
         let (_, end) = self.expect(T::Semi)?;
@@ -300,7 +322,7 @@ impl Parser {
         if self.eat(&T::Let)? {
             let pattern = self.pattern()?;
             self.expect(T::Assign)?;
-            let value = self.header_expr()?;
+            let value = habits::as_option(self.header_expr()?);
             let then = self.block()?;
             let otherwise = if self.eat(&T::Else)? {
                 match self.else_part()? {
@@ -412,6 +434,11 @@ impl Parser {
         let (start, _) = self.expect(T::Match)?;
         let mut kids = vec![self.header_expr()?];
         self.expect(T::LBrace)?;
+        // A look at the first arm says what the value is.
+        if matches!(self.peek(), T::Ident(w) if matches!(habits::variant(w), "some" | "none")) {
+            let value = habits::as_option(kids.swap_remove(0));
+            kids.push(value);
+        }
         let mut end_comments = Vec::new();
         let end = self.in_header(false, |p| {
             while *p.peek() != T::RBrace {
@@ -440,10 +467,7 @@ impl Parser {
     fn bare_arm(&mut self) -> R<Node> {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
-        let mut kids = vec![self.pattern()?];
-        while self.eat(&T::Pipe)? {
-            kids.push(self.pattern()?);
-        }
+        let mut kids = self.patterns()?;
         if *self.peek() == T::If {
             return self.err(
                 "E0002",
@@ -473,8 +497,18 @@ impl Parser {
         Ok(Node::new(Kind::Arm, "", kids).at(self.span(start, end)))
     }
 
+    /// `pattern | pattern`
+    pub(super) fn patterns(&mut self) -> R<Vec<Node>> {
+        let mut all = vec![self.pattern()?];
+        while self.eat(&T::Pipe)? {
+            all.push(self.pattern()?);
+        }
+        Ok(all)
+    }
+
     pub(super) fn pattern(&mut self) -> R<Node> {
         let start = self.cur().start;
+        self.skip_borrow()?;
         if *self.peek() == T::LParen {
             let names = self.binds()?;
             return Ok(Node::new(Kind::Pattern, names, vec![]).at(self.span(start, self.last_end)));
@@ -496,6 +530,7 @@ impl Parser {
                     Ok(())
                 })?;
             }
+            let name = habits::variant(&name);
             return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
         }
         let from = self.literal()?;
@@ -516,6 +551,7 @@ impl Parser {
     /// A variable in a pattern, or `(a, b)` for the parts of a tuple.
     fn binds(&mut self) -> R<String> {
         self.nested(|p| {
+            p.skip_borrow()?;
             if p.eat(&T::LParen)? {
                 let mut parts = Vec::new();
                 p.list(&T::RParen, |p| {

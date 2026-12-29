@@ -13,18 +13,26 @@ fn __push(s: &mut string, byte: i64) {
     __poke(__at(s), __add_byte(__word(s), byte));
 }
 
-// Takes away the last byte.
-fn pop(s: &mut string) -> option<i64> {
-    let last = len(s) - 1;
-    if last < 0 {
+// Takes away the last character. A byte that is part of none counts as one.
+fn pop(s: &mut string) -> option<char> {
+    let len = len(s);
+    if len == 0 {
         return none;
     }
-    let byte = s[last];
+    let mut last = len - 1;
+    while last > 0 && last > len - 4 && s[last] & 192 == 128 {
+        last -= 1;
+    }
+    let mut c = __decode(__word(s) + 8 + last, len - last);
+    if c >> 32 != len - last {
+        last = len - 1;
+        c = s[last];
+    }
     // A literal is not changed in place.
     let at = if __peek(__word(s) - 8) == 0 { __grow(__word(s), 0, 1) } else { __word(s) };
     __poke(at, last);
     __poke(__at(s), at);
-    some(byte)
+    some(__own(c & 0xFFFFFFFF))
 }
 
 // Adds the character with a number, such as 0x1F600.
@@ -275,14 +283,26 @@ fn words(s: &string) -> vec<string> {
     }
 }
 
-// The characters, each as a string. A byte that is part of none stands by itself.
-fn chars(s: &string) -> vec<string> {
-    let mut out: vec<string> = [];
+// The characters. A byte that is part of none stands as the character for that.
+fn chars(s: &string) -> vec<char> {
+    let mut out: vec<char> = __room(len(s));
     let mut at = 0;
     while at < len(s) {
-        let size = __decode(__word(s) + 8 + at, len(s) - at) >> 32;
-        push(&mut out, __part(s, at, at + size));
-        at += size;
+        let c = __decode(__word(s) + 8 + at, len(s) - at);
+        let code = c & 0xFFFFFFFF;
+        out.push(__own(if code == __NONE { 0xFFFD } else { code }));
+        at += c >> 32;
+    }
+    out
+}
+
+// The characters, each after the place of its first byte.
+fn char_indices(s: &string) -> vec<(i64, char)> {
+    let mut out: vec<(i64, char)> = [];
+    let mut at = 0;
+    for c in chars(s) {
+        out.push((at, c));
+        at += __decode(__word(s) + 8 + at, len(s) - at) >> 32;
     }
     out
 }
@@ -447,4 +467,116 @@ fn rev(s: &string) -> string {
 // The whole number a text is, however long.
 fn big(s: &string, __line: i64, __site: i64) -> big {
     __big_in(s)
+}
+
+// The number a text is, of the type its place calls for.
+fn parse<T>(s: &string) -> result<T, string> {
+    let number: option<T> = __parsed(s);
+    match number {
+        some(x) => ok(x),
+        none => err("`" + s + "` is not a number"),
+    }
+}
+
+fn try_i64(s: &string) -> result<i64, string> {
+    parse(s)
+}
+
+fn try_f64(s: &string) -> result<f64, string> {
+    parse(s)
+}
+
+// ---- parts ------------------------------------------------------------------
+
+fn bytes(s: &string) -> vec<i64> {
+    let mut out: vec<i64> = __room(len(s));
+    for b in s {
+        out.push(b);
+    }
+    out
+}
+
+// Where `part` starts the last time.
+fn rfind(s: &string, part: &string) -> option<i64> {
+    let mut at = len(s) - len(part);
+    while at >= 0 {
+        if __same_bytes(__word(s) + 8 + at, __word(part) + 8, len(part)) {
+            return some(at);
+        }
+        at -= 1;
+    }
+    none
+}
+
+// What stands before and after the first `at`.
+fn split_once(s: &string, at: &string) -> option<(string, string)> {
+    let i = __find_part(s, at, 0);
+    if i < 0 { none } else { some((__part(s, 0, i), __part(s, i + len(at), len(s)))) }
+}
+
+// Like `split`, but gives at most `count` parts; the last one is all that is left.
+fn splitn(s: &string, count: i64, at: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    while len(out) < count - 1 {
+        let to = __find_part(s, at, from);
+        if to < 0 || len(at) == 0 {
+            break;
+        }
+        out.push(__part(s, from, to));
+        from = to + len(at);
+    }
+    if count > 0 {
+        out.push(__part(s, from, len(s)));
+    }
+    out
+}
+
+fn split_at(s: &string, i: i64, __line: i64, __site: i64) -> (string, string) {
+    (slice(s, 0, i), slice(s, i, len(s)))
+}
+
+// The text without `part` at the start, if that is there.
+fn strip_prefix(s: &string, part: &string) -> option<string> {
+    if starts_with(s, part) { some(__part(s, len(part), len(s))) } else { none }
+}
+
+fn strip_suffix(s: &string, part: &string) -> option<string> {
+    if ends_with(s, part) { some(__part(s, 0, len(s) - len(part))) } else { none }
+}
+
+// The text without any number of `part` at the start.
+fn trim_start_matches(s: &string, part: &string) -> string {
+    let mut from = 0;
+    while len(part) > 0 && __starts_at(s, part, from) {
+        from += len(part);
+    }
+    __part(s, from, len(s))
+}
+
+fn trim_end_matches(s: &string, part: &string) -> string {
+    let mut to = len(s);
+    while len(part) > 0 && __starts_at(s, part, to - len(part)) {
+        to -= len(part);
+    }
+    __part(s, 0, to)
+}
+
+fn trim_matches(s: &string, part: &string) -> string {
+    trim_end_matches(trim_start_matches(s, part), part)
+}
+
+fn __starts_at(s: &string, part: &string, at: i64) -> bool {
+    at >= 0 && at + len(part) <= len(s) && __same_bytes(__word(s) + 8 + at, __word(part) + 8, len(part))
+}
+
+// Puts a text into another one, before the byte at `i`.
+fn insert_str(s: &mut string, i: i64, part: &string, __line: i64, __site: i64) {
+    *s = slice(s, 0, i) + part + slice(s, i, len(s));
+}
+
+fn truncate(s: &mut string, count: i64) {
+    if count < len(s) {
+        *s = __part(s, 0, max(count, 0));
+    }
 }

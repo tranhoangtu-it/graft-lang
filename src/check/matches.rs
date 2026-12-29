@@ -132,7 +132,7 @@ impl<'s> Checker<'s> {
         let value = &n.kids[0];
         let supported = def.is_some()
             || ty.tuple_parts().is_some()
-            || matches!(ty, Ty::I64 | Ty::Bool | Ty::String);
+            || matches!(ty, Ty::I64 | Ty::Char | Ty::Bool | Ty::String);
         if !supported {
             let hint = match ty {
                 Ty::F64 => "; compare numbers with a point by `if`",
@@ -141,7 +141,7 @@ impl<'s> Checker<'s> {
                 _ => "",
             };
             let msg = format!(
-                "`match` looks into enums, whole numbers, `bool`s and strings, found `{}`{hint}",
+                "`match` looks into enums, whole numbers, characters, `bool`s and strings, found `{}`{hint}",
                 ty.name()
             );
             cx.path.push((Kind::Match, 0));
@@ -318,7 +318,7 @@ impl<'s> Checker<'s> {
                 }
             }
             Kind::RangePattern => {
-                if subject.ty != Ty::I64 {
+                if !matches!(subject.ty, Ty::I64 | Ty::Char) {
                     self.wrong_pattern(p, subject.ty, cx);
                     return;
                 }
@@ -335,13 +335,14 @@ impl<'s> Checker<'s> {
                 let fits = match p.kind {
                     Kind::Bool => subject.ty == Ty::Bool,
                     Kind::Str => subject.ty == Ty::String,
+                    Kind::Char => matches!(subject.ty, Ty::I64 | Ty::Char | Ty::String),
                     _ => subject.ty == Ty::I64,
                 };
                 if !fits {
                     self.wrong_pattern(p, subject.ty, cx);
                     return;
                 }
-                let key = match literal(p) {
+                let key = match literal(p).filter(|_| subject.ty != Ty::String) {
                     Some(v) => v.to_string(),
                     None => p.val.clone(),
                 };
@@ -359,7 +360,8 @@ impl<'s> Checker<'s> {
 
     fn wrong_pattern(&mut self, p: &Node, ty: Ty, cx: &Cx<'_>) {
         // `"a"` where the bytes of a string are matched.
-        let fix = (p.kind == Kind::Str && ty == Ty::I64 && p.val.chars().count() == 1).then(|| {
+        let is_character = matches!(ty, Ty::I64 | Ty::Char);
+        let fix = (p.kind == Kind::Str && is_character && p.val.chars().count() == 1).then(|| {
             let c = Node::new(Kind::Char, p.val.clone(), vec![]);
             self.swap(cx, p, &c, "write a character in single quotes".to_string())
         });

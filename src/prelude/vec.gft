@@ -157,6 +157,11 @@ fn index_of<T>(v: &[T], x: &T) -> option<i64> {
     none
 }
 
+// A copy of the element at `i`, if there is one.
+fn get<T>(v: &[T], i: i64) -> option<T> {
+    if i < 0 || i >= len(v) { none } else { some(clone(v[i])) }
+}
+
 fn contains<T>(v: &[T], x: &T) -> bool {
     for y in v {
         if y == x {
@@ -323,6 +328,34 @@ fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
     none
 }
 
+// The place of the last element that is wanted.
+fn rposition<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+    for i in (0..len(v)).rev() {
+        if wanted(v[i]) {
+            return some(i);
+        }
+    }
+    none
+}
+
+// How many elements at the start are wanted.
+fn __wanted_first<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+    for i, x in v {
+        if !wanted(x) {
+            return i;
+        }
+    }
+    len(v)
+}
+
+fn take_while<T>(v: &[T], wanted: fn(&T) -> bool) -> vec<T> {
+    slice(v, 0, __wanted_first(v, wanted))
+}
+
+fn skip_while<T>(v: &[T], wanted: fn(&T) -> bool) -> vec<T> {
+    slice(v, __wanted_first(v, wanted), len(v))
+}
+
 // Keeps the elements that are wanted, in place.
 fn retain<T>(v: &mut vec<T>, wanted: fn(&T) -> bool) {
     let kept = filter(v, wanted);
@@ -391,6 +424,59 @@ fn max<T>(v: &[T], __line: i64, __site: i64) -> T {
     clone(v[best])
 }
 
+// The least element, if there is any.
+fn least<T>(v: &[T]) -> option<T> {
+    if len(v) == 0 { none } else { some(min(v)) }
+}
+
+fn greatest<T>(v: &[T]) -> option<T> {
+    if len(v) == 0 { none } else { some(max(v)) }
+}
+
+fn least_by_key<T, K>(v: &[T], key: fn(&T) -> K) -> option<T> {
+    if len(v) == 0 { none } else { some(min_by_key(v, key)) }
+}
+
+fn greatest_by_key<T, K>(v: &[T], key: fn(&T) -> K) -> option<T> {
+    if len(v) == 0 { none } else { some(max_by_key(v, key)) }
+}
+
+fn least_by<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<T> {
+    if len(v) == 0 { none } else { some(min_by(v, order)) }
+}
+
+fn greatest_by<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<T> {
+    if len(v) == 0 { none } else { some(max_by(v, order)) }
+}
+
+// The least element by an order as for `sort_by`, the first of several.
+fn min_by<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("min_by");
+    }
+    let mut best = 0;
+    for i in 1..len(v) {
+        if __before(order(v[i], v[best])) {
+            best = i;
+        }
+    }
+    clone(v[best])
+}
+
+// The greatest element by an order as for `sort_by`, the last of several.
+fn max_by<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> T {
+    if len(v) == 0 {
+        __none_in("max_by");
+    }
+    let mut best = 0;
+    for i in 1..len(v) {
+        if !__before(order(v[i], v[best])) {
+            best = i;
+        }
+    }
+    clone(v[best])
+}
+
 // The element with the least key, the first of several.
 fn min_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
     if len(v) == 0 {
@@ -408,6 +494,7 @@ fn min_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
     clone(v[at])
 }
 
+// The element with the greatest key, the last of several.
 fn max_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
     if len(v) == 0 {
         __none_in("max_by_key");
@@ -416,7 +503,7 @@ fn max_by_key<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> T {
     let mut best = key(v[0]);
     for i in 1..len(v) {
         let next = key(v[i]);
-        if next > best {
+        if next >= best {
             best = next;
             at = i;
         }
@@ -443,6 +530,141 @@ fn enumerate<T>(v: &[T]) -> vec<(i64, T)> {
         out.push((i, clone(x)));
     }
     out
+}
+
+// The elements of both lists.
+fn chain<T>(v: &[T], w: &[T]) -> vec<T> {
+    let mut out = clone(v);
+    out.append(w);
+    out
+}
+
+// The first `n` elements, or all if there are fewer.
+fn take<T>(v: &[T], n: i64) -> vec<T> {
+    slice(v, 0, clamp(n, 0, len(v)))
+}
+
+// The elements after the first `n`.
+fn skip<T>(v: &[T], n: i64) -> vec<T> {
+    slice(v, clamp(n, 0, len(v)), len(v))
+}
+
+// Every `n`th element, from the first on.
+fn step_by<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<T> {
+    __step("step_by", n);
+    let mut out: vec<T> = [];
+    for i in (0..len(v)).step_by(n) {
+        out.push(clone(v[i]));
+    }
+    out
+}
+
+// The elements before `i` and those from there on.
+fn split_at<T>(v: &[T], i: i64, __line: i64, __site: i64) -> (vec<T>, vec<T>) {
+    (slice(v, 0, i), slice(v, i, len(v)))
+}
+
+fn split_first<T>(v: &[T]) -> option<(T, vec<T>)> {
+    if len(v) == 0 { none } else { some((clone(v[0]), slice(v, 1, len(v)))) }
+}
+
+fn split_last<T>(v: &[T]) -> option<(T, vec<T>)> {
+    let last = len(v) - 1;
+    if last < 0 { none } else { some((clone(v[last]), slice(v, 0, last))) }
+}
+
+// Takes the elements from `i` on out of the list.
+fn split_off<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> vec<T> {
+    let out = slice(v, i, len(v));
+    v.truncate(i);
+    out
+}
+
+// Takes the elements at these places out of the list.
+fn drain<T>(v: &mut vec<T>, r: range, __line: i64, __site: i64) -> vec<T> {
+    let out = slice(v, r.from, r.from + r.count);
+    let rest = slice(v, r.from + r.count, len(v));
+    v.truncate(r.from);
+    v.append(rest);
+    out
+}
+
+// The list of pairs as a pair of lists.
+fn unzip<A, B>(v: &[(A, B)]) -> (vec<A>, vec<B>) {
+    let mut first: vec<A> = __room(len(v));
+    let mut second: vec<B> = __room(len(v));
+    for (a, b) in v {
+        first.push(clone(a));
+        second.push(clone(b));
+    }
+    (first, second)
+}
+
+// The elements `n` times over.
+fn repeat<T>(v: &[T], n: i64) -> vec<T> {
+    let mut out: vec<T> = [];
+    for _ in 0..n {
+        out.append(v);
+    }
+    out
+}
+
+fn fill<T>(v: &mut [T], x: T) {
+    for i in 0..len(v) {
+        v[i] = clone(x);
+    }
+}
+
+// Makes the list `n` elements long; those that are missing are copies of `x`.
+fn resize<T>(v: &mut vec<T>, n: i64, x: T) {
+    v.truncate(n);
+    while len(v) < n {
+        v.push(clone(x));
+    }
+}
+
+// Lets the first `n` elements change places with the rest.
+fn rotate_left<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
+    let (first, rest) = split_at(v, n);
+    for i, x in chain(rest, first) {
+        v[i] = x;
+    }
+}
+
+fn rotate_right<T>(v: &mut [T], n: i64, __line: i64, __site: i64) {
+    rotate_left(v, len(v) - n);
+}
+
+fn starts_with<T>(v: &[T], w: &[T]) -> bool {
+    len(w) <= len(v) && take(v, len(w)) == take(w, len(w))
+}
+
+fn ends_with<T>(v: &[T], w: &[T]) -> bool {
+    len(w) <= len(v) && skip(v, len(v) - len(w)) == take(w, len(w))
+}
+
+// All values, or the first error among them.
+fn all_ok<T, E>(v: &[result<T, E>]) -> result<vec<T>, E> {
+    let mut out: vec<T> = [];
+    for x in v {
+        match x {
+            ok(y) => { out.push(clone(y)); }
+            err(e) => { return err(clone(e)); }
+        }
+    }
+    ok(out)
+}
+
+// All values, or `none` if one is missing.
+fn all_some<T>(v: &[option<T>]) -> option<vec<T>> {
+    let mut out: vec<T> = [];
+    for x in v {
+        match x {
+            some(y) => { out.push(clone(y)); }
+            none => { return none; }
+        }
+    }
+    some(out)
 }
 
 fn rev<T>(v: &[T]) -> vec<T> {
@@ -595,6 +817,40 @@ fn upper_bound<T>(v: &[T], x: &T) -> i64 {
     low
 }
 
+// Where `x` is in a sorted list, or where it would have to go.
+fn binary_search<T>(v: &[T], x: &T) -> result<i64, i64> {
+    let i = lower_bound(v, x);
+    if i < len(v) && v[i] == x { ok(i) } else { err(i) }
+}
+
+// How many elements are wanted, where these come before all others.
+fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+    let mut low = 0;
+    let mut high = len(v);
+    while low < high {
+        let middle = (low + high) / 2;
+        if wanted(v[middle]) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+fn is_sorted<T>(v: &[T]) -> bool {
+    for i in 1..len(v) {
+        if v[i] < v[i - 1] {
+            return false;
+        }
+    }
+    true
+}
+
+fn to_deque<T>(v: &[T]) -> deque<T> {
+    deque { front: [], back: clone(v) }
+}
+
 fn to_heap<T>(v: &[T]) -> heap<T> {
     // A sorted list is a heap.
     heap { items: sorted(v) }
@@ -624,15 +880,15 @@ fn sort<T>(v: &mut [T]) {
     __sort(v, __own(0), true);
 }
 
-// Sorts so that `less(a, b)` holds for no `a` that comes after `b`. Equal elements
-// keep their order.
-fn sort_by<T>(v: &mut [T], less: fn(&T, &T) -> bool) {
-    __sort(v, less, false);
+// Sorts by a function that says whether one element comes before another: `a < b`, or
+// `a.cmp(b)`. Equal elements keep their order.
+fn sort_by<T, R>(v: &mut [T], order: fn(&T, &T) -> R) {
+    __sort(v, |a, b| __before(order(a, b)), false);
 }
 
 // Sorts by what `key` gives for each element.
 fn sort_by_key<T, K>(v: &mut [T], key: fn(&T) -> K) {
-    sort_by(v, |a, b| key(a) < key(b));
+    __sort(v, |a, b| key(a) < key(b), false);
 }
 
 // Sorts runs of eight in place, then merges runs from the list to a second one and

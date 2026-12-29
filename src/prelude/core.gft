@@ -12,6 +12,13 @@ enum result<T, E> {
     err(E),
 }
 
+// How one value stands to another.
+enum Ordering {
+    Less,
+    Equal,
+    Greater,
+}
+
 // Values by key. The entries lie in `keys` and `values` in the order they were
 // added; `slots` is a hash table of positions in them, see `map.gft`.
 struct map<K, V> {
@@ -83,6 +90,28 @@ fn clamp<T>(x: T, low: T, high: T) -> T {
 // A number that is the same for equal values.
 fn hash<T>(x: &T) -> i64 {
     __hash(x)
+}
+
+fn cmp<T>(a: &T, b: &T) -> Ordering {
+    if a < b { Ordering::Less } else if b < a { Ordering::Greater } else { Ordering::Equal }
+}
+
+// The same for numbers that may be no number, which stand to none.
+fn partial_cmp<T>(a: &T, b: &T) -> option<Ordering> {
+    if a < b || a == b || a > b { some(cmp(a, b)) } else { none }
+}
+
+// Lets two places change their values.
+fn exchange<T>(a: &mut T, b: &mut T) {
+    let x: T = __take_value(__at(a));
+    let y: T = __take_value(__at(b));
+    __put_value(__at(a), y);
+    __put_value(__at(b), x);
+}
+
+// Takes the value out of a place and leaves an empty one: 0, "", [] or `none`.
+fn take<T>(place: &mut T) -> T {
+    replace(place, __start())
 }
 
 // Puts a value into a place and gives what was there.

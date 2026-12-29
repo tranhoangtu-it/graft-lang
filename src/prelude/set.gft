@@ -67,3 +67,32 @@ fn __show_set<T>(out: i64, s: &set<T>) -> i64 {
     }
     __add(text, __word("}"))
 }
+
+fn is_subset<T>(a: &set<T>, b: &set<T>) -> bool {
+    a.all(|x| b.contains(x))
+}
+
+fn is_superset<T>(a: &set<T>, b: &set<T>) -> bool {
+    is_subset(b, a)
+}
+
+fn is_disjoint<T>(a: &set<T>, b: &set<T>) -> bool {
+    !a.any(|x| b.contains(x))
+}
+
+fn symmetric_difference<T>(a: &set<T>, b: &set<T>) -> set<T> {
+    union(difference(a, b), difference(b, a))
+}
+
+// Adds the elements of a list.
+fn append<T>(s: &mut set<T>, more: &[T]) {
+    for x in more {
+        s.insert(clone(x));
+    }
+}
+
+// Keeps the values that are wanted.
+fn retain<T>(s: &mut set<T>, wanted: fn(&T) -> bool) {
+    let kept = to_set(filter(s, wanted));
+    *s = kept;
+}

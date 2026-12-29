@@ -4,9 +4,9 @@ use crate::ast::{Kind, Node};
 use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
-use crate::types::tuple_name;
+use crate::types::{tuple_name, Ty};
 
-use super::{Parser, MAX_HEIGHT, R};
+use super::{habits, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -51,19 +51,6 @@ fn binary_operator(t: &T) -> Option<&'static str> {
     })
 }
 
-/// What Rust does to a value before or after a chain of calls. Here a list has those
-/// functions itself, so `x.iter()` is read as `x`.
-pub(crate) const SAYS_NOTHING: [&str; 8] = [
-    "iter",
-    "iter_mut",
-    "into_iter",
-    "collect",
-    "copied",
-    "cloned",
-    "as_str",
-    "as_slice",
-];
-
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
 
@@ -73,11 +60,30 @@ fn macro_name(name: &str) -> Option<&'static str> {
         "println" => "print",
         "eprintln" => "eprint",
         "format" => "format",
-        "panic" => "panic",
-        "assert" => "assert",
-        "assert_eq" => "assert_eq",
+        "print" => "print_text",
+        "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
+        "assert" | "debug_assert" | "assert_ne" => "assert",
+        "assert_eq" | "debug_assert_eq" => "assert_eq",
         _ => return None,
     })
+}
+
+/// What the call of a macro of Rust stands for.
+fn called_macro(name: &str, mut args: Vec<Node>) -> Node {
+    let function = macro_name(name).unwrap_or(name);
+    if name == "assert_ne" && args.len() > 1 {
+        let right = args.remove(1);
+        let left = args.remove(0);
+        args.insert(0, Node::new(Kind::Binary, "!=", vec![left, right]));
+    }
+    if args.is_empty() && function == "panic" {
+        args.push(Node::new(Kind::Str, name, vec![]));
+    }
+    template::take_names_out(function, &mut args);
+    if function == "print_text" && args.len() > 1 {
+        args = vec![Node::new(Kind::Call, "format", args)];
+    }
+    Node::new(Kind::Call, function, args)
 }
 
 /// The tuple of these values, or how many there are when that is no good.
@@ -113,7 +119,8 @@ impl Parser {
             }
             let rhs = self.expr(strength + 1)?;
             let span = self.span(lhs.span.start, rhs.span.end);
-            lhs = Node::new(Kind::Binary, op, vec![lhs, rhs]).at(span);
+            let sides = vec![habits::looked_at(lhs), habits::looked_at(rhs)];
+            lhs = Node::new(Kind::Binary, op, sides).at(span);
             if lhs.height > MAX_HEIGHT {
                 return self.too_deep();
             }
@@ -218,11 +225,13 @@ impl Parser {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
+                    let index = habits::looked_at(index);
                     Node::new(Kind::Index, "", vec![n, index]).at(self.span(start, end))
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
-                    Node::new(Kind::Try, "", vec![n]).at(self.span(start, end))
+                    let value = habits::as_option(n);
+                    Node::new(Kind::Try, "", vec![value]).at(self.span(start, end))
                 }
                 T::Dot => {
                     self.bump()?;
@@ -234,8 +243,9 @@ impl Parser {
                         },
                         _ => self.path("a field or a function")?,
                     };
+                    let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
-                        self.method(n, &path, end)?
+                        self.method(n, &path, &types, end)?
                     } else {
                         let span = self.span(start, end);
                         field(n, &path).at(span)
@@ -257,9 +267,23 @@ impl Parser {
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
         let (name, s, e) = self.path("a type")?;
+        let span = self.span(value.span.start, e);
+        // The bits that are left of a number in a smaller type.
+        let bits = match name.as_str() {
+            _ if value.kind == Kind::Char => None,
+            "u8" => Some("255"),
+            "u16" => Some("65535"),
+            "u32" => Some("4294967295"),
+            _ => None,
+        };
+        if let Some(bits) = bits {
+            let bits = Node::new(Kind::Int, bits, vec![]).at(span);
+            return Ok(Node::new(Kind::Binary, "&", vec![value, bits]).at(span));
+        }
         let function = match name.as_str() {
-            "i64" => "to_i64",
-            "f64" => "to_f64",
+            "char" => "to_char",
+            "i64" | "usize" | "isize" | "u64" | "i32" | "u8" | "u16" | "u32" => "to_i64",
+            "f64" | "f32" => "to_f64",
             _ => {
                 return Err(SyntaxError {
                     code: "E0002",
@@ -269,13 +293,12 @@ impl Parser {
                 })
             }
         };
-        let span = self.span(value.span.start, e);
         Ok(Node::new(Kind::Call, function, vec![value]).at(span))
     }
 
     /// `receiver.path(args)`: the last part of the path is the function, the parts
     /// before it are fields.
-    fn method(&mut self, receiver: Node, path: &str, end: u32) -> R<Node> {
+    fn method(&mut self, receiver: Node, path: &str, types: &[Ty], end: u32) -> R<Node> {
         let (receiver, name) = match path.rsplit_once('.') {
             Some((fields, name)) => {
                 let span = self.span(receiver.span.start, end);
@@ -289,10 +312,20 @@ impl Parser {
         let start = receiver.span.start;
         let mut kids = vec![receiver];
         let end = self.arguments(&mut kids)?;
-        if let ([_], true) = (kids.as_slice(), SAYS_NOTHING.contains(&name)) {
-            return Ok(kids.swap_remove(0));
+        let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
+        if is_place && kids.len() == 1 && habits::only_looks(name) {
+            self.lent_until = end;
         }
-        Ok(Node::new(Kind::Call, format!(".{name}"), kids).at(self.span(start, end)))
+        let wanted = match (types, self.wanted_here()) {
+            ([], Some(ty)) if name == "collect" => vec![ty],
+            _ => types.to_vec(),
+        };
+        let n = habits::method(name, kids, &wanted);
+        // One that says nothing leaves the value as it was.
+        Ok(match n.span.end {
+            0 => n.at(self.span(start, end)),
+            _ => n,
+        })
     }
 
     /// `(a, b)`; returns where it ends.
@@ -406,6 +439,7 @@ impl Parser {
             // The value says what it returns.
             self.ty()?;
         }
+        let returned = self.returned.take();
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
@@ -413,6 +447,7 @@ impl Parser {
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
+        self.returned = returned;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
@@ -422,10 +457,7 @@ impl Parser {
     /// variable stands for the value.
     fn lambda_param(&mut self) -> R<Node> {
         let start = self.cur().start;
-        while matches!(self.peek(), T::Amp | T::AndAnd) {
-            self.bump()?;
-            self.eat(&T::Mut)?;
-        }
+        self.skip_borrow()?;
         let mutable = self.eat(&T::Mut)?;
         let mut names = self.names(true)?;
         if mutable && names::parts(&names).is_none() {
@@ -440,7 +472,15 @@ impl Parser {
 
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
-        let (name, s, e) = self.path("a name")?;
+        let (mut name, s, mut e) = self.path("a name")?;
+        let types = self.turbofish()?;
+        // `Vec::<i64>::new()`
+        if !types.is_empty() && *self.peek() == T::Colon && *self.peek2() == T::Colon {
+            self.bump()?;
+            self.bump()?;
+            let (last, _, end) = self.path("a function")?;
+            (name, e) = (format!("{name}::{last}"), end);
+        }
         if name == "not" && matches!(self.peek(), T::Ident(_) | T::True | T::False | T::Bang) {
             return Err(SyntaxError {
                 code: "E0002",
@@ -454,24 +494,30 @@ impl Parser {
             T::LParen => {
                 if let Some((receiver, function)) = name.rsplit_once('.') {
                     let receiver = var(self, receiver);
-                    return self.method(receiver, function, e);
+                    return self.method(receiver, function, &types, e);
                 }
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
-                template::take_names_out(&name, &mut args);
-                Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
+                let mut n = match habits::function(&name, args) {
+                    Ok(known) => known,
+                    Err(args) => Node::new(Kind::Call, name, args),
+                };
+                template::take_names_out(&n.val, &mut n.kids);
+                Ok(n.at(self.span(s, end)))
             }
             T::Bang if *self.peek2() == T::LBracket && name == "vec" => {
                 self.bump()?;
                 self.array_literal()
             }
+            T::Bang if *self.peek2() == T::LParen && name == "matches" => {
+                self.bump()?;
+                self.matches(s)
+            }
             T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
                 self.bump()?;
-                let name = macro_name(&name).unwrap_or(&name);
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
-                template::take_names_out(name, &mut args);
-                Ok(Node::new(Kind::Call, name, args).at(self.span(s, end)))
+                Ok(called_macro(&name, args).at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
                 let instead = match name.as_str() {
@@ -498,8 +544,37 @@ impl Parser {
                 }
                 self.struct_literal(name, s)
             }
-            _ => Ok(var(self, &name)),
+            _ => Ok(match habits::variable(&name) {
+                Some(known) => known.at(self.span(s, e)),
+                None => var(self, &name),
+            }),
         }
+    }
+
+    /// `matches!(value, pattern | pattern)`, with the name already read.
+    fn matches(&mut self, start: u32) -> R<Node> {
+        self.expect(T::LParen)?;
+        self.in_header(false, |p| {
+            let value = p.expr(0)?;
+            p.expect(T::Comma)?;
+            let at = p.cur().start;
+            let mut arm = p.patterns()?;
+            let span = p.span(at, p.last_end);
+            let says = |value: &str| {
+                let value = Node::new(Kind::Bool, value, vec![]).at(span);
+                Node::new(Kind::Block, "", vec![value]).at(span)
+            };
+            arm.push(says("true"));
+            p.eat(&T::Comma)?;
+            let (_, end) = p.expect(T::RParen)?;
+            let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
+            let arms = vec![
+                value,
+                Node::new(Kind::Arm, "", arm).at(span),
+                Node::new(Kind::Arm, "", vec![any, says("false")]).at(span),
+            ];
+            Ok(Node::new(Kind::Match, "", arms).at(p.span(start, end)))
+        })
     }
 
     /// Whether `{ name:` or `{ name,` comes next, which no block starts with.

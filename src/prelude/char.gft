@@ -1,0 +1,67 @@
+// Functions of `char`. Those of `i64` are there for it as well.
+fn to_upper(c: char) -> char {
+    if c >= 'a' && c <= 'z' {
+        to_char(c - 32)
+    } else if c < 128 {
+        c
+    } else {
+        to_char(__other_case(__UPPER_CASE, 376, c))
+    }
+}
+
+fn to_lower(c: char) -> char {
+    if c >= 'A' && c <= 'Z' {
+        to_char(c + 32)
+    } else if c < 128 {
+        c
+    } else {
+        to_char(__other_case(__LOWER_CASE, 368, c))
+    }
+}
+
+// Whether it is a letter of any script.
+fn is_letter(c: char) -> bool {
+    __is_letter(c)
+}
+
+fn is_upper(c: char) -> bool {
+    c != to_lower(c)
+}
+
+fn is_lower(c: char) -> bool {
+    c != to_upper(c)
+}
+
+fn is_alphanumeric(c: char) -> bool {
+    is_letter(c) || is_digit(c)
+}
+
+// The bytes it takes in a string.
+fn len_utf8(c: char) -> i64 {
+    if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+}
+
+fn __show_char(out: i64, c: char) -> i64 {
+    if c >= 0 && c < 128 {
+        return __add_byte(out, to_i64(c));
+    }
+    let mut s: string = __own(out);
+    push_char(&mut s, c);
+    let word = __word(s);
+    __forget(s);
+    word
+}
+
+fn __show_quoted_char(out: i64, c: char) -> i64 {
+    let escape = match c {
+        '\'' | '\\' => c,
+        '\n' => 'n',
+        '\r' => 'r',
+        '\t' => 't',
+        '\0' => '0',
+        _ => '\0',
+    };
+    let mut s = __add_byte(out, '\'');
+    s = if escape == '\0' { __show_char(s, c) } else { __add_byte(__add_byte(s, '\\'), escape) };
+    __add_byte(s, '\'')
+}

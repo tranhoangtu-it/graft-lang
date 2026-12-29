@@ -76,6 +76,38 @@ pub(super) fn variable(name: &str) -> Option<Node> {
     })
 }
 
+/// The function that does the same as `name` of Rust, for a call with `count` arguments.
+/// It is as good as another name for it.
+pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static str> {
+    Some(match (name, count) {
+        ("push_str" | "extend" | "extend_from_slice", 2) => "append",
+        ("contains_key", 2) => "contains",
+        ("split_whitespace" | "split_ascii_whitespace", 1) => "words",
+        ("to_uppercase" | "to_ascii_uppercase", 1) => "to_upper",
+        ("to_lowercase" | "to_ascii_lowercase", 1) => "to_lower",
+        ("powf", 2) => "pow",
+        ("sort_unstable", 1) => "sort",
+        ("sort_unstable_by", 2) => "sort_by",
+        ("sort_unstable_by_key" | "sort_by_cached_key", 2) => "sort_by_key",
+        ("is_alphabetic" | "is_ascii_alphabetic", 1) => "is_letter",
+        ("is_numeric" | "is_ascii_digit", 1) => "is_digit",
+        ("is_whitespace" | "is_ascii_whitespace", 1) => "is_space",
+        ("is_ascii_alphanumeric", 1) => "is_alphanumeric",
+        ("is_uppercase" | "is_ascii_uppercase", 1) => "is_upper",
+        ("is_lowercase" | "is_ascii_lowercase", 1) => "is_lower",
+        ("is_ascii_punctuation", 1) => "is_punctuation",
+        ("into_keys", 1) => "keys",
+        ("into_values", 1) => "values",
+        ("unsigned_abs", 1) => "abs",
+        ("nth", 2) => "get",
+        ("count", 1) => "len",
+        ("to_owned", 1) => "clone",
+        ("ok", 1) if is_method => "ok_value",
+        ("err", 1) if is_method => "err_value",
+        _ => return None,
+    })
+}
+
 /// What to write for a call of a function that has another name here, and why.
 pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
     let method = n.val.starts_with('.');
@@ -117,7 +149,7 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
             renamed("push"),
             "`push` changes its first argument in place: `push(&mut v, x)`",
         ),
-        "push_str" | "string_append" | "extend" | "extend_from_slice" | "concat" => (
+        "string_append" | "concat" => (
             renamed("append"),
             "`append` adds one string or `vec` to another in place",
         ),

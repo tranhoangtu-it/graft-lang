@@ -30,6 +30,19 @@ impl Checker<'_> {
         let ty = self
             .sigs
             .resolve_type(written_type(n), cx.module, &cx.generics);
+        self.check_given(n, ty, at, cx)
+    }
+
+    /// The type of a variable, in which `_` leaves it to the value to say more: `vec<_>`.
+    pub(super) fn variable_type(&mut self, n: &Node, cx: &mut Cx<'_>) -> Option<Ty> {
+        let ty = self
+            .sigs
+            .resolve_type(written_type(n), cx.module, &cx.generics);
+        let ty = ty.map(&mut |t| matches!(t, Ty::Named("_", _)).then(|| cx.fresh()));
+        self.check_given(n, ty, Position::Variable, cx)
+    }
+
+    fn check_given(&mut self, n: &Node, ty: Ty, at: Position, cx: &Cx<'_>) -> Option<Ty> {
         if ty.is_scalar() {
             return Some(ty);
         }

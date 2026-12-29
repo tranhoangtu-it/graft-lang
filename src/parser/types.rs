@@ -4,15 +4,24 @@ use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::lexer::{SyntaxError, T};
 use crate::types::Ty;
 
-use super::{Parser, R};
+use super::{habits, Parser, R};
 
 impl Parser {
     /// A type. The node's value is the canonical spelling, so equal types are equal
     /// strings, and its note is the type. Whether a name is declared is for the
     /// checker to say.
     pub(super) fn ty(&mut self) -> R<Node> {
+        self.type_node(|ty| ty)
+    }
+
+    /// The type of something that is kept or handed over, and not only lent.
+    pub(super) fn kept_type(&mut self) -> R<Node> {
+        self.type_node(habits::kept)
+    }
+
+    fn type_node(&mut self, change: fn(Ty) -> Ty) -> R<Node> {
         let start = self.cur().start;
-        let ty = self.type_value()?;
+        let ty = change(self.type_value()?);
         let node = Node::new(Kind::Type, ty.name(), vec![]).at(self.span(start, self.last_end));
         node.ty.set(ty);
         Ok(node)
@@ -26,7 +35,7 @@ impl Parser {
         match self.peek() {
             T::LBracket => {
                 self.bump()?;
-                let elem = self.type_value()?;
+                let elem = habits::kept(self.type_value()?);
                 if *self.peek() != T::Semi {
                     return self.err(
                         "E0005",
@@ -41,11 +50,17 @@ impl Parser {
                 self.expect(T::RBracket)?;
                 Ok(Ty::Arr(elem.leak(), len as u32))
             }
+            // `&&str` is lent twice, which says no more.
+            T::AndAnd => {
+                self.bump()?;
+                Ok(Ty::Ref(self.type_value()?.leak(), false))
+            }
             T::Amp => {
                 self.bump()?;
+                self.skip_lifetime()?;
                 let mutable = self.eat(&T::Mut)?;
                 if self.eat(&T::LBracket)? {
-                    let elem = self.type_value()?;
+                    let elem = habits::kept(self.type_value()?);
                     self.expect(T::RBracket)?;
                     return Ok(Ty::Slice(elem.leak(), mutable));
                 }
@@ -76,9 +91,9 @@ impl Parser {
                     self.expect(T::RParen)?;
                     return Ok(first);
                 }
-                let mut types = vec![first];
+                let mut types = vec![habits::kept(first)];
                 self.list(&T::RParen, |p| {
-                    types.push(p.type_value()?);
+                    types.push(habits::kept(p.type_value()?));
                     Ok(())
                 })?;
                 match Ty::tuple(&types) {
@@ -92,15 +107,12 @@ impl Parser {
 
     fn named_type(&mut self) -> R<Ty> {
         let (name, s, e) = self.path("a type (`i64`, `string`, `vec<T>`, a declared type, ..)")?;
-        let mut args = Vec::new();
-        if self.eat(&T::Lt)? {
-            loop {
-                args.push(self.type_value()?);
-                if !self.eat(&T::Comma)? {
-                    break;
-                }
-            }
-            self.close_angle()?;
+        let args = match self.eat(&T::Lt)? {
+            true => self.type_args()?,
+            false => Vec::new(),
+        };
+        if let Some(ty) = habits::type_of(&name, &args) {
+            return Ok(ty);
         }
         let wrong = |msg: String| {
             Err(SyntaxError {
@@ -117,6 +129,7 @@ impl Parser {
             "i64" => Ty::I64,
             "f64" => Ty::F64,
             "bool" => Ty::Bool,
+            "char" => Ty::Char,
             "unit" => Ty::Unit,
             "string" => Ty::String,
             "vec" => {
@@ -134,6 +147,34 @@ impl Parser {
         } else {
             wrong(format!("`{name}` takes no type arguments"))
         }
+    }
+
+    /// How long something is lent, which the compiler sees by itself.
+    pub(super) fn skip_lifetime(&mut self) -> R<bool> {
+        let is_one = matches!(self.peek(), T::Label(_));
+        if is_one {
+            self.bump()?;
+        }
+        Ok(is_one)
+    }
+
+    /// The types between `<`, which is already read, and `>`.
+    pub(super) fn type_args(&mut self) -> R<Vec<Ty>> {
+        let mut args = Vec::new();
+        loop {
+            if self.skip_lifetime()? {
+                if !self.eat(&T::Comma)? {
+                    break;
+                }
+                continue;
+            }
+            args.push(habits::kept(self.type_value()?));
+            if !self.eat(&T::Comma)? {
+                break;
+            }
+        }
+        self.close_angle()?;
+        Ok(args)
     }
 
     /// The `>` that closes type arguments. It may be the first half of `>>`, `>=`

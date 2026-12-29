@@ -3,6 +3,7 @@
 //! only follows from another.
 
 mod exprs;
+mod habits;
 mod items;
 mod settle;
 mod stmts;
@@ -12,7 +13,7 @@ use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
-use crate::types::MAX_TUPLE;
+use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use exprs::{binary_strength, UNARY};
 pub use settle::settle;
@@ -69,8 +70,12 @@ pub(crate) fn parse_all(
     let mut p = Parser::new(toks, file);
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
-        match p.item() {
-            Ok(item) => items.push(in_module(item, module)),
+        let item = p.skip_imports().and_then(|()| match p.peek() {
+            T::Eof => Ok(None),
+            _ => p.item().map(Some),
+        });
+        match item {
+            Ok(item) => items.extend(item.map(|i| in_module(i, module))),
             Err(e) => {
                 errors.push(e);
                 if errors.len() == MAX_ERRORS {
@@ -192,6 +197,12 @@ struct Parser {
     loose: Vec<String>,
     /// The next token is the number after a `-`.
     negated: bool,
+    /// The type a `let` gives the variable whose value is being read.
+    wanted: Option<Ty>,
+    /// The type the function that is being read returns.
+    returned: Option<Ty>,
+    /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
+    lent_until: u32,
 }
 
 impl Parser {
@@ -206,6 +217,9 @@ impl Parser {
             tails: false,
             loose: Vec::new(),
             negated: false,
+            wanted: None,
+            returned: None,
+            lent_until: 0,
         }
     }
 

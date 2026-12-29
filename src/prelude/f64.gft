@@ -62,3 +62,55 @@ fn round(x: f64) -> f64 {
     let t = trunc(x);
     if abs(x - t) >= 0.5 { t + __with_sign(1.0, x) } else { t }
 }
+
+// `x` multiplied `n` times.
+fn powi(x: f64, n: i64) -> f64 {
+    let mut out = 1.0;
+    let mut square = x;
+    let mut left = if n < 0 { -n } else { n };
+    while left > 0 {
+        if left & 1 != 0 {
+            out = out * square;
+        }
+        square = square * square;
+        left = left >> 1;
+    }
+    if n < 0 { 1.0 / out } else { out }
+}
+
+fn signum(x: f64) -> f64 {
+    if is_nan(x) { x } else if to_bits(x) < 0 { -1.0 } else { 1.0 }
+}
+
+fn fract(x: f64) -> f64 {
+    x - trunc(x)
+}
+
+fn hypot(x: f64, y: f64) -> f64 {
+    sqrt(x * x + y * y)
+}
+
+fn is_infinite(x: f64) -> bool {
+    !is_finite(x) && !is_nan(x)
+}
+
+fn mul_add(x: f64, y: f64, z: f64) -> f64 {
+    x * y + z
+}
+
+fn to_radians(x: f64) -> f64 {
+    x * 0.017453292519943295
+}
+
+fn to_degrees(x: f64) -> f64 {
+    x * 57.29577951308232
+}
+
+fn rem_euclid(x: f64, y: f64) -> f64 {
+    let rest = x - y * trunc(x / y);
+    if rest < 0.0 { rest + abs(y) } else { rest }
+}
+
+fn total_cmp(a: f64, b: f64) -> Ordering {
+    cmp(a, b)
+}

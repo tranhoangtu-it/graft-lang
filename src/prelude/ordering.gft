@@ -1,0 +1,41 @@
+// Functions of `Ordering`.
+fn reverse(o: Ordering) -> Ordering {
+    match o {
+        Ordering::Less => Ordering::Greater,
+        Ordering::Equal => o,
+        Ordering::Greater => Ordering::Less,
+    }
+}
+
+// The first one that is not `Equal`.
+fn then(o: Ordering, other: Ordering) -> Ordering {
+    if o == Ordering::Equal { other } else { o }
+}
+
+fn then_with(o: Ordering, other: fn() -> Ordering) -> Ordering {
+    if o == Ordering::Equal { other() } else { o }
+}
+
+fn is_eq(o: Ordering) -> bool {
+    o == Ordering::Equal
+}
+
+fn is_ne(o: Ordering) -> bool {
+    o != Ordering::Equal
+}
+
+fn is_lt(o: Ordering) -> bool {
+    o == Ordering::Less
+}
+
+fn is_le(o: Ordering) -> bool {
+    o != Ordering::Greater
+}
+
+fn is_gt(o: Ordering) -> bool {
+    o == Ordering::Greater
+}
+
+fn is_ge(o: Ordering) -> bool {
+    o != Ordering::Less
+}

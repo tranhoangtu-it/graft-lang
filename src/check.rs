@@ -544,6 +544,13 @@ impl<'s> Checker<'s> {
                 self.diags.push(doubt);
             }
         }
+        for (open, fits, mut wrong) in std::mem::take(&mut cx.demands) {
+            let ty = cx.resolve(open);
+            if !ty.is_open() && !matches!(ty, Ty::Param(_)) && !fits(self.sigs, ty) {
+                wrong.message = wrong.message.replace("`_`", &format!("`{}`", ty.name()));
+                self.diags.push(wrong);
+            }
+        }
         let mut reported = false;
         for n in std::mem::take(&mut cx.open) {
             for note in [&n.ty, &n.target] {
@@ -600,11 +607,9 @@ impl<'s> Checker<'s> {
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)
             }
-            (Ty::String, Ty::I64) if n.kind == Kind::Char => {
-                quoted(Kind::Str, "write a string in double quotes")
-            }
-            (Ty::String, Ty::I64 | Ty::F64 | Ty::Bool) => wrap("to_string", n.clone()),
-            (Ty::I64, Ty::String)
+            (Ty::Char, Ty::I64) => wrap("to_char", n.clone()),
+            (Ty::String, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char) => wrap("to_string", n.clone()),
+            (Ty::I64 | Ty::Char, Ty::String)
                 if is_compared && n.kind == Kind::Str && n.val.chars().count() == 1 =>
             {
                 quoted(Kind::Char, "write a character in single quotes")

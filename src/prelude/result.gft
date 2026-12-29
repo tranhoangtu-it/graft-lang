@@ -64,3 +64,53 @@ fn map_err<T, E, F>(r: result<T, E>, f: fn(E) -> F) -> result<T, F> {
         err(e) => err(f(e)),
     }
 }
+
+// What went wrong, without the value.
+fn err_value<T, E>(r: result<T, E>) -> option<E> {
+    match r {
+        ok(_) => none,
+        err(e) => some(e),
+    }
+}
+
+fn unwrap_or_default<T, E>(r: result<T, E>) -> T {
+    match r {
+        ok(x) => x,
+        err(_) => __start(),
+    }
+}
+
+fn unwrap_or_else<T, E>(r: result<T, E>, other: fn(E) -> T) -> T {
+    match r {
+        ok(x) => x,
+        err(e) => other(e),
+    }
+}
+
+fn map_or<T, E, U>(r: result<T, E>, other: U, f: fn(T) -> U) -> U {
+    match r {
+        ok(x) => f(x),
+        err(_) => other,
+    }
+}
+
+fn and_then<T, E, U>(r: result<T, E>, f: fn(T) -> result<U, E>) -> result<U, E> {
+    match r {
+        ok(x) => f(x),
+        err(e) => err(e),
+    }
+}
+
+fn or_else<T, E, F>(r: result<T, E>, f: fn(E) -> result<T, F>) -> result<T, F> {
+    match r {
+        ok(x) => ok(x),
+        err(e) => f(e),
+    }
+}
+
+fn is_ok_and<T, E>(r: result<T, E>, wanted: fn(T) -> bool) -> bool {
+    match r {
+        ok(x) => wanted(x),
+        err(_) => false,
+    }
+}

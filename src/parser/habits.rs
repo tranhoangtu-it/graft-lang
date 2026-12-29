@@ -1,0 +1,374 @@
+//! What Rust writes in another way and means the same. It is read as what it is called here,
+//! so whoever knows Rust can write it down without a second thought. What means something
+//! else here is left for the checker to explain.
+
+use crate::ast::{Kind, Node};
+use crate::lexer::T;
+use crate::types::Ty;
+
+use super::{Parser, R};
+
+/// What Rust does to a value before or after a chain of calls. Here a list has those
+/// functions itself, so `x.iter()` is read as `x`.
+pub(super) const SAYS_NOTHING: [&str; 12] = [
+    "iter",
+    "into_iter",
+    "copied",
+    "cloned",
+    "as_str",
+    "as_slice",
+    "as_bytes",
+    "as_ref",
+    "as_mut",
+    "as_deref",
+    "by_ref",
+    "into",
+];
+
+/// Functions that are read as something else, so that a program cannot have its own.
+pub(super) fn is_taken(function: &str) -> bool {
+    SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect")
+}
+
+/// Whether `let b = x.name();` leaves `x` where it is.
+pub(super) fn only_looks(name: &str) -> bool {
+    SAYS_NOTHING.contains(&name) && !matches!(name, "into" | "into_iter")
+}
+
+/// The names of the types of Rust that go by another one here.
+pub(super) const TYPES: [&str; 7] = [
+    "String", "Vec", "Option", "Result", "HashMap", "HashSet", "VecDeque",
+];
+
+/// The functions that give an element of a list. In Rust that is an `Option`, because there
+/// may be none; here the ones on the right do that.
+const OF_SOME: [(&str, usize, &str); 6] = [
+    (".max", 1, ".greatest"),
+    (".min", 1, ".least"),
+    (".max_by_key", 2, ".greatest_by_key"),
+    (".min_by_key", 2, ".least_by_key"),
+    (".max_by", 2, ".greatest_by"),
+    (".min_by", 2, ".least_by"),
+];
+
+/// The function that gives an `option` where `n` is a call of one that gives the element.
+fn of_some(n: &Node) -> Option<&'static str> {
+    let known = OF_SOME
+        .iter()
+        .find(|(name, count, _)| n.val == *name && n.kids.len() == *count)?;
+    (n.kind == Kind::Call).then_some(known.2)
+}
+
+/// The value of a `match` or an `if let` that looks for `some`.
+pub(super) fn as_option(mut n: Node) -> Node {
+    if let Some(name) = of_some(&n) {
+        n.val = name.to_string();
+    }
+    n
+}
+
+/// A path without the parts of the library of Rust that say nothing about it.
+fn short(name: &str) -> &str {
+    const ROOTS: [&str; 3] = ["std::", "core::", "alloc::"];
+    const MODULES: [&str; 8] = [
+        "collections::",
+        "string::",
+        "vec::",
+        "option::",
+        "result::",
+        "boxed::",
+        "rc::",
+        "sync::",
+    ];
+    let without = |name: &'_ str, parts: &[&str]| -> usize {
+        parts
+            .iter()
+            .find(|p| name.starts_with(**p))
+            .map_or(0, |p| p.len())
+    };
+    let inside = &name[without(name, &ROOTS)..];
+    match inside.len() == name.len() {
+        true => name,
+        false => &inside[without(inside, &MODULES)..],
+    }
+}
+
+/// The type `name<args>` of Rust, if it is one that has another name here.
+pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
+    let elem = |args: &[Ty]| Some(args.first()?.leak());
+    Some(match (short(name), args) {
+        ("String" | "str", []) => Ty::String,
+        ("usize" | "isize" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32", []) => Ty::I64,
+        ("f32", []) => Ty::F64,
+        ("Vec", [_]) => Ty::Vec(elem(args)?),
+        ("Option", [_]) => Ty::with_args("option", args),
+        ("Result", [_, _]) => Ty::with_args("result", args),
+        ("HashMap", [_, _]) => Ty::with_args("map", args),
+        ("HashSet", [_]) => Ty::with_args("set", args),
+        ("VecDeque", [_]) => Ty::with_args("deque", args),
+        // A type can hold itself as it is.
+        ("Box" | "Rc" | "Arc", [inner]) => *inner,
+        _ => return None,
+    })
+}
+
+/// A constructor or a constant of a type of Rust.
+pub(super) fn variable(name: &str) -> Option<Node> {
+    let named = |name: &str| Some(Node::new(Kind::Var, name, vec![]));
+    let number = |digits: &str| Some(Node::new(Kind::Int, digits, vec![]));
+    let name = short(name);
+    match name.strip_prefix("Option::").unwrap_or(name) {
+        "None" => named("none"),
+        "f64::consts::PI" | "consts::PI" => named("f64::PI"),
+        "f64::consts::E" | "consts::E" => named("f64::E"),
+        "usize::MAX" | "u64::MAX" | "isize::MAX" => named("i64::MAX"),
+        "isize::MIN" => named("i64::MIN"),
+        "u32::MAX" => number("4294967295"),
+        "i32::MAX" => number("2147483647"),
+        "i32::MIN" => Some(Node::new(Kind::Unary, "-", vec![number("2147483648")?])),
+        "u8::MAX" => number("255"),
+        "usize::MIN" | "u64::MIN" | "u32::MIN" | "u8::MIN" => number("0"),
+        _ => None,
+    }
+}
+
+/// The name a variant of `Option` or `Result` has here.
+pub(super) fn variant(name: &str) -> &str {
+    match name {
+        "Some" | "Option::Some" => "some",
+        "None" | "Option::None" => "none",
+        "Ok" | "Result::Ok" => "ok",
+        "Err" | "Result::Err" => "err",
+        _ => ["std::cmp::", "cmp::"]
+            .iter()
+            .find_map(|root| name.strip_prefix(root))
+            .unwrap_or(name),
+    }
+}
+
+fn call(name: &str, args: Vec<Node>) -> Node {
+    Node::new(Kind::Call, name, args)
+}
+
+/// What a call of an associated function of Rust stands for, such as `String::new()`.
+pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>> {
+    let empty = |kind: Kind| Node::new(kind, "", vec![]);
+    let name = short(name);
+    let Some((owner, last)) = name.rsplit_once("::") else {
+        let renamed = variant(name);
+        return match renamed == name {
+            true => Err(args),
+            false => Ok(call(renamed, args)),
+        };
+    };
+    if matches!(owner, "Option" | "Result") {
+        return Ok(call(variant(last), args));
+    }
+    if matches!((last, args.len()), ("new", 0) | ("with_capacity", 1)) {
+        return Ok(match owner {
+            "String" => empty(Kind::Str),
+            "Vec" => empty(Kind::ArrayLit),
+            "HashMap" => call("new_map", vec![]),
+            "HashSet" => call("new_set", vec![]),
+            "VecDeque" => call("new_deque", vec![]),
+            _ => return Err(args),
+        });
+    }
+    let to = match (owner, last, args.len()) {
+        ("String", "from", 1) => "to_string",
+        ("Vec", "from", 1) => ".to_vec",
+        ("HashMap", "from" | "from_iter", 1) => ".to_map",
+        ("HashSet", "from" | "from_iter", 1) => ".to_set",
+        ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
+        ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        ("f64", "from", 1) => "to_f64",
+        ("i64" | "usize" | "u64" | "i32" | "u32", "from", 1) => "to_i64",
+        ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
+        ("mem", "replace", 2) | ("mem", "take", 1) => last,
+        ("mem", "swap", 2) => "exchange",
+        // `i64::pow(a, b)` is `pow(a, b)`.
+        ("i64" | "usize" | "u64" | "i32" | "u32" | "f64" | "char" | "str", ..)
+        | ("String" | "Vec", ..)
+            if !args.is_empty() =>
+        {
+            last
+        }
+        _ => return Err(args),
+    };
+    Ok(call(to, args))
+}
+
+/// Whether a map gives a new entry this value anyway.
+fn is_start(value: &Node) -> bool {
+    match value.kind {
+        Kind::Int => value.val == "0",
+        Kind::Float => value.val == "0.0",
+        Kind::Str | Kind::ArrayLit => value.val.is_empty() && value.kids.is_empty(),
+        Kind::Call => value.kids.is_empty() && value.val.starts_with("new_"),
+        // `or_insert_with(Vec::new)`
+        Kind::Var => TYPES
+            .iter()
+            .any(|t| value.val.strip_prefix(t) == Some("::new")),
+        _ => false,
+    }
+}
+
+/// What `receiver.name::<types>(args)` is called here. `args` starts with the receiver.
+pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
+    let count = args.len();
+    let inner = args[0].val.clone();
+    let on = |kind: Kind, val: &str, count: usize| {
+        args[0].kind == kind && inner == val && args[0].kids.len() == count
+    };
+    if count == 1 && SAYS_NOTHING.contains(&name) {
+        return args.swap_remove(0);
+    }
+    match name {
+        "iter_mut" if count == 1 => Node::new(Kind::Ref, "&mut", args),
+        "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
+        "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
+        "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
+        "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
+        "unwrap_or" | "unwrap_or_default" | "unwrap_or_else" | "map" | "map_or" | "is_some"
+        | "is_none" | "ok_or" | "and_then"
+            if of_some(&args[0]).is_some() =>
+        {
+            let first = as_option(args.remove(0));
+            args.insert(0, first);
+            call(&format!(".{name}"), args)
+        }
+        "concat" if count == 1 => {
+            args.push(Node::new(Kind::Str, "", vec![]));
+            call(".join", args)
+        }
+        // `c.is_digit(10)`
+        "is_digit" if count == 2 && args[1].val == "10" => {
+            args.truncate(1);
+            call(".is_digit", args)
+        }
+        "unwrap" if on(Kind::Call, ".get_mut", 2) => {
+            let place = args.swap_remove(0).kids;
+            Node::new(Kind::Index, "", place.into_iter().map(looked_at).collect())
+        }
+        "unwrap" if on(Kind::Call, ".last_mut", 1) => {
+            let list = args.swap_remove(0).kids.swap_remove(0);
+            let one = Node::new(Kind::Int, "1", vec![]);
+            let len = call(".len", vec![list.clone()]);
+            let last = Node::new(Kind::Binary, "-", vec![len, one]);
+            Node::new(Kind::Index, "", vec![list, last])
+        }
+        "or_default" | "or_insert" | "or_insert_with" if on(Kind::Call, ".entry", 2) => {
+            if args.get(1).is_none_or(is_start) {
+                let place = args.swap_remove(0).kids;
+                return Node::new(Kind::Index, "", place.into_iter().map(looked_at).collect());
+            }
+            let value = args.swap_remove(1);
+            let mut all = args.swap_remove(0).kids;
+            all.push(value);
+            call(&format!(".{name}"), all)
+        }
+        _ => call(&format!(".{name}"), args),
+    }
+}
+
+/// `list` as the kind of collection `.collect()` makes of it.
+fn collected(list: Node, to: Option<Ty>) -> Node {
+    let to = match to {
+        Some(Ty::String) => {
+            let nothing = Node::new(Kind::Str, "", vec![]);
+            return call(".join", vec![list, nothing]);
+        }
+        Some(Ty::Named("set", _)) => ".to_set",
+        Some(Ty::Named("map", _)) => ".to_map",
+        Some(Ty::Named("deque", _)) => ".to_deque",
+        Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",
+        Some(Ty::Named("option", [Ty::Vec(_)])) => ".all_some",
+        // What comes out of a function for lists is one already.
+        _ if is_other(&list) => ".to_vec",
+        _ => return list,
+    };
+    call(to, vec![list])
+}
+
+/// Whether the value need not be a list, although a loop can go over it.
+fn is_other(n: &Node) -> bool {
+    let keeps = [".rev", ".step_by", ".union", ".intersection", ".difference"];
+    match n.kind {
+        Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
+        Kind::Call if n.val == ".rev" || n.val == ".step_by" => is_other(&n.kids[0]),
+        Kind::Call => keeps.contains(&n.val.as_str()),
+        _ => false,
+    }
+}
+
+/// The type of a value that is kept somewhere: `vec<&str>` holds the strings themselves.
+pub(super) fn kept(ty: Ty) -> Ty {
+    match ty {
+        Ty::Ref(t, false) => kept(*t),
+        Ty::Slice(e, false) => Ty::Vec(e),
+        _ => ty,
+    }
+}
+
+/// A key, an index or an operand: `m[&k]` is `m[k]`.
+pub(super) fn looked_at(mut n: Node) -> Node {
+    match n.kind {
+        Kind::Ref if n.val == "&" => n.kids.swap_remove(0),
+        _ => n,
+    }
+}
+
+impl Parser {
+    /// `&`, `&mut` or `ref` before a name in a pattern. It says nothing here: a borrowed
+    /// variable stands for the value.
+    pub(super) fn skip_borrow(&mut self) -> R<()> {
+        loop {
+            let is_ref = self.is_word("ref") && matches!(self.peek2(), T::Ident(_) | T::Mut);
+            match self.peek() {
+                T::Amp | T::AndAnd => {}
+                _ if is_ref => {}
+                _ => return Ok(()),
+            }
+            self.bump()?;
+            self.eat(&T::Mut)?;
+        }
+    }
+
+    /// `::<A, B>` after the name of a function or a type.
+    pub(super) fn turbofish(&mut self) -> R<Vec<Ty>> {
+        let third = self.toks.get(self.pos + 2).map(|t| &t.t);
+        let is_one = *self.peek() == T::Colon && *self.peek2() == T::Colon && third == Some(&T::Lt);
+        if !is_one {
+            return Ok(Vec::new());
+        }
+        for _ in 0..3 {
+            self.bump()?;
+        }
+        self.type_args()
+    }
+
+    /// `use std::..;`, which there is no need for: a program sees all of the library.
+    pub(super) fn skip_imports(&mut self) -> R<()> {
+        loop {
+            let of_rust = |w: &str| {
+                ["std", "core", "alloc"].contains(&w.split("::").next().unwrap_or_default())
+            };
+            let is_import =
+                self.is_word("use") && matches!(self.peek2(), T::Ident(w) if of_rust(w));
+            if !is_import {
+                return Ok(());
+            }
+            while !matches!(self.bump()?.0, T::Semi | T::Eof) {}
+        }
+    }
+
+    /// What `.collect()` makes, by the type of the variable or the result it goes to, when it
+    /// is the last thing that is done.
+    pub(super) fn wanted_here(&self) -> Option<Ty> {
+        match self.peek() {
+            T::Semi => self.wanted,
+            T::RBrace => self.returned,
+            _ => None,
+        }
+    }
+}

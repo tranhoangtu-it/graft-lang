@@ -62,3 +62,84 @@ fn unwrap_or_else<T>(o: option<T>, f: fn() -> T) -> T {
         none => f(),
     }
 }
+
+// The value inside, or an empty one: 0, "" or [].
+fn unwrap_or_default<T>(o: option<T>) -> T {
+    match o {
+        some(x) => x,
+        none => __start(),
+    }
+}
+
+fn is_some_and<T>(o: option<T>, wanted: fn(T) -> bool) -> bool {
+    match o {
+        some(x) => wanted(x),
+        none => false,
+    }
+}
+
+fn is_none_or<T>(o: option<T>, wanted: fn(T) -> bool) -> bool {
+    match o {
+        some(x) => wanted(x),
+        none => true,
+    }
+}
+
+fn map_or<T, U>(o: option<T>, other: U, f: fn(T) -> U) -> U {
+    match o {
+        some(x) => f(x),
+        none => other,
+    }
+}
+
+fn map_or_else<T, U>(o: option<T>, other: fn() -> U, f: fn(T) -> U) -> U {
+    match o {
+        some(x) => f(x),
+        none => other(),
+    }
+}
+
+fn ok_or_else<T, E>(o: option<T>, error: fn() -> E) -> result<T, E> {
+    match o {
+        some(x) => ok(x),
+        none => err(error()),
+    }
+}
+
+fn or<T>(o: option<T>, other: option<T>) -> option<T> {
+    match o {
+        some(x) => some(x),
+        none => other,
+    }
+}
+
+fn or_else<T>(o: option<T>, other: fn() -> option<T>) -> option<T> {
+    match o {
+        some(x) => some(x),
+        none => other(),
+    }
+}
+
+fn filter<T>(o: option<T>, wanted: fn(&T) -> bool) -> option<T> {
+    match o {
+        some(x) => if wanted(x) { some(x) } else { none },
+        none => none,
+    }
+}
+
+fn zip<T, U>(o: option<T>, other: option<U>) -> option<(T, U)> {
+    match o {
+        some(x) => match other {
+            some(y) => some((x, y)),
+            none => none,
+        },
+        none => none,
+    }
+}
+
+fn flatten<T>(o: option<option<T>>) -> option<T> {
+    match o {
+        some(inner) => inner,
+        none => none,
+    }
+}

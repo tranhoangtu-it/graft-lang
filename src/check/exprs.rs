@@ -37,7 +37,13 @@ impl<'s> Checker<'s> {
         let want = want.map(|t| cx.resolve(t));
         match n.kind {
             Kind::Int if matches!(want, Some(Ty::F64 | BIG)) => want,
-            Kind::Int | Kind::Char => Some(Ty::I64),
+            Kind::Int => Some(Ty::I64),
+            // Between single quotes stands what its place calls for: a character, its number
+            // or a text of one character.
+            Kind::Char => Some(match want.map(Ty::target) {
+                Some(ty @ (Ty::I64 | Ty::String)) => ty,
+                _ => Ty::Char,
+            }),
             Kind::Float => Some(Ty::F64),
             Kind::Bool => Some(Ty::Bool),
             Kind::Str => {
@@ -144,7 +150,7 @@ impl<'s> Checker<'s> {
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
         // A `big` and an `i64` go together, so neither says what the other side must be.
-        let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64));
+        let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64) || n.kids[1].kind == Kind::Char);
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));
         self.undisturbed(n, first.as_slice(), cx);
         let (mut left, right) = (left?, right?);
@@ -191,6 +197,17 @@ impl<'s> Checker<'s> {
             if matches!(op, "+" | "-" | "*" | "/" | "%") {
                 return Some(BIG);
             }
+        }
+        // A character counts as its number, and can be added to a text.
+        let is_number = |t: Ty| matches!(t, Ty::I64 | Ty::Char);
+        if (left == Ty::Char || right == Ty::Char) && is_number(left) && is_number(right) {
+            return Some(match is_comparison(op) {
+                true => Ty::Bool,
+                false => Ty::I64,
+            });
+        }
+        if (left, right, op) == (Ty::String, Ty::Char, "+") {
+            return Some(Ty::String);
         }
         let lists = match (left.element(), right.element()) {
             (Some(a), Some(b)) => cx.unify(a, b),
@@ -273,7 +290,7 @@ impl<'s> Checker<'s> {
                         c.error(cx, "E0207", x, "this holds no value".to_string(), None);
                         return None;
                     }
-                    if !cx.unify(elem, got) {
+                    if !cx.takes(x, elem, got) {
                         c.mismatch(cx, x, elem, got, "element");
                         return None;
                     }

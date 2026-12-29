@@ -187,7 +187,7 @@ impl<'s> Checker<'s> {
         }
         let written = s.kids[0].val != "_";
         let want = if written {
-            self.child(s, 0, cx, |c, t, cx| c.check_type(t, Position::Variable, cx))
+            self.child(s, 0, cx, |c, t, cx| c.variable_type(t, cx))
         } else {
             None
         };
@@ -202,7 +202,7 @@ impl<'s> Checker<'s> {
         });
         let mut ty = match (written, want, got) {
             (true, Some(want), Some(got)) => {
-                if !cx.unify(want, got) {
+                if !cx.takes(&s.kids[1], want, got) {
                     self.child(s, 1, cx, |c, x, cx| {
                         c.mismatch(cx, x, want, got, "initial value");
                     });

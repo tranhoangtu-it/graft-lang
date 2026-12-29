@@ -216,7 +216,7 @@ impl<'s> Checker<'s> {
         if matches!(ty, Ty::String | BIG) {
             return Some(to);
         }
-        if ty.is_scalar() && !(to == Ty::F64 && ty == Ty::Bool) {
+        if ty.is_scalar() && !(to == Ty::F64 && matches!(ty, Ty::Bool | Ty::Char)) {
             return Some(to);
         }
         let msg = format!("`{name}` takes a number or a string, found `{}`", ty.name());
@@ -400,6 +400,22 @@ impl<'s> Checker<'s> {
             // A whole number as a number of the type its place calls for.
             "__number" => {
                 self.child(n, 0, cx, |c, a, cx| c.expect(a, WORD, "number", cx));
+                match want {
+                    Some(t) => t,
+                    None => cx.fresh(),
+                }
+            }
+            // Whether an answer to the question which of two values comes first says that
+            // it is the first one.
+            "__before" => {
+                self.lend(n, 0, None, cx);
+                Ty::Bool
+            }
+            // An empty value of the type its place calls for, and the number a string is.
+            "__start" | "__parsed" => {
+                for i in 0..n.kids.len() {
+                    self.lend(n, i, None, cx);
+                }
                 match want {
                     Some(t) => t,
                     None => cx.fresh(),

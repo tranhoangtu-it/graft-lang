@@ -287,3 +287,184 @@ fn is_digit(byte: i64) -> bool {
 fn is_space(byte: i64) -> bool {
     __is_space(byte)
 }
+
+// The character with a number.
+fn to_char(code: i64, __line: i64, __site: i64) -> char {
+    if code < 0 || code > 0x10FFFF || code >> 11 == 27 {
+        panic("no character has the number {}", code);
+    }
+    __own(code)
+}
+
+// -1, 0 or 1.
+fn signum(n: i64) -> i64 {
+    to_i64(n > 0) - to_i64(n < 0)
+}
+
+fn abs_diff(a: i64, b: i64) -> i64 {
+    if a > b { a - b } else { b - a }
+}
+
+// The division whose rest is never negative, see `rem_euclid`.
+fn div_euclid(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    (n - rem_euclid(n, m)) / m
+}
+
+fn wrapping_add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn wrapping_sub(a: i64, b: i64) -> i64 {
+    a - b
+}
+
+fn wrapping_mul(a: i64, b: i64) -> i64 {
+    a * b
+}
+
+fn checked_add(a: i64, b: i64) -> option<i64> {
+    let sum = a + b;
+    if (a ^ sum) & (b ^ sum) < 0 { none } else { some(sum) }
+}
+
+fn checked_sub(a: i64, b: i64) -> option<i64> {
+    let rest = a - b;
+    if (a ^ b) & (a ^ rest) < 0 { none } else { some(rest) }
+}
+
+fn checked_mul(a: i64, b: i64) -> option<i64> {
+    if a == 0 || b == 0 {
+        return some(0);
+    }
+    let least = -9223372036854775807 - 1;
+    let out = a * b;
+    if a == -1 && b == least || b == -1 && a == least || out / b != a { none } else { some(out) }
+}
+
+fn checked_div(a: i64, b: i64) -> option<i64> {
+    if b == 0 { none } else { some(a / b) }
+}
+
+fn checked_rem(a: i64, b: i64) -> option<i64> {
+    if b == 0 { none } else { some(a % b) }
+}
+
+fn checked_pow(base: i64, exponent: i64) -> option<i64> {
+    let mut out = 1;
+    for _ in 0..exponent {
+        match checked_mul(out, base) {
+            some(next) => { out = next; }
+            none => { return none; }
+        }
+        if out == 0 || out == 1 && base == 1 {
+            break;
+        }
+    }
+    some(out)
+}
+
+// The nearest number there is, instead of one that starts over from the other end.
+fn __beyond(is_low: bool) -> i64 {
+    if is_low { -9223372036854775807 - 1 } else { 9223372036854775807 }
+}
+
+fn saturating_add(a: i64, b: i64) -> i64 {
+    match checked_add(a, b) {
+        some(n) => n,
+        none => __beyond(a < 0),
+    }
+}
+
+fn saturating_sub(a: i64, b: i64) -> i64 {
+    match checked_sub(a, b) {
+        some(n) => n,
+        none => __beyond(a < 0),
+    }
+}
+
+fn saturating_mul(a: i64, b: i64) -> i64 {
+    match checked_mul(a, b) {
+        some(n) => n,
+        none => __beyond((a < 0) != (b < 0)),
+    }
+}
+
+fn leading_zeros(n: i64) -> i64 {
+    if n < 0 {
+        return 0;
+    }
+    let mut left = 64;
+    let mut rest = n;
+    while rest > 0 {
+        rest = rest >> 1;
+        left -= 1;
+    }
+    left
+}
+
+// The greatest exponent whose power of 2 is not greater than `n`.
+fn ilog2(n: i64, __line: i64, __site: i64) -> i64 {
+    if n < 1 {
+        panic("`ilog2` takes at least 1, found {}", n);
+    }
+    63 - leading_zeros(n)
+}
+
+fn ilog10(n: i64, __line: i64, __site: i64) -> i64 {
+    if n < 1 {
+        panic("`ilog10` takes at least 1, found {}", n);
+    }
+    let mut out = 0;
+    let mut rest = n / 10;
+    while rest > 0 {
+        rest = rest / 10;
+        out += 1;
+    }
+    out
+}
+
+fn is_power_of_two(n: i64) -> bool {
+    n > 0 && n & (n - 1) == 0
+}
+
+fn next_power_of_two(n: i64) -> i64 {
+    let mut out = 1;
+    while out < n {
+        out = out << 1;
+    }
+    out
+}
+
+fn is_upper(byte: i64) -> bool {
+    byte >= 'A' && byte <= 'Z'
+}
+
+fn is_lower(byte: i64) -> bool {
+    byte >= 'a' && byte <= 'z'
+}
+
+fn is_alphanumeric(byte: i64) -> bool {
+    is_letter(byte) || is_digit(byte)
+}
+
+fn is_punctuation(byte: i64) -> bool {
+    byte > ' ' && byte < 127 && !is_alphanumeric(byte)
+}
+
+fn is_ascii(code: i64) -> bool {
+    code >= 0 && code < 128
+}
+
+// The value of a digit in base `radix`: 0 to 9, then `a` or `A` for 10 and so on.
+fn to_digit(byte: i64, radix: i64) -> option<i64> {
+    let digit = if is_digit(byte) {
+        byte - '0'
+    } else if is_lower(byte) {
+        byte - 'a' + 10
+    } else if is_upper(byte) {
+        byte - 'A' + 10
+    } else {
+        radix
+    };
+    if digit < radix { some(digit) } else { none }
+}

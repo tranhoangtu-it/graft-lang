@@ -5,7 +5,8 @@
 //! Between the braces may stand `:` and how to write the value: `{:8}` at least 8
 //! characters wide, `{:<8}` and `{:>8}` with the value at the left or the right,
 //! `{:08}` filled up with zeros, `{:.2}` with two digits after the point, `{:x}` as
-//! a hexadecimal number. `{:?}` is the same as `{}`.
+//! a hexadecimal number. `{:?}` puts a text or a character in quotes, as they stand inside
+//! of other values anyway.
 //!
 //! `{name}`, `{point.x}` and `{a + b}` are read as well, in any string literal: `"{a}, {b}"`
 //! is `format("{}, {}", a, b)`. In the tree the values stand after the template, and the
@@ -23,6 +24,8 @@ pub struct Spec {
     /// Digits after the point.
     pub digits: Option<u32>,
     pub hex: bool,
+    /// Texts and characters stand in quotes.
+    pub quoted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,7 +143,11 @@ fn placed(mut value: Node, text: &Node) -> Node {
 
 fn spec(s: &str) -> Option<Spec> {
     let mut spec = Spec::default();
-    let mut s = s.trim_end_matches('?');
+    let mut s = s;
+    if let Some(rest) = s.strip_suffix('?') {
+        spec.quoted = true;
+        s = rest;
+    }
     if let Some(rest) = s.strip_prefix('<') {
         spec.side = Side::Left;
         s = rest;

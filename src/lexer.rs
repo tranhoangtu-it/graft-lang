@@ -20,6 +20,8 @@ macro_rules! fixed_tokens {
             Str(String),
             /// The same for one with an escaped brace, in which braces are only braces.
             Plain(String),
+            /// The name of a loop or a lifetime, without its `'`.
+            Label(String),
             $($name,)*
             Eof,
         }
@@ -137,6 +139,7 @@ impl T {
             T::Int(s) | T::Float(s) => format!("number `{s}`"),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
             T::Str(_) | T::Plain(_) => "a string literal".to_string(),
+            T::Label(s) => format!("label `'{s}`"),
             T::Eof => "end of input".to_string(),
             other => format!("`{}`", other.text()),
         }
@@ -281,24 +284,13 @@ fn label_end(src: &str, start: usize) -> Option<usize> {
         return None;
     }
     let before = src[..start].trim_end();
-    let marks = after.get(size) == Some(&b':') || before.ends_with(['&', '<']);
+    let marks = after.get(size) == Some(&b':') || before.ends_with(['&', '<', ',', '+']);
     let leaves = before.ends_with("break") || before.ends_with("continue");
     (marks || leaves).then_some(start + 1 + size)
 }
 
 /// A character literal: exactly one character.
 fn lex_char(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
-    if let Some(end) = label_end(src, start) {
-        return Err(SyntaxError {
-            code: "E0007",
-            msg: format!(
-                "`{}`: there are no labels and no lifetimes; leave several loops with a variable or a `return`, and write a borrow as `&T`",
-                &src[start..end]
-            ),
-            start: start as u32,
-            end: end as u32,
-        });
-    }
     let (text, end) = lex_quoted(src, start)?;
     if text.chars().count() == 1 {
         return Ok((text, end));
@@ -362,6 +354,22 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         }
     }
     let text = src[start..end].replace('_', "");
+    // `10i64`, `0usize`, `1.0f64`: the type of a number is plain to see from what it is for.
+    let suffix = [
+        "i64", "usize", "u64", "i32", "u32", "u8", "isize", "f64", "f32",
+    ]
+    .into_iter()
+    .find(|s| {
+        let rest = &b[end..];
+        rest.starts_with(s.as_bytes())
+            && !rest[s.len()..]
+                .first()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    });
+    if let Some(suffix) = suffix {
+        float |= suffix.starts_with('f');
+        end += suffix.len();
+    }
     if b.get(end)
         .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
     {
@@ -575,6 +583,14 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     false => T::Str(text),
                 };
                 push(toks, &mut pending, t, i, end);
+                i = end;
+            }
+            // `b'a'` is the number of a byte, and so is `'a'`.
+            b'b' if b.get(i + 1) == Some(&b'\'') => i += 1,
+            b'\'' if label_end(src, i).is_some() => {
+                let end = label_end(src, i).unwrap_or(i + 1);
+                let name = T::Label(src[i + 1..end].to_string());
+                push(toks, &mut pending, name, i, end);
                 i = end;
             }
             b'\'' => {

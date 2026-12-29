@@ -76,3 +76,10 @@ fn __hash_heap<T>(h: &heap<T>) -> i64 {
 fn __show_heap<T>(out: i64, h: &heap<T>) -> i64 {
     __show(out, h.to_vec())
 }
+
+// Adds the elements of a list.
+fn append<T>(h: &mut heap<T>, more: &[T]) {
+    for x in more {
+        h.push(clone(x));
+    }
+}

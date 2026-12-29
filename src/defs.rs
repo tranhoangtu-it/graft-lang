@@ -374,6 +374,22 @@ impl Signatures {
         }
     }
 
+    /// Whether a value of all zeros, with something empty where it owns a list, is one to
+    /// start from.
+    pub(crate) fn has_start(&self, ty: Ty) -> bool {
+        match ty {
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
+            Ty::Named("option", _) => true,
+            Ty::Named("range", _) => false,
+            Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
+                let mut slots = def.members.iter().flat_map(|m| &m.slots);
+                !def.is_enum
+                    && slots.all(|s| !s.indirect && self.has_start(s.ty.subst(&def.generics, args)))
+            }),
+            _ => false,
+        }
+    }
+
     /// This table and those below it.
     fn tables(&self) -> impl Iterator<Item = &Signatures> {
         std::iter::successors(Some(self), |t| t.base)

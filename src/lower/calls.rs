@@ -10,7 +10,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
-use crate::types::{Ty, BIG};
+use crate::types::{Ty, BIG, ORDERING, RANGE};
 
 /// The arguments of a call.
 struct Args {
@@ -118,7 +118,10 @@ impl<'a> Lowerer<'a> {
     ) -> R<Vec<Expr>> {
         match param {
             Ty::Ref(t, false) => Ok(vec![self.lend(a, *t)?]),
-            Ty::Slice(..) => Ok(vec![self.spot(a)?.place.word(0)]),
+            Ty::Slice(..) => {
+                let spot = self.spot(a)?;
+                Ok(vec![self.as_list(spot)?])
+            }
             Ty::Ref(t, true) => {
                 let spot = self.spot(a)?;
                 let width = self.layouts.width(*t)?;
@@ -141,6 +144,30 @@ impl<'a> Lowerer<'a> {
                 Ok(values)
             }
         }
+    }
+
+    /// The word of the list that a collection is where a list is looked at.
+    fn as_list(&mut self, spot: Spot) -> R<Expr> {
+        let Some(item) = spot.ty.items() else {
+            return Ok(spot.place.word(0));
+        };
+        let (function, types, words) = match spot.ty {
+            Ty::Named("deque", types) => (
+                "std::deque::to_vec",
+                types,
+                vec![self.borrowed(spot.place, spot.ty)?],
+            ),
+            Ty::Named("map", types) => (
+                "std::map::entries",
+                types,
+                vec![self.borrowed(spot.place, spot.ty)?],
+            ),
+            RANGE => ("std::range::to_vec", &[][..], self.read(spot.place, RANGE)?),
+            // The first word of a set and of a heap is the list of what is in it.
+            _ => return Ok(spot.place.word(0)),
+        };
+        let list = self.library(function, types, words);
+        Ok(self.kept(vec![list], Ty::Vec(item.leak()))?.place.word(0))
     }
 
     fn invoke(&mut self, callee: Callee, args: Args, ret: Ty) -> R<Vec<Expr>> {
@@ -316,6 +343,16 @@ impl<'a> Lowerer<'a> {
             }
             return self.raw_words(name, words);
         }
+        if name == "__start" {
+            let ty = self.ty(n)?;
+            let mut words = vec![Expr::Const(0); self.layouts.width(ty)?];
+            if !matches!(ty, Ty::Named("option", _)) {
+                for owner in self.layouts.owners(ty)? {
+                    words[owner] = Expr::Text(String::new());
+                }
+            }
+            return Ok(words);
+        }
         let Some(a) = n.kids.first() else {
             return internal(format!("`{name}` of nothing"));
         };
@@ -349,6 +386,23 @@ impl<'a> Lowerer<'a> {
                     return Ok(vec![self.big_operation(op, left, right, n)?]);
                 }
                 Ok(vec![self.operation(op, ty, left, right, 0)?])
+            }
+            "__before" => {
+                let answer = self.word(a)?;
+                Ok(vec![match self.ty(a)? {
+                    ORDERING => Expr::bin(Bin::Eq, answer, Expr::Const(0)),
+                    _ => answer,
+                }])
+            }
+            "__parsed" => {
+                let text = self.lend(a, Ty::String)?;
+                let ty = self.ty(n)?;
+                let read = match ty {
+                    Ty::Named(_, [Ty::F64]) => "std::string::parse_f64",
+                    _ => "std::string::parse_i64",
+                };
+                let symbol = self.symbol_of(read, &[]);
+                self.result_of(Callee::Fn(symbol), vec![text], ty)
             }
             "__number" => {
                 let number = self.word(a)?;

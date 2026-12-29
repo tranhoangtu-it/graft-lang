@@ -201,3 +201,36 @@ fn __hash_map<K, V>(m: &map<K, V>) -> i64 {
     }
     sum
 }
+
+// A copy of the value under a key, which is `value` from now on if there was none.
+fn or_insert<K, V>(m: &mut map<K, V>, key: K, value: V) -> V {
+    if !contains(m, key) {
+        insert(m, clone(key), value);
+    }
+    clone(m[key])
+}
+
+fn or_insert_with<K, V>(m: &mut map<K, V>, key: K, value: fn() -> V) -> V {
+    if !contains(m, key) {
+        insert(m, clone(key), value());
+    }
+    clone(m[key])
+}
+
+// Keeps the entries that are wanted.
+fn retain<K, V>(m: &mut map<K, V>, wanted: fn(&K, &V) -> bool) {
+    let mut kept = new_map();
+    for key, value in m {
+        if wanted(key, value) {
+            kept.insert(clone(key), clone(value));
+        }
+    }
+    *m = kept;
+}
+
+// Adds the entries of another map.
+fn append<K, V>(m: &mut map<K, V>, more: &map<K, V>) {
+    for key, value in more {
+        m.insert(clone(key), clone(value));
+    }
+}

@@ -8,7 +8,7 @@ use crate::defs::{
 };
 use crate::printer::print_snippet;
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
 
 use super::context::{overlap, Cx};
 use super::places::{Looked, Movable};
@@ -49,9 +49,19 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::String => "string",
         Ty::I64 => "i64",
         Ty::F64 => "f64",
+        Ty::Char => "char",
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
         _ => return None,
     })
+}
+
+/// Where to look for a function that the module of a type does not have: any collection
+/// can be looked at as a list, and a character is a number.
+fn wider_module(ty: Ty) -> Option<&'static str> {
+    match ty {
+        Ty::Char => Some("i64"),
+        ty => ty.items().map(|_| "vec"),
+    }
 }
 
 /// The module of the program a type is declared in, unless that is the root.
@@ -67,8 +77,8 @@ fn module_of_type(ty: Ty) -> Option<&'static str> {
 fn could_take(param: Ty, got: Ty) -> bool {
     match (param.target(), got) {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
-        (Ty::Slice(..), g) => g.element().is_some(),
-        (Ty::F64, Ty::I64) => true,
+        (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
+        (Ty::F64, Ty::I64) | (Ty::I64, Ty::Char) => true,
         (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
         (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
         (a, b) => a == b,
@@ -83,7 +93,12 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let method = n.val.starts_with('.');
-        let name = n.val.trim_start_matches('.');
+        let written = n.val.trim_start_matches('.');
+        // A program may have a function of its own by that name.
+        let name = match foreign::same(written, n.kids.len(), method) {
+            Some(known) if !self.is_declared(written, cx.module) => known,
+            _ => written,
+        };
         if !method {
             if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
                 cx.note_look(var, "");
@@ -120,7 +135,12 @@ impl<'s> Checker<'s> {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
             Some(looked?)
         };
-        let Some(callee) = self.resolve_callee(n, name, method, first.as_ref(), cx) else {
+        let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
+        // `find` is a function of lists, and a string has the same by another name.
+        let Some(callee) = found.or_else(|| {
+            let first = first.as_ref().filter(|_| name == "find")?;
+            self.resolve_callee(n, "index_of", method, Some(first), cx)
+        }) else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
@@ -160,16 +180,16 @@ impl<'s> Checker<'s> {
             return None;
         }
         let got = first.map(|l| cx.resolve(l.ty));
-        let special = got
-            .and_then(receiver_module)
-            .map(|m| format!("{}::{m}::{name}", crate::defs::LIBRARY));
+        let in_library = |m: &str| format!("{}::{m}::{name}", crate::defs::LIBRARY);
+        let special = got.and_then(receiver_module).map(in_library);
+        let wider = got.and_then(wider_module).map(in_library);
         // `shape.area()` also finds the function beside the type of `shape`.
         let beside = got
             .filter(|_| method)
             .and_then(module_of_type)
             .map(|m| format!("{m}::{name}"));
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
-        let known: Vec<Callee<'s>> = [inside, plain, beside, special, library]
+        let known: Vec<Callee<'s>> = [inside, plain, beside, special, wider, library]
             .into_iter()
             .flatten()
             .filter_map(|full| sigs.function(&full).map(|sig| Callee { full, sig }))
@@ -178,8 +198,14 @@ impl<'s> Checker<'s> {
             (Some(p), Some(g)) => c.sig.params.len() == n.kids.len() && could_take(*p, g),
             _ => true,
         };
-        let best = known.iter().position(fits).unwrap_or(0);
-        known.into_iter().nth(best)
+        // One for lists serves other collections only where nothing else does.
+        let is_wide = |c: &Callee<'_>| {
+            let first = c.sig.params.first();
+            matches!(first, Some(Ty::Slice(..))) && got.is_some_and(|g| g.items().is_some())
+        };
+        let exact = known.iter().position(|c| fits(c) && !is_wide(c));
+        let best = exact.or_else(|| known.iter().position(fits));
+        known.into_iter().nth(best.unwrap_or(0))
     }
 
     fn unknown_function<'a>(
@@ -268,15 +294,13 @@ impl<'s> Checker<'s> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
         if callee.full == "std::string::push" {
-            if let Some(size) = bytes_of_character(&n.kids[1]) {
-                let c = &n.kids[1].val;
-                let mut better = n.clone();
-                better.val = n.val.replace("push", "push_char");
-                let what = format!("add `'{c}'` with `push_char`");
-                let fix = self.swap(cx, n, &better, what);
-                let msg = format!("`push` adds one byte, and `'{c}'` takes {size} of them; `push_char` adds a character");
-                self.error(cx, "E0201", n, msg, Some(fix));
-                return None;
+            // A number is a byte, and a character is all bytes it takes.
+            let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
+            let full = "std::string::push_char";
+            if let (Ty::Char, Some(sig)) = (cx.resolve(added.ty), self.sigs.function(full)) {
+                cx.note_target(n, full, &[]);
+                self.arguments(n, &sig.params, first, &[], cx);
+                return Some(sig.ret);
             }
         }
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
@@ -303,6 +327,7 @@ impl<'s> Checker<'s> {
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret);
         self.arguments(n, &params, first, &kept, cx);
+        self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
             if !matches!(ty, Ty::I64 | Ty::F64 | BIG) {
@@ -321,6 +346,49 @@ impl<'s> Checker<'s> {
             }
         }
         Some(ret)
+    }
+
+    /// What some functions of the library ask of the types they are used with. One that is
+    /// not known yet is looked at when the function around the call has been read.
+    fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
+        let (ty, fits, what): (Ty, fn(&Signatures, Ty) -> bool, &str) = match (full, args) {
+            ("std::string::parse", [t]) => (
+                *t,
+                |_, t| matches!(t, Ty::I64 | Ty::F64),
+                "`parse` reads an `i64` or an `f64`, not a `_`",
+            ),
+            ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
+                *r,
+                |_, t| matches!(t, Ty::Bool | ORDERING),
+                "the function says whether the first one comes before the second, `a < b` or `a.cmp(b)`, and does not give a `_`",
+            ),
+            (
+                "std::take" | "std::option::unwrap_or_default" | "std::result::unwrap_or_default",
+                [t, ..],
+            ) => (
+                *t,
+                Signatures::has_start,
+                "there is no empty value of type `_`; say with `replace` or `unwrap_or` what to put there",
+            ),
+            _ => return,
+        };
+        let doubt = super::make_diag(
+            self.project,
+            "E0201",
+            what.to_string(),
+            n.span,
+            cx.path_str(),
+            None,
+        );
+        cx.demands.push((ty, fits, doubt));
+    }
+
+    /// Whether the program has a function of this name.
+    fn is_declared(&self, name: &str, module: &str) -> bool {
+        let of_library = |full: &str| full.split("::").next() == Some(crate::defs::LIBRARY);
+        self.sigs
+            .find_function(name, module)
+            .is_some_and(|(full, _)| !of_library(&full))
     }
 
     /// `text.replace("{name}", x)` most likely looks for the text itself, not for the value
@@ -468,8 +536,11 @@ impl<'s> Checker<'s> {
         };
         let got = cx.resolve(looked.ty);
         let fits = match target {
-            Ty::Slice(e, _) => got.element().is_some_and(|g| cx.unify(*e, g)),
-            _ => cx.unify(target, got),
+            Ty::Slice(e, _) => {
+                let items = got.element().or(got.items().filter(|_| !mutable));
+                items.is_some_and(|g| cx.unify(*e, g))
+            }
+            _ => cx.takes(a, target, got),
         };
         if !fits {
             self.wrong_argument(a, param, got, &looked, cx);
@@ -551,7 +622,7 @@ impl<'s> Checker<'s> {
                 got = Ty::Fn(Ty::leak_all(&types), ret);
             }
         }
-        if !cx.unify(param, got) {
+        if !cx.takes(a, param, got) {
             self.wrong_argument(a, param, got, &looked, cx);
             return;
         }

@@ -190,8 +190,13 @@ impl<'a> Lowerer<'a> {
         let at = self.map_slot(n, base)?;
         let at = self.steady(at);
         let place = Place::at(at);
-        // A new one is all zeros. What owns something is never zero otherwise.
-        for word in self.layouts.owners(ty)? {
+        // A new one is all zeros. What owns something is never zero otherwise, but in an
+        // `option` it is.
+        let owners = match ty {
+            Ty::Named("option", _) => Vec::new(),
+            _ => self.layouts.owners(ty)?,
+        };
+        for word in owners {
             let word = place.part(word, 1);
             let empty = self.aside(|s| s.write(word.clone(), vec![Expr::Text(String::new())]))?;
             let is_new = Expr::bin(Bin::Eq, word.word(0), Expr::Const(0));
@@ -204,21 +209,6 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    /// Whether a value of all zeros, with something empty where it owns a list, is one to
-    /// start from.
-    fn has_start(&self, ty: Ty) -> bool {
-        match ty {
-            Ty::I64 | Ty::F64 | Ty::Bool | Ty::String | Ty::Vec(_) => true,
-            Ty::Named("range", _) => false,
-            Ty::Named(name, args) => self.types.type_def(name).is_some_and(|def| {
-                let mut slots = def.members.iter().flat_map(|m| &m.slots);
-                !def.is_enum
-                    && slots.all(|s| !s.indirect && self.has_start(s.ty.subst(&def.generics, args)))
-            }),
-            _ => false,
-        }
-    }
-
     /// `base[index]`
     fn element(&mut self, n: &'a Node) -> R<Spot> {
         if n.kids[1].kind == Kind::Range {
@@ -228,7 +218,7 @@ impl<'a> Lowerer<'a> {
         let line = self.line(n);
         if let Ty::Named("map", [key, value]) = base.ty {
             let is_fresh = matches!(self.target(n), Some((FRESH, _)));
-            if is_fresh && self.has_start(*value) {
+            if is_fresh && self.types.has_start(*value) {
                 return self.fresh_entry(n, base, *value);
             }
             let mut words = vec![self.borrowed(base.place, base.ty)?];
@@ -369,6 +359,7 @@ impl<'a> Lowerer<'a> {
                 let v: f64 = n.val.parse().unwrap_or(0.0);
                 one(Expr::Const(v.to_bits() as i64))
             }
+            Kind::Char if self.ty(n)? == Ty::String => one(Expr::Text(n.val.clone())),
             Kind::Char => one(Expr::Const(check::literal(n).unwrap_or(0))),
             Kind::Bool => one(Expr::Const(i64::from(n.val == "true"))),
             Kind::Str => one(Expr::Text(n.val.clone())),
@@ -619,7 +610,7 @@ impl<'a> Lowerer<'a> {
                 };
                 return Ok(match ty {
                     Ty::F64 => Expr::bin(point, a, b),
-                    Ty::I64 | Ty::Bool => Expr::bin(whole, a, b),
+                    Ty::I64 | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
                     _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
                 });
             }
@@ -650,7 +641,8 @@ impl<'a> Lowerer<'a> {
 
     /// `left + right` for strings. A string made on the spot takes the other in.
     fn join(&mut self, left: &'a Node, right: &'a Node) -> R<Expr> {
-        let grows = self.ty(left)? == Ty::String && !is_place(left) && left.kind != Kind::Str;
+        let is_literal = matches!(left.kind, Kind::Str | Kind::Char);
+        let grows = self.ty(left)? == Ty::String && !is_place(left) && !is_literal;
         let mut words = Vec::new();
         let mut guards = Vec::new();
         if grows {
@@ -661,10 +653,20 @@ impl<'a> Lowerer<'a> {
         } else {
             words.push(self.lend(left, Ty::String)?);
         }
-        let more = self.after(&mut words, |s| s.lend(right, Ty::String))?;
+        let more = self.after(&mut words, |s| s.added(right))?;
         words.push(more);
         self.release(&guards)?;
         Ok(self.runtime(if grows { "__add" } else { "__join" }, words))
+    }
+
+    /// What is added to a text: another one, or a character as a text of its own.
+    pub(super) fn added(&mut self, n: &'a Node) -> R<Expr> {
+        if self.ty(n)? != Ty::Char {
+            return self.lend(n, Ty::String);
+        }
+        let code = self.word(n)?;
+        let text = self.runtime("__show_char", vec![Expr::Text(String::new()), code]);
+        Ok(self.kept(vec![text], Ty::String)?.place.word(0))
     }
 
     // ---- values made of values --------------------------------------------

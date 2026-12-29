@@ -29,7 +29,7 @@ impl Lowerer<'_> {
     /// that holds nothing.
     fn is_number(&self, ty: Ty) -> R<bool> {
         Ok(match ty {
-            Ty::I64 | Ty::Bool | Ty::Fn(..) => true,
+            Ty::I64 | Ty::Bool | Ty::Char | Ty::Fn(..) => true,
             Ty::Named(..) => {
                 let shape = self.layouts.shape(ty)?;
                 shape.is_enum && shape.width == 1

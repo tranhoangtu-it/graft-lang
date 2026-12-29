@@ -106,6 +106,9 @@ impl<'a> Lowerer<'a> {
                     Expr::All(Box::new(above), Box::new(below))
                 }
                 Kind::Str => self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?,
+                Kind::Char if ty == Ty::String => {
+                    self.equal(ty, key.clone(), Expr::Text(p.val.clone()))?
+                }
                 Kind::Bool if p.val == "true" => key.clone(),
                 Kind::Bool => key.clone().negated(),
                 _ => match check::literal(p) {

@@ -243,7 +243,7 @@ impl<'a> Lowerer<'a> {
     fn add_to(&mut self, s: &'a Node, parts: &[&'a Node]) -> R<()> {
         let mut texts = Vec::with_capacity(parts.len());
         for p in parts {
-            let more = self.after(&mut texts, |s| s.lend(p, Ty::String))?;
+            let more = self.after(&mut texts, |s| s.added(p))?;
             texts.push(more);
         }
         let Some(target) = self.variable(&s.val)? else {
@@ -277,7 +277,10 @@ impl<'a> Lowerer<'a> {
                 let place = self.replaced(place, ty, &mut new)?;
                 return self.write(place, new.to_vec());
             }
-            let value = self.lend(value, ty)?;
+            let value = match ty {
+                Ty::String => self.added(value)?,
+                _ => self.lend(value, ty)?,
+            };
             let old = place.word(0);
             let new = if ty == Ty::String {
                 self.runtime("__add", vec![old, value])

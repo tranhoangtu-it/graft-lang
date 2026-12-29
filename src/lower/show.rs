@@ -16,6 +16,15 @@ enum Shown {
     Value(Ty, Expr, Spec),
 }
 
+/// How a variant is written for a reader. Those of the library look as in Rust.
+fn shown_name(owner: &str, variant: &str) -> String {
+    let mut letters = variant.chars();
+    match (owner, letters.next()) {
+        ("option" | "result", Some(first)) => first.to_uppercase().chain(letters).collect(),
+        _ => variant.to_string(),
+    }
+}
+
 impl<'a> Lowerer<'a> {
     /// The string `out` with a value written at its end. Inside of another value
     /// strings stand in quotes.
@@ -24,6 +33,8 @@ impl<'a> Lowerer<'a> {
             Ty::I64 => self.runtime("__show_int", vec![out, value]),
             Ty::F64 => self.runtime("__show_float", vec![out, value]),
             Ty::Bool => self.runtime("__show_bool", vec![out, value]),
+            Ty::Char if inside => self.runtime("__show_quoted_char", vec![out, value]),
+            Ty::Char => self.runtime("__show_char", vec![out, value]),
             Ty::String if inside => self.runtime("__show_quoted", vec![out, value]),
             Ty::String => self.runtime("__add", vec![out, value]),
             Ty::Unit => out,
@@ -127,7 +138,7 @@ impl<'a> Lowerer<'a> {
                 self.runtime("__show_fixed", vec![out, word, digits])
             }
             (Ty::I64, _, true) => self.runtime("__show_hex", vec![out, word]),
-            _ => self.shown(out, ty, word, false)?,
+            _ => self.shown(out, ty, word, spec.quoted)?,
         };
         if aligned {
             let numeric = matches!(ty, Ty::I64 | Ty::F64 | BIG);
@@ -295,8 +306,9 @@ impl<'a> Lowerer<'a> {
         } else {
             let tag = self.steady(place.word(0));
             for (i, (m, parts)) in def.members.iter().zip(&shape.members).enumerate() {
+                let member = shown_name(name, &m.name);
                 let stmts = self.aside(|s| {
-                    let mut lead = format!("{}(", m.name);
+                    let mut lead = format!("{member}(");
                     let mut any = false;
                     for p in parts.iter().filter(|p| p.ty != Ty::Unit) {
                         s.show_text(out, &lead);
@@ -305,7 +317,7 @@ impl<'a> Lowerer<'a> {
                         lead = ", ".to_string();
                         any = true;
                     }
-                    s.show_text(out, if any { ")" } else { &m.name });
+                    s.show_text(out, if any { ")" } else { &member });
                     Ok(())
                 })?;
                 let fits = Expr::bin(Bin::Eq, tag.clone(), Expr::Const(i as i64));

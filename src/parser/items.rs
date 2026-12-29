@@ -1,10 +1,9 @@
 //! Declarations: functions, structs, enums and constants.
 
 use crate::ast::{Kind, Node};
-use crate::lexer::T;
+use crate::lexer::{SyntaxError, T};
 
-use super::exprs::SAYS_NOTHING;
-use super::{settle, Parser, R};
+use super::{habits, settle, Parser, R};
 use crate::types::Ty;
 
 /// Words that start a declaration in other languages, with what to write here.
@@ -47,9 +46,17 @@ impl Parser {
         while *self.peek() == T::Hash {
             self.attribute()?;
         }
-        // Everything is visible everywhere, so `pub` says nothing.
+        // Everything is visible everywhere, so `pub` and `pub(crate)` say nothing.
         if self.is_word("pub") && self.peek2() != &T::Eof {
             self.bump()?;
+            if self.eat(&T::LParen)? {
+                self.path("`crate`")?;
+                self.expect(T::RParen)?;
+            }
+        }
+        // What is never changed is a constant.
+        if self.is_word("static") && matches!(self.peek2(), T::Ident(_)) {
+            return self.const_item();
         }
         match self.peek() {
             T::Fn => self.fn_item(),
@@ -109,6 +116,12 @@ impl Parser {
         }
         let mut params = Vec::new();
         while *self.peek() != T::Gt {
+            if self.skip_lifetime()? {
+                if !self.eat(&T::Comma)? {
+                    break;
+                }
+                continue;
+            }
             let (name, s, e) = self.ident("a type parameter")?;
             params.push(Node::new(Kind::TypeParam, name, vec![]).at(self.span(s, e)));
             if self.eat(&T::Colon)? {
@@ -133,7 +146,7 @@ impl Parser {
     fn fn_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Fn)?;
         let (name, _, _) = self.ident("a function name")?;
-        if SAYS_NOTHING.contains(&name.as_str()) {
+        if habits::is_taken(&name) {
             let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
             return self.err("E0009", msg);
         }
@@ -147,7 +160,7 @@ impl Parser {
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
         let ret = if self.eat(&T::Arrow)? {
-            self.ty()?
+            self.kept_type()?
         } else {
             let p = self.last_end;
             let unit = Node::new(Kind::Type, "unit", vec![]).at(self.span(p, p));
@@ -156,7 +169,9 @@ impl Parser {
         };
         let effects = self.effects()?;
         self.tails = false;
+        self.returned = ret.ty.get();
         let body = self.block()?;
+        self.returned = None;
         let end = body.span.end;
         let mut kids = vec![params, ret, effects, body];
         kids.extend(generics);
@@ -193,9 +208,11 @@ impl Parser {
     }
 
     fn field(&mut self) -> R<Node> {
-        let mut f = self.param()?;
-        f.kind = Kind::Param;
-        Ok(f)
+        let (name, s, _) = self.ident("a field name")?;
+        self.expect(T::Colon)?;
+        let t = self.kept_type()?;
+        let e = t.span.end;
+        Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
     }
 
     pub(super) fn effects(&mut self) -> R<Node> {
@@ -248,10 +265,24 @@ impl Parser {
         Ok((members, end_comments, end))
     }
 
+    /// The name of a new type.
+    fn type_name(&mut self, what: &str) -> R<String> {
+        let (name, start, end) = self.ident(what)?;
+        if !habits::TYPES.contains(&name.as_str()) {
+            return Ok(name);
+        }
+        Err(SyntaxError {
+            code: "E0009",
+            msg: format!("`{name}` is what a type of the library is called in Rust, and is read as that; choose another name"),
+            start,
+            end,
+        })
+    }
+
     /// `struct Name<T> { field: type, .. }`; the fields are `Param` nodes.
     fn struct_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Struct)?;
-        let (name, _, _) = self.ident("a struct name")?;
+        let name = self.type_name("a struct name")?;
         let generics = self.generics()?;
         let (mut kids, end_comments, end) = self.members("struct", Self::field)?;
         kids.extend(generics);
@@ -263,7 +294,7 @@ impl Parser {
     /// `enum Name<T> { Plain, WithValues(type, ..), .. }`
     fn enum_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Enum)?;
-        let (name, _, _) = self.ident("an enum name")?;
+        let name = self.type_name("an enum name")?;
         let generics = self.generics()?;
         let (mut kids, end_comments, end) = self.members("enum", Self::variant)?;
         kids.extend(generics);
@@ -285,7 +316,7 @@ impl Parser {
         let mut types = Vec::new();
         if self.eat(&T::LParen)? {
             end = self.list(&T::RParen, |p| {
-                types.push(p.ty()?);
+                types.push(p.kept_type()?);
                 Ok(())
             })?;
         }
@@ -294,12 +325,12 @@ impl Parser {
 
     /// `const NAME: type = value;`
     fn const_item(&mut self) -> R<Node> {
-        let (start, _) = self.expect(T::Const)?;
+        let (_, start, _) = self.bump()?;
         let (name, _, _) = self.ident("a constant name")?;
         self.expect(T::Colon)?;
-        let ty = self.ty()?;
+        let ty = self.kept_type()?;
         self.expect(T::Assign)?;
-        let value = self.expr(0)?;
+        let value = habits::looked_at(self.expr(0)?);
         let (_, end) = self.expect(T::Semi)?;
         let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
         settle(&mut item);
