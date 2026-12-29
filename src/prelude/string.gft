@@ -98,8 +98,24 @@ fn is_empty(s: &string) -> bool {
     len(s) == 0
 }
 
-// The bytes from `from` up to but without `to`.
+// The bytes from `from` up to but without `to`. Neither may be inside of a character.
 fn slice(s: &string, from: i64, to: i64, __line: i64, __site: i64) -> string {
+    let len = len(s);
+    if to < 0 || to > len || from < 0 || from > to {
+        __slice_error(from, to, len, __line, __site);
+    }
+    let at = __word(s) + 8;
+    if from < len && __peek8(at + from) & 0xC0 == 0x80 {
+        __inside_error(from, __line, __site);
+    }
+    if to < len && __peek8(at + to) & 0xC0 == 0x80 {
+        __inside_error(to, __line, __site);
+    }
+    __part(s, from, to)
+}
+
+// The same for what may be anything, such as what came over a network.
+fn __slice(s: &string, from: i64, to: i64, __line: i64, __site: i64) -> string {
     let len = len(s);
     if to < 0 || to > len || from < 0 || from > to {
         __slice_error(from, to, len, __line, __site);

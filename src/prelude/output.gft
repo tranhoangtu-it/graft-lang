@@ -212,6 +212,14 @@ fn __slice_error(from: i64, to: i64, length: i64, line: i64, site: i64) {
     __stop(line, site);
 }
 
+fn __inside_error(at: i64, line: i64, site: i64) {
+    __to_errors();
+    __put_text(__word("error: byte "));
+    __put_int(at);
+    __put_text(__word(" of the text is inside of a character"));
+    __stop(line, site);
+}
+
 fn __names_error(length: i64, names: i64, line: i64, site: i64) {
     __to_errors();
     __put_text(__word("error: the list has "));

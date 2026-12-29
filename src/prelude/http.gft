@@ -145,14 +145,14 @@ fn __is_plain_name(name: &string) -> bool {
     if !stem.starts_with("com") && !stem.starts_with("lpt") {
         return true;
     }
-    let number = stem.slice(3, len(stem));
+    let number = __slice(stem, 3, len(stem));
     !(len(number) == 1 && number[0] >= '0' && number[0] <= '9' || number == "¹" || number == "²" || number == "³")
 }
 
 fn __content_type(path: &string) -> string {
     let name = path.to_lower();
     let ending = match name.rfind(".") {
-        some(at) => name.slice(at + 1, len(name)),
+        some(at) => __slice(name, at + 1, len(name)),
         none => "",
     };
     match ending {
@@ -284,11 +284,11 @@ fn __http_date(seconds: i64) -> string {
     let day = of_year - (153 * shifted_month + 2) / 5 + 1;
     let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
     let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    let mut out = weekdays.slice(days % 7 * 3, days % 7 * 3 + 3);
+    let mut out = __slice(weekdays, days % 7 * 3, days % 7 * 3 + 3);
     out += ", ";
     __two(&mut out, day);
     out.push(' ');
-    out += months.slice(month * 3 - 3, month * 3);
+    out += __slice(months, month * 3 - 3, month * 3);
     out += " {year} ";
     __two(&mut out, rest / 3600);
     out.push(':');

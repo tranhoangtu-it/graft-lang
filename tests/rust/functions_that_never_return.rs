@@ -27,6 +27,13 @@ fn pick(x: Option<String>) -> String {
 fn get(x: Option<i32>) -> i32 {
     x.unwrap_or_else(|| fail("no value"))
 }
+fn least(v: &[i32]) -> i32 {
+    if let Some(x) = v.iter().min() {
+        return *x;
+    }
+    fail("nothing there");
+}
+
 fn main() {
     println!("{}", parse("4"));
     println!("{}", pick(Some("a".to_string())));
@@ -39,4 +46,5 @@ fn main() {
     if v == 9 {
         forever(v);
     }
+    println!("{}", least(&[4, 2, 3]));
 }

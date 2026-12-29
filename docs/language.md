@@ -1011,7 +1011,8 @@ and likewise `MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY` and `NAN`.
 **`char`**: `is_letter`, `is_digit`, `is_alphanumeric`, `is_space`, `is_upper`, `is_lower`, `to_upper`,
 `to_lower`, `to_digit(base) -> option<i64>`; `to_char(code)` and `to_i64(c)`.
 
-**`string`**: `s[i]` is a byte, a number from 0 to 255, and `len` counts bytes. `push(c)` adds a
+**`string`**: `s[i]` is a byte, a number from 0 to 255, and `len` counts bytes. A slice can't
+begin or end inside of a character; that is a runtime error. `push(c)` adds a
 character, `pop`, `append(more)`, `clear`, `is_empty`, `slice(from, to)` or `s[a..b]`, `starts_with`,
 `ends_with`, `contains`, `index_of(part) -> option<i64>`, `rfind`, `trim`, `trim_start`, `trim_end`,
 `replace(old, new)`, `repeat(count)`, `rev`, `pad_start(width)`, `pad_end(width)`, `to_upper`,

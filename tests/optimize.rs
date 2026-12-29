@@ -522,3 +522,15 @@ fn an_index_from_a_division_is_checked_where_it_can_be_too_large() {
         }
     }
 }
+
+/// What a round prints comes before the error of a check behind it, although the check is the
+/// same in every round.
+#[test]
+fn what_a_round_does_first_is_seen_before_its_check_fails() {
+    let src = "fn show(v: &vec<i64>, at: i64, rounds: i64) uses io {\n\
+        for i in 0..rounds {\n        print(i);\n        print(v[at]);\n    }\n\
+    }\n\n\
+    fn main() uses io {\n    let mut v = [];\n    for i in 0..4 { v.push(i * i); }\n\
+        let at = args().len() + 3;\n    show(&v, at, 2);\n    show(&v, at + 1, 0);\n    show(&v, at + 1, 2);\n}\n";
+    assert_eq!(same_both_ways(src), ("0\n9\n1\n9\n0\n".to_string(), 101));
+}
