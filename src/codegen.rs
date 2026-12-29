@@ -10,6 +10,8 @@
 //! Variables: the hottest ones (uses weighted by loop depth) live in callee-saved
 //! registers `rbx`, `r12`-`r15`, which the runtime stubs never touch; the rest
 //! live in `[rbp-8*(slot+1)]`. Used registers are saved in the first frame slots.
+//! `xmm10` to `xmm15` belong to the caller too: the code of a release build, see
+//! `optimize.rs`, calls functions that are compiled here and keeps numbers in them.
 //!
 //! Code shape: operands (constants, variables) are used in place instead of going
 //! through a push/pop pair, comparisons feed conditional jumps directly instead

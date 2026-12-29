@@ -529,3 +529,21 @@ impl Units {
         writes.max(called)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AT_THE_END, EXIT, SELDOM};
+    use crate::link::Os;
+    use crate::prelude;
+
+    #[test]
+    fn the_functions_that_are_treated_in_another_way_are_there() {
+        for os in [Os::Windows, Os::Linux] {
+            let library = prelude::library(os).expect("a library");
+            for name in SELDOM.iter().chain(&AT_THE_END).chain([&EXIT]) {
+                let found = library.function(name).expect("a tree");
+                assert!(found.is_some(), "no function `{name}` for {os:?}");
+            }
+        }
+    }
+}

@@ -3,6 +3,9 @@
 //! What can neither fail nor be seen is worked out before the loop wherever it stands. A look
 //! at memory and a check have to be sure that the loop would have done them: they are taken
 //! out only as long as nothing in the first round could have gone another way before.
+//!
+//! Only what the loop writes and calls itself counts as a change of memory. A loop that waits
+//! for another thread has to call something in every round.
 
 use super::graph::{Blk, End, Graph, Loop, Op, Symbol, Target, Val, NONE};
 use super::memory::Writes;
