@@ -1,0 +1,13 @@
+Account { owner: "ann!", cents: 150 } 150 2
+RefCell { value: Account { owner: "ann!", cents: 150 } }
+3 true
+2
+1 20 
+next 20
+2 ["x", "y"] 2
+[1, 2, 3, 5, 8, 9] 3
+[1, 2, 3, 4] 10
+10 20 30 40 
+8
+1 [10, 20, 30, 40]
+Account { owner: "ann!", cents: 150 } Account { owner: "new", cents: 0 }

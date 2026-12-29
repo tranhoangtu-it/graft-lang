@@ -804,6 +804,8 @@ impl Signatures {
         while let Some(t) = pending.pop() {
             match t {
                 Ty::Named("arc" | "weak" | "sender", _) => {}
+                // A copy of one has a copy of what is in it.
+                Ty::Named("refcell" | "cell", args) => pending.extend_from_slice(args),
                 t if t.handle().is_some() => return Some(t),
                 Ty::Named(name, args) => {
                     pending.extend_from_slice(args);

@@ -221,6 +221,8 @@ impl Parser {
     pub(super) fn gives_place(&self, n: &Node) -> bool {
         let own = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
         match n.kind {
+            // A lock that is held stands for the value itself.
+            Kind::Call if own.ends_with("borrow_mut") => false,
             Kind::Call => {
                 own.ends_with("_mut")
                     || self.lenders.iter().any(|l| l == own)

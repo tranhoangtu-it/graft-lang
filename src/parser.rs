@@ -179,6 +179,7 @@ fn parse_with(
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
     p.beside = beside;
+    handles::share(&mut p.toks);
     p.look_ahead();
     let mut items = Vec::new();
     while *p.peek() != T::Eof {

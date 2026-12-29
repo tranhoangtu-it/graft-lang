@@ -50,6 +50,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "IntErrorKind",
     "FloatErrorKind",
     "CharErrorKind",
+    "refcell",
+    "cell",
     "arc",
     "weak",
     "mutex",
@@ -77,7 +79,9 @@ pub const BUILTIN_TYPES: &[&str] = &[
 /// The types whose value is the address of a block that others may know as well, which is
 /// how threads get at the same thing, with what they are called in messages. The library
 /// says for each what a copy is, if there can be one, and what happens at its end.
-pub(crate) const HANDLES: [&str; 17] = [
+pub(crate) const HANDLES: [&str; 19] = [
+    "refcell",
+    "cell",
     "arc",
     "weak",
     "mutex",
@@ -99,7 +103,9 @@ pub(crate) const HANDLES: [&str; 17] = [
 
 /// Those of them that change through a `&` and stay where they are. A function that returns
 /// `&Mutex<T>` gives the place of one.
-pub(crate) const FIXED: [&str; 6] = [
+pub(crate) const FIXED: [&str; 8] = [
+    "refcell",
+    "cell",
     "mutex",
     "rwlock",
     "atomic",
@@ -127,6 +133,8 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "ParseIntError",
     "ParseFloatError",
     "ParseCharError",
+    "refcell",
+    "cell",
     "arc",
     "weak",
     "mutex",

@@ -11,7 +11,7 @@ use crate::types::{Ty, Whole};
 use super::{habits, Parser, R};
 
 /// Functions that give a value which leads to another one.
-const GIVES: [&str; 14] = [
+const GIVES: [&str; 18] = [
     ".lock",
     ".try_lock",
     ".read",
@@ -24,6 +24,10 @@ const GIVES: [&str; 14] = [
     ".wait_timeout_while",
     ".upgrade",
     ".get_mut",
+    ".borrow",
+    ".borrow_mut",
+    ".try_borrow",
+    ".try_borrow_mut",
     "arc::new",
     "arc::try_unwrap",
 ];
@@ -40,8 +44,72 @@ const IMPORTED: [(&str, &str); 6] = [
 
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
 pub(super) fn is_hint(word: &str) -> bool {
-    let ends = ["lock", "read", "write", "upgrade", "Arc", "arc", "uard"];
-    word.ends_with(['k', 'd', 'e', 'c']) && ends.iter().any(|e| word.ends_with(e))
+    let ends = [
+        "lock",
+        "read",
+        "write",
+        "upgrade",
+        "Arc",
+        "arc",
+        "uard",
+        "RefCell",
+        "refcell",
+        "borrow",
+        "borrow_mut",
+    ];
+    word.ends_with(['k', 'd', 'e', 'c', 'l', 'w', 't']) && ends.iter().any(|e| word.ends_with(e))
+}
+
+/// Whether a word of a file says that it is not all the same whether several owners share a
+/// value or each has one of its own: it changes, or somebody asks who shares it.
+fn is_shared_by(word: &str) -> bool {
+    let last = word.rsplit("::").next().unwrap_or(word);
+    let asks = [
+        "ptr_eq",
+        "strong_count",
+        "weak_count",
+        "downgrade",
+        "try_unwrap",
+        "get_mut",
+        "make_mut",
+    ];
+    matches!(last, "RefCell" | "Weak")
+        || matches!(
+            word,
+            "Cell" | "Cell::new" | "std::cell::Cell" | "cell::Cell"
+        )
+        || word.contains("Rc::") && asks.contains(&last)
+}
+
+/// Reads `Rc` as `Arc` in a file where sharing makes a difference. Anywhere else a copy is as
+/// good, and the value stands for itself.
+pub(super) fn share(toks: &mut [crate::lexer::Token]) {
+    let declares_one = toks.windows(2).any(|w| {
+        matches!(w[0].t, T::Struct | T::Enum)
+            && matches!(&w[1].t, T::Ident(n) if n == "Rc" || n == "Cell")
+    });
+    let is_rc =
+        |t: &T| matches!(t, T::Ident(w) if w == "Rc" || w.contains("Rc::") || w.ends_with("::Rc"));
+    let shares = |t: &T| matches!(t, T::Ident(w) if is_shared_by(w));
+    if declares_one || !toks.iter().any(|t| is_rc(&t.t)) || !toks.iter().any(|t| shares(&t.t)) {
+        return;
+    }
+    for t in toks {
+        let T::Ident(word) = &mut t.t else {
+            continue;
+        };
+        let parts: Vec<&str> = word.split("::").collect();
+        if !parts.contains(&"Rc") {
+            continue;
+        }
+        let of_arc = |p: &str| match p {
+            "Rc" => "Arc".to_string(),
+            "rc" => "sync".to_string(),
+            p => p.to_string(),
+        };
+        let parts: Vec<String> = parts.into_iter().map(of_arc).collect();
+        *word = parts.join("::");
+    }
 }
 
 /// Whether an expression is a `*` with what it stands before.
@@ -124,6 +192,7 @@ fn inside(name: &str) -> &str {
         "sync::",
         "atomic::",
         "cell::",
+        "rc::",
         "time::",
     ]
     .iter()
@@ -155,7 +224,9 @@ const HELD: &str = "held_here";
 pub(super) fn takes_lock(n: &Node) -> bool {
     let is_lock = |n: &Node| GIVES[..6].contains(&n.val.as_str());
     let is_taken = matches!(n.val.as_str(), ".unwrap" | ".expect" | ".unwrap_or_else");
-    n.kind == Kind::Call && is_taken && n.kids[0].kind == Kind::Call && is_lock(&n.kids[0])
+    let is_borrow = matches!(n.val.as_str(), ".borrow" | ".borrow_mut") && n.kids.len() == 1;
+    n.kind == Kind::Call
+        && (is_borrow || is_taken && n.kids[0].kind == Kind::Call && is_lock(&n.kids[0]))
 }
 
 /// `x.lock().unwrap().get_mut(key)`, whose place is looked for first and then changed: the
@@ -217,6 +288,10 @@ impl Parser {
         let found = match (name, args) {
             ("Arc", [_]) => to("arc"),
             ("Weak", [_]) => to("weak"),
+            ("RefCell", [_]) => to("refcell"),
+            ("Cell", [_]) => to("cell"),
+            ("Ref", [_]) => to("read_guard"),
+            ("RefMut", [_]) => to("write_guard"),
             ("Mutex", [_]) => to("mutex"),
             ("RwLock", [_]) => to("rwlock"),
             ("MutexGuard", [_]) => to("guard"),
@@ -255,6 +330,8 @@ impl Parser {
         let own = match owner {
             "Arc" => "arc",
             "Weak" => "weak",
+            "RefCell" => "refcell",
+            "Cell" => "cell",
             "Mutex" => "mutex",
             "RwLock" => "rwlock",
             "Condvar" => "condvar",

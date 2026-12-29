@@ -1,0 +1,58 @@
+// A value that can be changed although it is only lent, and is only given away as a whole. It
+// lies in a block from byte 16 on.
+fn new<T>(value: T) -> cell<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+fn get<T>(c: &cell<T>) -> T {
+    let value: T = __take_value(__word(c) + 16);
+    let copy = clone(value);
+    __forget(value);
+    copy
+}
+
+fn set<T>(c: &cell<T>, value: T) {
+    let before = replace(c, value);
+    drop(before);
+}
+
+// Puts another value there and gives the one before it.
+fn replace<T>(c: &cell<T>, value: T) -> T {
+    let at = __word(c);
+    let before: T = __take_value(at + 16);
+    __put_value(at + 16, value);
+    before
+}
+
+fn take<T>(c: &cell<T>) -> T {
+    replace(c, empty())
+}
+
+fn into_inner<T>(c: cell<T>) -> T {
+    let at = __word(c);
+    __forget(c);
+    let value: T = __take_value(at + 16);
+    __free(at);
+    value
+}
+
+fn __clone_cell<T>(c: &cell<T>) -> cell<T> {
+    new(get(c))
+}
+
+fn __drop_cell<T>(c: &cell<T>) {
+    let at = __word(c);
+    if at != 0 {
+        let value: T = __take_value(at + 16);
+        drop(value);
+        __free(at);
+    }
+}
+
+fn __show_cell<T>(out: i64, c: &cell<T>) -> i64 {
+    let value = get(c);
+    __add(__show(__add(out, __word("Cell { value: ")), value), __word(" }"))
+}

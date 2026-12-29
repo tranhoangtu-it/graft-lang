@@ -59,7 +59,7 @@ impl Lowerer<'_> {
     /// A handle to the same thing.
     pub(super) fn clone_handle(&mut self, ty: Ty, word: Expr) -> R<Expr> {
         match ty {
-            Ty::Named(name @ ("arc" | "weak" | "sender"), types) => {
+            Ty::Named(name @ ("arc" | "weak" | "sender" | "refcell" | "cell"), types) => {
                 Ok(self.library(intern(&format!("__clone_{name}")), types, vec![word]))
             }
             _ => Err(format!(
@@ -83,7 +83,10 @@ impl Lowerer<'_> {
         let Ty::Named(name, types) = ty else {
             return internal("a handle without a name");
         };
-        let known = matches!(name, "mutex" | "rwlock" | "atomic" | "once_lock");
+        let known = matches!(
+            name,
+            "mutex" | "rwlock" | "atomic" | "once_lock" | "refcell" | "cell"
+        );
         if known {
             let function = intern(&format!("__show_{name}"));
             return Ok(self.library(function, types, vec![out, word]));

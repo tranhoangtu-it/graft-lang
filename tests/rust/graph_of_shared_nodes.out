@@ -1,0 +1,7 @@
+leaf parent = None
+leaf parent = Some(5)
+sum = 15
+strong = 1 weak = 2
+[0, 1, 2, 3, 4]
+[0, 1, 2, 33, 4]
+[1, 2, 3, 4] true

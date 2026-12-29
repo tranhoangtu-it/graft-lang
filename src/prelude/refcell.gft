@@ -1,0 +1,89 @@
+// A value that can be changed although it is only lent. Whoever uses it says how, and a use that
+// does not go together with another one ends the program. Its block is that of a `rwlock`: how
+// many look at the value, or -1 while one changes it, and from byte 16 on the value.
+fn new<T>(value: T) -> refcell<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 0);
+    __poke(at + 8, 0);
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+fn borrow<T>(c: &refcell<T>, __line: i64, __site: i64) -> read_guard<T> {
+    let at = __word(c);
+    if __peek(at) < 0 {
+        panic("already mutably borrowed");
+    }
+    __poke(at, __peek(at) + 1);
+    __own(at)
+}
+
+fn borrow_mut<T>(c: &refcell<T>, __line: i64, __site: i64) -> write_guard<T> {
+    let at = __word(c);
+    if __peek(at) != 0 {
+        panic("already borrowed");
+    }
+    __poke(at, -1);
+    __own(at)
+}
+
+fn try_borrow<T>(c: &refcell<T>) -> result<read_guard<T>, string> {
+    if __peek(__word(c)) < 0 { err("already mutably borrowed") } else { ok(borrow(c)) }
+}
+
+fn try_borrow_mut<T>(c: &refcell<T>) -> result<write_guard<T>, string> {
+    if __peek(__word(c)) != 0 { err("already borrowed") } else { ok(borrow_mut(c)) }
+}
+
+// The value for its only owner.
+fn get_mut<T>(c: &refcell<T>, __line: i64, __site: i64) -> write_guard<T> {
+    borrow_mut(c)
+}
+
+// Puts another value there and gives the one before it.
+fn replace<T>(c: &refcell<T>, value: T, __line: i64, __site: i64) -> T {
+    let at = __word(c);
+    if __peek(at) != 0 {
+        panic("already borrowed");
+    }
+    let before: T = __take_value(at + 16);
+    __put_value(at + 16, value);
+    before
+}
+
+fn take<T>(c: &refcell<T>, __line: i64, __site: i64) -> T {
+    replace(c, empty())
+}
+
+fn into_inner<T>(c: refcell<T>) -> T {
+    let at = __word(c);
+    __forget(c);
+    let value: T = __take_value(at + 16);
+    __free(at);
+    value
+}
+
+fn __clone_refcell<T>(c: &refcell<T>) -> refcell<T> {
+    let value: T = __take_value(__word(c) + 16);
+    let copy = clone(value);
+    __forget(value);
+    new(copy)
+}
+
+fn __drop_refcell<T>(c: &refcell<T>) {
+    let like: rwlock<T> = __own(__word(c));
+    __drop_rwlock(like);
+    __forget(like);
+}
+
+fn __show_refcell<T>(out: i64, c: &refcell<T>) -> i64 {
+    let start = __add(out, __word("RefCell { value: "));
+    if __peek(__word(c)) < 0 {
+        return __add(start, __word("<borrowed> }"));
+    }
+    let value: T = __take_value(__word(c) + 16);
+    let shown = __show(start, value);
+    __forget(value);
+    __add(shown, __word(" }"))
+}

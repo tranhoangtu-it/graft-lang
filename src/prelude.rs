@@ -68,6 +68,8 @@ const SHARED: &[(&str, &str)] = &[
     ("mutex", include_str!("prelude/mutex.gft")),
     ("poisoned", include_str!("prelude/poisoned.gft")),
     ("rwlock", include_str!("prelude/rwlock.gft")),
+    ("refcell", include_str!("prelude/refcell.gft")),
+    ("cell", include_str!("prelude/cell.gft")),
     ("condvar", include_str!("prelude/condvar.gft")),
     ("barrier", include_str!("prelude/barrier.gft")),
     ("atomic", include_str!("prelude/atomic.gft")),
