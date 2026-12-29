@@ -1,0 +1,64 @@
+Eight problems. Each one is a program of its own that reads its input from the standard input
+and writes the answer to the standard output, with nothing else around it. All numbers in the
+input are whole unless it says otherwise. A program may take 10 seconds, built with
+optimisation, for the largest input that is allowed.
+
+== p1: fair numbers
+A whole number is fair if it can be divided by the sum of its decimal digits, as 18 by 9.
+Input: one number N (1 <= N <= 5000000).
+Output: three numbers on one line: how many of 1..N are fair, the length of the longest run of
+fair numbers that follow each other directly within 1..N, and the first number of that run. If
+there are several longest runs, take the one that starts first.
+Example: input "20" gives "13 10 1".
+
+== p2: fractions in between
+Input: five numbers N a b c d on one line (1 <= N <= 1000000, 0 <= a, c <= 1000000,
+1 <= b, d <= 1000000, a/b < c/d <= 1).
+Output: how many fractions x/y in lowest terms with 1 <= y <= N lie strictly between a/b and c/d.
+Example: input "8 1 3 1 2" gives "3" (they are 3/8, 2/5 and 3/7).
+
+== p3: far along a sequence
+A sequence starts with a(0) .. a(k-1), and every later term is
+a(n) = c1*a(n-1) + c2*a(n-2) + ... + ck*a(n-k).
+Input: k n M on the first line (1 <= k <= 12, 0 <= n <= 10^18, 1 <= M <= 2*10^9), c1 .. ck on the
+second line and a(0) .. a(k-1) on the third (all between -10^9 and 10^9).
+Output: the remainder of a(n) modulo M, a number from 0 to M-1 also when a(n) is negative.
+Example: input "2 10 1000", "1 1", "0 1" on three lines gives "55".
+
+== p4: prime factors
+Input: up to 20 numbers, one on each line, each from 2 to 4*10^18.
+Output: for each number a line such as "360 = 2^3 * 3^2 * 5": the primes in rising order, with
+their exponents where those are larger than 1. For a prime it is "7 = 7".
+
+== p5: a sum of factorials
+Input: one number n (1 <= n <= 2000).
+Output: two numbers on one line: how many decimal digits 1! + 2! + ... + n! has, and the sum of
+these digits.
+Example: input "5" gives "3 9" (the sum is 153).
+
+== p6: the smallest circle
+Input: the number of points n on the first line (1 <= n <= 2000), then n lines with the
+coordinates x and y of a point, which may have a decimal point and a sign (at most 10^4 in size).
+Output: the radius of the smallest circle that has all points inside of it or on its edge, with
+exactly 6 digits after the decimal point. An error of 0.00001 is allowed.
+Example: three points "0 0", "4 0", "0 3" give "2.500000".
+
+== p7: dominoes
+Input: R and C on the first line (1 <= R, C <= 12), then R lines of C characters: "." for a free
+cell and "#" for a blocked one.
+Output: in how many ways dominoes, which cover two cells side by side or one above the other, can
+cover all free cells and none of the blocked ones. A board without free cells has one way. The
+answer is smaller than 2^63.
+Example: a free board of 2 rows and 3 columns gives "3".
+
+== p8: exact fractions
+Input: up to 100 lines, each with an expression made of whole numbers without a sign, the
+operators + - * /, parentheses and spaces. The usual rules hold: * and / bind tighter than + and -,
+operators of the same strength go from left to right. A minus can also stand in front of a number,
+of a parenthesis or of another such minus, as in "2 * -(1 - 3)" or "--2", and binds tightest.
+No line is empty, and no number in between, in lowest terms, has more than 9 digits above or below
+the line.
+Output: for each line the exact value in lowest terms: "7/3", "-1/2", or a whole number such as "4".
+If the line is not a proper expression, print "syntax error". If it is one but something is divided
+by zero, print "division by zero".
+Example: "1/2 + 1/3" gives "5/6", "(2 -" gives "syntax error", "1/(2-2)" gives "division by zero".
