@@ -155,7 +155,11 @@ impl Ranges<'_> {
                     (false, _) if is_plain => (x.0 / y.1, x.1 / y.0),
                     (true, true) if y.0 > 0 => (1 - y.1, y.1 - 1),
                     (true, false) if y.0 > 0 => (0, y.1 - 1),
-                    (false, true) if y.0 > 0 => (x.0 / y.0, x.1 / y.0),
+                    // The least is below 0 here. The greatest may be, and is then nearest to 0
+                    // for the largest divisor.
+                    (false, true) if y.0 > 0 => {
+                        (x.0 / y.0, if x.1 < 0 { x.1 / y.1 } else { x.1 / y.0 })
+                    }
                     _ => ALL,
                 }
             }

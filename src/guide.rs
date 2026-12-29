@@ -19,9 +19,10 @@ const RECIPES: &[(&str, &str)] = recipes!(
     "duplicate-files" "duplicate-lines" "error-handling" "folder-sizes" "game-of-life"
     "generic-container" "group-and-count" "hex-dump" "histogram" "join-tables" "json-report"
     "json-settings" "knapsack" "log-filter" "lru-cache" "matrix" "merge-intervals" "n-queens"
-    "percentiles" "primes" "roman-numerals" "run-length-encoding" "running-statistics" "shapes"
-    "shortest-path" "state-machine" "tests-in-a-program" "text-template" "todo-list" "tokenizer"
-    "top-k" "topological-order" "trie" "union-find" "web-server" "word-count" "word-wrap"
+    "parallel-map" "percentiles" "primes" "roman-numerals" "run-length-encoding"
+    "running-statistics" "shapes" "shortest-path" "state-machine" "tests-in-a-program"
+    "text-template" "todo-list" "tokenizer" "top-k" "topological-order" "trie" "union-find"
+    "web-client" "web-server" "word-count" "word-wrap" "worker-threads"
 );
 
 const USAGE: &str = "\

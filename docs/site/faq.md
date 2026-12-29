@@ -45,8 +45,9 @@ Yes. `graft build tool.gft --target linux` writes a Linux executable on Windows,
 
 ## Is Graft as fast as Rust or C?
 
-No. On six small programs Graft took {{ratio:min}} to {{ratio:max}} times as long as the fastest of C,
-Rust and Go. See the [tables](compare.md).
+Not always. On {{run-programs}} small programs, built with `--release`, Graft took {{ratio:min}} to
+{{ratio:max}} times as long as the fastest of C, Rust and Go, and {{ratio:go:min}} to {{ratio:go:max}}
+times as long as Go alone. See the [tables](compare.md).
 
 ## Does Graft run on macOS or on ARM?
 

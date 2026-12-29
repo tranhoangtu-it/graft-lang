@@ -5,8 +5,8 @@ description: Graft is a small compiled language for command line programs. It re
 
 # Graft
 
-Graft is a small compiled language for command line programs. It reads most of what an ordinary Rust
-program is made of and lets you leave out much of what Rust asks you to write: imports, most borrows
+Graft is a small compiled language for command line programs and servers. It reads most of what an
+ordinary Rust program is made of and lets you leave out much of what Rust asks you to write: imports, most borrows
 and copies, `.iter()` and `.collect()`. The compiler turns a program into a native executable for
 Windows or Linux on x86-64. It is one program without dependencies, written for the short loop of
 changing, checking and running that a coding agent goes through many times a day.
@@ -17,7 +17,8 @@ The language is young. It is an experiment under the MIT license, the pages here
 ## What it is good for
 
 Graft fits a command line tool that reads files or standard input, computes something and prints the
-result, and that you would like to ship as one small executable. It fits a loop in which the program
+result, and that you would like to ship as one small executable. It fits a small web service with JSON,
+which can get new code while it runs. It fits a loop in which the program
 is built after every change, because a build takes little time: in our measurements a project of
 10,000 small functions was built from nothing in {{ms:build.Graft.10000}}, and after a change to one
 function in {{ms:edit.Graft, one process per step.build}}. The [comparison](compare.md) says how that
@@ -33,9 +34,9 @@ anything first.
 Choose something else if you need macOS or an ARM processor, since Graft builds for neither. Choose
 something else if your program leans on a large set of ready libraries, since Graft has little beyond its
 standard library, or if it needs a graphical interface. Rust, Go, C and many other
-languages have years of stability and of use behind them, and Graft has none of that yet. Their
-compiled programs are also faster: on six small programs, Graft took {{ratio:min}} to {{ratio:max}}
-times as long as the fastest of C, Rust and Go. What the language itself lacks is listed under
+languages have years of stability and of use behind them, and Graft has none of that yet. If
+speed is what matters most, look at the numbers first: on {{run-programs}} small programs, Graft took
+{{ratio:min}} to {{ratio:max}} times as long as the fastest of C, Rust and Go. What the language itself lacks is listed under
 [limits](../language.md#limits).
 
 ## An example

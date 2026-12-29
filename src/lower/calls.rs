@@ -52,7 +52,9 @@ impl<'a> Lowerer<'a> {
             return self.invoke(callee, args, ret);
         }
         let (callee, args, ret) = self.prepared(n, name, types)?;
-        self.invoke(callee, args, ret)
+        let given = self.invoke(callee, args, ret)?;
+        self.flow.stopped |= self.sigs.function(name).is_some_and(|f| f.never);
+        Ok(given)
     }
 
     /// `m.keys().first()` needs no list of all keys: the function for both calls in one, with

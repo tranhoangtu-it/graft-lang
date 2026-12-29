@@ -63,7 +63,8 @@ line in a note. `graft fix` writes it into the file.
 | `dyn Shape` | a value of any type that has the trait `Shape`, see [Traits](#traits) |
 
 `u8`, `u16`, `u32`, `u64` (also as `usize`), `i8`, `i16` and `i32` are integers that are kept in 64
-bits like an `i64` and go together with it. The type says what is different: `>>`, `/`, `%` and `<`
+bits like an `i64` and go together with it, so `+`, `-` and `*` don't stop at the size of the type: `250 + 10`
+is 260 for a `u8` as well, where Rust ends the program or, in a release build, gives 4. The type says what is different: `>>`, `/`, `%` and `<`
 of a `u64` know no sign, `x as u8` keeps 8 bits, and `wrapping_add`, `checked_sub`,
 `saturating_sub`, `leading_zeros` and the like go by the size of the type. `BTreeMap` and `BTreeSet`
 keep their keys in order, and `BinaryHeap` gives its greatest value first. The first and the last key
@@ -565,6 +566,37 @@ with only that in mind. What else a `T` has to have is said with a trait, as in 
 [Traits](#traits). The types are hardly ever written at a call: they follow from the arguments and
 from what is expected.
 
+With `T: number` a function calculates with whatever type of number it is called with; `T: Add<Output = T>`
+and the like are read as that. A type parameter with `const` stands for a number, which is written among the
+types and is a value in the function:
+
+```rust
+struct Ring<T, const N: u64> { items: vec<T>, next: u64 }
+
+fn Ring::new<T, const N: u64>() -> Ring<T, N> { Ring { items: [], next: 0 } }
+
+fn Ring::push<T, const N: u64>(self: &mut Ring<T, N>, x: T) {
+    if self.items.len() < N { self.items.push(x); } else { self.items[self.next] = x; }
+    self.next = (self.next + 1) % N;
+}
+
+fn total<T: number>(list: &[T]) -> T {
+    let mut sum = T::default();
+    for x in list { sum += x; }
+    sum
+}
+
+fn main() {
+    let mut last: Ring<string, 2> = Ring::new();
+    for word in ["ash", "birch", "alder"] { last.push(word); }
+    print("{last.items:?}");
+    print(total([1, 2, 3]), total([0.5, 0.25]));
+}
+```
+
+The number can also be a constant of the program that is a plain number. A list doesn't carry its length in
+its type, so of `fn sum<const N: usize>(a: [i32; N])` in Rust the function keeps `let N = a.len();`.
+
 ## Traits
 
 ```rust
@@ -854,6 +886,13 @@ it is used, then at the root, then in the library. There is nothing to import an
 declare. The code of another file is used with its module: `let s = shapes::Shape::Dot;`. The name of
 a module starts with a small letter.
 
+A folder with a `main.rs`, or a `src/main.rs`, and no `.gft` file is a program in Rust. `graft run`, `check`,
+`build` and `test` take it as it is, as long as it needs no crates, and never write to a `.rs` file.
+
+What Rust programs say about modules is read as well: `mod shapes;` says nothing new, and after
+`use crate::shapes::{Shape, area};` the short names mean those of the module. A module with braces
+after its name goes into a file of its own, unless it holds tests.
+
 ## Projects and packages
 
 `graft new hello` makes a project: a folder with `graft.toml`, its sources in `src/`, a
@@ -913,7 +952,8 @@ patches change only the files of the project.
 
 Every function whose name starts with `test_` is a test. `graft test <file or folder>` runs them
 all, each in a process of its own. A test fails if it panics, if an `assert` or `assert_eq(got,
-wanted)` doesn't hold, or if it returns an error.
+wanted)` doesn't hold, or if it returns an error. The functions marked with `#[test]` in a
+`#[cfg(test)] mod tests` of Rust are tests as well, called `test_..`.
 
 ```rust
 fn double(n: i64) -> i64 { n * 2 }
@@ -1192,7 +1232,8 @@ A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`down
 `&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
 (`Self::Item`); it takes them as type parameters.
 
-Type parameters stand for types only, not for numbers such as the length of an array. A loop with
+A type parameter with `T: number` stands for a number, not for a type of your own with functions `add` or
+`mul`, and what a type parameter with `const` stands for can't be worked out, as in `Ring<T, { N + 1 }>`. A loop with
 `&mut` goes through the types of the library, not through a type with a function `into_iter`. What
 `iter_mut()` gives can be changed in a loop or be one element that is looked for, as with `find` or
 `min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). A part such
@@ -1209,7 +1250,8 @@ only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a li
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
 of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.
 
-There are no macros of your own, and there is no TLS of Graft's own, see Network.
+A part of a text that begins or ends inside of a character, as `&s[0..1]` of `é` does, holds bytes that are no
+text, where Rust ends the program. There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
 that declares it, also in a package.
 

@@ -107,11 +107,7 @@ impl<'s> Checker<'s> {
             return self.short_from(cx, init.kids.get(at)?.kids.first()?);
         }
         let is_free = decl.kids[0].val == "_";
-        self.declare_as(
-            cx,
-            Some(decl).filter(|_| is_free),
-            short(cx.resolve(var.ty?)),
-        )
+        self.declare_as(cx, is_free.then_some(decl), short(cx.resolve(var.ty?)))
     }
 
     /// `0.0` in `v.fold(0.0, |sum, x| sum + x)`, for the name of what it goes on with.

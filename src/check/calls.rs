@@ -752,7 +752,7 @@ impl<'s> Checker<'s> {
             self.arguments(n, &sig.params, first, &kept, cx);
             Self::note_chain(n, sig.ret, cx);
             Self::note_lent(sig.ret, cx);
-            return Some(sig.ret);
+            return Some(Self::given_back(sig.ret, sig.never, cx));
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
         let written = std::mem::take(&mut cx.type_args).unwrap_or_default();
@@ -822,7 +822,16 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0401", n, msg, None);
             }
         }
-        Some(ret)
+        Some(Self::given_back(ret, sig.never, cx))
+    }
+
+    /// The type of a call. One that does not come back fits everywhere.
+    fn given_back(ret: Ty, never: bool, cx: &mut Cx<'_>) -> Ty {
+        if !never {
+            return ret;
+        }
+        cx.stop();
+        cx.fresh_never()
     }
 
     /// Whether a function of the library compares the values it is used with.

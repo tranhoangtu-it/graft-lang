@@ -122,12 +122,12 @@ impl Parser {
                 }
                 let (_, end) = self.expect(T::Semi)?;
                 let s = match crate::ast::is_value(&s) {
-                    true => match changes::as_loop(s) {
-                        Ok(each) => {
+                    true => match changes::as_loop(&s) {
+                        Some(each) => {
                             self.tails = true;
                             each
                         }
-                        Err(s) => Node::new(Kind::ExprStmt, "", vec![changes::with_part(s)]),
+                        None => Node::new(Kind::ExprStmt, "", vec![changes::with_part(s)]),
                     },
                     false => s,
                 };
@@ -841,8 +841,8 @@ impl Parser {
             let span = items.span;
             items = Node::new(Kind::Ref, "&", vec![items]).at(span);
         }
-        let (names, items) = match elements::in_loop(names, items) {
-            Ok((names, positions, places)) => {
+        let (names, items) = match elements::in_loop(&names, &items) {
+            Some((names, positions, places)) => {
                 let mut body = self.body_of(&changing)?;
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
@@ -850,7 +850,7 @@ impl Parser {
                 super::settle::plain_loop(&mut each);
                 return Ok(each);
             }
-            Err(both) => both,
+            None => (names, items),
         };
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;

@@ -175,58 +175,48 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
 /// The names of a loop, what it goes through, and what stands at the start of its body.
 pub(super) type InLoop = (String, Node, Vec<Node>);
 
-/// A loop over such a chain: over the positions, with a name for the place at each. `Err` with
-/// both when it is none.
-pub(super) fn in_loop(names: String, items: Node) -> Result<InLoop, (String, Node)> {
+/// A loop over such a chain: over the positions, with a name for the place at each.
+pub(super) fn in_loop(names: &str, items: &Node) -> Option<InLoop> {
     // `for (x, y) in xs.iter_mut().zip(ys)`
     let is_beside = items.kind == Kind::Call && items.val == ".zip" && items.kids.len() == 2;
     if let Some((list, positions)) = items.kids.first().filter(|_| is_beside).and_then(chain) {
-        if let Some([x, y]) = names::parts(&names).as_deref() {
+        if let Some([x, y]) = names::parts(names).as_deref() {
             let both = call(".zip", vec![positions, items.kids[1].clone()]).at(items.span);
             let place = named(x, list, "&mut");
-            return Ok((format!("(at, {y})"), both, vec![place]));
+            return Some((format!("(at, {y})"), both, vec![place]));
         }
-        return Err((names, items));
+        return None;
     }
     // `for (key, value) in map.range_mut(from..)`
     if items.kind == Kind::Call && items.val == ".range_mut" && items.kids.len() == 2 {
         if !is_place(&items.kids[0]) {
-            return Err((names, items));
+            return None;
         }
-        let found = names_for(&names, &items.kids[0], "&mut", true);
-        return match found {
-            Some(stmts) => {
-                let range = super::habits::method("range", items.kids, &[]);
-                Ok(("(at, _)".to_string(), range.at(items.span), stmts))
-            }
-            None => Err((names, items)),
-        };
+        let stmts = names_for(names, &items.kids[0], "&mut", true)?;
+        let range = super::habits::method("range", items.kids.clone(), &[]);
+        return Some(("(at, _)".to_string(), range.at(items.span), stmts));
     }
     // Counted before some were left out.
     if items.kind == Kind::Call && items.val == CHAIN && items.kids.len() == 3 {
-        let found = chain(&items).and_then(|(list, positions)| {
-            let stmts = names_for(&names, list, "&mut", true)?;
-            Some(("at".to_string(), positions, stmts))
-        });
-        return found.ok_or((names, items));
+        let (list, positions) = chain(items)?;
+        let stmts = names_for(names, list, "&mut", true)?;
+        return Some(("at".to_string(), positions, stmts));
     }
     let is_counted = items.kind == Kind::Call && items.val == ".enumerate" && items.kids.len() == 1;
     let of = match is_counted {
         true => &items.kids[0],
-        false => &items,
+        false => items,
     };
-    let Some((list, positions)) = chain(of).filter(|_| of.kids.len() == 2) else {
-        return Err((names, items));
-    };
+    let (list, positions) = chain(of).filter(|_| of.kids.len() == 2)?;
     if !is_counted {
-        let place = named(&names, list, "&mut");
-        return Ok(("at".to_string(), positions, vec![place]));
+        let place = named(names, list, "&mut");
+        return Some(("at".to_string(), positions, vec![place]));
     }
-    match names::parts(&names).as_deref() {
+    match names::parts(names).as_deref() {
         Some([i, x]) => {
             let place = named(x, list, "&mut");
-            Ok((format!("{i}, at"), positions, vec![place]))
+            Some((format!("{i}, at"), positions, vec![place]))
         }
-        _ => Err((names, items)),
+        _ => None,
     }
 }

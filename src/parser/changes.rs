@@ -109,7 +109,7 @@ pub(super) fn with_part(mut n: Node) -> Node {
 }
 
 /// `v.iter_mut().enumerate().for_each(|(i, x)| ..);` is a loop.
-pub(super) fn as_loop(n: Node) -> Result<Node, Node> {
+pub(super) fn as_loop(n: &Node) -> Option<Node> {
     fn leaves(n: &Node) -> bool {
         n.kind == Kind::Return || n.kind != Kind::Lambda && n.kids.iter().any(leaves)
     }
@@ -123,25 +123,21 @@ pub(super) fn as_loop(n: Node) -> Result<Node, Node> {
         && n.kids[1].kids.len() == 2
         && !leaves(&n.kids[1].kids[1]);
     if !fits {
-        return Err(n);
+        return None;
     }
-    let span = n.span;
-    let mut kids = n.kids.into_iter();
-    let (Some(items), Some(lambda)) = (kids.next(), kids.next()) else {
-        return Err(Node::new(Kind::Block, "", vec![]));
-    };
-    let names = lambda.kids[0].val.clone();
+    let (items, lambda) = (&n.kids[0], &n.kids[1]);
+    let names = &lambda.kids[0].val;
     let mut body = lambda.kids[1].clone();
     let (names, items) = match super::elements::in_loop(names, items) {
-        Ok((names, positions, places)) => {
+        Some((names, positions, places)) => {
             body.kids.splice(0..0, places);
             (names, positions)
         }
-        Err((names, items)) => changed_in_loop(names, items),
+        None => changed_in_loop(names.clone(), items.clone()),
     };
-    let mut each = Node::new(Kind::ForEach, names, vec![items, body]).at(span);
+    let mut each = Node::new(Kind::ForEach, names, vec![items, body]).at(n.span);
     super::settle::plain_loop(&mut each);
-    Ok(each)
+    Some(each)
 }
 
 /// The names and the list of a loop that changes what is in it.

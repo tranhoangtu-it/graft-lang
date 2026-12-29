@@ -1,6 +1,7 @@
 //! A project is a file, or a directory with a `main.gft`. Every other file beside
 //! that is a module: what `json.gft` declares is called `json::parse` from outside.
-//! So is a directory, all its files together. A project with a `graft.toml` has these
+//! So is a directory, all its files together. A directory with a `main.rs` and no such file is
+//! a program in Rust, whose files are read in the same way. A project with a `graft.toml` has these
 //! in `src/`, and the files of its packages, each package a module of its name.
 
 use std::collections::HashSet;
@@ -129,6 +130,15 @@ pub(crate) fn collect_folder(
     from_root: &str,
     out: &mut Vec<(PathBuf, String)>,
 ) -> Result<(), String> {
+    collect_kind(folder, from_root, "gft", out)
+}
+
+fn collect_kind(
+    folder: &Path,
+    from_root: &str,
+    kind: &str,
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
     let failed = |e: io::Error| format!("cannot read `{}`: {e}", folder.display());
     let mut files = Vec::new();
     let mut folders = Vec::new();
@@ -141,7 +151,7 @@ pub(crate) fn collect_folder(
             if !name.starts_with('.') {
                 folders.push((path, format!("{from_root}{name}/")));
             }
-        } else if path.extension().is_some_and(|x| x == "gft") {
+        } else if path.extension().is_some_and(|x| x == kind) {
             if entry.file_type().map_err(failed)?.is_symlink() {
                 stays_inside(&path, from_root)?;
             }
@@ -152,9 +162,35 @@ pub(crate) fn collect_folder(
     folders.sort();
     out.extend(files);
     for (path, inner) in folders {
-        collect_folder(&path, &inner, out)?;
+        collect_kind(&path, &inner, kind, out)?;
     }
     Ok(())
+}
+
+/// The ending of the files of Rust, which are read and never written to.
+const RUST: &str = ".rs";
+
+/// The files of a program in Rust: `main.rs` in the folder or in its `src`, and the modules
+/// beside it. None if there is no such file.
+fn collect_rust(path: &Path) -> Result<Vec<Found>, String> {
+    let roots = [path.join("src"), path.to_path_buf()];
+    let Some(root) = roots.iter().find(|r| r.join("main.rs").is_file()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    collect_kind(root, "", "rs", &mut out)?;
+    // The programs in `bin` are others.
+    let own = out.into_iter().filter(|(_, p)| !p.starts_with("bin/"));
+    own.map(|(path, from_root)| {
+        // `shapes/circle.rs` is module `shapes::circle`, as is `shapes/circle/mod.rs`.
+        let name = from_root.trim_end_matches(RUST);
+        let module = match name.trim_end_matches("/mod") {
+            "main" => String::new(),
+            inside => module_of_path(&format!("{inside}/mod.gft"))?,
+        };
+        Ok(Found::own(path, module))
+    })
+    .collect()
 }
 
 /// A file of a project: where it is, its module, and its name if a package has it.
@@ -208,6 +244,10 @@ fn collect_paths(path: &Path, packages: Option<Mode>) -> Result<Vec<Found>, Stri
     let mut out = Vec::new();
     collect_folder(path, "", &mut out)?;
     if out.is_empty() {
+        let found = collect_rust(path)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
         return Err(format!("no .gft files in `{}`", path.display()));
     }
     out.into_iter()
@@ -343,6 +383,11 @@ pub fn write_all(files: &[(String, String)]) -> Result<(), String> {
             Some(p) => fs::set_permissions(&new, p),
             None => Ok(()),
         }
+    }
+    if let Some((path, _)) = files.iter().find(|(path, _)| path.ends_with(RUST)) {
+        return Err(format!(
+            "`{path}` is a file of Rust, which is read and never changed; copy it to a `.gft` file first"
+        ));
     }
     let mut pending = Vec::with_capacity(files.len());
     let mut result = Ok(());

@@ -2,7 +2,8 @@
 //! programs with the same tree always print byte-identical text.
 
 use crate::ast::{
-    category, is_static, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE, LAZY,
+    category, gives_nothing, is_static, is_value, members, type_params, Category, Kind, Node,
+    EMPTY_LINE, LAZY,
 };
 use crate::defs::{last_part, own_part};
 use crate::names;
@@ -762,7 +763,7 @@ impl Printer {
     fn fn_item(&mut self, f: &Node) {
         self.fn_header(f, 0);
         self.text(" ");
-        let returns = f.kids[1].val != "unit";
+        let returns = !gives_nothing(f);
         let tail = if returns { Tail::Return } else { Tail::Nobody };
         // A function with a loop or an `if` in it is easier to read on several lines.
         let body = &f.kids[3];

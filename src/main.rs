@@ -27,9 +27,11 @@ usage:
                                                   look for errors
   graft build <file|dir> [-o out] [--target windows|linux] [--release] [--fix] [--json] [--time]
                                                   check, compile and link an x86-64 executable;
-                                                  --release folds constants, inlines small
-                                                  functions and drops what main never calls
-  graft run [--fix] <file|dir> [args..]           build and run at once
+                                                  --release takes more care for a program that
+                                                  runs faster
+  graft run [--release] [--fix] <file|dir> [--] [args..]
+                                                  build and run at once; inside of a project
+                                                  `graft run -- args..`
   graft run --hot [--json] <file|dir> [args..]    the same, and every change of the files goes to
                                                   the running program without starting it again
   graft test <file|dir> [name] [--fix] [--json]  run every `test_..` function, or those whose
@@ -341,10 +343,7 @@ fn cmd_check(args: &[String]) -> i32 {
     if a.has("--fix") {
         return match load_and_check(&path, true) {
             Err(e) => fail(&e),
-            Ok((_, diags)) => {
-                print_diags(&diags, !a.has("--json"));
-                i32::from(!diags.is_empty())
-            }
+            Ok((proj, diags)) => report(&proj, &diags, !a.has("--json")),
         };
     }
     let t0 = Instant::now();
@@ -360,7 +359,7 @@ fn cmd_check(args: &[String]) -> i32 {
         }
     }
     let elapsed = t0.elapsed();
-    print_diags(&diags, !a.has("--json"));
+    let code = report(&proj, &diags, !a.has("--json"));
     if a.has("--time") {
         eprintln!(
             "time: read+parse {t_load:?}, check {:?}, total {elapsed:?}",
@@ -368,6 +367,20 @@ fn cmd_check(args: &[String]) -> i32 {
         );
     }
     release_at_exit(proj);
+    code
+}
+
+/// Says what is wrong with a project. A program without errors is compiled as well: what a
+/// function of the library can't do with a type shows only there.
+fn report(proj: &project::Project, diags: &[Diagnostic], as_text: bool) -> i32 {
+    if diags.is_empty() && proj.items.iter().any(|i| i.val == MAIN) {
+        let sigs = check::signatures_of(proj);
+        if let Err(why) = build::compile(link::Os::host(), &proj.items, &sigs, MAIN) {
+            fail(&why);
+            return 1;
+        }
+    }
+    print_diags(diags, as_text);
     i32::from(!diags.is_empty())
 }
 
@@ -475,20 +488,27 @@ fn load_to_run(path: &str, fix: bool) -> Result<project::Project, i32> {
 /// `graft run`: everything after the path belongs to the program, and its exit code
 /// is the one of the command.
 fn cmd_run(args: &[String]) -> i32 {
-    let flags = args.iter().take_while(|a| a.starts_with("--")).count();
-    let (flags, args) = args.split_at(flags);
+    let flags = args
+        .iter()
+        .take_while(|a| a.len() > 2 && a.starts_with("--"));
+    let (flags, args) = args.split_at(flags.count());
     let has = |name: &str| flags.iter().any(|f| f == name);
-    let known = ["--fix", "--hot", "--json"];
+    let known = ["--fix", "--hot", "--json", "--release"];
     let is_fine = flags.iter().all(|f| known.contains(&f.as_str()));
-    let here = args.is_empty().then(package::find_above).flatten();
-    let path = args
-        .split_first()
-        .or(here.as_ref().map(|p| (p, args)))
-        .filter(|(p, _)| is_fine && !p.starts_with('-'));
-    let Some((path, rest)) = path.filter(|_| has("--hot") || !has("--json")) else {
-        eprintln!("usage: graft run [--fix] [--hot [--json]] <file|dir> [args..]");
+    let without_path = args.first().is_none_or(|a| a == "--");
+    let here = without_path.then(package::find_above).flatten();
+    let path = match without_path {
+        true => here.as_ref().map(|p| (p, args)),
+        false => args.split_first(),
+    };
+    let path = path.filter(|(p, _)| is_fine && !p.starts_with('-'));
+    let goes_together = (has("--hot") || !has("--json")) && !(has("--hot") && has("--release"));
+    let Some((path, rest)) = path.filter(|_| goes_together) else {
+        eprintln!("usage: graft run [--release] [--fix] [--hot [--json]] <file|dir> [--] [args..]");
         return 2;
     };
+    // `--` ends what is for `graft`, as with `cargo run`.
+    let rest = rest.strip_prefix(&["--".to_string()]).unwrap_or(rest);
     let fix = has("--fix");
     if has("--hot") {
         // Its errors are told in JSON, but what is plain is read as it is meant all the same.
@@ -514,7 +534,11 @@ fn cmd_run(args: &[String]) -> i32 {
     }
     let os = link::Os::host();
     let sigs = check::signatures_of(&proj);
-    let image = build::compile(os, &proj.items, &sigs, MAIN)
+    let compile = match has("--release") {
+        true => build::compile_release,
+        false => build::compile,
+    };
+    let image = compile(os, &proj.items, &sigs, MAIN)
         .and_then(|c| c.link(project::file_names(&proj.files)));
     let written = image.and_then(|i| {
         let scratch = testing::Scratch::new("run")?;

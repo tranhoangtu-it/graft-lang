@@ -106,7 +106,8 @@ fn compile_with(
         needed.chain(start).chain(more),
         &mut Compiled::default(),
         more.is_some(),
-    )?;
+    )
+    .map_err(|e| e.among(&functions))?;
     Ok(Compilation {
         os,
         functions,

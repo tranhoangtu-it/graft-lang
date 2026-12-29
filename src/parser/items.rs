@@ -2,8 +2,8 @@
 
 use std::mem;
 
-use crate::ast::{Kind, Node};
-use crate::lexer::{is_name, SyntaxError, T};
+use crate::ast::{Kind, Node, NEVER};
+use crate::lexer::{is_name, Comment, SyntaxError, T};
 
 use super::handles::settle_stars;
 use super::settle::settle_blocks;
@@ -51,7 +51,7 @@ const FOREIGN: &[(&str, &str)] = &[
     ),
     (
         "mod",
-        "modules are not declared: the file `json.gft` or the folder `json` beside `main.gft` is module `json`",
+        "a module is a file: put this into `name.gft` beside `main.gft`, and what it declares is called `name::..` elsewhere",
     ),
     ("static", "write `const NAME: type = value;`; there are no global variables"),
     ("type", "there are no type aliases; declare a `struct` or an `enum`"),
@@ -153,6 +153,13 @@ impl Parser {
                     self.elements.insert(owner.clone(), is);
                 }
                 self.aliases.insert(format!("Self::{own}"), (vec![], is));
+                // What was said inside of it goes to the next function.
+                let said = mem::take(&mut self.loose).into_iter().map(|text| Comment {
+                    text,
+                    spaced: false,
+                    trails: false,
+                });
+                self.toks[self.pos].comments.splice(0..0, said);
                 continue;
             }
             let f = self.item()?;
@@ -262,7 +269,7 @@ impl Parser {
         if !is_empty {
             return self.err(
                 "E0002",
-                "there are no attributes; a test is a function whose name starts with `test_`"
+                "this attribute has no meaning here, so it could not be done what it asks for; a test is a function whose name starts with `test_`"
                     .to_string(),
             );
         }
@@ -376,7 +383,15 @@ impl Parser {
             // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
             let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
             let is_lent = *self.peek() == T::Amp;
-            let ty = self.kept_type()?;
+            let ty = match self.peek() {
+                T::Bang => {
+                    let (_, start, end) = self.bump()?;
+                    let never = Node::new(Kind::Type, NEVER, vec![]).at(self.span(start, end));
+                    never.ty.set(Ty::Unit);
+                    never
+                }
+                _ => self.kept_type()?,
+            };
             let known = ty.ty.get().filter(|_| is_lent);
             if let Some(fixed) = known.filter(|t| t.is_fixed()) {
                 let place = Ty::Ref(fixed.leak(), true);

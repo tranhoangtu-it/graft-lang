@@ -11,7 +11,11 @@ use crate::template;
 use crate::ast::{Kind, Node, Span};
 
 /// Where an import cannot come from: what belongs to Rust is skipped elsewhere.
-const OF_RUST: [&str; 6] = ["std", "core", "alloc", "self", "super", "crate"];
+const OF_RUST: [&str; 3] = ["std", "core", "alloc"];
+
+/// What a path to something in the same program starts with. Modules are not inside of each
+/// other here, so it says nothing.
+const HERE: [&str; 3] = ["self", "super", "crate"];
 
 fn word(t: Option<&Token>) -> Option<&str> {
     match t.map(|t| &t.t) {
@@ -26,12 +30,24 @@ fn starts_import(toks: &[Token], at: usize) -> bool {
         matches!(toks[before].t, T::Semi | T::RBrace | T::RBracket)
             || word(toks.get(before)) == Some("pub")
     });
+    if !begins_item || word(toks.get(at)) != Some("use") {
+        return false;
+    }
     let path = word(toks.get(at + 1)).unwrap_or_default();
     let first = path.split("::").next().unwrap_or_default();
-    begins_item
-        && word(toks.get(at)) == Some("use")
-        && first.starts_with(|c: char| c.is_ascii_lowercase())
-        && !OF_RUST.contains(&first)
+    if !HERE.contains(&first) {
+        return first.starts_with(|c: char| c.is_ascii_lowercase()) && !OF_RUST.contains(&first);
+    }
+    // `use super::*;` and `use self::Kind::*;` name nothing in another module.
+    let end = toks[at..].iter().position(|t| t.t == T::Semi);
+    let has_star = toks[at..at + end.unwrap_or(0)]
+        .iter()
+        .any(|t| t.t == T::Star);
+    let parts = path
+        .split("::")
+        .filter(|p| !p.is_empty() && !HERE.contains(p));
+    let last = parts.last().unwrap_or_default();
+    !has_star || last.starts_with(|c: char| c.is_ascii_lowercase())
 }
 
 /// The names an import gives, each with what it stands for. `toks` is what stands between
@@ -53,6 +69,11 @@ fn names(toks: &[Token]) -> Result<Vec<(String, String)>, String> {
         if full.last().is_some_and(|l| l == "self") {
             return;
         }
+        let here = full
+            .iter()
+            .take_while(|p| HERE.contains(&p.as_str()))
+            .count();
+        full.drain(..here);
         if let Some(last) = full.last().cloned().filter(|_| full.len() > 1) {
             all.push((short.unwrap_or(last), full.join("::")));
         }
@@ -95,10 +116,14 @@ fn head(path: &str) -> &str {
 fn is_bound(toks: &[Token], at: usize) -> bool {
     let before = at.checked_sub(1).map(|i| &toks[i].t);
     let after = toks.get(at + 1).map(|t| &t.t);
-    let declares = matches!(
-        before,
-        Some(T::Let | T::Mut | T::For | T::Fn | T::Struct | T::Enum | T::Const)
-    );
+    // `let Item { name, .. } = x;` takes one apart.
+    let is_pattern =
+        matches!(before, Some(T::Let | T::For)) && matches!(after, Some(T::LBrace | T::LParen));
+    let declares = !is_pattern
+        && matches!(
+            before,
+            Some(T::Let | T::Mut | T::For | T::Fn | T::Struct | T::Enum | T::Const)
+        );
     let typed = after == Some(&T::Colon) && toks.get(at + 2).is_some_and(|t| t.t != T::Colon);
     let of_lambda = matches!(
         (before, after),

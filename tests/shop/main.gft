@@ -1,0 +1,44 @@
+//! The shop on the command line.
+mod model;
+mod store;
+mod report;
+
+use model::{Item, Money};
+use crate::store::{Store, StoreError};
+
+fn usage() -> ! {
+    eprintln!("usage: shop <add NAME PRICE COUNT | sell NAME COUNT | list | value>");
+    std::process::exit(2);
+}
+
+fn run(args: &[String]) -> Result<(), StoreError> {
+    let mut store = Store::load("shop-data.json")?;
+    match args[0].as_str() {
+        "add" if args.len() == 4 => {
+            let (name, price, count) = (&args[1], &args[2], &args[3]);
+            let price = Money::parse(price).ok_or_else(|| StoreError::Bad(format!("bad price {price}")))?;
+            let count: u32 = count.parse().map_err(|_| StoreError::Bad(format!("bad count {count}")))?;
+            store.add(Item { name: name.clone(), price, count });
+        }
+        "sell" if args.len() == 3 => {
+            let count: u32 = args[2].parse().map_err(|_| StoreError::Bad("bad count".into()))?;
+            let paid = store.sell(&args[1], count)?;
+            println!("sold {count} x {} for {paid}", args[1]);
+        }
+        "list" => report::table(store.items()),
+        "value" => println!("{}", store.value()),
+        _ => usage(),
+    }
+    store.save()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    if let Err(e) = run(&args) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}

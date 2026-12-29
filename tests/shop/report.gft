@@ -1,0 +1,21 @@
+use super::model::Item;
+
+pub fn table(items: &[Item]) {
+    let width = items.iter().map(|i| i.name.len()).max().unwrap_or(4).max(4);
+    println!("{:<width$} {:>8} {:>6}", "name", "price", "count");
+    for Item { name, price, count } in items {
+        println!("{name:<width$} {:>8} {count:>6}", price.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Money;
+
+    #[test]
+    fn money_is_read_and_written() {
+        assert_eq!(Money::parse("3.5").unwrap().to_string(), "3.50");
+        assert!(Money::parse("x").is_none());
+    }
+}

@@ -332,6 +332,14 @@ impl Node {
     }
 }
 
+/// The result of a function that does not come back, as it is written: `fn stop() -> !`.
+pub(crate) const NEVER: &str = "!";
+
+/// Whether a function gives nothing back.
+pub(crate) fn gives_nothing(function: &Node) -> bool {
+    matches!(&*function.kids[1].val, "unit" | NEVER)
+}
+
 /// A `static` whose value has to be worked out when the program runs is a function without
 /// parameters that runs once. The `val` of its effects says so, and which way it is written.
 pub(crate) const STATIC: &str = "static";

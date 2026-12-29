@@ -261,10 +261,6 @@ impl<'s> Checker<'s> {
         modules
             .iter()
             .any(|m| is_changed(&format!("std::{m}::{name}")))
-            || self
-                .sigs
-                .with_name(name)
-                .into_iter()
-                .any(|full| is_changed(full))
+            || self.sigs.with_name(name).into_iter().any(is_changed)
     }
 }

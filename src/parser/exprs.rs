@@ -637,8 +637,15 @@ impl Parser {
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
+        let is_nothing = *self.peek() == T::LParen && *self.peek2() == T::RParen;
         let body = if *self.peek() == T::LBrace {
             self.block()?
+        } else if is_nothing {
+            // `|_| ()` does nothing and gives nothing.
+            let from = self.cur().start;
+            self.bump()?;
+            self.bump()?;
+            Node::new(Kind::Block, "", vec![]).at(self.span(from, self.last_end))
         } else {
             // `|x| sum += x` is the block with that statement.
             let mut value = match self.peek() {

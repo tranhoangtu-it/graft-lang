@@ -488,7 +488,8 @@ fn shuffled(seed: u64) -> (String, String) {
                 format!("x{a} = m.remove(\"k\").unwrap_or({new});")
             }
             13 => {
-                let sum: i64 = list.iter().map(Model::area).sum();
+                // The sum of nothing is `-0`.
+                let sum: f64 = list.iter().map(|m| m.area() as f64).sum();
                 writeln!(out, "{sum} {}", list.len()).expect("a line");
                 "print(v.map(|s| s.area()).sum(), v.len());".to_string()
             }

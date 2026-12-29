@@ -13,9 +13,11 @@ enum At {
     End(usize),
 }
 
-/// The patterns for single elements with their places, and the one for the rest if there is one
-/// with the number of elements before and after it.
-fn placed(p: &Node) -> (Vec<(&Node, At)>, Option<(&Node, usize, usize)>) {
+/// The pattern for the rest of a list, with the number of elements before and after it.
+type Rest<'n> = (&'n Node, usize, usize);
+
+/// The patterns for single elements with their places, and the one for the rest if there is one.
+fn placed(p: &Node) -> (Vec<(&Node, At)>, Option<Rest<'_>>) {
     let rest = p
         .kids
         .iter()

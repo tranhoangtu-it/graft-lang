@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{is_static, is_value, Kind, Node};
+use crate::ast::{gives_nothing, is_static, is_value, Kind, Node};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -48,7 +48,7 @@ pub(super) fn settle_blocks(item: &mut Node) {
             }
             let cursors = cursors(&item.kids[3]);
             copy_kept(&mut item.kids[3], &cursors);
-            let returns = item.kids[1].val != "unit";
+            let returns = !gives_nothing(item);
             let tail = if returns { Tail::Return } else { Tail::Nobody };
             block(&mut item.kids[3], tail);
         }

@@ -1,0 +1,8 @@
+Ok(Id(0))
+Ok(Id(1))
+Err("Id(1) is taken by bolt@1.25")
+Some("nut@0.50") true
+true false
+bolt!@1.25 1.5
+$2.75 -$3.00
+2 Some("nut") nut+bolt!

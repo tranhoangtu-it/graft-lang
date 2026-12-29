@@ -598,6 +598,13 @@ impl<'s> Checker<'s> {
         cx.path = vec![(Kind::Fn, 3)];
         let body = &f.kids[3];
         self.block(body, &mut cx);
+        if f.kids[1].val == crate::ast::NEVER && cx.flow.reachable {
+            let msg = format!(
+                "function `{}` is declared not to come back (`-> !`), but its end can be reached",
+                defs::last_part(&f.val)
+            );
+            self.error(&cx, "E0205", body, msg, None);
+        }
         if cx.ret != Ty::Unit && cx.flow.reachable {
             let msg = format!(
                 "function `{}` can reach its end without returning a `{}`",
@@ -659,6 +666,21 @@ impl<'s> Checker<'s> {
         }
         let layouts = Layouts::new(self.sigs);
         if let Some((n, why)) = first(f, &layouts) {
+            let mut own = None;
+            let mut is_of_trait = |t: Ty| {
+                if let Ty::Named(name, _) = t {
+                    own = own.or(name.strip_prefix("Self::"));
+                }
+                own.is_some()
+            };
+            if n.ty.get().is_some_and(|t| t.any(&mut is_of_trait)) {
+                let own = own.unwrap_or_default();
+                let msg = format!(
+                    "a trait has no types that others can name, so what its `{own}` is cannot be known here; let the trait take it, as in `trait Name<{own}>`"
+                );
+                self.emit("E0504", msg, n.span, f.val.clone(), None);
+                return;
+            }
             self.emit("E0409", why, n.span, f.val.clone(), None);
             return;
         }

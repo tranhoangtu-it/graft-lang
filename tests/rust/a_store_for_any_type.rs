@@ -1,0 +1,12 @@
+use std::collections::HashMap; use std::fmt::{self, Display}; use std::ops::{Index, IndexMut};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] struct Id(u32);
+trait Entity { fn id(&self) -> Id; fn label(&self) -> String; }
+#[derive(Debug, Clone, PartialEq)] struct Item { id: Id, name: String, price: f64 }
+impl Entity for Item { fn id(&self) -> Id { self.id } fn label(&self) -> String { format!("{}@{:.2}", self.name, self.price) } }
+#[derive(Debug)] struct Repo<T: Entity> { all: Vec<T>, by_id: HashMap<Id, usize> }
+impl<T: Entity + Clone> Repo<T> { fn new() -> Self { Repo { all: Vec::new(), by_id: HashMap::new() } } fn add(&mut self, t: T) -> Result<Id, String> { let id = t.id(); if self.by_id.contains_key(&id) { return Err(format!("{:?} is taken by {}", id, self.all[self.by_id[&id]].label())); } self.by_id.insert(id, self.all.len()); self.all.push(t); Ok(id) } fn find(&self, id: Id) -> Option<&T> { self.by_id.get(&id).map(|&i| &self.all[i]) } fn update<F: FnOnce(&mut T)>(&mut self, id: Id, f: F) -> bool { match self.by_id.get(&id) { Some(&i) => { f(&mut self.all[i]); true } None => false } } fn iter(&self) -> impl Iterator<Item = &T> + '_ { self.all.iter() } }
+impl<T: Entity> Index<Id> for Repo<T> { type Output = T; fn index(&self, id: Id) -> &T { &self.all[self.by_id[&id]] } }
+impl<T: Entity> IndexMut<Id> for Repo<T> { fn index_mut(&mut self, id: Id) -> &mut T { let i = self.by_id[&id]; &mut self.all[i] } }
+struct Money(f64); impl Display for Money { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 < 0.0 { write!(f, "-${:.2}", -self.0) } else { write!(f, "${:.2}", self.0) } } } impl From<f64> for Money { fn from(x: f64) -> Self { Money(x) } } impl std::iter::Sum for Money { fn sum<I: Iterator<Item = Money>>(it: I) -> Money { Money(it.map(|m| m.0).sum()) } }
+
+fn main() { let mut r = Repo::new(); for (i, (n, p)) in [("nut", 0.5), ("bolt", 1.25)].iter().enumerate() { println!("{:?}", r.add(Item { id: Id(i as u32), name: n.to_string(), price: *p })); } println!("{:?}", r.add(Item { id: Id(1), name: "x".into(), price: 1.0 })); println!("{:?} {}", r.find(Id(0)).map(|i| i.label()), r.find(Id(9)).is_none()); println!("{} {}", r.update(Id(0), |i| i.price *= 3.0), r.update(Id(7), |_| ())); r[Id(1)].name.push_str("!"); println!("{} {}", r[Id(1)].label(), r[Id(0)].price); let t: Money = r.iter().map(|i| Money::from(i.price)).sum(); println!("{} {}", t, Money(-3.0)); let n: Vec<String> = r.iter().map(|i| i.name.clone()).collect(); println!("{} {:?} {}", n.len(), n.first(), n.join("+")); }
