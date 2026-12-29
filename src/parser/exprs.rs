@@ -491,10 +491,10 @@ impl Parser {
     pub(super) fn primary(&mut self) -> R<Node> {
         let start = self.cur().start;
         let negated = std::mem::take(&mut self.negated);
-        // One more than the greatest number, which only its negative is.
+        // One more than the greatest `i64`, which only its negative is: a `u64` like all above it.
         if !negated && matches!(self.peek(), T::Int(d) if d == "9223372036854775808") {
-            let msg = "integer literal `9223372036854775808` is out of range for i64".to_string();
-            return self.err("E0003", msg);
+            let digits = "0x8000000000000000".to_string();
+            self.toks[self.pos].t = T::Typed(Box::new((digits, "u64")));
         }
         match self.peek() {
             T::If => return self.if_stmt(),

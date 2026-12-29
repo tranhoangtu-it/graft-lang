@@ -5,7 +5,7 @@ fn connect<A>(address: &A) -> result<TcpStream, string> uses io {
 }
 
 fn connect_timeout<A>(address: &A, limit: Duration) -> result<TcpStream, string> uses io {
-    __connect_to(&format("{}", address), max(limit.as_millis(), 1))
+    __connect_to(&format("{}", address), max(to_i64(limit.as_millis()), 1))
 }
 
 fn read(s: &TcpStream, into: &mut [u8]) -> result<u64, string> uses io {

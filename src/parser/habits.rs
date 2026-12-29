@@ -644,6 +644,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.splice(0..0, value);
             Node::new(Kind::ArrayRepeat, "", args)
         }
+        // Of which type the numbers are is said nowhere else.
+        "sum" | "product" if matches!(types, [U128 | I128]) => {
+            call(&format!(".{name}::<{}>", types[0].name()), args)
+        }
         // `x.zip(1..)` counts along.
         "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
             let from = args.swap_remove(1).kids;

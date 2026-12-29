@@ -55,16 +55,16 @@ fn Duration::as_secs(d: &Duration) -> u64 {
     to_u64(d.secs)
 }
 
-fn Duration::as_millis(d: &Duration) -> u64 {
-    to_u64(d.secs * 1000 + d.nanos / 1000000)
+fn Duration::as_millis(d: &Duration) -> u128 {
+    to_u128(d.secs) * 1000 + to_u128(d.nanos / 1000000)
 }
 
-fn Duration::as_micros(d: &Duration) -> u64 {
-    to_u64(d.secs * 1000000 + d.nanos / 1000)
+fn Duration::as_micros(d: &Duration) -> u128 {
+    to_u128(d.secs) * 1000000 + to_u128(d.nanos / 1000)
 }
 
-fn Duration::as_nanos(d: &Duration) -> u64 {
-    to_u64(d.secs * 1000000000 + d.nanos)
+fn Duration::as_nanos(d: &Duration) -> u128 {
+    to_u128(d.secs) * 1000000000 + to_u128(d.nanos)
 }
 
 fn Duration::as_secs_f64(d: &Duration) -> f64 {

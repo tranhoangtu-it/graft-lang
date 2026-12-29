@@ -306,6 +306,20 @@ const INTEGERS: [&str; 12] = [
     "i64", "usize", "u64", "i32", "u32", "u8", "isize", "i8", "i16", "u16", "i128", "u128",
 ];
 
+/// The greatest number that can have this suffix. For a short type the checker looks closer.
+fn most_of(suffix: Option<&str>) -> u128 {
+    match suffix {
+        Some("u128") | None => u128::MAX,
+        // One more, which only its negative is.
+        Some("i128") => 1 << 127,
+        _ => u128::from(u64::MAX),
+    }
+}
+
+fn too_large(number: &str) -> String {
+    format!("`{number}` is out of range for its type")
+}
+
 fn whole(digits: String, of_type: Option<&'static str>) -> T {
     match of_type {
         Some(name) if !matches!(name, "i64" | "isize") => T::Typed(Box::new((digits, name))),
@@ -389,8 +403,10 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
             Some(_) => text[..from].to_string(),
             None => text,
         };
+        let most = most_of(suffix);
         return match u128::from_str_radix(&text, radix) {
-            Ok(v) => Ok((whole(format!("0x{v:x}"), suffix), end)),
+            Ok(v) if v <= most => Ok((whole(format!("0x{v:x}"), suffix), end)),
+            Ok(_) => Err(fail("E0003", too_large(&src[start..end]), end)),
             Err(_) => Err(fail(
                 "E0003",
                 format!(
@@ -450,8 +466,11 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         };
     }
     // i64::MIN magnitude (2^63) is allowed so that `-9223372036854775808` works.
-    if suffix.is_some_and(|s| s.ends_with("128")) {
-        return Ok((whole(text, suffix), end));
+    if suffix.is_some() && crate::ast::wide_value(&text).is_none_or(|v| v > most_of(suffix)) {
+        return Err(fail("E0003", too_large(&src[start..end]), end));
+    }
+    if let (Some("u128" | "i128"), Some(v)) = (suffix, crate::ast::wide_value(&text)) {
+        return Ok((whole(v.to_string(), suffix), end));
     }
     Ok((
         match text.parse::<u64>() {

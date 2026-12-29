@@ -603,7 +603,7 @@ impl<'s> Checker<'s> {
     }
 
     fn for_range<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
-        let ty = self.ends_of_loop(s, cx);
+        let ty = self.both_ends(s, cx);
         let before = cx.flow.clone();
         let scope = cx.scope.len();
         Self::enter_loop(cx);

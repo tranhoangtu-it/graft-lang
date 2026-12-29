@@ -152,13 +152,13 @@ impl<'s> Checker<'s> {
         Some(self.call_function(n, "try_into", callee, Some(looked), Some(gives), cx))
     }
 
-    /// The end of a range in a loop: a number, which may be one of 128 bits. Gives the type that
-    /// the variable of the loop has.
-    pub(super) fn ends_of_loop<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
+    /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
+    /// 128 bits. Gives the type.
+    pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let mut ty = Ty::I64;
         for i in 0..2 {
             self.child(s, i, cx, |c, x, cx| {
-                let Some(got) = c.value(x, Some(ty).filter(|t| t.is_wide()), cx) else {
+                let Some(got) = c.value(x, Some(ty), cx) else {
                     return;
                 };
                 let got = cx.resolve(got);

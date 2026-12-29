@@ -7,6 +7,7 @@
 //! where the number comes from. `let mut sum = 0;` to which a `u128` is added is the same.
 
 use crate::ast::{Kind, Node};
+use crate::defs::FnSig;
 use crate::diag::Fix;
 use crate::names;
 use crate::patch::PatchOp;
@@ -83,8 +84,42 @@ impl<'s> Checker<'s> {
                 .filter_map(|arm| last_value(arm.kids.last()?))
                 .find_map(|v| self.short_literal(cx, v, how)),
             Kind::ArrayLit => n.kids.iter().find_map(|v| self.short_literal(cx, v, how)),
+            // `a.max(b)`, which takes two of any one type.
+            Kind::Call if self.takes_any(n) => {
+                let other = n.kids.iter().find(|k| k.ty.get() == Some(how.from))?;
+                self.short_from(cx, other, how)
+            }
             _ => None,
         })
+    }
+
+    /// The function that a call goes to, if it is known by now.
+    fn called(&self, n: &Node) -> Option<(&'static str, &FnSig)> {
+        match n.target.get()? {
+            Ty::Named(full, _) => Some((full, self.sigs.function(full)?)),
+            _ => None,
+        }
+    }
+
+    fn takes_any(&self, n: &Node) -> bool {
+        let params = self.called(n).map(|(_, f)| f.params.iter());
+        params.is_some_and(|mut all| all.any(|p| matches!(p.target(), Ty::Param(_))))
+    }
+
+    /// Whether what a call gives is made of the numbers it is called on, so that both are of one
+    /// kind. A length or a count of bits is not.
+    fn gives_same_kind(&self, n: &Node, how: Change) -> bool {
+        if how.from != Ty::I64 {
+            return true;
+        }
+        let Some((full, sig)) = self.called(n) else {
+            return false;
+        };
+        const COUNTS: [&str; 6] = ["count_", "leading_", "trailing_", "ilog", "len", "digits"];
+        let of_number = full.strip_prefix("std::i64::");
+        let of_number = of_number.or(full.strip_prefix("std::range::"));
+        of_number.is_some_and(|name| !COUNTS.iter().any(|c| name.starts_with(c)))
+            || sig.ret.any(&mut |t| matches!(t, Ty::Param(_)))
     }
 
     /// Where the numbers in the value `n`, which are of the usual kind, come from.
@@ -99,10 +134,11 @@ impl<'s> Checker<'s> {
             Kind::Var => {
                 self.short_variable(cx, n.val.split('.').next().unwrap_or(&n.val), how)
             }
-            Kind::Index | Kind::Ref | Kind::ArrayLit | Kind::ArrayRepeat => {
+            Kind::Index | Kind::Ref | Kind::ArrayLit | Kind::ArrayRepeat | Kind::Range => {
                 self.short_from(cx, n.kids.first()?, how)
             }
-            Kind::Call if n.val.starts_with('.') || n.val == "clone" => {
+            Kind::Call if n.val == "clone" => self.short_from(cx, n.kids.first()?, how),
+            Kind::Call if n.val.starts_with('.') && self.gives_same_kind(n, how) => {
                 self.short_from(cx, n.kids.first()?, how)
             }
             _ => None,
@@ -139,7 +175,12 @@ impl<'s> Checker<'s> {
             return self.short_from(cx, init.kids.get(at)?.kids.first()?, how);
         }
         let is_free = decl.kids[0].val == "_";
-        self.declare_as(cx, is_free.then_some(decl), how.made(cx.resolve(var.ty?)))
+        let ty = cx.resolve(var.ty?);
+        // A range has no kind in its type, only its ends say it.
+        if how.made(ty) == ty {
+            return self.short_from(cx, init, how);
+        }
+        self.declare_as(cx, is_free.then_some(decl), how.made(ty))
     }
 
     /// `0.0` in `v.fold(0.0, |sum, x| sum + x)`, for the name of what it goes on with, and where
@@ -149,10 +190,12 @@ impl<'s> Checker<'s> {
         let mut found = None;
         for (_, i) in &cx.path {
             let next = at.kids.get(*i)?;
-            let starts = at.kind == Kind::Call && *i == 2 && next.kind == Kind::Lambda;
-            let first = next.kids.first().filter(|b| b.kind == Kind::Bind);
-            if starts && first.is_some_and(|b| b.val.trim_start_matches("mut ") == name) {
-                found = Some(&at.kids[1]);
+            let is_given = |b: &Node| b.kind == Kind::Bind && names::all(&b.val).any(|n| n == name);
+            let place = next.kids.iter().position(is_given);
+            if let (Kind::Call, Kind::Lambda, Some(place)) = (at.kind, next.kind, place) {
+                // What a fold goes on with, or an element of the list.
+                let starts = *i == 2 && place == 0;
+                found = at.kids.get(usize::from(starts));
             }
             let is_loop = match at.kind {
                 Kind::ForRange | Kind::ForThrough => at.val == name,

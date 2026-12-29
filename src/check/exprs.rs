@@ -102,8 +102,11 @@ impl<'s> Checker<'s> {
                     self.error(cx, "E0002", n, msg, None);
                     return None;
                 }
-                self.ends(n, cx);
-                Some(RANGE)
+                // One of 128 bits is a list: a range has room for the usual numbers only.
+                match self.both_ends(n, cx) {
+                    wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
+                    _ => Some(RANGE),
+                }
             }
             Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {
                 self.lent_on(n, None, true, cx)

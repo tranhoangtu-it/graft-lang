@@ -548,7 +548,7 @@ fn __packed(data: &[u8]) -> i64 {
 fn __set_timeout(socket: i64, writing: bool, limit: option<Duration>) -> result<unit, string> {
     let ms = match limit {
         some(d) => {
-            let ms = d.as_millis();
+            let ms = to_i64(d.as_millis());
             if ms <= 0 {
                 return err("cannot set a 0 duration timeout");
             }

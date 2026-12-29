@@ -538,6 +538,21 @@ fn __point_to_u128(x: f64) -> u128 {
     if by < 0 { digits >> -by } else { digits << by }
 }
 
+// The numbers from `from` on, up to `to`.
+fn __wide_range<T>(from: T, to: T, is_through: bool) -> vec<T> {
+    let mut out: vec<T> = [];
+    let one: T = __number(1);
+    let mut at = from;
+    while at < to {
+        out.push(clone(at));
+        at = __plus(at, one);
+    }
+    if is_through && at == to {
+        out.push(at);
+    }
+    out
+}
+
 // ---- `try_from` ----------------------------------------------------------------
 
 // Whether a number of two words fits a type with so many bits: 0, or else -1 if it is too small

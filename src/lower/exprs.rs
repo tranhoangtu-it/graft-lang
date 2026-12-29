@@ -190,6 +190,9 @@ impl<'a> Lowerer<'a> {
 
     /// The words of `a..b` as a value: where it starts, the step and how many there are.
     fn range(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if let Some(ty) = self.ty(n)?.element() {
+            return Ok(vec![self.wide_range(n, ty)?]);
+        }
         let mut from = [self.word(&n.kids[0])?];
         let mut to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
         let [from] = from;

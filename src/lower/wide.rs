@@ -401,6 +401,15 @@ impl<'a> Lowerer<'a> {
 
     // ---- loops ----------------------------------------------------------------
 
+    /// `a..b` or `a..=b` as a list.
+    pub(super) fn wide_range(&mut self, n: &'a Node, ty: Ty) -> R<Expr> {
+        let mut words = self.value_of(&n.kids[0], ty)?;
+        let to = self.after(&mut words, |s| s.value_of(&n.kids[1], ty))?;
+        words.extend(to);
+        words.push(Expr::Const(i64::from(n.val.contains('='))));
+        Ok(self.library("__wide_range", Ty::leak_all(&[ty]), words))
+    }
+
     /// What a loop from one number to another does before it starts and in each round, for the
     /// variable `i`: the condition, and the statements for the next round.
     pub(super) fn wide_steps(
