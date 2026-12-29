@@ -80,8 +80,8 @@ fn main() {
     let mut letters: u128 = 0;
     for byte in "hello world" { letters |= 1 << byte; }
     print(letters.count_ones(), letters >> 'w' & 1);
-    let (a, b) = (0xffff_ffff_ffff, 0xffff_ffff_fff1);
-    print(a as u128 * b as u128 % 1_000_000_007);
+    let (a, b) = (0xffffffffffff, 0xfffffffffff1);
+    print(to_u128(a) * to_u128(b) % 1000000007);
     print("{letters:x}");
 }
 ```

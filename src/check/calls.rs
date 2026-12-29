@@ -91,8 +91,8 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     match (param.target(), got) {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
         (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
-        // One of 128 bits takes a literal, and for anything else the error says what to write.
         (want, has) if has.is_whole() && (want.is_whole() || want.has_point()) => true,
+        // One of 128 bits takes a literal, and for anything else the error says what to write.
         (want, has) if has.is_whole() && want.is_wide() => true,
         (want, Ty::Char) if want.is_whole() => true,
         (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
