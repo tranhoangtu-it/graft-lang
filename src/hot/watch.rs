@@ -108,7 +108,7 @@ pub fn run(
         teller.refused(&diags);
         return Ok(1);
     }
-    let sigs = check::signatures(&project.items);
+    let sigs = check::signatures_of(&project);
     let mut image = Image::new(&project, &sigs)?;
     let streams = [Stdio::inherit(), Stdio::inherit(), Stdio::inherit()];
     let mut running = Running(image.start(args, streams)?);
@@ -142,7 +142,7 @@ pub fn run(
             Err(why) => teller.failed(&why),
             Ok((_, diags)) if !diags.is_empty() => teller.refused(&diags),
             Ok((project, _)) => {
-                let sigs = check::signatures(&project.items);
+                let sigs = check::signatures_of(&project);
                 match image.replace(&project, &sigs, Takes::Changes) {
                     Ok(applied) => teller.applied(&applied, start.elapsed()),
                     Err(why) => teller.failed(&why),

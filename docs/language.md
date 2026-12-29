@@ -389,6 +389,61 @@ it is used, then at the root, then in the library. There is nothing to import an
 declare. The code of another file is used with its module: `let s = shapes::Shape::Dot;`. The name of
 a module starts with a small letter.
 
+## Projects and packages
+
+`graft new hello` makes a project: a folder with `graft.toml`, its sources in `src/`, a
+`.gitignore` and an `AGENTS.md` for an AI agent. `graft new --lib name` makes a package for others
+to use, and `graft init` makes a project of the folder it is run in. In a project, and in any
+folder below it, `graft build`, `run`, `check`, `test`, `fmt`, `fix` and `ide` need no path.
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+
+[dependencies]
+shapes = { path = "../shapes" }
+json = { git = "https://example.com/json.git", tag = "v1.0.0" }
+```
+
+Only this much of TOML is read: the two sections, strings and one-line tables. A dependency is a
+folder, or a repository with a `tag`, a `branch`, a `rev` (a commit) or none of them. `graft add
+../shapes` and `graft add <url> --tag v1.0.0` write the line, `graft remove shapes` takes it out,
+and both leave the files as they were when the result would not do.
+
+A package is a module of the program with its name. What its `src/lib.gft` declares is
+`shapes::area(..)`, and what its `src/json.gft` declares is `shapes::json::parse(..)`. Its
+`main.gft` and its tests stay its own. It offers everything whose name doesn't start with `_`, and
+it sees itself, other packages and the library, but nothing of the program that uses it. Inside of
+a package the names are written as if it stood alone.
+
+`use shapes::Shape;` and `use shapes::{area, Point};` are read where they stand, also for the
+modules of a folder: `Shape` means `shapes::Shape` in that file, which is what `graft fmt` writes
+in place of the import. `use shapes::*;` is not read, and a name that the file also uses for a
+variable or a function of its own is refused.
+
+```console
+$ graft new app
+$ cd app
+$ graft add ../shapes
+$ graft run
+```
+
+`graft.lock` holds the commit of every repository and a SHA-256 hash of the files a build takes.
+Keep it with the sources. A build uses what is locked, also when the tag or the branch has moved
+since; `graft update` looks again. A folder of the cache whose content doesn't have the locked
+hash is refused. Folders given by `path` are not locked.
+
+Repositories are fetched by the `git` on the PATH, over `https` or `ssh` or from a folder, into
+`GRAFT_HOME`, or else `%LOCALAPPDATA%\graft` or `~/.cache/graft`. Nothing of a package runs while
+it is fetched or built: no hooks, no submodules, no build scripts. The program that results runs
+the code of its packages with all the rights it has itself, so take only what you trust.
+
+A program has one package of each name. Two that ask for a third one get it if they mean the same
+commit or the same folder, and an error otherwise. So do dependencies that go in a circle, and a
+package with the name of a file or a folder of the project. `graft fmt`, `graft fix`, `--fix` and
+patches change only the files of the project.
+
 ## Tests
 
 Every function whose name starts with `test_` is a test. `graft test <file or folder>` runs them
@@ -548,7 +603,8 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-There are no trait objects, macros of your own, iterators of your own, threads, network functions or
-packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+There are no trait objects, macros of your own, iterators of your own, threads or network functions.
+There is no registry of packages and no choosing between versions of one. A trait stays in the file
+that declares it, also in a package. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

@@ -321,18 +321,21 @@ impl<'s> Checker<'s> {
             Ty::Named(ty, _) => Some(format!("{ty}::{name}")),
             _ => None,
         });
-        let [inside, plain, library] = Signatures::candidates(name, cx.module);
+        let [inside, package, plain, library] = self.sigs.candidates(name, cx.module);
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
         let names = match method && got.and_then(receiver_module).is_some() {
-            true => [own, special, wider, inside, plain, beside, library],
-            false => [own, inside, plain, beside, special, wider, library],
+            true => [own, special, wider, inside, package, plain, beside, library],
+            false => [own, inside, package, plain, beside, special, wider, library],
         };
         let known: Vec<Callee<'s>> = names
             .into_iter()
             .flatten()
             .filter_map(|full| {
                 let sig = sigs.function(&full)?;
+                if sigs.is_private(&full, cx.module) {
+                    return None;
+                }
                 let fits = false;
                 Some(Callee { full, sig, fits })
             })
@@ -412,7 +415,9 @@ impl<'s> Checker<'s> {
         let names = known.into_iter().chain(vars).chain(variants);
         let fix = self.did_you_mean(cx, n, name, names, written);
         let owner = name.split_once("::").map(|(owner, _)| owner);
+        let private = self.sigs.is_private(name, cx.module) && self.sigs.function(name).is_some();
         let hint = match owner {
+            _ if private => "; a name that starts with `_` is for its package alone".to_string(),
             Some(t) if self.sigs.find_type(t, cx.module).is_some() => {
                 "; a type has no functions of its own, functions stand by themselves".to_string()
             }

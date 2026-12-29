@@ -257,6 +257,8 @@ pub struct Signatures {
     base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
     pub(crate) runtime: bool,
+    /// The names of the packages that are part of the program.
+    packages: HashSet<String>,
 }
 
 /// The names of the type parameters of an item.
@@ -411,28 +413,75 @@ impl Signatures {
         Some((def, intern(owner), def.position(variant)?))
     }
 
-    /// The full names `name` can mean in `module`, best first.
-    pub(crate) fn candidates(name: &str, module: &str) -> [Option<String>; 3] {
+    /// The package `module` is part of, empty for the program itself.
+    fn package_of<'m>(&self, module: &'m str) -> &'m str {
+        let first = module.split("::").next().unwrap_or_default();
+        match self.packages.contains(first) {
+            true => first,
+            false => "",
+        }
+    }
+
+    /// Whether `name` as it stands can be meant in `module`. A package sees what it
+    /// declares, other packages and the library, and nothing of the program around it.
+    fn reaches(&self, name: &str, module: &str) -> bool {
+        if self.packages.is_empty() || self.package_of(module).is_empty() {
+            return true;
+        }
+        let first = name.split("::").next().unwrap_or_default();
+        self.packages.contains(first)
+            || !(self.fns.contains_key(name)
+                || self.consts.contains_key(name)
+                || self.types.contains_key(name))
+    }
+
+    /// Whether `full` is for its package alone, seen from `module`: a part of its name
+    /// starts with `_`.
+    pub(crate) fn is_private(&self, full: &str, module: &str) -> bool {
+        if self.packages.is_empty() {
+            return false;
+        }
+        let of = self.package_of(full);
+        !of.is_empty()
+            && of != self.package_of(module)
+            && full.split("::").skip(1).any(|part| part.starts_with('_'))
+    }
+
+    /// The full names `name` can mean in `module`, best first: in the module, at the
+    /// root of its package, as it stands, in the library.
+    pub(crate) fn candidates(&self, name: &str, module: &str) -> [Option<String>; 4] {
         let inside = (!module.is_empty()).then(|| format!("{module}::{name}"));
+        let package = self.package_of(module);
+        let package =
+            (!package.is_empty() && package != module).then(|| format!("{package}::{name}"));
+        let plain = self.reaches(name, module).then(|| name.to_string());
         let library = Some(format!("{LIBRARY}::{name}"));
-        [inside, Some(name.to_string()), library]
+        let mut all = [inside, package, plain, library];
+        if !self.packages.is_empty() {
+            for one in &mut all {
+                if one.as_deref().is_some_and(|f| self.is_private(f, module)) {
+                    *one = None;
+                }
+            }
+        }
+        all
     }
 
     /// The function `name` means in `module`.
     pub(crate) fn find_function(&self, name: &str, module: &str) -> Option<(String, &FnSig)> {
-        if module.is_empty() {
+        if module.is_empty() && !self.is_private(name, module) {
             if let Some((full, f)) = self.fns.get_key_value(name) {
                 return Some((full.clone(), f));
             }
         }
-        Self::candidates(name, module)
+        self.candidates(name, module)
             .into_iter()
             .flatten()
             .find_map(|full| self.function(&full).map(|f| (full, f)))
     }
 
     pub(crate) fn find_constant(&self, name: &str, module: &str) -> Option<(String, &ConstDef)> {
-        Self::candidates(name, module)
+        self.candidates(name, module)
             .into_iter()
             .flatten()
             .find_map(|full| self.constant(&full).map(|c| (full, c)))
@@ -444,6 +493,25 @@ impl Signatures {
             let inside = format!("{module}::{name}");
             if self.types.contains_key(&inside) {
                 return Some(intern(&inside));
+            }
+        }
+        if !self.packages.is_empty() {
+            let package = self.package_of(module);
+            if !package.is_empty() {
+                let beside = format!("{package}::{name}");
+                if self.types.contains_key(&beside) {
+                    return Some(intern(&beside));
+                }
+            }
+            if self.is_private(name, module) {
+                return None;
+            }
+            if !self.reaches(name, module) {
+                // A type of the program cannot hide one of the library from a package.
+                return self
+                    .base
+                    .and_then(|b| b.type_def(name))
+                    .map(|_| intern(name));
             }
         }
         self.type_def(name).map(|_| intern(name))
@@ -569,6 +637,7 @@ impl Signatures {
             });
         }
         names.retain(|n| self.runtime || !n.starts_with(RESERVED_PREFIX));
+        names.retain(|n| !self.is_private(n, module));
         names
     }
 
@@ -660,12 +729,17 @@ impl Signatures {
 
 /// The declarations of `items` on top of the library: the first item of each name.
 pub fn signatures(items: &[Node]) -> Signatures {
-    build(items, crate::prelude::signatures()).0
+    signatures_with(items, HashSet::new())
+}
+
+/// The same for a program that `packages` of these names are part of.
+pub fn signatures_with(items: &[Node], packages: HashSet<String>) -> Signatures {
+    build(items, crate::prelude::signatures(), packages).0
 }
 
 /// The declarations of the library itself.
 pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
-    let mut sigs = build(items, None).0;
+    let mut sigs = build(items, None, HashSet::new()).0;
     for count in 2..=MAX_TUPLE {
         if let Some(name) = tuple_name(count) {
             sigs.types.insert(name.to_string(), tuple_def(count));
@@ -702,12 +776,17 @@ pub(crate) fn is_reserved(item: &Node) -> bool {
 }
 
 /// The table of `items`, and the positions of those whose name is taken.
-pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signatures, Vec<usize>) {
+pub(crate) fn build(
+    items: &[Node],
+    base: Option<&'static Signatures>,
+    packages: HashSet<String>,
+) -> (Signatures, Vec<usize>) {
     let runtime = base.is_none();
     let mut sigs = Signatures {
         fns: HashMap::with_capacity(items.len()),
         base,
         runtime,
+        packages,
         ..Signatures::default()
     };
     let mut names: HashSet<&str> = HashSet::with_capacity(items.len());
