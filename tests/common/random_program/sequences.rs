@@ -271,7 +271,8 @@ impl Gen {
             30..=44 => self.swap(),
             45..=64 => self.grow_entry(),
             65..=79 => self.change_by_lambda(),
-            80..=85 => Some(self.stored_lambda()),
+            80..=82 => Some(self.stored_lambda()),
+            83..=85 => self.changing_lambda(),
             86..=91 => Some(self.loop_with_value()),
             _ if depth > 0 => Some(self.over_a_range(depth)),
             _ => None,
@@ -288,6 +289,26 @@ impl Gen {
         let value = format!("|{name}: i64|{body}");
         let (f, x) = (self.fresh("f"), self.rng.below(9));
         format!("let {f} = {value};\nshow{i}({f}({x}));\nprint([1, 2].map({f}));")
+    }
+
+    /// A lambda that gives a variable around it another value each time.
+    fn changing_lambda(&mut self) -> Option<String> {
+        let is_open = |v: &Var| v.mutable && v.hold == Hold::Own && !matches!(v.ty, T::Arr(..));
+        let v = self.choose(is_open)?;
+        self.read.insert(v.id);
+        let value = self.lambda(&[(T::Int, Hold::Own)], &v.ty, 2);
+        let (name, body) = value[1..].split_once('|')?;
+        let (f, x) = (self.fresh("f"), self.rng.below(9));
+        let i = self.types.number(&v.ty);
+        let call = match self.rng.below(3) {
+            0 => format!("{f}({x});\n{f}({name});", name = x + 1),
+            1 => format!("for i in 0..3 {{ {f}(i); }}"),
+            _ => format!("[{x}, 7].for_each({f});"),
+        };
+        let v = &v.name;
+        Some(format!(
+            "let {f} = |{name}: i64| {{ {v} = {body}; }};\n{call}\nshow{i}(clone(&{v}));"
+        ))
     }
 
     /// `let x = loop { .. break value; .. };`

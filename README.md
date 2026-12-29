@@ -22,12 +22,13 @@ works in small steps: it changes something, checks whether the program still com
 tries again. Graft is an attempt to make each of those steps as short as possible.
 
 If you change one function in a project of 10,000 small ones, Graft can tell you about any errors
-within about 0.1 ms and have a new native executable ready after about 3 ms. Errors are printed as
-JSON, often together with a patch that fixes them. The compiler generates x86-64 code for
-Windows and Linux itself and has no dependencies.
+within about 0.1 ms and have a new native executable ready after about 3 ms. An error often comes
+with a patch that fixes it, and what is plain, such as a missing `mut`, doesn't stop a build at all.
+The compiler generates x86-64 code for Windows and Linux itself and has no dependencies.
 
-Graft owes a lot to Rust. The syntax is close to it, the ownership rules are a simplified
-version of the same idea, and the compiler is written in it.
+Graft owes a lot to Rust. It reads most of what an ordinary Rust program is made of, with the
+meaning it has there, the ownership rules are a simplified version of the same idea, and the
+compiler is written in it.
 
 > [!NOTE]
 > This is version 0.0.1 of an experiment, for people who want to find out how a language and an AI
@@ -38,7 +39,8 @@ version of the same idea, and the compiler is written in it.
 ## An example
 
 This program has a mistake in it. The function `greet` prints a number, and in Graft a
-function that prints has to say so in its signature:
+function that prints says so in its signature. For a program, which wants to hear about every
+error, `--json` gives them with their patches:
 
 ```console
 $ cat hello.gft
@@ -50,7 +52,7 @@ fn main() uses io {
     greet(7);
 }
 
-$ graft check hello.gft
+$ graft check hello.gft --json
 {"ok":false,"errors":1,"diagnostics":[{"code":"E0301","severity":"error",
  "message":"`greet` calls `print` which has effect `io`, but `greet` does not declare it",
  "file":"hello.gft","span":{"start":{"line":2,"col":5},"end":{"line":2,"col":13}},
@@ -65,10 +67,8 @@ Graft, and the program builds:
 
 ```console
 $ graft patch hello.gft fix.json
-{"ok":true,"applied":1,"files":["hello.gft"]}
 
-$ graft build hello.gft && ./hello
-{"ok":true,"output":"hello.exe","bytes":9216,"functions":2}
+$ graft run hello.gft
 7
 ```
 
@@ -77,14 +77,15 @@ meantime, Graft refuses to apply it, which is what happens when you send the sam
 
 ```console
 $ graft patch hello.gft fix.json
-{"ok":false,"error":"op 0 (replace at `greet/effects`): E0902 stale patch: `greet` changed
- since this was made for it: its hash is 5047fab97b7be7c9, not 146d649406d5561d; check or read
- the tree again, and send several fixes of one check in one patch"}
+error: op 0 (replace at `greet/effects`): E0902 stale patch: `greet` changed since this was
+made for it: its hash is 5047fab97b7be7c9, not 146d649406d5561d; check or read the tree again,
+and send several fixes of one check in one patch
 ```
 
 When there are many errors, `graft fix hello.gft` does the whole round by itself: it applies the
 fixes it is sure of, checks again, and goes on until only those errors are left that need a
-decision.
+decision. Without `--json`, `graft run hello.gft` would have printed the 7 right away, with a note
+that it read `greet` as if it were declared with `uses io`.
 
 Starting a new process for every step would take longer than the work itself, so agents can
 use `graft serve` instead. It keeps the project in memory and takes its commands as lines of
@@ -118,8 +119,8 @@ offers the same fixes an agent would get:
 
 ## The language
 
-If you have seen Rust before, most of this will look familiar. The program shows the words that
-come up most in the files it is given:
+If you have seen Rust before, all of this will look familiar, only shorter. The program shows the
+words that come up most in the files it is given:
 
 ```rust
 fn count(text: &string) -> vec<(string, i64)> {
@@ -136,8 +137,10 @@ fn main() -> result<unit, string> {
 }
 ```
 
-The biggest difference is `uses io`. A function that prints or reads a file needs it, and so does
-every function that calls one, so you can tell from the signature alone that `count` does neither.
+Lists have the functions that iterators have elsewhere, a value is lent to a function without a
+mark, and `main` may always print. Every other function that prints or reads a file says `uses io`
+in its signature, and so does every function that calls one, so you can tell from the signature
+alone that `count` does neither.
 
 Memory is managed without a garbage collector. A `vec`, a `map` or a `string` belongs to one
 variable, field or element and is freed together with it. You can lend it to a function you are
@@ -145,17 +148,24 @@ calling, or work on a part of it under another name for a while, but a borrow ca
 another value or returned. Rust allows both by using lifetimes. Graft gives up that flexibility to
 keep the language small.
 
-There are structs, enums with `match`, generic functions and types, and `option` and `result` with
-`?` for errors. The library covers strings, lists, maps, mathematics and files. A folder is a
-project in which every file is a module, and `graft test` runs the functions whose names start
-with `test_`.
+There are structs, enums and tuples with `match`, lambdas, generic functions and types, and `option`
+and `result` with `?` for errors. The library covers strings, lists, maps, sets, queues, integers of
+any size, number theory, mathematics and files. A folder is a project in which every file is a
+module, and `graft test` runs the functions whose names start with `test_`.
+
+Whoever knows Rust can write what they always write. The suite compiles 51 programs that were
+written as Rust, 24 of them solutions of mathematical problems by agents that had never heard of
+Graft, and compares what they print with the same programs compiled by `rustc`. Trait objects,
+macros and iterators of your own, lifetimes in data structures and threads are not among it: there
+the compiler says what it does not know.
 
 Integers wrap around when they overflow. Dividing by zero or reading past the end of a list stops
 the program with exit code 101 and a message that names the line. There is also only one way to
 format the code, because `graft fmt` has no options.
 
-The [language reference](docs/language.md) covers everything on a single page, which makes it
-easy to include in a prompt.
+The [language reference](docs/language.md) covers everything on a single page. The
+[guide](docs/guide.md) is a quarter of a page for agents that know Rust, which is what the agents in
+the measurements below were given.
 
 ## How it compares
 
@@ -269,9 +279,8 @@ They also compile the example programs in this README and in the language refere
 ## What is missing
 
 Graft has no packages, so a program consists of its own code and the standard library. There are no
-threads and no network functions, no closures, and no integers other than 64-bit ones. macOS and
-ARM aren't supported. There is no plugin for editors yet, apart from the small editor that comes
-with it.
+threads and no network functions, no trait objects, and no macros. macOS and ARM aren't supported.
+There is no plugin for editors yet, apart from the small editor that comes with it.
 
 The largest piece of work is making the compiled programs faster. That needs a proper
 intermediate representation (SSA) and a real register allocator.

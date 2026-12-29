@@ -373,6 +373,12 @@ impl<'a> Machine<'a> {
                     _ => pair(Val::list(yes), Val::list(no)),
                 }
             }
+            ("for_each", [f]) => {
+                for x in v {
+                    self.ask(f, vec![x])?;
+                }
+                Val::Unit
+            }
             ("any" | "all" | "find" | "position", [f]) => {
                 let mut found = None;
                 for (i, x) in v.into_iter().enumerate() {

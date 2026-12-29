@@ -15,7 +15,7 @@ use common::{
 /// What the programs must keep on doing, by a piece of source that shows it, and how
 /// many in a hundred at least. That is far below what is usual, since other programs are
 /// tried each time.
-const FEATURES: [(&str, usize); 40] = [
+const FEATURES: [(&str, usize); 45] = [
     ("(match ", 40),
     ("match ", 70),
     ("if let ", 3),
@@ -56,6 +56,12 @@ const FEATURES: [(&str, usize); 40] = [
     ("big(", 15),
     (".rev()", 15),
     ("some((", 1),
+    // Patterns with a condition, labels, and lambdas that change what is around them.
+    (" if (", 3),
+    ("break 'l", 1),
+    ("{ a0:", 5),
+    (": i64| { v", 1),
+    (".for_each(f", 1),
 ];
 
 /// Most failures that are written out.
