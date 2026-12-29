@@ -16,7 +16,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -225,14 +225,28 @@ impl Image {
 
     /// Starts the program, with these for its input, output and errors.
     pub fn start(&self, args: &[String], streams: [Stdio; 3]) -> Result<Child, String> {
+        const TRIES: usize = 100;
         let [input, output, errors] = streams;
-        Command::new(&self.scratch.exe)
+        let mut command = Command::new(&self.scratch.exe);
+        command
             .args(args)
             .stdin(input)
             .stdout(output)
-            .stderr(errors)
-            .spawn()
-            .map_err(|e| format!("cannot run `{}`: {e}", self.scratch.exe.display()))
+            .stderr(errors);
+        for _ in 0..TRIES {
+            match command.spawn() {
+                // Linux runs no file that somebody can still write to. A process that another
+                // thread is starting right now has the file open like this one had it.
+                Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => {
+                    let failed = |e| format!("cannot run `{}`: {e}", self.scratch.exe.display());
+                    return done.map_err(failed);
+                }
+            }
+        }
+        Err(format!("`{}` stays busy", self.scratch.exe.display()))
     }
 
     /// Gives the program, which may be running, the code of a changed project without errors.
