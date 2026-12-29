@@ -25,7 +25,8 @@ pub(super) fn name_hash(name: &str) -> u64 {
     h.finish()
 }
 
-pub(super) fn called_names(f: &Node) -> Vec<u64> {
+/// `implied` are names that it does not mention itself.
+pub(super) fn called_names(f: &Node, implied: &[String]) -> Vec<u64> {
     fn walk(n: &Node, out: &mut Vec<u64>) {
         if matches!(n.kind, Kind::Call | Kind::Var) {
             out.push(name_hash(&n.val));
@@ -36,6 +37,7 @@ pub(super) fn called_names(f: &Node) -> Vec<u64> {
     }
     let mut out = Vec::new();
     walk(f, &mut out);
+    out.extend(implied.iter().map(|name| name_hash(name)));
     out.sort_unstable();
     out.dedup();
     out

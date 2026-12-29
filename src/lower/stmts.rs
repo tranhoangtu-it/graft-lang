@@ -183,7 +183,15 @@ impl<'a> Lowerer<'a> {
         }
         let ty = self.ty(s)?;
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
-            let spot = self.spot(init)?;
+            let mut spot = self.spot(init)?;
+            let to = ty.target();
+            if matches!(to, Ty::Dyn(..)) && spot.ty != to {
+                spot = Spot {
+                    place: self.object_lent(spot.place, spot.ty, to)?,
+                    ty: to,
+                    owner: None,
+                };
+            }
             if !matches!(ty, Ty::Ref(..) | Ty::Slice(..)) {
                 let mut values = self.read(spot.place, ty)?;
                 self.leave_with(mark, &mut values)?;

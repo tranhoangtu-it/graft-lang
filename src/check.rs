@@ -16,6 +16,7 @@ mod exprs;
 mod foreign;
 mod lambdas;
 mod matches;
+mod objects;
 mod places;
 mod special;
 mod stmts;
@@ -75,16 +76,27 @@ pub(crate) fn ensure_typed(f: &Node, sigs: &Signatures) -> Result<(), String> {
 
 /// Checks one item against the signature table.
 pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Diagnostic> {
+    check_noting(project, sigs, f).0
+}
+
+/// The same, with the names of functions that the result depends on although the item does
+/// not mention them: those that a trait asks a type for.
+pub(crate) fn check_noting(
+    project: &Project,
+    sigs: &Signatures,
+    f: &Node,
+) -> (Vec<Diagnostic>, Vec<String>) {
     let mut c = Checker {
         project,
         sigs,
         diags: Vec::new(),
+        implied: Vec::new(),
         open_lets: HashSet::new(),
         known: HashMap::new(),
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
-    c.diags
+    (c.diags, c.implied)
 }
 
 /// Notes in the fixes for `item` which state of it they are for.
@@ -93,6 +105,8 @@ fn guard_fixes(diags: &mut [Diagnostic], item: &Node) {
         .iter_mut()
         .flat_map(|d| &mut d.fix)
         .flat_map(|f| &mut f.patch)
+        // One for a trait is for another item than the one it was found in.
+        .filter(|op| op.at.split('/').next() == Some(&item.val))
         .peekable();
     if ops.peek().is_some() {
         let hash = to_hex(item.hash());
@@ -106,6 +120,7 @@ struct Checker<'s> {
     project: &'s Project,
     sigs: &'s Signatures,
     diags: Vec<Diagnostic>,
+    implied: Vec<String>,
     /// The `let`s of the function, by address, whose type was not complete where they stand.
     open_lets: HashSet<usize>,
     /// What an earlier look at the function found out about them.
@@ -215,7 +230,7 @@ pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
         "is reserved for the runtime: names starting with `__` are not available"
     } else if is_builtin(name) {
         "is a builtin"
-    } else if f.kind.is_type_item() && BUILTIN_TYPES.contains(&name) {
+    } else if (f.kind.is_type_item() || f.kind == Kind::Trait) && BUILTIN_TYPES.contains(&name) {
         "is a builtin type"
     } else if defs::is_reserved(f) {
         "is in module `std`, which is the library"
@@ -341,6 +356,7 @@ impl<'s> Checker<'s> {
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
+            Kind::Trait => self.check_trait(item),
             _ => {
                 let before = self.diags.len();
                 self.check_fn(item);
@@ -500,6 +516,7 @@ impl<'s> Checker<'s> {
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
+        self.check_bounds(f, &mut cx);
         for (i, p) in f.kids[0].kids.iter().enumerate() {
             cx.path = vec![(Kind::Fn, 0), (Kind::Params, i), (Kind::Param, 0)];
             let ty = self.check_type(&p.kids[0], Position::Parameter, &cx);
@@ -610,6 +627,7 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes(&mut self, is_clean: bool, cx: &mut Cx<'_>) {
+        self.keep_promises(cx);
         for (open, mut doubt) in std::mem::take(&mut cx.doubts) {
             let ty = cx.resolve(open);
             if !ty.is_open() && self.sigs.is_owned(ty) {

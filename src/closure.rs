@@ -91,7 +91,7 @@ fn too_large(instance: Instance) -> String {
     let (what, name) = match instance {
         Instance::Fn(name, _) => ("function", name),
         Instance::Table(name, _) => ("constant", name),
-        Instance::Glue(_, ty) => {
+        Instance::Glue(_, ty) | Instance::Object(ty, _) => {
             let mut name = "vec";
             ty.any(&mut |t| match t {
                 Ty::Named(n, _) => {

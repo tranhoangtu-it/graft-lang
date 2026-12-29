@@ -637,7 +637,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let got = self.value(n, Some(want), cx)?;
-        if !cx.takes(n, want, got) {
+        if !self.goes_into(n, want, got, cx) {
             self.mismatch(cx, n, want, got, what);
         }
         Some(got)
@@ -748,7 +748,7 @@ impl<'s> Checker<'s> {
         let got = self.child(s, 0, cx, |c, v, cx| {
             let got = c.value(v, want, cx)?;
             if let Some(want) = want {
-                if !cx.takes(v, want, got) {
+                if !c.goes_into(v, want, got, cx) {
                     c.mismatch(cx, v, want, got, "assigned value");
                 }
             }
@@ -809,7 +809,7 @@ impl<'s> Checker<'s> {
             if s.val.is_empty() {
                 let got = c.value(v, want, cx)?;
                 if let Some(want) = want {
-                    if !cx.takes(v, want, got) {
+                    if !c.goes_into(v, want, got, cx) {
                         c.mismatch(cx, v, want, got, "assigned value");
                     }
                 }

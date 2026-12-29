@@ -19,6 +19,7 @@
 use crate::asm::{Alu, Asm, Cc, Label, Mem, Opd, Reg, Reloc, Rt, Shift, Sse, Target};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Func, Local, Stmt, Un};
+use crate::lower::Word;
 
 mod data;
 mod divide;
@@ -52,6 +53,8 @@ pub struct FnCode {
     pub values: Vec<String>,
     /// Words in `data` that hold the address of a place in `code`.
     pub entries: Vec<(usize, usize)>,
+    /// Words in `data` that hold the address of the code of another function, by its symbol.
+    pub functions: Vec<(usize, String)>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -220,6 +223,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         table: None,
         values: out.values,
         entries,
+        functions: Vec::new(),
         file: 0,
         line: 0,
     })
@@ -300,9 +304,27 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         table: Some(at),
         values: Vec::new(),
         entries: Vec::new(),
+        functions: Vec::new(),
         file: u32::MAX,
         line: 0,
     }
+}
+
+/// The table that comes with a value whose type is known only when the program runs.
+pub(crate) fn gen_object(symbol: String, words: &[Word], needs: Vec<Instance>) -> FnCode {
+    let mut table = gen_table(symbol, &Cell::Words(Vec::new()));
+    for word in words {
+        let number = match word {
+            Word::Number(v) => *v,
+            Word::Code(function) => {
+                table.functions.push((table.data.len(), function.clone()));
+                0
+            }
+        };
+        table.data.extend_from_slice(&number.to_le_bytes());
+    }
+    table.needs = needs;
+    table
 }
 
 /// The condition that makes an integer comparison true; `None` for other operators.

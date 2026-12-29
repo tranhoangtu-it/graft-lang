@@ -7,7 +7,7 @@ use crate::check;
 use crate::closure::{self, Closed, Compiled};
 use crate::codegen::FnCode;
 use crate::defs::{is_generic, Signatures};
-use crate::instance::Instance;
+use crate::instance::{Glue, Instance};
 use crate::link::{self, Os, Placed, Program};
 use crate::lower;
 use crate::types::{Ty, BUILTIN_TYPES};
@@ -130,13 +130,33 @@ fn interface(instance: Instance, sigs: &Signatures) -> String {
             }
             None => args.to_vec(),
         },
+        Instance::Glue(Glue::Taken(name), ty) => {
+            let sig = sigs.function(name);
+            let all = sig.iter().flat_map(|s| s.params.iter().chain([&s.ret]));
+            [ty].into_iter().chain(all.copied()).collect()
+        }
         Instance::Glue(_, ty) => vec![ty],
         Instance::Table(..) => Vec::new(),
+        Instance::Object(ty, of) => vec![ty, of],
     };
     let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut types_of_traits: Vec<Ty> = Vec::new();
     while let Some(ty) = types.pop() {
         ty.any(&mut |part| {
+            if let Ty::Dyn(name, _) = part {
+                // A table has the functions of the trait in their order.
+                if seen.insert(name) {
+                    text.extend(sigs.lineage(part).iter().map(|t| t.name()));
+                    for (of, m) in sigs.dispatched(part) {
+                        let types: Vec<Ty> =
+                            m.sig.params.iter().chain([&m.sig.ret]).copied().collect();
+                        let names: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        text.push(format!("{}.{} {}", of.name(), m.name, names.join(" ")));
+                        types_of_traits.extend(types);
+                    }
+                }
+            }
             if let Ty::Named(name, _) = part {
                 let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
                 if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
@@ -149,6 +169,7 @@ fn interface(instance: Instance, sigs: &Signatures) -> String {
             }
             false
         });
+        types.append(&mut types_of_traits);
     }
     text.join(";")
 }

@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
+use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS};
 
 /// The module the functions of the library live in.
@@ -138,6 +139,8 @@ pub fn last_part(name: &str) -> &str {
 #[derive(Debug)]
 pub struct FnSig {
     pub generics: Vec<&'static str>,
+    /// The traits that a type parameter has to have, by its place among them.
+    pub bounds: Vec<(usize, Ty)>,
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub effects: Vec<String>,
@@ -247,6 +250,7 @@ impl Unread {
 pub struct Signatures {
     pub(crate) fns: HashMap<String, FnSig>,
     pub(crate) types: HashMap<String, TypeDef>,
+    pub(crate) traits: HashMap<String, TraitDef>,
     pub(crate) consts: HashMap<String, ConstDef>,
     /// The functions of the library, whose types are read when they are asked for.
     pub(crate) unread: HashMap<String, Unread>,
@@ -254,7 +258,7 @@ pub struct Signatures {
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
     receivers: HashMap<String, Vec<String>>,
     /// Where to look for what this table does not have.
-    base: Option<&'static Signatures>,
+    pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
     pub(crate) runtime: bool,
 }
@@ -269,6 +273,14 @@ pub(crate) fn written_type(n: &Node) -> Ty {
     n.ty.get().or_else(|| Ty::parse(&n.val)).unwrap_or(Ty::Unit)
 }
 
+/// The trait written after a `:`, with names as written.
+pub(crate) fn written_bound(n: &Node) -> Ty {
+    match written_type(n) {
+        Ty::Named(name, args) => Ty::Dyn(name, args),
+        ty => ty,
+    }
+}
+
 /// Everything the checker lets other items observe about `f`: for a function its
 /// name, types and effects, for anything else the whole declaration. Equal hashes
 /// mean dependents need no recheck.
@@ -281,6 +293,9 @@ pub fn signature_hash(f: &Node) -> u64 {
     h.write_str(&f.val);
     for p in type_params(f) {
         h.write_str(&p.val);
+        for bound in &p.kids {
+            h.write_str(&bound.val);
+        }
     }
     h.write_u64(f.kids[0].kids.len() as u64);
     for p in &f.kids[0].kids {
@@ -308,7 +323,7 @@ impl Signatures {
         let module = module_of(&item.val);
         match item.kind {
             Kind::Fn => {
-                let sig = self.sig_of(item, module);
+                let sig = self.sig_of(item, module, &[]);
                 self.fns.insert(item.val.clone(), sig);
             }
             Kind::Const => {
@@ -323,11 +338,20 @@ impl Signatures {
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
         self.types.remove(name);
+        self.traits.remove(name);
         self.consts.remove(name);
     }
 
-    fn sig_of(&self, f: &Node, module: &str) -> FnSig {
-        let generics = generic_names(f);
+    /// The types of a function. `around` are the type parameters of the trait it is in.
+    fn sig_of(&self, f: &Node, module: &str, around: &[&'static str]) -> FnSig {
+        let generics = [around, &generic_names(f)].concat();
+        let mut bounds = Vec::new();
+        for (i, p) in type_params(f).iter().enumerate() {
+            for bound in &p.kids {
+                let of = self.resolve_type(written_bound(bound), module, &generics);
+                bounds.push((around.len() + i, of));
+            }
+        }
         let resolve = |n: &Node| self.resolve_type(written_type(n), module, &generics);
         let mut params: Vec<Ty> = f.kids[0].kids.iter().map(|p| resolve(&p.kids[0])).collect();
         let wants_place = self.runtime
@@ -343,6 +367,7 @@ impl Signatures {
             ret: resolve(&f.kids[1]),
             effects: f.kids[2].kids.iter().map(|e| e.val.clone()).collect(),
             generics,
+            bounds,
             wants_place,
         }
     }
@@ -361,9 +386,12 @@ impl Signatures {
             let read = || {
                 let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
-                Some(self.sig_of(item, module_of(name)))
+                Some(self.sig_of(item, module_of(name), &[]))
             };
             return unread.sig.get_or_init(read).as_ref();
+        }
+        if let Some((_, method)) = self.trait_function(name) {
+            return Some(&method.sig);
         }
         self.base.and_then(|b| b.function(name))
     }
@@ -449,14 +477,31 @@ impl Signatures {
         self.type_def(name).map(|_| intern(name))
     }
 
+    /// The full name of the trait `name` means in `module`.
+    pub(crate) fn find_trait(&self, name: &str, module: &str) -> Option<&'static str> {
+        let inside = format!("{module}::{name}");
+        if self.traits.contains_key(&inside) {
+            return Some(intern(&inside));
+        }
+        self.trait_def(name).map(|_| intern(name))
+    }
+
     /// The type with every name in it replaced by its full name, or by the type
     /// parameter it is. Unknown names stay as they are.
     pub(crate) fn resolve_type(&self, ty: Ty, module: &str, generics: &[&'static str]) -> Ty {
-        let named = ty.any(&mut |t| matches!(t, Ty::Named(..)));
+        let named = ty.any(&mut |t| matches!(t, Ty::Named(..) | Ty::Dyn(..)));
         if !named {
             return ty;
         }
         ty.map(&mut |t| {
+            if let Ty::Dyn(name, args) = t {
+                let args: Vec<Ty> = args
+                    .iter()
+                    .map(|a| self.resolve_type(*a, module, generics))
+                    .collect();
+                let full = self.find_trait(name, module).unwrap_or(name);
+                return Some(Ty::Dyn(full, Ty::leak_all(&args)));
+            }
             let Ty::Named(name, args) = t else {
                 return None;
             };
@@ -477,7 +522,7 @@ impl Signatures {
     /// such a type, and so may a type that is still unknown.
     pub fn is_owned(&self, ty: Ty) -> bool {
         match ty {
-            Ty::String | Ty::Vec(_) | Ty::Param(_) | Ty::Infer(_) => true,
+            Ty::String | Ty::Vec(_) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()
@@ -548,6 +593,7 @@ impl Signatures {
             .keys()
             .chain(self.unread.keys())
             .chain(self.types.keys())
+            .chain(self.traits.keys())
             .chain(self.consts.keys());
         names
             .filter_map(|n| n.strip_prefix(module))
@@ -578,6 +624,12 @@ impl Signatures {
         all.filter(|full| !is_tuple(full))
             .map(|full| written_in(full, module))
             .collect()
+    }
+
+    /// The names of all traits as they are written in `module`.
+    pub(crate) fn trait_names(&self, module: &str) -> Vec<&str> {
+        let all = self.tables().flat_map(|t| t.traits.keys());
+        all.map(|full| written_in(full, module)).collect()
     }
 
     pub(crate) fn constant_names(&self, module: &str) -> Vec<&str> {
@@ -671,6 +723,11 @@ pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
             sigs.types.insert(name.to_string(), tuple_def(count));
         }
     }
+    for known in [crate::traits::DISPLAY, crate::traits::DEBUG] {
+        if let Ty::Dyn(name, _) = known {
+            sigs.traits.insert(name.to_string(), TraitDef::default());
+        }
+    }
     sigs
 }
 
@@ -697,7 +754,7 @@ pub(crate) fn is_reserved(item: &Node) -> bool {
     let name = last_part(&item.val);
     let is_of_type = own_part(&item.val) != name && !name.starts_with(RESERVED_PREFIX);
     (is_builtin(name) && !is_of_type && !is_for_own_type(item))
-        || (item.kind.is_type_item() && BUILTIN_TYPES.contains(&name))
+        || ((item.kind.is_type_item() || item.kind == Kind::Trait) && BUILTIN_TYPES.contains(&name))
         || module_of(&item.val).split("::").next() == Some(LIBRARY)
 }
 
@@ -735,6 +792,13 @@ pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signa
         };
         sigs.types.insert(item.val.clone(), def);
     }
+    for item in kept().filter(|n| n.kind == Kind::Trait) {
+        let def = TraitDef {
+            generics: generic_names(item),
+            ..TraitDef::default()
+        };
+        sigs.traits.insert(item.val.clone(), def);
+    }
     for item in kept().filter(|n| n.kind.is_type_item()) {
         let found = type_members(&sigs, item);
         if let Some(def) = sigs.types.get_mut(&item.val) {
@@ -742,11 +806,39 @@ pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signa
         }
     }
     sigs.mark_indirect();
-    for item in kept().filter(|n| !n.kind.is_type_item()) {
+    for item in kept().filter(|n| n.kind == Kind::Trait) {
+        let found = trait_def(&sigs, item);
+        sigs.traits.insert(item.val.clone(), found);
+    }
+    for item in kept().filter(|n| matches!(n.kind, Kind::Fn | Kind::Const)) {
         sigs.set(item);
         sigs.note_receiver(&item.val);
     }
     (sigs, taken)
+}
+
+/// What the trait `item` asks for.
+fn trait_def(sigs: &Signatures, item: &Node) -> TraitDef {
+    let generics = generic_names(item);
+    let module = module_of(&item.val);
+    let around = [&[SELF], &generics[..]].concat();
+    let functions = item.kids.iter().enumerate();
+    let methods = functions
+        .filter(|(_, f)| f.kind == Kind::Fn)
+        .map(|(at, f)| Method {
+            name: f.val.clone(),
+            sig: sigs.sig_of(f, module, &around),
+            at,
+        });
+    TraitDef {
+        methods: methods.collect(),
+        above: item.kids[0]
+            .kids
+            .iter()
+            .map(|b| sigs.resolve_type(written_bound(b), module, &generics))
+            .collect(),
+        generics,
+    }
 }
 
 fn type_members(sigs: &Signatures, item: &Node) -> Vec<Member> {

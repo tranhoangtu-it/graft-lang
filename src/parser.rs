@@ -242,6 +242,9 @@ struct Parser {
     shows: bool,
     /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
+    /// The type parameters of the function whose parameters are being read. There, `impl Shape`
+    /// is one more.
+    anonymous: Option<Vec<Node>>,
     /// The next type is declared with `#[derive(Default)]`.
     starts: bool,
     /// How many elements the arrays among its fields have, for an array of arrays the inner
@@ -289,6 +292,7 @@ impl Parser {
             after: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
+            anonymous: None,
             starts: false,
             lengths: Vec::new(),
             first_variant: T::Eof,
@@ -304,7 +308,7 @@ impl Parser {
     fn next_item(&mut self, src: &str) {
         let starts = |t: &Token| {
             let is_item = matches!(t.t, T::Fn | T::Struct | T::Enum | T::Const | T::Hash)
-                || matches!(&t.t, T::Ident(w) if w == "pub");
+                || matches!(&t.t, T::Ident(w) if matches!(w.as_str(), "pub" | "impl" | "trait"));
             is_item && (t.start == 0 || src.as_bytes()[t.start as usize - 1] == b'\n')
         };
         let rest = &self.toks[self.pos + 1..];

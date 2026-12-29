@@ -13,6 +13,8 @@ const INDENT: &str = "    ";
 /// be split.
 const LOOSE: u8 = 0;
 const TIGHT: u8 = UNARY + 1;
+/// Of `as`, below what stands before a value and above every other operator.
+const CONVERSION: u8 = UNARY - 1;
 /// Of `|`, the loosest operator that has a short form with `=`.
 const BIT_OR: u8 = 5;
 
@@ -318,6 +320,7 @@ fn strength(n: &Node) -> u8 {
     match n.kind {
         Kind::Binary => binary_strength(&n.val),
         Kind::Unary | Kind::Ref => UNARY,
+        Kind::As => CONVERSION,
         Kind::If | Kind::Match | Kind::Loop | Kind::Lambda | Kind::Range => LOOSE,
         _ => TIGHT,
     }
@@ -493,6 +496,7 @@ impl Printer {
                 self.expr(&n.kids[1], 0, 0);
                 self.text(";");
             }
+            Kind::Trait => self.trait_item(n),
             _ => self.fn_item(n),
         }
         self.newline();
@@ -503,9 +507,58 @@ impl Printer {
         if !params.is_empty() {
             n.kids.last().into_iter().for_each(|g| self.starts(g));
             self.text("<");
-            self.separated(params, Self::name);
+            self.separated(params, |p, param| {
+                p.name(param);
+                p.bounds(&param.kids);
+            });
             self.text(">");
         }
+    }
+
+    /// `: A + B`
+    fn bounds(&mut self, traits: &[Node]) {
+        for (i, t) in traits.iter().enumerate() {
+            self.text(if i == 0 { ": " } else { " + " });
+            self.starts(t);
+            self.name(t);
+        }
+    }
+
+    fn trait_item(&mut self, n: &Node) {
+        self.text("trait ");
+        self.text(last_part(&n.val));
+        self.generics(n);
+        let Some((above, asked)) = members(n).split_first() else {
+            return;
+        };
+        self.starts(above);
+        self.bounds(&above.kids);
+        if asked.is_empty() && n.end_comments.is_empty() {
+            self.text(" {}");
+            return;
+        }
+        self.text(" {");
+        self.newline();
+        for m in asked {
+            self.comments(&m.comments, 1);
+            self.pad(1);
+            self.starts(m);
+            match m.kind {
+                Kind::Fn => self.fn_header(m, 1),
+                Kind::Const => {
+                    self.text("const ");
+                    self.param(m);
+                }
+                _ => {
+                    self.text("type ");
+                    self.name(m);
+                }
+            }
+            self.text(";");
+            self.newline();
+        }
+        self.comments(&n.end_comments, 1);
+        self.text("}");
     }
 
     /// The members between braces, on one line if they fit there, else on a line each.
@@ -575,13 +628,14 @@ impl Printer {
         }
     }
 
-    fn fn_item(&mut self, f: &Node) {
+    /// A function up to its body.
+    fn fn_header(&mut self, f: &Node, level: usize) {
         self.text("fn ");
         self.text(own_part(&f.val));
         self.generics(f);
         self.starts(&f.kids[0]);
         let params: Vec<&Node> = f.kids[0].kids.iter().collect();
-        self.list(["(", ")"], "", &params, 0, |p, n, _| p.param(n));
+        self.list(["(", ")"], "", &params, level, |p, n, _| p.param(n));
         self.starts(&f.kids[1]);
         if f.kids[1].val != "unit" {
             self.text(" -> ");
@@ -591,6 +645,10 @@ impl Printer {
             self.text(" ");
         }
         self.effects(&f.kids[2]);
+    }
+
+    fn fn_item(&mut self, f: &Node) {
+        self.fn_header(f, 0);
         self.text(" ");
         let returns = f.kids[1].val != "unit";
         let tail = if returns { Tail::Return } else { Tail::Nobody };
@@ -1156,6 +1214,12 @@ impl Printer {
             Kind::Try => {
                 self.expr(&n.kids[0], TIGHT, level);
                 self.text("?");
+            }
+            Kind::As => {
+                self.expr(&n.kids[0], UNARY, level);
+                self.text(" as ");
+                self.starts(&n.kids[1]);
+                self.name(&n.kids[1]);
             }
             Kind::ArrayLit => {
                 let values: Vec<&Node> = n.kids.iter().collect();

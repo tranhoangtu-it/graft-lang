@@ -50,7 +50,7 @@ impl Session {
         out.extend(instances.iter().map(|(what, code)| {
             let place = match what {
                 Instance::Fn(name, _) => generic.get(name),
-                Instance::Glue(..) | Instance::Table(..) => None,
+                Instance::Glue(..) | Instance::Table(..) | Instance::Object(..) => None,
             };
             match place {
                 Some(&(file, line)) => link::Placed { code, file, line },

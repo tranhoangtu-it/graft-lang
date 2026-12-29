@@ -79,6 +79,8 @@ impl<'a> Layouts<'a> {
     fn width_at(&self, ty: Ty, depth: usize) -> R<usize> {
         match ty {
             Ty::Unit => Ok(0),
+            // The address of the value and that of its table.
+            Ty::Dyn(..) => Ok(2),
             Ty::Named(..) => Ok(self.shape_at(ty, depth)?.width),
             Ty::Param(_) | Ty::Infer(_) => Err(format!("internal error: size of `{}`", ty.name())),
             _ => Ok(1),
@@ -102,7 +104,7 @@ impl<'a> Layouts<'a> {
     /// The words that can hold the address of something a value owns.
     pub(crate) fn owners(&self, ty: Ty) -> R<Vec<usize>> {
         Ok(match ty {
-            Ty::String | Ty::Vec(_) => vec![0],
+            Ty::String | Ty::Vec(_) | Ty::Dyn(..) => vec![0],
             Ty::Named(..) => self.shape(ty)?.owners.clone(),
             _ => Vec::new(),
         })

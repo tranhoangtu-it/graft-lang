@@ -62,10 +62,14 @@ impl Checker<'_> {
     }
 
     /// Every name in the type is declared and has the right number of arguments.
-    fn names_exist(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
+    pub(super) fn names_exist(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
         let mut wrong = None;
+        let mut objects = Vec::new();
         let sigs = self.sigs;
         ty.any(&mut |t| {
+            if let Ty::Dyn(..) = t {
+                objects.push(t);
+            }
             let Ty::Named(name, args) = t else {
                 return false;
             };
@@ -79,7 +83,7 @@ impl Checker<'_> {
             wrong.is_some()
         });
         let Some((name, arity)) = wrong else {
-            return true;
+            return objects.into_iter().all(|of| self.trait_exists(n, of, cx));
         };
         if let Some((takes, given)) = arity {
             let msg = format!("type `{name}` takes {takes} type argument(s), found {given}");
@@ -152,7 +156,7 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
             ))
         }
         (Ty::Arr(e, _), Position::Variable | Position::Constant) => {
-            if matches!(*e, Ty::Arr(..) | Ty::Vec(_) | Ty::String) {
+            if matches!(*e, Ty::Arr(..) | Ty::Vec(_) | Ty::String | Ty::Dyn(..)) {
                 let better = format!("vec<{}>", e.name());
                 return Some((
                     format!("array elements are plain values; use `{better}`"),
@@ -193,6 +197,7 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
         (Ty::Unit, Position::Result) => None,
         (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
         (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
+        (Ty::Dyn(_, args), _) => args.iter().find_map(|t| misplaced(*t, Position::Stored)),
         (Ty::Named(name, args), _) => args
             .iter()
             .filter(|t| **t != Ty::Unit || is_tuple(name))

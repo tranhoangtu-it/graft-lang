@@ -1,0 +1,232 @@
+//! Traits: what a type has to have so that a value of it can go where any type with the
+//! trait will do, as in `dyn Shape`, or stand for a type parameter such as `T: Shape`.
+//!
+//! What is written for a trait belongs to the type, so a type has a trait when it has the
+//! functions the trait asks for. A function of a trait is a function with a type parameter
+//! more, `Self`, for the type that has it: `Shape::area` for a `Circle` is `Circle::area`,
+//! and for a `dyn Shape` it is found in the table that comes with the value.
+
+use crate::defs::{FnSig, Signatures};
+use crate::types::{intern, Ty};
+
+/// The type parameter of a trait that stands for the type which has it.
+pub(crate) const SELF: &str = "Self";
+
+/// The traits of the library that a `dyn` can name: its values can be written with `{}`, or
+/// with `{:?}`. Every type has them.
+pub(crate) const DISPLAY: Ty = Ty::Dyn("Display", &[]);
+pub(crate) const DEBUG: Ty = Ty::Dyn("Debug", &[]);
+
+#[derive(Debug, Default)]
+pub struct TraitDef {
+    pub generics: Vec<&'static str>,
+    /// The traits it builds on. A type with this one has those as well.
+    pub above: Vec<Ty>,
+    pub methods: Vec<Method>,
+}
+
+/// A function that a trait asks for.
+#[derive(Debug)]
+pub struct Method {
+    pub name: String,
+    /// Its first type parameters are `Self` and those of the trait.
+    pub sig: FnSig,
+    /// Which child of the item it is.
+    pub at: usize,
+}
+
+impl Method {
+    fn has_self(ty: Ty) -> bool {
+        ty.any(&mut |t| t == Ty::Param(SELF))
+    }
+
+    /// Whether it is called on a value.
+    pub(crate) fn takes_self(&self) -> bool {
+        let first = self.sig.params.first();
+        first.is_some_and(|p| p.target() == Ty::Param(SELF))
+    }
+
+    /// Why it cannot be found by a value whose type nobody knows. `of_trait` is how many type
+    /// parameters the trait has.
+    pub(crate) fn needs_type(&self, of_trait: usize) -> Option<&'static str> {
+        let rest = self.sig.params.iter().skip(1).chain([&self.sig.ret]);
+        if !self.takes_self() {
+            Some("takes no `self`")
+        } else if self.sig.generics.len() > 1 + of_trait {
+            Some("has type parameters of its own")
+        } else if rest.copied().any(Self::has_self) {
+            Some("takes or gives a `Self`")
+        } else {
+            None
+        }
+    }
+}
+
+/// What the type parameters `names` stand for where `pattern` is `found`.
+fn matched(pattern: Ty, found: Ty, names: &[&'static str], is: &mut [Option<Ty>]) {
+    let mut all = |ps: &[Ty], fs: &[Ty]| {
+        for (p, f) in ps.iter().zip(fs) {
+            matched(*p, *f, names, is);
+        }
+    };
+    match (pattern, found) {
+        (Ty::Param(name), found) => {
+            if let Some(at) = names.iter().position(|n| *n == name) {
+                is[at].get_or_insert(found);
+            }
+        }
+        (Ty::Named(_, ps), Ty::Named(_, fs)) | (Ty::Dyn(_, ps), Ty::Dyn(_, fs)) => all(ps, fs),
+        (Ty::Vec(p), Ty::Vec(f)) | (Ty::Ref(p, _), Ty::Ref(f, _)) => all(&[*p], &[*f]),
+        (Ty::Fn(ps, p), Ty::Fn(fs, f)) => {
+            all(ps, fs);
+            all(&[*p], &[*f]);
+        }
+        _ => {}
+    }
+}
+
+impl Signatures {
+    /// The trait with this full name.
+    pub fn trait_def(&self, name: &str) -> Option<&TraitDef> {
+        match self.traits.get(name) {
+            Some(t) => Some(t),
+            None => self.base.and_then(|b| b.trait_def(name)),
+        }
+    }
+
+    /// The function of a trait by its full name, such as `Shape::area`.
+    pub(crate) fn trait_function(&self, full: &str) -> Option<(&TraitDef, &Method)> {
+        if self.traits.is_empty() {
+            return None;
+        }
+        let (of, name) = full.rsplit_once("::")?;
+        let def = self.traits.get(of)?;
+        Some((def, def.methods.iter().find(|m| m.name == name)?))
+    }
+
+    /// A trait and all that it builds on, each once.
+    pub(crate) fn lineage(&self, of: Ty) -> Vec<Ty> {
+        let mut all = vec![of];
+        let mut next = 0;
+        while let Some(&Ty::Dyn(name, args)) = all.get(next) {
+            next += 1;
+            let Some(def) = self.trait_def(name) else {
+                continue;
+            };
+            for above in &def.above {
+                let above = above.subst(&def.generics, args);
+                if !all.contains(&above) {
+                    all.push(above);
+                }
+            }
+        }
+        all
+    }
+
+    /// The function called `name` that a value with the trait `of` has, and the trait it is
+    /// from.
+    pub(crate) fn method_of(&self, of: Ty, name: &str) -> Option<(Ty, &Method)> {
+        self.lineage(of).into_iter().find_map(|t| {
+            let Ty::Dyn(owner, _) = t else {
+                return None;
+            };
+            let methods = &self.trait_def(owner)?.methods;
+            Some((t, methods.iter().find(|m| m.name == name)?))
+        })
+    }
+
+    /// The functions a `dyn` value brings along, in the order they have in its table.
+    pub(crate) fn dispatched(&self, of: Ty) -> Vec<(Ty, &Method)> {
+        let mut all = Vec::new();
+        for t in self.lineage(of) {
+            let Ty::Dyn(owner, _) = t else {
+                continue;
+            };
+            if let Some(def) = self.trait_def(owner) {
+                let count = def.generics.len();
+                let own = def.methods.iter();
+                all.extend(
+                    own.filter(|m| m.needs_type(count).is_none())
+                        .map(|m| (t, m)),
+                );
+            }
+        }
+        all
+    }
+
+    /// The function `name` that belongs to a type, with its type arguments there. `rest` are
+    /// those of the function itself, after the ones of the type.
+    pub(crate) fn function_for(
+        &self,
+        ty: Ty,
+        name: &str,
+        rest: &[Ty],
+    ) -> Option<(&'static str, &'static [Ty])> {
+        let full = own_function(ty, name)?;
+        let sig = self.function(&full)?;
+        let mut is = vec![None; sig.generics.len()];
+        match sig.params.first().map(|p| p.target()) {
+            Some(of) if own_function(of, name).as_ref() == Some(&full) => {
+                matched(of, ty, &sig.generics, &mut is);
+            }
+            // One that makes a value takes the type parameters as they stand.
+            _ => {
+                if let Ty::Named(_, args) = ty {
+                    is.iter_mut().zip(args).for_each(|(i, a)| *i = Some(*a));
+                }
+            }
+        }
+        let mut rest = rest.iter().copied();
+        let args: Option<Vec<Ty>> = is.into_iter().map(|t| t.or_else(|| rest.next())).collect();
+        Some((intern(&full), Ty::leak_all(&args?)))
+    }
+
+    /// The `dyn` among the parts of a value of this type, if there is one.
+    pub(crate) fn has_object(&self, ty: Ty) -> Option<Ty> {
+        self.object_in(ty, &|_| true)
+    }
+
+    /// The same for one that cannot be written out: neither its trait nor one that is written
+    /// for the `dyn` itself says how.
+    pub(crate) fn unwritten(&self, ty: Ty) -> Option<Ty> {
+        self.object_in(ty, &|of| {
+            let has_own =
+                own_function(of, "to_string").is_some_and(|f| self.function(&f).is_some());
+            let all = self.lineage(of);
+            !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
+        })
+    }
+
+    fn object_in(&self, ty: Ty, is_one: &dyn Fn(Ty) -> bool) -> Option<Ty> {
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut pending = vec![ty];
+        let mut found = None;
+        while let Some(t) = pending.pop() {
+            t.any(&mut |part| {
+                match part {
+                    Ty::Dyn(..) if is_one(part) => found = Some(part),
+                    Ty::Named(name, _) if !seen.contains(&name) => {
+                        seen.push(name);
+                        if let Some(def) = self.type_def(name) {
+                            pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                        }
+                    }
+                    _ => {}
+                }
+                found.is_some()
+            });
+            if found.is_some() {
+                break;
+            }
+        }
+        found
+    }
+}
+
+/// The full name of a function that belongs to a type.
+pub(crate) fn own_function(ty: Ty, function: &str) -> Option<String> {
+    match ty {
+        Ty::Named(name, _) | Ty::Dyn(name, _) => Some(format!("{name}::{function}")),
+        _ => None,
+    }
+}

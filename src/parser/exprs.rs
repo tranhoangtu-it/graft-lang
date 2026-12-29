@@ -338,8 +338,31 @@ impl Parser {
         }
     }
 
+    /// `x as Box<dyn Shape>`. One that is only lent becomes what its place calls for by itself.
+    fn conversion_of_object(&mut self, value: Node) -> R<Node> {
+        let ty = self.type_value()?;
+        let span = self.span(value.span.start, self.last_end);
+        if !matches!(ty, Ty::Dyn(..)) {
+            return Ok(value);
+        }
+        let to = Node::new(Kind::Type, ty.name(), vec![]).at(span);
+        to.ty.set(ty);
+        Ok(Node::new(Kind::As, "", vec![value, to]).at(span))
+    }
+
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
+        let is_object = match self.peek() {
+            T::Amp | T::LParen => true,
+            T::Ident(w) => {
+                let last = w.rsplit("::").next().unwrap_or(w);
+                w == "dyn" || matches!(last, "Box" | "Rc" | "Arc") && *self.peek2() == T::Lt
+            }
+            _ => false,
+        };
+        if is_object {
+            return self.conversion_of_object(value);
+        }
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
         let Some(function) = habits::converts_to(&name) else {

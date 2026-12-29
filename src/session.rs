@@ -94,8 +94,12 @@ fn diagnose(
     scratch: &Project,
     file: &SourceFile,
 ) -> Verdict {
-    let calls = called_names(f);
-    if !is_dup && check::check_function(scratch, sigs, f).is_empty() {
+    let (found, implied) = match is_dup {
+        true => (Vec::new(), Vec::new()),
+        false => check::check_noting(scratch, sigs, f),
+    };
+    let calls = called_names(f, &implied);
+    if !is_dup && found.is_empty() {
         return Verdict {
             calls,
             ..Verdict::default()

@@ -309,6 +309,10 @@ pub(super) struct Cx<'a> {
     pub(super) f: &'a Node,
     pub(super) module: &'a str,
     pub(super) generics: Vec<&'static str>,
+    /// Which traits its type parameters have.
+    pub(super) bounds: Vec<(Ty, Ty)>,
+    /// Types that have to have a trait, and the node that says so.
+    pub(super) promises: Vec<(Ty, Ty, &'a Node)>,
     pub(super) effects: Vec<&'a str>,
     /// Effects whose absence was already reported.
     pub(super) reported: Vec<String>,
@@ -356,7 +360,17 @@ pub(super) struct Cx<'a> {
 impl<'a> Cx<'a> {
     pub(super) fn new(f: &'a Node, sigs: &Signatures) -> Cx<'a> {
         let module = crate::defs::module_of(&f.val);
-        let generics = crate::defs::generic_names(f);
+        let mut generics = crate::defs::generic_names(f);
+        if f.kind == Kind::Trait {
+            generics.push(crate::traits::SELF);
+        }
+        let mut bounds = Vec::new();
+        for p in crate::ast::type_params(f) {
+            for bound in &p.kids {
+                let of = sigs.resolve_type(crate::defs::written_bound(bound), module, &generics);
+                bounds.push((Ty::Param(crate::types::intern(&p.val)), of));
+            }
+        }
         let is_fn = f.kind == Kind::Fn;
         let ret = if is_fn {
             sigs.resolve_type(crate::defs::written_type(&f.kids[1]), module, &generics)
@@ -374,6 +388,8 @@ impl<'a> Cx<'a> {
             f,
             module,
             generics,
+            bounds,
+            promises: Vec::new(),
             effects,
             reported: Vec::new(),
             ret,
@@ -730,7 +746,9 @@ impl<'a> Cx<'a> {
                 true
             }
             (Ty::Vec(x), Ty::Vec(y)) => self.unify(*x, *y),
-            (Ty::Named(n, x), Ty::Named(m, y)) => n == m && all(self, x, y),
+            (Ty::Named(n, x), Ty::Named(m, y)) | (Ty::Dyn(n, x), Ty::Dyn(m, y)) => {
+                n == m && all(self, x, y)
+            }
             (Ty::Fn(x, r), Ty::Fn(y, s)) => all(self, x, y) && self.unify(*r, *s),
             (Ty::Ref(x, m), Ty::Ref(y, k)) | (Ty::Slice(x, m), Ty::Slice(y, k)) => {
                 m == k && self.unify(*x, *y)

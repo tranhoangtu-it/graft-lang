@@ -33,6 +33,8 @@ struct Callee<'s> {
     sig: &'s FnSig,
     /// Whether it takes what it is called with, going by the first argument.
     fits: bool,
+    /// For a function of a trait, the type that has it and the trait with its type arguments.
+    of: Option<(Ty, Ty)>,
 }
 
 /// Which argument of a function for texts says what to look for, where that need not be a
@@ -102,6 +104,23 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let written = n.val.trim_start_matches('.');
+        if let Some((param, function)) = self.of_param(written, cx) {
+            // `T::new(a)` for a type parameter `T`.
+            let sigs: &'s Signatures = self.sigs;
+            let found = self.function_by_trait(param, function, cx);
+            let found = found.and_then(|(full, of)| Some((sigs.function(&full)?, full, of)));
+            let Some((sig, full, of)) = found else {
+                self.unknown_function(n, function, true, None, cx);
+                return None;
+            };
+            let callee = Callee {
+                full,
+                sig,
+                fits: true,
+                of: Some((param, of)),
+            };
+            return self.call_function(n, function, callee, None, want, cx);
+        }
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let written = match written.split_once("::") {
             Some((owner, last))
@@ -220,6 +239,7 @@ impl<'s> Checker<'s> {
                     full,
                     sig,
                     fits: true,
+                    of: None,
                 };
                 let made = self.call_function(n, "empty", callee, None, None, cx)?;
                 cx.unify(made, Ty::with_args(ty, &args));
@@ -267,6 +287,7 @@ impl<'s> Checker<'s> {
             full,
             sig,
             fits: true,
+            of: None,
         };
         Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
     }
@@ -318,9 +339,14 @@ impl<'s> Checker<'s> {
             .map(|m| format!("{m}::{name}"));
         // The functions written into an `impl` of the type come before all others.
         let own = got.and_then(|t| match t {
-            Ty::Named(ty, _) => Some(format!("{ty}::{name}")),
+            Ty::Named(ty, _) | Ty::Dyn(ty, _) => Some(format!("{ty}::{name}")),
             _ => None,
         });
+        let by_trait = got.and_then(|t| Some((t, self.function_by_trait(t, name, cx)?)));
+        let own = match &by_trait {
+            Some((_, (full, _))) => Some(full.clone()),
+            None => own,
+        };
         let [inside, plain, library] = Signatures::candidates(name, cx.module);
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
@@ -333,8 +359,16 @@ impl<'s> Checker<'s> {
             .flatten()
             .filter_map(|full| {
                 let sig = sigs.function(&full)?;
-                let fits = false;
-                Some(Callee { full, sig, fits })
+                let of = match &by_trait {
+                    Some((ty, (known, of))) if *known == full => Some((*ty, *of)),
+                    _ => None,
+                };
+                Some(Callee {
+                    full,
+                    sig,
+                    fits: false,
+                    of,
+                })
             })
             .collect();
         let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
@@ -481,6 +515,7 @@ impl<'s> Checker<'s> {
                     full,
                     sig,
                     fits: true,
+                    of: None,
                 };
                 return self.call_function(n, name, callee, first, want, cx);
             }
@@ -499,6 +534,7 @@ impl<'s> Checker<'s> {
                     full: full.to_string(),
                     sig,
                     fits: true,
+                    of: None,
                 };
                 return self.call_function(n, name, callee, first, want, cx);
             }
@@ -523,6 +559,12 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
+        if !self.of_trait(n, name, &callee.full, callee.of, &args, cx) {
+            return None;
+        }
+        for (i, of) in &sig.bounds {
+            self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
+        }
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
@@ -743,7 +785,7 @@ impl<'s> Checker<'s> {
                 let items = got.element().or(got.items().filter(|_| !mutable));
                 items.is_some_and(|g| cx.unify(*e, g))
             }
-            _ => cx.takes(a, target, got),
+            _ => self.goes_into(a, target, got, cx),
         };
         if target == Ty::String && got == Ty::Char && !mutable {
             // A character stands for the text that is made of it.
@@ -852,7 +894,7 @@ impl<'s> Checker<'s> {
                 got = Ty::Fn(Ty::leak_all(&types), ret);
             }
         }
-        if !cx.takes(a, param, got) {
+        if !self.goes_into(a, param, got, cx) {
             self.wrong_argument(a, param, got, &looked, cx);
             return;
         }

@@ -137,7 +137,7 @@ impl<'s> Checker<'s> {
             }
             let fits = match want {
                 Some(Ty::Slice(e, _)) => got.element().is_some_and(|g| cx.unify(*e, g)),
-                Some(want) => cx.unify(want.target(), got),
+                Some(want) => c.goes_into(x, want.target(), got, cx),
                 None => true,
             };
             if !fits {
@@ -149,6 +149,9 @@ impl<'s> Checker<'s> {
             // What is copied is copied, unless it is to be changed where it is.
             let is_list = matches!(got, Ty::Arr(..) | Ty::Slice(..));
             let ty = match got {
+                _ if matches!(want, Some(Ty::Ref(Ty::Dyn(..), _))) => {
+                    Ty::Ref(want.unwrap_or(got).target().leak(), mutable)
+                }
                 Ty::Slice(e, m) => Ty::Slice(e, m && mutable),
                 _ if mutable || is_list || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
                 _ => got,
@@ -211,11 +214,11 @@ impl<'s> Checker<'s> {
         });
         let mut ty = match (written, want, got) {
             (true, Some(want), Some(got)) => {
-                if !cx.takes(&s.kids[1], want, got) {
-                    self.child(s, 1, cx, |c, x, cx| {
+                self.child(s, 1, cx, |c, x, cx| {
+                    if !c.goes_into(x, want, got, cx) {
                         c.mismatch(cx, x, want, got, "initial value");
-                    });
-                }
+                    }
+                });
                 Some(want)
             }
             (true, want, _) => want,

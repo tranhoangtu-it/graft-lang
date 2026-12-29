@@ -80,6 +80,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
+            Ty::Dyn(..) => return self.uncompared(ty),
             _ => self.glue_call(Glue::Equal, looked_at(ty), vec![a, b]),
         })
     }
@@ -122,6 +123,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
+            Ty::Dyn(..) => return self.uncompared(ty),
             _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
         })
     }
@@ -130,13 +132,16 @@ impl Lowerer<'_> {
     fn own_of(&self, ty: Ty, function: &str) -> Option<&'static str> {
         match ty {
             Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name) => self.own(name, function),
+            Ty::Dyn(name, _) => self.own(name, function),
             _ => None,
         }
     }
 
     /// A call of the function by which the program compares values of a type.
     fn own_relation(&mut self, ty: Ty, function: &str, a: &Expr, b: &Expr) -> Option<Expr> {
-        let (Some(function), Ty::Named(_, types)) = (self.own_of(ty, function), ty) else {
+        let (Some(function), Ty::Named(_, types) | Ty::Dyn(_, types)) =
+            (self.own_of(ty, function), ty)
+        else {
             return None;
         };
         let symbol = self.symbol_of(function, types);
@@ -161,6 +166,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a])
             }
+            Ty::Dyn(..) => return self.uncompared(ty),
             _ => self.glue_call(Glue::Hash, looked_at(ty), vec![a]),
         })
     }

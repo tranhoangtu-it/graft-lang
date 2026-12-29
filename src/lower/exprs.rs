@@ -339,6 +339,9 @@ impl<'a> Lowerer<'a> {
             return self.added(&n.kids[0]);
         }
         let spot = self.spot(n)?;
+        if matches!(ty, Ty::Dyn(..)) && spot.ty != ty {
+            return self.object_lent(spot.place, spot.ty, ty)?.address();
+        }
         self.borrowed(spot.place, ty)
     }
 
@@ -370,6 +373,16 @@ impl<'a> Lowerer<'a> {
     /// The words of a value of type `ty`, whatever they are when evaluating it
     /// never ends.
     pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        if let Ty::Dyn(..) = ty {
+            let own = self.ty(n)?;
+            if own != ty {
+                let values = self.value_of(n, own)?;
+                return match self.flow.stopped {
+                    true => Ok(vec![Expr::Const(0); self.layouts.width(ty)?]),
+                    false => self.object(values, own, ty),
+                };
+            }
+        }
         let mut values = self.value(n)?;
         let width = self.layouts.width(ty)?;
         if self.flow.stopped {
@@ -431,6 +444,10 @@ impl<'a> Lowerer<'a> {
             Kind::ArrayRepeat => one(self.repeated(n)?),
             Kind::StructLit => self.struct_literal(n),
             Kind::Try => self.propagate(n),
+            Kind::As => {
+                let to = self.ty(n)?;
+                self.value_of(&n.kids[0], to)
+            }
             Kind::If | Kind::Match | Kind::Loop => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
             Kind::Range => self.range(n),

@@ -6,6 +6,7 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
 use crate::types::{is_tuple, Ty, BIG, U64};
@@ -51,7 +52,9 @@ impl<'a> Lowerer<'a> {
                 self.discard(vec![value]);
                 self.runtime("__add", vec![out, Expr::Text("<fn>".to_string())])
             }
-            Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
+            Ty::Named(name, types) | Ty::Dyn(name, types)
+                if !inside && self.own(name, "to_string").is_some() =>
+            {
                 let Some(function) = self.own(name, "to_string") else {
                     return internal(format!("no text for `{name}`"));
                 };
@@ -60,6 +63,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
+            Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),
             _ => {
                 let symbol = self.show_symbol(ty);
                 Expr::call(&symbol, vec![out, value])

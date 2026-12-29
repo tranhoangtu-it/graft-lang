@@ -40,4 +40,5 @@ pub mod session;
 mod suggest;
 pub mod template;
 pub mod testing;
+pub mod traits;
 pub mod types;

@@ -113,6 +113,7 @@ impl<'a> Lowerer<'a> {
 
     /// The symbol of a function, noted as needed when nothing else brings it in.
     pub(super) fn symbol_of(&mut self, name: &'static str, types: &'static [Ty]) -> String {
+        let (name, types) = self.meant(name, types);
         if types.is_empty() && !is_library(name) {
             return name.to_string();
         }
@@ -178,17 +179,24 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Ref(t, true) => {
                 let spot = self.spot(a)?;
-                let width = self.layouts.width(*t)?;
-                match spot.place {
+                // One of a known type that becomes a `dyn` for the call.
+                let is_new = matches!(*t, Ty::Dyn(..)) && spot.ty != *t;
+                let ty = if is_new { spot.ty } else { *t };
+                let width = self.layouts.width(ty)?;
+                let address = match spot.place {
                     Place::Words(words) => {
                         let block = self.local(width.max(1), false);
                         let there = Place::at(Expr::Addr(block, 0));
                         self.write(there.clone(), words.clone())?;
                         back.push((Place::Words(words), there.clone()));
-                        Ok(vec![there.address()?])
+                        there.address()?
                     }
-                    place => Ok(vec![place.address()?]),
-                }
+                    place => place.address()?,
+                };
+                Ok(vec![match is_new {
+                    true => self.object_lent(Place::at(address), ty, *t)?.address()?,
+                    false => address,
+                }])
             }
             _ => {
                 let mut values = self.value_of(a, param)?;
