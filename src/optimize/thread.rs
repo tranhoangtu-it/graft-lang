@@ -117,7 +117,9 @@ fn leads_to_decision(g: &mut Graph, at: Blk, starts: &[bool]) -> Option<Decision
     let way = g.blocks[to as usize].preds.iter().position(|p| *p == at)?;
     let a = g.phis[next.phis[about].1 as usize][way];
     let (_, own) = phis.iter().find(|(v, _)| *v == a)?;
-    let is_known = g.phis[*own as usize].iter().any(|a| g.constant(*a).is_some());
+    let is_known = g.phis[*own as usize]
+        .iter()
+        .any(|a| g.constant(*a).is_some());
     let count = g.blocks[at as usize].preds.len();
     is_known.then(|| Decision {
         at,
@@ -146,9 +148,14 @@ fn lead(g: &mut Graph, d: &Decision) {
         };
         let from = g.blocks[d.at as usize].preds[way];
         // What the names stand for on this way.
-        let mut values: Vec<Val> = d.phis.iter().map(|(_, i)| g.phis[*i as usize][way]).collect();
+        let mut values: Vec<Val> = d
+            .phis
+            .iter()
+            .map(|(_, i)| g.phis[*i as usize][way])
+            .collect();
         if d.asks.is_some() {
-            let is_yes = matches!(g.blocks[d.at as usize].end, End::Branch { yes, .. } if yes == to);
+            let is_yes =
+                matches!(g.blocks[d.at as usize].end, End::Branch { yes, .. } if yes == to);
             values.push(g.number(i64::from(is_yes)));
         }
         let between = g.block(depth);

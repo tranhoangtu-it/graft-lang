@@ -1045,7 +1045,7 @@ impl<'a> Builder<'a> {
             Op::Bin(Bin::Add) => {
                 let [a, b, _] = self.g.args(v);
                 // Far from the largest offset, so that what is added later fits as well.
-                let near = |c: i64| i32::try_from(c).ok().filter(|c| c.abs() < 1 << 29);
+                let near = |c: i64| i32::try_from(c).ok().filter(|c| c.unsigned_abs() < 1 << 29);
                 if let Some(c) = self.g.constant(b).and_then(near) {
                     spot.base = a;
                     spot.offset = c;

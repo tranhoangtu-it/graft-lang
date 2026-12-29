@@ -118,7 +118,7 @@ pub(super) fn emit(
     e.enter();
     e.blocks()?;
     e.cold_code();
-    let (code, relocs) = e.a.finish()?;
+    let (code, relocs) = e.a.finish_short()?;
     let records = e.records.iter().map(|(unit, at)| {
         let unit = &units.all[*unit as usize];
         Record {
@@ -168,7 +168,8 @@ impl Emit<'_> {
         }
         take_stack(&mut self.a, self.frame as usize);
         for (i, x) in self.places.kept_points.iter().enumerate() {
-            self.a.put_point(self.slot(self.places.slots + i as u32), *x);
+            self.a
+                .put_point(self.slot(self.places.slots + i as u32), *x);
         }
         let in_registers = register_args(self.g.params);
         let mut moves = Vec::new();
@@ -201,7 +202,8 @@ impl Emit<'_> {
 
     fn leave(&mut self) {
         for (i, x) in self.places.kept_points.iter().enumerate() {
-            self.a.get_point(*x, self.slot(self.places.slots + i as u32));
+            self.a
+                .get_point(*x, self.slot(self.places.slots + i as u32));
         }
         if self.frame > 0 {
             self.a.add_rsp(self.frame);

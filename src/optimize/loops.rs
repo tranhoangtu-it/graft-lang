@@ -55,9 +55,7 @@ fn stores(g: &Graph, units: &Units, blocks: &[Blk]) -> Stores {
                 Op::Poke(_) => Writes::Anything,
                 Op::Fill { .. } => Writes::Values,
                 Op::Call(i) => match g.calls[i as usize].0 {
-                    Target::Unit(unit) | Target::Lambda(unit) => {
-                        units.all[unit as usize].writes
-                    }
+                    Target::Unit(unit) | Target::Lambda(unit) => units.all[unit as usize].writes,
                     Target::Runtime(crate::asm::Rt::MulMod) => Writes::Nothing,
                     _ => Writes::Anything,
                 },
@@ -140,7 +138,8 @@ pub(super) fn hoist(g: &mut Graph, units: &Units) {
                 let is_outside = |a: Val| {
                     a == NONE || g.op(a).is_free() || !is_in[g.insts[a as usize].block as usize]
                 };
-                let is_same = !matches!(op, Op::Phi(_) | Op::Call(_)) && g.args(v).into_iter().all(is_outside);
+                let is_same = !matches!(op, Op::Phi(_) | Op::Call(_))
+                    && g.args(v).into_iter().all(is_outside);
                 let goes = is_same
                     && match op {
                         Op::Load(_) | Op::LoadByte(_) | Op::Len => {

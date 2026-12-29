@@ -183,9 +183,7 @@ pub(super) fn places(g: &Graph, shape: &Shape, mut lives: Lives) -> Places {
         .filter(|(.., is_cold)| !is_cold)
         .map(|(at, ..)| (at + SPOILS, at + SPOILS + 1))
         .collect();
-    let is_kept = |i: usize| {
-        (SPOILED.len()..WHOLES).contains(&i) || i >= WHOLES + SPOILED_POINTS
-    };
+    let is_kept = |i: usize| (SPOILED.len()..WHOLES).contains(&i) || i >= WHOLES + SPOILED_POINTS;
     for (i, spans) in taken.iter_mut().enumerate() {
         if !is_kept(i) {
             spans.clone_from(&spoiled);

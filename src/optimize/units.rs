@@ -28,6 +28,17 @@ const SELDOM: [&str; 11] = [
     "__is_console",
 ];
 
+/// What runs once, and what only waits for the system. It is not worth the time it takes to make
+/// it fast.
+const AT_THE_END: [&str; 6] = [
+    "__begin",
+    "__end",
+    "__fault",
+    "__write",
+    "__is_console",
+    "__map_chunk",
+];
+
 /// A function of at most this size is always put in place of a call.
 const SMALL: usize = 30;
 /// The same inside of a loop.
@@ -66,6 +77,8 @@ pub(super) struct Unit {
     pub(super) never_returns: bool,
     /// Whether it is called seldom.
     pub(super) is_seldom: bool,
+    /// Whether nobody would notice if it was fast.
+    pub(super) is_at_the_end: bool,
     /// Whether it returns a call of itself somewhere, which becomes a jump.
     pub(super) calls_itself_last: bool,
 }
@@ -284,6 +297,10 @@ fn returns_own_call(block: &[Stmt], symbol: &str, arity: usize) -> bool {
 }
 
 impl Unit {
+    fn is_of_the_program(&self) -> bool {
+        self.file != u32::MAX
+    }
+
     /// Whether to put it in place of a call in `loops` loops. `is_function` says which of the
     /// arguments are functions that are known, `is_constant` which are constants.
     pub(super) fn is_worth_it(
@@ -334,6 +351,7 @@ impl Units {
             writes: Writes::Nothing,
             never_returns: func.symbol == EXIT,
             is_seldom: SELDOM.contains(&func.symbol.as_str()),
+            is_at_the_end: AT_THE_END.contains(&func.symbol.as_str()),
             calls_itself_last,
             func,
         });
@@ -420,7 +438,12 @@ impl Units {
             unit.asks.clone_from(&f.asks);
         }
         if std::env::var("GRAFT_SIZES").is_ok() {
-            for u in &self.all { eprintln!("{:5} {:3} {} {} {}", u.size, u.called, u.is_value, u.calls_values, u.func.symbol); }
+            for u in &self.all {
+                eprintln!(
+                    "{:5} {:3} {} {} {}",
+                    u.size, u.called, u.is_value, u.calls_values, u.func.symbol
+                );
+            }
         }
         let mut pending: Vec<u32> = (0..self.all.len() as u32).collect();
         while let Some(at) = pending.pop() {
@@ -439,7 +462,9 @@ impl Units {
                 let unit = &self.all[*caller as usize];
                 let returns = facts[*caller as usize].returns;
                 if !unit.never_returns && !returns && self.ends(&unit.func.body) {
-                    self.all[*caller as usize].never_returns = true;
+                    let unit = &mut self.all[*caller as usize];
+                    unit.never_returns = true;
+                    unit.is_at_the_end |= !unit.is_of_the_program();
                     pending.push(*caller);
                 }
             }

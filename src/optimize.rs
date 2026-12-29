@@ -35,7 +35,7 @@ use crate::defs::{is_implied, last_part, own_part, Signatures};
 use crate::instance::Instance;
 use crate::link::Os;
 use crate::lower::{self, FindItem, Made};
-use crate::par::par_map;
+use crate::par::{par_map, par_spread};
 use crate::types::Ty;
 
 use units::Units;
@@ -103,40 +103,57 @@ pub(crate) fn compile(
         .iter()
         .chain([&first])
         .filter_map(|name| units.find(name));
-    let mut pending: Vec<u32> = roots.collect();
-    let mut wanted: HashSet<u32> = pending.iter().copied().collect();
-    let mut codes: Vec<FnCode> = Vec::new();
-    while !pending.is_empty() {
-        let made = map(&pending, |unit| compile_unit(&units, *unit))?;
-        pending.clear();
-        let mut names: Vec<String> = made
-            .iter()
-            .flat_map(|code| emit::named(&code.relocs).map(str::to_string))
-            .collect();
-        while let Some(name) = names.pop() {
-            if let Some(unit) = units.find(&name) {
-                pending.extend(wanted.insert(unit).then_some(unit));
-            } else if let Some(table) = tables.remove(&name) {
-                // It can have the addresses of functions and of other tables.
-                let inside = table.functions.iter().chain(&table.tables);
-                names.extend(inside.map(|(_, name)| name.clone()));
-                codes.push(table);
-            }
-        }
-        codes.extend(made);
-    }
+    let roots: Vec<u32> = roots.collect();
+    // What a function calls in the end is known when its code is there.
+    let codes = par_spread(&roots, |unit| {
+        let code = compile_unit(&units, unit);
+        let next = code.iter().flat_map(|c| reached(c, &units, &tables).0);
+        let next = next.collect();
+        (code, next)
+    });
+    let mut codes = codes.into_iter().collect::<Res<Vec<FnCode>>>()?;
+    let used: HashSet<String> = codes
+        .iter()
+        .flat_map(|c| reached(c, &units, &tables).1)
+        .collect();
+    let mut used: Vec<FnCode> = used.iter().filter_map(|name| tables.remove(name)).collect();
+    used.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    codes.extend(used);
     Ok(codes)
+}
+
+/// The units the code of a function leads to, and the tables.
+fn reached(
+    code: &FnCode,
+    units: &Units,
+    tables: &HashMap<String, FnCode>,
+) -> (Vec<u32>, Vec<String>) {
+    let mut names: Vec<&str> = emit::named(&code.relocs).collect();
+    let (mut found, mut used) = (Vec::new(), Vec::new());
+    while let Some(name) = names.pop() {
+        if let Some(unit) = units.find(name) {
+            found.push(unit);
+        } else if let Some(table) = tables.get(name).filter(|t| !used.contains(&t.name)) {
+            // It can have the addresses of functions and of other tables.
+            let inside = table.functions.iter().chain(&table.tables);
+            names.extend(inside.map(|(_, name)| name.as_str()));
+            used.push(table.name.clone());
+        }
+    }
+    (found, used)
 }
 
 /// A block of the frame can hold the address of another one.
 const MAX_PROMOTIONS: usize = 4;
 
 /// The code of a unit. One that the passes make a mistake with is compiled as in a development
-/// build instead, but not while the compiler itself is tested.
+/// build instead, but not while the compiler itself is tested. So is what only runs once.
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
-    let fast = fast_unit(units, unit);
-    if fast.is_ok() || cfg!(debug_assertions) {
-        return fast;
+    if !units.all[unit as usize].is_at_the_end {
+        let fast = fast_unit(units, unit);
+        if fast.is_ok() || cfg!(debug_assertions) {
+            return fast;
+        }
     }
     let mut code = codegen::gen_fn(&units.whole(unit))?;
     let own = &units.all[unit as usize];
@@ -146,16 +163,24 @@ fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
 
 fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let mut g = build::graph(units, unit)?;
-    let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions) || on("noverify") && std::env::var("GRAFT_DUMP").is_ok() {
-        true => verify::verify(g, pass).inspect_err(|_| if let Ok(dir) = std::env::var("GRAFT_DUMP") {
-            let mut out = String::new();
-            for b in g.order() {
-                let block = &g.blocks[b as usize];
-                out += &format!("b{b} depth {} from {:?}\n", block.depth, block.preds);
-                for v in &block.insts { let mut read = Vec::new(); g.reads(*v, &mut |a| read.push(a)); out += &format!("  v{v} = {:?} {read:?}\n", g.op(*v)); }
-                out += &format!("  {:?}\n", block.end);
+    let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions)
+        || on("noverify") && std::env::var("GRAFT_DUMP").is_ok()
+    {
+        true => verify::verify(g, pass).inspect_err(|_| {
+            if let Ok(dir) = std::env::var("GRAFT_DUMP") {
+                let mut out = String::new();
+                for b in g.order() {
+                    let block = &g.blocks[b as usize];
+                    out += &format!("b{b} depth {} from {:?}\n", block.depth, block.preds);
+                    for v in &block.insts {
+                        let mut read = Vec::new();
+                        g.reads(*v, &mut |a| read.push(a));
+                        out += &format!("  v{v} = {:?} {read:?}\n", g.op(*v));
+                    }
+                    out += &format!("  {:?}\n", block.end);
+                }
+                let _ = std::fs::write(format!("{dir}/wrong.txt"), out);
             }
-            let _ = std::fs::write(format!("{dir}/wrong.txt"), out);
         }),
         false => Ok(()),
     };
@@ -193,13 +218,19 @@ fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
     let places = registers::places(&g, &shape, lives);
     let code = emit::emit(&g, &shape, &places, units, unit)?;
     if let Ok(dir) = std::env::var("GRAFT_DUMP") {
-        let name: String = code.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+        let name: String = code
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '_' })
+            .collect();
         let _ = std::fs::write(format!("{dir}/{name}.bin"), &code.code);
         let _ = std::fs::write(format!("{dir}/{name}.txt"), show(&g, &shape, &places));
     }
     Ok(code)
 }
-fn on(pass: &str) -> bool { !std::env::var("GRAFT_OFF").is_ok_and(|v| v.contains(pass)) }
+fn on(pass: &str) -> bool {
+    !std::env::var("GRAFT_OFF").is_ok_and(|v| v.contains(pass))
+}
 
 fn show(g: &graph::Graph, shape: &select::Shape, places: &registers::Places) -> String {
     let mut out = String::new();
@@ -208,8 +239,24 @@ fn show(g: &graph::Graph, shape: &select::Shape, places: &registers::Places) -> 
         out += &format!("b{b} depth {} from {:?}\n", block.depth, block.preds);
         for v in &block.insts {
             let mut read = Vec::new();
-            g.reads(*v, &mut |a| read.push(match g.constant(a) { Some(c) => format!("#{c}"), None if g.op(a).is_free() => format!("{:?}", g.op(a)), None => format!("v{a}") }));
-            out += &format!("  v{v} = {:?} {} {}{:?}\n", g.op(*v), read.join(" "), if shape.folded[*v as usize] { "(part) " } else { "" }, places.of[*v as usize]);
+            g.reads(*v, &mut |a| {
+                read.push(match g.constant(a) {
+                    Some(c) => format!("#{c}"),
+                    None if g.op(a).is_free() => format!("{:?}", g.op(a)),
+                    None => format!("v{a}"),
+                })
+            });
+            out += &format!(
+                "  v{v} = {:?} {} {}{:?}\n",
+                g.op(*v),
+                read.join(" "),
+                if shape.folded[*v as usize] {
+                    "(part) "
+                } else {
+                    ""
+                },
+                places.of[*v as usize]
+            );
         }
         out += &format!("  {:?}\n", block.end);
     }
@@ -219,8 +266,12 @@ fn show(g: &graph::Graph, shape: &select::Shape, places: &registers::Places) -> 
 /// The items of a checked project without the functions that a program which starts with
 /// `entry` never gets to.
 pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
-    drop_unreachable(items.to_vec(), entry)
+    let reached = reachable(items, entry);
+    let is_wanted = |(i, n): &(usize, &Node)| n.kind != Kind::Fn || reached[*i];
+    let wanted = items.iter().enumerate().filter(is_wanted);
+    wanted.map(|(_, n)| n.clone()).collect()
 }
+
 /// The functions the code of `n` names.
 fn calls(n: &Node, out: &mut Vec<&'static str>) {
     if let Some(Ty::Named(name, _)) = n.target.get() {
@@ -231,8 +282,9 @@ fn calls(n: &Node, out: &mut Vec<&'static str>) {
     }
 }
 
-/// The items without the functions no call chain from `entry` reaches.
-fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
+/// Which functions a chain of calls from `entry` can reach.
+fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
+    let mut reached = vec![false; items.len()];
     let index: HashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -240,10 +292,9 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
         .map(|(i, n)| (n.val.as_str(), i))
         .collect();
     let Some(&start) = index.get(entry) else {
-        return items;
+        return vec![true; items.len()];
     };
     // What printing, comparing and making a value of the type calls, which no code names.
-    let mut reached = HashSet::new();
     let mut pending = vec![start];
     // The functions a trait asks for are found by the type of a value.
     let traits = items.iter().filter(|i| i.kind == Kind::Trait);
@@ -256,16 +307,11 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
     pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
-        if reached.insert(i) {
+        if !std::mem::replace(&mut reached[i], true) {
             let mut names = Vec::new();
             calls(&items[i], &mut names);
             pending.extend(names.iter().filter_map(|n| index.get(n)));
         }
     }
-    items
-        .into_iter()
-        .enumerate()
-        .filter(|(i, n)| n.kind != Kind::Fn || reached.contains(i))
-        .map(|(_, n)| n)
-        .collect()
+    reached
 }

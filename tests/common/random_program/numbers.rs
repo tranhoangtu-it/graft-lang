@@ -49,7 +49,10 @@ impl Gen {
         out += "let mut g: vec<vec<f64>> = [];\n";
         out += &format!("for i in 0..{LEN} {{ g.push([to_f64(i) / 4.0; {LEN}]); }}\n");
         if self.rng.pct(50) {
-            out += &format!("let mut r: [i64; {LEN}] = [{}; {LEN}];\n", self.rng.below(9));
+            out += &format!(
+                "let mut r: [i64; {LEN}] = [{}; {LEN}];\n",
+                self.rng.below(9)
+            );
         } else {
             out += "let mut r = clone(v);\n";
         }
@@ -73,14 +76,30 @@ impl Gen {
         let below = self.rng.below(100);
         let last = scope.counters.iter().rev().find(|c| c.1).cloned();
         let (head, tail, rounds, is_index) = match (below, last) {
-            (0..=24, _) => (format!("for {i} in 0..len(v) {{\n"), String::new(), LEN, true),
-            (25..=34, _) => (format!("for {i} in 1..{LEN} {{\n"), String::new(), LEN, true),
-            (35..=44, Some((outer, _))) => {
-                (format!("for {i} in {outer} + 1..{LEN} {{\n"), String::new(), LEN, true)
-            }
-            (45..=52, Some((outer, _))) => {
-                (format!("for {i} in {outer}..=len(w) - 1 {{\n"), String::new(), LEN, true)
-            }
+            (0..=24, _) => (
+                format!("for {i} in 0..len(v) {{\n"),
+                String::new(),
+                LEN,
+                true,
+            ),
+            (25..=34, _) => (
+                format!("for {i} in 1..{LEN} {{\n"),
+                String::new(),
+                LEN,
+                true,
+            ),
+            (35..=44, Some((outer, _))) => (
+                format!("for {i} in {outer} + 1..{LEN} {{\n"),
+                String::new(),
+                LEN,
+                true,
+            ),
+            (45..=52, Some((outer, _))) => (
+                format!("for {i} in {outer}..=len(w) - 1 {{\n"),
+                String::new(),
+                LEN,
+                true,
+            ),
             (53..=62, _) => (
                 format!("let mut {i} = {};\nwhile {i} >= 0 {{\n", LEN - 1),
                 format!("{i} -= {};\n", 1 + self.rng.below(3)),
@@ -94,13 +113,34 @@ impl Gen {
                 true,
             ),
             (73..=80, _) => {
-                let from = self.rng.pick(&["(-5)", "9223372036854775800", "(-9223372036854775808)", "3"]);
-                let end = if from.contains("(-9") { "(-9223372036854775801)" } else { "9223372036854775807" };
+                let from =
+                    self.rng
+                        .pick(&["(-5)", "9223372036854775800", "(-9223372036854775808)", "3"]);
+                let end = if from.contains("(-9") {
+                    "(-9223372036854775801)"
+                } else {
+                    "9223372036854775807"
+                };
                 let end = if from.len() < 5 { "9" } else { end };
-                (format!("for {i} in {from}..{end} {{\n"), String::new(), LEN, false)
+                (
+                    format!("for {i} in {from}..{end} {{\n"),
+                    String::new(),
+                    LEN,
+                    false,
+                )
             }
-            (81..=86, _) => (format!("for {i} in 0..{} {{\n", 1 + self.rng.below(4)), String::new(), 4, true),
-            _ => (format!("for {i} in 0..{} {{\n", 5 + self.rng.below(40)), String::new(), 45, false),
+            (81..=86, _) => (
+                format!("for {i} in 0..{} {{\n", 1 + self.rng.below(4)),
+                String::new(),
+                4,
+                true,
+            ),
+            _ => (
+                format!("for {i} in 0..{} {{\n", 5 + self.rng.below(40)),
+                String::new(),
+                45,
+                false,
+            ),
         };
         let has_tail = !tail.is_empty();
         scope.rounds *= rounds;
@@ -168,7 +208,12 @@ impl Gen {
 
     /// An index that is nearly always in range.
     fn place_of(&mut self, scope: &Scope) -> String {
-        let fitting: Vec<&String> = scope.counters.iter().filter(|c| c.1).map(|c| &c.0).collect();
+        let fitting: Vec<&String> = scope
+            .counters
+            .iter()
+            .filter(|c| c.1)
+            .map(|c| &c.0)
+            .collect();
         if fitting.is_empty() || self.rng.pct(15) {
             let any = self.whole(scope, 1);
             return format!("rem_euclid({any}, {LEN})");
@@ -202,9 +247,10 @@ impl Gen {
         if d == 0 || self.rng.pct(20) {
             return match self.rng.below(10) {
                 0..=2 => self.number(),
-                3..=5 if !scope.counters.is_empty() => {
-                    scope.counters[self.rng.below(scope.counters.len())].0.clone()
-                }
+                3..=5 if !scope.counters.is_empty() => scope.counters
+                    [self.rng.below(scope.counters.len())]
+                .0
+                .clone(),
                 _ if scope.wholes.is_empty() => "7".to_string(),
                 _ => scope.wholes[self.rng.below(scope.wholes.len())].clone(),
             };
@@ -223,7 +269,11 @@ impl Gen {
                 let op = self.rng.pick(&["/", "%"]);
                 format!("({a} {op} ({} | 1))", self.whole(scope, d - 1))
             }
-            15 => format!("({a} {} {})", self.rng.pick(&["<<", ">>"]), self.rng.below(66)),
+            15 => format!(
+                "({a} {} {})",
+                self.rng.pick(&["<<", ">>"]),
+                self.rng.below(66)
+            ),
             16 if scope.loops > 0 => format!("v[{}]", self.place_of(scope)),
             17 if scope.loops > 0 => format!("r[{}]", self.place_of(scope)),
             18 => format!("max({a}, {})", self.whole(scope, d - 1)),
@@ -236,7 +286,10 @@ impl Gen {
             return match self.rng.below(10) {
                 0..=2 => self.rng.pick(&FLOATS).to_string(),
                 3 if !scope.counters.is_empty() => {
-                    format!("to_f64({})", scope.counters[self.rng.below(scope.counters.len())].0)
+                    format!(
+                        "to_f64({})",
+                        scope.counters[self.rng.below(scope.counters.len())].0
+                    )
                 }
                 _ if scope.points.is_empty() => "0.5".to_string(),
                 _ => scope.points[self.rng.below(scope.points.len())].clone(),

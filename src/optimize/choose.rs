@@ -17,7 +17,10 @@ fn is_cheap(g: &Graph, b: Blk) -> bool {
     insts.len() <= MAX_IDLE
         && insts.iter().all(|v| match g.op(*v) {
             Op::Bin(op) => !takes_points(op) && op != Bin::Mul,
-            Op::Un(op) => !matches!(op, crate::ir::Un::Sqrt | crate::ir::Un::ToFloat | crate::ir::Un::ToInt),
+            Op::Un(op) => !matches!(
+                op,
+                crate::ir::Un::Sqrt | crate::ir::Un::ToFloat | crate::ir::Un::ToInt
+            ),
             Op::Scaled(_) => true,
             _ => false,
         })
@@ -82,7 +85,9 @@ pub(super) fn choose(g: &mut Graph) {
             };
             let (x, y) = (g.phis[i as usize][one], g.phis[i as usize][other]);
             if x != y {
-                let is_whole = ![*v, x, y].iter().any(|v| is_point.get(*v as usize) == Some(&true));
+                let is_whole = ![*v, x, y]
+                    .iter()
+                    .any(|v| is_point.get(*v as usize) == Some(&true));
                 chosen.push((if is_whole { i } else { NONE }, x, y));
             }
         }

@@ -265,7 +265,8 @@ pub(super) fn shape(g: &mut Graph, units: &Units) -> Shape {
             writes[*v as usize] = count;
             count += u32::from(g.op(*v).writes());
             let cond = g.args(*v)[0];
-            let is_asked = g.op(*v) == Op::Select && uses.asked[cond as usize] == uses.count[cond as usize];
+            let is_asked =
+                g.op(*v) == Op::Select && uses.asked[cond as usize] == uses.count[cond as usize];
             let is_plain = |op: Bin| is_comparison(op) && !matches!(op, Bin::FEq | Bin::FNe);
             if is_asked && matches!(g.op(cond), Op::Bin(op) if is_plain(op)) {
                 // The last one of those that ask decides from where on memory has to stay as it is.

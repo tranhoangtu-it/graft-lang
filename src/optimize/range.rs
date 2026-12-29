@@ -73,7 +73,9 @@ impl Ranges<'_> {
                 break;
             }
             let is_only = self.g.blocks[b as usize].preds.len() == 1;
-            if let (End::Branch { cond, yes, no }, true) = (self.g.blocks[above as usize].end, is_only) {
+            if let (End::Branch { cond, yes, no }, true) =
+                (self.g.blocks[above as usize].end, is_only)
+            {
                 if let (Op::Bin(op), true) = (self.g.op(cond), yes != no) {
                     let op = if yes == b { Some(op) } else { opposite(op) };
                     let [x, y, _] = self.g.args(cond);
@@ -178,9 +180,12 @@ impl Ranges<'_> {
         let (mut goes_up, mut goes_down) = (true, true);
         let mut is_moving = false;
         let mut most = 0;
-        for (a, from) in g.phis[phi as usize].iter().zip(&g.blocks[block as usize].preds) {
+        for (a, from) in g.phis[phi as usize]
+            .iter()
+            .zip(&g.blocks[block as usize].preds)
+        {
             let (base, step) = apart(g, *a);
-            if self.starts[block as usize] && base == v && step.abs() <= MAX_STEP {
+            if self.starts[block as usize] && base == v && (-MAX_STEP..=MAX_STEP).contains(&step) {
                 goes_up &= step >= 0;
                 goes_down &= step <= 0;
                 most = most.max(step.abs());
@@ -197,7 +202,10 @@ impl Ranges<'_> {
         if is_moving {
             // Where it starts is the end it moves away from.
             let mut start: Option<Span> = None;
-            for (a, from) in g.phis[phi as usize].iter().zip(&g.blocks[block as usize].preds) {
+            for (a, from) in g.phis[phi as usize]
+                .iter()
+                .zip(&g.blocks[block as usize].preds)
+            {
                 if apart(g, *a).0 != v {
                     let own = self.span(*a, (*from, END), depth);
                     start = Some(start.map_or(own, |s| (s.0.min(own.0), s.1.max(own.1))));
@@ -229,7 +237,8 @@ impl Ranges<'_> {
         let far = self.span(own, here, 3);
         let above_least = far.0 > i64::MIN + 2 * SMALL;
         let below_most = far.1 < i64::MAX - 2 * SMALL;
-        if by.abs() > SMALL || by < 0 && !above_least {
+        let is_small = |c: i64| (-SMALL..=SMALL).contains(&c);
+        if !is_small(by) || by < 0 && !above_least {
             return false;
         }
         for (op, a, b) in self.conditions(here.0) {
@@ -242,7 +251,7 @@ impl Ranges<'_> {
                 _ => continue,
             };
             let ((a, plus), (b, less)) = (apart(self.g, a), apart(self.g, b));
-            if a != own || b != y || plus.abs() > SMALL || less.abs() > SMALL {
+            if a != own || b != y || !is_small(plus) || !is_small(less) {
                 continue;
             }
             let fits = plus == 0 || plus > 0 && below_most || plus < 0 && above_least;
@@ -269,7 +278,9 @@ impl Ranges<'_> {
         }
         self.open.push(own);
         let g = self.g;
-        let mut ways = g.phis[i as usize].iter().zip(&g.blocks[block as usize].preds);
+        let mut ways = g.phis[i as usize]
+            .iter()
+            .zip(&g.blocks[block as usize].preds);
         let all = ways.all(|(a, from)| self.is_less(*a, y, (*from, END), depth - 1));
         self.open.pop();
         all
@@ -352,7 +363,10 @@ pub(super) fn narrow(g: &mut Graph) {
             match g.op(*v) {
                 Op::InRange(_) => {
                     asked.push(*v);
-                    passed.entry(g.args(*v)[0]).or_default().push((*v, i as u32));
+                    passed
+                        .entry(g.args(*v)[0])
+                        .or_default()
+                        .push((*v, i as u32));
                 }
                 Op::Div { signed: true, .. } => asked.push(*v),
                 _ => {}

@@ -44,12 +44,18 @@ pub(super) fn verify(g: &Graph, pass: &str) -> Result<(), String> {
                 });
             }
             if bad != NONE {
-                return wrong(pass, format!("v{v} in b{b} reads v{bad}, which is not there"));
+                return wrong(
+                    pass,
+                    format!("v{v} in b{b} reads v{bad}, which is not there"),
+                );
             }
         }
         let last = g.end_reads(*b);
         if last != NONE && !g.op(last).is_free() && !holds(last, *b, usize::MAX) {
-            return wrong(pass, format!("the end of b{b} reads v{last}, which is not there"));
+            return wrong(
+                pass,
+                format!("the end of b{b} reads v{last}, which is not there"),
+            );
         }
         for to in g.successors(*b) {
             if !g.blocks[to as usize].preds.contains(b) {

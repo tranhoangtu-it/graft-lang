@@ -271,4 +271,65 @@ impl Asm {
     pub fn jump_unordered(&mut self, l: super::Label) {
         self.jump_on(0x8A, l);
     }
+
+    /// Like `finish`, with the short form of each jump that does not go far. All fixups are
+    /// those of jumps.
+    pub fn finish_short(self) -> Result<(Vec<u8>, Vec<Reloc>), String> {
+        let targets = self
+            .fixups
+            .iter()
+            .map(|(_, l)| self.labels[l.0].ok_or("internal error: unbound label"))
+            .collect::<Result<Vec<usize>, _>>()?;
+        let places: Vec<usize> = self.fixups.iter().map(|(at, _)| *at).collect();
+        // The bytes a jump gets shorter by: `jmp` has one before its distance, others two.
+        let gains: Vec<usize> = places
+            .iter()
+            .map(|at| if self.code[at - 1] == 0xE9 { 3 } else { 4 })
+            .collect();
+        let mut is_short = vec![false; places.len()];
+        // How much shorter the code is before each jump, and before a place in it.
+        let mut before = vec![0usize; places.len() + 1];
+        let shift = |before: &[usize], p: usize| before[places.partition_point(|at| *at < p)];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for i in 0..places.len() {
+                before[i + 1] = before[i] + if is_short[i] { gains[i] } else { 0 };
+            }
+            for i in 0..places.len() {
+                let from = places[i] + 4 - before[i + 1];
+                let to = targets[i] - shift(&before, targets[i]);
+                // What is shortened later only brings the two closer.
+                if !is_short[i] && i8::try_from(to as i64 - from as i64).is_ok() {
+                    (is_short[i], changed) = (true, true);
+                }
+            }
+        }
+        let mut code = Vec::with_capacity(self.code.len() - before[places.len()]);
+        let mut copied = 0;
+        for i in 0..places.len() {
+            let far = targets[i] - shift(&before, targets[i]);
+            let own = places[i] + 4 - before[i + 1];
+            let by = far as i64 - own as i64;
+            if is_short[i] {
+                let start = places[i] - (gains[i] - 2);
+                code.extend_from_slice(&self.code[copied..start]);
+                let op = match self.code[places[i] - 1] {
+                    0xE9 => 0xEB,
+                    condition => condition - 0x10,
+                };
+                code.extend_from_slice(&[op, by as i8 as u8]);
+            } else {
+                code.extend_from_slice(&self.code[copied..places[i]]);
+                code.extend_from_slice(&(by as i32).to_le_bytes());
+            }
+            copied = places[i] + 4;
+        }
+        code.extend_from_slice(&self.code[copied..]);
+        let mut relocs = self.relocs;
+        for r in &mut relocs {
+            r.at -= shift(&before, r.at);
+        }
+        Ok((code, relocs))
+    }
 }
