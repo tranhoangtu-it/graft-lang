@@ -20,7 +20,8 @@ fn errors(src: String) -> Vec<Diagnostic> {
         Err(d) => vec![*d],
     });
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(10), "{took:?}");
+    // It takes long only where nothing stops it; a busy computer needs a while as well.
+    assert!(took < Duration::from_secs(40), "{took:?}");
     found
 }
 

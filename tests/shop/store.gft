@@ -1,0 +1,46 @@
+use crate::model::{Item, Money};
+use std::fmt;
+
+#[derive(Debug)]
+pub enum StoreError { Bad(String), Missing(String), TooFew { name: String, have: u32, want: u32 } }
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Bad(why) => write!(f, "{why}"),
+            Self::Missing(name) => write!(f, "there is no {name}"),
+            Self::TooFew { name, have, want } => write!(f, "only {have} {name}, not {want}"),
+        }
+    }
+}
+
+pub struct Store { path: String, items: Vec<Item> }
+
+impl Store {
+    pub fn load(path: &str) -> Result<Self, StoreError> {
+        let items = match std::fs::read_to_string(path) {
+            Ok(text) => from_json(&text).map_err(|e| StoreError::Bad(format!("{path}: {e}")))?,
+            Err(_) => Vec::new(),
+        };
+        Ok(Self { path: path.to_string(), items })
+    }
+    pub fn save(&self) -> Result<(), StoreError> {
+        std::fs::write(&self.path, to_json(&self.items)).map_err(|e| StoreError::Bad(e.to_string()))
+    }
+    pub fn items(&self) -> &[Item] { &self.items }
+    pub fn add(&mut self, item: Item) {
+        match self.items.iter_mut().find(|i| i.name == item.name) {
+            Some(known) => { known.count += item.count; known.price = item.price; }
+            None => self.items.push(item),
+        }
+    }
+    pub fn sell(&mut self, name: &str, count: u32) -> Result<Money, StoreError> {
+        let item = self.items.iter_mut().find(|i| i.name == name).ok_or_else(|| StoreError::Missing(name.to_string()))?;
+        if item.count < count {
+            return Err(StoreError::TooFew { name: name.to_string(), have: item.count, want: count });
+        }
+        item.count -= count;
+        Ok(item.price * count)
+    }
+    pub fn value(&self) -> Money { self.items.iter().map(|i| i.price * i.count).fold(Money(0), |a, b| a + b) }
+}

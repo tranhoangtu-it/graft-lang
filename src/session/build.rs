@@ -80,7 +80,9 @@ impl Session {
             needed.chain(start),
             &mut self.instances,
             false,
-        )?;
+        );
+        let codes = || self.slots.iter().filter_map(|s| s.code.as_ref());
+        let found = found.map_err(|e| e.among(codes()))?;
         let entry = start.map_or_else(|| "main".to_string(), Instance::symbol);
         Ok((entry, found))
     }

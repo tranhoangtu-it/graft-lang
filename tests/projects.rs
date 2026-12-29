@@ -449,3 +449,49 @@ fn the_compiler_says_which_version_it_is() {
     assert_eq!(String::from_utf8_lossy(&said.stdout), want);
     assert!(said.status.success());
 }
+
+/// `tests/shop` is a program in four files, written the way a Rust programmer writes one.
+#[test]
+fn a_project_written_like_one_of_rust_works_as_it_is() {
+    let files = [
+        (
+            "graft.toml",
+            "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/main.gft", include_str!("shop/main.gft")),
+        ("src/model.gft", include_str!("shop/model.gft")),
+        ("src/store.gft", include_str!("shop/store.gft")),
+        ("src/report.gft", include_str!("shop/report.gft")),
+    ];
+    let folder = Folder::new("shop", &files);
+    let shop = |release: bool, args: &[&str]| {
+        let how: &[&str] = if release {
+            &["run", "--release", "--"]
+        } else {
+            &["run", "--"]
+        };
+        let out = folder.graft(&[how, args].concat());
+        (out.status.code(), stdout(&out) + &stderr(&out))
+    };
+    for (args, code, said) in [
+        (&["add", "apple", "1.25", "10"][..], 0, ""),
+        (&["add", "melon", "3", "2"], 0, ""),
+        (&["sell", "apple", "4"], 0, "sold 4 x apple for 5.00\n"),
+        (&["value"], 0, "13.50\n"),
+        (&["sell", "kiwi", "1"], 1, "error: there is no kiwi\n"),
+        (&["sell", "melon", "5"], 1, "error: only 2 melon, not 5\n"),
+        (&["add", "x", "1.234", "1"], 1, "error: bad price 1.234\n"),
+    ] {
+        assert_eq!(
+            shop(false, args),
+            (Some(code), said.to_string()),
+            "{args:?}"
+        );
+    }
+    let table = "name     price  count\napple     1.25      6\nmelon     3.00      2\n";
+    assert_eq!(shop(true, &["list"]), (Some(0), table.to_string()));
+    let (code, said) = shop(false, &[]);
+    assert!(code == Some(2) && said.starts_with("usage: shop"), "{said}");
+    let tests = stdout(&folder.graft(&["test"]));
+    assert!(tests.contains("1 passed, 0 failed"), "{tests}");
+}

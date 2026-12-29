@@ -11,6 +11,7 @@ mod handles;
 mod imports;
 mod items;
 mod macros;
+mod modules;
 mod patterns;
 mod settle;
 mod sockets;
@@ -174,6 +175,7 @@ fn parse_with(
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
     if errors.is_empty() {
+        modules::unwrap(&mut toks);
         errors = imports::bring_in(&mut toks);
     }
     if !errors.is_empty() {

@@ -577,6 +577,13 @@ impl<'s> Checker<'s> {
         cx.path = vec![(Kind::Fn, 3)];
         let body = &f.kids[3];
         self.block(body, &mut cx);
+        if f.kids[1].val == crate::ast::NEVER && cx.flow.reachable {
+            let msg = format!(
+                "function `{}` is declared not to come back (`-> !`), but its end can be reached",
+                defs::last_part(&f.val)
+            );
+            self.error(&cx, "E0205", body, msg, None);
+        }
         if cx.ret != Ty::Unit && cx.flow.reachable {
             let msg = format!(
                 "function `{}` can reach its end without returning a `{}`",

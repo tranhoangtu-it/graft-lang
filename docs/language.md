@@ -791,6 +791,10 @@ it is used, then at the root, then in the library. There is nothing to import an
 declare. The code of another file is used with its module: `let s = shapes::Shape::Dot;`. The name of
 a module starts with a small letter.
 
+What Rust programs say about modules is read as well: `mod shapes;` says nothing new, and after
+`use crate::shapes::{Shape, area};` the short names mean those of the module. A module with braces
+after its name goes into a file of its own, unless it holds tests.
+
 ## Projects and packages
 
 `graft new hello` makes a project: a folder with `graft.toml`, its sources in `src/`, a
@@ -850,7 +854,8 @@ patches change only the files of the project.
 
 Every function whose name starts with `test_` is a test. `graft test <file or folder>` runs them
 all, each in a process of its own. A test fails if it panics, if an `assert` or `assert_eq(got,
-wanted)` doesn't hold, or if it returns an error.
+wanted)` doesn't hold, or if it returns an error. The functions marked with `#[test]` in a
+`#[cfg(test)] mod tests` of Rust are tests as well, called `test_..`.
 
 ```rust
 fn double(n: i64) -> i64 { n * 2 }

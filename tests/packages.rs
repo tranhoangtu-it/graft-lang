@@ -233,7 +233,9 @@ fn a_new_project_builds_runs_and_is_tested_from_any_folder() {
     says(&world.refused("", &["new", "hello"]), "there already");
     // A path, whose last part need not be a name of the language.
     world.ok("", &["new", "hello/my-tool"]);
-    assert!(world.ok("hello/my-tool", &["run"]).contains("Hello, world!"));
+    assert!(world
+        .ok("hello/my-tool", &["run"])
+        .contains("Hello, world!"));
     says(&world.refused("hello", &["init"]), "already");
 
     world.ok("", &["new", "--lib", "helpers"]);

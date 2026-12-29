@@ -1,0 +1,27 @@
+use std::fmt;
+use std::ops::{Add, Mul};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Money(pub u64);
+
+impl Money {
+    pub fn parse(s: &str) -> Option<Money> {
+        let (whole, cents) = s.split_once('.').unwrap_or((s, "0"));
+        let whole: u64 = whole.parse().ok()?;
+        let cents: u64 = format!("{cents:0<2}").parse().ok()?;
+        if cents >= 100 { None } else { Some(Money(whole * 100 + cents)) }
+    }
+}
+
+impl fmt::Display for Money {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{:02}", self.0 / 100, self.0 % 100)
+    }
+}
+
+impl Add for Money { type Output = Money; fn add(self, o: Money) -> Money { Money(self.0 + o.0) } }
+impl Mul<u32> for Money { type Output = Money; fn mul(self, n: u32) -> Money { Money(self.0 * n as u64) } }
+impl std::iter::Sum for Money { fn sum<I: Iterator<Item = Money>>(iter: I) -> Money { iter.fold(Money(0), |a, b| a + b) } }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item { pub name: String, pub price: Money, pub count: u32 }

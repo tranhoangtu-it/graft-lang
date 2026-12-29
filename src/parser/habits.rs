@@ -1028,7 +1028,16 @@ impl Parser {
     }
 
     /// `use std::..;`, which there is no need for: a program sees all of the library.
+    /// What was said about one, or inside of it, goes to what comes next.
     pub(super) fn skip_imports(&mut self) -> R<()> {
+        let mut said = Vec::new();
+        self.skip_all_imports(&mut said)?;
+        let next = &mut self.toks[self.pos].comments;
+        next.splice(0..0, said);
+        Ok(())
+    }
+
+    fn skip_all_imports(&mut self, said: &mut Vec<crate::lexer::Comment>) -> R<()> {
         loop {
             let of_rust = |w: &str| {
                 let known = [
@@ -1066,6 +1075,7 @@ impl Parser {
                     let word = word.clone();
                     self.note_import(&word);
                 }
+                said.append(&mut self.toks[self.pos].comments);
                 match self.bump()?.0 {
                     T::LBracket => open += 1,
                     T::RBracket => open -= 1,
