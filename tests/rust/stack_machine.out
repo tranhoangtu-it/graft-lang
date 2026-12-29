@@ -1,0 +1,3 @@
+factorial: ok in 59 steps, out=[720, 144] stack=[]
+bad_div: fault DivByZero(2)
+spin: fault StepLimit

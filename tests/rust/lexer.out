@@ -1,0 +1,40 @@
+> let area = 3.14 * r * r;
+    Keyword("let")
+    Ident("area")
+    Punct('=')
+    Number(3.14)
+    Punct('*')
+    Ident("r")
+    Punct('*')
+    Ident("r")
+    Punct(';')
+> fn greet(name: str) -> str { return "hi " + name; }
+    Keyword("fn")
+    Ident("greet")
+    Punct('(')
+    Ident("name")
+    Punct(':')
+    Ident("str")
+    Punct(')')
+    Arrow
+    Ident("str")
+    Punct('{')
+    Keyword("return")
+    Str("hi ")
+    Punct('+')
+    Ident("name")
+    Punct(';')
+    Punct('}')
+> let x = 1.2.3;
+    Keyword("let")
+    Ident("x")
+    Punct('=')
+    error at 8: bad number
+> let s = "open
+    Keyword("let")
+    Ident("s")
+    Punct('=')
+    error at 8: unterminated string
+> a @ b
+    Ident("a")
+    error at 2: unexpected character

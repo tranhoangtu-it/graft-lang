@@ -1,0 +1,13 @@
+1 + 2 * 3 = 7
+(1 + 2) * 3 = 9
+-x * 2 - 1 = -7
+2 * (half + x) = 7
+7 / (3 - x): error: division by zero
+1 + : error: unexpected end
+4 $ 4: error: unexpected '$'
+(1 + 2: error: expected )
+1 2: error: something after the end
+y + 1: error: unknown variable y
+8 / 4 / 2 = 1
+2.5*4 = 10
+Ok([Name("a1"), Op('+'), Open, Num(2.0), Close])

@@ -1,0 +1,10 @@
+primes below 10000: 1229
+last five: [9931, 9941, 9949, 9967, 9973]
+twin pairs: 205
+360 = 2^3 * 3^2 * 5 (24 divisors)
+9699690 = 2 * 3 * 5 * 7 * 11 * 13 * 17 * 19 (256 divisors)
+1000000007 = 1000000007 (2 divisors)
+1048576 = 2^20 (21 divisors)
+inverse of 3 mod 11: Some(4)
+inverse of 6 mod 9: None
+crt solution: 23

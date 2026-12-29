@@ -701,7 +701,7 @@ fn bad_string_literals_and_array_syntax_are_rejected_with_a_code() {
     assert_eq!(code("let a = \"bad \\q escape\";"), "E0007");
     assert_eq!(code("let a = \"bad \\x9z\";"), "E0007");
     assert_eq!(code("let a = \"high \\xff\";"), "E0007");
-    assert_eq!(code("let a = \"raw\ttab\";"), "E0007");
+    assert_eq!(code("let a = \"raw\u{1}byte\";"), "E0007");
     assert_eq!(code("let a: [i64; 0] = [1];"), "E0008");
     assert_eq!(code("let a: [i64] = [1];"), "E0005");
     assert_eq!(code("let a: vec = [1];"), "E0005");

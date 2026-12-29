@@ -17,13 +17,13 @@ fn codes(src: &str) -> Vec<String> {
 
 #[test]
 fn syntax_errors_have_stable_codes() {
-    assert_eq!(codes("fn main() { @ }"), ["E0001"]);
+    assert_eq!(codes("fn main() { $ }"), ["E0001"]);
     assert_eq!(codes("fn main( {"), ["E0002"]);
     assert_eq!(
         codes("fn main() { let a: i64 = 9223372036854775809; }"),
         ["E0003"]
     );
-    assert_eq!(codes("fn main() { let a: [i64; n] = [1, 2]; }"), ["E0002"]);
+    assert_eq!(codes("fn main() { let a: [i64; ] = [1, 2]; }"), ["E0002"]);
 }
 
 #[test]

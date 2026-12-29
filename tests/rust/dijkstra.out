@@ -1,0 +1,7 @@
+Arden    0  Arden
+Bex      7  Arden -> Bex
+Cove     9  Arden -> Cove
+Dunn    20  Arden -> Cove -> Dunn
+Elm     20  Arden -> Cove -> Ford -> Elm
+Ford    11  Arden -> Cove -> Ford
+Gale   unreachable

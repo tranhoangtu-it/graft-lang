@@ -1,0 +1,9 @@
+build   Ash - Dune  cost  5
+build Cedar - Elm   cost  5
+build  Dune - Fern  cost  6
+build   Ash - Birch cost  7
+build Birch - Elm   cost  7
+build   Elm - Glen  cost  9
+total cost 39, rejected 5, components 2
+cluster 1: Ash Birch Cedar Dune Elm Fern Glen
+cluster 2: Holt

@@ -1,0 +1,6 @@
+permutation: [14, 4, 7, 1, 12, 13, 3, 0, 9, 10, 11, 15, 5, 6, 8, 2]
+inversions: 64
+brute force: 64
+block  4: [26, 28, 45, 21]
+block  8: [54, 66]
+block 16: [120]

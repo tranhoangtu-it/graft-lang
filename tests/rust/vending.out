@@ -1,0 +1,19 @@
+credit 100                               [Collecting { credit: 100 }]
+need 35 more                             [Collecting { credit: 100 }]
+rejected coin 3                          [Collecting { credit: 100 }]
+credit 200                               [Collecting { credit: 200 }]
+dispensed cola, change [25, 25, 10, 5]   [Idle]
+credit 100                               [Collecting { credit: 100 }]
+cola sold out                            [Collecting { credit: 100 }]
+gum sold out                             [Collecting { credit: 100 }]
+no slot Z9                               [Collecting { credit: 100 }]
+refunded [100]                           [Idle]
+credit 100                               [Collecting { credit: 100 }]
+dispensed chips, change [10]             [Idle]
+credit 25                                [Collecting { credit: 25 }]
+jammed, holding 25                       [OutOfOrder]
+out of order                             [OutOfOrder]
+bank: 225
+A1 cola x0
+B2 chips x2
+C3 gum x0

@@ -1,0 +1,15 @@
+ 0 a [a  ] miss
+ 1 b [ba ] miss
+ 2 c [cba] miss
+ 3 a [acb] hit (loaded at 0)
+ 4 b [bac] hit (loaded at 1)
+ 5 d [dba] miss, evict c
+ 6 a [adb] hit (loaded at 0)
+ 7 a [adb] hit (loaded at 0)
+ 8 e [ead] miss, evict b
+ 9 b [bea] miss, evict d
+10 c [cbe] miss, evict a
+11 b [bce] hit (loaded at 9)
+12 d [dbc] miss, evict e
+13 d [dbc] hit (loaded at 12)
+hits=6 misses=8

@@ -1,0 +1,29 @@
+> look
+Hall; you see: 
+> go down
+It is too dark to go down.
+> go north
+You enter the Library.
+> take lamp
+Taken: lamp
+> go south
+You enter the Hall.
+> go east
+The door is locked.
+> go down
+You enter the Cellar.
+> take key
+Taken: key
+> go up
+You enter the Hall.
+> go east
+You enter the Garden.
+> look
+Garden; you see: rose
+> take rose
+Taken: rose
+> dance
+I don't understand 'dance'.
+> inv
+carrying ["lamp", "key", "rose"]
+You win!

@@ -1,0 +1,7 @@
+RUST   (1,1) E
+TRAIT  (7,1) N; (7,2) E
+BORROW (1,7) S
+SLICE  (8,5) W
+TUPLE  (5,2) E
+LIFE   (3,2) E
+not found: MATCH, CRATE

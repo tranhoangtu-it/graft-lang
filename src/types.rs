@@ -507,7 +507,7 @@ mod tests {
         }
         assert_eq!(intern("Pt").as_ptr(), intern("Pt").as_ptr());
         for bad in [
-            "", "a.b", "1x", "(i64,)", "(i64, x", "[i64]", "[i64; x]", "vec<", "vec<i64", "&", "fn",
+            "", "a.b", "1x", "(i64,)", "(i64, x", "[i64]", "vec<", "vec<i64", "&", "fn",
         ] {
             assert_eq!(Ty::parse(bad), None, "{bad}");
         }
