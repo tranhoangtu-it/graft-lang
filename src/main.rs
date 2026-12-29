@@ -11,7 +11,7 @@ use graft::diag::{report_human, report_json, Diagnostic};
 use graft::hash::to_hex;
 use graft::json::escape;
 use graft::parser::ParsedFile;
-use graft::repair::{repair, Repaired};
+use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
 use graft::{ast, bench_gen, build, check, link, optimize, patch, printer, project, serve};
@@ -40,8 +40,9 @@ usage:
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft --version                                 the version of the compiler
 
-  With --fix the fixes the compiler is sure of go into the files first, a line for each, and
-  the command goes on with what is right then.
+  What is plain, such as a missing `mut` or a value that has to be copied, is read as it is
+  meant, with a note. With --fix the fixes the compiler is sure of go into the files first, a
+  line for each, and the command goes on with what is right then.
   With --json errors come as JSON, with the patches that fix them, and so does the result.
 ";
 
@@ -210,7 +211,8 @@ fn with_path(args: &[String], usage: &str, most: usize) -> Result<(Args, String)
 }
 
 /// Loads the project and runs the semantic check unless there are syntax errors. With `fix`
-/// what the errors are sure of is put right first.
+/// what the errors are sure of is put right first. Without it, and for a person, what is
+/// plain is read as it is meant, and the files stay as they are.
 fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagnostic>), String> {
     let (proj, mut diags) = project::load(Path::new(path))?;
     if !diags.is_empty() {
@@ -218,8 +220,11 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
     }
     diags = check::check_project(&proj);
     let is_sure = |d: &Diagnostic| d.fix.as_ref().is_some_and(|f| f.sure);
-    if !fix || !diags.iter().any(is_sure) {
+    if !diags.iter().any(is_sure) || !fix && JSON.load(Ordering::Relaxed) {
         return Ok((proj, diags));
+    }
+    if !fix {
+        return Ok(read_as_meant(path, proj, diags));
     }
     let Ok(mut session) = Session::open(Path::new(path)) else {
         return Ok((proj, diags));
@@ -230,6 +235,40 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
         eprintln!("{}", told(f));
     }
     load_and_check(path, false)
+}
+
+/// The project with what is plain put right in memory, if no error is left then. Otherwise
+/// the errors that are more than that.
+fn read_as_meant(
+    path: &str,
+    proj: project::Project,
+    diags: Vec<Diagnostic>,
+) -> (project::Project, Vec<Diagnostic>) {
+    let Ok(mut session) = Session::open(Path::new(path)) else {
+        return (proj, diags);
+    };
+    let (is_right, fixed) = understand(&mut session);
+    if !is_right {
+        let left = session.diagnostics();
+        let is_left = |d: &&Diagnostic| {
+            let same = |l: &Diagnostic| l.code == d.code && l.message == d.message;
+            left.iter().any(same)
+        };
+        let shown: Vec<Diagnostic> = diags.iter().filter(is_left).cloned().collect();
+        return (proj, if shown.is_empty() { diags } else { shown });
+    }
+    let mut lines: Vec<usize> = diags.iter().map(|d| d.start.line).collect();
+    lines.dedup();
+    let lines: Vec<String> = lines.iter().map(usize::to_string).collect();
+    eprintln!(
+        "note: {} read as meant, line {}; --fix writes it down",
+        match fixed.len() {
+            1 => "1 slip".to_string(),
+            n => format!("{n} slips"),
+        },
+        lines.join(", ")
+    );
+    (session.into_project(), Vec::new())
 }
 
 /// What was put right, in a line.
@@ -257,13 +296,16 @@ fn cmd_check(args: &[String]) -> i32 {
         };
     }
     let t0 = Instant::now();
-    let (proj, mut diags) = match project::load(Path::new(&path)) {
+    let (mut proj, mut diags) = match project::load(Path::new(&path)) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
     let t_load = t0.elapsed();
     if diags.is_empty() {
         diags = check::check_project(&proj);
+        if !diags.is_empty() && !a.has("--json") {
+            (proj, diags) = read_as_meant(&path, proj, diags);
+        }
     }
     let elapsed = t0.elapsed();
     print_diags(&diags, !a.has("--json"));

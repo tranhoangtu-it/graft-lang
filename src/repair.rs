@@ -31,13 +31,31 @@ impl Repaired {
     }
 }
 
+/// What a program can leave to the compiler: who owns a value, what is lent, what changes,
+/// which effects a function has, and that a whole number becomes one with a point. There is
+/// one way to say each of these where it is missing, unlike for a name.
+const PLAIN: [&str; 11] = [
+    "E0201", "E0203", "E0301", "E0402", "E0403", "E0404", "E0405", "E0406", "E0602", "E0604",
+    "E0605",
+];
+
+/// Puts right only what is plain. True when no error is left.
+pub fn understand(session: &mut Session) -> (bool, Vec<Repaired>) {
+    let repaired = repair_some(session, |d| PLAIN.contains(&d.code.as_str()));
+    (session.diagnostics().is_empty(), repaired)
+}
+
 pub fn repair(session: &mut Session) -> Vec<Repaired> {
+    repair_some(session, |_| true)
+}
+
+fn repair_some(session: &mut Session, may: impl Fn(&Diagnostic) -> bool) -> Vec<Repaired> {
     let mut repaired = Vec::new();
     // The same fix of the same code a second time would go round in circles.
     let mut tried: HashSet<String> = HashSet::new();
     for _ in 0..MAX_CHECKS {
         let before = repaired.len();
-        for diagnostic in session.diagnostics() {
+        for diagnostic in session.diagnostics().into_iter().filter(&may) {
             let Some(Fix {
                 description,
                 sure: true,

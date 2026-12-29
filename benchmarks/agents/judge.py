@@ -3,7 +3,8 @@
     python judge.py <tests> <folder of an agent>.. [-o results.json]
 
 A program is right if it gives the right answer for every hidden test within 10 seconds, built
-with optimisation. The rest comes from the log of `tool.py`.
+with optimisation. The rest comes from the log of `tool.py`. `tolerance.json` among the tests says
+for which programs a number that is this close is right.
 """
 
 from __future__ import annotations
@@ -31,10 +32,10 @@ def build(settings: dict, source: Path, exe: Path) -> tuple[bool, str]:
     return done.returncode == 0, done.stdout + done.stderr
 
 
-def agrees(name: str, got: str, want: str) -> bool:
-    if name == "p6":
+def agrees(got: str, want: str, tolerance: float | None) -> bool:
+    if tolerance is not None:
         try:
-            return len(got.split()) == 1 and abs(float(got) - float(want)) <= 1.1e-5
+            return len(got.split()) == 1 and abs(float(got) - float(want)) <= tolerance
         except ValueError:
             return False
     return [line.split() for line in got.strip().splitlines()] == [line.split() for line in want.strip().splitlines()]
@@ -44,6 +45,8 @@ def judge(folder: Path, tests: Path, work: Path) -> dict:
     settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     log = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((folder / "log").glob("*.json"))]
     out = {"language": settings["language"], "agent": folder.name, "programs": {}}
+    close = tests / "tolerance.json"
+    tolerance = json.loads(close.read_text(encoding="utf-8")) if close.is_file() else {}
     for name in PROGRAMS:
         source = folder / f"{name}{SUFFIX[settings['language']]}"
         calls = [e for e in log if e["program"] == name]
@@ -77,7 +80,7 @@ def judge(folder: Path, tests: Path, work: Path) -> dict:
                 if done.returncode != 0:
                     entry["failed"].append(f"{given.stem}: exit code {done.returncode}: {done.stderr[:200]}")
                     break
-                if not agrees(name, done.stdout, want):
+                if not agrees(done.stdout, want, tolerance.get(name)):
                     entry["failed"].append(f"{given.stem}: wrong")
                     break
             if times:

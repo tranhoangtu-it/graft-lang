@@ -13,7 +13,7 @@ use crate::codegen::FnCode;
 use crate::defs::{is_generic, is_reserved};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
-use crate::parser::{parse_all, parse_in};
+use crate::parser::{number_lines, parse_all, parse_in};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
@@ -334,6 +334,26 @@ impl Session {
         };
         session.recheck_all();
         Ok(session)
+    }
+
+    /// The checked project, with the texts it was read from and the lines in them. What was
+    /// patched stands where the node before it was.
+    pub fn into_project(self) -> Project {
+        let Session {
+            mut project,
+            on_disk,
+            ..
+        } = self;
+        for (file, text) in project.files.iter_mut().zip(on_disk) {
+            file.text = text;
+        }
+        let of = |n: &Node| n.span.file;
+        for items in project.items.chunk_by(|a, b| of(a) == of(b)) {
+            if let Some(file) = project.files.get(of(&items[0]) as usize) {
+                number_lines(&file.text, items);
+            }
+        }
+        project
     }
 
     pub fn functions(&self) -> usize {

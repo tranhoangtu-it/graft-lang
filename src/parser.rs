@@ -118,7 +118,7 @@ pub(crate) fn in_module(mut item: Node, module: &str) -> Node {
 }
 
 /// Notes in every node the line it starts on, from 1.
-fn number_lines(src: &str, items: &[Node]) {
+pub(crate) fn number_lines(src: &str, items: &[Node]) {
     struct Lines {
         /// Offset of the end of every line.
         ends: Vec<u32>,

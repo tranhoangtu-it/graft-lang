@@ -1,54 +1,34 @@
-# Graft for those who know Rust
+# Graft
 
-Write Rust, only shorter: no traits, `impl`, macros, lifetimes, `*`, `.iter()` or `.collect()`, and the only
-integer is `i64`. What this page does not mention is as in Rust. A block with one statement stands on
-one line. The compiler takes milliseconds and says what is wrong, so write everything first and then
-check all of it at once.
+Graft reads ordinary Rust (without trait objects, macros of your own, threads and crates) and lets you
+leave out most of what Rust asks for: `use`, `&` and `*`, `mut`, `.clone()`, `.iter()`, `.collect()`,
+types of variables, `unwrap` of input. Write the shortest thing that is clear, everything first, and
+then check all of it at once.
 
 ```rust
-enum Shape { Dot, Circle(f64), Box(f64, f64) }
-
-fn area(s: &Shape) -> f64 {
-    match s {
-        Shape::Dot => 0.0,
-        Shape::Circle(r) => f64::PI * r * r,
-        Shape::Box(w, h) => w * h,
-    }
-}
-
-fn number(s: &string) -> result<i64, string> {
-    let some(n) = s.parse_i64() else { return err("{s} is no number"); };
-    ok(n)
-}
+fn dist(a: &[f64], b: &[f64]) -> f64 { (a[0] - b[0]).hypot(a[1] - b[1]) }
 
 fn main() {
     let [n, m] = read_ints(2);
     let grid = (0..n).map(|_| read_ints(m));
+    let points = (0..n).map(|_| read_floats(2));
+    let far = points.map(|p| dist(p, points[0])).max();
     let mut count = new_map();
-    for w in "b a b".words() { count[w] += 1; }
-    for i, (w, k) in count.entries().sorted() { print("{i}: {w:>3} {k}"); }
+    for w in read_word().split(",") { count[w] += 1; }
+    for (w, k) in count.entries().sorted() { print("{w:>3} {k}"); }
+    print(n, grid[0].sum(), grid[n - 1][1..], "{far:.2}");
     let mut f = big(1);
     for i in 2..=n { f *= i; }
-    let mut todo = [(3, "c"), (1, "a")].to_heap();
-    todo.push((2, "b"));
-    while let some((d, name)) = todo.pop() { print(d, name, grid[0][1..], f); }
-    if let err(why) = number("x1") { print("{why} {area(Shape::Box(1.0, 2.0)):.2}"); }
+    print(f, f.to_string().len());
 }
 ```
 
-- `f(x)` is `x.f()`. A parameter `&T` looks, `&mut T` changes (pass `&mut x`), `T` takes over: `x.clone()`.
-  Lists are lent as `&[T]`. Nothing borrowed is returned or stored.
-- `[1, 2]`, `[0; n]`, `[]` are `vec`s; `v[a..b]` copies. `'a'` is 97 and `s[i]` a byte, both `i64`.
-- `m[k]` stops on a missing key, but `m[k] += 1` and `m[k].push(x)` start it from 0, `""`, `[]`.
-- Lambdas only look at what is around them. `match` has no guards and looks one level deep.
-- Functions other than `main` that print or read say `uses io` after the result.
-- Every type can be compared, sorted, hashed, cloned and printed.
+Lists and ranges have what iterators have and give lists at once. `max min` give the value, `first last
+pop find position` an option. A missing entry of a map starts from 0, `""` or `[]`; there are
+`new_set() new_deque() new_heap()` too, a heap with the least first. A whole number is an `i64`, `big`
+has no end. `print` puts spaces between its values. `s[i]` is a byte, `s[a..b]` a copy.
 
-Lists have the functions of Rust's lists and iterators, and give lists: `v.map(f).filter(g)`. Others:
-`sort_by(|a, b| a < b) sorted sum min max join counts to_set to_map to_heap combinations(k)
-permutations lower_bound(x) shuffle`; `min max` are values, `first last pop find position` options.
-Ranges, strings, `new_map() new_set() new_heap() new_deque()` likewise: `ints words lines chars trim
-to_i64`, `keys values entries get get_or(k, 0) contains insert remove`. Numbers: `to_f64 to_i64 abs pow
-gcd lcm isqrt pow_mod(b, e, m) mul_mod(a, b, m) rem_euclid is_prime primes(n) divisors digits random(n)
-big`, `factors` as `[(prime, exponent)]`. Input: `read_int read_float read_word read_ints(n)
-read_floats(n) read_input() -> string`, `read_line() -> option<string>`.
+More functions: `read_int read_float read_line read_input lines words ints(text) chars digits sorted
+sort_by_key unique counts to_set to_map to_heap join combinations(k) permutations lower_bound(x)
+random(n) shuffle gcd lcm isqrt pow_mod(b, e, m) mul_mod(a, b, m) is_prime primes(n) divisors`, and
+`factors` as `[(prime, exponent)]`.

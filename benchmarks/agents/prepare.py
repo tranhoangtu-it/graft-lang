@@ -1,6 +1,9 @@
 """Makes a folder for each agent and prints what to tell it.
 
-    python prepare.py <folder> <path of graft> <agents for each language>
+    python prepare.py <folder> <path of graft> <agents for each language> [<problems>]
+
+`<problems>` is a folder with other problems: `problems.txt`, and `examples.json` with the input
+and the answer of the example of each.
 """
 
 from __future__ import annotations
@@ -53,15 +56,18 @@ Graft is a new language that you do not know. This is what there is to know abou
 
 def main() -> None:
     base, graft, count = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), int(sys.argv[3])
+    problems = Path(sys.argv[4]).resolve() if len(sys.argv) > 4 else HERE
+    others = problems / "examples.json"
+    examples = json.loads(others.read_text(encoding="utf-8")) if others.is_file() else EXAMPLES
     for language, (name, suffix) in NAMES.items():
         for i in range(1, count + 1):
             folder = base / f"{language}-{i}"
             (folder / "samples").mkdir(parents=True)
             settings = {"language": language} | ({"graft": str(graft)} if language == "graft" else {})
             (folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-            for file in ("tool.py", "problems.txt"):
-                shutil.copy(HERE / file, folder)
-            for program, (text, answer) in EXAMPLES.items():
+            shutil.copy(HERE / "tool.py", folder)
+            shutil.copy(problems / "problems.txt", folder)
+            for program, (text, answer) in examples.items():
                 (folder / "samples" / f"{program}-1.in").write_text(text + "\n", encoding="utf-8", newline="\n")
                 (folder / "samples" / f"{program}-1.out").write_text(answer + "\n", encoding="utf-8", newline="\n")
             guide = (ROOT / "docs" / "guide.md").read_text(encoding="utf-8").strip()

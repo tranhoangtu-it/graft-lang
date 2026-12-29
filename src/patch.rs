@@ -6,7 +6,7 @@
 
 use crate::ast::{
     category, locate_with, members, node_at, node_at_mut, patterns, Category, ItemFinder, Kind,
-    Node,
+    Node, Span,
 };
 use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
@@ -211,6 +211,14 @@ fn snippet(op: &PatchOp) -> Result<&str, String> {
         .ok_or_else(|| "E0903 `with` is required".to_string())
 }
 
+/// Gives every part of a node the place in the file that the one before it had.
+fn take_place(n: &mut Node, span: Span) {
+    n.span = span;
+    for k in &mut n.kids {
+        take_place(k, span);
+    }
+}
+
 fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
@@ -248,6 +256,7 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
     if new.comments.is_empty() {
         new.comments.clone_from(&target.comments);
     }
+    take_place(&mut new, target.span);
     *node_at_mut(items, &idx) = new;
     settle(&mut items[idx[0]]);
     Ok(Change::Item(idx[0]))
