@@ -845,12 +845,15 @@ Change what the loop in `main` does, and the loop goes on in the new code from i
 A changed function counts from its next call on. A loop that is running moves to the new code at the
 end of a round, provided that the variables around it have the same names and types as before. If they
 do not, for example because a new variable was declared before the loop, the loop goes on as it was,
-the line says so, and the rest of the change still counts. The same holds for structs: code that is
-running with values of the old shape is never mixed with code for the new one. A program with errors
+the line says so, and the rest of the change still counts. A lambda that was handed over before, such
+as the one a web server calls for every request, gets its new code too if it uses the same variables
+around it. The same holds for structs: code that is running with values of the old shape is never
+mixed with code for the new one. A program with errors
 changes nothing; the errors are shown, and the program goes on as it was until they are gone.
 
 With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
-`failed`) and the names of the functions in `live`, `waiting`, `kept` and `unused`. The browser editor
+`failed`) and the names of the functions in `live`, `waiting`, `kept`, `inside` (their
+lambdas are live) and `unused`. The browser editor
 does the same with its button "Live", without saving first. Programs that run like this are a little
 slower, because every call looks up where the newest code is.
 

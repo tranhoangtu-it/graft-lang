@@ -252,6 +252,8 @@ pub(crate) struct Hot<'a> {
     pub slots: &'a [usize],
     /// The same for the doors of all functions, one function after the other.
     pub doors: &'a [usize],
+    /// And for their lambdas.
+    pub lambdas: &'a [usize],
     pub part: HotPart<'a>,
 }
 
@@ -281,6 +283,8 @@ pub(crate) struct HotPlaces {
     pub functions: Vec<u64>,
     /// And of each door.
     pub doors: Vec<u64>,
+    /// And of each lambda.
+    pub lambdas: Vec<u64>,
     pub bss: u64,
     pub imports: Option<u64>,
     pub foreign: Vec<(String, u64)>,
@@ -300,28 +304,28 @@ pub(crate) const HOT_TABLES: usize = 8;
 /// The bytes of the code that leads to the current version of one function.
 const STEP_LEN: usize = 32;
 
-/// `movzx r10d, byte [area]; lea r11, [area + 8]; mov r11, [r11 + 8 * r10];
-/// jmp [r11 + 8 * slot]`, for a place at the address `at`. No argument and no result is in
-/// one of these registers.
+/// `movzx eax, byte [area]; lea r11, [area + 8]; mov r11, [r11 + 8 * rax];
+/// jmp [r11 + 8 * slot]`, for a place at the address `at`. No argument is in one of these
+/// registers, nor is the value of the function, which a lambda needs.
 fn step(at: u64, area: u64, slot: usize) -> Result<[u8; STEP_LEN], String> {
     let mut code = [0xCC; STEP_LEN];
     code[..TABLE_LEN].copy_from_slice(&to_table(at, area)?);
-    code[19..22].copy_from_slice(&[0x41, 0xFF, 0xA3]);
-    code[22..26].copy_from_slice(&(8 * slot as i32).to_le_bytes());
+    code[18..21].copy_from_slice(&[0x41, 0xFF, 0xA3]);
+    code[21..25].copy_from_slice(&(8 * slot as i32).to_le_bytes());
     Ok(code)
 }
 
 /// The first three of these instructions, which leave the address of the current table in
 /// `r11`.
-const TABLE_LEN: usize = 19;
+const TABLE_LEN: usize = 18;
 
 fn to_table(at: u64, area: u64) -> Result<[u8; TABLE_LEN], String> {
     let mut code = [0; TABLE_LEN];
-    code[..4].copy_from_slice(&[0x44, 0x0F, 0xB6, 0x15]);
-    code[4..8].copy_from_slice(&near(area, at + 8)?);
-    code[8..11].copy_from_slice(&[0x4C, 0x8D, 0x1D]);
-    code[11..15].copy_from_slice(&near(area + HOT_TABLES as u64, at + 15)?);
-    code[15..].copy_from_slice(&[0x4F, 0x8B, 0x1C, 0xD3]);
+    code[..3].copy_from_slice(&[0x0F, 0xB6, 0x05]);
+    code[3..7].copy_from_slice(&near(area, at + 7)?);
+    code[7..10].copy_from_slice(&[0x4C, 0x8D, 0x1D]);
+    code[10..14].copy_from_slice(&near(area + HOT_TABLES as u64, at + 14)?);
+    code[14..].copy_from_slice(&[0x4D, 0x8B, 0x1C, 0xC3]);
     Ok(code)
 }
 
@@ -340,11 +344,11 @@ const ASK_LEN: usize = 40;
 fn ask(at: u64, area: u64, slot: usize, own: u64) -> Result<[u8; ASK_LEN], String> {
     let mut code = [0xCC; ASK_LEN];
     code[..TABLE_LEN].copy_from_slice(&to_table(at, area)?);
-    code[19..22].copy_from_slice(&[0x4D, 0x8B, 0x9B]);
-    code[22..26].copy_from_slice(&(8 * slot as i32).to_le_bytes());
-    code[26..29].copy_from_slice(&[0x4C, 0x8D, 0x15]);
-    code[29..33].copy_from_slice(&near(own, at + 33)?);
-    code[33..37].copy_from_slice(&[0x4D, 0x39, 0xD3, 0xC3]);
+    code[18..21].copy_from_slice(&[0x4D, 0x8B, 0x9B]);
+    code[21..25].copy_from_slice(&(8 * slot as i32).to_le_bytes());
+    code[25..28].copy_from_slice(&[0x4C, 0x8D, 0x15]);
+    code[28..32].copy_from_slice(&near(own, at + 32)?);
+    code[32..36].copy_from_slice(&[0x4D, 0x39, 0xD3, 0xC3]);
     Ok(code)
 }
 
@@ -501,15 +505,19 @@ fn assemble(
         }
         doors += f.code.doors.len();
     }
-    // The code that leads to the current version of each function, one after the other.
-    let steps = vec![0xCC; hot.map_or(0, |_| STEP_LEN * count)];
+    // The code that leads to the current version of each function and then of each lambda, one
+    // after the other.
+    let lambdas = || functions().flat_map(|f| f.code.lambdas.iter().map(move |l| (f, l)));
+    let steps = vec![0xCC; hot.map_or(0, |_| STEP_LEN * (count + lambdas().count()))];
     let steps_off = layout.add(&steps, &[], 0);
     let asks = vec![0xCC; ASK_LEN * doors];
     let asks_off = layout.add(&asks, &[], 0);
-    let step_of: Offsets = functions()
+    let symbols = functions().map(|f| f.code.name.as_str());
+    let step_of: Offsets = symbols
+        .chain(lambdas().map(|(_, (symbol, ..))| symbol.as_str()))
         .enumerate()
         .filter(|_| hot.is_some())
-        .map(|(i, f)| (f.code.name.as_str(), steps_off + STEP_LEN * i))
+        .map(|(i, symbol)| (symbol, steps_off + STEP_LEN * i))
         .collect();
     let mut names = FileNames {
         start: layout.rdata_len,
@@ -637,7 +645,7 @@ fn assemble(
             out[from..from + ASK_LEN].copy_from_slice(&code);
             door_places.push(own);
         }
-        for (i, slot) in hot.slots.iter().enumerate() {
+        for (i, slot) in hot.slots.iter().chain(hot.lambdas).enumerate() {
             let offset = steps_off + STEP_LEN * i;
             let at = plan.base + (plan.text_va + offset) as u64;
             let from = plan.text_fo + offset;
@@ -710,8 +718,12 @@ fn assemble(
     let functions = functions()
         .map(|f| Ok(address(plan.text_va + offset_of(&f.code.name)?)))
         .collect::<Result<_, String>>()?;
+    let lambdas = lambdas()
+        .map(|(f, (.., at))| Ok(address(plan.text_va + offset_of(&f.code.name)? + at)))
+        .collect::<Result<_, String>>()?;
     Ok(HotPlaces {
         functions,
+        lambdas,
         doors: door_places,
         bss: address(plan.bss_va),
         imports: plan.import_table_va.map(address),

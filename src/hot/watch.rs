@@ -53,11 +53,12 @@ impl Teller {
         };
         let ms = took.as_secs_f64() * 1000.0;
         let fields = format!(
-            ",\"live\":{},\"waiting\":{},\"unused\":{},\"kept\":{},\"ms\":{ms:.1}",
+            ",\"live\":{},\"waiting\":{},\"unused\":{},\"kept\":{},\"inside\":{},\"ms\":{ms:.1}",
             list(&a.live),
             list(&a.waiting),
             list(&a.unused),
-            list(&a.kept)
+            list(&a.kept),
+            list(&a.inside)
         );
         self.says("applied", &fields, &a.told(took));
     }

@@ -274,6 +274,49 @@ fn what_nothing_calls_is_said_to_be_unused() {
 }
 
 #[test]
+fn a_lambda_that_was_handed_over_gets_new_code() {
+    let text = r#"
+fn each_line(mut work: impl FnMut(&str) -> String) uses io {
+    while let Some(line) = read_line() {
+        println!("{}", work(&line));
+    }
+}
+
+fn main() {
+    let prefix = "a".to_string();
+    let count = 2;
+    let sizes = [3, 4];
+    let mut total = 0;
+    each_line(|l| {
+        total += 1;
+        format!("{prefix}{count} {l} {total} {}", sizes[1])
+    });
+    println!("{total}");
+}
+"#;
+    let mut live = Live::start(text);
+    assert_eq!(live.ask("x"), "a2 x 1 4");
+    // It uses the same variables, in another order.
+    let later = text.replace(
+        "format!(\"{prefix}{count} {l} {total} {}\", sizes[1])",
+        "format!(\"{} {count}{prefix} [{l}] {total}\", sizes[0])",
+    );
+    let applied = live.edit(&later);
+    assert_eq!(applied.inside, names(&["main"]));
+    assert_eq!(applied.waiting, names(&["main"]));
+    assert_eq!(live.ask("y"), "3 2a [y] 2");
+    // With one more or one less it is another lambda, and the one before goes on.
+    let other = later.replace("{count}{prefix}", "{prefix}");
+    let applied = live.edit(&other);
+    assert_eq!(applied.inside, names(&[]));
+    assert_eq!(live.ask("z"), "3 2a [z] 3");
+    let applied = live.edit(&text.replace("{prefix}{count}", "{prefix}-{count}"));
+    assert_eq!(applied.inside, names(&["main"]));
+    assert_eq!(live.ask("w"), "a-2 w 4 4");
+    assert_eq!(live.end(), (names(&["4"]), Some(0)));
+}
+
+#[test]
 fn a_program_takes_hundreds_of_changes() {
     let mut live = Live::start(ECHO);
     for k in 1..=600 {

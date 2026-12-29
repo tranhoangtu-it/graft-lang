@@ -10,7 +10,8 @@
 //!
 //! A function that is running stays what it is until it returns, but for its loops: at the end
 //! of a round a loop goes on in the newest code of the function if that has a loop with the
-//! same variables, see `lower/doors.rs`.
+//! same variables, see `lower/doors.rs`. A lambda goes by its function and by what it uses from
+//! around it, so one that was handed over before, as to `serve`, gets new code as well.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -69,6 +70,8 @@ pub struct Image {
     /// The loops of each function that can go on in later code, by their places in the tables,
     /// with a hash of the code they are in.
     loops: Loops,
+    /// The places in the tables of the lambdas of each function.
+    lambdas: HashMap<String, HashSet<usize>>,
     /// The items of the project by name, with a hash of each.
     items: HashMap<String, u64>,
     /// The files go away with this.
@@ -82,7 +85,7 @@ type Loops = HashMap<String, HashMap<usize, u64>>;
 pub enum Takes {
     /// All calls from now on, and the loops of functions that are not as they were.
     Changes,
-    /// The loops only, all of them, once they have gone one round: for tests.
+    /// All loops, once they have gone one round, and all lambdas, but no function: for tests.
     Loops,
 }
 
@@ -94,6 +97,8 @@ pub struct Applied {
     /// Those that the running `main` does not get to: it is changed itself, or it goes on
     /// with values of the old shape.
     pub waiting: Vec<String>,
+    /// Those among them whose lambdas count from their next call on.
+    pub inside: Vec<String>,
     /// Those that nothing calls.
     pub unused: Vec<String>,
     /// Those with loops that go on as they were if they are running, for the variables around
@@ -109,7 +114,14 @@ impl Applied {
         if !self.live.is_empty() {
             said.push(format!("{} from now on ({ms:.0} ms)", self.live.join(", ")));
         }
-        if self.waiting.iter().any(|n| n == MAIN) {
+        if !self.inside.is_empty() {
+            let of = self.inside.join(", ");
+            said.push(format!("the lambdas in {of} from now on ({ms:.0} ms)"));
+        }
+        let is_main = |n: &String| n == MAIN;
+        if self.inside.iter().any(is_main) {
+            said.push("the rest of `main` at the next start".into());
+        } else if self.waiting.iter().any(is_main) {
             said.push(
                 "what changed in `main` waits for the next start, for the variables around \
                  its loop are others now, or it has none"
@@ -151,6 +163,9 @@ struct Version {
     /// The places of the doors of all functions, one function after the other.
     doors: Vec<usize>,
     loops: Loops,
+    /// The same for their lambdas, and by function.
+    lambdas: Vec<usize>,
+    lambdas_of: HashMap<String, HashSet<usize>>,
 }
 
 impl Image {
@@ -181,6 +196,7 @@ impl Image {
             area: AREA,
             slots: &version.slots,
             doors: &version.doors,
+            lambdas: &version.lambdas,
             part: HotPart::Image {
                 path: &system_path(&path),
                 len,
@@ -193,7 +209,8 @@ impl Image {
         for (slot, at) in version.slots.iter().zip(&places.functions) {
             addresses[*slot] = *at;
         }
-        for (slot, at) in version.doors.iter().zip(&places.doors) {
+        let inside = version.doors.iter().zip(&places.doors);
+        for (slot, at) in inside.chain(version.lambdas.iter().zip(&places.lambdas)) {
             addresses[*slot] = *at;
         }
         let calls = version.calls(addresses.len());
@@ -223,6 +240,7 @@ impl Image {
             calls,
             started,
             loops: version.loops,
+            lambdas: version.lambdas_of,
             items: hashes(project),
             scratch,
         })
@@ -280,6 +298,7 @@ impl Image {
             area: AREA,
             slots: &version.slots,
             doors: &version.doors,
+            lambdas: &version.lambdas,
             part: HotPart::Later {
                 at: AREA + text as u64,
                 bss: self.bss,
@@ -296,6 +315,9 @@ impl Image {
             for (slot, at) in version.slots.iter().zip(&places.functions) {
                 addresses[*slot] = *at;
             }
+        }
+        for (slot, at) in version.lambdas.iter().zip(&places.lambdas) {
+            addresses[*slot] = *at;
         }
         for (slot, at) in version.doors.iter().zip(&places.doors) {
             // A loop in code that is the same as before has no reason to go anywhere.
@@ -333,8 +355,14 @@ impl Image {
             places.peek()?;
             Some(places.any(|slot| version.doors.contains(slot)))
         };
+        // Whether a lambda that was made before has new code.
+        let goes_inside = |name: &str| {
+            let of_it = self.lambdas.iter().filter(|(f, _)| is_code_of(f, name));
+            let mut places = of_it.flat_map(|(_, l)| l);
+            places.any(|slot| version.lambdas.contains(slot))
+        };
         let main_goes_on = goes_on(MAIN) == Some(true);
-        if main_goes_on {
+        if main_goes_on || goes_inside(MAIN) {
             self.started.extend(&anew);
         }
         let reached = reachable(&calls, &self.started);
@@ -359,6 +387,10 @@ impl Image {
             if goes_on(&name) == Some(false) && name != MAIN {
                 applied.kept.push(name.clone());
             }
+            let is_waiting = !of_it(&reached) || name == MAIN;
+            if is_waiting && goes_inside(&name) {
+                applied.inside.push(name.clone());
+            }
             list.push(name);
         }
         // A loop that cannot go on now may be able to after the next change.
@@ -371,6 +403,11 @@ impl Image {
         }
         self.loops = loops;
         self.slots = slots;
+        let mut lambdas = version.lambdas_of;
+        for (f, old) in std::mem::take(&mut self.lambdas) {
+            lambdas.entry(f).or_default().extend(old);
+        }
+        self.lambdas = lambdas;
         self.addresses = addresses;
         self.calls = calls;
         self.items = items;
@@ -403,8 +440,11 @@ impl Version {
             compilation,
             doors: Vec::new(),
             loops: HashMap::new(),
+            lambdas: Vec::new(),
+            lambdas_of: HashMap::new(),
         };
         version.find_doors(slots, addresses);
+        version.find_lambdas(slots, addresses);
         version
     }
 
@@ -434,6 +474,27 @@ impl Version {
         }
         self.doors = doors;
         self.loops = loops;
+    }
+
+    /// The same for all lambdas.
+    fn find_lambdas(&mut self, slots: &mut HashMap<String, usize>, addresses: &mut Vec<u64>) {
+        let mut lambdas = Vec::new();
+        let mut of: HashMap<String, HashSet<usize>> = HashMap::new();
+        for f in self.functions().filter(|f| !f.lambdas.is_empty()) {
+            let mut seen: HashMap<&str, usize> = HashMap::new();
+            for (_, key, _) in &f.lambdas {
+                let number = seen.entry(key).and_modify(|n| *n += 1).or_insert(0);
+                let name = format!("{}\0lambda {number}\0{key}", f.name);
+                let slot = *slots.entry(name).or_insert_with(|| {
+                    addresses.push(0);
+                    addresses.len() - 1
+                });
+                lambdas.push(slot);
+                of.entry(f.name.clone()).or_default().insert(slot);
+            }
+        }
+        self.lambdas = lambdas;
+        self.lambdas_of = of;
     }
 
     fn functions(&self) -> impl Iterator<Item = &FnCode> {

@@ -330,6 +330,7 @@ impl<'a> Lowerer<'a> {
             inner: std::mem::take(&mut self.inner),
             env: None,
             doors: std::mem::take(&mut self.doors),
+            key: String::new(),
         }
     }
 

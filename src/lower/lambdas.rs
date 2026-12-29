@@ -10,6 +10,7 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::Node;
 use crate::ir::{Expr, Func, Local, Stmt};
+use crate::layout::makeup;
 use crate::names;
 use crate::types::Ty;
 
@@ -23,6 +24,40 @@ pub(super) struct Around<'a> {
     seen: Vec<Var<'a>>,
     /// What runs first: the words are read once.
     start: Vec<Stmt>,
+    /// Which words belong to which variable: its name, its type, whether it is reached by its
+    /// address, and the places of its words among those given.
+    used: Vec<Used<'a>>,
+}
+
+struct Used<'a> {
+    name: &'a str,
+    ty: Ty,
+    by_address: bool,
+    words: std::ops::Range<usize>,
+}
+
+impl Around<'_> {
+    /// Puts what was given into the order of the names of the variables, so that it does not
+    /// depend on what the lambda does first, and says in a text what there is.
+    fn in_order(&mut self) -> String {
+        self.used.sort_by_key(|u| u.name);
+        let mut key = String::new();
+        let mut order: Vec<usize> = Vec::with_capacity(self.given.len());
+        for u in &self.used {
+            let how = if u.by_address { "at" } else { "of" };
+            key.push_str(&format!("{} {how} {};", u.name, u.words.len()));
+            order.extend(u.words.clone());
+        }
+        let given = std::mem::take(&mut self.given);
+        self.given = order.iter().map(|i| given[*i].clone()).collect();
+        // The words are read in the order in which they were given.
+        for (i, s) in self.start.iter_mut().enumerate() {
+            if let (Stmt::Set(_, read), Some(at)) = (s, order.iter().position(|o| *o == i)) {
+                *read = Expr::Get(self.env).load(8 * (at as i32 + 1));
+            }
+        }
+        key
+    }
 }
 
 /// What belongs to one function while it is lowered, put aside for a lambda in it.
@@ -125,6 +160,7 @@ impl<'a> Lowerer<'a> {
             given: Vec::new(),
             seen: Vec::new(),
             start: Vec::new(),
+            used: Vec::new(),
         });
         let mut params = Vec::new();
         let mut parts = Vec::new();
@@ -168,9 +204,16 @@ impl<'a> Lowerer<'a> {
             }
         }
         self.leave(0)?;
-        let Some(around) = self.around.take() else {
+        let Some(mut around) = self.around.take() else {
             return internal("a lambda with nothing around it");
         };
+        let mut key = String::new();
+        if self.is_hot {
+            key = around.in_order();
+            let used = around.used.iter().map(|u| u.ty);
+            let handed = types.iter().copied().chain([self.ret]);
+            key.push_str(&makeup(used.chain(handed).collect(), self.types));
+        }
         let mut stmts = around.start;
         stmts.append(&mut self.out);
         let func = Func {
@@ -184,6 +227,7 @@ impl<'a> Lowerer<'a> {
             inner: std::mem::take(&mut self.inner),
             env: Some(env),
             doors: Vec::new(),
+            key,
         };
         Ok((func, around.given))
     }
@@ -215,6 +259,8 @@ impl<'a> Lowerer<'a> {
         let (Some(spot), Some(name)) = (found?, known.or(further)) else {
             return Ok(None);
         };
+        let count = |s: &Self| s.around.as_ref().map_or(0, |a| a.given.len());
+        let (first, by_address) = (count(self), matches!(spot.place, Place::Memory { .. }));
         let place = match spot.place {
             Place::Words(words) => Place::Words(
                 words
@@ -224,7 +270,14 @@ impl<'a> Lowerer<'a> {
             ),
             place => Place::at(self.given(place.address()?)?),
         };
+        let words = first..count(self);
         if let Some(around) = &mut self.around {
+            around.used.push(Used {
+                name,
+                ty: spot.ty,
+                by_address,
+                words,
+            });
             around.seen.push(Var::plain(name, spot.ty, place.clone()));
         }
         Ok(Some(Spot {

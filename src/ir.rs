@@ -232,6 +232,9 @@ pub struct Func {
     pub env: Option<Local>,
     /// The loops that later code can take over.
     pub doors: Vec<Door>,
+    /// For a lambda that later code can take the place of, what both have to agree about: what
+    /// it is handed, what it gives, and what it uses from around it.
+    pub key: String,
 }
 
 impl Expr {
