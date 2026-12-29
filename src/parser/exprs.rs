@@ -1,7 +1,7 @@
 //! Expressions.
 
 use crate::ast::{Kind, Node};
-use crate::lexer::{SyntaxError, LARGE, T};
+use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
 use crate::types::{tuple_name, Ty};
@@ -286,35 +286,17 @@ impl Parser {
     fn conversion(&mut self, value: Node) -> R<Node> {
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
-        // The bits that are left of a number in a smaller type.
-        let bits = match name.as_str() {
-            _ if value.kind == Kind::Char => None,
-            "u8" => Some("255"),
-            "u16" => Some("65535"),
-            "u32" => Some("4294967295"),
-            _ => None,
+        let Some(function) = habits::converts_to(&name) else {
+            return Err(SyntaxError {
+                code: "E0002",
+                msg: format!("cannot convert to `{name}`: numbers are `i64` (whole) and `f64`"),
+                start: s,
+                end: e,
+            });
         };
-        if let Some(bits) = bits {
-            let bits = Node::new(Kind::Int, bits, vec![]).at(span);
-            return Ok(Node::new(Kind::Binary, "&", vec![value, bits]).at(span));
-        }
-        let whole = |s: &str| matches!(s, "i64" | "usize" | "isize" | "u64" | "i32");
-        if let Some(product) = habits::remainder(&value).filter(|_| whole(&name)) {
-            return Ok(product.at(span));
-        }
-        let function = match name.as_str() {
-            "char" => "to_char",
-            "i128" | "u128" => "big",
-            "i64" | "usize" | "isize" | "u64" | "i32" | "u8" | "u16" | "u32" => "to_i64",
-            "f64" | "f32" => "to_f64",
-            _ => {
-                return Err(SyntaxError {
-                    code: "E0002",
-                    msg: format!("cannot convert to `{name}`: numbers are `i64` (whole) and `f64`"),
-                    start: s,
-                    end: e,
-                })
-            }
+        let value = match habits::remainder(&value) {
+            Some(product) if function != "big" => product.at(value.span),
+            _ => value,
         };
         Ok(Node::new(Kind::Call, function, vec![value]).at(span))
     }
@@ -399,7 +381,7 @@ impl Parser {
                 self.expect(T::RParen)?;
                 return Ok(inner);
             }
-            T::Int(_) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
+            T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
             T::LBrace => {
@@ -424,15 +406,13 @@ impl Parser {
                 let text = Node::new(Kind::Str, text, vec![]).at(span);
                 return Ok(Node::new(Kind::Call, ".bytes", vec![text]).at(span));
             }
-            T::Int(d) if d.ends_with(LARGE) => {
-                let digits = d.trim_end_matches(LARGE);
-                let kind = match digits.parse::<i64>() {
-                    Ok(_) => Kind::Int,
-                    Err(_) => Kind::Str,
-                };
+            T::Typed(digits, of_type) => {
+                let function = habits::converts_to(of_type).unwrap_or("to_i64");
+                let is_long = function == "big" && digits.parse::<i64>().is_err();
+                let kind = if is_long { Kind::Str } else { Kind::Int };
                 let span = self.span(start, end);
                 let number = Node::new(kind, digits, vec![]).at(span);
-                return Ok(Node::new(Kind::Call, "big", vec![number]).at(span));
+                return Ok(Node::new(Kind::Call, function, vec![number]).at(span));
             }
             T::Int(d) => (Kind::Int, d),
             T::Float(d) => (Kind::Float, d),

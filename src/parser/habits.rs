@@ -4,7 +4,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::lexer::T;
-use crate::types::Ty;
+use crate::types::{Ty, Whole};
 
 use super::{Parser, R};
 
@@ -95,12 +95,39 @@ fn short(name: &str) -> &str {
     }
 }
 
+/// The type of whole numbers with this name in Rust.
+pub(super) fn whole(name: &str) -> Option<Ty> {
+    match name {
+        "i64" | "isize" => Some(Ty::I64),
+        "usize" => Some(Ty::Int(Whole::U64)),
+        name => Whole::of_name(name).map(Ty::Int),
+    }
+}
+
+/// The function that does what `as name` does.
+pub(super) fn converts_to(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "i64" | "isize" => "to_i64",
+        "u64" | "usize" => "to_u64",
+        "u32" => "to_u32",
+        "u16" => "to_u16",
+        "u8" => "to_u8",
+        "i32" => "to_i32",
+        "i16" => "to_i16",
+        "i8" => "to_i8",
+        "f64" | "f32" => "to_f64",
+        "char" => "to_char",
+        "i128" | "u128" => "big",
+        _ => return None,
+    })
+}
+
 /// The type `name<args>` of Rust, if it is one that has another name here.
 pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
     let elem = |args: &[Ty]| Some(args.first()?.leak());
     Some(match (short(name), args) {
         ("String" | "str", []) => Ty::String,
-        ("usize" | "isize" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32", []) => Ty::I64,
+        (name, []) if whole(name).is_some() => whole(name)?,
         ("f32", []) => Ty::F64,
         // It can grow further than these.
         ("i128" | "u128", []) => Ty::named("big"),
@@ -136,13 +163,11 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "None" => named("none"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
-        "usize::MAX" | "u64::MAX" | "isize::MAX" => named("i64::MAX"),
+        // No list is longer, and it stays greater than all others among numbers of any kind.
+        "usize::MAX" | "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
-        "u32::MAX" => number("4294967295"),
-        "i32::MAX" => number("2147483647"),
-        "i32::MIN" => Some(Node::new(Kind::Unary, "-", vec![number("2147483648")?])),
-        "u8::MAX" => number("255"),
-        "usize::MIN" | "u64::MIN" | "u32::MIN" | "u8::MIN" => number("0"),
+        "usize::MIN" => number("0"),
+        "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
         _ => None,
     }
 }
@@ -204,16 +229,15 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
-        ("f64", "from", 1) => "to_f64",
-        ("i64" | "usize" | "u64" | "i32" | "u32", "from", 1) => "to_i64",
-        ("i128" | "u128", "from", 1) => "big",
+        (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout", 0) => last,
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         // The functions of these types are in modules of the library.
-        ("usize" | "u64" | "i32" | "u32", ..) => return Ok(call(&format!("i64::{last}"), args)),
+        ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
+        ("isize", ..) => return Ok(call(&format!("i64::{last}"), args)),
         ("String" | "str", ..) => return Ok(call(&format!("string::{last}"), args)),
         ("Vec", ..) => return Ok(call(&format!("vec::{last}"), args)),
         _ => return Err(args),
@@ -256,6 +280,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
         "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
         "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
+        "parse" if matches!(types, [Ty::Int(_)]) => {
+            call(&format!("{}::parsed", types[0].name()), args)
+        }
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
         "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
         // `thread::Builder::new().stack_size(n).spawn(f).unwrap().join()`

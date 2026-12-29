@@ -310,6 +310,77 @@ fn div_euclid(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
     (n - rem_euclid(n, m)) / m
 }
 
+fn div_ceil(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    -(-n / __not_zero(m))
+}
+
+fn __not_zero(m: i64, __line: i64, __site: i64) -> i64 {
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    m
+}
+
+fn count_zeros(n: i64) -> i64 {
+    64 - count_ones(n)
+}
+
+fn rotate_left(a: i64, n: i64) -> i64 {
+    to_u64(a) << n | to_u64(a) >> -n
+}
+
+fn rotate_right(a: i64, n: i64) -> i64 {
+    rotate_left(a, -n)
+}
+
+fn try_from(n: i64) -> result<i64, string> {
+    ok(n)
+}
+
+// The number that is written in the digits of another base, from 2 to 36.
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<i64, string> {
+    if base < 2 || base > 36 {
+        panic("the digits of a number are for a base from 2 to 36, not {}", base);
+    }
+    let negative = starts_with(s, "-");
+    let from = if negative || starts_with(s, "+") { 1 } else { 0 };
+    let mut out = 0;
+    for i in from..len(s) {
+        let c = s[i];
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_letter(c) { (c | 32) - 'a' + 10 } else { 36 };
+        // From the negative side, which has room for the smallest number.
+        let next = match checked_mul(out, base) {
+            some(more) if digit < base => checked_sub(more, digit),
+            _ => none,
+        };
+        let some(sum) = next else {
+            return err("`" + s + "` is not a number in base " + to_string(base));
+        };
+        out = sum;
+    }
+    if len(s) == from || !negative && out == MIN {
+        return err("`" + s + "` is not a number in base " + to_string(base));
+    }
+    ok(if negative { out } else { -out })
+}
+
+fn wrapping_neg(a: i64) -> i64 {
+    -a
+}
+
+// A shift counts modulo 64.
+fn wrapping_shl(a: i64, n: i64) -> i64 {
+    a << n
+}
+
+fn wrapping_shr(a: i64, n: i64) -> i64 {
+    a >> n
+}
+
+fn wrapping_pow(base: i64, exponent: i64) -> i64 {
+    pow(base, exponent)
+}
+
 fn wrapping_add(a: i64, b: i64) -> i64 {
     a + b
 }
@@ -375,7 +446,11 @@ fn saturating_add(a: i64, b: i64) -> i64 {
     }
 }
 
+// What is counted ends at 0, so from a number that is not negative that is where it stops.
 fn saturating_sub(a: i64, b: i64) -> i64 {
+    if a >= 0 && b >= 0 {
+        return if a > b { a - b } else { 0 };
+    }
     match checked_sub(a, b) {
         some(n) => n,
         none => __beyond(a < 0),

@@ -262,16 +262,17 @@ fn __show_quoted(out: i64, t: i64) -> i64 {
     __add_byte(s, '"')
 }
 
-// A number in base 16, a negative one as the 64 bits it is made of.
-fn __show_hex(out: i64, n: i64) -> i64 {
+// A number in digits of `bits` bits, a negative one as the 64 bits it is made of. `ten` is
+// the digit that stands for 10.
+fn __show_bits(out: i64, n: i64, bits: i64, ten: i64) -> i64 {
     let end = __heap() + 312;
     let mut p = end;
     let mut left = n;
     loop {
-        let digit = left & 15;
+        let digit = left & (1 << bits) - 1;
         p -= 1;
-        __poke8(p, if digit < 10 { '0' + digit } else { 'a' - 10 + digit });
-        left = left >> 4 & 0x0FFFFFFFFFFFFFFF;
+        __poke8(p, if digit < 10 { '0' + digit } else { ten - 10 + digit });
+        left = left >> bits & (1 << 64 - bits) - 1;
         if left == 0 {
             break;
         }
@@ -279,9 +280,30 @@ fn __show_hex(out: i64, n: i64) -> i64 {
     __add_bytes(out, p, end - p)
 }
 
+// A number that is not negative gets its sign.
+fn __show_plus(out: i64, n: i64) -> i64 {
+    if n < 0 { out } else { __add_byte(out, '+') }
+}
+
+// Puts `count` times a character of more than one byte before or after what was written
+// since `start`.
+fn __pad_with(s: i64, start: i64, count: i64, side: i64, fill: i64) -> i64 {
+    let mut out = s;
+    let mut rest = "";
+    if side != 0 {
+        rest = __own(__add_bytes(__word(""), s + 8 + start, __peek(s) - start));
+        __poke(s, start);
+    }
+    for _ in 0..count {
+        out = __show_char(out, __own(fill));
+    }
+    __add(out, __word(rest))
+}
+
 // Fills up what was written since `start` to `width` characters: on the right for
-// side 0, on the left for side 1, and with zeros after the sign for side 2.
-fn __pad(s: i64, start: i64, width: i64, side: i64) -> i64 {
+// side 0, on the left for side 1, on the left after the sign and the base for side 2, and
+// on both sides for side 3.
+fn __pad(s: i64, start: i64, width: i64, side: i64, fill: i64) -> i64 {
     let len = __peek(s);
     let mut missing = width;
     for i in start..len {
@@ -293,17 +315,29 @@ fn __pad(s: i64, start: i64, width: i64, side: i64) -> i64 {
     if missing <= 0 {
         return s;
     }
+    if side == 3 {
+        let half = __pad(s, start, width - (missing + 1) / 2, 1, fill);
+        return __pad(half, start, width, 0, fill);
+    }
+    if fill > 127 {
+        return __pad_with(s, start, missing, side, fill);
+    }
     let at = if __peek(s - 8) < len + missing { __grow(s, missing, 1) } else { s };
     let mut from = at + 8 + start;
     let end = at + 8 + len;
     if side == 0 {
         from = end;
-    } else if side == 2 && from < end && __peek8(from) == '-' {
-        from += 1;
+    } else if side == 2 {
+        if from < end && (__peek8(from) == '-' || __peek8(from) == '+') {
+            from += 1;
+        }
+        if from + 1 < end && __peek8(from) == '0' && __peek8(from + 1) >= 'a' {
+            from += 2;
+        }
     }
     __copy_up(from, from + missing, end - from);
     for i in 0..missing {
-        __poke8(from + i, if side == 2 { '0' } else { ' ' });
+        __poke8(from + i, fill);
     }
     __poke(at, len + missing);
     at

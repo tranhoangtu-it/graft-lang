@@ -9,13 +9,30 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{Ty, BIG};
+use crate::types::{Ty, Whole, BIG, U64};
 
 /// The type whose functions serve this one: every list is looked at the same way.
 pub(super) fn looked_at(ty: Ty) -> Ty {
     match ty {
         Ty::Arr(e, _) | Ty::Slice(e, _) => Ty::Vec(e),
         ty => ty,
+    }
+}
+
+/// A word as a number of the kind `to`.
+pub(super) fn fit(to: Ty, word: Expr) -> Expr {
+    let Ty::Int(kind) = to else {
+        return word;
+    };
+    let unused = i64::from(64 - kind.bits());
+    match word {
+        word if kind == Whole::U64 => word,
+        Expr::Const(v) => Expr::Const(kind.fit(v)),
+        word if kind.is_signed() => {
+            let high = Expr::bin(Bin::Shl, word, Expr::Const(unused));
+            Expr::bin(Bin::Shr, high, Expr::Const(unused))
+        }
+        word => Expr::bin(Bin::And, word, Expr::Const(kind.fit(-1))),
     }
 }
 
@@ -29,7 +46,7 @@ impl Lowerer<'_> {
     /// that holds nothing.
     fn is_number(&self, ty: Ty) -> R<bool> {
         Ok(match ty {
-            Ty::I64 | Ty::Bool | Ty::Char | Ty::Fn(..) => true,
+            Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Fn(..) => true,
             Ty::Named(..) => {
                 let shape = self.layouts.shape(ty)?;
                 shape.is_enum && shape.width == 1
@@ -63,7 +80,11 @@ impl Lowerer<'_> {
     /// Negative, 0 or positive as `a` is less than, the same as or more than `b`.
     pub(super) fn order(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
         if self.is_number(ty)? {
-            return Ok(self.sign(Bin::Lt, Bin::Gt, a, b));
+            let (less, greater) = match ty {
+                U64 => (Bin::Ult, Bin::Ugt),
+                _ => (Bin::Lt, Bin::Gt),
+            };
+            return Ok(self.sign(less, greater, a, b));
         }
         Ok(match ty {
             Ty::Unit => Expr::Const(0),

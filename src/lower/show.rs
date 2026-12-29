@@ -7,8 +7,8 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::ir::{Bin, Expr, Local, Stmt};
-use crate::template::{self, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG};
+use crate::template::{self, Base, Piece, Side, Spec};
+use crate::types::{is_tuple, Ty, BIG, U64};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -37,7 +37,8 @@ impl<'a> Lowerer<'a> {
     /// strings stand in quotes.
     pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
         Ok(match ty {
-            Ty::I64 => self.runtime("__show_int", vec![out, value]),
+            U64 => self.runtime("__show_large", vec![out, value]),
+            Ty::I64 | Ty::Int(_) => self.runtime("__show_int", vec![out, value]),
             Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),
             Ty::F64 => self.runtime("__show_float_alone", vec![out, value]),
             Ty::Bool => self.runtime("__show_bool", vec![out, value]),
@@ -151,22 +152,54 @@ impl<'a> Lowerer<'a> {
             start = out.clone().load(0);
             self.hold(&mut start);
         }
-        out = match (ty, digits, spec.hex) {
+        if spec.plus {
+            // The sign of a number with a point is the same bit.
+            let sign = match ty {
+                U64 => Expr::Const(0),
+                _ => {
+                    self.hold_all(std::slice::from_mut(&mut word));
+                    word.clone()
+                }
+            };
+            out = self.runtime("__show_plus", vec![out, sign]);
+        }
+        if let Some(base) = spec.base.filter(|_| spec.prefix) {
+            out = self.runtime("__add", vec![out, Expr::Text(base.prefix().to_string())]);
+        }
+        out = match (ty, digits, spec.base) {
             (Ty::F64, Some(digits), _) => self.runtime("__show_fixed", vec![out, word, digits]),
-            (Ty::I64, _, true) => self.runtime("__show_hex", vec![out, word]),
+            (_, _, Some(base)) if ty.is_whole() => {
+                let word = match ty {
+                    // The bits a negative one has.
+                    Ty::Int(kind) if kind.is_signed() => {
+                        Expr::bin(Bin::And, word, Expr::Const((1 << kind.bits()) - 1))
+                    }
+                    _ => word,
+                };
+                let ten = if base == Base::HexUpper { b'A' } else { b'a' };
+                let how = [i64::from(base.bits()), i64::from(ten)].map(Expr::Const);
+                let words = [out, word].into_iter().chain(how).collect();
+                self.runtime("__show_bits", words)
+            }
             _ => self.shown(out, ty, word, spec.quoted)?,
         };
         if aligned {
-            let numeric = matches!(ty, Ty::I64 | Ty::F64 | BIG);
+            let numeric = ty.is_whole() || matches!(ty, Ty::F64 | BIG);
             let side = match spec.side {
                 Side::Left => 0,
                 Side::Natural if !numeric => 0,
                 Side::Natural | Side::Right => 1,
                 Side::Zeros => 2,
+                Side::Center => 3,
             };
+            let fill = match spec.side {
+                Side::Zeros => '0',
+                _ => spec.fill.unwrap_or(' '),
+            };
+            let fill = Expr::Const(i64::from(u32::from(fill)));
             let width = Expr::Const(i64::from(spec.width));
             let width = given.width.unwrap_or(width);
-            out = self.runtime("__pad", vec![out, start, width, Expr::Const(side)]);
+            out = self.runtime("__pad", vec![out, start, width, Expr::Const(side), fill]);
         }
         Ok(out)
     }
@@ -198,8 +231,8 @@ impl<'a> Lowerer<'a> {
     /// `print` writes the parts one by one instead of building a string.
     pub(super) fn print(&mut self, n: &'a Node) -> R<()> {
         let mut pieces = self.pieces(n, 0, "\n")?;
-        if let [Shown::Value(Ty::I64, word, spec, _), Shown::Text(end)] = pieces.as_slice() {
-            if *spec == Spec::default() && end == "\n" {
+        if let [Shown::Value(ty, word, spec, _), Shown::Text(end)] = pieces.as_slice() {
+            if ty.is_whole() && *ty != U64 && *spec == Spec::default() && end == "\n" {
                 let call = self.runtime("__print", vec![word.clone()]);
                 self.out.push(Stmt::Do(call));
                 return Ok(());
@@ -214,8 +247,11 @@ impl<'a> Lowerer<'a> {
         for piece in pieces {
             let (put, word) = match piece {
                 Shown::Text(t) => ("__put_text", Expr::Text(t)),
-                Shown::Value(Ty::I64, word, spec, _) if spec == Spec::default() => {
-                    ("__put_int", word)
+                Shown::Value(ty, word, spec, _) if ty.is_whole() && spec == Spec::default() => {
+                    match ty {
+                        U64 => ("__put_large", word),
+                        _ => ("__put_int", word),
+                    }
                 }
                 Shown::Value(Ty::String, word, spec, _) if spec == Spec::default() => {
                     ("__put_text", word)

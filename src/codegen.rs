@@ -314,6 +314,10 @@ fn int_condition(op: Bin) -> Option<Cc> {
         Bin::Le => Cc::Le,
         Bin::Gt => Cc::G,
         Bin::Ge => Cc::Ge,
+        Bin::Ult => Cc::B,
+        Bin::Ule => Cc::Be,
+        Bin::Ugt => Cc::A,
+        Bin::Uge => Cc::Ae,
         _ => return None,
     })
 }
@@ -746,10 +750,14 @@ impl Gen<'_> {
             Expr::Bin(op, l, r) => self.binary(e, *op, l, r)?,
             Expr::Div {
                 remainder,
+                signed,
                 lhs,
                 rhs,
                 line,
-            } => self.divide(lhs, rhs, *remainder, *line)?,
+            } => match signed {
+                true => self.divide(lhs, rhs, *remainder, *line)?,
+                false => self.divide_unsigned(lhs, rhs, *remainder, *line)?,
+            },
             Expr::All(l, r) | Expr::Any(l, r) => {
                 // The left value is already the result when it decides.
                 let end = self.a.new_label();

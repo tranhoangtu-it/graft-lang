@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use graft::ast::{Kind, Node};
-use graft::template::{self, Piece, Side, Spec};
+use graft::template::{self, Base, Piece, Side, Spec};
 
 use super::values::{Place, Val};
 use super::whole::Whole;
@@ -136,25 +136,40 @@ fn chars(s: &[u8]) -> Vec<Val> {
 fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec<u8> {
     let mut text = Vec::new();
     let digits = digits.or(spec.digits.map(i64::from));
-    match (v, digits, spec.hex) {
+    let base = |i: &i64| match spec.base {
+        Some(Base::Binary) => format!("{i:b}"),
+        Some(Base::Octal) => format!("{i:o}"),
+        Some(Base::HexUpper) => format!("{i:X}"),
+        _ => format!("{i:x}"),
+    };
+    let prefix = spec.base.filter(|_| spec.prefix).map_or("", Base::prefix);
+    match (v, digits, spec.base) {
         (Val::Float(f), Some(digits), _) => {
             text = format!("{f:.*}", digits as usize).into_bytes();
         }
-        (Val::Int(i), _, true) => text = format!("{i:x}").into_bytes(),
+        (Val::Int(i), _, Some(_)) => text = format!("{prefix}{}", base(i)).into_bytes(),
         _ => v.show(&mut text, spec.quoted),
+    }
+    if spec.plus && text.first() != Some(&b'-') {
+        text.insert(0, b'+');
     }
     let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();
     let width = width.map_or(spec.width as usize, |w| w.max(0) as usize);
     let missing = width.saturating_sub(count);
     let numeric = matches!(v, Val::Int(_) | Val::Float(_) | Val::Big(_));
+    let fill = |count: usize| spec.fill.unwrap_or(' ').to_string().repeat(count).into_bytes();
     match spec.side {
-        Side::Left => text.extend(vec![b' '; missing]),
-        Side::Natural if !numeric => text.extend(vec![b' '; missing]),
+        Side::Left => text.extend(fill(missing)),
+        Side::Natural if !numeric => text.extend(fill(missing)),
         Side::Natural | Side::Right => {
-            text.splice(0..0, vec![b' '; missing]);
+            text.splice(0..0, fill(missing));
+        }
+        Side::Center => {
+            text.splice(0..0, fill(missing / 2));
+            text.extend(fill(missing - missing / 2));
         }
         Side::Zeros => {
-            let sign = usize::from(text.first() == Some(&b'-'));
+            let sign = usize::from(matches!(text.first(), Some(b'-' | b'+'))) + prefix.len();
             text.splice(sign..sign, vec![b'0'; missing]);
         }
     }

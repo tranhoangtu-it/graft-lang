@@ -50,6 +50,7 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
         Ty::I64 => "i64",
+        Ty::Int(kind) => kind.name(),
         Ty::F64 => "f64",
         Ty::Char => "char",
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
@@ -61,7 +62,7 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
 /// can be looked at as a list, and a character is a number.
 fn wider_module(ty: Ty) -> Option<&'static str> {
     match ty {
-        Ty::Char => Some("i64"),
+        Ty::Char | Ty::Int(_) => Some("i64"),
         ty => ty.items().map(|_| "vec"),
     }
 }
@@ -80,7 +81,8 @@ fn could_take(param: Ty, got: Ty) -> bool {
     match (param.target(), got) {
         (Ty::Param(_) | Ty::Infer(_), _) | (_, Ty::Infer(_)) => true,
         (Ty::Slice(_, mutable), g) => g.element().is_some() || !mutable && g.items().is_some(),
-        (Ty::F64, Ty::I64) | (Ty::I64, Ty::Char) => true,
+        (want, has) if has.is_whole() && (want.is_whole() || want == Ty::F64) => true,
+        (want, Ty::Char) if want.is_whole() => true,
         (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
         (Ty::Vec(_), Ty::Vec(_)) | (Ty::Fn(..), Ty::Fn(..)) => true,
         (a, b) => a == b,
@@ -373,7 +375,7 @@ impl<'s> Checker<'s> {
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
-            if !matches!(ty, Ty::I64 | Ty::F64 | BIG) {
+            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -397,7 +399,7 @@ impl<'s> Checker<'s> {
         let (ty, fits, what): (Ty, fn(&Signatures, Ty) -> bool, &str) = match (full, args) {
             ("std::string::parse", [t]) => (
                 *t,
-                |_, t| matches!(t, Ty::I64 | Ty::F64),
+                |_, t| t.is_whole() || t == Ty::F64,
                 "`parse` reads an `i64` or an `f64`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
@@ -640,7 +642,7 @@ impl<'s> Checker<'s> {
         };
         let mut got = cx.resolve(looked.ty);
         // Known before the parameter was: a literal still takes its type.
-        if param == Ty::F64 && got == Ty::I64 && super::exprs::is_int_literal(a) {
+        if param == Ty::F64 && got.is_whole() && super::exprs::is_int_literal(a) {
             if let Some(l) = self.look(a, Some(Ty::F64), cx) {
                 got = l.ty;
             }

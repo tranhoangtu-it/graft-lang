@@ -1,6 +1,7 @@
 //! Expressions: places, literals, operators, and what puts values together.
 
 use super::flow::can_leave;
+use super::types::fit;
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{int_value, Kind, Node};
@@ -9,7 +10,7 @@ use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
-use crate::types::{Ty, BIG};
+use crate::types::{Ty, BIG, U64};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -531,7 +532,7 @@ impl<'a> Lowerer<'a> {
                 v => Expr::Un(Un::Neg, Box::new(v)),
             },
             (_, Ty::Bool) => value.negated(),
-            _ => Expr::Un(Un::BitNot, Box::new(value)),
+            _ => fit(ty, Expr::Un(Un::BitNot, Box::new(value))),
         })
     }
 
@@ -543,9 +544,12 @@ impl<'a> Lowerer<'a> {
         if matches!(op, "&&" | "||") {
             return self.logic(n);
         }
-        let ty = self.ty(left)?;
+        let mut ty = self.ty(left)?;
         if is_text(ty) && op == "+" {
             return self.join(left, right);
+        }
+        if ty == Ty::I64 && !matches!(op, "<<" | ">>") {
+            ty = ty.with_whole(Some(self.ty(right)?).filter(|t| t.is_whole()).unwrap_or(ty));
         }
         if ty == BIG || self.ty(right)? == BIG {
             let mut a = [self.lend_big(left)?];
@@ -567,7 +571,10 @@ impl<'a> Lowerer<'a> {
             return self.lend(n, BIG);
         }
         let word = self.word(n)?;
-        let made = self.runtime("__big_of", vec![word]);
+        let made = match self.ty(n)? {
+            U64 => self.runtime("std::u64::big", vec![word]),
+            _ => self.runtime("__big_of", vec![word]),
+        };
         let made = self.kept(vec![made], BIG)?;
         Ok(made.place.word(0))
     }
@@ -601,6 +608,12 @@ impl<'a> Lowerer<'a> {
                     (_, same) => same.negated(),
                 });
             }
+            "<" | "<=" | ">" | ">=" if ty == U64 => match op {
+                "<" => Bin::Ult,
+                "<=" => Bin::Ule,
+                ">" => Bin::Ugt,
+                _ => Bin::Uge,
+            },
             "<" | "<=" | ">" | ">=" => {
                 let (whole, point) = match op {
                     "<" => (Bin::Lt, Bin::FLt),
@@ -610,13 +623,14 @@ impl<'a> Lowerer<'a> {
                 };
                 return Ok(match ty {
                     Ty::F64 => Expr::bin(point, a, b),
-                    Ty::I64 | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
+                    Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
                     _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
                 });
             }
             "/" | "%" if !float => {
                 return Ok(Expr::Div {
                     remainder: op == "%",
+                    signed: ty != U64,
                     lhs: Box::new(a),
                     rhs: Box::new(b),
                     line,
@@ -632,7 +646,9 @@ impl<'a> Lowerer<'a> {
             "&" => Bin::And,
             "|" => Bin::Or,
             "^" => Bin::Xor,
-            "<<" => Bin::Shl,
+            // What goes beyond the bits of the number is lost.
+            "<<" => return Ok(fit(ty, Expr::bin(Bin::Shl, a, b))),
+            ">>" if ty == U64 => Bin::Ushr,
             ">>" => Bin::Shr,
             _ => return internal(format!("no operator `{op}`")),
         };

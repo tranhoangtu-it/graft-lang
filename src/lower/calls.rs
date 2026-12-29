@@ -2,6 +2,7 @@
 
 use super::exprs::Spot;
 use super::flow::can_leave;
+use super::types::fit;
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::asm::Rt;
@@ -10,7 +11,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
-use crate::types::{Ty, BIG, ORDERING, RANGE};
+use crate::types::{Ty, BIG, ORDERING, RANGE, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -287,7 +288,10 @@ impl<'a> Lowerer<'a> {
                 let spot = self.spot(arg()?)?;
                 return self.clone_of(spot.ty, spot.place);
             }
-            "to_f64" | "to_i64" => {
+            _ if check::number_type(name).is_some() => {
+                let Some(to) = check::number_type(name) else {
+                    return internal(format!("`{name}` makes no number"));
+                };
                 let arg = arg()?;
                 let from = self.ty(arg)?;
                 let value = self.lend(arg, from)?;
@@ -302,12 +306,23 @@ impl<'a> Lowerer<'a> {
                     if read != "__big_to_f64" {
                         words.extend(self.blame(n));
                     }
-                    return Ok(vec![self.runtime(read, words)]);
+                    let number = self.runtime(read, words);
+                    return Ok(vec![fit(to, number)]);
                 }
-                return Ok(vec![match (name, from) {
-                    ("to_f64", Ty::I64) => Expr::Un(Un::ToFloat, Box::new(value)),
-                    ("to_i64", Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
-                    _ => value,
+                return Ok(vec![match (to, from) {
+                    (Ty::F64, U64) => self.runtime("__large_to_f64", vec![value]),
+                    (Ty::F64, _) if from.is_whole() => Expr::Un(Un::ToFloat, Box::new(value)),
+                    (Ty::I64, Ty::F64) => Expr::Un(Un::ToInt, Box::new(value)),
+                    (U64, Ty::F64) => self.runtime("__f64_to_large", vec![value]),
+                    (Ty::Int(kind), Ty::F64) => {
+                        let greatest = (1i64 << (kind.bits() - u32::from(kind.is_signed()))) - 1;
+                        let least = if kind.is_signed() { -greatest - 1 } else { 0 };
+                        let ends = [least, greatest].map(Expr::Const);
+                        let words = std::iter::once(value).chain(ends).collect();
+                        self.runtime("__f64_to_short", words)
+                    }
+                    // A sum of two of the kind can be beyond it, too.
+                    _ => fit(to, value),
                 }]);
             }
             _ => return self.raw(n, name),
@@ -399,6 +414,9 @@ impl<'a> Lowerer<'a> {
                 let ty = self.ty(n)?;
                 let read = match ty {
                     Ty::Named(_, [Ty::F64]) => "std::string::parse_f64",
+                    Ty::Named(_, [Ty::Int(kind)]) => {
+                        crate::types::intern(&format!("std::{}::read", kind.name()))
+                    }
                     _ => "std::string::parse_i64",
                 };
                 let symbol = self.symbol_of(read, &[]);

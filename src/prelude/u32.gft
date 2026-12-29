@@ -1,0 +1,142 @@
+// Functions of `u32` where its 32 bits matter. Those of the other short numbers are made of
+// them, see `prelude.rs`.
+const MAX: u32 = 4294967295;
+const MIN: u32 = 0;
+const BITS: i64 = 32;
+
+fn wrapping_add(a: u32, b: u32) -> u32 {
+    to_u32(a + b)
+}
+
+fn wrapping_sub(a: u32, b: u32) -> u32 {
+    to_u32(a - b)
+}
+
+fn wrapping_mul(a: u32, b: u32) -> u32 {
+    to_u32(a * b)
+}
+
+fn wrapping_neg(a: u32) -> u32 {
+    to_u32(-a)
+}
+
+fn wrapping_shl(a: u32, n: i64) -> u32 {
+    a << n % BITS
+}
+
+fn wrapping_shr(a: u32, n: i64) -> u32 {
+    a >> n % BITS
+}
+
+fn wrapping_pow(base: u32, exponent: i64) -> u32 {
+    let mut out = 1;
+    for _ in 0..exponent {
+        out = to_u32(out * base);
+    }
+    out
+}
+
+fn __turned_u32(a: u32, n: i64) -> u32 {
+    let low = a & (1 << u32::BITS) - 1;
+    to_u32(low << n | low >> u32::BITS - n)
+}
+
+fn rotate_left(a: u32, n: i64) -> u32 {
+    __turned_u32(a, n % BITS)
+}
+
+fn rotate_right(a: u32, n: i64) -> u32 {
+    __turned_u32(a, BITS - n % BITS)
+}
+
+fn __fitting_u32(n: i64) -> option<u32> {
+    if to_u32(n) == n { some(n) } else { none }
+}
+
+fn checked_add(a: u32, b: u32) -> option<u32> {
+    __fitting_u32(a + b)
+}
+
+fn checked_sub(a: u32, b: u32) -> option<u32> {
+    __fitting_u32(a - b)
+}
+
+fn checked_mul(a: u32, b: u32) -> option<u32> {
+    __fitting_u32(a * b)
+}
+
+fn checked_div(a: u32, b: u32) -> option<u32> {
+    if b == 0 { none } else { __fitting_u32(a / b) }
+}
+
+fn checked_rem(a: u32, b: u32) -> option<u32> {
+    if b == 0 { none } else { some(a % b) }
+}
+
+fn checked_pow(base: u32, exponent: i64) -> option<u32> {
+    match i64::checked_pow(base, exponent) {
+        some(n) => __fitting_u32(n),
+        none => none,
+    }
+}
+
+fn saturating_add(a: u32, b: u32) -> u32 {
+    max(MIN, min(MAX, a + b))
+}
+
+fn saturating_sub(a: u32, b: u32) -> u32 {
+    max(MIN, min(MAX, a - b))
+}
+
+fn saturating_mul(a: u32, b: u32) -> u32 {
+    match checked_mul(a, b) {
+        some(n) => n,
+        none => if (a < 0) != (b < 0) { MIN } else { MAX },
+    }
+}
+
+fn pow(base: u32, exponent: i64, __line: i64, __site: i64) -> u32 {
+    i64::pow(base, exponent)
+}
+
+fn leading_zeros(n: u32) -> i64 {
+    if n < 0 { 0 } else { i64::leading_zeros(n) - (64 - BITS) }
+}
+
+fn trailing_zeros(n: u32) -> i64 {
+    min(BITS, i64::trailing_zeros(n))
+}
+
+fn count_ones(n: u32) -> i64 {
+    i64::count_ones(n) - (if n < 0 { 64 - BITS } else { 0 })
+}
+
+fn count_zeros(n: u32) -> i64 {
+    BITS - count_ones(n)
+}
+
+// The number a text says, if it is one of this type.
+fn read(s: &string) -> option<u32> {
+    match parse_i64(s) {
+        some(n) => __fitting_u32(n),
+        none => none,
+    }
+}
+
+fn parsed(s: &string) -> result<u32, string> {
+    parse(s)
+}
+
+fn try_from(n: i64) -> result<u32, string> {
+    match __fitting_u32(n) {
+        some(m) => ok(m),
+        none => err("out of range integral type conversion attempted"),
+    }
+}
+
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u32, string> {
+    match i64::from_str_radix(s, base) {
+        ok(n) => try_from(n),
+        err(why) => err(why),
+    }
+}

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{int_value, Kind, Node};
 use crate::defs::{module_of, Signatures};
-use crate::types::Ty;
+use crate::types::{Ty, U64};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
@@ -114,7 +114,10 @@ impl Evaluator<'_> {
                 ("-", Value::Int(v)) => Ok(Value::Int(v.wrapping_neg())),
                 ("-", Value::Float(v)) => Ok(Value::Float(-v)),
                 ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
-                ("!", Value::Int(v)) => Ok(Value::Int(!v)),
+                ("!", Value::Int(v)) => Ok(Value::Int(match n.kids[0].ty.get() {
+                    Some(Ty::Int(kind)) => kind.fit(!v),
+                    _ => !v,
+                })),
                 _ => refuse("this operator does not fit its operand"),
             },
             Kind::Binary => self.binary(n, want),
@@ -133,6 +136,19 @@ impl Evaluator<'_> {
             Kind::Var => self.name(n),
             Kind::Call if self.sigs.variant(&self.full(&n.val)).is_some() => {
                 self.variant(n, want)
+            }
+            Kind::Call if super::number_type(&n.val).is_some() && n.kids.len() == 1 => {
+                let value = self.value(&n.kids[0], None)?;
+                match (value, super::number_type(&n.val)) {
+                    (Value::Int(v), Some(Ty::I64)) => Ok(Value::Int(v)),
+                    (Value::Int(v), Some(Ty::Int(kind))) => Ok(Value::Int(kind.fit(v))),
+                    (Value::Int(v), Some(Ty::F64)) if n.kids[0].ty.get() != Some(U64) => {
+                        Ok(Value::Float(v as f64))
+                    }
+                    (Value::Float(v), Some(Ty::F64)) => Ok(Value::Float(v)),
+                    (Value::Float(v), Some(Ty::I64)) => Ok(Value::Int(v as i64)),
+                    _ => refuse("this conversion cannot be worked out here"),
+                }
             }
             Kind::StructLit => self.structure(n, want),
             Kind::Call => refuse(
@@ -273,7 +289,15 @@ impl Evaluator<'_> {
                 if *b == 0 && matches!(op, "/" | "%") {
                     return Err((n, "division by zero".to_string()));
                 }
-                crate::optimize::int_op(op, *a, *b).map(|v| match op {
+                let kind = |i: usize| match n.kids[i].ty.get() {
+                    Some(ty) if ty.is_whole() => ty,
+                    _ => Ty::I64,
+                };
+                let kind = match op {
+                    "<<" | ">>" => kind(0),
+                    _ => kind(0).with_whole(kind(1)),
+                };
+                crate::optimize::int_op(op, *a, *b, kind).map(|v| match op {
                     "==" | "!=" | "<" | "<=" | ">" | ">=" => Value::Bool(v != 0),
                     _ => Value::Int(v),
                 })

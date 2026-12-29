@@ -33,6 +33,13 @@ pub const BUILTINS: &[&str] = &[
     "to_string",
     "to_f64",
     "to_i64",
+    "to_u64",
+    "to_u32",
+    "to_u16",
+    "to_u8",
+    "to_i32",
+    "to_i16",
+    "to_i8",
     "exit",
     "some",
     "none",
@@ -477,7 +484,7 @@ impl Signatures {
     /// start from.
     pub(crate) fn has_start(&self, ty: Ty) -> bool {
         match ty {
-            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
+            Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
             Ty::Named("option", _) => true,
             Ty::Named("range", _) => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {

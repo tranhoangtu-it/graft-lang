@@ -27,7 +27,10 @@ pub(super) fn lit(n: &Node) -> Option<Lit> {
         (Kind::Bool, text) => Some(Lit::Bool(text == "true")),
         (Kind::Unary, op) => match (op, lit(&n.kids[0])?) {
             ("-", Lit::Int(v)) => Some(Lit::Int(v.wrapping_neg())),
-            ("!", Lit::Int(v)) => Some(Lit::Int(!v)),
+            ("!", Lit::Int(v)) => Some(Lit::Int(match n.ty.get() {
+                Some(Ty::Int(kind)) => kind.fit(!v),
+                _ => !v,
+            })),
             ("!", Lit::Bool(b)) => Some(Lit::Bool(!b)),
             _ => None,
         },
@@ -112,7 +115,13 @@ fn binary(n: &mut Node) {
     }
     let (l, r) = (lit(&n.kids[0]), lit(&n.kids[1]));
     if let (Some(a), Some(b)) = (l, r) {
-        if let Some(v) = apply(&n.val, a, b) {
+        // The types of the operands say what is meant.
+        let kind = |i: usize| n.kids[i].ty.get().unwrap_or(Ty::I64);
+        let kind = match n.val.as_str() {
+            "<<" | ">>" => kind(0),
+            _ => kind(0).with_whole(kind(1)),
+        };
+        if let Some(v) = apply(&n.val, a, b, kind) {
             *n = lit_node(v, n);
             return;
         }
@@ -123,11 +132,11 @@ fn binary(n: &mut Node) {
     }
 }
 
-fn apply(op: &str, a: Lit, b: Lit) -> Option<Lit> {
+fn apply(op: &str, a: Lit, b: Lit, kind: Ty) -> Option<Lit> {
     let compares = matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=");
     match (a, b) {
         (Lit::Int(x), Lit::Int(y)) => {
-            let v = super::int_op(op, x, y)?;
+            let v = super::int_op(op, x, y, kind)?;
             Some(if compares {
                 Lit::Bool(v != 0)
             } else {
@@ -138,7 +147,7 @@ fn apply(op: &str, a: Lit, b: Lit) -> Option<Lit> {
             "&&" => Some(Lit::Bool(p && q)),
             "||" => Some(Lit::Bool(p || q)),
             _ if compares => {
-                let v = super::int_op(op, i64::from(p), i64::from(q))?;
+                let v = super::int_op(op, i64::from(p), i64::from(q), Ty::I64)?;
                 Some(Lit::Bool(v != 0))
             }
             _ => None,

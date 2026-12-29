@@ -5,7 +5,7 @@ use crate::ast::{self, Kind, Node};
 use crate::defs::{last_part, TypeDef};
 use crate::names;
 use crate::suggest::suggest;
-use crate::types::{is_tuple, Ty, SEALED_TYPES};
+use crate::types::{is_tuple, Ty, BIG, SEALED_TYPES};
 
 use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
@@ -191,7 +191,8 @@ impl<'s> Checker<'s> {
         let supported = def.is_some()
             || is_struct
             || ty.tuple_parts().is_some()
-            || matches!(ty, Ty::I64 | Ty::Char | Ty::Bool | Ty::String);
+            || ty.is_whole()
+            || matches!(ty, Ty::Char | Ty::Bool | Ty::String | BIG);
         if !supported {
             let hint = match ty {
                 Ty::F64 => "; compare numbers with a point by `if`",
@@ -400,7 +401,7 @@ impl<'s> Checker<'s> {
                 }
             }
             Kind::RangePattern => {
-                if !matches!(subject.ty, Ty::I64 | Ty::Char) {
+                if !subject.ty.is_whole() && !matches!(subject.ty, Ty::Char | BIG) {
                     self.wrong_pattern(p, subject.ty, cx);
                     return;
                 }
@@ -417,8 +418,10 @@ impl<'s> Checker<'s> {
                 let fits = match p.kind {
                     Kind::Bool => subject.ty == Ty::Bool,
                     Kind::Str => subject.ty == Ty::String,
-                    Kind::Char => matches!(subject.ty, Ty::I64 | Ty::Char | Ty::String),
-                    _ => subject.ty == Ty::I64,
+                    Kind::Char => {
+                        subject.ty.is_whole() || matches!(subject.ty, Ty::Char | Ty::String)
+                    }
+                    _ => subject.ty.is_whole() || subject.ty == BIG,
                 };
                 if !fits {
                     self.wrong_pattern(p, subject.ty, cx);
@@ -456,7 +459,7 @@ impl<'s> Checker<'s> {
 
     fn wrong_pattern(&mut self, p: &Node, ty: Ty, cx: &Cx<'_>) {
         // `"a"` where the bytes of a string are matched.
-        let is_character = matches!(ty, Ty::I64 | Ty::Char);
+        let is_character = ty.is_whole() || ty == Ty::Char;
         let fix = (p.kind == Kind::Str && is_character && p.val.chars().count() == 1).then(|| {
             let c = Node::new(Kind::Char, p.val.clone(), vec![]);
             self.swap(cx, p, &c, "write a character in single quotes".to_string())

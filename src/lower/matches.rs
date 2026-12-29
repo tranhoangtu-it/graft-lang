@@ -8,7 +8,7 @@ use crate::ast::{self, Kind, Node};
 use crate::check;
 use crate::ir::{Bin, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::Ty;
+use crate::types::{Ty, BIG};
 
 impl<'a> Lowerer<'a> {
     pub(super) fn match_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
@@ -149,6 +149,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn fits(&mut self, p: &'a Node, place: &Place, ty: Ty, key: &Expr) -> R<Option<Expr>> {
+        if ty == BIG && check::literal(p).is_some() | (p.kind == Kind::RangePattern) {
+            return self.fits_big(p, key).map(Some);
+        }
         let same = |v: i64| Expr::bin(Bin::Eq, key.clone(), Expr::Const(v));
         Ok(Some(match p.kind {
             Kind::Bind => return Ok(None),
@@ -206,6 +209,24 @@ impl<'a> Lowerer<'a> {
                 None => return internal("a pattern of no kind"),
             },
         }))
+    }
+
+    /// Whether a number of any size is the one, or one of those, that the pattern names.
+    fn fits_big(&mut self, p: &Node, key: &Expr) -> R<Expr> {
+        let mut beside = |op: Bin, end: &Node| match check::literal(end) {
+            Some(v) => {
+                let words = vec![key.clone(), Expr::Const(v)];
+                let order = self.runtime("__order_beside", words);
+                Ok(Expr::bin(op, order, Expr::Const(0)))
+            }
+            None => internal("a pattern of no kind"),
+        };
+        if p.kind != Kind::RangePattern {
+            return beside(Bin::Eq, p);
+        }
+        let above = beside(Bin::Ge, &p.kids[0])?;
+        let below = beside(Bin::Le, &p.kids[1])?;
+        Ok(Expr::All(Box::new(above), Box::new(below)))
     }
 
     /// Whether the type is an enum, and what its variant `at` holds, or the parts of a tuple.

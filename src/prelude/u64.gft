@@ -1,0 +1,226 @@
+// Functions of `u64` where it differs from an `i64`: it has no sign, and twice the room.
+const MAX: u64 = 0xffffffffffffffff;
+const MIN: u64 = 0;
+const BITS: i64 = 64;
+
+fn wrapping_add(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+fn wrapping_sub(a: u64, b: u64) -> u64 {
+    a - b
+}
+
+fn wrapping_mul(a: u64, b: u64) -> u64 {
+    a * b
+}
+
+fn wrapping_neg(a: u64) -> u64 {
+    -a
+}
+
+// A shift counts modulo 64.
+fn wrapping_shl(a: u64, n: i64) -> u64 {
+    a << n
+}
+
+fn wrapping_shr(a: u64, n: i64) -> u64 {
+    a >> n
+}
+
+fn wrapping_pow(base: u64, exponent: i64) -> u64 {
+    pow(base, exponent)
+}
+
+fn rotate_left(a: u64, n: i64) -> u64 {
+    a << n | a >> -n
+}
+
+fn rotate_right(a: u64, n: i64) -> u64 {
+    a >> n | a << -n
+}
+
+fn checked_add(a: u64, b: u64) -> option<u64> {
+    let sum = a + b;
+    if sum < a { none } else { some(sum) }
+}
+
+fn checked_sub(a: u64, b: u64) -> option<u64> {
+    if a < b { none } else { some(a - b) }
+}
+
+fn checked_mul(a: u64, b: u64) -> option<u64> {
+    if b != 0 && a > MAX / b { none } else { some(a * b) }
+}
+
+fn checked_div(a: u64, b: u64) -> option<u64> {
+    if b == 0 { none } else { some(a / b) }
+}
+
+fn checked_rem(a: u64, b: u64) -> option<u64> {
+    if b == 0 { none } else { some(a % b) }
+}
+
+fn checked_pow(base: u64, exponent: i64) -> option<u64> {
+    let mut out: u64 = 1;
+    for _ in 0..exponent {
+        let some(next) = checked_mul(out, base) else {
+            return none;
+        };
+        out = next;
+        if out < 2 && out == base {
+            break;
+        }
+    }
+    some(out)
+}
+
+fn saturating_add(a: u64, b: u64) -> u64 {
+    let sum = a + b;
+    if sum < a { MAX } else { sum }
+}
+
+fn saturating_sub(a: u64, b: u64) -> u64 {
+    if a < b { 0 } else { a - b }
+}
+
+fn saturating_mul(a: u64, b: u64) -> u64 {
+    match checked_mul(a, b) {
+        some(n) => n,
+        none => MAX,
+    }
+}
+
+fn abs_diff(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { b - a }
+}
+
+fn pow(base: u64, exponent: i64) -> u64 {
+    let mut out: u64 = 1;
+    let mut square = base;
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = out * square;
+        }
+        square = square * square;
+        left = left >> 1;
+    }
+    out
+}
+
+fn rem_euclid(n: u64, m: u64, __line: i64, __site: i64) -> u64 {
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    n % m
+}
+
+fn div_euclid(n: u64, m: u64, __line: i64, __site: i64) -> u64 {
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    n / m
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    let mut x = a;
+    let mut y = b;
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    x
+}
+
+fn count_zeros(n: u64) -> i64 {
+    64 - count_ones(n)
+}
+
+fn big(n: u64) -> big {
+    let half = __big_of(n >> 1);
+    half + half + to_i64(n & 1)
+}
+
+// The number a text says, if it is one of this type.
+fn read(s: &string) -> option<u64> {
+    let from = if starts_with(s, "+") { 1 } else { 0 };
+    if len(s) == from {
+        return none;
+    }
+    let mut out: u64 = 0;
+    for i in from..len(s) {
+        let digit = s[i] - '0';
+        if digit < 0 || digit > 9 {
+            return none;
+        }
+        let some(tens) = checked_mul(out, 10) else {
+            return none;
+        };
+        let some(sum) = checked_add(tens, digit) else {
+            return none;
+        };
+        out = sum;
+    }
+    some(out)
+}
+
+fn parsed(s: &string) -> result<u64, string> {
+    parse(s)
+}
+
+fn try_from(n: i64) -> result<u64, string> {
+    if n < 0 { err("out of range integral type conversion attempted") } else { ok(n) }
+}
+
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u64, string> {
+    match i64::from_str_radix(s, base) {
+        ok(n) => try_from(n),
+        err(why) => err(why),
+    }
+}
+
+// ---- for the compiler ---------------------------------------------------------
+
+fn __show_large(out: i64, n: u64) -> i64 {
+    if to_i64(n) >= 0 { __show_int(out, n) } else { __show_int(__show_int(out, n / 10), n % 10) }
+}
+
+fn __put_large(n: u64) {
+    if to_i64(n) < 0 {
+        __put_int(n / 10);
+        __put_int(n % 10);
+    } else {
+        __put_int(n);
+    }
+}
+
+fn __large_to_f64(n: u64) -> f64 {
+    let m = to_i64(n);
+    if m >= 0 { to_f64(m) } else { to_f64(to_i64(n >> 1 | n & 1)) * 2.0 }
+}
+
+// The part before the point of a number that is not below 0, the greatest one for more.
+fn __f64_to_large(x: f64) -> u64 {
+    if !(x > 0.0) {
+        0
+    } else if x < 9223372036854775808.0 {
+        to_i64(x)
+    } else if x < 18446744073709551616.0 {
+        to_i64(x - 9223372036854775808.0) | 0x8000000000000000
+    } else {
+        u64::MAX
+    }
+}
+
+// The part before the point, or what is nearest to it from `low` to `high`.
+fn __f64_to_short(x: f64, low: i64, high: i64) -> i64 {
+    if x != x {
+        0
+    } else if x <= to_f64(low) {
+        low
+    } else if x >= to_f64(high) {
+        high
+    } else {
+        to_i64(x)
+    }
+}

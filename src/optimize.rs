@@ -17,12 +17,30 @@ mod inline;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
-use crate::types::Ty;
+use crate::types::{Ty, U64};
 
 /// What `a op b` is for whole numbers: they wrap, and a shift counts modulo 64. A
 /// comparison is 0 or 1. `None` for a division by zero and other operators.
-pub(crate) fn int_op(op: &str, a: i64, b: i64) -> Option<i64> {
+pub(crate) fn int_op(op: &str, a: i64, b: i64, kind: Ty) -> Option<i64> {
     let shift = (b & 63) as u32;
+    let (x, y) = (a as u64, b as u64);
+    if kind == U64 {
+        // Where a number without a sign makes a difference.
+        let found = match op {
+            "/" => x.checked_div(y)? as i64,
+            "%" => x.checked_rem(y)? as i64,
+            ">>" => x.wrapping_shr(shift) as i64,
+            "<" => i64::from(x < y),
+            "<=" => i64::from(x <= y),
+            ">" => i64::from(x > y),
+            ">=" => i64::from(x >= y),
+            _ => return int_op(op, a, b, Ty::I64),
+        };
+        return Some(found);
+    }
+    if let ("<<", Ty::Int(kind)) = (op, kind) {
+        return Some(kind.fit(a.wrapping_shl(shift)));
+    }
     Some(match op {
         "+" => a.wrapping_add(b),
         "-" => a.wrapping_sub(b),

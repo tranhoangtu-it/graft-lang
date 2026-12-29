@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::builtin_name;
 use crate::template::{self, Piece};
-use crate::types::{Ty, BIG, SEALED_TYPES};
+use crate::types::{Ty, Whole, BIG, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -17,6 +17,15 @@ pub(crate) struct RawOp {
 }
 
 const WORD: Ty = Ty::I64;
+
+/// The type of what the function `to_..` gives, if `name` is one that makes numbers.
+pub(crate) fn number_type(name: &str) -> Option<Ty> {
+    match name.strip_prefix("to_")? {
+        "f64" => Some(Ty::F64),
+        "i64" => Some(Ty::I64),
+        kind => Whole::of_name(kind).map(Ty::Int),
+    }
+}
 
 /// The raw operations of the library that have fixed types.
 pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
@@ -117,7 +126,7 @@ impl<'s> Checker<'s> {
                     None => ty,
                 })
             }),
-            "to_f64" | "to_i64" => self
+            _ if number_type(name).is_some() => self
                 .takes(n, name, 1, cx)
                 .and_then(|()| self.conversion(n, name, cx)),
             _ => return self.raw(n, name, want, cx),
@@ -212,7 +221,7 @@ impl<'s> Checker<'s> {
     fn conversion<'a>(&mut self, n: &'a Node, name: &str, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
-        let to = if name == "to_f64" { Ty::F64 } else { Ty::I64 };
+        let to = number_type(name)?;
         if matches!(ty, Ty::String | BIG) {
             return Some(to);
         }
@@ -284,7 +293,7 @@ impl<'s> Checker<'s> {
         }
         for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
             let Some(spec) = spec else {
-                if ty.is_some_and(|t| !matches!(t, Ty::I64 | Ty::Infer(_))) {
+                if ty.is_some_and(|t| !t.is_whole() && !matches!(t, Ty::Infer(_))) {
                     let msg = "how wide a value is written is an `i64`".to_string();
                     self.error(cx, "E0212", &n.kids[from + 1 + i], msg, None);
                 }
@@ -295,7 +304,10 @@ impl<'s> Checker<'s> {
                 Some(ty) if (spec.digits.is_some() || spec.given_digits) && ty != Ty::F64 => {
                     Some(("{:.2}", "f64", ty))
                 }
-                Some(ty) if spec.hex && ty != Ty::I64 => Some(("{:x}", "i64", ty)),
+                Some(ty) if spec.base.is_some() && !ty.is_whole() => Some(("{:x}", "i64", ty)),
+                Some(ty) if spec.plus && !ty.is_whole() && ty != Ty::F64 => {
+                    Some(("{:+}", "i64", ty))
+                }
                 _ => None,
             };
             if let Some((what, takes, ty)) = wrong {

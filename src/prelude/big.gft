@@ -176,6 +176,12 @@ fn __big_rem(a: &big, b: &big, __line: i64, __site: i64) -> big {
     rest
 }
 
+// The same for a number beside it.
+fn __order_beside(a: &big, n: i64) -> i64 {
+    let b = __big_of(n);
+    __order_big(a, b)
+}
+
 fn __order_big(a: &big, b: &big) -> i64 {
     let n = len(a.limbs);
     let m = len(b.limbs);

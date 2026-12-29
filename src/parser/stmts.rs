@@ -732,6 +732,11 @@ impl Parser {
         let start = self.cur().start;
         let negative = self.eat(&T::Minus)?;
         self.negated = negative;
+        // What is matched says of what type it is.
+        if let T::Typed(digits, _) = self.peek() {
+            let digits = T::Int(digits.clone());
+            self.toks[self.pos].t = digits;
+        }
         let fits = match self.peek() {
             T::Int(_) => true,
             T::Char(_) | T::Str(_) | T::Plain(_) | T::True | T::False => !negative,

@@ -30,6 +30,13 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "BinaryHeap",
     "Stdin",
     "Stdout",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "i8",
+    "i16",
+    "i32",
 ];
 
 /// The types of the library whose fields are for the library alone.
@@ -98,9 +105,77 @@ pub fn intern(name: &str) -> &'static str {
     shared(&NAMES, name, |n| Box::leak(n.to_string().into_boxed_str()))
 }
 
+/// Whole numbers of another kind than `i64`. They are kept in 64 bits like all others and
+/// go together with them; the kind says what a shift, a division, a comparison, a
+/// conversion and the functions about overflow make of them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Whole {
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+}
+
+impl Whole {
+    const ALL: [Whole; 7] = [
+        Whole::U8,
+        Whole::U16,
+        Whole::U32,
+        Whole::U64,
+        Whole::I8,
+        Whole::I16,
+        Whole::I32,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Whole::U8 => "u8",
+            Whole::U16 => "u16",
+            Whole::U32 => "u32",
+            Whole::U64 => "u64",
+            Whole::I8 => "i8",
+            Whole::I16 => "i16",
+            Whole::I32 => "i32",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<Whole> {
+        Whole::ALL.into_iter().find(|w| w.name() == name)
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            Whole::U8 | Whole::I8 => 8,
+            Whole::U16 | Whole::I16 => 16,
+            Whole::U32 | Whole::I32 => 32,
+            Whole::U64 => 64,
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Whole::I8 | Whole::I16 | Whole::I32)
+    }
+
+    /// What `v as` this kind gives.
+    pub fn fit(self, v: i64) -> i64 {
+        let unused = 64 - self.bits();
+        match self.is_signed() {
+            true => v << unused >> unused,
+            false => ((v as u64) << unused >> unused) as i64,
+        }
+    }
+}
+
+/// The only numbers that may not fit an `i64`.
+pub(crate) const U64: Ty = Ty::Int(Whole::U64);
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ty {
     I64,
+    Int(Whole),
     F64,
     Bool,
     /// One character, by its number. It can go wherever an `i64` can.
@@ -190,6 +265,7 @@ impl Ty {
     pub fn name(self) -> String {
         match self {
             Ty::I64 => "i64".to_string(),
+            Ty::Int(kind) => kind.name().to_string(),
             Ty::F64 => "f64".to_string(),
             Ty::Bool => "bool".to_string(),
             Ty::Char => "char".to_string(),
@@ -283,7 +359,19 @@ impl Ty {
 
     /// Plain values of one word that have no address of their own.
     pub fn is_scalar(self) -> bool {
-        matches!(self, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char)
+        self.is_whole() || matches!(self, Ty::F64 | Ty::Bool | Ty::Char)
+    }
+
+    pub fn is_whole(self) -> bool {
+        matches!(self, Ty::I64 | Ty::Int(_))
+    }
+
+    /// The type of `a op b` for whole numbers of these types.
+    pub(crate) fn with_whole(self, other: Ty) -> Ty {
+        match self {
+            Ty::I64 => other,
+            _ => self,
+        }
     }
 
     /// Element type of an array, slice or vec.

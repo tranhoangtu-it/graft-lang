@@ -292,7 +292,13 @@ impl<'a> Lowerer<'a> {
             let new = if ty == Ty::String {
                 self.runtime("__add", vec![old, value])
             } else {
-                self.operation(&s.val, ty, old, value, self.line(s))?
+                let kind = match self.ty(&s.kids[1])? {
+                    other if other.is_whole() && !matches!(&*s.val, "<<" | ">>") => {
+                        ty.with_whole(other)
+                    }
+                    _ => ty,
+                };
+                self.operation(&s.val, kind, old, value, self.line(s))?
             };
             return self.write(place, vec![new]);
         }

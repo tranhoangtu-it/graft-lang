@@ -33,6 +33,11 @@ pub enum Bin {
     Le,
     Gt,
     Ge,
+    /// The same for numbers without a sign.
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
     FAdd,
     FSub,
     FMul,
@@ -113,9 +118,10 @@ pub enum Expr {
     },
     Un(Un, Box<Expr>),
     Bin(Bin, Box<Expr>, Box<Expr>),
-    /// Signed quotient or remainder; dividing by zero is a runtime error.
+    /// Quotient or remainder; dividing by zero is a runtime error.
     Div {
         remainder: bool,
+        signed: bool,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
         line: u32,

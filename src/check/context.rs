@@ -649,8 +649,17 @@ impl<'a> Cx<'a> {
 
     /// Makes two types the same if they can be.
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> bool {
+        let open = [a, b];
         let (a, b) = (self.resolve(a), self.resolve(b));
         if a == b {
+            return true;
+        }
+        if a.is_whole() && b.is_whole() {
+            // What was taken for an `i64` so far may be a number of another kind.
+            let kind = a.with_whole(b);
+            for ty in open {
+                self.say_kind(ty, kind);
+            }
             return true;
         }
         let all = |cx: &mut Self, x: &[Ty], y: &[Ty]| {
@@ -675,6 +684,21 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Notes of what kind the numbers of a type are that is not known by its name.
+    fn say_kind(&mut self, ty: Ty, kind: Ty) {
+        let mut ty = ty;
+        while let Ty::Infer(i) = ty {
+            match self.infer[i as usize] {
+                Some(Ty::I64) => {
+                    self.infer[i as usize] = Some(kind);
+                    return;
+                }
+                Some(next) => ty = next,
+                None => return,
+            }
+        }
+    }
+
     /// Whether the value `n` of type `got` can go where a `want` is called for. A character
     /// is a number as well.
     pub(super) fn takes(&mut self, n: &'a Node, want: Ty, got: Ty) -> bool {
@@ -685,9 +709,10 @@ impl<'a> Cx<'a> {
         if let (Ty::Vec(a), Ty::Slice(b, _)) = (self.resolve(want), self.resolve(got)) {
             return self.unify(*a, *b);
         }
-        let is_number = self.resolve(want) == Ty::I64 && self.resolve(got) == Ty::Char;
+        let want = self.resolve(want);
+        let is_number = want.is_whole() && self.resolve(got) == Ty::Char;
         if is_number {
-            self.note(n, Ty::I64);
+            self.note(n, want);
         }
         is_number
     }

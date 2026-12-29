@@ -20,6 +20,8 @@ macro_rules! fixed_tokens {
             Str(String),
             /// The same for one with an escaped brace, in which braces are only braces.
             Plain(String),
+            /// A whole number with the name of its type behind it, if that is not `i64`.
+            Typed(String, &'static str),
             /// `b"text"`: the bytes of a text.
             Bytes(String),
             /// The name of a loop or a lifetime, without its `'`.
@@ -138,7 +140,7 @@ impl T {
     pub fn describe(&self) -> String {
         match self {
             T::Ident(s) => format!("identifier `{s}`"),
-            T::Int(s) | T::Float(s) => format!("number `{s}`"),
+            T::Int(s) | T::Float(s) | T::Typed(s, _) => format!("number `{s}`"),
             T::Char(s) => format!("character `{}`", s.escape_debug()),
             T::Str(_) | T::Plain(_) | T::Bytes(_) => "a string literal".to_string(),
             T::Label(s) => format!("label `'{s}`"),
@@ -281,8 +283,12 @@ const INTEGERS: [&str; 12] = [
     "i64", "usize", "u64", "i32", "u32", "u8", "isize", "i8", "i16", "u16", "i128", "u128",
 ];
 
-/// What stands after the digits of a number that can grow further than an `i64`.
-pub(crate) const LARGE: &str = "i128";
+fn whole(digits: String, of_type: Option<&'static str>) -> T {
+    match of_type {
+        Some(name) if !matches!(name, "i64" | "isize") => T::Typed(digits, name),
+        _ => T::Int(digits),
+    }
+}
 
 /// Where the next token starts at or after `at`, past spaces and `//` comments.
 fn next_token(src: &str, at: usize) -> usize {
@@ -354,14 +360,14 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         let end = digits(start + 2, |c| c.is_ascii_alphanumeric());
         let text = src[start + 2..end].replace('_', "");
         // `0xFFu64`: no digit is called `u` or `i`.
-        let suffix = text.find(['u', 'i']).unwrap_or(text.len());
-        let is_type = |s: &str| s.is_empty() || INTEGERS.contains(&s);
-        let text = match is_type(&text[suffix..]) {
-            true => text[..suffix].to_string(),
-            false => text,
+        let from = text.find(['u', 'i']).unwrap_or(text.len());
+        let suffix = INTEGERS.into_iter().find(|t| *t == &text[from..]);
+        let text = match suffix {
+            Some(_) => text[..from].to_string(),
+            None => text,
         };
         return match u64::from_str_radix(&text, radix) {
-            Ok(v) => Ok((T::Int(format!("0x{v:x}")), end)),
+            Ok(v) => Ok((whole(format!("0x{v:x}"), suffix), end)),
             Err(_) => Err(fail(
                 "E0003",
                 format!(
@@ -419,17 +425,19 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     }
     // i64::MIN magnitude (2^63) is allowed so that `-9223372036854775808` works.
     if suffix.is_some_and(|s| s.ends_with("128")) {
-        return Ok((T::Int(format!("{text}{LARGE}")), end));
+        return Ok((whole(text, suffix), end));
     }
-    match text.parse::<u64>() {
-        // Canonical decimal text, so `007` and `7` are the same tree.
-        Ok(v) if v <= 1u64 << 63 => Ok((T::Int(v.to_string()), end)),
-        _ => Err(fail(
-            "E0003",
-            format!("integer literal `{text}` is out of range for i64"),
-            end,
-        )),
-    }
+    Ok((
+        match text.parse::<u64>() {
+            // Canonical decimal text, so `007` and `7` are the same tree. The magnitude of
+            // the smallest `i64` is allowed so that its negative works.
+            Ok(v) if v <= 1u64 << 63 => whole(v.to_string(), suffix),
+            // One that only a `u64` has room for, as the bits it is made of.
+            Ok(v) => whole(format!("0x{v:x}"), Some("u64")),
+            Err(_) => whole(text, Some("i128")),
+        },
+        end,
+    ))
 }
 
 /// The index just past the keyword or the name at `start`: letters, digits and `_`,

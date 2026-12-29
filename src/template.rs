@@ -4,9 +4,10 @@
 //!
 //! Between the braces may stand `:` and how to write the value: `{:8}` at least 8
 //! characters wide, `{:<8}` and `{:>8}` with the value at the left or the right,
-//! `{:08}` filled up with zeros, `{:.2}` with two digits after the point, `{:x}` as
-//! a hexadecimal number. `{:?}` puts a text or a character in quotes, as they stand inside
-//! of other values anyway.
+//! `{:^8}` in the middle, `{:*<8}` filled up with `*`, `{:08}` with zeros, `{:.2}` with two
+//! digits after the point, `{:+}` with its sign, `{:x}`, `{:X}`, `{:b}` and `{:o}` in the
+//! digits of another base, `{:#x}` with `0x` before them. `{:?}` puts a text or a character
+//! in quotes, as they stand inside of other values anyway.
 //!
 //! `{:>*}` and `{:.*}` take the width and the digits from a value before the one to write.
 //! `{:>w$.d$}` is read as that, with `w` and `d` among the values.
@@ -24,9 +25,16 @@ pub struct Spec {
     /// The least number of characters.
     pub width: u32,
     pub side: Side,
+    /// What fills it up to the width, if that is no space.
+    pub fill: Option<char>,
     /// Digits after the point.
     pub digits: Option<u32>,
-    pub hex: bool,
+    /// The base a number is written in, if that is not 10.
+    pub base: Option<Base>,
+    /// The base stands before the digits, as in `0xff`.
+    pub prefix: bool,
+    /// A number that is not negative has a `+` before it.
+    pub plus: bool,
     /// Texts and characters stand in quotes.
     pub quoted: bool,
     /// The width, and the digits, come as values of their own before the value.
@@ -41,6 +49,34 @@ impl Spec {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Base {
+    Binary,
+    Octal,
+    Hex,
+    /// With the digits `A` to `F`.
+    HexUpper,
+}
+
+impl Base {
+    /// How many bits one digit stands for.
+    pub fn bits(self) -> u32 {
+        match self {
+            Base::Binary => 1,
+            Base::Octal => 3,
+            Base::Hex | Base::HexUpper => 4,
+        }
+    }
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Base::Binary => "0b",
+            Base::Octal => "0o",
+            Base::Hex | Base::HexUpper => "0x",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     /// Numbers at the right, everything else at the left.
@@ -48,6 +84,7 @@ pub enum Side {
     Natural,
     Left,
     Right,
+    Center,
     /// At the right, with zeros before it.
     Zeros,
 }
@@ -161,20 +198,54 @@ fn spec(s: &str) -> Option<Spec> {
         spec.quoted = true;
         s = rest;
     }
-    if let Some(rest) = s.strip_prefix('<') {
-        spec.side = Side::Left;
-        s = rest;
-    } else if let Some(rest) = s.strip_prefix('>') {
-        spec.side = Side::Right;
+    let side = |c: char| {
+        Some(match c {
+            '<' => Side::Left,
+            '>' => Side::Right,
+            '^' => Side::Center,
+            _ => return None,
+        })
+    };
+    let mut start = s.chars();
+    match (start.next(), start.next().and_then(side)) {
+        (Some(fill), Some(found)) => {
+            spec.side = found;
+            spec.fill = Some(fill).filter(|c| *c != ' ');
+            s = start.as_str();
+        }
+        (Some(first), None) => {
+            if let Some(found) = side(first) {
+                spec.side = found;
+                s = &s[1..];
+            }
+        }
+        _ => {}
+    }
+    if let Some(rest) = s.strip_prefix('+') {
+        spec.plus = true;
         s = rest;
     }
-    if spec.side == Side::Natural && s.starts_with('0') && s.len() > 1 {
+    if let Some(rest) = s.strip_prefix('#') {
+        spec.prefix = true;
+        s = rest;
+    }
+    let has_zeros = s.starts_with('0') && s[1..].starts_with(|c: char| c.is_ascii_digit());
+    if has_zeros && spec.fill.is_none() {
         spec.side = Side::Zeros;
         s = &s[1..];
     }
-    if let Some(rest) = s.strip_suffix('x') {
-        spec.hex = true;
-        s = rest;
+    let bases = [
+        ('b', Base::Binary),
+        ('o', Base::Octal),
+        ('x', Base::Hex),
+        ('X', Base::HexUpper),
+    ];
+    if let Some((_, base)) = bases.into_iter().find(|(c, _)| s.ends_with(*c)) {
+        spec.base = Some(base);
+        s = &s[..s.len() - 1];
+    }
+    if spec.prefix && spec.base.is_none() {
+        return None;
     }
     let (width, digits) = match s.split_once('.') {
         Some((w, d)) => (w, Some(d)),
@@ -203,7 +274,7 @@ pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
             )),
             Raw::Hole(_, s) => spec(&s).map(Piece::Value).ok_or_else(|| {
                 format!(
-                    "unknown format `{{:{s}}}`; a placeholder is `{{}}`, `{{:8}}`, `{{:<8}}`, `{{:>8}}`, `{{:08}}`, `{{:.2}}` or `{{:x}}`"
+                    "unknown format `{{:{s}}}`; a placeholder is `{{}}`, `{{:8}}`, `{{:<8}}`, `{{:>8}}`, `{{:^8}}`, `{{:08}}`, `{{:.2}}`, `{{:x}}` or `{{:b}}`"
                 )
             }),
         })
@@ -619,7 +690,11 @@ mod tests {
         assert_eq!((one("{:>5}").width, one("{:>5}").side), (5, Side::Right));
         assert_eq!((one("{:08}").width, one("{:08}").side), (8, Side::Zeros));
         assert_eq!((one("{:8.3}").width, one("{:8.3}").digits), (8, Some(3)));
-        assert!(one("{:x}").hex && one("{:02x}").width == 2);
+        assert!(one("{:x}").base == Some(Base::Hex) && one("{:02x}").width == 2);
+        let framed = one("{:*^+#12b}");
+        assert_eq!((framed.fill, framed.side), (Some('*'), Side::Center));
+        assert!(framed.plus && framed.prefix && framed.base == Some(Base::Binary));
+        assert_eq!((one("{:<<3}").fill, one("{:<3}").fill), (Some('<'), None));
         assert_eq!(one("{:0}").width, 0);
     }
 }

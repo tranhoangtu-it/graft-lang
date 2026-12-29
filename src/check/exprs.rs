@@ -36,12 +36,12 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let want = want.map(|t| cx.resolve(t));
         match n.kind {
-            Kind::Int if matches!(want, Some(Ty::F64 | BIG)) => want,
+            Kind::Int if matches!(want, Some(Ty::F64 | BIG | Ty::Int(_))) => want,
             Kind::Int => Some(Ty::I64),
             // Between single quotes stands what its place calls for: a character, its number
             // or a text of one character.
             Kind::Char => Some(match want.map(Ty::target) {
-                Some(ty @ (Ty::I64 | Ty::String)) => ty,
+                Some(ty @ (Ty::I64 | Ty::Int(_) | Ty::String)) => ty,
                 _ => Ty::Char,
             }),
             Kind::Float => Some(Ty::F64),
@@ -125,8 +125,8 @@ impl<'s> Checker<'s> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx))?;
         let ty = cx.resolve(looked.ty);
         let fits = match n.val.as_str() {
-            "-" => matches!(ty, Ty::I64 | Ty::F64 | BIG),
-            _ => matches!(ty, Ty::I64 | Ty::Bool),
+            "-" => ty.is_whole() || matches!(ty, Ty::F64 | BIG),
+            _ => ty.is_whole() || ty == Ty::Bool,
         };
         if fits {
             return Some(ty);
@@ -151,7 +151,7 @@ impl<'s> Checker<'s> {
             cx.flow = without.join(cx.flow.clone());
             return Some(Ty::Bool);
         }
-        let hint = want.filter(|t| *t == Ty::F64 && !is_comparison(op));
+        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::Int(_)) && !is_comparison(op));
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
@@ -162,7 +162,7 @@ impl<'s> Checker<'s> {
         let (mut left, right) = (left?, right?);
         // A literal beside a number with a point is one as well.
         let types = (cx.resolve(left.ty), cx.resolve(right.ty));
-        if types == (Ty::I64, Ty::F64) && is_int_literal(&n.kids[0]) {
+        if types.0.is_whole() && types.1 == Ty::F64 && is_int_literal(&n.kids[0]) {
             left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(Ty::F64), cx))?;
         }
         if is_comparison(op) {
@@ -196,7 +196,8 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let (left, right) = (cx.resolve(left), cx.resolve(right));
-        if matches!((left, right), (BIG, BIG | Ty::I64) | (Ty::I64, BIG)) {
+        let can_grow = |t: Ty| t == BIG || t.is_whole();
+        if (left == BIG || right == BIG) && can_grow(left) && can_grow(right) {
             if is_comparison(op) {
                 return Some(Ty::Bool);
             }
@@ -205,11 +206,14 @@ impl<'s> Checker<'s> {
             }
         }
         // A character counts as its number, and can be added to a text.
-        let is_number = |t: Ty| matches!(t, Ty::I64 | Ty::Char);
-        if (left == Ty::Char || right == Ty::Char) && is_number(left) && is_number(right) {
-            return Some(match is_comparison(op) {
-                true => Ty::Bool,
-                false => Ty::I64,
+        let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
+        if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
+        {
+            let kind = |t: Ty| if t == Ty::Char { Ty::I64 } else { t };
+            return Some(match op {
+                _ if is_comparison(op) => Ty::Bool,
+                "<<" | ">>" => kind(left),
+                _ => kind(left).with_whole(kind(right)),
             });
         }
         if (left, right, op) == (Ty::String, Ty::Char, "+") {
@@ -221,7 +225,7 @@ impl<'s> Checker<'s> {
         };
         if !lists && !cx.unify(left, right) {
             // Converting to `f64` loses nothing, so that side gets the fix.
-            if left == Ty::I64 && right == Ty::F64 && n.kind == Kind::Binary {
+            if left.is_whole() && right == Ty::F64 && n.kind == Kind::Binary {
                 self.child(n, 0, cx, |c, x, cx| {
                     c.mismatch(cx, x, right, left, &format!("left side of `{op}`"));
                 });
@@ -243,8 +247,8 @@ impl<'s> Checker<'s> {
         let result = match op {
             "+" if ty == Ty::String => true,
             "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
-            "+" | "-" | "*" | "/" => matches!(ty, Ty::I64 | Ty::F64),
-            _ => ty == Ty::I64,
+            "+" | "-" | "*" | "/" => ty.is_whole() || ty == Ty::F64,
+            _ => ty.is_whole(),
         };
         if result {
             return Some(ty);

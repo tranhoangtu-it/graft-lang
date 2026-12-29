@@ -12,6 +12,7 @@ use crate::lexer::SyntaxError;
 use crate::link::Os;
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
+use crate::types::Whole;
 
 /// The path the diagnostics of the library carry.
 pub const PATH: &str = "<library>";
@@ -41,11 +42,36 @@ const SHARED: &[(&str, &str)] = &[
     ("heap", include_str!("prelude/priority.gft")),
     ("BinaryHeap", include_str!("prelude/binary_heap.gft")),
     ("big", include_str!("prelude/big.gft")),
+    ("u64", include_str!("prelude/u64.gft")),
+    ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
 ];
+const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
+
+/// The functions of the short whole numbers, which are those of `u32` with other bounds.
+fn short_numbers() -> &'static [(&'static str, &'static str)] {
+    static FILES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let kinds = [Whole::U8, Whole::U16, Whole::I8, Whole::I16, Whole::I32];
+        let of_kind = |kind: Whole| {
+            let half = 1i64 << (kind.bits() - 1);
+            let (least, greatest) = match kind.is_signed() {
+                true => (-half, half - 1),
+                false => (0, 2 * half - 1),
+            };
+            let text = U32
+                .replace("MIN: u32 = 0;", &format!("MIN: u32 = {least};"))
+                .replace("4294967295", &greatest.to_string())
+                .replace("BITS: i64 = 32", &format!("BITS: i64 = {}", kind.bits()))
+                .replace("u32", kind.name());
+            (kind.name(), &*Box::leak(text.into_boxed_str()))
+        };
+        kinds.into_iter().map(of_kind).collect()
+    })
+}
 
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -53,7 +79,8 @@ fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
         Os::Windows => WINDOWS,
         Os::Linux => LINUX,
     };
-    SHARED.iter().copied().chain([("", system)])
+    let shared = SHARED.iter().chain(short_numbers()).copied();
+    shared.chain([("", system)])
 }
 
 /// Gives an item of the library its full name.

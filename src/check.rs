@@ -42,7 +42,7 @@ pub use crate::defs::{is_builtin, signature_hash, signatures, Signatures, BUILTI
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
-pub(crate) use special::raw_op;
+pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
@@ -613,13 +613,13 @@ impl<'s> Checker<'s> {
         };
         let is_compared = what.contains("side of `");
         let fix = match (want, got) {
-            (Ty::F64, Ty::I64) => wrap("to_f64", n.clone()),
+            (Ty::F64, has) if has.is_whole() => wrap("to_f64", n.clone()),
             // It loses what stands after the point.
             (Ty::I64, Ty::F64) if n.kind != Kind::Float => {
                 wrap("to_i64", n.clone()).map(Fix::guess)
             }
-            (Ty::Char, Ty::I64) => wrap("to_char", n.clone()),
-            (Ty::String, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Char) => wrap("to_string", n.clone()),
+            (Ty::Char, has) if has.is_whole() => wrap("to_char", n.clone()),
+            (Ty::String, has) if has.is_scalar() => wrap("to_string", n.clone()),
             (Ty::I64 | Ty::Char, Ty::String)
                 if is_compared && n.kind == Kind::Str && n.val.chars().count() == 1 =>
             {

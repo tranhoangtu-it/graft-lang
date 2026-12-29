@@ -380,6 +380,11 @@ impl Asm {
         self.raw(&[0x48, 0xF7, 0xF9]);
     }
 
+    /// xor edx, edx; div rcx
+    pub fn div_rcx(&mut self) {
+        self.raw(&[0x31, 0xD2, 0x48, 0xF7, 0xF1]);
+    }
+
     /// setcc al; movzx eax, al
     pub fn setcc_to_rax(&mut self, cc: Cc) {
         self.raw(&[0x0F, 0x90 + cc as u8, 0xC0, 0x0F, 0xB6, 0xC0]);

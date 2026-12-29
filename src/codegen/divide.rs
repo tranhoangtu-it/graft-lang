@@ -75,6 +75,45 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// The same for numbers without a sign.
+    pub(super) fn divide_unsigned(
+        &mut self,
+        l: &Expr,
+        r: &Expr,
+        remainder: bool,
+        line: u32,
+    ) -> Res {
+        let small = match r {
+            Expr::Const(c @ (0 | 1)) => return self.divide(l, &Expr::Const(*c), remainder, line),
+            Expr::Const(c) if *c > 0 => Some(*c),
+            _ => None,
+        };
+        let done = self.a.new_label();
+        if let Some(c) = small {
+            self.expr(l)?;
+            // Below 2^63 both ways are the same, and the signed one needs no division.
+            let large = self.a.new_label();
+            self.a.test_rax_rax();
+            self.a.jcc(Cc::L, large);
+            self.divide_by_constant(c, remainder);
+            self.a.jmp(done);
+            self.a.bind(large);
+            self.a.mov_imm(Reg::Rcx, c);
+        } else {
+            let o = self.eval_pair(l, r)?;
+            self.a.mov_opd(Reg::Rcx, o);
+            let zero = self.divide_fault(line);
+            self.a.test_rcx_rcx();
+            self.a.jcc(Cc::E, zero);
+        }
+        self.a.div_rcx();
+        if remainder {
+            self.a.mov_rax_rdx();
+        }
+        self.a.bind(done);
+        Ok(())
+    }
+
     fn divide_fault(&mut self, line: u32) -> Label {
         let at = self.a.new_label();
         self.cold.push(ColdPath {
