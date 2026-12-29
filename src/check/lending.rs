@@ -115,7 +115,10 @@ impl<'s> Checker<'s> {
         let (Some(var), Some(ty)) = (var, ty.filter(|_| !self.sigs.runtime)) else {
             return false;
         };
-        let owned = self.sigs.is_owned(ty.target());
+        // An array is not copied either.
+        let owned = self.sigs.is_owned(ty.target())
+            || matches!(ty.target(), Ty::Arr(..))
+            || cx.taken_over.contains(&(std::ptr::from_ref(n) as usize));
         if !owned && Self::is_to_change(var, cx) {
             cx.copied.insert(std::ptr::from_ref(n) as usize);
         }
@@ -151,6 +154,60 @@ impl<'s> Checker<'s> {
         }
         self.lent_on(n, Some(ty), false, cx)?;
         Some(Ty::Ref(inside, false))
+    }
+
+    /// `let (n, s) = match r { P { n, s } => (n, s) };`, which `let P { n, s } = r;` stands for:
+    /// what the pattern found in something that is lent to be changed can be changed there under
+    /// the same names.
+    pub(super) fn taken_over(decl: &Node, cx: &mut Cx<'_>) {
+        let init = &decl.kids[1];
+        let Some(arm) = init.kids.get(1).filter(|_| init.kind == Kind::Match) else {
+            return;
+        };
+        let value = match arm.kids.last().map(|body| body.kids.as_slice()) {
+            Some([value]) => value,
+            _ => return,
+        };
+        let found: Vec<&Node> = match value.kind {
+            Kind::Var => vec![value],
+            Kind::StructLit if crate::types::is_tuple(&value.val) => {
+                value.kids.iter().filter_map(|k| k.kids.first()).collect()
+            }
+            _ => return,
+        };
+        let names = crate::names::all(&decl.val);
+        if names.eq(found.iter().map(|n| n.val.as_str())) {
+            let all = found.into_iter().chain([init]);
+            cx.taken_over
+                .extend(all.map(|n| std::ptr::from_ref(n) as usize));
+        }
+    }
+
+    /// Whether the name in `n` is one of those for something that is only looked at, which it
+    /// still is under the new name.
+    pub(super) fn is_seen_on(&self, n: &Node, cx: &Cx<'_>) -> bool {
+        let ty = cx.lookup(&n.val).and_then(|v| cx.vars[v].ty);
+        let is_one = cx.taken_over.contains(&(std::ptr::from_ref(n) as usize));
+        let owned = |t: &Ty| self.sigs.is_owned(cx.resolve(*t));
+        is_one && n.kind == Kind::Var && matches!(ty, Some(Ty::Ref(t, false)) if owned(t))
+    }
+
+    /// What the value was only looked at by that such names were taken from.
+    pub(super) fn seen_in<'a>(decl: &Node, cx: &Cx<'a>) -> Option<&'a Node> {
+        let init = &decl.kids[1];
+        let is_one = cx.taken_over.contains(&(std::ptr::from_ref(init) as usize));
+        let of = init
+            .kids
+            .first()
+            .filter(|k| is_one && k.kind == Kind::Var)?;
+        cx.vars[cx.lookup(&of.val)?].lender
+    }
+
+    /// Whether a `match` gives such names to what is in something that is lent to be changed.
+    pub(super) fn is_taken_over(n: &Node, looked: &Looked, cx: &Cx<'_>) -> bool {
+        let of = looked.var().and_then(|v| cx.vars[v].ty);
+        matches!(of, Some(Ty::Ref(_, true)))
+            && cx.taken_over.contains(&(std::ptr::from_ref(n) as usize))
     }
 
     /// The name of the variable whose place was copied for the value of a `let`.

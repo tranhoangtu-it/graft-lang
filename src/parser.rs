@@ -10,6 +10,7 @@ mod exprs;
 mod habits;
 mod handles;
 mod imports;
+mod inner;
 mod items;
 mod late;
 mod lengths;
@@ -200,6 +201,7 @@ fn parse_with(
     if errors.is_empty() {
         modules::unwrap(&mut toks);
         errors = imports::bring_in(&mut toks);
+        inner::tell_apart(&mut toks);
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -420,6 +422,8 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
+    /// A `ref mut` was read in the pattern, so what it is for is lent to be changed.
+    lends: bool,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -500,6 +504,7 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
+            lends: false,
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),

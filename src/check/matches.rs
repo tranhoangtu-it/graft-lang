@@ -240,6 +240,7 @@ impl<'s> Checker<'s> {
             }
         } else if lent && value.val == "&mut"
             || !lent && self.changes_lent(n, looked, gives_place, cx)
+            || !lent && Self::is_taken_over(n, looked, cx)
         {
             cx.path.push((Kind::Match, 0));
             let fine = self.writable(value, looked.spot.as_ref(), cx);

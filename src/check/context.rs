@@ -454,12 +454,16 @@ pub(super) struct Cx<'a> {
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
+    /// The function that is called next is one of the library.
+    pub(super) is_of_library: bool,
     /// The variables that a variable which stands for a place looks into.
     pub(super) origins: HashMap<usize, Vec<usize>>,
     /// The variables that can stand for another place later.
     pub(super) cursors: HashSet<usize>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
     pub(super) copied: HashSet<usize>,
+    /// The names that a `let` takes over from a pattern as they are, see `taken_over`.
+    pub(super) taken_over: HashSet<usize>,
     /// How many parameters the function or the lambda around this point has.
     pub(super) params: usize,
 }
@@ -538,9 +542,11 @@ impl<'a> Cx<'a> {
             chains: HashMap::new(),
             used_by_call: Vec::new(),
             called: None,
+            is_of_library: false,
             origins: HashMap::new(),
             cursors: HashSet::new(),
             copied: HashSet::new(),
+            taken_over: HashSet::new(),
             params: if is_fn { f.kids[0].kids.len() } else { 0 },
         }
     }

@@ -128,6 +128,9 @@ impl<'s> Checker<'s> {
         if is_open && self.passes_on(n, cx) {
             return self.lent_on(n, None, true, cx);
         }
+        if is_open && self.is_seen_on(n, cx) {
+            return self.lent_on(n, None, false, cx);
+        }
         cx.giving = Some(n);
         let looked = self.look(n, want, cx)?;
         // What gives a place gives it on, unless the value there is called for.
@@ -757,6 +760,10 @@ impl<'s> Checker<'s> {
                     return false;
                 }
                 let decl = spot.var.and_then(|v| cx.vars[v].decl);
+                if let Some(lender) = decl.and_then(|d| Self::seen_in(d, cx)) {
+                    self.only_looks(n, name, lender, cx);
+                    return false;
+                }
                 let param = spot.var.and_then(|v| Self::make_param_mutable(cx.f, v));
                 let is_param = param.is_some();
                 let from = decl.and_then(|d| Self::copied_place(d, cx));
@@ -781,7 +788,9 @@ impl<'s> Checker<'s> {
                 false
             }
             Writable::Shared => {
-                if let Some(lender) = spot.var.and_then(|v| cx.vars[v].lender) {
+                let decl = spot.var.and_then(|v| cx.vars[v].decl);
+                let seen = decl.and_then(|d| Self::seen_in(d, cx));
+                if let Some(lender) = spot.var.and_then(|v| cx.vars[v].lender).or(seen) {
                     self.only_looks(n, name, lender, cx);
                     return false;
                 }

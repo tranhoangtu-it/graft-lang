@@ -113,6 +113,24 @@ fn append<T>(v: &mut vec<T>, more: &[T]) {
     }
 }
 
+// Moves all elements of another list to the end of this one. That one is empty then.
+fn append_from<T>(v: &mut vec<T>, more: &mut vec<T>) {
+    let step = __stride(v);
+    let count = len(more);
+    if count == 0 {
+        return;
+    }
+    let mut list = __word(v);
+    let len = __peek(list);
+    if len + count > __peek(list - 8) {
+        list = __grow(list, count, step);
+        __poke(__at(v), list);
+    }
+    __copy(__word(more) + 8, list + 8 + len * step, count * step);
+    __poke(list, len + count);
+    __poke(__word(more), 0);
+}
+
 // Copies of the elements from `from` up to but without `to`.
 fn slice<T>(v: &[T], from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
     let len = len(v);

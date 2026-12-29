@@ -60,3 +60,19 @@ fn drain<T>(d: &mut deque<T>, r: range, __line: i64, __site: i64) -> vec<T> {
     *d = to_deque(all);
     gone
 }
+
+// All elements in one list, from the first to the last.
+fn make_contiguous<T>(d: &mut deque<T>) -> &mut vec<T> {
+    if len(d.front) > 0 {
+        let mut all = take(&mut d.front);
+        all.reverse();
+        all.append_from(&mut d.back);
+        d.back = all;
+    }
+    &mut d.back
+}
+
+// All elements as two lists one after the other. Where the first one ends is up to the deque.
+fn as_slices<T>(d: &deque<T>) -> (vec<T>, vec<T>) {
+    (d.to_vec(), [])
+}

@@ -60,6 +60,14 @@ fn one_each(arm: Node) -> Vec<Node> {
     (0..count).map(one).collect()
 }
 
+/// The place a `match` is about, lent to be changed if a pattern has a `ref mut`.
+fn lent_if(lends: bool, value: Node) -> Node {
+    match lends && habits::is_place(&value) {
+        true => changes::lent(value),
+        false => value,
+    }
+}
+
 impl Parser {
     pub(super) fn block(&mut self) -> R<Node> {
         self.nested(|p| p.in_header(false, Self::block_inner))
@@ -379,6 +387,7 @@ impl Parser {
             );
         }
         let name = self.names(true)?;
+        let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
         let ty = if self.eat(&T::Colon)? {
             self.ty()?
@@ -399,7 +408,8 @@ impl Parser {
         let outer = self.default_for.replace(of_this);
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
-        let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        let init = self.for_type(ty.ty.get(), Self::ranged)?;
+        let mut init = lent_if(lends, init);
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -633,10 +643,11 @@ impl Parser {
     /// and `let some((a, b)) = ..` is `let (a, b) = match value { some((a, b)) => (a, b), .. };`
     fn let_else(&mut self, start: u32) -> R<Node> {
         let pattern = self.pattern()?;
+        let lends = std::mem::take(&mut self.lends);
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
-        let value = habits::as_matched(self.as_option(value));
+        let value = lent_if(lends, habits::as_matched(self.as_option(value)));
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
             true => Some(self.block()?),
@@ -730,12 +741,13 @@ impl Parser {
         if self.eat(&T::Let)? {
             // Its braces are its own, also where those of a block come next.
             let pattern = self.in_header(false, Self::pattern)?;
+            let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
-            let value = habits::as_matched(value);
+            let value = lent_if(lends, habits::as_matched(value));
             let then = self.block()?;
             let otherwise = if self.eat(&T::Else)? {
                 match self.else_part()? {
@@ -784,11 +796,12 @@ impl Parser {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
             let pattern = self.in_header(false, Self::pattern)?;
+            let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let mut value = self.header_expr()?;
             let held = hold_lock(&mut value);
-            let value = habits::as_matched(value);
+            let value = lent_if(lends, habits::as_matched(value));
             let body = self.block()?;
             let span = self.span(start, self.last_end);
             let leave = Node::new(Kind::Break, "", vec![]).at(span);
@@ -832,11 +845,13 @@ impl Parser {
         if self.eat(&T::Comma)? {
             names = format!("{names}, {}", self.loop_names()?);
         }
+        let lends = std::mem::take(&mut self.lends);
         let changing = names::changing(&names);
         let names = names.replace("mut ", "");
         self.expect(T::In)?;
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
-        let mut items = self.header_expr()?;
+        let items = self.header_expr()?;
+        let mut items = lent_if(lends, items);
         // `for x in receiver.iter()` leaves the receiver where it is.
         if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
             let span = items.span;
@@ -945,6 +960,10 @@ impl Parser {
             end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
         })?;
+        if std::mem::take(&mut self.lends) {
+            let value = kids.remove(0);
+            kids.insert(0, lent_if(true, value));
+        }
         let whole = Node::new(Kind::Match, "", kids)
             .at(self.span(start, end))
             .with_end_comments(end_comments);
@@ -961,6 +980,7 @@ impl Parser {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
         let mut kids = self.patterns()?;
+        let lends = std::mem::take(&mut self.lends);
         let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);
         for cond in also {
@@ -1007,6 +1027,8 @@ impl Parser {
         };
         let end = body.span.end;
         kids.push(body);
+        // For the `match` around it.
+        self.lends = lends;
         Ok(Node::new(Kind::Arm, "", kids).at(self.span(start, end)))
     }
 }
