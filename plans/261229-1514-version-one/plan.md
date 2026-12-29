@@ -30,3 +30,28 @@ command line and for servers, find out about it by themselves, and install it wi
 ## Needs the user
 
 Pushing to `main`, the release, the site going public, and anything published to a package registry.
+
+
+## Where the work stands (2026-12-29, 18:30)
+
+On `worktree-text-arrays-oracle`: everything of the pieces site, packages, system and JSON, editors, network, trait
+objects, iterators and errors, threads; hot reload; `static`s with locks, `LazyLock`, `OnceLock`; `impl Drop`; `dbg!`.
+
+Not merged yet, each on its own branch:
+
+- `v1/speed`: the optimiser for `--release`, with threads and statics merged in. 3,200 random programs ran without a
+  difference. Still to do there: programs with threads 300 times on both systems, compile times, a review of the
+  last commits, which nobody has looked at.
+- `v1/everyday-rust`: `{:#?}`, list patterns, `Index`, operators, `Rc<RefCell>`, `Cell`, `Weak`, returned lambdas.
+  Still to do there: a cloned closure needs a state of its own (a silent difference), const generics,
+  iterators kept in structs, `macro_rules!`, `impl AsRef<Path>`.
+
+Then, on this branch:
+
+1. `mod name;` is to be skipped, `#[cfg(test)] mod tests { #[test] fn .. }` to be read as test functions, and `-> !` to
+   be a result that never comes.
+2. An error about a copy that cannot be made names no line.
+3. All tests on Linux, `python tests/faults.py`, a scan of all sample programs with Defender, benchmarks.
+4. The measurement with agents on the problems that nobody has seen yet.
+5. README, comparison and FAQ with the new numbers: they still say that Go is faster.
+6. Version 1.0.0. The user decides about `main`, the release, the site and package registries.
