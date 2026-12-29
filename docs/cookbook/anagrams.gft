@@ -1,0 +1,11 @@
+// Groups words that are made of the same letters.
+// usage: anagrams < words
+
+fn main() {
+    let mut groups: map<string, vec<string>> = new_map();
+    for word in read_input().words() {
+        let key = word.to_lower().chars().sorted().map(|c| to_string(c)).join("");
+        groups[key].push(word);
+    }
+    for group in groups.values() { if group.len() > 1 { print(group.join(" ")); } }
+}

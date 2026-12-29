@@ -1,5 +1,6 @@
 //! `if`, `&&` and `||`, `?` and loops.
 
+use super::doors::Hidden;
 use super::flow::Var;
 use super::stmts::Want;
 use super::values::Place;
@@ -189,6 +190,25 @@ impl<'a> Lowerer<'a> {
 
     // ---- loops ------------------------------------------------------------
 
+    /// What the loop that has just begun needs besides the variables of the program.
+    fn hide(&mut self, kind: &str, words: Vec<Expr>, types: Vec<Ty>) {
+        if let Some(l) = self.loops.last_mut() {
+            l.hidden = Hidden {
+                kind: kind.to_string(),
+                words,
+                types,
+                stays: false,
+            };
+        }
+    }
+
+    /// The loop is over, by its condition if it `ends`.
+    fn end_loop(&mut self, cond: Expr, body: Vec<Stmt>, mut next: Vec<Stmt>, ends: bool) {
+        next.extend(self.door());
+        self.out.push(Stmt::Loop { cond, body, next });
+        self.leave_loop(ends);
+    }
+
     pub(super) fn while_(&mut self, s: &'a Node) -> R<()> {
         self.enter_loop(&s.kids, None)?;
         let mut cond = [Expr::Const(0)];
@@ -210,12 +230,8 @@ impl<'a> Lowerer<'a> {
         let flow = self.flow.clone();
         body.extend(self.aside(|l| l.round(&s.kids[1]))?);
         self.flow = flow;
-        self.out.push(Stmt::Loop {
-            cond: if simple { cond } else { Expr::Const(1) },
-            body,
-            next: Vec::new(),
-        });
-        self.leave_loop(!forever);
+        let cond = if simple { cond } else { Expr::Const(1) };
+        self.end_loop(cond, body, Vec::new(), !forever);
         Ok(())
     }
 
@@ -226,12 +242,7 @@ impl<'a> Lowerer<'a> {
         let flow = self.flow.clone();
         let body = self.aside(|l| l.round(&n.kids[0]))?;
         self.flow = flow;
-        self.out.push(Stmt::Loop {
-            cond: Expr::Const(1),
-            body,
-            next: Vec::new(),
-        });
-        self.leave_loop(false);
+        self.end_loop(Expr::Const(1), body, Vec::new(), false);
         Ok(())
     }
 
@@ -250,10 +261,21 @@ impl<'a> Lowerer<'a> {
         let to = self.after(&mut ends[..1], |l| l.word(&s.kids[1]))?;
         ends[1] = to;
         self.leave_with(mark, &mut ends)?;
-        let [from, to] = ends;
+        let [from, mut to] = ends;
         let i = self.word_local();
         self.set(i, from);
+        let mut more = None;
+        if self.is_hot {
+            // Before the body, whose loops have to hand it on too.
+            if !matches!(to, Expr::Const(_)) {
+                self.hold(&mut to);
+                more = (s.kind != Kind::ForRange).then(|| self.word_local());
+            }
+        }
         self.enter_loop(&s.kids[2..], None)?;
+        let mut hidden = vec![Expr::Get(i), to.clone()];
+        hidden.extend(more.map(Expr::Get));
+        self.hide(s.kind.name(), hidden, Vec::new());
         let body = self.aside(|l| {
             let mark = l.vars.len();
             let place = Place::Words(vec![Expr::Get(i)]);
@@ -278,15 +300,14 @@ impl<'a> Lowerer<'a> {
             }
             // One past the end may be no number any more.
             (_, to) => {
-                let more = self.word_local();
+                let more = more.unwrap_or_else(|| self.word_local());
                 self.set(more, Expr::bin(Bin::Le, Expr::Get(i), to.clone()));
                 let goes_on = Expr::bin(Bin::Lt, Expr::Get(i), to);
                 next.insert(0, Stmt::Set(more, goes_on));
                 Expr::Get(more)
             }
         };
-        self.out.push(Stmt::Loop { cond, body, next });
-        self.leave_loop(true);
+        self.end_loop(cond, body, next, true);
         Ok(())
     }
 
@@ -357,6 +378,9 @@ impl<'a> Lowerer<'a> {
             _ => &s.kids[0],
         };
         let noted = self.ty(s)?;
+        if let Some(next) = self.line_source(items) {
+            return self.for_lines(s, &items.kids[0], next, first, second);
+        }
         let spot = self.spot(items)?;
         if let Ty::Named("map" | "BTreeMap", _) = spot.ty {
             // The entries of a map are pairs.
@@ -417,6 +441,10 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         self.enter_loop(&s.kids[1..], None)?;
+        let mut hidden = vec![Expr::Get(list.at), list.end.clone()];
+        hidden.extend(i.map(|(_, i)| Expr::Get(i)));
+        let kind = format!("each {step} {is_text} {takes}");
+        self.hide(&kind, hidden, vec![noted]);
         let body = self.aside(|l| {
             let mark = l.vars.len();
             if let Some((name, i)) = i {
@@ -450,12 +478,7 @@ impl<'a> Lowerer<'a> {
         if let Some((_, i)) = i {
             next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
         }
-        self.out.push(Stmt::Loop {
-            cond: list.cond(),
-            body,
-            next,
-        });
-        self.leave_loop(true);
+        self.end_loop(list.cond(), body, next, true);
         self.leave(mark)
     }
 
@@ -480,6 +503,9 @@ impl<'a> Lowerer<'a> {
             self.set(i, Expr::Const(0));
         }
         self.enter_loop(&s.kids[1..], None)?;
+        let mut hidden = vec![Expr::Get(x), Expr::Get(left), step.clone()];
+        hidden.extend(first.map(|_| Expr::Get(i)));
+        self.hide("numbers", hidden, Vec::new());
         let body = self.aside(|l| {
             let mark = l.vars.len();
             for (name, local) in [(first.unwrap_or("_"), i), (second, x)] {
@@ -499,12 +525,8 @@ impl<'a> Lowerer<'a> {
         if first.is_some() {
             next.push(Stmt::Set(i, add(Expr::Get(i), 1)));
         }
-        self.out.push(Stmt::Loop {
-            cond: Expr::bin(Bin::Gt, Expr::Get(left), Expr::Const(0)),
-            body,
-            next,
-        });
-        self.leave_loop(true);
+        let cond = Expr::bin(Bin::Gt, Expr::Get(left), Expr::Const(0));
+        self.end_loop(cond, body, next, true);
         Ok(())
     }
 
@@ -538,15 +560,13 @@ impl<'a> Lowerer<'a> {
         };
         self.enter_loop(&s.kids[1..], None)?;
         let value_at = values.as_ref().map(|walk| walk.at);
+        let mut hidden = vec![Expr::Get(keys.at), keys.end.clone()];
+        hidden.extend(value_at.map(Expr::Get));
+        self.hide("entries", hidden, vec![key_ty, noted]);
         let body = self.entry_round(s, (first, second), (key_ty, noted), keys.at, value_at)?;
         let mut next = vec![keys.next()];
         next.extend(values.iter().map(Walk::next));
-        self.out.push(Stmt::Loop {
-            cond: keys.cond(),
-            body,
-            next,
-        });
-        self.leave_loop(true);
+        self.end_loop(keys.cond(), body, next, true);
         Ok(())
     }
 
@@ -614,6 +634,8 @@ impl<'a> Lowerer<'a> {
         ];
         let mut next = vec![Stmt::Set(at, add(Expr::Get(at), key_step))];
         let mut value_at = None;
+        let mut hidden = vec![Expr::Get(lists.at), lists.end.clone()];
+        hidden.extend([at, end, list].map(Expr::Get));
         if first.is_some() {
             let [values, value] = [(); 2].map(|()| self.word_local());
             self.set(values, add(map.word(1), 8));
@@ -625,20 +647,18 @@ impl<'a> Lowerer<'a> {
                 add(Expr::Get(value), self.step_of(noted)?),
             ));
             value_at = Some(value);
+            hidden.extend([values, value].map(Expr::Get));
         }
         self.out
             .push(Stmt::If(lists.cond(), enter.clone(), Vec::new()));
         self.enter_loop(&s.kids[1..], None)?;
+        self.hide("ordered", hidden, vec![key_ty, noted]);
         let body = self.entry_round(s, (first, second), (key_ty, noted), at, value_at)?;
         let is_over = Expr::bin(Bin::Eq, Expr::Get(at), Expr::Get(end));
         let go_on = vec![Stmt::If(lists.cond(), enter, Vec::new())];
         next.push(Stmt::If(is_over, go_on, Vec::new()));
-        self.out.push(Stmt::Loop {
-            cond: Expr::bin(Bin::Lt, Expr::Get(at), Expr::Get(end)),
-            body,
-            next,
-        });
-        self.leave_loop(true);
+        let cond = Expr::bin(Bin::Lt, Expr::Get(at), Expr::Get(end));
+        self.end_loop(cond, body, next, true);
         Ok(())
     }
 }

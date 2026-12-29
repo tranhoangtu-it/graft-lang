@@ -4,7 +4,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
 
 use super::exprs::tuple;
-use super::{changes, habits, Parser, R};
+use super::{changes, habits, sockets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
@@ -349,6 +349,13 @@ impl Parser {
         // `&v[a..b]` is a copy of that part, and `&[1, 2]` is a list of its own.
         let is_new = |n: &Node| match n.kind {
             Kind::Index => n.kids[1].kind == Kind::Range,
+            // `Name` of `struct Name;`
+            Kind::Var => {
+                let name = n.val.rsplit("::").next().unwrap_or(&n.val);
+                let is_type = name.starts_with(|c: char| c.is_ascii_uppercase());
+                is_type && name.contains(|c: char| c.is_ascii_lowercase())
+            }
+            Kind::Call | Kind::StructLit => init.val == "&",
             kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
         };
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {
@@ -542,7 +549,8 @@ impl Parser {
         let pattern = self.pattern()?;
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
-        let value = habits::as_matched(self.expr(0)?);
+        let value = self.expr(0)?;
+        let value = habits::as_matched(self.as_option(value));
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
             true => Some(self.block()?),
@@ -633,7 +641,8 @@ impl Parser {
             let pattern = self.in_header(false, Self::pattern)?;
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
-            let value = habits::as_matched(self.header_expr()?);
+            let value = self.header_expr()?;
+            let value = habits::as_matched(self.as_option(value));
             let then = self.block()?;
             let otherwise = if self.eat(&T::Else)? {
                 match self.else_part()? {
@@ -731,9 +740,17 @@ impl Parser {
         let changing = names::changing(&names);
         let names = names.replace("mut ", "");
         self.expect(T::In)?;
+        let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
         let (names, items) = changes::changed_in_loop(names, items);
         let inclusive = *self.peek() == T::DotDotEq;
+        if self.sockets && !inclusive && !names.contains(['(', ',']) {
+            if let Some((step, count)) = sockets::pieces(&items, &self.readers, made_reader) {
+                let body = self.body_of(&changing)?;
+                let span = self.span(start, body.span.end);
+                return Ok(sockets::one_by_one(&names, step, count, body, span));
+            }
+        }
         if !inclusive && *self.peek() != T::DotDot {
             let body = self.body_of(&changing)?;
             let end = body.span.end;
@@ -792,10 +809,14 @@ impl Parser {
     fn match_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Match)?;
         let mut kids = vec![self.header_expr()?];
+        let said_str = self.said_str == Some(self.pos);
         self.expect(T::LBrace)?;
         // A look at the first arm says what the value is.
         if matches!(self.peek(), T::Ident(w) if matches!(habits::variant(w), "some" | "none")) {
-            let value = habits::as_matched(kids.swap_remove(0));
+            let mut value = habits::as_matched(kids.swap_remove(0));
+            if said_str {
+                value = habits::call(".as_text", vec![value]);
+            }
             kids.push(value);
         }
         let mut end_comments = Vec::new();

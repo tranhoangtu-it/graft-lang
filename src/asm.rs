@@ -32,6 +32,8 @@ pub enum Target {
     Image,
     /// The path of the area that a program shares with the compiler, see `hot.rs`.
     HotPath,
+    /// The code that says where a loop of this function goes on, by its number.
+    Door(usize),
     /// The words that say where the image holds addresses, on targets that write
     /// them when the program starts.
     Addresses,
@@ -101,6 +103,8 @@ pub enum Reg {
     R9 = 9,
     /// Holds the function value while it is called.
     R10 = 10,
+    /// Only between the code of a door and the call that follows it.
+    R11 = 11,
     R12 = 12,
     R13 = 13,
     R14 = 14,
@@ -264,7 +268,7 @@ impl Asm {
         self.imm32(0);
     }
 
-    fn call_with(&mut self, target: Target) {
+    pub(crate) fn call_with(&mut self, target: Target) {
         self.raw(&[0xE8]);
         self.relocs.push(Reloc {
             at: self.code.len(),

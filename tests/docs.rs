@@ -58,8 +58,15 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
         "50\nno number: invalid digit found in string, or Number(ParseIntError { kind: InvalidDigit })\n101 is not a percentage, or Range(101)\nnothing to add, or \"nothing to add\"\n",
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",
+        "circle of 2 has 12.57\nhello has 6.00\ncircle of 1.5 has 7.07\ncircle of 3 28.3\n",
         "{\"the\": 2, \"cat\": 1, \"and\": 1, \"hat\": 1}\n2 0\nand1 cat1 hat1 the2 \n{\"cat\": [12]}\n",
+        "[{\"name\":\"Ada\",\"age\":36,\"mail\":null}]\nErr(\"invalid value: integer `300`, expected u8 at `age`\")\n1\n2\n{\"items\":[{\"n\":1},{\"n\":2}],\"total\":2}\n",
+        "true\n",
+        "5050 Some(\"numbers.txt\") Some(\"txt\")\n",
+        "2.5s 2500\n2027-01-01T15:04:05+07:00 2 2026-12-29T08:04:05Z\n",
         "42\n",
+        "got one\ngot two\n",
+        "give an address, such as 127.0.0.1:8080\n",
     ];
     let want: Vec<(String, i32)> = want.iter().map(|s| (s.to_string(), 0)).collect();
     assert_eq!(printed, want);

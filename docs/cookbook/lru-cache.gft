@@ -1,0 +1,40 @@
+// A cache that forgets the entry used longest ago. The order of use is a
+// `BTreeMap` from the time of the last use to the key.
+
+struct Lru { room: i64, clock: i64, entries: map<i64, (i64, i64)>, by_age: BTreeMap<i64, i64> }
+
+fn Lru::new(room: i64) -> Lru {
+    Lru { room, clock: 0, entries: new_map(), by_age: new_btree_map() }
+}
+
+fn Lru::get(self: &mut Lru, key: i64) -> option<i64> {
+    let (value, age) = self.entries.get(key)?;
+    self.by_age.remove(age);
+    self.clock += 1;
+    self.by_age[self.clock] = key;
+    self.entries[key] = (value, self.clock);
+    some(value)
+}
+
+fn Lru::put(self: &mut Lru, key: i64, value: i64) {
+    if let some((_, age)) = self.entries.get(key) {
+        self.by_age.remove(age);
+    } else if self.entries.len() == self.room {
+        let some(oldest) = self.by_age.keys().first() else { return; };
+        if let some(victim) = self.by_age.remove(oldest) { self.entries.remove(victim); }
+    }
+    self.clock += 1;
+    self.by_age[self.clock] = key;
+    self.entries[key] = (value, self.clock);
+}
+
+fn main() {
+    let mut cache = Lru::new(2);
+    cache.put(1, 10);
+    cache.put(2, 20);
+    print("{cache.get(1):?}");
+    cache.put(3, 30);
+    print("{cache.get(2):?} {cache.get(3):?}");
+    cache.put(4, 40);
+    print("{cache.get(1):?} {cache.get(3):?} {cache.get(4):?}");
+}

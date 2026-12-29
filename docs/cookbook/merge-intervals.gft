@@ -1,0 +1,21 @@
+// Merges time spans that overlap and adds up the time that is covered.
+// usage: merge-intervals < spans   (lines of: start end)
+
+fn main() {
+    let mut spans = read_input().lines().filter_map(|line| {
+        let numbers = line.ints();
+        if numbers.len() != 2 { return none; }
+        let [a, b] = numbers;
+        some((a, b))
+    });
+    spans.sort();
+    let mut merged: vec<(i64, i64)> = [];
+    for (start, end) in spans {
+        match merged.last() {
+            some((from, to)) if start <= to => merged[merged.len() - 1] = (from, to.max(end)),
+            _ => merged.push((start, end)),
+        }
+    }
+    print(merged);
+    print(merged.map(|(a, b)| b - a).sum());
+}

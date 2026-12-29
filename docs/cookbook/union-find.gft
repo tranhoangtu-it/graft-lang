@@ -1,0 +1,28 @@
+// Union-find: which computers can reach each other, and how many groups there
+// are.
+// usage: union-find < links   (first line: count of nodes, then lines: a b)
+
+fn root(parent: &mut vec<i64>, x: i64) -> i64 {
+    let mut x = x;
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn main() {
+    let n = read_int();
+    let mut parent = (0..n).map(|i| i);
+    while let some(line) = read_line() {
+        let link = line.ints();
+        if link.len() != 2 { continue; }
+        let [a, b] = link;
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        if ra != rb { parent[ra] = rb; }
+    }
+    let mut groups: map<i64, vec<i64>> = new_map();
+    for i in 0..n { groups[root(&mut parent, i)].push(i); }
+    print("{groups.len()} groups");
+    for group in groups.values().sorted() { print(group); }
+}

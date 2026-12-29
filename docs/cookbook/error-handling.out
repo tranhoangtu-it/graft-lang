@@ -1,0 +1,4 @@
+bob ada 90: only 50, but 90 needed
+ada eve 5: there is no account eve
+ada bob ten: expected: from to amount
+{"ada": 70, "bob": 50}

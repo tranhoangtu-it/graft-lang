@@ -59,6 +59,7 @@ line in a note. `graft fix` writes it into the file.
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
 | `struct`, `enum` | types of your own, see below |
 | `fn(A, B) -> C` | a function, given to another one by its name or as a lambda |
+| `dyn Shape` | a value of any type that has the trait `Shape`, see [Traits](#traits) |
 
 `u8`, `u16`, `u32`, `u64` (also as `usize`), `i8`, `i16` and `i32` are integers that are kept in 64
 bits like an `i64` and go together with it. The type says what is different: `>>`, `/`, `%` and `<`
@@ -477,9 +478,78 @@ fn main() {
 }
 ```
 
-Type parameters need no bounds. A value of type `T` can be compared, cloned, printed and used as a
-key of a map, whatever `T` turns out to be, and a function is checked with only that in mind. The
-types are never written at a call: they follow from the arguments and from what is expected.
+Type parameters need no bounds for what every value can do. A value of type `T` can be compared,
+cloned, printed and used as a key of a map, whatever `T` turns out to be, and a function is checked
+with only that in mind. What else a `T` has to have is said with a trait, as in `T: Shape`, see
+[Traits](#traits). The types are hardly ever written at a call: they follow from the arguments and
+from what is expected.
+
+## Traits
+
+```rust
+trait Shape: Display {
+    fn area(self: &Self) -> f64;
+    fn grow(self: &mut Self, by: f64);
+}
+
+struct Circle { r: f64 }
+
+struct Label { text: string, wide: f64 }
+
+fn Circle::area(self: &Circle) -> f64 { f64::PI * self.r * self.r }
+
+fn Circle::grow(self: &mut Circle, by: f64) { self.r += by; }
+
+fn Circle::to_string(self: &Circle) -> string { "circle of {self.r}" }
+
+fn Label::area(self: &Label) -> f64 { self.wide }
+
+fn Label::grow(self: &mut Label, by: f64) { self.wide += by; }
+
+fn Label::to_string(self: &Label) -> string { self.text.clone() }
+
+fn grow_twice(shape: &mut dyn Shape) {
+    shape.grow(0.5);
+    shape.grow(0.5);
+}
+
+fn largest<T: Shape>(shapes: &[T]) -> f64 { shapes.map(|s| s.area()).max() }
+
+fn main() {
+    let mut shapes: vec<dyn Shape> = [Circle { r: 1 }, Label { text: "hello", wide: 5 }];
+    shapes.push(Circle { r: 0.5 });
+    for s in &mut shapes { s.grow(1); }
+    for s in shapes { print("{s} has {s.area():.2}"); }
+    let mut one = Circle { r: 2 };
+    grow_twice(&mut one);
+    print("{one} {largest([one]):.1}");
+}
+```
+
+A trait names functions that a type can have, and a type has the trait when it has these functions:
+`impl Shape for Circle { .. }` is read as the functions of `Circle` that are in it. A function that
+stands with a body in the trait belongs to every type whose `impl`, in the same file, leaves it out. An
+`impl` can also
+be for a type of the library, as in `impl Shape for i64`, or with `impl<T> Shape for T` for all.
+
+`dyn Shape` is the type of a value of which only that is known. It can be kept anywhere, in a list, a
+map or a field, and has one owner like a `string`. A value of a type with the trait becomes one where
+a `dyn Shape` is called for, or with `x as dyn Shape`. `Box<dyn Shape>` and `Rc<dyn Shape>` are the
+same. A parameter `&dyn Shape` or `&mut dyn Shape` takes a borrow of any value whose type has the
+trait. Since such a borrow can be of a `Circle`, a `Label` can't be put in its place.
+
+Which function a call means is found when the program runs. So it can be any that takes `self`, but
+none with type parameters of its own, and none that takes or gives another `Self`. Two values of type
+`dyn Shape` can't be compared, and they can be printed if the trait says so: with `{}` after
+`trait Shape: Display`, with `{:?}` after `trait Shape: Debug`. After the `:` can also stand other
+traits of the program, whose functions the type has to have as well. `trait Handler<E>` has type
+parameters like a struct, and `dyn Handler<Click>` names them.
+
+`T: Shape` after the name of a function lets it call the functions of the trait on a `T`, and
+`T::new(..)` and `T::NAME` are the function and the constant that the type has. This is worked out
+when the program is built, so nothing has to be found when it runs. Where nothing else says what `T`
+is, it is written at the call: `make::<Circle>()`. A function that prints says so with `uses io` in
+the trait as well, because whoever calls it there can't see which one it will be.
 
 ## Maps
 
@@ -502,6 +572,120 @@ is changed by `m[key] += 1` or `m[key].push(x)` starts from 0, `""` or an empty 
 any type. The entries keep the order in which they were added, except that `remove` puts the last
 entry in the place of the one that goes.
 
+## JSON
+
+`to_json(x)` and `x.to_json_pretty()` write a value of any type as a text, and `from_json` reads one
+back as the type that is wanted, which follows from where the value goes or is written as
+`from_json::<Person>(text)`. Nothing has to be derived or declared for a type. The text is the one
+`serde_json` writes: a struct is an object with its fields, a variant without values is its name and
+one with values an object with the name as the key, `none` is `null`, and a map is an object. The
+result of reading is a `result` that says what is wrong and where.
+
+`parse_json(text)` gives a `Value` for any text. `v["user"]["name"]` and `v[0]` look inside, and give
+`null` where there is nothing. `as_i64`, `as_u64`, `as_f64`, `as_bool`, `as_str`, `as_array`,
+`as_object` and `get(key)` give an `option`; `str`, `int`, `float`, `bool` and `list` give the value
+itself, or something empty where it is of another kind. A `Value` prints as its text. Its variants
+are `Null`, `Bool`, `Int`, `Uint` for a whole number that only a `u64` has room for, `Float`,
+`String`, `Array` and `Object`, and the keys of an object keep their order. A program with a type of
+its own called `Value` keeps its own.
+
+```rust
+struct User { name: string, age: u8, mail: option<string> }
+
+fn main() {
+    let users: result<vec<User>, string> = from_json("[{\"name\":\"Ada\",\"age\":36}]");
+    match users {
+        ok(users) => print(to_json(users)),
+        err(why) => print(why),
+    }
+    let wrong: result<User, string> = from_json("{\"name\":\"Ada\",\"age\":300}");
+    print("{wrong:?}");
+    let mut v = parse_json("{\"items\":[{\"n\":1},{\"n\":2}]}").unwrap();
+    for item in v["items"].list() { print(item["n"].int()); }
+    v["total"] = Value::Int(2);
+    print(v);
+}
+```
+
+What Rust programs write for `serde_json` is read as this: `serde_json::from_str`, `to_string`,
+`to_string_pretty`, `to_value`, `from_value` and `serde_json::Value`, and
+`#[derive(Serialize, Deserialize)]`.
+
+## Other programs and the environment
+
+`Command` starts another program, as in Rust: `arg`, `args`, `current_dir`, `env`, `env_remove`,
+`env_clear`, `stdin`, `stdout` and `stderr` say how, and `output()`, `status()` or `spawn()` start it.
+Arguments reach the program as they are written, and never go through a shell. A child has
+`stdin`, `stdout` and `stderr` if they were `piped`, and `wait`, `try_wait`, `kill`,
+`wait_with_output` and `id`. `wait` closes the pipe into the child first.
+
+```rust
+fn main() {
+    let mut git = Command::new("git");
+    git.args(["log", "--oneline", "-1"]);
+    match git.output() {
+        ok(done) => print(done.status.success() || done.status.code().is_some()),
+        err(_) => print(true),
+    }
+}
+```
+
+`env::args`, `env::var`, `env::set_var`, `env::remove_var`, `env::vars`, `env::current_dir`,
+`env::set_current_dir`, `env::current_exe`, `process::id` and `process::exit` are there as well, and
+`String::from_utf8_lossy` and `String::from_utf8` turn what a program wrote into a text.
+
+## Files, folders and paths
+
+`File::open`, `File::create` and `OpenOptions` open files, and a file is closed where its owner
+ends. `read_line`, `read_to_string`, `read_to_end`, `lines`, `write_all`, `writeln!`, `flush`,
+`sync_all`, `set_len`, `seek_to(at)` and `metadata` work on one. A `for` over `lines()` of a file,
+of the input or of the pipe of a child reads one line at a time, so a file of any size can be gone
+through. `BufWriter::new` collects what is written until the file is flushed or closed.
+
+`std::fs` is there under the names of Rust: `read_to_string`, `read`, `write`, `read_dir`,
+`create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `copy`,
+`metadata` and `symlink_metadata`. Without `fs::` the names are `read_file`, `read_bytes`,
+`write_file`, `write_bytes`, `append_file` and `copy_file`. `Path` and `PathBuf` are one type here,
+with `join`, `push`, `pop`, `parent`, `file_name`, `file_stem`, `extension`, `with_extension`,
+`set_extension`, `starts_with`, `ends_with`, `exists`, `is_file`, `is_dir` and `display`. Beyond
+Rust there are `walk(folder)` for everything below a folder, `create_temp_file()`,
+`create_temp_dir()` and `temp_dir()`. `remove_dir_all` removes a link and leaves what it leads to.
+
+```rust
+fn main() {
+    let folder = create_temp_dir().unwrap();
+    let path = folder.join("numbers.txt");
+    let mut file = File::create(&path).unwrap().buffered();
+    for i in 1..=100 { file.write_line("{i}"); }
+    file.flush();
+    let mut sum = 0;
+    for line in File::open(&path).unwrap().lines() { sum += to_i64(line.unwrap()); }
+    print(sum, path.file_name(), path.extension());
+    folder.remove_dir_all().unwrap();
+}
+```
+
+## Time
+
+`Duration`, `Instant`, `SystemTime` and `UNIX_EPOCH` are those of Rust, and `thread::sleep` waits.
+The whole numbers of a duration, as `as_millis()` gives them, are `u64`. For dates there is
+`DateTime`, with the fields `year`, `month`, `day`, `hour`, `minute`, `second`, `nanos` and
+`offset`, the minutes east of UTC. `DateTime::now()` is in UTC and `DateTime::local_now()` in the
+time zone of the system; `parse` and `{}` read and write ISO 8601. There are `new`,
+`from_timestamp`, `timestamp`, `weekday` from 1 for Monday, `day_of_year`, `days_in_month`,
+`add_days`, `add_seconds`, `seconds_since`, `days_since`, `to_utc`, `to_local` and `with_offset`,
+and two of them compare by the moment they stand for. On Linux the time zone is the file
+`/etc/localtime`; `TZ` is not looked at.
+
+```rust
+fn main() {
+    let d = Duration::from_millis(1500) + Duration::from_secs(1);
+    print("{d:?} {d.as_millis()}");
+    let date = DateTime::parse("2026-12-29T15:04:05+07:00").unwrap();
+    print(date.add_days(3), date.weekday(), date.to_utc());
+}
+```
+
 ## Modules
 
 In a folder, `main.gft` holds the root of the project and every other file beside it is a module
@@ -511,6 +695,61 @@ with the name of the file: what `shapes.gft` defines is used elsewhere as `shape
 it is used, then at the root, then in the library. There is nothing to import and nothing to
 declare. The code of another file is used with its module: `let s = shapes::Shape::Dot;`. The name of
 a module starts with a small letter.
+
+## Projects and packages
+
+`graft new hello` makes a project: a folder with `graft.toml`, its sources in `src/`, a
+`.gitignore` and an `AGENTS.md` for an AI agent. `graft new --lib name` makes a package for others
+to use, and `graft init` makes a project of the folder it is run in. In a project, and in any
+folder below it, `graft build`, `run`, `check`, `test`, `fmt`, `fix` and `ide` need no path.
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+
+[dependencies]
+shapes = { path = "../shapes" }
+json = { git = "https://example.com/json.git", tag = "v1.0.0" }
+```
+
+Only this much of TOML is read: the two sections, strings and one-line tables. A dependency is a
+folder, or a repository with a `tag`, a `branch`, a `rev` (a commit) or none of them. `graft add
+../shapes` and `graft add <url> --tag v1.0.0` write the line, `graft remove shapes` takes it out,
+and both leave the files as they were when the result would not do.
+
+A package is a module of the program with its name. What its `src/lib.gft` declares is
+`shapes::area(..)`, and what its `src/json.gft` declares is `shapes::json::parse(..)`. Its
+`main.gft` and its tests stay its own. It offers everything whose name doesn't start with `_`, and
+it sees itself, other packages and the library, but nothing of the program that uses it. Inside of
+a package the names are written as if it stood alone.
+
+`use shapes::Shape;` and `use shapes::{area, Point};` are read where they stand, also for the
+modules of a folder: `Shape` means `shapes::Shape` in that file, which is what `graft fmt` writes
+in place of the import. `use shapes::*;` is not read, and a name that the file also uses for a
+variable or a function of its own is refused.
+
+```console
+$ graft new app
+$ cd app
+$ graft add ../shapes
+$ graft run
+```
+
+`graft.lock` holds the commit of every repository and a SHA-256 hash of the files a build takes.
+Keep it with the sources. A build uses what is locked, also when the tag or the branch has moved
+since; `graft update` looks again. A folder of the cache whose content doesn't have the locked
+hash is refused. Folders given by `path` are not locked.
+
+Repositories are fetched by the `git` on the PATH, over `https` or `ssh` or from a folder, into
+`GRAFT_HOME`, or else `%LOCALAPPDATA%\graft` or `~/.cache/graft`. Nothing of a package runs while
+it is fetched or built: no hooks, no submodules, no build scripts. The program that results runs
+the code of its packages with all the rights it has itself, so take only what you trust.
+
+A program has one package of each name. Two that ask for a third one get it if they mean the same
+commit or the same folder, and an error otherwise. So do dependencies that go in a circle, and a
+package with the name of a file or a folder of the project. `graft fmt`, `graft fix`, `--fix` and
+patches change only the files of the project.
 
 ## Tests
 
@@ -615,6 +854,154 @@ The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
 
+## Network
+
+Sockets have the names they have in Rust: `TcpListener::bind`, `incoming`, `accept`, `local_addr`,
+`TcpStream::connect` and `connect_timeout`, `read`, `read_exact`, `read_to_end`, `read_to_string`,
+`write`, `write_all`, `flush`, `shutdown`, `peer_addr`, `set_read_timeout`, `set_write_timeout`,
+`set_nonblocking`, `set_nodelay`, `try_clone` and `UdpSocket`. A socket is closed when its variable
+goes out of scope. Everything that can fail gives a `result` with a text that says why, and `e.kind()`
+tells the `ErrorKind`, such as `ErrorKind::WouldBlock`. A stream reads lines itself, so
+`BufReader::new(stream)` is the stream. In a file that uses sockets, `write!`, `writeln!` and
+`write_all` give a `result`, and `write_all(text.as_bytes())` is written `write_string(text)`.
+
+A stream has no `lines()` that collects them, since a connection may stay open for ever. A `for`
+loop over `reader.lines()` or `listener.incoming()` takes one at a time, as do `lines().next()` and
+`lines().map(..).take_while(..)`.
+
+```rust
+fn main() -> result<unit, string> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    client.write_string("one\ntwo\n")?;
+    client.shutdown(Shutdown::Write)?;
+    let (stream, _) = listener.accept()?;
+    while let some(line) = stream.next_line() { print("got {}", line?); }
+    ok()
+}
+```
+
+### An HTTP server
+
+`serve(address, handler)` answers HTTP/1.1 until the program is ended. The handler is a function
+from a `Request` to a `Response`, usually a lambda, which may print and change the variables around
+it.
+
+```rust
+fn main() {
+    match args().first() {
+        some(address) => serve(
+            address,
+            |req| match (req.method, req.path) {
+                ("GET", "/") => text("hello"),
+                ("POST", "/echo") => text(req.body).with_status(201),
+                ("GET", path) if path.starts_with("/files/") => serve_file(
+                    "public",
+                    &path[7..path.len()],
+                ),
+                _ => not_found(),
+            },
+        ),
+        none => print("give an address, such as 127.0.0.1:8080"),
+    }
+}
+```
+
+A `Request` has `method`, `path` (with `%20` and the like decoded), `query` (what follows the `?`),
+`headers`, `body` and `peer`, and the functions `header(name)` and `query_param(name)`, which give
+an `option<string>`. A `Response` has `status`, `headers` and `body`, and is made by `text(s)`,
+`html(s)`, `json(s)`, `respond(status, s)`, `not_found()`, `redirect(address)` and
+`serve_file(folder, path)`, which reaches nothing outside of the folder and no name that starts with
+a dot. `with_status` and
+`with_header` change one. `HEAD` is answered like `GET`, without the body.
+
+The server is one thread that goes from connection to connection, so a slow client holds up nobody,
+but a handler that takes long holds up everybody, and one that panics ends the program. A request
+may have 16 KiB of headers and 1 MiB of body, has to arrive within 30 seconds, and an idle
+connection is closed after 60; at 1,000 connections the one that has waited longest makes room.
+`serve_on(listener, handler)` takes a socket that listens already, and
+`serve_with(listener, limits, handler)` other limits as well: `http_limits()` gives the usual ones,
+with the fields `max_head`, `max_body`, `max_connections`, `request_timeout_ms`, `idle_timeout_ms`
+and `write_timeout_ms`.
+
+### An HTTP client
+
+`http_get(url)` and `http_post(url, body)` give a `result<Response, string>`, and so does
+`http_request(method, url, headers, body, timeout_ms)`, where `headers` is a list of pairs such as
+`[("Accept", "text/html")]`. Any status is an answer; an error says that none arrived. Redirects are
+followed, at most ten. The first two give up after 30 seconds, and no answer may be larger than
+64 MiB.
+
+`https://` works on Windows, where the system does the encryption and checks the certificate of the
+server. A program for Linux has no TLS and gets an error that says so. A server speaks plain HTTP;
+for TLS, put a proxy in front of it.
+
+## Changing a program while it runs
+
+`graft run --hot <file|dir>` runs a program and watches its files. When one of them is saved, the
+changed code goes to the running program, usually within a tenth of a second, and the program keeps
+its variables, its open files and whatever it has done so far.
+
+```graft
+fn describe(tick: i64) -> string {
+    "tick {tick}"
+}
+
+fn main() {
+    let mut tick = 0;
+    while tick < 1000 {
+        tick += 1;
+        print(describe(tick));
+        sleep_ms(100);
+    }
+}
+```
+
+While this runs, change the text in `describe`, save, and the next line is printed in the new way.
+Change what the loop in `main` does, and the loop goes on in the new code from its next round, with
+`tick` as it was. After each change a line on the standard error output says what became of it:
+
+```text
+[hot] describe from now on (3 ms)
+```
+
+A changed function counts from its next call on. A loop that is running moves to the new code at the
+end of a round, provided that the variables around it have the same names and types as before. If they
+do not, for example because a new variable was declared before the loop, the loop goes on as it was,
+the line says so, and the rest of the change still counts. The same holds for structs: code that is
+running with values of the old shape is never mixed with code for the new one. A loop over values that
+are made one by one goes on as it was, since only the old code knows how far they are. A program with
+errors changes nothing; the errors are shown, and the program goes on as it was until they are gone.
+
+With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
+`failed`) and the names of the functions in `live`, `waiting`, `kept` and `unused`. The browser editor
+does the same with its button "Live", without saving first. Programs that run like this are a little
+slower, because every call looks up where the newest code is.
+
+## Documentation without a network
+
+The compiler carries its documentation, so what it prints fits the version that prints it.
+`graft guide` prints the short page for who knows Rust, `graft guide list` the names of the topics on
+this page and `graft guide <topic>` one of them, such as `graft guide ownership`. `graft guide examples`
+lists complete programs for common tasks, and `graft guide examples word-count` prints the source of
+one, ready to be saved to a file and changed.
+
+## Editors
+
+`graft lsp` is a language server for any editor that can use one, and there is an extension for VS
+Code. How to set them up is in [editors/README.md](../editors/README.md). The server works on the
+text the editor holds, saved or not, and reports what `graft check --json` reports for it. A folder
+with a `main.gft` is checked as one project.
+
+The server shows every error of `graft check`, also the plain ones that `graft run` reads as meant,
+such as a missing `mut`; each of those has a quick fix, and one command fixes all of them.
+
+Renaming changes a name everywhere it means the same thing, and only if the program means the same
+afterwards. Otherwise it says why it cannot, for instance because the new name is taken, the file
+has a syntax error, or the name belongs to the library. A function that an operator or `{}` calls,
+such as `add` or `to_string`, keeps its name. Some names in code that is written as in Rust and read
+in another way, such as a variable bound from `last_mut`, cannot be renamed either.
+
 ## Limits
 
 `return f(..)` inside `f` itself becomes a jump, so it can go on for any number of rounds, unless
@@ -622,7 +1009,30 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-There are no trait objects, macros of your own, threads, network functions or
-packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
+A `dyn` can't be asked what type it is of (`dyn Any`), nor can an `error` (`downcast_ref`), and
+`&mut dyn` can't be given a new value as a whole. A trait has no types of its own that others can name
+(`Self::Item`); it takes them as type parameters.
+
+Type parameters stand for types only, not for numbers such as the length of an array. `x[i]` works for
+the types of the library and can't be defined for others. A pattern for a list names all of its
+elements, and stands after `let` only. A loop with `&mut` goes through the types of the library, not
+through a type with a function `into_iter`. There is no `{:#?}`.
+
+There are no macros of your own or threads, and there is no TLS of Graft's own, see Network.
+There is no registry of packages and no choosing between versions of one. A trait stays in the file
+that declares it, also in a package.
+
+A batch file of Windows is not started by its name, since a shell would read its arguments as
+commands. At most 16 pipes into children can be open at once. Writing to a file or a pipe with
+`writeln!` ends the program if it fails, and what `BufWriter` holds is lost when the program ends
+with `exit` or a panic. `lines()` gives one line at a time only directly after `for .. in`.
+
+JSON is read down to 127 lists and objects inside of each other, as in `serde_json`. There is no
+`json!`, no `#[serde(..)]`, and `{:?}` does not write a `Value`. Of a key that is there twice, the
+last value counts, also when a struct is read, where `serde` would refuse it.
+
+The language server does not open the sources of the library and does not highlight by meaning.
+
+These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

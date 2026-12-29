@@ -4,32 +4,39 @@
 //! table that says where each function is. All calls go through the table of the version
 //! whose number is in the first byte of the area, so that byte makes all of it count at once.
 //!
-//! What is running stays what it is until it returns, and values keep the shape they were
-//! made with. So a function goes by its name and by what it is handed and gives, down to the
-//! fields of every struct in that. Code from before goes on calling the last version that
-//! fits it, and can never meet a value of another shape.
+//! Values keep the shape they were made with. So a function goes by its name and by what it is
+//! handed and gives, down to the fields of every struct in that. Code from before goes on
+//! calling the last version that fits it, and can never meet a value of another shape.
+//!
+//! A function that is running stays what it is until it returns, but for its loops: at the end
+//! of a round a loop goes on in the newest code of the function if that has a loop with the
+//! same variables, see `lower/doors.rs`.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::hash::{Hash, Hasher};
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use crate::asm::Target;
 use crate::ast::{Kind, Node};
 use crate::build::{self, Compilation};
-use crate::check;
 use crate::codegen::FnCode;
-use crate::defs::Signatures;
-use crate::diag::Diagnostic;
-use crate::json::escape;
+use crate::defs::{is_generator, Signatures};
 use crate::link::{self, Hot, HotPart, Os, HOT_TABLES};
+use crate::prelude;
 use crate::project::{self, Project};
 use crate::testing::Scratch;
 use crate::types::Ty;
 
-const MAIN: &str = "main";
+mod watch;
+
+pub use watch::run;
+
+pub(crate) const MAIN: &str = "main";
 
 /// Where the area is in the memory of the program: near its code, which lies below.
 const AREA: u64 = 0x1_5000_0000;
@@ -38,18 +45,9 @@ const VERSIONS_THAT_FIT: usize = 64;
 const LEAST_ROOM: usize = 64 << 20;
 const MOST_ROOM: usize = 1 << 30;
 const PAGE: usize = 4096;
-/// What a program ends with that could not bring the area into its memory.
-const NO_AREA: i32 = 178;
-
-/// How often the files are looked at.
-const LOOK_EVERY: Duration = Duration::from_millis(40);
-/// An editor can write a file in several steps. It is read when nothing has changed for
-/// this long.
-const SETTLED_AFTER: Duration = Duration::from_millis(15);
-
-/// A program that runs and can get other code.
-pub struct Running {
-    pub child: Child,
+/// A program that can get other code while it runs: the executable it starts with, and the
+/// area with all versions.
+pub struct Image {
     os: Os,
     area: File,
     len: usize,
@@ -58,6 +56,8 @@ pub struct Running {
     version: u8,
     bss: u64,
     imports: Option<u64>,
+    /// Where the addresses of functions of other libraries are.
+    foreign: Vec<(String, u64)>,
     /// The place in the tables of every function there ever was, by its symbol and by what
     /// it is handed and gives.
     slots: HashMap<String, usize>,
@@ -66,10 +66,24 @@ pub struct Running {
     calls: Vec<Vec<usize>>,
     /// Which functions the `main` that is running calls.
     started: Vec<usize>,
+    /// The loops of each function that can go on in later code, by their places in the tables,
+    /// with a hash of the code they are in.
+    loops: Loops,
     /// The items of the project by name, with a hash of each.
     items: HashMap<String, u64>,
-    /// It goes away with the program.
-    _scratch: Scratch,
+    /// The files go away with this.
+    scratch: Scratch,
+}
+
+type Loops = HashMap<String, HashMap<usize, u64>>;
+
+/// What a new version is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    /// All calls from now on, and the loops of functions that are not as they were.
+    Changes,
+    /// The loops only, all of them, once they have gone one round: for tests.
+    Loops,
 }
 
 /// What an edit did to a running program.
@@ -82,6 +96,50 @@ pub struct Applied {
     pub waiting: Vec<String>,
     /// Those that nothing calls.
     pub unused: Vec<String>,
+    /// Those with loops that go on as they were if they are running, for the variables around
+    /// them are others now.
+    pub kept: Vec<String>,
+}
+
+impl Applied {
+    /// The same in words, for an edit that took this long.
+    pub fn told(&self, took: Duration) -> String {
+        let ms = took.as_secs_f64() * 1000.0;
+        let mut said = Vec::new();
+        if !self.live.is_empty() {
+            said.push(format!("{} from now on ({ms:.0} ms)", self.live.join(", ")));
+        }
+        if self.waiting.iter().any(|n| n == MAIN) {
+            said.push(
+                "what changed in `main` waits for the next start, for the variables around \
+                 its loop are others now, or it has none"
+                    .into(),
+            );
+        }
+        let others: Vec<&str> = self
+            .waiting
+            .iter()
+            .map(String::as_str)
+            .filter(|n| *n != MAIN)
+            .collect();
+        if !others.is_empty() {
+            said.push(format!("the next start brings {}", others.join(", ")));
+        }
+        if !self.kept.is_empty() {
+            said.push(format!(
+                "a loop that is running in {} goes on as it was, for the variables around it are \
+                 others now",
+                self.kept.join(", ")
+            ));
+        }
+        if !self.unused.is_empty() {
+            said.push(format!("nothing calls {}", self.unused.join(", ")));
+        }
+        if said.is_empty() {
+            said.push("nothing to change".into());
+        }
+        said.join("; ")
+    }
 }
 
 /// The code of one version.
@@ -90,16 +148,14 @@ struct Version {
     /// The place of each function in the tables, in the order of the program.
     slots: Vec<usize>,
     names: Vec<String>,
+    /// The places of the doors of all functions, one function after the other.
+    doors: Vec<usize>,
+    loops: Loops,
 }
 
-impl Running {
-    /// Starts a project without errors.
-    pub fn start(
-        project: &Project,
-        sigs: &Signatures,
-        args: &[String],
-        output: impl Fn() -> Stdio,
-    ) -> Result<Running, String> {
+impl Image {
+    /// Builds a project without errors.
+    pub fn new(project: &Project, sigs: &Signatures) -> Result<Image, String> {
         let os = Os::host();
         let scratch = Scratch::new("hot")?;
         let path = scratch.exe.with_extension("area");
@@ -124,15 +180,20 @@ impl Running {
         let hot = Hot {
             area: AREA,
             slots: &version.slots,
+            doors: &version.doors,
             part: HotPart::Image {
                 path: &system_path(&path),
                 len,
+                foreign: &prelude::foreign(os),
             },
         };
         let mut image = Vec::new();
         let program = version.compilation.program(files);
         let places = link::link_hot(os, &program, &hot, &mut image)?;
         for (slot, at) in version.slots.iter().zip(&places.functions) {
+            addresses[*slot] = *at;
+        }
+        for (slot, at) in version.doors.iter().zip(&places.doors) {
             addresses[*slot] = *at;
         }
         let calls = version.calls(addresses.len());
@@ -148,14 +209,7 @@ impl Running {
         let table = running.table(&addresses).map_err(failed)?;
         running.point(0, table).map_err(failed)?;
         let next = running.next;
-        let child = Command::new(&scratch.exe)
-            .args(args)
-            .stdout(output())
-            .stderr(output())
-            .spawn()
-            .map_err(|e| format!("cannot run `{}`: {e}", scratch.exe.display()))?;
-        Ok(Running {
-            child,
+        Ok(Image {
             os,
             area,
             len,
@@ -163,21 +217,54 @@ impl Running {
             version: 0,
             bss: places.bss,
             imports: places.imports,
+            foreign: places.foreign,
             slots,
             addresses,
             calls,
             started,
+            loops: version.loops,
             items: hashes(project),
-            _scratch: scratch,
+            scratch,
         })
     }
 
-    /// Gives the running program the code of a changed project, which has to be without
-    /// errors.
-    pub fn apply(&mut self, project: &Project, sigs: &Signatures) -> Result<Applied, String> {
+    /// Starts the program, with these for its input, output and errors.
+    pub fn start(&self, args: &[String], streams: [Stdio; 3]) -> Result<Child, String> {
+        const TRIES: usize = 100;
+        let [input, output, errors] = streams;
+        let mut command = Command::new(&self.scratch.exe);
+        command
+            .args(args)
+            .stdin(input)
+            .stdout(output)
+            .stderr(errors);
+        for _ in 0..TRIES {
+            match command.spawn() {
+                // Linux runs no file that somebody can still write to. A process that another
+                // thread is starting right now has the file open like this one had it.
+                Err(e) if e.kind() == ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                done => {
+                    let failed = |e| format!("cannot run `{}`: {e}", self.scratch.exe.display());
+                    return done.map_err(failed);
+                }
+            }
+        }
+        Err(format!("`{}` stays busy", self.scratch.exe.display()))
+    }
+
+    /// Gives the program, which may be running, the code of a changed project without errors.
+    pub fn replace(
+        &mut self,
+        project: &Project,
+        sigs: &Signatures,
+        takes: Takes,
+    ) -> Result<Applied, String> {
         let items = hashes(project);
         let changed = changed(project, &self.items, &items);
-        if changed.is_empty() && items.len() == self.items.len() {
+        let is_same = changed.is_empty() && items.len() == self.items.len();
+        if is_same && takes == Takes::Changes {
             self.items = items;
             return Ok(Applied::default());
         }
@@ -192,10 +279,12 @@ impl Running {
         let hot = Hot {
             area: AREA,
             slots: &version.slots,
+            doors: &version.doors,
             part: HotPart::Later {
                 at: AREA + text as u64,
                 bss: self.bss,
                 imports: self.imports,
+                foreign: &self.foreign,
             },
         };
         let mut code = Vec::new();
@@ -203,8 +292,18 @@ impl Running {
         if text + code.len() > self.len {
             return Err("there is no room left for more versions; start the program again".into());
         }
-        for (slot, at) in version.slots.iter().zip(&places.functions) {
-            addresses[*slot] = *at;
+        if takes == Takes::Changes {
+            for (slot, at) in version.slots.iter().zip(&places.functions) {
+                addresses[*slot] = *at;
+            }
+        }
+        for (slot, at) in version.doors.iter().zip(&places.doors) {
+            // A loop in code that is the same as before has no reason to go anywhere.
+            let print = |loops: &Loops| loops.values().find_map(|l| l.get(slot).copied());
+            let is_other = print(&self.loops) != print(&version.loops);
+            if is_other || takes == Takes::Loops || addresses[*slot] == 0 {
+                addresses[*slot] = *at;
+            }
         }
         let failed = |e: std::io::Error| format!("cannot reach the running program: {e}");
         let mut area = Written {
@@ -223,13 +322,31 @@ impl Running {
                 calls[slot].clone_from(before);
             }
         }
-        let reached = reachable(&calls, &self.started);
         let anew = version
             .slot_of(MAIN)
             .map_or_else(Vec::new, |s| calls[s].clone());
+        // Whether a loop of a function that may be running can go on in the new code. `None` if
+        // there is no such loop.
+        let goes_on = |name: &str| {
+            let of_it = self.loops.iter().filter(|(f, _)| is_code_of(f, name));
+            let mut places = of_it.flat_map(|(_, l)| l.keys()).peekable();
+            places.peek()?;
+            Some(places.any(|slot| version.doors.contains(slot)))
+        };
+        let main_goes_on = goes_on(MAIN) == Some(true);
+        if main_goes_on {
+            self.started.extend(&anew);
+        }
+        let reached = reachable(&calls, &self.started);
         let anew = reachable(&calls, &anew);
         let mut applied = Applied::default();
+        let mut changed = changed;
+        changed.sort();
         for name in changed {
+            if name == MAIN && main_goes_on {
+                applied.live.push(name);
+                continue;
+            }
             let of_it = |all: &HashSet<usize>| {
                 let mut slots = version.names.iter().zip(&version.slots);
                 slots.any(|(symbol, slot)| is_code_of(symbol, &name) && all.contains(slot))
@@ -239,21 +356,25 @@ impl Running {
                 (false, true) => &mut applied.waiting,
                 (false, false) => &mut applied.unused,
             };
+            if goes_on(&name) == Some(false) && name != MAIN {
+                applied.kept.push(name.clone());
+            }
             list.push(name);
         }
+        // A loop that cannot go on now may be able to after the next change.
+        let mut loops = version.loops;
+        for (f, old) in std::mem::take(&mut self.loops) {
+            let own = loops.entry(f).or_default();
+            if !old.keys().any(|slot| own.contains_key(slot)) {
+                own.extend(old);
+            }
+        }
+        self.loops = loops;
         self.slots = slots;
         self.addresses = addresses;
         self.calls = calls;
         self.items = items;
         Ok(applied)
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        // Nobody would hand it anything any more. It may be over already.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -275,11 +396,44 @@ impl Version {
                 addresses.len() - 1
             })
         });
-        Version {
-            slots: own.collect(),
+        let slots_of_functions: Vec<usize> = own.collect();
+        let mut version = Version {
+            slots: slots_of_functions,
             names,
             compilation,
+            doors: Vec::new(),
+            loops: HashMap::new(),
+        };
+        version.find_doors(slots, addresses);
+        version
+    }
+
+    /// Finds the places of all doors in the tables. A door goes by its function, by what goes
+    /// through it, and by how many before it in the function are the same in that.
+    fn find_doors(&mut self, slots: &mut HashMap<String, usize>, addresses: &mut Vec<u64>) {
+        let mut doors = Vec::new();
+        let mut loops = Loops::new();
+        let names = self.names.iter().map(String::as_str);
+        let known: HashMap<&str, usize> = names.zip(self.slots.iter().copied()).collect();
+        for f in self.functions().filter(|f| !f.doors.is_empty()) {
+            let print = print(f, &known);
+            let mut seen: HashMap<&str, usize> = HashMap::new();
+            for (key, _) in &f.doors {
+                let number = seen.entry(key).and_modify(|n| *n += 1).or_insert(0);
+                let name = format!("{}\0door {number}\0{key}", f.name);
+                let slot = *slots.entry(name).or_insert_with(|| {
+                    addresses.push(0);
+                    addresses.len() - 1
+                });
+                doors.push(slot);
+                if !key.is_empty() {
+                    let own = loops.entry(f.name.clone()).or_default();
+                    own.insert(slot, print);
+                }
+            }
         }
+        self.doors = doors;
+        self.loops = loops;
     }
 
     fn functions(&self) -> impl Iterator<Item = &FnCode> {
@@ -298,16 +452,33 @@ impl Version {
         let mut calls = vec![Vec::new(); count];
         for (f, slot) in self.functions().zip(&self.slots) {
             let called = f.relocs.iter().filter_map(|r| match &r.target {
-                Target::Func(name) => Some(name),
+                // The functions in a table are called by whoever has a value with it.
+                Target::Func(name) | Target::Table(name) => Some(name),
                 _ => None,
             });
-            let called = called.chain(&f.values);
+            let in_table = f.functions.iter().chain(&f.tables).map(|(_, name)| name);
+            let called = called.chain(&f.values).chain(in_table);
             calls[*slot] = called
                 .filter_map(|n| slots.get(n.as_str()).copied())
                 .collect();
         }
         calls
     }
+}
+
+/// A hash of the code of a function and of what it refers to, with the places of all
+/// functions in the tables.
+fn print(f: &FnCode, slots: &HashMap<&str, usize>) -> u64 {
+    let mut hash = DefaultHasher::new();
+    (&f.code, &f.data).hash(&mut hash);
+    for r in &f.relocs {
+        let slot = match &r.target {
+            Target::Func(name) | Target::Value(name) => slots.get(name.as_str()),
+            _ => None,
+        };
+        (r.at, slot, format!("{:?}", r.target)).hash(&mut hash);
+    }
+    hash.finish()
 }
 
 /// The area, from the first byte on that nothing was written to.
@@ -362,21 +533,35 @@ fn hashes(project: &Project) -> HashMap<String, u64> {
     items.map(|i| (i.val.clone(), i.hash())).collect()
 }
 
-/// The functions that are new or changed, or that use a type or a constant that is.
+/// The functions that are new or changed, or that use a type or a constant that is. One whose
+/// values come one by one has no code, and counts as part of those that use it.
 fn changed(
     project: &Project,
     before: &HashMap<String, u64>,
     after: &HashMap<String, u64>,
 ) -> Vec<String> {
     let differs = |i: &&Node| before.get(&i.val) != after.get(&i.val);
-    let others: HashSet<&str> = project
-        .items
-        .iter()
-        .filter(|i| i.kind != Kind::Fn)
+    let is_part = |i: &&Node| i.kind != Kind::Fn || is_generator(i);
+    let parts = project.items.iter().filter(is_part);
+    let mut others: HashSet<&str> = parts
+        .clone()
         .filter(differs)
         .map(|i| i.val.as_str())
         .collect();
-    let functions = project.items.iter().filter(|i| i.kind == Kind::Fn);
+    // One of them can use another.
+    loop {
+        let known = others.len();
+        let more: Vec<&str> = parts
+            .clone()
+            .filter(|i| i.kind == Kind::Fn && !others.contains(i.val.as_str()) && uses(i, &others))
+            .map(|i| i.val.as_str())
+            .collect();
+        others.extend(more);
+        if others.len() == known {
+            break;
+        }
+    }
+    let functions = project.items.iter().filter(|i| !is_part(i));
     functions
         .filter(|f| differs(f) || !others.is_empty() && uses(f, &others))
         .map(|f| f.val.clone())
@@ -388,7 +573,7 @@ fn changed(
 fn uses(n: &Node, names: &HashSet<&str>) -> bool {
     let is_one = |ty: Ty| {
         ty.any(&mut |t| match t {
-            Ty::Named(name, _) => {
+            Ty::Named(name, _) | Ty::Dyn(name, _) => {
                 names.contains(name)
                     || name
                         .rsplit_once("::")
@@ -421,147 +606,4 @@ fn reachable(calls: &[Vec<usize>], from: &[usize]) -> HashSet<usize> {
         }
     }
     found
-}
-
-// ---- on the command line ----------------------------------------------------
-
-/// The files of the project, with what tells when one changes.
-type Stamps = Vec<(PathBuf, Option<SystemTime>, u64)>;
-
-fn stamps(path: &Path) -> Stamps {
-    let files = project::source_paths(path).unwrap_or_default();
-    let stamp = |p: PathBuf| {
-        let about = std::fs::metadata(&p).ok();
-        let time = about.as_ref().and_then(|a| a.modified().ok());
-        (p, time, about.map_or(0, |a| a.len()))
-    };
-    files.into_iter().map(stamp).collect()
-}
-
-/// What happened to a running program, for a person or for a tool.
-struct Teller {
-    as_json: bool,
-}
-
-impl Teller {
-    fn says(&self, event: &str, fields: &str, text: &str) {
-        match self.as_json {
-            true => eprintln!("{{\"hot\":{}{fields}}}", escape(event)),
-            false => eprintln!("[hot] {text}"),
-        }
-    }
-
-    fn applied(&self, a: &Applied, took: Duration) {
-        let list = |names: &[String]| {
-            let names: Vec<String> = names.iter().map(|n| escape(n)).collect();
-            format!("[{}]", names.join(","))
-        };
-        let ms = took.as_secs_f64() * 1000.0;
-        let fields = format!(
-            ",\"live\":{},\"waiting\":{},\"unused\":{},\"ms\":{ms:.1}",
-            list(&a.live),
-            list(&a.waiting),
-            list(&a.unused)
-        );
-        let mut said = Vec::new();
-        if !a.live.is_empty() {
-            said.push(format!("{} from now on ({ms:.0} ms)", a.live.join(", ")));
-        }
-        if a.waiting.iter().any(|n| n == MAIN) {
-            said.push("`main` is running, so what changed in it waits for the next start".into());
-        }
-        let others: Vec<&str> = a
-            .waiting
-            .iter()
-            .map(String::as_str)
-            .filter(|n| *n != MAIN)
-            .collect();
-        if !others.is_empty() {
-            said.push(format!("the next start brings {}", others.join(", ")));
-        }
-        if !a.unused.is_empty() {
-            said.push(format!("nothing calls {}", a.unused.join(", ")));
-        }
-        if said.is_empty() {
-            said.push("nothing to change".into());
-        }
-        self.says("applied", &fields, &said.join("; "));
-    }
-
-    fn refused(&self, diags: &[Diagnostic]) {
-        if self.as_json {
-            let all: Vec<String> = diags.iter().map(Diagnostic::to_json).collect();
-            self.says(
-                "errors",
-                &format!(",\"diagnostics\":[{}]", all.join(",")),
-                "",
-            );
-            return;
-        }
-        for d in diags {
-            eprintln!("{}", d.to_human());
-        }
-        self.says("errors", "", "the program goes on as it was");
-    }
-
-    fn failed(&self, why: &str) {
-        self.says("failed", &format!(",\"error\":{}", escape(why)), why);
-    }
-}
-
-/// Runs a project and hands every change of its files to the running program, until that
-/// ends. Gives its exit code. `load` reads and checks the project.
-pub fn run(
-    path: &Path,
-    args: &[String],
-    as_json: bool,
-    load: impl Fn() -> Result<(Project, Vec<Diagnostic>), String>,
-) -> Result<i32, String> {
-    let teller = Teller { as_json };
-    let mut seen = stamps(path);
-    let (project, diags) = load()?;
-    if !diags.is_empty() {
-        teller.refused(&diags);
-        return Ok(1);
-    }
-    let sigs = check::signatures(&project.items);
-    let mut running = Running::start(&project, &sigs, args, Stdio::inherit)?;
-    drop(project);
-    loop {
-        if let Some(status) = running.child.try_wait().map_err(|e| e.to_string())? {
-            let code = status.code().unwrap_or(2);
-            if code == NO_AREA {
-                return Err(
-                    "the system does not let the program share memory with this one".into(),
-                );
-            }
-            return Ok(code);
-        }
-        std::thread::sleep(LOOK_EVERY);
-        let mut now = stamps(path);
-        if now == seen || now.is_empty() {
-            continue;
-        }
-        loop {
-            std::thread::sleep(SETTLED_AFTER);
-            let later = stamps(path);
-            if later == now {
-                break;
-            }
-            now = later;
-        }
-        seen = now;
-        let start = Instant::now();
-        match load() {
-            Err(why) => teller.failed(&why),
-            Ok((_, diags)) if !diags.is_empty() => teller.refused(&diags),
-            Ok((project, _)) => {
-                let sigs = check::signatures(&project.items);
-                match running.apply(&project, &sigs) {
-                    Ok(applied) => teller.applied(&applied, start.elapsed()),
-                    Err(why) => teller.failed(&why),
-                }
-            }
-        }
-    }
 }

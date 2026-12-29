@@ -1,0 +1,19 @@
+{
+  "name": "graft-lang",
+  "version": "@VERSION@",
+  "description": "Compiler for Graft, a small compiled language for programs written by AI agents",
+  "homepage": "https://github.com/tranhoangtu-it/graft-lang",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tranhoangtu-it/graft-lang.git",
+    "directory": "packaging/npm"
+  },
+  "license": "MIT",
+  "keywords": ["graft", "compiler", "programming-language", "ai-agents"],
+  "bin": { "graft": "bin/graft.js" },
+  "files": ["bin", "fetch.js"],
+  "scripts": { "postinstall": "node fetch.js" },
+  "os": ["win32", "linux"],
+  "cpu": ["x64"],
+  "engines": { "node": ">=18" }
+}

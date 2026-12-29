@@ -10,7 +10,7 @@ use crate::defs::module_of;
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
-use crate::types::{Ty, BIG, ERROR, U64};
+use crate::types::{Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -283,6 +283,9 @@ impl<'a> Lowerer<'a> {
                 owner: None,
             });
         }
+        if let Ty::Named(JSON_VALUE, _) = base.ty {
+            return self.json_place(n, base);
+        }
         if let Ty::Named("deque", [ty]) = base.ty {
             // Its two lists, and which of them holds the element.
             let place = self.steady_place(base.place);
@@ -371,6 +374,9 @@ impl<'a> Lowerer<'a> {
             return self.added(&n.kids[0]);
         }
         let spot = self.spot(n)?;
+        if matches!(ty, Ty::Dyn(..)) && spot.ty != ty {
+            return self.object_lent(spot.place, spot.ty, ty)?.address();
+        }
         self.borrowed(spot.place, ty)
     }
 
@@ -415,6 +421,16 @@ impl<'a> Lowerer<'a> {
         if self.gives_place(n) {
             let spot = self.spot(n)?;
             return self.take(spot);
+        }
+        if let Ty::Dyn(..) = ty {
+            let own = self.ty(n)?;
+            if own != ty {
+                let values = self.value_of(n, own)?;
+                return match self.flow.stopped {
+                    true => Ok(vec![Expr::Const(0); self.layouts.width(ty)?]),
+                    false => self.object(values, own, ty),
+                };
+            }
         }
         let mut values = match ty == ERROR && self.is_other_error(n)? {
             true => self.error_of(n)?,
@@ -517,6 +533,10 @@ impl<'a> Lowerer<'a> {
             Kind::ArrayRepeat => one(self.repeated(n)?),
             Kind::StructLit => self.struct_literal(n),
             Kind::Try => self.propagate(n),
+            Kind::As => {
+                let to = self.ty(n)?;
+                self.value_of(&n.kids[0], to)
+            }
             Kind::If | Kind::Match | Kind::Loop => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
             Kind::Range => self.range(n),
@@ -540,9 +560,12 @@ impl<'a> Lowerer<'a> {
 
     /// The constant `n` names, or a field of one.
     fn constant_spot(&mut self, n: &Node) -> R<Option<Spot>> {
-        let Some((full, _)) = self.target(n) else {
+        let Some((full, args)) = self.target(n) else {
             return Ok(None);
         };
+        // `T::NAME` is the one of the type that the parameter stands for.
+        let own = args.first().and_then(|ty| self.types.const_for(full, *ty));
+        let full = own.map_or(full, |own| crate::types::intern(&own));
         let Some(def) = self.sigs.constant(full) else {
             return Ok(None);
         };
@@ -1016,6 +1039,10 @@ impl<'a> Lowerer<'a> {
                 let at = Place::at(array.clone()).part(1 + i * stride, values.len());
                 self.write(at, values)?;
             }
+        }
+        let mut array = array;
+        if self.is_hot {
+            self.hold(&mut array);
         }
         let place = Place::Words(vec![array]);
         let ty = Ty::Arr(elem.leak(), len);

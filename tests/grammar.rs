@@ -372,7 +372,12 @@ fn stmt(r: &mut R, d: usize) -> String {
         ),
         13 => format!("loop {{ {} }}", inner(r)),
         14 => format!("while let {} = {} {{ {} }}", pattern(r), e(r), inner(r)),
-        15 => format!("let some(x) = {} else {{ {} }};", e(r), inner(r)),
+        15 => format!(
+            "let {} = {} else {{ {} }};",
+            r.pick(&["some(x)", "[a, b]", "[x]"]),
+            e(r),
+            inner(r)
+        ),
         16 => format!("return {};", e(r)),
         _ => {
             let k = r.below(3);

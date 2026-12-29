@@ -20,13 +20,17 @@
 
 mod calls;
 mod control;
+mod doors;
 mod exprs;
 mod flow;
 mod glue;
+mod json;
 mod lambdas;
 mod lazy;
+mod lines;
 mod matches;
 mod names;
+mod objects;
 mod show;
 mod stmts;
 mod types;
@@ -38,8 +42,8 @@ use crate::ast::{Kind, Node};
 use crate::check;
 use crate::codegen::{self, FnCode};
 use crate::defs::{self, Signatures, PLACE_PARAMS};
-use crate::instance::Instance;
-use crate::ir::{Bin, Expr, Func, Local, Stmt};
+use crate::instance::{Glue, Instance};
+use crate::ir::{Bin, Door, Expr, Func, Local, Stmt};
 use crate::layout::Layouts;
 use crate::link::Os;
 use crate::par::par_map;
@@ -48,28 +52,47 @@ use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
+pub(crate) use objects::Word;
 use values::Place;
 
 type R<X> = Result<X, String>;
 
-/// Machine code for one item: `None` for items that produce none by themselves,
-/// which is everything but functions without type parameters.
+/// Whether an item has code by itself. One with type parameters has some for the types it is
+/// used with, and one whose values come one by one is put in where it is called.
+pub(crate) fn has_code(item: &Node) -> bool {
+    item.kind == Kind::Fn && !defs::is_generic(item) && !defs::is_generator(item)
+}
+
+/// Machine code for one item: `None` for items that produce none by themselves.
 pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) || defs::is_generator(item) {
+    if !has_code(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, false).map(Some)
+}
+
+/// The same for a program that gets other code while it runs.
+fn compile_hot_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
+    if !has_code(item) {
+        return Ok(None);
+    }
+    compile_function(item, &item.val, &[], sigs, sigs, true).map(Some)
 }
 
 /// Functions per parallel work item.
 const CHUNK: usize = 128;
 
 /// Machine code for every function among `items`, in order.
-pub fn compile_items(items: &[Node], sigs: &Signatures) -> R<Vec<FnCode>> {
+pub fn compile_items(items: &[Node], sigs: &Signatures, is_hot: bool) -> R<Vec<FnCode>> {
+    let compile = if is_hot {
+        compile_hot_item
+    } else {
+        compile_item
+    };
     let chunks: Vec<&[Node]> = items.chunks(CHUNK).collect();
     let compiled = par_map(&chunks, |part| {
         part.iter()
-            .filter_map(|item| compile_item(item, sigs).transpose())
+            .filter_map(|item| compile(item, sigs).transpose())
             .collect::<R<Vec<FnCode>>>()
     });
     let mut codes = Vec::with_capacity(items.len());
@@ -88,17 +111,24 @@ pub(crate) fn compile_instance(
     os: Os,
     sigs: &Signatures,
     find: FindItem<'_>,
+    is_hot: bool,
 ) -> R<FnCode> {
     let symbol = what.symbol();
     match what {
         Instance::Fn(name, args) => {
+            let is_object = matches!(args.first(), Some(Ty::Dyn(..)));
+            if is_object && sigs.trait_function(name).is_some() {
+                let func = Lowerer::new(sigs, sigs, Ty::Unit).dispatch(name, args, symbol)?;
+                return written(&func);
+            }
             if let Some(item) = find(name) {
-                return compile_function(item, &symbol, args, sigs, sigs);
+                return compile_function(item, &symbol, args, sigs, sigs, is_hot);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
-                    let mut code = compile_function(item, &symbol, args, &library.sigs, sigs)?;
+                    let mut code =
+                        compile_function(item, &symbol, args, &library.sigs, sigs, false)?;
                     code.file = usize::MAX as u32;
                     Ok(code)
                 }
@@ -107,9 +137,15 @@ pub(crate) fn compile_instance(
         }
         Instance::Glue(glue, ty) => {
             let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
-            let mut code = codegen::gen_fn(&lowerer.glue(glue, ty, symbol)?)?;
-            code.file = usize::MAX as u32;
-            Ok(code)
+            written(&match glue {
+                Glue::Taken(name) => lowerer.taken(name, ty, symbol)?,
+                _ => lowerer.glue(glue, ty, symbol)?,
+            })
+        }
+        Instance::Object(ty, of) => {
+            let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
+            let words = lowerer.object_words(ty, of)?;
+            Ok(codegen::gen_object(symbol, &words, lowerer.needs))
         }
         Instance::Table(name, word) => {
             let own = sigs.constant(name).is_some();
@@ -124,6 +160,13 @@ pub(crate) fn compile_instance(
     }
 }
 
+/// The code of a function that stands in no file.
+fn written(func: &Func) -> R<FnCode> {
+    let mut code = codegen::gen_fn(func)?;
+    code.file = usize::MAX as u32;
+    Ok(code)
+}
+
 /// `sigs` holds the functions the item can call, `types` the types of the program,
 /// which can be type arguments of a function of the library.
 fn compile_function(
@@ -132,9 +175,10 @@ fn compile_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    is_hot: bool,
 ) -> R<FnCode> {
     check::ensure_typed(item, sigs)?;
-    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types)?)?;
+    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types, is_hot)?)?;
     code.file = item.span.file;
     code.line = item.line.get();
     Ok(code)
@@ -147,6 +191,7 @@ pub(crate) fn function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    is_hot: bool,
 ) -> R<Func> {
     let Some(sig) = sigs.function(&f.val) else {
         return internal(format!("no signature of `{}`", f.val));
@@ -155,6 +200,7 @@ pub(crate) fn function(
     lowerer.symbol = symbol.to_string();
     lowerer.generics.clone_from(&sig.generics);
     lowerer.args = args;
+    lowerer.is_hot = is_hot;
     lowerer.first_line = f.line.get();
     lowerer.function(f, &sig.params, sig.wants_place)
 }
@@ -205,6 +251,9 @@ struct Lowerer<'a> {
     base: usize,
     /// The line to blame for all of that.
     at_line: Option<u32>,
+    /// Whether the program can get other code while it runs, see `doors.rs`.
+    is_hot: bool,
+    doors: Vec<Door>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -241,6 +290,8 @@ impl<'a> Lowerer<'a> {
             names_line: 0,
             base: 0,
             at_line: None,
+            is_hot: false,
+            doors: Vec::new(),
         }
     }
 
@@ -271,7 +322,13 @@ impl<'a> Lowerer<'a> {
         self.block(body)?;
         self.leave(0)?;
         let symbol = std::mem::take(&mut self.symbol);
-        Ok(self.finish(symbol, f.val.clone(), params))
+        let mut func = self.finish(symbol, f.val.clone(), params);
+        for door in 0..func.doors.len() {
+            if !doors::is_complete(&func, door) {
+                func.doors[door].key.clear();
+            }
+        }
+        Ok(func)
     }
 
     fn finish(&mut self, symbol: String, title: String, params: Vec<Local>) -> Func {
@@ -285,6 +342,7 @@ impl<'a> Lowerer<'a> {
             needs: std::mem::take(&mut self.needs),
             inner: std::mem::take(&mut self.inner),
             env: None,
+            doors: std::mem::take(&mut self.doors),
         }
     }
 

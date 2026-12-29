@@ -1,0 +1,41 @@
+// Shortest path in a graph with weights (Dijkstra).
+// usage: shortest-path < graph   (first line: start goal, then lines: from to weight)
+
+fn main() {
+    let ends = read_line().unwrap_or("").words();
+    if ends.len() != 2 { return; }
+    let [start, goal] = ends;
+    let mut edges: map<string, vec<(string, i64)>> = new_map();
+    while let some(line) = read_line() {
+        let words = line.words();
+        if words.len() != 3 { continue; }
+        let [a, b, w] = words;
+        let w = w.parse_i64().unwrap_or(0);
+        edges[a].push((b.clone(), w));
+        edges[b].push((a, w));
+    }
+    let mut best = new_map();
+    let mut before = new_map();
+    let mut queue = new_heap();
+    best[start] = 0;
+    queue.push((0, start));
+    while let some((cost, node)) = queue.pop() {
+        if cost > best[node] { continue; }
+        for (next, weight) in edges.get_or(node, []) {
+            let total = cost + weight;
+            if !best.contains(next) || total < best[next] {
+                best[next] = total;
+                before[next] = node.clone();
+                queue.push((total, next));
+            }
+        }
+    }
+    let some(cost) = best.get(goal) else {
+        print("no path");
+        return;
+    };
+    let mut path = [goal];
+    while let some(previous) = before.get(path[path.len() - 1]) { path.push(previous); }
+    let route = path.rev().join(" -> ");
+    print("{route} ({cost})");
+}

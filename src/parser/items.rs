@@ -5,8 +5,37 @@ use std::mem;
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
-use super::{habits, settle, traits, Parser, R};
-use crate::types::{Ty, ERROR};
+use super::traits::{self, Bounds};
+use super::{habits, settle, Parser, R};
+use crate::traits::library_name;
+use crate::types::{is_tuple, Ty, BUILTIN_TYPES, ERROR};
+
+/// What stands before the body of a function.
+pub(super) struct Header {
+    start: u32,
+    pub(super) name: String,
+    pub(super) params: Node,
+    pub(super) ret: Node,
+    pub(super) effects: Node,
+    pub(super) generics: Option<Node>,
+    gives_array: bool,
+}
+
+/// What stands for a type of the program in the names of its functions. One of another module is
+/// in brackets, since the function belongs to this one.
+pub(super) fn owner_name(name: &str) -> String {
+    match name.contains("::") {
+        true => format!("<{name}>"),
+        false => name.to_string(),
+    }
+}
+
+/// Adds what `where` says about the type parameter `name`.
+fn add_bounds(generics: &mut [Node], name: &str, bounds: Bounds) {
+    if let Some(param) = generics.iter_mut().find(|p| p.val == name) {
+        param.kids.extend(bounds.own());
+    }
+}
 
 /// Words that start a declaration in other languages, with what to write here.
 const FOREIGN: &[(&str, &str)] = &[
@@ -36,11 +65,6 @@ impl Parser {
         if self.is_word("impl") {
             return self.functions_of_type();
         }
-        let is_trait = |t: &T| matches!(t, T::Ident(w) if w == "trait");
-        if is_trait(self.peek()) || self.is_word("pub") && is_trait(self.peek2()) {
-            self.skip_trait()?;
-            return Ok(Vec::new());
-        }
         Ok(vec![self.item()?])
     }
 
@@ -49,15 +73,17 @@ impl Parser {
     fn functions_of_type(&mut self) -> R<Vec<Node>> {
         let above = self.take_spaced_comments();
         self.bump()?;
-        let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
+        let mut generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         let mut ty = self.ty()?;
         let mut of_trait = "";
         let mut made_of = None;
         let mut changes = false;
+        let mut trait_args: &[Ty] = &[];
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
                 made_of = args.first().copied().filter(|_| of_trait == "From");
+                trait_args = args;
             }
             self.known_trait(of_trait)?;
             self.bump()?;
@@ -68,14 +94,24 @@ impl Parser {
                 changes = mutable;
             }
         }
+        for (name, bounds) in self.bounds_ahead()? {
+            add_bounds(&mut generics, &name, bounds);
+        }
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
-        let named = ty.ty.get().filter(|t| !is_param(&t.name()));
-        let (Some(of), Some(Ty::Named(name, _))) = (named, named) else {
-            return self.err(
-                "E0002",
-                "an `impl` is for a type of the program".to_string(),
-            );
+        let of = ty.ty.get().unwrap_or(Ty::Unit);
+        // What is written for every type is a function that takes any.
+        let owner = match (library_name(of), of) {
+            (Some(name), _) => name,
+            (_, Ty::Named(name, _)) if is_param(name) => String::new(),
+            (_, Ty::Named(name, _) | Ty::Dyn(name, _)) if !is_tuple(name) => owner_name(name),
+            _ => {
+                let msg = format!(
+                    "an `impl` is for a type with a name, not for a `{}`; put the value into a struct, as in `struct Name({0});`",
+                    of.name()
+                );
+                return self.err("E0002", msg);
+            }
         };
         self.expect(T::LBrace)?;
         self.of_type = Some((of, generics));
@@ -105,15 +141,15 @@ impl Parser {
             items.push(f);
         }
         self.shows = false;
-        items.extend(self.functions_given(of_trait, &items)?);
+        items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {
-            items = self.made_from(name, from, items)?;
+            items = self.made_from(&owner, from, items)?;
         }
         if of_trait == "IntoIterator" {
-            items = self.gone_through(name, changes, items)?;
+            items = self.gone_through(&owner, changes, items)?;
         }
-        for item in &mut items {
-            item.val = format!("{name}::{}", item.val);
+        for item in items.iter_mut().filter(|_| !owner.is_empty()) {
+            item.val = format!("{owner}::{}", item.val);
         }
         self.of_type = None;
         self.aliases.retain(|alias, _| !alias.starts_with("Self::"));
@@ -150,6 +186,7 @@ impl Parser {
             T::Struct => self.struct_item(),
             T::Enum => self.enum_item(),
             T::Const => self.const_item(),
+            T::Ident(w) if w == "trait" => self.trait_item(),
             other => {
                 let hint = match other {
                     T::Ident(w) => FOREIGN.iter().find(|(f, _)| f == w).map(|(_, h)| *h),
@@ -168,7 +205,7 @@ impl Parser {
     }
 
     /// `#[derive(..)]` and others that ask for what is so anyway. They are left out.
-    fn attribute(&mut self) -> R<()> {
+    pub(super) fn attribute(&mut self) -> R<()> {
         self.bump()?;
         self.eat(&T::Bang)?;
         self.expect(T::LBracket)?;
@@ -196,9 +233,9 @@ impl Parser {
         Ok(())
     }
 
-    /// `<T, U>` after the name of an item. A bound such as `T: Ord` is accepted and
+    /// `<T, U: Shape>` after the name of an item. A bound such as `T: Ord` is accepted and
     /// left out: every type can be compared, ordered, cloned, hashed and printed.
-    fn generics(&mut self) -> R<Option<Node>> {
+    pub(super) fn generics(&mut self) -> R<Option<Node>> {
         let start = self.cur().start;
         if !self.eat(&T::Lt)? {
             return Ok(None);
@@ -213,16 +250,19 @@ impl Parser {
             }
             let (name, s, e) = self.ident("a type parameter")?;
             let is = match self.eat(&T::Colon)? {
-                // `E: Error` says no more than that there is a text for it.
-                true => self.bounds()?.filter(|t| *t != ERROR),
-                false => None,
+                true => self.bounds()?,
+                false => Bounds::default(),
             };
-            match is {
+            // `E: Error` says no more than that there is a text for it.
+            match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
                 Some(ty) => {
                     self.aliases.insert(name, (vec![], ty));
                 }
-                None => params.push(Node::new(Kind::TypeParam, name, vec![]).at(self.span(s, e))),
+                None => {
+                    let param = Node::new(Kind::TypeParam, name, is.own());
+                    params.push(param.at(self.span(s, e)));
+                }
             }
             if !self.eat(&T::Comma)? {
                 break;
@@ -237,29 +277,33 @@ impl Parser {
         ))
     }
 
-    fn fn_item(&mut self) -> R<Node> {
+    /// `fn name<T>(a: A, b: B) -> C uses io`, without what it does.
+    pub(super) fn header(&mut self) -> R<Header> {
         let (start, _) = self.expect(T::Fn)?;
         let (name, _, _) = self.function_name()?;
         if habits::is_taken(&name) {
             let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
             return self.err("E0009", msg);
         }
-        let aliases = self.aliases.clone();
-        let mut generics = self.generics()?;
-        for (name, ty) in self.bounds_ahead()? {
-            if let Some(g) = &mut generics {
-                g.kids.retain(|p| p.val != name);
-            }
-            self.aliases.insert(name, (vec![], ty));
+        let of_type = self.of_type.as_ref().map(|(_, all)| all.clone());
+        let mut generics = of_type.unwrap_or_default();
+        let count = generics.len();
+        let written = self.generics()?;
+        let mut at = self.span(start, start);
+        if let Some(g) = written {
+            at = if count == 0 { g.span } else { at };
+            generics.extend(g.kids);
         }
-        generics = generics.filter(|g| !g.kids.is_empty());
-        if let Some((_, of_type)) = &self.of_type {
-            if !of_type.is_empty() {
-                let own = generics.map_or(Vec::new(), |g| g.kids);
-                let all = [of_type.clone(), own].concat();
-                generics = Some(Node::new(Kind::Generics, "", all).at(self.span(start, start)));
+        for (name, mut bounds) in self.bounds_ahead()? {
+            if let Some(ty) = bounds.ty.take() {
+                generics.retain(|p| p.val != name);
+                self.aliases.insert(name, (vec![], ty));
+                continue;
             }
+            add_bounds(&mut generics, &name, bounds);
         }
+        // Those that `x: impl Shape` stands for are added to them.
+        self.anonymous = Some(generics);
         self.expect(T::LParen)?;
         let pstart = self.cur().start;
         let mut params = Vec::new();
@@ -268,6 +312,8 @@ impl Parser {
             Ok(())
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
+        let generics = self.anonymous.take().filter(|g| !g.is_empty());
+        let generics = generics.map(|g| Node::new(Kind::Generics, "", g).at(at));
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
@@ -289,6 +335,28 @@ impl Parser {
         };
         let effects = self.effects()?;
         self.skip_where()?;
+        Ok(Header {
+            start,
+            name,
+            params,
+            ret,
+            effects,
+            generics,
+            gives_array,
+        })
+    }
+
+    fn fn_item(&mut self) -> R<Node> {
+        let aliases = self.aliases.clone();
+        let Header {
+            start,
+            name,
+            params,
+            ret,
+            effects,
+            generics,
+            gives_array,
+        } = self.header()?;
         self.tails = false;
         self.returned = ret.ty.get();
         self.cursors.clear();
@@ -338,8 +406,51 @@ impl Parser {
         };
         match self.peek() {
             T::Ident(w) if is_of_type(w) => self.path("a function name"),
+            T::Lt => {
+                self.name_of_type()?;
+                self.path("a function name")
+            }
             _ => self.ident("a function name"),
         }
+    }
+
+    /// `<vec>::total`, `<Circle as Shape>::area` and the like as one name.
+    pub(super) fn name_of_type(&mut self) -> R<()> {
+        let (start, _) = self.expect(T::Lt)?;
+        let of = match (self.peek(), self.peek2()) {
+            // `vec` alone is no type.
+            (T::Ident(w), T::Gt) if BUILTIN_TYPES.contains(&w.as_str()) => {
+                let name = format!("<{w}>");
+                self.bump()?;
+                name
+            }
+            _ => {
+                let ty = self.type_value()?;
+                match (library_name(ty), ty) {
+                    (Some(name), _) => name,
+                    (_, Ty::Named(name, _) | Ty::Dyn(name, _)) => owner_name(name),
+                    _ => return self.err("E0002", format!("`{}` has no functions", ty.name())),
+                }
+            }
+        };
+        if self.is_word("as") {
+            self.bump()?;
+            self.bounds()?;
+        }
+        self.close_angle()?;
+        self.expect(T::Colon)?;
+        self.expect(T::Colon)?;
+        let function = match self.peek() {
+            T::Ident(w) => w.clone(),
+            other => {
+                let msg = format!("expected a function name, found {}", other.describe());
+                return self.err("E0002", msg);
+            }
+        };
+        let token = &mut self.toks[self.pos];
+        token.t = T::Ident(format!("{of}::{function}"));
+        token.start = start;
+        Ok(())
     }
 
     /// `self`, `&self`, `&mut self` or `mut self` in an `impl`.
@@ -356,7 +467,7 @@ impl Parser {
             T::Amp if at(1 + skip) == Some(&T::Mut) && is_self(2 + skip) => {
                 (3 + skip, Kind::Param, Ty::Ref(of.leak(), true))
             }
-            T::Mut if is_self(1) => (2, Kind::ParamMut, of),
+            T::Mut if is_self(1) && at(2) != Some(&T::Colon) => (2, Kind::ParamMut, of),
             _ if is_self(0) && at(1) != Some(&T::Colon) => (1, Kind::Param, of),
             _ => return Ok(None),
         };
@@ -550,7 +661,7 @@ impl Parser {
     fn struct_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Struct)?;
         let name = self.type_name("a struct name")?;
-        let generics = self.generics()?;
+        let generics = self.generics()?.map(traits::without_bounds);
         self.skip_where()?;
         if matches!(self.peek(), T::LParen | T::Semi) {
             return self.numbered_struct(name, generics, start);
@@ -597,7 +708,7 @@ impl Parser {
     fn enum_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Enum)?;
         let name = self.type_name("an enum name")?;
-        let generics = self.generics()?;
+        let generics = self.generics()?.map(traits::without_bounds);
         self.starts = false;
         self.first_variant = T::Eof;
         let (mut kids, end_comments, end) = self.members("enum", Self::variant)?;

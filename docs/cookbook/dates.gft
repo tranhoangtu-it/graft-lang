@@ -1,0 +1,11 @@
+// Works with dates: reads them, adds days, tells the weekday and what lies between two.
+
+fn main() -> result<unit, string> {
+    let start: DateTime = DateTime::parse("2024-02-28T09:30:00Z")?;
+    let day_after = start.add_days(2);
+    print("{start} is a {start.weekday()}");
+    print("two days later it is {day_after}, a {day_after.weekday()}");
+    let end = DateTime::parse("2025-01-01T00:00:00Z")?;
+    print("{end.days_since(start)} days from there to {end}");
+    ok()
+}

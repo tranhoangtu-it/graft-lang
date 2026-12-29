@@ -1,0 +1,13 @@
+dog with 4 legs | dog | Dog { age: 3 } | 4
+tweet | wren | Bird("wren") | 2
+[Dog { age: 3 }, Bird("wren")]
+dog with 4 legs tweet / 2
+4 Dog { age: 7 }
+a pen costs 2; [    2]
+"Rust" (300 p.) costs 30; [   30]
+32
+a pen; "Rust" (300 p.)
+start start reading reading reading reading reading reading done, long done, long 10 true
+done, short
+1 two 3.5 c s 
+[1, "two", 3.0, [1, 2], Some("x")]

@@ -11,6 +11,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
+use crate::link::foreign_symbol;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING, RANGE, U64};
 
 /// The arguments of a call.
@@ -114,11 +115,11 @@ impl<'a> Lowerer<'a> {
 
     /// The function of this name that the program has for the type. In a function of the
     /// library the names are those of the library, but the types are those of the program.
-    pub(super) fn own(&self, of: &str, function: &str) -> Option<&'static str> {
-        let full = match BUILTIN_TYPES.contains(&of) {
-            true if !crate::types::is_error(of) => return None,
+    pub(super) fn own(&self, of: &'static str, function: &str) -> Option<&'static str> {
+        // The errors of the library have functions of their own.
+        let full = match crate::types::is_error(of) && BUILTIN_TYPES.contains(&of) {
             true => format!("{LIBRARY}::{of}::{function}"),
-            false => format!("{of}::{function}"),
+            false => self.types.own_name(Ty::Named(of, &[]), function)?,
         };
         let is_there = self.types.function(&full).is_some();
         is_there.then(|| crate::types::intern(&full))
@@ -126,6 +127,7 @@ impl<'a> Lowerer<'a> {
 
     /// The symbol of a function, noted as needed when nothing else brings it in.
     pub(super) fn symbol_of(&mut self, name: &'static str, types: &'static [Ty]) -> String {
+        let (name, types) = self.meant(name, types);
         if types.is_empty() && !is_library(name) {
             return name.to_string();
         }
@@ -192,17 +194,31 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Ref(t, true) => {
                 let spot = self.spot(a)?;
-                let width = self.layouts.width(*t)?;
-                match spot.place {
-                    Place::Words(words) => {
+                // One of a known type that becomes a `dyn` for the call.
+                let is_new = matches!(*t, Ty::Dyn(..)) && spot.ty != *t;
+                let ty = if is_new { spot.ty } else { *t };
+                let width = self.layouts.width(ty)?;
+                let address = match spot.place {
+                    Place::Words(mut words) => {
+                        // A value made on the spot may still be constants, which cannot be
+                        // read back into.
+                        for word in &mut words {
+                            if !matches!(word, Expr::Get(_)) {
+                                self.hold(word);
+                            }
+                        }
                         let block = self.local(width.max(1), false);
                         let there = Place::at(Expr::Addr(block, 0));
                         self.write(there.clone(), words.clone())?;
                         back.push((Place::Words(words), there.clone()));
-                        Ok(vec![there.address()?])
+                        there.address()?
                     }
-                    place => Ok(vec![place.address()?]),
-                }
+                    place => place.address()?,
+                };
+                Ok(vec![match is_new {
+                    true => self.object_lent(Place::at(address), ty, *t)?.address()?,
+                    false => address,
+                }])
             }
             _ => {
                 let mut values = self.value_of(a, param)?;
@@ -484,6 +500,15 @@ impl<'a> Lowerer<'a> {
 
     /// The raw operations the library is made of.
     fn raw(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        if name == "__foreign" {
+            return match n.kids.as_slice() {
+                [library, name] if [library, name].iter().all(|k| k.kind == Kind::Str) => {
+                    let symbol = foreign_symbol(&library.val, &name.val);
+                    Ok(vec![Expr::Table(symbol).load(0)])
+                }
+                _ => internal("the name of a foreign function is a literal"),
+            };
+        }
         if check::raw_op(name).is_some() {
             let mut words = Vec::with_capacity(n.kids.len());
             for k in &n.kids {
@@ -599,6 +624,24 @@ impl<'a> Lowerer<'a> {
                 let word = self.after(&mut out, |s| s.lend(value, ty))?;
                 let [out] = out;
                 Ok(vec![self.shown(out, ty, word, name == "__show")?])
+            }
+            "__to_json" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?;
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let [out] = out;
+                Ok(vec![self.json_text(out, ty, word)?])
+            }
+            "__read_as" => {
+                let value_ty = self.ty(a)?;
+                let mut both = [self.lend(a, value_ty)?];
+                let why = self.after(&mut both, |s| s.word(&n.kids[1]))?;
+                let [value] = both;
+                let Ty::Named("option", [wanted]) = self.ty(n)? else {
+                    return internal("what is read from JSON is no option");
+                };
+                self.json_read(*wanted, value, why)
             }
             "__put_value" => {
                 let mut at = [self.word(a)?];

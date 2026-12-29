@@ -6,9 +6,10 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, ERROR, U64};
+use crate::types::{is_tuple, Ty, BIG, ERROR, JSON_VALUE, U64};
 
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
@@ -21,6 +22,11 @@ enum Shown {
 struct Given {
     width: Option<Expr>,
     digits: Option<Expr>,
+}
+
+/// Types of the library whose text is the same inside of other values, as in Rust.
+fn is_always_text(name: &str) -> bool {
+    matches!(name, JSON_VALUE | "std::Duration" | "std::DateTime")
 }
 
 /// How a variant is written for a reader. Those of the library look as in Rust.
@@ -57,7 +63,19 @@ impl<'a> Lowerer<'a> {
                 let text = place.word(usize::from(inside));
                 self.runtime("__add", vec![out, text])
             }
-            Ty::Named(name, types) if !inside && self.own(name, "to_string").is_some() => {
+            // As Rust writes it, also with `{:?}`.
+            Ty::Named(name @ ("SocketAddr" | "IpAddr"), _) if self.types.is_library_type(name) => {
+                let function = match name {
+                    "IpAddr" => "std::IpAddr::to_string",
+                    _ => "std::SocketAddr::to_string",
+                };
+                let call = self.runtime(function, vec![value]);
+                let text = self.kept(vec![call], Ty::String)?.place.word(0);
+                self.runtime("__add", vec![out, text])
+            }
+            Ty::Named(name, types) | Ty::Dyn(name, types)
+                if (!inside || is_always_text(name)) && self.own(name, "to_string").is_some() =>
+            {
                 let Some(function) = self.own(name, "to_string") else {
                     return internal(format!("no text for `{name}`"));
                 };
@@ -66,6 +84,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
+            Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),
             _ => {
                 let symbol = self.show_symbol(ty);
                 Expr::call(&symbol, vec![out, value])
@@ -388,8 +407,11 @@ impl<'a> Lowerer<'a> {
                 let stmts = self.aside(|s| {
                     let mut lead = format!("{member}{open}");
                     let mut any = false;
-                    for (p, name) in parts.iter().zip(&names).filter(|(p, _)| p.ty != Ty::Unit) {
+                    for (p, name) in parts.iter().zip(&names) {
                         s.show_text(out, &lead);
+                        if p.ty == Ty::Unit {
+                            s.show_text(out, "()");
+                        }
                         if is_named {
                             s.show_text(out, &format!("{name}: "));
                         }

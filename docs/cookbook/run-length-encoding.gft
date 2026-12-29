@@ -1,0 +1,21 @@
+// Run-length encoding and decoding.
+
+fn encode(text: &string) -> vec<(char, i64)> {
+    let mut runs: vec<(char, i64)> = [];
+    for c in text.chars() {
+        match runs.last() {
+            some((last, n)) if last == c => runs[runs.len() - 1] = (c, n + 1),
+            _ => runs.push((c, 1)),
+        }
+    }
+    runs
+}
+
+fn decode(runs: &[(char, i64)]) -> string { runs.map(|(c, n)| to_string(c).repeat(n)).join("") }
+
+fn main() {
+    let text = "aaaabccccccddx";
+    let runs = encode(text);
+    print(runs.map(|(c, n)| "{n}{c}").join(""));
+    assert_eq(decode(runs), text);
+}

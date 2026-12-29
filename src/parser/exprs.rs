@@ -4,10 +4,12 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
+use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
+use super::items::owner_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, Parser, MAX_HEIGHT, R};
+use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -355,8 +357,31 @@ impl Parser {
         }
     }
 
+    /// `x as Box<dyn Shape>`. One that is only lent becomes what its place calls for by itself.
+    fn conversion_of_object(&mut self, value: Node) -> R<Node> {
+        let ty = self.type_value()?;
+        let span = self.span(value.span.start, self.last_end);
+        if !matches!(ty, Ty::Dyn(..)) {
+            return Ok(value);
+        }
+        let to = Node::new(Kind::Type, ty.name(), vec![]).at(span);
+        to.ty.set(ty);
+        Ok(Node::new(Kind::As, "", vec![value, to]).at(span))
+    }
+
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
+        let is_object = match self.peek() {
+            T::Amp | T::LParen => true,
+            T::Ident(w) => {
+                let last = w.rsplit("::").next().unwrap_or(w);
+                w == "dyn" || matches!(last, "Box" | "Rc" | "Arc") && *self.peek2() == T::Lt
+            }
+            _ => false,
+        };
+        if is_object {
+            return self.conversion_of_object(value);
+        }
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
         let Some(function) = habits::converts_to(&name) else {
@@ -389,7 +414,13 @@ impl Parser {
         }
         let start = receiver.span.start;
         let mut kids = vec![receiver];
-        let end = self.arguments(&mut kids)?;
+        let wants_option = matches!(name, "and_then" | "filter_map");
+        let around = std::mem::replace(&mut self.gives_to_option, wants_option);
+        // What stands in the arguments is no part of this chain.
+        let goes_on = std::mem::replace(&mut self.chain_until, u32::MAX) == 0;
+        let end = self.arguments(&mut kids);
+        self.gives_to_option = around;
+        let end = end?;
         let is_place = matches!(kids[0].kind, Kind::Var | Kind::Field | Kind::Index);
         if is_place && kids.len() == 1 && habits::only_looks(name) {
             self.lent_until = end;
@@ -402,27 +433,31 @@ impl Parser {
         };
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
-            self.chain_until = end;
         }
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
-        let name = match self.chain_until == 0 || of_own {
+        let name = match goes_on || of_own {
             true => habits::of_rust(name, kids.len()),
             false => name,
         };
-        if self.chain_until == 0 {
-            self.chain_until = end;
-        }
+        let begins = matches!(name, "iter" | "into_iter") && kids.len() == 1;
+        self.chain_until = if goes_on || begins { end } else { u32::MAX };
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
-        let n = match calls_own {
-            true => Node::new(Kind::Call, ".iter", kids),
-            false => habits::method(name, kids, &wanted),
+        let n = match name {
+            _ if calls_own => Node::new(Kind::Call, ".iter", kids),
+            "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
+            _ if self.sockets => sockets::method(name, kids, &self.readers)
+                .unwrap_or_else(|kids| habits::method(name, kids, &wanted)),
+            _ => habits::method(name, kids, &wanted),
         };
+        if name == "as_str" {
+            self.said_str = Some(self.pos);
+        }
         // What gives its values one by one is made a list by `collect` only.
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
         let n = match is_list && habits::is_lazy(&n, self.beside.next) {
@@ -475,6 +510,10 @@ impl Parser {
                 return self.lambda();
             }
             T::Ident(_) => return self.name(),
+            T::Lt => {
+                self.name_of_type()?;
+                return self.name();
+            }
             T::LParen => {
                 self.bump()?;
                 let inner = self.in_header(false, Self::ranged)?;
@@ -577,11 +616,15 @@ impl Parser {
         }
         let returned = self.returned.take();
         self.lambdas += 1;
+        let wants_option = std::mem::take(&mut self.gives_to_option);
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
             // `|x| sum += x` is the block with that statement.
-            let value = self.simple_stmt()?;
+            let mut value = self.simple_stmt()?;
+            if wants_option && *self.peek() == T::RParen && self.said_str == Some(self.pos) {
+                value = self.as_option(value);
+            }
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
@@ -612,7 +655,11 @@ impl Parser {
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
         let (mut name, s, mut e) = self.path("a name")?;
-        if let Some((Ty::Named(own, _), _)) = &self.of_type {
+        let owner = self.of_type.as_ref().and_then(|(of, _)| match of {
+            Ty::Named(own, _) if library_name(*of).is_none() => Some(owner_name(own)),
+            of => library_name(*of),
+        });
+        if let Some(own) = owner {
             if let Some(rest) = name
                 .strip_prefix("Self")
                 .filter(|r| r.is_empty() || r.starts_with("::"))
@@ -682,8 +729,17 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                if let Some(reader) = habits::json_reader(&name) {
+                    name = reader.to_string();
+                }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,
+                    // `make::<Dog>()` says what nothing else may say.
+                    Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
+                        let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        let name = format!("{name}::<{}>", all.join(", "));
+                        Node::new(Kind::Call, name, args)
+                    }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
                 template::take_names_out(&n.val, &mut n.kids);
@@ -701,7 +757,12 @@ impl Parser {
                 self.bump()?;
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
-                Ok(called_macro(&name, args).at(self.span(s, end)))
+                let mut made = called_macro(&name, args);
+                // What `Display` writes to is a text, also in a file with sockets.
+                if self.sockets && !self.shows {
+                    sockets::written(&mut made);
+                }
+                Ok(made.at(self.span(s, end)))
             }
             T::Bang if matches!(self.peek2(), T::LParen | T::LBracket) && !name.contains('.') => {
                 let instead = match name.as_str() {

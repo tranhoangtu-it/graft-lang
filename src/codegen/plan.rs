@@ -73,7 +73,7 @@ impl Usage {
                 self.block(body, loops + 1);
                 self.block(next, loops + 1);
             }
-            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) => {}
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Return(None) | Stmt::Door(_) => {}
         }
     }
 
@@ -157,9 +157,11 @@ pub(super) fn plan(f: &Func) -> Plan {
         regs[local] = Some(reg);
     }
     // Parameters that arrive on the stack already have a place; those that
-    // arrive in registers need a slot when they get no variable register.
+    // arrive in registers need a slot when they get no variable register, and all do in a
+    // function that can be entered in another way.
+    let needs_slots = in_regs || !f.doors.is_empty();
     let memory_slots = (0..count)
-        .filter(|&l| regs[l].is_none() && (in_regs || !is_param[l]))
+        .filter(|&l| regs[l].is_none() && (needs_slots || !is_param[l]))
         .map(|l| f.locals[l].max(1))
         .sum();
     Plan { regs, memory_slots }

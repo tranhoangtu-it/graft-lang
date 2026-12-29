@@ -1,0 +1,30 @@
+// Conway's Game of Life on a board that wraps around at the edges.
+
+fn step(board: &[vec<bool>]) -> vec<vec<bool>> {
+    let (h, w) = (board.len(), board[0].len());
+    (0..h).map(
+        |r| (0..w).map(|c| {
+            let mut near = 0;
+            for dr in [-1, 0, 1] {
+                for dc in [-1, 0, 1] {
+                    if (dr != 0 || dc != 0) && board[(r + dr + h) % h][(c + dc + w) % w] {
+                        near += 1;
+                    }
+                }
+            }
+            near == 3 || near == 2 && board[r][c]
+        }),
+    )
+}
+
+fn main() {
+    let start = [".#....", "..#...", "###...", "......", "......", "......"];
+    let mut board = start.map(|row| row.chars().map(|c| c == '#'));
+    for generation in 0..=8 {
+        if generation % 4 == 0 {
+            print("generation {generation}");
+            for row in board { print(row.map(|alive| if alive { "#" } else { "." }).join("")); }
+        }
+        board = step(board);
+    }
+}

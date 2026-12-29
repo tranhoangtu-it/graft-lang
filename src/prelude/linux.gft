@@ -249,8 +249,7 @@ fn args() -> vec<string> uses io {
 
 // The value of an environment variable.
 fn env(name: &string) -> option<string> uses io {
-    let start = __peek(__heap() + 280);
-    let mut at = start + 16 + __peek(start) * 8;
+    let mut at = __variables();
     let n = len(name);
     while __peek(at) != 0 {
         let entry = __peek(at);

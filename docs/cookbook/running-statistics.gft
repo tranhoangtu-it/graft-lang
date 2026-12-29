@@ -1,0 +1,26 @@
+// Mean and standard deviation that are kept up to date, one value at a time,
+// without keeping the values (Welford's method).
+// usage: running-statistics < numbers
+
+struct Stats { n: i64, mean: f64, squares: f64 }
+
+fn Stats::add(self: &mut Stats, x: f64) {
+    self.n += 1;
+    let before = x - self.mean;
+    self.mean += before / to_f64(self.n);
+    self.squares += before * (x - self.mean);
+}
+
+fn Stats::deviation(self: &Stats) -> f64 {
+    if self.n < 2 { 0.0 } else { (self.squares / to_f64(self.n - 1)).sqrt() }
+}
+
+fn main() {
+    let mut stats = Stats { n: 0, mean: 0, squares: 0 };
+    while let some(line) = read_line() {
+        for x in line.floats() {
+            stats.add(x);
+            print("{stats.n}: mean {stats.mean:.3}, deviation {stats.deviation():.3}");
+        }
+    }
+}

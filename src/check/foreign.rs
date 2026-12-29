@@ -230,6 +230,11 @@ pub(super) fn call(n: &Node, name: &str) -> Option<(Node, &'static str)> {
 }
 
 /// An argument without its `&`.
+/// `&mut n`
+pub(super) fn lent(n: &Node) -> Node {
+    Node::new(Kind::Ref, "&mut", vec![peeled(n)])
+}
+
 fn peeled(n: &Node) -> Node {
     if n.kind == Kind::Ref {
         n.kids[0].clone()

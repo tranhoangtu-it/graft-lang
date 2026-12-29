@@ -79,14 +79,9 @@ impl Parser {
             }
             // `impl Fn(A) -> B`, `dyn Fn(A) -> B`, `impl Iterator<Item = A>`
             T::Ident(w) if matches!(w.as_str(), "impl" | "dyn") => {
+                let is_impl = w == "impl";
                 self.bump()?;
-                match self.bounds()? {
-                    Some(ty) => Ok(ty),
-                    None => self.err(
-                        "E0005",
-                        "there are no values of unknown types; an `enum` holds one of several, and `<T>` after the name of a function takes any".to_string(),
-                    ),
-                }
+                self.object_type(is_impl)
             }
             T::LParen => {
                 self.bump()?;

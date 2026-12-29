@@ -1,0 +1,38 @@
+// Prints the lines that differ between two files, found with the longest common
+// subsequence of their lines.
+// usage: diff-files OLD NEW
+
+fn main() -> result<unit, string> {
+    let paths = args();
+    if paths.len() != 2 { return err("usage: diff-files OLD NEW"); }
+    let [old_path, new_path] = paths;
+    let old = read_file(old_path)?.lines();
+    let new = read_file(new_path)?.lines();
+    let (n, m) = (old.len(), new.len());
+    // common[i][j] is the length of the longest common subsequence of old[i..] and new[j..].
+    let mut common = (0..=n).map(|_| [0; m + 1]);
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            common[i][j] = if old[i] == new[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if i < n && j < m && old[i] == new[j] {
+            print("  {old[i]}");
+            i += 1;
+            j += 1;
+        } else if i < n && (j == m || common[i + 1][j] >= common[i][j + 1]) {
+            print("- {old[i]}");
+            i += 1;
+        } else {
+            print("+ {new[j]}");
+            j += 1;
+        }
+    }
+    ok()
+}

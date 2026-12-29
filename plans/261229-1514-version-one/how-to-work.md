@@ -33,7 +33,10 @@ Linux (ELF, static, no libc). Its own library is in Graft: `src/prelude/*.gft`. 
 
 ## Rules
 
-- Work only in your own worktree and in your own temporary folder. Every path you edit is absolute.
+- You start in a git worktree that was made for you. It may stand on an old commit. Your very first command:
+  `git status --short; git log --oneline -1; git reset --hard b3b4d5c3a2e74fbcdedc5ac6d96fd0a388442cb4; git branch -m v1/<your piece>; git log --oneline -1`
+  (only if `git status` shows nothing and the folder is not `text-arrays-oracle`, which belongs to the coordinator;
+  otherwise stop and say so). After that work only there and in your own temporary folder.
 - Shell: PowerShell 7. The Bash tool does not work on this machine.
 - The machine is shared: 16 cores for all of us. Set `$env:CARGO_BUILD_JOBS = '4'` in each command that
   builds. Run narrow tests while you work (`cargo test --test <name> <filter>`). Run the whole suite only
@@ -50,7 +53,7 @@ Linux (ELF, static, no libc). Its own library is in Graft: `src/prelude/*.gft`. 
 - Text for people is plain, connected prose without slogans. Do not speak ill of other languages.
 - Before the commit you hand over: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `suite.ps1`.
 
-## Tools in your temporary folder
+## Tools in your temporary folder, `C:\Users\tranh\.claude\jobs\718d4447\tmp\v1\<your piece>`
 
 - `suite.ps1` builds and runs all tests (about a minute alone), last line `TOTAL n passed, m failed`.
 - `like.ps1 <name>` takes `mut\<name>.rs`, compiles it with `rustc` and with your `graft` (dev and

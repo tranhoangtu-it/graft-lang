@@ -1,0 +1,988 @@
+// JSON: the value of any text, and the texts of values of any type. What the compiler
+// writes for a type of the program calls the `__json` and `__read` functions here,
+// see `lower/json.rs`.
+
+// Any JSON value. A whole number is kept exactly: as `Int`, or as `Uint` when only
+// that has room for it. The keys of an object keep the order they came in.
+enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    String(string),
+    Array(vec<Value>),
+    Object(map<string, Value>),
+}
+
+// ---- reading a text -----------------------------------------------------------
+
+// The value a text stands for. The error says where the text is none.
+fn parse_json(text: &string) -> result<Value, string> {
+    let mut at = 0;
+    match __json_read(text, &mut at, 0) {
+        ok(value) => {
+            __json_blank(text, &mut at);
+            if at < len(text) {
+                return err(__json_where(text, at, "trailing characters"));
+            }
+            ok(value)
+        }
+        err(why) => err(__json_where(text, at, &why)),
+    }
+}
+
+fn __json_where(text: &string, at: i64, why: &string) -> string {
+    let mut line = 1;
+    let mut start = 0;
+    let end = if at < len(text) { at } else { len(text) };
+    for i in 0..end {
+        if text[i] == '\n' {
+            line += 1;
+            start = i + 1;
+        }
+    }
+    let column = if at < len(text) { at - start + 1 } else { at - start };
+    format("{} at line {} column {}", why, line, column)
+}
+
+fn __json_blank(text: &string, at: &mut i64) {
+    let start = __word(text) + 8;
+    let end = len(text);
+    let mut i = *at;
+    while i < end {
+        let c = __peek8(start + i);
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
+            break;
+        }
+        i += 1;
+    }
+    *at = i;
+}
+
+// The value at `at`, inside of so many lists and objects.
+fn __json_read(text: &string, at: &mut i64, depth: i64) -> result<Value, string> {
+    __json_blank(text, at);
+    if *at >= len(text) {
+        return err("EOF while parsing a value");
+    }
+    let c = text[*at];
+    if c == '"' {
+        return match __json_quoted(text, at) {
+            ok(s) => ok(Value::String(s)),
+            err(why) => err(why),
+        };
+    }
+    if c == '{' || c == '[' {
+        if depth >= 127 {
+            return err("recursion limit exceeded");
+        }
+        *at += 1;
+        return if c == '{' {
+            __json_object_from(text, at, depth + 1)
+        } else {
+            __json_array_from(text, at, depth + 1)
+        };
+    }
+    if c == '-' || c >= '0' && c <= '9' {
+        return __json_number(text, at);
+    }
+    if c == 't' {
+        return __json_word(text, at, "true", Value::Bool(true));
+    }
+    if c == 'f' {
+        return __json_word(text, at, "false", Value::Bool(false));
+    }
+    if c == 'n' {
+        return __json_word(text, at, "null", Value::Null);
+    }
+    err("expected value")
+}
+
+fn __json_word(text: &string, at: &mut i64, word: &string, value: Value) -> result<Value, string> {
+    for i in 0..len(word) {
+        if *at >= len(text) {
+            return err("EOF while parsing a value");
+        }
+        if text[*at] != word[i] {
+            return err("expected ident");
+        }
+        *at += 1;
+    }
+    ok(value)
+}
+
+fn __json_array_from(text: &string, at: &mut i64, depth: i64) -> result<Value, string> {
+    let mut items: vec<Value> = [];
+    __json_blank(text, at);
+    if *at < len(text) && text[*at] == ']' {
+        *at += 1;
+        return ok(Value::Array(items));
+    }
+    loop {
+        match __json_read(text, at, depth) {
+            ok(value) => items.push(value),
+            err(why) => return err(why),
+        }
+        __json_blank(text, at);
+        if *at >= len(text) {
+            return err("EOF while parsing a list");
+        }
+        if text[*at] == ']' {
+            *at += 1;
+            return ok(Value::Array(items));
+        }
+        if text[*at] != ',' {
+            return err("expected `,` or `]`");
+        }
+        *at += 1;
+        __json_blank(text, at);
+        if *at < len(text) && text[*at] == ']' {
+            return err("trailing comma");
+        }
+    }
+}
+
+fn __json_object_from(text: &string, at: &mut i64, depth: i64) -> result<Value, string> {
+    let mut entries: map<string, Value> = new_map();
+    __json_blank(text, at);
+    if *at < len(text) && text[*at] == '}' {
+        *at += 1;
+        return ok(Value::Object(entries));
+    }
+    loop {
+        if *at >= len(text) {
+            return err("EOF while parsing an object");
+        }
+        if text[*at] != '"' {
+            return err("key must be a string");
+        }
+        let mut key = "";
+        match __json_quoted(text, at) {
+            ok(s) => key = s,
+            err(why) => return err(why),
+        }
+        __json_blank(text, at);
+        if *at >= len(text) {
+            return err("EOF while parsing an object");
+        }
+        if text[*at] != ':' {
+            return err("expected `:`");
+        }
+        *at += 1;
+        match __json_read(text, at, depth) {
+            ok(value) => entries.insert(key, value),
+            err(why) => return err(why),
+        }
+        __json_blank(text, at);
+        if *at >= len(text) {
+            return err("EOF while parsing an object");
+        }
+        if text[*at] == '}' {
+            *at += 1;
+            return ok(Value::Object(entries));
+        }
+        if text[*at] != ',' {
+            return err("expected `,` or `\}`");
+        }
+        *at += 1;
+        __json_blank(text, at);
+        if *at < len(text) && text[*at] == '}' {
+            return err("trailing comma");
+        }
+    }
+}
+
+fn __json_copy(out: &mut string, from: i64, n: i64) {
+    __poke(__at(out), __add_bytes(__word(out), from, n));
+}
+
+// The text between the quotes that start at `at`.
+fn __json_quoted(text: &string, at: &mut i64) -> result<string, string> {
+    let start = __word(text) + 8;
+    let end = len(text);
+    let mut out = "";
+    let mut i = *at + 1;
+    let mut run = i;
+    loop {
+        while i < end {
+            let c = __peek8(start + i);
+            if c == '"' || c == '\\' || c < 32 {
+                break;
+            }
+            i += 1;
+        }
+        __json_copy(&mut out, start + run, i - run);
+        if i >= end {
+            *at = i;
+            return err("EOF while parsing a string");
+        }
+        let c = __peek8(start + i);
+        if c == '"' {
+            *at = i + 1;
+            return ok(out);
+        }
+        if c < 32 {
+            *at = i;
+            return err("control character (\\u0000-\\u001F) found while parsing a string");
+        }
+        i += 1;
+        if i >= end {
+            *at = i;
+            return err("EOF while parsing a string");
+        }
+        let e = __peek8(start + i);
+        i += 1;
+        if e == '"' || e == '\\' || e == '/' {
+            out.push(e);
+        } else if e == 'n' {
+            out.push(10);
+        } else if e == 't' {
+            out.push(9);
+        } else if e == 'r' {
+            out.push(13);
+        } else if e == 'b' {
+            out.push(8);
+        } else if e == 'f' {
+            out.push(12);
+        } else if e == 'u' {
+            let mut code = __json_hex(text, i);
+            if code < 0 {
+                *at = i;
+                return err("invalid escape");
+            }
+            i += 4;
+            if code >= 0xDC00 && code < 0xE000 {
+                *at = i - 1;
+                return err("lone leading surrogate in hex escape");
+            }
+            if code >= 0xD800 && code < 0xDC00 {
+                if i + 2 > end || __peek8(start + i) != '\\' || __peek8(start + i + 1) != 'u' {
+                    *at = i;
+                    return err("unexpected end of hex escape");
+                }
+                let low = __json_hex(text, i + 2);
+                if low < 0xDC00 || low >= 0xE000 {
+                    *at = i + 2;
+                    return err("lone leading surrogate in hex escape");
+                }
+                i += 6;
+                code = 0x10000 + (code - 0xD800) * 1024 + (low - 0xDC00);
+            }
+            out.push_char(code);
+        } else {
+            *at = i - 1;
+            return err("invalid escape");
+        }
+        run = i;
+    }
+}
+
+// The number that four hexadecimal digits are, or -1.
+fn __json_hex(text: &string, at: i64) -> i64 {
+    if at + 4 > len(text) {
+        return -1;
+    }
+    let mut code = 0;
+    for i in at..at + 4 {
+        let c = text[i];
+        let digit = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return -1;
+        };
+        code = code * 16 + digit;
+    }
+    code
+}
+
+fn __json_digits(text: &string, at: &mut i64) -> i64 {
+    let from = *at;
+    while *at < len(text) && text[*at] >= '0' && text[*at] <= '9' {
+        *at += 1;
+    }
+    *at - from
+}
+
+fn __json_number(text: &string, at: &mut i64) -> result<Value, string> {
+    let from = *at;
+    let negative = text[*at] == '-';
+    if negative {
+        *at += 1;
+    }
+    let first = *at;
+    let count = __json_digits(text, at);
+    if count == 0 || count > 1 && text[first] == '0' {
+        return err("invalid number");
+    }
+    let mut is_whole = true;
+    if *at < len(text) && text[*at] == '.' {
+        *at += 1;
+        is_whole = false;
+        if __json_digits(text, at) == 0 {
+            return err("invalid number");
+        }
+    }
+    if *at < len(text) && (text[*at] == 'e' || text[*at] == 'E') {
+        *at += 1;
+        is_whole = false;
+        if *at < len(text) && (text[*at] == '+' || text[*at] == '-') {
+            *at += 1;
+        }
+        if __json_digits(text, at) == 0 {
+            return err("invalid number");
+        }
+    }
+    if is_whole {
+        // Up to 18 digits have room in an `i64`, and need no copy of the text.
+        if count <= 18 {
+            let mut n = 0;
+            for i in first..*at {
+                n = n * 10 + text[i] - '0';
+            }
+            if negative && n == 0 {
+                return ok(Value::Float(-0.0));
+            }
+            return ok(Value::Int(if negative { -n } else { n }));
+        }
+        let part = text[from..*at];
+        if let some(n) = part.parse_i64() {
+            return ok(Value::Int(n));
+        }
+        if !negative {
+            if let some(n) = __json_large(&part) {
+                return ok(Value::Uint(n));
+            }
+        }
+    }
+    let part = text[from..*at];
+    match part.parse_f64() {
+        some(x) if x - x == 0.0 => ok(Value::Float(x)),
+        _ => err("number out of range"),
+    }
+}
+
+// Digits that stand for a number of a `u64` beyond the `i64`.
+fn __json_large(digits: &string) -> option<u64> {
+    let mut n: u64 = 0;
+    for i in 0..len(digits) {
+        let digit = to_u64(digits[i] - '0');
+        if n > 1844674407370955161 || n == 1844674407370955161 && digit > 5 {
+            return none;
+        }
+        n = n * 10 + digit;
+    }
+    some(n)
+}
+
+// ---- writing a text -----------------------------------------------------------
+
+// The value of any type as a JSON text, without white space.
+fn to_json<T>(x: &T) -> string {
+    __own(__to_json(__word(""), x))
+}
+
+// The same over several lines, indented by two spaces.
+fn to_json_pretty<T>(x: &T) -> string {
+    __json_pretty(__own(__to_json(__word(""), x)))
+}
+
+fn __json_string(out: i64, t: i64) -> i64 {
+    let mut s = __add_byte(out, '"');
+    let end = t + 8 + __peek(t);
+    let mut start = t + 8;
+    let mut at = start;
+    while at < end {
+        let c = __peek8(at);
+        if c >= 32 && c != '"' && c != '\\' {
+            at += 1;
+            continue;
+        }
+        s = __add_byte(__add_bytes(s, start, at - start), '\\');
+        at += 1;
+        start = at;
+        if c == 10 {
+            s = __add_byte(s, 'n');
+        } else if c == 9 {
+            s = __add_byte(s, 't');
+        } else if c == 13 {
+            s = __add_byte(s, 'r');
+        } else if c == 8 {
+            s = __add_byte(s, 'b');
+        } else if c == 12 {
+            s = __add_byte(s, 'f');
+        } else if c < 32 {
+            s = __add_byte(__add(s, __word("u00")), '0' + c / 16);
+            let low = c % 16;
+            s = __add_byte(s, if low < 10 { '0' + low } else { 'a' + low - 10 });
+        } else {
+            s = __add_byte(s, c);
+        }
+    }
+    __add_byte(__add_bytes(s, start, at - start), '"')
+}
+
+fn __json_char(out: i64, c: char) -> i64 {
+    let mut s = "";
+    s.push_char(c);
+    __json_string(out, __word(s))
+}
+
+// What JSON has no number for is `null`.
+fn __json_float(out: i64, x: f64) -> i64 {
+    if x - x != 0.0 {
+        return __add(out, __word("null"));
+    }
+    __show_float(out, x)
+}
+
+fn __json_write(out: i64, v: &Value) -> i64 {
+    match v {
+        Value::Null => __add(out, __word("null")),
+        Value::Bool(b) => __show_bool(out, b),
+        Value::Int(n) => __show_int(out, n),
+        Value::Uint(n) => __show_large(out, n),
+        Value::Float(x) => __json_float(out, x),
+        Value::String(s) => __json_string(out, __word(s)),
+        Value::Array(items) => __json_list(out, items),
+        Value::Object(entries) => __json_map(out, entries),
+    }
+}
+
+fn __json_list<T>(out: i64, items: &[T]) -> i64 {
+    let mut text = __add_byte(out, '[');
+    for i, x in items {
+        if i > 0 {
+            text = __add_byte(text, ',');
+        }
+        text = __to_json(text, x);
+    }
+    __add_byte(text, ']')
+}
+
+fn __json_option<T>(out: i64, o: &option<T>) -> i64 {
+    match o {
+        some(x) => __to_json(out, x),
+        none => __add(out, __word("null")),
+    }
+}
+
+fn __json_result<T, E>(out: i64, r: &result<T, E>) -> i64 {
+    match r {
+        ok(x) => __add_byte(__to_json(__add(out, __word("\{\"Ok\":")), x), '}'),
+        err(e) => __add_byte(__to_json(__add(out, __word("\{\"Err\":")), e), '}'),
+    }
+}
+
+// One entry of an object. A key is a text, so a number stands in quotes.
+fn __json_key<K>(out: i64, key: &K) -> i64 {
+    let text: string = __own(__to_json(__word(""), key));
+    let first = text[0];
+    if first == '"' {
+        return __add_byte(__add(out, __word(text)), ':');
+    }
+    if first == '{' || first == '[' || first == 'n' {
+        panic("a key of a JSON object is a text or a number, not `{}`", text);
+    }
+    let quoted = __add(__add_byte(out, '"'), __word(text));
+    __add_byte(__add_byte(quoted, '"'), ':')
+}
+
+fn __json_map<K, V>(out: i64, m: &map<K, V>) -> i64 {
+    let mut text = __add_byte(out, '{');
+    let mut i = 0;
+    for key, value in m {
+        if i > 0 {
+            text = __add_byte(text, ',');
+        }
+        i += 1;
+        text = __to_json(__json_key(text, key), value);
+    }
+    __add_byte(text, '}')
+}
+
+fn __json_btree_map<K, V>(out: i64, m: &BTreeMap<K, V>) -> i64 {
+    let mut text = __add_byte(out, '{');
+    let mut i = 0;
+    for key, value in m {
+        if i > 0 {
+            text = __add_byte(text, ',');
+        }
+        i += 1;
+        text = __to_json(__json_key(text, key), value);
+    }
+    __add_byte(text, '}')
+}
+
+fn __json_set<T>(out: i64, s: &set<T>) -> i64 {
+    let items = s.to_vec();
+    __json_list(out, items)
+}
+
+fn __json_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
+    let items = s.to_vec();
+    __json_list(out, items)
+}
+
+fn __json_deque<T>(out: i64, d: &deque<T>) -> i64 {
+    let items = d.to_vec();
+    __json_list(out, items)
+}
+
+fn __json_big(out: i64, n: &big) -> i64 {
+    let text = to_string(n);
+    __add(out, __word(text))
+}
+
+fn __json_none(out: i64, what: &string) -> i64 {
+    panic("{} cannot be written as JSON", what);
+}
+
+// A compact text of `__to_json` over several lines.
+fn __json_pretty(text: string) -> string {
+    let mut out = __word("");
+    let start = __word(text) + 8;
+    let end = len(text);
+    let mut depth = 0;
+    let mut i = 0;
+    while i < end {
+        let c = __peek8(start + i);
+        if c == '"' {
+            let from = i;
+            i += 1;
+            while __peek8(start + i) != '"' {
+                i += if __peek8(start + i) == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out = __add_bytes(out, start + from, i - from);
+            continue;
+        }
+        i += 1;
+        if c == '{' || c == '[' {
+            out = __add_byte(out, c);
+            let next = __peek8(start + i);
+            if next == '}' || next == ']' {
+                out = __add_byte(out, next);
+                i += 1;
+                continue;
+            }
+            depth += 1;
+            out = __json_line(out, depth);
+        } else if c == '}' || c == ']' {
+            depth -= 1;
+            out = __add_byte(__json_line(out, depth), c);
+        } else if c == ',' {
+            out = __json_line(__add_byte(out, c), depth);
+        } else if c == ':' {
+            out = __add_byte(__add_byte(out, c), ' ');
+        } else {
+            out = __add_byte(out, c);
+        }
+    }
+    __own(out)
+}
+
+fn __json_line(out: i64, depth: i64) -> i64 {
+    let mut s = __add_byte(out, 10);
+    for i in 0..depth * 2 {
+        s = __add_byte(s, ' ');
+    }
+    s
+}
+
+// As `serde_json` has them, where writing can fail.
+fn try_to_json<T>(x: &T) -> result<string, string> {
+    ok(to_json(x))
+}
+
+fn try_to_json_pretty<T>(x: &T) -> result<string, string> {
+    ok(to_json_pretty(x))
+}
+
+fn to_value<T>(x: &T) -> result<Value, string> {
+    parse_json(to_json(x))
+}
+
+// ---- values of a type of the program ------------------------------------------
+
+// The value of any type that a JSON text stands for.
+fn from_json<T>(text: &string) -> result<T, string> {
+    match parse_json(text) {
+        ok(value) => from_value(value),
+        err(why) => err(why),
+    }
+}
+
+// The same from a value that has been read.
+fn from_value<T>(value: Value) -> result<T, string> {
+    let mut why = "";
+    match __try(&value, &mut why) {
+        some(x) => ok(x),
+        none => err(__json_problem(why)),
+    }
+}
+
+// What the value is, read as the type that is wanted. When it cannot be, `why` says so,
+// after the way from the whole value to the part that is wrong.
+fn __try<T>(v: &Value, why: &mut string) -> option<T> {
+    __read_as(v, __at(why))
+}
+
+fn __json_problem(why: string) -> string {
+    let cut = why.index_of("\0").unwrap_or(0);
+    let path = why[0..cut];
+    let text = why[cut + 1..len(why)];
+    if path == "" {
+        return text;
+    }
+    let path = if path.starts_with(".") { path[1..len(path)] } else { path };
+    format("{} at `{}`", text, path)
+}
+
+// Notes that what is wrong lies in this part.
+fn __json_in(why: &mut string, part: &string) {
+    *why = part + *why;
+}
+
+fn __json_fail(why: &mut string, text: &string) {
+    *why = "\0" + text;
+}
+
+fn __json_kind(v: &Value) -> string {
+    match v {
+        Value::Null => "null",
+        Value::Bool(b) => format("boolean `{}`", b),
+        Value::Int(n) => format("integer `{}`", n),
+        Value::Uint(n) => format("integer `{}`", n),
+        Value::Float(x) => format("floating point `{}`", x),
+        Value::String(s) => format("string {:?}", s),
+        Value::Array(_) => "sequence",
+        Value::Object(_) => "map",
+    }
+}
+
+fn __json_wrong(why: &mut string, v: &Value, wanted: &string) {
+    let kind = __json_kind(v);
+    __json_fail(why, format("invalid type: {}, expected {}", kind, wanted));
+}
+
+fn __read_bool(v: &Value, why: &mut string) -> option<bool> {
+    match v {
+        Value::Bool(b) => some(b),
+        _ => {
+            __json_wrong(why, v, "a boolean");
+            none
+        }
+    }
+}
+
+// A whole number from `low` to `high`, of the type called `name`.
+fn __read_int(v: &Value, why: &mut string, low: i64, high: i64, name: &string) -> option<i64> {
+    match v {
+        Value::Int(n) if n >= low && n <= high => some(n),
+        Value::Int(n) => {
+            __json_fail(why, format("invalid value: integer `{}`, expected {}", n, name));
+            none
+        }
+        Value::Uint(n) => {
+            __json_fail(why, format("invalid value: integer `{}`, expected {}", n, name));
+            none
+        }
+        _ => {
+            __json_wrong(why, v, name);
+            none
+        }
+    }
+}
+
+fn __read_u64(v: &Value, why: &mut string) -> option<u64> {
+    match v {
+        Value::Int(n) if n >= 0 => some(to_u64(n)),
+        Value::Uint(n) => some(n),
+        Value::Int(n) => {
+            __json_fail(why, format("invalid value: integer `{}`, expected u64", n));
+            none
+        }
+        _ => {
+            __json_wrong(why, v, "u64");
+            none
+        }
+    }
+}
+
+fn __read_float(v: &Value, why: &mut string) -> option<f64> {
+    match v {
+        Value::Float(x) => some(x),
+        Value::Int(n) => some(to_f64(n)),
+        Value::Uint(n) => some(to_f64(n)),
+        _ => {
+            __json_wrong(why, v, "f64");
+            none
+        }
+    }
+}
+
+fn __read_string(v: &Value, why: &mut string) -> option<string> {
+    match v {
+        Value::String(s) => some(clone(s)),
+        _ => {
+            __json_wrong(why, v, "a string");
+            none
+        }
+    }
+}
+
+fn __read_char(v: &Value, why: &mut string) -> option<char> {
+    match v {
+        Value::String(s) if len(s.chars()) == 1 => some(s.chars()[0]),
+        _ => {
+            __json_wrong(why, v, "a character");
+            none
+        }
+    }
+}
+
+fn __read_unit(v: &Value, why: &mut string) -> bool {
+    match v {
+        Value::Null => true,
+        _ => {
+            __json_wrong(why, v, "unit");
+            false
+        }
+    }
+}
+
+fn __read_value(v: &Value, why: &mut string) -> option<Value> {
+    some(clone(v))
+}
+
+fn __read_no(v: &Value, why: &mut string, what: &string) {
+    __json_fail(why, format("{} cannot be read from JSON", what));
+}
+
+fn __read_vec<T>(v: &Value, why: &mut string) -> option<vec<T>> {
+    match v {
+        Value::Array(items) => {
+            let mut out: vec<T> = [];
+            for i, x in items {
+                match __try(x, why) {
+                    some(item) => out.push(item),
+                    none => {
+                        __json_in(why, format("[{}]", i));
+                        return none;
+                    }
+                }
+            }
+            some(out)
+        }
+        _ => {
+            __json_wrong(why, v, "a sequence");
+            none
+        }
+    }
+}
+
+fn __read_option<T>(v: &Value, why: &mut string) -> option<option<T>> {
+    match v {
+        Value::Null => some(none),
+        _ => match __try(v, why) {
+            some(x) => some(some(x)),
+            none => none,
+        },
+    }
+}
+
+fn __read_result<T, E>(v: &Value, why: &mut string) -> option<result<T, E>> {
+    let which = __read_variant(v, why, "Ok|Err", "11");
+    if which < 0 {
+        return none;
+    }
+    let inside = __json_payload(v);
+    if which == 0 {
+        let good: option<T> = __read_as(inside, __at(why));
+        return match good {
+            some(x) => some(ok(x)),
+            none => none,
+        };
+    }
+    let bad: option<E> = __read_as(inside, __at(why));
+    match bad {
+        some(x) => some(err(x)),
+        none => none,
+    }
+}
+
+// A key of an object is a text; where a number is wanted it is the number in it.
+fn __read_key<K>(text: &string, why: &mut string) -> option<K> {
+    let as_text = Value::String(clone(text));
+    let found = __try(&as_text, why);
+    if found.is_some() {
+        return found;
+    }
+    match text.parse_i64() {
+        some(n) => {
+            let number = Value::Int(n);
+            __try(&number, why)
+        }
+        none => none,
+    }
+}
+
+fn __read_map<K, V>(v: &Value, why: &mut string) -> option<map<K, V>> {
+    match v {
+        Value::Object(entries) => {
+            let mut out: map<K, V> = new_map();
+            for text, x in entries {
+                let some(key) = __read_key(text, why) else {
+                    __json_in(why, format(".{}", text));
+                    return none;
+                };
+                match __try(x, why) {
+                    some(value) => out.insert(key, value),
+                    none => {
+                        __json_in(why, format(".{}", text));
+                        return none;
+                    }
+                }
+            }
+            some(out)
+        }
+        _ => {
+            __json_wrong(why, v, "a map");
+            none
+        }
+    }
+}
+
+fn __read_btree_map<K, V>(v: &Value, why: &mut string) -> option<BTreeMap<K, V>> {
+    match v {
+        Value::Object(entries) => {
+            let mut out: BTreeMap<K, V> = new_btree_map();
+            for text, x in entries {
+                let some(key) = __read_key(text, why) else {
+                    __json_in(why, format(".{}", text));
+                    return none;
+                };
+                match __try(x, why) {
+                    some(value) => out.insert(key, value),
+                    none => {
+                        __json_in(why, format(".{}", text));
+                        return none;
+                    }
+                }
+            }
+            some(out)
+        }
+        _ => {
+            __json_wrong(why, v, "a map");
+            none
+        }
+    }
+}
+
+fn __read_set<T>(v: &Value, why: &mut string) -> option<set<T>> {
+    let items: vec<T> = __read_vec(v, why)?;
+    let mut out: set<T> = new_set();
+    for x in items {
+        out.insert(x);
+    }
+    some(out)
+}
+
+fn __read_btree_set<T>(v: &Value, why: &mut string) -> option<BTreeSet<T>> {
+    let items: vec<T> = __read_vec(v, why)?;
+    let mut out: BTreeSet<T> = new_btree_set();
+    for x in items {
+        out.insert(x);
+    }
+    some(out)
+}
+
+fn __read_deque<T>(v: &Value, why: &mut string) -> option<deque<T>> {
+    let items: vec<T> = __read_vec(v, why)?;
+    let mut out: deque<T> = new_deque();
+    for x in items {
+        out.push_back(x);
+    }
+    some(out)
+}
+
+// ---- what the compiler needs to read a struct or an enum ----------------------
+
+// Whether the value is an object, so that fields can be looked for in it.
+fn __read_struct(v: &Value, why: &mut string, name: &string) -> bool {
+    match v {
+        Value::Object(_) => true,
+        _ => {
+            __json_wrong(why, v, format("struct {}", name));
+            false
+        }
+    }
+}
+
+// Where the field of an object is, which `__read_struct` saw to be one. A field that
+// may be left out is `null` then; for any other that is missing the answer is 0.
+fn __read_field(v: &Value, why: &mut string, name: &string, is_optional: bool) -> i64 {
+    let found = __json_find(v, name);
+    if found != 0 {
+        return found;
+    }
+    if is_optional {
+        return __json_nothing();
+    }
+    __json_fail(why, format("missing field `{}`", name));
+    0
+}
+
+// Whether the value is a list of so many values.
+fn __read_tuple(v: &Value, why: &mut string, count: i64) -> bool {
+    match v {
+        Value::Array(items) if len(items) == count => true,
+        Value::Array(items) => {
+            let got = len(items);
+            __json_fail(why, format("invalid length {}, expected {} elements", got, count));
+            false
+        }
+        _ => {
+            __json_wrong(why, v, "a sequence");
+            false
+        }
+    }
+}
+
+// Which variant of an enum the value stands for: a text names one that holds nothing,
+// an object with one key one that holds what stands under it. `names` are separated by
+// `|`, and `holds` says of each with `1` that it holds something.
+fn __read_variant(v: &Value, why: &mut string, names: &string, holds: &string) -> i64 {
+    let mut name = "";
+    let mut has_payload = false;
+    match v {
+        Value::String(s) => name = clone(s),
+        Value::Object(entries) if len(entries) == 1 => {
+            name = clone(entries.keys[0]);
+            has_payload = true;
+        }
+        _ => {
+            __json_wrong(why, v, "a variant: its name, or an object with its name as the key");
+            return -1;
+        }
+    }
+    let all = names.split("|");
+    for i, known in all {
+        if known == name {
+            if (holds[i] == '1') != has_payload {
+                let what = if has_payload { "holds nothing" } else { "holds a value" };
+                __json_fail(why, format("invalid type: variant `{}` {}", name, what));
+                return -1;
+            }
+            return i;
+        }
+    }
+    let list = all.join("`, `");
+    __json_fail(why, format("unknown variant `{}`, expected one of `{}`", name, list));
+    -1
+}

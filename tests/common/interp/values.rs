@@ -321,6 +321,7 @@ impl Val {
     pub fn show(&self, out: &mut Vec<u8>, inside: bool) {
         let put = |out: &mut Vec<u8>, s: &str| out.extend_from_slice(s.as_bytes());
         match self {
+            Val::Unit if inside => put(out, "()"),
             Val::Unit => {}
             Val::Int(v) => put(out, &v.to_string()),
             Val::Float(v) if inside => put(out, &float_text(*v)),
@@ -394,14 +395,9 @@ impl Val {
                         name => name,
                     },
                 );
-                let shown: Vec<Val> = holds
-                    .iter()
-                    .filter(|v| !matches!(v, Val::Unit))
-                    .cloned()
-                    .collect();
-                if !shown.is_empty() {
+                if !holds.is_empty() {
                     put(out, "(");
-                    show_all(out, &shown);
+                    show_all(out, holds);
                     put(out, ")");
                 }
             }

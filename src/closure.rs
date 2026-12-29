@@ -56,13 +56,15 @@ pub fn entry(function: &Node) -> Result<Option<Instance>, String> {
 
 /// The code of all instances that `roots`, and what they need in turn, call for.
 /// They are in the order of their names, so the same program always gives the same
-/// executable. `own` keeps what belongs to this program only.
+/// executable. `own` keeps what belongs to this program only. `is_hot` is for a program that
+/// gets other code while it runs.
 pub fn close(
     os: Os,
     sigs: &Signatures,
     find: FindItem<'_>,
     roots: impl IntoIterator<Item = Instance>,
     own: &mut Compiled,
+    is_hot: bool,
 ) -> Result<Closed, String> {
     let mut seen: HashSet<Instance> = HashSet::new();
     let mut found = Vec::new();
@@ -72,7 +74,7 @@ pub fn close(
         .filter(|i| seen.insert(*i))
         .collect();
     while !wave.is_empty() {
-        let codes = compile_all(os, sigs, find, &wave, own)?;
+        let codes = compile_all(os, sigs, find, &wave, own, is_hot)?;
         let mut next: Vec<Instance> = Vec::new();
         for (instance, code) in wave.into_iter().zip(codes) {
             next.extend(code.needs.iter().copied().filter(|i| seen.insert(*i)));
@@ -91,7 +93,7 @@ fn too_large(instance: Instance) -> String {
     let (what, name) = match instance {
         Instance::Fn(name, _) => ("function", name),
         Instance::Table(name, _) => ("constant", name),
-        Instance::Glue(_, ty) => {
+        Instance::Glue(_, ty) | Instance::Object(ty, _) => {
             let mut name = "vec";
             ty.any(&mut |t| match t {
                 Ty::Named(n, _) => {
@@ -114,6 +116,7 @@ fn compile_all(
     find: FindItem<'_>,
     wave: &[Instance],
     own: &mut Compiled,
+    is_hot: bool,
 ) -> Result<Vec<Arc<FnCode>>, String> {
     let mut codes: Vec<Option<Arc<FnCode>>> = {
         let shared = shared().lock().unwrap_or_else(PoisonError::into_inner);
@@ -125,7 +128,7 @@ fn compile_all(
             .collect()
     };
     let missing: Vec<usize> = (0..wave.len()).filter(|i| codes[*i].is_none()).collect();
-    let compile = |i: &usize| compile_instance(wave[*i], os, sigs, find).map(Arc::new);
+    let compile = |i: &usize| compile_instance(wave[*i], os, sigs, find, is_hot).map(Arc::new);
     let made: Vec<Result<Arc<FnCode>, String>> = if missing.len() < PARALLEL_MIN {
         missing.iter().map(compile).collect()
     } else {

@@ -20,8 +20,13 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, escape, Json};
+use crate::package;
 use crate::serve;
 use crate::session::{OpenError, Session};
+
+mod live;
+
+use live::Live;
 
 const PAGE: &str = include_str!("ide.html");
 const TOKEN_PLACEHOLDER: &str = "__GRAFT_TOKEN__";
@@ -44,6 +49,7 @@ struct Shared {
     project: String,
     exe: PathBuf,
     session: Mutex<Option<Session>>,
+    live: Mutex<Option<Live>>,
     stop: AtomicBool,
 }
 
@@ -54,7 +60,9 @@ pub struct Ide {
 
 /// Where `build` puts the program: next to the sources, named like `graft build`.
 fn default_exe(project: &Path) -> PathBuf {
-    if project.is_dir() {
+    if let Some(named) = package::output_of(project) {
+        named.with_extension("exe")
+    } else if project.is_dir() {
         let name = project
             .file_name()
             .and_then(|s| s.to_str())
@@ -107,6 +115,7 @@ impl Ide {
                 project: project.display().to_string(),
                 exe: default_exe(project),
                 session: Mutex::new(Some(session)),
+                live: Mutex::new(None),
                 stop: AtomicBool::new(false),
             }),
         })
@@ -402,7 +411,9 @@ fn api(shared: &Shared, body: &[u8]) -> Response {
                 escape(&shared.exe.display().to_string())
             ));
         }
+        "live" => return Response::json(live::answer(&shared.live, &shared.session, &req)),
         "shutdown" => {
+            *shared.live.lock().unwrap_or_else(PoisonError::into_inner) = None;
             let mut r = Response::json("{\"ok\":true}".to_string());
             r.stop = true;
             return r;

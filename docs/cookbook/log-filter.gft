@@ -1,0 +1,26 @@
+// Keeps the lines of a log at a level or above, and counts what it saw.
+// usage: log-filter [debug|info|warn|error] < app.log
+
+fn rank(level: &string) -> i64 {
+    match level.to_lower() {
+        "debug" => 0,
+        "info" => 1,
+        "warn" => 2,
+        "error" => 3,
+        _ => -1,
+    }
+}
+
+fn main() {
+    let least = rank(args().first().unwrap_or("warn"));
+    let mut seen = new_map();
+    while let some(line) = read_line() {
+        // A line looks like: 12:00:01 ERROR message
+        let parts = line.words();
+        let some(level) = parts.get(1) else { continue; };
+        if rank(level) < 0 { continue; }
+        seen[level] += 1;
+        if rank(level) >= least { print(line); }
+    }
+    for level, count in seen { eprint("{level}: {count}"); }
+}

@@ -1375,6 +1375,9 @@ impl<'a> Lowerer<'a> {
         let width = self.layouts.width(ty)?;
         let out = self.word_locals(width);
         self.enter_loop(&s.kids[1..], None)?;
+        if let Some(l) = self.loops.last_mut() {
+            l.hidden.stays = true;
+        }
         let body = self.aside(|l| {
             l.pull(&lazy, ty, &out, &End::leave())?;
             let mark = l.vars.len();

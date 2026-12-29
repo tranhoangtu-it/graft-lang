@@ -130,7 +130,23 @@ impl<'s> Checker<'s> {
         };
         if let Some(why) = refuse {
             let msg = format!("`{}` {why}, so it can only be called", n.val);
-            self.error(cx, "E0303", n, msg, None);
+            // A lambda may do what the function does, and calling it from one changes nothing.
+            let fix = (!sig.wants_place && !sig.params.is_empty()).then(|| {
+                let names: Vec<String> = (1..=sig.params.len()).map(|i| format!("x{i}")).collect();
+                let node = |kind: Kind, val: &str, kids| Node::new(kind, val, kids).at(n.span);
+                let args = names.iter().map(|x| node(Kind::Var, x, vec![])).collect();
+                let call = node(Kind::Call, &n.val, args);
+                let mut kids: Vec<Node> =
+                    names.iter().map(|x| node(Kind::Bind, x, vec![])).collect();
+                kids.push(node(Kind::Block, "", vec![call]));
+                let how = format!(
+                    "call it from a lambda: |{0}| {1}({0})",
+                    names.join(", "),
+                    n.val
+                );
+                self.swap(cx, n, &node(Kind::Lambda, "", kids), how)
+            });
+            self.error(cx, "E0303", n, msg, fix);
             return Some(None);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();

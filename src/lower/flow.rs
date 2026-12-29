@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use super::doors::Hidden;
 use super::lazy::Lazy;
 use super::stmts::Want;
 use super::values::Place;
@@ -35,6 +36,8 @@ pub(super) struct Var<'a> {
     pub(super) cursor: Option<(Local, Ty)>,
     /// It stands for a chain, which is no value.
     pub(super) lazy: Option<Rc<Lazy>>,
+    /// It was declared without a value.
+    pub(super) is_unset: bool,
 }
 
 impl<'a> Var<'a> {
@@ -49,6 +52,7 @@ impl<'a> Var<'a> {
             is_rest: false,
             cursor: None,
             lazy: None,
+            is_unset: false,
         }
     }
 }
@@ -60,18 +64,23 @@ type Owner = (usize, usize);
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Flow {
     pub(super) dead: Vec<Owner>,
+    /// What was moved away on some of the ways here, and is zero after those.
+    pub(super) maybe: Vec<Owner>,
     /// Nothing gets here.
     pub(super) stopped: bool,
 }
 
 pub(super) struct Loop<'a> {
-    label: &'a str,
+    pub(super) label: &'a str,
     /// Where the value goes that a `break` gives.
-    want: Option<Want>,
+    pub(super) want: Option<Want>,
     /// How many variables there are outside of it.
-    vars: usize,
+    pub(super) vars: usize,
     /// What is dead whenever a round starts.
-    dead: Vec<Owner>,
+    pub(super) dead: Vec<Owner>,
+    /// What can be zero when a round starts or the loop is over.
+    pub(super) maybe: Vec<Owner>,
+    pub(super) hidden: Hidden,
     /// Whether a `break` leaves it.
     pub(super) broken: bool,
 }
@@ -229,7 +238,11 @@ impl<'a> Lowerer<'a> {
         }
         let place = if self.wants_memory(name, ty) {
             let block = self.local(width, false);
-            let place = Place::at(Expr::Addr(block, 0));
+            let mut place = Place::at(Expr::Addr(block, 0));
+            if self.is_hot {
+                self.hold_calls(&mut values);
+                place = self.steady_place(place);
+            }
             self.write(place.clone(), values)?;
             place
         } else {
@@ -255,6 +268,7 @@ impl<'a> Lowerer<'a> {
             Place::Words(_) => false,
         };
         let place = match block_of(&values).filter(written_once) {
+            Some(place) if self.is_hot => self.steady_place(place),
             Some(place) => place,
             None => {
                 // In locals of its own: the variable the value came from may get another
@@ -294,6 +308,7 @@ impl<'a> Lowerer<'a> {
         for o in self.owners(var, at, width) {
             if !self.is_dead(o) {
                 self.flow.dead.push(o);
+                self.flow.maybe.retain(|m| *m != o);
             }
         }
     }
@@ -304,7 +319,14 @@ impl<'a> Lowerer<'a> {
         let owners = self.owners(var, at, width);
         let empty = owners.iter().all(|o| self.is_dead(*o));
         self.flow.dead.retain(|d| !owners.contains(d));
+        self.flow.maybe.retain(|d| !owners.contains(d));
         empty
+    }
+
+    /// Notes that something that was dead is zero from now on.
+    fn cleared(&mut self, owner: Owner) {
+        self.flow.dead.retain(|d| *d != owner);
+        self.flow.maybe.push(owner);
     }
 
     fn clear(&mut self, (var, word): Owner) -> R<()> {
@@ -377,6 +399,7 @@ impl<'a> Lowerer<'a> {
         }
         self.vars.truncate(mark);
         self.flow.dead.retain(|(v, _)| *v < mark);
+        self.flow.maybe.retain(|(v, _)| *v < mark);
         Ok(())
     }
 
@@ -406,13 +429,19 @@ impl<'a> Lowerer<'a> {
         for (_, f) in open {
             dead.retain(|d| f.dead.contains(d));
         }
+        let mut maybe: Vec<Owner> = Vec::new();
         for (stmts, f) in ways.iter_mut().filter(|(_, f)| !f.stopped) {
             for d in f.dead.iter().filter(|d| !dead.contains(d)) {
                 stmts.extend(self.aside(|s| s.clear(*d))?);
+                maybe.push(*d);
             }
+            maybe.extend(&f.maybe);
         }
+        maybe.sort_unstable();
+        maybe.dedup();
         self.flow = Flow {
             dead,
+            maybe,
             stopped: false,
         };
         Ok(())
@@ -427,7 +456,7 @@ impl<'a> Lowerer<'a> {
             let name = self.vars[d.0].name;
             if nodes.iter().any(|n| assigns(n, name)) {
                 self.clear(d)?;
-                self.flow.dead.retain(|x| *x != d);
+                self.cleared(d);
             }
         }
         let label = std::mem::take(&mut self.label);
@@ -436,6 +465,8 @@ impl<'a> Lowerer<'a> {
             want,
             vars: self.vars.len(),
             dead: self.flow.dead.clone(),
+            maybe: self.flow.maybe.clone(),
+            hidden: Hidden::default(),
             broken: false,
         });
         Ok(())
@@ -455,9 +486,11 @@ impl<'a> Lowerer<'a> {
         for d in self.flow.dead.clone() {
             if d.0 < vars && !dead.contains(&d) {
                 self.clear(d)?;
-                self.flow.dead.retain(|x| *x != d);
+                self.cleared(d);
             }
         }
+        let maybe = self.flow.maybe.iter().filter(|(v, _)| *v < vars);
+        self.loops[depth - 1].maybe.extend(maybe);
         Ok(())
     }
 
@@ -465,6 +498,7 @@ impl<'a> Lowerer<'a> {
         if let Some(l) = self.loops.pop() {
             self.flow = Flow {
                 dead: l.dead,
+                maybe: l.maybe,
                 stopped: !ends && !l.broken,
             };
         }
