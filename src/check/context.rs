@@ -278,11 +278,13 @@ impl<'a> Cx<'a> {
         } else {
             Ty::Unit
         };
-        let effects = if is_fn {
-            f.kids[2].kids.iter().map(|e| e.val.as_str()).collect()
-        } else {
-            Vec::new()
-        };
+        let mut effects = Vec::new();
+        if is_fn {
+            effects.extend(f.kids[2].kids.iter().map(|e| e.val.as_str()));
+        }
+        if is_fn && f.val == "main" {
+            effects.push("io");
+        }
         Cx {
             f,
             module,

@@ -8,37 +8,33 @@ fn part(value: json::Value, path: &string) -> result<json::Value, string> {
             json::Value::Object(fields) => {
                 match get(fields, name) {
                     some(field) => field,
-                    none => return err(format("there is no `{}`; there are {}", name, keys(fields))),
+                    none => return err(format("there is no `{name}`; there are {keys(fields)}")),
                 }
             }
             json::Value::List(items) => {
                 match parse_i64(name) {
                     some(i) => {
                         if i < 0 || i >= len(items) {
-                            return err(format("there is no item {} in a list of {}", i, len(items)));
+                            return err(format("there is no item {i} in a list of {len(items)}"));
                         }
                         clone(items[i])
                     }
-                    none => return err(format("`{}` is not a position in a list", name)),
+                    none => return err(format("`{name}` is not a position in a list")),
                 }
             }
-            _ => return err(format("there is nothing in `{}` to look for `{}`", at, name)),
+            _ => return err(format("there is nothing in `{at}` to look for `{name}`")),
         };
     }
-    return ok(at);
+    ok(at)
 }
 
-fn main() -> result<unit, string> uses io {
+fn main() -> result<unit, string> {
     let given = args();
-    if is_empty(given) {
-        return err("give the name of a JSON file");
-    }
+    if is_empty(given) { return err("give the name of a JSON file"); }
     let mut value = json::parse(read_file(given[0])?)?;
-    if len(given) > 1 {
-        value = part(value, given[1])?;
-    }
+    if len(given) > 1 { value = part(value, given[1])?; }
     print(json::write(value));
-    return ok();
+    ok()
 }
 
 fn test_a_path_leads_into_objects_and_lists() -> result<unit, string> {
@@ -46,5 +42,5 @@ fn test_a_path_leads_into_objects_and_lists() -> result<unit, string> {
     assert_eq(part(clone(value), "a.0.b")?, json::Value::Number("7"));
     assert_eq(unwrap_err(part(clone(value), "a.1")), "there is no item 1 in a list of 1");
     assert_eq(unwrap_err(part(value, "x")), "there is no `x`; there are [\"a\"]");
-    return ok();
+    ok()
 }

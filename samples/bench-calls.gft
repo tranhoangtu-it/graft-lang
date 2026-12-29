@@ -1,14 +1,8 @@
-fn square(x: i64) -> i64 {
-    return x * x;
-}
+fn square(x: i64) -> i64 { x * x }
 
-fn mix(a: i64, b: i64) -> i64 {
-    return (a * 31 + b) % 1000003;
-}
+fn mix(a: i64, b: i64) -> i64 { (a * 31 + b) % 1000003 }
 
-fn seconds_per_day() -> i64 {
-    return 60 * 60 * 24;
-}
+fn seconds_per_day() -> i64 { 60 * 60 * 24 }
 
 fn work(n: i64) -> i64 {
     let mut acc: i64 = 0;
@@ -17,9 +11,7 @@ fn work(n: i64) -> i64 {
         acc = mix(acc, square(i % 1000) + seconds_per_day());
         i += 1;
     }
-    return acc;
+    acc
 }
 
-fn main() uses io {
-    print(work(300000000));
-}
+fn main() { print(work(300000000)); }

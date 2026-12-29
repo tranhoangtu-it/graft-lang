@@ -1,35 +1,22 @@
 // Structs of numbers are plain values: copying one copies its fields. One that owns
 // a string has a single owner at a time.
-struct Pt {
-    x: i64,
-    y: i64,
-}
+struct Pt { x: i64, y: i64 }
 
-struct Segment {
-    a: Pt,
-    b: Pt,
-    name: string,
-}
+struct Segment { a: Pt, b: Pt, name: string }
 
-fn mk(x: i64, y: i64) -> Pt {
-    return Pt { x, y };
-}
+fn mk(x: i64, y: i64) -> Pt { Pt { x, y } }
 
-fn swap(p: Pt) -> Pt {
-    return Pt { x: p.y, y: p.x };
-}
+fn swap(p: Pt) -> Pt { Pt { x: p.y, y: p.x } }
 
 fn len2(p: Pt) -> i64 {
     let dx = p.x;
     let dy = p.y;
-    return dx * dx + dy * dy;
+    dx * dx + dy * dy
 }
 
-fn longer(s: &Segment) -> i64 {
-    return len2(s.b) - len2(s.a);
-}
+fn longer(s: &Segment) -> i64 { len2(s.b) - len2(s.a) }
 
-fn main() uses io {
+fn main() {
     let mut p = mk(3, 4);
     p = swap(p);
     let s = Segment { a: p, b: Pt { x: 6, y: 8 }, name: "diagonal" };

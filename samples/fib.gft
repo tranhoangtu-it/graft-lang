@@ -1,12 +1,10 @@
 // Recursive Fibonacci, printed for 0..=15.
 fn fib(n: i64) -> i64 {
-    if n < 2 {
-        return n;
-    }
-    return fib(n - 1) + fib(n - 2);
+    if n < 2 { return n; }
+    fib(n - 1) + fib(n - 2)
 }
 
-fn main() uses io {
+fn main() {
     let mut i: i64 = 0;
     while i <= 15 {
         print(fib(i));

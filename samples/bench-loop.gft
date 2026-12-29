@@ -5,9 +5,7 @@ fn work(n: i64) -> i64 {
         acc = acc + i * i % 7 - i / 3 % 5;
         i += 1;
     }
-    return acc;
+    acc
 }
 
-fn main() uses io {
-    print(work(400000000));
-}
+fn main() { print(work(400000000)); }

@@ -130,7 +130,7 @@ fn an_error_names_the_file_it_happens_in() {
     let ran = std::process::Command::new(&out).output().expect("runs");
     let _ = std::fs::remove_file(&out);
     assert!(
-        String::from_utf8_lossy(&ran.stderr).contains("at main.gft:7 in main"),
+        String::from_utf8_lossy(&ran.stderr).contains("at main.gft:5 in main"),
         "{ran:?}"
     );
 }

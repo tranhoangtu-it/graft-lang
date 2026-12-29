@@ -311,7 +311,7 @@ fn edits_go_through_one_kept_alive_connection_and_stay_inside_the_project() {
 
     assert!(ok(&api(&mut c, &s, "{\"cmd\":\"save\"}")));
     let saved = std::fs::read_to_string(s.dir.join("main.gft")).expect("saved");
-    assert!(saved.contains("return a + b;"), "{saved}");
+    assert!(saved.contains("{ a + b }"), "{saved}");
     quit(s);
 }
 

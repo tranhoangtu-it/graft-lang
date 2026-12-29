@@ -896,10 +896,7 @@ fn a_stale_hash_is_refused_and_the_session_keeps_working() {
         "{:?}",
         replies[1]
     );
-    assert_eq!(
-        text(&replies[2], "text"),
-        "fn one() -> i64 {\n    return 1;\n}\n"
-    );
+    assert_eq!(text(&replies[2], "text"), "fn one() -> i64 { 1 }\n");
     assert_eq!(replies[3].get("ok"), Some(&Json::Bool(false)));
     assert_eq!(replies[4].get("ok"), Some(&Json::Bool(false)));
 }
@@ -912,14 +909,8 @@ fn a_function_can_be_reached_by_position_when_two_share_a_name() {
     )])
     .expect("parses");
     assert_eq!(s.diagnostics().len(), 1, "the second one is a duplicate");
-    assert_eq!(
-        s.text("a").as_deref(),
-        Some("fn a() -> i64 {\n    return 1;\n}\n")
-    );
-    assert_eq!(
-        s.text("#1").as_deref(),
-        Some("fn a() -> i64 {\n    return 2;\n}\n")
-    );
+    assert_eq!(s.text("a").as_deref(), Some("fn a() -> i64 { 1 }\n"));
+    assert_eq!(s.text("#1").as_deref(), Some("fn a() -> i64 { 2 }\n"));
     assert_eq!(s.text("#2"), None, "past the end");
     assert!(s.tree("#7").is_none());
 
@@ -935,14 +926,8 @@ fn a_function_can_be_reached_by_position_when_two_share_a_name() {
     };
     s.patch(&[rename]).expect("renamed");
     assert!(s.diagnostics().is_empty(), "no duplicate any more");
-    assert_eq!(
-        s.text("a").as_deref(),
-        Some("fn a() -> i64 {\n    return 1;\n}\n")
-    );
-    assert_eq!(
-        s.text("b").as_deref(),
-        Some("fn b() -> i64 {\n    return 2;\n}\n")
-    );
+    assert_eq!(s.text("a").as_deref(), Some("fn a() -> i64 { 1 }\n"));
+    assert_eq!(s.text("b").as_deref(), Some("fn b() -> i64 { 2 }\n"));
 
     // A reference past the end is refused and changes nothing.
     let bad = PatchOp {
@@ -979,7 +964,7 @@ fn the_outline_and_the_syntax_check_answer_without_touching_the_project() {
         .expect("functions");
     assert_eq!(fns.len(), 2);
     let num = |j: &Json, k: &str| j.get(k).and_then(Json::as_usize).expect("number");
-    assert_eq!((num(&fns[0], "line"), num(&fns[0], "lines")), (1, 3));
+    assert_eq!((num(&fns[0], "line"), num(&fns[0], "lines")), (1, 1));
     assert_eq!(text(&fns[1], "name"), "two");
     assert_eq!(
         (
@@ -987,7 +972,7 @@ fn the_outline_and_the_syntax_check_answer_without_touching_the_project() {
             num(&fns[1], "lines"),
             num(&fns[1], "errors")
         ),
-        (5, 4, 1),
+        (3, 2, 1),
         "the comment belongs to the function, and the error is counted"
     );
     assert_eq!(fns[1].get("duplicate"), Some(&Json::Bool(false)));
@@ -1273,6 +1258,6 @@ fn the_outline_tells_structs_from_functions_and_keeps_their_lines() {
     assert_eq!(text(&items[1], "kind"), "fn");
     let line = |j: &Json| j.get("line").and_then(Json::as_usize).expect("line");
     let lines = |j: &Json| j.get("lines").and_then(Json::as_usize).expect("lines");
-    assert_eq!((line(&items[0]), lines(&items[0])), (1, 5));
-    assert_eq!((line(&items[1]), lines(&items[1])), (7, 3));
+    assert_eq!((line(&items[0]), lines(&items[0])), (1, 2));
+    assert_eq!((line(&items[1]), lines(&items[1])), (4, 1));
 }

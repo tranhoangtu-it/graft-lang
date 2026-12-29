@@ -1,9 +1,6 @@
 // Reads comma-separated values, with quotes where a value holds a comma, a quote
 // or a line break.
-struct Table {
-    columns: vec<string>,
-    rows: vec<vec<string>>,
-}
+struct Table { columns: vec<string>, rows: vec<vec<string>> }
 
 // The first line names the columns; every other one has as many values.
 fn parse(text: &string) -> result<Table, string> {
@@ -42,39 +39,33 @@ fn parse(text: &string) -> result<Table, string> {
             _ => value.push(byte),
         }
     }
-    if quoted {
-        return err("a quote is not closed");
-    }
+    if quoted { return err("a quote is not closed"); }
     if !value.is_empty() || !row.is_empty() {
         row.push(value);
         add_row(&mut rows, row)?;
     }
-    if rows.is_empty() {
-        return err("there is no line with the names of the columns");
-    }
+    if rows.is_empty() { return err("there is no line with the names of the columns"); }
     let columns = rows.remove(0);
-    return ok(Table { columns, rows });
+    ok(Table { columns, rows })
 }
 
 fn add_row(rows: &mut vec<vec<string>>, row: vec<string>) -> result<unit, string> {
     // A blank line is not a row.
-    if row == [""] {
-        return ok();
-    }
+    if row == [""] { return ok(); }
     if !rows.is_empty() && row.len() != rows[0].len() {
         let line = rows.len() + 1;
-        return err(format("row {} has {} values, not {}", line, row.len(), rows[0].len()));
+        return err(format("row {line} has {row.len()} values, not {rows[0].len()}"));
     }
     rows.push(row);
-    return ok();
+    ok()
 }
 
 fn column(table: &Table, name: &string) -> result<i64, string> {
     match table.columns.index_of(name) {
-        some(i) => return ok(i),
+        some(i) => ok(i),
         none => {
             let known = table.columns.join(", ");
-            return err(format("there is no column `{}`; there are {}", name, known));
+            err(format("there is no column `{name}`; there are {known}"))
         }
     }
 }
@@ -83,7 +74,7 @@ fn test_quotes_keep_commas_and_line_breaks() -> result<unit, string> {
     let t = parse("a,b\n\"x, y\",\"say \"\"hi\"\"\nthere\"\r\n\n1,\n")?;
     assert_eq(t.columns, ["a", "b"]);
     assert_eq(t.rows, [["x, y", "say \"hi\"\nthere"], ["1", ""]]);
-    return ok();
+    ok()
 }
 
 fn test_broken_files_are_refused() -> result<unit, string> {
@@ -92,5 +83,5 @@ fn test_broken_files_are_refused() -> result<unit, string> {
     assert_eq(parse("").unwrap_err(), "there is no line with the names of the columns");
     assert_eq(parse("a,b\n1\n").unwrap_err(), "row 2 has 1 values, not 2");
     assert_eq(parse("a\n\"1").unwrap_err(), "a quote is not closed");
-    return ok();
+    ok()
 }

@@ -4,6 +4,10 @@
 //! the tree says so with a `Return`. In an `if` or a `match` that is used as a
 //! value it is the value and stays as it is. Anywhere else nobody takes it, and it
 //! becomes a plain statement.
+//!
+//! `return if a { 1 } else { 2 };` returns from the branches, so that it is the same as
+//! the `if` without the `return` at the end of a function. And `main` may always print,
+//! so it does not say so.
 
 use std::mem;
 
@@ -20,6 +24,9 @@ enum Tail {
 pub fn settle(item: &mut Node) {
     match item.kind {
         Kind::Fn => {
+            if item.val == "main" {
+                item.kids[2].kids.retain(|e| e.val != "io");
+            }
             let returns = item.kids[1].val != "unit";
             let tail = if returns { Tail::Return } else { Tail::Nobody };
             block(&mut item.kids[3], tail);
@@ -41,6 +48,13 @@ fn block(b: &mut Node, tail: Tail) {
     let count = b.kids.len();
     for (i, s) in b.kids.iter_mut().enumerate() {
         let last = i + 1 == count;
+        if s.kind == Kind::Return && s.kids.first().is_some_and(has_branches) {
+            let comments = mem::take(&mut s.comments);
+            let value = s.kids.swap_remove(0);
+            *s = value.with_comments(comments);
+            stmt(s, Tail::Return);
+            continue;
+        }
         if !is_value(s) {
             stmt(s, if last { tail } else { Tail::Nobody });
             continue;
@@ -54,6 +68,11 @@ fn block(b: &mut Node, tail: Tail) {
         let value = mem::replace(s, Node::new(Kind::Block, "", vec![]));
         *s = wrap(kind, value);
     }
+}
+
+/// Whether it is an `if` or a `match` with a value.
+fn has_branches(n: &Node) -> bool {
+    n.kind == Kind::Match || n.kind == Kind::If && n.kids.len() == 3
 }
 
 fn stmt(s: &mut Node, tail: Tail) {

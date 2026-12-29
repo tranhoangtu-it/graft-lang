@@ -14,7 +14,7 @@ fn count_primes(limit: i64) -> i64 {
         }
         n += 1;
     }
-    return count;
+    count
 }
 
 fn sort(a: &mut [i64]) {
@@ -41,7 +41,7 @@ fn show(a: &[i64]) uses io {
     }
 }
 
-fn main() uses io {
+fn main() {
     print_text("primes below 100: ");
     print(count_primes(100));
     let mut xs = [5, 2, 9, -1, 7, 3];

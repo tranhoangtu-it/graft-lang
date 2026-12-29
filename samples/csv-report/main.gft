@@ -1,12 +1,7 @@
 // Adds up one column of a CSV file for every value of another one:
 //
 //     graft run samples/csv-report sales.csv --by city --sum sold --out report.txt
-struct Options {
-    file: string,
-    by: string,
-    sum: string,
-    out: option<string>,
-}
+struct Options { file: string, by: string, sum: string, out: option<string> }
 
 const USAGE: string = "usage: csv-report <file.csv> --by <column> --sum <column> [--out <file>]";
 
@@ -22,20 +17,18 @@ fn read_options(given: &[string]) -> result<Options, string> {
             continue;
         }
         if !["--by", "--sum", "--out"].contains(word) {
-            return err(format("unknown option `{}`\n{}", word, USAGE));
+            return err(format("unknown option `{word}`\n{USAGE}"));
         }
-        if i == given.len() {
-            return err(format("`{}` needs a value\n{}", word, USAGE));
-        }
+        if i == given.len() { return err(format("`{word}` needs a value\n{USAGE}")); }
         named[word] = clone(given[i]);
         i += 1;
     }
-    return ok(Options {
+    ok(Options {
         file: file.ok_or(USAGE)?,
         by: named.get("--by").ok_or(USAGE)?,
         sum: named.get("--sum").ok_or(USAGE)?,
         out: named.get("--out"),
-    });
+    })
 }
 
 fn report(text: &string, options: &Options) -> result<string, string> {
@@ -48,28 +41,28 @@ fn report(text: &string, options: &Options) -> result<string, string> {
         rows.push([
             clone(g.name),
             to_string(g.count),
-            format("{:.2}", g.sum),
-            format("{:.2}", stats::mean(g)),
-            format("{:.2}", g.low),
-            format("{:.2}", g.high),
+            format("{g.sum:.2}"),
+            format("{stats::mean(g):.2}"),
+            format("{g.low:.2}"),
+            format("{g.high:.2}"),
         ]);
         total += g.sum;
     }
     let titles = [clone(options.by), "rows", "sum", "mean", "low", "high"];
-    return ok(table::render(titles, rows) + format("total {:.2}\n", total));
+    ok(table::render(titles, rows) + format("total {total:.2}\n"))
 }
 
-fn main() -> result<unit, string> uses io {
+fn main() -> result<unit, string> {
     let options = read_options(args())?;
     let text = report(read_file(options.file)?, options)?;
     match options.out {
         some(file) => {
             write_file(file, text)?;
-            print("wrote {}", file);
+            print("wrote {file}");
         }
         none => print_text(text),
     }
-    return ok();
+    ok()
 }
 
 fn test_options_may_come_in_any_order() -> result<unit, string> {
@@ -78,7 +71,7 @@ fn test_options_may_come_in_any_order() -> result<unit, string> {
     assert(read_options(["a.csv", "--by"]).unwrap_err().starts_with("`--by` needs a value"));
     assert(read_options(["a.csv", "--top", "3"]).unwrap_err().starts_with("unknown option `--top`"));
     assert_eq(read_options([]).unwrap_err(), USAGE);
-    return ok();
+    ok()
 }
 
 fn test_a_report_has_a_line_for_every_group() -> result<unit, string> {
@@ -88,5 +81,5 @@ fn test_a_report_has_a_line_for_every_group() -> result<unit, string> {
     assert_eq(lines.len(), 5);
     assert_eq(lines[2], "Hanoi     1  10.50  10.50  10.50  10.50");
     assert_eq(lines[4], "total 16.50");
-    return ok();
+    ok()
 }

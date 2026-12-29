@@ -587,8 +587,14 @@ impl<'s> Checker<'s> {
                     return false;
                 }
                 let decl = spot.var.and_then(|v| cx.vars[v].decl);
-                let fix = self.make_mutable(cx, decl);
-                let msg = if decl.is_some() {
+                let param = spot.var.and_then(|v| Self::make_param_mutable(cx.f, v));
+                let is_param = param.is_some();
+                let fix = self.make_mutable(cx, decl).or(param);
+                let msg = if is_param {
+                    format!(
+                        "cannot change `{name}`: the parameter was not declared as `mut {name}`"
+                    )
+                } else if decl.is_some() {
                     format!("cannot change `{name}`: it was not declared with `let mut`")
                 } else {
                     format!("cannot change `{name}`; copy it into a `let mut` variable first")

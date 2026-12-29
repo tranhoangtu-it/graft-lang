@@ -433,7 +433,8 @@ impl<'s> Checker<'s> {
             cx.declare(Var {
                 name: &p.val,
                 ty,
-                mutable: matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
+                mutable: p.kind == Kind::ParamMut
+                    || matches!(ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true))),
                 decl: None,
                 lender: None,
                 taker: None,
@@ -617,6 +618,26 @@ impl<'s> Checker<'s> {
         Some(Fix::new(
             format!("declare `{}` with `let mut`", node.val),
             PatchOp::replace(cx.path_of(node)?, node.hash(), printer::print_snippet(&m)),
+        ))
+    }
+
+    /// A fix that lets the function change its parameter `at`, a copy of what it was given.
+    fn make_param_mutable(f: &Node, at: usize) -> Option<Fix> {
+        let p = f
+            .kids
+            .first()
+            .filter(|_| f.kind == Kind::Fn)?
+            .kids
+            .get(at)?;
+        let mut m = p.clone();
+        m.kind = Kind::ParamMut;
+        Some(Fix::new(
+            format!("declare the parameter as `mut {}`", p.val),
+            PatchOp::replace(
+                format!("{}/params/{at}", f.val),
+                p.hash(),
+                printer::print_snippet(&m),
+            ),
         ))
     }
 

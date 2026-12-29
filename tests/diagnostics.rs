@@ -44,7 +44,9 @@ fn semantic_errors_have_stable_codes() {
         ["E0205"]
     );
     assert_eq!(codes("fn main() uses io { let x = print(1); }"), ["E0207"]);
-    assert_eq!(codes("fn main() { print(1); }"), ["E0301"]);
+    assert_eq!(codes("fn f() { print(1); }"), ["E0301"]);
+    // Everybody knows that a program prints.
+    assert!(codes("fn main() { print(1); }").is_empty());
     assert_eq!(codes("fn main() uses net { }"), ["E0302"]);
 }
 
@@ -72,7 +74,7 @@ fn well_typed_programs_have_no_errors() {
 
 #[test]
 fn effect_must_be_declared_transitively() {
-    let src = "fn log(x: i64) uses io { print(x); }\nfn main() { log(1); }\n";
+    let src = "fn log(x: i64) uses io { print(x); }\nfn f() { log(1); }\n";
     assert_eq!(codes(src), ["E0301"]);
 }
 
@@ -91,8 +93,8 @@ fn apply_first_fix(src: &str) -> String {
 
 #[test]
 fn effect_fix_makes_the_program_compile() {
-    let fixed = apply_first_fix("fn main() { print(1); }\n");
-    assert!(fixed.contains("fn main() uses io {"), "{fixed}");
+    let fixed = apply_first_fix("fn f() { print(1); }\nfn main() { f(); }\n");
+    assert!(fixed.contains("fn f() uses io {"), "{fixed}");
     assert!(compile(&fixed).is_ok());
 }
 
@@ -144,7 +146,7 @@ fn op(
     }
 }
 
-const MAIN_ONE: &str = "// keep me\nfn main() uses io {\n    // first\n    print(1);\n}\n";
+const MAIN_ONE: &str = "// keep me\nfn main() {\n    // first\n    print(1);\n}\n";
 
 #[test]
 fn replace_edits_one_node_and_keeps_comments() {
@@ -159,7 +161,7 @@ fn replace_edits_one_node_and_keeps_comments() {
     let out = apply_ops(MAIN_ONE, &ops).expect("applies");
     assert_eq!(
         out,
-        "// keep me\nfn main() uses io {\n    // first\n    print(41 + 1);\n}\n"
+        "// keep me\nfn main() {\n    // first\n    print(41 + 1);\n}\n"
     );
 }
 
@@ -188,7 +190,7 @@ fn insert_and_delete_statements() {
         None,
     )];
     let out = apply_ops(MAIN_ONE, &ops).expect("applies");
-    assert_eq!(out, "// keep me\nfn main() uses io {}\n");
+    assert_eq!(out, "// keep me\nfn main() {}\n");
 
     let ops = [op("insert", "", None, Some(1), Some("fn helper() {}"))];
     let out = apply_ops(MAIN_ONE, &ops).expect("applies");
@@ -235,7 +237,7 @@ fn stale_or_unhashed_patches_are_rejected() {
 
 #[test]
 fn patch_json_round_trips_through_a_diagnostic() {
-    let proj = project_from("fn main() { print(1); }\n").expect("parses");
+    let proj = project_from("fn f() { print(1); }\n").expect("parses");
     let diag = &check::check_project(&proj)[0];
     let ops = patch::parse_patch(&diag.to_json()).expect("a diagnostic is a patch");
     assert_eq!(ops, diag.fix.as_ref().expect("fix").patch);
@@ -305,7 +307,7 @@ fn else_slot_only_accepts_a_block_or_an_if() {
     )];
     assert!(apply_ops(src, &ok)
         .expect("block is fine")
-        .contains("else {\n        return;"));
+        .contains("if c {} else { return; }"));
 
     // `else` holding an `if` (an else-if chain): any other statement would corrupt the tree.
     let chain = "fn f(c: bool) {\n    if c {\n    } else if c {\n    }\n}\n";

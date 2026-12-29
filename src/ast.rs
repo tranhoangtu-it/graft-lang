@@ -6,7 +6,7 @@
 //! - Struct (item, `val` is the name): its fields as Param nodes, numeric indices
 //! - Enum (item): its Variant nodes; Variant: the types of its values
 //!   (a struct or an enum with type parameters has them as a last child, Generics)
-//! - Const (item): type, value               - Param: type
+//! - Const (item): type, value               - Param, ParamMut: type
 //! - Let/LetMut: type, init                  - Assign: value
 //! - AssignIndex: target, value              - If: cond, then, else
 //! - While: cond, body                       - Return: value
@@ -96,6 +96,8 @@ pub enum Kind {
     FieldInit,
     /// `for i in a..=b`
     ForThrough,
+    /// A parameter that is a variable of the function: `mut name: type`.
+    ParamMut,
 }
 
 impl Kind {
@@ -159,6 +161,7 @@ impl Kind {
             Kind::StructLit => "struct_lit",
             Kind::FieldInit => "field_init",
             Kind::ForThrough => "for_through",
+            Kind::ParamMut => "param_mut",
         }
     }
 }
@@ -287,7 +290,7 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
     let fixed: &[&str] = match kind {
         Kind::Fn => &["params", "ret", "effects", "body", "generics"],
         Kind::Const => &["type", "value"],
-        Kind::Param => &["type"],
+        Kind::Param | Kind::ParamMut => &["type"],
         Kind::Let | Kind::LetMut => &["type", "init"],
         Kind::Assign => &["value"],
         Kind::If => &["cond", "then", "else"],
@@ -363,7 +366,7 @@ pub fn members(item: &Node) -> &[Node] {
 pub fn category(kind: Kind) -> Option<Category> {
     match kind {
         Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const => Some(Category::Item),
-        Kind::Param => Some(Category::Param),
+        Kind::Param | Kind::ParamMut => Some(Category::Param),
         Kind::Type => Some(Category::Type),
         Kind::Effects => Some(Category::Effects),
         Kind::Block => Some(Category::Block),

@@ -2,7 +2,7 @@
 //! thousands of random trees (deterministic generator, no external crates).
 
 use graft::ast::{Kind, Node};
-use graft::parser::parse_file;
+use graft::parser::{parse_file, settle};
 use graft::printer::print_file;
 
 struct Rng(u64);
@@ -334,7 +334,19 @@ fn generics(r: &mut Rng, kids: &mut Vec<Node>) {
 
 fn function(r: &mut Rng) -> Node {
     let params = (0..r.below(4))
-        .map(|i| typed(r, Kind::Param, format!("p{i}")))
+        .map(|i| {
+            let kind = if r.chance(20) {
+                Kind::ParamMut
+            } else {
+                Kind::Param
+            };
+            let mut p = typed(r, kind, format!("p{i}"));
+            // What is lent has no `mut` of its own.
+            if p.kids[0].val.starts_with('&') {
+                p.kind = Kind::Param;
+            }
+            p
+        })
         .collect();
     let ret = pick(r, &["unit", "i64", "bool", "vec<string>"]);
     let effects = (0..r.below(3))
@@ -401,7 +413,8 @@ fn difference(a: &Node, b: &Node) -> String {
 fn parse_of_print_is_the_same_tree_and_printing_is_idempotent() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     for case in 0..2000 {
-        let items: Vec<Node> = (0..=r.below(3)).map(|_| item(&mut r)).collect();
+        let mut items: Vec<Node> = (0..=r.below(3)).map(|_| item(&mut r)).collect();
+        items.iter_mut().for_each(settle);
         let end_comments = comments(&mut r);
         let text = print_file(&items, &end_comments);
         let parsed = match parse_file(&text, 0) {
@@ -517,10 +530,10 @@ struct P {
 // about b
 fn add(a: i64, b: i64) -> i64 {
     // the sum
-    return a + b;
+    a + b
 }
 
-fn main() uses io {
+fn main() {
     // starts
     // made here
     // done
@@ -600,7 +613,7 @@ fn structs_print_in_one_canonical_form_and_literals_do_not_swallow_blocks() {
     assert_eq!(parsed.items[1].kids.len(), 0);
     let want = "// a point\nstruct Pt {\n    x: i64,\n    // vertical\n    y: i64,\n}\n\n\
         struct Empty {}\n\n\
-        fn f(p: Pt, on: bool) -> Pt {\n    if on {\n        return Pt { x: p.x, y: 1 };\n    }\n    p.y = p.x;\n    return p;\n}\n";
+        fn f(p: Pt, on: bool) -> Pt {\n    if on { return Pt { x: p.x, y: 1 }; }\n    p.y = p.x;\n    p\n}\n";
     assert_eq!(print_file(&parsed.items, &parsed.end_comments), want);
     let again = parse_file(want, 0).expect("canonical text parses");
     assert!(parsed
@@ -608,4 +621,43 @@ fn structs_print_in_one_canonical_form_and_literals_do_not_swallow_blocks() {
         .iter()
         .zip(&again.items)
         .all(|(a, b)| a.same_tree(b)));
+}
+
+/// A session numbers the lines of a function without its text, and a program names them in
+/// its errors.
+#[test]
+fn the_lines_of_a_tree_are_those_of_its_text() {
+    fn lines(n: &Node, first: u32, out: &mut Vec<(String, u32)>) {
+        out.push((format!("{} {}", n.kind.name(), n.val), n.line.get() - first));
+        n.kids.iter().for_each(|k| lines(k, first, out));
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    for folder in [
+        "tests/programs",
+        "samples",
+        "samples/json",
+        "samples/csv-report",
+    ] {
+        for file in std::fs::read_dir(root.join(folder)).expect("a folder") {
+            let path = file.expect("a file").path();
+            if path.extension().is_none_or(|e| e != "gft") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a program");
+            let parsed = parse_file(&source.replace("\r\n", "\n"), 0).expect("parses");
+            for item in &parsed.items {
+                let text = print_file(std::slice::from_ref(item), &[]);
+                let read = parse_file(&text, 0).expect("parses again").items;
+                graft::printer::number_lines(item);
+                let (mut noted, mut there) = (Vec::new(), Vec::new());
+                lines(item, item.line.get(), &mut noted);
+                lines(&read[0], read[0].line.get(), &mut there);
+                let wrong = noted.iter().zip(&there).find(|(a, b)| a != b);
+                assert_eq!(wrong, None, "{}\n{text}", path.display());
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 200, "{seen}");
 }

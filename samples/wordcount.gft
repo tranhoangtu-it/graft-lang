@@ -2,21 +2,14 @@
 // shows the words that come up most:
 //
 //     graft run samples/wordcount.gft README.md
-struct Count {
-    lines: i64,
-    words: i64,
-    bytes: i64,
-}
+struct Count { lines: i64, words: i64, bytes: i64 }
 
-struct Entry {
-    word: string,
-    times: i64,
-}
+struct Entry { word: string, times: i64 }
 
 const SHOWN: i64 = 10;
 
 fn is_letter(byte: i64) -> bool {
-    return byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte >= 128;
+    byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte >= 128
 }
 
 // Counts one text and adds its words to `seen`.
@@ -28,9 +21,7 @@ fn count(text: &string, seen: &mut map<string, i64>) -> Count {
             push(&mut word, byte);
             continue;
         }
-        if byte == '\n' {
-            total.lines += 1;
-        }
+        if byte == '\n' { total.lines += 1; }
         if !is_empty(word) {
             total.words += 1;
             seen[word] = get_or(seen, word, 0) + 1;
@@ -41,19 +32,19 @@ fn count(text: &string, seen: &mut map<string, i64>) -> Count {
         total.words += 1;
         seen[word] = get_or(seen, word, 0) + 1;
     }
-    return total;
+    total
 }
 
 // Whether `a` comes before `b`: more often used, or first in the alphabet.
 fn before(a: &Entry, b: &Entry) -> bool {
-    return a.times > b.times || a.times == b.times && a.word < b.word;
+    a.times > b.times || a.times == b.times && a.word < b.word
 }
 
 fn show(name: &string, c: &Count) uses io {
-    print("{:>8} {:>8} {:>8}  {}", c.lines, c.words, c.bytes, name);
+    print("{c.lines:>8} {c.words:>8} {c.bytes:>8}  {name}");
 }
 
-fn main() -> result<unit, string> uses io {
+fn main() -> result<unit, string> {
     let mut seen: map<string, i64> = new_map();
     let files = args();
     if is_empty(files) {
@@ -65,15 +56,11 @@ fn main() -> result<unit, string> uses io {
         show(file, count(text, &mut seen));
     }
     let mut entries: vec<Entry> = [];
-    for word, times in seen {
-        push(&mut entries, Entry { word: clone(word), times });
-    }
+    for word, times in seen { push(&mut entries, Entry { word: clone(word), times }); }
     sort_by(&mut entries, before);
     truncate(&mut entries, SHOWN);
-    for e in entries {
-        print("{:>8}  {}", e.times, e.word);
-    }
-    return ok();
+    for e in entries { print("{e.times:>8}  {e.word}"); }
+    ok()
 }
 
 fn test_words_are_counted_whatever_their_case() {

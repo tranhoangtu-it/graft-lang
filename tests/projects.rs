@@ -86,37 +86,22 @@ fn text(j: &Json, key: &str) -> String {
 
 const ITEM: &str = "const LIMIT: i64 = 3;
 
-struct Item {
-    name: string,
-    count: i64,
-}
+struct Item { name: string, count: i64 }
 
-fn make(name: string, count: i64) -> Item {
-    return Item { name, count };
-}
+fn make(name: string, count: i64) -> Item { Item { name, count } }
 
-fn show(i: &Item) -> string {
-    return format(\"{}={}\", i.name, i.count);
-}
+fn show(i: &Item) -> string { format(\"{i.name}={i.count}\") }
 
-fn test_an_item_is_shown_with_its_count() {
-    assert_eq(show(make(\"a\", 1)), \"a=1\");
-}
+fn test_an_item_is_shown_with_its_count() { assert_eq(show(make(\"a\", 1)), \"a=1\"); }
 ";
-const GET: &str = "fn get(x: i64) -> i64 {
-    return x * 2;
-}
-";
-const PUT: &str = "fn put(x: i64) -> i64 {
-    return get(x) + 1;
-}
-";
+const GET: &str = "fn get(x: i64) -> i64 { x * 2 }\n";
+const PUT: &str = "fn put(x: i64) -> i64 { get(x) + 1 }\n";
 
 #[test]
 fn files_and_folders_beside_main_are_modules_of_one_program() {
-    let main = "fn main() uses io {
+    let main = "fn main() {
     let it: item::Item = item::make(\"q\", item::LIMIT);
-    print(\"{} {}\", item::show(it), net::put(4));
+    print(\"{item::show(it)} {net::put(4)}\");
 }
 ";
     let files = [
@@ -138,20 +123,14 @@ fn files_and_folders_beside_main_are_modules_of_one_program() {
 
 #[test]
 fn a_method_is_found_beside_the_type_of_its_value() {
-    let main = "struct Own {
-    n: i64,
-}
+    let main = "struct Own { n: i64 }
 
-fn show(o: &Own) -> string {
-    return format(\"own {}\", o.n);
-}
+fn show(o: &Own) -> string { format(\"own {o.n}\") }
 
-fn main() uses io {
+fn main() {
     let it = item::make(\"q\", 2);
-    print(\"{} {}\", it.show(), Own { n: 1 }.show());
-    for x in [item::make(\"r\", 3)] {
-        print(x.show());
-    }
+    print(\"{it.show()} {}\", Own { n: 1 }.show());
+    for x in [item::make(\"r\", 3)] { print(x.show()); }
 }
 ";
     let folder = Folder::new("methods", &[("main.gft", main), ("item.gft", ITEM)]);
@@ -213,15 +192,18 @@ fn a_name_of_another_module_is_proposed_with_the_module() {
 
 #[test]
 fn an_effect_is_declared_all_the_way_up() {
-    let mut src = "fn f0() {\n    print(1);\n}\n".to_string();
+    let mut src = "fn f0() { print(1); }\n".to_string();
     for i in 1..40 {
-        src += &format!("\nfn f{i}() {{\n    f{}();\n}}\n", i - 1);
+        src += &format!("\nfn f{i}() {{ f{}(); }}\n", i - 1);
     }
-    src += "\nfn main() {\n    f39();\n}\n";
+    src += "\nfn main() { f39(); }\n";
     let folder = Folder::new("effects", &[("main.gft", &src)]);
     let fixed = folder.graft(&["fix", ".", "--human"]);
     assert_eq!(fixed.status.code(), Some(0), "{}", stdout(&fixed));
-    assert_eq!(folder.read("main.gft"), src.replace("() {", "() uses io {"));
+    let want = src
+        .replace("() {", "() uses io {")
+        .replace("main() uses io {", "main() {");
+    assert_eq!(folder.read("main.gft"), want);
     assert_eq!(stdout(&folder.graft(&["run", "."])), "1\n");
 }
 
@@ -256,7 +238,7 @@ fn a_whole_folder_is_formatted_and_patched() {
     assert_eq!(names(&written, "changed"), wrong);
     let checked = folder.reply(&["fmt", ".", "--check"]);
     assert_eq!(checked.get("ok"), Some(&Json::Bool(true)));
-    let two = "// Two.\nfn two() -> i64 {\n    return 2;\n}\n";
+    let two = "// Two.\nfn two() -> i64 { 2 }\n";
     assert_eq!(folder.read("item.gft"), two);
 
     let tree = stdout(&folder.graft(&["tree", "."]));

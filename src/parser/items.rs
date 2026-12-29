@@ -4,6 +4,7 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 
 use super::{settle, Parser, R};
+use crate::types::Ty;
 
 /// Words that start a declaration in other languages, with what to write here.
 const FOREIGN: &[(&str, &str)] = &[
@@ -155,7 +156,7 @@ impl Parser {
         let mut kids = vec![params, ret, effects, body];
         kids.extend(generics);
         let mut f = Node::new(Kind::Fn, name, kids).at(self.span(start, end));
-        if self.tails {
+        if self.tails || f.val == "main" {
             settle(&mut f);
         }
         Ok(f)
@@ -172,17 +173,24 @@ impl Parser {
                     .to_string(),
             );
         }
-        if self.eat(&T::Mut)? {
-            return self.err(
-                "E0002",
-                "a parameter cannot be `mut`; copy it into a `let mut`, or take a `&mut T` to change the caller's value".to_string(),
-            );
-        }
+        let mutable = self.eat(&T::Mut)?;
         let (name, s, _) = self.ident("a parameter name")?;
         self.expect(T::Colon)?;
         let t = self.ty()?;
         let e = t.span.end;
-        Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
+        // What is lent is changed or not as its type says.
+        let is_lent = matches!(t.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..)));
+        let kind = match mutable && !is_lent {
+            true => Kind::ParamMut,
+            false => Kind::Param,
+        };
+        Ok(Node::new(kind, name, vec![t]).at(self.span(s, e)))
+    }
+
+    fn field(&mut self) -> R<Node> {
+        let mut f = self.param()?;
+        f.kind = Kind::Param;
+        Ok(f)
     }
 
     pub(super) fn effects(&mut self) -> R<Node> {
@@ -240,7 +248,7 @@ impl Parser {
         let (start, _) = self.expect(T::Struct)?;
         let (name, _, _) = self.ident("a struct name")?;
         let generics = self.generics()?;
-        let (mut kids, end_comments, end) = self.members("struct", Self::param)?;
+        let (mut kids, end_comments, end) = self.members("struct", Self::field)?;
         kids.extend(generics);
         Ok(Node::new(Kind::Struct, name, kids)
             .at(self.span(start, end))

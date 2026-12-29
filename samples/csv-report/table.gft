@@ -4,21 +4,15 @@ fn render(titles: &[string], rows: &[vec<string>]) -> string {
     let mut widths: vec<i64> = [];
     for i, title in titles {
         let mut width = title.chars().len();
-        for row in rows {
-            width = max(width, row[i].chars().len());
-        }
+        for row in rows { width = max(width, row[i].chars().len()); }
         widths.push(width);
     }
     let mut out = line(titles, widths);
     let mut rule: vec<string> = [];
-    for width in widths {
-        rule.push("-".repeat(width));
-    }
+    for width in widths { rule.push("-".repeat(width)); }
     out += line(rule, widths);
-    for row in rows {
-        out += line(row, widths);
-    }
-    return out;
+    for row in rows { out += line(row, widths); }
+    out
 }
 
 fn line(cells: &[string], widths: &[i64]) -> string {
@@ -27,7 +21,7 @@ fn line(cells: &[string], widths: &[i64]) -> string {
         let space = " ".repeat(widths[i] - cell.chars().len());
         parts.push(if i == 0 { cell + space } else { space + cell });
     }
-    return parts.join("  ").trim_end() + "\n";
+    parts.join("  ").trim_end() + "\n"
 }
 
 fn test_columns_are_as_wide_as_their_widest_cell() {

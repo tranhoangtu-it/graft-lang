@@ -195,6 +195,59 @@ fn template_of(function: &str) -> Option<usize> {
     }
 }
 
+/// Longest value that is written inside of a template.
+const MAX_INSIDE: usize = 40;
+
+/// The opposite of `take_names_out`: which argument is the template, its text with the
+/// short ones of the values in their places, and which arguments those are. `None` when
+/// there are none.
+pub(crate) fn put_values_in(
+    function: &str,
+    args: &[Node],
+    print: impl Fn(&Node) -> String,
+) -> Option<(usize, String, Vec<usize>)> {
+    let at = template_of(function)?;
+    let template = args.get(at).filter(|t| t.kind == Kind::Str)?;
+    if args.len() == at + 1 {
+        return None;
+    }
+    let mut taken = Vec::new();
+    let mut next = at + 1;
+    let mut text = String::new();
+    // The template as it is read back.
+    let mut plain = String::new();
+    for r in split(&template.val).ok()? {
+        let spec = match r {
+            Raw::Text(t) => {
+                text.push_str(&escape(&t));
+                plain.push_str(&escape(&t));
+                continue;
+            }
+            Raw::Hole(name, spec) if name.is_empty() => spec,
+            Raw::Hole(..) => return None,
+        };
+        let value = args.get(next).map(&print).unwrap_or_default();
+        let is_short =
+            value.len() <= MAX_INSIDE && !value.contains(['"', '\'', '{', '}', '\\', '\n']);
+        text.push('{');
+        // What is read from there has to be the same again.
+        if is_short && value_in(&value).is_some_and(|v| v.same_tree(&args[next])) {
+            taken.push(next);
+            text.push_str(&value);
+        }
+        let end = match spec.as_str() {
+            "" => "}".to_string(),
+            spec => format!(":{spec}}}"),
+        };
+        text.push_str(&end);
+        plain.push('{');
+        plain.push_str(&end);
+        next += 1;
+    }
+    let fits = next == args.len() && plain == template.val && !taken.is_empty();
+    fits.then_some((at, text, taken))
+}
+
 /// `"{name}"` is short for `"{}"` with `name` among the values: puts it there. So is
 /// `"{a + b}"`.
 pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {

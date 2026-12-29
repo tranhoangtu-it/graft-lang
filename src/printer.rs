@@ -4,6 +4,7 @@
 use crate::ast::{category, is_value, members, type_params, Category, Kind, Node, EMPTY_LINE};
 use crate::defs::last_part;
 use crate::parser::{binary_strength, UNARY};
+use crate::template;
 
 const INDENT: &str = "    ";
 /// Binding strength of `if` and `match`, below every operator, and of what cannot
@@ -15,6 +16,19 @@ const BIT_OR: u8 = 5;
 
 /// Where lines are broken, if they can be.
 const WIDTH: usize = 100;
+
+/// How deep a block may be nested in others on one line: `for x in v { if x > 0 { n += 1; } }`.
+const NESTED: usize = 1;
+
+/// What the expression at the end of a block is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Nobody,
+    /// The value of the block.
+    Value,
+    /// What the function returns.
+    Return,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -65,13 +79,13 @@ pub fn print_snippet(n: &Node) -> String {
     let mut p = Printer::new(Mode::Write);
     match category(n.kind) {
         Some(Category::Item) => p.item(n),
-        Some(Category::Stmt) => p.stmt(n, 0, true),
-        Some(Category::Block) => p.block(n, 0, true),
+        Some(Category::Stmt) => p.stmt(n, 0, Tail::Value),
+        Some(Category::Block) => p.block(n, 0, Tail::Value),
         Some(Category::Expr) => p.expr(n, 0, 0),
         Some(Category::Type) => p.text(&n.val),
         Some(Category::Param) => p.param(n),
         Some(Category::Effects) => p.effects(n),
-        Some(Category::Arm) => p.arm(n, 0, true),
+        Some(Category::Arm) => p.arm(n, 0, Tail::Value),
         Some(Category::Variant) => p.variant(n),
         Some(Category::FieldInit) => p.field_init(n, 0, true),
         Some(Category::Pattern) => p.pattern(n),
@@ -123,22 +137,97 @@ fn only(b: &Node) -> Option<&Node> {
 }
 
 /// The body of an arm that needs no braces. An expression without braces is the
-/// value of a `match` that `has_value`.
-fn bare_body(body: &Node, has_value: bool) -> Option<&Node> {
+/// value of a `match` that has one.
+fn bare_body(body: &Node, tail: Tail) -> Option<&Node> {
     only(body).filter(|s| match s.kind {
         Kind::Return | Kind::Break | Kind::Continue | Kind::Assign | Kind::AssignIndex => true,
         // `if` and `match` in parentheses would be a value.
-        Kind::ExprStmt => !has_value && strength(&s.kids[0]) != LOOSE,
+        Kind::ExprStmt => tail == Tail::Nobody && strength(&s.kids[0]) != LOOSE,
         _ => is_value(s),
     })
 }
 
-/// Whether every branch of an `if` is nothing but a value.
-fn is_short_if(n: &Node) -> bool {
-    n.kids[1..].iter().all(|b| match b.kind {
-        Kind::If => is_short_if(b),
-        _ => only(b).is_some_and(is_value),
-    })
+/// What a function returns at its end, which is written without `return`.
+fn returned(s: &Node, tail: Tail) -> Option<&Node> {
+    let value = s.kids.first().filter(|_| s.kind == Kind::Return)?;
+    (tail == Tail::Return && strength(value) != LOOSE).then_some(value)
+}
+
+/// Whether a block can stand on one line if there is room: with at most one statement,
+/// which has blocks of its own at most `deep` levels down.
+fn is_short(b: &Node, deep: usize) -> bool {
+    if b.kids.is_empty() {
+        return b.end_comments.is_empty();
+    }
+    let Some(s) = only(b) else {
+        return false;
+    };
+    let blocks = match s.kind {
+        Kind::If => &s.kids[1..],
+        Kind::While => &s.kids[1..],
+        Kind::ForRange | Kind::ForThrough => &s.kids[2..],
+        Kind::ForEach => &s.kids[1..],
+        Kind::Match => return false,
+        _ => return true,
+    };
+    deep > 0 && blocks.iter().all(|b| is_short_part(b, deep - 1))
+}
+
+/// The same for a branch of an `if`, which can be another `if`.
+fn is_short_part(part: &Node, deep: usize) -> bool {
+    match part.kind {
+        Kind::If => part.kids[1..].iter().all(|b| is_short_part(b, deep)),
+        _ => is_short(part, deep),
+    }
+}
+
+/// `match value { pattern => { .. } _ => { .. } }`, which is written with `if let`: the
+/// pattern and the two blocks.
+fn one_pattern(n: &Node) -> Option<(&Node, &Node, &Node)> {
+    let [_, first, other] = n.kids.as_slice() else {
+        return None;
+    };
+    let ([pattern, then], [any, otherwise]) = (first.kids.as_slice(), other.kids.as_slice()) else {
+        return None;
+    };
+    let is_plain =
+        n.end_comments.is_empty() && first.comments.is_empty() && other.comments.is_empty();
+    let names_variant = pattern.kind == Kind::Pattern
+        && (!pattern.kids.is_empty() || pattern.val.contains("::") || pattern.val == "none");
+    let is_rest = any.kind == Kind::Pattern && any.val == "_" && any.kids.is_empty();
+    let fits =
+        n.kind == Kind::Match && is_plain && first.comments.is_empty() && names_variant && is_rest;
+    fits.then_some((pattern, then, otherwise))
+}
+
+/// A loop without an end around a `match` that leaves it, which is `while let`: the
+/// pattern, the value and the body.
+fn while_let(s: &Node) -> Option<(&Node, &Node, &Node)> {
+    let step = only(&s.kids[1]).filter(|_| is_forever(s))?;
+    let (pattern, body, otherwise) = one_pattern(step)?;
+    let leaves = only(otherwise).is_some_and(|s| s.kind == Kind::Break);
+    leaves.then_some((pattern, &step.kids[0], body))
+}
+
+fn is_forever(s: &Node) -> bool {
+    s.kids[0].kind == Kind::Bool && s.kids[0].val == "true"
+}
+
+/// `let x = match value { some(x) => x, _ => { return; } };`, which is written
+/// `let some(x) = value else { return; };`: the pattern, the value and the block.
+fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
+    let [ty, init] = s.kids.as_slice() else {
+        return None;
+    };
+    let (pattern, then, otherwise) = one_pattern(init)?;
+    let [bind] = pattern.kids.as_slice() else {
+        return None;
+    };
+    let hands_on = only(then).is_some_and(|v| v.kind == Kind::Var && v.val == s.val);
+    let last = otherwise.kids.last()?;
+    let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
+    let fits = s.kind == Kind::Let && ty.val == "_" && bind.val == s.val && hands_on && leaves;
+    fits.then_some((pattern, &init.kids[0], otherwise))
 }
 
 /// For `x = x + 1`, which is written `x += 1`: the operator and the right side.
@@ -152,7 +241,7 @@ fn compound(s: &Node) -> Option<(&str, &Node)> {
 
 /// An argument that has its own lines when it is too long for one, so that the
 /// parentheses around it need none.
-fn breaks_itself(args: &[Node]) -> bool {
+fn breaks_itself(args: &[&Node]) -> bool {
     matches!(args, [one] if match one.kind {
         Kind::ArrayLit | Kind::StructLit | Kind::Call => !one.kids.is_empty(),
         Kind::If | Kind::Match => true,
@@ -255,14 +344,14 @@ impl Printer {
         &mut self,
         brackets: [&str; 2],
         inner: &str,
-        nodes: &[Node],
+        nodes: &[&Node],
         level: usize,
         one: impl Fn(&mut Self, &Node, usize),
     ) {
         let flat = |p: &mut Self| {
             p.text(brackets[0]);
             p.text(inner);
-            p.separated(nodes, |p, n| one(p, n, level));
+            p.separated(nodes.iter().copied(), |p, n| one(p, n, level));
             p.text(inner);
             p.text(brackets[1]);
         };
@@ -272,7 +361,7 @@ impl Printer {
         }
         self.text(brackets[0]);
         // Numbers and the like go side by side.
-        let packed = nodes.iter().all(is_literal);
+        let packed = nodes.iter().all(|n| is_literal(n));
         for (i, n) in nodes.iter().enumerate() {
             let goes_on = packed
                 && i > 0
@@ -296,8 +385,12 @@ impl Printer {
         self.text(brackets[1]);
     }
 
-    fn separated(&mut self, nodes: &[Node], mut one: impl FnMut(&mut Self, &Node)) {
-        for (i, n) in nodes.iter().enumerate() {
+    fn separated<'n>(
+        &mut self,
+        nodes: impl IntoIterator<Item = &'n Node>,
+        mut one: impl FnMut(&mut Self, &'n Node),
+    ) {
+        for (i, n) in nodes.into_iter().enumerate() {
             if self.mode == Mode::Measure && self.too_long {
                 return;
             }
@@ -339,19 +432,31 @@ impl Printer {
     fn generics(&mut self, n: &Node) {
         let params = type_params(n);
         if !params.is_empty() {
+            n.kids.last().into_iter().for_each(|g| self.starts(g));
             self.text("<");
             self.separated(params, Self::name);
             self.text(">");
         }
     }
 
-    /// One member per line, each followed by a comma.
+    /// The members between braces, on one line if they fit there, else on a line each.
     fn type_item(&mut self, n: &Node, keyword: &str, member: fn(&mut Self, &Node)) {
         self.text(keyword);
         self.text(last_part(&n.val));
         self.generics(n);
         if members(n).is_empty() && n.end_comments.is_empty() {
             self.text(" {}");
+            return;
+        }
+        let flat = |p: &mut Self| {
+            p.text(" { ");
+            p.separated(members(n), member);
+            p.text(" }");
+        };
+        let is_plain =
+            n.end_comments.is_empty() && members(n).iter().all(|m| m.comments.is_empty());
+        if is_plain && self.fits(flat) {
+            flat(self);
             return;
         }
         self.text(" {");
@@ -369,6 +474,9 @@ impl Printer {
     }
 
     fn param(&mut self, p: &Node) {
+        if p.kind == Kind::ParamMut {
+            self.text("mut ");
+        }
         self.text(&p.val);
         self.text(": ");
         if let Some(t) = p.kids.first() {
@@ -399,7 +507,8 @@ impl Printer {
         self.text(last_part(&f.val));
         self.generics(f);
         self.starts(&f.kids[0]);
-        self.list(["(", ")"], "", &f.kids[0].kids, 0, |p, n, _| p.param(n));
+        let params: Vec<&Node> = f.kids[0].kids.iter().collect();
+        self.list(["(", ")"], "", &params, 0, |p, n, _| p.param(n));
         self.starts(&f.kids[1]);
         if f.kids[1].val != "unit" {
             self.text(" -> ");
@@ -410,25 +519,49 @@ impl Printer {
         }
         self.effects(&f.kids[2]);
         self.text(" ");
-        self.block(&f.kids[3], 0, f.kids[1].val != "unit");
+        let returns = f.kids[1].val != "unit";
+        let tail = if returns { Tail::Return } else { Tail::Nobody };
+        // A function with a loop or an `if` in it is easier to read on several lines.
+        let body = &f.kids[3];
+        let flat = is_short(body, 0) && self.fits(|p| p.flat_block(body, 0, tail));
+        self.block_as(body, 0, tail, flat);
     }
 
     // ---- statements -------------------------------------------------------
 
-    /// `has_value` says whether an expression that ends the block would be its value
-    /// or that of the function.
-    fn block(&mut self, b: &Node, level: usize, has_value: bool) {
+    fn block(&mut self, b: &Node, level: usize, tail: Tail) {
+        let flat = is_short(b, NESTED) && self.fits(|p| p.flat_block(b, level, tail));
+        self.block_as(b, level, tail, flat);
+    }
+
+    fn block_as(&mut self, b: &Node, level: usize, tail: Tail, flat: bool) {
+        if flat || b.kids.is_empty() && b.end_comments.is_empty() {
+            self.flat_block(b, level, tail);
+        } else {
+            self.open_block(b, level, tail);
+        }
+    }
+
+    fn flat_block(&mut self, b: &Node, level: usize, tail: Tail) {
         self.starts(b);
-        if b.kids.is_empty() && b.end_comments.is_empty() {
+        let Some(s) = b.kids.first() else {
             self.text("{}");
             return;
-        }
+        };
+        self.text("{ ");
+        self.stmt(s, level, tail);
+        self.text(" }");
+    }
+
+    fn open_block(&mut self, b: &Node, level: usize, tail: Tail) {
+        self.starts(b);
         self.text("{");
         self.newline();
         for (i, s) in b.kids.iter().enumerate() {
             self.comments(&s.comments, level + 1);
             self.pad(level + 1);
-            self.stmt(s, level + 1, has_value && i + 1 == b.kids.len());
+            let is_last = i + 1 == b.kids.len();
+            self.stmt(s, level + 1, if is_last { tail } else { Tail::Nobody });
             self.newline();
         }
         self.comments(&b.end_comments, level + 1);
@@ -437,10 +570,22 @@ impl Printer {
     }
 
     /// A statement without the comments above it and the end of its last line.
-    fn stmt(&mut self, s: &Node, level: usize, has_value: bool) {
+    fn stmt(&mut self, s: &Node, level: usize, tail: Tail) {
         self.starts(s);
         match s.kind {
             Kind::Let | Kind::LetMut => {
+                if let Some((pattern, value, otherwise)) = let_else(s) {
+                    self.starts_whole(s);
+                    self.text("let ");
+                    self.pattern(pattern);
+                    self.text(" = ");
+                    self.expr(value, 0, level);
+                    self.text(" else ");
+                    self.starts_whole(&s.kids[1].kids[2]);
+                    self.block(otherwise, level, Tail::Nobody);
+                    self.text(";");
+                    return;
+                }
                 self.text(if s.kind == Kind::LetMut {
                     "let mut "
                 } else {
@@ -456,13 +601,28 @@ impl Printer {
                 self.expr(&s.kids[1], 0, level);
                 self.text(";");
             }
-            Kind::If => self.if_chain(s, level, false, has_value && s.kids.len() == 3),
-            Kind::Match => self.match_arms(s, level, has_value),
+            Kind::If => self.if_chain(s, level, tail),
+            Kind::Match => self.match_(s, level, tail),
             Kind::While => {
-                self.text("while ");
-                self.expr(&s.kids[0], 0, level);
-                self.text(" ");
-                self.block(&s.kids[1], level, false);
+                if let Some((pattern, value, body)) = while_let(s) {
+                    self.starts_whole(s);
+                    self.text("while let ");
+                    self.pattern(pattern);
+                    self.text(" = ");
+                    self.expr(value, 0, level);
+                    self.text(" ");
+                    self.block(body, level, Tail::Nobody);
+                    return;
+                }
+                if is_forever(s) {
+                    self.starts(&s.kids[0]);
+                    self.text("loop ");
+                } else {
+                    self.text("while ");
+                    self.expr(&s.kids[0], 0, level);
+                    self.text(" ");
+                }
+                self.block(&s.kids[1], level, Tail::Nobody);
             }
             Kind::ForRange | Kind::ForThrough => {
                 self.text("for ");
@@ -475,7 +635,7 @@ impl Printer {
                 });
                 self.expr(&s.kids[1], 0, level);
                 self.text(" ");
-                self.block(&s.kids[2], level, false);
+                self.block(&s.kids[2], level, Tail::Nobody);
             }
             Kind::ForEach => {
                 self.text("for ");
@@ -483,14 +643,26 @@ impl Printer {
                 self.text(" in ");
                 self.expr(&s.kids[0], 0, level);
                 self.text(" ");
-                self.block(&s.kids[1], level, false);
+                self.block(&s.kids[1], level, Tail::Nobody);
             }
             // The value of the block.
             _ if is_value(s) => self.expr(s, 0, level),
-            _ => {
-                self.simple(s, level);
-                self.text(";");
-            }
+            _ => match returned(s, tail) {
+                Some(value) => self.expr(value, 0, level),
+                None => {
+                    self.simple(s, level);
+                    self.text(";");
+                }
+            },
+        }
+    }
+
+    /// Notes that all of `n` starts here, before it is written in a form that leaves out
+    /// some of its nodes.
+    fn starts_whole(&self, n: &Node) {
+        if self.mode == Mode::Number {
+            self.starts(n);
+            n.kids.iter().for_each(|k| self.starts_whole(k));
         }
     }
 
@@ -535,27 +707,80 @@ impl Printer {
         }
     }
 
-    /// `if .. {} else if .. {} else {}`, on one line when `short`.
-    fn if_chain(&mut self, n: &Node, level: usize, short: bool, has_value: bool) {
+    /// `if .. {} else if .. {} else {}`, on one line if there is room and little in it.
+    fn if_chain(&mut self, n: &Node, level: usize, tail: Tail) {
+        let is_short = n.kids[1..].iter().all(|b| is_short_part(b, 0));
+        let flat = is_short && self.fits(|p| p.if_parts(n, level, tail, true));
+        self.if_parts(n, level, tail, flat);
+    }
+
+    fn if_parts(&mut self, n: &Node, level: usize, tail: Tail, flat: bool) {
         self.starts(n);
         self.text("if ");
         self.expr(&n.kids[0], 0, level);
+        // Without `else` there is no value.
+        let tail = if n.kids.len() == 3 {
+            tail
+        } else {
+            Tail::Nobody
+        };
         for (i, part) in n.kids[1..].iter().enumerate() {
             self.text(if i == 0 { " " } else { " else " });
             if part.kind == Kind::If {
-                self.if_chain(part, level, short, has_value && part.kids.len() == 3);
-            } else if short {
-                self.starts(part);
-                self.text("{ ");
-                self.expr(&part.kids[0], 0, level);
-                self.text(" }");
+                self.if_parts(part, level, tail, flat);
             } else {
-                self.block(part, level, has_value);
+                self.block_as(part, level, tail, flat);
             }
         }
     }
 
-    fn match_arms(&mut self, n: &Node, level: usize, has_value: bool) {
+    fn match_(&mut self, n: &Node, level: usize, tail: Tail) {
+        let Some((pattern, then, otherwise)) = one_pattern(n) else {
+            return self.match_arms(n, level, tail);
+        };
+        let flat = is_short_part(then, 0)
+            && is_short_part(otherwise, 0)
+            && self.fits(|p| p.if_let(n, (pattern, then, otherwise), level, tail, true));
+        self.starts_whole(n);
+        self.if_let(n, (pattern, then, otherwise), level, tail, flat);
+    }
+
+    fn if_let(
+        &mut self,
+        n: &Node,
+        (pattern, then, otherwise): (&Node, &Node, &Node),
+        level: usize,
+        tail: Tail,
+        flat: bool,
+    ) {
+        self.starts(n);
+        self.text("if let ");
+        self.pattern(pattern);
+        self.text(" = ");
+        self.expr(&n.kids[0], 0, level);
+        self.text(" ");
+        self.block_as(then, level, tail, flat);
+        if otherwise.kids.is_empty() && otherwise.end_comments.is_empty() {
+            self.starts_whole(&n.kids[2]);
+            return;
+        }
+        self.text(" else ");
+        self.starts_whole(&n.kids[2]);
+        // `else if`, in a block of its own in the tree.
+        match only(otherwise) {
+            Some(next) if next.kind == Kind::If => {
+                self.starts(otherwise);
+                self.if_parts(next, level, tail, flat);
+            }
+            Some(next) if one_pattern(next).is_some() => {
+                self.starts(otherwise);
+                self.match_(next, level, tail);
+            }
+            _ => self.block_as(otherwise, level, tail, flat),
+        }
+    }
+
+    fn match_arms(&mut self, n: &Node, level: usize, tail: Tail) {
         self.starts(n);
         self.text("match ");
         self.expr(&n.kids[0], 0, level);
@@ -564,7 +789,7 @@ impl Printer {
         for arm in &n.kids[1..] {
             self.comments(&arm.comments, level + 1);
             self.pad(level + 1);
-            self.arm(arm, level + 1, has_value);
+            self.arm(arm, level + 1, tail);
             self.newline();
         }
         self.comments(&n.end_comments, level + 1);
@@ -572,7 +797,7 @@ impl Printer {
         self.text("}");
     }
 
-    fn arm(&mut self, arm: &Node, level: usize, has_value: bool) {
+    fn arm(&mut self, arm: &Node, level: usize, tail: Tail) {
         self.starts(arm);
         let Some((body, patterns)) = arm.kids.split_last() else {
             return;
@@ -584,13 +809,27 @@ impl Printer {
             self.pattern(p);
         }
         self.text(" => ");
-        match bare_body(body, has_value) {
+        if let Some(n) = only(body).filter(|n| n.kind == Kind::If && is_short_part(n, 0)) {
+            if self.fits(|p| p.if_parts(n, level, tail, true)) {
+                self.starts(body);
+                self.if_parts(n, level, tail, true);
+                self.text(",");
+                return;
+            }
+        }
+        match bare_body(body, tail) {
             Some(only) => {
                 self.starts(body);
-                self.simple(only, level);
+                match returned(only, tail) {
+                    Some(value) => {
+                        self.starts(only);
+                        self.expr(value, 0, level);
+                    }
+                    None => self.simple(only, level),
+                }
                 self.text(",");
             }
-            None => self.block(body, level, has_value),
+            None => self.block(body, level, tail),
         }
     }
 
@@ -645,7 +884,35 @@ impl Printer {
     }
 
     fn arguments(&mut self, args: &[Node], level: usize) {
-        self.list(["(", ")"], "", args, level, |p, a, l| p.expr(a, 0, l));
+        let args: Vec<&Node> = args.iter().collect();
+        self.list(["(", ")"], "", &args, level, |p, a, l| p.expr(a, 0, l));
+    }
+
+    /// Writes the arguments of a function that takes a template with the short ones of the
+    /// values in their places: `print("{} of {}", a, len(b))` is
+    /// `print("{a} of {len(b)}")`. False when there are none.
+    fn filled_in(&mut self, n: &Node, level: usize) -> bool {
+        let found = template::put_values_in(&n.val, &n.kids, |value| {
+            let mut p = Printer::new(Mode::Write);
+            p.expr(value, 0, 0);
+            p.out
+        });
+        let Some((at, text, taken)) = found else {
+            return false;
+        };
+        let is_taken = |i: &usize| taken.contains(i);
+        let left: Vec<&Node> = (0..n.kids.len())
+            .filter(|i| !is_taken(i))
+            .map(|i| &n.kids[i])
+            .collect();
+        self.list(["(", ")"], "", &left, level, |p, a, l| {
+            if !std::ptr::eq(a, &n.kids[at]) {
+                return p.expr(a, 0, l);
+            }
+            p.text(&quoted(&text, '"'));
+            taken.iter().for_each(|i| p.starts_whole(&n.kids[*i]));
+        });
+        true
     }
 
     /// `a + b + c`, with a line for each operand when they are too long for one.
@@ -692,7 +959,9 @@ impl Printer {
             }
             Kind::Call => {
                 self.text(&n.val);
-                self.arguments(&n.kids, level);
+                if !self.filled_in(n, level) {
+                    self.arguments(&n.kids, level);
+                }
             }
             Kind::Unary => {
                 self.text(&n.val);
@@ -724,7 +993,8 @@ impl Printer {
                 self.text("?");
             }
             Kind::ArrayLit => {
-                self.list(["[", "]"], "", &n.kids, level, |p, e, l| p.expr(e, 0, l));
+                let values: Vec<&Node> = n.kids.iter().collect();
+                self.list(["[", "]"], "", &values, level, |p, e, l| p.expr(e, 0, l));
             }
             Kind::ArrayRepeat => {
                 self.text("[");
@@ -742,15 +1012,13 @@ impl Printer {
                 self.text(" ");
                 // `Name { x }` alone could be a name and a block.
                 let several = n.kids.len() > 1;
-                self.list(["{", "}"], " ", &n.kids, level, |p, f, l| {
+                let fields: Vec<&Node> = n.kids.iter().collect();
+                self.list(["{", "}"], " ", &fields, level, |p, f, l| {
                     p.field_init(f, l, several);
                 });
             }
-            Kind::If => {
-                let short = is_short_if(n) && self.fits(|p| p.if_chain(n, level, true, true));
-                self.if_chain(n, level, short, true);
-            }
-            Kind::Match => self.match_arms(n, level, true),
+            Kind::If => self.if_chain(n, level, Tail::Value),
+            Kind::Match => self.match_(n, level, Tail::Value),
             _ => self.text(&n.val),
         }
     }
