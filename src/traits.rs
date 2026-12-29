@@ -220,20 +220,23 @@ impl Signatures {
 
     /// The `dyn` among the parts of a value of this type, if there is one.
     pub(crate) fn has_object(&self, ty: Ty) -> Option<Ty> {
-        self.object_in(ty, &|_| true)
+        self.object_in(ty, &|_| true, false)
     }
 
     /// The same for one that cannot be written out: neither its trait nor one that is written
     /// for the `dyn` itself says how.
     pub(crate) fn unwritten(&self, ty: Ty) -> Option<Ty> {
-        self.object_in(ty, &|of| {
+        let is_one = |of: Ty| {
             let has_own = self.has_own(of, "to_string");
             let all = self.lineage(of);
             !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
-        })
+        };
+        self.object_in(ty, &is_one, true)
     }
 
-    fn object_in(&self, ty: Ty, is_one: &dyn Fn(Ty) -> bool) -> Option<Ty> {
+    /// `is_one` says which ones count. What a type of the program has a text of its own for is
+    /// not looked into then.
+    fn object_in(&self, ty: Ty, is_one: &dyn Fn(Ty) -> bool, by_text: bool) -> Option<Ty> {
         let mut seen: Vec<&'static str> = Vec::new();
         let mut pending = vec![ty];
         let mut found = None;
@@ -243,7 +246,8 @@ impl Signatures {
                     Ty::Dyn(..) if is_one(part) => found = Some(part),
                     Ty::Named(name, _) if !seen.contains(&name) => {
                         seen.push(name);
-                        if let Some(def) = self.type_def(name) {
+                        let has_text = by_text && self.has_own(part, "to_string");
+                        if let Some(def) = self.type_def(name).filter(|_| !has_text) {
                             pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
                         }
                     }

@@ -80,7 +80,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
-            Ty::Dyn(..) => return self.uncompared(ty),
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Equal, looked_at(ty), vec![a, b]),
         })
     }
@@ -123,7 +123,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a, b])
             }
-            Ty::Dyn(..) => return self.uncompared(ty),
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Order, looked_at(ty), vec![a, b]),
         })
     }
@@ -166,7 +166,7 @@ impl Lowerer<'_> {
                 };
                 self.library(function, types, vec![a])
             }
-            Ty::Dyn(..) => return self.uncompared(ty),
+            Ty::Dyn(..) => self.uncompared(ty),
             _ => self.glue_call(Glue::Hash, looked_at(ty), vec![a]),
         })
     }

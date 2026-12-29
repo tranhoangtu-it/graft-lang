@@ -607,6 +607,40 @@ impl<'s> Checker<'s> {
         Some(ret)
     }
 
+    /// Whether a function of the library compares the values it is used with.
+    fn compares(full: &str) -> bool {
+        let Some((module, name)) = full.rsplit_once("::") else {
+            return false;
+        };
+        let known = [
+            "sort",
+            "sorted",
+            "is_sorted",
+            "contains",
+            "index_of",
+            "unique",
+            "dedup",
+            "counts",
+            "max",
+            "min",
+            "clamp",
+            "cmp",
+            "hash",
+            "greatest",
+            "least",
+            "lower_bound",
+            "upper_bound",
+            "binary_search",
+            "starts_with",
+            "ends_with",
+            "to_set",
+            "to_btree_set",
+            "to_heap",
+            "to_binary_heap",
+        ];
+        matches!(module, "std" | "std::vec") && known.contains(&name)
+    }
+
     /// What some functions of the library ask of the types they are used with. One that is
     /// not known yet is looked at when the function around the call has been read.
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
@@ -631,6 +665,11 @@ impl<'s> Checker<'s> {
                 *t,
                 Signatures::has_start,
                 "there is no empty value of type `_`; say with `replace` or `unwrap_or` what to put there",
+            ),
+            (_, [t, ..]) if !self.sigs.traits.is_empty() && Self::compares(full) => (
+                *t,
+                |sigs, t| sigs.has_object(t).is_none_or(|of| sigs.has_own(of, "cmp")),
+                "values of type `_` cannot be compared, since the types of two can differ; go by what a function of the trait gives, as in `sort_by_key(|x| x.name())`",
             ),
             _ => return,
         };

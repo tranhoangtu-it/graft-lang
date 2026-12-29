@@ -386,8 +386,11 @@ impl<'a> Lowerer<'a> {
                 let stmts = self.aside(|s| {
                     let mut lead = format!("{member}{open}");
                     let mut any = false;
-                    for (p, name) in parts.iter().zip(&names).filter(|(p, _)| p.ty != Ty::Unit) {
+                    for (p, name) in parts.iter().zip(&names) {
                         s.show_text(out, &lead);
+                        if p.ty == Ty::Unit {
+                            s.show_text(out, "()");
+                        }
                         if is_named {
                             s.show_text(out, &format!("{name}: "));
                         }

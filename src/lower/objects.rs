@@ -318,11 +318,12 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Values of a `dyn` that somebody wants to compare, and what the trait says about it.
-    pub(super) fn uncompared<X>(&self, of: Ty) -> R<X> {
-        Err(format!(
-            "a `{}` cannot be compared, put in order or be the key of a map, since the types of two can differ, and something in the program does that",
-            of.name()
-        ))
+    /// Stands for the comparison of two values of a `dyn`. The library has code for it that a
+    /// program with such values never gets to; if one does, it ends there.
+    pub(super) fn uncompared(&mut self, of: Ty) -> Expr {
+        let why = format!("a `{}` cannot be compared", of.name());
+        let mut words = vec![Expr::Text(why)];
+        words.extend(self.blame_line(0));
+        self.runtime("__panic", words)
     }
 }

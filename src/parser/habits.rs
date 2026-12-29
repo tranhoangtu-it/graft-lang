@@ -256,6 +256,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
         ("Default" | "default::Default", "default", 0) => "empty",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
