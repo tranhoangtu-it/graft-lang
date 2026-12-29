@@ -162,6 +162,25 @@ fn big_vecs_are_freed_and_their_memory_is_used_again() {
     assert_eq!(out(&src), format!("{}\n0\n", 20 * 299997));
 }
 
+/// Freed blocks of up to 32 MiB in all wait for the next list that needs one. What is more
+/// than that goes back to the system at once.
+#[test]
+fn large_blocks_go_back_to_the_system() {
+    let src = format!(
+        "{FILL}\
+         fn main() uses io {{\n\
+             let mut i = 0;\n\
+             while i < 3 {{\n\
+                 let v = fill(6000000);\n\
+                 i = i + v[0] + 1;\n\
+             }}\n\
+             print(heap_kept() <= 33554432);\n\
+             print(heap_live());\n\
+         }}\n"
+    );
+    assert_eq!(out(&src), "true\n0\n");
+}
+
 #[test]
 fn using_a_moved_vec_is_an_error() {
     let src = "fn eat(v: vec<i64>) -> i64 { return len(v); }\n\

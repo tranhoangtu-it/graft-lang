@@ -191,6 +191,13 @@ impl<'a> Lowerer<'a> {
     /// The words of `a..b` as a value: where it starts, the step and how many there are.
     fn range(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         if let Some(ty) = self.ty(n)?.element() {
+            if ty == Ty::Char {
+                let mut from = [self.word(&n.kids[0])?];
+                let to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
+                let [from] = from;
+                let through = Expr::Const(i64::from(n.val.contains('=')));
+                return Ok(vec![self.runtime("__char_range", vec![from, to, through])]);
+            }
             return Ok(vec![self.wide_range(n, ty)?]);
         }
         let mut from = [self.word(&n.kids[0])?];
@@ -1223,7 +1230,7 @@ fn looked_into(n: &Node) -> &Node {
 }
 
 /// Whether evaluating the node may change something.
-fn acts(n: &Node) -> bool {
+pub(super) fn acts(n: &Node) -> bool {
     matches!(
         n.kind,
         Kind::Call | Kind::Assign | Kind::AssignIndex | Kind::AssignTuple

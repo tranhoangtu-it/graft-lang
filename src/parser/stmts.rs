@@ -490,11 +490,18 @@ impl Parser {
         // In a program with a `next` of its own that can be called as well.
         let is_list =
             habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;
-        if mutable
+        let is_asked = mutable
             && (is_list || !self.beside.next)
-            && self.is_iterated(&name)
-            && !matches!(&*init.val, ".to_deque" | ".peekable")
-        {
+            && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
+        // What never ends cannot be a list: it stays what gives its values one by one.
+        let ends = !habits::is_lazy(&init, false);
+        if is_asked && ends {
+            let rest = &self.toks[self.pos..];
+            let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+            self.one_by_one.retain(|(_, until)| *until > self.pos);
+            self.one_by_one.push((name.clone(), self.pos + end));
+        }
+        if is_asked && ends && !matches!(&*init.val, ".to_deque" | ".peekable") {
             let span = init.span;
             let list = habits::looked_at(init);
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);

@@ -899,6 +899,7 @@ impl<'s> Checker<'s> {
             return;
         }
         let since = cx.lent.len();
+        let before = cx.mark();
         let got = self.child(s, at, cx, |c, v, cx| {
             // `best = &x;` for something that is copied.
             let is_seen = v.kind == Kind::Ref && v.val == "&";
@@ -917,6 +918,9 @@ impl<'s> Checker<'s> {
         let Some(target) = target else {
             return;
         };
+        if std::ptr::eq(s, name) {
+            self.read_before_changed(s, &target, before..cx.mark(), cx);
+        }
         if let Some(var) = target
             .var()
             .filter(|_| super::lending::has_place(target.ty))
@@ -1017,10 +1021,49 @@ impl<'s> Checker<'s> {
             .var_and_path()
             .filter(|(var, path)| !s.val.is_empty() && cx.was_changed(mark..cx.mark(), *var, path));
         self.change(&s.kids[0], s, &target, cx);
-        if let Some((var, _)) = changed_since {
+        // A number is worked out before its place is looked up, so that is no trouble for one.
+        let ty = cx.resolve(target.ty);
+        let is_number = ty.is_whole() || ty.has_point() || ty.is_wide() || ty == Ty::Bool;
+        if let Some((var, _)) = changed_since.filter(|_| !is_number) {
             let msg = format!(
                 "the value changes `{}`, which this adds to; work the value out first",
                 cx.vars[var].name
+            );
+            self.error(cx, "E0404", s, msg, None);
+        }
+    }
+
+    /// `x = x + f()` reads `x` before `f` runs, and `x += f()` after it. They are one statement
+    /// here, the second one, so the first has to be written that way when `f` changes `x`.
+    fn read_before_changed(
+        &mut self,
+        s: &Node,
+        target: &Looked,
+        marks: std::ops::Range<usize>,
+        cx: &mut Cx<'_>,
+    ) {
+        let value = &s.kids[0];
+        let adds = value.kind == Kind::Binary
+            && matches!(value.kids.first(), Some(own) if own.kind == Kind::Var && own.val == s.val);
+        let ty = cx.resolve(target.ty);
+        let is_number = ty.is_whole() || ty.has_point() || ty.is_wide() || ty == Ty::Bool;
+        let Some((var, path)) = target.var_and_path().filter(|_| adds && is_number) else {
+            return;
+        };
+        let path = path.to_string();
+        if !cx.was_changed(marks, var, &path) {
+            return;
+        }
+        // Whether it was written with `=` alone says the text.
+        let file = self.project.files.get(s.span.file as usize);
+        let text = file.map_or("", |f| f.text.as_str());
+        let rest = text.get(s.span.start as usize..).unwrap_or("");
+        let after = rest.trim_start_matches(|c: char| c.is_alphanumeric() || "_.:".contains(c));
+        let after = after.trim_start();
+        if after.starts_with('=') && !after.starts_with("==") {
+            let msg = format!(
+                "`{0}` is read here before the rest of the value changes it; work that out first, or write `{0} {1}= ..`, which reads `{0}` afterwards",
+                s.val, value.val
             );
             self.error(cx, "E0404", s, msg, None);
         }

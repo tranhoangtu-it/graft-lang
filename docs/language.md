@@ -124,8 +124,10 @@ can change: `some(mut x)`, `for mut line in lines`.
 The operators, from the loosest to the tightest: `||`, `&&`, `== !=`, `< <= > >=`, `|`, `^`, `&`,
 `<< >>`, `+ -`, `* / %`, `- !`. Two values of the same type can be compared, except functions: lists
 element by element, structs field by field, and enums by the order of their variants. `+` also joins
-strings. Arguments are evaluated from left to right, and `&&` and `||` stop early. `place = value`
-works out the value before the place, and `place += value` the place first. `f64::NAN` is equal to
+strings. Arguments are evaluated from left to right, and `&&` and `||` stop early, while `&`, `|`
+and `^` between two `bool`s work out both sides. `place = value` works out the value before the
+place, and so does `place += value` when the place holds a number; with a string or a list on the
+left the place comes first. `f64::NAN` is equal to
 nothing, not even itself, so it can't be found in a list or a map, and a list with one in it is
 sorted in no particular way.
 
@@ -1338,6 +1340,12 @@ or `remove`. `s.spawn` can't be called in a thread of the scope `s`, the parts o
 What Rust hands on as an `impl Iterator` is a list here, worked out at once. A chain whose lambdas print or change
 something can't be kept, handed on or returned like that, since it would happen at another time. This is seen
 in the lambda itself, not in the functions it calls.
+
+A variable that gives its values one by one without an end, such as `v.iter().cycle()` or `(1..).map(f)`,
+answers `next()` and `by_ref()`. A question that stops at the first answer, such as `any`, `find`,
+`position` or `nth`, is for one that ends. When the second side of a `zip` is the shorter one, the first
+side has been asked for one more value, which shows only if it prints or counts; Rust doesn't ask a
+slice or a range for that one.
 
 There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file

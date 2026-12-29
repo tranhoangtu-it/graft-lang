@@ -48,3 +48,17 @@ fn make_ascii_lowercase(c: &mut char) {
 fn is_control(c: char) -> bool {
     c < ' ' || c >= 127 && c < 160
 }
+
+// The characters from one to another, which is one of them if `through` is 1. The numbers
+// that stand for no character are left out.
+fn __char_range(from: char, to: char, through: i64) -> vec<char> {
+    let mut out: vec<char> = [];
+    let mut code = from + 0;
+    while code < to + through {
+        if code < 0xD800 || code > 0xDFFF {
+            out.push(to_char(code));
+        }
+        code += 1;
+    }
+    out
+}

@@ -80,6 +80,20 @@ pub(super) fn of_rust(name: &str, count: usize) -> &str {
     known.next().map_or(name, |(_, _, some)| &some[1..])
 }
 
+/// What a question that ends at the first answer is called for a variable that gives its
+/// values one by one: the values up to the answer are taken from it.
+pub(super) fn taking(name: &str, count: usize) -> &str {
+    match (name, count) {
+        ("any", 2) => "pop_any",
+        ("all", 2) => "pop_all",
+        ("find", 2) => "pop_find",
+        ("position", 2) => "pop_position",
+        ("find_map", 2) => "pop_find_map",
+        ("nth", 2) => "pop_nth",
+        _ => name,
+    }
+}
+
 /// `.greatest().unwrap()` is `.max()`.
 fn without_option(n: &Node) -> Option<&'static str> {
     let mut known = OF_SOME.iter();
@@ -371,7 +385,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             false => inner,
         });
     }
-    if matches!((last, args.len()), ("new", 0) | ("with_capacity", 1)) {
+    if matches!(
+        (last, args.len()),
+        ("new" | "default", 0) | ("with_capacity", 1)
+    ) {
         return Ok(match owner {
             "String" => empty(Kind::Str),
             "Vec" => empty(Kind::ArrayLit),
@@ -381,6 +398,18 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             "BTreeSet" => call("new_btree_set", vec![]),
             "VecDeque" => call("new_deque", vec![]),
             "BinaryHeap" => call("new_binary_heap", vec![]),
+            // `u64::default()` is the zero of that type, `bool::default()` is `false`.
+            "bool" if last == "default" => Node::new(Kind::Bool, "false", vec![]),
+            "f64" if last == "default" => Node::new(Kind::Float, "0.0", vec![]),
+            number if last == "default" && converts_to(number).is_some() => {
+                let kind = if number == "f32" {
+                    Kind::Float
+                } else {
+                    Kind::Int
+                };
+                let zero = Node::new(kind, "0", vec![]);
+                call(converts_to(number).unwrap_or("to_i64"), vec![zero])
+            }
             _ => return Err(args),
         });
     }
@@ -431,7 +460,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("serde_json", "to_string_pretty", 1) => "try_to_json_pretty",
         ("serde_json", "to_value", 1) => "to_value",
         ("String", "from", 1) => "to_string",
-        ("Vec", "from", 1) => ".to_vec",
+        ("Vec", "from" | "from_iter", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
         ("BTreeMap", "from" | "from_iter", 1) => ".to_btree_map",
@@ -444,6 +473,13 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         }
         ("iter", "successors", 2) => "std::iter::successors",
         ("iter", "once", 1) => return Ok(Node::new(Kind::ArrayLit, "", args)),
+        // `std::iter::zip(&a, &b)` looks at both, as `a.iter().zip(&b)` does.
+        ("iter", "zip", 2) => {
+            let first = looked_at(args.remove(0));
+            args.insert(0, first);
+            return Ok(method("zip", args, &[]));
+        }
+        ("iter", "repeat_n", 2) => return Ok(Node::new(Kind::ArrayRepeat, "", args)),
         ("iter", "empty", 0) => return Ok(empty(Kind::ArrayLit)),
         ("iter", "repeat" | "repeat_with" | "from_fn", 1) => {
             return Ok(call(&format!("std::iter::{last}"), args));
@@ -830,6 +866,15 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
     if of_two && (owner == "cmp" || owner == "std::cmp") {
         return Some(function_of(&["a", "b"], |args| method(last, args, types)));
     }
+    // `.or_insert_with(Stats::default)` and `.unwrap_or_else(Default::default)`
+    if last == "default" && owner.starts_with(char::is_uppercase) {
+        let made = match owner {
+            "Default" => call("empty", vec![]),
+            _ => Node::new(Kind::Call, name, vec![]),
+        };
+        let body = Node::new(Kind::Block, "", vec![made]);
+        return Some(Node::new(Kind::Lambda, "", vec![body]));
+    }
     // `.map_err(AppError::from)`: which function that is follows from the value.
     let converts = last == "from" && owner.starts_with(char::is_uppercase);
     let is_type = converts
@@ -1062,7 +1107,14 @@ pub(super) fn is_made(n: &Node) -> bool {
 
 /// Whether the value need not be a list, although a loop can go over it.
 fn is_other(n: &Node) -> bool {
-    let keeps = [".rev", ".step_by", ".union", ".intersection", ".difference"];
+    let keeps = [
+        ".rev",
+        ".step_by",
+        ".union",
+        ".intersection",
+        ".difference",
+        ".symmetric_difference",
+    ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
         Kind::Call if n.val == ".rev" || n.val == ".step_by" => is_other(&n.kids[0]),
@@ -1263,6 +1315,28 @@ impl Parser {
             }
             _ => None,
         }))
+    }
+
+    /// Whether a variable declared here is asked something that takes only some of its
+    /// values, as in `it.any(..)`, after which the rest is still to come.
+    pub(super) fn is_asked_in_part(&self, name: &str) -> bool {
+        let asks = |t: &T| {
+            let method = match t {
+                T::Ident(w) => w.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')),
+                _ => None,
+            };
+            method.is_some_and(|m| taking(m, 2) != m)
+        };
+        let rest = &self.toks[self.pos..];
+        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+        let mut pairs = rest[..end].windows(2);
+        pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
+    }
+
+    /// Whether the variable `name` gives its values one by one here.
+    pub(super) fn is_asked(&self, name: &str) -> bool {
+        let mut known = self.one_by_one.iter().rev();
+        known.any(|(asked, until)| asked == name && self.pos < *until)
     }
 
     /// Whether a variable declared here is asked for one value after the other, as in

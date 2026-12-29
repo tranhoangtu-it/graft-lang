@@ -432,6 +432,9 @@ struct Parser {
     also: Vec<Node>,
     /// A `ref mut` was read in the pattern, so what it is for is lent to be changed.
     lends: bool,
+    /// The variables that give their values one by one, each with the token its function
+    /// ends before.
+    one_by_one: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -515,6 +518,7 @@ impl Parser {
             default_for: None,
             also: Vec::new(),
             lends: false,
+            one_by_one: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),

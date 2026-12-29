@@ -125,3 +125,20 @@ fn every_function_that_takes_a_position_checks_it() {
         );
     }
 }
+
+/// `x += f(&mut x)` works its value out first, as Rust does for numbers. Written out as
+/// `x = x + f(&mut x)` Rust reads `x` before the call, which would be another number: that
+/// form says so instead of giving one of the two.
+#[test]
+fn a_value_is_not_read_before_the_rest_of_it_changes_it() {
+    let bump = "fn bump(x: &mut i64) -> i64 { *x += 10; 1 }\n";
+    let explicit = main_of("let mut x = 1; x = x + bump(&mut x); print(x);");
+    let found = diag_codes(&format!("{bump}{explicit}"));
+    assert_eq!(
+        found.first().map(String::as_str),
+        Some("E0404"),
+        "{found:?}"
+    );
+    let compound = main_of("let mut x = 1; x += bump(&mut x); print(x);");
+    assert_eq!(run_full(&format!("{bump}{compound}")).out, "12\n");
+}

@@ -1,0 +1,3 @@
+["in", "inn", "tea", "ten", "to"] true false 3
+16 1
+Node { value: 0, next: None, kids: [] } 2

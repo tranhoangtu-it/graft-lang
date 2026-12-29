@@ -15,6 +15,11 @@ fn wrapping_mul(a: u64, b: u64) -> u64 {
     a * b
 }
 
+fn div_ceil(n: u64, m: u64, __line: i64, __site: i64) -> u64 {
+    let whole = n / m;
+    if whole * m == n { whole } else { whole + 1 }
+}
+
 fn wrapping_neg(a: u64) -> u64 {
     -a
 }

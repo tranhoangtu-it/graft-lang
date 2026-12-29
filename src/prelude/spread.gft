@@ -163,7 +163,8 @@ fn __show_start(out: i64, t: i64, count: i64) -> i64 {
 
 // `{:e}` of the number that is written in `t` with the fewest digits: `1234.5` is `1.2345e3`.
 fn __show_exponent(out: i64, t: i64) -> i64 {
-    let text: string = clone(__own(t));
+    // The text stays with whoever made it.
+    let text: string = __own(__clone_text(t));
     if contains(text, 'N') || contains(text, 'i') {
         return __add(out, __word(text));
     }

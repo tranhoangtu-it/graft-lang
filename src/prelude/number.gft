@@ -399,14 +399,17 @@ fn __parse_float(s: &string) -> option<f64> {
     if negative || n > 0 && s[0] == '+' {
         i = 1;
     }
-    if s == "inf" || s == "+inf" {
-        return some(1e308 * 10.0);
-    }
-    if s == "-inf" {
-        return some(-1e308 * 10.0);
-    }
-    if s == "NaN" {
-        return some(0.0 * (1e308 * 10.0));
+    // No number starts with a letter, but `inf`, `infinity` and `nan` do, written large or
+    // small.
+    if i < n && s[i] > '9' {
+        let word = __part(s, i, n);
+        if eq_ignore_ascii_case(word, "inf") || eq_ignore_ascii_case(word, "infinity") {
+            return some(if negative { -1e308 * 10.0 } else { 1e308 * 10.0 });
+        }
+        if eq_ignore_ascii_case(word, "nan") {
+            return some(0.0 * (1e308 * 10.0));
+        }
+        return none;
     }
     // The first 18 digits as a number, all of them, and how much smaller the whole
     // is than the digits say.

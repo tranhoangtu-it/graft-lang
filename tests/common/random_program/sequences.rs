@@ -332,7 +332,10 @@ impl Gen {
         let ty = self.types.any(&mut self.rng);
         let (first, second) = (self.expr(&ty, 1), self.expr(&ty, 1));
         let (name, count) = (self.fresh("v"), self.fresh("n"));
+        // The condition is asked in every round, so it takes nothing away.
+        self.loops.push(None);
         let cond = self.expr(&T::Bool, 1);
+        self.loops.pop();
         self.declare(&name, &ty, Hold::Own, false, 0);
         let (label, how) = match self.rng.pct(50) {
             true => (format!("'{name}: "), format!(" '{name}")),

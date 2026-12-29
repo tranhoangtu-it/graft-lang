@@ -30,6 +30,19 @@ fn abs(x: f64) -> f64 {
     __own(__word(x) & 0x7FFFFFFFFFFFFFFF)
 }
 
+// The greater one. What is not a number gives way to the other one.
+fn max(a: f64, b: f64) -> f64 {
+    if a != a || b > a { b } else { a }
+}
+
+fn min(a: f64, b: f64) -> f64 {
+    if a != a || b < a { b } else { a }
+}
+
+fn recip(x: f64) -> f64 {
+    1.0 / x
+}
+
 fn sqrt(x: f64) -> f64 {
     __sqrt(x)
 }

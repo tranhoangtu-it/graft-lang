@@ -403,6 +403,10 @@ impl Parser {
             "next_back" if starts_over => "last",
             name => name,
         };
+        let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
+            true => habits::taking(name, kids.len()),
+            false => name,
+        };
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
         }
@@ -443,6 +447,11 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
+            // `chars.as_str()`: the text that is still to come.
+            "as_str" if kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) => {
+                let rest = habits::call(".to_vec", kids);
+                habits::call(".join", vec![rest, Node::new(Kind::Str, "", vec![])])
+            }
             "flush" if self.streams.has_own && kids.len() == 1 => habits::call(".flush_all", kids),
             _ if self.sockets || self.streams.has_own || !self.readers.is_empty() => {
                 let is_lent = kids.first().is_some_and(|k| k.kind == Kind::Ref);

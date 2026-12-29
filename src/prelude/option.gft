@@ -152,6 +152,33 @@ fn as_mut<T>(o: &mut option<T>) -> option<&mut T> {
 }
 
 // The value where it is; what `f` gives is put there if there is none.
+// The other one, if there is something here.
+fn and<T, U>(o: option<T>, other: option<U>) -> option<U> {
+    match o {
+        some(_) => other,
+        none => none,
+    }
+}
+
+// The one that is there, if only one of them is.
+fn xor<T>(o: option<T>, other: option<T>) -> option<T> {
+    match (o, other) {
+        (some(x), none) => some(x),
+        (none, some(y)) => some(y),
+        _ => none,
+    }
+}
+
+fn get_or_insert<T>(o: &mut option<T>, x: T) -> &mut T {
+    if is_none(o) {
+        o = some(x);
+    }
+    match o {
+        some(x) => x,
+        none => panic("nothing was put there"),
+    }
+}
+
 fn get_or_insert_with<T>(o: &mut option<T>, f: fn() -> T) -> &mut T {
     if is_none(o) {
         o = some(f());

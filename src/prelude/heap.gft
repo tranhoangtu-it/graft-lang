@@ -274,6 +274,12 @@ fn __size_of(block: i64) -> i64 {
     if index == 0 { __peek(chunk) - 128 } else { __peek(chunk + index * 128) }
 }
 
+// How many bytes of freed large blocks wait here for the next one that needs them, instead
+// of going back to the system.
+fn heap_kept() -> i64 {
+    __peek(__heap() + 216)
+}
+
 // How many blocks of the heap are in use.
 fn heap_live() -> i64 {
     if __threads() {

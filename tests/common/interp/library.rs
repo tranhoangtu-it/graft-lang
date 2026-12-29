@@ -552,6 +552,8 @@ impl<'a> Machine<'a> {
                 Val::option(at.and_then(|i| v.get(i)).cloned())
             }
             ("to_f64" | "to_i64", [v @ (Val::Int(_) | Val::Float(_))]) => v.clone(),
+            ("min", [Val::Float(x), Val::Float(y)]) => Val::Float(x.min(*y)),
+            ("max", [Val::Float(x), Val::Float(y)]) => Val::Float(x.max(*y)),
             ("min", [x, y]) => if y.order(x) == Some(Ordering::Less) {
                 y
             } else {
@@ -814,8 +816,8 @@ impl<'a> Machine<'a> {
             "trim_start" => Val::bytes(trim_start(s).to_vec()),
             "trim_end" => Val::bytes(trim_end(s).to_vec()),
             "split" if rest[0].str().is_empty() => {
-                let why = "cannot split a string at an empty one; `chars` gives its characters";
-                return self.trap(why, n);
+                let parts = text().split("").map(|p| Val::bytes(p.as_bytes().to_vec()));
+                Val::list(parts.collect())
             }
             "split" => Val::list(split(s, rest[0].str())),
             "lines" => {
@@ -868,7 +870,10 @@ impl<'a> Machine<'a> {
                 let parts: Vec<&[u8]> = all.into_iter().map(|(_, b)| b).collect();
                 Val::bytes(parts.concat())
             }
-            "replace" if rest[0].str().is_empty() => Val::bytes(s.to_vec()),
+            "replace" if rest[0].str().is_empty() => {
+                let between = String::from_utf8_lossy(rest[1].str()).into_owned();
+                Val::bytes(text().replace("", &between).into_bytes())
+            }
             "replace" => {
                 let parts = split(s, rest[0].str());
                 let parts: Vec<&[u8]> = parts.iter().map(Val::str).collect();
@@ -917,11 +922,7 @@ impl<'a> Machine<'a> {
                 })
             }
             "parse_i64" => Val::option(text().parse().ok().map(Val::Int)),
-            "parse_f64" => {
-                let digits = s.iter().any(u8::is_ascii_digit);
-                let parsed = text().parse().ok().filter(|_| digits);
-                Val::option(parsed.map(Val::Float))
-            }
+            "parse_f64" => Val::option(text().parse().ok().map(Val::Float)),
             _ => panic!("interpreter: no `{name}` of a string"),
         })
     }

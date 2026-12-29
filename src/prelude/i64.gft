@@ -311,7 +311,9 @@ fn div_euclid(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
 }
 
 fn div_ceil(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
-    -(-n / __not_zero(m))
+    let whole = n / __not_zero(m);
+    // The division leaves out what is left, which is upwards only between different signs.
+    if n % m != 0 && n < 0 == m < 0 { whole + 1 } else { whole }
 }
 
 fn __not_zero(m: i64, __line: i64, __site: i64) -> i64 {
@@ -412,12 +414,32 @@ fn checked_mul(a: i64, b: i64) -> option<i64> {
     if a == -1 && b == least || b == -1 && a == least || out / b != a { none } else { some(out) }
 }
 
+// The least number divided by -1 is one more than the greatest.
 fn checked_div(a: i64, b: i64) -> option<i64> {
-    if b == 0 { none } else { some(a / b) }
+    if b == 0 || a == MIN && b == -1 { none } else { some(a / b) }
 }
 
 fn checked_rem(a: i64, b: i64) -> option<i64> {
-    if b == 0 { none } else { some(a % b) }
+    if b == 0 || a == MIN && b == -1 { none } else { some(a % b) }
+}
+
+fn checked_neg(a: i64) -> option<i64> {
+    if a == MIN { none } else { some(-a) }
+}
+
+fn checked_abs(a: i64) -> option<i64> {
+    if a == MIN { none } else { some(abs(a)) }
+}
+
+fn wrapping_abs(a: i64) -> i64 {
+    if a < 0 { -a } else { a }
+}
+
+fn saturating_pow(base: i64, exponent: i64) -> i64 {
+    match checked_pow(base, exponent) {
+        some(power) => power,
+        none => if base < 0 && exponent % 2 == 1 { MIN } else { MAX },
+    }
 }
 
 fn checked_pow(base: i64, exponent: i64) -> option<i64> {

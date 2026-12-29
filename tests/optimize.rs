@@ -533,6 +533,18 @@ fn what_a_round_does_first_is_seen_before_its_check_fails() {
     fn main() uses io {\n    let mut v = [];\n    for i in 0..4 { v.push(i * i); }\n\
         let at = args().len() + 3;\n    show(&v, at, 2);\n    show(&v, at + 1, 0);\n    show(&v, at + 1, 2);\n}\n";
     assert_eq!(same_both_ways(src), ("0\n9\n1\n9\n0\n".to_string(), 101));
+    // Of two checks that fail in the first round the first one speaks, also when the second
+    // one is the same in every round and could stand before the loop.
+    let two =
+        "fn main() uses io {\n    let mut v: vec<i64> = [];\n    for i in 0..3 { v.push(i); }\n\
+        let far = args().len() + 9;\n    let mut total = 0;\n    let mut i = 5;\n\
+        loop {\n        total += v[i];\n        total += v[far];\n        i += 1;\n\
+            if i > 7 {\n            break;\n        }\n    }\n    print(total);\n}\n";
+    for release in [false, true] {
+        let first = "error: index 5 is out of range for length 3\n";
+        let ran = run_tier(two, release);
+        assert!(ran.err.starts_with(first), "{release}: {}", ran.err);
+    }
 }
 
 /// `i <= len(v)` is no reason to leave out the check of `v[i]`, and neither is a condition
@@ -553,4 +565,8 @@ fn a_condition_that_allows_the_length_itself_keeps_the_check() {
         );
         assert_eq!(same_both_ways(&src), ("28 -1\n".to_string(), 101), "{cond}");
     }
+    // The same where the list and its length are at hand.
+    let here = "fn main() uses io {\n    let mut v: vec<i64> = [];\n    for i in 0..5 { v.push(i * 7); }\n\
+        let at = args().len() + 5;\n    if at <= len(v) {\n        print(v[at]);\n    }\n    print(0);\n}\n";
+    assert_eq!(same_both_ways(here), (String::new(), 101));
 }

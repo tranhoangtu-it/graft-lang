@@ -264,10 +264,20 @@ fn trim_end(s: &string) -> string {
 
 // The parts between the places where `at` stands. There is always at least one.
 fn split(s: &string, at: &string, __line: i64, __site: i64) -> vec<string> {
-    if len(at) == 0 {
-        panic("cannot split a string at an empty one; `chars` gives its characters");
-    }
     let mut out: vec<string> = [];
+    if len(at) == 0 {
+        // Between all characters, with nothing before the first and after the last.
+        push(&mut out, "");
+        let mut from = 0;
+        for to in 1..len(s) + 1 {
+            if to == len(s) || s[to] & 192 != 128 {
+                push(&mut out, __part(s, from, to));
+                from = to;
+            }
+        }
+        push(&mut out, "");
+        return out;
+    }
     let mut from = 0;
     loop {
         let to = __find_part(s, at, from);
@@ -528,10 +538,17 @@ fn rsplit_once(s: &string, at: &string) -> option<(string, string)> {
 // ---- making others ----------------------------------------------------------
 
 fn replace(s: &string, old: &string, new: &string) -> string {
-    if len(old) == 0 {
-        return clone(s);
-    }
     let mut out = __word("");
+    if len(old) == 0 {
+        // Nothing stands before every character and after the last one.
+        for i in 0..len(s) {
+            if s[i] & 192 != 128 {
+                out = __add(out, __word(new));
+            }
+            out = __add_byte(out, s[i]);
+        }
+        return __own(__add(out, __word(new)));
+    }
     let mut from = 0;
     loop {
         let to = __find_part(s, old, from);

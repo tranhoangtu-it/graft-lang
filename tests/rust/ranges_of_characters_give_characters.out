@@ -1,0 +1,9 @@
+abcde ABCD
+xyzcba
+['x', 'y', 'z'] true false
+['m', 'n', 'o'] 4
+[('a', 1), ('b', 2), ('c', 3)] Some('z')
+def abc abcde
+012
+2
+['X', 'Y', 'Z'] ["ab", "ab"]

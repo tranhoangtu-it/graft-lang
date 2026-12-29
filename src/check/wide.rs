@@ -212,14 +212,18 @@ impl<'s> Checker<'s> {
     /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
     /// 128 bits. Gives the type.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        let mut ty = Ty::I64;
+        let is_char = s.kids.iter().take(2).any(|end| end.kind == Kind::Char);
+        let mut ty = if is_char { Ty::Char } else { Ty::I64 };
         for i in 0..2 {
             self.child(s, i, cx, |c, x, cx| {
                 let Some(got) = c.value(x, Some(ty), cx) else {
                     return;
                 };
                 let got = cx.resolve(got);
-                if got.is_wide() && !ty.is_wide() && (i == 0 || is_literal(&s.kids[0])) {
+                if got == Ty::Char && ty == Ty::I64 && i == 0 {
+                    // From one character to another: characters, as they are in Rust.
+                    ty = got;
+                } else if got.is_wide() && !ty.is_wide() && (i == 0 || is_literal(&s.kids[0])) {
                     ty = got;
                 } else if !c.goes_into(x, ty, got, cx) {
                     c.mismatch(cx, x, ty, got, "end of the range");

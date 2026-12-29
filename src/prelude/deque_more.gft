@@ -76,3 +76,66 @@ fn make_contiguous<T>(d: &mut deque<T>) -> &mut vec<T> {
 fn as_slices<T>(d: &deque<T>) -> (vec<T>, vec<T>) {
     (d.to_vec(), [])
 }
+
+// ---- questions that end at the first answer -------------------------------------------
+
+// Whether one of the next values is wanted. Those up to it are taken out, as they are from
+// what gives its values one by one.
+fn pop_any<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> bool {
+    loop {
+        match pop_front(d) {
+            some(x) => if wanted(x) {
+                return true;
+            },
+            none => return false,
+        }
+    }
+}
+
+fn pop_all<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> bool {
+    loop {
+        match pop_front(d) {
+            some(x) => if !wanted(x) {
+                return false;
+            },
+            none => return true,
+        }
+    }
+}
+
+fn pop_find<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<T> {
+    loop {
+        let next = pop_front(d)?;
+        if wanted(next) {
+            return some(next);
+        }
+    }
+}
+
+fn pop_position<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<i64> {
+    let mut at = 0;
+    loop {
+        let next = pop_front(d)?;
+        if wanted(next) {
+            return some(at);
+        }
+        at += 1;
+    }
+}
+
+fn pop_find_map<T, U>(d: &mut deque<T>, f: fn(&T) -> option<U>) -> option<U> {
+    loop {
+        let found = f(pop_front(d)?);
+        if found.is_some() {
+            return found;
+        }
+    }
+}
+
+// The value after `n` others, which are taken out with it.
+fn pop_nth<T>(d: &mut deque<T>, n: i64) -> option<T> {
+    for _ in 0..n {
+        pop_front(d)?;
+    }
+    pop_front(d)
+}

@@ -1,0 +1,7 @@
+true
+3 true
+{"x": Acc { count: 1, total: 1.5, names: [], by: {}, last: None, on: false }, "y": Acc { count: 0, total: 0.0, names: ["n"], by: {}, last: None, on: false }}
+0
+Pair(0, "") Cfg { mode: Idle, acc: Acc { count: 0, total: 0.0, names: [], by: {}, last: None, on: false }, depth: 0 } Idle
+0 "" [] 0 0
+(0, "", false) 2

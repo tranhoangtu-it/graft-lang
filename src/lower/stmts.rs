@@ -1,6 +1,6 @@
 //! Statements and blocks.
 
-use super::exprs::{is_place, Spot};
+use super::exprs::{acts, is_place, Spot};
 use super::flow::{can_leave, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
@@ -45,6 +45,19 @@ fn added(s: &Node) -> Option<Vec<&Node>> {
         && stays;
     parts.reverse();
     fits.then_some(parts)
+}
+
+/// Whether a value of this type is a number that `+=` and the like change by themselves.
+fn is_number(ty: Ty) -> bool {
+    ty.is_whole() || ty.has_point() || ty.is_wide() || ty == Ty::Bool
+}
+
+/// The operators that have a form with `=`.
+fn is_arithmetic(op: &str) -> bool {
+    matches!(
+        op,
+        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+    )
 }
 
 impl<'a> Lowerer<'a> {
@@ -287,6 +300,14 @@ impl<'a> Lowerer<'a> {
                 return self.add_to(s, &parts);
             }
         }
+        // `x += f()`: only what does something can change `x` on the way.
+        if let (Kind::Binary, [own, more]) = (s.kids[0].kind, s.kids[0].kids.as_slice()) {
+            let is_own = own.kind == Kind::Var && own.val == s.val;
+            let is_plain = self.target(&s.kids[0]).is_none() && self.ty(own)? == ty;
+            if is_own && is_plain && is_number(ty) && acts(more) && is_arithmetic(&s.kids[0].val) {
+                return self.add_number(&s.kids[0].val, own, more, ty, s);
+            }
+        }
         let values = self.value_of(&s.kids[0], ty)?;
         self.store_name(&s.val, ty, values)
     }
@@ -358,6 +379,9 @@ impl<'a> Lowerer<'a> {
         }
         // A call can give the place.
         let ty = self.ty(target)?.target();
+        if !s.val.is_empty() && is_number(ty) {
+            return self.add_number(&s.val, target, value, ty, s);
+        }
         if !s.val.is_empty() {
             // The place comes first, as in `x = x + value`. Nothing in the value changes
             // what it is part of.
@@ -369,33 +393,51 @@ impl<'a> Lowerer<'a> {
                 let place = self.replaced(place, ty, &mut new)?;
                 return self.write(place, new.to_vec());
             }
-            let other = self.ty(value)?;
-            if ty.is_wide() || other.is_wide() {
-                let value = self.value_of(value, other)?;
-                let old = place.words(self.layouts.width(ty)?);
-                let new = self.wide_operation(&s.val, (ty, old), (other, value), s)?;
-                return self.write(place, new);
-            }
             let value = match ty {
                 Ty::String => self.added(value)?,
                 _ => self.lend(value, ty)?,
             };
             let old = place.word(0);
-            let new = if ty == Ty::String {
-                self.runtime("__add", vec![old, value])
-            } else {
-                let kind = match self.ty(&s.kids[1])? {
-                    other if other.is_whole() && !matches!(&*s.val, "<<" | ">>") => {
-                        ty.with_whole(other)
-                    }
-                    _ => ty,
-                };
-                self.operation(&s.val, kind, old, value, self.line(s))?
+            let new = match ty {
+                Ty::String => self.runtime("__add", vec![old, value]),
+                _ => self.operation(&s.val, ty, old, value, self.line(s))?,
             };
             return self.write(place, vec![new]);
         }
         let values = self.value_of(value, ty)?;
         self.store_place(target, ty, values)
+    }
+
+    /// `place op= value` for a number. The value is worked out first and the place is looked up
+    /// after that, as in Rust: what the value does to the place counts.
+    fn add_number(
+        &mut self,
+        op: &str,
+        target: &'a Node,
+        value: &'a Node,
+        ty: Ty,
+        s: &'a Node,
+    ) -> R<()> {
+        let other = self.ty(value)?;
+        let is_wide = ty.is_wide() || other.is_wide();
+        let mut given = match is_wide {
+            true => self.value_of(value, other)?,
+            false => vec![self.lend(value, ty)?],
+        };
+        self.hold_all(&mut given);
+        let spot = self.after(&mut given, |s| s.spot(target))?;
+        let place = self.steady_place(spot.place);
+        if is_wide {
+            let old = place.words(self.layouts.width(ty)?);
+            let new = self.wide_operation(op, (ty, old), (other, given), s)?;
+            return self.write(place, new);
+        }
+        let kind = match other {
+            other if other.is_whole() && !matches!(op, "<<" | ">>") => ty.with_whole(other),
+            _ => ty,
+        };
+        let new = self.operation(op, kind, place.word(0), given.remove(0), self.line(s))?;
+        self.write(place, vec![new])
     }
 
     /// Gives an element or a field of anything a new value.

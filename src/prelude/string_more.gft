@@ -67,6 +67,9 @@ fn split_inclusive(s: &string, at: &string, __line: i64, __site: i64) -> vec<str
 }
 
 fn matches(s: &string, part: &string) -> vec<string> {
+    if len(part) == 0 {
+        return [""; len(chars(s)) + 1];
+    }
     [clone(part); count(s, part)]
 }
 
@@ -76,12 +79,38 @@ fn matches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
 
 fn match_indices(s: &string, part: &string) -> vec<(i64, string)> {
     let mut out: vec<(i64, string)> = [];
+    if len(part) == 0 {
+        for i in 0..len(s) {
+            if s[i] & 192 != 128 {
+                out.push((i, ""));
+            }
+        }
+        out.push((len(s), ""));
+        return out;
+    }
     let mut from = __find_part(s, part, 0);
     while from >= 0 && len(part) > 0 {
         out.push((from, clone(part)));
         from = __find_part(s, part, from + len(part));
     }
     out
+}
+
+// Cuts the text at `at` and gives what was behind it.
+fn split_off(s: &mut string, at: i64, __line: i64, __site: i64) -> string {
+    let rest = slice(s, at, len(s));
+    truncate(s, at);
+    rest
+}
+
+fn retain(s: &mut string, keep: fn(char) -> bool) {
+    let mut kept = "";
+    for c in chars(s) {
+        if keep(c) {
+            push_char(&mut kept, c);
+        }
+    }
+    s = kept;
 }
 
 fn split_at_checked(s: &string, i: i64) -> option<(string, string)> {

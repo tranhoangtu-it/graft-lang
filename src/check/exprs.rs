@@ -108,6 +108,7 @@ impl<'s> Checker<'s> {
                 // One of 128 bits is a list: a range has room for the usual numbers only.
                 match self.both_ends(n, cx) {
                     wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
+                    Ty::Char => Some(Ty::Vec(&Ty::Char)),
                     _ => Some(RANGE),
                 }
             }
@@ -332,15 +333,14 @@ impl<'s> Checker<'s> {
             "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
             "+" | "-" | "*" | "/" | "%" if Self::is_numeric(ty, cx) => true,
             "+" | "-" | "*" | "/" | "%" => ty.is_whole() || ty.has_point(),
+            // Both sides are worked out, unlike with `&&` and `||`.
+            "&" | "|" | "^" if ty == Ty::Bool => true,
             _ => ty.is_whole(),
         };
         if result {
             return Some(ty);
         }
         let hint = match (ty, op) {
-            (Ty::Bool, "&") => "; between `bool`s write `&&`",
-            (Ty::Bool, "|") => "; between `bool`s write `||`",
-            (Ty::Bool, "^") => "; between `bool`s write `!=`",
             (Ty::Vec(_), "+") => "; `append` adds the elements of one `vec` to another",
             (Ty::Param(_), _) => {
                 "; a value of a type parameter can be compared, cloned, hashed and printed, and with `T: number` it is one of the numbers"

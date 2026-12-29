@@ -799,7 +799,13 @@ impl Parser {
             self.keep_lengths(&name, generics, &kids, &named);
         }
         let lengths = mem::take(&mut self.lengths);
-        if starts && !lengths.is_empty() && generics.is_none() {
+        // One with itself inside, as in a tree, starts with what its fields start with.
+        let is_own = |t: Ty| matches!(t, Ty::Named(own, _) if own == name);
+        let has_itself = kids.iter().any(|field| {
+            let ty = field.kids.first().and_then(|t| t.ty.get());
+            ty.is_some_and(|t| t.any(&mut |t| is_own(t)))
+        });
+        if starts && (!lengths.is_empty() || has_itself) && generics.is_none() {
             self.start_with_arrays(&name, &kids, &lengths);
         }
         kids.extend(generics);
