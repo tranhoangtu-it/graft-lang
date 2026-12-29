@@ -150,6 +150,7 @@ impl Checker<'_> {
             decl: None,
             lender: None,
         };
+        cx.note_object(Some(ty));
         self.bind(&b.val, Some(ty), b, source, cx);
         Some(cx.resolve(ty))
     }

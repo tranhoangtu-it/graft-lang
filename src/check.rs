@@ -91,6 +91,7 @@ pub(crate) fn check_noting(
         sigs,
         diags: Vec::new(),
         implied: Vec::new(),
+        asking: Vec::new(),
         open_lets: HashSet::new(),
         known: HashMap::new(),
     };
@@ -121,6 +122,8 @@ struct Checker<'s> {
     sigs: &'s Signatures,
     diags: Vec<Diagnostic>,
     implied: Vec<String>,
+    /// The types that are being looked at for a trait.
+    asking: Vec<(Ty, Ty)>,
     /// The `let`s of the function, by address, whose type was not complete where they stand.
     open_lets: HashSet<usize>,
     /// What an earlier look at the function found out about them.
@@ -525,7 +528,7 @@ impl<'s> Checker<'s> {
                 let msg = format!("parameter `{}` is declared twice", p.val);
                 self.error(&cx, "E0103", p, msg, None);
             }
-            cx.declare(Var {
+            cx.declare_param(Var {
                 name: &p.val,
                 ty,
                 mutable: p.kind == Kind::ParamMut

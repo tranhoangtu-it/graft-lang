@@ -7,7 +7,8 @@ use crate::lexer::{is_name, SyntaxError, T};
 
 use super::traits::{self, Bounds};
 use super::{habits, settle, Parser, R};
-use crate::types::Ty;
+use crate::traits::library_name;
+use crate::types::{is_tuple, Ty, BUILTIN_TYPES};
 
 /// What stands before the body of a function.
 pub(super) struct Header {
@@ -81,12 +82,19 @@ impl Parser {
         }
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
-        let named = ty.ty.get().filter(|t| !is_param(&t.name()));
-        let (Some(of), Some(Ty::Named(name, _) | Ty::Dyn(name, _))) = (named, named) else {
-            return self.err(
-                "E0002",
-                "an `impl` is for a type of the program".to_string(),
-            );
+        let of = ty.ty.get().unwrap_or(Ty::Unit);
+        // What is written for every type is a function that takes any.
+        let owner = match (library_name(of), of) {
+            (Some(name), _) => name,
+            (_, Ty::Named(name, _)) if is_param(name) => String::new(),
+            (_, Ty::Named(name, _) | Ty::Dyn(name, _)) if !is_tuple(name) => name.to_string(),
+            _ => {
+                let msg = format!(
+                    "an `impl` is for a type with a name, not for a `{}`; put the value into a struct, as in `struct Name({0});`",
+                    of.name()
+                );
+                return self.err("E0002", msg);
+            }
         };
         self.expect(T::LBrace)?;
         self.of_type = Some((of, generics));
@@ -112,8 +120,8 @@ impl Parser {
         }
         self.shows = false;
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
-        for item in &mut items {
-            item.val = format!("{name}::{}", item.val);
+        for item in items.iter_mut().filter(|_| !owner.is_empty()) {
+            item.val = format!("{owner}::{}", item.val);
         }
         self.of_type = None;
         self.aliases.retain(|alias, _| !alias.starts_with("Self::"));
@@ -359,8 +367,51 @@ impl Parser {
         };
         match self.peek() {
             T::Ident(w) if is_of_type(w) => self.path("a function name"),
+            T::Lt => {
+                self.name_of_type()?;
+                self.path("a function name")
+            }
             _ => self.ident("a function name"),
         }
+    }
+
+    /// `<vec>::total`, `<Circle as Shape>::area` and the like as one name.
+    pub(super) fn name_of_type(&mut self) -> R<()> {
+        let (start, _) = self.expect(T::Lt)?;
+        let of = match (self.peek(), self.peek2()) {
+            // `vec` alone is no type.
+            (T::Ident(w), T::Gt) if BUILTIN_TYPES.contains(&w.as_str()) => {
+                let name = format!("<{w}>");
+                self.bump()?;
+                name
+            }
+            _ => {
+                let ty = self.type_value()?;
+                match (library_name(ty), ty) {
+                    (Some(name), _) => name,
+                    (_, Ty::Named(name, _) | Ty::Dyn(name, _)) => name.to_string(),
+                    _ => return self.err("E0002", format!("`{}` has no functions", ty.name())),
+                }
+            }
+        };
+        if self.is_word("as") {
+            self.bump()?;
+            self.bounds()?;
+        }
+        self.close_angle()?;
+        self.expect(T::Colon)?;
+        self.expect(T::Colon)?;
+        let function = match self.peek() {
+            T::Ident(w) => w.clone(),
+            other => {
+                let msg = format!("expected a function name, found {}", other.describe());
+                return self.err("E0002", msg);
+            }
+        };
+        let token = &mut self.toks[self.pos];
+        token.t = T::Ident(format!("{of}::{function}"));
+        token.start = start;
+        Ok(())
     }
 
     /// `self`, `&self`, `&mut self` or `mut self` in an `impl`.

@@ -7,7 +7,7 @@
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
 use crate::defs::{FnSig, Signatures};
-use crate::types::{intern, Ty};
+use crate::types::{intern, Ty, Whole, BUILTIN_TYPES};
 
 /// The type parameter of a trait that stands for the type which has it.
 pub(crate) const SELF: &str = "Self";
@@ -154,6 +154,43 @@ impl Signatures {
         all
     }
 
+    /// The full name of the function that the program has, or would have, for a type.
+    pub(crate) fn own_name(&self, ty: Ty, function: &str) -> Option<String> {
+        if let Some(of) = library_name(ty) {
+            let known = |of: String| self.impls.get(&format!("{of}::{function}")).cloned();
+            let others = || {
+                // A number whose kind nobody wrote down is an `i64`.
+                let kinds = [Whole::I32, Whole::U32, Whole::U64, Whole::U8, Whole::I16];
+                let kinds = kinds.into_iter().chain([Whole::U16, Whole::I8]);
+                let kinds = kinds.filter(|_| ty == Ty::I64);
+                kinds.map(|k| format!("<{}>", k.name())).find_map(known)
+            };
+            return known(of).or_else(others);
+        }
+        match ty {
+            Ty::Named(name, _) | Ty::Dyn(name, _) => Some(format!("{name}::{function}")),
+            _ => None,
+        }
+    }
+
+    /// The function of this name that a type has for a trait: one of its own, or one that the
+    /// program has for every type.
+    pub(crate) fn function_of(&self, ty: Ty, function: &str) -> Option<(String, &FnSig)> {
+        if let Some(full) = self.own_name(ty, function) {
+            if let Some(sig) = self.function(&full) {
+                return Some((full, sig));
+            }
+        }
+        let full = self.every.get(function)?;
+        Some((full.clone(), self.function(full)?))
+    }
+
+    /// Whether the program has a function of this name for a type.
+    pub(crate) fn has_own(&self, ty: Ty, function: &str) -> bool {
+        let own = self.own_name(ty, function);
+        own.is_some_and(|full| self.function(&full).is_some())
+    }
+
     /// The function `name` that belongs to a type, with its type arguments there. `rest` are
     /// those of the function itself, after the ones of the type.
     pub(crate) fn function_for(
@@ -162,11 +199,11 @@ impl Signatures {
         name: &str,
         rest: &[Ty],
     ) -> Option<(&'static str, &'static [Ty])> {
-        let full = own_function(ty, name)?;
-        let sig = self.function(&full)?;
+        let (full, sig) = self.function_of(ty, name)?;
         let mut is = vec![None; sig.generics.len()];
+        let is_same = |of: Ty| of == ty || self.own_name(of, name).as_ref() == Some(&full);
         match sig.params.first().map(|p| p.target()) {
-            Some(of) if own_function(of, name).as_ref() == Some(&full) => {
+            Some(of) if matches!(of, Ty::Param(_)) || is_same(of) => {
                 matched(of, ty, &sig.generics, &mut is);
             }
             // One that makes a value takes the type parameters as they stand.
@@ -190,8 +227,7 @@ impl Signatures {
     /// for the `dyn` itself says how.
     pub(crate) fn unwritten(&self, ty: Ty) -> Option<Ty> {
         self.object_in(ty, &|of| {
-            let has_own =
-                own_function(of, "to_string").is_some_and(|f| self.function(&f).is_some());
+            let has_own = self.has_own(of, "to_string");
             let all = self.lineage(of);
             !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
         })
@@ -223,10 +259,14 @@ impl Signatures {
     }
 }
 
-/// The full name of a function that belongs to a type.
-pub(crate) fn own_function(ty: Ty, function: &str) -> Option<String> {
-    match ty {
-        Ty::Named(name, _) | Ty::Dyn(name, _) => Some(format!("{name}::{function}")),
-        _ => None,
-    }
+/// What stands for a type of the library in the names of the functions that a program has for
+/// it, as in `<vec>::total`. No module can have this name.
+pub(crate) fn library_name(ty: Ty) -> Option<String> {
+    Some(match ty {
+        Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "<vec>".to_string(),
+        Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => format!("<{name}>"),
+        Ty::String => "<string>".to_string(),
+        ty if ty.is_scalar() => format!("<{}>", ty.name()),
+        _ => return None,
+    })
 }

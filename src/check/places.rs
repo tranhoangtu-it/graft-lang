@@ -204,7 +204,14 @@ impl<'s> Checker<'s> {
                 "cannot take a `{}` out of here: {why}; copy it with `clone`, or borrow it",
                 ty.name()
             );
-            let fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
+            let mut fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
+            // `let b = a;` for a `&mut` is another name for the same place, and no copy.
+            let is_let = matches!(cx.path.last(), Some((Kind::Let, 1)));
+            let of = spot.var.and_then(|v| cx.vars[v].ty);
+            if is_let && spot.path.is_empty() && matches!(of, Some(Ty::Ref(_, true))) {
+                let lent = Node::new(Kind::Ref, "&mut", vec![n.clone()]);
+                fix = self.swap(cx, n, &lent, "borrow it on with `&mut`".to_string());
+            }
             self.error_if_owned(ty, "E0604", n, (cx.path_str(), msg), Some(fix), cx);
             return;
         }
@@ -769,6 +776,10 @@ impl<'s> Checker<'s> {
     pub(super) fn renew<'a>(&mut self, s: &'a Node, target: &Looked, cx: &mut Cx<'a>) {
         let spot = target.spot.as_ref();
         if !self.writable(s, spot, cx) {
+            return;
+        }
+        if cx.is_lent_object(target) {
+            self.no_other_object(s, cx);
             return;
         }
         let Some((var, path)) = spot.and_then(|s| Some((s.var?, s.path.as_str()))) else {

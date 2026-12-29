@@ -349,6 +349,11 @@ pub(super) struct Cx<'a> {
     pub(super) looks_around: bool,
     /// The variables that hold such a lambda, which can do no more than be called.
     pub(super) closures: HashSet<usize>,
+    /// The variables that are a `&mut dyn` which can have been made of a value of a known type.
+    /// It has no room for one of another type.
+    pub(super) lent_objects: HashSet<usize>,
+    /// The parameters of the function that is called next where it can put a value of any type.
+    pub(super) open_slots: Vec<usize>,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
@@ -416,6 +421,8 @@ impl<'a> Cx<'a> {
             lends: false,
             looks_around: false,
             closures: HashSet::new(),
+            lent_objects: HashSet::new(),
+            open_slots: Vec::new(),
             doubts: Vec::new(),
             demands: Vec::new(),
         }
@@ -469,6 +476,26 @@ impl<'a> Cx<'a> {
                 && self
                     .lookup(&n.val)
                     .is_some_and(|v| self.closures.contains(&v))
+    }
+
+    /// Declares a parameter of the function or of a lambda.
+    pub(super) fn declare_param(&mut self, var: Var<'a>) {
+        self.note_object(var.ty);
+        self.declare(var);
+    }
+
+    /// Notes that the next variable, of type `ty`, can be made of a value of a known type.
+    pub(super) fn note_object(&mut self, ty: Option<Ty>) {
+        if matches!(ty, Some(Ty::Ref(Ty::Dyn(..), true))) {
+            self.lent_objects.insert(self.vars.len());
+        }
+    }
+
+    /// Whether a place is all of such a variable.
+    pub(super) fn is_lent_object(&self, looked: &Looked) -> bool {
+        looked
+            .var_and_path()
+            .is_some_and(|(var, path)| path.is_empty() && self.lent_objects.contains(&var))
     }
 
     pub(super) fn declare(&mut self, var: Var<'a>) {

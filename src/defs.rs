@@ -98,7 +98,7 @@ fn is_for_own_type(item: &Node) -> bool {
 /// Whether a part of a name is that of a type of the program that functions belong to, as in
 /// `Stack::push`. The name of a module does not start with a capital letter.
 fn is_type_part(part: &str) -> bool {
-    part.starts_with(|c: char| c.is_ascii_uppercase())
+    part.starts_with(|c: char| c.is_ascii_uppercase() || c == '<')
 }
 
 /// The module of a full name, empty at the root.
@@ -251,6 +251,11 @@ pub struct Signatures {
     pub(crate) fns: HashMap<String, FnSig>,
     pub(crate) types: HashMap<String, TypeDef>,
     pub(crate) traits: HashMap<String, TraitDef>,
+    /// The functions the program has for types of the library, such as `<vec>::total`, with
+    /// the module they are in.
+    pub(crate) impls: HashMap<String, String>,
+    /// The functions whose first parameter is of any type, by their own names.
+    pub(crate) every: HashMap<String, String>,
     pub(crate) consts: HashMap<String, ConstDef>,
     /// The functions of the library, whose types are read when they are asked for.
     pub(crate) unread: HashMap<String, Unread>,
@@ -261,6 +266,12 @@ pub struct Signatures {
     pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
     pub(crate) runtime: bool,
+}
+
+/// Whether a function is called on a value of any type.
+fn is_for_every(sig: &FnSig) -> bool {
+    let first = sig.params.first();
+    first.is_some_and(|p| matches!(p.target(), Ty::Param(_)))
 }
 
 /// The names of the type parameters of an item.
@@ -324,6 +335,14 @@ impl Signatures {
         match item.kind {
             Kind::Fn => {
                 let sig = self.sig_of(item, module, &[]);
+                if let Some(at) = item.val.find('<') {
+                    self.impls
+                        .insert(item.val[at..].to_string(), item.val.clone());
+                }
+                if !self.traits.is_empty() && is_for_every(&sig) {
+                    let own = last_part(&item.val).to_string();
+                    self.every.insert(own, item.val.clone());
+                }
                 self.fns.insert(item.val.clone(), sig);
             }
             Kind::Const => {
@@ -340,6 +359,8 @@ impl Signatures {
         self.types.remove(name);
         self.traits.remove(name);
         self.consts.remove(name);
+        self.impls.retain(|_, full| full != name);
+        self.every.retain(|_, full| full != name);
     }
 
     /// The types of a function. `around` are the type parameters of the trait it is in.

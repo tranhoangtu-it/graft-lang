@@ -6,7 +6,7 @@ use crate::defs::{last_part, written_bound};
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::suggest::closest;
-use crate::traits::{own_function, SELF};
+use crate::traits::SELF;
 use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
@@ -204,6 +204,18 @@ impl Checker<'_> {
 
     /// Whether the functions that belong to a type are those the trait asks for.
     fn has_functions(&mut self, ty: Ty, of: Ty, cx: &mut Cx<'_>) -> Result<(), Lack> {
+        // One that is written for every type can ask for the very trait it is for.
+        if self.asking.contains(&(ty, of)) {
+            let msg = format!("a `{}` does not have the trait `{}`", ty.name(), of.name());
+            return Err(Lack::new(msg.replace("`dyn ", "`")));
+        }
+        self.asking.push((ty, of));
+        let found = self.functions_of_trait(ty, of, cx);
+        self.asking.pop();
+        found
+    }
+
+    fn functions_of_trait(&mut self, ty: Ty, of: Ty, cx: &mut Cx<'_>) -> Result<(), Lack> {
         let sigs = self.sigs;
         for part in sigs.lineage(of) {
             let Ty::Dyn(owner, args) = part else {
@@ -216,8 +228,7 @@ impl Checker<'_> {
             // What depends on them has to be looked at again when one of them changes.
             self.implied
                 .extend(def.methods.iter().map(|m| m.name.clone()));
-            let own =
-                |m: &str| own_function(ty, m).and_then(|full| Some((sigs.function(&full)?, full)));
+            let own = |m: &str| sigs.function_of(ty, m);
             let missing = def.methods.iter().filter(|m| own(&m.name).is_none());
             let missing: Vec<&str> = missing.map(|m| m.name.as_str()).collect();
             if !missing.is_empty() {
@@ -228,7 +239,7 @@ impl Checker<'_> {
                 )));
             }
             for m in &def.methods {
-                let Some((has, full)) = own(&m.name) else {
+                let Some((full, has)) = own(&m.name) else {
                     continue;
                 };
                 let of_type: Vec<Ty> = has.generics.iter().map(|_| cx.fresh()).collect();
@@ -349,7 +360,7 @@ impl Checker<'_> {
         let Some(object) = self.sigs.has_object(ty) else {
             return true;
         };
-        let has_own = own_function(object, "eq").is_some_and(|f| self.sigs.function(&f).is_some());
+        let has_own = self.sigs.has_own(object, "eq");
         if !has_own {
             let msg = format!(
                 "a `{}` cannot be compared, since the types of two can differ; compare what a function of the trait gives",
@@ -372,6 +383,12 @@ impl Checker<'_> {
         );
         self.error(cx, "E0207", n, msg, None);
         false
+    }
+
+    /// Reports that something else would come to lie where a value of a known type is.
+    pub(super) fn no_other_object(&mut self, n: &Node, cx: &Cx<'_>) {
+        let msg = "a `&mut dyn` can stand for a value of a type that whoever lent it knows, so none of another type can take its place; give the new one back, or keep it in a struct or an `option` and change that";
+        self.error(cx, "E0406", n, msg.to_string(), None);
     }
 
     // ---- type parameters --------------------------------------------------

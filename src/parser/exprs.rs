@@ -4,6 +4,7 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
+use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
 use super::traits::OF_INPUT;
@@ -460,6 +461,10 @@ impl Parser {
                 return self.lambda();
             }
             T::Ident(_) => return self.name(),
+            T::Lt => {
+                self.name_of_type()?;
+                return self.name();
+            }
             T::LParen => {
                 self.bump()?;
                 let inner = self.in_header(false, Self::ranged)?;
@@ -597,7 +602,11 @@ impl Parser {
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
         let (mut name, s, mut e) = self.path("a name")?;
-        if let Some((Ty::Named(own, _), _)) = &self.of_type {
+        let owner = self.of_type.as_ref().and_then(|(of, _)| match of {
+            Ty::Named(own, _) if library_name(*of).is_none() => Some((*own).to_string()),
+            of => library_name(*of),
+        });
+        if let Some(own) = owner {
             if let Some(rest) = name
                 .strip_prefix("Self")
                 .filter(|r| r.is_empty() || r.starts_with("::"))

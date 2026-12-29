@@ -160,6 +160,9 @@ impl<'s> Checker<'s> {
             if let Some((var, path)) = lent.filter(|_| mutable) {
                 c.may_write(var, path, "borrowed to be changed", x, cx);
             }
+            if cx.is_lent_object(&looked) || got != ty.target() {
+                cx.note_object(Some(ty));
+            }
             Some((ty, lent.map(|(var, path)| (var, path.to_string()))))
         });
         if let Some((Some((var, path)), at)) = ty.clone().map(|(_, l)| l).zip(cx.path.last()) {
