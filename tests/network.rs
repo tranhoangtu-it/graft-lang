@@ -86,6 +86,8 @@ fn start(name: &str, src: &str, limited: bool) -> Running {
     std::fs::write(served.join("a.txt"), "file a").expect("file");
     std::fs::write(served.join("sub").join("index.html"), "<p>index</p>").expect("file");
     std::fs::write(folder.join("secret.txt"), "secret").expect("file");
+    std::fs::write(served.join(".env"), "secret").expect("file");
+    std::fs::write(served.join("common.txt"), "not a device").expect("file");
     let mut command = Command::new(&exe);
     command.arg(&served);
     if limited {
@@ -363,6 +365,8 @@ fn broken_and_hostile_requests_are_refused_and_the_connection_closed() {
         (chunked("ffffffffffffffff\r\n"), 400),
         (chunked("100001\r\n"), 413),
         (chunked("1\r\nab\r\n"), 400),
+        (chunked("1;a\nb\r\nx\r\n0\r\n\r\n"), 400),
+        (chunked("0\r\nT: a\nb\r\n\r\n"), 400),
         (chunked(&"1".repeat(5000)), 400),
         (chunked(&format!("0\r\n{}", "T: t\r\n".repeat(4000))), 431),
     ];
@@ -393,6 +397,7 @@ fn an_answer_cannot_be_split_and_files_stay_in_their_folder() {
     );
     let file = server.get("/files/a.txt");
     assert_eq!((file.status, file.body.as_str()), (200, "file a"));
+    assert_eq!(server.get("/files/common.txt").body, "not a device");
     let index = server.get("/files/sub/");
     assert_eq!(index.body, "<p>index</p>");
     assert_eq!(
@@ -406,6 +411,8 @@ fn an_answer_cannot_be_split_and_files_stay_in_their_folder() {
         "/files/CON",
         "/files/nul.txt",
         "/files/com1",
+        "/files/LPT9.txt",
+        "/files/.env",
         "/files/a.txt.",
         "/files/a.txt%20",
         "/files/a.txt::$DATA",

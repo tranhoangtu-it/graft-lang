@@ -549,7 +549,8 @@ A `Request` has `method`, `path` (with `%20` and the like decoded), `query` (wha
 `headers`, `body` and `peer`, and the functions `header(name)` and `query_param(name)`, which give
 an `option<string>`. A `Response` has `status`, `headers` and `body`, and is made by `text(s)`,
 `html(s)`, `json(s)`, `respond(status, s)`, `not_found()`, `redirect(address)` and
-`serve_file(folder, path)`, which reaches nothing outside of the folder. `with_status` and
+`serve_file(folder, path)`, which reaches nothing outside of the folder and no name that starts with
+a dot. `with_status` and
 `with_header` change one. `HEAD` is answered like `GET`, without the body.
 
 The server is one thread that goes from connection to connection, so a slow client holds up nobody,

@@ -328,6 +328,11 @@ fn __serve_input(c: &mut __Client, handler: fn(HttpRequest) -> HttpResponse, now
             }
             let line = c.input.slice(at, end);
             at = end + 2;
+            // A line break of one byte inside of it is read in two ways by others.
+            if line.contains("\n") || line.contains("\r") {
+                __refuse(c, 400);
+                break;
+            }
             if c.stage == 5 {
                 c.trailers += len(line) + 2;
                 if len(line) == 0 {

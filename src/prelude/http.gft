@@ -128,7 +128,8 @@ fn __find_header(headers: &[(string, string)], name: &string) -> option<string> 
 
 // Whether a part of a path names a file in its folder, on either system.
 fn __is_plain_name(name: &string) -> bool {
-    if name == "." || name == ".." || name.ends_with(".") || name.ends_with(" ") {
+    // What starts with a dot is hidden: `.env` and `.git` are not for visitors.
+    if name.starts_with(".") || name.ends_with(".") || name.ends_with(" ") {
         return false;
     }
     for b in name {
@@ -141,7 +142,11 @@ fn __is_plain_name(name: &string) -> bool {
     if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$" {
         return false;
     }
-    !(len(stem) >= 4 && (stem.starts_with("com") || stem.starts_with("lpt")))
+    if !stem.starts_with("com") && !stem.starts_with("lpt") {
+        return true;
+    }
+    let number = stem.slice(3, len(stem));
+    !(len(number) == 1 && number[0] >= '0' && number[0] <= '9' || number == "¹" || number == "²" || number == "³")
 }
 
 fn __content_type(path: &string) -> string {
