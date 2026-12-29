@@ -319,8 +319,20 @@ impl<'s> Checker<'s> {
         }
         let got = first.map(|l| cx.resolve(l.ty));
         let in_library = |m: &str| format!("{}::{m}::{name}", crate::defs::LIBRARY);
-        let special = got.and_then(receiver_module).map(in_library);
-        let wider = got.and_then(wider_module).map(in_library);
+        // What gives its values one by one, and a list where only that will do.
+        let is_chain = got.is_some_and(|t| self.is_chain(t));
+        let is_endless = matches!(name, "cycle" | "scan" | "inspect" | "by_ref");
+        let of_chains = got
+            .filter(|t| is_chain || is_endless && (t.element().is_some() || t.items().is_some()));
+        let of_chains = of_chains.map(|_| in_library("iter"));
+        let special = match is_chain {
+            true => of_chains.clone(),
+            false => got.and_then(receiver_module).map(in_library),
+        };
+        let wider = match is_chain {
+            true => Some(in_library("vec")),
+            false => got.and_then(wider_module).map(in_library),
+        };
         // `shape.area()` also finds the function beside the type of `shape`.
         let beside = got
             .filter(|_| method)
@@ -335,8 +347,12 @@ impl<'s> Checker<'s> {
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
         let names = match method && got.and_then(receiver_module).is_some() {
-            true => [own, special, wider, inside, plain, beside, library],
-            false => [own, inside, plain, beside, special, wider, library],
+            true => [
+                own, special, wider, inside, plain, beside, library, of_chains,
+            ],
+            false => [
+                own, inside, plain, beside, special, wider, library, of_chains,
+            ],
         };
         let known: Vec<Callee<'s>> = names
             .into_iter()
@@ -348,7 +364,14 @@ impl<'s> Checker<'s> {
             })
             .collect();
         let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
-            (Some(p), Some(g)) => c.sig.params.len() == n.kids.len() && could_take(*p, g),
+            (Some(p), Some(g)) => {
+                let goes_through = match p {
+                    Ty::Named("iter", _) => self.values_of(g).is_some(),
+                    Ty::Slice(_, false) => is_chain && c.full.starts_with("std::vec::"),
+                    _ => false,
+                };
+                c.sig.params.len() == n.kids.len() && (could_take(*p, g) || goes_through)
+            }
             _ => true,
         };
         // One for lists serves other collections only where nothing else does.
@@ -495,6 +518,16 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        let beside = self.chain_beside(n, &callee.full, cx);
+        let sigs: &'s Signatures = self.sigs;
+        if let Some((full, sig)) = beside.and_then(|f| sigs.function(&f).map(|s| (f, s))) {
+            let callee = Callee {
+                full,
+                sig,
+                fits: true,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
+        }
         if callee.full == "std::vec::flatten" {
             // What is there among options and results is as good as lists of one element.
             let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
@@ -532,6 +565,9 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if Self::is_of_chains(&callee.full) {
+            cx.called = Some(callee.full.clone());
+        }
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -543,6 +579,7 @@ impl<'s> Checker<'s> {
             cx.note_target(n, &callee.full, &[]);
             let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
             self.arguments(n, &sig.params, first, &kept, cx);
+            Self::note_chain(n, sig.ret, cx);
             Self::note_lent(sig.ret, cx);
             return Some(sig.ret);
         }
@@ -557,6 +594,14 @@ impl<'s> Checker<'s> {
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
         self.arguments(n, &params, first, &kept, cx);
+        Self::note_chain(n, ret, cx);
+        if !Self::is_of_chains(&callee.full) {
+            for a in &args {
+                if self.only_here(n, *a, true, cx) {
+                    return None;
+                }
+            }
+        }
         Self::note_lent(ret, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
@@ -683,6 +728,14 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) {
         let start = cx.mark();
+        // Whether what the values come from goes on after the call.
+        let called = cx.called.take();
+        let keeps = matches!(
+            called.as_deref(),
+            Some(
+                "std::iter::next" | "std::iter::by_ref" | "std::iter::peek" | "std::iter::next_if"
+            )
+        );
         let mut lent: Vec<Lent> = Vec::new();
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
@@ -694,6 +747,19 @@ impl<'s> Checker<'s> {
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             let (outer, mark) = (cx.vars.len(), cx.mark());
+            if let Ty::Named("iter", [elem]) = *param {
+                let used = self.child(n, i, cx, |c, a, cx| {
+                    c.gone_through(a, *elem, known, keeps, cx)
+                });
+                let all = used.into_iter();
+                lent.extend(all.map(|(var, path, mutable)| Lent {
+                    arg: i,
+                    var,
+                    path,
+                    mutable,
+                }));
+                continue;
+            }
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, receiver, known, cx)
             });
@@ -720,6 +786,8 @@ impl<'s> Checker<'s> {
         }
         marks.push(cx.mark());
         self.lent_apart(n, &lent, &marks, cx);
+        let used = lent.iter().map(|l| (l.var, l.path.clone(), l.mutable));
+        cx.used_by_call = used.collect();
         let changed: Vec<Lent> = lent.into_iter().filter(|l| l.mutable).collect();
         for l in &changed {
             cx.note_write(l.var, &l.path, None);
@@ -798,6 +866,11 @@ impl<'s> Checker<'s> {
             }
         };
         let got = cx.resolve(looked.ty);
+        if let (Ty::Slice(e, false), true) = (target, self.is_chain(got)) {
+            // A list is made of what is left.
+            self.gone_through(a, *e, Some(looked), false, cx);
+            return None;
+        }
         let fits = match target {
             Ty::Slice(e, _) => {
                 let items = got.element().or(got.items().filter(|_| !mutable));

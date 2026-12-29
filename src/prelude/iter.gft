@@ -1,0 +1,153 @@
+// What gives its values one by one. There is no such value while a program runs: the compiler
+// writes the loop that a chain of these functions stands for, so no list is made on the way,
+// and what comes last in the chain says how many values are asked for.
+fn map<T, U>(it: iter<T>, f: fn(T) -> U) -> iter<U> {
+    __start()
+}
+
+fn filter<T>(it: iter<T>, wanted: fn(&T) -> bool) -> iter<T> {
+    __start()
+}
+
+fn filter_map<T, U>(it: iter<T>, f: fn(T) -> option<U>) -> iter<U> {
+    __start()
+}
+
+fn flat_map<T, U>(it: iter<T>, f: fn(T) -> vec<U>) -> iter<U> {
+    __start()
+}
+
+fn flatten<T>(it: iter<vec<T>>) -> iter<T> {
+    __start()
+}
+
+fn take<T>(it: iter<T>, n: i64) -> iter<T> {
+    __start()
+}
+
+fn skip<T>(it: iter<T>, n: i64) -> iter<T> {
+    __start()
+}
+
+fn step_by<T>(it: iter<T>, n: i64) -> iter<T> {
+    __start()
+}
+
+fn take_while<T>(it: iter<T>, wanted: fn(&T) -> bool) -> iter<T> {
+    __start()
+}
+
+fn skip_while<T>(it: iter<T>, wanted: fn(&T) -> bool) -> iter<T> {
+    __start()
+}
+
+fn map_while<T, U>(it: iter<T>, f: fn(T) -> option<U>) -> iter<U> {
+    __start()
+}
+
+fn scan<T, S, U>(it: iter<T>, start: S, f: fn(&mut S, T) -> option<U>) -> iter<U> {
+    __start()
+}
+
+fn inspect<T>(it: iter<T>, f: fn(&T)) -> iter<T> {
+    __start()
+}
+
+fn enumerate<T>(it: iter<T>) -> iter<(i64, T)> {
+    __start()
+}
+
+fn zip<T, U>(it: iter<T>, other: iter<U>) -> iter<(T, U)> {
+    __start()
+}
+
+fn chain<T>(it: iter<T>, other: iter<T>) -> iter<T> {
+    __start()
+}
+
+// The same values, the next of which can be looked at.
+fn peekable<T>(it: iter<T>) -> iter<T> {
+    __start()
+}
+
+// A copy of the next value, which is still the next one after that.
+fn peek<T>(it: iter<T>) -> option<T> {
+    __start()
+}
+
+fn next_if<T>(it: iter<T>, is: fn(&T) -> bool) -> option<T> {
+    __start()
+}
+
+// The values of a list over and over again.
+fn cycle<T>(v: &[T]) -> iter<T> {
+    __start()
+}
+
+// The values that are left, without taking over where they come from.
+fn by_ref<T>(it: iter<T>) -> iter<T> {
+    __start()
+}
+
+// What `next` gives, up to the first `none`.
+fn from_fn<T>(next: fn() -> option<T>) -> iter<T> {
+    __start()
+}
+
+fn successors<T>(first: option<T>, next: fn(&T) -> option<T>) -> iter<T> {
+    __start()
+}
+
+fn repeat<T>(x: T) -> iter<T> {
+    __start()
+}
+
+fn repeat_with<T>(f: fn() -> T) -> iter<T> {
+    __start()
+}
+
+// ---- what comes last ----------------------------------------------------------
+
+fn to_vec<T>(it: iter<T>) -> vec<T> {
+    __start()
+}
+
+fn next<T>(it: iter<T>) -> option<T> {
+    __start()
+}
+
+fn first<T>(it: iter<T>) -> option<T> {
+    __start()
+}
+
+fn get<T>(it: iter<T>, n: i64) -> option<T> {
+    __start()
+}
+
+fn find<T>(it: iter<T>, wanted: fn(&T) -> bool) -> option<T> {
+    __start()
+}
+
+fn find_map<T, U>(it: iter<T>, f: fn(T) -> option<U>) -> option<U> {
+    __start()
+}
+
+fn position<T>(it: iter<T>, wanted: fn(T) -> bool) -> option<i64> {
+    __start()
+}
+
+fn any<T>(it: iter<T>, wanted: fn(T) -> bool) -> bool {
+    __start()
+}
+
+fn all<T>(it: iter<T>, wanted: fn(T) -> bool) -> bool {
+    __start()
+}
+
+fn fold<T, A>(it: iter<T>, start: A, f: fn(A, T) -> A) -> A {
+    __start()
+}
+
+fn for_each<T>(it: iter<T>, f: fn(T)) {
+    __nothing()
+}

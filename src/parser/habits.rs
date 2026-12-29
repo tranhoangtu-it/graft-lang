@@ -11,7 +11,7 @@ use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
 /// functions itself, so `x.iter()` is read as `x`.
-pub(super) const SAYS_NOTHING: [&str; 9] = [
+pub(super) const SAYS_NOTHING: [&str; 8] = [
     "iter",
     "into_iter",
     "copied",
@@ -20,12 +20,14 @@ pub(super) const SAYS_NOTHING: [&str; 9] = [
     "as_slice",
     "as_ref",
     "as_deref",
-    "by_ref",
 ];
 
 /// Functions that are read as something else, so that a program cannot have its own.
 pub(super) fn is_taken(function: &str) -> bool {
-    SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect" | "into")
+    // `iter` and `into_iter` say what a loop over a type of the program goes through.
+    let is_own = matches!(function, "iter" | "into_iter");
+    !is_own
+        && (SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect" | "into"))
 }
 
 /// Whether `let b = x.name();` leaves `x` where it is.
@@ -55,6 +57,20 @@ fn of_some(n: &Node) -> Option<&'static str> {
         .iter()
         .find(|(name, count, _)| n.val == *name && n.kids.len() == *count)?;
     (n.kind == Kind::Call).then_some(known.2)
+}
+
+/// The function that gives an `option`, as `name` does for an iterator in Rust.
+pub(super) fn of_rust(name: &str, count: usize) -> &str {
+    let known = OF_SOME.iter();
+    let mut known = known.filter(|(of, n, _)| &of[1..] == name && *n == count);
+    known.next().map_or(name, |(_, _, some)| &some[1..])
+}
+
+/// `.greatest().unwrap()` is `.max()`.
+fn without_option(n: &Node) -> Option<&'static str> {
+    let mut known = OF_SOME.iter();
+    let known = known.find(|(_, count, some)| n.val == *some && n.kids.len() == *count)?;
+    (n.kind == Kind::Call).then_some(known.0)
 }
 
 /// The value of a `match` or an `if let` that looks for `some`.
@@ -171,11 +187,25 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
             Ty::with_args("deque", &[Ty::String])
         }
         ("Iter" | "IntoIter", [_]) => Ty::with_args("deque", args),
+        ("Peekable", [Ty::Vec(elem)]) => Ty::with_args("deque", &[**elem]),
         ("Peekable", [inner]) => *inner,
         // A type can hold itself as it is.
         ("Box" | "Rc" | "Arc", [inner]) => *inner,
         _ => return None,
     })
+}
+
+/// Whether Rust has an iterator of this name that goes through a list or a text.
+pub(super) fn is_iterator(name: &str) -> bool {
+    let known = [
+        "Iter",
+        "IntoIter",
+        "Chars",
+        "CharIndices",
+        "Lines",
+        "SplitWhitespace",
+    ];
+    known.contains(&crate::defs::last_part(name))
 }
 
 /// A constructor or a constant of a type of Rust.
@@ -260,11 +290,12 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
-        ("iter", "successors", 2) => last,
+        ("iter", "successors", 2) => "std::iter::successors",
         ("iter", "once", 1) => return Ok(Node::new(Kind::ArrayLit, "", args)),
         ("iter", "empty", 0) => return Ok(empty(Kind::ArrayLit)),
-        // Only so many of them are ever needed.
-        ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
+        ("iter", "repeat" | "repeat_with" | "from_fn", 1) => {
+            return Ok(call(&format!("std::iter::{last}"), args));
+        }
         ("Default" | "default::Default", "default", 0) => "empty",
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
         | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
@@ -388,6 +419,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(&format!("{}::from_str", types[0].name()), args)
         }
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
+        "unwrap" | "expect" if without_option(&args[0]).is_some() && !is_made(&args[0]) => {
+            let mut found = args.swap_remove(0);
+            found.val = without_option(&found).unwrap_or_default().to_string();
+            found
+        }
         "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
         "unwrap" | "expect"
             if on(Kind::Call, "std::call", 1) && args[0].kids[0].kind == Kind::Var =>
@@ -477,19 +513,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.extend(ends.kids.into_iter().map(looked_at));
             call(function, args)
         }
-        "take" if on(Kind::Call, "successors", 2) => {
-            args.splice(0..1, args[0].kids.clone());
-            call("first_successors", args)
-        }
-        "take_while" if on(Kind::Call, "successors", 2) => {
-            args.splice(0..1, args[0].kids.clone());
-            call("successors_while", args)
-        }
         "concat" if count == 1 => {
             args.push(Node::new(Kind::Str, "", vec![]));
             call(".join", args)
         }
-        "peekable" if count == 1 => call(".to_deque", args),
         // The first of what was made for it; a variable goes on with the rest.
         "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
         "next_back" if count == 1 => match is_place(&args[0]) {
@@ -670,6 +697,56 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
     call(to, vec![list])
 }
 
+/// Whether a chain of calls starts with something that gives its values one by one, for all
+/// that can be seen. `has_own` is whether the program has such types itself.
+pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
+    const SOURCES: [&str; 4] = [
+        "std::iter::from_fn",
+        "std::iter::successors",
+        "std::iter::repeat",
+        "std::iter::repeat_with",
+    ];
+    const ONE_BY_ONE: [&str; 4] = [".cycle", ".by_ref", ".scan", ".inspect"];
+    match n.kind {
+        Kind::Range => n.val == "a..",
+        Kind::Call if SOURCES.contains(&&*n.val) || ONE_BY_ONE.contains(&&*n.val) => true,
+        Kind::Call if n.val.starts_with('.') => {
+            let mut kids = n.kids.iter();
+            kids.next().is_some_and(|k| is_lazy(k, has_own))
+                || matches!(&*n.val, ".zip" | ".chain") && kids.any(|k| is_lazy(k, has_own))
+        }
+        Kind::Call | Kind::Var | Kind::Field | Kind::Ref | Kind::StructLit => has_own,
+        _ => false,
+    }
+}
+
+/// Whether the last call makes a list of a text, which no type of a program would do under
+/// these names.
+pub(super) fn is_list(n: &Node) -> bool {
+    let known = [
+        ".chars",
+        ".char_indices",
+        ".bytes",
+        ".words",
+        ".lines",
+        ".split",
+        ".splitn",
+        ".split_whitespace",
+    ];
+    n.kind == Kind::Call && known.contains(&n.val.as_str())
+}
+
+/// Whether a chain of calls starts with a value of a type of the program.
+pub(super) fn is_made(n: &Node) -> bool {
+    let is_type = |name: &str| name.split("::").any(|p| p.starts_with(char::is_uppercase));
+    match n.kind {
+        Kind::StructLit => is_type(&n.val),
+        Kind::Call if n.val.starts_with('.') => n.kids.first().is_some_and(is_made),
+        Kind::Call => is_type(&n.val),
+        _ => false,
+    }
+}
+
 /// Whether the value need not be a list, although a loop can go over it.
 fn is_other(n: &Node) -> bool {
     let keeps = [".rev", ".step_by", ".union", ".intersection", ".difference"];
@@ -846,11 +923,10 @@ impl Parser {
             matches!(t, T::Ident(w)
                 if w.strip_prefix(name).is_some_and(|rest| rest == ".next" || rest == ".by_ref"))
         };
-        !self.has_next
-            && self.toks[self.pos..]
-                .iter()
-                .take_while(|t| t.t != T::Fn)
-                .any(|t| asks(&t.t))
+        self.toks[self.pos..]
+            .iter()
+            .take_while(|t| t.t != T::Fn)
+            .any(|t| asks(&t.t))
     }
 
     /// Whether what follows only asks a variable for its length and for single elements, which

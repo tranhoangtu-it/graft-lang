@@ -36,6 +36,7 @@ const SHARED: &[(&str, &str)] = &[
     ("option", include_str!("prelude/option.gft")),
     ("result", include_str!("prelude/result.gft")),
     ("vec", include_str!("prelude/vec.gft")),
+    ("iter", include_str!("prelude/iter.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("map", include_str!("prelude/map.gft")),

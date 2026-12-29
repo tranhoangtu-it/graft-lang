@@ -16,15 +16,7 @@ pub(super) type Given = Vec<(String, Vec<Token>)>;
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 7] = [
-    "Debug",
-    "Hash",
-    "Index",
-    "IndexMut",
-    "Iterator",
-    "IntoIterator",
-    "Drop",
-];
+const UNKNOWN: [&str; 5] = ["Debug", "Hash", "Index", "IndexMut", "Drop"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -262,7 +254,12 @@ impl Parser {
                         }
                     }
                 }
-                T::Struct => has_types = true,
+                T::Struct | T::Enum => {
+                    has_types |= t.t == T::Struct;
+                    if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
+                        self.beside.declares(name);
+                    }
+                }
                 T::Ident(w) => match w.as_str() {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
@@ -273,7 +270,8 @@ impl Parser {
                     function = i;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
-                        self.has_next |= own == "next";
+                        self.beside.next |= own == "next";
+                        self.beside.iter |= own == "iter";
                         if OF_INPUT.contains(&own) {
                             self.functions.push(own.to_string());
                         }

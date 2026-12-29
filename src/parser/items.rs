@@ -53,6 +53,7 @@ impl Parser {
         let mut ty = self.ty()?;
         let mut of_trait = "";
         let mut made_of = None;
+        let mut changes = false;
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
@@ -61,6 +62,11 @@ impl Parser {
             self.known_trait(of_trait)?;
             self.bump()?;
             ty = self.ty()?;
+            // `impl IntoIterator for &Grid`
+            if let (Some(Ty::Ref(of, mutable)), "IntoIterator") = (ty.ty.get(), of_trait) {
+                ty.ty.set(*of);
+                changes = mutable;
+            }
         }
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
@@ -83,6 +89,11 @@ impl Parser {
                 self.expect(T::Assign)?;
                 let is = self.kept_type()?.ty.get().unwrap_or(of);
                 self.expect(T::Semi)?;
+                // What a loop goes through is a list, whatever gives its values in Rust.
+                let is = match is {
+                    Ty::Named("deque", [elem]) if own == "IntoIter" => Ty::Vec(elem),
+                    is => is,
+                };
                 self.aliases.insert(format!("Self::{own}"), (vec![], is));
                 continue;
             }
@@ -97,6 +108,9 @@ impl Parser {
         items.extend(self.functions_given(of_trait, &items)?);
         if let Some(from) = made_of {
             items = self.made_from(name, from, items)?;
+        }
+        if of_trait == "IntoIterator" {
+            items = self.gone_through(name, changes, items)?;
         }
         for item in &mut items {
             item.val = format!("{name}::{}", item.val);
@@ -257,7 +271,16 @@ impl Parser {
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
         let ret = if self.eat(&T::Arrow)? {
-            self.kept_type()?
+            // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
+            let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
+            let ty = self.kept_type()?;
+            if let (true, Some(Ty::Named("deque", [elem]))) = (is_iterator, ty.ty.get()) {
+                let list = Node::new(Kind::Type, Ty::Vec(elem).name(), vec![]).at(ty.span);
+                list.ty.set(Ty::Vec(elem));
+                list
+            } else {
+                ty
+            }
         } else {
             let p = self.last_end;
             let unit = Node::new(Kind::Type, "unit", vec![]).at(self.span(p, p));

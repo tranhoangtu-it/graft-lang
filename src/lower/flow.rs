@@ -6,7 +6,9 @@
 //! those where it is dead.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
+use super::lazy::Lazy;
 use super::stmts::Want;
 use super::values::Place;
 use super::{internal, Lowerer, R};
@@ -31,6 +33,8 @@ pub(super) struct Var<'a> {
     /// It stands for one place after the other: this holds the word that is the current one,
     /// as a value of this type.
     pub(super) cursor: Option<(Local, Ty)>,
+    /// It stands for a chain, which is no value.
+    pub(super) lazy: Option<Rc<Lazy>>,
 }
 
 impl<'a> Var<'a> {
@@ -44,6 +48,7 @@ impl<'a> Var<'a> {
             is_lent: false,
             is_rest: false,
             cursor: None,
+            lazy: None,
         }
     }
 }
@@ -124,7 +129,28 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     };
     if n.kind == Kind::Call && gives_place(n) {
         names.extend(n.kids.iter().filter_map(root));
-    } else if !matches!(n.kind, Kind::Call | Kind::ForEach) {
+    } else if n.kind == Kind::Call {
+        // What goes on after a chain that took some of its values.
+        let function = match n.target.get() {
+            Some(Ty::Named(name, _)) => name,
+            _ => "",
+        };
+        if function.starts_with("std::iter::") {
+            let first = usize::from(matches!(
+                function,
+                "std::iter::by_ref" | "std::iter::next" | "std::iter::peek" | "std::iter::next_if"
+            ));
+            let lent = n.kids.iter().enumerate();
+            let stays =
+                |k: &Node| matches!(k.target.get(), Some(Ty::Named(crate::check::IN_PLACE, _)));
+            let lent = lent.filter(|(i, k)| *i < first || k.kind == Kind::Ref || stays(k));
+            names.extend(lent.filter_map(|(_, k)| root(k)));
+        }
+    } else if n.kind == Kind::ForEach {
+        let is_chain = matches!(n.target.get(), Some(Ty::Named(crate::check::TAKEN, _)));
+        let items = n.kids.first().filter(|k| k.kind == Kind::Ref && is_chain);
+        names.extend(items.and_then(root));
+    } else {
         let lent = |k: &&Node| k.kind == Kind::Ref && (k.val == "&mut" || n.kind == Kind::Block);
         names.extend(n.kids.iter().filter(lent).filter_map(root));
     }
@@ -168,7 +194,11 @@ impl<'a> Lowerer<'a> {
     // ---- variables --------------------------------------------------------
 
     pub(super) fn find(&self, name: &str) -> Option<usize> {
-        self.vars.iter().rposition(|v| v.name == name)
+        let known = self.vars[self.base..].iter();
+        known
+            .rev()
+            .position(|v| v.name == name)
+            .map(|i| self.vars.len() - 1 - i)
     }
 
     /// Whether a variable is better kept in the frame than in locals of its own.

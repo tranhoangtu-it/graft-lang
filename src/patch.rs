@@ -11,7 +11,7 @@ use crate::ast::{
 use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
 use crate::json::{self, escape, Json};
-use crate::parser::{in_module, parse_snippet, settle};
+use crate::parser::{in_module, parse_snippet_beside, settle, Beside};
 use crate::types::is_tuple;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,25 +166,27 @@ pub fn apply_all(items: &[Node], ops: &[PatchOp]) -> Result<Vec<Node>, String> {
         named(name).or_else(|| named(last_part(name)))
     };
     let mut cur = items.to_vec();
+    let beside = Beside::of(items);
     for (i, op) in ops.iter().enumerate() {
         let item = find(items, op.at.split('/').next().unwrap_or(""));
         item.map_or(Ok(()), |i| op.fits_item(&items[i]))
-            .and_then(|()| apply_in_place(&mut cur, op, &find))
+            .and_then(|()| apply_in_place(&mut cur, op, &beside, &find))
             .map_err(|e| format!("op {i} ({} at `{}`): {e}", op.op, op.at))?;
     }
     Ok(cur)
 }
 
-/// Applies one op to `items` directly. The op is validated before anything is
+/// Applies one op to `items` directly. `beside` says how the text in it is read. The op is validated before anything is
 /// touched, so an `Err` leaves `items` as it was.
 pub fn apply_in_place(
     items: &mut Vec<Node>,
     op: &PatchOp,
+    beside: &Beside,
     find: ItemFinder<'_>,
 ) -> Result<Change, String> {
     match op.op.as_str() {
-        "replace" => replace(items, op, find),
-        "insert" => insert(items, op, find),
+        "replace" => replace(items, op, beside, find),
+        "insert" => insert(items, op, beside, find),
         "delete" => delete(items, op, find),
         other => Err(format!(
             "E0900 unknown patch op `{other}`; use replace, insert or delete"
@@ -219,7 +221,12 @@ fn take_place(n: &mut Node, span: Span) {
     }
 }
 
-fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
+fn replace(
+    items: &mut [Node],
+    op: &PatchOp,
+    beside: &Beside,
+    find: ItemFinder<'_>,
+) -> Result<Change, String> {
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
     check_hash(target, op)?;
@@ -244,7 +251,7 @@ fn replace(items: &mut [Node], op: &PatchOp, find: ItemFinder<'_>) -> Result<Cha
     } else {
         cat
     };
-    let mut new = parse_snippet(cat, snippet(op)?)
+    let mut new = parse_snippet_beside(cat, snippet(op)?, beside)
         .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
     if is_else && !matches!(new.kind, Kind::Block | Kind::If) {
         return Err("E0909 the `else` part must be a block or an `if`".to_string());
@@ -284,8 +291,9 @@ pub(crate) fn insert_item(
     op: &PatchOp,
     at: usize,
     module: &str,
+    beside: &Beside,
 ) -> Result<Change, String> {
-    let node = parse_snippet(Category::Item, snippet(op)?)
+    let node = parse_snippet_beside(Category::Item, snippet(op)?, beside)
         .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
     if at > items.len() {
         return Err(format!(
@@ -299,13 +307,18 @@ pub(crate) fn insert_item(
     Ok(Change::Added(at))
 }
 
-fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
+fn insert(
+    items: &mut Vec<Node>,
+    op: &PatchOp,
+    beside: &Beside,
+    find: ItemFinder<'_>,
+) -> Result<Change, String> {
     if op.adds_item() {
         let at = op.index.unwrap_or(items.len());
         // It goes to the file of the item before it, and so to its module.
         let neighbor = items.get(at.saturating_sub(1));
         let module = neighbor.map_or("", |n| module_of(&n.val)).to_string();
-        return insert_item(items, op, at, &module);
+        return insert_item(items, op, at, &module, beside);
     }
     let snip = snippet(op)?;
     let idx = locate_with(items, &op.at, find)?;
@@ -317,7 +330,7 @@ fn insert(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
         );
     };
     check_hash(target, op)?;
-    let mut node = parse_snippet(what, snip)
+    let mut node = parse_snippet_beside(what, snip, beside)
         .map_err(|e| format!("E0905 snippet does not parse: {}", e.msg))?;
     // Parameters stand on the line of the function.
     let above = match target.kind {

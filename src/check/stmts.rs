@@ -106,7 +106,7 @@ impl<'s> Checker<'s> {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
                     !f.effects.is_empty() || f.params.iter().any(changes)
                 });
-                !stops && !acts
+                !stops && !acts && !Self::is_of_chains(called)
             }
             _ => true,
         }
@@ -188,7 +188,7 @@ impl<'s> Checker<'s> {
         let source = Source {
             mutable: is_copy,
             decl: None,
-            lender: Some(x).filter(|_| !is_copy),
+            lender: (!is_copy).then_some(x),
         };
         self.bind(&s.val, ty, s, source, cx);
         if is_cursor && !is_copy {
@@ -287,6 +287,14 @@ impl<'s> Checker<'s> {
         let Some(at) = cx.path.last().map(|p| p.1) else {
             return;
         };
+        if ty.is_some_and(|t| super::iterators::chained(t).is_some()) {
+            // What it uses stays as it is as long as it is used.
+            let init = std::ptr::from_ref(&s.kids[1]) as usize;
+            let used = cx.chains.get(&init).cloned().unwrap_or_default();
+            let by = format!("`{}`", s.val);
+            let below = (cx.path.len() - 1, at + 1);
+            Self::hold_used(used, &by, Some(vec![&s.val]), below, cx);
+        }
         if ty.is_some_and(super::lending::has_place) {
             let by = format!("`{}`", s.val);
             let held = cx.held.len();
@@ -334,7 +342,12 @@ impl<'s> Checker<'s> {
         } else {
             self.child(s, 0, cx, |c, x, cx| {
                 let since = cx.lent.len();
-                c.expect(x, ret, "returned value", cx);
+                let got = c.value(x, Some(ret), cx);
+                if let Some(got) = got.filter(|g| !cx.takes(x, ret, *g)) {
+                    if !c.returns_chain(x, ret, cx.resolve(got), cx) {
+                        c.mismatch(cx, x, ret, got, "returned value");
+                    }
+                }
                 if super::lending::has_place(ret) {
                     c.outlive_the_call(x, since, cx);
                 }
@@ -579,6 +592,13 @@ impl<'s> Checker<'s> {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        if let Some(looked) = looked.as_ref().filter(|l| {
+            let ty = cx.resolve(l.ty);
+            self.is_chain(ty) || super::iterators::gone_through(self.sigs, ty).is_some()
+        }) {
+            self.for_chain(s, looked.clone(), cx);
+            return;
+        }
         let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
         let mut held = None;
@@ -653,6 +673,57 @@ impl<'s> Checker<'s> {
         if holds {
             cx.held.pop();
         }
+        self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// The same for what gives its values one by one, and for a type of the program that says
+    /// what a loop goes through.
+    fn for_chain<'a>(&mut self, s: &'a Node, looked: Looked, cx: &mut Cx<'a>) {
+        let items = &s.kids[0];
+        let ty = cx.resolve(looked.ty);
+        let mut how = TAKEN;
+        let mut used = Vec::new();
+        let elem =
+            match super::iterators::gone_through(self.sigs, ty).filter(|_| !self.is_chain(ty)) {
+                Some((function, gives)) => {
+                    how = function;
+                    if let Some((var, path)) = looked.var_and_path() {
+                        used.push((var, path.to_string(), false));
+                    }
+                    self.values_of(gives)
+                }
+                None => {
+                    let elem = cx.fresh();
+                    used = self.child(s, 0, cx, |c, x, cx| {
+                        c.gone_through(x, elem, Some(looked.clone()), false, cx)
+                    });
+                    Some(cx.resolve(elem))
+                }
+            };
+        let Some(elem) = elem.filter(|_| items.val != "&mut" || how == TAKEN) else {
+            let msg = format!("a loop cannot change what is in a `{}`; go through a list in it, as in `for x in &mut value.items`", ty.name());
+            self.child(s, 0, cx, |c, x, cx| c.error(cx, "E0407", x, msg, None));
+            return;
+        };
+        cx.note(s, elem);
+        cx.note_target(s, how, &[Ty::I64]);
+        let (first, second) = names::of_loop(&s.val);
+        let before = cx.flow.clone();
+        let (scope, held) = (cx.scope.len(), cx.held.len());
+        Self::enter_loop(cx);
+        Self::hold_used(used, "the loop around this", None, (0, 0), cx);
+        let source = Source {
+            mutable: false,
+            decl: None,
+            lender: None,
+        };
+        if let Some(first) = first {
+            self.bind(first, Some(Ty::I64), s, source, cx);
+        }
+        self.bind(second, Some(elem), s, source, cx);
+        self.child(s, 1, cx, Self::block);
+        cx.scope.truncate(scope);
+        cx.held.truncate(held);
         self.leave_loop(&before, Some(before.clone()), cx);
     }
 

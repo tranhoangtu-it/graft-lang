@@ -320,6 +320,7 @@ impl Parser {
                 }
                 T::Dot => {
                     let starts_over = self.iter_until == self.last_end;
+                    let goes_on = self.chain_until == self.last_end;
                     self.bump()?;
                     let (path, _, end) = match self.peek() {
                         // Part of a tuple, with a space before its number.
@@ -332,6 +333,9 @@ impl Parser {
                     let types = self.turbofish()?;
                     if *self.peek() == T::LParen {
                         self.starts_over = starts_over;
+                        if goes_on {
+                            self.chain_until = 0;
+                        }
                         self.method(n, &path, &types, end)?
                     } else {
                         let span = self.span(start, end);
@@ -398,12 +402,33 @@ impl Parser {
         };
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
+            self.chain_until = end;
+        }
+        // Rust gives an `Option` there.
+        let of_own = self.beside.next && habits::is_made(&kids[0]);
+        let name = match self.chain_until == 0 || of_own {
+            true => habits::of_rust(name, kids.len()),
+            false => name,
+        };
+        if self.chain_until == 0 {
+            self.chain_until = end;
         }
         let wanted = match (types, self.wanted_here()) {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
-        let n = habits::method(name, kids, &wanted);
+        // A function `iter` of the program can be meant.
+        let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
+        let n = match calls_own {
+            true => Node::new(Kind::Call, ".iter", kids),
+            false => habits::method(name, kids, &wanted),
+        };
+        // What gives its values one by one is made a list by `collect` only.
+        let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
+        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+            true => Node::new(Kind::Call, ".to_vec", vec![n]),
+            false => n,
+        };
         // One that says nothing leaves the value as it was.
         Ok(match n.span.end {
             0 => n.at(self.span(start, end)),

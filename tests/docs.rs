@@ -49,6 +49,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
     let want = [
         "gcd of 12 and 18 is 6\ngcd of 24 and 18 is 6\ngcd of 36 and 18 is 18\n",
         "THE CAT AND THE HAT AND THE MAT\n55 25 [25, 16, 9, 4, 1]\n(\"the\", 3)\n55 [4, 9] Some(16)\n",
+        "0 1 1 2 3 [2, 3, 5, 7, 11, 13, 17, 19]\n0 2 [8, 34, 144]\n",
         "Point { x: 3, y: -4 } has x =    3 and 0.67\n[1.5, 2.0] text c\nab    |0042|ff\n",
         "area: 42\n",
         "Dot: 0.00\nCircle(1.0): 3.14\nBox { width: 2.0, height: 3.0 }: 6.00\na few 8, an even number many\n2.5\n3\n",

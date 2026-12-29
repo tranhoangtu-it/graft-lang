@@ -11,6 +11,14 @@ use super::context::Cx;
 use super::types::Position;
 use super::Checker;
 
+/// The type argument in the note on a lambda that does something besides giving a value.
+const ACTS: &[Ty] = &[Ty::Unit];
+
+/// Whether the argument is a lambda that does something besides giving a value.
+pub(crate) fn acts(n: &Node) -> bool {
+    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [Ty::Unit])))
+}
+
 /// A variable around a lambda that it uses.
 pub(super) struct Around {
     pub(super) var: usize,
@@ -94,7 +102,10 @@ impl Checker<'_> {
             .map(|a| cx.vars[a.var].name)
             .collect();
         let changed: Vec<&str> = changed.into_iter().collect();
-        cx.note_target(n, &changed.join(" "), &[]);
+        // And in which order several of them do something shows.
+        let is_acting = cx.acts || !changed.is_empty();
+        let args = if is_acting { ACTS } else { &[] };
+        cx.note_target(n, &changed.join(" "), args);
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;
         cx.looks_around = stays;

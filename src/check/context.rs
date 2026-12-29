@@ -11,6 +11,7 @@ use crate::names;
 use crate::types::Ty;
 
 use super::conversions::{becomes_error, Leaving};
+use super::iterators::Used;
 use super::places::Looked;
 
 pub(super) struct Var<'a> {
@@ -369,6 +370,12 @@ pub(super) struct Cx<'a> {
     pub(super) lent: Vec<(usize, String, bool)>,
     /// Those that were lent to the last call, to be changed.
     pub(super) lent_to_call: Vec<(usize, String)>,
+    /// What the chains made so far use, by the addresses of their nodes, and what the last
+    /// call does.
+    pub(super) chains: HashMap<usize, Vec<Used>>,
+    pub(super) used_by_call: Vec<Used>,
+    /// The function of `iter` whose arguments come next, if it is one.
+    pub(super) called: Option<String>,
     /// The variables that a variable which stands for a place looks into.
     pub(super) origins: HashMap<usize, Vec<usize>>,
     /// The variables that can stand for another place later.
@@ -432,6 +439,9 @@ impl<'a> Cx<'a> {
             leaving: Vec::new(),
             lent: Vec::new(),
             lent_to_call: Vec::new(),
+            chains: HashMap::new(),
+            used_by_call: Vec::new(),
+            called: None,
             origins: HashMap::new(),
             cursors: HashSet::new(),
             copied: HashSet::new(),

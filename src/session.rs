@@ -13,7 +13,7 @@ use crate::codegen::FnCode;
 use crate::defs::{is_generic, is_implied, is_reserved};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
-use crate::parser::{number_lines, parse_all, parse_in};
+use crate::parser::{number_lines, parse_all, parse_beside, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
@@ -93,6 +93,7 @@ fn diagnose(
     sigs: &Signatures,
     scratch: &Project,
     file: &SourceFile,
+    beside: &Beside,
 ) -> Verdict {
     let calls = called_names(f);
     if !is_dup && check::check_function(scratch, sigs, f).is_empty() {
@@ -102,7 +103,7 @@ fn diagnose(
         };
     }
     let text = printer::print_file(std::slice::from_ref(f), &[]);
-    let Some(g) = parse_in(&text, 0, &file.module)
+    let Some(g) = parse_beside(&text, &file.module, beside)
         .ok()
         .and_then(|p| p.items.into_iter().next())
     else {
@@ -146,9 +147,9 @@ fn map_work<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
 
 /// Gives an item that was patched the form its text has, which is what `save` writes: a
 /// field of a name is one name in it, for example.
-fn read_back(f: &mut Node, module: &str) -> Result<(), String> {
+fn read_back(f: &mut Node, module: &str, beside: &Beside) -> Result<(), String> {
     let text = printer::print_file(std::slice::from_ref(f), &[]);
-    let parsed = parse_in(&text, 0, module)
+    let parsed = parse_beside(&text, module, beside)
         .map_err(|e| format!("E0910 the patched item is no valid text: {}", e.msg))?;
     let [read] = <[Node; 1]>::try_from(parsed.items)
         .map_err(|_| "E0910 the patched item is no single item any more".to_string())?;
@@ -263,6 +264,8 @@ pub struct Session {
     sigs: Signatures,
     /// Positions of the slots that have errors.
     bad: BTreeSet<usize>,
+    /// How text is read that goes into the project.
+    beside: Beside,
     /// Compiled functions with type parameters and the like, which belong to no one
     /// item.
     instances: Compiled,
@@ -329,6 +332,7 @@ impl Session {
             next_id,
             sigs: check::signatures(&[]),
             bad: BTreeSet::new(),
+            beside: Beside::default(),
             instances: Compiled::default(),
             image: Vec::new(),
         };
@@ -400,6 +404,7 @@ impl Session {
     fn recheck_all(&mut self) -> usize {
         self.names = Names::build(&self.project.items);
         self.sigs = check::signatures(&self.project.items);
+        self.beside = Beside::of(&self.project.items);
         self.bad.clear();
         let work: Vec<usize> = (0..self.project.items.len()).collect();
         self.recheck(&work);
@@ -414,11 +419,12 @@ impl Session {
         let slots = &self.slots;
         let sigs = &self.sigs;
         let names = &self.names;
+        let beside = &self.beside;
         let scratch = scratch_project(files.len());
         let verdicts = map_work(work, |&i| {
             let f = &items[i];
             let is_dup = is_reserved(f) || names.first(&f.val) != Some(i);
-            diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file])
+            diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file], beside)
         });
         for (&i, v) in work.iter().zip(verdicts) {
             let slot = &mut self.slots[i];
@@ -474,6 +480,9 @@ impl Session {
             }
         }
         self.edited.extend(&touched.files);
+        if touched.moved {
+            self.beside = Beside::of(&self.project.items);
+        }
         touched.broad |= self.names_a_type_bears(&touched);
         // Any code that prints, compares or makes a value can depend on one of these.
         touched.broad |= touched.names.iter().any(|name| is_implied(name));
@@ -587,9 +596,8 @@ impl Session {
             }
         }
         let names = &self.names;
-        let change = patch::apply_in_place(&mut self.project.items, op, &|items, name| {
-            resolve(names, items.len(), name)
-        })?;
+        let find = |items: &[Node], name: &str| resolve(names, items.len(), name);
+        let change = patch::apply_in_place(&mut self.project.items, op, &self.beside, &find)?;
         match change {
             Change::Item(i) => {
                 let Some(old) = before else {
@@ -597,7 +605,8 @@ impl Session {
                 };
                 let file = self.slots[i].file;
                 let module = &self.project.files[file].module;
-                let read = read_back(&mut self.project.items[i], module);
+                self.beside.add(&self.project.items[i]);
+                let read = read_back(&mut self.project.items[i], module, &self.beside);
                 let new = &self.project.items[i];
                 touched.note(&old);
                 touched.note(new);
@@ -671,9 +680,10 @@ impl Session {
     ) -> Result<(), String> {
         let (i, file) = self.place_of(op)?;
         let module = &self.project.files[file].module;
-        patch::insert_item(&mut self.project.items, op, i, module)?;
+        patch::insert_item(&mut self.project.items, op, i, module, &self.beside)?;
         undo.push(Undo::Added(i));
-        let read = read_back(&mut self.project.items[i], module);
+        self.beside.add(&self.project.items[i]);
+        let read = read_back(&mut self.project.items[i], module, &self.beside);
         let id = self.next_id;
         self.next_id += 1;
         self.slots.insert(i, Slot::new(file, id));

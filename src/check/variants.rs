@@ -119,7 +119,9 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Option<Ty>> {
         let (full, sig) = self.sigs.find_function(&n.val, cx.module)?;
-        let refuse = if sig.wants_place {
+        let refuse = if super::iterators::chained(sig.ret).is_some() {
+            Some("gives its values one by one where it is called")
+        } else if sig.wants_place {
             Some("has to know where it is called")
         } else if !sig.effects.is_empty() {
             Some("has effects, which the type of a function value cannot say")

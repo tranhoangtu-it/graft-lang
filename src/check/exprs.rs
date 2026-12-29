@@ -60,6 +60,7 @@ impl<'s> Checker<'s> {
             Kind::Match => self.match_value(n, want, cx),
             Kind::Loop => self.loop_value(n, want, cx),
             Kind::Lambda => self.lambda(n, want, cx),
+            Kind::Range if n.val == "a.." => Some(self.open_range(n, cx)),
             Kind::Range => {
                 if n.kids.len() < 2 {
                     let msg = "a range without a start or an end can only say which part of a list or a string is meant: `v[1..]`"

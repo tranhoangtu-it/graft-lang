@@ -37,6 +37,15 @@ impl<'a> Lowerer<'a> {
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
         }
+        if let Some(function) = name.strip_prefix("std::iter::") {
+            if check::chained(self.ty(n)?).is_some() {
+                return internal("a chain as a value");
+            }
+            return self.chain_ends(n, function);
+        }
+        if let Some(values) = self.in_order(n, name)? {
+            return Ok(values);
+        }
         if let Some((n, name, types)) = self.short_way(n, name) {
             let (callee, args, ret) = self.prepared(n, name, types)?;
             return self.invoke(callee, args, ret);
@@ -176,6 +185,7 @@ impl<'a> Lowerer<'a> {
     ) -> R<Vec<Expr>> {
         match param {
             Ty::Ref(t, false) => Ok(vec![self.lend(a, *t)?]),
+            Ty::Slice(..) if self.is_chain(a)? => Ok(vec![self.collected(a)?]),
             Ty::Slice(..) => {
                 let spot = self.spot(a)?;
                 Ok(vec![self.as_list(spot)?])
@@ -402,6 +412,9 @@ impl<'a> Lowerer<'a> {
     }
 
     fn length(&mut self, a: &'a Node) -> R<Expr> {
+        if self.is_chain(a)? {
+            return self.count_of(a);
+        }
         let spot = self.spot(a)?;
         if let Ty::Arr(_, len) = spot.ty {
             return Ok(Expr::Const(i64::from(len)));

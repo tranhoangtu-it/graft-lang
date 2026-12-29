@@ -43,6 +43,48 @@ fn meaning(function: &Node) -> Option<Node> {
 }
 
 impl Parser {
+    /// The functions of an `impl IntoIterator for owner`. A loop looks at a list, whether that
+    /// is lent to it or not, so one `into_iter` that looks at `self` is enough. What a loop
+    /// changes in place cannot be given by one.
+    pub(super) fn gone_through(
+        &mut self,
+        owner: &str,
+        changes: bool,
+        items: Vec<Node>,
+    ) -> R<Vec<Node>> {
+        if changes {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for mut f in items {
+            if let Some(own) = f.kids[0].kids.first_mut().filter(|_| f.kind == Kind::Fn) {
+                if let Some(ty @ Ty::Named(..)) = own.kids[0].ty.get() {
+                    let seen = Ty::Ref(ty.leak(), false);
+                    own.kids[0].val = seen.name();
+                    own.kids[0].ty.set(seen);
+                    own.kind = Kind::Param;
+                }
+            }
+            let full = format!("{owner}::{}", f.val);
+            match self.conversions.get(&full) {
+                Some(first) if f.kind == Kind::Fn => {
+                    let same = meaning(first)
+                        .zip(meaning(&f))
+                        .is_some_and(|(a, b)| a.same_tree(&b));
+                    if !same {
+                        let msg = format!("two loops over a `{owner}` that go through different things; a loop looks at a value in one way here");
+                        return self.err("E0103", msg);
+                    }
+                }
+                _ => {
+                    self.conversions.insert(full, f.clone());
+                    out.push(f);
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The functions of an `impl From<from> for owner`. A text is of one type here, so of
     /// those for `&str` and `String` one is enough.
     pub(super) fn made_from(&mut self, owner: &str, from: Ty, items: Vec<Node>) -> R<Vec<Node>> {

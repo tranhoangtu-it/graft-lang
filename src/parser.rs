@@ -16,7 +16,7 @@ mod types;
 use std::collections::HashMap;
 use std::mem;
 
-use crate::ast::{Category, Node, Span, EMPTY_LINE};
+use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
@@ -47,6 +47,49 @@ pub struct ParsedFile {
     pub end_comments: Vec<String>,
 }
 
+/// What the declarations of a file say about how the rest of it is read. Text that is read
+/// apart from its file, such as one function, needs to be told.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Beside {
+    /// There is a function `next`, so that not every value with one is a list.
+    pub next: bool,
+    /// There is a function `iter`, which `x.iter()` can call.
+    pub iter: bool,
+    /// Types that bear the name of one of Rust's iterators.
+    pub types: Vec<String>,
+}
+
+/// Names of types of Rust that stand for something else unless a file declares them.
+const LIKE_RUST: [&str; 6] = ["Iter", "IntoIter", "Chars", "Lines", "Peekable", "Error"];
+
+impl Beside {
+    /// What the items of a project say.
+    pub(crate) fn of(items: &[Node]) -> Beside {
+        let mut beside = Beside::default();
+        items.iter().for_each(|i| beside.add(i));
+        beside
+    }
+
+    pub(crate) fn add(&mut self, item: &Node) {
+        let own = crate::defs::last_part(&item.val);
+        match item.kind {
+            Kind::Fn => {
+                self.next |= own == "next";
+                self.iter |= own == "iter";
+            }
+            Kind::Struct | Kind::Enum => self.declares(own),
+            _ => {}
+        }
+    }
+
+    fn declares(&mut self, name: &str) {
+        if LIKE_RUST.contains(&name) && !self.types.iter().any(|t| t == name) {
+            self.types.push(name.to_string());
+            self.types.sort();
+        }
+    }
+}
+
 /// Parses a file of the root module.
 pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
     parse_in(src, file, "")
@@ -55,6 +98,11 @@ pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
 /// Parses a file whose items are in `module`: each bears its full name.
 pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
     parse_all(src, file, module).map_err(|mut errors| errors.swap_remove(0))
+}
+
+/// Parses text that stands beside other declarations.
+pub(crate) fn parse_beside(src: &str, module: &str, beside: &Beside) -> R<ParsedFile> {
+    parse_with(src, 0, module, beside.clone()).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Most syntax errors reported for one file.
@@ -66,6 +114,15 @@ pub(crate) fn parse_all(
     file: u32,
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
+    parse_with(src, file, module, Beside::default())
+}
+
+fn parse_with(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: Beside,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let toks = lex_all(src, &mut errors);
     if !errors.is_empty() {
@@ -73,6 +130,7 @@ pub(crate) fn parse_all(
         return Err(errors);
     }
     let mut p = Parser::new(toks, file);
+    p.beside = beside;
     p.look_ahead();
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
@@ -156,7 +214,13 @@ pub(crate) fn number_lines(src: &str, items: &[Node]) {
 /// Parses a patch snippet as one node of the given category. Its blocks are not
 /// settled yet, since that depends on where it goes.
 pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
+    parse_snippet_beside(cat, src, &Beside::default())
+}
+
+/// The same for a snippet that goes beside other declarations.
+pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
+    p.beside = beside.clone();
     let mut node = match cat {
         Category::Item => p.item()?,
         Category::Param => p.commented(Parser::param)?,
@@ -221,8 +285,10 @@ struct Parser {
     iter_until: u32,
     /// The function that is read now is called on such a one.
     starts_over: bool,
-    /// Whether the file has a function `next` of its own.
-    has_next: bool,
+    /// Where a chain of calls ends that has an `iter()` in it, as only Rust has it.
+    chain_until: u32,
+    /// What the declarations of the file say.
+    beside: Beside,
     /// The type an `impl` around the current function is for, with its type parameters. It
     /// is what `self` and `Self` stand for.
     of_type: Option<(Ty, Vec<Node>)>,
@@ -272,7 +338,7 @@ struct Parser {
 impl Parser {
     fn new(toks: Vec<Token>, file: u32) -> Parser {
         Parser {
-            has_next: false,
+            beside: Beside::default(),
             toks,
             pos: 0,
             file,
@@ -287,6 +353,7 @@ impl Parser {
             lent_until: 0,
             iter_until: u32::MAX,
             starts_over: false,
+            chain_until: u32::MAX,
             of_type: None,
             aliases: HashMap::new(),
             traits: HashMap::new(),
@@ -325,7 +392,7 @@ impl Parser {
         };
         *self = Parser {
             pos: self.pos,
-            has_next: self.has_next,
+            beside: mem::take(&mut self.beside),
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             functions: mem::take(&mut self.functions),

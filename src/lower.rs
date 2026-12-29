@@ -24,6 +24,7 @@ mod exprs;
 mod flow;
 mod glue;
 mod lambdas;
+mod lazy;
 mod matches;
 mod names;
 mod show;
@@ -54,7 +55,7 @@ type R<X> = Result<X, String>;
 /// Machine code for one item: `None` for items that produce none by themselves,
 /// which is everything but functions without type parameters.
 pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
-    if item.kind != Kind::Fn || defs::is_generic(item) {
+    if item.kind != Kind::Fn || defs::is_generic(item) || defs::is_generator(item) {
         return Ok(None);
     }
     compile_function(item, &item.val, &[], sigs, sigs).map(Some)
@@ -200,6 +201,10 @@ struct Lowerer<'a> {
     around: Option<Around<'a>>,
     /// The line of the last list whose elements got names.
     names_line: u32,
+    /// The first variable of the function whose code is being put in here.
+    base: usize,
+    /// The line to blame for all of that.
+    at_line: Option<u32>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -234,6 +239,8 @@ impl<'a> Lowerer<'a> {
             outer: Vec::new(),
             around: None,
             names_line: 0,
+            base: 0,
+            at_line: None,
         }
     }
 
@@ -350,7 +357,8 @@ impl<'a> Lowerer<'a> {
     }
 
     fn line(&self, n: &Node) -> u32 {
-        n.line.get().saturating_sub(self.first_line)
+        self.at_line
+            .unwrap_or_else(|| n.line.get().saturating_sub(self.first_line))
     }
 
     /// The two words that say which place of the program to blame: this one, or

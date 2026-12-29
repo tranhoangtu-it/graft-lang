@@ -53,7 +53,9 @@ impl Checker<'_> {
             let what = format!("write `{better}`");
             Fix::new(what, PatchOp::replace(cx.path_str(), n.hash(), better))
         };
-        if let Some((msg, better)) = misplaced(ty, at) {
+        // The library says what its functions for chains take.
+        let is_library = self.sigs.runtime && matches!(ty, Ty::Named("iter", _));
+        if let Some((msg, better)) = misplaced(ty, at).filter(|_| !is_library) {
             let fix = better.map(write);
             self.error(cx, "E0401", n, msg, fix);
             return None;
@@ -199,6 +201,11 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
         (Ty::Unit, Position::Result) => None,
         (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
         (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
+        (Ty::Named("iter", [inner]), Position::Result) => misplaced(*inner, Position::Stored),
+        (Ty::Named("iter", _), _) => Some((
+            "what gives its values one by one is known by its type only as the result of a function; a parameter takes a `vec`, and a field the type that has the function `next`".to_string(),
+            None,
+        )),
         (Ty::Named(name, args), _) => {
             // `option<&mut T>`, `result<(i64, &mut T), string>`
             let hands_on = matches!(name, "option" | "result") || is_tuple(name);

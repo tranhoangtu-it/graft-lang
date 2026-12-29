@@ -383,7 +383,14 @@ impl Parser {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
-        if mutable && self.is_iterated(&name) && init.val != ".to_deque" {
+        // In a program with a `next` of its own that can be called as well.
+        let is_list =
+            habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;
+        if mutable
+            && (is_list || !self.beside.next)
+            && self.is_iterated(&name)
+            && !matches!(&*init.val, ".to_deque" | ".peekable")
+        {
             let span = init.span;
             let list = habits::looked_at(init);
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);

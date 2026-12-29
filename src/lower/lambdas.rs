@@ -29,6 +29,7 @@ pub(super) struct Around<'a> {
 pub(super) struct Body<'a> {
     symbol: String,
     vars: Vec<Var<'a>>,
+    base: usize,
     flow: Flow,
     loops: Vec<Loop<'a>>,
     in_memory: HashSet<&'a str>,
@@ -48,6 +49,7 @@ impl<'a> Body<'a> {
         Body {
             symbol,
             vars: Vec::new(),
+            base: 0,
             flow: Flow::default(),
             loops: Vec::new(),
             in_memory: HashSet::new(),
@@ -70,6 +72,7 @@ impl<'a> Lowerer<'a> {
         use std::mem::swap;
         swap(&mut self.symbol, &mut other.symbol);
         swap(&mut self.vars, &mut other.vars);
+        swap(&mut self.base, &mut other.base);
         swap(&mut self.flow, &mut other.flow);
         swap(&mut self.loops, &mut other.loops);
         swap(&mut self.in_memory, &mut other.in_memory);

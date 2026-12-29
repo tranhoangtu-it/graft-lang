@@ -53,6 +53,7 @@ line in a note. `graft fix` writes it into the file.
 | `option<T>` | `some(x)` or `none` |
 | `result<T, E>` | `ok(x)` or `err(e)` |
 | `error` | an error of any kind: its text and what caused it |
+| `iter<T>` | values that come one by one, as the result of a function |
 | `range` | `a..b` without `b`, `a..=b` with it |
 | `big` | an integer of any size: `big(1)` |
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
@@ -138,6 +139,44 @@ fn main() {
 `|a, b| value` is a function without a name. It sees the variables around it and can change them;
 as long as it is still used, nothing else can. It can be kept in a variable and handed to a
 function, but not returned or stored, if it uses something from around it.
+
+## Values one by one
+
+A type of the program with a function `next` that gives an `option` gives its values one by one,
+and there need not be an end to them. A loop goes through it, and so do the functions above, which
+then ask for no more values than they need. `a..` is such a source as well, and `from_fn(f)`,
+`successors(first, f)`, `repeat(x)`, `repeat_with(f)` and `list.cycle()` are others; those four are
+written with `std::iter::` before them. `scan`, `inspect`, `peekable` with `peek` and `next_if`, and
+`by_ref`, which leaves the rest for later, are there for them too.
+
+```rust
+struct Fibonacci { a: i64, b: i64 }
+
+fn Fibonacci::next(self: &mut Fibonacci) -> option<i64> {
+    let now = self.a;
+    self.a = self.b;
+    self.b += now;
+    some(now)
+}
+
+fn primes() -> iter<i64> { (2..).filter(|n| (2..n).all(|d| n % d != 0)) }
+
+fn main() {
+    let fibonacci = Fibonacci { a: 0, b: 1 };
+    for i, x in fibonacci { if i == 5 { break; } else { print_text("{x} "); } }
+    print(primes().take_while(|p| p < 20).to_vec());
+    let mut even = Fibonacci { a: 0, b: 1 }.filter(|x| x % 2 == 0);
+    print(even.next().unwrap(), even.next().unwrap(), even.take(3).to_vec());
+}
+```
+
+`to_vec` makes a list of the values. Such a chain is no value: it can be used where it is made or get
+a name with `let`, and a function can end in one, whose result is an `iter<T>`. It can't be kept in a
+struct or handed to a function, which take a list or the type with the function `next`. A loop over a
+type that has a function `into_iter` goes through what that gives.
+
+When the functions in a chain for a list do something besides giving a value, such as printing, they
+are called value by value as well, in the order Rust has.
 
 ## Printing
 
@@ -583,7 +622,7 @@ something that belongs to one round is lent to the next. Other recursion uses th
 64 MiB. A value of a struct takes at most 512 KiB, and the variables of one function
 4 MiB; what a `vec`, a `map` or a `string` holds doesn't count.
 
-There are no trait objects, macros of your own, iterators of your own, threads, network functions or
+There are no trait objects, macros of your own, threads, network functions or
 packages. These words can't be names: `as`, `async`, `await`, `break`, `const`, `continue`, `else`,
 `enum`, `false`, `fn`, `for`, `if`, `in`, `let`, `loop`, `match`, `mut`, `return`, `self`, `struct`,
 `true`, `uses`, `while`, `yield`.

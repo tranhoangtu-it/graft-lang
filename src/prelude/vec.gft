@@ -1072,6 +1072,11 @@ fn is_sorted<T>(v: &[T]) -> bool {
     true
 }
 
+// A deque with the elements, of which the first can be looked at and taken out.
+fn peekable<T>(v: &[T]) -> deque<T> {
+    to_deque(v)
+}
+
 fn to_deque<T>(v: &[T]) -> deque<T> {
     deque { front: [], back: clone(v) }
 }

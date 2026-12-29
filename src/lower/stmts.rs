@@ -182,6 +182,9 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         }
         let ty = self.ty(s)?;
+        if check::chained(ty).is_some() {
+            return self.let_chain(&s.val, init, ty);
+        }
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
             let spot = self.spot(init)?;
             if !matches!(ty, Ty::Ref(..) | Ty::Slice(..)) {

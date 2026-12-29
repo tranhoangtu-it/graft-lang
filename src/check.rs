@@ -15,6 +15,7 @@ mod context;
 mod conversions;
 mod exprs;
 mod foreign;
+mod iterators;
 mod lambdas;
 mod lending;
 mod matches;
@@ -45,6 +46,8 @@ pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatu
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::overlap;
 pub(crate) use conversions::{ANY_ERROR, SAME};
+pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
+pub(crate) use lambdas::acts;
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
 pub(crate) use special::{number_type, raw_op};
@@ -545,6 +548,11 @@ impl<'s> Checker<'s> {
             self.error(&cx, "E0205", body, msg, None);
         }
         self.close_notes(self.diags.len() == before, &mut cx);
+        cx.path = vec![(Kind::Fn, 3)];
+        if self.diags.len() == before {
+            self.check_generator(f, &cx);
+            self.chains_in_place(f, &cx);
+        }
         self.check_frame_size(f);
         if self.diags.len() == before {
             self.check_value_sizes(f);

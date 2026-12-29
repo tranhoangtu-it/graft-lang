@@ -344,6 +344,11 @@ impl<'a> Lowerer<'a> {
 
     /// `for x in items { }`, `for i, x in items { }`, `for key, value in map { }`
     pub(super) fn for_each(&mut self, s: &'a Node) -> R<()> {
+        let is_own = matches!(self.target(s), Some((name, _)) if name.ends_with("::into_iter"));
+        // What the functions of a chain do shows between the rounds.
+        if is_own || self.is_chain(&s.kids[0])? || self.is_acting(&s.kids[0]) {
+            return self.for_chain(s);
+        }
         self.names_line = self.line(s);
         let mark = self.vars.len();
         let (first, second) = names::of_loop(&s.val);

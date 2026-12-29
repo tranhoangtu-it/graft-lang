@@ -123,6 +123,9 @@ impl<'s> Checker<'s> {
             "clone" => self.takes(n, name, 1, cx).and_then(|()| {
                 let looked = self.lend(n, 0, want, cx)?;
                 let ty = cx.resolve(looked.ty);
+                if self.only_here(n, ty, true, cx) {
+                    return None;
+                }
                 Some(match ty.element() {
                     Some(e) => Ty::Vec(e.leak()),
                     None => ty,
@@ -206,6 +209,14 @@ impl<'s> Checker<'s> {
     fn length<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.lend(n, 0, None, cx)?;
         let ty = cx.resolve(looked.ty);
+        // `numbers.count()` takes them all.
+        if self.is_chain(ty) && n.val.starts_with('.') {
+            let elem = self.values_of(ty)?;
+            self.child(n, 0, cx, |c, a, cx| {
+                c.gone_through(a, elem, Some(looked), false, cx)
+            });
+            return Some(Ty::I64);
+        }
         let has_length = ty.element().is_some()
             || ty == Ty::String
             || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name));
