@@ -306,8 +306,8 @@ impl<'s> Checker<'s> {
         let result = match op {
             "+" if ty == Ty::String => true,
             "+" | "-" | "*" | "/" | "%" if ty == BIG => true,
-            "+" | "-" | "*" | "/" if Self::is_numeric(ty, cx) => true,
-            "+" | "-" | "*" | "/" => ty.is_whole() || ty.has_point(),
+            "+" | "-" | "*" | "/" | "%" if Self::is_numeric(ty, cx) => true,
+            "+" | "-" | "*" | "/" | "%" => ty.is_whole() || ty.has_point(),
             _ => ty.is_whole(),
         };
         if result {
@@ -324,7 +324,7 @@ impl<'s> Checker<'s> {
             (Ty::Infer(_), _) => "; its type is not known here, declare it with one",
             _ => "",
         };
-        let takes = if matches!(op, "+" | "-" | "*" | "/") {
+        let takes = if matches!(op, "+" | "-" | "*" | "/" | "%") {
             "numbers"
         } else {
             "`i64`s"

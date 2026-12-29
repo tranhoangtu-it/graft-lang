@@ -176,6 +176,13 @@ impl<'s> Checker<'s> {
                 before.push(row);
             }
         }
+        // `d @ Mode::Done => ..` covers what stands behind the `@`.
+        for p in ast::named_patterns(arm) {
+            match (rows.as_mut(), self.asked(p, ty, cx)) {
+                (Some(before), Some(asked)) => before.push(vec![asked]),
+                _ => *rows = None,
+            }
+        }
     }
 
     fn subject<'a>(

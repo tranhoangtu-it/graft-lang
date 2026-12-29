@@ -1,0 +1,15 @@
+cat says ...
+rex says woof
+rex
+<"hi"> <[1, 2]> <Some('x')>
+1/b
+Ok(Hearts) Err("bad suit 5") 4
+Ok(Clubs) Err("x")
+Ok(Clubs) true
+a           1.50
+bb         22.33
+c           3.00
+26.833
+Clubs [9]
+Hearts [1, 2, 3]
+Hearts

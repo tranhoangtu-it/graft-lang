@@ -748,12 +748,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 
 /// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
 /// calls it.
-pub(super) fn function_path(name: &str) -> Option<Node> {
+pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
     // `std::cmp::max`
     let of_two = OF_TWO.contains(&last);
     if of_two && (owner == "cmp" || owner == "std::cmp") {
-        return Some(function_of(&["a", "b"], |args| method(last, args, &[])));
+        return Some(function_of(&["a", "b"], |args| method(last, args, types)));
     }
     // `.map_err(AppError::from)`: which function that is follows from the value.
     let converts = last == "from" && owner.starts_with(char::is_uppercase);
@@ -787,13 +787,13 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
     if of_two {
-        return Some(function_of(&["a", "b"], |args| method(last, args, &[])));
+        return Some(function_of(&["a", "b"], |args| method(last, args, types)));
     }
     Some(function_of(&["x"], |args| {
         match function(name, args.clone()) {
             Ok(known) if last == "from" => known,
             _ if converts => call(name, args),
-            _ => method(last, args, &[]),
+            _ => method(last, args, types),
         }
     }))
 }

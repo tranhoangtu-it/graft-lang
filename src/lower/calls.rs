@@ -661,6 +661,11 @@ impl<'a> Lowerer<'a> {
             "__number" => {
                 let number = self.word(a)?;
                 Ok(vec![match self.ty(n)? {
+                    // What a sum begins with: the one number that changes no other, as in Rust,
+                    // so that the sum of nothing is `-0`.
+                    Ty::F64 | Ty::F32 if matches!(number, Expr::Const(0)) => {
+                        Expr::Const((-0.0f64).to_bits() as i64)
+                    }
                     Ty::F64 | Ty::F32 => Expr::Un(Un::ToFloat, Box::new(number)),
                     BIG => self.runtime("__big_of", vec![number]),
                     _ => number,

@@ -1,0 +1,14 @@
+1 + 2 * 3 = 7
+-(2 - 5) ^ 2 = -9
+2 ^ 3 ^ 2 = 512
+let x = 10 / 4 = 2.5
+x * 2 - max(1, x) = 2.5
+sum(1, 2, 3) + sqrt(16) = 10
+1 / 0: division by zero
+y + 1: unknown name `y`
+(1 + : unexpected end
+3 $ 4: unexpected '$' at 2
+sqrt(1, 2): unknown name `sqrt/2`
+sum() = -0
+43 {"x": 2.5}
+Ok(Bin(Neg(Var("a")), '*', Num(2.0)))

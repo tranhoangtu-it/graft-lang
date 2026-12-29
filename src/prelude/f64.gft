@@ -107,8 +107,26 @@ fn to_degrees(x: f64) -> f64 {
 }
 
 fn rem_euclid(x: f64, y: f64) -> f64 {
-    let rest = x - y * trunc(x / y);
+    let rest = __rest_of(x, y);
     if rest < 0.0 { rest + abs(y) } else { rest }
+}
+
+// `x % y`, which has the sign of `x`. Every step takes away the greatest `y * 2^n` there is
+// room for, and such a difference is exact.
+fn __rest_of(x: f64, y: f64) -> f64 {
+    let by = abs(y);
+    let mut rest = abs(x);
+    if by == 0.0 || is_nan(by) || !is_finite(rest) {
+        return 0.0 / 0.0;
+    }
+    while rest >= by {
+        let mut part = by;
+        while part <= rest - part {
+            part = part + part;
+        }
+        rest = rest - part;
+    }
+    __with_sign(rest, x)
 }
 
 fn total_cmp(a: f64, b: f64) -> Ordering {

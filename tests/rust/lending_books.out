@@ -1,0 +1,15 @@
+Dune
+no copies of "Dune" left / NoCopies { title: "Dune" }
+book #099 not found / NotFound(99)
+ann got Cosmos (1 left)
+ann already has 2 books / Limit("ann", 2)
+no copies of "Misc" left / NoCopies { title: "Misc" }
+{Fiction: ["Dune"], Science { field: "astro" }: ["Cosmos"], Other("x"): ["Misc"]}
+zed has no loans
+not lent
+0 1
+["space", "sand"]
+2 1
+|Dune  |  1|    1    |
+|Cosmos|  2|    2    |
+|Misc  |  3|    0    |

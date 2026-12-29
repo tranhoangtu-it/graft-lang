@@ -848,6 +848,13 @@ impl<'s> Checker<'s> {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }
+            // `words.collect::<HashSet<_>>().into_iter().collect()`
+            (Ty::Vec(_), Ty::Named("set" | "BTreeSet" | "deque" | "heap", _))
+                if n.kind == Kind::Call =>
+            {
+                let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "make a list of the values".to_string()))
+            }
             // Input that is not as it should be ends the program.
             _ if holds && n.kind == Kind::Call && is_input(n) => {
                 let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);

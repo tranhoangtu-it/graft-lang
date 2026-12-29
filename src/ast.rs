@@ -425,6 +425,37 @@ pub fn patterns(arm: &Node) -> &[Node] {
     &arm.kids[..arm.kids.len().saturating_sub(others)]
 }
 
+/// The patterns of an arm `x @ pattern`, which is one for `x` with the condition that one of
+/// them fits. Empty for any other arm.
+pub(crate) fn named_patterns(arm: &Node) -> &[Node] {
+    let (Some(guard), [name]) = (guard(arm), patterns(arm)) else {
+        return &[];
+    };
+    let says = |arm: &Node, what: &str| {
+        let body = arm.kids.last().map(|b| b.kids.as_slice());
+        matches!(body, Some([v]) if v.kind == Kind::Bool && v.val == what)
+    };
+    match guard.kids.as_slice() {
+        [Node {
+            kind: Kind::Match,
+            kids,
+            ..
+        }] => match kids.as_slice() {
+            [value, fits, other]
+                if value.kind == Kind::Var
+                    && value.val == name.val
+                    && says(fits, "true")
+                    && says(other, "false")
+                    && self::guard(fits).is_none() =>
+            {
+                patterns(fits)
+            }
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
 /// The value of `let x;`.
 pub fn is_unset(n: &Node) -> bool {
     n.kind == Kind::Call && n.val == UNSET && n.kids.is_empty()

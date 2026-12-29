@@ -1090,6 +1090,25 @@ fn binary_search<T>(v: &[T], x: &T) -> result<i64, i64> {
     if i < len(v) && v[i] == x { ok(i) } else { err(i) }
 }
 
+// The same where `order` says how an element compares with the one that is looked for.
+fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<i64, i64> {
+    let mut low = 0;
+    let mut high = len(v);
+    while low < high {
+        let middle = (low + high) / 2;
+        match order(v[middle]) {
+            Ordering::Less => { low = middle + 1; }
+            _ => { high = middle; }
+        }
+    }
+    if low < len(v) && order(v[low]) == Ordering::Equal { ok(low) } else { err(low) }
+}
+
+fn binary_search_by_key<T, K>(v: &[T], key: &K, of: fn(&T) -> K) -> result<i64, i64> {
+    let low = v.partition_point(|x| of(x) < key);
+    if low < len(v) && of(v[low]) == key { ok(low) } else { err(low) }
+}
+
 // How many elements are wanted, where these come before all others.
 fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
     let mut low = 0;

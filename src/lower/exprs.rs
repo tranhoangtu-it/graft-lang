@@ -867,6 +867,7 @@ impl<'a> Lowerer<'a> {
                     _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
                 });
             }
+            "%" if float => return Ok(self.runtime("__rest_of", vec![a, b])),
             "/" | "%" if !float => {
                 return Ok(Expr::Div {
                     remainder: op == "%",

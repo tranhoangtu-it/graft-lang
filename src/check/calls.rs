@@ -532,12 +532,27 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0403", n, msg, Some(fix));
                 return;
             }
+            let is_for_lists = kinds.contains(&"vec");
             let kinds = kinds.join("`, `");
             let msg = format!(
                 "there is no `{name}` for `{}`, only for `{kinds}`",
                 ty.name()
             );
-            self.error(cx, "E0102", n, msg, None);
+            // `table.into_iter().map(..)` for a type that says how to go through it.
+            let through = match ty.target() {
+                Ty::Named(own, _) if is_for_lists => Some(format!("{own}::into_iter")),
+                _ => None,
+            };
+            let through = through.filter(|f| self.sigs.function(f).is_some());
+            let fix = through.map(|function| {
+                let lent = Node::new(Kind::Ref, "&", vec![n.kids[0].clone()]);
+                let mut better = n.clone();
+                better.kids[0] = Node::new(Kind::Call, function, vec![lent]);
+                self.swap(cx, n, &better, "go through what is in it".to_string())
+            });
+            // Rust says it with a trait, so nothing is missing in the program.
+            let code = if fix.is_some() { "E0201" } else { "E0102" };
+            self.error(cx, code, n, msg, fix);
             return;
         }
         if n.kids.is_empty() && self.sigs.receivers(name).is_some() {

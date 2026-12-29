@@ -1,0 +1,32 @@
+20 15 Some(9)
+Grü
+[(2, 'ü'), (4, 'ß')]
+[Some(("a", "1")), Some(("b", "2")), None, None]
+["", "", "x", "y", "", "z", ""]
+["z", "y", "x"]
+Less true
+cbaxyz
+"eoo"
+>> hello! Some('!')
+">> h"
+"" true
+One Two Three
+["a", "b", "c"]
+["c", "aXb"]
+Some("bc") None
+"TeSt"
+    ab|cd    |  ef  |**gh***|----1
+"tab\t\"q\" \\ 😀 \u{7f} é" '\''
+xxx--
+[8, 8, 0, 4]
+Err("invalid digit found in string")
+Ok([3, 4])
+"A-a-"
+true
+[96, 99, 98]
+"Hi�"
+3
+2
+Some("b")
+""
+1-1-"q" n

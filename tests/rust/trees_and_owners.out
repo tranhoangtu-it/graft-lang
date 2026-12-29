@@ -1,0 +1,15 @@
+true 3
+Node { v: 1, kids: [Node { v: 0, kids: [Node { v: 3, kids: [] }] }] }
+Node { v: 1, kids: [Node { v: 12, kids: [Node { v: 3, kids: [] }] }] }
+4 2
+[1, 2, 5, 8]
+["c!", "b", "a"]
+Some(9) [4, 2]
+[7, 2, 3] [1, 2, 3]
+[[0, 5], [0, 0]] [0, 0]
+x xy
+None Some(4) "4"
+6
+1 qz
+a-b
+["6", "b", "a"]
