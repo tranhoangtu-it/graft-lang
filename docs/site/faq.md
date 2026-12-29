@@ -28,8 +28,8 @@ Graft reads much of ordinary Rust and works out borrows, many copies and missing
 is another language with its own rules and not a Rust compiler. Values still have one owner, a borrow
 cannot be stored or returned, and the compiler still reports errors where a change would break what
 another name is looking at. Where a value is used again after it was moved, Graft copies it, which
-costs time and memory that the same program in Rust would not spend. Crates, trait objects and
-lifetimes in data structures are not part of the language.
+costs time and memory that the same program in Rust would not spend. Rust crates and lifetimes in
+data structures are not part of the language.
 
 ## How do I build a single binary without dependencies?
 

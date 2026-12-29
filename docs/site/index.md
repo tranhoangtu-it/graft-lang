@@ -31,8 +31,8 @@ anything first.
 ## When another language is the better choice
 
 Choose something else if you need macOS or an ARM processor, since Graft builds for neither. Choose
-something else if your program leans on a large set of ready libraries, because Graft has its
-standard library and no more, or if it needs a graphical interface. Rust, Go, C and many other
+something else if your program leans on a large set of ready libraries, since Graft has little beyond its
+standard library, or if it needs a graphical interface. Rust, Go, C and many other
 languages have years of stability and of use behind them, and Graft has none of that yet. Their
 compiled programs are also faster: on six small programs, Graft took {{ratio:min}} to {{ratio:max}}
 times as long as the fastest of C, Rust and Go. What the language itself lacks is listed under
