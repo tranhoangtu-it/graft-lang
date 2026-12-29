@@ -186,6 +186,11 @@ fn empty<T>() -> T {
     __start()
 }
 
+// The value as one of the type its place calls for, if it fits.
+fn try_into<S, T, E>(x: S) -> result<T, E> {
+    __tried(x)
+}
+
 // The value of `let x;`, which has none: the checker sees to it that nobody asks for it.
 fn unset<T>() -> T {
     __unset()

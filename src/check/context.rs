@@ -10,6 +10,7 @@ use crate::diag::Diagnostic;
 use crate::names;
 use crate::types::Ty;
 
+use super::conversions::{becomes_error, Leaving};
 use super::places::Looked;
 
 pub(super) struct Var<'a> {
@@ -226,8 +227,8 @@ fn leaves_at(n: &Node, path: &[(Kind, usize)]) -> Option<(usize, usize)> {
             Kind::Block => {
                 let jumps =
                     |s: &Node| matches!(s.kind, Kind::Return | Kind::Break | Kind::Continue);
-                let later = n.kids.iter().enumerate().skip(*at);
-                if let Some((end, _)) = later.filter(|(_, s)| jumps(s)).next() {
+                let mut later = n.kids.iter().enumerate().skip(*at);
+                if let Some((end, _)) = later.find(|(_, s)| jumps(s)) {
                     found = Some((level, end + 1));
                 }
             }
@@ -351,6 +352,12 @@ pub(super) struct Cx<'a> {
     /// What library functions ask of types, with the error if one is not like that. In
     /// its message `_` stands for the type.
     pub(super) demands: Vec<Demand>,
+    /// The types of what is made of something else if that can be done, and of the errors that
+    /// go with them, as long as the first is not known. The third says by which function a
+    /// type of the program does that.
+    pub(super) readings: Vec<(Ty, Ty, &'static str)>,
+    /// Errors that leave the function by a `?` and whose types are not known yet.
+    pub(super) leaving: Vec<Leaving<'a>>,
 }
 
 impl<'a> Cx<'a> {
@@ -402,6 +409,8 @@ impl<'a> Cx<'a> {
             closures: HashSet::new(),
             doubts: Vec::new(),
             demands: Vec::new(),
+            readings: Vec::new(),
+            leaving: Vec::new(),
         }
     }
 
@@ -766,11 +775,12 @@ impl<'a> Cx<'a> {
             return self.unify(*a, *b);
         }
         let want = self.resolve(want);
-        let is_number = want.is_whole() && self.resolve(got) == Ty::Char;
+        let got = self.resolve(got);
+        let is_number = want.is_whole() && got == Ty::Char;
         if is_number {
             self.note(n, want);
         }
-        is_number
+        is_number || becomes_error(want, got)
     }
 
     /// Notes the type of a node; one that is not complete yet is noted again at

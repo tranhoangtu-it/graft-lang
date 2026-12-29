@@ -39,6 +39,15 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "i8",
     "i16",
     "i32",
+    "error",
+    "ParseIntError",
+    "ParseFloatError",
+    "ParseBoolError",
+    "ParseCharError",
+    "TryFromIntError",
+    "IntErrorKind",
+    "FloatErrorKind",
+    "CharErrorKind",
 ];
 
 /// The types of the library whose fields are for the library alone.
@@ -52,7 +61,19 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BinaryHeap",
     "BTreeMap",
     "BTreeSet",
+    "error",
+    "ParseIntError",
+    "ParseFloatError",
+    "ParseCharError",
 ];
+
+/// An error of any kind, `Box<dyn Error>` in Rust: what it says and how `{:?}` writes it.
+pub(crate) const ERROR: Ty = Ty::Named("error", &[]);
+
+/// Whether it is one of the errors the library has, which have a text for `{}`.
+pub(crate) fn is_error(name: &str) -> bool {
+    name == "error" || name.starts_with(char::is_uppercase) && name.ends_with("Error")
+}
 
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
@@ -341,6 +362,27 @@ impl Ty {
                 .copied(),
             _ => None,
         })
+    }
+
+    /// Whether `other` is this type with something in the place of its type parameters `names`,
+    /// which is put into `args`. All whole numbers go together.
+    pub(crate) fn fits(self, other: Ty, names: &[&'static str], args: &mut [Option<Ty>]) -> bool {
+        let all = |a: &[Ty], b: &[Ty], args: &mut [Option<Ty>]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.fits(*b, names, args))
+        };
+        match (self, other) {
+            (Ty::Param(name), _) if names.contains(&name) => {
+                let at = names.iter().position(|n| *n == name).unwrap_or(0);
+                *args[at].get_or_insert(other) == other || matches!(other, Ty::Infer(_))
+            }
+            // What is not known yet can still be anything.
+            (_, Ty::Infer(_)) => true,
+            (Ty::Vec(a), Ty::Vec(b)) => a.fits(*b, names, args),
+            (Ty::Named(n, a), Ty::Named(m, b)) => n == m && all(a, b, args),
+            (Ty::Fn(a, r), Ty::Fn(b, s)) => all(a, b, args) && r.fits(*s, names, args),
+            (Ty::Ref(a, m), Ty::Ref(b, k)) => m == k && a.fits(*b, names, args),
+            _ => self == other || self.is_whole() && other.is_whole(),
+        }
     }
 
     /// Whether `found` holds for this type or any part of it.

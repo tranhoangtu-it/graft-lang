@@ -7,9 +7,10 @@ use crate::defs::RESERVED_PREFIX;
 use crate::diag::Fix;
 use crate::patch::PatchOp;
 use crate::printer::print_snippet;
-use crate::types::{Ty, SEALED_TYPES};
+use crate::types::{Ty, ERROR, SEALED_TYPES};
 
 use super::context::{overlap, Cx, Held, Moved};
+use super::conversions::becomes_error;
 use super::{foreign, Checker};
 
 /// Types that one type may be made of. Two of a kind in every level double it each time.
@@ -119,7 +120,11 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         cx.giving = Some(n);
         let looked = self.look(n, want, cx)?;
-        self.consume(n, &looked, cx);
+        // What an `error` is made of is only looked at.
+        let is_error = want.map(|t| cx.resolve(t)) == Some(ERROR);
+        if !(is_error && becomes_error(ERROR, cx.resolve(looked.ty))) {
+            self.consume(n, &looked, cx);
+        }
         Some(looked.ty)
     }
 

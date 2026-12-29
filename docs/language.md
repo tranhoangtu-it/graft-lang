@@ -52,6 +52,7 @@ line in a note. `graft fix` writes it into the file.
 | `heap<T>` | gives its least value first: `new_heap()` |
 | `option<T>` | `some(x)` or `none` |
 | `result<T, E>` | `ok(x)` or `err(e)` |
+| `error` | an error of any kind: its text and what caused it |
 | `range` | `a..b` without `b`, `a..=b` with it |
 | `big` | an integer of any size: `big(1)` |
 | `[T; N]` | an array of fixed size on the stack: `let a: [i64; 100] = [0; 100];` |
@@ -322,6 +323,51 @@ fn main() {
     }
 }
 ```
+
+`?` also turns an error into the kind the function returns. A function of that type whose name is
+`from` or starts with `from_`, and that takes the other error, says how; `impl From<A> for B` is
+read as such a function. `Report::from(x)` and `x.into()` find it in the same way, by the type of `x`.
+Where an `error` is called for, any value will do: it keeps the text of the value for `{}` and the one
+for `{:?}`, and what the function `source` of its type gives. `Box<dyn Error>` is read as `error`.
+
+```rust
+enum Trouble { Number(ParseIntError), Range(i64) }
+
+fn Trouble::to_string(self: &Trouble) -> string {
+    match self {
+        Trouble::Number(why) => "no number: {why}",
+        Trouble::Range(n) => "{n} is not a percentage",
+    }
+}
+
+fn Trouble::from(why: ParseIntError) -> Trouble { Trouble::Number(why) }
+
+fn percentage(text: &string) -> result<i64, Trouble> {
+    let n: i64 = text.trim().parse()?;
+    if n > 100 { err(Trouble::Range(n)) } else { ok(n) }
+}
+
+fn total(texts: &[string]) -> result<i64, error> {
+    if texts.is_empty() { return err("nothing to add"); }
+    let mut sum = 0;
+    for t in texts { sum += percentage(t)?; }
+    ok(sum)
+}
+
+fn main() {
+    for texts in [["20", " 30"], ["7", "x"], ["101"], []] {
+        match total(texts) {
+            ok(n) => print(n),
+            err(why) => print("{why}, or {why:?}"),
+        }
+    }
+}
+```
+
+`text.parse()` gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
+function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFloatError`, a
+`ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
+`TryFromIntError` for a number that does not fit.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong

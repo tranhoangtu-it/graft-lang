@@ -18,9 +18,24 @@ pub const LIBRARY: &str = "std";
 /// Whether `{}`, `==`, `<` or an entry that a map lacks look for a function of this name for
 /// the values of a type, which no code has to call.
 pub(crate) fn is_implied(name: &str) -> bool {
-    let implied = ["to_string", "eq", "cmp", "partial_cmp", "default"];
+    let implied = [
+        "to_string",
+        "eq",
+        "cmp",
+        "partial_cmp",
+        "default",
+        "from_str",
+        "source",
+    ];
     name.rsplit_once("::")
         .is_some_and(|(_, function)| implied.contains(&function))
+}
+
+/// The type that a function called `Name::from` or `Name::from_text` makes a value of.
+fn converts_to(full: &str) -> Option<&str> {
+    let (owner, function) = full.rsplit_once("::")?;
+    let is_one = function == "from" || function.starts_with("from_");
+    is_one.then_some(owner)
 }
 
 /// Names that start with this belong to the runtime: only the library may define
@@ -253,6 +268,9 @@ pub struct Signatures {
     /// The kinds of value the library has a function of some name for, from the
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
     receivers: HashMap<String, Vec<String>>,
+    /// The functions by which a type of the program is made of something else, by that type:
+    /// `AppError::from` and those whose names go on after `from_`.
+    conversions: HashMap<String, Vec<String>>,
     /// Where to look for what this table does not have.
     base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
@@ -309,6 +327,11 @@ impl Signatures {
         match item.kind {
             Kind::Fn => {
                 let sig = self.sig_of(item, module);
+                if let Some(owner) = converts_to(&item.val).filter(|_| sig.params.len() == 1) {
+                    let known = self.conversions.entry(owner.to_string()).or_default();
+                    known.push(item.val.clone());
+                    known.sort_unstable();
+                }
                 self.fns.insert(item.val.clone(), sig);
             }
             Kind::Const => {
@@ -322,6 +345,9 @@ impl Signatures {
 
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
+        if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
+            known.retain(|full| full != name);
+        }
         self.types.remove(name);
         self.consts.remove(name);
     }
@@ -378,6 +404,27 @@ impl Signatures {
             kinds.push(kind.to_string());
             kinds.sort();
         }
+    }
+
+    /// The function that makes a value of type `to` of one of type `from`, with its type
+    /// arguments.
+    pub(crate) fn conversion(&self, from: Ty, to: Ty) -> Option<(&str, &FnSig, Vec<Ty>)> {
+        let Ty::Named(owner, _) = to else {
+            return None;
+        };
+        let known = self.conversions.get(owner)?;
+        let fitting = |is_exact: bool| {
+            known.iter().find_map(|full| {
+                let sig = self.fns.get(full)?;
+                let mut args = vec![None; sig.generics.len()];
+                let fits = sig.params[0].target().fits(from, &sig.generics, &mut args)
+                    && sig.ret.fits(to, &sig.generics, &mut args);
+                let args: Vec<Ty> = args.into_iter().collect::<Option<_>>()?;
+                let same = sig.params[0].target().subst(&sig.generics, &args) == from;
+                (fits && (same || !is_exact)).then_some((full.as_str(), sig, args))
+            })
+        };
+        fitting(true).or_else(|| fitting(false))
     }
 
     /// The type with this full name.

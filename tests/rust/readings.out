@@ -1,0 +1,14 @@
+kitchen      22.25
+roof         -3.25
+missing field `sensor` / Missing("sensor")
+missing field `value` / Missing("value")
+bad value: invalid float literal / BadValue(ParseFloatError { kind: Invalid })
+  caused by invalid float literal
+bad hour: number too large to fit in target type / BadHour(ParseIntError { kind: PosOverflow })
+  caused by number too large to fit in target type
+hour 30 is not in 0..24 / OutOfRange(30)
+bad hour: cannot parse integer from empty string / BadHour(ParseIntError { kind: Empty })
+  caused by cannot parse integer from empty string
+line 1: bad value: invalid float literal
+Err("no readings")
+42

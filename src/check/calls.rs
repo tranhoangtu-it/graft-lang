@@ -9,6 +9,7 @@ use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
 
 use super::context::{overlap, Cx};
+use super::conversions::becomes_error;
 use super::places::{Looked, Movable};
 use super::variants::Variant;
 use super::{foreign, Checker};
@@ -145,6 +146,11 @@ impl<'s> Checker<'s> {
                 return result;
             }
         }
+        if name.ends_with("::from") && self.sigs.find_function(name, cx.module).is_none() {
+            if let Some(made) = self.made_from(n, name, want, cx) {
+                return made;
+            }
+        }
         if !method {
             let found = self.find_variant(name, cx.module);
             // `Shape::unit()` can be a function of the type as well.
@@ -159,6 +165,9 @@ impl<'s> Checker<'s> {
             ("new_set", Some(Ty::Named("BTreeSet", _))) => "new_btree_set",
             _ => name,
         };
+        if method && name == "into" && n.kids.len() == 1 {
+            return self.wanted_of(n, want, cx);
+        }
         // The first argument decides between functions of the same name.
         let first = if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
@@ -503,6 +512,25 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
+            // Up to the first that is missing or went wrong.
+            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let kind = match elem.map(|e| cx.resolve(e)) {
+                Some(Ty::Named("option", _)) => Some("some"),
+                Some(Ty::Named("result", _)) => Some("ok"),
+                _ => None,
+            };
+            let sigs: &'s Signatures = self.sigs;
+            let other = kind.map(|kind| format!("{}_{kind}", callee.full));
+            if let Some((full, sig)) = other.and_then(|f| sigs.function(&f).map(|s| (f, s))) {
+                let callee = Callee {
+                    full,
+                    sig,
+                    fits: true,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);
@@ -530,7 +558,8 @@ impl<'s> Checker<'s> {
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
-            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) {
+            let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
+            if !ty.is_whole() && !matches!(ty, Ty::F64 | BIG) && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -551,11 +580,31 @@ impl<'s> Checker<'s> {
     /// What some functions of the library ask of the types they are used with. One that is
     /// not known yet is looked at when the function around the call has been read.
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
+        let read = match (full, args) {
+            ("std::string::parse", [t, e]) => Some((*t, *e, "from_str")),
+            ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
+            _ => None,
+        };
+        if read.is_some() {
+            cx.readings.extend(read);
+            self.settle_readings(cx);
+        }
         let (ty, fits, what): (Ty, fn(&Signatures, Ty) -> bool, &str) = match (full, args) {
-            ("std::string::parse", [t]) => (
+            ("std::string::parse", [t, _]) => (
                 *t,
-                |_, t| t.is_whole() || t == Ty::F64,
-                "`parse` reads an `i64` or an `f64`, not a `_`",
+                |sigs, t| match t {
+                    Ty::Named(name, _) => sigs.function(&format!("{name}::from_str")).is_some(),
+                    t => t.is_scalar() || t == Ty::String,
+                },
+                "`parse` reads a number, a `bool` or a type with a function `from_str`, not a `_`",
+            ),
+            ("std::try_into", [_, t, _]) => (
+                *t,
+                |sigs, t| match t {
+                    Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
+                    t => t.is_whole(),
+                },
+                "`try_into` makes a whole number or a type with a function `try_from`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
                 *r,
@@ -619,7 +668,7 @@ impl<'s> Checker<'s> {
     /// Checks the arguments of a call against the parameter types. `first` is what
     /// looking at the first one found, if that was done already. `kept` are the lambdas
     /// among them that the function could keep.
-    fn arguments<'a>(
+    pub(super) fn arguments<'a>(
         &mut self,
         n: &'a Node,
         params: &[Ty],
@@ -649,6 +698,9 @@ impl<'s> Checker<'s> {
                     path,
                     mutable,
                 });
+            }
+            if !cx.readings.is_empty() {
+                self.settle_readings(cx);
             }
             if is_lambda {
                 let around = Self::used_around(outer, mark, cx);
@@ -854,6 +906,9 @@ impl<'s> Checker<'s> {
         }
         if !cx.takes(a, param, got) {
             self.wrong_argument(a, param, got, &looked, cx);
+            return;
+        }
+        if becomes_error(param, got) {
             return;
         }
         if a.kind == Kind::Ref {

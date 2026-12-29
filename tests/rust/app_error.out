@@ -1,0 +1,14 @@
+"42" -> 42
+" 7 " -> 7
+"-3" -> error: negative number: -3
+"abc" -> error: parse error: invalid digit found in string
+"" -> error: empty input
+"99999999999999999999" -> error: parse error: number too large to fit in target type
+1/2 -> 0.500
+1.5 / 0.5 -> 3.000
+x/2 -> float error: invalid float literal
+3 -> empty input
+6
+Err(Parse(ParseIntError { kind: InvalidDigit }))
+Err(Empty)
+Err(Float(ParseFloatError { kind: Invalid }))

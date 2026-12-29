@@ -12,6 +12,7 @@ mod cases;
 mod changes;
 mod constants;
 mod context;
+mod conversions;
 mod exprs;
 mod foreign;
 mod lambdas;
@@ -42,6 +43,7 @@ use types::Position;
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::overlap;
+pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
 pub(crate) use special::{number_type, raw_op};
@@ -609,7 +611,8 @@ impl<'s> Checker<'s> {
 
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
-    fn close_notes(&mut self, is_clean: bool, cx: &mut Cx<'_>) {
+    fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
+        self.settle_leaving(cx);
         for (open, mut doubt) in std::mem::take(&mut cx.doubts) {
             let ty = cx.resolve(open);
             if !ty.is_open() && self.sigs.is_owned(ty) {

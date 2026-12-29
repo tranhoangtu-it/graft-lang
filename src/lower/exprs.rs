@@ -8,9 +8,9 @@ use crate::ast::{int_value, Kind, Node};
 use crate::check::{self, evaluate, Value, FRESH};
 use crate::defs::module_of;
 use crate::instance::Instance;
-use crate::ir::{Bin, Cell, Expr, Stmt, Un};
+use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
 use crate::layout::Part;
-use crate::types::{Ty, BIG, U64};
+use crate::types::{Ty, BIG, ERROR, U64};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -332,6 +332,11 @@ impl<'a> Lowerer<'a> {
 
     /// The word that stands for a value that is only looked at, see `borrowed`.
     pub(super) fn lend(&mut self, n: &'a Node, ty: Ty) -> R<Expr> {
+        if ty == ERROR && self.is_other_error(n)? {
+            let made = self.error_of(n)?;
+            let place = self.kept(made, ERROR)?.place;
+            return self.borrowed(place, ERROR);
+        }
         if ty == Ty::String && n.kind != Kind::Ref && self.ty(n)? == Ty::Char {
             return self.added(n);
         }
@@ -370,7 +375,10 @@ impl<'a> Lowerer<'a> {
     /// The words of a value of type `ty`, whatever they are when evaluating it
     /// never ends.
     pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
-        let mut values = self.value(n)?;
+        let mut values = match ty == ERROR && self.is_other_error(n)? {
+            true => self.error_of(n)?,
+            false => self.value(n)?,
+        };
         let width = self.layouts.width(ty)?;
         if self.flow.stopped {
             values.resize(width, Expr::Const(0));
@@ -384,6 +392,19 @@ impl<'a> Lowerer<'a> {
             ));
         }
         Ok(values)
+    }
+
+    /// Whether a value that goes where an `error` is called for has to be made one.
+    fn is_other_error(&self, n: &Node) -> R<bool> {
+        Ok(!matches!(self.ty(looked_into(n))?, ERROR | Ty::Unit))
+    }
+
+    /// What is no `error` as one, where one is called for. The value itself stays.
+    fn error_of(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let ty = self.ty(looked_into(n))?;
+        let word = self.lend(n, ty)?;
+        let symbol = self.symbol_of(check::ANY_ERROR, Ty::leak_all(&[ty]));
+        self.result_of(Callee::Fn(symbol), vec![word], ERROR)
     }
 
     fn value(&mut self, n: &'a Node) -> R<Vec<Expr>> {
@@ -933,6 +954,14 @@ impl<'a> Lowerer<'a> {
         let ty = Ty::Arr(elem.leak(), len);
         self.vars.push(super::Var::plain(name, ty, place));
         Ok(())
+    }
+}
+
+/// What stands under a `&`.
+fn looked_into(n: &Node) -> &Node {
+    match n.kind {
+        Kind::Ref => looked_into(&n.kids[0]),
+        _ => n,
     }
 }
 

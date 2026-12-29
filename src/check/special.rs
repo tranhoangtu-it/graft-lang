@@ -5,7 +5,7 @@ use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Piece};
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, SEALED_TYPES};
+use crate::types::{is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -208,7 +208,7 @@ impl<'s> Checker<'s> {
         let ty = cx.resolve(looked.ty);
         let has_length = ty.element().is_some()
             || ty == Ty::String
-            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG);
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name));
         if !has_length {
             let msg = format!(
                 "`len` takes a `vec`, an array, a string or a `map`, found `{}`",
@@ -478,7 +478,11 @@ impl<'s> Checker<'s> {
                 Ty::Bool
             }
             // An empty value of the type its place calls for, and the number a string is.
-            "__start" | "__unset" | "__parsed" => {
+            "__source" => {
+                self.lend(n, 0, None, cx);
+                Ty::with_args("option", &[ERROR])
+            }
+            "__start" | "__unset" | "__parsed" | "__tried" => {
                 for i in 0..n.kids.len() {
                     self.lend(n, i, None, cx);
                 }

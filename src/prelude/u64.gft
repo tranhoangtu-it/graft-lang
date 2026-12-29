@@ -164,18 +164,21 @@ fn read(s: &string) -> option<u64> {
     some(out)
 }
 
-fn parsed(s: &string) -> result<u64, string> {
-    parse(s)
+fn parsed(s: &string) -> result<u64, ParseIntError> {
+    match read(s) {
+        some(n) => ok(n),
+        none => err(__int_error(s, 10, MAX, false)),
+    }
 }
 
-fn try_from(n: i64) -> result<u64, string> {
-    if n < 0 { err("out of range integral type conversion attempted") } else { ok(n) }
+fn try_from(n: i64) -> result<u64, TryFromIntError> {
+    if n < 0 { err(__too_large_or_small(n)) } else { ok(n) }
 }
 
-fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u64, string> {
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u64, ParseIntError> {
     match i64::from_str_radix(s, base) {
-        ok(n) => try_from(n),
-        err(why) => err(why),
+        ok(n) if s[0] != '-' => ok(n),
+        _ => err(__int_error(s, base, MAX, false)),
     }
 }
 

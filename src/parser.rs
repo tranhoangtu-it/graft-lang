@@ -3,6 +3,7 @@
 //! only follows from another.
 
 mod changes;
+mod conversions;
 mod exprs;
 mod habits;
 mod items;
@@ -259,6 +260,8 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
+    /// The functions of `impl From<A> for B` so far, by the names they got.
+    conversions: HashMap<String, Node>,
 }
 
 impl Parser {
@@ -297,6 +300,7 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
+            conversions: HashMap::new(),
         }
     }
 

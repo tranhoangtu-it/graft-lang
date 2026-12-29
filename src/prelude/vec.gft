@@ -506,6 +506,23 @@ fn product<T>(v: &[T]) -> T {
     out
 }
 
+// The sum of all values, or the first error among them.
+fn sum_ok<T, E>(v: &[result<T, E>]) -> result<T, E> {
+    ok(all_ok(v)?.sum())
+}
+
+fn sum_some<T>(v: &[option<T>]) -> option<T> {
+    some(all_some(v)?.sum())
+}
+
+fn product_ok<T, E>(v: &[result<T, E>]) -> result<T, E> {
+    ok(all_ok(v)?.product())
+}
+
+fn product_some<T>(v: &[option<T>]) -> option<T> {
+    some(all_some(v)?.product())
+}
+
 fn __none_in(what: &string, __line: i64, __site: i64) {
     panic("an empty list has no `{}`", what);
 }

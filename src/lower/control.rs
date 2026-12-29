@@ -6,7 +6,7 @@ use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
-use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
 use crate::types::{Ty, RANGE};
 
@@ -118,8 +118,12 @@ impl<'a> Lowerer<'a> {
             let mut words = vec![Expr::Const(0); target.width];
             words[0] = Expr::Const(bad as i64);
             for (a, b) in source.members[bad].iter().zip(&target.members[bad]) {
-                for k in 0..a.width {
-                    words[b.at + k] = values[a.at + k].clone();
+                let mut error = values[a.at..a.at + a.width].to_vec();
+                if let Some((function, types)) = s.target(n) {
+                    error = s.converted(function, types, a.ty, error)?;
+                }
+                for (k, word) in error.into_iter().enumerate() {
+                    words[b.at + k] = word;
                 }
             }
             s.after(&mut words, |s| s.free_down_to(0))?;
@@ -132,6 +136,31 @@ impl<'a> Lowerer<'a> {
             Some(p) => values[p.at..p.at + p.width].to_vec(),
             None => Vec::new(),
         })
+    }
+
+    /// What a function makes of an error.
+    fn converted(
+        &mut self,
+        function: &'static str,
+        types: &'static [Ty],
+        ty: Ty,
+        error: Vec<Expr>,
+    ) -> R<Vec<Expr>> {
+        let Some(sig) = self.sigs.function(function) else {
+            return internal(format!("no signature of `{function}`"));
+        };
+        let ret = sig.ret.subst(&sig.generics, types);
+        let is_lent = matches!(sig.params[0], Ty::Ref(..));
+        let callee = Callee::Fn(self.symbol_of(function, types));
+        if !is_lent {
+            return self.result_of(callee, error, ret);
+        }
+        let mark = self.vars.len();
+        let place = self.kept(error, ty)?.place;
+        let word = self.borrowed(place, ty)?;
+        let mut made = self.result_of(callee, vec![word], ret)?;
+        self.leave_with(mark, &mut made)?;
+        Ok(made)
     }
 
     // ---- loops ------------------------------------------------------------

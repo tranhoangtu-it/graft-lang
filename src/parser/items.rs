@@ -6,7 +6,7 @@ use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
 use super::{habits, settle, traits, Parser, R};
-use crate::types::Ty;
+use crate::types::{Ty, ERROR};
 
 /// Words that start a declaration in other languages, with what to write here.
 const FOREIGN: &[(&str, &str)] = &[
@@ -52,9 +52,11 @@ impl Parser {
         let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         let mut ty = self.ty()?;
         let mut of_trait = "";
+        let mut made_of = None;
         if *self.peek() == T::For {
-            if let Some(Ty::Named(name, _)) = ty.ty.get() {
+            if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
+                made_of = args.first().copied().filter(|_| of_trait == "From");
             }
             self.known_trait(of_trait)?;
             self.bump()?;
@@ -93,6 +95,9 @@ impl Parser {
         }
         self.shows = false;
         items.extend(self.functions_given(of_trait, &items)?);
+        if let Some(from) = made_of {
+            items = self.made_from(name, from, items)?;
+        }
         for item in &mut items {
             item.val = format!("{name}::{}", item.val);
         }
@@ -194,7 +199,8 @@ impl Parser {
             }
             let (name, s, e) = self.ident("a type parameter")?;
             let is = match self.eat(&T::Colon)? {
-                true => self.bounds()?,
+                // `E: Error` says no more than that there is a text for it.
+                true => self.bounds()?.filter(|t| *t != ERROR),
                 false => None,
             };
             match is {

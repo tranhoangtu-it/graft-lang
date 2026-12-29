@@ -21,6 +21,8 @@ pub const PATH: &str = "<library>";
 /// the source. Types and names starting with `__` are in no module.
 const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/core.gft")),
+    ("", include_str!("prelude/error.gft")),
+    ("error", include_str!("prelude/any_error.gft")),
     ("", include_str!("prelude/heap.gft")),
     ("", include_str!("prelude/output.gft")),
     ("", include_str!("prelude/number.gft")),
@@ -280,8 +282,14 @@ mod tests {
                 let declared = library.sigs.unread[&item.val].declaration();
                 let module = crate::defs::module_of(&item.val);
                 let module = module.strip_prefix(LIBRARY).unwrap_or(module);
-                let alone =
-                    parse_one(&declared, 0, module.trim_start_matches("::")).expect("it parses");
+                // `ParseIntError::to_string` says itself where it belongs.
+                let module = match declared
+                    .starts_with(&format!("fn {}::", &module[2.min(module.len())..]))
+                {
+                    true => "",
+                    false => module.trim_start_matches("::"),
+                };
+                let alone = parse_one(&declared, 0, module).expect("it parses");
                 let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }

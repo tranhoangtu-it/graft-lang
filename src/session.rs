@@ -21,7 +21,7 @@ use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
 mod build;
 mod names;
 
-use names::{called_names, name_hash, resolve, Names};
+use names::{called_names, mentions_of, resolve, Names};
 
 /// Below this many functions the thread start-up costs more than it saves.
 const PARALLEL_MIN: usize = 512;
@@ -536,7 +536,7 @@ impl Session {
             .collect();
         let mut hashes = Vec::with_capacity(touched.names.len());
         for name in &touched.names {
-            hashes.push(name_hash(name));
+            hashes.extend(mentions_of(name));
             match self.names.first(name).map(|i| &self.project.items[i]) {
                 Some(item) if is_reserved(item) => {}
                 Some(item) => self.sigs.set(item),
@@ -682,8 +682,9 @@ impl Session {
         touched.note(item);
         let at_end = i + 1 == self.project.items.len();
         // What has errors is checked again anyway.
-        let hash = name_hash(&name);
-        let is_mentioned = |s: &Slot| !s.has_errors() && s.calls.binary_search(&hash).is_ok();
+        let hashes = mentions_of(&name);
+        let is_mentioned =
+            |s: &Slot| !s.has_errors() && hashes.iter().any(|h| s.calls.binary_search(h).is_ok());
         let appended = at_end
             && !is_reserved(item)
             && self.names.first(&name).is_none()

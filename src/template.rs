@@ -384,6 +384,24 @@ pub(crate) fn filled(text: &Node) -> Option<Node> {
     Some(Node::new(Kind::Call, "format", kids).at(text.span))
 }
 
+/// A template without values as the text it stands for: `"{{"` is a brace.
+pub(crate) fn plain(text: Node) -> Node {
+    if text.kind != Kind::Str || !text.val.contains(['{', '}']) {
+        return text;
+    }
+    let texts = split(&text.val).ok().and_then(|raw| {
+        let part = |r: Raw| match r {
+            Raw::Text(t) => Some(t),
+            Raw::Hole(..) => None,
+        };
+        raw.into_iter().map(part).collect::<Option<String>>()
+    });
+    match texts {
+        Some(val) => Node { val, ..text },
+        None => text,
+    }
+}
+
 /// The format with `*` for a width or digits that a variable or an argument says, as in
 /// `>w$.d$`, and what these are.
 fn without_names(spec: &str) -> (String, Vec<String>) {

@@ -25,10 +25,27 @@ pub(super) fn name_hash(name: &str) -> u64 {
     h.finish()
 }
 
+/// The hashes by which items mention a function of this name. One that makes a value of a type
+/// of something else, such as `AppError::from_text`, is meant by `?`, `x.into()`,
+/// `AppError::from(x)` and `x.try_into()` as well.
+pub(super) fn mentions_of(name: &str) -> Vec<u64> {
+    let function = last_part(name);
+    let implied: &[&str] = match function {
+        "try_from" => &["try_into"],
+        f if f == "from" || f.starts_with("from_") => &["?", "into", "from"],
+        _ => &[],
+    };
+    let all = std::iter::once(&function).chain(implied);
+    all.map(|n| name_hash(n)).collect()
+}
+
 pub(super) fn called_names(f: &Node) -> Vec<u64> {
     fn walk(n: &Node, out: &mut Vec<u64>) {
         if matches!(n.kind, Kind::Call | Kind::Var) {
             out.push(name_hash(&n.val));
+        }
+        if n.kind == Kind::Try {
+            out.push(name_hash("?"));
         }
         for k in &n.kids {
             walk(k, out);

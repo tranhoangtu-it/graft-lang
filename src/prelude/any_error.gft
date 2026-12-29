@@ -1,0 +1,4 @@
+// Functions of `error`, an error of any kind.
+fn source(e: &error) -> option<error> {
+    clone(e.source)
+}

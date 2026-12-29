@@ -511,8 +511,8 @@ impl<'s> Checker<'s> {
 
     /// `value?`: what an `option` or a `result` holds, or an early return.
     fn propagate<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
-        let _ = want;
-        let got = self.child(n, 0, cx, |c, x, cx| c.value(x, None, cx))?;
+        let want = Self::tried(&n.kids[0], want, cx);
+        let got = self.child(n, 0, cx, |c, x, cx| c.value(x, want, cx))?;
         let got = cx.resolve(got);
         let (inner, error) = match got {
             Ty::Named("option", [t]) => (*t, None),
@@ -540,15 +540,7 @@ impl<'s> Checker<'s> {
         let fits = match (ret, error) {
             (Ty::Named("option", _), None) => true,
             (Ty::Named("result", [_, wanted]), Some(e)) => {
-                if !cx.unify(*wanted, e) {
-                    let msg = format!(
-                        "`?` would return the error `{}`, but the function returns `{}`; turn it into a `{}` first, with `match`",
-                        cx.resolve(e).name(),
-                        ret.name(),
-                        wanted.name()
-                    );
-                    self.error(cx, "E0802", n, msg, None);
-                }
+                self.leave_with(n, *wanted, e, cx);
                 true
             }
             _ => false,

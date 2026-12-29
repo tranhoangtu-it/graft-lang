@@ -7,7 +7,7 @@ use std::mem;
 
 use crate::ast::{is_value, Kind, Node};
 use crate::lexer::{Token, T};
-use crate::types::{Ty, STR_REF};
+use crate::types::{Ty, ERROR, STR_REF};
 
 use super::{Parser, R};
 
@@ -391,7 +391,7 @@ impl Parser {
             ("Write", []) if path.contains("fmt") => Some(Ty::String),
             ("Write", []) => Some(Ty::named("Stdout")),
             // `Box<dyn Error>`
-            ("Error", []) => Some(Ty::String),
+            ("Error", []) => Some(ERROR),
             ("AsRef", [Ty::String]) => Some(STR_REF),
             ("ToString" | "Display", []) => None,
             _ => None,
@@ -433,7 +433,8 @@ impl Parser {
         while !matches!(p.peek(), T::LBrace | T::Semi | T::Eof) {
             let of = p.type_value()?;
             p.expect(T::Colon)?;
-            if let (Ty::Named(name, []), Some(ty)) = (of, p.bounds()?) {
+            // `E: Error` says no more than that there is a text for it.
+            if let (Ty::Named(name, []), Some(ty)) = (of, p.bounds()?.filter(|t| *t != ERROR)) {
                 found.push((name.to_string(), ty));
             }
             if !p.eat(&T::Comma)? {

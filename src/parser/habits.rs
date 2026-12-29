@@ -11,7 +11,7 @@ use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
 /// functions itself, so `x.iter()` is read as `x`.
-pub(super) const SAYS_NOTHING: [&str; 10] = [
+pub(super) const SAYS_NOTHING: [&str; 9] = [
     "iter",
     "into_iter",
     "copied",
@@ -21,17 +21,16 @@ pub(super) const SAYS_NOTHING: [&str; 10] = [
     "as_ref",
     "as_deref",
     "by_ref",
-    "into",
 ];
 
 /// Functions that are read as something else, so that a program cannot have its own.
 pub(super) fn is_taken(function: &str) -> bool {
-    SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect")
+    SAYS_NOTHING.contains(&function) || matches!(function, "iter_mut" | "collect" | "into")
 }
 
 /// Whether `let b = x.name();` leaves `x` where it is.
 pub(super) fn only_looks(name: &str) -> bool {
-    SAYS_NOTHING.contains(&name) && !matches!(name, "into" | "into_iter")
+    SAYS_NOTHING.contains(&name) && name != "into_iter"
 }
 
 /// The names of the types of Rust that go by another one here.
@@ -141,13 +140,15 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
         (
-            "io::Error"
-            | "num::ParseIntError"
-            | "ParseIntError"
+            name @ ("num::ParseIntError"
             | "num::ParseFloatError"
-            | "ParseFloatError",
+            | "num::TryFromIntError"
+            | "num::IntErrorKind"
+            | "ParseBoolError"
+            | "char::ParseCharError"),
             [],
-        ) => Ty::String,
+        ) => Ty::named(crate::defs::last_part(name)),
+        ("io::Error", []) => Ty::String,
         ("HashMap", [_, _]) => Ty::with_args("map", args),
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
@@ -192,7 +193,7 @@ pub(super) fn variant(name: &str) -> &str {
         "None" | "Option::None" => "none",
         "Ok" | "Result::Ok" => "ok",
         "Err" | "Result::Err" => "err",
-        _ => ["std::cmp::", "cmp::"]
+        _ => ["std::cmp::", "cmp::", "std::num::", "num::"]
             .iter()
             .find_map(|root| name.strip_prefix(root))
             .unwrap_or(name),
@@ -255,6 +256,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         // Only so many of them are ever needed.
         ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
         ("Default" | "default::Default", "default", 0) => "empty",
+        ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
+        | ("Box" | "Rc" | "Arc", "from", 1) => ".into",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
@@ -364,8 +367,15 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "collect" if count == 1 => collected(args.swap_remove(0), types.first().copied()),
         "parse" if matches!(types, [Ty::I64]) => call(".try_i64", args),
         "parse" if matches!(types, [Ty::F64]) => call(".try_f64", args),
+        "parse" if matches!(types, [Ty::Bool]) => call(".try_bool", args),
+        "parse" if matches!(types, [Ty::Char]) => call(".try_char", args),
+        "parse" if matches!(types, [Ty::String]) => call(".try_string", args),
         "parse" if matches!(types, [Ty::Int(_)]) => {
             call(&format!("{}::parsed", types[0].name()), args)
+        }
+        // What `FromStr` says about a type of the program.
+        "parse" if matches!(types, [Ty::Named(name, _)] if name.starts_with(char::is_uppercase)) => {
+            call(&format!("{}::from_str", types[0].name()), args)
         }
         "unwrap" | "expect" if of_some(&args[0]).is_some() => args.swap_remove(0),
         "unwrap" | "expect" | "ok" if writes(&args[0]) => args.swap_remove(0),
@@ -405,7 +415,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".write_text", args)
         }
         // `.map(Some)`: what makes a value, as a function.
-        "map" | "and_then" | "map_err" if count == 2 && makes_value(&args[1]) => {
+        "map" | "and_then" | "map_err" | "flat_map" | "filter_map"
+            if count == 2 && makes_value(&args[1]) =>
+        {
             let made = args.swap_remove(1);
             args.push(maker(made));
             call(&format!(".{name}"), args)
@@ -528,23 +540,27 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 /// calls it.
 pub(super) fn function_path(name: &str) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
-    let is_type = matches!(
-        owner,
-        "String"
-            | "str"
-            | "char"
-            | "Vec"
-            | "Option"
-            | "Result"
-            | "ToString"
-            | "Clone"
-            | "Into"
-            | "f64"
-            | "i64"
-            | "HashMap"
-            | "HashSet"
-            | "VecDeque"
-    ) || whole(owner).is_some();
+    // `.map_err(AppError::from)`: which function that is follows from the value.
+    let converts = last == "from" && owner.starts_with(char::is_uppercase);
+    let is_type = converts
+        || matches!(
+            owner,
+            "String"
+                | "str"
+                | "char"
+                | "Vec"
+                | "Option"
+                | "Result"
+                | "ToString"
+                | "Clone"
+                | "Into"
+                | "f64"
+                | "i64"
+                | "HashMap"
+                | "HashSet"
+                | "VecDeque"
+        )
+        || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {
         return None;
     }
@@ -556,6 +572,7 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
     let x = Node::new(Kind::Var, "x", vec![]);
     let value = match function(name, vec![x.clone()]) {
         Ok(known) if last == "from" => known,
+        _ if converts => call(name, vec![x]),
         _ => method(last, vec![x], &[]),
     };
     let body = Node::new(Kind::Block, "", vec![value]);
@@ -563,10 +580,13 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
     Some(Node::new(Kind::Lambda, "", vec![bind, body]))
 }
 
-/// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or `Reverse`.
+/// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or a variant or
+/// a struct of the program. Where a function is called for it can be nothing else.
 fn makes_value(n: &Node) -> bool {
-    let known = ["some", "ok", "err", "Reverse"];
-    n.kind == Kind::Var && known.contains(&variant(&n.val))
+    let known = ["some", "ok", "err"];
+    let last = n.val.rsplit("::").next().unwrap_or(&n.val);
+    let is_declared = last.starts_with(char::is_uppercase) && !n.val.contains('.');
+    n.kind == Kind::Var && (known.contains(&variant(&n.val)) || is_declared)
 }
 
 /// `|x| Some(x)` for `Some`.
