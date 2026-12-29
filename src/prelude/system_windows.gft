@@ -1,10 +1,6 @@
 // Processes on Windows. The functions of the system are found by their name, see
 // `__foreign`; the numbers 200 to 229 are those of this file.
 
-fn __kernel(k: i64, name: &string) -> i64 {
-    __foreign(k, "kernel32.dll", name)
-}
-
 fn __status_word() -> string {
     "exit code"
 }
@@ -58,7 +54,7 @@ fn __quote(line: &mut string, arg: &string) {
 // The variables of this program, each as `name=value`, in the order of the system. Those
 // that start with `=` are the current folders of the drives, which are no variables.
 fn __environment() -> vec<string> {
-    let block = __call(__kernel(200, "GetEnvironmentStringsW"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let block = __call(__foreign("kernel32.dll", "GetEnvironmentStringsW"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     let mut out: vec<string> = [];
     let mut at = block;
     while __peek16(at) != 0 {
@@ -66,7 +62,7 @@ fn __environment() -> vec<string> {
         out.push(__from_wide(at, units));
         at += units * 2 + 2;
     }
-    __call(__kernel(201, "FreeEnvironmentStringsW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "FreeEnvironmentStringsW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     out
 }
 
@@ -94,20 +90,20 @@ fn __set_env(name: &string, value: &string) {
     }
     let wide = __wide(name);
     let text = __wide(value);
-    __call(__kernel(202, "SetEnvironmentVariableW"), wide, text, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SetEnvironmentVariableW"), wide, text, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     __free(wide);
     __free(text);
 }
 
 fn __remove_env(name: &string) {
     let wide = __wide(name);
-    __call(__kernel(202, "SetEnvironmentVariableW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SetEnvironmentVariableW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     __free(wide);
 }
 
 fn current_dir() -> result<string, string> uses io {
     let block = __alloc(65536);
-    let units = __call(__kernel(203, "GetCurrentDirectoryW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let units = __call(__foreign("kernel32.dll", "GetCurrentDirectoryW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
     if units == 0 || units >= 32768 {
         __free(block);
         return err("cannot find the current folder");
@@ -120,7 +116,7 @@ fn current_dir() -> result<string, string> uses io {
 fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
     let path = to_string(path);
     let wide = __wide(path);
-    let done = __is_true(__call(__kernel(204, "SetCurrentDirectoryW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "SetCurrentDirectoryW"), wide, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     __free(wide);
     if !done {
@@ -132,7 +128,7 @@ fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
 // The program that runs.
 fn current_exe() -> result<string, string> uses io {
     let block = __alloc(65536);
-    let units = __call(__kernel(205, "GetModuleFileNameW"), 0, block, 32768, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let units = __call(__foreign("kernel32.dll", "GetModuleFileNameW"), 0, block, 32768, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
     let path = __from_wide(block, units);
     __free(block);
     if units == 0 {
@@ -142,7 +138,7 @@ fn current_exe() -> result<string, string> uses io {
 }
 
 fn process_id() -> u32 uses io {
-    to_u32(__call(__kernel(206, "GetCurrentProcessId"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF)
+    to_u32(__call(__foreign("kernel32.dll", "GetCurrentProcessId"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF)
 }
 
 // The variables a child gets, as the system takes them: each ends with a zero, and
@@ -209,11 +205,11 @@ fn __new_pipe(takes: i64) -> (i64, i64) {
     __poke(attributes, 24);
     __poke(attributes + 8, 0);
     __poke(attributes + 16, 1);
-    __call(__kernel(207, "CreatePipe"), ends, ends + 8, attributes, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "CreatePipe"), ends, ends + 8, attributes, 0, 0, 0, 0, 0, 0, 0, 0);
     let read = __peek(ends);
     let write = __peek(ends + 8);
     let kept = if takes == 0 { write } else { read };
-    __call(__kernel(208, "SetHandleInformation"), kept, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SetHandleInformation"), kept, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     (read, write)
 }
 
@@ -222,7 +218,7 @@ fn __child_stream(stream: i64, kind: i64) -> (i64, i64) {
     if kind == 0 {
         let handle = __stream(stream);
         // HANDLE_FLAG_INHERIT
-        __call(__kernel(208, "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+        __call(__foreign("kernel32.dll", "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
         return (handle, -1);
     }
     if kind == 1 {
@@ -235,7 +231,7 @@ fn __child_stream(stream: i64, kind: i64) -> (i64, i64) {
     }
     // GENERIC_WRITE for what is written, with others left free to do the same.
     let handle = if stream == 0 { __open("NUL", 0) } else { __open("NUL", 1) };
-    __call(__kernel(208, "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SetHandleInformation"), handle, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0);
     (handle, -1)
 }
 
@@ -270,7 +266,7 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
     let variables = __child_environment(c);
     let folder = if c.dir == "" { 0 } else { __wide(c.dir) };
     // Handles are passed on, and the variables are in UTF-16.
-    let started = __is_true(__call(__kernel(209, "CreateProcessW"), 0, wide, 0, 0, 1, 0x400, variables, folder, startup, made, 0));
+    let started = __is_true(__call(__foreign("kernel32.dll", "CreateProcessW"), 0, wide, 0, 0, 1, 0x400, variables, folder, startup, made, 0));
     let code = __last_error();
     let process = __peek(made);
     let thread = __peek(made + 8);
@@ -304,15 +300,15 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
 }
 
 fn __has_ended(process: i64) -> bool {
-    __call(__kernel(210, "WaitForSingleObject"), process, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF == 0
+    __call(__foreign("kernel32.dll", "WaitForSingleObject"), process, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF == 0
 }
 
 // The code a child ended with, after waiting for it, and 0 for the signal.
 fn __wait(process: i64) -> (i64, i64) {
-    __call(__kernel(210, "WaitForSingleObject"), process, 0xFFFFFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "WaitForSingleObject"), process, 0xFFFFFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     let answer = __heap() + 512;
     __poke(answer, 0);
-    __call(__kernel(211, "GetExitCodeProcess"), process, answer, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "GetExitCodeProcess"), process, answer, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     let code = __peek32(answer);
     __close(process);
     // The system has 32 bits, which Rust reads with a sign.
@@ -321,7 +317,7 @@ fn __wait(process: i64) -> (i64, i64) {
 }
 
 fn __kill(process: i64) -> result<unit, string> {
-    let done = __is_true(__call(__kernel(212, "TerminateProcess"), process, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "TerminateProcess"), process, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     // One that has just ended refuses, which is as well.
     if !done && !__has_ended(process) {
@@ -334,7 +330,7 @@ fn __kill(process: i64) -> result<unit, string> {
 fn __waiting(file: i64) -> i64 {
     let count = __heap() + 512;
     __poke(count, 0);
-    if !__is_true(__call(__kernel(213, "PeekNamedPipe"), file, 0, 0, 0, count, 0, 0, 0, 0, 0, 0)) {
+    if !__is_true(__call(__foreign("kernel32.dll", "PeekNamedPipe"), file, 0, 0, 0, count, 0, 0, 0, 0, 0, 0)) {
         return -1;
     }
     __peek32(count)
@@ -355,7 +351,7 @@ fn __drain(out: i64, errs: i64, said: &mut string, complained: &mut string) {
             __fill(&mut b, complained);
         }
         if first == 0 && second == 0 {
-            __call(__kernel(214, "Sleep"), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            __call(__foreign("kernel32.dll", "Sleep"), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         }
     }
     while __fill(&mut a, said) {}
@@ -397,7 +393,7 @@ fn __offset_at(secs: i64) -> i64 uses io {
     __poke16_at(utc + 10, rest / 60 % 60);
     __poke16_at(utc + 12, rest % 60);
     __poke16_at(utc + 14, 0);
-    let convert = __kernel(215, "SystemTimeToTzSpecificLocalTime");
+    let convert = __foreign("kernel32.dll", "SystemTimeToTzSpecificLocalTime");
     if !__is_true(__call(convert, 0, utc, local, 0, 0, 0, 0, 0, 0, 0, 0)) {
         return 0;
     }
@@ -468,30 +464,30 @@ fn __open_with(path: &string, o: &OpenOptions) -> i64 {
 
 fn __duplicate(file: i64) -> i64 {
     let answer = __heap() + 512;
-    let own = __call(__kernel(216, "GetCurrentProcess"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let own = __call(__foreign("kernel32.dll", "GetCurrentProcess"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     // DUPLICATE_SAME_ACCESS
-    __call(__kernel(217, "DuplicateHandle"), own, file, own, answer, 0, 0, 2, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "DuplicateHandle"), own, file, own, answer, 0, 0, 2, 0, 0, 0, 0);
     __peek(answer)
 }
 
 fn __sync(file: i64) -> i64 {
-    if __is_true(__call(__kernel(218, "FlushFileBuffers"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+    if __is_true(__call(__foreign("kernel32.dll", "FlushFileBuffers"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
 }
 
 fn __seek(file: i64, at: i64) -> i64 {
-    if __is_true(__call(__kernel(219, "SetFilePointerEx"), file, at, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
+    if __is_true(__call(__foreign("kernel32.dll", "SetFilePointerEx"), file, at, 0, 0, 0, 0, 0, 0, 0, 0, 0)) { 0 } else { __last_error() }
 }
 
 fn __set_length(file: i64, size: i64) -> i64 {
     let answer = __heap() + 512;
     // FILE_CURRENT, to come back to where reading and writing were.
-    __call(__kernel(219, "SetFilePointerEx"), file, 0, answer, 1, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "SetFilePointerEx"), file, 0, answer, 1, 0, 0, 0, 0, 0, 0, 0);
     let was = __peek(answer);
     let code = __seek(file, size);
     if code != 0 {
         return code;
     }
-    if !__is_true(__call(__kernel(220, "SetEndOfFile"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
+    if !__is_true(__call(__foreign("kernel32.dll", "SetEndOfFile"), file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) {
         return __last_error();
     }
     __seek(file, was)
@@ -520,7 +516,7 @@ fn __system_path(path: &string) -> i64 {
 fn __metadata_of(file: i64) -> result<Metadata, string> {
     // A BY_HANDLE_FILE_INFORMATION of 52 bytes.
     let data = __alloc(64);
-    let done = __is_true(__call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     let kind = __kind_by(__peek32(data));
     let size = __peek32(data + 32) << 32 | __peek32(data + 36);
@@ -536,7 +532,7 @@ fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
     let block = __system_path(path);
     // A WIN32_FILE_ATTRIBUTE_DATA of 36 bytes.
     let data = __alloc(40);
-    let done = __is_true(__call(__kernel(222, "GetFileAttributesExW"), block, 0, data, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "GetFileAttributesExW"), block, 0, data, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     let kind = __kind_by(__peek32(data));
     let size = __peek32(data + 28) << 32 | __peek32(data + 32);
@@ -561,7 +557,7 @@ fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
 
 fn __remove_dir(path: &string) -> i64 {
     let block = __system_path(path);
-    let done = __is_true(__call(__kernel(223, "RemoveDirectoryW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "RemoveDirectoryW"), block, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     __free(block);
     if done { 0 } else { code }
@@ -583,7 +579,7 @@ fn __rename(from: &string, to: &string) -> i64 {
     let old = __system_path(from);
     let new = __system_path(to);
     // MOVEFILE_REPLACE_EXISTING
-    let done = __is_true(__call(__kernel(224, "MoveFileExW"), old, new, 1, 0, 0, 0, 0, 0, 0, 0, 0));
+    let done = __is_true(__call(__foreign("kernel32.dll", "MoveFileExW"), old, new, 1, 0, 0, 0, 0, 0, 0, 0, 0));
     let code = __last_error();
     __free(old);
     __free(new);
@@ -598,7 +594,7 @@ fn __identity(path: &string) -> (i64, i64) {
         return (0, 0);
     }
     let data = __alloc(64);
-    __call(__kernel(221, "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    __call(__foreign("kernel32.dll", "GetFileInformationByHandle"), file, data, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     let found = (__peek32(data + 28), __peek32(data + 44) << 32 | __peek32(data + 48));
     __free(data);
     __close(file);
@@ -614,7 +610,7 @@ fn __keep_permissions(from: &string, to: &string) {}
 
 fn __temp_folder() -> string uses io {
     let block = __alloc(65536);
-    let units = __call(__kernel(225, "GetTempPathW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+    let units = __call(__foreign("kernel32.dll", "GetTempPathW"), 32768, block, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
     let path = __from_wide(block, units);
     __free(block);
     path

@@ -9,7 +9,7 @@ use crate::ast::Node;
 use crate::check;
 use crate::defs::{self, Signatures, Unread, LIBRARY, RESERVED_PREFIX};
 use crate::lexer::SyntaxError;
-use crate::link::Os;
+use crate::link::{foreign_symbol, Os};
 use crate::parser::parse_file;
 use crate::project::{Project, SourceFile};
 use crate::types::{guarded_type, Whole};
@@ -169,6 +169,22 @@ fn full_name(name: &str, module: &str) -> String {
         }
     }
     full
+}
+
+/// The symbols of all functions of other libraries that the library calls, for a program that
+/// can get any of its code while it runs.
+pub(crate) fn foreign(os: Os) -> Vec<String> {
+    const CALL: &str = "__foreign(\"";
+    let names = |text: &'static str| {
+        text.split(CALL).skip(1).filter_map(|rest| {
+            let mut parts = rest.split('"');
+            Some(foreign_symbol(parts.next()?, parts.nth(1)?))
+        })
+    };
+    let mut all: Vec<String> = sources(os).flat_map(|(_, text)| names(text)).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 /// The library for one system.

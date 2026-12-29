@@ -27,6 +27,7 @@ use crate::build::{self, Compilation};
 use crate::codegen::FnCode;
 use crate::defs::Signatures;
 use crate::link::{self, Hot, HotPart, Os, HOT_TABLES};
+use crate::prelude;
 use crate::project::{self, Project};
 use crate::testing::Scratch;
 use crate::types::Ty;
@@ -55,6 +56,8 @@ pub struct Image {
     version: u8,
     bss: u64,
     imports: Option<u64>,
+    /// Where the addresses of functions of other libraries are.
+    foreign: Vec<(String, u64)>,
     /// The place in the tables of every function there ever was, by its symbol and by what
     /// it is handed and gives.
     slots: HashMap<String, usize>,
@@ -181,6 +184,7 @@ impl Image {
             part: HotPart::Image {
                 path: &system_path(&path),
                 len,
+                foreign: &prelude::foreign(os),
             },
         };
         let mut image = Vec::new();
@@ -213,6 +217,7 @@ impl Image {
             version: 0,
             bss: places.bss,
             imports: places.imports,
+            foreign: places.foreign,
             slots,
             addresses,
             calls,
@@ -279,6 +284,7 @@ impl Image {
                 at: AREA + text as u64,
                 bss: self.bss,
                 imports: self.imports,
+                foreign: &self.foreign,
             },
         };
         let mut code = Vec::new();

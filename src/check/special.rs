@@ -35,6 +35,7 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__poke" | "__poke8" => (&[WORD, WORD], Ty::Unit),
         "__system" => (&[WORD; 8], WORD),
         "__call" => (&[WORD; CALL_WORDS], WORD),
+        "__foreign" => (&[Ty::String, Ty::String], WORD),
         "__heap" => (&[], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),
         "__mul_mod" => (&[WORD; 3], WORD),

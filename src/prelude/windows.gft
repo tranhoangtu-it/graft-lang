@@ -10,30 +10,14 @@
 //  20 GetSystemTimeAsFileTime
 //  21 QueryPerformanceCounter                 22 QueryPerformanceFrequency
 //  23 SetThreadStackGuarantee                 24 AddVectoredExceptionHandler
-//  25 GetFullPathNameW   26 LoadLibraryA       27 GetProcAddress
+//  25 GetFullPathNameW
 //  and in a program that gets other code while it runs
-//  28 CreateFileMappingW 29 MapViewOfFileEx
-// All other functions are found by their name when they are needed, see `__foreign`.
+//  26 CreateFileMappingW 27 MapViewOfFileEx
+// `__foreign(library, name)` is the address of any other function, for `__call`. The two are
+// literals; the linker puts what a program uses into the table of its executable.
 // Many of them answer with 32 bits and leave the upper half undefined.
 fn __is_true(answer: i64) -> bool {
     answer & 0xFFFFFFFF != 0
-}
-
-// The address of a function of the system, 0 if there is none. Both names have to be
-// literals: a zero follows those. The address is looked up once and kept in word `k` of
-// those that begin at 4096, so each function has a `k` of its own below 512:
-//   0 to 9 this file, 10 to 99 threads, 100 to 199 the network, 200 to 299 processes and time
-// Of the last, 240 to 272 are the pipes into children, 273 the variables of Linux that
-// were changed, and 290 to 299 stay zero: the `null` that a JSON value without a key is.
-fn __foreign(k: i64, library: &string, name: &string) -> i64 {
-    let kept = __heap() + 4096 + 8 * k;
-    if __peek(kept) == 0 {
-        let from = __system(26, __word(library) + 8, 0, 0, 0, 0, 0, 0);
-        if from != 0 {
-            __poke(kept, __system(27, from, __word(name) + 8, 0, 0, 0, 0, 0));
-        }
-    }
-    __peek(kept)
 }
 
 fn __last_error() -> i64 {
@@ -529,7 +513,7 @@ fn clock_ns() -> i64 uses io {
 fn sleep_ms(ms: i64) uses io {
     __flush(1);
     if ms > 0 {
-        let sleep = __foreign(0, "kernel32.dll", "Sleep");
+        let sleep = __foreign("kernel32.dll", "Sleep");
         __call(sleep, if ms > 0x7FFFFFFF { 0x7FFFFFFF } else { ms }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }
@@ -541,9 +525,9 @@ fn __hot_map(path: i64, at: i64, len: i64) {
     // GENERIC_READ and GENERIC_EXECUTE, while others may write to it and delete it.
     let file = __system(7, path, 0xA0000000, 7, 0, 3, 0, 0);
     // PAGE_EXECUTE_READ
-    let mapping = __system(28, file, 0, 0x20, 0, 0, 0, 0);
+    let mapping = __system(26, file, 0, 0x20, 0, 0, 0, 0);
     // FILE_MAP_READ and FILE_MAP_EXECUTE
-    if __system(29, mapping, 0x24, 0, 0, len, at, 0) != at {
+    if __system(27, mapping, 0x24, 0, 0, len, at, 0) != at {
         __system(0, 178, 0, 0, 0, 0, 0, 0);
     }
 }

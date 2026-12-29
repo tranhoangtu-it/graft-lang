@@ -11,6 +11,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
+use crate::link::foreign_symbol;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING, RANGE, U64};
 
 /// The arguments of a call.
@@ -470,6 +471,15 @@ impl<'a> Lowerer<'a> {
 
     /// The raw operations the library is made of.
     fn raw(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        if name == "__foreign" {
+            return match n.kids.as_slice() {
+                [library, name] if [library, name].iter().all(|k| k.kind == Kind::Str) => {
+                    let symbol = foreign_symbol(&library.val, &name.val);
+                    Ok(vec![Expr::Table(symbol).load(0)])
+                }
+                _ => internal("the name of a foreign function is a literal"),
+            };
+        }
         if check::raw_op(name).is_some() {
             let mut words = Vec::with_capacity(n.kids.len());
             for k in &n.kids {
