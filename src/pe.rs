@@ -4,7 +4,8 @@
 
 use crate::asm::{Asm, Cc, Reg};
 use crate::link::{
-    align, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT, STACK_BYTES,
+    align, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT,
+    STACK_BYTES,
 };
 
 /// Where the image would like to be. The system moves it to a random place, which
@@ -16,7 +17,7 @@ const TEXT_RVA: usize = 0x1000;
 
 /// The functions of kernel32 a program can call. `prelude/windows.gft` refers to
 /// them by their place in this list.
-const IMPORTS: [&str; 26] = [
+const IMPORTS: [&str; 27] = [
     "ExitProcess",
     "GetStdHandle",
     "WriteFile",
@@ -43,18 +44,34 @@ const IMPORTS: [&str; 26] = [
     "SetThreadStackGuarantee",
     "AddVectoredExceptionHandler",
     "GetFullPathNameW",
+    "Sleep",
 ];
+
+/// The ones after them in a program that gets other code while it runs.
+const HOT_IMPORTS: [&str; 2] = ["CreateFileMappingW", "MapViewOfFileEx"];
+
+fn imports(hot: bool) -> impl Iterator<Item = &'static str> {
+    let more = if hot { &HOT_IMPORTS[..] } else { &[] };
+    IMPORTS.iter().chain(more).copied()
+}
 
 // Layout of `.idata`: import descriptors (2 x 20), lookup table, address table,
 // names. Each table ends with a zero entry.
-const TABLE_LEN: usize = 8 * (IMPORTS.len() + 1);
 const ILT_OFF: usize = 40;
-const IAT_OFF: usize = ILT_OFF + TABLE_LEN;
-const NAMES_OFF: usize = IAT_OFF + TABLE_LEN;
 
-pub(crate) fn runtime(entry: &str) -> Runtime {
+fn table_len(hot: bool) -> usize {
+    8 * (imports(hot).count() + 1)
+}
+
+fn iat_off(hot: bool) -> usize {
+    ILT_OFF + table_len(hot)
+}
+
+/// `mapped` says where a program that gets other code while it runs finds it, and how much
+/// room there is.
+pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>) -> Runtime {
     Runtime {
-        entry: runtime_entry(entry),
+        entry: runtime_entry(entry, mapped),
         system: runtime_system(),
         heap: runtime_heap(),
         called: vec![(HANDLER, runtime_handler())],
@@ -69,9 +86,10 @@ const STACK_OVERFLOW: [u8; 4] = [0xFD, 0x00, 0x00, 0xC0];
 
 /// Process entry: align the stack, call `__begin` with the address of the handler, the
 /// entry function, then `__end`, which does not come back.
-fn runtime_entry(entry: &str) -> Asm {
+fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>) -> Asm {
     let mut a = Asm::new();
     a.raw(&[0x48, 0x83, 0xEC, 0x28]); // sub rsp, 40 (aligns to 16, leaves shadow space)
+    map_area(&mut a, mapped);
     a.lea_func(Reg::Rdi, HANDLER);
     a.call_func(BEGIN);
     a.call_func(entry);
@@ -129,11 +147,12 @@ fn runtime_heap() -> Asm {
     a
 }
 
-fn build_idata(rva: usize) -> Vec<u8> {
+fn build_idata(rva: usize, hot: bool) -> Vec<u8> {
+    let names_off = iat_off(hot) + table_len(hot);
     let mut names: Vec<u8> = Vec::new();
     let mut name_offs = Vec::new();
-    for name in IMPORTS {
-        name_offs.push(NAMES_OFF + names.len());
+    for name in imports(hot) {
+        name_offs.push(names_off + names.len());
         names.extend_from_slice(&[0, 0]); // hint
         names.extend_from_slice(name.as_bytes());
         names.push(0);
@@ -141,7 +160,7 @@ fn build_idata(rva: usize) -> Vec<u8> {
             names.push(0);
         }
     }
-    let dll_off = NAMES_OFF + names.len();
+    let dll_off = names_off + names.len();
     names.extend_from_slice(b"KERNEL32.dll\0");
 
     let mut w = Vec::new();
@@ -149,7 +168,7 @@ fn build_idata(rva: usize) -> Vec<u8> {
     put32(&mut w, 0); // TimeDateStamp
     put32(&mut w, 0); // ForwarderChain
     put32(&mut w, (rva + dll_off) as u32); // Name
-    put32(&mut w, (rva + IAT_OFF) as u32); // FirstThunk
+    put32(&mut w, (rva + iat_off(hot)) as u32); // FirstThunk
     w.extend_from_slice(&[0u8; 20]); // terminating descriptor
     for _ in 0..2 {
         // lookup table, then address table (identical until the loader binds it)
@@ -196,11 +215,11 @@ const TEXT_FO: usize = 0x400;
 
 /// Where everything goes for a `.text` of `text_len` bytes and read-only data of
 /// `rdata_len` bytes, which holds an address at each of `addresses`, with the PE headers
-/// that describe it.
-pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize]) -> ImagePlan {
+/// that describe it. A program that is `hot` always lies at the same address.
+pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize], hot: bool) -> ImagePlan {
     let rdata_rva = align(TEXT_RVA + text_len, SECTION_ALIGN);
     let idata_rva = align(rdata_rva + rdata_len, SECTION_ALIGN);
-    let mut tail = build_idata(idata_rva);
+    let mut tail = build_idata(idata_rva, hot);
     let idata_len = tail.len();
     let bss_rva = align(idata_rva + idata_len, SECTION_ALIGN);
     let reloc_rva = align(bss_rva + BSS_LEN, SECTION_ALIGN);
@@ -228,8 +247,9 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize]) -> Im
     put32(&mut out, 0);
     put32(&mut out, 0);
     put16(&mut out, 0xF0); // optional header size
-    put16(&mut out, 0x0022); // executable, large address aware
-                             // Optional header (PE32+)
+                           // Executable, large address aware, and with nothing that would allow to move it.
+    put16(&mut out, if hot { 0x0023 } else { 0x0022 });
+    // Optional header (PE32+)
     put16(&mut out, 0x20B);
     out.extend_from_slice(&[14, 0]); // linker version
     put32(&mut out, text_raw as u32); // SizeOfCode
@@ -249,7 +269,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize]) -> Im
     put32(&mut out, 0); // checksum
     put16(&mut out, 3); // console subsystem
                         // High-entropy addresses, can be moved, data is not run, terminal server aware.
-    put16(&mut out, 0x8160);
+    put16(&mut out, if hot { 0x8100 } else { 0x8160 });
     put64(&mut out, STACK_BYTES); // stack reserve
     put64(&mut out, 0x1_0000); // stack commit
     put64(&mut out, 0x10_0000); // heap reserve
@@ -258,8 +278,10 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize]) -> Im
     put32(&mut out, 16); // data directories
     let mut dirs = [(0u32, 0u32); 16];
     dirs[1] = (idata_rva as u32, 40); // import table
-    dirs[5] = (reloc_rva as u32, reloc.len() as u32); // base relocations
-    dirs[12] = ((idata_rva + IAT_OFF) as u32, TABLE_LEN as u32); // import address table
+    if !hot {
+        dirs[5] = (reloc_rva as u32, reloc.len() as u32); // base relocations
+    }
+    dirs[12] = ((idata_rva + iat_off(hot)) as u32, table_len(hot) as u32); // import address table
     for (rva, size) in dirs {
         put32(&mut out, rva);
         put32(&mut out, size);
@@ -338,7 +360,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, addresses: &[usize]) -> Im
         rdata_va: rdata_rva,
         base: IMAGE_BASE,
         bss_va: bss_rva,
-        import_table_va: Some(idata_rva + IAT_OFF),
+        import_table_va: Some(idata_rva + iat_off(hot)),
         tail_fo: idata_fo,
         tail,
         file_len: reloc_fo + raw(reloc.len()),

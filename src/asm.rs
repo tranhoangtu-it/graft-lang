@@ -30,6 +30,8 @@ pub enum Target {
     Value(String),
     /// The start of the image in memory.
     Image,
+    /// The path of the area that a program shares with the compiler, see `hot.rs`.
+    HotPath,
     /// The words that say where the image holds addresses, on targets that write
     /// them when the program starts.
     Addresses,

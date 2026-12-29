@@ -232,6 +232,82 @@ fn mul_mod() -> Asm {
     a
 }
 
+/// The runtime function that brings the area into memory that a program shares with the
+/// compiler. It runs before all others and is called directly.
+pub(crate) const HOT_MAP: &str = "__hot_map";
+
+/// How a program is linked whose functions can get other code while it runs. Every call
+/// goes through the table of the version that is current, which lies in an area of memory
+/// that the compiler writes to: its first byte is the number of that version, and the words
+/// from [`HOT_TABLES`] on are the addresses of the tables.
+pub(crate) struct Hot<'a> {
+    /// Where the area is in the memory of the program.
+    pub area: u64,
+    /// The place of each function of the program in the tables, in their order.
+    pub slots: &'a [usize],
+    pub part: HotPart<'a>,
+}
+
+pub(crate) enum HotPart<'a> {
+    /// The executable the program starts with. `path` is the file of the area as the system
+    /// wants it, with its end, and `len` how long it is.
+    Image { path: &'a [u8], len: usize },
+    /// The code and data of a later version, which will lie at this address. The state of
+    /// the runtime and the imports are those of the executable.
+    Later {
+        at: u64,
+        bss: u64,
+        imports: Option<u64>,
+    },
+}
+
+/// Where the parts of a program that was linked like this are.
+#[derive(Default)]
+pub(crate) struct HotPlaces {
+    /// The address of each function, in the order of the program.
+    pub functions: Vec<u64>,
+    pub bss: u64,
+    pub imports: Option<u64>,
+}
+
+/// Where the table of versions starts in the area.
+pub(crate) const HOT_TABLES: usize = 8;
+
+/// The bytes of the code that leads to the current version of one function.
+const STEP_LEN: usize = 32;
+
+/// `movzx r10d, byte [area]; lea r11, [area + 8]; mov r11, [r11 + 8 * r10];
+/// jmp [r11 + 8 * slot]`, for a place at the address `at`. No argument and no result is in
+/// one of these registers.
+fn step(at: u64, area: u64, slot: usize) -> Result<[u8; STEP_LEN], String> {
+    let near = |to: u64, next: u64| {
+        let by = to.wrapping_sub(next) as i64;
+        i32::try_from(by).map_err(|_| "the area of a program lies too far from it".to_string())
+    };
+    let mut code = [0xCC; STEP_LEN];
+    code[..4].copy_from_slice(&[0x44, 0x0F, 0xB6, 0x15]);
+    code[4..8].copy_from_slice(&near(area, at + 8)?.to_le_bytes());
+    code[8..11].copy_from_slice(&[0x4C, 0x8D, 0x1D]);
+    code[11..15].copy_from_slice(&near(area + HOT_TABLES as u64, at + 15)?.to_le_bytes());
+    code[15..19].copy_from_slice(&[0x4F, 0x8B, 0x1C, 0xD3]);
+    code[19..22].copy_from_slice(&[0x41, 0xFF, 0xA3]);
+    code[22..26].copy_from_slice(&(8 * slot as i32).to_le_bytes());
+    Ok(code)
+}
+
+/// Calls `__hot_map` with the path, the place and the size of the area, if there is one.
+pub(crate) fn map_area(a: &mut Asm, mapped: Option<(u64, u64)>) {
+    let Some((area, len)) = mapped else {
+        return;
+    };
+    a.lea_target(Reg::Rdi, Target::HotPath);
+    a.raw(&[0x48, 0xBE]); // mov rsi, area
+    a.raw(&area.to_le_bytes());
+    a.raw(&[0x49, 0xB8]); // mov r8, len
+    a.raw(&len.to_le_bytes());
+    a.call_func(HOT_MAP);
+}
+
 /// Links runtime and user functions into a complete executable for `os`.
 pub fn link(os: Os, program: &Program) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
@@ -271,9 +347,45 @@ impl FileNames {
 /// that links again and again keeps the buffer and its pages instead of
 /// asking the system for fresh ones each time.
 pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), String> {
+    assemble(os, program, None, out).map(|_| ())
+}
+
+/// The same for a program that can get other code while it runs, or for a later version of
+/// one, and says where everything is.
+pub(crate) fn link_hot(
+    os: Os,
+    program: &Program,
+    hot: &Hot,
+    out: &mut Vec<u8>,
+) -> Result<HotPlaces, String> {
+    assemble(os, program, Some(hot), out)
+}
+
+fn assemble(
+    os: Os,
+    program: &Program,
+    hot: Option<&Hot>,
+    out: &mut Vec<u8>,
+) -> Result<HotPlaces, String> {
+    let image = match hot {
+        Some(Hot {
+            area,
+            part: HotPart::Image { path, len },
+            ..
+        }) => Some((*area, *path, *len)),
+        _ => None,
+    };
+    let later = match hot {
+        Some(Hot {
+            part: HotPart::Later { at, bss, imports },
+            ..
+        }) => Some((*at, *bss, *imports)),
+        _ => None,
+    };
+    let mapped = image.map(|(area, _, len)| (area, len as u64));
     let rt = match os {
-        Os::Windows => pe::runtime(&program.entry),
-        Os::Linux => elf::runtime(&program.entry),
+        Os::Windows => pe::runtime(&program.entry, mapped),
+        Os::Linux => elf::runtime(&program.entry, mapped),
     };
     let (entry_code, entry_relocs) = rt.entry.finish()?;
     let (system_code, system_relocs) = rt.system.finish()?;
@@ -291,13 +403,15 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         units: Vec::with_capacity(count + 4 + called.len()),
         ..Layout::default()
     };
-    layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
+    if later.is_none() {
+        layout.add(&entry_code, &entry_relocs, 0); // offset 0 = entry point
+    }
     let system_off = layout.add(&system_code, &system_relocs, 0);
     let heap_off = layout.add(&heap_code, &heap_relocs, 0);
     let mul_mod_off = layout.add(&mul_mod_code, &[], 0);
     let mut func_off: Offsets =
         HashMap::with_capacity_and_hasher(count, BuildHasherDefault::default());
-    for (name, (code, relocs)) in &called {
+    for (name, (code, relocs)) in called.iter().filter(|_| later.is_none()) {
         func_off.insert(name, layout.add(code, relocs, 0));
     }
     let mut table_at: HashMap<&str, usize> = HashMap::new();
@@ -321,6 +435,14 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
         let off = layout.add(&f.code.code, &f.code.relocs, f.code.data.len());
         func_off.insert(f.code.name.as_str(), off);
     }
+    // The code that leads to the current version of each function, one after the other.
+    let steps = vec![0xCC; hot.map_or(0, |_| STEP_LEN * count)];
+    let steps_off = layout.add(&steps, &[], 0);
+    let step_of: Offsets = functions()
+        .enumerate()
+        .filter(|_| hot.is_some())
+        .map(|(i, f)| (f.code.name.as_str(), steps_off + STEP_LEN * i))
+        .collect();
     let mut names = FileNames {
         start: layout.rdata_len,
         bytes: Vec::new(),
@@ -336,12 +458,24 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     let list_at = values_at + 8 * values.len();
     let list_len = match os {
         Os::Windows => 0, // the headers have a list of their own
+        Os::Linux if hot.is_some() => elf::address_list_len(0),
         Os::Linux => elf::address_list_len(addresses.len()),
     };
-    let rdata_len = (list_at + list_len).max(8); // a section cannot be empty
-    let plan = match os {
-        Os::Windows => pe::plan(text_len, rdata_len, &addresses),
-        Os::Linux => elf::plan(text_len, rdata_len, !addresses.is_empty()),
+    let path_at = align(list_at + list_len, 8);
+    let path = image.map_or(&[][..], |(_, path, _)| path);
+    // A section cannot be empty.
+    let rdata_len = match path.is_empty() {
+        true => (list_at + list_len).max(8),
+        false => path_at + path.len(),
+    };
+    if hot.is_some() {
+        // It lies where the headers say, so nobody has to correct the addresses.
+        addresses.clear();
+    }
+    let plan = match (os, later) {
+        (_, Some((at, bss, imports))) => later_plan(text_len, rdata_len, at, bss, imports),
+        (Os::Windows, _) => pe::plan(text_len, rdata_len, &addresses, image.is_some()),
+        (Os::Linux, _) => elf::plan(text_len, rdata_len, !addresses.is_empty(), image.is_some()),
     };
 
     // One allocation: headers, then `.text` written where it will stay, with
@@ -365,8 +499,9 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
                 ),
                 Target::Data(offset) => from_text(plan.rdata_va + u.data_base + offset),
                 Target::Func(n) => {
-                    let dest = *func_off
-                        .get(n.as_str())
+                    let step = step_of.get(n.as_str()).filter(|_| n != HOT_MAP);
+                    let dest = *step
+                        .or_else(|| func_off.get(n.as_str()))
                         .ok_or_else(|| format!("undefined function `{n}`"))?;
                     dest as i64 - next as i64
                 }
@@ -387,10 +522,19 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
                     from_text(plan.rdata_va + values_at + 8 * at)
                 }
                 Target::Image => from_text(0),
+                Target::HotPath => from_text(plan.rdata_va + path_at),
                 Target::Addresses => from_text(plan.rdata_va + list_at),
             };
             let at = plan.text_fo + at;
             out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+        }
+    }
+    if let Some(hot) = hot {
+        for (i, slot) in hot.slots.iter().enumerate() {
+            let offset = steps_off + STEP_LEN * i;
+            let at = plan.base + (plan.text_va + offset) as u64;
+            let from = plan.text_fo + offset;
+            out[from..from + STEP_LEN].copy_from_slice(&step(at, hot.area, *slot)?);
         }
     }
     out.resize(plan.rdata_fo, 0);
@@ -425,16 +569,59 @@ pub fn link_into(os: Os, program: &Program, out: &mut Vec<u8>) -> Result<(), Str
     }
     out.extend_from_slice(&names.bytes);
     for name in values {
-        out.extend_from_slice(&code_at(offset_of(name)?));
+        let step = step_of.get(name).copied();
+        out.extend_from_slice(&code_at(step.map_or_else(|| offset_of(name), Ok)?));
     }
     if os == Os::Linux {
         elf::put_address_list(out, plan.rdata_va, rdata_len, &addresses);
+    }
+    if !path.is_empty() {
+        out.resize(plan.rdata_fo + path_at, 0);
+        out.extend_from_slice(path);
     }
     out.resize(plan.rdata_fo + rdata_len, 0); // the empty-section filler, when there was no data
     out.resize(plan.tail_fo, 0);
     out.extend_from_slice(&plan.tail);
     out.resize(plan.file_len, 0);
-    Ok(())
+    if hot.is_none() {
+        return Ok(HotPlaces::default());
+    }
+    let address = |at: usize| plan.base.wrapping_add(at as u64);
+    let functions = functions()
+        .map(|f| Ok(address(plan.text_va + offset_of(&f.code.name)?)))
+        .collect::<Result<_, String>>()?;
+    Ok(HotPlaces {
+        functions,
+        bss: address(plan.bss_va),
+        imports: plan.import_table_va.map(address),
+    })
+}
+
+/// Where everything goes for a later version of a program: code and data without any
+/// headers at the address `at`. Places before it are written as very large ones, which come
+/// out right when the address is added.
+fn later_plan(
+    text_len: usize,
+    rdata_len: usize,
+    at: u64,
+    bss: u64,
+    imports: Option<u64>,
+) -> ImagePlan {
+    let rdata = align(text_len, 4096);
+    let from_here = |address: u64| address.wrapping_sub(at) as usize;
+    ImagePlan {
+        headers: Vec::new(),
+        text_fo: 0,
+        text_va: 0,
+        rdata_fo: rdata,
+        rdata_va: rdata,
+        base: at,
+        bss_va: from_here(bss),
+        import_table_va: imports.map(from_here),
+        tail_fo: rdata + rdata_len,
+        tail: Vec::new(),
+        file_len: rdata + rdata_len,
+    }
 }
 
 /// Fills in the part of a function's record that depends on where the function

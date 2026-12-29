@@ -286,3 +286,27 @@ fn __clock(which: i64) -> i64 {
     __system(228, which, answer, 0, 0, 0, 0, 0);
     __peek(answer) * 1000000000 + __peek(answer + 8)
 }
+
+// Stands still for this long, in thousandths of a second.
+fn sleep_ms(ms: i64) uses io {
+    __flush(1);
+    if ms <= 0 {
+        return;
+    }
+    let time = __heap() + 512;
+    __poke(time, ms / 1000);
+    __poke(time + 8, ms % 1000 * 1000000);
+    // What is left when a signal comes in between is written over the time.
+    while __system(35, time, time, 0, 0, 0, 0, 0) == -4 {}
+}
+
+// Brings the file at `path` into memory at the address `at`, to be read and run, for a
+// program that gets other code while it runs. It is the first function of all, so it calls
+// nothing but the system.
+fn __hot_map(path: i64, at: i64, len: i64) {
+    let file = __system(2, path, 0, 0, 0, 0, 0, 0);
+    // PROT_READ and PROT_EXEC; MAP_SHARED and MAP_FIXED_NOREPLACE
+    if __system(9, at, len, 5, 0x100001, file, 0, 0) != at {
+        __system(231, 178, 0, 0, 0, 0, 0, 0);
+    }
+}

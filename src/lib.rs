@@ -15,6 +15,7 @@ pub mod defs;
 pub mod diag;
 mod elf;
 pub mod hash;
+pub mod hot;
 pub mod ide;
 pub mod instance;
 pub mod ir;

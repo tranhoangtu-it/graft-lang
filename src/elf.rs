@@ -14,7 +14,8 @@
 
 use crate::asm::{Asm, Cc, Mem, Reg, Target};
 use crate::link::{
-    align, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT, STACK_BYTES,
+    align, map_area, put16, put32, put64, ImagePlan, Runtime, BEGIN, BSS_LEN, END, FAULT,
+    STACK_BYTES,
 };
 
 const PAGE: usize = 0x1000;
@@ -38,9 +39,15 @@ const RLIMIT_STACK: u8 = 3;
 /// arguments of the program are found from there.
 const START_STACK: i32 = 280;
 
-pub(crate) fn runtime(entry: &str) -> Runtime {
+/// Where a program lies that gets other code while it runs. Any other one goes where the
+/// system likes.
+const HOT_BASE: usize = 0x1_4000_0000;
+
+/// `mapped` says where a program that gets other code while it runs finds it, and how much
+/// room there is.
+pub(crate) fn runtime(entry: &str, mapped: Option<(u64, u64)>) -> Runtime {
     Runtime {
-        entry: runtime_entry(entry),
+        entry: runtime_entry(entry, mapped),
         system: runtime_system(),
         heap: runtime_heap(),
         called: vec![(HANDLER, runtime_handler()), (RETURN, runtime_return())],
@@ -97,7 +104,7 @@ fn syscall(a: &mut Asm, number: u8) {
 /// it here is enough. Without it, programs that fit the stack of a Windows
 /// build would crash on Linux. The hard limit caps the raise; if it is lower,
 /// the stack is simply as large as the system allows.
-fn runtime_entry(entry: &str) -> Asm {
+fn runtime_entry(entry: &str, mapped: Option<(u64, u64)>) -> Asm {
     let mut a = Asm::new();
     let enough = a.new_label();
     a.raw(&[0x48, 0x89, 0xE1]); // mov rcx, rsp
@@ -121,6 +128,7 @@ fn runtime_entry(entry: &str) -> Asm {
     syscall(&mut a, SYS_SETRLIMIT);
     a.bind(enough);
     a.raw(&[0x48, 0x83, 0xC4, 0x10]); // add rsp, 16
+    map_area(&mut a, mapped);
     a.lea_func(Reg::Rdi, HANDLER);
     a.lea_func(Reg::Rsi, RETURN);
     a.lea_target(Reg::R8, Target::Image);
@@ -176,8 +184,10 @@ pub(crate) fn put_address_list(
 
 /// Where everything goes for a `.text` of `text_len` bytes and read-only data of
 /// `rdata_len` bytes, with the ELF header and program headers that load it.
-/// `has_addresses` says that `__begin` has to write to the data first.
-pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool) -> ImagePlan {
+/// `has_addresses` says that `__begin` has to write to the data first. A program that is
+/// `hot` always lies at the same address.
+pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool, hot: bool) -> ImagePlan {
+    let base = if hot { HOT_BASE } else { 0 };
     let text_end = TEXT_FO + text_len;
     let rdata_fo = align(text_end, PAGE);
     let bss_fo = align(rdata_fo + rdata_len, PAGE);
@@ -187,10 +197,11 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool) -> Im
     let mut h: Vec<u8> = Vec::with_capacity(TEXT_FO);
     h.extend_from_slice(&[0x7F, b'E', b'L', b'F', 2, 1, 1, 0]); // 64-bit, little endian, v1
     h.resize(16, 0);
-    put16(&mut h, 3); // ET_DYN: can be anywhere
+    // ET_DYN can be anywhere, ET_EXEC is where it says.
+    put16(&mut h, if hot { 2 } else { 3 });
     put16(&mut h, 0x3E); // x86-64
     put32(&mut h, 1);
-    put64(&mut h, TEXT_FO as u64); // entry
+    put64(&mut h, (base + TEXT_FO) as u64); // entry
     put64(&mut h, ELF_HEADER_LEN as u64); // program headers follow the ELF header
     put64(&mut h, 0); // no section headers
     put32(&mut h, 0);
@@ -206,8 +217,8 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool) -> Im
             put32(h, kind);
             put32(h, flags);
             put64(h, offset as u64);
-            put64(h, offset as u64); // virtual address
-            put64(h, offset as u64); // physical address
+            put64(h, (base + offset) as u64); // virtual address
+            put64(h, (base + offset) as u64); // physical address
             put64(h, len[0] as u64); // size in the file
             put64(h, len[1] as u64); // size in memory
             put64(h, align);
@@ -239,7 +250,7 @@ pub(crate) fn plan(text_len: usize, rdata_len: usize, has_addresses: bool) -> Im
         text_va: TEXT_FO,
         rdata_fo,
         rdata_va: rdata_fo,
-        base: 0,
+        base: base as u64,
         bss_va: bss_fo,
         import_table_va: None,
         tail_fo: file_len,

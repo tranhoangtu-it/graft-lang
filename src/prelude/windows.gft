@@ -10,7 +10,9 @@
 //  20 GetSystemTimeAsFileTime
 //  21 QueryPerformanceCounter                 22 QueryPerformanceFrequency
 //  23 SetThreadStackGuarantee                 24 AddVectoredExceptionHandler
-//  25 GetFullPathNameW
+//  25 GetFullPathNameW   26 Sleep
+//  and in a program that gets other code while it runs
+//  27 CreateFileMappingW 28 MapViewOfFileEx
 // Many of them answer with 32 bits and leave the upper half undefined.
 fn __is_true(answer: i64) -> bool {
     answer & 0xFFFFFFFF != 0
@@ -503,4 +505,26 @@ fn clock_ns() -> i64 uses io {
     __system(21, answer, 0, 0, 0, 0, 0, 0);
     let ticks = __peek(answer);
     ticks / per_second * 1000000000 + ticks % per_second * 1000000000 / per_second
+}
+
+// Stands still for this long, in thousandths of a second.
+fn sleep_ms(ms: i64) uses io {
+    __flush(1);
+    if ms > 0 {
+        __system(26, if ms > 0x7FFFFFFF { 0x7FFFFFFF } else { ms }, 0, 0, 0, 0, 0, 0);
+    }
+}
+
+// Brings the file at `path` into memory at the address `at`, to be read and run, for a
+// program that gets other code while it runs. It is the first function of all, so it calls
+// nothing but the system.
+fn __hot_map(path: i64, at: i64, len: i64) {
+    // GENERIC_READ and GENERIC_EXECUTE, while others may write to it and delete it.
+    let file = __system(7, path, 0xA0000000, 7, 0, 3, 0, 0);
+    // PAGE_EXECUTE_READ
+    let mapping = __system(27, file, 0, 0x20, 0, 0, 0, 0);
+    // FILE_MAP_READ and FILE_MAP_EXECUTE
+    if __system(28, mapping, 0x24, 0, 0, len, at, 0) != at {
+        __system(0, 178, 0, 0, 0, 0, 0, 0);
+    }
 }

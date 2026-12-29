@@ -27,6 +27,8 @@ usage:
                                                   --release folds constants, inlines small
                                                   functions and drops what main never calls
   graft run [--fix] <file|dir> [args..]           build and run at once
+  graft run --hot [--json] <file|dir> [args..]    the same, and every change of the files goes to
+                                                  the running program without starting it again
   graft test <file|dir> [name] [--fix] [--json]  run every `test_..` function, or those whose
                                                   name contains `name`
   graft fmt <file|dir> [--write|--check]          canonical text (stdout by default)
@@ -429,12 +431,33 @@ fn load_to_run(path: &str, fix: bool) -> Result<project::Project, i32> {
 /// `graft run`: everything after the path belongs to the program, and its exit code
 /// is the one of the command.
 fn cmd_run(args: &[String]) -> i32 {
-    let fix = args.first().is_some_and(|a| a == "--fix");
-    let args = &args[usize::from(fix)..];
-    let Some((path, rest)) = args.split_first().filter(|(p, _)| !p.starts_with('-')) else {
-        eprintln!("usage: graft run [--fix] <file|dir> [args..]");
+    let flags = args.iter().take_while(|a| a.starts_with("--")).count();
+    let (flags, args) = args.split_at(flags);
+    let has = |name: &str| flags.iter().any(|f| f == name);
+    let known = ["--fix", "--hot", "--json"];
+    let is_fine = flags.iter().all(|f| known.contains(&f.as_str()));
+    let path = args
+        .split_first()
+        .filter(|(p, _)| is_fine && !p.starts_with('-'));
+    let Some((path, rest)) = path.filter(|_| has("--hot") || !has("--json")) else {
+        eprintln!("usage: graft run [--fix] [--hot [--json]] <file|dir> [args..]");
         return 2;
     };
+    let fix = has("--fix");
+    if has("--hot") {
+        // Its errors are told in JSON, but what is plain is read as it is meant all the same.
+        let load = || match load_and_check(path, fix) {
+            Ok((proj, diags)) if diags.is_empty() => {
+                let entry = check::check_main(&proj).into_iter().collect();
+                Ok((proj, entry))
+            }
+            loaded => loaded,
+        };
+        return match graft::hot::run(Path::new(path), rest, has("--json"), load) {
+            Ok(code) => code,
+            Err(why) => fail(&why),
+        };
+    }
     let proj = match load_to_run(path, fix) {
         Ok(p) => p,
         Err(code) => return code,

@@ -1,6 +1,6 @@
 //! From checked items to an executable.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
 use crate::check;
@@ -10,6 +10,7 @@ use crate::defs::{is_generic, Signatures};
 use crate::instance::Instance;
 use crate::link::{self, Os, Placed, Program};
 use crate::lower;
+use crate::types::{Ty, BUILTIN_TYPES};
 
 /// All the code of one program.
 pub struct Compilation {
@@ -26,6 +27,27 @@ pub fn compile(
     items: &[Node],
     sigs: &Signatures,
     entry: &str,
+) -> Result<Compilation, String> {
+    compile_with(os, items, sigs, entry, None)
+}
+
+/// The same for a program that gets other code while it runs, see `hot.rs`.
+pub(crate) fn compile_hot(
+    os: Os,
+    items: &[Node],
+    sigs: &Signatures,
+    entry: &str,
+) -> Result<Compilation, String> {
+    let first = Instance::Fn(link::HOT_MAP, &[]);
+    compile_with(os, items, sigs, entry, Some(first))
+}
+
+fn compile_with(
+    os: Os,
+    items: &[Node],
+    sigs: &Signatures,
+    entry: &str,
+    more: Option<Instance>,
 ) -> Result<Compilation, String> {
     let start = items
         .iter()
@@ -47,7 +69,7 @@ pub fn compile(
         os,
         sigs,
         &|name| generic.get(name).copied(),
-        needed.chain(start),
+        needed.chain(start).chain(more),
         &mut Compiled::default(),
     )?;
     Ok(Compilation {
@@ -59,6 +81,23 @@ pub fn compile(
 }
 
 impl Compilation {
+    /// The code of every function, in the order in which it is linked.
+    pub(crate) fn codes(&self) -> impl Iterator<Item = &FnCode> {
+        let instances = self.instances.iter().map(|(_, code)| code.as_ref());
+        self.functions.iter().chain(instances)
+    }
+
+    /// What each of them is handed and gives, down to the fields of the types in that, in
+    /// the same order. Two functions of one name with the same text can stand for each other.
+    pub(crate) fn interfaces(&self, sigs: &Signatures) -> Vec<String> {
+        let own = self.functions.iter().map(|f| {
+            let name = crate::types::intern(&f.name);
+            interface(Instance::Fn(name, &[]), sigs)
+        });
+        let instances = self.instances.iter().map(|(i, _)| interface(*i, sigs));
+        own.chain(instances).collect()
+    }
+
     /// The executable. `files` are the names runtime errors show.
     pub fn link(&self, files: Vec<String>) -> Result<Vec<u8>, String> {
         link::link(self.os, &self.program(files))
@@ -78,4 +117,38 @@ impl Compilation {
             entry: self.entry.clone(),
         }
     }
+}
+
+/// What a function is handed and gives, with everything the types of the program in that
+/// are made of.
+fn interface(instance: Instance, sigs: &Signatures) -> String {
+    let mut types: Vec<Ty> = match instance {
+        Instance::Fn(name, args) => match sigs.function(name) {
+            Some(sig) => {
+                let all = sig.params.iter().chain([&sig.ret]);
+                all.map(|t| t.subst(&sig.generics, args)).collect()
+            }
+            None => args.to_vec(),
+        },
+        Instance::Glue(_, ty) => vec![ty],
+        Instance::Table(..) => Vec::new(),
+    };
+    let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some(ty) = types.pop() {
+        ty.any(&mut |part| {
+            if let Ty::Named(name, _) = part {
+                let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
+                if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
+                    for m in &def.members {
+                        let slots: Vec<String> = m.slots.iter().map(|s| s.ty.name()).collect();
+                        text.push(format!("{name}.{} {}", m.name, slots.join(" ")));
+                        types.extend(m.slots.iter().map(|s| s.ty));
+                    }
+                }
+            }
+            false
+        });
+    }
+    text.join(";")
 }

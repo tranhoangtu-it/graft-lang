@@ -131,6 +131,11 @@ fn collect_folder(
     Ok(())
 }
 
+/// Where the files of a project are.
+pub(crate) fn source_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(collect_paths(path)?.into_iter().map(|(p, _)| p).collect())
+}
+
 fn collect_paths(path: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     if path.is_file() {
         return Ok(vec![(path.to_path_buf(), String::new())]);
