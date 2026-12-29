@@ -272,6 +272,53 @@ fn let_else(s: &Node) -> Option<(&Node, &Node, &Node)> {
     fits.then_some((pattern, &init.kids[0], otherwise))
 }
 
+/// `let [a, b] = match list { parts if len(parts) == 2 => parts, _ => { return; } };`, which
+/// is written `let [a, b] = list else { return; };`: the list and the block.
+fn list_else(s: &Node) -> Option<(&Node, &Node)> {
+    let [ty, init] = s.kids.as_slice() else {
+        return None;
+    };
+    let [list, fits, other] = init.kids.as_slice() else {
+        return None;
+    };
+    let ([pattern, guard, then], [rest, otherwise]) = (fits.kids.as_slice(), other.kids.as_slice())
+    else {
+        return None;
+    };
+    let count = names::is_list(&s.val).then(|| names::parts(&s.val).map(|p| p.len()))??;
+    let is_parts = |n: &Node| is_named(n, "parts");
+    let [cond] = guard.kids.as_slice() else {
+        return None;
+    };
+    let [length, wanted] = cond.kids.as_slice() else {
+        return None;
+    };
+    let is_condition = cond.kind == Kind::Binary
+        && cond.val == "=="
+        && length.kind == Kind::Call
+        && length.val == "len"
+        && length.kids.len() == 1
+        && is_parts(&length.kids[0])
+        && wanted.kind == Kind::Int
+        && wanted.val == count.to_string();
+    let last = otherwise.kids.last()?;
+    let leaves = !is_value(last) && !matches!(last.kind, Kind::If | Kind::Match);
+    let is_it = s.kind == Kind::LetTuple
+        && ty.val == "_"
+        && init.kind == Kind::Match
+        && init.end_comments.is_empty()
+        && fits.comments.is_empty()
+        && other.comments.is_empty()
+        && pattern.kind == Kind::Pattern
+        && pattern.val == "parts"
+        && pattern.kids.is_empty()
+        && only(then).is_some_and(is_parts)
+        && rest.val == "_"
+        && is_condition
+        && leaves;
+    is_it.then_some((list, otherwise))
+}
+
 /// For `x = x + 1`, which is written `x += 1`: the operator and the right side.
 fn compound(s: &Node) -> Option<(&str, &Node)> {
     let value = &s.kids[0];
@@ -653,6 +700,18 @@ impl Printer {
                     self.pattern(pattern);
                     self.text(" = ");
                     self.expr(value, 0, level);
+                    self.text(" else ");
+                    self.starts_whole(&s.kids[1].kids[2]);
+                    self.block(otherwise, level, Tail::Nobody);
+                    self.text(";");
+                    return;
+                }
+                if let Some((list, otherwise)) = list_else(s) {
+                    self.starts_whole(s);
+                    self.text("let ");
+                    self.text(&s.val);
+                    self.text(" = ");
+                    self.expr(list, 0, level);
                     self.text(" else ");
                     self.starts_whole(&s.kids[1].kids[2]);
                     self.block(otherwise, level, Tail::Nobody);
