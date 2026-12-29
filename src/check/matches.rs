@@ -62,6 +62,7 @@ impl<'s> Checker<'s> {
     /// `match` as a statement, or with `result` as a value of that type.
     pub(super) fn match_<'a>(&mut self, n: &'a Node, result: Option<Ty>, cx: &mut Cx<'a>) {
         let looked = self.child(n, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let looked = looked.map(|l| self.through(&n.kids[0], l, cx));
         let Some(looked) = looked else {
             // The arms cannot be understood without the type; nothing after them is
             // known to be reached.

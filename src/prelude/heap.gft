@@ -18,13 +18,27 @@
 //   __system(k, ..)   function k of the system, see `windows.gft` and `linux.gft`
 //   __call(a, ..)     the function of the system at address a, with eleven words (Windows)
 //   __heap()          address of the words below, zero at start
+// and for programs with threads, see `threads.gft`
+//   __threads()       whether the program has any, which is known when it is compiled
+//   __shared()        address of the words of the first thread
+//   __exchange(a, w)  stores the word w at address a, as one step for all threads, and gives
+//                     the one that was there
+//   __exchange_if(a, old, w)  the same if `old` is there, which the answer says
+//   __fetch_add(a, n)  adds to the word at address a in the same way
+//   __pause()         tells the processor that this waits for another thread
+//   __start_thread(..)  asks the system for a thread, see `windows.gft` and `linux.gft`
+//
+// A program without threads has these words once. In one with threads each has them for
+// itself, so that they take no turns to get memory; those of the output and the input and
+// from 456 on count for all, and only the ones of the first thread are used.
 //
 // Heap words (offsets in bytes):
 //   8 * k   for blocks of 2^k bytes: for k in 5..=16 the first page with room for more,
 //           for k in 17..=26 the first block that is not in use
 //   216     bytes of the large blocks that are not in use
 //   224     the first page nobody uses
-//   240     number of blocks in use
+//   232     the address of these words (Linux, with threads)
+//   240     number of blocks in use; with threads, how many this one took more than it freed
 //   248     scratch for answers of the system
 //   256     address of the output buffer, 264 bytes in it, 272 whether it is written
 //           after every print
@@ -34,6 +48,16 @@
 //   344     the stream the output buffer goes to, when it is not 1
 //   352     a random number that hashes start from
 //   360     tables of letters, 368 of lower case and 376 of upper case, see `unicode.gft`
+//   384     the number `random` goes on from
+//   392     the first block of this thread that another one freed; the next one stands in it
+//   400     the words of the next thread, 408 of the next one that is over
+//   416     what the thread was started for
+//   424     its number for the system, zero when it is gone (Linux)
+//   432     where its stack ends (Linux)
+//   440     whether it holds the lock of the output, 448 the same for the input
+//   456     the lock of the output, 464 of the input, 472 of what follows
+//   480     the words of the first thread that is over, 488 of all but the first one
+//   496     how many threads were started
 //   504     the last error of a call with a path (Windows)
 //   512     scratch for larger answers of the system
 //   1024    scratch for a text on its way to the console (Windows), up to 4096
@@ -49,6 +73,7 @@
 //   24      the first byte that never was, 32 where its last block ends
 //   40      the next page in the list it is in, 48 the one before
 //   56      whether it is in a list, 64 the address of the head of that list
+//   72      the words of the thread it belongs to, in a program with threads
 // A larger block has a chunk of its own, with its bytes, all included, in the first word
 // and the address to give back to the system in the second. Its first page never belongs
 // to a small block, which tells them apart. Up to 32 MiB of them are kept for later.
@@ -79,6 +104,10 @@ fn __alloc(n: i64) -> i64 {
 
 // A block that was not in use before, or the first one of another page.
 fn __alloc_new(list: i64, size: i64) -> i64 {
+    if __threads() {
+        // Before more memory is taken.
+        __take_back(__heap());
+    }
     loop {
         let mut page = __peek(list);
         if page == 0 {
@@ -90,6 +119,9 @@ fn __alloc_new(list: i64, size: i64) -> i64 {
             __poke(page + 24, start);
             __poke(page + 32, start + 65536);
             __poke(page + 64, list);
+            if __threads() {
+                __poke(page + 72, __heap());
+            }
             __link(page, list);
         }
         let mut block = __peek(page + 16);
@@ -134,6 +166,9 @@ fn __unlink(page: i64) {
 // A page nobody uses.
 fn __new_page() -> i64 {
     let pool = __heap() + 224;
+    if __threads() && __peek(pool) == 0 {
+        __inherit_pages();
+    }
     if __peek(pool) == 0 {
         let chunk = __map_chunk(1048576);
         for i in 1..16 {
@@ -180,6 +215,10 @@ fn __free(block: i64) {
         return;
     }
     let page = chunk + index * 128;
+    if __threads() && __peek(page + 72) != h {
+        __give_back(__peek(page + 72), block);
+        return;
+    }
     __poke(block, __peek(page + 16));
     __poke(page + 16, block);
     let live = __peek(page + 8) - 1;
@@ -223,6 +262,9 @@ fn __size_of(block: i64) -> i64 {
 
 // How many blocks of the heap are in use.
 fn heap_live() -> i64 {
+    if __threads() {
+        return __live_everywhere();
+    }
     __peek(__heap() + 240)
 }
 

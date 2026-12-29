@@ -49,6 +49,9 @@ const SHARED: &[(&str, &str)] = &[
     ("u32", U32),
     ("Stdin", include_str!("prelude/stdin.gft")),
     ("Stdout", include_str!("prelude/stdout.gft")),
+    ("", include_str!("prelude/threads.gft")),
+    ("thread", include_str!("prelude/thread.gft")),
+    ("joiner", include_str!("prelude/joiner.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");

@@ -60,6 +60,10 @@ impl Lowerer<'_> {
 
     /// 1 when the values are equal, else 0.
     pub(super) fn equal(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        if let Some((inner, _)) = ty.behind() {
+            let (a, b) = (self.seen_behind(a, inner)?, self.seen_behind(b, inner)?);
+            return self.equal(inner, a, b);
+        }
         if let Some(call) = self.own_relation(ty, "eq", &a, &b) {
             return Ok(call);
         }
@@ -86,6 +90,10 @@ impl Lowerer<'_> {
 
     /// Negative, 0 or positive as `a` is less than, the same as or more than `b`.
     pub(super) fn order(&mut self, ty: Ty, a: Expr, b: Expr) -> R<Expr> {
+        if let Some((inner, _)) = ty.behind() {
+            let (a, b) = (self.seen_behind(a, inner)?, self.seen_behind(b, inner)?);
+            return self.order(inner, a, b);
+        }
         // `Less`, `Equal` and `Greater` are 0, 1 and 2.
         if let Some(call) = self.own_relation(ty, "cmp", &a, &b) {
             return Ok(Expr::bin(Bin::Sub, call, Expr::Const(1)));
@@ -144,6 +152,10 @@ impl Lowerer<'_> {
     }
 
     pub(super) fn hash(&mut self, ty: Ty, a: Expr) -> R<Expr> {
+        if let Some((inner, _)) = ty.behind() {
+            let a = self.seen_behind(a, inner)?;
+            return self.hash(inner, a);
+        }
         if self.is_number(ty)? {
             return Ok(self.runtime("__hash_word", vec![a]));
         }
@@ -185,6 +197,9 @@ impl Lowerer<'_> {
         if !self.layouts.is_owned(ty) {
             return self.read(place, ty);
         }
+        if ty.handle().is_some() {
+            return Ok(vec![self.clone_handle(ty, place.word(0))?]);
+        }
         let word = self.borrowed(place, ty)?;
         let callee = Callee::Fn(self.need(Instance::Glue(Glue::Clone, ty)));
         self.result_of(callee, vec![word], ty)
@@ -200,6 +215,11 @@ impl Lowerer<'_> {
         let owned_elements = matches!(ty, Ty::Vec(e) if self.layouts.is_owned(*e));
         if matches!(ty, Ty::String | Ty::Vec(_)) && !owned_elements {
             let call = self.runtime("__drop_list", vec![place.word(0)]);
+            self.out.push(Stmt::Do(call));
+            return Ok(());
+        }
+        if ty.handle().is_some() {
+            let call = self.drop_handle(ty, place.word(0))?;
             self.out.push(Stmt::Do(call));
             return Ok(());
         }

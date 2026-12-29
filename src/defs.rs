@@ -10,7 +10,9 @@ use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
-use crate::types::{intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, MAX_TUPLE, TUPLE_FIELDS};
+use crate::types::{
+    intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, HANDLES, MAX_TUPLE, TUPLE_FIELDS,
+};
 
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
@@ -488,6 +490,48 @@ impl Signatures {
         }
     }
 
+    /// The type of something in a value of this type that has one owner for good, so that
+    /// there can be no copy of it.
+    pub(crate) fn without_copy(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("arc" | "weak" | "sender", _) => {}
+                t if t.handle().is_some() => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The type of something in a value of this type that no other thread may get.
+    pub(crate) fn stays_in_thread(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("guard" | "read_guard" | "write_guard" | "scope", _) => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// The function `Name::default()` with which the program says what a value of a type of
     /// its own starts as.
     pub(crate) fn own_start(&self, ty: Ty) -> Option<&'static str> {
@@ -513,6 +557,7 @@ impl Signatures {
             Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
             Ty::Named("option", _) => true,
             Ty::Named("range", _) => false,
+            ty if ty.handle().is_some() => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 let mut slots = def.members.iter().flat_map(|m| &m.slots);
                 !def.is_enum
@@ -671,7 +716,29 @@ pub(crate) fn library_signatures(items: &[Node]) -> Signatures {
             sigs.types.insert(name.to_string(), tuple_def(count));
         }
     }
+    for name in HANDLES {
+        sigs.types.insert(name.to_string(), handle_def(name));
+    }
     sigs
+}
+
+/// A type whose value is the address of a block. For who only asks how many words it has and
+/// whether it owns something, it is a struct with a list in it.
+fn handle_def(name: &str) -> TypeDef {
+    let is_plain = matches!(name, "condvar" | "barrier" | "scope");
+    let inside = if is_plain { Ty::I64 } else { Ty::Param("T") };
+    TypeDef {
+        generics: if is_plain { Vec::new() } else { vec!["T"] },
+        is_enum: false,
+        members: vec![Member {
+            name: "block".to_string(),
+            slots: vec![Slot {
+                ty: Ty::Vec(inside.leak()),
+                indirect: false,
+                name: None,
+            }],
+        }],
+    }
 }
 
 /// A tuple of `count` values: a struct with a type parameter for each field.

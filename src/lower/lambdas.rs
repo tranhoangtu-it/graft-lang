@@ -23,6 +23,8 @@ pub(super) struct Around<'a> {
     seen: Vec<Var<'a>>,
     /// What runs first: the words are read once.
     start: Vec<Stmt>,
+    /// How many words of the block come before these.
+    pub(super) before: usize,
 }
 
 /// What belongs to one function while it is lowered, put aside for a lambda in it.
@@ -84,23 +86,38 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.around, &mut other.around);
     }
 
+    /// Lowers a function that stands inside of the current one.
+    pub(super) fn inner_function<X>(
+        &mut self,
+        symbol: String,
+        ret: Ty,
+        lower: impl FnOnce(&mut Self) -> R<X>,
+    ) -> R<X> {
+        let mut other = Body::new(symbol, ret);
+        self.swap(&mut other);
+        self.outer.push(other);
+        let made = lower(self);
+        let Some(mut outer) = self.outer.pop() else {
+            return internal("a lambda in no function");
+        };
+        self.swap(&mut outer);
+        made
+    }
+
     /// The value of `|a, b| value`.
     pub(super) fn lambda(&mut self, n: &'a Node) -> R<Expr> {
-        let Ty::Fn(params, ret) = self.ty(n)? else {
+        let ty = self.ty(n)?;
+        if let Some(function) = ty.called_once() {
+            return self.lambda_once(n, function);
+        }
+        let Ty::Fn(params, ret) = ty else {
             return internal("a lambda that is no function");
         };
         let number = self.inner.len();
         // No function can have this name, so no call in it is taken for one of itself.
         let symbol = format!("{} lambda {number}", self.symbol);
-        let mut other = Body::new(symbol, *ret);
-        self.swap(&mut other);
-        self.outer.push(other);
-        let made = self.lambda_body(n, params);
-        let Some(mut outer) = self.outer.pop() else {
-            return internal("a lambda in no function");
-        };
-        self.swap(&mut outer);
-        let (func, given) = made?;
+        let (func, given) =
+            self.inner_function(symbol, *ret, |s| s.lambda_body(n, params, None))?;
         self.inner.push(func);
         if given.is_empty() {
             return Ok(Expr::InnerValue(number));
@@ -112,8 +129,14 @@ impl<'a> Lowerer<'a> {
         Ok(Expr::Addr(block, 0))
     }
 
-    /// The function a lambda is, and the words it needs from around it.
-    fn lambda_body(&mut self, n: &'a Node, types: &[Ty]) -> R<(Func, Vec<Expr>)> {
+    /// The function a lambda is, and the words it needs from around it. What it takes along
+    /// lies in its block before those.
+    pub(super) fn lambda_body(
+        &mut self,
+        n: &'a Node,
+        types: &[Ty],
+        along: Option<&[(&'a str, Ty)]>,
+    ) -> R<(Func, Vec<Expr>)> {
         let Some((body, binds)) = n.kids.split_last() else {
             return internal("a lambda without a body");
         };
@@ -125,7 +148,14 @@ impl<'a> Lowerer<'a> {
             given: Vec::new(),
             seen: Vec::new(),
             start: Vec::new(),
+            before: 1,
         });
+        if let Some(along) = along {
+            let before = self.unpack(env, along)?;
+            if let Some(around) = &mut self.around {
+                around.before = before;
+            }
+        }
         let mut params = Vec::new();
         let mut parts = Vec::new();
         for (b, ty) in binds.iter().zip(types) {
@@ -183,6 +213,7 @@ impl<'a> Lowerer<'a> {
             needs: Vec::new(),
             inner: std::mem::take(&mut self.inner),
             env: Some(env),
+            knows_threads: false,
         };
         Ok((func, around.given))
     }
@@ -245,8 +276,8 @@ impl<'a> Lowerer<'a> {
         let Some(around) = &mut self.around else {
             return internal("a word from around no lambda");
         };
+        let at = 8 * (around.before + around.given.len()) as i32;
         around.given.push(word);
-        let at = 8 * around.given.len() as i32;
         let read = Expr::Get(around.env).load(at);
         around.start.push(Stmt::Set(local, read));
         Ok(Expr::Get(local))

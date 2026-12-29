@@ -122,16 +122,26 @@ impl<'s> Checker<'s> {
             _ => written,
         };
         if !method {
-            if let Some((var, Ty::Fn(params, ret))) = cx.callable(name) {
-                cx.note_look(var, "");
-                self.count(n, name, params.len(), cx)?;
-                let kept = self.kept_lambdas(n, params, *ret, cx);
-                self.arguments(n, params, None, &kept, cx);
-                return Some(*ret);
+            if let Some((var, ty)) = cx.callable(name) {
+                let once = ty.called_once();
+                if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
+                    cx.note_look(var, "");
+                    self.count(n, name, params.len(), cx)?;
+                    if once.is_some() {
+                        self.used_up(n, var, ty, cx);
+                    }
+                    let kept = self.kept_lambdas(n, params, *ret, cx);
+                    self.arguments(n, params, None, &kept, cx);
+                    return Some(*ret);
+                }
             }
         }
         if (can_be_own(name) || method && is_builtin(name)) && !n.kids.is_empty() {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            let looked = match name {
+                "clone" => looked,
+                _ => self.through(&n.kids[0], looked, cx),
+            };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
             let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
@@ -163,8 +173,8 @@ impl<'s> Checker<'s> {
         let first = if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
         } else {
-            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
-            Some(looked?)
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            Some(self.receiver(&n.kids[0], name, looked, cx))
         };
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
         if let Some(open @ Ty::Infer(_)) = first.as_ref().map(|l| cx.resolve(l.ty)) {
@@ -526,7 +536,11 @@ impl<'s> Checker<'s> {
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
+        cx.in_scope = callee.full == "std::scope::spawn";
         self.arguments(n, &params, first, &kept, cx);
+        if std::mem::take(&mut cx.in_scope) || callee.full == "std::scope::spawn" {
+            Self::thread_started(n, cx);
+        }
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);

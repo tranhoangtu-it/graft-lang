@@ -9,7 +9,7 @@ use crate::ast::Node;
 use crate::codegen::FnCode;
 use crate::defs::{written_type, Signatures};
 use crate::instance::{Glue, Instance};
-use crate::link::{Os, BEGIN, END, FAULT};
+use crate::link::{Os, BEGIN, END, FAULT, THREAD_MAIN};
 use crate::lower::{compile_instance, FindItem};
 use crate::par::par_map;
 use crate::types::Ty;
@@ -27,7 +27,8 @@ pub type Compiled = HashMap<Instance, Arc<FnCode>>;
 /// All instances a program needs, in the order of their names.
 pub type Closed = Vec<(Instance, Arc<FnCode>)>;
 
-type Shared = Mutex<HashMap<(Os, Instance), Arc<FnCode>>>;
+/// By the system, whether the program has threads, and what it is.
+type Shared = Mutex<HashMap<(Os, bool, Instance), Arc<FnCode>>>;
 
 /// The instances that are the same in every program, compiled once per process.
 fn shared() -> &'static Shared {
@@ -66,13 +67,25 @@ pub fn close(
 ) -> Result<Closed, String> {
     let mut seen: HashSet<Instance> = HashSet::new();
     let mut found = Vec::new();
+    let mut threads = false;
     let mut wave: Vec<Instance> = roots
         .into_iter()
         .chain(ALWAYS)
         .filter(|i| seen.insert(*i))
         .collect();
     while !wave.is_empty() {
-        let codes = compile_all(os, sigs, find, &wave, own)?;
+        if !threads && wave.contains(&Instance::Fn(THREAD_MAIN, &[])) {
+            // From here on it is a program with threads. What was compiled for one without
+            // them is looked at again if it makes a difference there.
+            threads = true;
+            found.retain(|(instance, code): &(Instance, Arc<FnCode>)| {
+                if code.knows_threads {
+                    wave.push(*instance);
+                }
+                !code.knows_threads
+            });
+        }
+        let codes = compile_all(os, threads, sigs, find, &wave, own)?;
         let mut next: Vec<Instance> = Vec::new();
         for (instance, code) in wave.into_iter().zip(codes) {
             next.extend(code.needs.iter().copied().filter(|i| seen.insert(*i)));
@@ -110,6 +123,7 @@ fn too_large(instance: Instance) -> String {
 
 fn compile_all(
     os: Os,
+    threads: bool,
     sigs: &Signatures,
     find: FindItem<'_>,
     wave: &[Instance],
@@ -119,13 +133,13 @@ fn compile_all(
         let shared = shared().lock().unwrap_or_else(PoisonError::into_inner);
         wave.iter()
             .map(|i| match i.is_shared() {
-                true => shared.get(&(os, *i)).cloned(),
+                true => shared.get(&(os, threads, *i)).cloned(),
                 false => own.get(i).cloned(),
             })
             .collect()
     };
     let missing: Vec<usize> = (0..wave.len()).filter(|i| codes[*i].is_none()).collect();
-    let compile = |i: &usize| compile_instance(wave[*i], os, sigs, find).map(Arc::new);
+    let compile = |i: &usize| compile_instance(wave[*i], os, threads, sigs, find).map(Arc::new);
     let made: Vec<Result<Arc<FnCode>, String>> = if missing.len() < PARALLEL_MIN {
         missing.iter().map(compile).collect()
     } else {
@@ -135,7 +149,16 @@ fn compile_all(
     for (i, code) in missing.into_iter().zip(made) {
         let code = code?;
         if wave[i].is_shared() {
-            shared.insert((os, wave[i]), code.clone());
+            shared.insert((os, threads, wave[i]), code.clone());
+            if !code.knows_threads {
+                shared.insert((os, !threads, wave[i]), code.clone());
+            }
+        } else if code.knows_threads {
+            // It would be kept for a later version of the program, with or without threads.
+            return Err(format!(
+                "internal error: `{}` depends on threads",
+                code.name
+            ));
         } else {
             own.insert(wave[i], code.clone());
         }

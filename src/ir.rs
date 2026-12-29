@@ -216,6 +216,8 @@ pub struct Func {
     /// For a lambda, the local that gets its own value, to find by it what it uses from
     /// around it.
     pub env: Option<Local>,
+    /// Whether it is another function in a program with threads.
+    pub knows_threads: bool,
 }
 
 impl Expr {
@@ -260,6 +262,10 @@ impl Expr {
 
     pub fn call(symbol: &str, args: Vec<Expr>) -> Expr {
         Expr::Call(Callee::Fn(symbol.to_string()), args)
+    }
+
+    pub fn routine(rt: crate::asm::Rt, args: Vec<Expr>) -> Expr {
+        Expr::Call(Callee::Rt(rt), args)
     }
 
     /// Whether evaluating this calls a function, which overwrites the argument

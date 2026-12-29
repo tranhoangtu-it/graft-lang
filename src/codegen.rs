@@ -52,6 +52,8 @@ pub struct FnCode {
     pub values: Vec<String>,
     /// Words in `data` that hold the address of a place in `code`.
     pub entries: Vec<(usize, usize)>,
+    /// Whether it is other code in a program with threads.
+    pub knows_threads: bool,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -220,6 +222,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         table: None,
         values: out.values,
         entries,
+        knows_threads: f.knows_threads,
         file: 0,
         line: 0,
     })
@@ -300,6 +303,7 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         table: Some(at),
         values: Vec::new(),
         entries: Vec::new(),
+        knows_threads: false,
         file: u32::MAX,
         line: 0,
     }
@@ -841,6 +845,14 @@ impl Gen<'_> {
             self.a.lea_bss(Reg::Rax, 0);
             return Ok(());
         }
+        if let Callee::Rt(
+            rt @ (Rt::ThreadHeap(_) | Rt::Swap | Rt::Cas | Rt::FetchAdd | Rt::Pause),
+        ) = callee
+        {
+            self.register_arguments(args)?;
+            self.in_place(*rt);
+            return Ok(());
+        }
         if register_args(args.len()) && !matches!(callee, Callee::Rt(_)) {
             self.register_arguments(args)?;
             return self.call_target(callee);
@@ -872,6 +884,26 @@ impl Gen<'_> {
             self.a.add_rsp(bytes as i32);
         }
         Ok(())
+    }
+
+    /// A routine of a few instructions, with its arguments in `rdi`, `rsi` and `r8`.
+    fn in_place(&mut self, rt: Rt) {
+        match rt {
+            Rt::ThreadHeap(os) => self.a.load_thread_state(os),
+            Rt::Swap => {
+                self.a.mov_rr(Reg::Rax, Reg::Rsi);
+                self.a.raw(&[0x48, 0x87, 0x07]); // xchg [rdi], rax
+            }
+            Rt::Cas => {
+                self.a.mov_rr(Reg::Rax, Reg::Rsi);
+                self.a.raw(&[0xF0, 0x4C, 0x0F, 0xB1, 0x07]); // lock cmpxchg [rdi], r8
+            }
+            Rt::FetchAdd => {
+                self.a.mov_rr(Reg::Rax, Reg::Rsi);
+                self.a.raw(&[0xF0, 0x48, 0x0F, 0xC1, 0x07]); // lock xadd [rdi], rax
+            }
+            _ => self.a.raw(&[0xF3, 0x90]), // pause
+        }
     }
 
     /// Puts arguments into their registers.

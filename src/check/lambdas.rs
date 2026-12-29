@@ -28,8 +28,12 @@ impl Checker<'_> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let is_lent = std::mem::take(&mut cx.lends);
+        let in_scope = std::mem::take(&mut cx.in_scope);
         let (_, binds) = n.kids.split_last()?;
-        let expected = match want.map(|t| cx.resolve(t)) {
+        let want = want.map(|t| cx.resolve(t));
+        // One that runs only once can be kept, and owns what it uses.
+        let once = want.and_then(Ty::called_once);
+        let expected = match once.or(want) {
             Some(Ty::Fn(params, ret)) => {
                 if params.len() != binds.len() {
                     let msg = format!(
@@ -47,12 +51,21 @@ impl Checker<'_> {
         let ret = expected.map_or_else(|| cx.fresh(), |(_, ret)| ret);
         let first = cx.vars.len();
         let (scope, held) = (cx.scope.len(), cx.held.len());
+        let (notes, along) = match once {
+            Some(_) => self.taken_along(n, in_scope, cx),
+            None => Default::default(),
+        };
+        let is_scope = matches!(expected, Some(([Ty::Ref(Ty::Named("scope", _), _)], _)));
+        if is_scope {
+            Self::enter_scope(cx);
+        }
         let outside = std::mem::replace(&mut cx.outside, first);
         let loops = std::mem::take(&mut cx.loops);
         let outer_ret = std::mem::replace(&mut cx.ret, ret);
         let flow = cx.flow.clone();
         let acts = std::mem::take(&mut cx.acts);
         let mark = cx.mark();
+        let lambda_mark = std::mem::replace(&mut cx.lambda_mark, mark);
         let mut types = Vec::with_capacity(binds.len());
         for i in 0..binds.len() {
             let given = expected.map(|(params, _)| params[i]);
@@ -69,6 +82,10 @@ impl Checker<'_> {
         cx.loops = loops;
         cx.ret = outer_ret;
         cx.flow = flow;
+        cx.lambda_mark = lambda_mark;
+        if is_scope {
+            self.leave_scope(cx);
+        }
         let around = Self::used_around(first, mark, cx);
         for a in &around {
             cx.note_use(a.var, &a.path);
@@ -80,6 +97,17 @@ impl Checker<'_> {
             .map(|a| cx.vars[a.var].name)
             .collect();
         let changed: Vec<&str> = changed.into_iter().collect();
+        if once.is_some() {
+            let changed = changed.iter().map(|name| format!("!{name}"));
+            let notes: Vec<String> = notes.into_iter().chain(changed).collect();
+            cx.note_target(n, &notes.join(" "), &along);
+            self.lend_to_thread(n, &around, mark, cx);
+            cx.acts |= acts;
+            cx.looks_around = false;
+            let types: Vec<Ty> = types.iter().map(|t| cx.resolve(*t)).collect();
+            let function = Ty::Fn(Ty::leak_all(&types), cx.resolve(ret).leak());
+            return Some(Ty::with_args("once", &[function]));
+        }
         cx.note_target(n, &changed.join(" "), &[]);
         let stays = cx.acts || !around.is_empty();
         cx.acts |= acts;

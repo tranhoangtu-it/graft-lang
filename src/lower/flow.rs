@@ -76,6 +76,7 @@ fn root(n: &Node) -> Option<&str> {
     match n.kind {
         Kind::Var => Some(n.val.split('.').next().unwrap_or(&n.val)),
         Kind::Field | Kind::Ref => root(&n.kids[0]),
+        Kind::Unary if n.val == "*" => root(&n.kids[0]),
         _ => None,
     }
 }
@@ -92,7 +93,10 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     }
     if n.kind == Kind::Lambda {
         if let Some(Ty::Named(changed, _)) = n.target.get() {
-            names.extend(changed.split_whitespace());
+            // What a thread takes along is marked in another way, see `once.rs`.
+            let changed = changed.split_whitespace();
+            let changed = changed.map(|name| name.trim_start_matches('!'));
+            names.extend(changed.filter(|name| !name.starts_with(['=', '+'])));
         }
     }
     for k in &n.kids {

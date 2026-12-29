@@ -287,6 +287,92 @@ fn __clock(which: i64) -> i64 {
     __peek(answer) * 1000000000 + __peek(answer + 8)
 }
 
+// ---- threads, see `threads.gft` --------------------------------------------------
+
+// The words, and behind them the stack for the signal that the stack is full.
+const __STATE_BYTES: i64 = 73728;
+const __THREAD_STACK: i64 = 16777216;
+
+fn __new_thread(state: i64) {
+    if __peek(state + 432) == 0 {
+        // PROT_NONE at the lower end: who gets there has used up the stack. MAP_PRIVATE,
+        // MAP_ANONYMOUS, MAP_NORESERVE and MAP_STACK
+        let stack = __system(9, 0, __THREAD_STACK + 65536, 0, 0x24022, -1, 0, 0);
+        if __is_error(stack) {
+            __no_thread();
+        }
+        __system(10, stack + 65536, __THREAD_STACK, 3, 0, 0, 0, 0);
+        __poke(state + 432, stack + 65536 + __THREAD_STACK);
+    }
+    // CLONE_VM, FS, FILES, SIGHAND, THREAD, SYSVSEM, SETTLS, PARENT_SETTID, CHILD_CLEARTID
+    let thread = __start_thread(0x3D0F00, __peek(state + 432), state + 424, state, 0);
+    if __is_error(thread) {
+        __no_thread();
+    }
+}
+
+fn __no_thread() {
+    __fatal("error: the system starts no more threads\n");
+}
+
+fn __ready_thread() {
+    let words = __heap() + 512;
+    __poke(words, __heap() + 8192);
+    __poke(words + 8, 0);
+    __poke(words + 16, 65536);
+    __system(131, words, 0, 0, 0, 0, 0, 0);
+}
+
+fn __end_thread() {
+    __system(60, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// The system writes a zero to the word with the number when the thread is off its stack,
+// and wakes who sleeps on it.
+fn __until_gone(state: i64) {
+    loop {
+        let number = __peek(state + 424);
+        if number == 0 {
+            return;
+        }
+        __system(202, state + 424, 0, number, 0, 0, 0, 0);
+    }
+}
+
+fn __sleep_on(at: i64, value: i64, ms: i64) {
+    let mut limit = 0;
+    if ms >= 0 {
+        limit = __heap() + 512;
+        __poke(limit, ms / 1000);
+        __poke(limit + 8, ms % 1000 * 1000000);
+    }
+    // FUTEX_WAIT_PRIVATE
+    __system(202, at, 128, value, limit, 0, 0, 0);
+}
+
+fn __wake(at: i64, count: i64) {
+    // FUTEX_WAKE_PRIVATE
+    __system(202, at, 129, if count < 0 { 0x7FFFFFFF } else { count }, 0, 0, 0, 0);
+}
+
+// How many threads can run at the same time: the bits of the processors this program may use.
+fn __cores() -> i64 {
+    let bits = __alloc(1024);
+    let bytes = __system(204, 0, 1024, bits, 0, 0, 0, 0);
+    let mut count = 0;
+    let mut at = 0;
+    while at < bytes {
+        let mut left = __peek(bits + at);
+        while left != 0 {
+            left = left & left - 1;
+            count += 1;
+        }
+        at += 8;
+    }
+    __free(bits);
+    if count == 0 { 1 } else { count }
+}
+
 // Stands still for this long, in thousandths of a second.
 fn sleep_ms(ms: i64) uses io {
     __flush(1);

@@ -26,6 +26,8 @@ pub(super) enum Writable {
     Constant,
     /// It belongs to a value made on the spot.
     Temporary,
+    /// It is shared with others, who only look at it.
+    Behind,
 }
 
 /// Whether the value can be taken out of its place.
@@ -134,6 +136,7 @@ impl<'s> Checker<'s> {
         let looked = match n.kind {
             Kind::Var => self.named(n, false, cx)?,
             Kind::Field | Kind::Index => self.place(n, cx)?,
+            Kind::Unary if n.val == "*" => self.starred(n, cx)?,
             _ => Looked::made(self.compute(n, want, cx)?),
         };
         if looked.ty.is_larger_than(MAX_TYPE_PARTS)
@@ -149,7 +152,7 @@ impl<'s> Checker<'s> {
         if let Some((var, path)) = looked.var_and_path() {
             cx.note_look(var, path);
         }
-        Some(looked)
+        Some(self.as_wanted(n, looked, want, cx))
     }
 
     /// Takes the value of a place that was looked at: a copy, or the value
@@ -296,6 +299,10 @@ impl<'s> Checker<'s> {
             false => movable,
         };
         let ty = self.fields(n, root, declared.target(), fields, cx)?;
+        let (writable, movable) = match self.passed.take() {
+            Some(writable) => (writable, Movable::Borrowed),
+            None => (writable, movable),
+        };
         if !assigning {
             self.still_there(n, var, fields, cx);
             cx.note_use(var, fields);
@@ -453,6 +460,13 @@ impl<'s> Checker<'s> {
         let mut prefix = before.to_string();
         for (i, field) in path.split('.').enumerate() {
             ty = cx.resolve(ty);
+            while let Some((inner, can_change)) = ty.behind() {
+                self.passed = Some(match can_change {
+                    true => Writable::Yes,
+                    false => Writable::Behind,
+                });
+                ty = cx.resolve(inner);
+            }
             if let (Some((def, at)), Ty::Named(_, args)) = (self.sigs.numbered(ty, field), ty) {
                 ty = def.members[0].slots[at].ty.subst(&def.generics, args);
                 prefix.push('.');
@@ -533,11 +547,22 @@ impl<'s> Checker<'s> {
         if n.kind == Kind::Field {
             let base = base?;
             let ty = self.fields(n, "this value", base.ty, &n.val, cx)?;
-            return Some(Looked {
-                ty,
-                spot: base.spot,
-            });
+            let spot = match self.passed.take() {
+                Some(writable) => Some(Spot {
+                    writable,
+                    movable: Movable::Borrowed,
+                    ..base.spot.unwrap_or(Spot {
+                        var: None,
+                        path: String::new(),
+                        writable,
+                        movable: Movable::Borrowed,
+                    })
+                }),
+                None => base.spot,
+            };
+            return Some(Looked { ty, spot });
         }
+        let base = base.map(|b| self.through(&n.kids[0], b, cx));
         let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
         if n.kids[1].kind == Kind::Range {
@@ -698,6 +723,11 @@ impl<'s> Checker<'s> {
                 false
             }
             Writable::Temporary => true,
+            Writable::Behind => {
+                let msg = "what is shared can only be looked at, and so can what is locked with `read`; keep what changes in a `Mutex`, or change a copy, made with `clone`";
+                self.error(cx, "E0406", n, msg.to_string(), None);
+                false
+            }
         }
     }
 

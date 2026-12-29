@@ -1,0 +1,11 @@
+// Functions that Rust has in `std::thread`.
+
+// Starts a thread that runs `f`, which takes along what it uses.
+fn spawn<T>(f: once<fn() -> T>) -> joiner<T> uses io {
+    __own(__start_task(f, 0))
+}
+
+// Stands still for this long.
+fn sleep_ms_test(ms: i64) uses io {
+    sleep_ms(ms);
+}

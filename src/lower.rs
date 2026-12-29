@@ -23,9 +23,11 @@ mod control;
 mod exprs;
 mod flow;
 mod glue;
+mod handles;
 mod lambdas;
 mod matches;
 mod names;
+mod once;
 mod show;
 mod stmts;
 mod types;
@@ -57,7 +59,7 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     if item.kind != Kind::Fn || defs::is_generic(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, None).map(Some)
 }
 
 /// Functions per parallel work item.
@@ -81,10 +83,12 @@ pub fn compile_items(items: &[Node], sigs: &Signatures) -> R<Vec<FnCode>> {
 /// Finds a function of the program by its full name.
 pub(crate) type FindItem<'a> = &'a (dyn Fn(&str) -> Option<&'a Node> + Sync);
 
-/// Machine code for something that exists because it is used.
+/// Machine code for something that exists because it is used. `threads` is the system for a
+/// program with threads.
 pub(crate) fn compile_instance(
     what: Instance,
     os: Os,
+    threads: bool,
     sigs: &Signatures,
     find: FindItem<'_>,
 ) -> R<FnCode> {
@@ -92,12 +96,14 @@ pub(crate) fn compile_instance(
     match what {
         Instance::Fn(name, args) => {
             if let Some(item) = find(name) {
-                return compile_function(item, &symbol, args, sigs, sigs);
+                return compile_function(item, &symbol, args, sigs, sigs, None);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
-                    let mut code = compile_function(item, &symbol, args, &library.sigs, sigs)?;
+                    let threads = threads.then_some(os);
+                    let mut code =
+                        compile_function(item, &symbol, args, &library.sigs, sigs, threads)?;
                     code.file = usize::MAX as u32;
                     Ok(code)
                 }
@@ -131,9 +137,10 @@ fn compile_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
 ) -> R<FnCode> {
     check::ensure_typed(item, sigs)?;
-    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types)?)?;
+    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types, threads)?)?;
     code.file = item.span.file;
     code.line = item.line.get();
     Ok(code)
@@ -146,6 +153,7 @@ pub(crate) fn function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    threads: Option<Os>,
 ) -> R<Func> {
     let Some(sig) = sigs.function(&f.val) else {
         return internal(format!("no signature of `{}`", f.val));
@@ -155,6 +163,7 @@ pub(crate) fn function(
     lowerer.generics.clone_from(&sig.generics);
     lowerer.args = args;
     lowerer.first_line = f.line.get();
+    lowerer.threads = threads;
     lowerer.function(f, &sig.params, sig.wants_place)
 }
 
@@ -200,6 +209,10 @@ struct Lowerer<'a> {
     around: Option<Around<'a>>,
     /// The line of the last list whose elements got names.
     names_line: u32,
+    /// The system, for a function of the library in a program with threads.
+    threads: Option<Os>,
+    /// Whether the function asks for that.
+    knows_threads: bool,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -234,6 +247,8 @@ impl<'a> Lowerer<'a> {
             outer: Vec::new(),
             around: None,
             names_line: 0,
+            threads: None,
+            knows_threads: false,
         }
     }
 
@@ -277,6 +292,7 @@ impl<'a> Lowerer<'a> {
             needs: std::mem::take(&mut self.needs),
             inner: std::mem::take(&mut self.inner),
             env: None,
+            knows_threads: self.knows_threads,
         }
     }
 

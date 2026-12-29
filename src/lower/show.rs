@@ -37,6 +37,14 @@ impl<'a> Lowerer<'a> {
     /// strings stand in quotes.
     pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
         Ok(match ty {
+            ty if ty.handle().is_some() => match ty.behind() {
+                // `print(shared)` is what is shared, as it would be by itself.
+                Some((inner, _)) => {
+                    let value = self.seen_behind(value, inner)?;
+                    self.shown(out, inner, value, inside)?
+                }
+                None => self.show_handle(out, ty, value)?,
+            },
             U64 => self.runtime("__show_large", vec![out, value]),
             Ty::I64 | Ty::Int(_) => self.runtime("__show_int", vec![out, value]),
             Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),

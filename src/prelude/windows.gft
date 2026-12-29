@@ -45,6 +45,9 @@ fn __exit(code: i64) {
 // What runs before `main`: asks the system to call `handler` when something goes wrong,
 // and to keep enough of the stack for that.
 fn __begin(handler: i64) {
+    if __threads() {
+        __claim_slot();
+    }
     let kept = __heap() + 248;
     __poke(kept, 65536);
     __system(23, kept, 0, 0, 0, 0, 0, 0);
@@ -521,6 +524,85 @@ fn clock_ns() -> i64 uses io {
     __system(21, answer, 0, 0, 0, 0, 0, 0);
     let ticks = __peek(answer);
     ticks / per_second * 1000000000 + ticks % per_second * 1000000000 / per_second
+}
+
+// ---- threads, see `threads.gft` --------------------------------------------------
+
+const __STATE_BYTES: i64 = 8192;
+
+// The slot for values of a thread in which every thread keeps the address of its heap words,
+// see `pe.rs`. The system hands out one after the other, so this takes them up to that one
+// and gives the others back.
+fn __claim_slot() {
+    let own = __heap();
+    let alloc = __foreign(10, "kernel32.dll", "TlsAlloc");
+    let free = __foreign(11, "kernel32.dll", "TlsFree");
+    let set = __foreign(12, "kernel32.dll", "TlsSetValue");
+    let mut taken = 0;
+    loop {
+        let slot = __call(alloc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF;
+        if slot >= 63 {
+            // The words are found again from here on.
+            __call(set, 63, own, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            if slot > 63 {
+                __fatal("error: the system has no place left for the threads of this program\n");
+            }
+            break;
+        }
+        taken = taken | 1 << slot;
+    }
+    for slot in 0..63 {
+        if taken >> slot & 1 == 1 {
+            __call(free, slot, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+}
+
+fn __new_thread(state: i64) {
+    let create = __foreign(13, "kernel32.dll", "CreateThread");
+    let thread = __start_thread(create, 16777216, state, 0, 0);
+    if thread == 0 {
+        __fatal("error: the system starts no more threads\n");
+    }
+    __close(thread);
+}
+
+fn __ready_thread() {
+    let kept = __heap() + 248;
+    __poke(kept, 65536);
+    __system(23, kept, 0, 0, 0, 0, 0, 0);
+}
+
+fn __end_thread() {
+    __call(__foreign(14, "kernel32.dll", "ExitThread"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// The stack is the system's own, and nothing else is used after the last lock.
+fn __until_gone(state: i64) {}
+
+fn __sleep_on(at: i64, value: i64, ms: i64) {
+    let wait = __foreign(15, "api-ms-win-core-synch-l1-2-0.dll", "WaitOnAddress");
+    let kept = __heap() + 248;
+    __poke(kept, value);
+    // INFINITE is the largest number of 32 bits.
+    let limit = if ms < 0 || ms > 0x7FFFFFFF { 0xFFFFFFFF } else { ms };
+    __call(wait, at, kept, 8, limit, 0, 0, 0, 0, 0, 0, 0);
+}
+
+fn __wake(at: i64, count: i64) {
+    let wake = if count == 1 {
+        __foreign(16, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressSingle")
+    } else {
+        __foreign(17, "api-ms-win-core-synch-l1-2-0.dll", "WakeByAddressAll")
+    };
+    __call(wake, at, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// How many threads can run at the same time.
+fn __cores() -> i64 {
+    // ALL_PROCESSOR_GROUPS
+    let count = __foreign(18, "kernel32.dll", "GetActiveProcessorCount");
+    __call(count, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) & 0xFFFFFFFF
 }
 
 // Stands still for this long, in thousandths of a second.

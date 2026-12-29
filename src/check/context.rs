@@ -103,6 +103,8 @@ pub(super) struct Loop<'a> {
     pub(super) continues: Vec<Flow<'a>>,
     /// Uses of what a variable held when a round of the loop began.
     pub(super) uses: Vec<(usize, String)>,
+    /// Where the part of the log starts that is about its rounds.
+    pub(super) mark: usize,
 }
 
 /// A variable that is looked into: by a loop or a match around the current point, or by
@@ -345,6 +347,12 @@ pub(super) struct Cx<'a> {
     pub(super) looks_around: bool,
     /// The variables that hold such a lambda, which can do no more than be called.
     pub(super) closures: HashSet<usize>,
+    /// The scopes around this point whose threads can use what is around them.
+    pub(super) scopes: Vec<super::threads::ThreadScope<'a>>,
+    /// The lambda that comes next is for a thread of the innermost scope.
+    pub(super) in_scope: bool,
+    /// Where the part of the log starts that is about the lambda around this point.
+    pub(super) lambda_mark: usize,
     /// Errors about values of a type that was not known yet, which are none if it turns
     /// out to be one that is copied.
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
@@ -400,6 +408,9 @@ impl<'a> Cx<'a> {
             lends: false,
             looks_around: false,
             closures: HashSet::new(),
+            scopes: Vec::new(),
+            in_scope: false,
+            lambda_mark: 0,
             doubts: Vec::new(),
             demands: Vec::new(),
         }
@@ -437,11 +448,25 @@ impl<'a> Cx<'a> {
             .find(|&v| self.vars[v].name == name)
     }
 
+    /// The variables that an expression mentions, by the names they have at this point.
+    pub(super) fn mentioned_in(&self, n: &Node) -> Vec<usize> {
+        let mut found = Vec::new();
+        for &var in self.scope.iter().rev() {
+            let name = self.vars[var].name;
+            let is_hidden = |v: &usize| self.vars[*v].name == name;
+            if !found.iter().any(is_hidden) && mentions(n, &[name]) {
+                found.push(var);
+            }
+        }
+        found.reverse();
+        found
+    }
+
     /// The function a name calls when it is a variable that holds one.
     pub(super) fn callable(&self, name: &str) -> Option<(usize, Ty)> {
         let var = self.lookup(name)?;
         let ty = self.resolve(self.vars[var].ty?);
-        matches!(ty, Ty::Fn(..)).then_some((var, ty))
+        matches!(ty.called_once().unwrap_or(ty), Ty::Fn(..)).then_some((var, ty))
     }
 
     /// Whether an expression is a lambda, or a variable with one that uses something from
@@ -760,6 +785,13 @@ impl<'a> Cx<'a> {
     pub(super) fn takes(&mut self, n: &'a Node, want: Ty, got: Ty) -> bool {
         if self.unify(want, got) {
             return true;
+        }
+        // A plain function will do where one is called for that runs only once.
+        let once = self.resolve(want).called_once();
+        if let (Some(function), Ty::Fn(..)) = (once, self.resolve(got)) {
+            let fits = self.unify(function, got);
+            self.note(n, want);
+            return fits;
         }
         // That a borrowed list has to be copied is said when its value is taken.
         if let (Ty::Vec(a), Ty::Slice(b, _)) = (self.resolve(want), self.resolve(got)) {

@@ -1,0 +1,132 @@
+//! Values that lead to something others may know as well: an `arc`, or a lock that is held.
+//! Where the value behind one is called for, the handle stands for that, as a borrowed
+//! variable stands for what it borrows. `*handle` says so where nothing else does.
+
+use crate::ast::{Kind, Node};
+use crate::defs::LIBRARY;
+use crate::types::Ty;
+
+use super::context::Cx;
+use super::places::{Looked, Movable, Spot, Writable};
+use super::Checker;
+
+impl Checker<'_> {
+    /// What is behind something that was looked at, one step further.
+    fn step<'a>(looked: &Looked, cx: &Cx<'a>) -> Option<Looked> {
+        let (inner, can_change) = cx.resolve(looked.ty).behind()?;
+        let writable = match can_change {
+            true => Writable::Yes,
+            false => Writable::Behind,
+        };
+        let spot = match &looked.spot {
+            Some(spot) => Spot {
+                writable,
+                movable: Movable::Borrowed,
+                ..spot.clone()
+            },
+            None => Spot {
+                var: None,
+                path: String::new(),
+                writable,
+                movable: Movable::Borrowed,
+            },
+        };
+        Some(Looked {
+            ty: inner,
+            spot: Some(spot),
+        })
+    }
+
+    /// Notes that `n` stands for what is behind it, as far as `looked` says.
+    fn note_behind<'a>(n: &'a Node, handle: Ty, looked: &Looked, cx: &mut Cx<'a>) {
+        let (handle, value) = (cx.resolve(handle), cx.resolve(looked.ty));
+        let mut n = n;
+        loop {
+            // The place under a `&` or a `*` is what says it.
+            let is_mark = n.kind == Kind::Ref || n.kind == Kind::Unary && n.val == "*";
+            if !is_mark {
+                break;
+            }
+            cx.note(n, value);
+            n = &n.kids[0];
+        }
+        n.ty.set_behind(handle, value);
+        if handle.is_open() || value.is_open() {
+            cx.open.push(n);
+        }
+    }
+
+    /// The value behind everything that only leads to one.
+    pub(super) fn through<'a>(&self, n: &'a Node, looked: Looked, cx: &mut Cx<'a>) -> Looked {
+        self.through_until(n, looked, cx, |_| false)
+    }
+
+    /// The same up to a type for which `fits` holds.
+    pub(super) fn through_until<'a>(
+        &self,
+        n: &'a Node,
+        looked: Looked,
+        cx: &mut Cx<'a>,
+        fits: impl Fn(Ty) -> bool,
+    ) -> Looked {
+        let handle = looked.ty;
+        let mut looked = looked;
+        let mut is_changed = false;
+        while !fits(cx.resolve(looked.ty)) {
+            let Some(next) = Self::step(&looked, cx) else {
+                break;
+            };
+            looked = next;
+            is_changed = true;
+        }
+        if is_changed {
+            Self::note_behind(n, handle, &looked, cx);
+        }
+        looked
+    }
+
+    /// The value of the type its place calls for, which may be behind it.
+    pub(super) fn as_wanted<'a>(
+        &self,
+        n: &'a Node,
+        looked: Looked,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Looked {
+        if cx.resolve(looked.ty).behind().is_none() {
+            return looked;
+        }
+        // What is not known can be the handle itself.
+        let want = match want.map(|t| cx.resolve(t).target()) {
+            None | Some(Ty::Param(_) | Ty::Infer(_)) => return looked,
+            Some(want) => want,
+        };
+        self.through_until(n, looked, cx, |ty| match (ty, want) {
+            (Ty::Named(a, _), Ty::Named(b, _)) => a == b,
+            _ => false,
+        })
+    }
+
+    /// What a method is called on: the handle if there is one for it, or else what is behind.
+    pub(super) fn receiver<'a>(
+        &self,
+        n: &'a Node,
+        name: &str,
+        looked: Looked,
+        cx: &mut Cx<'a>,
+    ) -> Looked {
+        if cx.resolve(looked.ty).behind().is_none() {
+            return looked;
+        }
+        self.through_until(n, looked, cx, |ty| {
+            let own = ty.handle().map(|of| format!("{LIBRARY}::{of}::{name}"));
+            own.is_some_and(|own| self.sigs.function(&own).is_some())
+        })
+    }
+
+    /// `*place`: what is behind it, or the place itself.
+    pub(super) fn starred<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Looked> {
+        let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
+        Some(self.through(&n.kids[0], looked, cx))
+    }
+}

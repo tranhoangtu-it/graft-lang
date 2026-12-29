@@ -39,7 +39,48 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "i8",
     "i16",
     "i32",
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
 ];
+
+/// The types whose value is the address of a block that others may know as well, which is
+/// how threads get at the same thing, with what they are called in messages. The library
+/// says for each what a copy is, if there can be one, and what happens at its end.
+pub(crate) const HANDLES: [&str; 16] = [
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
+];
+
+/// Where what a handle leads to lies in its block.
+pub(crate) const BEHIND: i32 = 16;
 
 /// The types of the library whose fields are for the library alone.
 pub(crate) const SEALED_TYPES: &[&str] = &[
@@ -52,6 +93,22 @@ pub(crate) const SEALED_TYPES: &[&str] = &[
     "BinaryHeap",
     "BTreeMap",
     "BTreeSet",
+    "arc",
+    "weak",
+    "mutex",
+    "rwlock",
+    "guard",
+    "read_guard",
+    "write_guard",
+    "poisoned",
+    "atomic",
+    "condvar",
+    "barrier",
+    "sender",
+    "receiver",
+    "joiner",
+    "scope",
+    "once",
 ];
 
 /// The type of `a..b`.
@@ -398,8 +455,34 @@ impl Ty {
     pub fn items(self) -> Option<Ty> {
         match self {
             RANGE => Some(Ty::I64),
-            Ty::Named("set" | "deque" | "heap" | "BTreeSet", [t]) => Some(*t),
+            Ty::Named("set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
+            _ => None,
+        }
+    }
+
+    /// The name of a type whose value leads to something that others may know as well.
+    pub(crate) fn handle(self) -> Option<&'static str> {
+        match self {
+            Ty::Named(name, _) if HANDLES.contains(&name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The type of the value that one of this type stands for, and whether that can be
+    /// changed through it: a lock that is held stands for what it keeps from others.
+    pub(crate) fn behind(self) -> Option<(Ty, bool)> {
+        match self {
+            Ty::Named("arc" | "read_guard", [t]) => Some((*t, false)),
+            Ty::Named("guard" | "write_guard", [t]) => Some((*t, true)),
+            _ => None,
+        }
+    }
+
+    /// The function in a value of type `once<fn(A) -> B>`.
+    pub(crate) fn called_once(self) -> Option<Ty> {
+        match self {
+            Ty::Named("once", [f @ Ty::Fn(..)]) => Some(*f),
             _ => None,
         }
     }
@@ -413,6 +496,10 @@ impl Ty {
         }
     }
 }
+
+/// What the note of an expression is called that stands for what is behind a handle: first
+/// comes the type of the handle, then that of the value. No type has this name.
+const SEEN_BEHIND: &str = "seen behind";
 
 /// The type the checker found for an expression, kept in its node. The tree is
 /// shared while functions are checked side by side, hence the atomic: only the
@@ -431,6 +518,27 @@ impl TyNote {
     }
 
     pub fn get(&self) -> Option<Ty> {
+        match self.whole() {
+            Some(Ty::Named(SEEN_BEHIND, [_, value])) => Some(*value),
+            ty => ty,
+        }
+    }
+
+    /// Notes that an expression whose value is a handle stands for something behind that.
+    pub(crate) fn set_behind(&self, handle: Ty, value: Ty) {
+        self.set(Ty::with_args(SEEN_BEHIND, &[handle, value]));
+    }
+
+    /// The handle, and what it was taken for, if it was not for the handle itself.
+    pub(crate) fn behind(&self) -> Option<(Ty, Ty)> {
+        match self.whole() {
+            Some(Ty::Named(SEEN_BEHIND, [handle, value])) => Some((*handle, *value)),
+            _ => None,
+        }
+    }
+
+    /// The note with all it says.
+    pub(crate) fn whole(&self) -> Option<Ty> {
         let p = self.0.load(Ordering::Relaxed);
         // SAFETY: the pointer is null or came from `Ty::leak`, which returns
         // references that live for the whole process and are never written to.

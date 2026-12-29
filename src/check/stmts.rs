@@ -438,6 +438,7 @@ impl<'s> Checker<'s> {
             breaks: Vec::new(),
             continues: Vec::new(),
             uses: Vec::new(),
+            mark: cx.mark(),
         });
     }
 
@@ -541,6 +542,7 @@ impl<'s> Checker<'s> {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
         let mut held = None;

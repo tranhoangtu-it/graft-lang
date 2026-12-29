@@ -52,6 +52,15 @@ impl<'a> Lowerer<'a> {
 
     pub(super) fn if_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
         let cond = self.condition(&n.kids[0])?;
+        if let Expr::Const(c) = cond {
+            // Known in a function with type parameters, for these types, and in one that asks
+            // whether there are threads. Nothing the other branch needs has to be there.
+            return match (c != 0, n.kids.get(2)) {
+                (true, _) => self.branch(&n.kids[1], want),
+                (false, Some(b)) => self.branch(b, want),
+                (false, None) => Ok(()),
+            };
+        }
         let yes = self.way(|s| s.branch(&n.kids[1], want))?;
         let no = match n.kids.get(2) {
             Some(b) => self.way(|s| s.branch(b, want))?,
@@ -60,12 +69,7 @@ impl<'a> Lowerer<'a> {
         let mut ways = [yes, no];
         self.meet(&mut ways)?;
         let [(yes, _), (no, _)] = ways;
-        match cond {
-            // Known in a function with type parameters, for these types.
-            Expr::Const(0) => self.out.extend(no),
-            Expr::Const(_) => self.out.extend(yes),
-            cond => self.out.push(Stmt::If(cond, yes, no)),
-        }
+        self.out.push(Stmt::If(cond, yes, no));
         Ok(())
     }
 
