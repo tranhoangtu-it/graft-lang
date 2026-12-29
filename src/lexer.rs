@@ -274,19 +274,34 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
     ))
 }
 
+/// Where the next token starts at or after `at`, past spaces and `//` comments.
+fn next_token(src: &str, at: usize) -> usize {
+    let mut rest = &src[at..];
+    loop {
+        rest = rest.trim_start();
+        match rest.strip_prefix("//") {
+            Some(comment) => rest = comment.find('\n').map_or("", |i| &comment[i..]),
+            None => return src.len() - rest.len(),
+        }
+    }
+}
+
 /// Where the name ends that starts with the `'` at `start`, if it is that of a loop or a
-/// lifetime in Rust: `'outer: loop`, `break 'outer;`, `&'a str`, `<'a>`.
-fn label_end(src: &str, start: usize) -> Option<usize> {
+/// lifetime in Rust: `'outer: loop`, `break 'outer;`, `&'a str`, `<'a>`. `last` is the token
+/// before it.
+fn label_end(src: &str, start: usize, last: Option<&T>) -> Option<usize> {
     let is_part = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
     let after = &src.as_bytes()[start + 1..];
     let size = after.iter().take_while(|b| is_part(b)).count();
     if size == 0 || after.get(size) == Some(&b'\'') {
         return None;
     }
-    let before = src[..start].trim_end();
-    let marks = after.get(size) == Some(&b':') || before.ends_with(['&', '<', ',', '+']);
-    let leaves = before.ends_with("break") || before.ends_with("continue");
-    (marks || leaves).then_some(start + 1 + size)
+    let end = start + 1 + size;
+    let follows = matches!(
+        last,
+        Some(T::Break | T::Continue | T::Amp | T::Lt | T::Comma | T::Plus)
+    );
+    (follows || src[next_token(src, end)..].starts_with(':')).then_some(end)
 }
 
 /// A character literal: exactly one character.
@@ -587,8 +602,8 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
             }
             // `b'a'` is the number of a byte, and so is `'a'`.
             b'b' if b.get(i + 1) == Some(&b'\'') => i += 1,
-            b'\'' if label_end(src, i).is_some() => {
-                let end = label_end(src, i).unwrap_or(i + 1);
+            b'\'' if label_end(src, i, toks.last().map(|t| &t.t)).is_some() => {
+                let end = label_end(src, i, toks.last().map(|t| &t.t)).unwrap_or(i + 1);
                 let name = T::Label(src[i + 1..end].to_string());
                 push(toks, &mut pending, name, i, end);
                 i = end;

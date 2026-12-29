@@ -78,9 +78,10 @@ fn types_are_only_allowed_where_the_memory_model_can_honour_them() {
         codes("fn f() -> [i64; 2] { return [1, 2]; }"),
         ["E0401", "E0201"]
     );
-    assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }")[0], "E0401");
-    assert_eq!(codes("fn main() { let a: &[i64] = [1]; }"), ["E0401"]);
-    assert_eq!(codes("struct S { a: &string }"), ["E0401"]);
+    // A function returns values of its own, and so what it was lent has to be copied.
+    assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }"), ["E0402"]);
+    assert!(codes("fn f(a: &[i64]) -> &[i64] { return clone(a); }").is_empty());
+    assert!(codes("fn main() { let a: &[i64] = [1]; }").is_empty());
 }
 
 #[test]

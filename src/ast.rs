@@ -393,13 +393,18 @@ pub fn patterns(arm: &Node) -> &[Node] {
     &arm.kids[..arm.kids.len().saturating_sub(others)]
 }
 
+/// Whether a word in a pattern is a variant of `option` or `result`, and no variable.
+pub fn is_known_variant(word: &str) -> bool {
+    matches!(word, "some" | "none" | "ok" | "err")
+}
+
 /// The parts of a pattern that give a name to what they find.
 pub fn binding(p: &Node) -> Vec<&Node> {
     match p.kind {
         Kind::Bind => vec![p],
         // A variant or, by its capital letter, a constant.
         Kind::Pattern if p.kids.is_empty() => {
-            let is_name = p.val != "none"
+            let is_name = !is_known_variant(&p.val)
                 && !p.val.contains(':')
                 && !p.val.starts_with(|c: char| c.is_ascii_uppercase());
             if is_name {

@@ -96,6 +96,19 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let written = n.val.trim_start_matches('.');
+        // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
+        let written = match written.split_once("::") {
+            Some((owner, last))
+                if BUILTIN_TYPES.contains(&owner)
+                    && self.sigs.find_function(written, cx.module).is_none()
+                    && self
+                        .find_variant(written, cx.module)
+                        .is_none_or(|v| v.at.is_none()) =>
+            {
+                last
+            }
+            _ => written,
+        };
         // A program may have a function of its own by that name.
         let name = match foreign::same(written, n.kids.len(), method) {
             Some(known) if !self.is_declared(written, cx.module) => known,

@@ -62,7 +62,8 @@ fn a_well_formed_struct_program_has_no_errors() {
 fn declaration_errors_have_stable_codes() {
     assert_eq!(codes("struct A { x: i64, x: bool }"), ["E0501"]);
     assert_eq!(codes("struct A { a: [i64; 2] }"), ["E0401"]);
-    assert_eq!(codes("struct A { r: &[i64] }"), ["E0401"]);
+    // What is kept is the value itself, however it is written.
+    assert!(codes("struct A { r: &[i64], s: &string }").is_empty());
     assert_eq!(codes("struct A { a: A }"), ["E0503"]);
     assert_eq!(
         codes("struct A { b: B }\nstruct B { a: A }"),

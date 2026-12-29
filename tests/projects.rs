@@ -316,7 +316,7 @@ fn the_environment_can_be_read_in_any_script() {
         .env("GRAFT_TEST_NAME", "Hà Nội 😀")
         .output()
         .expect("run graft");
-    assert_eq!(stdout(&ran), "some(\"Hà Nội 😀\")\nnone\n");
+    assert_eq!(stdout(&ran), "Some(\"Hà Nội 😀\")\nNone\n");
 }
 
 #[test]

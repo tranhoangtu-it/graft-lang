@@ -201,13 +201,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
-        // `i64::pow(a, b)` is `pow(a, b)`.
-        ("i64" | "usize" | "u64" | "i32" | "u32" | "f64" | "char" | "str", ..)
-        | ("String" | "Vec", ..)
-            if !args.is_empty() =>
-        {
-            last
-        }
+        // The functions of these types are in modules of the library.
+        ("usize" | "u64" | "i32" | "u32", ..) => return Ok(call(&format!("i64::{last}"), args)),
+        ("String" | "str", ..) => return Ok(call(&format!("string::{last}"), args)),
+        ("Vec", ..) => return Ok(call(&format!("vec::{last}"), args)),
         _ => return Err(args),
     };
     Ok(call(to, args))
@@ -351,10 +348,10 @@ pub(super) fn copied(n: Node) -> Node {
 
 /// A key, an index or an operand: `m[&k]` is `m[k]`.
 pub(super) fn looked_at(mut n: Node) -> Node {
-    match n.kind {
-        Kind::Ref if n.val == "&" => n.kids.swap_remove(0),
-        _ => n,
+    while n.kind == Kind::Ref && n.val == "&" {
+        n = n.kids.swap_remove(0);
     }
+    n
 }
 
 impl Parser {

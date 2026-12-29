@@ -17,7 +17,7 @@ mod types;
 
 use std::collections::HashSet;
 
-pub use types::{Types, T};
+pub use types::{held, Types, T};
 
 pub struct Rng(u64);
 
@@ -127,6 +127,8 @@ const TEXTS: [&str; 12] = [
     "-42",
 ];
 
+const CHARACTERS: [&str; 7] = ["'a'", "'z'", "' '", "'é'", "'\\''", "'\\n'", "'0'"];
+
 /// The source spelling of `text`, escaped the way the canonical printer does.
 pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
@@ -203,6 +205,8 @@ struct Gen {
     frozen: Vec<usize>,
     /// For each loop around: the variable its `continue` has to count up first.
     loops: Vec<Option<String>>,
+    /// The labels of the loops around, each with the loops outside of it.
+    labels: Vec<(String, usize)>,
     next_id: usize,
     functions: Vec<Function>,
     pures: Vec<Pure>,
@@ -224,6 +228,7 @@ pub fn program(seed: u64) -> String {
         read: HashSet::new(),
         hidden: Vec::new(),
         frozen: Vec::new(),
+        labels: Vec::new(),
         loops: Vec::new(),
         next_id: 0,
         functions: Vec::new(),
@@ -592,13 +597,30 @@ impl Gen {
         let mut after = before.clone();
         let mut out = String::new();
         for (i, (name, slots)) in variants.iter().enumerate() {
+            // Before the arm for all of a variant come some for part of it.
+            // Those with a condition are first, and there is one without: no arm may cover
+            // another one.
+            let mut has_condition = true;
+            while has_condition && !slots.is_empty() && self.rng.pct(35) {
+                has_condition = self.rng.pct(50);
+                self.moved = before.clone();
+                self.scopes.push(Vec::new());
+                let Some(pattern) = self.narrower(name, slots, hold, has_condition) else {
+                    self.scopes.pop();
+                    break;
+                };
+                let body = body(self);
+                out += &format!("{pattern} => {body}\n");
+                self.scopes.pop();
+                after.extend(std::mem::take(&mut self.moved));
+            }
             self.moved = before.clone();
             self.scopes.push(Vec::new());
             let mut pattern = name.clone();
             let is_rest = rest == Some(i);
             if !slots.is_empty() && !is_rest {
                 let names: Vec<String> = slots.iter().map(|slot| self.bind(slot, hold)).collect();
-                pattern = format!("{name}({})", names.join(", "));
+                pattern = held(name, &names);
             }
             let body = body(self);
             if is_rest {
@@ -701,7 +723,7 @@ impl Gen {
                     return name.clone();
                 }
                 let holds: Vec<String> = slots.iter().map(|t| self.expr(t, d - 1)).collect();
-                format!("{name}({})", holds.join(", "))
+                held(name, &holds)
             }
             T::Map(..) | T::Arr(..) | T::Set(_) => self.leaf(ty),
             T::Tuple(parts) => {
@@ -709,6 +731,15 @@ impl Gen {
                 format!("({})", parts.join(", "))
             }
             T::Big => self.big(d),
+            T::Char => match self.rng.below(100) {
+                0..=59 => self.rng.pick(&CHARACTERS).to_string(),
+                60..=79 => format!("to_char('a' + ({} & 15))", self.expr(&T::Int, d - 1)),
+                80..=89 => {
+                    let c = self.look(ty, d - 1);
+                    format!("{}.to_upper()", c.trim_start_matches('&'))
+                }
+                _ => self.leaf(ty),
+            },
         }
     }
 
@@ -761,8 +792,12 @@ impl Gen {
                     let between = self.rng.pick(&["\",\"", "\"a\"", "\", \"", "\"\""]);
                     return self.apply("split", &text, &[between.to_string()]);
                 }
-                let f = self.rng.pick(&["words", "lines", "chars"]);
+                let f = self.rng.pick(&["words", "lines"]);
                 self.apply(f, &text, &[])
+            }
+            80..=89 if *e == T::Char => {
+                let text = self.look(&T::Str, d - 1);
+                self.apply("chars", &text, &[])
             }
             80..=89 if *e == T::Int => {
                 let text = self.look(&T::Str, d - 1);
@@ -1100,6 +1135,7 @@ impl Gen {
             ty = (**e).clone();
             path = format!("{path}[{}]", self.index(v.min_len));
         }
+        self.read.insert(v.id);
         let cond = self.expr(&T::Bool, 1);
         self.read.clear();
         let before = self.moved.clone();
@@ -1402,6 +1438,18 @@ impl Gen {
                 let ret = self.ret.clone();
                 lines.push(format!("return {};", self.expr(&ret, 2)));
             }
+            8..=12 if !self.labels.is_empty() => {
+                // Out of several loops at once.
+                let (label, depth) = self.labels[self.rng.below(self.labels.len())].clone();
+                if self.rng.pct(50) {
+                    lines.push(format!("break '{label};"));
+                } else {
+                    if let Some(c) = &self.loops[depth] {
+                        lines.push(format!("{c} += 1;"));
+                    }
+                    lines.push(format!("continue '{label};"));
+                }
+            }
             8..=17 => match self.loops.last() {
                 Some(_) if self.rng.pct(50) => lines.push("break;".to_string()),
                 Some(counter) => {
@@ -1466,7 +1514,7 @@ impl Gen {
                 .collect();
             let pattern = match names.is_empty() {
                 true => name.clone(),
-                false => format!("{name}({})", names.join(", ")),
+                false => held(name, &names),
             };
             self.keep(&v, hold);
             let renewed = self.replaced(&v, hold);
@@ -1504,8 +1552,21 @@ impl Gen {
     /// A `match` over whole numbers with ranges and several values in an arm.
     fn match_number(&mut self, depth: u32) -> String {
         // Now and then over a text, with a constant if there is one.
-        let texts = ["\"hi\"", "\"\" | \"x\"", "_"].map(str::to_string);
+        let texts = ["\"hi\"", "\"\" | 'x'", "_"].map(str::to_string);
         let numbers = ["0", "1 | 3 | -5", "4..=9", "_"].map(str::to_string);
+        if self.types.has(&T::Char) && self.rng.pct(30) {
+            let head = self.expr(&T::Char, 2);
+            let before = self.moved.clone();
+            let mut after = before.clone();
+            let mut out = format!("match ({head}) {{\n");
+            for pattern in ["'a' | 'é'", "'b'..='m'", "c if c - 'a' > 20", "_"] {
+                self.moved = before.clone();
+                out += &format!("{pattern} => {{\n{}\n}}\n", self.branch(depth - 1));
+                after.extend(std::mem::take(&mut self.moved));
+            }
+            self.moved = after;
+            return out + "}";
+        }
         let (value, mut patterns) = match self.rng.pct(30) {
             true => (self.expr(&T::Str, 2), texts.to_vec()),
             false => {
@@ -1534,6 +1595,23 @@ impl Gen {
     }
 
     fn loop_stmt(&mut self, depth: u32) -> String {
+        if !self.rng.pct(35) {
+            return self.plain_loop(depth);
+        }
+        let label = self.fresh("l");
+        self.labels.push((label.clone(), self.loops.len()));
+        let stmt = self.plain_loop(depth);
+        self.labels.pop();
+        // A loop that counts has its variable before it.
+        match stmt.find("\nwhile (").or_else(|| stmt.find("\nloop {")) {
+            Some(at) if stmt.starts_with("let mut c") => {
+                format!("{}\n'{label}: {}", &stmt[..at], &stmt[at + 1..])
+            }
+            _ => format!("'{label}: {stmt}"),
+        }
+    }
+
+    fn plain_loop(&mut self, depth: u32) -> String {
         let before = self.moved.clone();
         let out = match self.rng.below(100) {
             0..=24 => self.while_loop(depth),
@@ -1567,11 +1645,10 @@ impl Gen {
         let body = self.branch(depth - 1);
         self.loops.pop();
         // What ends the body for sure leaves no way to what would follow it.
-        let leaves = ["break;", "continue;"].iter().any(|e| body.ends_with(e))
-            || body
-                .lines()
-                .last()
-                .is_some_and(|l| l.starts_with("return "));
+        let leaves = body.lines().last().is_some_and(|l| {
+            let jumps = ["return ", "break;", "break '", "continue;", "continue '"];
+            jumps.iter().any(|j| l.starts_with(j))
+        });
         let count = match leaves {
             true => String::new(),
             false => format!("{counter} += 1;\n"),

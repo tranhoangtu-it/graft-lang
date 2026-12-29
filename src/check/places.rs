@@ -179,7 +179,11 @@ impl<'s> Checker<'s> {
             let msg =
                 "arrays are not copied; pass `&name` to borrow it, or keep the values in a `vec`"
                     .to_string();
-            self.error(cx, "E0402", n, msg, None);
+            let copy = "copy it with `clone`".to_string();
+            let fix = self.swap(cx, n, &cloned(n), copy);
+            let is_lent = matches!(ty, Ty::Slice(..));
+            let fix = if is_lent { fix } else { fix.guess() };
+            self.error(cx, "E0402", n, msg, Some(fix));
             return;
         }
         if !self.sigs.is_owned(ty) {

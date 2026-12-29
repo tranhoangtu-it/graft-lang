@@ -189,6 +189,11 @@ fn is_digit(s: &string) -> bool {
     len(s) > 0
 }
 
+// Whether it is made of letters and digits and not empty.
+fn is_alphanumeric(s: &string) -> bool {
+    len(s) > 0 && s.chars().all(|c| c.is_letter() || c.is_digit())
+}
+
 // Whether it is made of spaces, tabs and line breaks and not empty.
 fn is_space(s: &string) -> bool {
     for byte in s {

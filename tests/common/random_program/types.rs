@@ -19,6 +19,7 @@ pub enum T {
     Tuple(Vec<T>),
     /// A whole number of any size.
     Big,
+    Char,
     Struct(usize),
     Enum(usize),
 }
@@ -76,6 +77,19 @@ fn doubled<T>(x: &T) -> vec<T> {
 
 ";
 
+/// A variant with values or patterns for what it holds.
+pub fn held(name: &str, values: &[String]) -> String {
+    if values.is_empty() {
+        return name.to_string();
+    }
+    if !name.contains("::N") {
+        return format!("{name}({})", values.join(", "));
+    }
+    let named = values.iter().enumerate();
+    let named: Vec<String> = named.map(|(i, v)| format!("a{i}: {v}")).collect();
+    format!("{name} {{ {} }}", named.join(", "))
+}
+
 impl Types {
     pub fn random(rng: &mut Rng) -> Types {
         let mut types = Types {
@@ -85,6 +99,9 @@ impl Types {
         };
         if rng.pct(30) {
             types.all.push(T::Big);
+        }
+        if rng.pct(40) {
+            types.all.push(T::Char);
         }
         for _ in 0..2 + rng.below(3) {
             types.compose(rng);
@@ -102,8 +119,11 @@ impl Types {
             let count = 1 + rng.below(4);
             let mut variants: Vec<(String, Vec<T>)> = (0..count)
                 .map(|i| {
-                    let slots = (0..rng.below(3)).map(|_| types.any(rng)).collect();
-                    (format!("E{e}::V{i}"), slots)
+                    let slots: Vec<T> = (0..rng.below(3)).map(|_| types.any(rng)).collect();
+                    // The values of an `N` have names.
+                    let kind = if rng.pct(30) { "N" } else { "V" };
+                    let kind = if slots.is_empty() { "V" } else { kind };
+                    (format!("E{e}::{kind}{i}"), slots)
                 })
                 .collect();
             if rng.pct(40) {
@@ -202,6 +222,7 @@ impl Types {
                 format!("({})", names.join(", "))
             }
             T::Big => "big".to_string(),
+            T::Char => "char".to_string(),
             T::Struct(i) => format!("S{i}"),
             T::Enum(i) => format!("E{i}"),
         }
@@ -292,12 +313,12 @@ impl Types {
         for (i, variants) in self.enums.iter().enumerate() {
             out += &format!("enum E{i} {{\n");
             for (name, slots) in variants {
-                let short = name.split("::").last().unwrap_or(name);
                 let slots: Vec<String> = slots.iter().map(|t| self.name(t)).collect();
-                out += &match slots.is_empty() {
-                    true => format!("{short},\n"),
-                    false => format!("{short}({}),\n", slots.join(", ")),
-                };
+                let whole = held(name, &slots);
+                let short = whole
+                    .split_once("::")
+                    .map_or(whole.as_str(), |(_, short)| short);
+                out += &format!("{short},\n");
             }
             out += "}\n\n";
         }
@@ -359,6 +380,7 @@ impl Types {
                 format!("({})", parts.join(", "))
             }
             T::Big => "big(n * 1234567) * 987654321987654321 - n".to_string(),
+            T::Char => "to_char('a' + n.rem_euclid(26))".to_string(),
             T::Struct(i) => {
                 let fields: Vec<String> = self.structs[*i]
                     .iter()
@@ -380,10 +402,7 @@ impl Types {
                             false => made(t, by),
                         })
                         .collect();
-                    let value = match holds.is_empty() {
-                        true => name.clone(),
-                        false => format!("{name}({})", holds.join(", ")),
-                    };
+                    let value = held(name, &holds);
                     let last = at + 1 == variants.len();
                     // Zero has to be the variant that holds nothing.
                     let pattern = if last { "_".to_string() } else { at.to_string() };
@@ -425,6 +444,7 @@ impl Types {
                 )
             }
             T::Big => format!("({x} % 1000).to_i64()"),
+            T::Char => format!("({x} - 'a')"),
             T::Struct(i) => {
                 let parts: Vec<String> = self.structs[*i]
                     .iter()
@@ -440,10 +460,7 @@ impl Types {
                     for (b, t) in names.iter().zip(slots) {
                         sum += &format!(" + {}", seen(t, b));
                     }
-                    let pattern = match names.is_empty() {
-                        true => name.clone(),
-                        false => format!("{name}({})", names.join(", ")),
-                    };
+                    let pattern = held(name, &names);
                     arms += &format!("{pattern} => {sum},\n");
                 }
                 format!("match {x} {{\n{arms}}}")
@@ -486,6 +503,7 @@ impl Types {
                 lines.join("\n")
             }
             T::Big => "x += n;\nx *= 3;".to_string(),
+            T::Char => "x = to_char('a' + (x - 'a' + n).rem_euclid(26));".to_string(),
             T::Struct(i) => {
                 let lines: Vec<String> = self.structs[*i]
                     .iter()
@@ -506,7 +524,7 @@ impl Types {
                         .zip(&slots)
                         .map(|(b, t)| changed(t, b))
                         .collect();
-                    let pattern = format!("{name}({})", names.join(", "));
+                    let pattern = held(&name, &names);
                     arms += &format!("{pattern} => {{\n{}\n}}\n", lines.join("\n"));
                 }
                 format!("match x {{\n{arms}}}")

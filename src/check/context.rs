@@ -249,6 +249,9 @@ fn is_used_later<'a>(
     mentions(n, &names)
 }
 
+/// What a function of the library asks of a type, and the error if the type is not like that.
+pub(super) type Demand = (Ty, fn(&Signatures, Ty) -> bool, Diagnostic);
+
 pub(super) struct Cx<'a> {
     pub(super) f: &'a Node,
     pub(super) module: &'a str,
@@ -294,7 +297,7 @@ pub(super) struct Cx<'a> {
     pub(super) doubts: Vec<(Ty, Diagnostic)>,
     /// What library functions ask of types, with the error if one is not like that. In
     /// its message `_` stands for the type.
-    pub(super) demands: Vec<(Ty, fn(&Signatures, Ty) -> bool, Diagnostic)>,
+    pub(super) demands: Vec<Demand>,
 }
 
 impl<'a> Cx<'a> {
@@ -677,6 +680,10 @@ impl<'a> Cx<'a> {
     pub(super) fn takes(&mut self, n: &'a Node, want: Ty, got: Ty) -> bool {
         if self.unify(want, got) {
             return true;
+        }
+        // That a borrowed list has to be copied is said when its value is taken.
+        if let (Ty::Vec(a), Ty::Slice(b, _)) = (self.resolve(want), self.resolve(got)) {
+            return self.unify(*a, *b);
         }
         let is_number = self.resolve(want) == Ty::I64 && self.resolve(got) == Ty::Char;
         if is_number {

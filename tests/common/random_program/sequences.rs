@@ -1,6 +1,6 @@
 //! What random programs do with lambdas, tuples, ranges, sets and numbers of any size.
 
-use super::{Gen, Hold, Var, T};
+use super::{held, Gen, Hold, Var, T};
 
 impl Gen {
     /// Names for a value a pattern or a loop gives: one, one for each part of a tuple, or
@@ -22,6 +22,93 @@ impl Gen {
         }
     }
 
+    /// A pattern for part of the values of a variant, or one with a condition.
+    pub(super) fn narrower(
+        &mut self,
+        name: &str,
+        slots: &[T],
+        hold: Hold,
+        has_condition: bool,
+    ) -> Option<String> {
+        // With a condition an arm only looks, and what the others take stays whole.
+        let looks = has_condition && hold == Hold::Own;
+        let at = self.rng.below(slots.len());
+        let mut patterns = Vec::new();
+        let mut is_narrow = has_condition;
+        for (i, slot) in slots.iter().enumerate() {
+            let narrow = match i == at && !looks {
+                true => self.narrow(slot, hold, 2),
+                false => None,
+            };
+            patterns.push(match narrow {
+                Some(p) => {
+                    is_narrow = true;
+                    p
+                }
+                _ if looks && self.types.is_owned(slot) => "_".to_string(),
+                _ => self.bind(slot, hold),
+            });
+        }
+        let pattern = held(name, &patterns);
+        if !has_condition {
+            return is_narrow.then_some(pattern);
+        }
+        let around: Vec<usize> = self.scopes.iter().flatten().map(|v| v.id).collect();
+        let frozen = self.frozen.len();
+        self.frozen.extend(around);
+        let cond = self.expr(&T::Bool, 1);
+        self.frozen.truncate(frozen);
+        Some(format!("{pattern} if {cond}"))
+    }
+
+    /// A pattern that not every value of the type fits.
+    fn narrow(&mut self, ty: &T, hold: Hold, deep: u32) -> Option<String> {
+        let names = self.scopes.last().map_or(0, Vec::len);
+        let made = self.narrow_inner(ty, hold, deep);
+        if let (None, Some(scope)) = (&made, self.scopes.last_mut()) {
+            scope.truncate(names);
+        }
+        made
+    }
+
+    fn narrow_inner(&mut self, ty: &T, hold: Hold, deep: u32) -> Option<String> {
+        let literal = |g: &mut Gen, all: &[&str]| Some(g.rng.pick(all).to_string());
+        match ty {
+            T::Int => literal(self, &["0", "1 | 5", "2..=9", "-3"]),
+            T::Bool => literal(self, &["true", "false"]),
+            T::Char => literal(self, &["'a'", "'b'..='k' | ' '"]),
+            T::Str => literal(self, &["\"hi\"", "\"-42\" | \"\""]),
+            _ if deep == 0 => None,
+            T::Tuple(parts) => {
+                let at = self.rng.below(parts.len());
+                let mut all = Vec::new();
+                for (i, t) in parts.iter().enumerate() {
+                    all.push(match i == at {
+                        true => self.narrow(t, hold, deep - 1)?,
+                        false => self.bind(t, hold),
+                    });
+                }
+                Some(format!("({})", all.join(", ")))
+            }
+            _ if ty.has_variants() => {
+                let variants = self.types.variants(ty);
+                let (name, slots) = &variants[self.rng.below(variants.len())];
+                let mut all = Vec::new();
+                let mut is_narrow = variants.len() > 1;
+                for t in slots {
+                    let inner = match self.rng.pct(40) {
+                        true => self.narrow(t, hold, deep - 1),
+                        false => None,
+                    };
+                    is_narrow |= inner.is_some();
+                    all.push(inner.unwrap_or_else(|| self.bind(t, hold)));
+                }
+                is_narrow.then(|| held(name, &all))
+            }
+            _ => None,
+        }
+    }
+
     /// `|a, b| value`, which can look at everything around it.
     pub(super) fn lambda(&mut self, params: &[(T, Hold)], ret: &T, d: u32) -> String {
         let around: Vec<usize> = self.scopes.iter().flatten().map(|v| v.id).collect();
@@ -29,6 +116,7 @@ impl Gen {
         self.frozen.extend(around);
         let outer_ret = std::mem::replace(&mut self.ret, ret.clone());
         let loops = std::mem::take(&mut self.loops);
+        let labels = std::mem::take(&mut self.labels);
         // It may run many times, so what it gives stays small.
         let small = std::mem::replace(&mut self.small, true);
         let moved = self.moved.clone();
@@ -39,6 +127,7 @@ impl Gen {
         self.moved = moved;
         self.small = small;
         self.loops = loops;
+        self.labels = labels;
         self.ret = outer_ret;
         self.frozen.truncate(frozen);
         let names = names.join(", ");
@@ -182,10 +271,40 @@ impl Gen {
             30..=44 => self.swap(),
             45..=64 => self.grow_entry(),
             65..=79 => self.change_by_lambda(),
+            80..=85 => Some(self.stored_lambda()),
+            86..=91 => Some(self.loop_with_value()),
             _ if depth > 0 => Some(self.over_a_range(depth)),
             _ => None,
         };
         made.unwrap_or_else(|| self.let_stmt())
+    }
+
+    /// A variable with a lambda, which is called and handed on.
+    fn stored_lambda(&mut self) -> String {
+        let ret = self.types.any(&mut self.rng);
+        let i = self.types.number(&ret);
+        let value = self.lambda(&[(T::Int, Hold::Own)], &ret, 2);
+        let (name, body) = value[1..].split_once('|').expect("a lambda");
+        let value = format!("|{name}: i64|{body}");
+        let (f, x) = (self.fresh("f"), self.rng.below(9));
+        format!("let {f} = {value};\nshow{i}({f}({x}));\nprint([1, 2].map({f}));")
+    }
+
+    /// `let x = loop { .. break value; .. };`
+    fn loop_with_value(&mut self) -> String {
+        let ty = self.types.any(&mut self.rng);
+        let (first, second) = (self.expr(&ty, 1), self.expr(&ty, 1));
+        let (name, count) = (self.fresh("v"), self.fresh("n"));
+        let cond = self.expr(&T::Bool, 1);
+        self.declare(&name, &ty, Hold::Own, false, 0);
+        let (label, how) = match self.rng.pct(50) {
+            true => (format!("'{name}: "), format!(" '{name}")),
+            false => (String::new(), String::new()),
+        };
+        format!(
+            "let mut {count} = 0;\nlet {name}: {} = {label}loop {{\nif {count} > 2 {{ break{how} {first}; }}\nif ({cond}) {{ break {second}; }}\n{count} += 1;\n}};",
+            self.types.name(&ty)
+        )
     }
 
     /// `let (a, mut b) = value;`

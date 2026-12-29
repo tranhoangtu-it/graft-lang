@@ -153,9 +153,11 @@ impl<'s> Checker<'s> {
                 *rows = None;
                 return;
             };
+            // `_` after all variants does no harm, and says that the rest was thought of.
+            let is_rest = asked == Pat::Any && !before.iter().any(|r| r[0] == Pat::Any);
             let row = vec![asked];
             let mut table = Table::new(self);
-            if let Ok(false) = table.is_reached(before, &row, &[ty]) {
+            if let (false, Ok(false)) = (is_rest, table.is_reached(before, &row, &[ty])) {
                 let all = matches!(table.missing(before, &[ty]), Ok(None));
                 let msg = match all {
                     true => "this arm is never reached: the ones above cover every case",

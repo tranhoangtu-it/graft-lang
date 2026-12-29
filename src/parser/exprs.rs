@@ -357,7 +357,7 @@ impl Parser {
             T::If => return self.if_stmt(),
             T::Match => return self.match_expr(),
             T::Label(_) if *self.peek2() == T::Colon => return self.labeled(),
-            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace && !self.header => {
+            T::Ident(w) if w == "loop" && *self.peek2() == T::LBrace => {
                 return self.loop_(String::new())
             }
             T::LBracket => return self.array_literal(),
@@ -447,7 +447,7 @@ impl Parser {
         let body = if *self.peek() == T::LBrace {
             self.block()?
         } else {
-            let value = self.in_header(false, |p| p.expr(0))?;
+            let value = self.expr(0)?;
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
@@ -492,6 +492,14 @@ impl Parser {
             self.bump()?;
             let (last, _, end) = self.path("a function")?;
             (name, e) = (format!("{name}::{last}"), end);
+        }
+        if name == "loop" {
+            return Err(SyntaxError {
+                code: "E0002",
+                msg: "`loop` stands before a block: `loop { .. }`".to_string(),
+                start: s,
+                end: e,
+            });
         }
         if name == "not" && matches!(self.peek(), T::Ident(_) | T::True | T::False | T::Bang) {
             return Err(SyntaxError {

@@ -37,10 +37,10 @@ fn plus(a: &[u8], b: &[u8]) -> Vec<u8> {
 fn minus(a: &[u8], b: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut borrow = 0;
-    for i in 0..a.len() {
+    for (i, digit) in a.iter().enumerate() {
         let less = b.get(i).unwrap_or(&0) + borrow;
-        borrow = u8::from(a[i] < less);
-        out.push(a[i] + 10 * borrow - less);
+        borrow = u8::from(*digit < less);
+        out.push(digit + 10 * borrow - less);
     }
     trimmed(out)
 }

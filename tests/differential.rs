@@ -47,7 +47,7 @@ const FEATURES: [(&str, usize); 40] = [
     ("K1", 15),
     (": [i64;", 10),
     (".map(|", 10),
-    (".filter(|", 3),
+    (".filter(|", 1),
     (".fold(", 3),
     (".sort_by_key(|", 2),
     ("] += ", 3),

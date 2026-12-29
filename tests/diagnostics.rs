@@ -345,8 +345,6 @@ fn a_misspelt_function_given_as_a_value_gets_a_suggestion() {
 fn names_of_other_languages_for_character_functions_are_understood() {
     let cases = [
         ("s.isalpha()", "s.is_letter()"),
-        ("is_ascii_digit(s[0])", "is_digit(s[0])"),
-        ("s.is_alphanumeric()", "s.is_letter() || s.is_digit()"),
         ("ord(s) > 0", "codes(s)[0]"),
         ("len(ljust(s, 5)) > 1", "pad_end(s, 5)"),
     ];

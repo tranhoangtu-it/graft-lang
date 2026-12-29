@@ -298,7 +298,7 @@ fn strength(n: &Node) -> u8 {
     match n.kind {
         Kind::Binary => binary_strength(&n.val),
         Kind::Unary | Kind::Ref => UNARY,
-        Kind::If | Kind::Match | Kind::Lambda | Kind::Range => LOOSE,
+        Kind::If | Kind::Match | Kind::Loop | Kind::Lambda | Kind::Range => LOOSE,
         _ => TIGHT,
     }
 }
@@ -758,7 +758,9 @@ impl Printer {
                 }
                 if let Some(v) = s.kids.first() {
                     self.text(" ");
-                    self.expr(v, 0, level);
+                    // The name of a loop here would be taken for the one to leave.
+                    let has_label = v.kind == Kind::Loop && !v.val.is_empty();
+                    self.expr(v, u8::from(has_label), level);
                 }
             }
             Kind::ExprStmt => self.expr(&s.kids[0], 0, level),

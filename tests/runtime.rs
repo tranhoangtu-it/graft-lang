@@ -131,7 +131,7 @@ fn paths_can_be_long_and_what_is_wrong_with_one_is_said() {
         false => "the path is too long",
     };
     let want = format!(
-        "fine\nfine\nfine\nfine\nfine\nfine\nok(\"inside\") true ok([\"file.txt\"])\nfine\n\
+        "fine\nfine\nfine\nfine\nfine\nfine\nOk(\"inside\") true Ok([\"file.txt\"])\nfine\n\
          cannot write `{name}`: {long}\ncannot read `{part}`: it is a folder\n\
          cannot list ``: no such file or folder\n\
          cannot read `a\0b`: a path has no zero byte in it\nfalse\n"
@@ -240,7 +240,7 @@ fn a_line_of_the_input_can_be_long() {
         print(read_line()); }";
     let input = format!("{}end\nshort\n", "x".repeat(300_000));
     for ran in run_everywhere("long-line", src, &input) {
-        assert_eq!(ran.out, "300003 end\n5 ort\nnone\n");
+        assert_eq!(ran.out, "300003 end\n5 ort\nNone\n");
     }
 }
 
@@ -253,7 +253,7 @@ fn a_variable_of_the_environment_is_found_by_its_whole_name() {
         .env("GRAFT_TEST_PARTY", "a=b")
         .output()
         .expect("runs");
-    assert_eq!(text(&done.stdout), "none\nsome(\"a=b\")\n");
+    assert_eq!(text(&done.stdout), "None\nSome(\"a=b\")\n");
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -94,7 +94,7 @@ impl<'a> Lowerer<'a> {
                     owner: (!v.owners.is_empty()).then_some((var, 0)),
                 }
             }
-            None => match self.from_around(root)? {
+            None => match self.variable_around(root)? {
                 Some(spot) => spot,
                 None => return Ok(None),
             },

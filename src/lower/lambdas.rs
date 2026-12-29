@@ -188,7 +188,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A variable of the function around the lambda.
-    pub(super) fn from_around(&mut self, name: &str) -> R<Option<Spot>> {
+    pub(super) fn variable_around(&mut self, name: &str) -> R<Option<Spot>> {
         let Some(around) = &self.around else {
             return Ok(None);
         };

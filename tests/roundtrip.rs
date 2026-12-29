@@ -120,6 +120,48 @@ fn literal(r: &mut Rng) -> Node {
     }
 }
 
+/// The type of something that is kept, and not only lent.
+fn kept(ty: &str) -> &str {
+    match ty {
+        "&[i64]" => "vec<i64>",
+        "&string" => "string",
+        ty => ty,
+    }
+}
+
+/// `(a, b)`
+fn tuple_of(values: Vec<Node>) -> Node {
+    let name = format!("({})", ",".repeat(values.len() - 1));
+    let parts = values.into_iter().enumerate();
+    let parts = parts.map(|(i, v)| node(Kind::FieldInit, i.to_string(), vec![v]));
+    node(Kind::StructLit, name, parts.collect())
+}
+
+/// `|a, (b, c)| value` or with a block.
+fn lambda(r: &mut Rng, depth: u32) -> Node {
+    let mut kids: Vec<Node> = (0..r.below(3))
+        .map(|_| {
+            let types = match r.chance(30) {
+                true => vec![node(Kind::Type, "i64", vec![])],
+                false => vec![],
+            };
+            let names = pick(r, &["a", "(b, c)", "_", "(a, (_, mut b))", "[a, b]"]);
+            node(Kind::Bind, names, types)
+        })
+        .collect();
+    kids.push(value_block(r, depth));
+    node(Kind::Lambda, "", kids)
+}
+
+/// `'l: loop { .. break 'l value; .. }`
+fn loop_value(r: &mut Rng, depth: u32) -> Node {
+    let label = pick(r, &["", "outer"]);
+    let mut body = block(r, depth.min(1));
+    body.kids
+        .push(node(Kind::Break, label, vec![expr(r, depth)]).with_comments(comments(r)));
+    node(Kind::Loop, label, vec![body])
+}
+
 fn expr(r: &mut Rng, depth: u32) -> Node {
     if depth == 0 {
         return match r.below(3) {
@@ -129,7 +171,18 @@ fn expr(r: &mut Rng, depth: u32) -> Node {
         };
     }
     let depth = depth - 1;
-    match r.below(16) {
+    match r.below(20) {
+        16 => lambda(r, depth),
+        17 => {
+            let values = (0..2 + r.below(2)).map(|_| expr(r, depth)).collect();
+            tuple_of(values)
+        }
+        18 => loop_value(r, depth),
+        19 => {
+            let ends = vec![expr(r, depth), expr(r, depth)];
+            let range = node(Kind::Range, pick(r, &["a..b", "a..=b"]), ends);
+            node(Kind::Call, "f", vec![range])
+        }
         0 | 1 => expr(r, 0),
         2 => node(Kind::Unary, pick(r, &["-", "!"]), vec![expr(r, depth)]),
         3 | 4 => {
@@ -199,22 +252,57 @@ fn pattern(r: &mut Rng) -> Node {
             n
         }
     };
-    match r.below(5) {
+    match r.below(8) {
         0 => int(r),
         1 => node(Kind::RangePattern, "", vec![int(r), int(r)]),
         2 => node(Kind::Str, pick(r, TEXTS), vec![]),
         3 => node(Kind::Pattern, "_", vec![]),
-        _ => {
-            let binds = (0..r.below(3))
-                .map(|_| node(Kind::Bind, pick(r, &["a", "b", "_"]), vec![]))
-                .collect();
-            node(Kind::Pattern, pick(r, &["some", "Shape::Circle"]), binds)
+        4 => {
+            // One that is made of names only is a name itself.
+            let parts = vec![int(r), inner_pattern(r)];
+            node(Kind::Pattern, "(,)", parts)
         }
+        5 => {
+            let mut fields: Vec<Node> = ["x", "y"][..=r.below(2)]
+                .iter()
+                .map(|f| node(Kind::FieldInit, *f, vec![inner_pattern(r)]))
+                .collect();
+            if r.chance(50) {
+                fields.push(node(Kind::FieldInit, "..", vec![]));
+            }
+            node(Kind::Pattern, pick(r, &["Pt", "Shape::Circle"]), fields)
+        }
+        _ => {
+            let inside = (0..r.below(3)).map(|_| inner_pattern(r)).collect();
+            node(Kind::Pattern, pick(r, &["some", "Shape::Circle"]), inside)
+        }
+    }
+}
+
+/// A pattern for part of a value.
+fn inner_pattern(r: &mut Rng) -> Node {
+    if r.chance(60) {
+        let names = pick(r, &["a", "b", "_", "mut c", "(a, _)"]);
+        return node(Kind::Bind, names, vec![]);
+    }
+    let one = |r: &mut Rng| match pattern(r) {
+        p if p.val == "_" => node(Kind::Bind, "_", vec![]),
+        p => p,
+    };
+    match r.chance(30) {
+        true => {
+            let all = vec![one(r), one(r)];
+            node(Kind::OneOf, "", all)
+        }
+        false => one(r),
     }
 }
 
 fn arm(r: &mut Rng, depth: u32, is_value: bool) -> Node {
     let mut kids: Vec<Node> = (0..=r.below(2)).map(|_| pattern(r)).collect();
+    if r.chance(25) {
+        kids.push(node(Kind::Guard, "", vec![expr(r, 1)]));
+    }
     kids.push(if is_value {
         value_block(r, depth)
     } else {
@@ -256,16 +344,26 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
     let n = match choice {
         0 => {
             let ty = if r.chance(25) { "_" } else { pick(r, TYPES) };
-            let kind = if r.chance(50) {
-                Kind::Let
-            } else {
-                Kind::LetMut
+            let init = expr(r, 2);
+            let (kind, names) = match r.below(5) {
+                0 | 1 => (Kind::Let, name(r).to_string()),
+                2 | 3 => (Kind::LetMut, name(r).to_string()),
+                _ => (
+                    Kind::LetTuple,
+                    pick(r, &["(a, mut b)", "[a, (b, _)]"]).to_string(),
+                ),
             };
-            node(
-                kind,
-                name(r),
-                vec![node(Kind::Type, ty, vec![]), expr(r, 2)],
-            )
+            // Only another name for a place has a type that says it is lent.
+            let ty = match init.kind == Kind::Ref && kind != Kind::LetMut {
+                true => ty,
+                false => kept(ty),
+            };
+            node(kind, names, vec![node(Kind::Type, ty, vec![]), init])
+        }
+        1 if r.chance(25) => {
+            let value = expr(r, 2);
+            let places = vec![node(Kind::Var, name(r), vec![]), place(r), value];
+            node(Kind::AssignTuple, "", places)
         }
         1 => {
             let target = if r.chance(30) {
@@ -295,8 +393,12 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
             let op = pick(r, &["", "+", "-", "*", "/", "%"]);
             node(Kind::AssignIndex, op, vec![place(r), expr(r, 2)])
         }
-        5 if r.chance(50) => node(Kind::Break, "", vec![]),
-        5 => node(Kind::Continue, "", vec![]),
+        5 if r.chance(50) => node(Kind::Break, pick(r, &["", "l"]), vec![]),
+        5 => node(Kind::Continue, pick(r, &["", "l"]), vec![]),
+        7 if r.chance(40) => {
+            let inner = node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]);
+            node(Kind::Labeled, "l", vec![inner])
+        }
         6 => bare_if(r, depth - 1),
         7 => node(Kind::While, "", vec![expr(r, 2), block(r, depth - 1)]),
         8 => {
@@ -318,6 +420,8 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
 
 fn typed(r: &mut Rng, kind: Kind, name: String) -> Node {
     let ty = pick(r, TYPES);
+    // Parameters are called `p0` and so on, and only they can be lent.
+    let ty = if name.starts_with('p') { ty } else { kept(ty) };
     node(kind, name, vec![node(Kind::Type, ty, vec![])])
 }
 
@@ -375,8 +479,12 @@ fn struct_decl(r: &mut Rng) -> Node {
 fn enum_decl(r: &mut Rng) -> Node {
     let mut kids: Vec<Node> = (0..r.below(4))
         .map(|i| {
+            let has_names = r.chance(30);
             let types = (0..r.below(3))
-                .map(|_| node(Kind::Type, pick(r, TYPES), vec![]))
+                .map(|k| match has_names {
+                    true => typed(r, Kind::Param, format!("v{k}")),
+                    false => node(Kind::Type, kept(pick(r, TYPES)), vec![]),
+                })
                 .collect();
             node(Kind::Variant, format!("V{i}"), types).with_comments(comments(r))
         })
@@ -392,7 +500,8 @@ fn item(r: &mut Rng) -> Node {
         0 | 1 => struct_decl(r),
         2 => enum_decl(r),
         3 => {
-            let kids = vec![node(Kind::Type, pick(r, TYPES), vec![]), expr(r, 2)];
+            let ty = kept(pick(r, TYPES));
+            let kids = vec![node(Kind::Type, ty, vec![]), expr(r, 2)];
             node(Kind::Const, "LIMIT", kids).with_comments(comments(r))
         }
         _ => function(r),
@@ -404,7 +513,7 @@ fn difference(a: &Node, b: &Node) -> String {
     let is_same = a.kind == b.kind && a.val == b.val && a.kids.len() == b.kids.len();
     let deeper = a.kids.iter().zip(&b.kids).find(|(x, y)| !x.same_tree(y));
     match deeper {
-        Some((x, y)) if is_same => difference(x, y),
+        Some((x, y)) if is_same => format!("in a {}: {}", a.kind.name(), difference(x, y)),
         _ => format!("made: {a:?}\nread: {b:?}"),
     }
 }
@@ -420,8 +529,10 @@ fn parse_of_print_is_the_same_tree_and_printing_is_idempotent() {
         let parsed = match parse_file(&text, 0) {
             Ok(p) => p,
             Err(e) => panic!(
-                "case {case}: printed text does not parse ({}): {}\n{text}",
-                e.code, e.msg
+                "case {case}: printed text does not parse ({}): {} at line {}\n{text}",
+                e.code,
+                e.msg,
+                text[..e.start as usize].lines().count()
             ),
         };
         assert_eq!(

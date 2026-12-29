@@ -285,16 +285,16 @@ fn a_string_cannot_be_appended_to_itself() {
 fn a_borrow_of_a_string_cannot_be_kept_or_returned() {
     rejected_with(
         "fn keep(s: &string) -> &string { return s; }\nfn main() uses io {\n    print(1);\n}\n",
-        "E0401",
+        "E0604",
     );
     rejected_with(
         "fn owned(s: &string) -> string { return s; }\nfn main() uses io {\n    print(1);\n}\n",
         "E0604",
     );
-    rejected_with(
-        "fn main() uses io {\n    let s = \"\";\n    let r: &string = s;\n    print(len(r));\n}\n",
-        "E0401",
-    );
+    // Such a variable has the string itself.
+    let own =
+        "fn main() uses io {\n    let s = \"\";\n    let r: &string = s;\n    print(len(r));\n}\n";
+    assert!(codes(own).is_empty(), "{:?}", codes(own));
     // A parameter that keeps the string takes the string itself.
     let lent = "fn n(t: string) -> i64 { return len(t); }\n\
         fn main() uses io {\n\

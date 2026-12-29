@@ -16,6 +16,8 @@ use crate::names;
 use crate::template;
 use crate::types::is_tuple;
 
+use super::habits;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tail {
     Nobody,
@@ -34,7 +36,12 @@ pub fn settle(item: &mut Node) {
             let tail = if returns { Tail::Return } else { Tail::Nobody };
             block(&mut item.kids[3], tail);
         }
-        Kind::Const => expr(&mut item.kids[1]),
+        Kind::Const => {
+            if let Some(value) = item.kids.pop() {
+                item.kids.push(habits::looked_at(value));
+            }
+            expr(&mut item.kids[1]);
+        }
         _ => {}
     }
 }
@@ -112,6 +119,16 @@ fn stmt(s: &mut Node, tail: Tail) {
             if s.kind == Kind::ForEach {
                 plain_loop(s);
             }
+            // What a variable gets is its own.
+            let gets = matches!(
+                s.kind,
+                Kind::LetMut | Kind::Assign | Kind::AssignIndex | Kind::AssignTuple
+            );
+            if gets {
+                if let Some(value) = s.kids.pop() {
+                    s.kids.push(habits::copied(value));
+                }
+            }
             for k in &mut s.kids {
                 if k.kind == Kind::Block {
                     block(k, Tail::Nobody);
@@ -167,6 +184,11 @@ fn expr(n: &mut Node) {
             block(body, Tail::Value);
         }
         return;
+    }
+    if matches!(n.kind, Kind::Binary | Kind::Index) {
+        let from = usize::from(n.kind == Kind::Index);
+        let sides = n.kids.split_off(from);
+        n.kids.extend(sides.into_iter().map(habits::looked_at));
     }
     for k in &mut n.kids {
         expr(k);

@@ -247,6 +247,9 @@ impl Parser {
         };
         self.expect(T::Assign)?;
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        if mutable {
+            init = habits::copied(init);
+        }
         let mut ty = ty;
         if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
             // `let s: &str = "text";`
@@ -256,9 +259,6 @@ impl Parser {
         if self.lent_until == self.last_end {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
-        }
-        if mutable {
-            init = habits::copied(init);
         }
         if mutable && self.is_iterated(&name) && init.val != ".to_deque" {
             let span = init.span;
@@ -678,7 +678,7 @@ impl Parser {
         let is_name = |w: &str| {
             w.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
                 && !w.contains([':', '.'])
-                && habits::variant(w) != "none"
+                && !crate::ast::is_known_variant(w)
         };
         match self.peek() {
             T::LParen => self.tuple_pattern(),
