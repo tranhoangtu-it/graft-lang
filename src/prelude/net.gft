@@ -415,7 +415,9 @@ fn __connect_to(address: &string, ms: i64) -> result<TcpStream, string> uses io 
 // Takes up to `count` bytes: those read ahead first, else what comes next.
 fn __stream_recv(s: &TcpStream, to: i64, count: i64) -> i64 {
     let block = s.socket.block;
-    __lock_reads(block);
+    if __threads() {
+        __lock(block + 40);
+    }
     let from = __peek(block + 24);
     let held = __peek(block + 32) - from;
     let mut n = min(held, count);
@@ -426,21 +428,12 @@ fn __stream_recv(s: &TcpStream, to: i64, count: i64) -> i64 {
         __flush(1);
         n = __net_recv(__peek(block), to, count);
     }
-    __unlock_reads(block);
-    n
-}
-
-fn __lock_reads(block: i64) {
-    if __threads() {
-        __lock(block + 40);
-    }
-}
-
-fn __unlock_reads(block: i64) {
     if __threads() {
         __unlock(block + 40);
     }
+    n
 }
+
 
 // Everything up to the end of the connection, at the end of `out`.
 fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, string> {
@@ -494,9 +487,13 @@ fn __read_ahead(block: i64) -> i64 {
 // The bytes up to and with the next line break, or what is left at the end.
 fn __next_bytes_line(s: &TcpStream) -> result<string, string> {
     let block = s.socket.block;
-    __lock_reads(block);
+    if __threads() {
+        __lock(block + 40);
+    }
     let line = __line_of(block);
-    __unlock_reads(block);
+    if __threads() {
+        __unlock(block + 40);
+    }
     line
 }
 

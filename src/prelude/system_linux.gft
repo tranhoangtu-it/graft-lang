@@ -77,20 +77,28 @@ fn __keep_variables(entries: &[string]) {
 }
 
 fn __set_env(name: &string, value: &string) {
-    __lock_children();
+    if __threads() {
+        __lock_children();
+    }
     let mut entries = __environment();
     entries.retain(|e| __name_of(e) != name);
     entries.push(name + "=" + value);
     __keep_variables(entries);
-    __unlock_children();
+    if __threads() {
+        __unlock_children();
+    }
 }
 
 fn __remove_env(name: &string) {
-    __lock_children();
+    if __threads() {
+        __lock_children();
+    }
     let mut entries = __environment();
     entries.retain(|e| __name_of(e) != name);
     __keep_variables(entries);
-    __unlock_children();
+    if __threads() {
+        __unlock_children();
+    }
 }
 
 fn current_dir() -> result<string, string> uses io {

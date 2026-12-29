@@ -73,7 +73,12 @@ fn holes(source: &str) -> Vec<(usize, usize)> {
 
 /// The struct type a value of this type is looked into as.
 fn named(ty: Option<Ty>) -> Option<(&'static str, &'static [Ty])> {
-    match ty?.target() {
+    let mut ty = ty?.target();
+    // The fields of a value are used through what leads to it.
+    while let Some((inner, _)) = ty.behind() {
+        ty = inner.target();
+    }
+    match ty {
         Ty::Named(name, args) => Some((name, args)),
         _ => None,
     }

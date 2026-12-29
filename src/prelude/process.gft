@@ -186,15 +186,11 @@ struct Child {
 // One thread at a time starts programs, and changes the pipes and variables that are there
 // for all of them. On Windows a child gets every handle that is meant for any child.
 fn __lock_children() {
-    if __threads() {
-        __lock(__shared() + 6288);
-    }
+    __lock(__shared() + 6288);
 }
 
 fn __unlock_children() {
-    if __threads() {
-        __unlock(__shared() + 6288);
-    }
+    __unlock(__shared() + 6288);
 }
 
 // The address of the words of the pipe in this slot: its serial number and its file.
@@ -204,7 +200,9 @@ fn __pipe_at(slot: i64) -> i64 {
 
 fn __pipe_keep(file: i64) -> ChildStdin {
     let counter = __shared() + 6272;
-    __lock_children();
+    if __threads() {
+        __lock_children();
+    }
     for slot in 0..16 {
         let at = __pipe_at(slot);
         if __peek(at) == 0 {
@@ -212,7 +210,9 @@ fn __pipe_keep(file: i64) -> ChildStdin {
             __poke(counter, serial);
             __poke(at + 8, file);
             __poke(at, serial);
-            __unlock_children();
+            if __threads() {
+                __unlock_children();
+            }
             return ChildStdin { slot, serial };
         }
     }
@@ -393,9 +393,13 @@ fn __start_child(c: &Command, input: i64, output: i64, errors: i64) -> result<Ch
     __flush(1);
     let pick = |said: i64, otherwise: i64| if said < 0 { otherwise } else { said };
     let kinds = (pick(c.input, input), pick(c.output, output), pick(c.errors, errors));
-    __lock_children();
+    if __threads() {
+        __lock_children();
+    }
     let started = __spawn(c, kinds.0, kinds.1, kinds.2);
-    __unlock_children();
+    if __threads() {
+        __unlock_children();
+    }
     let (process, pid, into, out, errs) = started?;
     let mut input = (0, 0);
     let mut stdin: option<ChildStdin> = none;

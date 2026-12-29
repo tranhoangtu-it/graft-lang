@@ -859,7 +859,8 @@ The server is one thread that goes from connection to connection, so a slow clie
 but a handler that takes long holds up everybody, and one that panics ends the program. A request
 may have 16 KiB of headers and 1 MiB of body, has to arrive within 30 seconds, and an idle
 connection is closed after 60; at 1,000 connections the one that has waited longest makes room.
-`serve_on(listener, handler)` takes a socket that listens already, and
+To answer on several cores, start threads that each call `serve_on` with a `try_clone()` of one
+listener. `serve_on(listener, handler)` takes a socket that listens already, and
 `serve_with(listener, limits, handler)` other limits as well: `http_limits()` gives the usual ones,
 with the fields `max_head`, `max_body`, `max_connections`, `request_timeout_ms`, `idle_timeout_ms`
 and `write_timeout_ms`.

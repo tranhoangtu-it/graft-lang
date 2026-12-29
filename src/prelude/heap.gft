@@ -66,7 +66,8 @@
 //   6016    the pipes into children, up to 6272, where their serial numbers come from. These
 //           count for all threads, and so do the next two
 //   6280    the variables of the environment after a change (Linux)
-//   6288    the lock of all that has to do with children
+//   6288    the lock of all that has to do with children, 6296 the one for new connections
+//           of an HTTP server
 //   6416    words that stay zero, up to 8192
 //
 // A block is a power of two in size. Those of up to 64 KiB lie in chunks of 1 MiB, at an

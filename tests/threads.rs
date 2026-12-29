@@ -112,7 +112,8 @@ fn round(n: i64) uses io {
             shared.count.fetch_add(id, Ordering::SeqCst);
             barrier.wait();
             shared.seen.write().unwrap().push(shared.names.lock().unwrap().len() as i64);
-            for k in 0..n { tx.send(vec![format!(\"{id} {k}\")]).unwrap(); }
+            // The receiver can be gone before the thread that is never asked is done.
+            for k in 0..n { if tx.send(vec![format!(\"{id} {k}\")]).is_err() { break; } }
             vec![id; 10]
         }));
     }
@@ -277,6 +278,73 @@ fn what_is_shared_or_has_one_owner_is_treated_so() {
         "E0408",
         "would change a copy of `n`",
     );
+}
+
+/// What a value of a `dyn` holds is only known while the program runs.
+#[test]
+fn a_value_of_a_trait_keeps_the_rules_of_what_is_in_it() {
+    let declared = r#"
+trait Named { fn name(&self) -> string; }
+struct Held { by: guard<i64> }
+fn Held::name(h: &Held) -> string { "held {h.by}" }
+struct Own { lock: mutex<i64> }
+fn Own::name(o: &Own) -> string { "own {*o.lock.lock().unwrap()}" }
+"#;
+    let src = format!("{declared}fn main() {{\nlet m = mutex::new(1); let all: vec<dyn Named> = [Held {{ by: m.lock().unwrap() }}]; print(all[0].name());\n}}\n");
+    let project = common::project_from(&src).unwrap_or_else(|d| panic!("{}", d.to_human()));
+    let found = graft::check::check_project(&project);
+    let fits = |d: &graft::diag::Diagnostic| {
+        d.code == "E0408" && d.message.contains("stays in the thread that made it")
+    };
+    assert!(found.iter().any(fits), "{found:?}");
+    let src = format!("{declared}fn main() {{\nlet all: vec<dyn Named> = [Own {{ lock: mutex::new(1) }}];\nprint(all[0].name());\nlet more = clone(all);\nprint(len(more));\n}}\n");
+    for ran in run_everywhere("threads-dyn", &src, "") {
+        assert_eq!(
+            (ran.out.as_str(), ran.code),
+            ("own 1\n", 101),
+            "{}",
+            ran.err
+        );
+        assert!(
+            ran.err.contains("there is no copy of this value"),
+            "{}",
+            ran.err
+        );
+    }
+}
+
+/// Every thread takes connections from the same listener, and some of the clients are quicker
+/// than others.
+#[test]
+fn several_threads_answer_the_clients_of_one_listener() {
+    let src = r#"
+fn main() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let hits = arc::new(atomic::new(0));
+    for _ in 0..3 {
+        let own = listener.try_clone().unwrap();
+        let hits = hits.clone();
+        thread::spawn(|| serve_on(own, |request| {
+            hits.fetch_add(1);
+            text("{request.path} {len(request.body)}")
+        }));
+    }
+    let clients = (0..8).map(|i| {
+        let url = "http://{address}/{i}";
+        thread::spawn(|| {
+            let mut good = 0;
+            for k in 0..10 {
+                let answer = http_post(url, "x".repeat(k * i * 100)).unwrap();
+                if answer.body == "/{i} {k * i * 100}" { good += 1; }
+            }
+            good
+        })
+    });
+    print(clients.map(|c| c.join().unwrap()).sum(), hits.load());
+}
+"#;
+    assert_eq!(says("threads-serve", src), "80 80\n");
 }
 
 /// Blocks go from thread to thread and are freed by others than took them, while threads
