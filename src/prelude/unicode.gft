@@ -126,7 +126,8 @@ fn __other_case(table: &string, word: i64, code: i64) -> i64 {
     code + (distance >> 1 ^ -(distance & 1))
 }
 
-fn __in_case(s: &string, first: i64, by: i64, table: &string, word: i64) -> string {
+// In upper case, as Rust has it: some letters become several.
+fn to_upper(s: &string) -> string {
     let mut out: string = "";
     let mut at = 0;
     while at < len(s) {
@@ -134,25 +135,43 @@ fn __in_case(s: &string, first: i64, by: i64, table: &string, word: i64) -> stri
         let code = c & 0xFFFFFFFF;
         if c >> 32 == 1 {
             let byte = s[at];
-            __push(&mut out, if byte >= first && byte < first + 26 { byte + by } else { byte });
+            __push(&mut out, if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte });
         } else {
-            push_char(&mut out, __other_case(table, word, code));
+            let many = __upper_many(code);
+            if len(many) > 0 {
+                out += many;
+            } else {
+                push_char(&mut out, __other_case(__UPPER_CASE, 376, code));
+            }
         }
         at += c >> 32;
     }
     out
 }
 
-// In upper case. A letter whose upper case is more than one letter stays as it is, but for
-// the one that is common.
-fn to_upper(s: &string) -> string {
-    let upper = __in_case(s, 'a', -32, __UPPER_CASE, 376);
-    if contains(upper, "ß") { replace(upper, "ß", "SS") } else { upper }
-}
-
-// In lower case.
+// In lower case. A capital sigma at the end of a word gets the form it has there.
 fn to_lower(s: &string) -> string {
-    __in_case(s, 'A', 32, __LOWER_CASE, 368)
+    let mut out: string = "";
+    let mut at = 0;
+    while at < len(s) {
+        let c = __decode(__word(s) + 8 + at, len(s) - at);
+        let code = c & 0xFFFFFFFF;
+        if c >> 32 == 1 {
+            let byte = s[at];
+            __push(&mut out, if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte });
+        } else if code == 0x3A3 {
+            let ends = __cased_before(s, at) && !__cased_after(s, at + 2);
+            push_char(&mut out, if ends { 0x3C2 } else { 0x3C3 });
+        } else if code == 0x130 {
+            // A capital I with a dot keeps the dot.
+            __push(&mut out, 'i');
+            push_char(&mut out, 0x307);
+        } else {
+            push_char(&mut out, __other_case(__LOWER_CASE, 368, code));
+        }
+        at += c >> 32;
+    }
+    out
 }
 
 // The numbers of the characters, such as 0x1F600.

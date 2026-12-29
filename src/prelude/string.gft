@@ -217,31 +217,47 @@ fn __is_space(byte: i64) -> bool {
     byte == ' ' || byte >= 9 && byte <= 13
 }
 
-// Without spaces and line breaks at both ends.
+// Without white space at both ends, also that beyond ASCII.
 fn trim(s: &string) -> string {
-    let mut from = 0;
     let mut to = len(s);
-    while from < to && __is_space(s[from]) {
-        from += 1;
+    while to > 0 {
+        let n = __space_before(s, to);
+        if n == 0 {
+            break;
+        }
+        to -= n;
     }
-    while from < to && __is_space(s[to - 1]) {
-        to -= 1;
+    let mut from = 0;
+    while from < to {
+        let n = __space_at(s, from);
+        if n == 0 {
+            break;
+        }
+        from += n;
     }
     __part(s, from, to)
 }
 
 fn trim_start(s: &string) -> string {
     let mut from = 0;
-    while from < len(s) && __is_space(s[from]) {
-        from += 1;
+    while from < len(s) {
+        let n = __space_at(s, from);
+        if n == 0 {
+            break;
+        }
+        from += n;
     }
     __part(s, from, len(s))
 }
 
 fn trim_end(s: &string) -> string {
     let mut to = len(s);
-    while to > 0 && __is_space(s[to - 1]) {
-        to -= 1;
+    while to > 0 {
+        let n = __space_before(s, to);
+        if n == 0 {
+            break;
+        }
+        to -= n;
     }
     __part(s, 0, to)
 }
@@ -289,19 +305,23 @@ fn lines(s: &string) -> vec<string> {
     out
 }
 
-// The parts between spaces and line breaks.
+// The parts between white space of any kind.
 fn words(s: &string) -> vec<string> {
     let mut out: vec<string> = [];
     let mut at = 0;
     loop {
-        while at < len(s) && __is_space(s[at]) {
-            at += 1;
+        while at < len(s) {
+            let n = __space_at(s, at);
+            if n == 0 {
+                break;
+            }
+            at += n;
         }
         if at == len(s) {
             return out;
         }
         let from = at;
-        while at < len(s) && !__is_space(s[at]) {
+        while at < len(s) && __space_at(s, at) == 0 {
             at += 1;
         }
         push(&mut out, __part(s, from, at));

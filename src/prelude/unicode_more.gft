@@ -1,0 +1,132 @@
+// What the library of Rust knows about characters beyond their letters. The constants come
+// from `tools/unicode_tables.rs`, and `tests/unicode.rs` compares them with that library.
+//
+// A table says where runs of characters begin and end, by turns: three characters for each
+// place, digits of 56 from `#` on, the highest first.
+const __NUMERIC: string = "##S#$%#&-#&/#&4#&5#&7#&:#@+#@5#BK#BU#F;#FE#MY#N+#P1#P;#P?#PE#RA#RK#TQ#U##W)#W3#W5#W;#Y9#YF$#I$#S$$#$$*$%Y$&+$(#$(*$(1$(D$*A$*K$,;$,E$.K$.U$0+$0?$53$5=$6K$6U$CL$D($SQ$ST$X+$X5$X;$XE$Y#$Y-%&A%&K%)#%).%,+%,5%,;%,E%/S%0%%1C%1M%4+%45%4;%4E%G3%G4%G7%G=%GC%GM%K3%L.%L0%L5%Y3%Z7&#M&$+&/9&/W&HH&HI&VB&VC&W$&W-&W;&W>'%E'%I'(+'(5'(S')#')$')3')S'*%'*L'+#0B;0BE0EY0F+0KS0KY0NK0NU0OC0OM0S30S=0SS0T%0UC0UM1%#1%-7Q#7Q-7YZ7ZO8##8$$8$58$78*<8*W8+C8+G8,,8,-8,58,68.L8.Q82;82E8C;8CC8D$8D+8DR8E#8F68F;8FQ8FW8IO8IQ8IS8J+8J-8K#8L+8L48M08M28MP8MS8O.8O38Q+8Q38QK8QS8RD8RK8XE8XK8YC8YM8YS8Z%9'#9'B9*89*B9+49+89-89-?9/U90;92K92U93Y94+96K96U97$9789;S9<%9B+9B59D;9DE9K39K=9M39M=9MC9MW9O39O?9W#9W69Y#9Y-:-#:--:.K:/0:33:3=:4K:4U:5S:6%:<;:<E:>;:>P:QS:SS:SX:T+:WS;%:?QC?QM@CC@CM@E3@E=@GS@H%@H&@H-@QC@QM@V;@VRA%'A%*HF+HF5I(KI)'I)3I)GI+CI,$I?QI@KJ3#J3-J:KJ:UJCSJD%JH<JHFJU:JUCJWSJX%K.,K//K/0K/3K/4K/8K0LK1AK1BK1QKC#KC0L=#L=-";
+const __UPPERCASE: string = "#$,#$F#&;#&R#&S#&Z#'C#'D#'E#'F#'G#'H#'I#'J#'K#'L#'M#'N#'O#'P#'Q#'R#'S#'T#'U#'V#'W#'X#'Y#'Z#(##($#(%#(&#('#((#()#(*#(+#(,#(-#(.#(/#(0#(1#(2#(3#(4#(5#(6#(7#(8#(9#(:#(;#(<#(=#(>#(?#(@#(A#(B#(D#(E#(F#(G#(H#(I#(J#(K#(L#(M#(N#(O#(P#(Q#(R#(S#(U#(V#(W#(X#(Y#(Z#)##)$#)%#)&#)'#)(#))#)*#)+#),#)-#).#)/#)0#)1#)2#)3#)4#)5#)6#)7#)8#)9#):#);#)<#)=#)>#)?#)@#)A#)B#)C#)D#)E#)F#)G#)H#)I#)J#)K#)M#)N#)O#)P#)Q#)T#)V#)W#)X#)Y#*##*$#*'#*)#*-#*.#*0#*1#*4#*7#*9#*:#*<#*=#*>#*?#*@#*A#*C#*D#*E#*G#*H#*I#*K#*L#*O#*P#*Q#*R#*T#*W#*X#+'#+(#+*#++#+-#+.#+0#+1#+2#+3#+4#+5#+6#+7#+8#+9#+:#+;#+<#+=#+>#+?#+A#+B#+C#+D#+E#+F#+G#+H#+I#+J#+K#+L#+M#+N#+O#+P#+Q#+R#+T#+U#+W#+X#+Y#,$#,%#,&#,'#,(#,)#,*#,+#,,#,-#,.#,/#,0#,1#,2#,3#,4#,5#,6#,7#,8#,9#,:#,;#,<#,=#,>#,?#,@#,A#,B#,C#,D#,E#,F#,G#,H#,I#,J#,K#,L#,M#,N#,O#,P#,Q#,R#,S#,T#,U#,V#,W#,X#,Y#,Z#-##-$#-%#-&#--#-/#-0#-2#-4#-5#-6#-:#-;#-<#-=#->#-?#-@#-A#-B#2K#2L#2M#2N#2Q#2R#2Z#3##3)#3*#3+#3.#3/#30#31#33#34#3E#3F#3O#4:#4;#4=#4@#4C#4D#4E#4F#4G#4H#4I#4J#4K#4L#4M#4N#4O#4P#4Q#4R#4S#4T#4U#4V#4W#4X#4Y#4Z#5'#5(#5*#5+#5,#5.#50#6+#7##7$#7%#7&#7'#7(#7)#7*#7+#7,#7-#7.#7/#70#71#72#73#74#75#76#77#78#79#7:#7;#7<#7=#7>#7?#7@#7A#7B#7C#7D#7M#7N#7O#7P#7Q#7R#7S#7T#7U#7V#7W#7X#7Y#7Z#8##8$#8%#8&#8'#8(#8)#8*#8+#8,#8-#8.#8/#80#81#82#83#84#85#86#87#88#89#8:#8;#8<#8=#8>#8?#8@#8A#8B#8C#8D#8E#8F#8G#8H#8I#8J#8K#8M#8N#8O#8P#8Q#8R#8S#8T#8U#8V#8W#8X#8Y#9##9$#9%#9&#9'#9(#9)#9*#9+#9,#9-#9.#9/#90#91#92#93#94#95#96#97#98#99#9:#9;#9<#9=#9>#9?#9@#9A#9B#9C#9D#9E#9F#9G#9H#9I#9J#9K#9L#9M#9N#9O#9P#9Q#9R#9S#9T#9U#9V#9W#9X#9Y#9Z#:##:$#:%#:&#:'#:(#:)#:*#:+#:,#:-#:.#:/#:0#:1#:2#:3#:4#:5#:6#:7#:8#:9#::#:;#:<#:=#:>#:?#:@#:A#:B#:C#:D#:E#:F#:G#:H#:I#:J#:L#;:$7#$7I$7J$7K$7P$7Q$DK$F1%5<%5=%5C%66%68%6;%<+%<,%<-%<.%</%<0%<1%<2%<3%<4%<5%<6%<7%<8%<9%<:%<;%<<%<=%<>%<?%<@%<A%<B%<C%<D%<E%<F%<G%<H%<I%<J%<K%<L%<M%<N%<O%<P%<Q%<R%<S%<T%<U%<V%<W%<X%<Y%<Z%=#%=$%=%%=&%='%=(%=)%=*%=+%=,%=-%=.%=/%=0%=1%=2%=3%=4%=5%=6%=7%=8%=9%=:%=;%=<%==%=>%=?%=@%=A%=B%=C%=D%=E%=F%=G%=H%=I%=J%=K%=L%=M%=N%=O%=P%=Q%=R%=S%=T%=U%=V%=W%=X%=Y%=Z%>#%>$%>%%>&%>'%>(%>)%>*%>+%>,%>-%>.%>/%>0%>1%>2%>3%>4%>5%>6%>7%>8%>9%>:%>;%><%>=%>>%>?%>@%>A%>B%>C%>D%>E%>F%>G%>H%>I%>J%>K%>L%>M%>N%>O%>P%>Y%>Z%?#%?$%?%%?&%?'%?(%?)%?*%?+%?,%?-%?.%?/%?0%?1%?2%?3%?4%?5%?6%?7%?8%?9%?:%?;%?<%?=%?>%??%?@%?A%?B%?C%?D%?E%?F%?G%?H%?I%?J%?K%?L%?M%?N%?O%?P%?Q%?R%?S%?T%?U%?V%?W%?X%?Y%?Z%@#%@$%@%%@&%@'%@(%@)%@*%@+%@,%@-%@.%@/%@0%@1%@2%@3%@4%@5%@6%@7%@8%@9%@:%@;%@<%@=%@>%@?%@@%@A%@B%@C%@D%@E%@F%@G%@H%@I%@J%@S%A#%A+%A1%A;%AC%AK%AS%B#%B)%B4%B5%B6%B7%B8%B9%B:%B;%BC%BK%D#%D'%D3%D7%DC%DG%DS%DX%E+%E/%IU%IV%IZ%J#%J&%J)%J+%J.%J0%J1%J4%J9%J?%J@%JA%JB%JC%JD%JE%JI%JK%JO%JY%K#%K(%K)%KC%KS%L.%L/%ZQ&#3&D+&E#&ES&ET&EU&EX&EZ&F#&F$&F%&F&&F'&F(&F,&F-&F.&F0&F1&F9&F<&F=&F>&F?&F@&FA&FB&FC&FD&FE&FF&FG&FH&FI&FJ&FK&FL&FM&FN&FO&FP&FQ&FR&FS&FT&FU&FV&FW&FX&FY&FZ&G#&G$&G%&G&&G'&G(&G)&G*&G+&G,&G-&G.&G/&G0&G1&G2&G3&G4&G5&G6&G7&G8&G9&G:&G;&G<&G=&G>&G?&G@&GA&GB&GC&GD&GE&GF&GG&GH&GI&GJ&GK&GL&GM&GN&GO&GP&GQ&GR&GS&GT&GU&GV&GW&GX&GY&GZ&H#&H$&H%&H&&H'&H(&H)&H*&H+&H,&H-&H.&H6&H7&H8&H9&H=&H>0C#0C$0C%0C&0C'0C(0C)0C*0C+0C,0C-0C.0C/0C00C10C20C30C40C50C60C70C80C90C:0C;0C<0C=0C>0C?0C@0CA0CB0CC0CD0CE0CF0CG0CH0CI0CJ0CK0CL0CM0CN0CO0CP0D+0D,0D-0D.0D/0D00D10D20D30D40D50D60D70D80D90D:0D;0D<0D=0D>0D?0D@0DA0DB0DC0DD0DE0DF0G%0G&0G'0G(0G)0G*0G+0G,0G-0G.0G/0G00G10G20G50G60G70G80G90G:0G;0G<0G=0G>0G?0G@0GA0GB0GC0GD0GE0GF0GG0GH0GI0GJ0GK0GL0GM0GN0GO0GP0GQ0GR0GS0GT0GU0GV0GW0GX0GY0GZ0H#0H$0H%0H&0H'0H(0H)0H*0H+0H,0H-0H.0H/0H00H10H20H30H40H50H60H70H80H90H:0HD0HE0HF0HG0HH0HJ0HK0HL0HM0HN0HO0HP0HQ0HR0HV0HW0HX0HY0I#0I$0I%0I&0I)0I*0I+0I,0I-0I.0I/0I00I10I20I30I40I50I60I70I80I90I:0I;0I<0I=0IB0IC0IH0II0IJ0IK0IL0IM0IN0IO0IP0IQ0IR0IS0IT0IU0IV0IW0J#0J$0J%0J&0J(0J)0J*0J+0J,0J-0J.0J/0J00J10J20J30J40J50J60J70J90J=0J>0JP0JQ0ZG0ZI7Q47QN8/C80382K83786+86686786F86G86N86O86Q8V;8W68Z+8ZA9US9V;@U3@US@W#@W<I.;I.UI/7I/QI03I0MI1/I10I11I13I15I16I18I1:I1<I1@I1AI1II2+I2EI3'I3)I3*I3.I30I38I39I3@I4#I4%I4&I4*I4+I40I41I42I45I4<I4WI59I5SI65I6OI71I7KI8-I8GI9)I9CI:%I:CI;$I;EI<&I<GI=(I=II>*I>KI?,I?MI?NJ)SJ)TJ*#J*$J*%J*&J*(J*)J*,J*-J*CJ*DJ*EJ*FJ*GJ*HJ*IJ*JJ*MJ*NJ*OJ*PJ*QJ*RJ*SJ*TJ*UJ*VJ*WJ*XJ*YJ*ZJV;JW%KCSKD5KD;KDUKE#KE=";
+const __LOWERCASE: string = "#$L#%.#&%#&&#&0#&1#&5#&6#&Z#':#';#'C#'D#'E#'F#'G#'H#'I#'J#'K#'L#'M#'N#'O#'P#'Q#'R#'S#'T#'U#'V#'W#'X#'Y#'Z#(##($#(%#(&#('#((#()#(*#(+#(,#(-#(.#(/#(0#(1#(2#(3#(4#(5#(6#(7#(8#(9#(:#(;#(<#(=#(>#(?#(@#(A#(B#(D#(E#(F#(G#(H#(I#(J#(K#(L#(M#(N#(O#(P#(Q#(R#(S#(U#(V#(W#(X#(Y#(Z#)##)$#)%#)&#)'#)(#))#)*#)+#),#)-#).#)/#)0#)1#)2#)3#)4#)5#)6#)7#)8#)9#):#);#)<#)=#)>#)?#)@#)A#)B#)C#)D#)E#)F#)G#)H#)I#)J#)K#)M#)N#)O#)P#)Q#)T#)V#)W#)X#)Y#*##*$#*'#*)#*-#*.#*0#*1#*4#*7#*9#*:#*<#*=#*>#*?#*@#*A#*C#*D#*E#*G#*H#*I#*K#*L#*O#*P#*Q#*R#*T#*V#*X#+##+)#+*#+,#+-#+/#+0#+1#+2#+3#+4#+5#+6#+7#+8#+9#+:#+;#+<#+=#+>#+?#+A#+B#+C#+D#+E#+F#+G#+H#+I#+J#+K#+L#+M#+N#+O#+P#+Q#+R#+T#+V#+W#+X#+Y#,$#,%#,&#,'#,(#,)#,*#,+#,,#,-#,.#,/#,0#,1#,2#,3#,4#,5#,6#,7#,8#,9#,:#,;#,<#,=#,>#,?#,@#,A#,B#,C#,D#,E#,F#,G#,H#,I#,J#,K#,L#,M#,N#,O#,P#,Q#,R#,S#,T#,U#,V#,W#,X#,Y#,Z#-##-$#-%#-&#--#-/#-0#-2#-4#-5#-6#-:#-;#-<#-=#->#-?#-@#-A#-B#.O#.Q#/<#/C#/E#0+#00#1X#1Y#2L#2M#2N#2O#2R#2S#2U#2Y#33#34#3O#4:#4;#4=#4@#4C#4D#4E#4F#4G#4H#4I#4J#4K#4L#4M#4N#4O#4P#4Q#4R#4S#4T#4U#4V#4W#4X#4Y#4Z#5'#5(#5)#5+#5,#5.#50#6+#7##7$#7%#7&#7'#7(#7)#7*#7+#7,#7-#7.#7/#70#71#72#73#74#75#76#77#78#79#7:#7;#7<#7=#7>#7?#7@#7A#7B#7C#7D#7E#7N#7O#7P#7Q#7R#7S#7T#7U#7V#7W#7X#7Y#7Z#8##8$#8%#8&#8'#8(#8)#8*#8+#8,#8-#8.#8/#80#81#82#83#84#85#86#87#88#89#8:#8;#8<#8=#8>#8?#8@#8A#8B#8C#8D#8E#8F#8G#8H#8I#8J#8K#8M#8N#8O#8P#8Q#8R#8S#8T#8U#8V#8W#8X#8Y#9##9$#9%#9&#9'#9(#9)#9*#9+#9,#9-#9.#9/#90#91#92#93#94#95#96#97#98#99#9:#9;#9<#9=#9>#9?#9@#9A#9B#9C#9D#9E#9F#9G#9H#9I#9J#9K#9L#9M#9N#9O#9P#9Q#9R#9S#9T#9U#9V#9W#9X#9Y#9Z#:##:$#:%#:&#:'#:(#:)#:*#:+#:,#:-#:.#:/#:0#:1#:2#:3#:4#:5#:6#:7#:8#:9#::#:;#:<#:=#:>#:?#:@#:A#:B#:C#:D#:E#:F#:G#:H#:I#:J#:K#;;#;<#;C#<4#<6#<8$7S$8F$8G$8K$F3$F9%53%5<%5=%5>%7C%;#%<,%<-%<.%</%<0%<1%<2%<3%<4%<5%<6%<7%<8%<9%<:%<;%<<%<=%<>%<?%<@%<A%<B%<C%<D%<E%<F%<G%<H%<I%<J%<K%<L%<M%<N%<O%<P%<Q%<R%<S%<T%<U%<V%<W%<X%<Y%<Z%=#%=$%=%%=&%='%=(%=)%=*%=+%=,%=-%=.%=/%=0%=1%=2%=3%=4%=5%=6%=7%=8%=9%=:%=;%=<%==%=>%=?%=@%=A%=B%=C%=D%=E%=F%=G%=H%=I%=J%=K%=L%=M%=N%=O%=P%=Q%=R%=S%=T%=U%=V%=W%=X%=Y%=Z%>#%>$%>%%>&%>'%>(%>)%>*%>+%>,%>-%>.%>/%>0%>1%>2%>3%>4%>5%>6%>7%>8%>9%>:%>;%><%>=%>>%>?%>@%>A%>B%>C%>D%>E%>F%>G%>H%>I%>J%>K%>L%>M%>N%>O%>P%>Y%>Z%?#%?$%?%%?&%?'%?(%?)%?*%?+%?,%?-%?.%?/%?0%?1%?2%?3%?4%?5%?6%?7%?8%?9%?:%?;%?<%?=%?>%??%?@%?A%?B%?C%?D%?E%?F%?G%?H%?I%?J%?K%?L%?M%?N%?O%?P%?Q%?R%?S%?T%?U%?V%?W%?X%?Y%?Z%@#%@$%@%%@&%@'%@(%@)%@*%@+%@,%@-%@.%@/%@0%@1%@2%@3%@4%@5%@6%@7%@8%@9%@:%@;%@<%@=%@>%@?%@@%@A%@B%@C%@D%@E%@F%@G%@H%@I%@J%@S%A#%A)%A3%A;%AC%AK%AS%AY%B+%B3%B;%BC%BK%BY%C#%C+%C3%C;%CC%CK%CS%CX%CY%D#%D)%D*%D-%D0%D1%D3%D;%D?%DA%DC%DK%DS%E%%E(%E)%E+%G4%G5%GB%GC%GS%H+%J%%J&%J)%J+%J.%J/%JJ%JK%JO%JP%JT%JU%JW%JY%K)%K-%K1%K2%KS%L+%L/%L0&#3&#M&E#&ES&ET&EU&EX&EZ&F#&F$&F%&F&&F'&F(&F,&F-&F.&F0&F1&F9&F<&F=&F>&F?&F@&FA&FB&FC&FD&FE&FF&FG&FH&FI&FJ&FK&FL&FM&FN&FO&FP&FQ&FR&FS&FT&FU&FV&FW&FX&FY&FZ&G#&G$&G%&G&&G'&G(&G)&G*&G+&G,&G-&G.&G/&G0&G1&G2&G3&G4&G5&G6&G7&G8&G9&G:&G;&G<&G=&G>&G?&G@&GA&GB&GC&GD&GE&GF&GG&GH&GI&GJ&GK&GL&GM&GN&GO&GP&GQ&GR&GS&GT&GU&GV&GW&GX&GY&GZ&H#&H$&H%&H&&H'&H(&H)&H*&H+&H,&H-&H.&H0&H7&H8&H9&H:&H>&H?&HK&I9&I:&I;&I@&IA0C$0C%0C&0C'0C(0C)0C*0C+0C,0C-0C.0C/0C00C10C20C30C40C50C60C70C80C90C:0C;0C<0C=0C>0C?0C@0CA0CB0CC0CD0CE0CF0CG0CH0CI0CJ0CK0CL0CM0CN0CO0CP0CQ0D,0D-0D.0D/0D00D10D20D30D40D50D60D70D80D90D:0D;0D<0D=0D>0D?0D@0DA0DB0DC0DD0DE0DF0DI0G&0G'0G(0G)0G*0G+0G,0G-0G.0G/0G00G10G20G50G60G70G80G90G:0G;0G<0G=0G>0G?0G@0GA0GB0GC0GD0GE0GF0GG0GH0GI0GJ0GK0GL0GM0GN0GO0GP0GQ0GR0GS0GT0GU0GV0GW0GX0GY0GZ0H#0H$0H%0H&0H'0H(0H)0H*0H+0H,0H-0H.0H/0H00H10H20H30H40H50H60H70H80H90H:0HD0HE0HF0HG0HH0HJ0HK0HL0HM0HN0HO0HP0HQ0HR0HS0HW0HX0HY0HZ0I$0I%0I&0I)0I*0I+0I,0I-0I.0I/0I00I10I20I30I40I50I60I70I80I90I:0I;0I<0I=0IB0IC0IH0II0IJ0IK0IL0IM0IN0IO0IP0IQ0IR0IS0IT0IU0IV0IW0J#0J$0J%0J&0J(0J)0J*0J+0J,0J-0J.0J/0J00J10J20J30J40J50J60J70JL0JP0JQ0JR0JS0JV0YC0Z60Z70ZE0ZK1$+7>;7>B7>N7>S7QT7R680381#83;84'86R87%87&87587687=87>87@8?C8?D8?F8?I8?J8@<8@=8@K8WC8X>8ZK9#)9V;9W#@US@V;@W>@WWI.UI/7I/QI/XI/YI03I0MI1/I1II1MI1NI1OI1PI1WI1XI2+I2EI3'I3AI4#I4=I4WI59I5SI65I6OI71I7KI8-I8GI9)I9CI:%I:BI;%I;>I;?I;EI<'I<@I<AI<GI=)I=BI=CI=II>+I>DI>EI>KI?-I?FI?GI?MI?NI?OJ(KJ(UJ(VJ)SJ)TJ*#J*$J*%J*&J*(J*)J*,J*-J*CJ*DJ*EJ*FJ*GJ*HJ*IJ*JJ*MJ*NJ*OJ*PJ*QJ*RJ*SJ*TJ*UJ*VJ*WJ*XJ*YJ*ZJ+#J+3J+:J,8J-3J.+J/1JW%JWG";
+// What has a case, and what is skipped, for the rule about a sigma at the end of a word.
+const __CASED: string = "#$,#$F#$L#%.#&%#&&#&0#&1#&5#&6#&;#&R#&S#':#';#*V#*W#+##+'#.O#.Q#/3#2K#2O#2Q#2S#2V#2Y#2Z#3##3)#3*#3+#3.#3/#30#31#3E#3F#5)#5*#7E#7M#:K#:L#;:#;C#<4$7#$7I$7J$7K$7P$7Q$7S$8F$8H$8K$DK$F1$F3$F9%53%5>%5C%66%68%6;%7C%87%9>%9K%9L%:6%<+%A)%A+%A1%A3%AY%B#%B)%B+%B3%B4%B5%B6%B7%B8%B9%B:%BY%C#%CX%CY%D(%D)%D*%D-%D0%D1%D8%D;%D?%DA%DG%DK%DX%E%%E(%E)%E0%IU%IV%IZ%J#%J%%J/%J0%J1%J4%J9%J?%J@%JA%JB%JC%JD%JE%JI%JJ%JP%JT%JU%JW%K#%K(%K-%K1%K2%KC%L+%L.%L0%ZQ&#M&D+&F7&F9&H0&H6&H:&H=&H?&HK&I9&I:&I;&I@&IA0C#0CQ0D+0DG0G%0H;0H<0HS0HV0HZ0I#0J90J=0J>0JP0JR0JU0JV0YC0Z60Z;0ZD0ZG0ZI0ZK1$+7>;7>B7>N7>S7Q47QN7QT7R68/C81#82K83783;84'86+86686786F86G86N86O86Q86R87%87&87587687=87>87@8V;8W68WC8X>8Z+8ZA8ZK9#)9US9W#@U3@V;@W#@W<@W>@WWI.;I/XI/YI10I11I13I15I16I18I1:I1<I1@I1AI1MI1NI1OI1PI1WI1XI3)I3*I3.I30I38I39I3@I3AI4%I4&I4*I4+I40I41I42I45I4<I4=I:BI:CI;$I;%I;>I;?I<&I<'I<@I<AI=(I=)I=BI=CI>*I>+I>DI>EI?,I?-I?FI?GI?OJ(KJ(UJ(VJ+#J+3J+:JV;JWGKCSKD5KD;KDUKE#KE=";
+const __CASE_IGNORED: string = "##J##K##Q##R#$%#$&#$I#$J#$K#$L#&##&$#&(#&)#&*#&+#&/#&0#&2#&4#/3#2K#2O#2Q#2U#2V#3'#3)#3*#3+#7F#7M#;;#;=#;B#;C#<6#<8#<<#=1#=2#=3#=4#=6#=7#=9#=:#==#>/#>0#>;#>A#>K#>V#>W#>X#?C#?D#?N#@+#@;#@<#B1#B9#B:#BD#BE#BI#C2#C3#C4#C5#CS#D6#EY#F,#G.#G9#G=#G>#G@#GA#GY#H9#I,#I/#J##J$#J+#J-#J2#J;#K,#L.#M-#M.#M/#M0#M4#M<#M@#MA#MD#MK#MU#MW#N,#N-#N<#N=#O?#O@#OD#OH#OP#OQ#P-#P/#PI#PJ#PL#PN#QO#QP#QT#QV#QZ#R$#R&#R)#R,#R-#RK#RM#RP#RQ#S$#S&#T'#T(#T,#T1#T2#T4#T8#T9#TM#TO#U-#U3#U4#U5#V7#V8#V:#V;#V<#V@#VH#VI#VN#VR#W%#W'#WE#WF#XK#XL#XX#XY#YS#YT#YW#YX#ZW#ZX#ZY$#$$#)$#,$#-$#1$#8$#:$#E$#G$$,$$-$%/$%0$%2$%3$%9$%:$%?$%A$%U$%W$&;$&=$'>$'@$'D$'H$'P$'Q$(-$(/$(L$(M$*%$*&$*-$*0$*1$*2$+T$+U$+W$,&$,1$,:$.,$.-$./$.8$.A$.B$.C$.J$0#$0%$0@$0A$0B$0C$0D$0E$1D$1R$1S$1X$1Y$2#$2($23$24$2X$3)$3*$4X$5$$5%$5+$5,$5.$50$52$5K$5M$5Q$5T$6,$60$6=$6>$6@$6B$6H$6I$6X$6Y$8G$8H$C@$CC$T=$T@$U%$U'$UE$UG$V-$V/$W7$W9$W:$WA$WI$WJ$WL$WW$WZ$X#$X($X)$XV$Y#$YV$YW%#(%#*%#L%#M%%S%%V%%Z%&$%&-%&.%&4%&7%*2%*4%*6%*7%+9%+:%+;%+B%+C%+D%+E%+F%+H%+P%+V%,(%,*%,+%,R%,S%-#%.,%.;%.?%/7%/8%/9%/>%/?%/@%/E%/F%06%0?%0K%0M%15%19%1;%1=%1>%1A%2A%2B%2C%2E%2H%2I%2J%2M%3O%3W%3Y%4#%5+%51%6K%6N%6O%7$%7%%7,%70%71%77%78%7;%7=%87%9>%9K%9L%:6%<+%D(%D)%D*%D-%D8%D;%DH%DK%DX%E#%E0%E2%E>%EC%EK%EM%EW%EX%EZ%F#%F%%F*%G#%G(%G)%G3%G4%G5%GB%GC%GR%H+%I#%ID&F7&F9&H:&H=&JJ&JK&JZ&K#&LK&M3&N*&N+&V@&VA&W-&W1&W4&W9&W>&W?&Y,&Y2&ZW&ZZ0&P0&Q0=+0=10B'0B(0CR0CV0CW0D)0D*0D+0DG0DK0F+0F-0F;0G%0H;0H<0HS0HV0JL0JP0JS0JU0K%0K&0K)0K*0K.0K/0KH0KJ0KO0KP0N?0NA0O#0O50OB0OC0P10P90PR0Q%0QS0QV0RN0RO0RQ0RU0RW0RY0S20S30SH0SJ0TT0TZ0U$0U&0U(0U*0U60U70U?0U@0V+0V,0V70V80W30W40W50W80W:0W<0WA0WC0WD0WE0X(0X)0X70X90X>0X@0XA0XB0Z60Z;0ZD0ZG1$P1$Q1$S1$T1$X1$Y7>Y7>Z7AE7AV7L+7L;7L>7L?7LK7M#7ME7MF7MH7MI7PJ7PK7PR7PS7PY7PZ7Q-7Q.7QQ7QR7QS7QT7RK7RL7SA7SC7TN7TO7U,7U/8&88&98*;8*<8-)8-.8?C8?I8?J8@<8@=8@K8K$8K'8K(8K*8K/8K38L#8L&8L*8L+8O(8O*8Y78Y;8Z)8Z*8ZD8ZI8ZJ8ZK9(69(89(P9(Q9(T9)#9)C9)S9+)9+49,-9,19.<9.=9/;9/J90;90<90>90@90J90M91F91J91L91N91P91Q91U91V92(92)93#93&93J93O93P93X95&95'95395596196:96D96H96J96K98:98=98?98@98A98C98I98J98L98M9;B9;C9;F9;N9<+9<-9=.9=09=39=49=Y9>(9>+9>09?>9?D9?Q9?R9?S9?T9?U9?V9@,9@.9AK9AS9AU9AX9AY9AZ9B99B:9CV9D$9D%9D&9D*9D,9D-9D/9H=9HA9HG9HI9HJ9HL9I/9I19JN9JV9JX9JY9JZ9K$9LV9LW9LX9LY9M#9M)9M*9M+9NX9NY9NZ9O#9O%9O)9O*9O/9SR9T#9T$9T&9XF9XH9XI9XJ9XN9XO:#7:#;:#=:#?:#C:#D:$,:$6:%&:%,:%.:%2:%::%;:%D:%J:%L:%O:&E:&R:&S:&U:*;:*<:*=:*@:*A:*B:.+:.2:.3:.9:.::.;:/U:03:05:0<:0=:0?:0@:0B:2L:2R:2U:2V:2W:2Y:2Z:3):3*:3+:4;:4=:4@:4A:4B:4C:5L:5M:6+:6,::N::P:;#:;%:;Y:<&:<+:<,:<-:<.:<E:<F<+S<,,<,2<,A?Q1?Q=?Q@?QC@F+@F0@G3@G:@GC@GG@PK@PN@Q>@Q@@Z*@Z+A#2A#CA$KA$MA$NA$PA%%A%'F1CF1GF1HF1OF1PF1RG3@G3BG3CG3GHOCHP9HP;HPRHY:HY<HZBHZEHZNI#&I#(I#/I#MI#QI&=I&@I&VI&XIISIJRIJVIKPIKXIKYIL/IL0ILFILKILLIM#J,8J-:J-;J-LJ-NJ-UJ-VJ-XJ-YJ.&J.+J/1J/RJ/SJ2KJ2YJ9AJ9BJ:GJ:KJCNJCSJH9JH;JLNJLOJLQJLRJLYJM#JM(JM)JM2JM3JUCJUJJWGJWOKPFKPK";
+// The characters that are several in upper case, each with what it becomes, between bars.
+const __UPPER_MANY: string = "|ßSS|ŉʼN|ǰJ̌|ΐΪ́|ΰΫ́|ևԵՒ|ẖH̱|ẗT̈|ẘW̊|ẙY̊|ẚAʾ|ὐΥ̓|ὒΥ̓̀|ὔΥ̓́|ὖΥ̓͂|ᾀἈΙ|ᾁἉΙ|ᾂἊΙ|ᾃἋΙ|ᾄἌΙ|ᾅἍΙ|ᾆἎΙ|ᾇἏΙ|ᾈἈΙ|ᾉἉΙ|ᾊἊΙ|ᾋἋΙ|ᾌἌΙ|ᾍἍΙ|ᾎἎΙ|ᾏἏΙ|ᾐἨΙ|ᾑἩΙ|ᾒἪΙ|ᾓἫΙ|ᾔἬΙ|ᾕἭΙ|ᾖἮΙ|ᾗἯΙ|ᾘἨΙ|ᾙἩΙ|ᾚἪΙ|ᾛἫΙ|ᾜἬΙ|ᾝἭΙ|ᾞἮΙ|ᾟἯΙ|ᾠὨΙ|ᾡὩΙ|ᾢὪΙ|ᾣὫΙ|ᾤὬΙ|ᾥὭΙ|ᾦὮΙ|ᾧὯΙ|ᾨὨΙ|ᾩὩΙ|ᾪὪΙ|ᾫὫΙ|ᾬὬΙ|ᾭὭΙ|ᾮὮΙ|ᾯὯΙ|ᾲᾺΙ|ᾳΑΙ|ᾴΆΙ|ᾶΑ͂|ᾷΑ͂Ι|ᾼΑΙ|ῂῊΙ|ῃΗΙ|ῄΉΙ|ῆΗ͂|ῇΗ͂Ι|ῌΗΙ|ῒΪ̀|ΐΪ́|ῖΙ͂|ῗΪ͂|ῢΫ̀|ΰΫ́|ῤΡ̓|ῦΥ͂|ῧΫ͂|ῲῺΙ|ῳΩΙ|ῴΏΙ|ῶΩ͂|ῷΩ͂Ι|ῼΩΙ|ﬀFF|ﬁFI|ﬂFL|ﬃFFI|ﬄFFL|ﬅST|ﬆST|ﬓՄՆ|ﬔՄԵ|ﬕՄԻ|ﬖՎՆ|ﬗՄԽ|𝾕SS|";
+
+// Whether a character is in one of the runs of a table.
+fn __in_table(table: &string, code: i64) -> bool {
+    let mut low = 0;
+    let mut high = len(table) / 3;
+    while low < high {
+        let middle = (low + high) / 2;
+        let at = middle * 3;
+        let edge = ((table[at] - 35) * 56 + table[at + 1] - 35) * 56 + table[at + 2] - 35;
+        if edge <= code {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low & 1 == 1
+}
+
+// White space that takes more than one byte.
+fn __is_wide_space(code: i64) -> bool {
+    code == 0x85 || code == 0xA0 || code == 0x1680 || code >= 0x2000 && code <= 0x200A
+        || code == 0x2028 || code == 0x2029 || code == 0x202F || code == 0x205F || code == 0x3000
+}
+
+// How many bytes the white space takes that starts at the byte `at`; 0 if there is none.
+fn __space_at(s: &string, at: i64) -> i64 {
+    let byte = s[at];
+    if byte < 128 {
+        return to_i64(byte == ' ' || byte >= 9 && byte <= 13);
+    }
+    if byte != 0xC2 && (byte < 0xE1 || byte > 0xE3) {
+        return 0;
+    }
+    let c = __decode(__word(s) + 8 + at, len(s) - at);
+    if __is_wide_space(c & 0xFFFFFFFF) { c >> 32 } else { 0 }
+}
+
+// The same for the white space that ends before the byte `to`.
+fn __space_before(s: &string, to: i64) -> i64 {
+    let byte = s[to - 1];
+    if byte < 128 {
+        return to_i64(byte == ' ' || byte >= 9 && byte <= 13);
+    }
+    let mut from = to - 1;
+    while from > 0 && s[from] & 192 == 128 {
+        from -= 1;
+    }
+    if __space_at(s, from) == to - from { to - from } else { 0 }
+}
+
+// What the rule for a sigma skips: marks, apostrophes, full stops and the like.
+fn __is_case_ignored(code: i64) -> bool {
+    if code >= 0xE0000 {
+        return code == 0xE0001 || code >= 0xE0020 && code < 0xE0080 || code >= 0xE0100 && code < 0xE01F0;
+    }
+    __in_table(__CASE_IGNORED, code)
+}
+
+// Whether the next character that counts, from the byte `at` on, has a case.
+fn __cased_after(s: &string, at: i64) -> bool {
+    let mut i = at;
+    while i < len(s) {
+        let c = __decode(__word(s) + 8 + i, len(s) - i);
+        let code = c & 0xFFFFFFFF;
+        if !__is_case_ignored(code) {
+            return __in_table(__CASED, code);
+        }
+        i += c >> 32;
+    }
+    false
+}
+
+// The same for the one before the byte `at`.
+fn __cased_before(s: &string, at: i64) -> bool {
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        while i > 0 && s[i] & 192 == 128 {
+            i -= 1;
+        }
+        let code = __decode(__word(s) + 8 + i, len(s) - i) & 0xFFFFFFFF;
+        if !__is_case_ignored(code) {
+            return __in_table(__CASED, code);
+        }
+    }
+    false
+}
+
+// The characters that one character is in upper case, if it is more than one.
+fn __upper_many(code: i64) -> string {
+    let near = code >= 0xDF && code <= 0x587 || code >= 0x1E96 && code <= 0x1FFC
+        || code >= 0xFB00 && code <= 0xFB17;
+    if !near {
+        return "";
+    }
+    let mut key = "|";
+    key.push_char(code);
+    let at = __find_part(__UPPER_MANY, key, 0);
+    if at < 0 {
+        return "";
+    }
+    let from = at + len(key);
+    __part(__UPPER_MANY, from, __find_part(__UPPER_MANY, "|", from))
+}
+
+// The parts between white space of ASCII: spaces, tabs, line breaks and form feeds.
+fn split_ascii_whitespace(s: &string) -> vec<string> {
+    let mut out: vec<string> = [];
+    let mut from = 0;
+    for i in 0..len(s) + 1 {
+        if i == len(s) || is_ascii_whitespace(s[i]) {
+            if i > from {
+                out.push(__part(s, from, i));
+            }
+            from = i + 1;
+        }
+    }
+    out
+}

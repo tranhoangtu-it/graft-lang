@@ -70,14 +70,56 @@ fn is_space(b: &u8) -> bool {
     matches!(b, b' ' | 9..=13)
 }
 
-fn trim_start(s: &[u8]) -> &[u8] {
-    let from = s.iter().position(|b| !is_space(b)).unwrap_or(s.len());
-    &s[from..]
+/// How many bytes the white space takes that `s` starts with, also what Unicode has beyond ASCII.
+fn space_len(s: &[u8]) -> usize {
+    match s {
+        [b' ' | 9..=13, ..] => 1,
+        [0xC2, 0x85 | 0xA0, ..] => 2,
+        [0xE1, 0x9A, 0x80, ..]
+        | [0xE2, 0x80, 0x80..=0x8A | 0xA8 | 0xA9 | 0xAF, ..]
+        | [0xE2, 0x81, 0x9F, ..]
+        | [0xE3, 0x80, 0x80, ..] => 3,
+        _ => 0,
+    }
 }
 
-fn trim_end(s: &[u8]) -> &[u8] {
-    let to = s.iter().rposition(|b| !is_space(b)).map_or(0, |i| i + 1);
-    &s[..to]
+fn trim_start(mut s: &[u8]) -> &[u8] {
+    loop {
+        match space_len(s) {
+            0 => return s,
+            n => s = &s[n..],
+        }
+    }
+}
+
+fn trim_end(mut s: &[u8]) -> &[u8] {
+    loop {
+        let last = (1..=3).find(|n| s.len() >= *n && space_len(&s[s.len() - n..]) == *n);
+        match last {
+            Some(n) => s = &s[..s.len() - n],
+            None => return s,
+        }
+    }
+}
+
+/// The parts between white space of any kind.
+fn words(s: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let (mut at, mut from) = (0, None);
+    while at < s.len() {
+        match space_len(&s[at..]) {
+            0 => {
+                from.get_or_insert(at);
+                at += 1;
+            }
+            n => {
+                out.extend(from.take().map(|f| &s[f..at]));
+                at += n;
+            }
+        }
+    }
+    out.extend(from.map(|f| &s[f..]));
+    out
 }
 
 fn split(s: &[u8], at: &[u8]) -> Vec<Val> {
@@ -792,7 +834,7 @@ impl<'a> Machine<'a> {
                 Val::list(parts.into_iter().map(without).collect())
             }
             "words" => {
-                let parts = s.split(is_space).filter(|w| !w.is_empty());
+                let parts = words(s).into_iter();
                 Val::list(parts.map(|w| Val::bytes(w.to_vec())).collect())
             }
             "chars" => Val::list(chars(s)),
@@ -834,6 +876,14 @@ impl<'a> Machine<'a> {
                 Val::bytes(parts.join(rest[1].str()))
             }
             "repeat" => Val::bytes(s.repeat(rest[0].int().max(0) as usize)),
+            "to_upper" | "to_lower" if std::str::from_utf8(s).is_ok() => {
+                let text = String::from_utf8_lossy(s);
+                let other = match name {
+                    "to_upper" => text.to_uppercase(),
+                    _ => text.to_lowercase(),
+                };
+                Val::bytes(other.into_bytes())
+            }
             "to_upper" => {
                 let upper = in_case(s, char::is_ascii_lowercase, |c| c.to_uppercase().collect());
                 // The one letter that becomes two.
@@ -858,7 +908,7 @@ impl<'a> Machine<'a> {
                 Val::Bool(!s.is_empty() && characters(s).iter().all(letter))
             }
             "is_digit" => Val::Bool(!s.is_empty() && s.iter().all(u8::is_ascii_digit)),
-            "is_space" => Val::Bool(!s.is_empty() && trim_start(s).is_empty()),
+            "is_space" => Val::Bool(!s.is_empty() && s.iter().all(is_space)),
             "pad_start" | "pad_end" => {
                 let characters = s.iter().filter(|b| **b & 0xC0 != 0x80).count() as i64;
                 let filling = vec![b' '; (rest[0].int() - characters).max(0) as usize];

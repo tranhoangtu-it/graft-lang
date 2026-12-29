@@ -23,7 +23,7 @@ fn show() uses io {
         print("{}|{}|", pad_end(row[0], 10), pad_start(row[1], 4));
     }
     print("[{}]", pad_start("abc", -1));
-    print("ß İ ŉ stay: {} {}", to_upper("ß ŉ"), codes(to_lower("İ")));
+    print("ß ŉ İ are several: {} {}", to_upper("ß ŉ"), codes(to_lower("İ")));
 }
 
 fn main() uses io {
@@ -41,5 +41,5 @@ fn main() uses io {
 //> Đà Nẵng   |   7|
 //> a longer name|1234|
 //> [abc]
-//> ß İ ŉ stay: SS ŉ [304]
+//> ß ŉ İ are several: SS ʼN [105, 775]
 //> 0

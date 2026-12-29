@@ -27,3 +27,24 @@ fn eq_ignore_ascii_case(c: char, other: char) -> bool {
     let lower = |c: char| if c >= 'A' && c <= 'Z' { to_i64(c) + 32 } else { to_i64(c) };
     lower(c) == lower(other)
 }
+
+// Those that are not of ASCII stay as they are.
+fn to_ascii_uppercase(c: char) -> char {
+    if c >= 'a' && c <= 'z' { to_upper(c) } else { c }
+}
+
+fn to_ascii_lowercase(c: char) -> char {
+    if c >= 'A' && c <= 'Z' { to_lower(c) } else { c }
+}
+
+fn make_ascii_uppercase(c: &mut char) {
+    *c = to_ascii_uppercase(c);
+}
+
+fn make_ascii_lowercase(c: &mut char) {
+    *c = to_ascii_lowercase(c);
+}
+
+fn is_control(c: char) -> bool {
+    c < ' ' || c >= 127 && c < 160
+}
