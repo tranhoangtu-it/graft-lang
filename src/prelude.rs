@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use crate::ast::{Kind, Node};
+use crate::ast::Node;
 use crate::check;
-use crate::defs::{self, Signatures, LIBRARY, RESERVED_PREFIX};
+use crate::defs::{self, Signatures, Unread, LIBRARY, RESERVED_PREFIX};
 use crate::lexer::SyntaxError;
 use crate::link::Os;
 use crate::parser::parse_file;
@@ -56,11 +56,8 @@ fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// Gives an item of the library its full name.
 fn in_library(mut item: Node, module: &str) -> Node {
-    if !item.kind.is_type_item() && !item.val.starts_with(RESERVED_PREFIX) {
-        item.val = match module {
-            "" => format!("{LIBRARY}::{}", item.val),
-            m => format!("{LIBRARY}::{m}::{}", item.val),
-        };
+    if !item.kind.is_type_item() {
+        item.val = full_name(&item.val, module);
     }
     item
 }
@@ -110,30 +107,23 @@ fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
     items
 }
 
-/// A function without what it does: all that is known of it until it is needed.
-fn declaration(item: &str) -> String {
-    let end = item.find("{\n").or_else(|| item.find("{\r"));
-    match end {
-        Some(end) if item.starts_with("fn ") => format!("{}{{}}", &item[..end]),
-        _ => item.to_string(),
-    }
+/// The full name of a function of the library, by its text.
+fn name_of(text: &str, module: &str) -> Option<String> {
+    let rest = text.strip_prefix("fn ")?;
+    let name = &rest[..rest.find(['(', '<'])?];
+    Some(full_name(name, module))
 }
 
-/// A function of the library. Its body is parsed when a program needs it: few
-/// programs need many of them, and all of them together would take most of the time a
-/// small program takes to build.
-struct Function {
-    module: &'static str,
-    file: u32,
-    /// Lines of the file before it.
-    above: u32,
-    text: &'static str,
-    parsed: OnceLock<Result<Node, String>>,
+fn full_name(name: &str, module: &str) -> String {
+    match module {
+        _ if name.starts_with(RESERVED_PREFIX) => name.to_string(),
+        "" => format!("{LIBRARY}::{name}"),
+        m => format!("{LIBRARY}::{m}::{name}"),
+    }
 }
 
 /// The library for one system.
 pub(crate) struct Library {
-    functions: HashMap<String, Function>,
     pub(crate) sigs: Signatures,
     /// The functions whose types are noted in their trees.
     checked: Mutex<HashSet<String>>,
@@ -148,26 +138,24 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        let mut functions = HashMap::new();
+        let mut unread = HashMap::new();
         for (file, (module, source)) in sources(os).enumerate() {
             for (above, text) in split_items(source) {
-                let item = parse_one(&declaration(text), file as u32, module)?;
-                if item.kind == Kind::Fn {
-                    let function = Function {
-                        module,
-                        file: file as u32,
-                        above,
-                        text,
-                        parsed: OnceLock::new(),
-                    };
-                    functions.insert(item.val.clone(), function);
+                match name_of(text, module) {
+                    Some(name) => {
+                        unread.insert(name, Unread::new(module, file as u32, above, text));
+                    }
+                    None => declared.push(parse_one(text, file as u32, module)?),
                 }
-                declared.push(item);
             }
         }
+        let mut sigs = defs::library_signatures(&declared);
+        for name in unread.keys() {
+            sigs.note_receiver(name);
+        }
+        sigs.unread = unread;
         Ok(Library {
-            sigs: defs::library_signatures(&declared),
-            functions,
+            sigs,
             checked: Mutex::new(HashSet::new()),
         })
     };
@@ -199,7 +187,7 @@ pub(crate) fn signatures() -> Option<&'static Signatures> {
 impl Library {
     /// The function with this full name, checked, so that its tree has all notes.
     pub(crate) fn function(&self, name: &str) -> Result<Option<&Node>, String> {
-        let Some(function) = self.functions.get(name) else {
+        let Some(function) = self.sigs.unread.get(name) else {
             return Ok(None);
         };
         let item = function
@@ -227,6 +215,7 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::Kind;
 
     #[test]
     fn no_name_is_declared_twice() {
@@ -253,16 +242,15 @@ mod tests {
                     functions += 1;
                 }
             }
-            assert_eq!(library.functions.len(), functions);
-            let declared: Vec<Node> = sources(os)
-                .flat_map(|(module, text)| split_items(text).into_iter().map(move |t| (module, t)))
-                .map(|(module, (_, text))| {
-                    parse_one(&declaration(text), 0, module).expect("parses")
-                })
-                .collect();
-            assert_eq!(declared.len(), whole.items.len());
-            for (alone, item) in declared.iter().zip(&whole.items) {
-                let hashes = [alone, item].map(defs::signature_hash);
+            assert_eq!(library.sigs.unread.len(), functions);
+            // What is read of a function before it is called says the same of its types.
+            for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
+                let declared = library.sigs.unread[&item.val].declaration();
+                let module = crate::defs::module_of(&item.val);
+                let module = module.strip_prefix(LIBRARY).unwrap_or(module);
+                let alone =
+                    parse_one(&declared, 0, module.trim_start_matches("::")).expect("it parses");
+                let hashes = [&alone, item].map(defs::signature_hash);
                 assert_eq!(hashes[0], hashes[1], "{}", item.val);
             }
         }

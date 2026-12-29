@@ -46,7 +46,7 @@ fn main() {
     print(u, v);
 }
 
-//> 2^3 * 3^2 * 5 err("bad -1")
+//> 2^3 * 3^2 * 5 Err("bad -1")
 //> Hello, World!    3| xWorld 5 end {doubled} World
 //> World = Hello, World!    3|}
 //> 6 {} { not } 100% Dear World

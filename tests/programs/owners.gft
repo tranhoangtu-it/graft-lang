@@ -263,10 +263,10 @@ fn main() uses io {
 //> [3, 3, 4, 4, 5, 5]
 //> ["aaaaa", "aaaaa"] bbbbb
 //> k0stop!
-//> none some(1)
-//> some(9) some("banana")
+//> None Some(1)
+//> Some(9) Some("banana")
 //> 98
 //> abc 2
 //> ["abcd"]
-//> some(6)
+//> Some(6)
 //> 0

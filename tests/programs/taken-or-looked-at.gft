@@ -77,7 +77,7 @@ fn main() uses io {
 //> 0s1 0s2 0s3 1s1 1s2 1s3 ["s1", "s2", "s3"]
 //> ["s1", "s2", "s3", "a", "b", "c"]
 //> Pair(One("s1"), Nothing) 9
-//> some("s7") 2
+//> Some("s7") 2
 //> s7
 //> 2
 //> ["s1!", "more"]

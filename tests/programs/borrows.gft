@@ -105,5 +105,5 @@ fn main() uses io {
 //> m {"k": Item { name: "m", count: 10, tags: ["one"] }}
 //> 14 15
 //> Point { x: 10, y: 7 }
-//> some("st")
+//> Some("st")
 //> [10, 3, 4, 5] [1, 8]

@@ -42,6 +42,8 @@ pub enum Val {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// A character by its number.
+    Char(i64),
     Str(Rc<Vec<u8>>),
     /// An array, a `vec` or a slice.
     List(Rc<Vec<Val>>),
@@ -122,9 +124,39 @@ impl Val {
         }
     }
 
+    /// The values of something a loop goes over, as those of a list.
+    pub fn listed(&self) -> Vec<Val> {
+        match self {
+            Val::List(v) | Val::Set(v) => v.to_vec(),
+            Val::Range(..) => self.numbers(),
+            Val::Map(m) => {
+                let pair = |(k, v): &(Val, Val)| Val::tuple(vec![k.clone(), v.clone()]);
+                m.iter().map(pair).collect()
+            }
+            other => panic!("interpreter: expected a collection, found {other:?}"),
+        }
+    }
+
+    /// How one value stands to another.
+    pub fn ordering(o: Ordering) -> Val {
+        match o {
+            Ordering::Less => Val::variant("Less", 0, Vec::new()),
+            Ordering::Equal => Val::variant("Equal", 1, Vec::new()),
+            Ordering::Greater => Val::variant("Greater", 2, Vec::new()),
+        }
+    }
+
+    /// Whether the answer of a function for `sort_by` says that the first comes first.
+    pub fn comes_first(&self) -> bool {
+        match self {
+            Val::Variant(_, at, _) => *at == 0,
+            answer => answer.truth(),
+        }
+    }
+
     pub fn int(&self) -> i64 {
         match self {
-            Val::Int(v) => *v,
+            Val::Int(v) | Val::Char(v) => *v,
             other => panic!("interpreter: expected an integer, found {other:?}"),
         }
     }
@@ -224,7 +256,7 @@ impl Val {
             |a: &[Val], b: &[Val]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y));
         match (self, other) {
             (Val::Unit, Val::Unit) => true,
-            (Val::Int(a), Val::Int(b)) => a == b,
+            (Val::Int(a) | Val::Char(a), Val::Int(b) | Val::Char(b)) => a == b,
             (Val::Float(a), Val::Float(b)) => a == b,
             (Val::Bool(a), Val::Bool(b)) => a == b,
             (Val::Str(a), Val::Str(b)) => a == b,
@@ -265,7 +297,7 @@ impl Val {
             Some(Ordering::Equal)
         }
         match (self, other) {
-            (Val::Int(a), Val::Int(b)) => Some(a.cmp(b)),
+            (Val::Int(a) | Val::Char(a), Val::Int(b) | Val::Char(b)) => Some(a.cmp(b)),
             (Val::Float(a), Val::Float(b)) => a.partial_cmp(b),
             (Val::Big(a), Val::Big(b)) => Some(a.order(b)),
             (Val::Bool(a), Val::Bool(b)) => Some(a.cmp(b)),
@@ -291,7 +323,23 @@ impl Val {
         match self {
             Val::Unit => {}
             Val::Int(v) => put(out, &v.to_string()),
-            Val::Float(v) => put(out, &float_text(*v)),
+            Val::Float(v) if inside => put(out, &float_text(*v)),
+            Val::Float(v) => put(out, &v.to_string()),
+            Val::Char(c) => {
+                let c = char_of(*c);
+                match c {
+                    '\'' if inside => put(out, "'\\''"),
+                    '"' if inside => put(out, "'\"'"),
+                    c if inside => {
+                        let mut quoted = Vec::new();
+                        quote(&mut quoted, c.to_string().as_bytes());
+                        out.push(b'\'');
+                        out.extend_from_slice(&quoted[1..quoted.len() - 1]);
+                        out.push(b'\'');
+                    }
+                    c => put(out, &c.to_string()),
+                }
+            }
             Val::Bool(v) => put(out, &v.to_string()),
             Val::Str(b) if inside => quote(out, b),
             Val::Str(b) => out.extend_from_slice(b),
@@ -324,8 +372,28 @@ impl Val {
                 }
                 put(out, " }");
             }
-            Val::Variant(name, _, holds) => {
+            Val::Variant(name, _, holds) if name.contains('{') => {
+                let (name, fields) = name.split_once('{').expect("the names");
                 put(out, name);
+                let fields = fields.trim_end_matches('}').split(',');
+                for (i, (field, v)) in fields.zip(holds.iter()).enumerate() {
+                    put(out, if i > 0 { ", " } else { " { " });
+                    put(out, &format!("{field}: "));
+                    v.show(out, true);
+                }
+                put(out, " }");
+            }
+            Val::Variant(name, _, holds) => {
+                put(
+                    out,
+                    match &**name {
+                        "some" => "Some",
+                        "none" => "None",
+                        "ok" => "Ok",
+                        "err" => "Err",
+                        name => name,
+                    },
+                );
                 let shown: Vec<Val> = holds
                     .iter()
                     .filter(|v| !matches!(v, Val::Unit))
@@ -349,6 +417,11 @@ impl Val {
             }
         }
     }
+}
+
+pub fn char_of(number: i64) -> char {
+    let c = u32::try_from(number).ok().and_then(char::from_u32);
+    c.expect("interpreter: a character")
 }
 
 fn show_all(out: &mut Vec<u8>, items: &[Val]) {
@@ -382,7 +455,7 @@ pub fn float_text(v: f64) -> String {
     if v.is_nan() || v.is_infinite() {
         return v.to_string();
     }
-    if size >= 1e16 || size > 0.0 && size < 1e-5 {
+    if size >= 1e16 || size > 0.0 && size < 1e-4 {
         return format!("{v:e}");
     }
     let text = v.to_string();

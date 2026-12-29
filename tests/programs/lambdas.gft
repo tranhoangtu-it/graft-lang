@@ -114,17 +114,17 @@ fn main() {
 //> [8, 9, 10] ["-three"]
 //> [(3, "012"), (0, "nothing"), (5, "0123")]
 //> ["less", "less", "more"]
-//> [none, some("zero"), none]
+//> [None, Some("zero"), None]
 //> told 3 4
 //> told 0 4
 //> told 5 4
-//> some(4) none [some(4), none]
+//> Some(4) None [Some(4), None]
 //> add 4
 //> square 16
 //> double 32
 //> ["fig", "pear", "kiwi", "banana"]
 //> ["kiwi", "pear", "fig", "banana"]
-//> ["banana", "kiwi", "pear", "fig"] kiwi banana
+//> ["banana", "kiwi", "pear", "fig"] fig banana
 //> 0
 //! error: index 2 is out of range for length 2
 //!   at test.gft:104 in main

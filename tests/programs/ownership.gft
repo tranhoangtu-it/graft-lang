@@ -144,9 +144,9 @@ fn main() uses io {
 }
 //> 2 4
 //> s2 s1!
-//> ok("s5s1s2") err("s3 is bad") ok("s5")
+//> Ok("s5s1s2") Err("s3 is bad") Ok("s5")
 //> s4 s3s4
-//> ok(9) err("s3 is bad")
+//> Ok(9) Err("s3 is bad")
 //> [One("s1?"), Many(["first", "b", "stop", "c", "new"]), One("was nothing")]
 //> s1?
 //> new.c.stop.b.first.
@@ -159,5 +159,5 @@ fn main() uses io {
 //> new a s2+
 //> new a Two { a: "newer", b: "s2+" }
 //> five
-//> [none, some(["x"]), some([])]
+//> [None, Some(["x"]), Some([])]
 //> 0

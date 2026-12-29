@@ -76,9 +76,9 @@ fn main() uses io {
 //> n1!
 //> a changed
 //> false
-//> 0.0 Empty
-//> 12.0 Circle(Point { x: 1, y: 2 }, 2.0)
-//> 2.0 Path([Point { x: 0, y: 0 }, Point { x: 1, y: 1 }])
+//> 0 Empty
+//> 12 Circle(Point { x: 1, y: 2 }, 2.0)
+//> 2 Path([Point { x: 0, y: 0 }, Point { x: 1, y: 1 }])
 //> 4.5 Label("hello you")
 //> Point { x: 8, y: 64 }
 //> n8

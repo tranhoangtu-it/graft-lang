@@ -95,6 +95,6 @@ fn main() uses io {
 //> {name} 1 a 2
 //> aa
 //> just Dot;Box(Size { w: 2, h: 3 }) of 6;x;
-//> none
+//> None
 //> herethere
 //> 0

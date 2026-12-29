@@ -128,21 +128,24 @@ fn in_case(s: &[u8], plain: fn(&char) -> bool, other: fn(char) -> Vec<char>) -> 
 
 fn chars(s: &[u8]) -> Vec<Val> {
     let all = characters(s).into_iter();
-    all.map(|(_, bytes)| Val::bytes(bytes.to_vec())).collect()
+    all.map(|(code, _)| Val::Char(code.map_or(0xFFFD, i64::from)))
+        .collect()
 }
 
 /// One value the way a template wants it.
-fn show_as(v: &Val, spec: &Spec) -> Vec<u8> {
+fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec<u8> {
     let mut text = Vec::new();
-    match (v, spec.digits, spec.hex) {
+    let digits = digits.or(spec.digits.map(i64::from));
+    match (v, digits, spec.hex) {
         (Val::Float(f), Some(digits), _) => {
             text = format!("{f:.*}", digits as usize).into_bytes();
         }
         (Val::Int(i), _, true) => text = format!("{i:x}").into_bytes(),
-        _ => v.show(&mut text, false),
+        _ => v.show(&mut text, spec.quoted),
     }
     let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();
-    let missing = (spec.width as usize).saturating_sub(count);
+    let width = width.map_or(spec.width as usize, |w| w.max(0) as usize);
+    let missing = width.saturating_sub(count);
     let numeric = matches!(v, Val::Int(_) | Val::Float(_) | Val::Big(_));
     match spec.side {
         Side::Left => text.extend(vec![b' '; missing]),
@@ -174,8 +177,10 @@ impl<'a> Machine<'a> {
             match piece {
                 Piece::Text(t) => out.extend_from_slice(t.as_bytes()),
                 Piece::Value(spec) => {
-                    let v = self.value(values.next().expect("a value for every placeholder"));
-                    out.extend(show_as(&v, &spec));
+                    let mut next = || self.value(values.next().expect("a value for everything"));
+                    let width = spec.given_width.then(|| next().int());
+                    let digits = spec.given_digits.then(|| next().int());
+                    out.extend(show_as(&next(), &spec, width, digits));
                 }
             }
         }
@@ -288,7 +293,17 @@ impl<'a> Machine<'a> {
             let new = self.value(&args[1]);
             return Ok(std::mem::replace(self.at(&place), new));
         }
-        let given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
+        let mut given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
+        if module == "vec" && matches!(name, "zip" | "chain")
+            || matches!(given.first(), Some(Val::Map(_))) && module == "vec"
+        {
+            // Any collection can stand where a list is looked at.
+            for v in &mut given {
+                if matches!(v, Val::Range(..) | Val::Set(_) | Val::Map(_)) {
+                    *v = Val::list(v.listed());
+                }
+            }
+        }
         if matches!(
             given.first(),
             Some(Val::List(_) | Val::Range(..) | Val::Set(_))
@@ -312,7 +327,7 @@ impl<'a> Machine<'a> {
         };
         if let Val::Str(_) = self.read(p) {
             let number = match rest.first() {
-                Some(Val::Int(v)) => *v,
+                Some(Val::Int(v) | Val::Char(v)) => *v,
                 _ => 0,
             };
             if name == "push" && !(0..256).contains(&number) {
@@ -328,7 +343,16 @@ impl<'a> Machine<'a> {
             let s = self.string_mut(p);
             match name {
                 "push" => s.push(rest[0].int() as u8),
-                "pop" => return Ok(Val::option(s.pop().map(|b| Val::Int(i64::from(b))))),
+                "pop" => {
+                    let Some((code, bytes)) = characters(s).pop() else {
+                        return Ok(Val::option(None));
+                    };
+                    // A byte that is part of no character is given as its number.
+                    let c = code.map_or(i64::from(bytes[0]), i64::from);
+                    let left = s.len() - bytes.len();
+                    s.truncate(left);
+                    return Ok(Val::option(Some(Val::Char(c))));
+                }
                 "push_char" => {
                     let c = character.map(String::from).unwrap_or_default();
                     s.extend_from_slice(c.as_bytes());
@@ -360,7 +384,7 @@ impl<'a> Machine<'a> {
             }
             "truncate" => self.list_mut(p).truncate(rest[0].int().max(0) as usize),
             "clear" => self.list_mut(p).clear(),
-            "append" => self.list_mut(p).extend_from_slice(rest[0].items()),
+            "append" => self.list_mut(p).extend(rest[0].listed()),
             "swap" => {
                 let i = self.in_range(rest[0].int(), len, n)?;
                 let j = self.in_range(rest[1].int(), len, n)?;
@@ -381,7 +405,7 @@ impl<'a> Machine<'a> {
                     let mut at = sorted.len();
                     while at > 0 {
                         let pair = vec![x.clone(), sorted[at - 1].clone()];
-                        if !self.call_value(less, pair)?.truth() {
+                        if !self.call_value(less, pair)?.comes_first() {
                             break;
                         }
                         at -= 1;
@@ -432,6 +456,36 @@ impl<'a> Machine<'a> {
                 Val::Int(if fits { *v as i64 } else { i64::MIN })
             }
             ("to_i64", [Val::Bool(v)]) => Val::Int(i64::from(*v)),
+            ("to_i64", [Val::Char(v)]) => Val::Int(*v),
+            ("to_char", [v]) => {
+                let code = v.int();
+                match u32::try_from(code).ok().and_then(char::from_u32) {
+                    Some(_) => Val::Char(code),
+                    None => return self.trap(&format!("no character has the number {code}"), n),
+                }
+            }
+            ("to_upper" | "to_lower", [Val::Char(c)]) => {
+                let c = super::values::char_of(*c);
+                let new: Vec<char> = match name {
+                    "to_upper" => c.to_uppercase().collect(),
+                    _ => c.to_lowercase().collect(),
+                };
+                let new = if new.len() == 1 { new[0] } else { c };
+                Val::Char(i64::from(u32::from(new)))
+            }
+            ("is_letter", [Val::Char(c)]) => Val::Bool(super::values::char_of(*c).is_alphabetic()),
+            ("is_digit" | "is_space", [Val::Char(c)]) => {
+                return self.compute(name, &[Val::Int(*c)], n);
+            }
+            ("cmp", [x, y]) => Val::ordering(x.order(y).unwrap_or(Ordering::Equal)),
+            ("then", [Val::Variant(_, at, _), other]) => match at {
+                1 => other.clone(),
+                _ => a[0].clone(),
+            },
+            ("get", [Val::List(v), Val::Int(i)]) => {
+                let at = usize::try_from(*i).ok();
+                Val::option(at.and_then(|i| v.get(i)).cloned())
+            }
             ("to_f64" | "to_i64", [v @ (Val::Int(_) | Val::Float(_))]) => v.clone(),
             ("min", [x, y]) => if y.order(x) == Some(Ordering::Less) {
                 y

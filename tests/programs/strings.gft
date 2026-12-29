@@ -60,13 +60,13 @@ fn main() uses io {
 //> x, y, z
 //> a+++b+++c
 //> HELLOworld
-//> some(2) none
+//> Some(2) None
 //> true true
-//> ["a", "é", "€", "😀"]
+//> ['a', 'é', '€', '😀']
 //> world
 //> ababab
-//> some(42) some(-9223372036854775808) none
-//> none some(7) none
+//> Some(42) Some(-9223372036854775808) None
+//> None Some(7) None
 //> true false true
 //> false
 //> true
@@ -76,7 +76,7 @@ fn main() uses io {
 //>     ab|cd    |-00042|ff|   7|3.142|    2.50|
 //> {} 1
 //>    42|é    |
-//> some(169) 8
+//> Some('é') 7
 //> litera
 //> 123
 //> no newline

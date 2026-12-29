@@ -202,7 +202,7 @@ fn __write_float(out: i64, x: f64, alone: bool) -> i64 {
 
 // Writes `count` digits with the point after the first `point` of them.
 fn __show_decimal(out: i64, at: i64, count: i64, point: i64, alone: bool) -> i64 {
-    if !alone && (point < -4 || point > 16) {
+    if !alone && (point < -3 || point > 16) {
         let mut s = __add_bytes(out, at, 1);
         if count > 1 {
             s = __add_bytes(__add_byte(s, '.'), at + 1, count - 1);

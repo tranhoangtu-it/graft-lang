@@ -1,0 +1,154 @@
+// Patterns inside of patterns, arms with a condition, and values with names.
+enum Expr { Num(i64), Name(string), Neg(Expr), Add(Expr, Expr), Mul(Expr, Expr) }
+struct Point { x: i64, y: i64 }
+enum Shape { Dot, Circle { at: Point, r: f64 }, Label { at: Point, text: string } }
+
+const LIMIT: i64 = 10;
+const HOME: Shape = Shape::Circle { r: 2.0, at: Point { x: 1, y: 2 } };
+
+fn simple(e: Expr) -> Expr {
+    match e {
+        Expr::Add(Expr::Num(a), Expr::Num(b)) => Expr::Num(a + b),
+        Expr::Add(Expr::Num(0), x) => simple(x),
+        Expr::Mul(Expr::Num(1), x) => simple(x),
+        Expr::Mul(Expr::Num(0), _) => Expr::Num(0),
+        Expr::Neg(Expr::Neg(x)) => simple(x),
+        Expr::Add(a, b) => Expr::Add(simple(a), simple(b)),
+        other => other,
+    }
+}
+
+fn kind(n: i64) -> string {
+    match n {
+        x if x < 0 => "negative {x}",
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        LIMIT => "the limit",
+        x if x % 2 == 0 && x > 100 => "big even",
+        11..=19 => "teen",
+        _ => "other",
+    }
+}
+
+fn both(a: option<string>, b: option<string>) -> string {
+    match (a, b) {
+        (some(x), some(y)) if x.len() > 3 => "long {x} {y}",
+        (some(x), some(y)) => x + "+" + y,
+        (some(x), none) => x,
+        (none, some(x)) => x,
+        (none, none) => "nothing",
+    }
+}
+
+fn named(s: Shape) -> string {
+    match s {
+        Shape::Circle { at: Point { x: 0, y: 0 }, r } if r > 1.0 => "big at zero",
+        Shape::Circle { r, .. } => "circle {r}",
+        Shape::Label { text, at: Point { x, .. } } => text + "@{x}",
+        Shape::Dot => "dot",
+    }
+}
+
+// Only looks, and changes in place.
+fn grow(s: &mut Shape) {
+    match s {
+        Shape::Circle { r, at: Point { x, .. } } => {
+            r *= 2.0;
+            x += 1;
+        }
+        Shape::Label { text, .. } => { text += "!"; }
+        Shape::Dot => {}
+    }
+}
+
+fn sign(p: (option<i64>, bool)) -> i64 {
+    match p {
+        (some(1 | 2 | 3), true) => 1,
+        (some(n), true) if n > 100 => 100,
+        (some(_), true) => 2,
+        (none, _) => 0,
+        (_, false) => -1,
+    }
+}
+
+fn all() uses io {
+    print(simple(Expr::Add(Expr::Num(2), Expr::Num(3))));
+    print(simple(Expr::Add(Expr::Num(0), Expr::Name("x" + "y"))));
+    print(simple(Expr::Mul(Expr::Num(0), Expr::Name("x" + "y"))));
+    print(simple(Expr::Neg(Expr::Neg(Expr::Mul(Expr::Num(1), Expr::Name("z" + "w"))))));
+    print(simple(Expr::Add(Expr::Name("a" + "b"), Expr::Add(Expr::Num(1), Expr::Num(1)))));
+    for n in [-4, 0, 2, 10, 102, 12, 55] { print(kind(n)); }
+    print(both(some("ab" + "cd"), some("ef")), both(some("gh"), some("i" + "j")));
+    print(both(none, some("k" + "l")), both(some("m" + "n"), none), both(none, none));
+    print(named(Shape::Dot), named(HOME));
+    print(named(Shape::Circle { at: Point { x: 0, y: 0 }, r: 3.0 }));
+    let mut label = Shape::Label { text: "a" + "b", at: Point { x: 4, y: 5 } };
+    grow(&mut label);
+    print(label);
+    print(named(label));
+    let mut round = HOME;
+    grow(&mut round);
+    print("{round} {:?}", round);
+    print(sign((some(2), true)), sign((some(200), true)), sign((some(9), true)), sign((none, true)), sign((some(1), false)));
+    let nested: option<result<(i64, string), bool>> = some(ok((1, "deep")));
+    if let some(ok((n, "deep"))) = nested { print("found {n}"); }
+    let failed: option<result<i64, string>> = some(err("w" + "hy"));
+    if let some(err(why)) = failed {
+        let e: string = why;
+        print(e);
+        let r: result<i64, string> = err(e);
+        print(r);
+    }
+    let mut stack = [some((1, 'a')), none, some((2, 'b'))];
+    while let some(top) = stack.pop() {
+        match top {
+            some((n, 'a' | 'c')) => print("first {n}"),
+            some((n, c)) => print("{n}{c}"),
+            none => print("gap"),
+        }
+    }
+    let Point { x, y: h } = Point { x: 3, y: 4 };
+    print(x, h, matches(5), matches(50));
+}
+
+fn matches(n: i64) -> bool {
+    match n {
+        1..=9 if n % 5 == 0 => true,
+        _ => false,
+    }
+}
+
+// Nothing is left in memory when it is over.
+fn main() {
+    all();
+    print(heap_live());
+}
+
+//> Num(5)
+//> Name("xy")
+//> Num(0)
+//> Name("zw")
+//> Add(Name("ab"), Num(2))
+//> negative -4
+//> zero
+//> small
+//> the limit
+//> big even
+//> teen
+//> other
+//> long abcd ef gh+ij
+//> kl mn nothing
+//> dot circle 2
+//> big at zero
+//> Label { at: Point { x: 4, y: 5 }, text: "ab!" }
+//> ab!@4
+//> Circle { at: Point { x: 2, y: 2 }, r: 4.0 } Circle { at: Point { x: 2, y: 2 }, r: 4.0 }
+//> 1 100 2 0 -1
+//> found 1
+//> why
+//> Err("why")
+//> 2b
+//> gap
+//> first 1
+//> 3 4 true false
+//> 0

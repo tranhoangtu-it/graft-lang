@@ -135,7 +135,7 @@ fn numbers() uses io {
     let mut long = 0;
     for i in 0..1000 {
         x = x / 2.0;
-        if len(to_string(x)) > 24 || parse_f64(to_string(x)) != some(x) { long += 1; }
+        if len(format("{:?}", x)) > 24 || parse_f64(to_string(x)) != some(x) { long += 1; }
     }
     print(long);
     print("{} {}", parse_f64("9007199254740993"), parse_f64("9007199254740995"));
@@ -158,8 +158,8 @@ fn main() uses io {
     print(heap_live());
 }
 
-//> none none none none
-//> some(Node { name: "cd", next: none })
+//> None None None None
+//> Some(Node { name: "cd", next: None })
 //> ab
 //> x2
 //> 8
@@ -180,8 +180,8 @@ fn main() uses io {
 //> false false false false
 //> 3.5
 //> 0
-//> some(9007199254740992.0) some(9007199254740996.0)
+//> Some(9007199254740992.0) Some(9007199254740996.0)
 //> ["a", "b", "c"]
-//> some(0) some(5)
+//> Some(0) Some(5)
 //> [a ]
 //> 0

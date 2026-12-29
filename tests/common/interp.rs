@@ -30,8 +30,9 @@ pub enum Stop {
     /// More steps, deeper calls or larger values than this interpreter is made for.
     Limit,
     Return(Val),
-    Break,
-    Continue,
+    /// Out of the loop with this name, or the innermost for an empty one, with its value.
+    Break(String, Val),
+    Continue(String),
 }
 
 type R<T> = Result<T, Stop>;
@@ -62,6 +63,8 @@ pub struct Machine<'a> {
     /// Names of the functions being run, the current one last.
     running: Vec<&'a str>,
     lambdas: Vec<Lambda<'a>>,
+    /// The name of the loop that comes next.
+    label: &'a str,
 }
 
 /// A lambda with the variables around it and the function it is in. As a value it is a
@@ -96,6 +99,7 @@ pub fn interpret_full(items: &[Node]) -> Option<Ran> {
         steps: 0,
         running: Vec::new(),
         lambdas: Vec::new(),
+        label: "",
     };
     let main = m.fns["main"];
     let (more, code) = match m.call(main, Vec::new()) {
@@ -425,8 +429,16 @@ impl<'a> Machine<'a> {
                 Some(f) => f.kids[0].kids[i].kids[0].val.starts_with('&'),
                 None => a.kind == Kind::Ref || i == 0 && library::changes_first(&target),
             };
+            let is_list = user.is_some_and(|f| f.kids[0].kids[i].kids[0].val.starts_with("&["));
             args.push(if borrowed {
-                Arg::At(self.place(a)?)
+                let place = self.place(a)?;
+                match self.read(&place) {
+                    Val::Range(..) | Val::Set(_) | Val::Map(_) if is_list => {
+                        let list = Val::list(self.read(&place).listed());
+                        Arg::At(self.new_place(list))
+                    }
+                    _ => Arg::At(place),
+                }
             } else {
                 Arg::Val(self.eval(a)?)
             });
@@ -458,17 +470,37 @@ impl<'a> Machine<'a> {
         let holds = || args.iter().map(|a| self.value(a)).collect::<Vec<_>>();
         let at = match (owner, name) {
             ("option", "none") | ("result", "ok") => 0,
-            ("option", "some") | ("result", "err") => 1,
+            ("option", "some") | ("result", "err") | ("Ordering", "Equal") => 1,
+            ("Ordering", "Less") | ("Reverse", "Reverse") => 0,
+            ("Ordering", "Greater") => 2,
             _ => {
                 let variants = members(self.enums.get(owner)?);
                 variants.iter().position(|v| v.val == name)?
             }
         };
+        let names = self.names_inside(owner, at);
+        let name = match names.is_empty() {
+            true => name.to_string(),
+            false => format!("{name}{{{}}}", names.join(",")),
+        };
+        let name = name.as_str();
         let mut holds = holds();
         if full == "result::ok" && holds.is_empty() {
             holds.push(Val::Unit);
         }
         Some(Val::variant(name, at, holds))
+    }
+
+    /// The names of the values of a variant, if they have some.
+    fn names_inside(&self, owner: &str, at: usize) -> Vec<&'a str> {
+        let Some(item) = self.enums.get(owner) else {
+            return Vec::new();
+        };
+        let named = members(item)[at].kids.iter();
+        named
+            .filter(|k| k.kind == Kind::Param)
+            .map(|k| k.val.as_str())
+            .collect()
     }
 
     fn value(&self, a: &Arg) -> Val {
@@ -556,15 +588,21 @@ impl<'a> Machine<'a> {
             }
             Kind::AssignIndex => self.assign(s)?,
             Kind::If | Kind::Match => return self.eval(s),
+            Kind::Labeled => {
+                self.label = &s.val;
+                return self.stmt(&s.kids[0]);
+            }
             Kind::While => {
+                let label = std::mem::take(&mut self.label);
                 while self.eval(&s.kids[0])?.truth() {
                     self.tick()?;
-                    if !self.round(&s.kids[1])? {
+                    if !self.round(&s.kids[1], label)? {
                         break;
                     }
                 }
             }
             Kind::ForRange | Kind::ForThrough => {
+                let label = std::mem::take(&mut self.label);
                 let from = self.eval(&s.kids[0])?.int();
                 let to = self.eval(&s.kids[1])?.int();
                 // As wide as it takes to count one further than the last number.
@@ -573,7 +611,7 @@ impl<'a> Machine<'a> {
                     self.tick()?;
                     let (slots, vars) = (self.slots.len(), self.vars.len());
                     self.declare(&s.val, Val::Int(i));
-                    let more = self.round(&s.kids[2])?;
+                    let more = self.round(&s.kids[2], label)?;
                     self.slots.truncate(slots);
                     self.vars.truncate(vars);
                     if !more {
@@ -582,8 +620,14 @@ impl<'a> Machine<'a> {
                 }
             }
             Kind::ForEach => self.for_each(s)?,
-            Kind::Break => return Err(Stop::Break),
-            Kind::Continue => return Err(Stop::Continue),
+            Kind::Break => {
+                let v = match s.kids.first() {
+                    Some(e) => self.eval(e)?,
+                    None => Val::Unit,
+                };
+                return Err(Stop::Break(s.val.clone(), v));
+            }
+            Kind::Continue => return Err(Stop::Continue(s.val.clone())),
             Kind::Return => {
                 let v = match s.kids.first() {
                     Some(e) => self.eval(e)?,
@@ -603,11 +647,13 @@ impl<'a> Machine<'a> {
     }
 
     /// Runs the body of a loop once and says whether the loop goes on.
-    fn round(&mut self, body: &'a Node) -> R<bool> {
+    fn round(&mut self, body: &'a Node, label: &str) -> R<bool> {
+        let is_this = |name: &str| name.is_empty() || name == label;
         let (slots, vars) = (self.slots.len(), self.vars.len());
         let go_on = match self.block(body) {
-            Ok(_) | Err(Stop::Continue) => true,
-            Err(Stop::Break) => false,
+            Ok(_) => true,
+            Err(Stop::Continue(name)) if is_this(&name) => true,
+            Err(Stop::Break(name, _)) if is_this(&name) => false,
             Err(stop) => return Err(stop),
         };
         self.slots.truncate(slots);
@@ -616,6 +662,7 @@ impl<'a> Machine<'a> {
     }
 
     fn for_each(&mut self, s: &'a Node) -> R<()> {
+        let label = std::mem::take(&mut self.label);
         let mark = self.slots.len();
         let mut items = self.place(&s.kids[0])?;
         if !lends(s) {
@@ -659,7 +706,7 @@ impl<'a> Machine<'a> {
             } else {
                 self.bind(names[0], element, s)?;
             }
-            let more = self.round(&s.kids[1])?;
+            let more = self.round(&s.kids[1], label)?;
             self.slots.truncate(slots);
             self.vars.truncate(vars);
             if !more {
@@ -715,6 +762,15 @@ impl<'a> Machine<'a> {
     // ---- expressions ------------------------------------------------------
 
     fn eval(&mut self, n: &'a Node) -> R<Val> {
+        let v = self.evaluated(n)?;
+        // A character counts as its number where that is called for.
+        Ok(match (n.ty.get(), v) {
+            (Some(Ty::I64), Val::Char(c)) => Val::Int(c),
+            (_, v) => v,
+        })
+    }
+
+    fn evaluated(&mut self, n: &'a Node) -> R<Val> {
         let v = match n.kind {
             Kind::Int if n.ty.get() == Some(Ty::F64) => Val::Float(whole_number(&n.val) as f64),
             Kind::Int if n.ty.get() == Some(Ty::Named("big", &[])) => {
@@ -722,7 +778,23 @@ impl<'a> Machine<'a> {
             }
             Kind::Int => Val::Int(whole_number(&n.val)),
             Kind::Float => Val::Float(n.val.parse().expect("a number")),
-            Kind::Char => Val::Int(n.val.chars().next().map_or(0, |c| i64::from(u32::from(c)))),
+            Kind::Char if n.ty.get() == Some(Ty::String) => Val::text(&n.val),
+            Kind::Char => Val::Char(n.val.chars().next().map_or(0, |c| i64::from(u32::from(c)))),
+            Kind::Loop => {
+                self.label = "";
+                loop {
+                    self.tick()?;
+                    let (slots, vars) = (self.slots.len(), self.vars.len());
+                    match self.block(&n.kids[0]) {
+                        Ok(_) => {}
+                        Err(Stop::Continue(name)) if name.is_empty() || name == n.val => {}
+                        Err(Stop::Break(name, v)) if name.is_empty() || name == n.val => break v,
+                        Err(stop) => return Err(stop),
+                    }
+                    self.slots.truncate(slots);
+                    self.vars.truncate(vars);
+                }
+            }
             Kind::Bool => Val::Bool(n.val == "true"),
             Kind::Str => Val::text(&n.val),
             Kind::Var if self.variable(&n.val).is_none() && !n.val.contains('.') => {
@@ -755,7 +827,7 @@ impl<'a> Machine<'a> {
                 Val::list(vec![value; count as usize])
             }
             Kind::Unary => match (n.val.as_str(), self.eval(&n.kids[0])?) {
-                ("-", Val::Int(v)) => Val::Int(v.wrapping_neg()),
+                ("-", Val::Int(v) | Val::Char(v)) => Val::Int(v.wrapping_neg()),
                 ("-", Val::Float(v)) => Val::Float(-v),
                 ("-", Val::Big(v)) => Val::Big(v.negated()),
                 ("!", Val::Int(v)) => Val::Int(!v),
@@ -844,6 +916,20 @@ impl<'a> Machine<'a> {
         if full.starts_with('(') {
             return Ok(Val::Struct(Rc::from(full), Rc::new(given)));
         }
+        if let Some((owner, name)) = full.rsplit_once("::") {
+            if let Some(item) = self.enums.get(owner) {
+                let at = members(item).iter().position(|v| v.val == name);
+                let names = self.names_inside(owner, at.expect("a variant"));
+                let args: Vec<Arg> = names
+                    .iter()
+                    .map(|name| {
+                        let found = given.iter().find(|(n, _)| n == name);
+                        Arg::Val(found.expect("every value is there").1.clone())
+                    })
+                    .collect();
+                return Ok(self.variant(&full, &args).expect("a variant"));
+            }
+        }
         let fields = members(self.structs[full.as_str()])
             .iter()
             .map(|f| {
@@ -860,11 +946,19 @@ impl<'a> Machine<'a> {
             subject = self.new_place(self.read(&subject).clone());
         }
         for arm in &n.kids[1..] {
-            let (body, patterns) = arm.kids.split_last().expect("an arm has a body");
-            for p in patterns {
+            let body = arm.kids.last().expect("an arm has a body");
+            for p in graft::ast::patterns(arm) {
+                let vars = self.vars.len();
                 if self.fits(&subject, p)? {
-                    return self.block(body);
+                    let holds = match graft::ast::guard(arm) {
+                        Some(guard) => self.eval(&guard.kids[0])?.truth(),
+                        None => true,
+                    };
+                    if holds {
+                        return self.block(body);
+                    }
                 }
+                self.vars.truncate(vars);
             }
         }
         panic!("interpreter: no arm fits {:?}", self.read(&subject))
@@ -873,7 +967,27 @@ impl<'a> Machine<'a> {
     /// Whether a value fits a pattern, whose variables are declared if so.
     fn fits(&mut self, subject: &Place, p: &'a Node) -> R<bool> {
         match p.kind {
-            Kind::Pattern if p.val == "_" => return Ok(true),
+            Kind::Pattern | Kind::Bind if p.val == "_" => return Ok(true),
+            Kind::Bind => {
+                self.bind(&p.val, subject.clone(), p)?;
+                return Ok(true);
+            }
+            Kind::OneOf => {
+                for one in &p.kids {
+                    if self.fits(subject, one)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            Kind::Pattern if p.val.starts_with('(') && !p.kids.is_empty() => {
+                for (i, k) in p.kids.iter().enumerate() {
+                    if !self.fits(&subject.then(Step::Field(i.to_string())), k)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
             Kind::Pattern => {}
             Kind::RangePattern => {
                 let (from, to) = (self.eval(&p.kids[0])?.int(), self.eval(&p.kids[1])?.int());
@@ -892,19 +1006,29 @@ impl<'a> Machine<'a> {
             let v = self.eval(&c.kids[1])?;
             return Ok(self.read(subject).same(&v));
         }
+        // The fields of a struct.
+        if let Val::Struct(..) = self.read(subject) {
+            for f in p.kids.iter().filter(|f| !f.kids.is_empty()) {
+                if !self.fits(&subject.then(Step::Field(f.val.clone())), &f.kids[0])? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
         let Val::Variant(name, ..) = self.read(subject) else {
             panic!(
                 "interpreter: a variant as the pattern of {:?}",
                 self.read(subject)
             )
         };
-        if &**name != last_part(full) {
+        let (name, fields) = name.split_once('{').unwrap_or((name, ""));
+        if name != last_part(full) {
             return Ok(false);
         }
-        for (i, b) in p.kids.iter().enumerate() {
-            if b.val != "_" {
-                let place = subject.then(Step::Item(i));
-                self.bind(&b.val, place, p)?;
+        let names: Vec<&str> = fields.trim_end_matches('}').split(',').collect();
+        for (i, k) in graft::ast::inner_patterns(p, &names) {
+            if !self.fits(&subject.then(Step::Item(i)), k)? {
+                return Ok(false);
             }
         }
         Ok(true)
@@ -927,6 +1051,13 @@ impl<'a> Machine<'a> {
         let (left, right) = match (&left, &right) {
             (Val::Big(_), Val::Int(_)) => (left, Val::Big(right.whole())),
             (Val::Int(_), Val::Big(_)) => (Val::Big(left.whole()), right),
+            (Val::Str(_), Val::Char(_)) => {
+                let mut text = Vec::new();
+                right.show(&mut text, false);
+                (left, Val::bytes(text))
+            }
+            (Val::Char(a), Val::Int(b) | Val::Char(b)) => (Val::Int(*a), Val::Int(*b)),
+            (Val::Int(a), Val::Char(b)) => (Val::Int(*a), Val::Int(*b)),
             _ => (left, right),
         };
         let order = |fits: &[std::cmp::Ordering]| {
@@ -1013,5 +1144,6 @@ fn pieces(text: &str) -> Vec<&str> {
 /// anything else binds is the value from before the first round or the arm.
 fn lends(n: &Node) -> bool {
     matches!(n.ty.get(), Some(Ty::Ref(_, true)))
-        || n.kind == Kind::Pattern && n.kids.iter().any(lends)
+        || matches!(n.kind, Kind::Pattern | Kind::FieldInit | Kind::OneOf)
+            && n.kids.iter().any(lends)
 }

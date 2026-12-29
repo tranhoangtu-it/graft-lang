@@ -327,6 +327,8 @@ impl<'a> Machine<'a> {
                     };
                     let better = best.as_ref().is_none_or(|(b, _)| match name {
                         "min" | "min_by_key" => less(&key, b),
+                        // The last of several.
+                        "max_by_key" => !less(&key, b),
                         _ => less(b, &key),
                     });
                     if better {

@@ -23,5 +23,5 @@ fn main() uses io {
 //> name? hello Tú
 //> 96
 //> 19 ["and the", "rest of it"]
-//> none
+//> None
 //! to the errors: 96

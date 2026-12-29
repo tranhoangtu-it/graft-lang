@@ -121,12 +121,12 @@ fn main() uses io {
 //> [1, 2, 3, 5, 8, 9] 3
 //> ["a", "c", "m", "x"]
 //> true
-//> Add(Num(2), Mul(Num(3), Num(4))) = ok(14)
+//> Add(Num(2), Mul(Num(3), Num(4))) = Ok(14)
 //> error: division by zero in Div(Num(1), Num(0))
 //> 1 one
-//> 6 List { value: 1, next: some(List { value: 2, next: some(List { value: 3, next: none }) }) }
-//> some("a!") none
+//> 6 List { value: 1, next: Some(List { value: 2, next: Some(List { value: 3, next: None }) }) }
+//> Some("a!") None
 //> ["AB", "C"] [2, 1]
-//> true 7 ok(3)
+//> true 7 Ok(3)
 //> inside
 //> 0

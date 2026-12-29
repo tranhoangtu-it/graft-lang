@@ -6,6 +6,7 @@
 //! `parse` of module `json`, plain `main` at the root, `std::sort` in the library.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
@@ -191,12 +192,49 @@ pub struct ConstDef {
     pub value: Node,
 }
 
+/// A function of the library by its text. A program needs few of them, and reading all
+/// would take most of the time a small one takes to build.
+pub(crate) struct Unread {
+    pub(crate) module: &'static str,
+    pub(crate) file: u32,
+    /// Lines of the file before it.
+    pub(crate) above: u32,
+    pub(crate) text: &'static str,
+    sig: OnceLock<Option<FnSig>>,
+    /// All of it, once a program calls it.
+    pub(crate) parsed: OnceLock<Result<Node, String>>,
+}
+
+impl Unread {
+    pub(crate) fn new(module: &'static str, file: u32, above: u32, text: &'static str) -> Unread {
+        Unread {
+            module,
+            file,
+            above,
+            text,
+            sig: OnceLock::new(),
+            parsed: OnceLock::new(),
+        }
+    }
+
+    /// The function without what it does.
+    pub(crate) fn declaration(&self) -> String {
+        let end = self.text.find("{\n").or_else(|| self.text.find("{\r"));
+        match end {
+            Some(end) => format!("{}{{}}", &self.text[..end]),
+            None => self.text.to_string(),
+        }
+    }
+}
+
 /// The declarations of a project, or of the library.
 #[derive(Default)]
 pub struct Signatures {
     pub(crate) fns: HashMap<String, FnSig>,
     pub(crate) types: HashMap<String, TypeDef>,
     pub(crate) consts: HashMap<String, ConstDef>,
+    /// The functions of the library, whose types are read when they are asked for.
+    pub(crate) unread: HashMap<String, Unread>,
     /// The kinds of value the library has a function of some name for, from the
     /// names of its modules: `contains` is there for `map`, `string` and `vec`.
     receivers: HashMap<String, Vec<String>>,
@@ -301,9 +339,29 @@ impl Signatures {
 
     /// The function with this full name.
     pub fn function(&self, name: &str) -> Option<&FnSig> {
-        match self.fns.get(name) {
-            Some(f) => Some(f),
-            None => self.base.and_then(|b| b.function(name)),
+        if let Some(f) = self.fns.get(name) {
+            return Some(f);
+        }
+        if let Some(unread) = self.unread.get(name) {
+            let read = || {
+                let parsed = crate::parser::parse_file(&unread.declaration(), unread.file).ok()?;
+                let item = parsed.items.first()?;
+                Some(self.sig_of(item, module_of(name)))
+            };
+            return unread.sig.get_or_init(read).as_ref();
+        }
+        self.base.and_then(|b| b.function(name))
+    }
+
+    /// Notes for which kinds of value there is a function with this full name.
+    pub(crate) fn note_receiver(&mut self, full: &str) {
+        if let Some(("std", kind)) = module_of(full).split_once("::") {
+            let kinds = self
+                .receivers
+                .entry(last_part(full).to_string())
+                .or_default();
+            kinds.push(kind.to_string());
+            kinds.sort();
         }
     }
 
@@ -441,6 +499,7 @@ impl Signatures {
         let names = self
             .fns
             .keys()
+            .chain(self.unread.keys())
             .chain(self.types.keys())
             .chain(self.consts.keys());
         names
@@ -452,7 +511,10 @@ impl Signatures {
     pub(crate) fn function_names(&self, module: &str) -> Vec<&str> {
         let library = |full: &str| full.split("::").next() == Some(LIBRARY);
         let mut names: Vec<&str> = BUILTINS.to_vec();
-        for full in self.tables().flat_map(|t| t.fns.keys()) {
+        for full in self
+            .tables()
+            .flat_map(|t| t.fns.keys().chain(t.unread.keys()))
+        {
             // `sqrt(x)` finds the function of the library by the type of `x`.
             names.push(match library(full) {
                 true => last_part(full),
@@ -635,14 +697,7 @@ pub(crate) fn build(items: &[Node], base: Option<&'static Signatures>) -> (Signa
     sigs.mark_indirect();
     for item in kept().filter(|n| !n.kind.is_type_item()) {
         sigs.set(item);
-        if let Some(("std", kind)) = module_of(&item.val).split_once("::") {
-            let kinds = sigs
-                .receivers
-                .entry(last_part(&item.val).to_string())
-                .or_default();
-            kinds.push(kind.to_string());
-            kinds.sort();
-        }
+        sigs.note_receiver(&item.val);
     }
     (sigs, taken)
 }
