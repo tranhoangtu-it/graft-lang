@@ -831,7 +831,8 @@ impl Parser {
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let mut n = match known.or_else(|args| habits::function(&name, args)) {
+                let of_rust = |args| habits::function(&name, args).map(|n| self.of_library(n));
+                let mut n = match known.or_else(of_rust) {
                     // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
                     Ok(mut made)
                         if !types.is_empty() && crate::ast::is_known_variant(&made.val) =>
@@ -905,6 +906,16 @@ impl Parser {
                 ),
             }),
         }
+    }
+
+    /// What a path into the library of Rust stands for is never a function of the program: for
+    /// `std::cmp::max(a, b)` in a file with a function `max` the library is named.
+    fn of_library(&self, mut call: Node) -> Node {
+        let is_plain = call.kind == Kind::Call && !call.val.contains([':', '.']);
+        if is_plain && self.functions.iter().any(|f| *f == call.val) {
+            call.val = format!("std::{}", call.val);
+        }
+        call
     }
 
     /// `matches!(value, pattern | pattern)`, with the name already read.

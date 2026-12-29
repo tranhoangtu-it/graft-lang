@@ -480,6 +480,8 @@ struct Parser {
     for_thread: bool,
     /// The type of the ends of the channel that was read last: `channel::<i64>()`.
     ends: Option<Ty>,
+    /// The names of the functions of the file: `std::cmp::max` is never one of them.
+    functions: Vec<String>,
 }
 
 impl Parser {
@@ -544,6 +546,7 @@ impl Parser {
             has_channels: false,
             for_thread: false,
             ends: None,
+            functions: Vec::new(),
         }
     }
 
@@ -575,6 +578,7 @@ impl Parser {
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
+            functions: mem::take(&mut self.functions),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }
