@@ -24,12 +24,13 @@ def main() -> None:
         "@SHA_LINUX@": hashes["graft-linux-x86_64.tar.gz"],
     }
     for folder in ("winget", "scoop", "homebrew", "npm"):
-        shutil.copytree(HERE / folder, out / folder, dirs_exist_ok=True)
-    for path in (p for p in out.rglob("*") if p.is_file()):
-        text = path.read_text(encoding="utf-8")
-        for mark, value in values.items():
-            text = text.replace(mark, value)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        for source in (p for p in (HERE / folder).rglob("*") if p.is_file()):
+            text = source.read_text(encoding="utf-8")
+            for mark, value in values.items():
+                text = text.replace(mark, value)
+            target = out / source.relative_to(HERE)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8", newline="\n")
     shutil.copy(HERE.parent / "LICENSE", out / "npm" / "LICENSE")
     print(f"wrote the manifests of {version} to {out}")
 
