@@ -108,8 +108,9 @@ fn a_list_written_on_the_spot_can_be_lent_and_nested() {
 #[test]
 fn a_borrow_has_no_place_inside_of_a_value() {
     assert_eq!(codes("fn main() { let a = [1]; let b = [&a]; }"), ["E0403"]);
+    // What a function gives belongs to nobody yet, so the variable has it.
     let made = "fn f() -> string { return \"a\"; }\nfn main() { let b = &f(); }";
-    assert_eq!(codes(made), ["E0403"]);
+    assert_eq!(codes(made), Vec::<String>::new());
     assert_eq!(
         codes("struct S { n: i64 }\nfn main() { let a = 1; let s = S { n: &a }; }"),
         ["E0403"]

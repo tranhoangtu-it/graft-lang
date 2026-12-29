@@ -7,6 +7,9 @@
 //! - Enum (item): its Variant nodes; Variant: the types of its values
 //!   (a struct or an enum with type parameters has them as a last child, Generics)
 //! - Const (item): type, value               - Param, ParamMut: type
+//! - Trait (item): Bounds, then its functions as Fn nodes without a body, its constants
+//!   without a value and its types as TypeParam nodes; Bounds: the traits it builds on
+//! - TypeParam: the traits it has to have     - As: value, type
 //! - Let/LetMut: type, init                  - Assign: value
 //! - AssignIndex: target, value              - If: cond, then, else
 //! - LetTuple (`val` is `(a, mut b)`): type, init
@@ -119,12 +122,22 @@ pub enum Kind {
     Labeled,
     /// `loop { .. }` with a value, which a `break` gives; `val` is its name.
     Loop,
+    // The hash of a node has the number of its kind in it, so new ones come at the end.
+    /// `trait Name { fn area(self: &Self) -> f64; }`
+    Trait,
+    /// The names of traits after a `:`.
+    Bounds,
+    /// `value as dyn Shape`
+    As,
 }
 
 impl Kind {
     /// Declaration items: what a project is made of.
     pub fn is_item(self) -> bool {
-        matches!(self, Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const)
+        matches!(
+            self,
+            Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const | Kind::Trait
+        )
     }
 
     /// Items that declare a type.
@@ -139,6 +152,8 @@ impl Kind {
             Kind::Enum => "enum",
             Kind::Variant => "variant",
             Kind::Const => "const",
+            Kind::Trait => "trait",
+            Kind::Bounds => "bounds",
             Kind::Generics => "generics",
             Kind::TypeParam => "type_param",
             Kind::Params => "params",
@@ -179,6 +194,7 @@ impl Kind {
             Kind::Field => "field",
             Kind::Ref => "ref",
             Kind::Try => "try",
+            Kind::As => "as",
             Kind::StructLit => "struct_lit",
             Kind::FieldInit => "field_init",
             Kind::ForThrough => "for_through",
@@ -319,6 +335,8 @@ pub fn child_label(kind: Kind, idx: usize) -> String {
     let fixed: &[&str] = match kind {
         Kind::Fn => &["params", "ret", "effects", "body", "generics"],
         Kind::Const => &["type", "value"],
+        Kind::Trait => &["above"],
+        Kind::As => &["value", "type"],
         Kind::Param | Kind::ParamMut => &["type"],
         Kind::Let | Kind::LetMut | Kind::LetTuple => &["type", "init"],
         Kind::Assign => &["value"],
@@ -472,7 +490,7 @@ pub fn members(item: &Node) -> &[Node] {
 
 pub fn category(kind: Kind) -> Option<Category> {
     match kind {
-        Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const => Some(Category::Item),
+        Kind::Fn | Kind::Struct | Kind::Enum | Kind::Const | Kind::Trait => Some(Category::Item),
         Kind::Param | Kind::ParamMut => Some(Category::Param),
         Kind::Type => Some(Category::Type),
         Kind::Effects => Some(Category::Effects),
@@ -511,6 +529,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         | Kind::Index
         | Kind::Field
         | Kind::Try
+        | Kind::As
         | Kind::StructLit
         | Kind::Lambda
         | Kind::Range
@@ -519,6 +538,7 @@ pub fn category(kind: Kind) -> Option<Category> {
         Kind::Pattern | Kind::RangePattern | Kind::OneOf => Some(Category::Pattern),
         Kind::Params
         | Kind::Generics
+        | Kind::Bounds
         | Kind::TypeParam
         | Kind::Effect
         | Kind::Bind

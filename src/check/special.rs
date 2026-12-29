@@ -187,6 +187,12 @@ impl<'s> Checker<'s> {
             cx.path.pop();
             return None;
         }
+        cx.path.push((n.kind, i));
+        let is_fine = self.can_be_shown(&n.kids[i], ty, cx);
+        cx.path.pop();
+        if !is_fine {
+            return None;
+        }
         Some(Looked { ty, ..looked })
     }
 

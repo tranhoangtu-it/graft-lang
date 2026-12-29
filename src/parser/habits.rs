@@ -234,17 +234,13 @@ fn names_stdout(n: &Node) -> bool {
     n.val.contains("stdout") || n.val.contains("stderr") || n.kids.iter().any(names_stdout)
 }
 
-/// The name of `serde_json::from_str::<Person>` here, which keeps the type it reads.
-pub(super) fn read_as(name: &str, types: &[Ty]) -> Option<String> {
-    let known = match name {
-        "from_json" | "serde_json::from_str" => "from_json",
-        "from_value" | "serde_json::from_value" => "from_value",
-        _ => return None,
-    };
-    let [ty] = types else {
-        return None;
-    };
-    Some(format!("{known}::<{}>", ty.name()))
+/// What reads a type from JSON is called here, so that the type written after the name stays.
+pub(super) fn json_reader(name: &str) -> Option<&'static str> {
+    match name {
+        "serde_json::from_str" => Some("from_json"),
+        "serde_json::from_value" => Some("from_value"),
+        _ => None,
+    }
 }
 
 /// What a call of an associated function of Rust stands for, such as `String::new()`.
@@ -355,6 +351,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("iter", "repeat", 1) => return Ok(call("std::iter::repeat", args)),
         ("Default" | "default::Default", "default", 0) => "empty",
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
+        ("Rc", "clone", 1) => last,
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
         ("mem", "replace", 2) | ("mem", "take", 1) => last,

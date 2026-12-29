@@ -7,7 +7,7 @@ use crate::check;
 use crate::closure::{self, Closed, Compiled};
 use crate::codegen::FnCode;
 use crate::defs::{is_generic, Signatures};
-use crate::instance::Instance;
+use crate::instance::{Glue, Instance};
 use crate::layout::makeup;
 use crate::link::{self, Os, Placed, Program};
 use crate::lower;
@@ -132,8 +132,14 @@ fn interface(instance: Instance, sigs: &Signatures) -> String {
             }
             None => args.to_vec(),
         },
+        Instance::Glue(Glue::Taken(name), ty) => {
+            let sig = sigs.function(name);
+            let all = sig.iter().flat_map(|s| s.params.iter().chain([&s.ret]));
+            [ty].into_iter().chain(all.copied()).collect()
+        }
         Instance::Glue(_, ty) => vec![ty],
         Instance::Table(..) => Vec::new(),
+        Instance::Object(ty, of) => vec![ty, of],
     };
     makeup(types, sigs)
 }

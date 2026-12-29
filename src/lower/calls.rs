@@ -106,14 +106,15 @@ impl<'a> Lowerer<'a> {
 
     /// The function of this name that the program has for the type. In a function of the
     /// library the names are those of the library, but the types are those of the program.
-    pub(super) fn own(&self, of: &str, function: &str) -> Option<&'static str> {
-        let full = format!("{of}::{function}");
+    pub(super) fn own(&self, of: &'static str, function: &str) -> Option<&'static str> {
+        let full = self.types.own_name(Ty::Named(of, &[]), function)?;
         let is_there = self.types.function(&full).is_some();
         is_there.then(|| crate::types::intern(&full))
     }
 
     /// The symbol of a function, noted as needed when nothing else brings it in.
     pub(super) fn symbol_of(&mut self, name: &'static str, types: &'static [Ty]) -> String {
+        let (name, types) = self.meant(name, types);
         if types.is_empty() && !is_library(name) {
             return name.to_string();
         }
@@ -179,8 +180,11 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Ref(t, true) => {
                 let spot = self.spot(a)?;
-                let width = self.layouts.width(*t)?;
-                match spot.place {
+                // One of a known type that becomes a `dyn` for the call.
+                let is_new = matches!(*t, Ty::Dyn(..)) && spot.ty != *t;
+                let ty = if is_new { spot.ty } else { *t };
+                let width = self.layouts.width(ty)?;
+                let address = match spot.place {
                     Place::Words(mut words) => {
                         // A value made on the spot may still be constants, which cannot be
                         // read back into.
@@ -193,10 +197,14 @@ impl<'a> Lowerer<'a> {
                         let there = Place::at(Expr::Addr(block, 0));
                         self.write(there.clone(), words.clone())?;
                         back.push((Place::Words(words), there.clone()));
-                        Ok(vec![there.address()?])
+                        there.address()?
                     }
-                    place => Ok(vec![place.address()?]),
-                }
+                    place => place.address()?,
+                };
+                Ok(vec![match is_new {
+                    true => self.object_lent(Place::at(address), ty, *t)?.address()?,
+                    false => address,
+                }])
             }
             _ => {
                 let mut values = self.value_of(a, param)?;

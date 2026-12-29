@@ -6,6 +6,7 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
 use crate::types::{is_tuple, Ty, BIG, JSON_VALUE, U64};
@@ -66,7 +67,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![call], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
-            Ty::Named(name, types)
+            Ty::Named(name, types) | Ty::Dyn(name, types)
                 if (!inside || is_always_text(name)) && self.own(name, "to_string").is_some() =>
             {
                 let Some(function) = self.own(name, "to_string") else {
@@ -77,6 +78,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
+            Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),
             _ => {
                 let symbol = self.show_symbol(ty);
                 Expr::call(&symbol, vec![out, value])
@@ -399,8 +401,11 @@ impl<'a> Lowerer<'a> {
                 let stmts = self.aside(|s| {
                     let mut lead = format!("{member}{open}");
                     let mut any = false;
-                    for (p, name) in parts.iter().zip(&names).filter(|(p, _)| p.ty != Ty::Unit) {
+                    for (p, name) in parts.iter().zip(&names) {
                         s.show_text(out, &lead);
+                        if p.ty == Ty::Unit {
+                            s.show_text(out, "()");
+                        }
                         if is_named {
                             s.show_text(out, &format!("{name}: "));
                         }

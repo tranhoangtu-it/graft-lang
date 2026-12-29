@@ -452,10 +452,12 @@ impl Version {
         let mut calls = vec![Vec::new(); count];
         for (f, slot) in self.functions().zip(&self.slots) {
             let called = f.relocs.iter().filter_map(|r| match &r.target {
-                Target::Func(name) => Some(name),
+                // The functions in a table are called by whoever has a value with it.
+                Target::Func(name) | Target::Table(name) => Some(name),
                 _ => None,
             });
-            let called = called.chain(&f.values);
+            let in_table = f.functions.iter().chain(&f.tables).map(|(_, name)| name);
+            let called = called.chain(&f.values).chain(in_table);
             calls[*slot] = called
                 .filter_map(|n| slots.get(n.as_str()).copied())
                 .collect();
@@ -557,7 +559,7 @@ fn changed(
 fn uses(n: &Node, names: &HashSet<&str>) -> bool {
     let is_one = |ty: Ty| {
         ty.any(&mut |t| match t {
-            Ty::Named(name, _) => {
+            Ty::Named(name, _) | Ty::Dyn(name, _) => {
                 names.contains(name)
                     || name
                         .rsplit_once("::")

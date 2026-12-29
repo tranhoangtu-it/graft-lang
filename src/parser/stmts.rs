@@ -333,6 +333,13 @@ impl Parser {
         // `&v[a..b]` is a copy of that part, and `&[1, 2]` is a list of its own.
         let is_new = |n: &Node| match n.kind {
             Kind::Index => n.kids[1].kind == Kind::Range,
+            // `Name` of `struct Name;`
+            Kind::Var => {
+                let name = n.val.rsplit("::").next().unwrap_or(&n.val);
+                let is_type = name.starts_with(|c: char| c.is_ascii_uppercase());
+                is_type && name.contains(|c: char| c.is_ascii_lowercase())
+            }
+            Kind::Call | Kind::StructLit => init.val == "&",
             kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
         };
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {

@@ -26,6 +26,10 @@ pub enum Glue {
     /// Runs a function that returns a `result<unit, E>` for this `E` and ends the
     /// program with the error, if there is one.
     Start(&'static str),
+    /// Writes a value at the end of a string, as part of another value or not.
+    Say(bool),
+    /// Calls the function of this name, which takes the value over, for one in a heap cell.
+    Taken(&'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -36,6 +40,9 @@ pub enum Instance {
     /// The read-only data that a word of a constant is the address of: a large list that
     /// several functions use.
     Table(&'static str, usize),
+    /// The table that comes with a value of the first type where it goes as the second, a
+    /// `dyn`.
+    Object(Ty, Ty),
 }
 
 impl Instance {
@@ -45,6 +52,7 @@ impl Instance {
             Instance::Fn(_, args) => args.iter().any(|a| a.is_larger_than(limit)),
             Instance::Glue(_, ty) => ty.is_larger_than(limit),
             Instance::Table(..) => false,
+            Instance::Object(ty, of) => ty.is_larger_than(limit) || of.is_larger_than(limit),
         }
     }
 
@@ -69,10 +77,14 @@ impl Instance {
                     Glue::Json => "write json of",
                     Glue::Read => "read json of",
                     Glue::Start(f) => return format!("start {f} {}", ty.name()),
+                    Glue::Say(true) => "say inside",
+                    Glue::Say(false) => "say",
+                    Glue::Taken(f) => return format!("taken {f} {}", ty.name()),
                 };
                 format!("{what} {}", ty.name())
             }
             Instance::Table(name, word) => format!("table {word} of {name}"),
+            Instance::Object(ty, of) => format!("{} as {}", ty.name(), of.name()),
         }
     }
 
@@ -80,7 +92,12 @@ impl Instance {
     /// mentions none of the types a program declares.
     pub fn is_shared(self) -> bool {
         let is_known = |n: &str| BUILTIN_TYPES.contains(&n) || is_tuple(n);
-        let own = |t: Ty| t.any(&mut |t| matches!(t, Ty::Named(n, _) if !is_known(n)));
+        let own = |t: Ty| {
+            t.any(&mut |t| match t {
+                Ty::Named(n, _) => !is_known(n),
+                t => matches!(t, Ty::Dyn(..)),
+            })
+        };
         let library = |name: &str| {
             name.starts_with(crate::defs::RESERVED_PREFIX)
                 || name.split("::").next() == Some(crate::defs::LIBRARY)
@@ -88,7 +105,7 @@ impl Instance {
         match self {
             Instance::Fn(name, args) => library(name) && !args.iter().any(|a| own(*a)),
             Instance::Table(name, _) => library(name),
-            Instance::Glue(Glue::Start(_), _) => false,
+            Instance::Glue(Glue::Start(_) | Glue::Taken(_), _) | Instance::Object(..) => false,
             Instance::Glue(_, ty) => !own(ty),
         }
     }

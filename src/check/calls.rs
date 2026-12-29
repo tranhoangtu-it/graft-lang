@@ -3,7 +3,9 @@
 //! arguments.
 
 use crate::ast::{Kind, Node};
-use crate::defs::{can_be_own, is_builtin, module_of, FnSig, Signatures, RESERVED_PREFIX};
+use crate::defs::{
+    can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
+};
 use crate::printer::print_snippet;
 use crate::suggest::suggest;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
@@ -33,6 +35,8 @@ struct Callee<'s> {
     sig: &'s FnSig,
     /// Whether it takes what it is called with, going by the first argument.
     fits: bool,
+    /// For a function of a trait, the type that has it and the trait with its type arguments.
+    of: Option<(Ty, Ty)>,
 }
 
 /// Which argument of a function for texts says what to look for, where that need not be a
@@ -100,23 +104,37 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
-        let written = n.val.trim_start_matches('.');
-        let (written, asked) = self.read_as(n, written, cx)?;
-        let got = self.call_as(n, written, asked.or(want), cx)?;
-        if let Some(asked) = asked {
-            cx.unify(got, asked);
-        }
-        Some(got)
-    }
-
-    fn call_as<'a>(
-        &mut self,
-        n: &'a Node,
-        written: &str,
-        want: Option<Ty>,
-        cx: &mut Cx<'a>,
-    ) -> Option<Ty> {
         let method = n.val.starts_with('.');
+        let (written, types) = without_types(&n.val);
+        cx.type_args = types.map(|t| self.written_types(n, t, cx));
+        let written = written.trim_start_matches('.');
+        if let Some((param, function)) = self.of_param(written, cx) {
+            // `T::new(a)` for a type parameter `T`.
+            let sigs: &'s Signatures = self.sigs;
+            let found = self.function_by_trait(param, function, cx);
+            let found = found.and_then(|(full, of)| Some((sigs.function(&full)?, full, of)));
+            let Some((sig, full, of)) = found else {
+                if function == "default" && n.kids.is_empty() {
+                    let full = "std::empty".to_string();
+                    let callee = Callee {
+                        sig: sigs.function(&full)?,
+                        full,
+                        fits: true,
+                        of: None,
+                    };
+                    return self.call_function(n, "empty", callee, None, Some(param), cx);
+                }
+                self.unknown_function(n, function, true, None, cx);
+                return None;
+            };
+            let callee = Callee {
+                full,
+                sig,
+                fits: true,
+                of: Some((param, of)),
+            };
+            return self.call_function(n, function, callee, None, want, cx);
+        }
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let written = match written.split_once("::") {
             Some((owner, last))
@@ -130,8 +148,18 @@ impl<'s> Checker<'s> {
             }
             _ => written,
         };
-        // A program may have a function of its own by that name.
-        let name = match foreign::same(written, n.kids.len(), method) {
+        // A program may have a function of its own by that name, and so may a type of it.
+        let same = foreign::same(written, n.kids.len(), method);
+        let mut looked = None;
+        if method && same.is_some() {
+            looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
+        }
+        let has_own = looked.as_ref().is_some_and(|l| {
+            let ty = cx.resolve(l.ty);
+            self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
+        });
+        let name = match same {
+            _ if has_own => written,
             Some(known) if method && is_builtin(known) => known,
             Some(known) if !self.is_declared(written, cx.module) => known,
             _ => written,
@@ -146,11 +174,16 @@ impl<'s> Checker<'s> {
             }
         }
         if (can_be_own(name) || method && is_builtin(name)) && !n.kids.is_empty() {
-            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            let looked = match looked.take() {
+                Some(known) => known,
+                None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
+            };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
             let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
-            if let Some(callee) = own.filter(is_own).filter(|_| matches!(got, Ty::Named(..))) {
+            let has_own =
+                |c: &Callee<'_>| c.of.is_some() || matches!(got, Ty::Named(..) | Ty::Dyn(..));
+            if let Some(callee) = own.filter(is_own).filter(has_own) {
                 return self.call_function(n, name, callee, Some(looked), want, cx);
             }
             cx.peeled = Some(looked);
@@ -175,10 +208,20 @@ impl<'s> Checker<'s> {
             _ => name,
         };
         // The first argument decides between functions of the same name.
-        let first = if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
+        let first = if looked.is_some() {
+            looked
+        } else if n.kids.is_empty() || !(method || self.is_overloaded(name)) {
             None
         } else {
-            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx));
+            // One of the program can want a list of values that become a `dyn`.
+            let own = self.sigs.find_function(name, cx.module).filter(|_| !method);
+            let want = own.and_then(|(_, f)| f.params.first().copied());
+            let want = want.filter(|t| t.any(&mut |t| matches!(t, Ty::Dyn(..))));
+            let want = want.map(|t| match t.target() {
+                Ty::Slice(e, _) => Ty::Vec(e),
+                t => t,
+            });
+            let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx));
             Some(looked?)
         };
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
@@ -197,7 +240,7 @@ impl<'s> Checker<'s> {
         // The same for what the library has under another name.
         let of_library =
             |c: &Callee<'_>| c.fits && c.full.split("::").next() == Some(crate::defs::LIBRARY);
-        let known = foreign::same(written, n.kids.len(), method).filter(|k| method && *k != name);
+        let known = same.filter(|k| method && *k != name && !has_own);
         let known = known.and_then(|k| self.resolve_callee(n, k, method, first.as_ref(), cx));
         let found = match known {
             Some(known) if of_library(&known) && !found.as_ref().is_some_and(of_library) => {
@@ -235,6 +278,7 @@ impl<'s> Checker<'s> {
                     full,
                     sig,
                     fits: true,
+                    of: None,
                 };
                 let made = self.call_function(n, "empty", callee, None, None, cx)?;
                 cx.unify(made, Ty::with_args(ty, &args));
@@ -245,6 +289,10 @@ impl<'s> Checker<'s> {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
+        let is_number = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == Ty::I64);
+        if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
+            return None;
+        }
         self.call_function(n, name, callee, first, want, cx)
     }
 
@@ -282,6 +330,7 @@ impl<'s> Checker<'s> {
             full,
             sig,
             fits: true,
+            of: None,
         };
         Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
     }
@@ -337,11 +386,19 @@ impl<'s> Checker<'s> {
             .and_then(module_of_type)
             .map(|m| format!("{m}::{name}"));
         // The functions written into an `impl` of the type come before all others.
-        let own = got.and_then(|t| match t {
-            Ty::Named(ty, _) => Some(format!("{ty}::{name}")),
-            _ => None,
-        });
+        let own = got.and_then(|t| self.sigs.own_name(t, name));
+        let by_trait = got.and_then(|t| Some((t, self.function_by_trait(t, name, cx)?)));
+        let own = match &by_trait {
+            Some((_, (full, _))) => Some(full.clone()),
+            None => own,
+        };
         let [inside, package, plain, library] = self.sigs.candidates(name, cx.module);
+        // `shapes::Square::name` that stands in another module than the type.
+        let elsewhere = match !method && !sigs.impls.is_empty() && name.contains("::") {
+            true => sigs.find_function(name, cx.module).map(|(full, _)| full),
+            false => None,
+        };
+        let plain = elsewhere.or(plain);
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one.
         let names = match method && (receiver.is_some() || got.and_then(receiver_module).is_some())
@@ -357,8 +414,16 @@ impl<'s> Checker<'s> {
                 if sigs.is_private(&full, cx.module) {
                     return None;
                 }
-                let fits = false;
-                Some(Callee { full, sig, fits })
+                let of = match &by_trait {
+                    Some((ty, (known, of))) if *known == full => Some((*ty, *of)),
+                    _ => None,
+                };
+                Some(Callee {
+                    full,
+                    sig,
+                    fits: false,
+                    of,
+                })
             })
             .collect();
         let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
@@ -507,6 +572,7 @@ impl<'s> Checker<'s> {
                     full,
                     sig,
                     fits: true,
+                    of: None,
                 };
                 return self.call_function(n, name, callee, first, want, cx);
             }
@@ -525,6 +591,7 @@ impl<'s> Checker<'s> {
                     full: full.to_string(),
                     sig,
                     fits: true,
+                    of: None,
                 };
                 return self.call_function(n, name, callee, first, want, cx);
             }
@@ -543,15 +610,33 @@ impl<'s> Checker<'s> {
             return Some(sig.ret);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+        let written = std::mem::take(&mut cx.type_args).unwrap_or_default();
+        if !self.take_types(n, name, &written, &args, cx) {
+            return None;
+        }
         let params: Vec<Ty> = sig
             .params
             .iter()
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
+        if !self.of_trait(n, name, &callee.full, callee.of, &args, cx) {
+            return None;
+        }
+        let slots = sig.params.iter().enumerate().filter(|(i, p)| {
+            let is_self = *i == 0 && callee.of.is_some();
+            !is_self && matches!(p, Ty::Ref(Ty::Param(_), true))
+        });
+        cx.open_slots = slots.map(|(i, _)| i).collect();
+        for (i, of) in &sig.bounds {
+            self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
+        }
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
-        let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
+        let kept = match self.as_objects(sig, callee.of, n, cx) {
+            Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),
+            None => self.kept_lambdas(n, &sig.params, sig.ret, cx),
+        };
         self.arguments(n, &params, first, &kept, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
@@ -572,6 +657,40 @@ impl<'s> Checker<'s> {
             }
         }
         Some(ret)
+    }
+
+    /// Whether a function of the library compares the values it is used with.
+    fn compares(full: &str) -> bool {
+        let Some((module, name)) = full.rsplit_once("::") else {
+            return false;
+        };
+        let known = [
+            "sort",
+            "sorted",
+            "is_sorted",
+            "contains",
+            "index_of",
+            "unique",
+            "dedup",
+            "counts",
+            "max",
+            "min",
+            "clamp",
+            "cmp",
+            "hash",
+            "greatest",
+            "least",
+            "lower_bound",
+            "upper_bound",
+            "binary_search",
+            "starts_with",
+            "ends_with",
+            "to_set",
+            "to_btree_set",
+            "to_heap",
+            "to_binary_heap",
+        ];
+        matches!(module, "std" | "std::vec") && known.contains(&name)
     }
 
     /// What some functions of the library ask of the types they are used with. One that is
@@ -598,6 +717,11 @@ impl<'s> Checker<'s> {
                 *t,
                 Signatures::has_start,
                 "there is no empty value of type `_`; say with `replace` or `unwrap_or` what to put there",
+            ),
+            (_, [t, ..]) if !self.sigs.traits.is_empty() && Self::compares(full) => (
+                *t,
+                |sigs, t| sigs.has_object(t).is_none_or(|of| sigs.has_own(of, "cmp")),
+                "values of type `_` cannot be compared, since the types of two can differ; go by what a function of the trait gives, as in `sort_by_key(|x| x.name())`",
             ),
             _ => return,
         };
@@ -658,6 +782,7 @@ impl<'s> Checker<'s> {
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
         let mut first = first;
+        let open_slots = std::mem::take(&mut cx.open_slots);
         for (i, param) in params.iter().enumerate() {
             marks.push(if i == 0 { start } else { cx.mark() });
             let known = if i == 0 { first.take() } else { None };
@@ -665,8 +790,9 @@ impl<'s> Checker<'s> {
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             let (outer, mark) = (cx.vars.len(), cx.mark());
+            let is_slot = open_slots.contains(&i);
             let found = self.child(n, i, cx, |c, a, cx| {
-                c.argument(a, *param, receiver, known, cx)
+                c.argument(a, *param, (receiver, is_slot), known, cx)
             });
             if let Some((var, path, mutable)) = found {
                 lent.push(Lent {
@@ -731,12 +857,13 @@ impl<'s> Checker<'s> {
     }
 
     /// One argument for a parameter of type `param`. Returns what it borrows, if it
-    /// borrows from a variable.
+    /// borrows from a variable. `receiver` is one before a dot, and into a `slot` the function
+    /// can put another value.
     fn argument<'a>(
         &mut self,
         a: &'a Node,
         param: Ty,
-        receiver: bool,
+        (receiver, is_slot): (bool, bool),
         known: Option<Looked>,
         cx: &mut Cx<'a>,
     ) -> Option<(usize, String, bool)> {
@@ -769,7 +896,7 @@ impl<'s> Checker<'s> {
                 let items = got.element().or(got.items().filter(|_| !mutable));
                 items.is_some_and(|g| cx.unify(*e, g))
             }
-            _ => cx.takes(a, target, got),
+            _ => self.goes_into(a, target, got, cx),
         };
         if target == Ty::String && got == Ty::Char && !mutable {
             // A character stands for the text that is made of it.
@@ -777,6 +904,12 @@ impl<'s> Checker<'s> {
         }
         if !fits {
             self.wrong_argument(a, param, got, &looked, cx);
+            return None;
+        }
+        let filled = cx.resolve(target);
+        let is_object = is_slot && matches!(filled, Ty::Dyn(..));
+        if is_object && (got != filled || cx.is_lent_object(&looked)) {
+            self.no_other_object(a, cx);
             return None;
         }
         cx.note(a, if a.kind == Kind::Ref { param } else { got });
@@ -890,7 +1023,7 @@ impl<'s> Checker<'s> {
                 got = Ty::Fn(Ty::leak_all(&types), ret);
             }
         }
-        if !cx.takes(a, param, got) {
+        if !self.goes_into(a, param, got, cx) {
             self.wrong_argument(a, param, got, &looked, cx);
             return;
         }

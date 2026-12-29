@@ -49,7 +49,11 @@ const TYPES: &[&str] = &[
     "result<unit, string>",
     "json::Value",
     "Pt",
+    "dyn json::Shape",
+    "vec<dyn Handler<Pt>>",
+    "&mut dyn Shape",
 ];
+const TRAITS: &[&str] = &["Shape", "json::Named", "Handler<vec<Pt>>"];
 const STRUCT_NAMES: &[&str] = &["Pt", "Seg", "Big_One"];
 const PATHS: &[&str] = &["a.b", "foo.bar.x1", "_t.a", "p.p.p.p"];
 const FLOATS: &[&str] = &["0.5", "3.25", "100.0", "0.001"];
@@ -225,6 +229,14 @@ fn expr(r: &mut Rng, depth: u32) -> Node {
             kids.extend((0..=r.below(2)).map(|_| arm(r, depth, true)));
             node(Kind::Match, "", kids)
         }
+        14 => {
+            let ty = node(
+                Kind::Type,
+                pick(r, &["dyn Shape", "dyn Handler<Pt>"]),
+                vec![],
+            );
+            node(Kind::As, "", vec![expr(r, depth), ty])
+        }
         _ => node(Kind::Ref, pick(r, &["&", "&mut"]), vec![expr(r, depth)]),
     }
 }
@@ -359,9 +371,11 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
         0 => {
             let ty = if r.chance(25) { "_" } else { pick(r, TYPES) };
             let mut init = expr(r, 2);
-            // `&[1, 2]` as the value of a variable is the list.
+            // `&[1, 2]` as the value of a variable is the list, and `&f()` what `f` gives.
             let is_list = |n: &Node| matches!(n.kind, Kind::ArrayLit | Kind::ArrayRepeat);
-            if init.kind == Kind::Ref && is_list(&init.kids[0]) {
+            let is_made = |n: &Node| matches!(n.kind, Kind::Call | Kind::StructLit);
+            let is_read = |r: &Node| is_list(&r.kids[0]) || r.val == "&" && is_made(&r.kids[0]);
+            if init.kind == Kind::Ref && is_read(&init) {
                 init = init.kids.swap_remove(0);
             }
             let (kind, names) = match r.below(5) {
@@ -448,12 +462,49 @@ fn typed(r: &mut Rng, kind: Kind, name: String) -> Node {
     node(kind, name, vec![node(Kind::Type, ty, vec![])])
 }
 
-/// The type parameters of an item, if it gets some, as its last child.
-fn generics(r: &mut Rng, kids: &mut Vec<Node>) {
+/// The names of some traits.
+fn traits(r: &mut Rng) -> Vec<Node> {
+    let count = r.below(TRAITS.len() + 1);
+    let all = TRAITS[..count].iter();
+    all.map(|t| node(Kind::Type, *t, vec![])).collect()
+}
+
+/// What a trait asks for, which stands between its braces.
+fn trait_decl(r: &mut Rng) -> Node {
+    let mut kids = vec![node(Kind::Bounds, "", traits(r))];
+    for i in 0..r.below(4) {
+        let asked = match r.below(5) {
+            0 => {
+                let ty = node(Kind::Type, kept(pick(r, TYPES)), vec![]);
+                node(Kind::Const, format!("C{i}"), vec![ty])
+            }
+            1 => node(Kind::TypeParam, format!("T{i}"), vec![]),
+            _ => {
+                let mut f = function(r);
+                f.kids.remove(3);
+                f.val = format!("m{i}");
+                f.comments.clear();
+                f
+            }
+        };
+        kids.push(asked.with_comments(comments(r)));
+    }
+    generics(r, &mut kids, false);
+    node(Kind::Trait, "Shape", kids)
+        .with_comments(comments(r))
+        .with_end_comments(comments(r))
+}
+
+/// The type parameters of an item, if it gets some, as its last child. Those of a function
+/// can have to have some traits.
+fn generics(r: &mut Rng, kids: &mut Vec<Node>, of_function: bool) {
     if r.chance(25) {
         let params = ["T", "U"][..=r.below(2)]
             .iter()
-            .map(|t| node(Kind::TypeParam, *t, vec![]))
+            .map(|t| {
+                let bounds = if of_function { traits(r) } else { Vec::new() };
+                node(Kind::TypeParam, *t, bounds)
+            })
             .collect();
         kids.push(node(Kind::Generics, "", params));
     }
@@ -485,7 +536,7 @@ fn function(r: &mut Rng) -> Node {
         node(Kind::Effects, "", effects),
         block(r, 2),
     ];
-    generics(r, &mut kids);
+    generics(r, &mut kids, true);
     node(Kind::Fn, pick(r, FN_NAMES), kids).with_comments(comments(r))
 }
 
@@ -493,7 +544,7 @@ fn struct_decl(r: &mut Rng) -> Node {
     let mut kids: Vec<Node> = (0..r.below(4))
         .map(|i| typed(r, Kind::Param, format!("f{i}")).with_comments(comments(r)))
         .collect();
-    generics(r, &mut kids);
+    generics(r, &mut kids, false);
     node(Kind::Struct, pick(r, STRUCT_NAMES), kids)
         .with_comments(comments(r))
         .with_end_comments(comments(r))
@@ -512,15 +563,16 @@ fn enum_decl(r: &mut Rng) -> Node {
             node(Kind::Variant, format!("V{i}"), types).with_comments(comments(r))
         })
         .collect();
-    generics(r, &mut kids);
+    generics(r, &mut kids, false);
     node(Kind::Enum, "Shape", kids)
         .with_comments(comments(r))
         .with_end_comments(comments(r))
 }
 
 fn item(r: &mut Rng) -> Node {
-    match r.below(10) {
+    match r.below(11) {
         0 | 1 => struct_decl(r),
+        10 => trait_decl(r),
         2 => enum_decl(r),
         3 => {
             let ty = kept(pick(r, TYPES));

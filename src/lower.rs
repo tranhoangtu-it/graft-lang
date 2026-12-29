@@ -29,6 +29,7 @@ mod lambdas;
 mod lines;
 mod matches;
 mod names;
+mod objects;
 mod show;
 mod stmts;
 mod types;
@@ -40,7 +41,7 @@ use crate::ast::{Kind, Node};
 use crate::check;
 use crate::codegen::{self, FnCode};
 use crate::defs::{self, Signatures, PLACE_PARAMS};
-use crate::instance::Instance;
+use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Door, Expr, Func, Local, Stmt};
 use crate::layout::Layouts;
 use crate::link::Os;
@@ -50,6 +51,7 @@ use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
+pub(crate) use objects::Word;
 use values::Place;
 
 type R<X> = Result<X, String>;
@@ -108,6 +110,11 @@ pub(crate) fn compile_instance(
     let symbol = what.symbol();
     match what {
         Instance::Fn(name, args) => {
+            let is_object = matches!(args.first(), Some(Ty::Dyn(..)));
+            if is_object && sigs.trait_function(name).is_some() {
+                let func = Lowerer::new(sigs, sigs, Ty::Unit).dispatch(name, args, symbol)?;
+                return written(&func);
+            }
             if let Some(item) = find(name) {
                 return compile_function(item, &symbol, args, sigs, sigs, is_hot);
             }
@@ -124,9 +131,15 @@ pub(crate) fn compile_instance(
         }
         Instance::Glue(glue, ty) => {
             let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
-            let mut code = codegen::gen_fn(&lowerer.glue(glue, ty, symbol)?)?;
-            code.file = usize::MAX as u32;
-            Ok(code)
+            written(&match glue {
+                Glue::Taken(name) => lowerer.taken(name, ty, symbol)?,
+                _ => lowerer.glue(glue, ty, symbol)?,
+            })
+        }
+        Instance::Object(ty, of) => {
+            let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
+            let words = lowerer.object_words(ty, of)?;
+            Ok(codegen::gen_object(symbol, &words, lowerer.needs))
         }
         Instance::Table(name, word) => {
             let own = sigs.constant(name).is_some();
@@ -139,6 +152,13 @@ pub(crate) fn compile_instance(
             Ok(codegen::gen_table(symbol, &cells[word]))
         }
     }
+}
+
+/// The code of a function that stands in no file.
+fn written(func: &Func) -> R<FnCode> {
+    let mut code = codegen::gen_fn(func)?;
+    code.file = usize::MAX as u32;
+    Ok(code)
 }
 
 /// `sigs` holds the functions the item can call, `types` the types of the program,

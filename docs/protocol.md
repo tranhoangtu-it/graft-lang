@@ -47,7 +47,7 @@ Every kind of error has a code that keeps its meaning:
 | `E0201` to `E0213` | values: types that do not fit, wrong numbers of arguments, missing results, templates, constants, values nobody uses |
 | `E0301` to `E0303` | effects |
 | `E0401` to `E0409` | borrows and places: where a borrow can stand, what disturbs one, what cannot be indexed, what is too large |
-| `E0501` to `E0513` | structs, enums and type names |
+| `E0501` to `E0515` | structs, enums, traits and type names, and what a type lacks for a trait |
 | `E0602` to `E0605` | values that were moved away |
 | `E0701` to `E0707` | `match` and patterns |
 | `E0801`, `E0802` | `?` |

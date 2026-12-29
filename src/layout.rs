@@ -79,6 +79,8 @@ impl<'a> Layouts<'a> {
     fn width_at(&self, ty: Ty, depth: usize) -> R<usize> {
         match ty {
             Ty::Unit => Ok(0),
+            // The address of the value and that of its table.
+            Ty::Dyn(..) => Ok(2),
             Ty::Named(..) => Ok(self.shape_at(ty, depth)?.width),
             Ty::Param(_) | Ty::Infer(_) => Err(format!("internal error: size of `{}`", ty.name())),
             _ => Ok(1),
@@ -102,7 +104,7 @@ impl<'a> Layouts<'a> {
     /// The words that can hold the address of something a value owns.
     pub(crate) fn owners(&self, ty: Ty) -> R<Vec<usize>> {
         Ok(match ty {
-            Ty::String | Ty::Vec(_) => vec![0],
+            Ty::String | Ty::Vec(_) | Ty::Dyn(..) => vec![0],
             Ty::Named(..) => self.shape(ty)?.owners.clone(),
             _ => Vec::new(),
         })
@@ -189,8 +191,22 @@ impl<'a> Layouts<'a> {
 pub(crate) fn makeup(mut types: Vec<Ty>, sigs: &Signatures) -> String {
     let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
     let mut seen: HashSet<&str> = HashSet::new();
+    let mut types_of_traits: Vec<Ty> = Vec::new();
     while let Some(ty) = types.pop() {
         ty.any(&mut |part| {
+            if let Ty::Dyn(name, _) = part {
+                // A table has the functions of the trait in their order.
+                if seen.insert(name) {
+                    text.extend(sigs.lineage(part).iter().map(|t| t.name()));
+                    for (of, m) in sigs.dispatched(part) {
+                        let types: Vec<Ty> =
+                            m.sig.params.iter().chain([&m.sig.ret]).copied().collect();
+                        let names: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        text.push(format!("{}.{} {}", of.name(), m.name, names.join(" ")));
+                        types_of_traits.extend(types);
+                    }
+                }
+            }
             if let Ty::Named(name, _) = part {
                 let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
                 if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
@@ -203,6 +219,7 @@ pub(crate) fn makeup(mut types: Vec<Ty>, sigs: &Signatures) -> String {
             }
             false
         });
+        types.append(&mut types_of_traits);
     }
     text.join(";")
 }

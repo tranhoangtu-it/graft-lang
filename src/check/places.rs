@@ -204,7 +204,14 @@ impl<'s> Checker<'s> {
                 "cannot take a `{}` out of here: {why}; copy it with `clone`, or borrow it",
                 ty.name()
             );
-            let fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
+            let mut fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
+            // `let b = a;` for a `&mut` is another name for the same place, and no copy.
+            let is_let = matches!(cx.path.last(), Some((Kind::Let, 1)));
+            let of = spot.var.and_then(|v| cx.vars[v].ty);
+            if is_let && spot.path.is_empty() && matches!(of, Some(Ty::Ref(_, true))) {
+                let lent = Node::new(Kind::Ref, "&mut", vec![n.clone()]);
+                fix = self.swap(cx, n, &lent, "borrow it on with `&mut`".to_string());
+            }
             self.error_if_owned(ty, "E0604", n, (cx.path_str(), msg), Some(fix), cx);
             return;
         }
@@ -379,6 +386,9 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
         let hidden = root.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
+        if let Some(ty) = self.const_of_param(n, root, cx) {
+            return Some(Looked::made(ty));
+        }
         if let Some((full, c)) = self.sigs.find_constant(root, cx.module) {
             let ty = self.fields(n, root, c.ty, fields, cx)?;
             cx.note_target(n, &full, &[]);
@@ -642,7 +652,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
         let got = self.value(n, Some(want), cx)?;
-        if !cx.takes(n, want, got) {
+        if !self.goes_into(n, want, got, cx) {
             self.mismatch(cx, n, want, got, what);
         }
         Some(got)
@@ -755,7 +765,7 @@ impl<'s> Checker<'s> {
         let got = self.child(s, 0, cx, |c, v, cx| {
             let got = c.value(v, want, cx)?;
             if let Some(want) = want {
-                if !cx.takes(v, want, got) {
+                if !c.goes_into(v, want, got, cx) {
                     c.mismatch(cx, v, want, got, "assigned value");
                 }
             }
@@ -776,6 +786,10 @@ impl<'s> Checker<'s> {
     pub(super) fn renew<'a>(&mut self, s: &'a Node, target: &Looked, cx: &mut Cx<'a>) {
         let spot = target.spot.as_ref();
         if !self.writable(s, spot, cx) {
+            return;
+        }
+        if cx.is_lent_object(target) {
+            self.no_other_object(s, cx);
             return;
         }
         let Some((var, path)) = spot.and_then(|s| Some((s.var?, s.path.as_str()))) else {
@@ -816,7 +830,7 @@ impl<'s> Checker<'s> {
             if s.val.is_empty() {
                 let got = c.value(v, want, cx)?;
                 if let Some(want) = want {
-                    if !cx.takes(v, want, got) {
+                    if !c.goes_into(v, want, got, cx) {
                         c.mismatch(cx, v, want, got, "assigned value");
                     }
                 }

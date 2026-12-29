@@ -4,8 +4,10 @@ use crate::ast::{Kind, Node, Span};
 use crate::lexer::{SyntaxError, T};
 use crate::names;
 use crate::template;
+use crate::traits::library_name;
 use crate::types::{tuple_name, Ty};
 
+use super::items::owner_name;
 use super::traits::OF_INPUT;
 use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
 
@@ -338,8 +340,31 @@ impl Parser {
         }
     }
 
+    /// `x as Box<dyn Shape>`. One that is only lent becomes what its place calls for by itself.
+    fn conversion_of_object(&mut self, value: Node) -> R<Node> {
+        let ty = self.type_value()?;
+        let span = self.span(value.span.start, self.last_end);
+        if !matches!(ty, Ty::Dyn(..)) {
+            return Ok(value);
+        }
+        let to = Node::new(Kind::Type, ty.name(), vec![]).at(span);
+        to.ty.set(ty);
+        Ok(Node::new(Kind::As, "", vec![value, to]).at(span))
+    }
+
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
+        let is_object = match self.peek() {
+            T::Amp | T::LParen => true,
+            T::Ident(w) => {
+                let last = w.rsplit("::").next().unwrap_or(w);
+                w == "dyn" || matches!(last, "Box" | "Rc" | "Arc") && *self.peek2() == T::Lt
+            }
+            _ => false,
+        };
+        if is_object {
+            return self.conversion_of_object(value);
+        }
         let (name, s, e) = self.path("a type")?;
         let span = self.span(value.span.start, e);
         let Some(function) = habits::converts_to(&name) else {
@@ -449,6 +474,10 @@ impl Parser {
                 return self.lambda();
             }
             T::Ident(_) => return self.name(),
+            T::Lt => {
+                self.name_of_type()?;
+                return self.name();
+            }
             T::LParen => {
                 self.bump()?;
                 let inner = self.in_header(false, Self::ranged)?;
@@ -590,7 +619,11 @@ impl Parser {
     /// What starts with a name: a variable, a call or a struct literal.
     fn name(&mut self) -> R<Node> {
         let (mut name, s, mut e) = self.path("a name")?;
-        if let Some((Ty::Named(own, _), _)) = &self.of_type {
+        let owner = self.of_type.as_ref().and_then(|(of, _)| match of {
+            Ty::Named(own, _) if library_name(*of).is_none() => Some(owner_name(own)),
+            of => library_name(*of),
+        });
+        if let Some(own) = owner {
             if let Some(rest) = name
                 .strip_prefix("Self")
                 .filter(|r| r.is_empty() || r.starts_with("::"))
@@ -660,11 +693,17 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
-                if let Some(read) = habits::read_as(&name, &types) {
-                    name = read;
+                if let Some(reader) = habits::json_reader(&name) {
+                    name = reader.to_string();
                 }
                 let mut n = match habits::function(&name, args) {
                     Ok(known) => known,
+                    // `make::<Dog>()` says what nothing else may say.
+                    Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
+                        let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+                        let name = format!("{name}::<{}>", all.join(", "));
+                        Node::new(Kind::Call, name, args)
+                    }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
                 template::take_names_out(&n.val, &mut n.kids);

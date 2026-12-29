@@ -268,6 +268,10 @@ pub enum Ty {
     Ref(&'static Ty, bool),
     /// `fn(A, B) -> C`: a function without effects.
     Fn(&'static [Ty], &'static Ty),
+    /// `dyn Shape`: a value of any type that has this trait, on the heap, with one owner
+    /// at a time. It is the trait, by name, with its type arguments. The words are the
+    /// address of the value and that of the table with what its type does.
+    Dyn(&'static str, &'static [Ty]),
     /// A type parameter of the function or type being checked.
     Param(&'static str),
     /// A type the checker has not worked out yet. No finished tree contains one.
@@ -344,6 +348,8 @@ impl Ty {
             Ty::Named(name, []) => name.to_string(),
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
+            Ty::Dyn(name, []) => format!("dyn {name}"),
+            Ty::Dyn(name, args) => format!("dyn {name}<{}>", list(args)),
             Ty::Vec(e) => format!("vec<{}>", e.name()),
             Ty::Ref(t, true) => format!("&mut {}", t.name()),
             Ty::Ref(t, false) => format!("&{}", t.name()),
@@ -378,6 +384,7 @@ impl Ty {
             Ty::Slice(e, m) => Ty::Slice(one(e, change), m),
             Ty::Vec(e) => Ty::Vec(one(e, change)),
             Ty::Named(name, args) if !args.is_empty() => Ty::Named(name, all(args, change)),
+            Ty::Dyn(name, args) if !args.is_empty() => Ty::Dyn(name, all(args, change)),
             Ty::Ref(t, m) => Ty::Ref(one(t, change), m),
             Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),
             _ => self,
@@ -404,7 +411,7 @@ impl Ty {
         found(self)
             || match self {
                 Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Vec(t) | Ty::Ref(t, _) => t.any(found),
-                Ty::Named(_, args) => args.iter().any(|t| t.any(found)),
+                Ty::Named(_, args) | Ty::Dyn(_, args) => args.iter().any(|t| t.any(found)),
                 Ty::Fn(params, ret) => params.iter().any(|t| t.any(found)) || ret.any(found),
                 _ => false,
             }
@@ -557,6 +564,9 @@ mod tests {
             Ty::named("json::Value"),
             Ty::Fn(&[], &Ty::Unit),
             Ty::Fn(Ty::leak_all(&[Ty::I64, STR_REF]), &Ty::Bool),
+            Ty::Dyn("shapes::Shape", &[]),
+            Ty::Ref(Ty::Dyn("Shape", &[]).leak(), true),
+            Ty::Vec(Ty::Dyn("Handler", Ty::leak_all(&[Ty::I64])).leak()),
         ];
         for t in all {
             assert_eq!(Ty::parse(&t.name()), Some(t), "{}", t.name());
