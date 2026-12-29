@@ -53,16 +53,27 @@ impl Checker<'_> {
         let flow = cx.flow.clone();
         let acts = std::mem::take(&mut cx.acts);
         let mark = cx.mark();
+        let since = cx.lent.len();
+        let params = std::mem::replace(&mut cx.params, 0);
         let mut types = Vec::with_capacity(binds.len());
         for i in 0..binds.len() {
             let given = expected.map(|(params, _)| params[i]);
             let ty = self.child(n, i, cx, |c, b, cx| c.lambda_param(b, given, cx));
             types.push(ty.unwrap_or_else(|| cx.fresh()));
         }
+        cx.params = cx.vars.len() - first;
         let is_expected = expected.is_some();
         self.child(n, binds.len(), cx, |c, b, cx| {
             c.lambda_body(b, ret, is_expected, cx);
         });
+        if super::lending::has_place(cx.resolve(ret)) {
+            self.outlive_the_call(n, since, cx);
+        }
+        // What is in a parameter comes from the argument.
+        let around: Vec<(usize, String)> =
+            cx.lent.drain(since..).filter(|(v, _)| *v < first).collect();
+        cx.lent.extend(around);
+        cx.params = params;
         cx.scope.truncate(scope);
         cx.held.truncate(held);
         cx.outside = outside;

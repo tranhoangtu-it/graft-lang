@@ -246,8 +246,22 @@ impl Parser {
     pub(super) fn look_ahead(&mut self) {
         let (mut has_types, mut has_traits, mut has_uses, mut has_aliases) =
             (false, false, false, false);
+        let mut function = 0;
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
+                T::Arrow => {
+                    // `-> &mut T`, `-> Option<&'a mut T>`
+                    let ret = self.toks[i..]
+                        .iter()
+                        .take_while(|t| t.t != T::LBrace)
+                        .take(12);
+                    if ret.clone().any(|t| t.t == T::Amp) && ret.clone().any(|t| t.t == T::Mut) {
+                        if let Some(T::Ident(name)) = self.toks.get(function + 1).map(|t| &t.t) {
+                            let own = name.rsplit("::").next().unwrap_or(name);
+                            self.lenders.push(own.to_string());
+                        }
+                    }
+                }
                 T::Struct => has_types = true,
                 T::Ident(w) => match w.as_str() {
                     "trait" => has_traits = true,
@@ -256,6 +270,7 @@ impl Parser {
                     _ => {}
                 },
                 T::Fn => {
+                    function = i;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.has_next |= own == "next";

@@ -1,0 +1,7 @@
+["c", "b", "a"]
+Some(1)
+["d", "a", "c"]
+None
+["c", "d", "a"] Some(300)
+Some(300)
+hits 2 misses 1

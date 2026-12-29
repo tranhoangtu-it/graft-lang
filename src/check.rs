@@ -16,6 +16,7 @@ mod conversions;
 mod exprs;
 mod foreign;
 mod lambdas;
+mod lending;
 mod matches;
 mod places;
 mod special;
@@ -641,6 +642,12 @@ impl<'s> Checker<'s> {
                     _ => None,
                 });
                 note.set(ty);
+                let is_type = std::ptr::eq(note, &n.ty);
+                if is_type && lending::keeps_place(ty) && !reported && is_clean {
+                    reported = true;
+                    let path = cx.path_of(n).unwrap_or_default();
+                    self.emit("E0403", lending::KEPT.to_string(), n.span, path, None);
+                }
                 if ty.is_open() && !reported && is_clean {
                     reported = true;
                     let msg = format!(

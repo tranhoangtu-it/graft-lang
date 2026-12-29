@@ -268,6 +268,7 @@ impl Parser {
         self.skip_where()?;
         self.tails = false;
         self.returned = ret.ty.get();
+        self.cursors.clear();
         let mut lengths = mem::take(&mut self.arrays);
         lengths.reverse();
         self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {

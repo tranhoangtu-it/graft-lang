@@ -6,7 +6,7 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 use crate::types::{Ty, Whole};
 
-use super::changes::{lent, place_of, place_to_change};
+use super::changes::{lent, place_of};
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -61,6 +61,16 @@ fn of_some(n: &Node) -> Option<&'static str> {
 pub(super) fn as_option(mut n: Node) -> Node {
     if let Some(name) = of_some(&n) {
         n.val = name.to_string();
+    }
+    n
+}
+
+/// The same for one whose parts get names.
+pub(super) fn as_matched(n: Node) -> Node {
+    let mut n = as_option(n);
+    // What is found in there is changed where it is.
+    if n.kind == Kind::Call && n.val == ".as_mut" && is_place(&n.kids[0]) {
+        return lent(n.kids.swap_remove(0));
     }
     n
 }
@@ -358,7 +368,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.insert(0, list);
             call(".change_each", args)
         }
-        "as_mut" | "as_deref_mut" if count == 1 => lent(args.swap_remove(0)),
+        "as_deref_mut" if count == 1 => call(".as_mut", args),
         "as_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
@@ -490,15 +500,6 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "is_digit" if count == 2 && args[1].val == "10" => {
             args.truncate(1);
             call(".is_digit", args)
-        }
-        "unwrap" | "expect" if place_to_change(&args[0]).is_some() => {
-            match place_to_change(&args[0]) {
-                Some((key, list)) => {
-                    let there = call(".unwrap", vec![key]);
-                    lent(Node::new(Kind::Index, "", vec![list, there]))
-                }
-                None => call(&format!(".{name}"), args),
-            }
         }
         // `m.entry(k).and_modify(change).or_insert(value)`
         "or_default" | "or_insert" | "or_insert_with"

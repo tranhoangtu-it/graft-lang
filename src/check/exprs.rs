@@ -70,6 +70,9 @@ impl<'s> Checker<'s> {
                 self.ends(n, cx);
                 Some(RANGE)
             }
+            Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {
+                self.lent_on(n, None, true, cx)
+            }
             Kind::Ref => {
                 self.stray_borrow(n, cx);
                 None
@@ -330,6 +333,10 @@ impl<'s> Checker<'s> {
             return None;
         }
         let elem = cx.resolve(elem);
+        if super::lending::has_place(elem) {
+            self.error(cx, "E0403", n, super::lending::KEPT.to_string(), None);
+            return None;
+        }
         let fixed = !repeat || n.kids[1].kind == Kind::Int;
         if !(in_place && fixed && matches!(want, Some(Ty::Arr(..)))) {
             return Some(Ty::Vec(elem.leak()));

@@ -128,6 +128,7 @@ impl<'s> Checker<'s> {
                 self.count(n, name, params.len(), cx)?;
                 let kept = self.kept_lambdas(n, params, *ret, cx);
                 self.arguments(n, params, None, &kept, cx);
+                Self::note_lent(*ret, cx);
                 return Some(*ret);
             }
         }
@@ -542,6 +543,7 @@ impl<'s> Checker<'s> {
             cx.note_target(n, &callee.full, &[]);
             let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
             self.arguments(n, &sig.params, first, &kept, cx);
+            Self::note_lent(sig.ret, cx);
             return Some(sig.ret);
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
@@ -555,6 +557,7 @@ impl<'s> Checker<'s> {
         cx.note_target(n, &callee.full, &args);
         let kept = self.kept_lambdas(n, &sig.params, sig.ret, cx);
         self.arguments(n, &params, first, &kept, cx);
+        Self::note_lent(ret, cx);
         self.fitting(n, &callee.full, &args, cx);
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             let ty = cx.resolve(args[0]);
@@ -567,6 +570,9 @@ impl<'s> Checker<'s> {
         }
         for a in &args {
             if let ty @ (Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)) = cx.resolve(*a) {
+                if self.takes_places(&callee.full, ty) {
+                    continue;
+                }
                 let msg = format!(
                     "`{name}` works on any type of value, but not on the borrowed list `{}`; `clone` makes a `vec` of it",
                     ty.name()
@@ -714,9 +720,11 @@ impl<'s> Checker<'s> {
         }
         marks.push(cx.mark());
         self.lent_apart(n, &lent, &marks, cx);
-        for l in lent.iter().filter(|l| l.mutable) {
+        let changed: Vec<Lent> = lent.into_iter().filter(|l| l.mutable).collect();
+        for l in &changed {
             cx.note_write(l.var, &l.path, None);
         }
+        cx.lent_to_call = changed.into_iter().map(|l| (l.var, l.path)).collect();
     }
 
     /// The borrows made for one call must not disturb each other.
@@ -805,7 +813,10 @@ impl<'s> Checker<'s> {
             self.wrong_argument(a, param, got, &looked, cx);
             return None;
         }
-        cx.note(a, if a.kind == Kind::Ref { param } else { got });
+        // One that gives a place stays what it is.
+        if a.kind == Kind::Ref || !matches!(a.ty.get(), Some(Ty::Ref(_, true))) {
+            cx.note(a, if a.kind == Kind::Ref { param } else { got });
+        }
         let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
         // A parameter that is a `&mut` already is handed on by its name.
         let passed_on = looked.is_lent_whole(&cx.vars);
@@ -869,6 +880,21 @@ impl<'s> Checker<'s> {
         known: Option<Looked>,
         cx: &mut Cx<'a>,
     ) {
+        let param = cx.resolve(param);
+        if let Ty::Ref(inner, true) = param {
+            match Self::lends_on(a, Some(param)) {
+                Some(_) => self.lent_on(a, Some(*inner), true, cx),
+                None => self.expect(a, param, "argument", cx),
+            };
+            return;
+        }
+        let is_place = a.kind == Kind::Ref && a.val == "&mut";
+        if matches!(param, Ty::Infer(_)) && known.is_none() && (is_place || self.passes_on(a, cx)) {
+            if let Some(ty) = self.lent_on(a, None, true, cx) {
+                cx.unify(param, ty);
+            }
+            return;
+        }
         cx.giving = Some(a);
         let looked = match known {
             Some(l) => Some(l),

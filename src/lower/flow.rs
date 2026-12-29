@@ -12,7 +12,7 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::instance::Glue;
-use crate::ir::{Expr, Stmt};
+use crate::ir::{Expr, Local, Stmt};
 use crate::types::Ty;
 
 pub(super) struct Var<'a> {
@@ -28,6 +28,8 @@ pub(super) struct Var<'a> {
     /// The rest of a list a loop takes apart: the words are the list and the first
     /// position that is still in it.
     pub(super) is_rest: bool,
+    /// It stands for one place after the other: this holds the address of the current one.
+    pub(super) cursor: Option<Local>,
 }
 
 impl<'a> Var<'a> {
@@ -40,6 +42,7 @@ impl<'a> Var<'a> {
             owners: Vec::new(),
             is_lent: false,
             is_rest: false,
+            cursor: None,
         }
     }
 }
@@ -87,8 +90,23 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
         Kind::Let | Kind::LetMut | Kind::LetTuple => n.kids.get(1),
         _ => None,
     };
+    // `let mut at = &list;` and `at = &other;`
+    if let (Kind::LetMut | Kind::Assign, Some(place)) = (n.kind, n.kids.last()) {
+        names.extend(root(place).filter(|_| place.kind == Kind::Ref));
+    }
     if let Some(lent) = lent.filter(|l| l.kind == Kind::Ref && l.val == "&mut") {
         names.extend(root(lent));
+    }
+    // What gives a place in what it was lent, or a place itself as a value.
+    let gives_place = |n: &Node| {
+        n.ty.get()
+            .is_some_and(|t| t.any(&mut |t| matches!(t, Ty::Ref(_, true))))
+    };
+    if n.kind == Kind::Call && gives_place(n) {
+        names.extend(n.kids.iter().filter_map(root));
+    } else if !matches!(n.kind, Kind::Call | Kind::ForEach) {
+        let lent = |k: &&Node| k.kind == Kind::Ref && (k.val == "&mut" || n.kind == Kind::Block);
+        names.extend(n.kids.iter().filter(lent).filter_map(root));
     }
     if n.kind == Kind::Lambda {
         if let Some(Ty::Named(changed, _)) = n.target.get() {
@@ -147,7 +165,13 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Declares a variable that takes over the value.
-    pub(super) fn declare(&mut self, name: &'a str, ty: Ty, values: Vec<Expr>) -> R<()> {
+    pub(super) fn declare(&mut self, name: &'a str, ty: Ty, mut values: Vec<Expr>) -> R<()> {
+        if let (Ty::Ref(inner, _), 1) = (ty, values.len()) {
+            // Another name for a place.
+            let at = self.steady(values.remove(0));
+            self.vars.push(Var::plain(name, *inner, Place::at(at)));
+            return Ok(());
+        }
         let width = self.layouts.width(ty)?;
         if values.len() != width {
             return internal(format!("`{name}` does not fit its value"));

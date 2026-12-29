@@ -279,8 +279,46 @@ the same. A method is also looked for in the module where the type of the value 
 
 A variable can be another name for a place: after `let item = &mut shelf.items[i];`, a change of
 `item.count` changes the list. Up to the last mention of `item`, the list can't be used in any
-other way. With `&` instead of `&mut` it can be read but not changed. A borrow can't be stored in
-another value or returned, so there are no lifetimes to write.
+other way. With `&` instead of `&mut` it can be read but not changed. One that is declared with
+`let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
+`*at = none;` changes what it stands for.
+
+A function can return a place in what it was lent to change, as `&mut T`, `option<&mut T>` or
+`result<&mut T, E>`, and `get_mut`, `first_mut`, `last_mut` and `find_mut` of lists, `get_mut` and
+`or_insert` of maps and `as_mut` of an `option` do. As long as the result is used, what was lent
+for it is not free. A `&T` that is returned is a copy. A borrow can't be kept in a struct, a list
+or a map, so there are no lifetimes to write.
+
+```rust
+struct Account { name: string, cents: i64 }
+
+struct Node { value: i64, next: option<Node> }
+
+fn account(all: &mut vec<Account>, name: &string) -> &mut Account {
+    if all.position(|a| a.name == name).is_none() {
+        all.push(Account { name: name.clone(), cents: 0 });
+    }
+    all.find_mut(|a| a.name == name).unwrap()
+}
+
+fn add_last(list: &mut option<Node>, value: i64) {
+    let mut at = &mut list;
+    while let some(node) = at { at = &mut node.next; }
+    *at = some(Node { value, next: none });
+}
+
+fn main() {
+    let mut all: vec<Account> = [];
+    account(&mut all, "ann").cents += 250;
+    let bob = account(&mut all, "bob");
+    bob.cents -= 50;
+    account(&mut all, "ann").cents *= 2;
+    for a in all { print(a.name, a.cents); }
+    let mut list = none;
+    for i in 1..=3 { add_last(&mut list, i * i); }
+    print(list.unwrap().next.unwrap().value);
+}
+```
 
 `for x in list` and `match value` leave the list and the value in place if they are used again
 later. Then `x` is only looked at, and to keep it you write `clone(x)`. If nothing uses them again,

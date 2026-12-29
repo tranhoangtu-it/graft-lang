@@ -250,7 +250,13 @@ impl Parser {
             // nothing for `*` to say.
             T::Star => {
                 self.bump()?;
-                self.unary()
+                let value = self.unary()?;
+                // What a function lends is another name for a place; this is what is there.
+                if !self.gives_place(&value) {
+                    return Ok(value);
+                }
+                let span = self.span(start, value.span.end);
+                Ok(Node::new(Kind::Call, "clone", vec![value]).at(span))
             }
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
@@ -261,6 +267,21 @@ impl Parser {
                 Ok(Node::new(Kind::Unary, op, vec![operand]).at(span))
             }
             _ => self.postfix(),
+        }
+    }
+
+    /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
+    /// called for the value.
+    fn gives_place(&self, n: &Node) -> bool {
+        let own = n.val.rsplit(['.', ':']).next().unwrap_or(&n.val);
+        match n.kind {
+            Kind::Call => {
+                own.ends_with("_mut")
+                    || self.lenders.iter().any(|l| l == own)
+                    || n.val.starts_with('.') && self.gives_place(&n.kids[0])
+            }
+            Kind::Try => self.gives_place(&n.kids[0]),
+            _ => false,
         }
     }
 
@@ -291,14 +312,6 @@ impl Parser {
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
-                    // `list.get_mut(i)?` is the place itself.
-                    if let Some((key, list)) = changes::place_to_change(&n) {
-                        let span = self.span(start, end);
-                        let there = Node::new(Kind::Try, "", vec![key]).at(span);
-                        let place = Node::new(Kind::Index, "", vec![list, there]).at(span);
-                        n = changes::lent(place);
-                        continue;
-                    }
                     let value = habits::as_option(n);
                     match habits::writes(&value) {
                         true => value,

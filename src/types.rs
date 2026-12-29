@@ -343,7 +343,11 @@ impl Ty {
             Ty::Slice(e, m) => Ty::Slice(one(e, change), m),
             Ty::Vec(e) => Ty::Vec(one(e, change)),
             Ty::Named(name, args) if !args.is_empty() => Ty::Named(name, all(args, change)),
-            Ty::Ref(t, m) => Ty::Ref(one(t, change), m),
+            // To look at a place that was lent is to look at what is there.
+            Ty::Ref(t, m) => match one(t, change) {
+                Ty::Ref(inner, k) if !matches!(*t, Ty::Ref(..)) => Ty::Ref(inner, m && *k),
+                inner => Ty::Ref(inner, m),
+            },
             Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),
             _ => self,
         }

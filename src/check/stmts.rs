@@ -117,6 +117,8 @@ impl<'s> Checker<'s> {
     fn let_borrow<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         let x = &s.kids[1];
         let mutable = x.val == "&mut";
+        // `let mut at = &list;`, which can stand for another place later.
+        let is_cursor = s.kind == Kind::LetMut;
         let want = match s.kids[0].val.as_str() {
             "_" => None,
             _ => self.child(s, 0, cx, |c, t, cx| {
@@ -150,7 +152,7 @@ impl<'s> Checker<'s> {
             let is_list = matches!(got, Ty::Arr(..) | Ty::Slice(..));
             let ty = match got {
                 Ty::Slice(e, m) => Ty::Slice(e, m && mutable),
-                _ if mutable || is_list || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
+                _ if mutable || is_list || is_cursor || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
                 _ => got,
             };
             let lent = looked.var_and_path().filter(|_| ty != got || is_list);
@@ -169,18 +171,30 @@ impl<'s> Checker<'s> {
                 names: Some(names::all(&s.val).collect()),
                 depth: cx.path.len() - 1,
                 since: at.1 + 1,
+                cursor: is_cursor.then(|| (cx.vars.len(), self.moves_to(s, cx))),
             });
         }
+        let from = ty
+            .as_ref()
+            .and_then(|(_, l)| l.as_ref())
+            .map(|(var, _)| *var);
         let ty = ty.map(|(t, _)| t);
         if let Some(t) = ty {
             cx.note(s, t);
         }
+        let first = cx.vars.len();
         let source = Source {
             mutable: false,
             decl: None,
             lender: Some(x),
         };
         self.bind(&s.val, ty, s, source, cx);
+        if is_cursor {
+            cx.cursors.insert(first);
+        }
+        for var in first..cx.vars.len() {
+            cx.origins.insert(var, from.into_iter().collect());
+        }
     }
 
     fn let_<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
@@ -198,6 +212,7 @@ impl<'s> Checker<'s> {
         // A lambda in a variable looks at what is around it as long as it is needed.
         let is_lambda = s.kids[1].kind == Kind::Lambda && s.kind != Kind::LetTuple;
         let (outer, mark) = (cx.vars.len(), cx.mark());
+        let since = cx.lent.len();
         cx.lends = is_lambda;
         cx.looks_around = false;
         let got = self.child(s, 1, cx, |c, x, cx| match x.kind {
@@ -270,6 +285,20 @@ impl<'s> Checker<'s> {
         let Some(at) = cx.path.last().map(|p| p.1) else {
             return;
         };
+        if ty.is_some_and(super::lending::has_place) {
+            let by = format!("`{}`", s.val);
+            let held = cx.held.len();
+            Self::hold_lent(since, var, &by, (cx.path.len() - 1, at + 1), cx);
+            if s.kind == Kind::LetMut {
+                let also = self.moves_to(s, cx);
+                for h in &mut cx.held[held..] {
+                    h.cursor = Some((var, also.clone()));
+                }
+                if matches!(ty, Some(Ty::Ref(..))) {
+                    cx.cursors.insert(var);
+                }
+            }
+        }
         for a in around {
             cx.held.push(Held {
                 var: a.var,
@@ -280,6 +309,7 @@ impl<'s> Checker<'s> {
                 names: Some(vec![&s.val]),
                 depth: cx.path.len() - 1,
                 since: at + 1,
+                cursor: None,
             });
         }
     }
@@ -300,7 +330,13 @@ impl<'s> Checker<'s> {
                 self.error(cx, "E0204", s, msg, None);
             }
         } else {
-            self.child(s, 0, cx, |c, x, cx| c.expect(x, ret, "returned value", cx));
+            self.child(s, 0, cx, |c, x, cx| {
+                let since = cx.lent.len();
+                c.expect(x, ret, "returned value", cx);
+                if super::lending::has_place(ret) {
+                    c.outlive_the_call(x, since, cx);
+                }
+            });
         }
         cx.stop();
     }
@@ -561,6 +597,7 @@ impl<'s> Checker<'s> {
                 names: None,
                 depth: 0,
                 since: 0,
+                cursor: None,
             });
             if first.is_none() && elements.is_map {
                 match names::parts(second).as_deref() {
@@ -581,6 +618,7 @@ impl<'s> Checker<'s> {
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         let holds = held.is_some();
+        let items_var = shape.as_ref().and_then(|(l, _)| l.var());
         // The position, the key and the bytes of a string cannot be changed in any case.
         let is_list = shape.is_some_and(|(l, _)| cx.resolve(l.ty).element().is_some());
         let lender = (holds && taker.is_none() && is_list).then_some(items);
@@ -595,6 +633,11 @@ impl<'s> Checker<'s> {
         }
         let from = cx.vars.len();
         self.bind(second, value_ty, s, source(lender), cx);
+        if let Some(var) = items_var {
+            for bound in from..cx.vars.len() {
+                cx.origins.insert(bound, vec![var]);
+            }
+        }
         if let Some(taker) = taker {
             cx.found_by(taker, s);
             for var in from..cx.vars.len() {
@@ -628,7 +671,7 @@ impl<'s> Checker<'s> {
         let mutable = if lent {
             s.kids[0].val == "&mut"
         } else {
-            !stays && self.changes_lent(s, items, cx)
+            !stays && self.changes_lent(s, items, false, cx)
         };
         if mutable {
             cx.path.push((Kind::ForEach, 0));

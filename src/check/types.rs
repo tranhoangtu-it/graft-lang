@@ -182,6 +182,12 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
             inner => misplaced(inner, Position::Stored),
         },
         (Ty::Slice(e, _), Position::Parameter) => misplaced(*e, Position::Stored),
+        // A place in what the function was lent.
+        (Ty::Ref(t, true), Position::Result | Position::Variable)
+            if !matches!(*t, Ty::Ref(..) | Ty::Slice(..) | Ty::Unit | Ty::Arr(..)) =>
+        {
+            misplaced(*t, Position::Stored)
+        }
         (Ty::Ref(..) | Ty::Slice(..), _) => {
             let what = match at {
                 Position::Result => "a function cannot return a borrow; return the value itself, made with `clone` if need be, or a position",
@@ -193,10 +199,17 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
         (Ty::Unit, Position::Result) => None,
         (Ty::Unit, _) => Some(("a value of type `unit` holds nothing".to_string(), None)),
         (Ty::Vec(e), _) => misplaced(*e, Position::Stored),
-        (Ty::Named(name, args), _) => args
-            .iter()
-            .filter(|t| **t != Ty::Unit || is_tuple(name))
-            .find_map(|t| misplaced(*t, Position::Stored)),
+        (Ty::Named(name, args), _) => {
+            // `option<&mut T>`, `result<(i64, &mut T), string>`
+            let hands_on = matches!(name, "option" | "result") || is_tuple(name);
+            let inside = match at {
+                Position::Result | Position::Variable if hands_on => at,
+                _ => Position::Stored,
+            };
+            args.iter()
+                .filter(|t| **t != Ty::Unit || is_tuple(name))
+                .find_map(|t| misplaced(*t, inside))
+        }
         (Ty::Fn(params, ret), _) => params
             .iter()
             .find_map(|t| misplaced(*t, Position::Parameter))

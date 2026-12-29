@@ -144,17 +144,26 @@ fn last<T>(v: &[T]) -> option<T> {
     if len(v) == 0 { none } else { some(clone(v[len(v) - 1])) }
 }
 
-// The position itself if there is something, for who changes it there.
-fn place_of<T>(v: &[T], i: i64) -> option<i64> {
-    if i >= 0 && i < len(v) { some(i) } else { none }
+// Elements where they are, to be changed.
+fn get_mut<T>(v: &mut [T], i: i64) -> option<&mut T> {
+    if i >= 0 && i < len(v) { some(&mut v[i]) } else { none }
 }
 
-fn first_place<T>(v: &[T]) -> option<i64> {
-    place_of(v, 0)
+fn first_mut<T>(v: &mut [T]) -> option<&mut T> {
+    get_mut(v, 0)
 }
 
-fn last_place<T>(v: &[T]) -> option<i64> {
-    place_of(v, len(v) - 1)
+fn last_mut<T>(v: &mut [T]) -> option<&mut T> {
+    get_mut(v, len(v) - 1)
+}
+
+fn find_mut<T>(v: &mut [T], wanted: fn(&T) -> bool) -> option<&mut T> {
+    for x in &mut v {
+        if wanted(x) {
+            return some(x);
+        }
+    }
+    none
 }
 
 fn is_empty<T>(v: &[T]) -> bool {

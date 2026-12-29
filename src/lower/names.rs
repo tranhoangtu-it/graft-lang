@@ -58,6 +58,7 @@ impl<'a> Lowerer<'a> {
         for (text, member) in parts.into_iter().zip(&shape.members) {
             let part = &member[0];
             let ty = match seen {
+                _ if matches!(part.ty, Ty::Ref(..)) => part.ty,
                 Ty::Ref(_, true) if part.ty != Ty::Unit => Ty::Ref(part.ty.leak(), true),
                 Ty::Ref(_, false) if self.layouts.is_owned(part.ty) => {
                     Ty::Ref(part.ty.leak(), false)
@@ -65,6 +66,7 @@ impl<'a> Lowerer<'a> {
                 _ => part.ty,
             };
             let place = self.part(&place, part);
+            let place = self.lent_there(part.ty, place);
             self.declare_seen(text, ty, place, leaf)?;
         }
         Ok(())

@@ -2,7 +2,7 @@
 //! types worked out so far, which values have been moved away and which are
 //! borrowed by an enclosing loop or match, or by another variable.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
@@ -125,12 +125,15 @@ pub(super) struct Held<'a> {
     /// with the statement that declares the name.
     pub(super) depth: usize,
     pub(super) since: usize,
+    /// Set for a variable that stands for one place after the other: what else those are in.
+    pub(super) cursor: Option<(usize, Vec<usize>)>,
 }
 
 impl Held<'_> {
     /// Whether it looks into this part of a variable or into something around it.
     pub(super) fn has(&self, var: usize, path: &str) -> bool {
         self.var == var && overlap(&self.path, path)
+            || matches!(&self.cursor, Some((_, also)) if also.contains(&var))
     }
 }
 
@@ -264,7 +267,10 @@ fn is_used_later<'a>(
                 let from = if i == 0 { since } else { 0 };
                 for s in n.kids.get(from..at).unwrap_or_default() {
                     // What borrows from a borrow counts with it.
-                    let looks = |s: &Node| matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda);
+                    let is_place = |s: &Node| s.ty.get().is_some_and(super::lending::has_place);
+                    let looks = |s: &Node| {
+                        matches!(s.kids[1].kind, Kind::Ref | Kind::Lambda) || is_place(s)
+                    };
                     let borrows = is_let(s) && looks(s) && mentions(&s.kids[1], &names);
                     renamed(s, &mut names);
                     if borrows {
@@ -358,6 +364,19 @@ pub(super) struct Cx<'a> {
     pub(super) readings: Vec<(Ty, Ty, &'static str)>,
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
+    /// The places that values which are places themselves were made of, in the order in
+    /// which that was found.
+    pub(super) lent: Vec<(usize, String)>,
+    /// Those that were lent to the last call, to be changed.
+    pub(super) lent_to_call: Vec<(usize, String)>,
+    /// The variables that a variable which stands for a place looks into.
+    pub(super) origins: HashMap<usize, Vec<usize>>,
+    /// The variables that can stand for another place later.
+    pub(super) cursors: HashSet<usize>,
+    /// The names whose places were copied for a value, by the addresses of their nodes.
+    pub(super) copied: HashSet<usize>,
+    /// How many parameters the function or the lambda around this point has.
+    pub(super) params: usize,
 }
 
 impl<'a> Cx<'a> {
@@ -411,6 +430,12 @@ impl<'a> Cx<'a> {
             demands: Vec::new(),
             readings: Vec::new(),
             leaving: Vec::new(),
+            lent: Vec::new(),
+            lent_to_call: Vec::new(),
+            origins: HashMap::new(),
+            cursors: HashSet::new(),
+            copied: HashSet::new(),
+            params: if is_fn { f.kids[0].kids.len() } else { 0 },
         }
     }
 

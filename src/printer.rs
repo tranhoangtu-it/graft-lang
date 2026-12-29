@@ -767,6 +767,10 @@ impl Printer {
                 self.expr(value, 0, level);
             }
             Kind::AssignIndex => {
+                // What is at the place, not the place that the variable stands for.
+                if s.kids[0].kind == Kind::Var {
+                    self.text("*");
+                }
                 self.expr(&s.kids[0], 0, level);
                 self.text(" ");
                 self.text(&s.val);

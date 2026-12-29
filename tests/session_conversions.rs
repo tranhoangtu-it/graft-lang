@@ -82,9 +82,9 @@ fn main() {
     let scratch = common::scratch_dir("session-conversions");
     std::fs::create_dir_all(&scratch).expect("a folder to work in");
     let out = scratch.join("out.exe");
-    let mut s = Session::from_sources(&[("main.gft", text)])
-        .ok()
-        .expect("it parses");
+    let Ok(mut s) = Session::from_sources(&[("main.gft", text)]) else {
+        panic!("it does not parse");
+    };
     agrees(&mut s, &out, "opening it");
     let add = |text: &str| op("insert", "", Some(text));
     let steps = [

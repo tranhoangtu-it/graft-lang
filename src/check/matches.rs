@@ -61,14 +61,17 @@ pub(crate) fn literal(n: &Node) -> Option<i64> {
 impl<'s> Checker<'s> {
     /// `match` as a statement, or with `result` as a value of that type.
     pub(super) fn match_<'a>(&mut self, n: &'a Node, result: Option<Ty>, cx: &mut Cx<'a>) {
+        let since = cx.lent.len();
         let looked = self.child(n, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let lent = since..cx.lent.len();
         let Some(looked) = looked else {
             // The arms cannot be understood without the type; nothing after them is
             // known to be reached.
             cx.stop();
             return;
         };
-        let Some(mut subject) = self.subject(n, &looked, cx) else {
+        let gives_place = result.is_some_and(|t| super::lending::has_place(cx.resolve(t)));
+        let Some(mut subject) = self.subject(n, &looked, gives_place, cx) else {
             return;
         };
         let before = cx.flow.clone();
@@ -108,16 +111,15 @@ impl<'s> Checker<'s> {
                 self.byte_and_character(&n.kids[0], p, p, cx);
             }
             self.child(n, i, cx, |c, arm, cx| {
-                let holds = c.arm(arm, &subject, &looked, taker, cx);
+                let held = cx.held.len();
+                c.arm(arm, &subject, &looked, taker, &lent, cx);
                 c.reached(arm, subject.ty, &mut rows, cx);
                 let last = arm.kids.len() - 1;
                 if guard.is_some() {
                     c.condition(arm, last - 1, cx);
                 }
                 c.child(arm, last, cx, |c, b, cx| c.block_with(b, result, cx));
-                if holds {
-                    cx.held.pop();
-                }
+                cx.held.truncate(held);
             });
             cx.scope.truncate(scope);
             after = after.join(cx.flow.clone());
@@ -177,6 +179,7 @@ impl<'s> Checker<'s> {
         &mut self,
         n: &'a Node,
         looked: &Looked,
+        gives_place: bool,
         cx: &mut Cx<'a>,
     ) -> Option<Subject<'s, 'a>> {
         let ty = cx.resolve(looked.ty);
@@ -217,7 +220,9 @@ impl<'s> Checker<'s> {
         let lent = value.kind == Kind::Ref;
         let mode = if looked.spot.is_none() {
             Mode::Take
-        } else if lent && value.val == "&mut" || !lent && self.changes_lent(n, looked, cx) {
+        } else if lent && value.val == "&mut"
+            || !lent && self.changes_lent(n, looked, gives_place, cx)
+        {
             cx.path.push((Kind::Match, 0));
             let fine = self.writable(value, looked.spot.as_ref(), cx);
             cx.path.pop();
@@ -311,6 +316,7 @@ impl<'s> Checker<'s> {
 
     fn view(&self, ty: Ty, mode: Mode) -> Ty {
         match mode {
+            _ if matches!(ty, Ty::Ref(..)) => ty,
             Mode::Change if ty != Ty::Unit => Ty::Ref(ty.leak(), true),
             Mode::Look if self.sigs.is_owned(ty) => Ty::Ref(ty.leak(), false),
             _ => ty,
@@ -318,15 +324,16 @@ impl<'s> Checker<'s> {
     }
 
     /// Checks the patterns of an arm and declares what they bind. `taker` is set for an
-    /// arm that takes the value apart. True when a `Held` was pushed for the arm.
+    /// arm that takes the value apart. `lent` are the places the value was made of.
     fn arm<'a>(
         &mut self,
         arm: &'a Node,
         subject: &Subject<'s, 'a>,
         looked: &Looked,
         taker: Option<usize>,
+        lent: &std::ops::Range<usize>,
         cx: &mut Cx<'a>,
-    ) -> bool {
+    ) {
         let patterns = ast::patterns(arm);
         let first = cx.vars.len();
         for (i, p) in patterns.iter().enumerate() {
@@ -352,9 +359,21 @@ impl<'s> Checker<'s> {
         let borrows = cx.vars[first..]
             .iter()
             .any(|v| matches!(v.ty, Some(Ty::Ref(..))));
+        if !lent.is_empty() && borrows {
+            let after = cx.lent.split_off(lent.end);
+            let at = (cx.path.len(), 0);
+            Self::hold_lent(lent.start, first, "the match around this", at, cx);
+            cx.lent.extend(after);
+            return;
+        }
         let whole = looked.var_and_path();
+        if let Some((var, _)) = whole {
+            for bound in first..cx.vars.len() {
+                cx.origins.insert(bound, vec![var]);
+            }
+        }
         let Some((var, path)) = whole.filter(|_| borrows || taker.is_some()) else {
-            return false;
+            return;
         };
         let names = cx.vars[first..].iter().map(|v| v.name).collect();
         cx.held.push(Held {
@@ -366,8 +385,8 @@ impl<'s> Checker<'s> {
             names: Some(names),
             depth: cx.path.len(),
             since: 0,
+            cursor: None,
         });
-        true
     }
 
     /// Reports a variable in one of several patterns joined by `|`.

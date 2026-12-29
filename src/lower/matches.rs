@@ -293,6 +293,7 @@ impl<'a> Lowerer<'a> {
             }
             let seen = self.ty(p)?;
             let place = self.steady_place(place.clone());
+            let place = self.lent_there(ty, place);
             return self.declare_seen(&p.val, seen, place, Self::name_place);
         }
         if p.kind != Kind::Pattern || p.kids.is_empty() {
@@ -303,6 +304,14 @@ impl<'a> Lowerer<'a> {
             self.bind_seen(k, &place, part.ty)?;
         }
         Ok(())
+    }
+
+    /// Where a part of type `ty` is that lies at `place`: if it was lent, its address does.
+    pub(super) fn lent_there(&mut self, ty: Ty, place: Place) -> Place {
+        match ty {
+            Ty::Ref(..) => Place::at(self.steady(place.word(0))),
+            _ => place,
+        }
     }
 
     /// Takes everything out of a value: what has a name goes to a variable, and the rest is

@@ -189,6 +189,17 @@ impl<'a> Lowerer<'a> {
                 self.leave_with(mark, &mut values)?;
                 return self.declare_all(&s.val, ty, values);
             }
+            if s.kind == Kind::LetMut {
+                let place = self.steady_place(spot.place);
+                let at = self.word_local();
+                self.set(at, place.address()?);
+                self.leave(mark)?;
+                self.vars.push(Var {
+                    cursor: Some(at),
+                    ..Var::plain(&s.val, spot.ty, Place::at(Expr::Get(at)))
+                });
+                return Ok(());
+            }
             let place = self.steady_place(spot.place);
             self.leave(mark)?;
             if s.kind == Kind::LetTuple {
@@ -209,6 +220,15 @@ impl<'a> Lowerer<'a> {
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
         let var = self.vars.len();
+        if let (Ty::Ref(inner, _), Kind::LetMut) = (ty, s.kind) {
+            let at = self.word_local();
+            self.set(at, values.remove(0));
+            self.vars.push(Var {
+                cursor: Some(at),
+                ..Var::plain(&s.val, *inner, Place::at(Expr::Get(at)))
+            });
+            return Ok(());
+        }
         self.declare_all(&s.val, ty, values)?;
         if crate::ast::is_unset(init) {
             self.moved(var, 0, self.layouts.width(ty)?);
@@ -221,6 +241,13 @@ impl<'a> Lowerer<'a> {
     /// `name = value;`, where the name may be a path of fields.
     fn assign(&mut self, s: &'a Node) -> R<()> {
         let ty = self.ty(s)?;
+        if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
+            if let Some(at) = self.vars[var].cursor {
+                let address = self.value_of(&s.kids[0], ty)?.remove(0);
+                self.set(at, address);
+                return Ok(());
+            }
+        }
         if ty == Ty::String {
             if let Some(parts) = added(s) {
                 return self.add_to(s, &parts);
@@ -287,7 +314,8 @@ impl<'a> Lowerer<'a> {
         let [target, value] = s.kids.as_slice() else {
             return internal("an assignment without two sides");
         };
-        let ty = self.ty(target)?;
+        // A call can give the place.
+        let ty = self.ty(target)?.target();
         if !s.val.is_empty() {
             // The place comes first, as in `x = x + value`. Nothing in the value changes
             // what it is part of.

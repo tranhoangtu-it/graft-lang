@@ -231,6 +231,11 @@ struct Parser {
     traits: HashMap<String, traits::Given>,
     /// The functions of the file that go by a name which is read in another way otherwise.
     functions: Vec<String>,
+    /// The variables of the current function that stand for a place and can stand for another
+    /// one later: `let mut at = &mut list;`
+    cursors: Vec<String>,
+    /// The functions of the file that return a `&mut`.
+    lenders: Vec<String>,
     /// The fields of the structs of the file.
     fields: HashMap<String, Vec<String>>,
     /// Variants that stand without the name of their enum, with their whole names.
@@ -286,6 +291,8 @@ impl Parser {
             aliases: HashMap::new(),
             traits: HashMap::new(),
             functions: Vec::new(),
+            cursors: Vec::new(),
+            lenders: Vec::new(),
             fields: HashMap::new(),
             opened: HashMap::new(),
             apart: Vec::new(),
@@ -322,6 +329,7 @@ impl Parser {
             aliases: mem::take(&mut self.aliases),
             traits: mem::take(&mut self.traits),
             functions: mem::take(&mut self.functions),
+            lenders: mem::take(&mut self.lenders),
             fields: mem::take(&mut self.fields),
             opened: mem::take(&mut self.opened),
             ..Parser::new(mem::take(&mut self.toks), self.file)

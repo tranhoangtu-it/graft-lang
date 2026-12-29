@@ -130,14 +130,24 @@ impl Checker<'_> {
     }
 
     /// Whether a `match` or a loop over something that is reached through a `&mut`
-    /// changes it in place.
-    pub(super) fn changes_lent(&self, n: &Node, looked: &Looked, cx: &Cx<'_>) -> bool {
+    /// changes it in place, or lends it on as what it gives.
+    pub(super) fn changes_lent(
+        &self,
+        n: &Node,
+        looked: &Looked,
+        lends_on: bool,
+        cx: &Cx<'_>,
+    ) -> bool {
         let lent = looked
             .var()
             .and_then(|v| cx.vars[v].ty)
             .is_some_and(|ty| matches!(ty, Ty::Ref(_, true) | Ty::Slice(_, true)));
-        if !lent {
+        let is_place = matches!(n.kids[0].ty.get(), Some(Ty::Ref(_, true)));
+        if !lent && !is_place {
             return false;
+        }
+        if lends_on || super::lending::has_place(cx.resolve(cx.ret)) {
+            return true;
         }
         let reach = Reach {
             module: cx.module,
