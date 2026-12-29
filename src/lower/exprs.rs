@@ -225,7 +225,7 @@ impl<'a> Lowerer<'a> {
                     false => to,
                 }
             }
-            None => list.clone().load(0),
+            None => list.clone().len(),
         };
         bounds.push(to);
         let mut words = vec![list];
@@ -1043,7 +1043,7 @@ impl<'a> Lowerer<'a> {
         self.hold(&mut made);
         let mut guards = Vec::new();
         let length = |s: &mut Self, len: usize| {
-            s.out.push(Stmt::Store {
+            s.out.push(Stmt::Poke {
                 at: made.clone(),
                 offset: 0,
                 value: Expr::Const(len as i64),
@@ -1091,7 +1091,11 @@ impl<'a> Lowerer<'a> {
         let block = self.local(1 + len as usize * stride, false);
         let array = Expr::Addr(block, 0);
         let length = Expr::Const(i64::from(len));
-        self.write(Place::at(array.clone()), vec![length])?;
+        self.out.push(Stmt::Poke {
+            at: array.clone(),
+            offset: 0,
+            value: length,
+        });
         if n.kind == Kind::ArrayRepeat {
             let values = self.value_of(&n.kids[0], elem)?;
             for (k, value) in values.into_iter().enumerate() {

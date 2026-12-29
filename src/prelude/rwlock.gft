@@ -12,7 +12,7 @@ fn new<T>(value: T) -> rwlock<T> {
 
 fn __try_shared(at: i64) -> bool {
     loop {
-        let held = __peek(at);
+        let held = __look(at);
         if held < 0 {
             return false;
         }

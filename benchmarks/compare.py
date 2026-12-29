@@ -8,7 +8,8 @@
 Each part prints a Markdown table and writes `benchmarks/results/<part>.json`.
 A toolchain that is not installed is left out. Times are wall clock, best of
 several runs (for `graft serve`, the median of 25 edits), and include starting
-the process. Nothing runs in parallel with a measurement.
+the process. The compiled programs run in turns, so that what else the machine
+does at a time hits all of them. Nothing runs in parallel with a measurement.
 """
 
 from __future__ import annotations
@@ -26,12 +27,14 @@ from pathlib import Path
 from statistics import median
 from typing import Callable, Optional
 
+from more_programs import MORE, input_of
 from programs import FUNCTIONS_PER_FILE, PROGRAMS, function, graft_name, project
 
 EXE = ".exe" if os.name == "nt" else ""
 HERE = Path(__file__).resolve().parent
 GRAFT = os.environ.get("GRAFT_BIN", str(HERE.parent / "target" / "release" / f"graft{EXE}"))
 RUNS = 5
+TURNS = 15
 MIN_RUNS = 3
 BUDGET_SECONDS = 3.0
 # Pause before each timed edit. People and agents do not edit back to back, and an
@@ -40,11 +43,13 @@ EDIT_PAUSE_SECONDS = 0.5
 SERVE_EDITS = 25
 
 
-def sh(cmd: list[str], cwd: Optional[Path] = None) -> str:
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+def sh(cmd: list[str], cwd: Optional[Path] = None, stdin: str = "") -> str:
+    # As bytes, so that Windows does not write its own line breaks into the input.
+    done = subprocess.run(cmd, cwd=cwd, input=stdin.encode(), capture_output=True)
+    out, err = (text.decode("utf-8", "replace") for text in (done.stdout, done.stderr))
     if done.returncode != 0:
-        raise RuntimeError(f"{' '.join(cmd[:6])}: exit {done.returncode}\n{done.stdout[-800:]}{done.stderr[-800:]}")
-    return done.stdout
+        raise RuntimeError(f"{' '.join(cmd[:6])}: exit {done.returncode}\n{out[-800:]}{err[-800:]}")
+    return out
 
 
 def best(step: Callable[[int], object], runs: int = RUNS) -> float:
@@ -88,33 +93,38 @@ def ms(value: Optional[float]) -> str:
 
 def part_run(work: Path) -> dict:
     results: dict[str, dict[str, float]] = {}
-    for name, sources in PROGRAMS.items():
-        want: Optional[str] = None
+    for name, sources in {**PROGRAMS, **MORE}.items():
+        stdin = input_of(name)
+        ready: list[tuple[str, list[str]]] = []
         for i, (label, ext, tool, command) in enumerate(COMPILERS):
             if ext not in sources or not have(tool):
                 continue
             src, out = work / f"{name}.{ext}", work / f"{name}-{i}{EXE}"
             src.write_text(sources[ext], encoding="utf-8", newline="\n")
             sh(command([str(src)], str(out)), cwd=work)
-            got = sh([str(out)]).strip()
-            want = want or got
-            if got != want:
-                raise RuntimeError(f"{name}: {label} printed {got}, expected {want}")
-            results.setdefault(label, {})[name] = best(lambda _: sh([str(out)]))
+            ready.append((label, [str(out)]))
         for label, ext, cmd in (("JavaScript, node", "js", "node"), ("Python", "py", sys.executable)):
-            if ext not in sources or not have(cmd):
-                continue
-            src = work / f"{name}.{ext}"
-            src.write_text(sources[ext], encoding="utf-8", newline="\n")
-            start = time.perf_counter()
-            got = sh([cmd, str(src)]).strip()
-            took = (time.perf_counter() - start) * 1000
-            if got != want:
-                raise RuntimeError(f"{name}: {label} printed {got}, expected {want}")
-            results.setdefault(label, {})[name] = took if took > 2000 else best(lambda _: sh([cmd, str(src)]))
-    print(table(["", *PROGRAMS], [[label, *(ms(r.get(p)) for p in PROGRAMS)] for label, r in results.items()]))
+            if ext in sources and have(cmd):
+                src = work / f"{name}.{ext}"
+                src.write_text(sources[ext], encoding="utf-8", newline="\n")
+                ready.append((label, [cmd, str(src)]))
+        want: Optional[str] = None
+        for turn in range(TURNS):
+            for label, cmd in ready:
+                best_yet = results.setdefault(label, {}).get(name)
+                if turn >= MIN_RUNS and best_yet and best_yet * turn > BUDGET_SECONDS * 1000:
+                    continue
+                start = time.perf_counter()
+                got = sh(cmd, stdin=stdin).strip()
+                took = (time.perf_counter() - start) * 1000
+                want = want or got
+                if got != want:
+                    raise RuntimeError(f"{name}: {label} printed {got}, expected {want}")
+                results[label][name] = min(took, best_yet or took)
+    for programs in (PROGRAMS, MORE):
+        rows = [[label, *(ms(r.get(p)) for p in programs)] for label, r in results.items() if r.keys() & programs.keys()]
+        print(table(["", *programs], rows) + "\n")
     return results
-
 
 def write_project(folder: Path, lang: str, n: int, bump: int = 0) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)

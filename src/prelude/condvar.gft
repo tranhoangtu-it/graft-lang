@@ -9,13 +9,13 @@ fn new() -> condvar {
 
 // Lets go of the mutex and waits. False when the time was over before anybody called.
 fn __wait_for_call(at: i64, lock: i64, ms: i64) -> bool {
-    let calls = __peek(at);
+    let calls = __look(at);
     __fetch_add(at + 8, 1);
     __unlock(lock);
     __about_to_wait();
     __sleep_on(at, calls, ms);
     __fetch_add(at + 8, -1);
-    let is_called = __peek(at) != calls;
+    let is_called = __look(at) != calls;
     __lock(lock);
     is_called
 }
@@ -55,7 +55,7 @@ fn wait_timeout_while<T>(c: &condvar, held: guard<T>, time: Duration, goes_on: f
 
 fn notify_one(c: &condvar) uses io {
     let at = __word(c);
-    if __peek(at + 8) != 0 {
+    if __look(at + 8) != 0 {
         __fetch_add(at, 1);
         __wake(at, 1);
     }
@@ -63,7 +63,7 @@ fn notify_one(c: &condvar) uses io {
 
 fn notify_all(c: &condvar) uses io {
     let at = __word(c);
-    if __peek(at + 8) != 0 {
+    if __look(at + 8) != 0 {
         __fetch_add(at, 1);
         __wake(at, -1);
     }

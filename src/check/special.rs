@@ -40,6 +40,7 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__threads" => (&[], Ty::Bool),
         "__exchange" | "__fetch_add" => (&[WORD; 2], WORD),
         "__exchange_if" => (&[WORD; 3], WORD),
+        "__look" => (&[WORD], WORD),
         "__pause" => (&[], Ty::Unit),
         "__start_thread" => (&[WORD; 5], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),

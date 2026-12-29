@@ -863,6 +863,15 @@ fn test_double() {
 }
 ```
 
+## Building
+
+`graft build program.gft` makes an executable within a few milliseconds, and `graft run` starts it as
+well. With `--release` the compiler takes up to twice as long and looks at the program as a whole:
+small functions and lambdas become part of the code that calls them, numbers stay in registers, and
+what is the same in every round of a loop is worked out once. A loop, a calculation or a sort then
+often takes a half to a quarter of the time. What a program prints, how it ends and what it says about
+an error, with the line and the function, is the same in both.
+
 ## The library
 
 All of these can be called as functions or as methods. Where a name exists for several types, the

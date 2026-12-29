@@ -53,12 +53,12 @@ fn set<T>(o: &once_lock<T>, value: T) -> result<unit, T> uses io {
 }
 
 fn get<T>(o: &once_lock<T>) -> option<&mut T> {
-    if __peek(__word(o)) == 3 { some(__own(__word(o) + 16)) } else { none }
+    if __look(__word(o)) == 3 { some(__own(__word(o) + 16)) } else { none }
 }
 
 fn get_or_init<T>(o: &once_lock<T>, make: fn() -> T) -> &mut T {
     let at = __word(o);
-    if __peek(at) != 3 && __begin_once(at) {
+    if __look(at) != 3 && __begin_once(at) {
         __set_once(at, make());
     }
     __own(at + 16)

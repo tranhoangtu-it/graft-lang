@@ -82,16 +82,7 @@ struct Stats {
     skipped_slow: usize,
     trapped: usize,
     printed_lines: usize,
-    inlined: usize,
     features: Counts,
-}
-
-/// Calls of the generator's functions of one expression (`h0`, ..) in a tree.
-fn pure_calls(n: &graft::ast::Node) -> usize {
-    let is_pure = n.kind == graft::ast::Kind::Call
-        && n.val.starts_with('h')
-        && n.val.ends_with(|c: char| c.is_ascii_digit());
-    usize::from(is_pure) + n.kids.iter().map(pure_calls).sum::<usize>()
 }
 
 /// The line a diagnostic is about, as part of what a failure says.
@@ -135,9 +126,6 @@ fn check_program(src: &str, stats: &mut Stats) -> Result<(), String> {
     let got = run_tier(src, false);
     let got_release = run_tier(src, true);
     stats.compared += 1;
-    let calls = |items: &[graft::ast::Node]| -> usize { items.iter().map(pure_calls).sum() };
-    let after = calls(&graft::optimize::program(&proj.items, "main"));
-    stats.inlined += usize::from(after < calls(&proj.items));
     stats.trapped += usize::from(want.code == 101);
     stats.printed_lines += want.out.lines().count();
     // The functions of every type come first; what counts is the random part.
@@ -152,9 +140,7 @@ fn check_program(src: &str, stats: &mut Stats) -> Result<(), String> {
             difference(&got, &want)
         ));
     }
-    // Inlining moves code, so a release build may name another function; the
-    // reason stays the same.
-    if !got_release.same_but_place(&want) {
+    if got_release != want {
         let how = difference(&got_release, &want);
         return Err(format!("the release build differs: {how}"));
     }
@@ -220,7 +206,6 @@ fn compiled_code_matches_the_reference_interpreter() {
         total.skipped_slow += s.skipped_slow;
         total.trapped += s.trapped;
         total.printed_lines += s.printed_lines;
-        total.inlined += s.inlined;
         for (sum, n) in total.features.0.iter_mut().zip(s.features.0) {
             *sum += n;
         }
@@ -233,12 +218,11 @@ fn compiled_code_matches_the_reference_interpreter() {
         .map(|((piece, _), n)| format!("{piece:?} {}%", n * 100 / compared))
         .collect();
     println!(
-        "differential: {} compared, {} too slow to interpret, {} ended in an error, {} lines compared, {} had a call inlined; {}",
+        "differential: {} compared, {} too slow to interpret, {} ended in an error, {} lines compared; {}",
         total.compared,
         total.skipped_slow,
         total.trapped,
         total.printed_lines,
-        total.inlined,
         shares.join(", ")
     );
     failures.sort_by_key(String::len);
@@ -265,6 +249,5 @@ fn compiled_code_matches_the_reference_interpreter() {
             "too few programs have {piece:?} to mean anything"
         );
     }
-    assert!(total.inlined * 100 >= compared * 20);
     assert!(total.printed_lines >= compared * 3);
 }

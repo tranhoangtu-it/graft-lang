@@ -13,7 +13,7 @@ use crate::instance::Instance;
 /// Index into [`Func::locals`].
 pub type Local = usize;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bin {
     Add,
     Sub,
@@ -50,7 +50,7 @@ pub enum Bin {
     FGe,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Un {
     Neg,
     /// Every bit flipped.
@@ -100,6 +100,9 @@ pub enum Expr {
     Site,
     /// The word at an address plus an offset in bytes.
     Load(Box<Expr>, i32),
+    /// The length word of the list or text at an address. Only a `Stmt::Poke` changes one, so
+    /// it is the same before and after any other store.
+    Len(Box<Expr>),
     /// The byte at an address plus an offset.
     LoadByte(Box<Expr>, i32),
     /// The address of element `index` of the object `{len, elements}` at `base`.
@@ -160,8 +163,14 @@ impl Cell {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Stmt {
     Set(Local, Expr),
-    /// Stores a word at an address plus an offset. The value is evaluated first.
+    /// Stores a word of a value at an address plus an offset. The value is evaluated first.
     Store {
+        at: Expr,
+        offset: i32,
+        value: Expr,
+    },
+    /// The same for a word that can be anything, such as the length of a list.
+    Poke {
         at: Expr,
         offset: i32,
         value: Expr,
@@ -257,6 +266,11 @@ impl Expr {
         }
     }
 
+    /// The length of the list or text this is the address of.
+    pub fn len(self) -> Expr {
+        Expr::Len(Box::new(self))
+    }
+
     /// `lhs op rhs`, worked out right here where that is trivial.
     pub fn bin(op: Bin, lhs: Expr, rhs: Expr) -> Expr {
         match (op, &lhs, &rhs) {
@@ -301,7 +315,7 @@ impl Expr {
             | Expr::Data(_)
             | Expr::Table(_)
             | Expr::Site => false,
-            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.has_call(),
+            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Len(e) | Expr::Un(_, e) => e.has_call(),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
                 base.has_call() || index.has_call()
             }
@@ -323,7 +337,7 @@ impl Expr {
             | Expr::Table(_)
             | Expr::Site => {}
             Expr::Get(l) | Expr::Addr(l, _) => f(*l),
-            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => e.locals(f),
+            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Len(e) | Expr::Un(_, e) => e.locals(f),
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
                 base.locals(f);
                 index.locals(f);

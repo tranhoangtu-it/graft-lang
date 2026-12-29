@@ -126,7 +126,7 @@ impl Lowerer<'_> {
     fn drop_rest(&mut self, ty: Ty, list: Expr, at: Local) -> R<()> {
         let elem = ty.element().unwrap_or(Ty::I64);
         let step = 8 * self.layouts.stride(elem)? as i64;
-        let bytes = Expr::bin(Bin::Mul, list.clone().load(0), Expr::Const(step));
+        let bytes = Expr::bin(Bin::Mul, list.clone().len(), Expr::Const(step));
         let mut end = Expr::bin(Bin::Add, add(list.clone(), 8), bytes);
         self.hold(&mut end);
         let body = self.aside(|s| s.drop_value(&Place::at(Expr::Get(at)), elem))?;
@@ -146,11 +146,11 @@ impl Lowerer<'_> {
         }
         if let Ty::Vec(e) = ty {
             // A list of its own always has room for something, see `heap.gft`.
-            let empty = Expr::bin(Bin::Eq, value.clone().load(0), Expr::Const(0));
+            let empty = Expr::bin(Bin::Eq, value.clone().len(), Expr::Const(0));
             let nothing = vec![Stmt::Return(Some(Expr::Text(String::new())))];
             self.out.push(Stmt::If(empty, nothing, Vec::new()));
             let step = 8 * self.layouts.stride(*e)? as i64;
-            let size = vec![value.clone().load(0), Expr::Const(step)];
+            let size = vec![value.clone().len(), Expr::Const(step)];
             let mut made = self.runtime("__new_list", size);
             self.hold(&mut made);
             let to = self.word_local();
@@ -161,10 +161,10 @@ impl Lowerer<'_> {
                 s.out.push(Stmt::Set(to, add(Expr::Get(to), step)));
                 Ok(())
             })?;
-            self.out.push(Stmt::Store {
+            self.out.push(Stmt::Poke {
                 at: made.clone(),
                 offset: 0,
-                value: value.load(0),
+                value: value.len(),
             });
             self.return_word(made);
             return Ok(());
@@ -207,7 +207,7 @@ impl Lowerer<'_> {
 
     fn equal_glue(&mut self, ty: Ty, a: Expr, b: Expr) -> R<()> {
         if let Ty::Vec(e) = ty {
-            let lengths = Expr::bin(Bin::Ne, a.clone().load(0), b.clone().load(0));
+            let lengths = Expr::bin(Bin::Ne, a.clone().len(), b.clone().len());
             self.refuse(lengths, 0);
             let step = 8 * self.layouts.stride(*e)? as i64;
             let other = self.word_local();
@@ -266,7 +266,7 @@ impl Lowerer<'_> {
     fn order_glue(&mut self, ty: Ty, a: Expr, b: Expr) -> R<()> {
         if let Ty::Vec(e) = ty {
             let step = 8 * self.layouts.stride(*e)? as i64;
-            let bytes = Expr::bin(Bin::Mul, b.clone().load(0), Expr::Const(step));
+            let bytes = Expr::bin(Bin::Mul, b.clone().len(), Expr::Const(step));
             let mut end = Expr::bin(Bin::Add, add(b.clone(), 8), bytes);
             self.hold(&mut end);
             let other = self.word_local();
@@ -277,7 +277,7 @@ impl Lowerer<'_> {
                 s.out.push(Stmt::Set(other, add(Expr::Get(other), step)));
                 Ok(())
             })?;
-            let order = self.sign(Bin::Lt, Bin::Gt, a.load(0), b.load(0));
+            let order = self.sign(Bin::Lt, Bin::Gt, a.len(), b.len());
             self.return_word(order);
             return Ok(());
         }
@@ -312,7 +312,7 @@ impl Lowerer<'_> {
             Ok(())
         };
         if let Ty::Vec(e) = ty {
-            self.set(sum, value.clone().load(0));
+            self.set(sum, value.clone().len());
             self.for_elements(value, *e, |s, at| mix(s, *e, Place::at(at)))?;
         } else {
             let place = self.lent(value, ty)?;

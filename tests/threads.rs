@@ -428,3 +428,112 @@ fn a_program_without_threads_has_nothing_of_them() {
         }
     }
 }
+
+#[test]
+fn a_loop_that_only_waits_sees_what_other_threads_do() {
+    // Nothing in these loops calls, stores or prints.
+    let src = "use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static ROUND: AtomicI64 = AtomicI64::new(0);
+static NAME: OnceLock<String> = OnceLock::new();
+
+fn is_stopped() -> bool { STOP.load(Ordering::Acquire) }
+
+fn later(f: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::spawn(move || { thread::sleep(Duration::from_millis(5)); f(); })
+}
+
+fn main() {
+    let a = later(|| STOP.store(true, Ordering::Release));
+    while !STOP.load(Ordering::Acquire) {}
+    let _ = a.join();
+    STOP.store(false, Ordering::Release);
+    let a = later(|| STOP.store(true, Ordering::Release));
+    while !is_stopped() {}
+    let _ = a.join();
+    let a = later(|| { for _ in 0..3 { ROUND.fetch_add(1, Ordering::SeqCst); } });
+    while ROUND.load(Ordering::SeqCst) < 3 {}
+    let _ = a.join();
+    let a = later(|| { let _ = NAME.set(String::from(\"named\")); });
+    while NAME.get().is_none() {}
+    println!(\"{}\", NAME.get().unwrap());
+    let _ = a.join();
+    let many = Arc::new(vec![1, 2, 3]);
+    let other = many.clone();
+    let a = later(move || drop(other));
+    while Arc::strong_count(&many) > 1 {}
+    let _ = a.join();
+    let a = later(|| {});
+    while !a.is_finished() {}
+    let _ = a.join();
+    let lock = Arc::new(RwLock::new(0));
+    let (own, held) = (lock.clone(), Arc::new(AtomicBool::new(false)));
+    let has = held.clone();
+    let a = thread::spawn(move || {
+        let mut w = own.write().unwrap();
+        has.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(5));
+        *w = 7;
+    });
+    while !held.load(Ordering::SeqCst) {}
+    while lock.try_read().is_err() {}
+    println!(\"{}\", *lock.read().unwrap());
+    let _ = a.join();
+    // What was written before the flag is there when the flag is.
+    let cell = Arc::new((Mutex::new(vec![0; 4]), AtomicI64::new(0)));
+    for n in 1..200 {
+        let other = cell.clone();
+        let a = thread::spawn(move || {
+            for x in other.0.lock().unwrap().iter_mut() { *x = n; }
+            other.1.store(n, Ordering::Release);
+        });
+        while cell.1.load(Ordering::Acquire) != n {}
+        assert_eq!(*cell.0.lock().unwrap(), vec![n; 4]);
+        let _ = a.join();
+    }
+    println!(\"done\");
+}
+";
+    let fixed = |release: bool, os: Os| {
+        let scratch = common::scratch_dir(&format!("threads-wait-{release}-{os:?}"));
+        let (source, exe) = (scratch.join("w.gft"), scratch.join("w.exe"));
+        std::fs::write(&source, src).expect("write the program");
+        let mut built = Command::new(env!("CARGO_BIN_EXE_graft"));
+        built.args(["build", "--fix", "--target"]);
+        built.arg(if os == Os::Linux { "linux" } else { "windows" });
+        built.args(release.then_some("--release"));
+        let built = built.arg(&source).arg("-o").arg(&exe).output();
+        let built = built.expect("the compiler runs");
+        assert!(built.status.success(), "{built:?}");
+        let image = std::fs::read(&exe).expect("an executable");
+        let _ = std::fs::remove_dir_all(&scratch);
+        image
+    };
+    for release in [false, true] {
+        let mut ran = Vec::new();
+        if cfg!(windows) {
+            let scratch = common::scratch_dir(&format!("threads-wait-run-{release}"));
+            let exe = scratch.join("w.exe");
+            std::fs::write(&exe, fixed(release, Os::Windows)).expect("write the program");
+            ran.push(common::run_exe(&exe, &graft::runner::Input::default()));
+            let _ = std::fs::remove_dir_all(&scratch);
+        }
+        if linux::available() {
+            let image = fixed(release, Os::Linux);
+            let stdin = String::new();
+            ran.extend(linux::run_jobs(&[linux::Job { image, stdin }], None));
+        }
+        for ran in ran {
+            assert_eq!(
+                (ran.out.as_str(), ran.code),
+                ("named\n7\ndone\n", 0),
+                "{}",
+                ran.err
+            );
+        }
+    }
+}

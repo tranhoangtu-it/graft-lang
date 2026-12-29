@@ -7,7 +7,7 @@ fn new<T>(value: T) -> atomic<T> {
 }
 
 fn load<T>(a: &atomic<T>) -> T {
-    __fit(__peek(__word(a)))
+    __fit(__look(__word(a)))
 }
 
 fn store<T>(a: &atomic<T>, value: T) uses io {
@@ -29,7 +29,7 @@ fn fetch_sub<T>(a: &atomic<T>, by: T) -> T uses io {
 
 fn fetch_max<T>(a: &atomic<T>, other: T) -> T uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         let now: T = __fit(word);
         if now >= other || __exchange_if(__word(a), word, __word(other)) == word {
             return now;
@@ -39,7 +39,7 @@ fn fetch_max<T>(a: &atomic<T>, other: T) -> T uses io {
 
 fn fetch_min<T>(a: &atomic<T>, other: T) -> T uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         let now: T = __fit(word);
         if now <= other || __exchange_if(__word(a), word, __word(other)) == word {
             return now;
@@ -49,7 +49,7 @@ fn fetch_min<T>(a: &atomic<T>, other: T) -> T uses io {
 
 fn fetch_and<T>(a: &atomic<T>, bits: T) -> T uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         if __exchange_if(__word(a), word, word & __word(bits)) == word {
             return __fit(word);
         }
@@ -58,7 +58,7 @@ fn fetch_and<T>(a: &atomic<T>, bits: T) -> T uses io {
 
 fn fetch_or<T>(a: &atomic<T>, bits: T) -> T uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         if __exchange_if(__word(a), word, word | __word(bits)) == word {
             return __fit(word);
         }
@@ -67,7 +67,7 @@ fn fetch_or<T>(a: &atomic<T>, bits: T) -> T uses io {
 
 fn fetch_xor<T>(a: &atomic<T>, bits: T) -> T uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         if __exchange_if(__word(a), word, word ^ __word(bits)) == word {
             return __fit(word);
         }
@@ -78,7 +78,7 @@ fn fetch_xor<T>(a: &atomic<T>, bits: T) -> T uses io {
 // `old`.
 fn compare_exchange<T>(a: &atomic<T>, old: T, new: T) -> result<T, T> uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         let now: T = __fit(word);
         if now != old {
             return err(now);
@@ -96,7 +96,7 @@ fn compare_exchange_weak<T>(a: &atomic<T>, old: T, new: T) -> result<T, T> uses 
 // Puts there what `change` makes of it, as long as it makes something of it.
 fn fetch_update<T>(a: &atomic<T>, change: fn(T) -> option<T>) -> result<T, T> uses io {
     loop {
-        let word = __peek(__word(a));
+        let word = __look(__word(a));
         let now: T = __fit(word);
         let some(next) = change(clone(now)) else {
             return err(now);

@@ -19,7 +19,7 @@ fn wait(b: &barrier) -> bool uses io {
         return true;
     }
     __about_to_wait();
-    while __peek(at) == round {
+    while __look(at) == round {
         __sleep_on(at, round, -1);
     }
     false

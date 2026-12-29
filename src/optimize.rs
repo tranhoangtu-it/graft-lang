@@ -1,95 +1,255 @@
-//! The release tier: rewrites of the checked tree that `graft build --release`
-//! runs between the check and code generation.
+//! The release tier: `graft build --release` takes longer to compile and gives faster code.
 //!
-//! - constant folding, identities and branches that never run (`fold`),
-//! - inlining of small functions made of one `return` (`inline`),
-//! - removal of the functions `main` can no longer reach.
+//! Lowering is the same as in a development build. After it the whole program is there at once
+//! (`units.rs`), each function becomes a graph with the functions it calls put in place of the
+//! calls where that is worth it (`build.rs`, `memory.rs`, `fold.rs`), and the values of the
+//! graph get registers (`select.rs`, `live.rs`, `registers.rs`) and become code (`emit.rs`).
 //!
-//! The rewrites keep what a program can observe, its output and whether it traps,
-//! and nothing else: the debug tier and this one run the same differential tests
-//! against the reference interpreter. Inlining makes a function's code depend on
-//! its callees' bodies, which the incremental session's cache does not track, so
-//! this tier is for builds, not for the edit loop.
+//! What a program prints and how it ends stays the same, and so does what it says when it
+//! stops because of an error: both tiers run the same random programs against the reference
+//! interpreter.
 
+mod build;
+mod choose;
+mod emit;
 mod fold;
-mod inline;
+mod graph;
+mod live;
+mod loops;
+mod memory;
+mod promote;
+mod range;
+mod registers;
+mod select;
+mod simplify;
+mod thread;
+mod units;
+mod verify;
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
-use crate::defs::{is_implied, last_part, own_part};
-use crate::types::{Ty, U64};
+use crate::closure;
+use crate::codegen::{self, FnCode, DIVIDE_ERROR, INDEX_ERROR};
+use crate::defs::{is_implied, last_part, own_part, Signatures};
+use crate::instance::Instance;
+use crate::link::{Os, THREAD_MAIN};
+use crate::lower::{self, FindItem, Made, Mode};
+use crate::par::{par_map, par_spread};
+use crate::types::Ty;
 
-/// What `a op b` is for whole numbers: they wrap, and a shift counts modulo 64. A
-/// comparison is 0 or 1. `None` for a division by zero and other operators.
-pub(crate) fn int_op(op: &str, a: i64, b: i64, kind: Ty) -> Option<i64> {
-    let shift = (b & 63) as u32;
-    let (x, y) = (a as u64, b as u64);
-    if kind == U64 {
-        // Where a number without a sign makes a difference.
-        let found = match op {
-            "/" => x.checked_div(y)? as i64,
-            "%" => x.checked_rem(y)? as i64,
-            ">>" => x.wrapping_shr(shift) as i64,
-            "<" => i64::from(x < y),
-            "<=" => i64::from(x <= y),
-            ">" => i64::from(x > y),
-            ">=" => i64::from(x >= y),
-            _ => return int_op(op, a, b, Ty::I64),
-        };
-        return Some(found);
+use graph::Graph;
+use units::Units;
+
+type Res<X> = Result<X, String>;
+
+/// Below this many functions one thread does it all.
+const PARALLEL_MIN: usize = 8;
+
+fn map<T: Sync, X: Send>(all: &[T], f: impl Fn(&T) -> Res<X> + Sync) -> Res<Vec<X>> {
+    if all.len() < PARALLEL_MIN {
+        return all.iter().map(f).collect();
     }
-    if let ("<<", Ty::Int(kind)) = (op, kind) {
-        return Some(kind.fit(a.wrapping_shl(shift)));
-    }
-    Some(match op {
-        "+" => a.wrapping_add(b),
-        "-" => a.wrapping_sub(b),
-        "*" => a.wrapping_mul(b),
-        "/" if b != 0 => a.wrapping_div(b),
-        "%" if b != 0 => a.wrapping_rem(b),
-        "&" => a & b,
-        "|" => a | b,
-        "^" => a ^ b,
-        "<<" => a.wrapping_shl(shift),
-        ">>" => a.wrapping_shr(shift),
-        "==" => i64::from(a == b),
-        "!=" => i64::from(a != b),
-        "<" => i64::from(a < b),
-        "<=" => i64::from(a <= b),
-        ">" => i64::from(a > b),
-        ">=" => i64::from(a >= b),
-        _ => return None,
-    })
+    par_map(all, f).into_iter().collect()
 }
 
-/// A call that is inlined can make its caller small enough to be inlined too.
-const INLINE_ROUNDS: usize = 4;
-
-/// The items of a checked project rewritten for a release build of the program that
-/// starts with `entry`.
-pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
-    let mut items = items.to_vec();
-    for f in items.iter_mut().filter(|n| n.kind == Kind::Fn) {
-        fold::function(f);
+/// Machine code for a whole program that starts with `entry`, which `start` is around, if
+/// anything.
+pub(crate) fn compile(
+    os: Os,
+    items: &[Node],
+    sigs: &Signatures,
+    find: FindItem<'_>,
+    start: Option<Instance>,
+    entry: &str,
+) -> Res<Vec<FnCode>> {
+    let mut units = Units::default();
+    let mut tables: HashMap<String, FnCode> = HashMap::new();
+    let mut seen: HashSet<Instance> = HashSet::new();
+    let reporters = [INDEX_ERROR, DIVIDE_ERROR].map(|name| Instance::Fn(name, &[]));
+    // What is lowered in another way when the program has threads.
+    let mut aware: Vec<Instance> = Vec::new();
+    let mut mode = Mode {
+        threads: false,
+        is_hot: false,
+    };
+    let mut wave: Vec<Instance> = start.into_iter().chain(reporters).collect();
+    wave.extend(closure::ALWAYS);
+    wave.retain(|i| seen.insert(*i));
+    let own = map(items, |item| lower::lower_item(item, sigs))?;
+    for mut made in own.into_iter().flatten() {
+        let needs = std::mem::take(&mut made.func.needs);
+        wave.extend(needs.into_iter().filter(|i| seen.insert(*i)));
+        units.add(made.func, made.file, made.line);
     }
-    for _ in 0..INLINE_ROUNDS {
-        let candidates = inline::candidates(&items);
-        if candidates.is_empty() {
-            break;
+    while !wave.is_empty() {
+        if !mode.threads && wave.contains(&Instance::Fn(THREAD_MAIN, &[])) {
+            mode.threads = true;
+            wave.append(&mut aware);
         }
-        let mut changed = false;
-        for f in items.iter_mut().filter(|n| n.kind == Kind::Fn) {
-            if inline::function(f, &candidates) {
-                fold::function(f);
-                changed = true;
+        let made = map(&wave, |i| lower::lower_instance(*i, os, mode, sigs, find))?;
+        let mut next = Vec::new();
+        for (instance, made) in wave.iter().zip(made) {
+            match made {
+                Made::Function(mut made) => {
+                    if made.func.knows_threads {
+                        aware.push(*instance);
+                    }
+                    let needs = std::mem::take(&mut made.func.needs);
+                    next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
+                    units.add(made.func, made.file, made.line);
+                }
+                Made::Table(mut code) => {
+                    let needs = std::mem::take(&mut code.needs);
+                    next.extend(needs.into_iter().filter(|i| seen.insert(*i)));
+                    tables.insert(code.name.clone(), code);
+                }
             }
         }
-        if !changed {
+        closure::ends(&next)?;
+        wave = next;
+    }
+    let shown = tables.values().flat_map(|t| &t.functions);
+    units.study(shown.map(|(_, name)| name.as_str()));
+    let first = start.map_or_else(|| entry.to_string(), Instance::symbol);
+    let roots = closure::ALWAYS.map(Instance::symbol);
+    let roots = roots
+        .iter()
+        .map(String::as_str)
+        .chain([first.as_str()])
+        // Nobody calls it, and by it the linker knows that every thread has its own state.
+        .chain(mode.threads.then_some(THREAD_MAIN))
+        .filter_map(|name| units.find(name));
+    let roots: Vec<u32> = roots.collect();
+    // What a function calls in the end is known when its code is there.
+    let made = par_spread(
+        &roots,
+        |unit| units.surely_called(unit),
+        |unit| {
+            let code = compile_unit(&units, unit);
+            let next = code.iter().flat_map(|c| reached(c, &units, &tables).0);
+            let next = next.collect();
+            (code, next)
+        },
+    );
+    gather(made, &roots, &units, tables)
+}
+
+/// The code of the functions that are called in the end, and the tables they use.
+fn gather(
+    made: Vec<(u32, Res<FnCode>)>,
+    roots: &[u32],
+    units: &Units,
+    mut tables: HashMap<String, FnCode>,
+) -> Res<Vec<FnCode>> {
+    let mut wanted: HashSet<u32> = HashSet::new();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut pending = roots.to_vec();
+    while let Some(unit) = pending.pop() {
+        if !wanted.insert(unit) {
+            continue;
+        }
+        if let Ok(at) = made.binary_search_by_key(&unit, |(n, _)| *n) {
+            if let Ok(code) = &made[at].1 {
+                let (next, more) = reached(code, units, &tables);
+                pending.extend(next);
+                used.extend(more);
+            }
+        }
+    }
+    let codes = made.into_iter().filter(|(unit, _)| wanted.contains(unit));
+    let mut codes = codes.map(|(_, code)| code).collect::<Res<Vec<FnCode>>>()?;
+    let mut used: Vec<FnCode> = used.iter().filter_map(|name| tables.remove(name)).collect();
+    used.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    codes.extend(used);
+    Ok(codes)
+}
+/// The units the code of a function leads to, and the tables.
+fn reached(
+    code: &FnCode,
+    units: &Units,
+    tables: &HashMap<String, FnCode>,
+) -> (Vec<u32>, Vec<String>) {
+    let mut names: Vec<&str> = emit::named(&code.relocs).collect();
+    let (mut found, mut used) = (Vec::new(), Vec::new());
+    while let Some(name) = names.pop() {
+        if let Some(unit) = units.find(name) {
+            found.push(unit);
+        } else if let Some(table) = tables.get(name).filter(|t| !used.contains(&t.name)) {
+            // It can have the addresses of functions and of other tables.
+            let inside = table.functions.iter().chain(&table.tables);
+            names.extend(inside.map(|(_, name)| name.as_str()));
+            used.push(table.name.clone());
+        }
+    }
+    (found, used)
+}
+
+/// A block of the frame can hold the address of another one.
+const MAX_PROMOTIONS: usize = 4;
+
+/// The code of a unit. One that the passes make a mistake with is compiled as in a development
+/// build instead, but not while the compiler itself is tested. So is what only runs once.
+fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
+    let own = &units.all[unit as usize];
+    if !own.is_at_the_end {
+        let fast = fast_code(units, unit);
+        if fast.is_ok() || cfg!(debug_assertions) {
+            return fast;
+        }
+    }
+    let mut code = codegen::gen_fn(&units.whole(unit))?;
+    (code.file, code.line) = (own.file, own.line);
+    Ok(code)
+}
+
+fn fast_code(units: &Units, unit: u32) -> Res<FnCode> {
+    let mut g = build::graph(units, unit)?;
+    improve(&mut g, units)?;
+    let shape = select::shape(&mut g, units);
+    let lives = live::lives(&g, &shape);
+    let places = registers::places(&g, &shape, lives);
+    let code = emit::emit(&g, &shape, &places, units, unit)?;
+    Ok(code)
+}
+
+/// Runs the passes over the graph of a function.
+fn improve(g: &mut Graph, units: &Units) -> Res<()> {
+    let check = |g: &Graph, pass: &str| match cfg!(debug_assertions) {
+        true => verify::verify(g, pass),
+        false => Ok(()),
+    };
+    g.settle();
+    simplify::prune(g);
+    check(g, "building")?;
+    for _ in 0..MAX_PROMOTIONS {
+        if !promote::promote(g) {
             break;
         }
     }
-    drop_unreachable(items, entry)
+    simplify::simplify(g);
+    check(g, "promotion")?;
+    if thread::thread(g) {
+        simplify::simplify(g);
+        check(g, "threading")?;
+    }
+    if choose::choose(g) {
+        simplify::simplify(g);
+        check(g, "choosing")?;
+    }
+    loops::hoist(g, units);
+    range::narrow(g);
+    g.sweep();
+    // The last look is taken in every build: what is wrong here would be wrong code.
+    verify::verify(g, "all passes")
+}
+/// The items of a checked project without the functions that a program which starts with
+/// `entry` never gets to.
+pub fn program(items: &[Node], entry: &str) -> Vec<Node> {
+    let reached = reachable(items, entry);
+    let is_wanted = |(i, n): &(usize, &Node)| n.kind != Kind::Fn || reached[*i];
+    let wanted = items.iter().enumerate().filter(is_wanted);
+    wanted.map(|(_, n)| n.clone()).collect()
 }
 
 /// The functions the code of `n` names.
@@ -102,8 +262,9 @@ fn calls(n: &Node, out: &mut Vec<&'static str>) {
     }
 }
 
-/// The items without the functions no call chain from `entry` reaches.
-fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
+/// Which functions a chain of calls from `entry` can reach.
+fn reachable(items: &[Node], entry: &str) -> Vec<bool> {
+    let mut reached = vec![false; items.len()];
     let index: HashMap<&str, usize> = items
         .iter()
         .enumerate()
@@ -111,10 +272,9 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
         .map(|(i, n)| (n.val.as_str(), i))
         .collect();
     let Some(&start) = index.get(entry) else {
-        return items;
+        return vec![true; items.len()];
     };
     // What printing, comparing and making a value of the type calls, which no code names.
-    let mut reached = HashSet::new();
     let mut pending = vec![start];
     // The functions a trait asks for are found by the type of a value.
     let traits = items.iter().filter(|i| i.kind == Kind::Trait);
@@ -127,16 +287,11 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     let implied = index.iter().filter(|(n, _)| is_implied(n) || is_asked(n));
     pending.extend(implied.map(|(_, i)| *i));
     while let Some(i) = pending.pop() {
-        if reached.insert(i) {
+        if !std::mem::replace(&mut reached[i], true) {
             let mut names = Vec::new();
             calls(&items[i], &mut names);
             pending.extend(names.iter().filter_map(|n| index.get(n)));
         }
     }
-    items
-        .into_iter()
-        .enumerate()
-        .filter(|(i, n)| n.kind != Kind::Fn || reached.contains(i))
-        .map(|(_, n)| n)
-        .collect()
+    reached
 }

@@ -14,7 +14,7 @@ pub(super) const ARG_REGS: [Reg; 4] = [Reg::Rdi, Reg::Rsi, Reg::R8, Reg::R9];
 
 /// Whether a function with this many parameters takes them in registers; with
 /// more, all of them go on the stack.
-pub(super) fn register_args(params: usize) -> bool {
+pub(crate) fn register_args(params: usize) -> bool {
     (1..=ARG_REGS.len()).contains(&params)
 }
 
@@ -56,7 +56,9 @@ impl Usage {
                 self.expr(e, loops);
                 self.used(*l, loops);
             }
-            Stmt::Store { at, value, .. } | Stmt::StoreByte { at, value } => {
+            Stmt::Store { at, value, .. }
+            | Stmt::Poke { at, value, .. }
+            | Stmt::StoreByte { at, value } => {
                 self.expr(value, loops);
                 self.expr(at, loops);
             }
@@ -89,7 +91,9 @@ impl Usage {
             | Expr::Table(_)
             | Expr::Site => {}
             Expr::Get(l) => self.used(*l, loops),
-            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Un(_, e) => self.expr(e, loops),
+            Expr::Load(e, _) | Expr::LoadByte(e, _) | Expr::Len(e) | Expr::Un(_, e) => {
+                self.expr(e, loops)
+            }
             Expr::Elem { base, index, .. } | Expr::Byte { base, index, .. } => {
                 self.expr(base, loops);
                 self.expr(index, loops);

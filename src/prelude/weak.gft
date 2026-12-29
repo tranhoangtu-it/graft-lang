@@ -9,7 +9,7 @@ fn upgrade<T>(w: &weak<T>) -> option<arc<T>> {
         return none;
     }
     loop {
-        let owners = __peek(at);
+        let owners = __look(at);
         if owners == 0 {
             return none;
         }
@@ -20,5 +20,5 @@ fn upgrade<T>(w: &weak<T>) -> option<arc<T>> {
 }
 
 fn strong_count<T>(w: &weak<T>) -> i64 {
-    if __word(w) == 0 { 0 } else { __peek(__word(w)) }
+    if __word(w) == 0 { 0 } else { __look(__word(w)) }
 }

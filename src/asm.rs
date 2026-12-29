@@ -1,5 +1,7 @@
-//! Minimal x86-64 encoder: only the instructions the debug backend emits.
+//! Minimal x86-64 encoder: only the instructions the compiler emits.
 //! Each method documents the instruction it encodes.
+
+pub mod forms;
 
 /// Runtime routines emitted by the linker.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -20,6 +22,9 @@ pub enum Rt {
     Cas,
     /// `fetch_add(at, n)`: adds to a word and gives the one before.
     FetchAdd,
+    /// `look(at)`: the word at an address, which another thread may change at any time. It is
+    /// read anew each time.
+    Look,
     /// `pause()`: tells the processor that this waits for another thread.
     Pause,
 }
@@ -106,7 +111,9 @@ pub enum Reg {
     Rcx = 1,
     Rdx = 2,
     Rbx = 3,
-    /// The frame pointer; only ever the base of an address.
+    /// Only ever the base of an address, in a release build.
+    Rsp = 4,
+    /// The frame pointer; a release build has none and keeps variables in it.
     Rbp = 5,
     Rsi = 6,
     Rdi = 7,
@@ -134,7 +141,7 @@ pub enum Opd {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mem {
     pub base: Reg,
-    /// The index register and its scale, 1 or 8. Never `Rbp`.
+    /// The index register and its scale: 1, 2, 4 or 8. Never `Rsp`.
     pub index: Option<(Reg, u8)>,
     pub disp: i32,
 }
@@ -274,7 +281,11 @@ impl Asm {
 
     /// jcc rel32
     pub fn jcc(&mut self, cc: Cc, l: Label) {
-        self.raw(&[0x0F, 0x80 + cc as u8]);
+        self.jump_on(0x80 + cc as u8, l);
+    }
+
+    fn jump_on(&mut self, code: u8, l: Label) {
+        self.raw(&[0x0F, code]);
         self.fixups.push((self.code.len(), l));
         self.imm32(0);
     }
@@ -669,7 +680,7 @@ impl Asm {
         self.raw(&[mode | ((reg & 7) << 3) | rm]);
         if sib {
             let (index, scale) = m.index.map_or((4, 0), |(r, s)| {
-                ((r as u8) & 7, if s == 8 { 0xC0 } else { 0 })
+                ((r as u8) & 7, (s.trailing_zeros() as u8) << 6)
             });
             self.raw(&[scale | (index << 3) | (base & 7)]);
         }
@@ -833,14 +844,41 @@ impl Asm {
 
     /// The word the thread register of the system leads to: the address of the state of the
     /// thread.
-    pub fn load_thread_state(&mut self, os: crate::link::Os) {
-        // mov rax, gs:[..] or fs:[..]
+    pub fn load_thread_state(&mut self, dst: Reg, os: crate::link::Os) {
+        // mov dst, gs:[..] or fs:[..]
         let (register, at) = match os {
             crate::link::Os::Windows => (0x65, crate::pe::THREAD_STATE),
             crate::link::Os::Linux => (0x64, crate::elf::THREAD_STATE),
         };
-        self.raw(&[register, 0x48, 0x8B, 0x04, 0x25]);
+        let to = dst as u8;
+        self.raw(&[
+            register,
+            0x48 | (to >> 3) << 2,
+            0x8B,
+            0x04 | (to & 7) << 3,
+            0x25,
+        ]);
         self.raw(&at.to_le_bytes());
+    }
+
+    /// A routine of a few instructions that is no call: `rax` works out the answer, with the
+    /// address in `at` and, for `cas`, the new word in `new`. What is added, stored or
+    /// expected is in `rax` before.
+    pub fn in_place(&mut self, rt: Rt, at: Reg, new: Reg) {
+        let at = Mem::at(at, 0);
+        match rt {
+            Rt::Look => self.mem_op(true, &[0x8B], Reg::Rax as u8, at),
+            Rt::Swap => self.mem_op(true, &[0x87], Reg::Rax as u8, at), // xchg
+            Rt::Cas => {
+                self.raw(&[0xF0]); // lock cmpxchg
+                self.mem_op(true, &[0x0F, 0xB1], new as u8, at);
+            }
+            Rt::FetchAdd => {
+                self.raw(&[0xF0]); // lock xadd
+                self.mem_op(true, &[0x0F, 0xC1], Reg::Rax as u8, at);
+            }
+            _ => self.raw(&[0xF3, 0x90]), // pause
+        }
     }
 
     /// Resolves label jumps; returns the code and the relocations left for the linker.

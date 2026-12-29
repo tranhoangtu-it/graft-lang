@@ -550,6 +550,11 @@ fn assemble(
     let sites: Vec<Option<usize>> = functions()
         .map(|f| f.code.site.map(|_| names.offset(&program.files, f.file)))
         .collect();
+    let mut more_sites = functions()
+        .flat_map(|f| &f.code.records)
+        .map(|r| names.offset(&program.files, r.file as usize))
+        .collect::<Vec<usize>>()
+        .into_iter();
 
     let text_len = layout.text_len;
     let values_at = layout.rdata_len + names.bytes.len();
@@ -708,6 +713,10 @@ fn assemble(
                 let at = plan.rdata_fo + base + word;
                 out[at..at + 8].copy_from_slice(&code_at(own + code));
             }
+        }
+        for (r, name) in f.code.records.iter().zip(more_sites.by_ref()) {
+            let at = base + r.at;
+            write_record(out, plan.rdata_fo + at, r.line, name - at);
         }
         for (word, table) in &f.code.tables {
             let at = plan.rdata_fo + base + word;

@@ -452,14 +452,14 @@ impl<'a> Lowerer<'a> {
             Ty::Named("range", _) => Ok(self.steady_place(spot.place).word(2)),
             Ty::Named("deque", _) => {
                 let place = self.steady_place(spot.place);
-                let both = [place.word(0).load(0), place.word(1).load(0)];
+                let both = [place.word(0).len(), place.word(1).len()];
                 let [front, back] = both;
                 Ok(Expr::bin(Bin::Add, front, back))
             }
             Ty::Named("BTreeMap", _) => Ok(self.steady_place(spot.place).word(2)),
             Ty::Named("BTreeSet", _) => Ok(self.steady_place(spot.place).word(1)),
             // The first word of a map or a set is its list of keys.
-            _ => Ok(spot.place.word(0).load(0)),
+            _ => Ok(spot.place.word(0).len()),
         }
     }
 
@@ -718,7 +718,7 @@ impl<'a> Lowerer<'a> {
             "__poke" | "__poke8" => {
                 let (at, value) = (next()?, next()?);
                 self.out.push(match (name, at.load(0)) {
-                    ("__poke", Expr::Load(at, offset)) => Stmt::Store {
+                    ("__poke", Expr::Load(at, offset)) => Stmt::Poke {
                         at: *at,
                         offset,
                         value,
@@ -745,6 +745,7 @@ impl<'a> Lowerer<'a> {
             "__exchange" => Expr::routine(Rt::Swap, words.collect()),
             "__exchange_if" => Expr::routine(Rt::Cas, words.collect()),
             "__fetch_add" => Expr::routine(Rt::FetchAdd, words.collect()),
+            "__look" => Expr::routine(Rt::Look, words.collect()),
             "__pause" => {
                 self.out
                     .push(Stmt::Do(Expr::routine(Rt::Pause, Vec::new())));

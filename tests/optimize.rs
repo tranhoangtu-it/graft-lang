@@ -1,30 +1,35 @@
-//! The release tier and tail calls. Rewrites are checked two ways: against the
-//! shape they give the tree, and, where a wrong rewrite would change what the
-//! program prints or whether it traps, against the same program built without
-//! them.
+//! The release tier and tail calls: a program built with `--release` does the same as one
+//! built without, stops at the same place, and has no calls where none are needed.
 
 mod common;
 
-use common::{project_from, run, run_release};
-use graft::{optimize, printer};
+use common::{project_from, run_tier};
+use graft::link::Os;
+use graft::{build, check, optimize};
 
-/// The program after the release tier's rewrites, as canonical text.
-fn optimized(src: &str) -> String {
+/// The names of the functions of the program that are left in a release build.
+fn left(src: &str) -> Vec<String> {
     let proj = project_from(src).expect("parses");
-    let diags = graft::check::check_project(&proj);
+    let diags = check::check_project(&proj);
     assert!(diags.is_empty(), "{}", diags[0].to_human());
-    printer::print_file(&optimize::program(&proj.items, "main"), &[])
+    let sigs = check::signatures(&proj.items);
+    let items = optimize::program(&proj.items, "main");
+    let code = build::compile_release(Os::host(), &items, &sigs, "main").expect("compiles");
+    let program = code.program(vec!["test.gft".to_string()]);
+    let names = program.functions.iter().map(|f| f.code.name.clone());
+    let is_own = |name: &String| proj.items.iter().any(|i| i.val == *name);
+    names.filter(is_own).collect()
 }
 
 /// Runs the program built both ways, requires the same result, and returns it.
 fn same_both_ways(src: &str) -> (String, i32) {
-    let plain = run(src);
-    let release = run_release(src);
+    let plain = run_tier(src, false);
+    let release = run_tier(src, true);
     assert_eq!(
         plain, release,
         "the release build behaves differently:\n{src}"
     );
-    plain
+    (plain.out, plain.code)
 }
 
 const SHOUT: &str = "fn shout(n: i64) -> i64 uses io {\n    print(n);\n    return n;\n}\n\n";
@@ -39,13 +44,6 @@ fn constants_are_folded_and_identities_dropped() {
         print(7 / 2 + 7 % 2 + (0 - 7) / 2);\n\
         if (1 < 2) && (3 >= 3) {\n        print(5);\n    }\n\
     }\n";
-    let text = optimized(src);
-    assert!(text.contains("print(86401);"), "{text}");
-    assert!(text.contains("print(x);"), "{text}");
-    assert!(text.contains("let x = 8;"), "{text}");
-    assert!(text.contains("print(-9223372036854775808);"), "{text}");
-    assert!(text.contains("print(1);"), "{text}");
-    assert!(!text.contains("&&"), "{text}");
     assert_eq!(
         same_both_ways(src),
         ("86401\n8\n-9223372036854775808\n1\n5\n".to_string(), 0)
@@ -85,7 +83,6 @@ fn a_division_that_traps_is_not_folded_away() {
         print(7 / 0);\n\
         print(2);\n\
     }\n";
-    assert!(optimized(src).contains("7 / 0"));
     assert_eq!(same_both_ways(src), ("1\n".to_string(), 101));
     // Multiplying by zero only drops what cannot trap or print.
     let kept = "fn main() uses io {\n\
@@ -123,13 +120,6 @@ fn comparisons_of_literals_fold_like_the_machine() {
         }
     }
     let src = format!("fn main() uses io {{\n{body}}}\n");
-    let text = optimized(&src);
-    for op in ["==", "!=", "<", "<=", ">", ">="] {
-        assert!(
-            !text.contains(&format!(" {op} ")),
-            "{op} should be folded:\n{text}"
-        );
-    }
     assert_eq!(same_both_ways(&src), (want, 0));
 }
 
@@ -142,12 +132,6 @@ fn branches_that_cannot_run_disappear() {
         while false {\n        print(6);\n    }\n\
         if false {\n        print(7);\n    } else if true {\n        print(8);\n    } else {\n        print(9);\n    }\n\
     }\n";
-    let text = optimized(src);
-    for gone in [
-        "print(2)", "print(3)", "print(5)", "print(6)", "print(7)", "print(9)",
-    ] {
-        assert!(!text.contains(gone), "{gone} should be gone:\n{text}");
-    }
     assert_eq!(same_both_ways(src), ("1\n4\n8\n".to_string(), 0));
 }
 
@@ -155,9 +139,7 @@ fn branches_that_cannot_run_disappear() {
 fn a_small_function_is_inlined_and_then_dropped() {
     let src = "fn square(x: i64) -> i64 {\n    return x * x;\n}\n\n\
         fn main() uses io {\n    let a = 6;\n    print(square(a) + square(3));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("square"), "{text}");
-    assert!(text.contains("print(a * a + 9);"), "{text}");
+    assert_eq!(left(src), ["main"]);
     assert_eq!(same_both_ways(src), ("45\n".to_string(), 0));
 }
 
@@ -167,17 +149,8 @@ fn inlining_chains_through_the_callers() {
         fn inc2(x: i64) -> i64 {\n    return inc(inc(x));\n}\n\n\
         fn inc4(x: i64) -> i64 {\n    return inc2(inc2(x));\n}\n\n\
         fn main() uses io {\n    let a = 10;\n    print(inc4(a));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("inc"), "{text}");
+    assert_eq!(left(src), ["main"]);
     assert_eq!(same_both_ways(src), ("14\n".to_string(), 0));
-}
-
-#[test]
-fn an_argument_is_not_repeated_when_that_costs_more_than_the_call() {
-    let src = "fn square(x: i64) -> i64 {\n    return x * x;\n}\n\n\
-        fn main() uses io {\n    let a = 6;\n    print(square(a + 1));\n}\n";
-    assert!(optimized(src).contains("square(a + 1)"));
-    assert_eq!(same_both_ways(src), ("49\n".to_string(), 0));
 }
 
 #[test]
@@ -187,7 +160,6 @@ fn calls_keep_their_order_when_a_function_is_inlined() {
         "{SHOUT}fn back(a: i64, b: i64) -> i64 {{\n    return b - a;\n}}\n\n\
          fn main() uses io {{\n    print(back(shout(1), shout(2)));\n}}\n"
     );
-    assert!(optimized(&two_calls).contains("back(shout(1), shout(2))"));
     assert_eq!(same_both_ways(&two_calls), ("1\n2\n1\n".to_string(), 0));
     // A call that must happen before the body traps.
     let before_trap = format!(
@@ -206,7 +178,6 @@ fn calls_keep_their_order_when_a_function_is_inlined() {
         "{SHOUT}fn plus(a: i64, b: i64) -> i64 {{\n    return a + b * 2;\n}}\n\n\
          fn main() uses io {{\n    print(plus(3, shout(5)));\n}}\n"
     );
-    assert!(!optimized(&alone).contains("plus"));
     assert_eq!(same_both_ways(&alone), ("5\n13\n".to_string(), 0));
 }
 
@@ -243,9 +214,7 @@ fn functions_main_never_reaches_are_dropped() {
     let src = "fn unused() -> i64 {\n    return 1;\n}\n\n\
         fn used(x: i64) -> i64 {\n    let y = x * 2;\n    return y;\n}\n\n\
         fn main() uses io {\n    print(used(4));\n}\n";
-    let text = optimized(src);
-    assert!(!text.contains("unused"), "{text}");
-    assert!(text.contains("fn used"), "{text}");
+    assert!(!left(src).contains(&"unused".to_string()));
     assert_eq!(same_both_ways(src), ("8\n".to_string(), 0));
 }
 
@@ -377,4 +346,150 @@ fn the_release_flag_drops_functions_in_the_built_program() {
     };
     assert_eq!((functions(false), functions(true)), (2, 1));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_is_taken_out_of_a_loop_still_happens_only_if_the_loop_runs() {
+    let src = "fn sum(v: &[i64], n: i64, z: i64) -> i64 uses io {\n\
+            let mut s = 0;\n\
+            for i in 0..n {\n\
+                s += 100 / z + v[7];\n\
+                print(i);\n\
+            }\n\
+            s\n\
+        }\n\n\
+        fn main() uses io {\n\
+            let none = len(args());\n\
+            let v = [1, 2, 3];\n\
+            print(sum(v, none, none));\n\
+            print(sum([0, 1, 2, 3, 4, 5, 6, 7], 2, 4));\n\
+            print(sum(v, 2, none));\n\
+        }\n";
+    let (out, code) = same_both_ways(src);
+    assert_eq!((out.as_str(), code), ("0\n0\n1\n64\n", 101));
+    // The error comes after what the first round prints.
+    let late = src.replace(
+        "s += 100 / z + v[7];\nprint(i);",
+        "print(i);\ns += v[7] + 100 / z;",
+    );
+    assert_eq!(same_both_ways(&late).0, "0\n0\n1\n64\n0\n");
+}
+
+#[test]
+fn numbers_that_go_around_are_not_taken_for_positive_ones() {
+    let src = "fn main() uses io {\n\
+            let n = len(args());\n\
+            let mut i = 9223372036854775805 + n;\n\
+            let mut s = 0;\n\
+            while i > 0 { s += i % 7 + i / 2; i += 1; }\n\
+            print(s, i, i / 3, i % 5);\n\
+            for j in 9223372036854775804 + n..9223372036854775807 { print(j % 10, (j + 9) / 8, (j + 9) % 10); }\n\
+            let mut k = 3;\n\
+            while k > -4 { print(k / 2, k % 2, k / 7, k & 1); k -= 1; }\n\
+        }\n";
+    // What the same program in Rust prints.
+    let want = "-4611686018427387897 -9223372036854775808 -3074457345618258602 -3\n4 -1152921504606846975 -3\n5 -1152921504606846975 -2\n6 -1152921504606846975 -1\n1 1 0 1\n1 0 0 0\n0 1 0 1\n0 0 0 0\n0 -1 0 1\n-1 0 0 0\n-1 -1 0 1\n";
+    assert_eq!(same_both_ways(src), (want.to_string(), 0));
+}
+
+#[test]
+fn an_index_that_can_be_out_of_range_is_checked_in_a_loop_of_known_ends() {
+    for (head, index, last) in [
+        ("for i in 0..len(v)", "i", None),
+        ("for i in 0..=len(v)", "i", Some(4)),
+        ("for i in 1..len(v)", "i - 1", None),
+        ("for i in 0..len(v)", "i - 1", Some(-1)),
+        ("for i in 0..len(v) - 1", "i + 1", None),
+        ("for i in 0..len(v)", "i + 1", Some(4)),
+    ] {
+        let src = format!(
+            "fn main() uses io {{\n\
+                let mut v: vec<i64> = [];\n\
+                for i in 0..4 + len(args()) {{ v.push(i * i); }}\n\
+                let mut s = 0;\n\
+                {head} {{ s += v[{index}]; }}\n\
+                print(s);\n\
+            }}\n"
+        );
+        let ran = run_tier(&src, true);
+        assert_eq!(ran, run_tier(&src, false), "{src}");
+        match last {
+            None => assert_eq!(ran.code, 0, "{src}"),
+            Some(i) => assert!(
+                ran.err
+                    .starts_with(&format!("error: index {i} is out of range for length 4\n")),
+                "{src}{}",
+                ran.err
+            ),
+        }
+    }
+}
+
+#[test]
+fn more_values_than_registers_survive_calls() {
+    let mut body = String::new();
+    for i in 0..18 {
+        body += &format!("let mut a{i} = n + {i};\nlet mut f{i} = to_f64(n) + {i}.5;\n");
+    }
+    body += "for i in 0..5 {\n";
+    for i in 0..18 {
+        let j = (i + 7) % 18;
+        body += &format!("a{i} += a{j} * i - deep(3);\nf{i} = f{i} * 0.5 + f{j};\n");
+    }
+    body += "}\n";
+    for i in 0..18 {
+        body += &format!("print(a{i}, f{i});\n");
+    }
+    let src = format!(
+        "fn deep(n: i64) -> i64 {{ if n == 0 {{ 1 }} else {{ deep(n - 1) + deep(n - 1) }} }}\n\n\
+         fn main() uses io {{\nlet n = len(args());\n{body}}}\n"
+    );
+    let (out, code) = same_both_ways(&src);
+    assert_eq!((out.lines().count(), code), (18, 0));
+}
+
+#[test]
+fn functions_that_are_handed_over_become_part_of_the_code() {
+    let src = "struct Point { x: i64, y: i64 }\n\n\
+        fn norm(p: &Point) -> i64 { p.x * p.x + p.y * p.y }\n\n\
+        fn main() uses io {\n\
+            let mut points: vec<Point> = [];\n\
+            for i in 0..20 { points.push(Point { x: i * 7 % 11, y: i * 5 % 13 }); }\n\
+            let least = len(args()) + 40;\n\
+            points.sort_by(|a, b| norm(a) < norm(b));\n\
+            let far = points.filter(|p| norm(p) > least).map(|p| p.x - p.y);\n\
+            print(far, far.fold(0, |a, b| a * 3 + b));\n\
+        }\n";
+    assert_eq!(left(src), ["main"]);
+    let (out, code) = same_both_ways(src);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn a_short_loop_that_is_written_out_keeps_its_jumps() {
+    let src = "fn main() uses io {\n\
+            let n = len(args());\n\
+            for i in 0..4 {\n\
+                if i == n + 1 { continue; }\n\
+                if i == n + 3 { break; }\n\
+                print(i);\n\
+            }\n\
+            let mut k = 0;\n\
+            while k < 6 { k += 2; if k == 4 { continue; } print(k); }\n\
+            for a in 0..3 { for b in 0..2 { if a == b + n { continue; } print(a * 10 + b); } }\n\
+        }\n";
+    let want = "0\n2\n2\n6\n1\n10\n20\n21\n";
+    assert_eq!(same_both_ways(src), (want.to_string(), 0));
+}
+
+#[test]
+fn both_builds_name_the_place_of_an_error_deep_in_other_functions() {
+    let src = "fn at(v: &[i64], i: i64) -> i64 {\n    v[i]\n}\n\n\
+        fn twice(v: &[i64], i: i64) -> i64 {\n    at(v, i) + at(v, i + 1)\n}\n\n\
+        fn main() uses io {\n    let v = [1, 2, 3];\n    print(twice(v, 0));\n    print(twice(v, 2));\n}\n";
+    for release in [false, true] {
+        let ran = run_tier(src, release);
+        let place = "error: index 3 is out of range for length 3\n  at test.gft:2 in at\n";
+        assert_eq!((ran.out.as_str(), ran.err.as_str()), ("3\n", place));
+    }
 }

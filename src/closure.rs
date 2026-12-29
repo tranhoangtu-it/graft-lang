@@ -15,7 +15,7 @@ use crate::par::par_map;
 use crate::types::Ty;
 
 /// What runs before and after the program, and when the system stops it.
-const ALWAYS: [Instance; 3] = [
+pub(crate) const ALWAYS: [Instance; 3] = [
     Instance::Fn(BEGIN, &[]),
     Instance::Fn(FAULT, &[]),
     Instance::Fn(END, &[]),
@@ -94,13 +94,19 @@ pub fn close(
             next.extend(code.needs.iter().copied().filter(|i| seen.insert(*i)));
             found.push((instance, code));
         }
-        if let Some(endless) = next.iter().find(|i| i.is_larger_than(MAX_TYPE_PARTS)) {
-            return Err(too_large(*endless));
-        }
+        ends(&next)?;
         wave = next;
     }
     found.sort_unstable_by(|a, b| a.1.name.cmp(&b.1.name));
     Ok(found)
+}
+
+/// Refuses a program that needs more and more functions, for ever larger types.
+pub(crate) fn ends(next: &[Instance]) -> Result<(), String> {
+    match next.iter().find(|i| i.is_larger_than(MAX_TYPE_PARTS)) {
+        Some(endless) => Err(too_large(*endless)),
+        None => Ok(()),
+    }
 }
 
 fn too_large(instance: Instance) -> String {
