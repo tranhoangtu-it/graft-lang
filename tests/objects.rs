@@ -365,3 +365,165 @@ fn a_running_program_can_get_other_functions_for_its_values() {
     assert!(applied.waiting.iter().any(|f| f == "round"), "{applied:?}");
     seen("300", "30");
 }
+
+/// What a value is in the reference that random programs are compared with.
+#[derive(Clone)]
+enum Model {
+    Dot(i64),
+    Text(String),
+}
+
+impl Model {
+    fn area(&self) -> i64 {
+        match self {
+            Model::Dot(n) => *n,
+            Model::Text(t) => t.len() as i64,
+        }
+    }
+
+    fn grow(&mut self) {
+        match self {
+            Model::Dot(n) => *n += 1,
+            Model::Text(t) => t.push('x'),
+        }
+    }
+
+    fn end(self) -> String {
+        match self {
+            Model::Dot(n) => format!("dot {n}"),
+            Model::Text(t) => t,
+        }
+    }
+}
+
+/// A function that moves values between two variables, a list, an option and a map in every
+/// order, and what it prints.
+fn shuffled(seed: u64) -> (String, String) {
+    use std::fmt::Write;
+    let mut rng = common::random_program::Rng::new(seed);
+    let (mut code, mut out) = (String::new(), String::new());
+    let made = |n: usize| match n % 2 {
+        0 => (format!("dot({n})"), Model::Dot(n as i64)),
+        _ => (format!("text({n})"), Model::Text("ab".repeat(n))),
+    };
+    let (mut vars, mut list) = (vec![made(1).1, made(2).1], vec![made(3).1, made(4).1]);
+    let (mut maybe, mut kept) = (None::<Model>, None::<Model>);
+    code.push_str("let mut x0 = text(1); let mut x1 = dot(2); let mut v = [text(3), dot(4)];\n");
+    code.push_str(
+        "let mut o: option<dyn Shape> = none; let mut m: map<string, dyn Shape> = new_map();\n",
+    );
+    for _ in 0..30 {
+        let (a, b) = (rng.below(2), rng.below(6));
+        let (new, model) = made(b);
+        let at = rng.below(list.len().max(1));
+        let line = match rng.below(17) {
+            0 => {
+                vars[a] = model;
+                format!("x{a} = {new};")
+            }
+            1 => {
+                list.push(model);
+                format!("v.push({new});")
+            }
+            2 => {
+                list.push(std::mem::replace(&mut vars[a], model));
+                format!("v.push(replace(&mut x{a}, {new}));")
+            }
+            3 if !list.is_empty() => {
+                vars[a] = list.remove(at);
+                format!("x{a} = v.remove({at});")
+            }
+            4 if !list.is_empty() => {
+                list[at] = model;
+                format!("v[{at}] = {new};")
+            }
+            5 => {
+                vars.swap(0, 1);
+                "exchange(&mut x0, &mut x1);".to_string()
+            }
+            6 => {
+                maybe = Some(vars[a].clone());
+                format!("o = some(x{a}.clone());")
+            }
+            7 => {
+                if let Some(s) = maybe.take() {
+                    writeln!(out, "{}", s.end()).expect("a line");
+                }
+                "if let some(s) = take(&mut o) { print(s.end()); }".to_string()
+            }
+            8 => {
+                vars[a].grow();
+                vars[a].grow();
+                format!("twice(&mut x{a});")
+            }
+            9 => {
+                list.iter_mut().for_each(Model::grow);
+                "for s in &mut v { s.grow(); }".to_string()
+            }
+            10 => {
+                kept = Some(std::mem::replace(&mut vars[a], model));
+                format!("m[\"k\"] = replace(&mut x{a}, {new});")
+            }
+            11 => {
+                if let Some(s) = &mut kept {
+                    s.grow();
+                    writeln!(out, "{}", s.area()).expect("a line");
+                }
+                "if m.contains(\"k\") { m[\"k\"].grow(); print(m[\"k\"].area()); }".to_string()
+            }
+            12 => {
+                vars[a] = kept.take().unwrap_or(model);
+                format!("x{a} = m.remove(\"k\").unwrap_or({new});")
+            }
+            13 => {
+                let sum: i64 = list.iter().map(Model::area).sum();
+                writeln!(out, "{sum} {}", list.len()).expect("a line");
+                "print(v.map(|s| s.area()).sum(), v.len());".to_string()
+            }
+            14 => {
+                list.retain(|s| s.area() > 3);
+                "v = v.filter(|s| s.area() > 3.0);".to_string()
+            }
+            15 => {
+                for s in std::mem::take(&mut list) {
+                    writeln!(out, "{}", s.end()).expect("a line");
+                }
+                "for s in take(&mut v) { print(s.end()); }".to_string()
+            }
+            _ => {
+                writeln!(out, "{}", vars[a].area() + made(b).1.area()).expect("a line");
+                format!("print(look(&x{a}) + look(&{new}));")
+            }
+        };
+        code.push_str(&line);
+        code.push('\n');
+        if rng.below(60) == 0 {
+            code.push_str("if v.len() < 100 { return; }\n");
+            return (code, out);
+        }
+    }
+    (code, out)
+}
+
+#[test]
+fn values_that_move_around_at_random_stay_what_they_are() {
+    let mut functions = String::new();
+    let (mut main, mut want) = (String::from("fn main() uses io {\n"), String::new());
+    for case in 0..common::setting("GRAFT_OBJECT_CASES", 60) {
+        let (code, out) = shuffled(common::first_seed() + case);
+        functions.push_str(&format!("fn case{case}() uses io {{\n{code}}}\n"));
+        main.push_str(&format!(
+            "case{case}(); let before = heap_live(); case{case}(); print(\"left {{heap_live() - before}}\");\n"
+        ));
+        want.push_str(&format!("{out}{out}left 0\n"));
+    }
+    let helpers = "fn twice(s: &mut dyn Shape) { s.grow(); s.grow(); }\nfn look(s: &dyn Shape) -> f64 { s.area() }\n";
+    let src = format!("{SHAPES}{helpers}{functions}{main}}}\n");
+    assert_eq!(messages(&src), Vec::<String>::new());
+    for ran in run_everywhere("objects-random", &src, "") {
+        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
+        let first = ran.out.lines().zip(want.lines()).find(|(g, w)| g != w);
+        assert_eq!(first, None);
+        assert_eq!(ran.out.lines().count(), want.lines().count());
+    }
+}
