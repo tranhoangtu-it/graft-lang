@@ -88,7 +88,7 @@ pub(super) fn drop_way(g: &mut Graph, b: Blk, i: usize) {
 fn round(g: &mut Graph) -> bool {
     let order = prune(g);
     let above = Above::new(g, &order);
-    let mut known: QuickMap<(Op, [Val; 3]), Vec<Val>> = QuickMap::default();
+    let mut known: QuickMap<(Op, [Val; 3]), Val> = QuickMap::default();
     let mut lost_way = false;
     for b in &order {
         let insts = std::mem::take(&mut g.blocks[*b as usize].insts);
@@ -156,13 +156,13 @@ fn round(g: &mut Graph) -> bool {
                 _ if op.is_pure() => (op, args),
                 _ => continue,
             };
-            let same = known.entry(key).or_default();
-            let first = same
-                .iter()
-                .find(|s| above.is_above(g.insts[**s as usize].block, *b));
-            match first.copied() {
+            let first = known.get(&key).copied();
+            let is_known = |first: &Val| above.is_above(g.insts[*first as usize].block, *b);
+            match first.filter(is_known) {
                 Some(first) => g.replace(*v, first),
-                None => same.push(*v),
+                None => {
+                    known.insert(key, *v);
+                }
             }
         }
         g.blocks[*b as usize].insts = insts;

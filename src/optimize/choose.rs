@@ -45,7 +45,9 @@ fn points(g: &Graph, order: &[Blk]) -> Vec<bool> {
     is_point
 }
 
-pub(super) fn choose(g: &mut Graph) {
+/// True if there was something to choose between.
+pub(super) fn choose(g: &mut Graph) -> bool {
+    let mut found = false;
     let order = g.order();
     let is_point = points(g, &order);
     // Inner ones first, so that a chain of them can go one after the other.
@@ -109,5 +111,7 @@ pub(super) fn choose(g: &mut Graph) {
         g.blocks[to as usize].preds[one] = b;
         drop_way(g, to, other);
         g.blocks[b as usize].end = End::Jump(to);
+        found = true;
     }
+    found
 }

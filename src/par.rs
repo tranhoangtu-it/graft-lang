@@ -62,9 +62,24 @@ struct Work<R> {
     done: Vec<(u32, R)>,
 }
 
-/// Runs `f` for each number in `first` and for those it answers with, each only once. The
-/// results come back in the order of the numbers.
-pub fn par_spread<R: Send>(first: &[u32], f: impl Fn(u32) -> (R, Vec<u32>) + Sync) -> Vec<R> {
+impl<R> Work<R> {
+    fn add(&mut self, numbers: Vec<u32>) {
+        for n in numbers {
+            if self.seen.insert(n) {
+                self.pending.push(n);
+            }
+        }
+    }
+}
+
+/// Runs `f` for each number in `first` and for those it answers with, each only once. Those
+/// that `ahead` gives for a number are likely to be answers, so others can begin with them
+/// meanwhile. The results come back in the order of the numbers.
+pub fn par_spread<R: Send>(
+    first: &[u32],
+    ahead: impl Fn(u32) -> Vec<u32> + Sync,
+    f: impl Fn(u32) -> (R, Vec<u32>) + Sync,
+) -> Vec<(u32, R)> {
     let mut seen = HashSet::new();
     let work = Mutex::new(Work {
         pending: first.iter().copied().filter(|n| seen.insert(*n)).collect(),
@@ -81,16 +96,16 @@ pub fn par_spread<R: Send>(first: &[u32], f: impl Fn(u32) -> (R, Vec<u32>) + Syn
         loop {
             if let Some(n) = w.pending.pop() {
                 w.busy += 1;
+                w.add(ahead(n));
+                if w.pending.len() > 1 {
+                    changed.notify_all();
+                }
                 drop(w);
                 let (made, more) = f(n);
                 w = lock(&work);
                 w.busy -= 1;
                 w.done.push((n, made));
-                for n in more {
-                    if w.seen.insert(n) {
-                        w.pending.push(n);
-                    }
-                }
+                w.add(more);
                 if w.busy == 0 || w.pending.len() > 1 {
                     changed.notify_all();
                 }
@@ -116,5 +131,5 @@ pub fn par_spread<R: Send>(first: &[u32], f: impl Fn(u32) -> (R, Vec<u32>) + Syn
         .unwrap_or_else(PoisonError::into_inner)
         .done;
     done.sort_unstable_by_key(|(n, _)| *n);
-    done.into_iter().map(|(_, r)| r).collect()
+    done
 }

@@ -62,6 +62,7 @@ pub(crate) fn compile(
     start: Option<Instance>,
     entry: &str,
 ) -> Res<Vec<FnCode>> {
+    let t0 = std::time::Instant::now();
     let mut units = Units::default();
     let mut tables: HashMap<String, FnCode> = HashMap::new();
     let mut seen: HashSet<Instance> = HashSet::new();
@@ -96,7 +97,9 @@ pub(crate) fn compile(
         wave = next;
     }
     let shown = tables.values().flat_map(|t| &t.functions);
+    let t1 = std::time::Instant::now();
     units.study(shown.map(|(_, name)| name.as_str()));
+    if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("lower {:?} study {:?}", t1 - t0, t1.elapsed()); }
     let first = start.map_or_else(|| entry.to_string(), Instance::symbol);
     let roots = closure::ALWAYS.map(Instance::symbol);
     let roots = roots
@@ -105,23 +108,50 @@ pub(crate) fn compile(
         .filter_map(|name| units.find(name));
     let roots: Vec<u32> = roots.collect();
     // What a function calls in the end is known when its code is there.
-    let codes = par_spread(&roots, |unit| {
-        let code = compile_unit(&units, unit);
-        let next = code.iter().flat_map(|c| reached(c, &units, &tables).0);
-        let next = next.collect();
-        (code, next)
-    });
-    let mut codes = codes.into_iter().collect::<Res<Vec<FnCode>>>()?;
-    let used: HashSet<String> = codes
-        .iter()
-        .flat_map(|c| reached(c, &units, &tables).1)
-        .collect();
+    let made = par_spread(
+        &roots,
+        |unit| units.surely_called(unit),
+        |unit| {
+            let code = compile_unit(&units, unit);
+            let next = code.iter().flat_map(|c| reached(c, &units, &tables).0);
+            let next = next.collect();
+            (code, next)
+        },
+    );
+    gather(made, &roots, &units, tables)
+}
+
+/// The code of the functions that are called in the end, and the tables they use.
+fn gather(
+    made: Vec<(u32, Res<FnCode>)>,
+    roots: &[u32],
+    units: &Units,
+    mut tables: HashMap<String, FnCode>,
+) -> Res<Vec<FnCode>> {
+    let mut wanted: HashSet<u32> = HashSet::new();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut pending = roots.to_vec();
+    while let Some(unit) = pending.pop() {
+        if !wanted.insert(unit) {
+            continue;
+        }
+        if let Ok(at) = made.binary_search_by_key(&unit, |(n, _)| *n) {
+            if let Ok(code) = &made[at].1 {
+                let (next, more) = reached(code, units, &tables);
+                pending.extend(next);
+                used.extend(more);
+            }
+        }
+    }
+    let codes = made.into_iter().filter(|(unit, _)| wanted.contains(unit));
+    let mut codes = codes
+        .map(|(_, code)| code)
+        .collect::<Res<Vec<FnCode>>>()?;
     let mut used: Vec<FnCode> = used.iter().filter_map(|name| tables.remove(name)).collect();
     used.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     codes.extend(used);
     Ok(codes)
 }
-
 /// The units the code of a function leads to, and the tables.
 fn reached(
     code: &FnCode,
@@ -149,6 +179,12 @@ const MAX_PROMOTIONS: usize = 4;
 /// The code of a unit. One that the passes make a mistake with is compiled as in a development
 /// build instead, but not while the compiler itself is tested. So is what only runs once.
 fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
+    let t0 = std::time::Instant::now();
+    let r = compile_unit_(units, unit);
+    if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("{:>8} us  {}", t0.elapsed().as_micros(), units.all[unit as usize].func.symbol); }
+    r
+}
+fn compile_unit_(units: &Units, unit: u32) -> Res<FnCode> {
     if !units.all[unit as usize].is_at_the_end {
         let fast = fast_unit(units, unit);
         if fast.is_ok() || cfg!(debug_assertions) {
@@ -162,7 +198,9 @@ fn compile_unit(units: &Units, unit: u32) -> Res<FnCode> {
 }
 
 fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
+    let mut t = std::time::Instant::now(); let mut times: Vec<(&str, u128)> = Vec::new();
     let mut g = build::graph(units, unit)?;
+    times.push(("build", t.elapsed().as_micros())); t = std::time::Instant::now(); let n0 = g.insts.len(); let b0 = g.blocks.len();
     let checked = |g: &graph::Graph, pass: &str| match cfg!(debug_assertions)
         || on("noverify") && std::env::var("GRAFT_DUMP").is_ok()
     {
@@ -195,28 +233,38 @@ fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
         is_new = on("promote") && promote::promote(&mut g);
     }
     simplify::simplify(&mut g);
+    times.push(("promote", t.elapsed().as_micros())); t = std::time::Instant::now();
     checked(&g, "promotion")?;
     if on("thread") && thread::thread(&mut g) {
         simplify::simplify(&mut g);
         checked(&g, "threading")?;
     }
+    times.push(("thread", t.elapsed().as_micros())); t = std::time::Instant::now();
     if on("choose") {
-        choose::choose(&mut g);
-        simplify::simplify(&mut g);
+        if choose::choose(&mut g) {
+            simplify::simplify(&mut g);
+        }
         checked(&g, "choosing")?;
     }
+    times.push(("choose", t.elapsed().as_micros())); t = std::time::Instant::now();
     if on("hoist") {
         loops::hoist(&mut g, units);
         checked(&g, "hoisting")?;
     }
+    times.push(("hoist", t.elapsed().as_micros())); t = std::time::Instant::now();
     if on("narrow") {
         range::narrow(&mut g);
     }
     g.sweep();
+    times.push(("narrow", t.elapsed().as_micros())); t = std::time::Instant::now();
     let shape = select::shape(&mut g, units);
+    times.push(("shape", t.elapsed().as_micros())); t = std::time::Instant::now();
     let lives = live::lives(&g, &shape);
+    times.push(("lives", t.elapsed().as_micros())); t = std::time::Instant::now();
     let places = registers::places(&g, &shape, lives);
+    times.push(("places", t.elapsed().as_micros())); t = std::time::Instant::now();
     let code = emit::emit(&g, &shape, &places, units, unit)?;
+    times.push(("emit", t.elapsed().as_micros())); t = std::time::Instant::now();
     if let Ok(dir) = std::env::var("GRAFT_DUMP") {
         let name: String = code
             .name
@@ -226,6 +274,7 @@ fn fast_unit(units: &Units, unit: u32) -> Res<FnCode> {
         let _ = std::fs::write(format!("{dir}/{name}.bin"), &code.code);
         let _ = std::fs::write(format!("{dir}/{name}.txt"), show(&g, &shape, &places));
     }
+    let _ = t; if std::env::var("GRAFT_TIMES").is_ok() { eprintln!("  {} insts {n0} blocks {b0} -> {} {} {times:?}", code.name, g.insts.len(), g.blocks.len()); }
     Ok(code)
 }
 fn on(pass: &str) -> bool {

@@ -209,7 +209,7 @@ fn rename(g: &mut Graph, at: Blk, named: &[Val], names: &mut Names) {
         true => named.iter().position(|n| *n == v),
         false => None,
     };
-    let order = g.order();
+    let order: Vec<Blk> = (0..g.blocks.len() as Blk).collect();
     // First who, then what: new choices read the right values already.
     let mut readers: Vec<(Blk, Val)> = Vec::new();
     for b in order.iter().filter(|b| **b != at) {

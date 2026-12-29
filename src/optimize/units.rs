@@ -28,6 +28,9 @@ const SELDOM: [&str; 11] = [
     "__is_console",
 ];
 
+/// Below this many functions one thread looks at them all.
+const PARALLEL_MIN: usize = 1000;
+
 /// What runs once, and what only waits for the system. It is not worth the time it takes to make
 /// it fast.
 const AT_THE_END: [&str; 6] = [
@@ -71,6 +74,8 @@ pub(super) struct Unit {
     called: usize,
     is_value: bool,
     calls_values: bool,
+    /// The units it calls.
+    calls: Vec<u32>,
     /// The parameters that decide which way it goes, by their places in the list.
     asks: Vec<usize>,
     pub(super) writes: Writes,
@@ -326,6 +331,16 @@ impl Unit {
 }
 
 impl Units {
+    /// What a unit calls that is too large to be put in place of the call in most cases.
+    pub(super) fn surely_called(&self, unit: u32) -> Vec<u32> {
+        let calls = self.all[unit as usize].calls.iter().copied();
+        let is_out = |at: &u32| {
+            let own = &self.all[*at as usize];
+            !own.is_worth_it(1, std::iter::empty(), |_| false)
+        };
+        calls.filter(is_out).collect()
+    }
+
     pub(super) fn find(&self, name: &str) -> Option<u32> {
         self.names.get(name).copied()
     }
@@ -347,6 +362,7 @@ impl Units {
             called: 0,
             is_value: false,
             calls_values: false,
+            calls: Vec::new(),
             asks: Vec::new(),
             writes: Writes::Nothing,
             never_returns: func.symbol == EXIT,
@@ -419,7 +435,10 @@ impl Units {
                 self.all[at as usize].is_value = true;
             }
         }
-        let facts = par_map(&self.all, |unit| self.facts(unit));
+        let facts: Vec<Facts> = match self.all.len() < PARALLEL_MIN {
+            true => self.all.iter().map(|unit| self.facts(unit)).collect(),
+            false => par_map(&self.all, |unit| self.facts(unit)),
+        };
         // Who calls whom, the other way round.
         let mut callers: Vec<Vec<u32>> = vec![Vec::new(); self.all.len()];
         for (i, f) in facts.iter().enumerate() {
@@ -436,6 +455,7 @@ impl Units {
             (unit.size, unit.writes) = (f.size, f.writes);
             unit.calls_values = f.calls_values;
             unit.asks.clone_from(&f.asks);
+            unit.calls.clone_from(&f.calls);
         }
         if std::env::var("GRAFT_SIZES").is_ok() {
             for u in &self.all {
