@@ -6,7 +6,7 @@ use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
 use crate::types::{
-    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, JSON_VALUE, ORDERING, SEALED_TYPES,
+    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, ORDERING, SEALED_TYPES, U128,
 };
 
 use super::context::Cx;
@@ -28,6 +28,8 @@ pub(crate) fn number_type(name: &str) -> Option<Ty> {
         "f64" => Some(Ty::F64),
         "f32" => Some(Ty::F32),
         "i64" => Some(Ty::I64),
+        "u128" => Some(U128),
+        "i128" => Some(I128),
         kind => Whole::of_name(kind).map(Ty::Int),
     }
 }
@@ -49,6 +51,10 @@ pub(crate) fn raw_op(name: &str) -> Option<RawOp> {
         "__start_thread" => (&[WORD; 5], WORD),
         "__sqrt" => (&[Ty::F64], Ty::F64),
         "__mul_mod" => (&[WORD; 3], WORD),
+        // The upper half of the product of two numbers without a sign; `low` and `high` as one
+        // number of 128 bits divided by `m`, for `m, low, high` with `high` less than `m`.
+        "__high" => (&[WORD; 2], WORD),
+        "__divide" => (&[WORD; 3], WORD),
         _ => return None,
     };
     Some(RawOp { params, ret })
@@ -268,7 +274,7 @@ impl<'s> Checker<'s> {
         }
         let has_length = ty.element().is_some()
             || ty == Ty::String
-            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !is_error(name))
+            || matches!(ty, Ty::Named(name, _) if SEALED_TYPES.contains(&name) && ty != BIG && !ty.is_wide() && !is_error(name))
                 && ty.handle().is_none();
         if !has_length {
             let msg = format!(
@@ -296,17 +302,23 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0003", n, msg, None);
             return None;
         }
+        // `let x: u128 = 0xffff_ffff_ffff_ffff;`
+        if let Some(wide) = want.filter(|t| t.is_wide() && is_beyond && name == "to_u64") {
+            cx.note(number, wide);
+            return Some(wide);
+        }
         let to = number_type(name)?;
-        let hint = Some(to).filter(|t| *t == Ty::F32);
+        let is_wide = |t: Ty| t.is_wide() && super::wide::is_literal(number);
+        let hint = Some(to).filter(|t| *t == Ty::F32 || is_wide(*t));
         let looked = self.lend_value(n, 0, hint, cx)?;
         let ty = cx.resolve(looked.ty);
-        if matches!(ty, Ty::String | BIG) {
+        if matches!(ty, Ty::String | BIG) || ty.is_wide() {
             return Some(to);
         }
         if ty.is_scalar() && !(to.has_point() && matches!(ty, Ty::Bool | Ty::Char)) {
             return Some(to);
         }
-        if to.is_whole() && (ty == ORDERING || self.is_choice(ty)) {
+        if (to.is_whole() || to.is_wide()) && (ty == ORDERING || self.is_choice(ty)) {
             return Some(to);
         }
         let msg = format!("`{name}` takes a number or a string, found `{}`", ty.name());
@@ -404,22 +416,25 @@ impl<'s> Checker<'s> {
                 }
                 // How many digits a negative number has there depends on its type.
                 Some(ty) if spec.base == Some(Base::Exponent) => {
-                    let fits = ty.has_point() || ty.is_whole();
+                    let fits = ty.has_point() || ty.is_whole() || ty.is_wide();
                     (!fits).then_some(("{:e}", "f64", ty))
                 }
                 Some(ty)
                     if spec.base.is_some()
                         && !ty.is_whole()
+                        && !ty.is_wide()
                         && !(spec.quoted && has_no_signs(ty)) =>
                 {
                     Some(("{:x}", "i64", ty))
                 }
-                Some(ty) if spec.plus && !ty.is_whole() && !ty.has_point() => {
+                Some(ty) if spec.plus && !ty.is_whole() && !ty.has_point() && !ty.is_wide() => {
                     Some(("{:+}", "i64", ty))
                 }
                 _ => None,
             };
-            let is_number = |t: Ty| t.is_whole() || t.has_point() || matches!(t, Ty::Bool | BIG);
+            let is_number = |t: Ty| {
+                t.is_whole() || t.has_point() || t.is_wide() || matches!(t, Ty::Bool | BIG)
+            };
             let has_width = spec.width > 0 || spec.given_width;
             let has_own = |t: Ty| match t {
                 Ty::Named(name, _) => {

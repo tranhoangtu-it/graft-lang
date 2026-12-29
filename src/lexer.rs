@@ -389,12 +389,12 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
             Some(_) => text[..from].to_string(),
             None => text,
         };
-        return match u64::from_str_radix(&text, radix) {
+        return match u128::from_str_radix(&text, radix) {
             Ok(v) => Ok((whole(format!("0x{v:x}"), suffix), end)),
             Err(_) => Err(fail(
                 "E0003",
                 format!(
-                    "`{}` is not a 64-bit number in base {radix}",
+                    "`{}` is not a number of up to 128 bits in base {radix}",
                     &src[start..end]
                 ),
                 end,
@@ -460,7 +460,9 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
             Ok(v) if v <= 1u64 << 63 => whole(v.to_string(), suffix),
             // One that only a `u64` has room for, as the bits it is made of.
             Ok(v) => whole(format!("0x{v:x}"), Some("u64")),
-            Err(_) => whole(text, Some("i128")),
+            // One with a word more, or of any size.
+            Err(_) if crate::ast::wide_value(&text).is_some() => T::Int(text),
+            Err(_) => whole(text, Some("big")),
         },
         end,
     ))

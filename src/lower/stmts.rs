@@ -369,6 +369,13 @@ impl<'a> Lowerer<'a> {
                 let place = self.replaced(place, ty, &mut new)?;
                 return self.write(place, new.to_vec());
             }
+            let other = self.ty(value)?;
+            if ty.is_wide() || other.is_wide() {
+                let value = self.value_of(value, other)?;
+                let old = place.words(self.layouts.width(ty)?);
+                let new = self.wide_operation(&s.val, (ty, old), (other, value), s)?;
+                return self.write(place, new);
+            }
             let value = match ty {
                 Ty::String => self.added(value)?,
                 _ => self.lend(value, ty)?,

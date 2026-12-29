@@ -31,6 +31,7 @@ mod stmts;
 mod threads;
 mod types;
 mod variants;
+mod wide;
 
 use std::collections::{HashMap, HashSet};
 
@@ -57,6 +58,7 @@ pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
+pub(crate) use wide::number;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
@@ -821,6 +823,11 @@ impl<'s> Checker<'s> {
         let fix = match (want, got) {
             (Ty::F64, has) if has.is_whole() => wrap("to_f64", n.clone()),
             (Ty::F32, has) if has.is_whole() => wrap("to_f32", n.clone()),
+            // Nobody says what it would have been with as many bits from the start.
+            (to, has) if to.is_wide() && (has.is_whole() || has.is_wide()) => {
+                wrap(&format!("to_{}", to.name()), n.clone()).map(Fix::guess)
+            }
+            (Ty::I64, has) if has.is_wide() => wrap("to_i64", n.clone()).map(Fix::guess),
             // `v["port"] = 8080;` in a JSON value.
             (Ty::Named(JSON_VALUE, _), Ty::I64) => wrap("Value::Int", n.clone()),
             (Ty::Named(JSON_VALUE, _), Ty::F64) => wrap("Value::Float", n.clone()),
@@ -888,7 +895,7 @@ impl<'s> Checker<'s> {
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
             }
             (Ty::Char, has) if has.is_whole() => wrap("to_char", n.clone()),
-            (Ty::String, has) if has.is_scalar() => wrap("to_string", n.clone()),
+            (Ty::String, has) if has.is_scalar() || has.is_wide() => wrap("to_string", n.clone()),
             (Ty::I64 | Ty::Char, Ty::String)
                 if is_compared && n.kind == Kind::Str && n.val.chars().count() == 1 =>
             {

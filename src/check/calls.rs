@@ -8,7 +8,7 @@ use crate::defs::{
 };
 use crate::printer::print_snippet;
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -245,6 +245,11 @@ impl<'s> Checker<'s> {
                 return result;
             }
         }
+        if name.ends_with("::try_from") {
+            if let Some(made) = self.tried_wide(n, name, cx) {
+                return made;
+            }
+        }
         if name.ends_with("::from") && self.sigs.find_function(name, cx.module).is_none() {
             if let Some(made) = self.made_from(n, name, want, cx) {
                 return made;
@@ -366,6 +371,10 @@ impl<'s> Checker<'s> {
     /// means something else here.
     fn by_receiver<'n>(n: &Node, name: &'n str, first: Option<&Looked>, cx: &Cx<'_>) -> &'n str {
         let of = first.map(|l| cx.resolve(l.ty));
+        // The size of the least `i128` is a number only without a sign.
+        if (name, of) == ("abs", Some(I128)) && n.val == ".unsigned_abs" {
+            return "unsigned_abs";
+        }
         if !n.val.starts_with('.') || n.kids.len() < 2 {
             return name;
         }
@@ -807,7 +816,7 @@ impl<'s> Checker<'s> {
             let ty = cx.resolve(args[0]);
             let is_any = self.sigs.runtime && matches!(ty, Ty::Param(_));
             let is_any = is_any || Self::is_numeric(ty, cx);
-            if !ty.is_whole() && !ty.has_point() && ty != BIG && !is_any {
+            if !ty.is_whole() && !ty.has_point() && !ty.is_wide() && ty != BIG && !is_any {
                 let msg = format!("`{name}` takes a list of numbers, found `{}`", ty.name());
                 self.error(cx, "E0201", n, msg, None);
                 return None;
@@ -887,6 +896,7 @@ impl<'s> Checker<'s> {
             ("std::string::parse", [t, _]) => (
                 *t,
                 |sigs, t| match t {
+                    t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::from_str")).is_some(),
                     t => t.is_scalar() || t == Ty::String,
                 },
@@ -895,6 +905,7 @@ impl<'s> Checker<'s> {
             ("std::try_into", [_, t, _]) => (
                 *t,
                 |sigs, t| match t {
+                    t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
                     t => t.is_whole(),
                 },

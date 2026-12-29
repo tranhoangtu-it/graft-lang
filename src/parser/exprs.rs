@@ -358,10 +358,6 @@ impl Parser {
                 end: e,
             });
         };
-        let value = match habits::remainder(&value) {
-            Some(product) if function != "big" => product.at(value.span),
-            _ => value,
-        };
         Ok(Node::new(Kind::Call, function, vec![value]).at(span))
     }
 
@@ -578,10 +574,10 @@ impl Parser {
             T::Typed(number) => {
                 let (digits, of_type) = *number;
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
-                let is_long = function == "big" && digits.parse::<i64>().is_err();
                 let kind = match of_type {
                     "f32" => Kind::Float,
-                    _ if is_long => Kind::Str,
+                    // It says its number by its digits.
+                    "big" => Kind::Str,
                     _ => Kind::Int,
                 };
                 let span = self.span(start, end);

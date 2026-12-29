@@ -9,7 +9,7 @@ use crate::ast::Node;
 use crate::check::FRESH;
 use crate::defs::last_part;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
-use crate::types::{is_tuple, Ty, BIG, JSON_VALUE, U64};
+use crate::types::{is_tuple, Ty, BIG, I128, JSON_VALUE, U128, U64};
 
 /// The values decoded so far, which are freed when a later one cannot be.
 type Decoded = Vec<(Place, Ty)>;
@@ -63,6 +63,8 @@ impl<'a> Lowerer<'a> {
             Ty::Char => Some("__json_char"),
             Ty::String => Some("__json_string"),
             BIG => Some("__json_big"),
+            U128 => Some("__show_u128"),
+            I128 => Some("__show_i128"),
             _ => None,
         };
         if let Some(function) = simple {
@@ -246,6 +248,8 @@ impl<'a> Lowerer<'a> {
         }
         let (function, types): (&'static str, &'static [Ty]) = match ty {
             U64 => ("__read_u64", &[]),
+            U128 => ("__read_u128", &[]),
+            I128 => ("__read_i128", &[]),
             Ty::F64 => ("__read_float", &[]),
             Ty::F32 => ("__read_short_float", &[]),
             Ty::Bool => ("__read_bool", &[]),

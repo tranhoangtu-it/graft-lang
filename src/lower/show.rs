@@ -9,7 +9,7 @@ use crate::ast::{Kind, Node};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, ERROR, JSON_VALUE, U64};
+use crate::types::{is_tuple, Ty, BIG, ERROR, I128, JSON_VALUE, U128, U64};
 
 /// What the ends of a channel give when the other one is gone or not ready.
 const CHANNEL_ERRORS: [&str; 5] = [
@@ -220,7 +220,8 @@ impl<'a> Lowerer<'a> {
         let aligned = spec.width > 0 || given.width.is_some();
         let digits = spec.digits.map(|d| Expr::Const(i64::from(d)));
         let digits = given.digits.or(digits);
-        let is_number = ty.is_whole() || ty.has_point() || matches!(ty, Ty::Bool | BIG);
+        let is_whole = ty.is_whole() || ty.is_wide() || ty == BIG;
+        let is_number = is_whole || ty.has_point() || ty == Ty::Bool;
         let is_inside = aligned || digits.is_some() || spec.base.is_some();
         if spec.quoted && !is_number && (is_inside || spec.pretty) {
             let given = Given {
@@ -241,7 +242,12 @@ impl<'a> Lowerer<'a> {
         if spec.plus {
             // The sign of a number with a point is the same bit.
             let sign = match ty {
-                U64 => Expr::Const(0),
+                U64 | U128 => Expr::Const(0),
+                // Its upper word.
+                I128 => {
+                    word = self.steady(word);
+                    word.clone().load(0)
+                }
                 _ => {
                     self.hold_all(std::slice::from_mut(&mut word));
                     word.clone()
@@ -265,7 +271,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![number], Ty::String)?.place.word(0);
                 self.runtime("__show_exponent", vec![out, text])
             }
-            (_, _, Some(base)) if ty.is_whole() => {
+            (_, _, Some(base)) if ty.is_whole() || ty.is_wide() => {
                 let word = match ty {
                     // The bits a negative one has.
                     Ty::Int(kind) if kind.is_signed() => {
@@ -276,12 +282,16 @@ impl<'a> Lowerer<'a> {
                 let ten = if base == Base::HexUpper { b'A' } else { b'a' };
                 let how = [i64::from(base.bits()), i64::from(ten)].map(Expr::Const);
                 let words = [out, word].into_iter().chain(how).collect();
-                self.runtime("__show_bits", words)
+                let function = match ty.is_wide() {
+                    true => "__show_wide_bits",
+                    false => "__show_bits",
+                };
+                self.runtime(function, words)
             }
             _ => self.shown(out, ty, word, spec.quoted)?,
         };
         if aligned {
-            let numeric = ty.is_whole() || ty.has_point() || ty == BIG;
+            let numeric = is_whole || ty.has_point();
             let side = match spec.side {
                 Side::Left => 0,
                 Side::Natural if !numeric => 0,
@@ -486,7 +496,8 @@ impl<'a> Lowerer<'a> {
                 return self.show_map(*key, *value_ty, out, value);
             }
             Ty::Named(
-                name @ ("range" | "set" | "BTreeSet" | "BTreeMap" | "deque" | "heap" | "big"),
+                name @ ("range" | "set" | "BTreeSet" | "BTreeMap" | "deque" | "heap" | "big" | "u128"
+                | "i128"),
                 types,
             ) => {
                 let function = match name {
@@ -496,6 +507,8 @@ impl<'a> Lowerer<'a> {
                     "BTreeMap" => "__show_btree_map",
                     "heap" => "__show_heap",
                     "big" => "__show_whole",
+                    "u128" => "__show_u128",
+                    "i128" => "__show_i128",
                     _ => "__show_deque",
                 };
                 let more = self.library(function, types, vec![Expr::Get(out), value]);

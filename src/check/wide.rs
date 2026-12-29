@@ -1,0 +1,180 @@
+//! Numbers of 128 bits. They go together with no other numbers, as in Rust: what is an `i64` here
+//! because nobody said otherwise would have wrapped around before it met one.
+
+use crate::ast::{wide_value, Kind, Node};
+use crate::types::{Ty, BIG, I128, U128};
+
+use super::context::Cx;
+use super::matches::literal;
+use super::places::Looked;
+use super::Checker;
+
+/// Whether the node is made of whole numbers only, so that it can stand for one of 128 bits.
+pub(super) fn is_literal(n: &Node) -> bool {
+    match n.kind {
+        Kind::Int => true,
+        // One that needs all bits of a `u64` says so.
+        Kind::Call => n.val == "to_u64" && n.kids[0].kind == Kind::Int && is_beyond(&n.kids[0]),
+        Kind::Unary => is_literal(&n.kids[0]),
+        Kind::Binary => {
+            let is_kept = matches!(
+                n.val.as_str(),
+                "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+            );
+            is_kept && n.kids.iter().all(is_literal)
+        }
+        _ => false,
+    }
+}
+
+fn is_beyond(n: &Node) -> bool {
+    crate::ast::int_value(&n.val).is_none_or(|v| v < 0)
+}
+
+/// `-170141183460469231731687303715884105728`, whose digits alone are no `i128`.
+pub(super) fn least(n: &Node, want: Option<Ty>) -> Option<Ty> {
+    let digits = &n.kids[0];
+    let is_it = n.val == "-" && digits.kind == Kind::Int && want == Some(I128);
+    (is_it && wide_value(&digits.val) == Some(1 << 127)).then_some(I128)
+}
+
+/// The type of `left op right` when one of the two has 128 bits and they go together.
+pub(super) fn operation(op: &str, left: Ty, right: Ty) -> Option<Ty> {
+    match op {
+        "<<" | ">>" => {
+            let counts = |t: Ty| t.is_whole() || t.is_wide();
+            let is_one = left.is_wide() && counts(right) || left.is_whole() && right.is_wide();
+            is_one.then_some(left)
+        }
+        _ if left != right || !left.is_wide() => None,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => Some(Ty::Bool),
+        _ => Some(left),
+    }
+}
+
+/// The type a function `Name::try_from` makes, by the name of the type.
+fn made_by(owner: &str) -> Option<Ty> {
+    match owner {
+        "i64" => Some(Ty::I64),
+        "u128" => Some(U128),
+        "i128" => Some(I128),
+        _ => crate::types::Whole::of_name(owner).map(Ty::Int),
+    }
+}
+
+/// The number a literal pattern stands for, for a value of type `ty`.
+pub(crate) fn number(n: &Node, ty: Ty) -> Option<Number> {
+    if !ty.is_wide() {
+        return literal(n).map(Number::of);
+    }
+    match n.kind {
+        Kind::Int => {
+            let v = wide_value(&n.val)?;
+            Some(Number(ty == I128, v))
+        }
+        Kind::Unary => {
+            let v = wide_value(&n.kids[0].val)?;
+            Some(Number(ty == I128, v.wrapping_neg()))
+        }
+        _ => literal(n).map(|v| Number(ty == I128, i128::from(v) as u128)),
+    }
+}
+
+/// A whole number by its bits, and whether the first one is a sign. All numbers of one type are
+/// alike in that, so that two of them can be compared.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Number(bool, pub(crate) u128);
+
+impl Number {
+    fn of(v: i64) -> Number {
+        Number(true, i128::from(v) as u128)
+    }
+
+    fn order(self) -> u128 {
+        self.1 ^ if self.0 { 1 << 127 } else { 0 }
+    }
+}
+
+impl PartialOrd for Number {
+    fn partial_cmp(&self, other: &Number) -> Option<std::cmp::Ordering> {
+        self.order().partial_cmp(&other.order())
+    }
+}
+
+impl<'s> Checker<'s> {
+    /// The type of a literal that is no `i64` nor a `u64`.
+    pub(super) fn large_number(&mut self, n: &Node, want: Option<Ty>, cx: &Cx<'_>) -> Option<Ty> {
+        let ty = match want {
+            Some(ty @ (U128 | I128 | BIG)) => ty,
+            None | Some(Ty::Infer(_)) => U128,
+            Some(ty) => {
+                let msg = format!("this number is out of range for {}", ty.name());
+                self.error(cx, "E0003", n, msg, None);
+                return None;
+            }
+        };
+        if ty == I128 && wide_value(&n.val).is_none_or(|v| v > i128::MAX as u128) {
+            let msg = "this number is out of range for i128".to_string();
+            self.error(cx, "E0003", n, msg, None);
+            return None;
+        }
+        Some(ty)
+    }
+
+    /// `u64::try_from(x)` where one of the two has 128 bits, which is `x.try_into()`.
+    pub(super) fn tried_wide<'a>(
+        &mut self,
+        n: &'a Node,
+        name: &str,
+        cx: &mut Cx<'a>,
+    ) -> Option<Option<Ty>> {
+        let to = made_by(name.strip_suffix("::try_from")?)?;
+        if n.kids.len() != 1 {
+            return None;
+        }
+        let looked: Looked = match self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx)) {
+            Some(looked) => looked,
+            None => return Some(None),
+        };
+        let from = cx.resolve(looked.ty);
+        if !from.is_wide() && !(to.is_wide() && from.is_whole()) {
+            return None;
+        }
+        let sigs = self.sigs;
+        let full = "std::try_into".to_string();
+        let callee = super::calls::Callee {
+            sig: sigs.function(&full)?,
+            full,
+            fits: true,
+            of: None,
+        };
+        let gives = Ty::with_args("result", &[to, Ty::named("TryFromIntError")]);
+        Some(self.call_function(n, "try_into", callee, Some(looked), Some(gives), cx))
+    }
+
+    /// The end of a range in a loop: a number, which may be one of 128 bits. Gives the type that
+    /// the variable of the loop has.
+    pub(super) fn ends_of_loop<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
+        let mut ty = Ty::I64;
+        for i in 0..2 {
+            self.child(s, i, cx, |c, x, cx| {
+                let Some(got) = c.value(x, Some(ty).filter(|t| t.is_wide()), cx) else {
+                    return;
+                };
+                let got = cx.resolve(got);
+                if got.is_wide() && !ty.is_wide() && (i == 0 || is_literal(&s.kids[0])) {
+                    ty = got;
+                } else if !c.goes_into(x, ty, got, cx) {
+                    c.mismatch(cx, x, ty, got, "end of the range");
+                }
+            });
+        }
+        if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
+            // What was taken for an `i64` before the other end was known.
+            self.child(s, 0, cx, |c, x, cx| {
+                c.expect(x, ty, "end of the range", cx)
+            });
+        }
+        ty
+    }
+}

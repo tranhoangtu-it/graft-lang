@@ -227,7 +227,7 @@ impl Checker<'_> {
                     ty.name()
                 ))
             };
-            let is_number = ty.is_whole() || ty.has_point();
+            let is_number = ty.is_whole() || ty.has_point() || ty.is_wide();
             return is_number.then_some(()).ok_or_else(msg);
         }
         let known: Vec<Ty> = match ty {

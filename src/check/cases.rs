@@ -8,7 +8,7 @@ use crate::ast::{Kind, Node, LIST, REST};
 use crate::types::{is_tuple, tuple_name, Ty};
 
 use super::context::Cx;
-use super::matches::literal;
+use super::wide::{number, Number};
 use super::Checker;
 
 /// What a pattern asks of a value.
@@ -19,7 +19,7 @@ pub(super) enum Pat {
     /// To be this, with values inside that fit the patterns.
     Case(Case, Vec<Pat>),
     /// To be a number from the first to the second.
-    Range(i64, i64),
+    Range(Number, Number),
     OneOf(Vec<Pat>),
     /// To be a list that starts with elements that fit these. It ends with others if there are
     /// any for that, with anything in between, or else has no more elements.
@@ -33,7 +33,7 @@ pub(super) enum Case {
     /// A tuple is always one.
     Tuple,
     Bool(bool),
-    Number(i64),
+    Number(Number),
     Text(String),
     Constant(String),
     /// A list with so many elements, or with at least as many. Longer ones than any pattern
@@ -367,7 +367,7 @@ impl Checker<'_> {
                 let all: Option<Vec<Pat>> = kids.map(|k| self.asked(k, ty, cx)).collect();
                 all.map(Pat::OneOf)
             }
-            Kind::RangePattern => Some(Pat::Range(literal(&p.kids[0])?, literal(&p.kids[1])?)),
+            Kind::RangePattern => Some(Pat::Range(number(&p.kids[0], ty)?, number(&p.kids[1], ty)?)),
             Kind::Bool => simple(Case::Bool(p.val == "true")),
             Kind::Str => simple(Case::Text(p.val.clone())),
             Kind::Char if ty == Ty::String => simple(Case::Text(p.val.clone())),
@@ -408,7 +408,7 @@ impl Checker<'_> {
                 }
                 Some(Pat::Case(case, inside))
             }
-            _ => simple(Case::Number(literal(p)?)),
+            _ => simple(Case::Number(number(p, ty)?)),
         }
     }
 }

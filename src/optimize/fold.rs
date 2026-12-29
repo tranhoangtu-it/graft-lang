@@ -22,6 +22,7 @@ pub(super) fn whole(op: Bin, a: i64, b: i64) -> Option<i64> {
         Bin::Add => a.wrapping_add(b),
         Bin::Sub => a.wrapping_sub(b),
         Bin::Mul => a.wrapping_mul(b),
+        Bin::High => ((u128::from(x) * u128::from(y)) >> 64) as i64,
         Bin::And => a & b,
         Bin::Or => a | b,
         Bin::Xor => a ^ b,
@@ -87,7 +88,8 @@ fn divided(remainder: bool, signed: bool, a: i64, b: i64) -> Option<i64> {
 /// `a op b` is `b other a`.
 pub(super) fn swapped(op: Bin) -> Option<Bin> {
     Some(match op {
-        Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor | Bin::Eq | Bin::Ne => op,
+        Bin::Add | Bin::Mul | Bin::High | Bin::And | Bin::Or | Bin::Xor => op,
+        Bin::Eq | Bin::Ne => op,
         Bin::Lt => Bin::Gt,
         Bin::Le => Bin::Ge,
         Bin::Gt => Bin::Lt,
@@ -230,6 +232,9 @@ impl Graph {
             if let Some(other) = swapped(op) {
                 return Become(Op::Bin(other), [b, a, NONE]);
             }
+            if let (Some(0), Bin::Shl | Bin::Shr | Bin::Ushr) = (x, op) {
+                return Is(a);
+            }
         }
         if a == b {
             match op {
@@ -257,7 +262,8 @@ impl Graph {
             (Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::Shr | Bin::Ushr, 0) => {
                 return Is(a);
             }
-            (Bin::Mul | Bin::And, 0) => return Is(b),
+            (Bin::Mul | Bin::High | Bin::And, 0) => return Is(b),
+            (Bin::High, 1) => return Is(self.number(0)),
             (Bin::Mul, 1) | (Bin::And, -1) => return Is(a),
             (Bin::Mul, -1) => return Become(Op::Un(Un::Neg), [a, NONE, NONE]),
             (Bin::And, 1) if self.is_flag(a) => return Is(a),

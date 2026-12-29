@@ -1,0 +1,559 @@
+// Whole numbers of 128 bits without a sign. The operators are in `lower/wide.rs`; those that take
+// more than a few steps call the functions with `__` here. Like all others, the numbers wrap
+// around, and a shift counts modulo the bits they have.
+const MAX: u128 = u128 { hi: 0xffffffffffffffff, lo: 0xffffffffffffffff };
+const MIN: u128 = u128 { hi: 0, lo: 0 };
+const BITS: i64 = 128;
+
+fn __wide_shl(a: u128, n: i64) -> u128 {
+    let low = a.lo << n;
+    if n & 64 != 0 {
+        return u128 { hi: low, lo: 0 };
+    }
+    // `>> 1 >> 63 - n`, since a shift by 64 is none.
+    u128 { hi: a.hi << n | a.lo >> 1 >> (n ^ 63), lo: low }
+}
+
+fn __wide_shr(a: u128, n: i64) -> u128 {
+    let high = a.hi >> n;
+    if n & 64 != 0 {
+        return u128 { hi: 0, lo: high };
+    }
+    u128 { hi: high, lo: a.lo >> n | a.hi << 1 << (n ^ 63) }
+}
+
+// A divisor of one word takes a division of the processor for each word of the number.
+fn __wide_div(a: u128, b: u128, __line: i64, __site: i64) -> u128 {
+    if b.hi != 0 {
+        return __wide_div_long(a, b);
+    }
+    let high = if a.hi < b.lo { 0 } else { a.hi / b.lo };
+    u128 { hi: high, lo: __divide(b.lo, a.lo, a.hi - high * b.lo) }
+}
+
+fn __wide_rem(a: u128, b: u128, __line: i64, __site: i64) -> u128 {
+    if b.hi != 0 {
+        return a - b * __wide_div_long(a, b);
+    }
+    let high = if a.hi < b.lo { a.hi } else { a.hi % b.lo };
+    u128 { hi: 0, lo: a.lo - __divide(b.lo, a.lo, high) * b.lo }
+}
+
+// The same for a divisor of two words, where the quotient is one: the upper words of both, moved
+// up until the divisor has no zeros in front, give it or one more than it.
+fn __wide_div_long(a: u128, b: u128) -> u128 {
+    if a < b {
+        return u128 { hi: 0, lo: 0 };
+    }
+    let zeros = __zeros(b.hi);
+    let top = __wide_shl(b, zeros);
+    let half = __wide_shr(a, 1);
+    let mut guess = __divide(top.hi, half.lo, half.hi) >> 63 - zeros;
+    if guess != 0 {
+        guess -= 1;
+    }
+    let mut out = u128 { hi: 0, lo: guess };
+    if a - out * b >= b {
+        out.lo += 1;
+    }
+    out
+}
+
+// How many bits are 0 above the highest that is 1.
+fn __zeros(n: u64) -> i64 {
+    if n == 0 {
+        return 64;
+    }
+    let mut out = 0;
+    let mut rest = n;
+    let mut step = 32;
+    while step > 0 {
+        if rest >> 64 - step == 0 {
+            out += step;
+            rest = rest << step;
+        }
+        step = step >> 1;
+    }
+    out
+}
+
+// How many bits are 1: the sums of neighbours, of pairs of those and so on.
+fn __ones(n: u64) -> i64 {
+    let mut m = to_i64(n);
+    m = m - (m >> 1 & 0x5555555555555555);
+    m = (m & 0x3333333333333333) + (m >> 2 & 0x3333333333333333);
+    m = m + (m >> 4) & 0x0f0f0f0f0f0f0f0f;
+    m * 0x0101010101010101 >> 56
+}
+
+fn wrapping_add(a: u128, b: u128) -> u128 {
+    a + b
+}
+
+fn wrapping_sub(a: u128, b: u128) -> u128 {
+    a - b
+}
+
+fn wrapping_mul(a: u128, b: u128) -> u128 {
+    a * b
+}
+
+fn wrapping_div(a: u128, b: u128, __line: i64, __site: i64) -> u128 {
+    a / b
+}
+
+fn wrapping_rem(a: u128, b: u128, __line: i64, __site: i64) -> u128 {
+    a % b
+}
+
+fn wrapping_neg(a: u128) -> u128 {
+    -a
+}
+
+fn wrapping_shl(a: u128, n: i64) -> u128 {
+    a << n
+}
+
+fn wrapping_shr(a: u128, n: i64) -> u128 {
+    a >> n
+}
+
+fn wrapping_pow(base: u128, exponent: i64) -> u128 {
+    pow(base, exponent)
+}
+
+fn rotate_left(a: u128, n: i64) -> u128 {
+    a << n | a >> -n
+}
+
+fn rotate_right(a: u128, n: i64) -> u128 {
+    a >> n | a << -n
+}
+
+fn overflowing_add(a: u128, b: u128) -> (u128, bool) {
+    let sum = a + b;
+    (sum, sum < a)
+}
+
+fn overflowing_sub(a: u128, b: u128) -> (u128, bool) {
+    (a - b, a < b)
+}
+
+fn overflowing_mul(a: u128, b: u128) -> (u128, bool) {
+    let out = a * b;
+    if a.hi == 0 && b.hi == 0 {
+        return (out, false);
+    }
+    let is_over = a.hi != 0 && b.hi != 0
+        || __high(a.hi, b.lo) != 0
+        || __high(a.lo, b.hi) != 0
+        || out.hi < __high(a.lo, b.lo);
+    (out, is_over)
+}
+
+fn overflowing_pow(base: u128, exponent: i64) -> (u128, bool) {
+    (pow(base, exponent), checked_pow(base, exponent).is_none())
+}
+
+fn overflowing_neg(a: u128) -> (u128, bool) {
+    (-a, a != 0)
+}
+
+fn checked_add(a: u128, b: u128) -> option<u128> {
+    let sum = a + b;
+    if sum < a { none } else { some(sum) }
+}
+
+fn checked_sub(a: u128, b: u128) -> option<u128> {
+    if a < b { none } else { some(a - b) }
+}
+
+fn checked_mul(a: u128, b: u128) -> option<u128> {
+    let (out, is_over) = overflowing_mul(a, b);
+    if is_over { none } else { some(out) }
+}
+
+fn checked_div(a: u128, b: u128) -> option<u128> {
+    if b == 0 { none } else { some(a / b) }
+}
+
+fn checked_rem(a: u128, b: u128) -> option<u128> {
+    if b == 0 { none } else { some(a % b) }
+}
+
+fn checked_neg(a: u128) -> option<u128> {
+    if a == 0 { some(a) } else { none }
+}
+
+fn checked_shl(a: u128, n: i64) -> option<u128> {
+    if n < 0 || n > 127 { none } else { some(a << n) }
+}
+
+fn checked_shr(a: u128, n: i64) -> option<u128> {
+    if n < 0 || n > 127 { none } else { some(a >> n) }
+}
+
+fn checked_pow(base: u128, exponent: i64) -> option<u128> {
+    let mut out: u128 = 1;
+    for _ in 0..exponent {
+        let some(next) = checked_mul(out, base) else {
+            return none;
+        };
+        out = next;
+        if out < 2 && out == base {
+            break;
+        }
+    }
+    some(out)
+}
+
+fn saturating_add(a: u128, b: u128) -> u128 {
+    let sum = a + b;
+    if sum < a { MAX } else { sum }
+}
+
+fn saturating_sub(a: u128, b: u128) -> u128 {
+    if a < b { 0 } else { a - b }
+}
+
+fn saturating_mul(a: u128, b: u128) -> u128 {
+    let (out, is_over) = overflowing_mul(a, b);
+    if is_over { MAX } else { out }
+}
+
+fn saturating_pow(base: u128, exponent: i64) -> u128 {
+    checked_pow(base, exponent).unwrap_or(MAX)
+}
+
+fn abs_diff(a: u128, b: u128) -> u128 {
+    if a > b { a - b } else { b - a }
+}
+
+fn pow(base: u128, exponent: i64) -> u128 {
+    let mut out: u128 = 1;
+    let mut square = base;
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = out * square;
+        }
+        square = square * square;
+        left = left >> 1;
+    }
+    out
+}
+
+fn rem_euclid(n: u128, m: u128, __line: i64, __site: i64) -> u128 {
+    n % m
+}
+
+fn div_euclid(n: u128, m: u128, __line: i64, __site: i64) -> u128 {
+    n / m
+}
+
+fn div_ceil(n: u128, m: u128, __line: i64, __site: i64) -> u128 {
+    let out = n / m;
+    if out * m == n { out } else { out + 1 }
+}
+
+fn next_multiple_of(n: u128, m: u128, __line: i64, __site: i64) -> u128 {
+    let rest = n % m;
+    if rest == 0 { n } else { n + (m - rest) }
+}
+
+fn gcd(a: u128, b: u128) -> u128 {
+    let mut x = a;
+    let mut y = b;
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    x
+}
+
+fn lcm(a: u128, b: u128) -> u128 {
+    if a == 0 || b == 0 { 0 } else { a / gcd(a, b) * b }
+}
+
+// `base` multiplied `exponent` times, modulo `m`, which has to be below 2^64.
+fn pow_mod(base: u128, exponent: u128, m: u128, __line: i64, __site: i64) -> u128 {
+    if m == 0 || m.hi != 0 {
+        panic("a modulus is at least 1 and here less than 2^64, found {}", m);
+    }
+    let mut out = 1 % m;
+    let mut square = base % m;
+    let mut left = exponent;
+    while left != 0 {
+        if left & 1 != 0 {
+            out = out * square % m;
+        }
+        square = square * square % m;
+        left = left >> 1;
+    }
+    out
+}
+
+// The greatest number whose square is not above `n`.
+fn isqrt(n: u128) -> u128 {
+    if n == 0 {
+        return n;
+    }
+    // From above, every step comes closer until it would go up again.
+    let mut root: u128 = 1 << (129 - leading_zeros(n)) / 2;
+    if root.hi != 0 {
+        root = u128 { hi: 0, lo: 0xffffffffffffffff };
+    }
+    loop {
+        let next = (root + n / root) >> 1;
+        if next >= root {
+            return root;
+        }
+        root = next;
+    }
+}
+
+fn count_ones(n: u128) -> i64 {
+    __ones(n.hi) + __ones(n.lo)
+}
+
+fn count_zeros(n: u128) -> i64 {
+    128 - count_ones(n)
+}
+
+fn leading_zeros(n: u128) -> i64 {
+    if n.hi != 0 { __zeros(n.hi) } else { 64 + __zeros(n.lo) }
+}
+
+fn trailing_zeros(n: u128) -> i64 {
+    if n.lo != 0 { __ones((n.lo & -n.lo) - 1) } else if n.hi != 0 { 64 + __ones((n.hi & -n.hi) - 1) } else { 128 }
+}
+
+fn leading_ones(n: u128) -> i64 {
+    leading_zeros(!n)
+}
+
+fn trailing_ones(n: u128) -> i64 {
+    trailing_zeros(!n)
+}
+
+fn ilog2(n: u128, __line: i64, __site: i64) -> i64 {
+    if n == 0 {
+        panic("`ilog2` takes at least 1, found {}", n);
+    }
+    127 - leading_zeros(n)
+}
+
+fn ilog10(n: u128, __line: i64, __site: i64) -> i64 {
+    if n == 0 {
+        panic("`ilog10` takes at least 1, found {}", n);
+    }
+    len(to_string(n)) - 1
+}
+
+fn is_power_of_two(n: u128) -> bool {
+    n != 0 && n & (n - 1) == 0
+}
+
+fn next_power_of_two(n: u128) -> u128 {
+    if n < 2 { 1 } else { 1 << 128 - leading_zeros(n - 1) }
+}
+
+fn reverse_bits(n: u128) -> u128 {
+    u128 { hi: u64::reverse_bits(n.lo), lo: u64::reverse_bits(n.hi) }
+}
+
+fn swap_bytes(n: u128) -> u128 {
+    u128 { hi: u64::swap_bytes(n.lo), lo: u64::swap_bytes(n.hi) }
+}
+
+fn to_le_bytes(n: u128) -> vec<u8> {
+    let mut out = u64::to_le_bytes(n.lo);
+    out.append(u64::to_le_bytes(n.hi));
+    out
+}
+
+fn to_be_bytes(n: u128) -> vec<u8> {
+    to_le_bytes(n).rev()
+}
+
+fn to_ne_bytes(n: u128) -> vec<u8> {
+    to_le_bytes(n)
+}
+
+fn from_le_bytes(bytes: &[u8]) -> u128 {
+    let mut out: u128 = 0;
+    for i, b in bytes {
+        out = out | to_u128(b) << i * 8;
+    }
+    out
+}
+
+fn from_be_bytes(bytes: &[u8]) -> u128 {
+    from_le_bytes(rev(bytes))
+}
+
+fn from_ne_bytes(bytes: &[u8]) -> u128 {
+    from_le_bytes(bytes)
+}
+
+fn digits(n: u128) -> vec<i64> {
+    to_string(n).bytes().map(|c| c - '0')
+}
+
+fn big(n: u128, __line: i64, __site: i64) -> big {
+    __big_in(to_string(n))
+}
+
+// ---- texts ----------------------------------------------------------------------
+
+// The number whose digits stand in `s` from `from` on; what stops it says why there is none.
+fn __wide_digits(s: &string, from: i64, base: i64) -> result<u128, IntErrorKind> {
+    if len(s) == 0 {
+        return err(IntErrorKind::Empty);
+    }
+    let mut out: u128 = 0;
+    for i in from..len(s) {
+        let c = s[i];
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_letter(c) { (c | 32) - 'a' + 10 } else { 36 };
+        if digit >= base {
+            return err(IntErrorKind::InvalidDigit);
+        }
+        let (more, is_over) = overflowing_mul(out, to_u128(base));
+        out = more + to_u128(digit);
+        if is_over || out < more {
+            return err(__digits_after(s, i, base));
+        }
+    }
+    if len(s) == from { err(IntErrorKind::InvalidDigit) } else { ok(out) }
+}
+
+// A number that is too large already, unless what follows is none.
+fn __digits_after(s: &string, from: i64, base: i64) -> IntErrorKind {
+    for i in from..len(s) {
+        if to_digit(s[i], base).is_none() {
+            return IntErrorKind::InvalidDigit;
+        }
+    }
+    IntErrorKind::PosOverflow
+}
+
+fn __base(base: i64, __line: i64, __site: i64) {
+    if base < 2 || base > 36 {
+        panic("the digits of a number are for a base from 2 to 36, not {}", base);
+    }
+}
+
+fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u128, ParseIntError> {
+    __base(base);
+    match __wide_digits(s, if starts_with(s, "+") { 1 } else { 0 }, base) {
+        ok(n) => ok(n),
+        err(kind) => err(ParseIntError { kind }),
+    }
+}
+
+fn parsed(s: &string) -> result<u128, ParseIntError> {
+    from_str_radix(s, 10)
+}
+
+fn __u128_in(s: &string, __line: i64, __site: i64) -> u128 {
+    match u128::parsed(trim(s)) {
+        ok(n) => n,
+        err(_) => panic("`{}` is not a whole number of 128 bits", s),
+    }
+}
+
+fn __big_to_u128(n: &big, __line: i64, __site: i64) -> u128 {
+    match u128::parsed(to_string(n)) {
+        ok(n) => n,
+        err(_) => panic("{} does not fit a `u128`", n),
+    }
+}
+
+// The string `out` with the digits at its end: 19 at a time, as many as a word has room for.
+fn __show_u128(out: i64, n: &u128) -> i64 {
+    if n.hi == 0 {
+        return __show_large(out, n.lo);
+    }
+    let by: u128 = 10000000000000000000;
+    let front = n / by;
+    let mut text = __show_u128(out, front);
+    let mut left = (n - front * by).lo;
+    let mut unit: u64 = 1000000000000000000;
+    while unit > 0 {
+        text = __add_byte(text, '0' + to_i64(left / unit));
+        left = left % unit;
+        unit = unit / 10;
+    }
+    text
+}
+
+// The same in a base of which each digit is `bits` bits.
+fn __show_wide_bits(out: i64, n: &u128, bits: i64, ten: i64) -> i64 {
+    let mut text = out;
+    let mut at = 127 / bits * bits;
+    while at > 0 && n >> at == 0 {
+        at -= bits;
+    }
+    while at >= 0 {
+        let digit = to_i64((n >> at).lo) & (1 << bits) - 1;
+        text = __add_byte(text, if digit < 10 { '0' + digit } else { ten - 10 + digit });
+        at -= bits;
+    }
+    text
+}
+
+fn __read_u128(v: &Value, why: &mut string) -> option<u128> {
+    match __read_u64(v, why) {
+        some(n) => some(to_u128(n)),
+        none => none,
+    }
+}
+
+// ---- numbers with a point ---------------------------------------------------------
+
+// The number with `keep` bits, the last of which is 1 if any of those left out was. The nearest
+// number with a point is found from these as from all bits.
+fn __wide_to_point(n: u128, keep: i64) -> f64 {
+    let over = 128 - leading_zeros(n) - keep;
+    if over <= 0 {
+        return __large_to_f64(n.lo);
+    }
+    let top = n >> over;
+    let is_more = if top << over == n { 0 } else { 1 };
+    // Twice, since a power of two of its own can be too large.
+    let half = f64::from_bits(1023 + over / 2 << 52);
+    let rest = f64::from_bits(1023 + over - over / 2 << 52);
+    __large_to_f64(top.lo | to_u64(is_more)) * half * rest
+}
+
+fn __point_to_u128(x: f64) -> u128 {
+    if !(x >= 1.0) {
+        return 0;
+    }
+    if x >= 340282366920938463463374607431768211456.0 {
+        return u128::MAX;
+    }
+    let bits = to_bits(x);
+    let by = (bits >> 52) - 1075;
+    let digits = u128 { hi: 0, lo: to_u64(bits & (1 << 52) - 1 | 1 << 52) };
+    if by < 0 { digits >> -by } else { digits << by }
+}
+
+// ---- `try_from` ----------------------------------------------------------------
+
+// Whether a number of two words fits a type with so many bits: 0, or else -1 if it is too small
+// and 1 if it is too large.
+fn __wide_beyond(n: i128, is_signed: bool, bits: i64, to_signed: bool) -> i64 {
+    if is_signed && n.hi < 0 {
+        return if to_signed && n >> bits - 1 == -1 { 0 } else { -1 };
+    }
+    let room = if to_signed { bits - 1 } else { bits };
+    if room >= 128 || __wide_shr(u128 { hi: to_u64(n.hi), lo: n.lo }, room) == 0 { 0 } else { 1 }
+}
+
+fn __tried_word<T>(word: i64, beyond: i64) -> result<T, TryFromIntError> {
+    if beyond == 0 { ok(__fit(word)) } else { err(__too_large_or_small(beyond)) }
+}
+
+fn __tried_wide<T>(value: T, beyond: i64) -> result<T, TryFromIntError> {
+    if beyond == 0 { ok(value) } else { err(__too_large_or_small(beyond)) }
+}

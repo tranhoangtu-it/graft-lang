@@ -452,6 +452,13 @@ impl Emit<'_> {
                 self.a.load_thread_state(d, os);
                 self.give(v, d);
             }
+            Op::Atomic(Rt::Divide) => {
+                let by = self.word(a, SPARE);
+                self.word_to(OTHER, c);
+                self.word_to(WORK, b);
+                self.a.div_wide(by);
+                self.give(v, WORK);
+            }
             Op::Atomic(rt) => {
                 let at = if a == NONE {
                     SPARE
@@ -561,6 +568,12 @@ impl Emit<'_> {
         };
         if let Some(sse) = sse_of(op) {
             return self.point_bin(v, sse, a, b);
+        }
+        if op == Bin::High {
+            let by = self.word(b, SPARE);
+            self.word_to(WORK, a);
+            self.a.mul_wide(by);
+            return self.give(v, OTHER);
         }
         let d = self.result(v);
         if let Some(shift) = shift_of(op) {

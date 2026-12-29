@@ -3,13 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use crate::ast::{int_value, Kind, Node};
+use crate::ast::{int_value, wide_value, Kind, Node};
 use crate::defs::{module_of, Signatures};
-use crate::types::{Ty, U64};
+use crate::types::{Ty, I128, U64};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Value {
     Int(i64),
+    /// The bits of a number of 128.
+    Wide(u128),
     Float(f64),
     Bool(bool),
     Text(String),
@@ -98,6 +100,9 @@ impl Evaluator<'_> {
     fn value_of<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
         let refuse = |why: &str| Err((n, why.to_string()));
         match n.kind {
+            Kind::Int if n.ty.get().or(want).is_some_and(Ty::is_wide) => {
+                Ok(Value::Wide(wide_value(&n.val).unwrap_or(0)))
+            }
             Kind::Int => {
                 let v = int_value(&n.val).unwrap_or(0);
                 Ok(match want {
@@ -115,6 +120,8 @@ impl Evaluator<'_> {
             Kind::Str => Ok(Value::Text(n.val.clone())),
             Kind::Unary => match (n.val.as_str(), self.value(&n.kids[0], want)?) {
                 ("-", Value::Int(v)) => Ok(Value::Int(v.wrapping_neg())),
+                ("-", Value::Wide(v)) => Ok(Value::Wide(v.wrapping_neg())),
+                ("!", Value::Wide(v)) => Ok(Value::Wide(!v)),
                 ("-", Value::Float(v)) => Ok(Value::Float(-v)),
                 ("!", Value::Bool(v)) => Ok(Value::Bool(!v)),
                 ("!", Value::Int(v)) => Ok(Value::Int(match n.kids[0].ty.get() {
@@ -141,8 +148,14 @@ impl Evaluator<'_> {
                 self.variant(n, want)
             }
             Kind::Call if super::number_type(&n.val).is_some() && n.kids.len() == 1 => {
-                let to = super::number_type(&n.val);
-                let value = self.value(&n.kids[0], to.filter(|t| *t == Ty::F32))?;
+                // `let x: u128 = 0xffff_ffff_ffff_ffff;`
+                let own = n.ty.get().filter(|t| t.is_wide());
+                let to = own.or(super::number_type(&n.val));
+                let hint = to.filter(|t| *t == Ty::F32 || own.is_some());
+                let value = self.value(&n.kids[0], hint)?;
+                if let Some(value) = to.and_then(|to| converted(&value, n.kids[0].ty.get(), to)) {
+                    return Ok(value);
+                }
                 match (value, to) {
                     // A variant by its position, if it has no number of its own.
                     (Value::Variant(at, _), Some(to)) if to.is_whole() => {
@@ -222,7 +235,13 @@ impl Evaluator<'_> {
         };
         let found = inner.value(&c.value, Some(c.ty));
         shared.open.borrow_mut().pop();
-        let found = found.map_err(|(_, why)| (n, why))?;
+        let mut found = found.map_err(|(_, why)| (n, why))?;
+        // The library says the greatest one by its two words.
+        if let (true, Value::Group(words)) = (c.ty.is_wide(), &found) {
+            if let [Value::Int(high), Value::Int(low)] = words[..] {
+                found = Value::Wide(u128::from(high as u64) << 64 | u128::from(low as u64));
+            }
+        }
         shared.known.borrow_mut().insert(full, found.clone());
         Ok(found)
     }
@@ -295,15 +314,26 @@ impl Evaluator<'_> {
             true => Some(Ty::F32),
             false => want.filter(|t| t.has_point()),
         };
+        let hint = hint.or(want.filter(|t| t.is_wide()));
         let mut left = self.value(&n.kids[0], hint)?;
         let mut right = self.value(&n.kids[1], hint)?;
         // A whole number next to one with a point is meant as one, too.
         match (&left, &right) {
             (Value::Float(_), Value::Int(_)) => right = self.value(&n.kids[1], Some(Ty::F64))?,
             (Value::Int(_), Value::Float(_)) => left = self.value(&n.kids[0], Some(Ty::F64))?,
+            // By how many bits a number is moved is one of another type.
+            (Value::Wide(_), Value::Int(v)) => right = Value::Wide(i128::from(*v) as u128),
+            (Value::Int(_), Value::Wide(v)) => right = Value::Int(*v as i64),
             _ => {}
         }
         let found = match (&left, &right) {
+            (Value::Wide(a), Value::Wide(b)) => {
+                let b = *b;
+                if b == 0 && matches!(op, "/" | "%") {
+                    return Err((n, "division by zero".to_string()));
+                }
+                wide_op(op, *a, b, n.kids[0].ty.get() == Some(I128))
+            }
             (Value::Int(a), Value::Int(b)) => {
                 if *b == 0 && matches!(op, "/" | "%") {
                     return Err((n, "division by zero".to_string()));
@@ -341,6 +371,54 @@ impl Evaluator<'_> {
         };
         found.ok_or_else(|| (n, format!("`{op}` cannot be worked out here")))
     }
+}
+
+/// What `as` makes of a value of type `from`, if one of the types has 128 bits.
+fn converted(v: &Value, from: Option<Ty>, to: Ty) -> Option<Value> {
+    let is_signed = match from {
+        Some(Ty::Int(kind)) => kind.is_signed(),
+        Some(Ty::Bool | Ty::Char) => false,
+        _ => true,
+    };
+    let v = match v {
+        Value::Wide(v) => *v,
+        Value::Int(v) if is_signed => i128::from(*v) as u128,
+        Value::Int(v) => u128::from(*v as u64),
+        _ => return None,
+    };
+    let is_negative = from == Some(I128) && v >> 127 != 0;
+    match to {
+        to if to.is_wide() => Some(Value::Wide(v)),
+        _ if !from.is_some_and(Ty::is_wide) => None,
+        Ty::F64 if is_negative => Some(Value::Float(v as i128 as f64)),
+        Ty::F64 => Some(Value::Float(v as f64)),
+        Ty::I64 => Some(Value::Int(v as i64)),
+        Ty::Int(kind) => Some(Value::Int(kind.fit(v as i64))),
+        _ => None,
+    }
+}
+
+/// `int_op` for numbers of 128 bits.
+fn wide_op(op: &str, a: u128, b: u128, is_signed: bool) -> Option<Value> {
+    let (x, y) = (a as i128, b as i128);
+    let shift = (b & 127) as u32;
+    Some(Value::Wide(match (op, is_signed) {
+        ("+", _) => a.wrapping_add(b),
+        ("-", _) => a.wrapping_sub(b),
+        ("*", _) => a.wrapping_mul(b),
+        ("/", true) => x.wrapping_div(y) as u128,
+        ("%", true) => x.wrapping_rem(y) as u128,
+        ("/", false) => a / b,
+        ("%", false) => a % b,
+        ("&", _) => a & b,
+        ("|", _) => a | b,
+        ("^", _) => a ^ b,
+        ("<<", _) => a.wrapping_shl(shift),
+        (">>", true) => x.wrapping_shr(shift) as u128,
+        (">>", false) => a.wrapping_shr(shift),
+        (_, true) => return compared(op, x.partial_cmp(&y)).map(Value::Bool),
+        (_, false) => return compared(op, a.partial_cmp(&b)).map(Value::Bool),
+    }))
 }
 
 /// `v` as a number of the type `ty`.

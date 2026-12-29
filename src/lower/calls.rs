@@ -12,7 +12,7 @@ use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::link::foreign_symbol;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING, RANGE, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE, U128, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -408,6 +408,15 @@ impl<'a> Lowerer<'a> {
                 };
                 let arg = arg()?;
                 let from = self.ty(arg)?;
+                // `let x: u128 = 0xffff_ffff_ffff_ffff;`
+                let to = Some(self.ty(n)?).filter(|t| t.is_wide()).unwrap_or(to);
+                if let Some(words) = self.wide_conversion(n, from, to)? {
+                    return Ok(words);
+                }
+                let (wide, to) = match to.is_wide() {
+                    true => (Some(from), Ty::I64),
+                    false => (None, to),
+                };
                 let value = self.lend(arg, from)?;
                 if matches!(from, Ty::String | BIG) {
                     let read = match (name, from) {
@@ -444,7 +453,7 @@ impl<'a> Lowerer<'a> {
                     },
                     from => (value, from),
                 };
-                return Ok(vec![match (to, from) {
+                let word = match (to, from) {
                     (Ty::F32, Ty::F64) => self.rounded(value),
                     (Ty::F32, _) => {
                         let number = match from {
@@ -466,7 +475,11 @@ impl<'a> Lowerer<'a> {
                     }
                     // A sum of two of the kind can be beyond it, too.
                     _ => fit(to, value),
-                }]);
+                };
+                return Ok(match wide {
+                    Some(from) => self.wide_of_word(from, word),
+                    None => vec![word],
+                });
             }
             _ => return self.raw(n, name),
         }
@@ -603,6 +616,11 @@ impl<'a> Lowerer<'a> {
                 if ty == BIG {
                     return Ok(vec![self.big_operation(op, left, right, n)?]);
                 }
+                if ty.is_wide() {
+                    let both = [left, right].map(|at| self.steady(at));
+                    let [left, right] = both.map(|at| Place::at(at).words(2));
+                    return self.wide_operation(op, (ty, left), (ty, right), n);
+                }
                 Ok(vec![self.operation(op, ty, left, right, 0)?])
             }
             "__before" => {
@@ -624,6 +642,8 @@ impl<'a> Lowerer<'a> {
                     Ty::Named(_, [Ty::Int(kind), _]) => {
                         crate::types::intern(&format!("std::{}::parsed", kind.name()))
                     }
+                    Ty::Named(_, [U128, _]) => "std::u128::parsed",
+                    Ty::Named(_, [I128, _]) => "std::i128::parsed",
                     Ty::Named(_, [Ty::Named(name, _), _]) => {
                         crate::types::intern(&format!("{name}::from_str"))
                     }
@@ -634,6 +654,11 @@ impl<'a> Lowerer<'a> {
             }
             "__tried" => {
                 let (from, ty) = (self.ty(a)?, self.ty(n)?);
+                if let Ty::Named(_, [to, _]) = ty {
+                    if from.is_wide() || to.is_wide() {
+                        return self.wide_tried(a, from, *to, ty);
+                    }
+                }
                 let function = match ty {
                     Ty::Named(_, [Ty::Named(name, _), _]) => format!("{name}::try_from"),
                     Ty::Named(_, [to, _]) => format!("std::{}::try_from", to.name()),
@@ -662,7 +687,11 @@ impl<'a> Lowerer<'a> {
             }
             "__number" => {
                 let number = self.word(a)?;
-                Ok(vec![match self.ty(n)? {
+                let ty = self.ty(n)?;
+                if ty.is_wide() {
+                    return Ok(self.wide_of_word(Ty::I64, number));
+                }
+                Ok(vec![match ty {
                     // What a sum begins with: the one number that changes no other, as in Rust,
                     // so that the sum of nothing is `-0`.
                     Ty::F64 | Ty::F32 if matches!(number, Expr::Const(0)) => {
@@ -794,6 +823,8 @@ impl<'a> Lowerer<'a> {
                 self.need(Instance::Fn(crate::link::THREAD_MAIN, &[]));
                 Expr::call(crate::link::START_THREAD, words.collect())
             }
+            "__divide" => Expr::routine(Rt::Divide, words.collect()),
+            "__high" => Expr::bin(Bin::High, next()?, next()?),
             "__sqrt" => Expr::Un(Un::Sqrt, Box::new(next()?)),
             "__mul_mod" => Expr::Call(Callee::Rt(Rt::MulMod), words.collect()),
             _ => return internal(format!("no operation `{name}`")),

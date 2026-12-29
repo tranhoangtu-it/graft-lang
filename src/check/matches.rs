@@ -11,6 +11,7 @@ use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
 use super::context::{Cx, Held};
 use super::places::{Looked, Movable};
+use super::wide::number;
 use super::{foreign, Checker};
 
 /// How the arms get at what they bind.
@@ -215,6 +216,7 @@ impl<'s> Checker<'s> {
             || is_struct
             || ty.tuple_parts().is_some()
             || ty.is_whole()
+            || ty.is_wide()
             || matches!(ty, Ty::Char | Ty::Bool | Ty::String | BIG);
         if !supported {
             let hint = match ty {
@@ -445,11 +447,12 @@ impl<'s> Checker<'s> {
                 }
             }
             Kind::RangePattern => {
-                if !subject.ty.is_whole() && !matches!(subject.ty, Ty::Char | BIG) {
+                let is_number = subject.ty.is_whole() || subject.ty.is_wide();
+                if !is_number && !matches!(subject.ty, Ty::Char | BIG) {
                     self.wrong_pattern(p, subject.ty, cx);
                     return;
                 }
-                let ends = (literal(&p.kids[0]), literal(&p.kids[1]));
+                let ends = (number(&p.kids[0], subject.ty), number(&p.kids[1], subject.ty));
                 match ends {
                     (Some(from), Some(to)) if from <= to => {}
                     _ => {
@@ -465,10 +468,13 @@ impl<'s> Checker<'s> {
                     Kind::Char => {
                         subject.ty.is_whole() || matches!(subject.ty, Ty::Char | Ty::String)
                     }
-                    _ => subject.ty.is_whole() || subject.ty == BIG,
+                    _ => subject.ty.is_whole() || subject.ty.is_wide() || subject.ty == BIG,
                 };
                 if !fits {
                     self.wrong_pattern(p, subject.ty, cx);
+                } else if p.kind == Kind::Int && number(p, subject.ty).is_none() {
+                    let msg = format!("this number is out of range for {}", subject.ty.name());
+                    self.error(cx, "E0003", p, msg, None);
                 }
             }
         }

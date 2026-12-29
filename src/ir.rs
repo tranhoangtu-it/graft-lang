@@ -18,6 +18,8 @@ pub enum Bin {
     Add,
     Sub,
     Mul,
+    /// The upper 64 bits of the product of two numbers without a sign.
+    High,
     And,
     Or,
     Xor,

@@ -620,6 +620,14 @@ pub fn int_value(text: &str) -> Option<i64> {
     digits.ok().map(|v| v as i64)
 }
 
+/// The same for one of up to 128 bits.
+pub(crate) fn wide_value(text: &str) -> Option<u128> {
+    match text.strip_prefix("0x") {
+        Some(hex) => u128::from_str_radix(hex, 16).ok(),
+        None => text.parse().ok(),
+    }
+}
+
 fn labels(node: &Node) -> String {
     (0..node.kids.len())
         .map(|i| child_label(node.kind, i))

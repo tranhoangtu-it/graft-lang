@@ -25,6 +25,9 @@ pub enum Rt {
     /// `look(at)`: the word at an address, which another thread may change at any time. It is
     /// read anew each time.
     Look,
+    /// `divide(m, low, high)`: the 128 bits of `high` and `low` divided by `m`, without signs.
+    /// `high` is less than `m`, so that the quotient is one word.
+    Divide,
     /// `pause()`: tells the processor that this waits for another thread.
     Pause,
 }
@@ -637,6 +640,20 @@ impl Asm {
         self.rex_w(0, src as u8);
         self.raw(&[0xF7]);
         self.modrm_rr(5, src as u8);
+    }
+
+    /// mul src: rdx:rax = rax * src, without signs
+    pub fn mul_wide(&mut self, src: Reg) {
+        self.rex_w(0, src as u8);
+        self.raw(&[0xF7]);
+        self.modrm_rr(4, src as u8);
+    }
+
+    /// div src: rax = rdx:rax / src, without signs
+    pub fn div_wide(&mut self, src: Reg) {
+        self.rex_w(0, src as u8);
+        self.raw(&[0xF7]);
+        self.modrm_rr(6, src as u8);
     }
 
     /// sar dst, n

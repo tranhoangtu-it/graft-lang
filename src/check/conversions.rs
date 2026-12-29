@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Fix;
-use crate::types::{Ty, ERROR};
+use crate::types::{Ty, ERROR, I128, U128};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -44,8 +44,10 @@ impl<'s> Checker<'s> {
     /// What can go wrong when a `ty` is made by the function `by`.
     fn error_of_reading(&self, ty: Ty, by: &str) -> Option<Ty> {
         Some(match ty {
-            _ if by == "try_from" && ty.is_whole() => Ty::named("TryFromIntError"),
-            Ty::I64 | Ty::Int(_) => Ty::named("ParseIntError"),
+            _ if by == "try_from" && (ty.is_whole() || ty.is_wide()) => {
+                Ty::named("TryFromIntError")
+            }
+            Ty::I64 | Ty::Int(_) | U128 | I128 => Ty::named("ParseIntError"),
             Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
             Ty::Bool => Ty::named("ParseBoolError"),
             Ty::Char => Ty::named("ParseCharError"),
@@ -185,6 +187,8 @@ impl<'s> Checker<'s> {
             (Ty::F64, _) if got.is_whole() || got == Ty::F32 => Some("to_f64"),
             (Ty::F32, _) if got.is_whole() => Some("to_f32"),
             (_, Ty::Bool) if to.is_whole() => Some("to_i64"),
+            (U128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_u128"),
+            (I128, _) if got.is_whole() || matches!(got, Ty::Bool | Ty::Char) => Some("to_i128"),
             _ => None,
         };
         if let Some(function) = number {

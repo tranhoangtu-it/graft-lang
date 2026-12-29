@@ -1,28 +1,54 @@
-//! Which literal or variable has to be an `f32` when one meets an `f64`.
+//! Which literal or variable has to be a number of another kind when two meet that never go
+//! together: an `f64` and an `f32`, or an `i64` and one of 128 bits.
 //!
 //! `let mut sum = 0.0;` is an `f64` as long as nothing says otherwise, and every value has the
 //! type it was given when it was made. When an `f32` is added to it, it was meant to be one from
 //! the start: nothing else can be, since the two never go together. So the fix is to say that
-//! where the number comes from.
+//! where the number comes from. `let mut sum = 0;` to which a `u128` is added is the same.
 
 use crate::ast::{Kind, Node};
 use crate::diag::Fix;
 use crate::names;
 use crate::patch::PatchOp;
 use crate::printer;
-use crate::types::Ty;
+use crate::types::{Ty, I128, U128};
 
 use super::context::Cx;
 use super::Checker;
 
-/// The type with an `f32` for every `f64` in it.
-fn short(ty: Ty) -> Ty {
-    ty.map(&mut |t| (t == Ty::F64).then_some(Ty::F32))
+/// What a literal is by itself, and what it has to be.
+#[derive(Clone, Copy)]
+struct Change {
+    from: Ty,
+    to: Ty,
 }
 
-/// Whether the two are the same but for the kind of the numbers with a point in them.
-fn differ_in_length(a: Ty, b: Ty) -> bool {
-    a != b && short(a) == short(b)
+impl Change {
+    const ALL: [Change; 3] = [
+        Change {
+            from: Ty::F64,
+            to: Ty::F32,
+        },
+        Change {
+            from: Ty::I64,
+            to: U128,
+        },
+        Change {
+            from: Ty::I64,
+            to: I128,
+        },
+    ];
+
+    /// The type with the one for every other in it.
+    fn made(self, ty: Ty) -> Ty {
+        ty.map(&mut |t| (t == self.from).then_some(self.to))
+    }
+
+    /// The change that makes one of the two types the other, when nothing else is wrong.
+    fn between(a: Ty, b: Ty) -> Option<Change> {
+        let mut all = Change::ALL.into_iter();
+        all.find(|c| a != b && c.made(a) == c.made(b))
+    }
 }
 
 /// The value a block ends with.
@@ -32,15 +58,13 @@ fn last_value(block: &Node) -> Option<&Node> {
 
 impl<'s> Checker<'s> {
     /// The fix for a value of type `got` in the place of a `want`, when all that is wrong is
-    /// that a literal is an `f64`.
+    /// that a literal is a number of the usual kind.
     pub(super) fn made_short(&self, cx: &Cx<'_>, n: &Node, want: Ty, got: Ty) -> Option<Fix> {
-        if !differ_in_length(want, got) {
-            return None;
+        let how = Change::between(want, got)?;
+        if how.made(got) != got {
+            return self.short_from(cx, n, how);
         }
-        if short(got) != got {
-            return self.short_from(cx, n);
-        }
-        // The value is an `f32` already, so it is its place that has to be one.
+        // The value is one already, so it is its place that has to be one.
         let mut around = Vec::new();
         let mut at = cx.f;
         for (_, i) in &cx.path {
@@ -48,54 +72,62 @@ impl<'s> Checker<'s> {
             at = at.kids.get(*i)?;
         }
         around.iter().rev().take(4).find_map(|n| match n.kind {
-            Kind::Assign => self.short_variable(cx, &n.val),
-            Kind::AssignIndex => self.short_from(cx, &n.kids[0]),
+            Kind::Assign => self.short_variable(cx, &n.val, how),
+            Kind::AssignIndex => self.short_from(cx, &n.kids[0], how),
             Kind::If => n.kids[1..]
                 .iter()
                 .filter_map(last_value)
-                .find_map(|v| self.short_literal(cx, v)),
+                .find_map(|v| self.short_literal(cx, v, how)),
             Kind::Match => n.kids[1..]
                 .iter()
                 .filter_map(|arm| last_value(arm.kids.last()?))
-                .find_map(|v| self.short_literal(cx, v)),
-            Kind::ArrayLit => n.kids.iter().find_map(|v| self.short_literal(cx, v)),
+                .find_map(|v| self.short_literal(cx, v, how)),
+            Kind::ArrayLit => n.kids.iter().find_map(|v| self.short_literal(cx, v, how)),
             _ => None,
         })
     }
 
-    /// Where the numbers in the value `n`, which are of type `f64`, come from.
-    fn short_from(&self, cx: &Cx<'_>, n: &Node) -> Option<Fix> {
+    /// Where the numbers in the value `n`, which are of the usual kind, come from.
+    fn short_from(&self, cx: &Cx<'_>, n: &Node, how: Change) -> Option<Fix> {
         match n.kind {
-            Kind::Float | Kind::Int => self.short_literal(cx, n),
+            Kind::Float | Kind::Int => self.short_literal(cx, n, how),
             Kind::Unary | Kind::Binary => {
-                let is_long = |k: &&Node| k.ty.get() == Some(Ty::F64);
+                let is_long = |k: &&Node| k.ty.get() == Some(how.from);
                 let mut kids = n.kids.iter().filter(is_long);
-                kids.find_map(|k| self.short_from(cx, k))
+                kids.find_map(|k| self.short_from(cx, k, how))
             }
-            Kind::Var => self.short_variable(cx, n.val.split('.').next().unwrap_or(&n.val)),
-            Kind::Index | Kind::Ref => self.short_from(cx, &n.kids[0]),
+            Kind::Var => {
+                self.short_variable(cx, n.val.split('.').next().unwrap_or(&n.val), how)
+            }
+            Kind::Index | Kind::Ref | Kind::ArrayLit | Kind::ArrayRepeat => {
+                self.short_from(cx, n.kids.first()?, how)
+            }
             Kind::Call if n.val.starts_with('.') || n.val == "clone" => {
-                self.short_from(cx, n.kids.first()?)
+                self.short_from(cx, n.kids.first()?, how)
             }
             _ => None,
         }
     }
 
-    fn short_literal(&self, cx: &Cx<'_>, n: &Node) -> Option<Fix> {
-        let is_literal = matches!(n.kind, Kind::Float | Kind::Int)
-            || n.kind == Kind::Unary && n.kids[0].kind == Kind::Float;
+    fn short_literal(&self, cx: &Cx<'_>, n: &Node, how: Change) -> Option<Fix> {
+        let is_number = |n: &Node| matches!(n.kind, Kind::Float | Kind::Int);
+        let is_literal = is_number(n) || n.kind == Kind::Unary && is_number(&n.kids[0]);
         let path = cx.path_of(n).filter(|_| is_literal)?;
-        let text = format!("to_f32({})", printer::print_snippet(n));
+        let ty = how.to.name();
+        let text = format!("to_{ty}({})", printer::print_snippet(n));
         Some(Fix::new(
-            "make it an `f32`",
+            match how.to {
+                U128 => format!("make it a `{ty}`"),
+                _ => format!("make it an `{ty}`"),
+            },
             PatchOp::replace(path, n.hash(), text),
         ))
     }
 
-    fn short_variable(&self, cx: &Cx<'_>, name: &str) -> Option<Fix> {
+    fn short_variable(&self, cx: &Cx<'_>, name: &str, how: Change) -> Option<Fix> {
         let var = cx.lookup(name).map(|i| &cx.vars[i])?;
         let Some(decl) = var.decl else {
-            return self.short_start(cx, name);
+            return self.short_start(cx, name, how);
         };
         let init = decl.kids.get(1)?;
         if decl.kind == Kind::LetTuple {
@@ -104,14 +136,15 @@ impl<'s> Checker<'s> {
             let at = parts
                 .iter()
                 .position(|p| p.trim_start_matches("mut ") == name)?;
-            return self.short_from(cx, init.kids.get(at)?.kids.first()?);
+            return self.short_from(cx, init.kids.get(at)?.kids.first()?, how);
         }
         let is_free = decl.kids[0].val == "_";
-        self.declare_as(cx, is_free.then_some(decl), short(cx.resolve(var.ty?)))
+        self.declare_as(cx, is_free.then_some(decl), how.made(cx.resolve(var.ty?)))
     }
 
-    /// `0.0` in `v.fold(0.0, |sum, x| sum + x)`, for the name of what it goes on with.
-    fn short_start(&self, cx: &Cx<'_>, name: &str) -> Option<Fix> {
+    /// `0.0` in `v.fold(0.0, |sum, x| sum + x)`, for the name of what it goes on with, and where
+    /// the variable of a loop starts.
+    fn short_start(&self, cx: &Cx<'_>, name: &str, how: Change) -> Option<Fix> {
         let mut at = cx.f;
         let mut found = None;
         for (_, i) in &cx.path {
@@ -121,8 +154,16 @@ impl<'s> Checker<'s> {
             if starts && first.is_some_and(|b| b.val.trim_start_matches("mut ") == name) {
                 found = Some(&at.kids[1]);
             }
+            let is_loop = match at.kind {
+                Kind::ForRange | Kind::ForThrough => at.val == name,
+                Kind::ForEach => names::of_loop(&at.val).1 == name,
+                _ => false,
+            };
+            if is_loop {
+                found = Some(&at.kids[0]);
+            }
             at = next;
         }
-        self.short_from(cx, found?)
+        self.short_from(cx, found?, how)
     }
 }

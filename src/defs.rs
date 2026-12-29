@@ -67,6 +67,8 @@ pub const BUILTINS: &[&str] = &[
     "to_f32",
     "to_i64",
     "to_u64",
+    "to_u128",
+    "to_i128",
     "to_u32",
     "to_u16",
     "to_u8",

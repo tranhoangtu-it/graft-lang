@@ -38,6 +38,7 @@ mod show;
 mod stmts;
 mod types;
 mod values;
+mod wide;
 
 use std::collections::HashSet;
 

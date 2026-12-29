@@ -9,7 +9,9 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{end_and_copy, Ty, Whole, BIG, BUILTIN_TYPES, ORDERING, SOCKET, U64};
+use crate::types::{
+    end_and_copy, Ty, Whole, BIG, BUILTIN_TYPES, I128, ORDERING, SOCKET, U128, U64,
+};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
@@ -77,6 +79,7 @@ impl Lowerer<'_> {
             Ty::Unit => Expr::Const(1),
             Ty::F64 | Ty::F32 => Expr::bin(Bin::FEq, a, b),
             Ty::String => self.runtime("__same_text", vec![a, b]),
+            U128 | I128 => self.wide_same(a, b)?,
             Ty::Named("map", types) => self.library("__same_map", types, vec![a, b]),
             Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {
                 let function = match name {
@@ -123,6 +126,7 @@ impl Lowerer<'_> {
             Ty::Unit => Expr::Const(0),
             Ty::F64 | Ty::F32 => self.sign(Bin::FLt, Bin::FGt, a, b),
             Ty::String => self.runtime("__order_text", vec![a, b]),
+            U128 | I128 => self.wide_order(ty, a, b)?,
             BIG => self.runtime("__order_big", vec![a, b]),
             Ty::Named("Reverse", _) => self.glue_call(Glue::Order, ty, vec![b, a]),
             Ty::Named(name @ ("deque" | "heap" | "BTreeMap" | "BTreeSet"), types) => {

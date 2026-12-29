@@ -224,7 +224,7 @@ fn reads_memory(g: &Graph, by: Val, v: Val, folded: &[bool]) -> bool {
     }
     match g.op(by) {
         Op::Bin(op) => match op {
-            Bin::Shl | Bin::Shr | Bin::Ushr => false,
+            Bin::Shl | Bin::Shr | Bin::Ushr | Bin::High => false,
             // The first one can be the second as well.
             _ if a == v => swapped(op).is_some() && !(op == Bin::Mul && g.constant(b).is_some()),
             _ => true,

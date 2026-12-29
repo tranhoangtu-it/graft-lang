@@ -949,6 +949,11 @@ impl Gen<'_> {
         } else if op == Bin::Mul {
             let o = self.eval_pair(l, r)?;
             self.a.imul_opd(Reg::Rax, o);
+        } else if op == Bin::High {
+            let o = self.eval_pair(l, r)?;
+            self.a.mov_opd(Reg::Rcx, o);
+            self.a.mul_wide(Reg::Rcx);
+            self.a.mov_rax_rdx();
         } else if let Some(shift) = shift_of(op) {
             if let Expr::Const(by) = r {
                 self.expr(l)?;
@@ -985,7 +990,13 @@ impl Gen<'_> {
             return Ok(());
         }
         if let Callee::Rt(
-            rt @ (Rt::ThreadHeap(_) | Rt::Swap | Rt::Cas | Rt::FetchAdd | Rt::Look | Rt::Pause),
+            rt @ (Rt::ThreadHeap(_)
+            | Rt::Swap
+            | Rt::Cas
+            | Rt::FetchAdd
+            | Rt::Look
+            | Rt::Divide
+            | Rt::Pause),
         ) = callee
         {
             self.register_arguments(args)?;
@@ -1029,6 +1040,11 @@ impl Gen<'_> {
     fn in_place(&mut self, rt: Rt) {
         if let Rt::ThreadHeap(os) = rt {
             return self.a.load_thread_state(Reg::Rax, os);
+        }
+        if rt == Rt::Divide {
+            self.a.mov_rr(Reg::Rax, Reg::Rsi);
+            self.a.mov_rr(Reg::Rdx, Reg::R8);
+            return self.a.div_wide(Reg::Rdi);
         }
         if let Rt::Swap | Rt::Cas | Rt::FetchAdd = rt {
             self.a.mov_rr(Reg::Rax, Reg::Rsi);
