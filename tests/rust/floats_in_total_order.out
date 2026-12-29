@@ -1,0 +1,23 @@
+NaN: Equal Less Less Less Less Less Less Less Less Less Less Less
+-inf: Greater Equal Less Less Less Less Less Less Less Less Less Less
+-1.7976931348623157e308: Greater Greater Equal Less Less Less Less Less Less Less Less Less
+-1.0: Greater Greater Greater Equal Less Less Less Less Less Less Less Less
+-2.2250738585072014e-308: Greater Greater Greater Greater Equal Less Less Less Less Less Less Less
+-0.0: Greater Greater Greater Greater Greater Equal Less Less Less Less Less Less
+0.0: Greater Greater Greater Greater Greater Greater Equal Less Less Less Less Less
+2.2250738585072014e-308: Greater Greater Greater Greater Greater Greater Greater Equal Less Less Less Less
+2.5: Greater Greater Greater Greater Greater Greater Greater Greater Equal Less Less Less
+1.7976931348623157e308: Greater Greater Greater Greater Greater Greater Greater Greater Greater Equal Less Less
+inf: Greater Greater Greater Greater Greater Greater Greater Greater Greater Greater Equal Less
+NaN: Greater Greater Greater Greater Greater Greater Greater Greater Greater Greater Greater Equal
+Less
+Less
+[NaN, -inf, -0.0, 0.0, 1.0, 2.5, NaN]
+Some(NaN)
+Some(NaN)
+Less
+Less
+Less
+Less
+Greater Less
+Equal Equal
