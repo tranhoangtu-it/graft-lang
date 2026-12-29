@@ -11,6 +11,7 @@ mod habits;
 mod handles;
 mod imports;
 mod items;
+mod late;
 mod lengths;
 mod macros;
 mod modules;
@@ -423,6 +424,11 @@ struct Parser {
     /// The functions for operators so far, by their names, each with what stands on the right
     /// side.
     operands: HashMap<String, Vec<(Ty, Node)>>,
+    /// Where chains of the function begin that an iterator was asked of, and whether that is what
+    /// they still are: `.collect()` ends it.
+    chains: Vec<(u32, bool)>,
+    /// Whether the function that was declared last gives an iterator.
+    gives_iterator: bool,
     /// The arrays of the type that was read last whose length has a name.
     named_lengths: Vec<lengths::Length>,
     /// The structs with such a field, by name.
@@ -495,6 +501,8 @@ impl Parser {
             also: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
+            chains: Vec::new(),
+            gives_iterator: false,
             named_lengths: Vec::new(),
             sized: HashMap::new(),
             asked: Vec::new(),

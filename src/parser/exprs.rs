@@ -379,6 +379,7 @@ impl Parser {
             return self.err("E0009", CALLED_BY_NAME.to_string());
         }
         let start = receiver.span.start;
+        self.note_chain(name, start);
         let mut kids = vec![receiver];
         let wants_option = matches!(name, "and_then" | "filter_map");
         let around = std::mem::replace(&mut self.gives_to_option, wants_option);
@@ -764,6 +765,9 @@ impl Parser {
                 }
                 let mut args = Vec::new();
                 let end = self.arguments(&mut args)?;
+                for a in &args {
+                    self.not_too_early(a)?;
+                }
                 // `lines()` are those of the input.
                 let of_input =
                     OF_INPUT.contains(&name.as_str()) && !self.beside.of_input.contains(&name);

@@ -379,6 +379,13 @@ impl Parser {
         let mut generics = self.anonymous.take().unwrap_or_default();
         self.arrays.clear();
         let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
+        let is_iterator = |t: &crate::lexer::Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("Iterator"));
+        let mut given = self.toks[self.pos..].iter();
+        self.gives_iterator = *self.peek() == T::Arrow
+            && given
+                .by_ref()
+                .take_while(|t| !matches!(t.t, T::LBrace | T::Semi | T::Eof))
+                .any(is_iterator);
         let ret = if self.eat(&T::Arrow)? {
             // `-> std::slice::Iter<T>`: what the iterators of lists and texts give is a list.
             let is_iterator = matches!(self.peek(), T::Ident(w) if habits::is_iterator(w));
@@ -454,7 +461,12 @@ impl Parser {
         });
         let apart = mem::take(&mut self.apart);
         let asked = mem::take(&mut self.asked);
+        let gives_iterator = mem::take(&mut self.gives_iterator);
+        self.chains.clear();
         let mut body = self.block()?;
+        if let Some(last) = body.kids.last().filter(|_| gives_iterator) {
+            self.not_too_early(last)?;
+        }
         for number in asked.into_iter().rev() {
             if body
                 .kids

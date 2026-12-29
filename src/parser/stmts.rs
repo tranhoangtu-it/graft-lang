@@ -400,6 +400,7 @@ impl Parser {
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
         let mut init = self.for_type(ty.ty.get(), Self::ranged)?;
+        self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
             Some(sized) => {

@@ -1250,6 +1250,10 @@ only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a li
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
 of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.
 
+What Rust hands on as an `impl Iterator` is a list here, worked out at once. A chain whose lambdas print or change
+something can't be kept, handed on or returned like that, since it would happen at another time. This is seen
+in the lambda itself, not in the functions it calls.
+
 A part of a text that begins or ends inside of a character, as `&s[0..1]` of `é` does, holds bytes that are no
 text, where Rust ends the program. There are no macros of your own, and there is no TLS of Graft's own, see Network.
 There is no registry of packages and no choosing between versions of one. A trait stays in the file
