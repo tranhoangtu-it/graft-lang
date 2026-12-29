@@ -22,12 +22,14 @@ use crate::ir::{Bin, Callee, Cell, Expr, Func, Local, Stmt, Un};
 
 mod data;
 mod divide;
+mod doors;
 mod memory;
 mod plan;
 mod tail;
 
 pub(crate) use data::push_text;
 use data::Data;
+use doors::Way;
 use plan::{plan, register_args, Plan, ARG_REGS, VAR_REGS};
 
 pub struct FnCode {
@@ -52,6 +54,9 @@ pub struct FnCode {
     pub values: Vec<String>,
     /// Words in `data` that hold the address of a place in `code`.
     pub entries: Vec<(usize, usize)>,
+    /// The loops that later code can take over: what they need, which is empty for one that
+    /// nobody can take over, and where in `code` one that comes from earlier code comes in.
+    pub doors: Vec<(String, usize)>,
     /// Where it was when it was compiled.
     pub file: u32,
     pub line: u32,
@@ -103,6 +108,7 @@ struct Output {
     values: Vec<String>,
     /// Words in the data that hold the address of a label.
     entries: Vec<(usize, Label)>,
+    ways: Vec<Way>,
 }
 
 struct Gen<'a> {
@@ -122,6 +128,8 @@ struct Gen<'a> {
     entries: Vec<(usize, Label)>,
     /// Where the code of each of its lambdas starts.
     inner: Vec<Label>,
+    /// One for each door.
+    ways: Vec<Way>,
 }
 
 type Res = Result<(), String>;
@@ -143,14 +151,15 @@ fn take_stack(a: &mut Asm, bytes: usize) {
     }
 }
 
+fn enter_frame(a: &mut Asm, plan: &Plan, saved: &[Reg]) {
+    a.prologue();
+    take_stack(a, 8 * (saved.len() + plan.memory_slots));
+    doors::save_registers(a, saved);
+}
+
 /// Emits the entry of the function and says where each local lives.
 fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
-    let frame_slots = saved.len() + plan.memory_slots;
-    a.prologue();
-    take_stack(a, 8 * frame_slots);
-    for (i, r) in saved.iter().enumerate() {
-        a.store(slot_disp(i), *r);
-    }
+    enter_frame(a, plan, saved);
     let in_regs = register_args(f.params.len());
     let mut next_slot = saved.len();
     let mut locs = vec![Loc::Slot(0); f.locals.len()];
@@ -170,7 +179,15 @@ fn enter(a: &mut Asm, f: &Func, plan: &Plan, saved: &[Reg]) -> Vec<Loc> {
                 a.load(r, param_disp(i));
                 Loc::Reg(r)
             }
-            (None, false) => Loc::Slot(param_disp(i)),
+            (None, false) if f.doors.is_empty() => Loc::Slot(param_disp(i)),
+            // A loop that comes in through a door has no such parameters.
+            (None, false) => {
+                let disp = slot_disp(next_slot);
+                next_slot += 1;
+                a.load(Reg::Rax, param_disp(i));
+                a.store(disp, Reg::Rax);
+                Loc::Slot(disp)
+            }
         };
     }
     for (l, &words) in f.locals.iter().enumerate() {
@@ -208,6 +225,10 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
     write_fn(f, &mut out)?;
     let entry = |(word, label): &(usize, Label)| Some((*word, out.a.position(*label)?));
     let entries = out.entries.iter().filter_map(entry).collect();
+    let ways = f.doors.iter().zip(&out.ways);
+    let doors = ways
+        .map(|(d, way)| (d.key.clone(), out.a.position(way.comes_in).unwrap_or(0)))
+        .collect();
     let (code, relocs) = out.a.finish()?;
     Ok(FnCode {
         name: f.symbol.clone(),
@@ -220,6 +241,7 @@ pub fn gen_fn(f: &Func) -> Result<FnCode, String> {
         table: None,
         values: out.values,
         entries,
+        doors,
         file: 0,
         line: 0,
     })
@@ -247,6 +269,14 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
     let top = a.new_label();
     a.bind(top);
     let inner = f.inner.iter().map(|_| a.new_label()).collect();
+    let ways: Vec<Way> = f
+        .doors
+        .iter()
+        .map(|_| Way {
+            goes_on: a.new_label(),
+            comes_in: a.new_label(),
+        })
+        .collect();
     let mut g = Gen {
         a,
         func: f,
@@ -261,6 +291,7 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         values: std::mem::take(&mut out.values),
         entries: std::mem::take(&mut out.entries),
         inner,
+        ways,
     };
     g.function_body(&f.body)?;
     g.a.bind(epilogue);
@@ -269,6 +300,7 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
     }
     g.a.epilogue();
     g.cold_paths();
+    doors::write_ways(&mut g.a, f, &plan, &saved, &g.locs, &g.ways);
     let inner = g.inner;
     *out = Output {
         a: g.a,
@@ -277,10 +309,13 @@ fn write_fn(f: &Func, out: &mut Output) -> Res {
         site: g.site,
         values: g.values,
         entries: g.entries,
+        ways: g.ways,
     };
     for (lambda, label) in f.inner.iter().zip(inner) {
         out.a.bind(label);
+        let ways = std::mem::take(&mut out.ways);
         write_fn(lambda, out)?;
+        out.ways = ways;
     }
     Ok(())
 }
@@ -300,6 +335,7 @@ pub(crate) fn gen_table(symbol: String, cell: &Cell) -> FnCode {
         table: Some(at),
         values: Vec::new(),
         entries: Vec::new(),
+        doors: Vec::new(),
         file: u32::MAX,
         line: 0,
     }
@@ -572,6 +608,7 @@ impl Gen<'_> {
                 let epilogue = self.epilogue;
                 self.a.jmp(epilogue);
             }
+            Stmt::Door(door) => self.door(*door)?,
         }
         Ok(())
     }
@@ -592,6 +629,10 @@ impl Gen<'_> {
         self.a.bind(next_l);
         self.block(next)?;
         self.a.bind(cond_l);
+        if let Some(Stmt::Door(door)) = next.last() {
+            let goes_on = self.ways[*door].goes_on;
+            self.a.bind(goes_on);
+        }
         self.jump_if(cond, true, top)?;
         self.a.bind(end);
         Ok(())

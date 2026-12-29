@@ -20,6 +20,7 @@
 
 mod calls;
 mod control;
+mod doors;
 mod exprs;
 mod flow;
 mod glue;
@@ -38,7 +39,7 @@ use crate::check;
 use crate::codegen::{self, FnCode};
 use crate::defs::{self, Signatures, PLACE_PARAMS};
 use crate::instance::Instance;
-use crate::ir::{Bin, Expr, Func, Local, Stmt};
+use crate::ir::{Bin, Door, Expr, Func, Local, Stmt};
 use crate::layout::Layouts;
 use crate::link::Os;
 use crate::par::par_map;
@@ -57,18 +58,31 @@ pub fn compile_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
     if item.kind != Kind::Fn || defs::is_generic(item) {
         return Ok(None);
     }
-    compile_function(item, &item.val, &[], sigs, sigs).map(Some)
+    compile_function(item, &item.val, &[], sigs, sigs, false).map(Some)
+}
+
+/// The same for a program that gets other code while it runs.
+fn compile_hot_item(item: &Node, sigs: &Signatures) -> R<Option<FnCode>> {
+    if item.kind != Kind::Fn || defs::is_generic(item) {
+        return Ok(None);
+    }
+    compile_function(item, &item.val, &[], sigs, sigs, true).map(Some)
 }
 
 /// Functions per parallel work item.
 const CHUNK: usize = 128;
 
 /// Machine code for every function among `items`, in order.
-pub fn compile_items(items: &[Node], sigs: &Signatures) -> R<Vec<FnCode>> {
+pub fn compile_items(items: &[Node], sigs: &Signatures, is_hot: bool) -> R<Vec<FnCode>> {
+    let compile = if is_hot {
+        compile_hot_item
+    } else {
+        compile_item
+    };
     let chunks: Vec<&[Node]> = items.chunks(CHUNK).collect();
     let compiled = par_map(&chunks, |part| {
         part.iter()
-            .filter_map(|item| compile_item(item, sigs).transpose())
+            .filter_map(|item| compile(item, sigs).transpose())
             .collect::<R<Vec<FnCode>>>()
     });
     let mut codes = Vec::with_capacity(items.len());
@@ -87,17 +101,19 @@ pub(crate) fn compile_instance(
     os: Os,
     sigs: &Signatures,
     find: FindItem<'_>,
+    is_hot: bool,
 ) -> R<FnCode> {
     let symbol = what.symbol();
     match what {
         Instance::Fn(name, args) => {
             if let Some(item) = find(name) {
-                return compile_function(item, &symbol, args, sigs, sigs);
+                return compile_function(item, &symbol, args, sigs, sigs, is_hot);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
-                    let mut code = compile_function(item, &symbol, args, &library.sigs, sigs)?;
+                    let mut code =
+                        compile_function(item, &symbol, args, &library.sigs, sigs, false)?;
                     code.file = usize::MAX as u32;
                     Ok(code)
                 }
@@ -131,9 +147,10 @@ fn compile_function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    is_hot: bool,
 ) -> R<FnCode> {
     check::ensure_typed(item, sigs)?;
-    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types)?)?;
+    let mut code = codegen::gen_fn(&function(item, symbol, args, sigs, types, is_hot)?)?;
     code.file = item.span.file;
     code.line = item.line.get();
     Ok(code)
@@ -146,6 +163,7 @@ pub(crate) fn function(
     args: &'static [Ty],
     sigs: &Signatures,
     types: &Signatures,
+    is_hot: bool,
 ) -> R<Func> {
     let Some(sig) = sigs.function(&f.val) else {
         return internal(format!("no signature of `{}`", f.val));
@@ -154,6 +172,7 @@ pub(crate) fn function(
     lowerer.symbol = symbol.to_string();
     lowerer.generics.clone_from(&sig.generics);
     lowerer.args = args;
+    lowerer.is_hot = is_hot;
     lowerer.first_line = f.line.get();
     lowerer.function(f, &sig.params, sig.wants_place)
 }
@@ -200,6 +219,9 @@ struct Lowerer<'a> {
     around: Option<Around<'a>>,
     /// The line of the last list whose elements got names.
     names_line: u32,
+    /// Whether the program can get other code while it runs, see `doors.rs`.
+    is_hot: bool,
+    doors: Vec<Door>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -234,6 +256,8 @@ impl<'a> Lowerer<'a> {
             outer: Vec::new(),
             around: None,
             names_line: 0,
+            is_hot: false,
+            doors: Vec::new(),
         }
     }
 
@@ -263,7 +287,13 @@ impl<'a> Lowerer<'a> {
         self.block(body)?;
         self.leave(0)?;
         let symbol = std::mem::take(&mut self.symbol);
-        Ok(self.finish(symbol, f.val.clone(), params))
+        let mut func = self.finish(symbol, f.val.clone(), params);
+        for door in 0..func.doors.len() {
+            if !doors::is_complete(&func, door) {
+                func.doors[door].key.clear();
+            }
+        }
+        Ok(func)
     }
 
     fn finish(&mut self, symbol: String, title: String, params: Vec<Local>) -> Func {
@@ -277,6 +307,7 @@ impl<'a> Lowerer<'a> {
             needs: std::mem::take(&mut self.needs),
             inner: std::mem::take(&mut self.inner),
             env: None,
+            doors: std::mem::take(&mut self.doors),
         }
     }
 

@@ -183,6 +183,7 @@ impl<'a> Lowerer<'a> {
             needs: Vec::new(),
             inner: std::mem::take(&mut self.inner),
             env: Some(env),
+            doors: Vec::new(),
         };
         Ok((func, around.given))
     }

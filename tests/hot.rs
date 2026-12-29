@@ -1,0 +1,449 @@
+//! Programs that get other code while they run.
+
+mod common;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use common::random_program;
+use graft::check;
+use graft::hot::{Applied, Image, Takes};
+use graft::parser::parse_in;
+use graft::project::{module_of_path, Project, SourceFile};
+
+/// Longer than anything here takes, however busy the machine is.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn project_of(files: &[(&str, String)]) -> Result<Project, String> {
+    let mut project = Project {
+        files: Vec::new(),
+        items: Vec::new(),
+    };
+    for (k, (path, text)) in files.iter().enumerate() {
+        let module = module_of_path(path).expect("a module");
+        let parsed = parse_in(text, k as u32, &module).map_err(|d| format!("{d:?}\n{text}"))?;
+        project.items.extend(parsed.items);
+        let file = SourceFile::new(path.to_string(), text.clone());
+        project.files.push(file);
+    }
+    match check::check_project(&project).first() {
+        Some(d) => Err(format!("{}\n{}", d.to_human(), files[0].1)),
+        None => Ok(project),
+    }
+}
+
+/// A program that runs and answers line by line.
+struct Live {
+    image: Image,
+    child: Child,
+    input: Option<std::process::ChildStdin>,
+    lines: Receiver<String>,
+}
+
+impl Live {
+    fn start(text: &str) -> Live {
+        Live::start_all(&[("main.gft", text.to_string())])
+    }
+
+    fn start_all(files: &[(&str, String)]) -> Live {
+        let project = project_of(files).expect("a right program");
+        let sigs = check::signatures(&project.items);
+        let image = Image::new(&project, &sigs).expect("it is built");
+        let streams = [Stdio::piped(), Stdio::piped(), Stdio::inherit()];
+        let mut child = image.start(&[], streams).expect("it starts");
+        let output = BufReader::new(child.stdout.take().expect("its output"));
+        let (send, lines) = channel();
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Live {
+            input: child.stdin.take(),
+            image,
+            child,
+            lines,
+        }
+    }
+
+    fn ask(&mut self, line: &str) -> String {
+        let input = self.input.as_mut().expect("it is not over");
+        writeln!(input, "{line}").expect("it reads");
+        input.flush().expect("it reads");
+        self.lines.recv_timeout(PATIENCE).expect("an answer")
+    }
+
+    fn edit(&mut self, text: &str) -> Applied {
+        self.edit_all(&[("main.gft", text.to_string())])
+    }
+
+    fn edit_all(&mut self, files: &[(&str, String)]) -> Applied {
+        let project = project_of(files).expect("a right program");
+        let sigs = check::signatures(&project.items);
+        let applied = self.image.replace(&project, &sigs, Takes::Changes);
+        applied.expect("it takes the change")
+    }
+
+    /// Ends the input, and gives what else it says and its exit code.
+    fn end(mut self) -> (Vec<String>, Option<i32>) {
+        self.input = None;
+        let mut said = Vec::new();
+        while let Ok(line) = self.lines.recv_timeout(PATIENCE) {
+            said.push(line);
+        }
+        (said, wait(&mut self.child))
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn wait(child: &mut Child) -> Option<i32> {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("its state") {
+            return status.code();
+        }
+        assert!(start.elapsed() < PATIENCE, "it never ends");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|n| n.to_string()).collect()
+}
+
+const ECHO: &str = r#"
+fn answer(line: &str) -> String {
+    format!("<{line}>")
+}
+
+fn main() {
+    let mut n = 0;
+    while let Some(line) = read_line() {
+        n += 1;
+        println!("{n} {}", answer(&line));
+    }
+    println!("over after {n}");
+}
+"#;
+
+#[test]
+fn a_changed_function_counts_from_its_next_call_on() {
+    let mut live = Live::start(ECHO);
+    assert_eq!(live.ask("a"), "1 <a>");
+    let applied = live.edit(&ECHO.replace("<{line}>", "[{line}]"));
+    assert_eq!(applied.live, names(&["answer"]));
+    assert_eq!(live.ask("b"), "2 [b]");
+    assert_eq!(live.ask("c"), "3 [c]");
+    assert_eq!(live.end(), (names(&["over after 3"]), Some(0)));
+}
+
+#[test]
+fn a_running_loop_goes_on_in_the_new_code_with_its_variables() {
+    let mut live = Live::start(ECHO);
+    assert_eq!(live.ask("a"), "1 <a>");
+    let later = ECHO
+        .replace("{n} {}", "no. {n}: {}")
+        .replace("over after {n}", "{n} lines");
+    let applied = live.edit(&later);
+    assert_eq!(applied.live, names(&["main"]));
+    // This round had begun before.
+    assert_eq!(live.ask("b"), "2 <b>");
+    assert_eq!(live.ask("c"), "no. 3: <c>");
+    assert_eq!(live.end(), (names(&["3 lines"]), Some(0)));
+}
+
+#[test]
+fn a_loop_with_other_variables_goes_on_as_it_was() {
+    let mut live = Live::start(ECHO);
+    assert_eq!(live.ask("a"), "1 <a>");
+    let later = ECHO
+        .replace("let mut n = 0;", "let mut n = 0;\n    let more = 5;")
+        .replace("{n} {}", "{n} {more} {}")
+        .replace("<{line}>", "[{line}]");
+    let applied = live.edit(&later);
+    assert_eq!(applied.live, names(&["answer"]));
+    assert_eq!(applied.waiting, names(&["main"]));
+    assert_eq!(live.ask("b"), "2 [b]");
+    assert_eq!(live.ask("c"), "3 [c]");
+    // Back to what it was, and on from there.
+    let applied = live.edit(&ECHO.replace("{n} {}", "again {n} {}"));
+    assert_eq!(applied.live, names(&["answer", "main"]));
+    assert_eq!(live.ask("d"), "4 <d>");
+    assert_eq!(live.ask("e"), "again 5 <e>");
+    assert_eq!(live.end(), (names(&["over after 5"]), Some(0)));
+}
+
+#[test]
+fn values_never_meet_code_for_another_shape() {
+    let text = r#"
+struct Account { name: String, cents: i64 }
+
+fn show(a: &Account) -> String {
+    format!("{} has {}", a.name, a.cents)
+}
+
+fn add(a: &mut Account, line: &str) {
+    a.cents += line.len() as i64;
+}
+
+fn main() {
+    let mut a = Account { name: "Ann".to_string(), cents: 0 };
+    while let Some(line) = read_line() {
+        add(&mut a, &line);
+        println!("{}", show(&a));
+    }
+}
+"#;
+    let mut live = Live::start(text);
+    assert_eq!(live.ask("abc"), "Ann has 3");
+    let wider = text
+        .replace(
+            "name: String,",
+            "limit: f64, name: String, tags: Vec<String>,",
+        )
+        .replace("name: \"Ann\"", "limit: 1.5, tags: vec![], name: \"Ann\"")
+        .replace("{} has {}\", a.name", "{} {} has {}\", a.limit, a.name");
+    let applied = live.edit(&wider);
+    assert_eq!(applied.live, names(&[]));
+    assert_eq!(applied.waiting, names(&["add", "main", "show"]));
+    assert_eq!(live.ask("abc"), "Ann has 6");
+    // The old shape again: what is running takes part again.
+    let applied = live.edit(&text.replace("has", "owns"));
+    assert!(applied.live.contains(&"show".to_string()), "{applied:?}");
+    assert_eq!(live.ask("a"), "Ann owns 7");
+    assert_eq!(live.end(), (Vec::new(), Some(0)));
+}
+
+#[test]
+fn a_function_can_take_and_give_other_things_when_its_caller_changes_too() {
+    let mut live = Live::start(ECHO);
+    assert_eq!(live.ask("a"), "1 <a>");
+    let later = ECHO
+        .replace(
+            "answer(line: &str) -> String",
+            "answer(line: &str, n: i64) -> i64",
+        )
+        .replace(
+            "format!(\"<{line}>\")",
+            "line.len() as i64 * n + twice(OWN)",
+        )
+        .replace("answer(&line)", "answer(&line, n)")
+        + "\nfn twice(n: i64) -> i64 { n * 2 }\n\nconst OWN: i64 = 100;\n";
+    let applied = live.edit(&later);
+    assert_eq!(applied.live, names(&["answer", "main", "twice"]));
+    // The round that had begun still calls the function as it was.
+    assert_eq!(live.ask("b"), "2 <b>");
+    assert_eq!(live.ask("cc"), "3 206");
+    let applied = live.edit(&later.replace("i64 = 100", "i64 = 1000"));
+    assert_eq!(applied.live, names(&["answer"]));
+    assert_eq!(live.ask("cc"), "4 2008");
+}
+
+#[test]
+fn what_nothing_calls_is_said_to_be_unused() {
+    let mut live = Live::start(ECHO);
+    let applied = live.edit(&(ECHO.to_string() + "\nfn lonely() -> i64 { 1 }\n"));
+    assert_eq!(applied.unused, names(&["lonely"]));
+    assert_eq!(live.ask("a"), "1 <a>");
+    assert_eq!(
+        live.edit(&(ECHO.to_string() + "\nfn lonely() -> i64 { 1 }\n")),
+        Applied::default()
+    );
+}
+
+#[test]
+fn a_program_takes_hundreds_of_changes() {
+    let mut live = Live::start(ECHO);
+    for k in 1..=600 {
+        let brackets = format!("{k}<{{line}}>");
+        let main = if k % 3 == 0 { "{n} {}" } else { "{n}: {}" };
+        live.edit(&ECHO.replace("<{line}>", &brackets).replace("{n} {}", main));
+        let said = live.ask("x");
+        assert!(said.ends_with(&format!(" {k}<x>")), "{k}: {said}");
+        assert!(said.starts_with(&k.to_string()), "{k}: {said}");
+    }
+    assert_eq!(live.end(), (names(&["over after 600"]), Some(0)));
+}
+
+#[test]
+fn modules_change_like_everything_else() {
+    let main = "fn main() {\n    while let Some(line) = read_line() {\n        println!(\"{}\", words::count(&line));\n    }\n}\n";
+    let words = "fn count(line: &str) -> i64 {\n    line.split(\" \").len()\n}\n";
+    let files = |words: &str| {
+        [
+            ("main.gft", main.to_string()),
+            ("words.gft", words.to_string()),
+        ]
+    };
+    let mut live = Live::start_all(&files(words));
+    assert_eq!(live.ask("a b c"), "3");
+    let applied = live.edit_all(&files(
+        &words.replace("line.split(\" \").len()", "10 * line.len()"),
+    ));
+    assert_eq!(applied.live, names(&["words::count"]));
+    assert_eq!(live.ask("a b c"), "50");
+}
+
+#[test]
+fn a_mistake_in_new_code_is_reported_with_its_line() {
+    let mut live = Live::start(ECHO);
+    let later = ECHO.replace(
+        "format!(\"<{line}>\")",
+        "let v = [1, 2, 3];\n    let i = line.len();\n    v[i].to_string()",
+    );
+    live.edit(&later);
+    assert_eq!(live.ask("a"), "1 2");
+    let input = live.input.as_mut().expect("it is not over");
+    writeln!(input, "abcdef").expect("it reads");
+    let (said, code) = live.end();
+    assert_eq!((said, code), (Vec::new(), Some(101)));
+}
+
+// ---- every loop, handed over ------------------------------------------------
+
+/// What a program prints when all its loops go on in other code after their first round.
+fn said_when_handed_over(project: &Project, input: &str) -> Result<String, String> {
+    let sigs = check::signatures(&project.items);
+    let mut image = Image::new(project, &sigs)?;
+    image.replace(project, &sigs, Takes::Loops)?;
+    let streams = [Stdio::piped(), Stdio::piped(), Stdio::piped()];
+    let mut child = image.start(&[], streams)?;
+    let given = input.to_string();
+    let to = child.stdin.take();
+    let writer = std::thread::spawn(move || {
+        // A program need not read all of it.
+        let _ = to.map(|mut to| to.write_all(given.as_bytes()));
+    });
+    let mut errors = child.stderr.take().expect("its errors");
+    let errors = std::thread::spawn(move || {
+        let mut said = String::new();
+        let _ = errors.read_to_string(&mut said);
+        said
+    });
+    let mut out = Vec::new();
+    let mut output = child.stdout.take().expect("its output");
+    output.read_to_end(&mut out).map_err(|e| e.to_string())?;
+    let code = wait(&mut child);
+    let _ = writer.join();
+    let errors = errors.join().unwrap_or_default();
+    let said = String::from_utf8_lossy(&out).replace("\r\n", "\n");
+    match code {
+        Some(0) => Ok(said),
+        code => Ok(format!("{said}{errors}exit code {code:?}\n")),
+    }
+}
+
+fn in_parallel<T: Sync>(cases: &[T], check: impl Fn(&T) -> Option<String> + Sync) -> Vec<String> {
+    const THREADS: usize = 6;
+    let part = cases.len().div_ceil(THREADS).max(1);
+    let check = &check;
+    std::thread::scope(|s| {
+        let parts: Vec<_> = cases
+            .chunks(part)
+            .map(|all| {
+                let work = move || all.iter().filter_map(check).collect::<Vec<String>>();
+                let thread = std::thread::Builder::new().stack_size(64 << 20);
+                thread.spawn_scoped(s, work).expect("a thread")
+            })
+            .collect();
+        let found = parts.into_iter().map(|p| p.join().expect("a thread ends"));
+        found.flatten().collect()
+    })
+}
+
+fn first_difference(got: &str, want: &str) -> String {
+    let mut lines = got.lines().zip(want.lines()).enumerate();
+    match lines.find(|(_, (g, w))| g != w) {
+        Some((i, (g, w))) => format!("line {}: got {g:?}, want {w:?}", i + 1),
+        None => format!(
+            "{} lines instead of {}",
+            got.lines().count(),
+            want.lines().count()
+        ),
+    }
+}
+
+fn rust_programs() -> Vec<PathBuf> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rust");
+    let all = std::fs::read_dir(folder).expect("the folder is there");
+    let all = all.filter_map(|e| Some(e.ok()?.path()));
+    all.filter(|p| p.extension().is_some_and(|e| e == "rs"))
+        .collect()
+}
+
+#[test]
+fn loops_of_whole_programs_can_be_handed_over() {
+    let scratch = common::scratch_dir("hot-programs");
+    let programs = rust_programs();
+    let wrong = in_parallel(&programs, |program| {
+        let name = program.file_stem()?.to_string_lossy().to_string();
+        let copy = scratch.join(format!("{name}.gft"));
+        std::fs::copy(program, &copy).expect("the program is there");
+        // The file gets what is plain written down, which this test has to do without.
+        let fixed = Command::new(env!("CARGO_BIN_EXE_graft"))
+            .args(["check", "--fix"])
+            .arg(&copy)
+            .output()
+            .expect("graft runs");
+        assert!(fixed.status.success(), "{name} is right");
+        let text = std::fs::read_to_string(&copy).expect("it is there");
+        let want = std::fs::read_to_string(program.with_extension("out")).expect("its output");
+        let got = project_of(&[("main.gft", text)]).and_then(|p| said_when_handed_over(&p, ""));
+        match got {
+            Ok(got) if got.trim_end() == want.trim_end() => None,
+            Ok(got) => Some(format!("{name}: {}", first_difference(&got, &want))),
+            Err(why) => Some(format!("{name}: {why}")),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn loops_of_random_programs_can_be_handed_over() {
+    let scratch = common::scratch_dir("hot-random");
+    let first: u64 = std::env::var("GRAFT_FUZZ_SEED").map_or(1, |s| s.parse().expect("a seed"));
+    let count: u64 = std::env::var("GRAFT_FUZZ_CASES").map_or(60, |s| s.parse().expect("a number"));
+    let seeds: Vec<u64> = (first..first + count).collect();
+    let wrong = in_parallel(&seeds, |seed| {
+        let text = random_program::program(*seed);
+        let project = match project_of(&[("main.gft", text.clone())]) {
+            Ok(project) => project,
+            Err(why) => return Some(format!("seed {seed}: {why}")),
+        };
+        let folder = scratch.join(seed.to_string());
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("main.gft");
+        std::fs::write(&file, &text).expect("a file");
+        let done = Command::new(env!("CARGO_BIN_EXE_graft"))
+            .arg("run")
+            .arg("main.gft")
+            .current_dir(&folder)
+            .stdin(Stdio::null())
+            .output()
+            .expect("graft runs");
+        let mut want = String::from_utf8_lossy(&done.stdout).replace("\r\n", "\n");
+        if !done.status.success() {
+            want += &String::from_utf8_lossy(&done.stderr);
+            want += &format!("exit code {:?}\n", done.status.code());
+        }
+        match said_when_handed_over(&project, "") {
+            Ok(got) if got.lines().eq(want.lines()) => None,
+            Ok(got) => Some(format!("seed {seed}: {}", first_difference(&got, &want))),
+            Err(why) => Some(format!("seed {seed}: {why}")),
+        }
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

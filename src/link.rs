@@ -180,6 +180,8 @@ struct Unit<'a> {
     relocs: &'a [Reloc],
     offset: usize,
     data_base: usize,
+    /// How many doors the functions before it have.
+    door_base: usize,
 }
 
 /// Places pieces of code one after another (each starting on 16 bytes) and
@@ -200,6 +202,7 @@ impl<'a> Layout<'a> {
             relocs,
             offset,
             data_base: self.rdata_len,
+            door_base: 0,
         });
         self.text_len = offset + code.len();
         self.rdata_len += data_len;
@@ -245,6 +248,8 @@ pub(crate) struct Hot<'a> {
     pub area: u64,
     /// The place of each function of the program in the tables, in their order.
     pub slots: &'a [usize],
+    /// The same for the doors of all functions, one function after the other.
+    pub doors: &'a [usize],
     pub part: HotPart<'a>,
 }
 
@@ -266,6 +271,8 @@ pub(crate) enum HotPart<'a> {
 pub(crate) struct HotPlaces {
     /// The address of each function, in the order of the program.
     pub functions: Vec<u64>,
+    /// And of each door.
+    pub doors: Vec<u64>,
     pub bss: u64,
     pub imports: Option<u64>,
 }
@@ -280,18 +287,47 @@ const STEP_LEN: usize = 32;
 /// jmp [r11 + 8 * slot]`, for a place at the address `at`. No argument and no result is in
 /// one of these registers.
 fn step(at: u64, area: u64, slot: usize) -> Result<[u8; STEP_LEN], String> {
-    let near = |to: u64, next: u64| {
-        let by = to.wrapping_sub(next) as i64;
-        i32::try_from(by).map_err(|_| "the area of a program lies too far from it".to_string())
-    };
     let mut code = [0xCC; STEP_LEN];
-    code[..4].copy_from_slice(&[0x44, 0x0F, 0xB6, 0x15]);
-    code[4..8].copy_from_slice(&near(area, at + 8)?.to_le_bytes());
-    code[8..11].copy_from_slice(&[0x4C, 0x8D, 0x1D]);
-    code[11..15].copy_from_slice(&near(area + HOT_TABLES as u64, at + 15)?.to_le_bytes());
-    code[15..19].copy_from_slice(&[0x4F, 0x8B, 0x1C, 0xD3]);
+    code[..TABLE_LEN].copy_from_slice(&to_table(at, area)?);
     code[19..22].copy_from_slice(&[0x41, 0xFF, 0xA3]);
     code[22..26].copy_from_slice(&(8 * slot as i32).to_le_bytes());
+    Ok(code)
+}
+
+/// The first three of these instructions, which leave the address of the current table in
+/// `r11`.
+const TABLE_LEN: usize = 19;
+
+fn to_table(at: u64, area: u64) -> Result<[u8; TABLE_LEN], String> {
+    let mut code = [0; TABLE_LEN];
+    code[..4].copy_from_slice(&[0x44, 0x0F, 0xB6, 0x15]);
+    code[4..8].copy_from_slice(&near(area, at + 8)?);
+    code[8..11].copy_from_slice(&[0x4C, 0x8D, 0x1D]);
+    code[11..15].copy_from_slice(&near(area + HOT_TABLES as u64, at + 15)?);
+    code[15..].copy_from_slice(&[0x4F, 0x8B, 0x1C, 0xD3]);
+    Ok(code)
+}
+
+/// The distance to an address from the end of an instruction.
+fn near(to: u64, next: u64) -> Result<[u8; 4], String> {
+    let by = i32::try_from(to.wrapping_sub(next) as i64);
+    by.map(i32::to_le_bytes)
+        .map_err(|_| "the area of a program lies too far from it".to_string())
+}
+
+/// The bytes of the code that a loop asks where it goes on.
+const ASK_LEN: usize = 40;
+
+/// Leaves the address of the current code for a loop in `r11`, and "equal" when that is at
+/// `own`: `mov r11, [r11 + 8 * slot]; lea r10, [own]; cmp r11, r10; ret`, after the table.
+fn ask(at: u64, area: u64, slot: usize, own: u64) -> Result<[u8; ASK_LEN], String> {
+    let mut code = [0xCC; ASK_LEN];
+    code[..TABLE_LEN].copy_from_slice(&to_table(at, area)?);
+    code[19..22].copy_from_slice(&[0x4D, 0x8B, 0x9B]);
+    code[22..26].copy_from_slice(&(8 * slot as i32).to_le_bytes());
+    code[26..29].copy_from_slice(&[0x4C, 0x8D, 0x15]);
+    code[29..33].copy_from_slice(&near(own, at + 33)?);
+    code[33..37].copy_from_slice(&[0x4D, 0x39, 0xD3, 0xC3]);
     Ok(code)
 }
 
@@ -420,6 +456,7 @@ fn assemble(
     let mut value_at: HashMap<&str, usize> = HashMap::new();
     // The words of the read-only data that hold addresses.
     let mut addresses: Vec<usize> = Vec::new();
+    let mut doors = 0;
     for f in functions() {
         addresses.extend(f.code.pointers.iter().map(|(at, _)| layout.rdata_len + at));
         addresses.extend(f.code.entries.iter().map(|(at, _)| layout.rdata_len + at));
@@ -434,10 +471,16 @@ fn assemble(
         }
         let off = layout.add(&f.code.code, &f.code.relocs, f.code.data.len());
         func_off.insert(f.code.name.as_str(), off);
+        if let Some(unit) = layout.units.last_mut() {
+            unit.door_base = doors;
+        }
+        doors += f.code.doors.len();
     }
     // The code that leads to the current version of each function, one after the other.
     let steps = vec![0xCC; hot.map_or(0, |_| STEP_LEN * count)];
     let steps_off = layout.add(&steps, &[], 0);
+    let asks = vec![0xCC; ASK_LEN * doors];
+    let asks_off = layout.add(&asks, &[], 0);
     let step_of: Offsets = functions()
         .enumerate()
         .filter(|_| hot.is_some())
@@ -523,13 +566,28 @@ fn assemble(
                 }
                 Target::Image => from_text(0),
                 Target::HotPath => from_text(plan.rdata_va + path_at),
+                Target::Door(door) => {
+                    (asks_off + ASK_LEN * (u.door_base + door)) as i64 - next as i64
+                }
                 Target::Addresses => from_text(plan.rdata_va + list_at),
             };
             let at = plan.text_fo + at;
             out[at..at + 4].copy_from_slice(&(disp as i32).to_le_bytes());
         }
     }
+    // Where a loop that comes from earlier code comes in, for each door.
+    let mut door_places = Vec::with_capacity(doors);
     if let Some(hot) = hot {
+        let address = |offset: usize| plan.base + (plan.text_va + offset) as u64;
+        let all = functions().flat_map(|f| f.code.doors.iter().map(move |(_, at)| (f, at)));
+        for (i, ((f, at), slot)) in all.zip(hot.doors).enumerate() {
+            let start = func_off.get(f.code.name.as_str()).copied().unwrap_or(0);
+            let (own, offset) = (address(start + at), asks_off + ASK_LEN * i);
+            let from = plan.text_fo + offset;
+            let code = ask(address(offset), hot.area, *slot, own)?;
+            out[from..from + ASK_LEN].copy_from_slice(&code);
+            door_places.push(own);
+        }
         for (i, slot) in hot.slots.iter().enumerate() {
             let offset = steps_off + STEP_LEN * i;
             let at = plan.base + (plan.text_va + offset) as u64;
@@ -592,6 +650,7 @@ fn assemble(
         .collect::<Result<_, String>>()?;
     Ok(HotPlaces {
         functions,
+        doors: door_places,
         bss: address(plan.bss_va),
         imports: plan.import_table_va.map(address),
     })

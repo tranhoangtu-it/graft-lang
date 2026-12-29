@@ -11,11 +11,11 @@
 //! address of its length, which the elements follow.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::defs::Signatures;
-use crate::types::Ty;
+use crate::types::{Ty, BUILTIN_TYPES};
 
 /// Most words a value may take. Larger ones would not fit a stack of any use, and structs
 /// that hold each other twice over grow with every level.
@@ -178,4 +178,27 @@ impl<'a> Layouts<'a> {
             has_map,
         }))
     }
+}
+
+/// The names of types, with everything the types of the program among them are made of. Where
+/// that is the same, values of them look the same in memory.
+pub(crate) fn makeup(mut types: Vec<Ty>, sigs: &Signatures) -> String {
+    let mut text: Vec<String> = types.iter().map(|t| t.name()).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some(ty) = types.pop() {
+        ty.any(&mut |part| {
+            if let Ty::Named(name, _) = part {
+                let is_own = !BUILTIN_TYPES.contains(&name) && seen.insert(name);
+                if let Some(def) = is_own.then(|| sigs.type_def(name)).flatten() {
+                    for m in &def.members {
+                        let slots: Vec<String> = m.slots.iter().map(|s| s.ty.name()).collect();
+                        text.push(format!("{name}.{} {}", m.name, slots.join(" ")));
+                        types.extend(m.slots.iter().map(|s| s.ty));
+                    }
+                }
+            }
+            false
+        });
+    }
+    text.join(";")
 }

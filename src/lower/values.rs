@@ -180,10 +180,12 @@ impl Lowerer<'_> {
                 self.hold_all(&mut words);
                 Place::Words(words)
             }
-            Place::Memory { base, offset } => Place::Memory {
-                base: self.steady(base),
-                offset,
-            },
+            Place::Memory { mut base, offset } => {
+                if !is_steady(&base) || self.is_hot && matches!(base, Expr::Addr(..)) {
+                    self.hold(&mut base);
+                }
+                Place::Memory { base, offset }
+            }
         }
     }
 
@@ -275,7 +277,7 @@ impl Lowerer<'_> {
     }
 
     /// Evaluates now what stores between the values could affect.
-    fn hold_calls(&mut self, values: &mut [Expr]) {
+    pub(super) fn hold_calls(&mut self, values: &mut [Expr]) {
         let none = Some(Vec::new());
         for v in values {
             if self.is_affected(v, &[], &mut none.clone()) {

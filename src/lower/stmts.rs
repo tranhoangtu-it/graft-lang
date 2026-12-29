@@ -212,6 +212,7 @@ impl<'a> Lowerer<'a> {
         self.declare_all(&s.val, ty, values)?;
         if crate::ast::is_unset(init) {
             self.moved(var, 0, self.layouts.width(ty)?);
+            self.vars[var..].iter_mut().for_each(|v| v.is_unset = true);
         }
         Ok(())
     }

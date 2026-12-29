@@ -929,6 +929,10 @@ impl<'a> Lowerer<'a> {
                 self.write(at, values)?;
             }
         }
+        let mut array = array;
+        if self.is_hot {
+            self.hold(&mut array);
+        }
         let place = Place::Words(vec![array]);
         let ty = Ty::Arr(elem.leak(), len);
         self.vars.push(super::Var::plain(name, ty, place));

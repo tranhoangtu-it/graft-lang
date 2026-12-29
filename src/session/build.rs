@@ -79,6 +79,7 @@ impl Session {
             &find,
             needed.chain(start),
             &mut self.instances,
+            false,
         )?;
         let entry = start.map_or_else(|| "main".to_string(), Instance::symbol);
         Ok((entry, found))
