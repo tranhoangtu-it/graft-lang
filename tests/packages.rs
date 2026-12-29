@@ -231,6 +231,11 @@ fn a_new_project_builds_runs_and_is_tested_from_any_folder() {
         "Hello, world!\n"
     );
     says(&world.refused("", &["new", "hello"]), "there already");
+    // A path, whose last part need not be a name of the language.
+    world.ok("", &["new", "hello/my-tool"]);
+    assert!(world
+        .ok("hello/my-tool", &["run"])
+        .contains("Hello, world!"));
     says(&world.refused("hello", &["init"]), "already");
 
     world.ok("", &["new", "--lib", "helpers"]);
@@ -507,10 +512,10 @@ fn circles_and_clashes_are_errors() {
 #[test]
 fn hostile_names_and_addresses_are_refused() {
     let world = World::new("hostile");
-    for name in ["../x", "-x", "a b", "std", "A", "x/y"] {
+    for name in ["-x", "a b", "std", "A", "x/y", "x/.."] {
         world.refused("", &["new", name]);
     }
-    assert!(!world.has("../x") && !world.has("a b"));
+    assert!(!world.has("x") && !world.has("a b"));
     world.ok("", &["new", "app"]);
     for source in [
         "-x",

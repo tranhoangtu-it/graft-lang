@@ -136,17 +136,25 @@ fn put(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("cannot write `{}`: {e}", plain(path)))
 }
 
-fn new(name: &str, lib: bool) -> Result<(), String> {
-    if let Some(problem) = name_problem(name) {
+/// The name of the package in a folder: `my-tool` holds `my_tool`.
+fn name_of(folder: &Path) -> String {
+    let own = folder.file_name().and_then(|n| n.to_str());
+    own.unwrap_or_default().replace('-', "_")
+}
+
+/// Makes the folder `path`, whose last part is the name of the project.
+fn new(path: &str, lib: bool) -> Result<(), String> {
+    let folder = Path::new(path);
+    let name = name_of(folder);
+    if let Some(problem) = name_problem(&name) {
         return Err(problem);
     }
-    let folder = Path::new(name);
     match fs::create_dir(folder) {
-        Ok(()) => init(folder, name, lib),
+        Ok(()) => init(folder, &name, lib),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(format!(
-            "`{name}` is there already; `graft init` in it makes a project of it"
+            "`{path}` is there already; `graft init` in it makes a project of it"
         )),
-        Err(e) => Err(format!("cannot make the folder `{name}`: {e}")),
+        Err(e) => Err(format!("cannot make the folder `{path}`: {e}")),
     }
 }
 
@@ -157,11 +165,7 @@ fn init(folder: &Path, name: &str, lib: bool) -> Result<(), String> {
     let name = match name {
         "" => {
             let full = std::path::absolute(folder).map_err(|e| e.to_string())?;
-            let own = full
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            own.to_string()
+            name_of(&full)
         }
         name => name.to_string(),
     };

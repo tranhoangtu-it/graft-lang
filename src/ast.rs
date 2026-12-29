@@ -338,6 +338,9 @@ pub(crate) const STATIC: &str = "static";
 /// `static NAME: LazyLock<T> = LazyLock::new(|| ..);`
 pub(crate) const LAZY: &str = "lazy";
 
+/// What `list.into_iter()` is read as where it can matter that the list is taken apart.
+pub(crate) const ONE_BY_ONE: &str = ".one_by_one";
+
 pub(crate) fn is_static(item: &Node) -> bool {
     item.kind == Kind::Fn && !item.kids[2].val.is_empty()
 }

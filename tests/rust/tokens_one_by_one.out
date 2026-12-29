@@ -1,0 +1,4 @@
+Ok([Id("let"), Id("x_1"), Sym('='), Num(42), Sym('+'), Id("foo"), Sym('('), Str("a b"), Sym(')'), Sym(';'), Id("end")])
+[Ok(Id("a")), Err("line 2: open string")]
+321
+Some("ccc") Some("yy")

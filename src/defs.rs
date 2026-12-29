@@ -28,6 +28,7 @@ pub(crate) fn is_implied(name: &str) -> bool {
         "cmp",
         "partial_cmp",
         "default",
+        "drop",
         "from_str",
         "try_from",
         "source",
@@ -316,6 +317,8 @@ pub struct Signatures {
     /// The functions of the program whose result gives values one by one, which are put in
     /// where they are called, and whether they are typed.
     generators: HashMap<String, (Node, OnceLock<Result<(), String>>)>,
+    /// The functions that run when a value of a type of the program goes away, by the type.
+    destructors: HashMap<&'static str, &'static str>,
     /// Where to look for what this table does not have.
     pub(crate) base: Option<&'static Signatures>,
     /// The table of the library, which may use `__` names.
@@ -328,6 +331,16 @@ pub struct Signatures {
 fn is_for_every(sig: &FnSig) -> bool {
     let first = sig.params.first();
     first.is_some_and(|p| matches!(p.target(), Ty::Param(_)))
+}
+
+/// The type that `fn Name::drop(self: &mut Name)` is for, which runs when a value of it goes
+/// away.
+fn ends(full: &str, sig: &FnSig) -> Option<&'static str> {
+    let is_one = own_part(full).ends_with("::drop") && sig.ret == Ty::Unit;
+    match sig.params[..] {
+        [Ty::Ref(Ty::Named(name, _), true)] if is_one => Some(name),
+        _ => None,
+    }
 }
 
 /// The names of the type parameters of an item.
@@ -407,6 +420,9 @@ impl Signatures {
                     known.push(item.val.clone());
                     known.sort_unstable();
                 }
+                if let Some(name) = ends(&item.val, &sig).filter(|_| !self.runtime) {
+                    self.destructors.insert(name, intern(&item.val));
+                }
                 if is_generator(item) {
                     let own = (item.clone(), OnceLock::new());
                     self.generators.insert(item.val.clone(), own);
@@ -457,6 +473,7 @@ impl Signatures {
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
         self.generators.remove(name);
+        self.destructors.retain(|_, full| *full != name);
         if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
             known.retain(|full| full != name);
         }
@@ -786,6 +803,7 @@ impl Signatures {
         match ty {
             Ty::String | Ty::Vec(_) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => true,
             Ty::Named(SOCKET | CHILD_STDIN, _) => true,
+            Ty::Named(name, _) if self.destructors.contains_key(name) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()
@@ -794,6 +812,19 @@ impl Signatures {
             }),
             _ => false,
         }
+    }
+
+    /// The function that runs when a value of this type goes away.
+    pub(crate) fn destructor(&self, ty: Ty) -> Option<(&'static str, &'static [Ty])> {
+        match ty {
+            Ty::Named(name, args) => self.destructors.get(name).map(|full| (*full, args)),
+            _ => None,
+        }
+    }
+
+    /// Whether a function is one that runs when a value goes away. Nobody calls it.
+    pub(crate) fn is_destructor(&self, full: &str) -> bool {
+        self.destructors.values().any(|f| *f == full)
     }
 
     /// The type of something in a value of this type that has one owner for good, so that
@@ -806,7 +837,7 @@ impl Signatures {
                 Ty::Named("arc" | "weak" | "sender", _) => {}
                 // A `refcell` or `cell` could be copied, but who looks at the first one would
                 // not see what the copy is changed to.
-                t if t.handle().is_some() => return Some(t),
+                t if t.handle().is_some() || self.destructor(t).is_some() => return Some(t),
                 Ty::Named(name, args) => {
                     pending.extend_from_slice(args);
                     if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {

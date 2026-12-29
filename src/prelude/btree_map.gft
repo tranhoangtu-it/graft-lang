@@ -316,13 +316,17 @@ fn or_insert_with<K, V>(m: &mut BTreeMap<K, V>, key: K, value: fn() -> V) -> &mu
 }
 
 fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &V) -> bool) {
-    let mut kept = new_btree_map();
-    for key, value in m {
-        if wanted(key, value) {
-            __btree_add_last(&mut kept, clone(key), clone(value));
+    let lists = take(&mut m.keys);
+    let values = take(&mut m.values);
+    m.size = 0;
+    for c, keys in lists {
+        for i, key in keys {
+            let value: V = __take_value(__word(values[c]) + 8 + i * __stride(values[c]));
+            if wanted(&key, &value) { __btree_add_last(m, key, value); }
         }
+        // They were all taken out, and none of these lists is empty.
+        __poke(__word(values[c]), 0);
     }
-    *m = kept;
 }
 
 // Adds an entry whose key is greater than all others.

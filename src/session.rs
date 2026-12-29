@@ -838,3 +838,41 @@ impl Session {
         Ok(paths)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_all, read_back, Beside};
+    use std::path::Path;
+
+    /// A patch reads the item it changes back by itself, without the rest of its file.
+    #[test]
+    fn every_item_can_be_read_back_alone() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut count = 0;
+        let mut wrong = Vec::new();
+        for folder in ["tests/rust", "docs/cookbook"] {
+            let entries = std::fs::read_dir(root.join(folder)).expect("a folder");
+            for path in entries.map(|e| e.expect("an entry").path()) {
+                let is_source = path.extension().is_some_and(|e| e == "rs" || e == "gft");
+                let Some(text) = is_source
+                    .then(|| std::fs::read_to_string(&path).ok())
+                    .flatten()
+                else {
+                    continue;
+                };
+                let Ok(mut parsed) = parse_all(&text, 0, "") else {
+                    continue;
+                };
+                let beside = Beside::of(&parsed.items);
+                for item in &mut parsed.items {
+                    count += 1;
+                    if let Err(why) = read_back(item, "", &beside) {
+                        wrong.push(format!("{} {}: {why}", path.display(), item.val));
+                    }
+                }
+            }
+        }
+        assert!(count > 1000, "only {count} items");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

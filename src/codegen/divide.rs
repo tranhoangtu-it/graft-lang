@@ -7,7 +7,7 @@ use crate::ir::Expr;
 
 /// Multiplier and shift that turn signed division by `d` into a high multiply
 /// (Hacker's Delight, "magic number for signed division"). Valid for |d| >= 2.
-fn magic(d: i64) -> (i64, u32) {
+pub(crate) fn magic(d: i64) -> (i64, u32) {
     const TWO63: u64 = 1 << 63;
     let ad = d.unsigned_abs();
     let t = TWO63 + ((d as u64) >> 63);

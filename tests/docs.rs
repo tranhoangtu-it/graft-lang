@@ -57,6 +57,7 @@ fn the_programs_of_the_language_page_print_what_they_should() {
         "[\"grafts\", \"twig\", \"blossom\", \"blossom\"]\nblossom\n4\n",
         "ann 500\nbob -50\n4\n",
         "ann 120\nbob 5\n1\n",
+        "first and second\nsecond is over\nfirst is over\n",
         "Date { year: 2026, month: 12 }\nerror: there is no month 13\nerror: `x` is not a number\n",
         "50\nno number: invalid digit found in string, or Number(ParseIntError { kind: InvalidDigit })\n101 is not a percentage, or Range(101)\nnothing to add, or \"nothing to add\"\n",
         "Some(\"plum\")\n[2, 4]\nPair { first: 1, second: \"one\" } 1\n",

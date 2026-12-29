@@ -27,7 +27,7 @@ fn __lock_late(at: i64) {
 // Most locks are free again before going to sleep would be worth it.
 fn __soon_free(at: i64) -> bool {
     for _ in 0..200 {
-        if __peek(at) == 0 && __exchange_if(at, 0, 1) == 0 {
+        if __look(at) == 0 && __exchange_if(at, 0, 1) == 0 {
             return true;
         }
         __pause();
@@ -159,7 +159,7 @@ fn __live_everywhere() -> i64 {
 // has no other one of this size.
 fn __give_back(owner: i64, block: i64) {
     loop {
-        let first = __peek(owner + 392);
+        let first = __look(owner + 392);
         __poke(block, first);
         if __exchange_if(owner + 392, first, block) == first {
             return;
@@ -170,7 +170,7 @@ fn __give_back(owner: i64, block: i64) {
 // Puts the blocks that others handed back where they belong. Only the thread itself may do
 // that, and for one that is over whoever has the lock of those.
 fn __take_back(state: i64) {
-    if __peek(state + 392) == 0 {
+    if __look(state + 392) == 0 {
         return;
     }
     let mut block = __exchange(state + 392, 0);
@@ -272,7 +272,7 @@ fn __wait_for_all(running: i64) {
         __about_to_wait();
     }
     loop {
-        let count = __peek(running);
+        let count = __look(running);
         if count == 0 {
             return;
         }

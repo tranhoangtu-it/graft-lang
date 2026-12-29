@@ -62,12 +62,16 @@ impl Lowerer<'_> {
             Ty::Named(name @ ("arc" | "weak" | "sender" | "refcell" | "cell"), types) => {
                 Ok(self.library(intern(&format!("__clone_{name}")), types, vec![word]))
             }
-            _ => Err(format!(
-                "`{}` makes a copy of a `{}`, which has one owner; hand it on, or share it with `Arc`",
-                self.title,
-                ty.name()
-            )),
+            _ => self.no_copy_of(ty),
         }
+    }
+
+    pub(super) fn no_copy_of<X>(&self, ty: Ty) -> R<X> {
+        Err(format!(
+            "`{}` makes a copy of a `{}`, which has one owner; hand it on, or share it with `Arc`",
+            self.title,
+            ty.name()
+        ))
     }
 
     /// What happens at the end of a handle.

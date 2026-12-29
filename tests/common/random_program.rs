@@ -12,6 +12,7 @@
 //! code generators go wrong.
 #![allow(dead_code)]
 
+mod numbers;
 mod sequences;
 mod types;
 
@@ -252,6 +253,9 @@ pub fn program(seed: u64) -> String {
     for i in 0..g.functions.len() {
         g.part(i);
         main += &format!("part{i}();\nprint(heap_live());\n");
+    }
+    for i in 0..g.rng.below(3) {
+        main += &g.reckon(i);
     }
     g.out + &main + "}\n"
 }

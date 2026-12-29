@@ -171,7 +171,7 @@ fn __json_object_from(text: &string, at: &mut i64, depth: i64) -> result<Value, 
         }
         *at += 1;
         match __json_read(text, at, depth) {
-            ok(value) => entries.insert(key, value),
+            ok(value) => { entries.insert(key, value); }
             err(why) => return err(why),
         }
         __json_blank(text, at);
@@ -853,7 +853,7 @@ fn __read_map<K, V>(v: &Value, why: &mut string) -> option<map<K, V>> {
                     return none;
                 };
                 match __try(x, why) {
-                    some(value) => out.insert(key, value),
+                    some(value) => { out.insert(key, value); }
                     none => {
                         __json_in(why, format(".{}", text));
                         return none;
@@ -879,7 +879,7 @@ fn __read_btree_map<K, V>(v: &Value, why: &mut string) -> option<BTreeMap<K, V>>
                     return none;
                 };
                 match __try(x, why) {
-                    some(value) => out.insert(key, value),
+                    some(value) => { out.insert(key, value); }
                     none => {
                         __json_in(why, format(".{}", text));
                         return none;

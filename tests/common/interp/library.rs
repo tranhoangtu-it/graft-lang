@@ -212,14 +212,18 @@ impl<'a> Machine<'a> {
         self.trap(&String::from_utf8_lossy(message), n)
     }
 
-    pub(super) fn set_entry(&mut self, map: &Place, key: Val, value: Val) {
+    /// Gives the value that was there before.
+    pub(super) fn set_entry(&mut self, map: &Place, key: Val, value: Val) -> Option<Val> {
         let Val::Map(m) = self.at(map) else {
             panic!("interpreter: expected a map")
         };
         let m = Rc::make_mut(m);
         match m.iter().position(|(k, _)| k.same(&key)) {
-            Some(i) => m[i].1 = value,
-            None => m.push((key, value)),
+            Some(i) => Some(std::mem::replace(&mut m[i].1, value)),
+            None => {
+                m.push((key, value));
+                None
+            }
         }
     }
 
@@ -442,8 +446,7 @@ impl<'a> Machine<'a> {
 
     fn change_map(&mut self, name: &str, p: &Place, rest: &[Val]) -> Val {
         if name == "insert" {
-            self.set_entry(p, rest[0].clone(), rest[1].clone());
-            return Val::Unit;
+            return Val::option(self.set_entry(p, rest[0].clone(), rest[1].clone()));
         }
         let Val::Map(m) = self.at(p) else {
             panic!("interpreter: expected a map")

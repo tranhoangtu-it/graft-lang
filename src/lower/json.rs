@@ -409,7 +409,7 @@ impl<'a> Lowerer<'a> {
                 self.json_fields(&fields, &value, &why, &mut done, width, "")?;
             }
             let parts: Vec<_> = shape.members.iter().flatten().copied().collect();
-            return self.json_made(None, &parts, &done, inside, width);
+            return self.json_made(None, &parts, &done, (inside, width), &shape);
         }
         let numbered = self.is_numbered(name);
         let (which, payload) = match numbered {
@@ -462,7 +462,7 @@ impl<'a> Lowerer<'a> {
                     let check = s.runtime("__read_unit", words);
                     s.json_expect(check, &done, width)?;
                 }
-                s.json_made(Some(i), parts, &done, inside, width)
+                s.json_made(Some(i), parts, &done, (inside, width), &shape)
             })?;
             let fits = Expr::bin(Bin::Eq, which.clone(), Expr::Const(i as i64));
             self.out.push(Stmt::If(fits, stmts, Vec::new()));
@@ -476,11 +476,12 @@ impl<'a> Lowerer<'a> {
         tag: Option<usize>,
         parts: &[crate::layout::Part],
         done: &Decoded,
-        inside: usize,
-        width: usize,
+        (inside, width): (usize, usize),
+        shape: &crate::layout::Shape,
     ) -> R<()> {
         let mut words = vec![Expr::Const(0); width];
         words[0] = Expr::Const(1);
+        words.splice(inside..inside + shape.width, shape.nothing());
         if let Some(tag) = tag {
             words[inside] = Expr::Const(tag as i64);
         }

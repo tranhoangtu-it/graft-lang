@@ -100,6 +100,32 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
 }
 
 impl<'s> Checker<'s> {
+    /// `list.into_iter()` before a function. The list stays as it is and `into_iter` says
+    /// nothing, unless something happens at the end of each element: in Rust that is after
+    /// each round.
+    fn one_by_one<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
+        let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
+        let ty = cx.resolve(looked.ty);
+        let elem = ty.element().or(ty.items());
+        let ends = elem.and_then(|e| self.sigs.without_copy(e));
+        match ends.filter(|e| self.sigs.destructor(*e).is_some()) {
+            Some(ends) => {
+                let msg = format!(
+                    "a `{}` has a function `drop`, and when each of them goes away can matter; write a loop: `for x in {} {{ .. }}`",
+                    ends.name(),
+                    print_snippet(&n.kids[0])
+                );
+                self.error(cx, "E0602", n, msg, None);
+            }
+            None => {
+                let fix = self.swap(cx, n, &n.kids[0], "leave out `into_iter`".to_string());
+                let msg = "a list goes through its elements by itself".to_string();
+                self.error(cx, "E0604", n, msg, Some(fix));
+            }
+        }
+        Some(ty)
+    }
+
     pub(super) fn call<'a>(
         &mut self,
         n: &'a Node,
@@ -110,6 +136,9 @@ impl<'s> Checker<'s> {
         let (written, types) = without_types(&n.val);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
         let written = written.trim_start_matches('.');
+        if n.val == crate::ast::ONE_BY_ONE {
+            return self.one_by_one(n, cx);
+        }
         if let Some((param, function)) = self.of_param(written, cx) {
             // `T::new(a)` for a type parameter `T`.
             let sigs: &'s Signatures = self.sigs;
@@ -272,7 +301,7 @@ impl<'s> Checker<'s> {
         if let Some(found) = first.as_ref().and_then(|l| self.own_total(n, name, l, cx)) {
             return found;
         }
-        let name = Self::by_receiver(n, name, first.as_ref(), want, cx);
+        let name = Self::by_receiver(n, name, first.as_ref(), cx);
         let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
         // The same for what the library has under another name.
         let of_library =
@@ -335,33 +364,12 @@ impl<'s> Checker<'s> {
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
     /// means something else here.
-    fn by_receiver<'n>(
-        n: &Node,
-        name: &'n str,
-        first: Option<&Looked>,
-        want: Option<Ty>,
-        cx: &Cx<'_>,
-    ) -> &'n str {
+    fn by_receiver<'n>(n: &Node, name: &'n str, first: Option<&Looked>, cx: &Cx<'_>) -> &'n str {
         let of = first.map(|l| cx.resolve(l.ty));
         if !n.val.starts_with('.') || n.kids.len() < 2 {
             return name;
         }
         match (name, of) {
-            // Whoever wants to know gets the value that was there before.
-            ("insert", Some(Ty::Named("map", _))) => {
-                let is_wanted = match cx.path.last() {
-                    Some((Kind::ExprStmt, _)) => false,
-                    Some((Kind::Block, _)) | None => {
-                        matches!(want.map(|t| cx.resolve(t)), Some(Ty::Named("option", _)))
-                    }
-                    _ => true,
-                };
-                if is_wanted {
-                    "insert_for"
-                } else {
-                    name
-                }
-            }
             ("replace", Some(Ty::Named("option", _))) => "put_in",
             _ => name,
         }
@@ -458,7 +466,8 @@ impl<'s> Checker<'s> {
             .flatten()
             .filter_map(|full| {
                 let sig = sigs.function(&full)?;
-                if sigs.is_private(&full, cx.module) {
+                // `drop(x)` lets a value go; what happens then is not called by itself.
+                if sigs.is_private(&full, cx.module) || sigs.is_destructor(&full) {
                     return None;
                 }
                 let of = match &by_trait {

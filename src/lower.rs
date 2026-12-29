@@ -108,6 +108,19 @@ pub fn compile_items(items: &[Node], sigs: &Signatures, is_hot: bool) -> R<Vec<F
 /// Finds a function of the program by its full name.
 pub(crate) type FindItem<'a> = &'a (dyn Fn(&str) -> Option<&'a Node> + Sync);
 
+/// A function in words, with the place it was written.
+pub(crate) struct Lowered {
+    pub(crate) func: Func,
+    pub(crate) file: u32,
+    pub(crate) line: u32,
+}
+
+/// Something that exists because it is used: a function, or the data of a table.
+pub(crate) enum Made {
+    Function(Lowered),
+    Table(FnCode),
+}
+
 /// What the code of a function depends on besides the function.
 #[derive(Clone, Copy)]
 pub(crate) struct Mode {
@@ -125,41 +138,66 @@ pub(crate) fn compile_instance(
     sigs: &Signatures,
     find: FindItem<'_>,
 ) -> R<FnCode> {
+    match lower_instance(what, os, mode, sigs, find)? {
+        Made::Function(lowered) => compile_lowered(&lowered),
+        Made::Table(code) => Ok(code),
+    }
+}
+
+/// The same before it is machine code.
+pub(crate) fn lower_instance(
+    what: Instance,
+    os: Os,
+    mode: Mode,
+    sigs: &Signatures,
+    find: FindItem<'_>,
+) -> R<Made> {
     let symbol = what.symbol();
+    let in_no_file = |func| {
+        Made::Function(Lowered {
+            func,
+            file: u32::MAX,
+            line: 0,
+        })
+    };
     match what {
         Instance::Fn(name, args) => {
             let is_object = matches!(args.first(), Some(Ty::Dyn(..)));
             if is_object && sigs.trait_function(name).is_some() {
                 let func = Lowerer::new(sigs, sigs, Ty::Unit).dispatch(name, args, symbol)?;
-                return written(&func);
+                return Ok(in_no_file(func));
             }
             if let Some(item) = find(name) {
-                return compile_function(item, &symbol, args, sigs, sigs, None, mode.is_hot);
+                return lower_function(item, &symbol, args, sigs, sigs, None, mode.is_hot)
+                    .map(Made::Function);
             }
             let library = prelude::library(os)?;
             match library.function(name)? {
                 Some(item) => {
                     let threads = mode.threads.then_some(os);
                     let sigs_there = &library.sigs;
-                    let mut code =
-                        compile_function(item, &symbol, args, sigs_there, sigs, threads, false)?;
-                    code.file = usize::MAX as u32;
-                    Ok(code)
+                    let made =
+                        lower_function(item, &symbol, args, sigs_there, sigs, threads, false)?;
+                    Ok(Made::Function(Lowered {
+                        file: u32::MAX,
+                        ..made
+                    }))
                 }
                 None => Err(format!("internal error: no function `{name}`")),
             }
         }
         Instance::Glue(glue, ty) => {
             let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
-            written(&match glue {
+            Ok(in_no_file(match glue {
                 Glue::Taken(name) => lowerer.taken(name, ty, symbol)?,
                 _ => lowerer.glue(glue, ty, symbol)?,
-            })
+            }))
         }
         Instance::Object(ty, of) => {
             let mut lowerer = Lowerer::new(sigs, sigs, Ty::Unit);
             let words = lowerer.object_words(ty, of)?;
-            Ok(codegen::gen_object(symbol, &words, lowerer.needs))
+            let table = codegen::gen_object(symbol, &words, lowerer.needs);
+            Ok(Made::Table(table))
         }
         Instance::Table(name, word) => {
             let own = sigs.constant(name).is_some();
@@ -169,20 +207,18 @@ pub(crate) fn compile_instance(
                 &prelude::library(os)?.sigs
             };
             let cells = Lowerer::new(sigs, sigs, Ty::Unit).constant_cells(name)?;
-            Ok(codegen::gen_table(symbol, &cells[word]))
+            Ok(Made::Table(codegen::gen_table(symbol, &cells[word])))
         }
     }
 }
 
-/// The code of a function that stands in no file.
-fn written(func: &Func) -> R<FnCode> {
-    let mut code = codegen::gen_fn(func)?;
-    code.file = usize::MAX as u32;
+fn compile_lowered(lowered: &Lowered) -> R<FnCode> {
+    let mut code = codegen::gen_fn(&lowered.func)?;
+    code.file = lowered.file;
+    code.line = lowered.line;
     Ok(code)
 }
 
-/// `sigs` holds the functions the item can call, `types` the types of the program,
-/// which can be type arguments of a function of the library.
 fn compile_function(
     item: &Node,
     symbol: &str,
@@ -192,12 +228,36 @@ fn compile_function(
     threads: Option<Os>,
     is_hot: bool,
 ) -> R<FnCode> {
+    compile_lowered(&lower_function(
+        item, symbol, args, sigs, types, threads, is_hot,
+    )?)
+}
+
+/// A function of the program without type parameters. None for other items.
+pub(crate) fn lower_item(item: &Node, sigs: &Signatures) -> R<Option<Lowered>> {
+    if !has_code(item) {
+        return Ok(None);
+    }
+    lower_function(item, &item.val, &[], sigs, sigs, None, false).map(Some)
+}
+
+/// `sigs` holds the functions the item can call, `types` the types of the program,
+/// which can be type arguments of a function of the library.
+fn lower_function(
+    item: &Node,
+    symbol: &str,
+    args: &'static [Ty],
+    sigs: &Signatures,
+    types: &Signatures,
+    threads: Option<Os>,
+    is_hot: bool,
+) -> R<Lowered> {
     check::ensure_typed(item, sigs)?;
-    let func = function(item, symbol, args, sigs, types, threads, is_hot)?;
-    let mut code = codegen::gen_fn(&func)?;
-    code.file = item.span.file;
-    code.line = item.line.get();
-    Ok(code)
+    Ok(Lowered {
+        func: function(item, symbol, args, sigs, types, threads, is_hot)?,
+        file: item.span.file,
+        line: item.line.get(),
+    })
 }
 
 /// The words of one function, with `args` for its type parameters.

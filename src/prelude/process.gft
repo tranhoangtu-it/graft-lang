@@ -523,24 +523,6 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
     out
 }
 
-fn from_utf8(bytes: &[u8]) -> result<string, string> {
-    let mut raw = "";
-    for b in bytes {
-        raw.push(to_i64(b));
-    }
-    let start = __word(raw) + 8;
-    let n = len(raw);
-    let mut i = 0;
-    while i < n {
-        let c = __decode(start + i, n - i);
-        if c & 0xFFFFFFFF == __NONE {
-            return err("invalid utf-8 sequence");
-        }
-        i += c >> 32;
-    }
-    ok(raw)
-}
-
 // ---- the environment of this program ------------------------------------------
 
 fn env_var(name: &string) -> result<string, string> uses io {

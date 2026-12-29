@@ -90,8 +90,15 @@ pub(super) fn share(toks: &mut [crate::lexer::Token]) {
     });
     let is_rc =
         |t: &T| matches!(t, T::Ident(w) if w == "Rc" || w.contains("Rc::") || w.ends_with("::Rc"));
+    if declares_one || !toks.iter().any(|t| is_rc(&t.t)) {
+        return;
+    }
     let shares = |t: &T| matches!(t, T::Ident(w) if is_shared_by(w));
-    if declares_one || !toks.iter().any(|t| is_rc(&t.t)) || !toks.iter().any(|t| shares(&t.t)) {
+    // What happens at the end of a value happens once, when its last owner is gone.
+    let has_end = |w: &[crate::lexer::Token]| {
+        w[1].t == T::For && matches!(&w[0].t, T::Ident(n) if n.rsplit("::").next() == Some("Drop"))
+    };
+    if !toks.iter().any(|t| shares(&t.t)) && !toks.windows(2).any(has_end) {
         return;
     }
     for t in toks {

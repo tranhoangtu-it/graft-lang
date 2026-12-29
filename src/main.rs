@@ -413,14 +413,19 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     let t_check = t0.elapsed();
     let sigs = check::signatures_of(&proj);
+    let is_release = a.has("--release");
     let optimized;
-    let items = if a.has("--release") {
+    let items = if is_release {
         optimized = optimize::program(&proj.items, MAIN);
         &optimized
     } else {
         &proj.items
     };
-    let code = match build::compile(os, items, &sigs, MAIN) {
+    let compiled = match is_release {
+        true => build::compile_release(os, items, &sigs, MAIN),
+        false => build::compile(os, items, &sigs, MAIN),
+    };
+    let code = match compiled {
         Ok(code) => code,
         Err(e) => return fail(&format!("codegen failed: {e}")),
     };
@@ -442,7 +447,10 @@ fn cmd_build(args: &[String]) -> i32 {
             "{{\"ok\":true,\"output\":{},\"bytes\":{},\"functions\":{}}}",
             escape(&out_path.display().to_string()),
             exe.len(),
-            items.len()
+            match is_release {
+                true => code.count_of(items),
+                false => items.len(),
+            }
         );
     }
     if a.has("--time") {

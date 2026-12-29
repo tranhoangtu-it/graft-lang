@@ -1,0 +1,76 @@
+in scope
+drop inner scope
+took arg
+drop arg
+pass
+got passed
+drop underscore
+after underscore
+drop temp in make
+drop made
+after drop
+drop early a
+1
+drop early b
+drop early a
+-1
+drop after question
+drop question
+drop question
+Some(2) None
+took maybe
+drop maybe
+end of maybe
+end of maybe
+drop maybe
+round 0
+drop loop
+drop loop
+round 2
+drop loop
+3
+drop v1
+drop v2
+drop v3
+removed w2
+drop w3
+popped
+drop w4
+truncated
+drop w1
+cleared
+see opt
+true true
+drop opt2
+none true
+drop old
+assigned new
+replaced new
+pa
+outer o 7
+drop pa
+drop pb
+3
+4
+drop sq
+10
+in gen
+lambda captured
+end of main
+drop captured
+drop unit
+gen
+drop in gen
+loud b text
+loud a 3
+drop s1
+drop s2
+drop full
+drop two
+drop new
+drop newer
+drop opt
+drop w2
+drop passed
+drop second
+drop first

@@ -430,7 +430,26 @@ fn main() {
 ```
 
 `Rc`, `RefCell`, `Cell` and `Weak` are read as these. In a file that has none of the last three and
-doesn't ask who shares a value, as with `Rc::ptr_eq`, an `Rc<T>` is just a `T`.
+doesn't ask who shares a value, as with `Rc::ptr_eq`, nor has a type with a `drop`, an `Rc<T>` is just
+a `T`.
+
+A type can have a function `drop`, as with `impl Drop for Name` in Rust. It runs when the value goes
+away: at the end of the scope of its owner, in the opposite order of the declarations, or where a
+new value takes its place. `drop(x)` lets a value go before that. Such a value has one owner for
+good, so the compiler never adds a copy of it. What `drop` does isn't in the signatures of the
+functions in which a value goes away.
+
+```rust
+struct Step { name: string }
+
+fn Step::drop(self: &mut Step) uses io { print("{self.name} is over"); }
+
+fn main() {
+    let first = Step { name: "first" };
+    let second = Step { name: "second" };
+    print("{first.name} and {second.name}");
+}
+```
 
 ## Errors
 
@@ -907,6 +926,15 @@ fn test_double() {
 }
 ```
 
+## Building
+
+`graft build program.gft` makes an executable within a few milliseconds, and `graft run` starts it as
+well. With `--release` the compiler takes up to twice as long and looks at the program as a whole:
+small functions and lambdas become part of the code that calls them, numbers stay in registers, and
+what is the same in every round of a loop is worked out once. A loop, a calculation or a sort then
+often takes a half to a quarter of the time. What a program prints, how it ends and what it says about
+an error, with the line and the function, is the same in both.
+
 ## The library
 
 All of these can be called as functions or as methods. Where a name exists for several types, the
@@ -1171,11 +1199,12 @@ Type parameters stand for types only, not for numbers such as the length of an a
 as `v[a..b]` is a copy, except where it is sorted, filled or handed to a function as `&mut v[a..b]` in a
 statement of its own.
 
-How `{:?}` writes a type can't be said (`impl Debug`), nor what happens at its end (`impl Drop`). Where a
-type has a text of its own for `{}`, a width needs that text first: `{:>8}` of `x.to_string()`. An
-integer without a type is an `i64`, so `{:x}` of a negative one has 16 digits.
+How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
+width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
+`{:x}` of a negative one has 16 digits.
 
-There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
+When a program ends with a runtime error or with `exit`, no function `drop` runs any more; Rust runs
+them for a panic. There is no `static mut`; a `static` that changes holds a lock or an atomic number. A value that
 only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a list; use `into_iter`, `pop`
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, `chunks_mut` can't hand out the parts
 of a list to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.

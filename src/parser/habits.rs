@@ -418,7 +418,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("env", "current_exe", 0) => "current_exe",
         ("process", "id", 0) => "process_id",
         ("String", "from_utf8_lossy", 1) => "from_utf8_lossy",
-        ("String", "from_utf8", 1) => "from_utf8",
+        ("String", "from_utf8", 1) => "string::from_utf8",
         ("serde_json", "from_str", 1) => "from_json",
         ("serde_json", "from_value", 1) => "from_value",
         ("serde_json", "to_string", 1) => "try_to_json",

@@ -33,11 +33,11 @@ fn __end_shared<T>(a: &arc<T>) {
 }
 
 fn strong_count<T>(a: &arc<T>) -> i64 {
-    __peek(__word(a))
+    __look(__word(a))
 }
 
 fn weak_count<T>(a: &arc<T>) -> i64 {
-    __peek(__word(a) + 8) - 1
+    __look(__word(a) + 8) - 1
 }
 
 // Whether both share the same thing, not only equal ones.

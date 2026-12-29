@@ -1,0 +1,4 @@
+root
+true 1
+["+root", "+kid", "-root", "-kid"]
+4

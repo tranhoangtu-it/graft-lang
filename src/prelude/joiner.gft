@@ -8,7 +8,7 @@ fn join<T>(h: &joiner<T>, __line: i64, __site: i64) -> result<T, string> uses io
         __about_to_wait();
     }
     loop {
-        let state = __peek(task);
+        let state = __look(task);
         if state == 1 {
             break;
         }
@@ -24,7 +24,7 @@ fn join<T>(h: &joiner<T>, __line: i64, __site: i64) -> result<T, string> uses io
 }
 
 fn is_finished<T>(h: &joiner<T>) -> bool {
-    __peek(__word(h)) & 1 == 1
+    __look(__word(h)) & 1 == 1
 }
 
 // If nobody has asked for what the thread gives, nobody will. It goes on.
