@@ -226,6 +226,17 @@ fn main() {
 }
 
 #[test]
+fn a_loop_does_not_go_on_with_fields_in_another_order() {
+    let text = "struct Point { x: i64, y: i64 }\n\nfn main() {\n    let p = Point { x: 1, y: 2 };\n    while let Some(line) = read_line() {\n        println!(\"{line} {} {}\", p.x, p.y);\n    }\n}\n";
+    let mut live = Live::start(text);
+    assert_eq!(live.ask("a"), "a 1 2");
+    let applied = live.edit(&text.replace("x: i64, y: i64", "y: i64, x: i64"));
+    assert_eq!(applied.waiting, names(&["main"]));
+    assert_eq!(live.ask("b"), "b 1 2");
+    assert_eq!(live.ask("c"), "c 1 2");
+}
+
+#[test]
 fn a_function_can_take_and_give_other_things_when_its_caller_changes_too() {
     let mut live = Live::start(ECHO);
     assert_eq!(live.ask("a"), "1 <a>");
