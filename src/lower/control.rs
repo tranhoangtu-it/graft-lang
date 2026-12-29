@@ -105,6 +105,9 @@ impl<'a> Lowerer<'a> {
     /// `value?`
     pub(super) fn propagate(&mut self, n: &'a Node) -> R<Vec<Expr>> {
         let from = self.ty(&n.kids[0])?;
+        if let (Ty::Ref(..), Ty::Ref(..)) = (from, self.ty(n)?) {
+            return self.propagate_place(n);
+        }
         let mut values = self.value_of(&n.kids[0], from)?;
         self.hold_all(&mut values);
         // `none` comes before `some`, and `ok` before `err`.
@@ -136,6 +139,27 @@ impl<'a> Lowerer<'a> {
             Some(p) => values[p.at..p.at + p.width].to_vec(),
             None => Vec::new(),
         })
+    }
+
+    /// `place?` for an `option` that stays where it is: the place of what is in there.
+    fn propagate_place(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        let spot = self.spot(&n.kids[0])?;
+        let place = self.steady_place(spot.place);
+        let failed = Expr::bin(Bin::Eq, place.word(0), Expr::Const(0));
+        let (stmts, _) = self.way(|s| {
+            // `none`, whatever the function returns otherwise.
+            let mut words = vec![Expr::Const(0); s.layouts.width(s.ret)?];
+            s.after(&mut words, |s| s.free_down_to(0))?;
+            s.give(words)?;
+            s.flow.stopped = true;
+            Ok(())
+        })?;
+        self.out.push(Stmt::If(failed, stmts, Vec::new()));
+        let shape = self.layouts.shape(spot.ty)?;
+        let part = shape.members[1][0];
+        let place = self.part(&place, &part);
+        let ty = self.ty(n)?;
+        Ok(vec![self.word_of(place, ty)?])
     }
 
     /// What a function makes of an error.

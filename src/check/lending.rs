@@ -13,9 +13,14 @@ use super::Checker;
 /// What to say about a place in a list or a map.
 pub(super) const KEPT: &str = "a place that was lent cannot be kept in a list or a map; keep the values themselves, or their positions";
 
-/// Whether a value of this type is, or has in it, a place that can be changed.
+/// Whether a value of this type is, or has in it, a place that was lent.
 pub(super) fn has_place(ty: Ty) -> bool {
-    ty.any(&mut |t| matches!(t, Ty::Ref(_, true))) && !matches!(ty, Ty::Fn(..))
+    match ty {
+        Ty::Ref(..) => true,
+        Ty::Vec(e) => has_place(*e),
+        Ty::Named(_, args) => args.iter().any(|a| has_place(*a)),
+        _ => false,
+    }
 }
 
 /// Whether a list or another type that keeps its values has places in it.
@@ -81,7 +86,7 @@ impl<'s> Checker<'s> {
                 self.may_write(var, path, "lent", n, cx);
                 cx.note_write(var, path, None);
             }
-            cx.lent.push((var, path.to_string()));
+            cx.lent.push((var, path.to_string(), mutable));
         }
         let ty = Ty::Ref(got.leak(), mutable);
         cx.note(n, ty);
@@ -120,6 +125,28 @@ impl<'s> Checker<'s> {
                 .is_some_and(|from| from.iter().any(|v| Self::is_to_change(*v, cx)))
     }
 
+    /// `place?` where the value cannot be taken out of its place: what is in there is looked at
+    /// where it is. The type of that, if this is such a place.
+    pub(super) fn looked_at_inside<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
+        if !matches!(n.kind, Kind::Var | Kind::Field | Kind::Index) || self.sigs.runtime {
+            return None;
+        }
+        let looked = self.look(n, None, cx)?;
+        let ty = cx.resolve(looked.ty);
+        let stays = looked
+            .spot
+            .as_ref()
+            .is_some_and(|s| s.movable != Movable::Yes && s.writable != Writable::Constant);
+        let Ty::Named("option", [inside]) = ty else {
+            return None;
+        };
+        if !stays || inside.is_open() || !self.sigs.is_owned(*inside) {
+            return None;
+        }
+        self.lent_on(n, Some(ty), false, cx)?;
+        Some(Ty::Ref(inside, false))
+    }
+
     /// The name of the variable whose place was copied for the value of a `let`.
     pub(super) fn copied_place<'n>(decl: &'n Node, cx: &Cx<'_>) -> Option<&'n str> {
         fn find<'n>(n: &'n Node, copied: &std::collections::HashSet<usize>) -> Option<&'n str> {
@@ -135,7 +162,7 @@ impl<'s> Checker<'s> {
     /// What a call that gives a place was found to be: the place itself.
     pub(super) fn as_place(inner: Ty, mutable: bool, since: usize, cx: &Cx<'_>) -> Looked {
         let (var, path) = match cx.lent[since..].first() {
-            Some((var, path)) => (Some(*var), path.clone()),
+            Some((var, path, _)) => (Some(*var), path.clone()),
             None => (None, String::new()),
         };
         let spot = Spot {
@@ -157,7 +184,8 @@ impl<'s> Checker<'s> {
     pub(super) fn note_lent(ret: Ty, cx: &mut Cx<'_>) {
         let lent = std::mem::take(&mut cx.lent_to_call);
         if has_place(cx.resolve(ret)) {
-            cx.lent.extend(lent);
+            cx.lent
+                .extend(lent.into_iter().map(|(var, path)| (var, path, true)));
         }
     }
 
@@ -171,21 +199,21 @@ impl<'s> Checker<'s> {
         (depth, from): (usize, usize),
         cx: &mut Cx<'a>,
     ) {
-        let lenders: Vec<(usize, String)> = cx.lent[since..].to_vec();
+        let lenders: Vec<(usize, String, bool)> = cx.lent[since..].to_vec();
         let vars = first..cx.vars.len();
         let names: Vec<&'a str> = cx.vars[vars.clone()].iter().map(|v| v.name).collect();
         for var in vars {
-            let from = lenders.iter().map(|(v, _)| *v).collect();
+            let from = lenders.iter().map(|(v, ..)| *v).collect();
             cx.origins.insert(var, from);
         }
-        for (i, (var, path)) in lenders.iter().enumerate() {
+        for (i, (var, path, mutable)) in lenders.iter().enumerate() {
             if lenders[..i].contains(&lenders[i]) {
                 continue;
             }
             cx.held.push(Held {
                 var: *var,
                 path: path.clone(),
-                mutable: true,
+                mutable: *mutable,
                 by: by.to_string(),
                 taker: None,
                 names: Some(names.clone()),
@@ -220,8 +248,8 @@ impl<'s> Checker<'s> {
     pub(super) fn outlive_the_call(&mut self, n: &Node, since: usize, cx: &Cx<'_>) {
         let gone = cx.lent[since..]
             .iter()
-            .find(|(var, _)| *var >= cx.outside && !Self::outlives(*var, cx));
-        if let Some((var, _)) = gone {
+            .find(|(var, ..)| *var >= cx.outside && !Self::outlives(*var, cx));
+        if let Some((var, ..)) = gone {
             let msg = format!(
                 "`{}` belongs to this function and is gone when it returns, so no place in it can be returned; only one in a parameter that is a `&mut` can",
                 cx.vars[*var].name
@@ -256,7 +284,14 @@ impl<'s> Checker<'s> {
         cx.note(s, Ty::Ref(inner.leak(), mutable));
         let since = cx.lent.len();
         let place = Ty::Ref(inner.leak(), mutable);
+        // What it stood for so far is free again.
+        let of_it = |h: &Held<'_>| matches!(&h.cursor, Some((of, _)) if *of == var);
+        let own = cx.held.iter().position(of_it);
+        let names = own.and_then(|i| cx.held[i].names.replace(Vec::new()));
         let got = self.child(s, 0, cx, |c, v, cx| c.expect(v, place, "place", cx));
+        if let Some(i) = own {
+            cx.held[i].names = names;
+        }
         if got.is_none() {
             return;
         }
@@ -276,7 +311,7 @@ impl<'s> Checker<'s> {
                     .as_ref()
                     .is_some_and(|(first, also)| *first == v || also.contains(&v))
         };
-        let mut from = cx.lent[since..].iter().map(|(v, _)| *v);
+        let mut from = cx.lent[since..].iter().map(|(v, ..)| *v);
         let fits = var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, cx));
         if !fits {
             let msg = format!(

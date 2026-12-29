@@ -787,7 +787,13 @@ impl<'s> Checker<'s> {
         }
         let since = cx.lent.len();
         let got = self.child(s, at, cx, |c, v, cx| {
-            let got = c.value(v, want, cx)?;
+            // `best = &x;` for something that is copied.
+            let is_seen = v.kind == Kind::Ref && v.val == "&";
+            let is_copied = want.is_some_and(|t| !c.sigs.is_owned(t));
+            let got = match is_seen && is_copied {
+                true => c.peel(v, want, cx)?.ty,
+                false => c.value(v, want, cx)?,
+            };
             if let Some(want) = want {
                 if !cx.takes(v, want, got) {
                     c.mismatch(cx, v, want, got, "assigned value");

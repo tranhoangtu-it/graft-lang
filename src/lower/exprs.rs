@@ -67,7 +67,7 @@ impl<'a> Lowerer<'a> {
             values.resize(1, Expr::Const(0));
             let at = self.steady(values.remove(0));
             return Ok(Spot {
-                place: Place::at(at),
+                place: self.place_of(at, ty)?,
                 ty: *inner,
                 owner: None,
             });
@@ -99,13 +99,13 @@ impl<'a> Lowerer<'a> {
         let (root, fields) = path.split_once('.').unwrap_or((path, ""));
         let spot = match self.find(root) {
             Some(var) => {
-                if let Some(at) = self.vars[var].cursor {
+                if let Some((at, of)) = self.vars[var].cursor {
                     // The one it stands for now, whatever it does later.
                     let ty = self.vars[var].ty;
                     let mut now = Expr::Get(at);
                     self.hold(&mut now);
                     let spot = Spot {
-                        place: Place::at(now),
+                        place: self.place_of(now, of)?,
                         ty,
                         owner: None,
                     };
@@ -409,7 +409,7 @@ impl<'a> Lowerer<'a> {
             let place = self.spot(n)?.place;
             return Ok(vec![match self.flow.stopped {
                 true => Expr::Const(0),
-                false => place.address()?,
+                false => self.word_of(place, ty)?,
             }]);
         }
         if self.gives_place(n) {
@@ -433,6 +433,23 @@ impl<'a> Lowerer<'a> {
             ));
         }
         Ok(values)
+    }
+
+    /// The word that is a place as a value of the type `ty`, a borrow: the address, or what
+    /// is there when that is one word which is only looked at.
+    pub(super) fn word_of(&mut self, place: Place, ty: Ty) -> R<Expr> {
+        match ty {
+            Ty::Ref(inner, false) => self.borrowed(place, *inner),
+            _ => place.address(),
+        }
+    }
+
+    /// The place that such a word is.
+    pub(super) fn place_of(&self, word: Expr, ty: Ty) -> R<Place> {
+        match ty {
+            Ty::Ref(inner, false) => self.lent(word, *inner),
+            _ => Ok(Place::at(word)),
+        }
     }
 
     /// Whether the node is a call or the like that gives a place and not a value.
@@ -503,6 +520,8 @@ impl<'a> Lowerer<'a> {
             Kind::If | Kind::Match | Kind::Loop => self.chosen(n),
             Kind::Lambda => one(self.lambda(n)?),
             Kind::Range => self.range(n),
+            // `best = &x;` for something that is copied.
+            Kind::Ref => self.value(&n.kids[0]),
             _ => internal(format!("a {} is no value", n.kind.name())),
         }
     }

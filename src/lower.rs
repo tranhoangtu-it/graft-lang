@@ -241,6 +241,7 @@ impl<'a> Lowerer<'a> {
         let body = &f.kids[3];
         self.title.clone_from(&f.val);
         flow::changed_in_place(body, &mut self.in_memory);
+        flow::looked_into(body, &mut self.in_memory);
         let mut params = Vec::new();
         for (p, ty) in f.kids[0].kids.iter().zip(types) {
             let ty = self.concrete(*ty);

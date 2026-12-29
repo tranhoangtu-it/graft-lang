@@ -70,8 +70,11 @@ impl Checker<'_> {
             self.outlive_the_call(n, since, cx);
         }
         // What is in a parameter comes from the argument.
-        let around: Vec<(usize, String)> =
-            cx.lent.drain(since..).filter(|(v, _)| *v < first).collect();
+        let around: Vec<(usize, String, bool)> = cx
+            .lent
+            .drain(since..)
+            .filter(|(v, ..)| *v < first)
+            .collect();
         cx.lent.extend(around);
         cx.params = params;
         cx.scope.truncate(scope);

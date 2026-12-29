@@ -191,14 +191,11 @@ impl<'a> Lowerer<'a> {
             }
             if s.kind == Kind::LetMut {
                 let place = self.steady_place(spot.place);
+                let word = self.word_of(place, ty)?;
                 let at = self.word_local();
-                self.set(at, place.address()?);
+                self.set(at, word);
                 self.leave(mark)?;
-                self.vars.push(Var {
-                    cursor: Some(at),
-                    ..Var::plain(&s.val, spot.ty, Place::at(Expr::Get(at)))
-                });
-                return Ok(());
+                return self.declare_cursor(&s.val, ty, at);
             }
             let place = self.steady_place(spot.place);
             self.leave(mark)?;
@@ -220,19 +217,25 @@ impl<'a> Lowerer<'a> {
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
         let var = self.vars.len();
-        if let (Ty::Ref(inner, _), Kind::LetMut) = (ty, s.kind) {
+        if let (Ty::Ref(..), Kind::LetMut) = (ty, s.kind) {
             let at = self.word_local();
             self.set(at, values.remove(0));
-            self.vars.push(Var {
-                cursor: Some(at),
-                ..Var::plain(&s.val, *inner, Place::at(Expr::Get(at)))
-            });
-            return Ok(());
+            return self.declare_cursor(&s.val, ty, at);
         }
         self.declare_all(&s.val, ty, values)?;
         if crate::ast::is_unset(init) {
             self.moved(var, 0, self.layouts.width(ty)?);
         }
+        Ok(())
+    }
+
+    /// A variable that stands for the place whose word is in the local, and later for others.
+    fn declare_cursor(&mut self, name: &'a str, ty: Ty, at: Local) -> R<()> {
+        let place = self.place_of(Expr::Get(at), ty)?;
+        self.vars.push(Var {
+            cursor: Some((at, ty)),
+            ..Var::plain(name, ty.target(), place)
+        });
         Ok(())
     }
 
@@ -242,7 +245,7 @@ impl<'a> Lowerer<'a> {
     fn assign(&mut self, s: &'a Node) -> R<()> {
         let ty = self.ty(s)?;
         if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
-            if let Some(at) = self.vars[var].cursor {
+            if let Some((at, _)) = self.vars[var].cursor {
                 let address = self.value_of(&s.kids[0], ty)?.remove(0);
                 self.set(at, address);
                 return Ok(());

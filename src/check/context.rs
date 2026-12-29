@@ -365,8 +365,8 @@ pub(super) struct Cx<'a> {
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
     /// The places that values which are places themselves were made of, in the order in
-    /// which that was found.
-    pub(super) lent: Vec<(usize, String)>,
+    /// which that was found, and whether they were lent to be changed.
+    pub(super) lent: Vec<(usize, String, bool)>,
     /// Those that were lent to the last call, to be changed.
     pub(super) lent_to_call: Vec<(usize, String)>,
     /// The variables that a variable which stands for a place looks into.

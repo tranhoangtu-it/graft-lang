@@ -519,7 +519,11 @@ impl<'s> Checker<'s> {
     /// `value?`: what an `option` or a `result` holds, or an early return.
     fn propagate<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let want = Self::tried(&n.kids[0], want, cx);
-        let got = self.child(n, 0, cx, |c, x, cx| c.value(x, want, cx))?;
+        let inside = self.child(n, 0, cx, |c, x, cx| c.looked_at_inside(x, cx));
+        let got = match inside {
+            Some(ty) => Ty::with_args("option", &[ty]),
+            None => self.child(n, 0, cx, |c, x, cx| c.value(x, want, cx))?,
+        };
         let got = cx.resolve(got);
         let (inner, error) = match got {
             Ty::Named("option", [t]) => (*t, None),

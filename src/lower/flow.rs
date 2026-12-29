@@ -28,8 +28,9 @@ pub(super) struct Var<'a> {
     /// The rest of a list a loop takes apart: the words are the list and the first
     /// position that is still in it.
     pub(super) is_rest: bool,
-    /// It stands for one place after the other: this holds the address of the current one.
-    pub(super) cursor: Option<Local>,
+    /// It stands for one place after the other: this holds the word that is the current one,
+    /// as a value of this type.
+    pub(super) cursor: Option<(Local, Ty)>,
 }
 
 impl<'a> Var<'a> {
@@ -83,6 +84,25 @@ fn root(n: &Node) -> Option<&str> {
     }
 }
 
+/// Whether a variable comes to stand for another place that is only looked at.
+fn has_cursor(n: &Node) -> bool {
+    let is_lent = |k: &Node| k.kind == Kind::Ref && k.val == "&";
+    n.kind == Kind::Assign && n.kids.iter().any(is_lent) || n.kids.iter().any(has_cursor)
+}
+
+/// Collects the variables that parts of are looked at by such a variable.
+pub(super) fn looked_into<'a>(body: &'a Node, names: &mut HashSet<&'a str>) {
+    fn collect<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
+        if n.kind == Kind::Match {
+            names.extend(n.kids.first().and_then(root));
+        }
+        n.kids.iter().for_each(|k| collect(k, names));
+    }
+    if has_cursor(body) {
+        collect(body, names);
+    }
+}
+
 /// Collects the variables that a `match`, a lambda or another variable changes in place.
 pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     let lent = match n.kind {
@@ -100,7 +120,7 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
     // What gives a place in what it was lent, or a place itself as a value.
     let gives_place = |n: &Node| {
         n.ty.get()
-            .is_some_and(|t| t.any(&mut |t| matches!(t, Ty::Ref(_, true))))
+            .is_some_and(|t| t.any(&mut |t| matches!(t, Ty::Ref(..))))
     };
     if n.kind == Kind::Call && gives_place(n) {
         names.extend(n.kids.iter().filter_map(root));
@@ -169,7 +189,8 @@ impl<'a> Lowerer<'a> {
         if let (Ty::Ref(inner, _), 1) = (ty, values.len()) {
             // Another name for a place.
             let at = self.steady(values.remove(0));
-            self.vars.push(Var::plain(name, *inner, Place::at(at)));
+            let place = self.place_of(at, ty)?;
+            self.vars.push(Var::plain(name, *inner, place));
             return Ok(());
         }
         let width = self.layouts.width(ty)?;

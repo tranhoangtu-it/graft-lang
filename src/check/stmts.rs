@@ -152,7 +152,7 @@ impl<'s> Checker<'s> {
             let is_list = matches!(got, Ty::Arr(..) | Ty::Slice(..));
             let ty = match got {
                 Ty::Slice(e, m) => Ty::Slice(e, m && mutable),
-                _ if mutable || is_list || is_cursor || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
+                _ if mutable || is_list || c.sigs.is_owned(got) => Ty::Ref(got.leak(), mutable),
                 _ => got,
             };
             let lent = looked.var_and_path().filter(|_| ty != got || is_list);
@@ -183,13 +183,15 @@ impl<'s> Checker<'s> {
             cx.note(s, t);
         }
         let first = cx.vars.len();
+        // What is copied is a variable like any other.
+        let is_copy = is_cursor && !matches!(ty, Some(Ty::Ref(..)));
         let source = Source {
-            mutable: false,
+            mutable: is_copy,
             decl: None,
-            lender: Some(x),
+            lender: Some(x).filter(|_| !is_copy),
         };
         self.bind(&s.val, ty, s, source, cx);
-        if is_cursor {
+        if is_cursor && !is_copy {
             cx.cursors.insert(first);
         }
         for var in first..cx.vars.len() {

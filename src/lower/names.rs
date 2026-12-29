@@ -66,7 +66,7 @@ impl<'a> Lowerer<'a> {
                 _ => part.ty,
             };
             let place = self.part(&place, part);
-            let place = self.lent_there(part.ty, place);
+            let place = self.lent_there(part.ty, place)?;
             self.declare_seen(text, ty, place, leaf)?;
         }
         Ok(())
