@@ -256,6 +256,11 @@ impl Parser {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
+        if mutable && self.is_iterated(&name) && init.val != ".to_deque" {
+            let span = init.span;
+            let list = habits::looked_at(init);
+            init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);
+        }
         let (_, end) = self.expect(T::Semi)?;
         let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
@@ -333,17 +338,20 @@ impl Parser {
         let names_at = pattern.span;
         self.expect(T::Assign)?;
         let value = habits::as_option(self.expr(0)?);
-        self.expect(T::Else)?;
-        let otherwise = self.block()?;
+        // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
+        let otherwise = match self.eat(&T::Else)? {
+            true => Some(self.block()?),
+            false => None,
+        };
         let (_, end) = self.expect(T::Semi)?;
         let span = self.span(start, end);
         let bound = self.named(&name, names_at)?;
         let take = Node::new(Kind::Block, "", vec![bound]).at(names_at);
-        let arms = vec![
+        let mut arms = vec![
             value,
             Node::new(Kind::Arm, "", vec![pattern, take]).at(span),
-            self.otherwise(otherwise),
         ];
+        arms.extend(otherwise.map(|b| self.otherwise(b)));
         let init = Node::new(Kind::Match, "", arms).at(span);
         let ty = Node::new(Kind::Type, "_", vec![]).at(names_at);
         let kind = match is_tuple(&name) {

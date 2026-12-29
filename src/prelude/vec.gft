@@ -856,6 +856,12 @@ fn to_heap<T>(v: &[T]) -> heap<T> {
     heap { items: sorted(v) }
 }
 
+fn to_binary_heap<T>(v: &[T]) -> BinaryHeap<T> {
+    let mut out = new_binary_heap();
+    out.append(v);
+    out
+}
+
 fn to_set<T>(v: &[T]) -> set<T> {
     let mut out = new_set();
     for x in v {

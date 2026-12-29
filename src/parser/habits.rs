@@ -70,8 +70,11 @@ pub(super) fn as_option(mut n: Node) -> Node {
 /// A path without the parts of the library of Rust that say nothing about it.
 fn short(name: &str) -> &str {
     const ROOTS: [&str; 3] = ["std::", "core::", "alloc::"];
-    const MODULES: [&str; 8] = [
+    const MODULES: [&str; 11] = [
         "collections::",
+        "str::",
+        "slice::",
+        "iter::",
         "string::",
         "vec::",
         "option::",
@@ -106,6 +109,14 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("HashMap", [_, _]) => Ty::with_args("map", args),
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("VecDeque", [_]) => Ty::with_args("deque", args),
+        // What gives one value after the other is a deque, of which the first is taken.
+        ("Chars", []) => Ty::with_args("deque", &[Ty::Char]),
+        ("CharIndices", []) => Ty::with_args("deque", &[Ty::tuple(&[Ty::I64, Ty::Char])?]),
+        ("SplitWhitespace" | "SplitAsciiWhitespace" | "Lines", []) => {
+            Ty::with_args("deque", &[Ty::String])
+        }
+        ("Iter" | "IntoIter", [_]) => Ty::with_args("deque", args),
+        ("Peekable", [inner]) => *inner,
         // A type can hold itself as it is.
         ("Box" | "Rc" | "Arc", [inner]) => *inner,
         _ => return None,
@@ -158,7 +169,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         let renamed = variant(name);
         return match renamed == name {
             true => Err(args),
-            false => Ok(call(renamed, args)),
+            // `Some(&x)` holds `x`.
+            false => Ok(call(renamed, args.into_iter().map(looked_at).collect())),
         };
     };
     if matches!(owner, "Option" | "Result") {
@@ -171,6 +183,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             "HashMap" => call("new_map", vec![]),
             "HashSet" => call("new_set", vec![]),
             "VecDeque" => call("new_deque", vec![]),
+            "BinaryHeap" => call("new_binary_heap", vec![]),
             _ => return Err(args),
         });
     }
@@ -180,6 +193,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
         ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
+        ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
+        ("cmp", "Reverse", 1) => last,
         ("Box" | "Rc" | "Arc", "new", 1) => return Ok(args.swap_remove(0)),
         ("f64", "from", 1) => "to_f64",
         ("i64" | "usize" | "u64" | "i32" | "u32", "from", 1) => "to_i64",
@@ -241,6 +256,13 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             args.push(Node::new(Kind::Str, "", vec![]));
             call(".join", args)
         }
+        "peekable" if count == 1 => call(".to_deque", args),
+        // The first of what was made for it; a variable goes on with the rest.
+        "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
+        "next_back" if count == 1 => match is_place(&args[0]) {
+            true => call(".pop_back", args),
+            false => call(".last", args),
+        },
         // `c.is_digit(10)`
         "is_digit" if count == 2 && args[1].val == "10" => {
             args.truncate(1);
@@ -271,6 +293,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
 }
 
+fn is_place(n: &Node) -> bool {
+    matches!(n.kind, Kind::Var | Kind::Field | Kind::Index)
+}
+
 /// `list` as the kind of collection `.collect()` makes of it.
 fn collected(list: Node, to: Option<Ty>) -> Node {
     let to = match to {
@@ -281,6 +307,7 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
         Some(Ty::Named("set", _)) => ".to_set",
         Some(Ty::Named("map", _)) => ".to_map",
         Some(Ty::Named("deque", _)) => ".to_deque",
+        Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
         Some(Ty::Named("result", [Ty::Vec(_), _])) => ".all_ok",
         Some(Ty::Named("option", [Ty::Vec(_)])) => ".all_some",
         // What comes out of a function for lists is one already.
@@ -355,11 +382,85 @@ impl Parser {
             };
             let is_import =
                 self.is_word("use") && matches!(self.peek2(), T::Ident(w) if of_rust(w));
-            if !is_import {
+            // A type with another name was read before everything else.
+            let is_alias = |i: usize| {
+                let at = |k: usize| self.toks.get(self.pos + i + k).map(|t| &t.t);
+                matches!((at(0), at(1)), (Some(T::Ident(w)), Some(T::Ident(name)))
+                    if w == "type" && self.aliases.contains_key(name))
+            };
+            if !is_import && !is_alias(0) && !(self.is_word("pub") && is_alias(1)) {
                 return Ok(());
             }
             while !matches!(self.bump()?.0, T::Semi | T::Eof) {}
         }
+    }
+
+    /// Reads every `type Name = ..;` of the file. Such a name stands for the type wherever it
+    /// is written; one that cannot be read is left for the errors.
+    pub(super) fn read_aliases(&mut self) {
+        let is_type = |t: &crate::lexer::Token| matches!(&t.t, T::Ident(w) if w == "type");
+        let starts: Vec<usize> = (0..self.toks.len().saturating_sub(2))
+            .filter(|i| is_type(&self.toks[*i]) && matches!(self.toks[i + 1].t, T::Ident(_)))
+            .filter(|i| matches!(self.toks[i + 2].t, T::Assign | T::Lt))
+            .collect();
+        // One can be made of others that come after it.
+        for _ in 0..starts.len().min(3) {
+            for &start in &starts {
+                let toks = self.toks[start + 1..].to_vec();
+                let mut p = Parser::new(toks, self.file);
+                p.aliases = self.aliases.clone();
+                if let Ok((name, params, ty)) = p.alias() {
+                    self.aliases.insert(name, (params, ty));
+                }
+            }
+        }
+    }
+
+    /// `Name<T> = type;`
+    fn alias(&mut self) -> R<(String, Vec<String>, Ty)> {
+        let (name, _, _) = self.ident("a type name")?;
+        let mut params = Vec::new();
+        if self.eat(&T::Lt)? {
+            self.list(&T::Gt, |p| {
+                params.push(p.ident("a type parameter")?.0);
+                Ok(())
+            })?;
+        }
+        self.expect(T::Assign)?;
+        let node = self.kept_type()?;
+        self.expect(T::Semi)?;
+        Ok((name, params, node.ty.get().unwrap_or(Ty::Unit)))
+    }
+
+    /// The type that `name<args>` was declared to stand for.
+    pub(super) fn aliased(&self, name: &str, args: &[Ty]) -> Option<Ty> {
+        let (params, ty) = self.aliases.get(name)?;
+        if params.len() != args.len() {
+            return None;
+        }
+        Some(ty.map(&mut |t| match t {
+            Ty::Named(name, []) => {
+                let at = params.iter().position(|p| p == name)?;
+                Some(args[at])
+            }
+            _ => None,
+        }))
+    }
+
+    /// Whether a variable declared here is asked for one value after the other, as in
+    /// `it.next()`, so that it has to be a deque.
+    pub(super) fn is_iterated(&self, name: &str) -> bool {
+        let of_program = |i: usize| matches!(&self.toks[i].t, T::Ident(w) if w == "next");
+        let is_own = (1..self.toks.len()).any(|i| self.toks[i - 1].t == T::Fn && of_program(i));
+        let asks = |t: &T| {
+            matches!(t, T::Ident(w)
+                if w.strip_prefix(name).is_some_and(|rest| rest == ".next" || rest == ".by_ref"))
+        };
+        !is_own
+            && self.toks[self.pos..]
+                .iter()
+                .take_while(|t| t.t != T::Fn)
+                .any(|t| asks(&t.t))
     }
 
     /// What `.collect()` makes, by the type of the variable or the result it goes to, when it

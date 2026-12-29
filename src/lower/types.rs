@@ -70,6 +70,7 @@ impl Lowerer<'_> {
             Ty::F64 => self.sign(Bin::FLt, Bin::FGt, a, b),
             Ty::String => self.runtime("__order_text", vec![a, b]),
             BIG => self.runtime("__order_big", vec![a, b]),
+            Ty::Named("Reverse", _) => self.glue_call(Glue::Order, ty, vec![b, a]),
             Ty::Named(name @ ("deque" | "heap"), types) => {
                 let function = if name == "heap" {
                     "__order_heap"

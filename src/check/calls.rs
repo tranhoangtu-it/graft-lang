@@ -40,6 +40,8 @@ struct Lent {
 struct Callee<'s> {
     full: String,
     sig: &'s FnSig,
+    /// Whether it takes what it is called with, going by the first argument.
+    fits: bool,
 }
 
 /// The library keeps functions for one kind of value in a module named after it.
@@ -136,11 +138,22 @@ impl<'s> Checker<'s> {
             Some(looked?)
         };
         let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
-        // `find` is a function of lists, and a string has the same by another name.
-        let Some(callee) = found.or_else(|| {
-            let first = first.as_ref().filter(|_| name == "find")?;
-            self.resolve_callee(n, "index_of", method, Some(first), cx)
-        }) else {
+        // What Rust calls the same for one kind of value has another name here.
+        let other = match name {
+            "find" => Some("index_of"),
+            "next" => Some("pop_front"),
+            "peek" => Some("front"),
+            _ => None,
+        };
+        let known = |c: &Callee<'_>| c.fits || first.is_none();
+        let found = match other.filter(|_| !found.as_ref().is_some_and(known)) {
+            Some(other) => self
+                .resolve_callee(n, other, method, first.as_ref(), cx)
+                .filter(|c| c.fits)
+                .or(found),
+            None => found,
+        };
+        let Some(callee) = found else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
@@ -192,7 +205,11 @@ impl<'s> Checker<'s> {
         let known: Vec<Callee<'s>> = [inside, plain, beside, special, wider, library]
             .into_iter()
             .flatten()
-            .filter_map(|full| sigs.function(&full).map(|sig| Callee { full, sig }))
+            .filter_map(|full| {
+                let sig = sigs.function(&full)?;
+                let fits = false;
+                Some(Callee { full, sig, fits })
+            })
             .collect();
         let fits = |c: &Callee<'_>| match (c.sig.params.first(), got) {
             (Some(p), Some(g)) => c.sig.params.len() == n.kids.len() && could_take(*p, g),
@@ -205,7 +222,11 @@ impl<'s> Checker<'s> {
         };
         let exact = known.iter().position(|c| fits(c) && !is_wide(c));
         let best = exact.or_else(|| known.iter().position(fits));
-        known.into_iter().nth(best.unwrap_or(0))
+        let found = known.into_iter().nth(best.unwrap_or(0))?;
+        Some(Callee {
+            fits: best.is_some(),
+            ..found
+        })
     }
 
     fn unknown_function<'a>(
@@ -680,6 +701,7 @@ impl<'s> Checker<'s> {
         let (owner, variant) = match name {
             "some" | "none" => ("option", name),
             "ok" | "err" => ("result", name),
+            "Reverse" => ("Reverse", name),
             _ => {
                 let (owner, variant) = name.rsplit_once("::")?;
                 (self.sigs.find_type(owner, module)?, variant)

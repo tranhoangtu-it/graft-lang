@@ -8,6 +8,9 @@
 //! a hexadecimal number. `{:?}` puts a text or a character in quotes, as they stand inside
 //! of other values anyway.
 //!
+//! `{:>*}` and `{:.*}` take the width and the digits from a value before the one to write.
+//! `{:>w$.d$}` is read as that, with `w` and `d` among the values.
+//!
 //! `{name}`, `{point.x}` and `{a + b}` are read as well, in any string literal: `"{a}, {b}"`
 //! is `format("{}, {}", a, b)`. In the tree the values stand after the template, and the
 //! canonical text has the short ones in it. A literal with `\\{` in it is just a text.
@@ -26,6 +29,16 @@ pub struct Spec {
     pub hex: bool,
     /// Texts and characters stand in quotes.
     pub quoted: bool,
+    /// The width, and the digits, come as values of their own before the value.
+    pub given_width: bool,
+    pub given_digits: bool,
+}
+
+impl Spec {
+    /// How many values belong to it.
+    pub fn takes(&self) -> usize {
+        1 + usize::from(self.given_width) + usize::from(self.given_digits)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,10 +180,14 @@ fn spec(s: &str) -> Option<Spec> {
         Some((w, d)) => (w, Some(d)),
         None => (s, None),
     };
-    if !width.is_empty() {
+    if width == "*" {
+        spec.given_width = true;
+    } else if !width.is_empty() {
         spec.width = width.parse().ok().filter(|w| *w <= MAX_WIDTH)?;
     }
-    if let Some(d) = digits {
+    if digits == Some("*") {
+        spec.given_digits = true;
+    } else if let Some(d) = digits {
         spec.digits = Some(d.parse().ok().filter(|d| *d <= MAX_DIGITS)?);
     }
     Some(spec)
@@ -231,7 +248,7 @@ pub(crate) fn put_values_in(
                 plain.push_str(&escape(&t));
                 continue;
             }
-            Raw::Hole(name, spec) if name.is_empty() => spec,
+            Raw::Hole(name, spec) if name.is_empty() && !spec.contains('*') => spec,
             Raw::Hole(..) => return None,
         };
         let value = args.get(next).map(&print).unwrap_or_default();
@@ -278,7 +295,11 @@ pub(crate) fn filled(text: &Node) -> Option<Node> {
         match r {
             Raw::Text(t) => template.push_str(&escape(&t)),
             Raw::Hole(value, how) => {
+                let (how, names) = without_names(&how);
                 spec(&how)?;
+                for name in names {
+                    values.push(placed(value_in(&name)?, text));
+                }
                 values.push(placed(value_in(&value)?, text));
                 template.push_str(&hole(&how));
             }
@@ -290,6 +311,33 @@ pub(crate) fn filled(text: &Node) -> Option<Node> {
     let mut kids = vec![Node::new(Kind::Str, template, vec![]).at(text.span)];
     kids.extend(values);
     Some(Node::new(Kind::Call, "format", kids).at(text.span))
+}
+
+/// The format with `*` for a width or digits that a variable or an argument says, as in
+/// `>w$.d$`, and what these are.
+fn without_names(spec: &str) -> (String, Vec<String>) {
+    let mut out = String::new();
+    let mut names = Vec::new();
+    let mut word = String::new();
+    for c in spec.chars() {
+        match c {
+            '$' => {
+                names.push(std::mem::take(&mut word));
+                out.push('*');
+            }
+            c if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
+            c => {
+                out.push_str(&std::mem::take(&mut word));
+                out.push(c);
+            }
+        }
+    }
+    out.push_str(&word);
+    // `>08` and the like have no names, and `>0w$` is not split at the zero.
+    match names.is_empty() {
+        true => (spec.to_string(), names),
+        false => (out, names),
+    }
 }
 
 /// A placeholder with the given format.
@@ -399,35 +447,65 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
         return;
     }
     let raw = split(&template.val).unwrap_or_default();
-    let has_value = |r: &Raw| matches!(r, Raw::Hole(value, _) if !value.is_empty());
+    let has_value =
+        |r: &Raw| matches!(r, Raw::Hole(value, how) if !value.is_empty() || how.contains('$'));
     if !raw.iter().any(has_value) {
         return;
     }
+    let args_after = &args[at + 1..];
+    // `{0}` is the first value.
+    let mut by_number = vec![0; args_after.len()];
+    let mut named = |name: &str| -> Option<Node> {
+        let Ok(number) = name.parse::<usize>() else {
+            return value_in(name).map(|v| placed(v, template));
+        };
+        let value = args_after.get(number)?;
+        by_number[number] += 1;
+        // Working it out twice could do something twice.
+        let is_plain = matches!(
+            value.kind,
+            Kind::Var | Kind::Field | Kind::Int | Kind::Float | Kind::Str | Kind::Bool | Kind::Char
+        );
+        (by_number[number] == 1 || is_plain).then(|| value.clone())
+    };
     let mut text = String::new();
     let mut values = Vec::new();
-    let mut given = args[at + 1..].iter();
+    let mut next = 0;
     for r in &raw {
-        let (name, spec) = match r {
+        let (name, how) = match r {
             Raw::Text(t) => {
                 text.push_str(&escape(t));
                 continue;
             }
             Raw::Hole(name, spec) => (name, spec),
         };
-        if name.is_empty() {
-            let Some(value) = given.next() else {
-                return;
-            };
-            values.push(value.clone());
-        } else {
-            match value_in(name).filter(|_| self::spec(spec).is_some()) {
-                Some(value) => values.push(placed(value, template)),
+        let (how, names) = without_names(how);
+        let Some(spec) = self::spec(&how) else {
+            return;
+        };
+        for name in &names {
+            match named(name) {
+                Some(value) => values.push(value),
                 None => return,
             }
         }
-        text.push_str(&hole(spec));
+        if name.is_empty() {
+            let count = spec.takes() - names.len();
+            let Some(own) = args_after.get(next..next + count) else {
+                return;
+            };
+            values.extend_from_slice(own);
+            next += count;
+        } else {
+            match named(name) {
+                Some(value) => values.push(value),
+                None => return,
+            }
+        }
+        text.push_str(&hole(&how));
     }
-    values.extend(given.cloned());
+    let left = (next..args_after.len()).filter(|i| by_number[*i] == 0);
+    values.extend(left.map(|i| args_after[i].clone()));
     args.truncate(at + 1);
     args[at].val = text;
     args.extend(values);
@@ -533,7 +611,9 @@ mod tests {
             Ok([Piece::Value(spec)]) => *spec,
             other => panic!("{s}: {other:?}"),
         };
-        assert_eq!(one("{:?}"), Spec::default());
+        assert!(one("{:?}").quoted && one("{:>5?}").quoted);
+        assert!(one("{:>*}").given_width && one("{:.*}").given_digits);
+        assert_eq!(one("{:*.*}").takes(), 3);
         assert_eq!((one("{:8}").width, one("{:8}").side), (8, Side::Natural));
         assert_eq!((one("{:<5}").width, one("{:<5}").side), (5, Side::Left));
         assert_eq!((one("{:>5}").width, one("{:>5}").side), (5, Side::Right));

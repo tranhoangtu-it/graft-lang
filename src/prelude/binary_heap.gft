@@ -1,0 +1,44 @@
+// Functions of `BinaryHeap`.
+fn push<T>(h: &mut BinaryHeap<T>, x: T) {
+    h.items.push(Reverse(x));
+}
+
+// Takes out the greatest element.
+fn pop<T>(h: &mut BinaryHeap<T>) -> option<T> {
+    match h.items.pop() {
+        some(Reverse(x)) => some(x),
+        none => none,
+    }
+}
+
+fn peek<T>(h: &BinaryHeap<T>) -> option<T> {
+    match h.items.peek() {
+        some(Reverse(x)) => some(x),
+        none => none,
+    }
+}
+
+fn is_empty<T>(h: &BinaryHeap<T>) -> bool {
+    len(h.items) == 0
+}
+
+fn clear<T>(h: &mut BinaryHeap<T>) {
+    h.items.clear();
+}
+
+// The elements from the least to the greatest.
+fn into_sorted_vec<T>(h: &BinaryHeap<T>) -> vec<T> {
+    let mut out: vec<T> = [];
+    for x in h.items.to_vec().rev() {
+        match x {
+            Reverse(y) => { out.push(clone(y)); }
+        }
+    }
+    out
+}
+
+fn append<T>(h: &mut BinaryHeap<T>, more: &[T]) {
+    for x in more {
+        h.push(clone(x));
+    }
+}

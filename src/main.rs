@@ -20,13 +20,14 @@ const USAGE: &str = "\
 graft - a compiled language for code that AI agents write
 
 usage:
-  graft check <file|dir> [--json] [--time]        look for errors
-  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--json] [--time]
+  graft check <file|dir> [--fix] [--json] [--time]
+                                                  look for errors
+  graft build <file|dir> [-o out] [--target windows|linux] [--release] [--fix] [--json] [--time]
                                                   check, compile and link an x86-64 executable;
                                                   --release folds constants, inlines small
                                                   functions and drops what main never calls
-  graft run <file|dir> [args..]                   build and run at once
-  graft test <file|dir> [name] [--json]          run every `test_..` function, or those whose
+  graft run [--fix] <file|dir> [args..]           build and run at once
+  graft test <file|dir> [name] [--fix] [--json]  run every `test_..` function, or those whose
                                                   name contains `name`
   graft fmt <file|dir> [--write|--check]          canonical text (stdout by default)
   graft tree <file|dir>                           node paths, kinds, values and hashes
@@ -39,6 +40,8 @@ usage:
   graft gen-bench <functions> <dir>               write a synthetic project for timing
   graft --version                                 the version of the compiler
 
+  With --fix the fixes the compiler is sure of go into the files first, a line for each, and
+  the command goes on with what is right then.
   With --json errors come as JSON, with the patches that fix them, and so does the result.
 ";
 
@@ -206,21 +209,53 @@ fn with_path(args: &[String], usage: &str, most: usize) -> Result<(Args, String)
     }
 }
 
-/// Loads the project and runs the semantic check unless there are syntax errors.
-fn load_and_check(path: &str) -> Result<(project::Project, Vec<Diagnostic>), String> {
+/// Loads the project and runs the semantic check unless there are syntax errors. With `fix`
+/// what the errors are sure of is put right first.
+fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagnostic>), String> {
     let (proj, mut diags) = project::load(Path::new(path))?;
-    if diags.is_empty() {
-        diags = check::check_project(&proj);
+    if !diags.is_empty() {
+        return Ok((proj, diags));
     }
-    Ok((proj, diags))
+    diags = check::check_project(&proj);
+    let is_sure = |d: &Diagnostic| d.fix.as_ref().is_some_and(|f| f.sure);
+    if !fix || !diags.iter().any(is_sure) {
+        return Ok((proj, diags));
+    }
+    let Ok(mut session) = Session::open(Path::new(path)) else {
+        return Ok((proj, diags));
+    };
+    let fixed = repair(&mut session);
+    session.save()?;
+    for f in &fixed {
+        eprintln!("{}", told(f));
+    }
+    load_and_check(path, false)
+}
+
+/// What was put right, in a line.
+fn told(f: &Repaired) -> String {
+    let d = &f.diagnostic;
+    format!(
+        "fixed {}:{} [{}]: {}",
+        d.file, d.start.line, d.code, f.description
+    )
 }
 
 fn cmd_check(args: &[String]) -> i32 {
-    let usage = "graft check <file|dir> [--json] [--time]";
+    let usage = "graft check <file|dir> [--fix] [--json] [--time]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
     };
+    if a.has("--fix") {
+        return match load_and_check(&path, true) {
+            Err(e) => fail(&e),
+            Ok((_, diags)) => {
+                print_diags(&diags, !a.has("--json"));
+                i32::from(!diags.is_empty())
+            }
+        };
+    }
     let t0 = Instant::now();
     let (proj, mut diags) = match project::load(Path::new(&path)) {
         Ok(x) => x,
@@ -258,7 +293,7 @@ fn default_output(path: &Path, os: link::Os) -> PathBuf {
 
 fn cmd_build(args: &[String]) -> i32 {
     let usage =
-        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--json] [--time]";
+        "graft build <file|dir> [-o out] [--target windows|linux] [--release] [--fix] [--json] [--time]";
     let (a, path) = match with_path(args, usage, 1) {
         Ok(x) => x,
         Err(code) => return code,
@@ -269,7 +304,7 @@ fn cmd_build(args: &[String]) -> i32 {
         Some(None) => return fail("unknown target: use `windows` or `linux`"),
     };
     let t0 = Instant::now();
-    let (proj, mut diags) = match load_and_check(&path) {
+    let (proj, mut diags) = match load_and_check(&path, a.has("--fix")) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
@@ -322,8 +357,8 @@ fn cmd_build(args: &[String]) -> i32 {
 }
 
 /// Checks a project that is to be run, and hands on its errors.
-fn load_to_run(path: &str) -> Result<project::Project, i32> {
-    match load_and_check(path) {
+fn load_to_run(path: &str, fix: bool) -> Result<project::Project, i32> {
+    match load_and_check(path, fix) {
         Err(e) => Err(fail(&e)),
         Ok((proj, diags)) if diags.is_empty() => Ok(proj),
         Ok((_, diags)) => {
@@ -336,11 +371,13 @@ fn load_to_run(path: &str) -> Result<project::Project, i32> {
 /// `graft run`: everything after the path belongs to the program, and its exit code
 /// is the one of the command.
 fn cmd_run(args: &[String]) -> i32 {
+    let fix = args.first().is_some_and(|a| a == "--fix");
+    let args = &args[usize::from(fix)..];
     let Some((path, rest)) = args.split_first().filter(|(p, _)| !p.starts_with('-')) else {
-        eprintln!("usage: graft run <file|dir> [args..]");
+        eprintln!("usage: graft run [--fix] <file|dir> [args..]");
         return 2;
     };
-    let proj = match load_to_run(path) {
+    let proj = match load_to_run(path, fix) {
         Ok(p) => p,
         Err(code) => return code,
     };
@@ -373,13 +410,13 @@ fn cmd_run(args: &[String]) -> i32 {
 }
 
 fn cmd_test(args: &[String]) -> i32 {
-    let usage = "graft test <file|dir> [name] [--json]";
+    let usage = "graft test <file|dir> [name] [--fix] [--json]";
     let (a, path) = match with_path(args, usage, 2) {
         Ok(x) => x,
         Err(code) => return code,
     };
     let human = !a.has("--json");
-    let (proj, diags) = match load_and_check(&path) {
+    let (proj, diags) = match load_and_check(&path, a.has("--fix")) {
         Ok(x) => x,
         Err(e) => return fail(&e),
     };
@@ -601,11 +638,7 @@ fn fix_files(path: &str, dry_run: bool, human: bool) -> Result<i32, i32> {
     let files = json_list(files.iter());
     if human {
         for f in &fixed {
-            let d = &f.diagnostic;
-            println!(
-                "fixed {}:{} [{}]: {}",
-                d.file, d.start.line, d.code, f.description
-            );
+            println!("{}", told(f));
         }
         print_diags(&left, true);
     } else {

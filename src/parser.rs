@@ -9,6 +9,7 @@ mod settle;
 mod stmts;
 mod types;
 
+use std::collections::HashMap;
 use std::mem;
 
 use crate::ast::{Category, Node, Span, EMPTY_LINE};
@@ -68,6 +69,7 @@ pub(crate) fn parse_all(
         return Err(errors);
     }
     let mut p = Parser::new(toks, file);
+    p.read_aliases();
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
@@ -203,6 +205,8 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
+    aliases: HashMap<String, (Vec<String>, Ty)>,
 }
 
 impl Parser {
@@ -220,6 +224,7 @@ impl Parser {
             wanted: None,
             returned: None,
             lent_until: 0,
+            aliases: HashMap::new(),
         }
     }
 
@@ -237,6 +242,7 @@ impl Parser {
         };
         *self = Parser {
             pos: self.pos,
+            aliases: mem::take(&mut self.aliases),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

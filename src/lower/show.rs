@@ -13,7 +13,14 @@ use crate::types::{is_tuple, Ty, BIG};
 /// Something to write: a fixed text or a value, by the word that stands for it.
 enum Shown {
     Text(String),
-    Value(Ty, Expr, Spec),
+    Value(Ty, Expr, Spec, Given),
+}
+
+/// The width and the digits after the point that come from other values.
+#[derive(Default, Clone, PartialEq)]
+struct Given {
+    width: Option<Expr>,
+    digits: Option<Expr>,
 }
 
 /// How a variant is written for a reader. Those of the library look as in Rust.
@@ -31,7 +38,8 @@ impl<'a> Lowerer<'a> {
     pub(super) fn shown(&mut self, out: Expr, ty: Ty, value: Expr, inside: bool) -> R<Expr> {
         Ok(match ty {
             Ty::I64 => self.runtime("__show_int", vec![out, value]),
-            Ty::F64 => self.runtime("__show_float", vec![out, value]),
+            Ty::F64 if inside => self.runtime("__show_float", vec![out, value]),
+            Ty::F64 => self.runtime("__show_float_alone", vec![out, value]),
             Ty::Bool => self.runtime("__show_bool", vec![out, value]),
             Ty::Char if inside => self.runtime("__show_quoted_char", vec![out, value]),
             Ty::Char => self.runtime("__show_char", vec![out, value]),
@@ -78,10 +86,19 @@ impl<'a> Lowerer<'a> {
         for piece in template {
             out.push(match piece {
                 Piece::Text(t) => Shown::Text(t),
-                Piece::Value(spec) => match values.next() {
-                    Some((ty, word)) => Shown::Value(ty, word, spec),
-                    None => return internal("a template with too few values"),
-                },
+                Piece::Value(spec) => {
+                    let mut given = Given::default();
+                    if spec.given_width {
+                        given.width = values.next().map(|(_, word)| word);
+                    }
+                    if spec.given_digits {
+                        given.digits = values.next().map(|(_, word)| word);
+                    }
+                    match values.next() {
+                        Some((ty, word)) => Shown::Value(ty, word, spec, given),
+                        None => return internal("a template with too few values"),
+                    }
+                }
             });
         }
         if !ending.is_empty() {
@@ -96,7 +113,7 @@ impl<'a> Lowerer<'a> {
     /// The text a message makes, and whether it was built and has to be freed.
     pub(super) fn message(&mut self, n: &'a Node, from: usize, ending: &str) -> R<(Expr, bool)> {
         let mut pieces = self.pieces(n, from, ending)?;
-        if let [Shown::Value(Ty::String, word, spec)] = pieces.as_slice() {
+        if let [Shown::Value(Ty::String, word, spec, _)] = pieces.as_slice() {
             if *spec == Spec::default() {
                 return Ok((word.clone(), false));
             }
@@ -112,7 +129,7 @@ impl<'a> Lowerer<'a> {
             out = match piece {
                 Shown::Text(t) if t.is_empty() => continue,
                 Shown::Text(t) => self.runtime("__add", vec![out, Expr::Text(t)]),
-                Shown::Value(ty, word, spec) => self.shown_as(out, ty, word, spec)?,
+                Shown::Value(ty, word, spec, given) => self.shown_as(out, ty, word, spec, given)?,
             };
             self.hold(&mut out);
             built = true;
@@ -121,8 +138,10 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The string `out` with a value written the way `spec` says.
-    fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec) -> R<Expr> {
-        let aligned = spec.width > 0;
+    fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec, given: Given) -> R<Expr> {
+        let aligned = spec.width > 0 || given.width.is_some();
+        let digits = spec.digits.map(|d| Expr::Const(i64::from(d)));
+        let digits = given.digits.or(digits);
         let mut out = out;
         let mut start = Expr::Const(0);
         let mut word = word;
@@ -132,11 +151,8 @@ impl<'a> Lowerer<'a> {
             start = out.clone().load(0);
             self.hold(&mut start);
         }
-        out = match (ty, spec.digits, spec.hex) {
-            (Ty::F64, Some(digits), _) => {
-                let digits = Expr::Const(i64::from(digits));
-                self.runtime("__show_fixed", vec![out, word, digits])
-            }
+        out = match (ty, digits, spec.hex) {
+            (Ty::F64, Some(digits), _) => self.runtime("__show_fixed", vec![out, word, digits]),
             (Ty::I64, _, true) => self.runtime("__show_hex", vec![out, word]),
             _ => self.shown(out, ty, word, spec.quoted)?,
         };
@@ -149,6 +165,7 @@ impl<'a> Lowerer<'a> {
                 Side::Zeros => 2,
             };
             let width = Expr::Const(i64::from(spec.width));
+            let width = given.width.unwrap_or(width);
             out = self.runtime("__pad", vec![out, start, width, Expr::Const(side)]);
         }
         Ok(out)
@@ -181,7 +198,7 @@ impl<'a> Lowerer<'a> {
     /// `print` writes the parts one by one instead of building a string.
     pub(super) fn print(&mut self, n: &'a Node) -> R<()> {
         let mut pieces = self.pieces(n, 0, "\n")?;
-        if let [Shown::Value(Ty::I64, word, spec), Shown::Text(end)] = pieces.as_slice() {
+        if let [Shown::Value(Ty::I64, word, spec, _), Shown::Text(end)] = pieces.as_slice() {
             if *spec == Spec::default() && end == "\n" {
                 let call = self.runtime("__print", vec![word.clone()]);
                 self.out.push(Stmt::Do(call));
@@ -197,13 +214,15 @@ impl<'a> Lowerer<'a> {
         for piece in pieces {
             let (put, word) = match piece {
                 Shown::Text(t) => ("__put_text", Expr::Text(t)),
-                Shown::Value(Ty::I64, word, spec) if spec == Spec::default() => ("__put_int", word),
-                Shown::Value(Ty::String, word, spec) if spec == Spec::default() => {
+                Shown::Value(Ty::I64, word, spec, _) if spec == Spec::default() => {
+                    ("__put_int", word)
+                }
+                Shown::Value(Ty::String, word, spec, _) if spec == Spec::default() => {
                     ("__put_text", word)
                 }
-                Shown::Value(ty, word, spec) => {
+                Shown::Value(ty, word, spec, given) => {
                     let empty = Expr::Text(String::new());
-                    let text = self.shown_as(empty, ty, word, spec)?;
+                    let text = self.shown_as(empty, ty, word, spec, given)?;
                     self.say("__put_text", text, true);
                     continue;
                 }

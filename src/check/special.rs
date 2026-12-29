@@ -269,18 +269,32 @@ impl<'s> Checker<'s> {
                 Piece::Text(_) => None,
             })
             .collect();
-        if specs.len() != values {
-            let msg = format!(
-                "the template has {} placeholder(s) `{{}}` for {values} value(s)",
-                specs.len()
-            );
+        let takes: usize = specs.iter().map(template::Spec::takes).sum();
+        if takes != values {
+            let msg =
+                format!("the template has {takes} placeholder(s) `{{}}` for {values} value(s)");
             self.error(cx, "E0212", n, msg, None);
             return;
         }
-        for (i, (spec, ty)) in specs.iter().zip(types).enumerate() {
+        // Widths and digits come before the value they are for.
+        let mut roles = Vec::with_capacity(values);
+        for spec in &specs {
+            roles.extend(std::iter::repeat_n(None, spec.takes() - 1));
+            roles.push(Some(spec));
+        }
+        for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
+            let Some(spec) = spec else {
+                if ty.is_some_and(|t| !matches!(t, Ty::I64 | Ty::Infer(_))) {
+                    let msg = "how wide a value is written is an `i64`".to_string();
+                    self.error(cx, "E0212", &n.kids[from + 1 + i], msg, None);
+                }
+                continue;
+            };
             let wrong = match ty {
                 Some(Ty::Infer(_)) | None => None,
-                Some(ty) if spec.digits.is_some() && ty != Ty::F64 => Some(("{:.2}", "f64", ty)),
+                Some(ty) if (spec.digits.is_some() || spec.given_digits) && ty != Ty::F64 => {
+                    Some(("{:.2}", "f64", ty))
+                }
                 Some(ty) if spec.hex && ty != Ty::I64 => Some(("{:x}", "i64", ty)),
                 _ => None,
             };

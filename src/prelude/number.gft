@@ -156,7 +156,17 @@ fn __exponent(x: f64) -> i64 {
     if field == 0 { -1074 } else { field - 1075 }
 }
 
+// With a point in any case, as it stands inside of other values.
 fn __show_float(out: i64, x: f64) -> i64 {
+    __write_float(out, x, false)
+}
+
+// By itself: a whole number has no point, and none has an exponent.
+fn __show_float_alone(out: i64, x: f64) -> i64 {
+    __write_float(out, x, true)
+}
+
+fn __write_float(out: i64, x: f64, alone: bool) -> i64 {
     if x != x {
         return __add(out, __word("NaN"));
     }
@@ -167,7 +177,7 @@ fn __show_float(out: i64, x: f64) -> i64 {
         y = -x;
     }
     if y == 0.0 {
-        return __add(s, __word("0.0"));
+        return __add(s, __word(if alone { "0" } else { "0.0" }));
     }
     if y > 1.7976931348623157e308 {
         return __add(s, __word("inf"));
@@ -182,17 +192,17 @@ fn __show_float(out: i64, x: f64) -> i64 {
         let m = to_i64(scaled + 0.5);
         if to_f64(m) / __POWERS[places] == y {
             let at = __digits(m, end);
-            return __show_decimal(s, at, end - at, end - at - places);
+            return __show_decimal(s, at, end - at, end - at - places, alone);
         }
     }
     let at = __heap() + 288;
     let point = __shortest(y, at);
-    __show_decimal(s, at, __peek(__heap() + 248), point)
+    __show_decimal(s, at, __peek(__heap() + 248), point, alone)
 }
 
 // Writes `count` digits with the point after the first `point` of them.
-fn __show_decimal(out: i64, at: i64, count: i64, point: i64) -> i64 {
-    if point < -4 || point > 16 {
+fn __show_decimal(out: i64, at: i64, count: i64, point: i64, alone: bool) -> i64 {
+    if !alone && (point < -4 || point > 16) {
         let mut s = __add_bytes(out, at, 1);
         if count > 1 {
             s = __add_bytes(__add_byte(s, '.'), at + 1, count - 1);
@@ -204,7 +214,7 @@ fn __show_decimal(out: i64, at: i64, count: i64, point: i64) -> i64 {
     }
     if count <= point {
         let whole = __add_zeros(__add_bytes(out, at, count), point - count);
-        return __add(whole, __word(".0"));
+        return if alone { whole } else { __add(whole, __word(".0")) };
     }
     __add_bytes(__add_byte(__add_bytes(out, at, point), '.'), at + point, count - point)
 }

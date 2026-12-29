@@ -10,12 +10,29 @@ use std::sync::{Mutex, OnceLock};
 
 /// Type names the language defines, which a declaration may not reuse.
 pub const BUILTIN_TYPES: &[&str] = &[
-    "i64", "f64", "bool", "char", "unit", "vec", "string", "map", "option", "result", "range",
-    "set", "deque", "heap", "big", "Ordering",
+    "i64",
+    "f64",
+    "bool",
+    "char",
+    "unit",
+    "vec",
+    "string",
+    "map",
+    "option",
+    "result",
+    "range",
+    "set",
+    "deque",
+    "heap",
+    "big",
+    "Ordering",
+    "Reverse",
+    "BinaryHeap",
 ];
 
 /// The types of the library whose fields are for the library alone.
-pub(crate) const SEALED_TYPES: &[&str] = &["map", "range", "set", "deque", "heap", "big"];
+pub(crate) const SEALED_TYPES: &[&str] =
+    &["map", "range", "set", "deque", "heap", "big", "BinaryHeap"];
 
 /// The type of `a..b`.
 pub(crate) const RANGE: Ty = Ty::Named("range", &[]);

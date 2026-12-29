@@ -111,7 +111,7 @@ impl Parser {
             true => self.type_args()?,
             false => Vec::new(),
         };
-        if let Some(ty) = habits::type_of(&name, &args) {
+        if let Some(ty) = self.aliased(&name, &args).or(habits::type_of(&name, &args)) {
             return Ok(ty);
         }
         let wrong = |msg: String| {
