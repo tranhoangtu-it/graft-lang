@@ -493,3 +493,32 @@ fn both_builds_name_the_place_of_an_error_deep_in_other_functions() {
         assert_eq!((ran.out.as_str(), ran.err.as_str()), ("3\n", place));
     }
 }
+
+/// What is known about a quotient of numbers of both signs decides whether an index is checked.
+#[test]
+fn an_index_from_a_division_is_checked_where_it_can_be_too_large() {
+    let program = |least: i64, most: i64, x: i64, y: i64, plus: i64| {
+        format!(
+            "fn pick(x: i64, y: i64) -> i64 {{\n\
+                let v = [1, 2, 3, 4, 5, 6, 7, 8];\n\
+                if x >= {least} && x <= {most} && y >= 1 && y <= 10 {{\n        return v[x / y + {plus}];\n    }}\n\
+                0\n}}\n\n\
+            fn main() uses io {{\n    let n = args().len();\n    print(pick({x} + n, {y} - n));\n}}\n"
+        )
+    };
+    for (least, most, x, y, plus) in [
+        (-10, -5, -5, 10, 10),
+        (-10, -5, -10, 1, 10),
+        (-10, 5, 5, 1, 4),
+        (-10, 5, -10, 1, 5),
+        (5, 10, 10, 1, 0),
+        (5, 10, 5, 10, 0),
+    ] {
+        let index = x / y + plus;
+        let (out, code) = same_both_ways(&program(least, most, x, y, plus));
+        match (0..8).contains(&index) {
+            true => assert_eq!((out, code), (format!("{}\n", index + 1), 0)),
+            false => assert_eq!(code, 101, "{x} / {y} + {plus}"),
+        }
+    }
+}
