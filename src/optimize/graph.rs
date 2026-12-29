@@ -224,6 +224,7 @@ pub(super) struct Graph {
     pub(super) insts: Vec<Inst>,
     pub(super) blocks: Vec<Block>,
     pub(super) symbols: Vec<Symbol>,
+    symbol_at: HashMap<Symbol, u32>,
     pub(super) calls: Vec<(Target, Vec<Val>)>,
     pub(super) phis: Vec<Vec<Val>>,
     pub(super) faults: Vec<Fault>,
@@ -274,12 +275,12 @@ impl Graph {
     }
 
     pub(super) fn symbol(&mut self, symbol: Symbol) -> Val {
-        let known = self.symbols.iter().position(|s| *s == symbol);
-        let at = known.unwrap_or_else(|| {
+        let next = self.symbols.len() as u32;
+        let at = *self.symbol_at.entry(symbol.clone()).or_insert(next);
+        if at == next {
             self.symbols.push(symbol);
-            self.symbols.len() - 1
-        });
-        self.free(Op::Symbol(at as u32))
+        }
+        self.free(Op::Symbol(at))
     }
 
     pub(super) fn op(&self, v: Val) -> Op {

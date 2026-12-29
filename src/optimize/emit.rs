@@ -89,9 +89,9 @@ pub(super) fn emit(
     let kept = places.slots as usize + places.kept_points.len();
     let mut words = slots + kept + saved.unwrap_or(0);
     let mut frames = Vec::with_capacity(g.frames.len());
-    for size in &g.frames {
+    for (size, is_used) in g.frames.iter().zip(used_frames(g, shape)) {
         frames.push(8 * words.min(MAX_FRAME_SLOTS) as i32);
-        words += *size as usize;
+        words += if is_used { *size as usize } else { 0 };
     }
     let own = &units.all[unit as usize];
     if words > MAX_FRAME_SLOTS {
@@ -146,6 +146,26 @@ pub(super) fn emit(
         file: own.file,
         line: own.line,
     })
+}
+
+/// Which blocks of the frame are still in memory.
+fn used_frames(g: &Graph, shape: &Shape) -> Vec<bool> {
+    let mut is_used = vec![false; g.frames.len()];
+    let mut note = |v: Val| {
+        if let Op::Frame(frame, _) = g.op(v) {
+            is_used[frame as usize] = true;
+        }
+    };
+    for b in &shape.order {
+        for v in &g.blocks[*b as usize].insts {
+            g.reads(*v, &mut note);
+        }
+        let last = g.end_reads(*b);
+        if last != NONE {
+            note(last);
+        }
+    }
+    is_used
 }
 
 fn mentions(at: &Place, r: Reg) -> bool {
