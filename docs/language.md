@@ -492,6 +492,47 @@ The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
 again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
 
+## Changing a program while it runs
+
+`graft run --hot <file|dir>` runs a program and watches its files. When one of them is saved, the
+changed code goes to the running program, usually within a tenth of a second, and the program keeps
+its variables, its open files and whatever it has done so far.
+
+```graft
+fn describe(tick: i64) -> string {
+    "tick {tick}"
+}
+
+fn main() {
+    let mut tick = 0;
+    while tick < 1000 {
+        tick += 1;
+        print(describe(tick));
+        sleep_ms(100);
+    }
+}
+```
+
+While this runs, change the text in `describe`, save, and the next line is printed in the new way.
+Change what the loop in `main` does, and the loop goes on in the new code from its next round, with
+`tick` as it was. After each change a line on the standard error output says what became of it:
+
+```text
+[hot] describe from now on (3 ms)
+```
+
+A changed function counts from its next call on. A loop that is running moves to the new code at the
+end of a round, provided that the variables around it have the same names and types as before. If they
+do not, for example because a new variable was declared before the loop, the loop goes on as it was,
+the line says so, and the rest of the change still counts. The same holds for structs: code that is
+running with values of the old shape is never mixed with code for the new one. A program with errors
+changes nothing; the errors are shown, and the program goes on as it was until they are gone.
+
+With `--json` each line is an object, with `"hot"` saying what happened (`applied`, `errors` or
+`failed`) and the names of the functions in `live`, `waiting`, `kept` and `unused`. The browser editor
+does the same with its button "Live", without saving first. Programs that run like this are a little
+slower, because every call looks up where the newest code is.
+
 ## Documentation without a network
 
 The compiler carries its documentation, so what it prints fits the version that prints it.
