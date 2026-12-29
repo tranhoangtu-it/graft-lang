@@ -56,6 +56,7 @@ fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::Int(kind) => kind.name(),
         Ty::F64 => "f64",
         Ty::Char => "char",
+        Ty::Bool => "bool",
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
         _ => return None,
     })
@@ -253,6 +254,10 @@ impl<'s> Checker<'s> {
         }
         let looked = self.child(a, 0, cx, |c, x, cx| c.look(x, want, cx))?;
         cx.note(a, looked.ty);
+        // `m.entry(k).or_default()` adds the entry, even if it is only looked at then.
+        if a.val == "&mut" && looked.is_writable() {
+            self.freshen(&a.kids[0]);
+        }
         Some(looked)
     }
 
@@ -832,8 +837,10 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
-        // A borrowed parameter is not converted by a call around it.
-        if let Ty::Ref(..) | Ty::Slice(..) = param {
+        let is_parts = matches!(got, Ty::Vec(Ty::Char | Ty::String));
+        let is_joined = is_parts && matches!(param, Ty::Ref(Ty::String, false));
+        // Any other borrowed parameter is not converted by a call around it.
+        if matches!(param, Ty::Ref(..) | Ty::Slice(..)) && !is_joined {
             let msg = format!(
                 "argument: expected `{}`, found `{}`",
                 param.name(),

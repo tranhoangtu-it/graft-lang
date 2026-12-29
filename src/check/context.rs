@@ -145,7 +145,7 @@ pub(super) struct Access {
 }
 
 /// Whether one field path lies on the way to the other, or they are the same.
-pub(super) fn overlap(a: &str, b: &str) -> bool {
+pub(crate) fn overlap(a: &str, b: &str) -> bool {
     let within = |outer: &str, inner: &str| {
         outer.is_empty()
             || inner

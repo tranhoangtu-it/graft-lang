@@ -323,3 +323,10 @@ fn remove_file(path: &string) -> result<unit, string> uses io {
     }
     ok()
 }
+
+// The arguments of the program as Rust gives them, with the name of the program first.
+fn all_args() -> vec<string> uses io {
+    let mut out = ["program"];
+    out.append(args());
+    out
+}

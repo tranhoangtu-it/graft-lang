@@ -137,6 +137,17 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("Vec", [_]) => Ty::Vec(elem(args)?),
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
+        // What went wrong is told by a text here.
+        ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
+        ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
+        (
+            "io::Error"
+            | "num::ParseIntError"
+            | "ParseIntError"
+            | "num::ParseFloatError"
+            | "ParseFloatError",
+            [],
+        ) => Ty::String,
         ("HashMap", [_, _]) => Ty::with_args("map", args),
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
@@ -254,6 +265,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("io", "read_to_string", 1) => return Ok(call("ok", vec![call("read_input", vec![])])),
         ("fs", "read_to_string", 1) => "read_file",
         ("fs", "write", 2) => "write_file",
+        ("env", "args", 0) => "all_args",
         // The functions of these types are in modules of the library.
         ("usize", ..) => return Ok(call(&format!("u64::{last}"), args)),
         ("isize", ..) => return Ok(call(&format!("i64::{last}"), args)),
@@ -338,10 +350,21 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What a function for `Display` writes with.
         "write_str" | "pad" if count == 2 => call(".write_text", args),
         "write_char" if count == 2 => call(".push", args),
+        "write_all" if count == 2 && args[1].kind == Kind::Call && args[1].val == ".bytes" => {
+            let text = args.swap_remove(1).kids;
+            args.extend(text);
+            call(".write_text", args)
+        }
         "fmt" if count == 2 => {
             let text = call(".to_string", vec![args.remove(0)]);
             args.push(text);
             call(".write_text", args)
+        }
+        // `.map(Some)`: what makes a value, as a function.
+        "map" | "and_then" | "map_err" if count == 2 && makes_value(&args[1]) => {
+            let made = args.swap_remove(1);
+            args.push(maker(made));
+            call(&format!(".{name}"), args)
         }
         "take" if on(Kind::Call, "std::iter::repeat", 1) => {
             let value = args.remove(0).kids;
@@ -458,6 +481,25 @@ pub(super) fn function_path(name: &str) -> Option<Node> {
     Some(Node::new(Kind::Lambda, "", vec![bind, body]))
 }
 
+/// Whether a name alone stands for what puts a value into `Some`, `Ok`, `Err` or `Reverse`.
+fn makes_value(n: &Node) -> bool {
+    let known = ["some", "ok", "err", "Reverse"];
+    n.kind == Kind::Var && known.contains(&variant(&n.val))
+}
+
+/// `|x| Some(x)` for `Some`.
+fn maker(name: Node) -> Node {
+    let span = name.span;
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let made = new(
+        Kind::Call,
+        variant(&name.val),
+        vec![new(Kind::Var, "x", vec![])],
+    );
+    let body = new(Kind::Block, "", vec![made]);
+    new(Kind::Lambda, "", vec![new(Kind::Bind, "x", vec![]), body])
+}
+
 /// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
 pub(super) fn writes(n: &Node) -> bool {
     let known = [".write_text", ".write_line", ".flush"];
@@ -539,6 +581,15 @@ pub(super) fn kept(ty: Ty) -> Ty {
     }
 }
 
+/// The type with a `vec` for each `[T; N]` in it: an array lies in the frame of the function
+/// that declares it, so one that is kept elsewhere or handed over is a list.
+pub(super) fn on_the_heap(ty: Ty) -> Ty {
+    ty.map(&mut |t| match t {
+        Ty::Arr(elem, _) => Some(Ty::Vec(on_the_heap(*elem).leak())),
+        _ => None,
+    })
+}
+
 /// `&x` as the value of a variable that gets others later: a copy, since a borrow stays
 /// with one place.
 pub(super) fn copied(n: Node) -> Node {
@@ -611,7 +662,17 @@ impl Parser {
             if !is_import && !is_alias(0) && !(self.is_word("pub") && is_alias(1)) {
                 return Ok(());
             }
-            while !matches!(self.bump()?.0, T::Semi | T::Eof) {}
+            // `type Pair = [i64; 2];` has a semicolon inside.
+            let mut open = 0;
+            loop {
+                match self.bump()?.0 {
+                    T::LBracket => open += 1,
+                    T::RBracket => open -= 1,
+                    T::Semi if open == 0 => break,
+                    T::Eof => break,
+                    _ => {}
+                }
+            }
         }
     }
 

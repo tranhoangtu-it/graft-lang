@@ -382,6 +382,11 @@ impl Parser {
                 Some(Ty::Vec(item.leak()))
             }
             ("Into", [ty]) => Some(*ty),
+            // What a program writes to is a string or, far more often, its output.
+            ("Write", []) if path.contains("fmt") => Some(Ty::String),
+            ("Write", []) => Some(Ty::named("Stdout")),
+            // `Box<dyn Error>`
+            ("Error", []) => Some(Ty::String),
             ("AsRef", [Ty::String]) => Some(STR_REF),
             ("ToString" | "Display", []) => None,
             _ => None,

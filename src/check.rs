@@ -41,6 +41,7 @@ use types::Position;
 
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
+pub(crate) use context::overlap;
 pub(crate) use matches::literal;
 pub(crate) use places::FRESH;
 pub(crate) use special::{number_type, raw_op};
@@ -641,6 +642,11 @@ impl<'s> Checker<'s> {
             _ if holds && n.kind == Kind::Call && is_input(n) => {
                 let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "take it out with `unwrap`".to_string()))
+            }
+            (Ty::Ref(Ty::String, false), Ty::Vec(Ty::Char | Ty::String)) => {
+                let nothing = Node::new(Kind::Str, "", vec![]);
+                let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
+                Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
             }
             (Ty::Char, has) if has.is_whole() => wrap("to_char", n.clone()),
             (Ty::String, has) if has.is_scalar() => wrap("to_string", n.clone()),

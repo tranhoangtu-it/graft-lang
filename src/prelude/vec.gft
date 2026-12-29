@@ -1048,8 +1048,14 @@ fn to_set<T>(v: &[T]) -> set<T> {
 }
 
 fn to_btree_set<T>(v: &[T]) -> BTreeSet<T> {
-    let mut items = sorted(v);
-    items.dedup();
+    let all = sorted(v);
+    let mut items: vec<T> = __room(len(all));
+    for i, x in all {
+        // The last one of those that are equal counts.
+        if i + 1 == len(all) || all[i + 1] != x {
+            items.push(clone(x));
+        }
+    }
     __btree_set_of(items)
 }
 

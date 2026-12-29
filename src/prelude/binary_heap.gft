@@ -28,16 +28,43 @@ fn clear<T>(h: &mut BinaryHeap<T>) {
 
 // The elements from the least to the greatest.
 fn into_sorted_vec<T>(h: &BinaryHeap<T>) -> vec<T> {
-    let mut out: vec<T> = [];
-    for x in h.items.to_vec().rev() {
+    let mut items = clone(h.items.items);
+    for end in (1..len(items)).rev() {
+        items.swap(0, end);
+        __heap_down(&mut items, 0, end);
+    }
+    let mut out: vec<T> = __room(len(items));
+    for x in items {
         match x {
-            Reverse(y) => { out.push(clone(y)); }
+            Reverse(y) => { out.push(y); }
         }
     }
     out
 }
 
+// Many new elements at once are put in order together, few one after the other.
 fn append<T>(h: &mut BinaryHeap<T>, more: &[T]) {
+    let start = len(h.items);
+    let count = len(more);
+    let all = start + count;
+    if count == 0 {
+        return;
+    }
+    let steps = if start == 0 {
+        0
+    } else if all <= 2048 {
+        63 - leading_zeros(start)
+    } else {
+        11
+    };
+    if start < count || 2 * all < count * steps {
+        let mut items = take(&mut h.items.items);
+        for x in more {
+            items.push(Reverse(clone(x)));
+        }
+        h.items = __heap_of(items);
+        return;
+    }
     for x in more {
         h.push(clone(x));
     }

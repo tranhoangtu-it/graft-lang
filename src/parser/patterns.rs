@@ -61,7 +61,14 @@ impl Parser {
                     Ok(())
                 })?;
             }
-            if self.eat(&T::LParen)? {
+            // `Shape::Path(..)`, whatever it holds.
+            let after = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+            let has_rest = after(1) == Some(&T::DotDot) && after(2) == Some(&T::RParen);
+            if *self.peek() == T::LParen && has_rest {
+                self.bump()?;
+                self.bump()?;
+                end = self.bump()?.2;
+            } else if self.eat(&T::LParen)? {
                 end = self.list(&T::RParen, |p| {
                     binds.push(p.inner_pattern()?);
                     Ok(())

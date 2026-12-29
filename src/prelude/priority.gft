@@ -1,13 +1,19 @@
 // Functions of `heap`. No element is less than the one at half its position, so the first
-// is the least of all.
+// is the least of all. Elements that are equal come out in the order in which the heap of
+// Rust gives them, so a program that depends on it does the same here.
 fn push<T>(h: &mut heap<T>, x: T) {
     h.items.push(x);
-    let step = __stride(h.items);
-    let base = __word(h.items) + 8;
-    let mut at = len(h.items) - 1;
+    __heap_up(&mut h.items, len(h.items) - 1);
+}
+
+// Moves an element up to where the one above it is not greater.
+fn __heap_up<T>(v: &mut vec<T>, from: i64) {
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    let mut at = from;
     while at > 0 {
         let above = (at - 1) / 2;
-        if h.items[at] >= h.items[above] {
+        if v[at] >= v[above] {
             break;
         }
         __swap(base + at * step, base + above * step, step);
@@ -15,7 +21,29 @@ fn push<T>(h: &mut heap<T>, x: T) {
     }
 }
 
-// Takes out the least element.
+// Moves an element down, among the first `end`, to where none below it is less.
+fn __heap_down<T>(v: &mut vec<T>, from: i64, end: i64) {
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    let mut at = from;
+    loop {
+        let mut below = 2 * at + 1;
+        if below >= end {
+            break;
+        }
+        if below + 1 < end && v[below + 1] <= v[below] {
+            below += 1;
+        }
+        if v[at] <= v[below] {
+            break;
+        }
+        __swap(base + at * step, base + below * step, step);
+        at = below;
+    }
+}
+
+// Takes out the least element. The last one goes to its place, all the way down, and then
+// up again: it most likely belongs near the end.
 fn pop<T>(h: &mut heap<T>) -> option<T> {
     let last = len(h.items) - 1;
     if last < 0 {
@@ -31,16 +59,25 @@ fn pop<T>(h: &mut heap<T>) -> option<T> {
         if below >= last {
             break;
         }
-        if below + 1 < last && h.items[below + 1] < h.items[below] {
+        if below + 1 < last && h.items[below + 1] <= h.items[below] {
             below += 1;
-        }
-        if h.items[at] <= h.items[below] {
-            break;
         }
         __swap(base + at * step, base + below * step, step);
         at = below;
     }
+    if last > 0 {
+        __heap_up(&mut h.items, at);
+    }
     least
+}
+
+// Makes a heap of a list in any order.
+fn __heap_of<T>(items: vec<T>) -> heap<T> {
+    let mut items = items;
+    for i in (0..len(items) / 2).rev() {
+        __heap_down(&mut items, i, len(items));
+    }
+    heap { items }
 }
 
 // A copy of the least element.

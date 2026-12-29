@@ -5,6 +5,7 @@ use super::flow::{can_leave, Var};
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::check;
 use crate::ir::{Expr, Local, Stmt};
 use crate::types::{Ty, BIG};
 
@@ -14,25 +15,34 @@ pub(super) struct Want {
     pub(super) locals: Vec<Local>,
 }
 
-/// What a `string` variable has added to it by an assignment such as
-/// `s = s + a + b;`, when none of that needs the variable itself.
-fn added(s: &Node) -> Option<Vec<&Node>> {
-    fn mentions(n: &Node, name: &str) -> bool {
-        (matches!(n.kind, Kind::Var | Kind::Call | Kind::Assign)
-            && n.val.split('.').next() == Some(name))
-            || n.kids.iter().any(|k| mentions(k, name))
+/// Whether the text that `n` gives can be the one at `path` itself, and not only one that
+/// was made with its help.
+fn is_part_of(n: &Node, path: &str) -> bool {
+    match n.kind {
+        Kind::Var => check::overlap(&n.val, path),
+        Kind::Field | Kind::Index | Kind::Ref => is_part_of(&n.kids[0], path),
+        Kind::Call | Kind::Binary | Kind::Str => false,
+        _ => n.kids.iter().any(|k| is_part_of(k, path)),
     }
-    let root = s.val.split('.').next()?;
+}
+
+/// What a `string` variable has added to it by an assignment such as
+/// `s = s + a + b;`, when that can be done where it is.
+fn added(s: &Node) -> Option<Vec<&Node>> {
     let mut parts = Vec::new();
     let mut n = &s.kids[0];
     while n.kind == Kind::Binary && n.val == "+" {
         parts.push(&n.kids[1]);
         n = &n.kids[0];
     }
+    // The first one is added as it is, even if it is the variable. After that the variable
+    // can be somewhere else.
+    let stays = parts.len() == 1 || !parts.iter().any(|p| is_part_of(p, &s.val));
     let fits = n.kind == Kind::Var
         && n.val == s.val
         && !parts.is_empty()
-        && !parts.iter().any(|p| can_leave(p) || mentions(p, root));
+        && !parts.iter().any(|p| can_leave(p))
+        && stays;
     parts.reverse();
     fits.then_some(parts)
 }

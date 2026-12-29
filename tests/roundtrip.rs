@@ -125,6 +125,15 @@ fn kept(ty: &str) -> &str {
     match ty {
         "&[i64]" => "vec<i64>",
         "&string" => "string",
+        ty => handed_over(ty),
+    }
+}
+
+/// The type of a parameter, where an array is a list.
+fn handed_over(ty: &str) -> &str {
+    match ty {
+        "[i64; 4]" => "vec<i64>",
+        "[bool; 4096]" => "vec<bool>",
         ty => ty,
     }
 }
@@ -300,6 +309,11 @@ fn inner_pattern(r: &mut Rng) -> Node {
 
 fn arm(r: &mut Rng, depth: u32, is_value: bool) -> Node {
     let mut kids: Vec<Node> = (0..=r.below(2)).map(|_| pattern(r)).collect();
+    // Several patterns that give names to something are read as an arm for each.
+    let has_names = |p: &Node| graft::ast::binding(p).iter().any(|b| b.val != "_");
+    if kids.iter().any(has_names) {
+        kids.truncate(1);
+    }
     if r.chance(25) {
         kids.push(node(Kind::Guard, "", vec![expr(r, 1)]));
     }
@@ -421,7 +435,11 @@ fn stmt(r: &mut Rng, depth: u32) -> Node {
 fn typed(r: &mut Rng, kind: Kind, name: String) -> Node {
     let ty = pick(r, TYPES);
     // Parameters are called `p0` and so on, and only they can be lent.
-    let ty = if name.starts_with('p') { ty } else { kept(ty) };
+    let ty = if name.starts_with('p') {
+        handed_over(ty)
+    } else {
+        kept(ty)
+    };
     node(kind, name, vec![node(Kind::Type, ty, vec![])])
 }
 

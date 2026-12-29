@@ -1,0 +1,8 @@
+// Functions of `bool`.
+fn then<T>(holds: bool, value: fn() -> T) -> option<T> {
+    if holds { some(value()) } else { none }
+}
+
+fn then_some<T>(holds: bool, value: T) -> option<T> {
+    if holds { some(value) } else { none }
+}

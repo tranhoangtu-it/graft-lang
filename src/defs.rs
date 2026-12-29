@@ -480,9 +480,27 @@ impl Signatures {
         }
     }
 
+    /// The function `Name::default()` with which the program says what a value of a type of
+    /// its own starts as.
+    pub(crate) fn own_start(&self, ty: Ty) -> Option<&'static str> {
+        let Ty::Named(name, args) = ty else {
+            return None;
+        };
+        if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
+            return None;
+        }
+        let full = format!("{name}::default");
+        let sig = self.function(&full)?;
+        let gives = sig.ret.subst(&sig.generics, args) == ty;
+        (sig.params.is_empty() && sig.generics.len() == args.len() && gives).then(|| intern(&full))
+    }
+
     /// Whether a value of all zeros, with something empty where it owns a list, is one to
-    /// start from.
+    /// start from, or the program says what is.
     pub(crate) fn has_start(&self, ty: Ty) -> bool {
+        if self.own_start(ty).is_some() {
+            return true;
+        }
         match ty {
             Ty::I64 | Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Char | Ty::String | Ty::Vec(_) => true,
             Ty::Named("option", _) => true,

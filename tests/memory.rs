@@ -73,11 +73,9 @@ fn a_program_using_text_arrays_and_borrows_is_clean() {
 
 #[test]
 fn types_are_only_allowed_where_the_memory_model_can_honour_them() {
-    assert_eq!(codes("fn f(a: [i64; 4]) {}"), ["E0401"]);
-    assert_eq!(
-        codes("fn f() -> [i64; 2] { return [1, 2]; }"),
-        ["E0401", "E0201"]
-    );
+    // An array that leaves the function that declares it is a list.
+    assert!(codes("fn f(a: [i64; 4]) {}\nfn main() { f([1, 2, 3, 4]); }").is_empty());
+    assert!(codes("fn f() -> [i64; 2] { return [1, 2]; }").is_empty());
     // A function returns values of its own, and so what it was lent has to be copied.
     assert_eq!(codes("fn f(a: &[i64]) -> &[i64] { return a; }"), ["E0402"]);
     assert!(codes("fn f(a: &[i64]) -> &[i64] { return clone(a); }").is_empty());
@@ -296,9 +294,9 @@ fn fixes_repair_kind_mutability_and_signature_mistakes() {
     let twice = apply_first_fix(&once);
     assert!(codes(&twice).is_empty(), "{twice}");
 
-    let by_value = "fn f(a: [i64; 2]) {}\n";
-    let fixed = apply_first_fix(by_value);
-    assert!(fixed.contains("fn f(a: &[i64])"), "{fixed}");
+    let array = "fn main() { let a: [i64; 2] = [1, 2]; let b = a; }\n";
+    let fixed = apply_first_fix(array);
+    assert!(fixed.contains("let b = clone(&a);"), "{fixed}");
     assert!(codes(&fixed).is_empty(), "{fixed}");
 }
 

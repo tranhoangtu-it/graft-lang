@@ -25,6 +25,28 @@ fn compound(t: &T) -> Option<&'static str> {
     })
 }
 
+/// `A(x) | B(x) => ..` as an arm for each of the patterns, if they give names to anything.
+fn one_each(arm: Node) -> Vec<Node> {
+    let count = crate::ast::patterns(&arm).len();
+    let has_names = |p: &Node| crate::ast::binding(p).iter().any(|b| b.val != "_");
+    if count < 2 || !crate::ast::patterns(&arm).iter().any(has_names) {
+        return vec![arm];
+    }
+    let one = |i: usize| {
+        let mut kids = vec![arm.kids[i].clone()];
+        kids.extend(arm.kids[count..].iter().cloned());
+        let own = Node::new(Kind::Arm, "", kids).at(arm.span);
+        match i {
+            0 => Node {
+                comments: arm.comments.clone(),
+                ..own
+            },
+            _ => own,
+        }
+    };
+    (0..count).map(one).collect()
+}
+
 impl Parser {
     pub(super) fn block(&mut self) -> R<Node> {
         self.nested(|p| p.in_header(false, Self::block_inner))
@@ -213,7 +235,11 @@ impl Parser {
             );
         }
         self.bump()?;
-        let value = habits::copied(self.ranged()?);
+        // `text += &more` only looks at what it adds.
+        let value = match op.is_empty() {
+            true => habits::copied(self.ranged()?),
+            false => habits::looked_at(self.ranged()?),
+        };
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
             let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
@@ -645,7 +671,7 @@ impl Parser {
                         "expected `}` to close the match, found end of input".to_string(),
                     );
                 }
-                kids.push(p.arm()?);
+                kids.extend(one_each(p.arm()?));
             }
             end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
@@ -653,17 +679,31 @@ impl Parser {
         if let Some((key, list)) = changes::place_to_change(&kids[0]) {
             // `some(x)` finds the position, and `x` is what is there.
             let is_simple = |arm: &Node| {
-                arm.kids[0].kids.is_empty()
-                    || arm.kids.len() == 2 && {
-                        let p = &arm.kids[0];
-                        p.val == "some" && matches!(&p.kids[..], [k] if k.kind == Kind::Bind)
-                    }
+                let p = &arm.kids[0];
+                let is_one = |k: &Node| k.kind == Kind::Bind && names::parts(&k.val).is_none();
+                p.kids.is_empty()
+                    || p.val == "some"
+                        && match (&p.kids[..], &arm.kids[1..]) {
+                            ([k], [_]) => k.kind == Kind::Bind,
+                            ([k], [guard, _]) => guard.kind == Kind::Guard && is_one(k),
+                            _ => false,
+                        }
             };
             if kids[1..].iter().all(is_simple) {
                 kids[0] = key;
                 for arm in &mut kids[1..] {
-                    if let [pattern, body] = arm.kids.as_mut_slice() {
-                        changes::changed_where_it_is(pattern, body, &list);
+                    match arm.kids.as_mut_slice() {
+                        [pattern, body] => {
+                            changes::changed_where_it_is(pattern, body, &list);
+                        }
+                        [pattern, guard, body] => {
+                            let name = pattern.kids.first().map(|k| k.val.clone());
+                            if changes::changed_where_it_is(pattern, body, &list) {
+                                let name = name.unwrap_or_default();
+                                changes::found_in(guard, names::variable(&name).0, &list);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }

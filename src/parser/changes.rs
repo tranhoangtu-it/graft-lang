@@ -66,6 +66,26 @@ pub(super) fn changed_where_it_is(pattern: &mut Node, body: &mut Node, list: &No
     true
 }
 
+/// The same place in the condition of an arm: `level.0` is `list[level_at].0` there.
+pub(super) fn found_in(cond: &mut Node, name: &str, list: &Node) {
+    for k in &mut cond.kids {
+        found_in(k, name, list);
+    }
+    if cond.kind != Kind::Var {
+        return;
+    }
+    let mut parts = cond.val.split('.');
+    if parts.next() != Some(name) {
+        return;
+    }
+    let span = cond.span;
+    let at = Node::new(Kind::Var, format!("{name}_at"), vec![]).at(span);
+    let place = Node::new(Kind::Index, "", vec![list.clone(), at]).at(span);
+    *cond = parts.fold(place, |of, field| {
+        Node::new(Kind::Field, field, vec![of]).at(span)
+    });
+}
+
 /// What the position of `bind` in `list` is called, and `let bind = &mut list[position];`
 pub(super) fn named_place(bind: &Node, list: &Node) -> (String, Node) {
     let span = bind.span;

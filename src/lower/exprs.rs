@@ -200,6 +200,14 @@ impl<'a> Lowerer<'a> {
 
     /// The element of a map under a key; a missing one is added with a value to start from.
     fn fresh_entry(&mut self, n: &'a Node, base: Spot, ty: Ty) -> R<Spot> {
+        if self.has_own_start(ty)? {
+            let at = self.started_slot(n, base, ty)?;
+            return Ok(Spot {
+                place: Place::at(at),
+                ty,
+                owner: None,
+            });
+        }
         let at = self.map_slot(n, base)?;
         let at = self.steady(at);
         let place = Place::at(at);

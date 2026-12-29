@@ -240,8 +240,15 @@ struct Parser {
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
     shows: bool,
-    /// Declarations from inside of functions.
+    /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
+    /// The next type is declared with `#[derive(Default)]`.
+    starts: bool,
+    /// How many elements the arrays among its fields have, for an array of arrays the inner
+    /// one first.
+    lengths: Vec<(String, u32)>,
+    /// The variant with `#[default]` of the enum being read.
+    first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
 }
@@ -274,6 +281,9 @@ impl Parser {
             after: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
+            starts: false,
+            lengths: Vec::new(),
+            first_variant: T::Eof,
             also: Vec::new(),
         }
     }

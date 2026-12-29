@@ -1,5 +1,7 @@
 //! Declarations: functions, structs, enums and constants.
 
+use std::mem;
+
 use crate::ast::{Kind, Node};
 use crate::lexer::{is_name, SyntaxError, T};
 
@@ -151,7 +153,8 @@ impl Parser {
         self.bump()?;
         self.eat(&T::Bang)?;
         self.expect(T::LBracket)?;
-        let is_empty = ["derive", "inline", "allow", "must_use", "warn"]
+        // `#[default]` before a variant, which `enum_item` looks for.
+        let is_empty = ["derive", "inline", "allow", "must_use", "warn", "default"]
             .iter()
             .any(|w| self.is_word(w));
         if !is_empty {
@@ -164,6 +167,7 @@ impl Parser {
         let mut open = 1;
         while open > 0 {
             match self.bump()?.0 {
+                T::Ident(w) if w == "Default" => self.starts = true,
                 T::LBracket => open += 1,
                 T::RBracket => open -= 1,
                 T::Eof => return self.expect(T::RBracket).map(|_| ()),
@@ -256,7 +260,7 @@ impl Parser {
         self.skip_where()?;
         self.tails = false;
         self.returned = ret.ty.get();
-        let apart = std::mem::take(&mut self.apart);
+        let apart = mem::take(&mut self.apart);
         let mut body = self.block()?;
         for (names, whole) in apart.into_iter().rev() {
             let span = body.span;
@@ -357,7 +361,10 @@ impl Parser {
             false => self.ident("a parameter name")?,
         };
         self.expect(T::Colon)?;
-        let t = self.ty()?;
+        let t = self.type_node(|ty| match ty {
+            Ty::Arr(..) => habits::on_the_heap(ty),
+            ty => ty,
+        })?;
         let e = t.span.end;
         // What is lent is changed or not as its type says.
         let is_lent = matches!(t.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..)));
@@ -368,11 +375,59 @@ impl Parser {
         Ok(Node::new(kind, name, vec![t]).at(self.span(s, e)))
     }
 
+    /// `fn Name::default() -> Name { value }`
+    fn start_with(&mut self, name: &str, value: Node) {
+        let span = value.span;
+        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+        let ret = new(Kind::Type, name, vec![]);
+        ret.ty.set(Ty::with_args(name, &[]));
+        let parts = vec![
+            new(Kind::Params, "", vec![]),
+            ret,
+            new(Kind::Effects, "", vec![]),
+            new(Kind::Block, "", vec![value]),
+        ];
+        let mut f = new(Kind::Fn, &format!("{name}::default"), parts);
+        settle(&mut f);
+        self.hoisted.push(f);
+    }
+
+    /// The same for a struct with arrays, which start with as many elements as they have.
+    fn start_with_arrays(&mut self, name: &str, fields: &[Node], lengths: &[(String, u32)]) {
+        let Some(span) = fields.first().map(|f| f.span) else {
+            return;
+        };
+        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+        let given = fields.iter().map(|f| {
+            let empty = new(Kind::Call, "empty", vec![]);
+            let of_field = lengths.iter().filter(|(field, _)| *field == f.val);
+            let value = of_field.fold(empty, |value, (_, count)| {
+                let count = new(Kind::Int, &count.to_string(), vec![]);
+                new(Kind::ArrayRepeat, "", vec![value, count])
+            });
+            new(Kind::FieldInit, &f.val, vec![value])
+        });
+        let whole = new(Kind::StructLit, name, given.collect());
+        self.start_with(name, whole);
+    }
+
     fn field(&mut self) -> R<Node> {
         let (name, s, _) = self.ident("a field name")?;
         self.expect(T::Colon)?;
-        let t = self.kept_type()?;
-        let e = t.span.end;
+        let start = self.cur().start;
+        let written = self.type_value()?;
+        let mut lengths = Vec::new();
+        let mut inner = written;
+        while let Ty::Arr(elem, count) = inner {
+            lengths.push((name.clone(), count));
+            inner = *elem;
+        }
+        // The innermost one is made first.
+        self.lengths.extend(lengths.into_iter().rev());
+        let ty = habits::on_the_heap(habits::kept(written));
+        let e = self.last_end;
+        let t = Node::new(Kind::Type, ty.name(), vec![]).at(self.span(start, e));
+        t.ty.set(ty);
         Ok(Node::new(Kind::Param, name, vec![t]).at(self.span(s, e)))
     }
 
@@ -410,6 +465,13 @@ impl Parser {
             }
             let mut goes_on = false;
             members.push(self.commented(|p| {
+                while *p.peek() == T::Hash {
+                    let is_first = matches!(&p.toks[(p.pos + 2).min(p.toks.len() - 1)].t, T::Ident(w) if w == "default");
+                    p.attribute()?;
+                    if is_first {
+                        p.first_variant = p.toks[p.pos].t.clone();
+                    }
+                }
                 if p.is_word("pub") {
                     p.bump()?;
                 }
@@ -449,7 +511,13 @@ impl Parser {
         if matches!(self.peek(), T::LParen | T::Semi) {
             return self.numbered_struct(name, generics, start);
         }
+        let starts = mem::take(&mut self.starts);
+        self.lengths.clear();
         let (mut kids, end_comments, end) = self.members("struct", Self::field)?;
+        let lengths = mem::take(&mut self.lengths);
+        if starts && !lengths.is_empty() && generics.is_none() {
+            self.start_with_arrays(&name, &kids, &lengths);
+        }
         kids.extend(generics);
         Ok(Node::new(Kind::Struct, name, kids)
             .at(self.span(start, end))
@@ -486,7 +554,13 @@ impl Parser {
         let (start, _) = self.expect(T::Enum)?;
         let name = self.type_name("an enum name")?;
         let generics = self.generics()?;
+        self.starts = false;
+        self.first_variant = T::Eof;
         let (mut kids, end_comments, end) = self.members("enum", Self::variant)?;
+        if let T::Ident(first) = mem::replace(&mut self.first_variant, T::Eof) {
+            let value = Node::new(Kind::Var, format!("{name}::{first}"), vec![]);
+            self.start_with(&name, value.at(self.span(start, end)));
+        }
         kids.extend(generics);
         Ok(Node::new(Kind::Enum, name, kids)
             .at(self.span(start, end))
@@ -516,7 +590,7 @@ impl Parser {
         let (_, start, _) = self.bump()?;
         let (name, _, _) = self.function_name()?;
         self.expect(T::Colon)?;
-        let ty = self.kept_type()?;
+        let ty = self.type_node(habits::kept)?;
         self.expect(T::Assign)?;
         let value = habits::looked_at(self.expr(0)?);
         let (_, end) = self.expect(T::Semi)?;

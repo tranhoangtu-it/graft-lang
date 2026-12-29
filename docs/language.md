@@ -62,14 +62,17 @@ line in a note. `graft fix` writes it into the file.
 bits like an `i64` and go together with it. The type says what is different: `>>`, `/`, `%` and `<`
 of a `u64` know no sign, `x as u8` keeps 8 bits, and `wrapping_add`, `checked_sub`,
 `saturating_sub`, `leading_zeros` and the like go by the size of the type. `BTreeMap` and `BTreeSet`
-keep their keys in order, and `BinaryHeap` gives its greatest value first.
+keep their keys in order, and `BinaryHeap` gives its greatest value first. The first and the last key
+and the ones next to a given key are found without a look at the others: `m.keys().first()`,
+`m.last()`, `m.range(key..).first()`, `m.range(..key).last()`.
 
 A variable gets its type from its value, and `let v: vec<string> = [];` spells it out where the
 value doesn't say enough. Variables stay as they are unless they are declared with `let mut`. An
 integer literal is also accepted where an `f64` is wanted. Other conversions are written out:
 `to_f64(n)`, `to_i64(x)`, `to_string(x)`, or `x as f64`. `to_i64` rounds towards zero.
 
-A list literal is a `vec`. `[value; count]` has the same value `count` times. An array has to be
+A list literal is a `vec`. `[value; count]` has the same value `count` times. `[T; N]` in a struct, a
+parameter or a result is a `vec` too, since an array stays in the function that declares it. An array has to be
 declared with its type. It holds plain values such as numbers, up to 4,096 of them, can't be
 assigned as a whole, and is handed to functions as `&[T]` or `&mut [T]`, as a `vec` can be.
 
@@ -87,7 +90,10 @@ change the elements in place, write `for x in &mut list`. A loop can have a name
 
 `let (a, b) = pair;` and `let [a, b] = list;` take a value apart, and `(a, b) = (b, a + b);` gives
 several places new values at once. `if let some(x) = value { .. } else { .. }`, `while let` and
-`let some(x) = value else { return; };` are short for a `match`.
+`let some(x) = value else { return; };` are short for a `match`, also with several values, as in
+`let (some(a), some(b)) = (x, y) else { .. };`. `let [a, b] = list else { .. };` is for a list that may
+have another length. A name in a pattern or a loop with `mut` before it is a variable of its own that
+can change: `some(mut x)`, `for mut line in lines`.
 
 The operators, from the loosest to the tightest: `||`, `&&`, `== !=`, `< <= > >=`, `|`, `^`, `&`,
 `<< >>`, `+ -`, `* / %`, `- !`. Two values of the same type can be compared, except functions: lists

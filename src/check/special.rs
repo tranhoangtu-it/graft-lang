@@ -4,7 +4,7 @@
 use crate::ast::{int_value, Kind, Node};
 use crate::defs::builtin_name;
 use crate::template::{self, Piece};
-use crate::types::{Ty, Whole, BIG, SEALED_TYPES};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, SEALED_TYPES};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -324,6 +324,30 @@ impl<'s> Checker<'s> {
                 }
                 _ => None,
             };
+            // Rust hands a width on to the numbers inside of a value, or leaves it out.
+            let is_number = |t: Ty| t.is_whole() || matches!(t, Ty::F64 | Ty::Bool | BIG);
+            let has_width = spec.width > 0 || spec.given_width;
+            let has_own = |t: Ty| match t {
+                Ty::Named(name, _) => {
+                    !BUILTIN_TYPES.contains(&name)
+                        && self.sigs.function(&format!("{name}::to_string")).is_some()
+                }
+                _ => false,
+            };
+            let unclear = ty.map(|t| t.target()).filter(|t| {
+                has_width && !t.is_open() && !is_number(*t) && (spec.quoted || has_own(*t))
+            });
+            if let Some(ty) = unclear {
+                let at = from + 1 + i;
+                let how = if spec.quoted { "{x:?}" } else { "{x}" };
+                let msg = format!(
+                    "a width is for a text or a number, and this is a `{}`; make a text of it first: `let text = format(\"{how}\");`",
+                    ty.name()
+                );
+                cx.path.push((n.kind, at));
+                self.error(cx, "E0212", &n.kids[at], msg, None);
+                cx.path.pop();
+            }
             if let Some((what, takes, ty)) = wrong {
                 let at = from + 1 + i;
                 let msg = format!("`{what}` writes an `{takes}`, found `{}`", ty.name());

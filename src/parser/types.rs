@@ -16,10 +16,10 @@ impl Parser {
 
     /// The type of something that is kept or handed over, and not only lent.
     pub(super) fn kept_type(&mut self) -> R<Node> {
-        self.type_node(habits::kept)
+        self.type_node(|ty| habits::on_the_heap(habits::kept(ty)))
     }
 
-    fn type_node(&mut self, change: fn(Ty) -> Ty) -> R<Node> {
+    pub(super) fn type_node(&mut self, change: fn(Ty) -> Ty) -> R<Node> {
         let start = self.cur().start;
         let ty = change(self.type_value()?);
         let node = Node::new(Kind::Type, ty.name(), vec![]).at(self.span(start, self.last_end));
@@ -192,7 +192,7 @@ impl Parser {
                 }
                 continue;
             }
-            args.push(habits::kept(self.type_value()?));
+            args.push(habits::on_the_heap(habits::kept(self.type_value()?)));
             if !self.eat(&T::Comma)? {
                 break;
             }

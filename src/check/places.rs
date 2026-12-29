@@ -68,6 +68,12 @@ pub(super) struct Operand {
 }
 
 impl Looked {
+    /// Whether it is a place that can be written to.
+    pub(super) fn is_writable(&self) -> bool {
+        let spot = self.spot.as_ref();
+        spot.is_some_and(|s| s.writable == Writable::Yes)
+    }
+
     pub(super) fn operand(&self, at: usize, cx: &Cx<'_>) -> Option<Operand> {
         let (var, path) = self.var_and_path()?;
         Some(Operand {
@@ -179,8 +185,6 @@ impl<'s> Checker<'s> {
                     .to_string();
             let copy = "copy it with `clone`".to_string();
             let fix = self.swap(cx, n, &cloned(n), copy);
-            let is_lent = matches!(ty, Ty::Slice(..));
-            let fix = if is_lent { fix } else { fix.guess() };
             self.error(cx, "E0402", n, msg, Some(fix));
             return;
         }
@@ -696,7 +700,7 @@ impl<'s> Checker<'s> {
 
     /// Notes in the elements of maps on the way to something that changes that a missing one
     /// is added first.
-    fn freshen(&self, n: &Node) {
+    pub(super) fn freshen(&self, n: &Node) {
         match n.kind {
             Kind::Ref | Kind::Field => self.freshen(&n.kids[0]),
             Kind::Index => {

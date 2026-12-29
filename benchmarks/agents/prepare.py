@@ -37,7 +37,7 @@ Rules:
 - Compile and run only with `python tool.py`, never by calling a compiler yourself. `python tool.py`
   without arguments says how; `samples/` has the examples of the problems.
 - Use only {name}, also for checking your answers. Do not start other agents.
-- Take the problems in their order. Write a whole program before you compile it for the first time.
+- Write all eight programs first, in one go, and then compile and run them together.
 - The programs are judged afterwards with hidden inputs, among them the largest ones that are allowed.
   A program counts only if all of its answers are right and each takes less than 10 seconds. You may
   make your own inputs to test what you are not sure about.

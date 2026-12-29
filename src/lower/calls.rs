@@ -11,7 +11,7 @@ use crate::check;
 use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
-use crate::types::{Ty, BIG, ORDERING, RANGE, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, ORDERING, RANGE, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -103,10 +103,11 @@ impl<'a> Lowerer<'a> {
         self.invoke(Callee::Local(local), args, *ret)
     }
 
-    /// The function of this name that the program has for the type.
+    /// The function of this name that the program has for the type. In a function of the
+    /// library the names are those of the library, but the types are those of the program.
     pub(super) fn own(&self, of: &str, function: &str) -> Option<&'static str> {
         let full = format!("{of}::{function}");
-        let is_there = self.sigs.function(&full).is_some();
+        let is_there = self.types.function(&full).is_some();
         is_there.then(|| crate::types::intern(&full))
     }
 
@@ -412,6 +413,54 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether a function of the program says what a value of this type, or a part of it,
+    /// starts as.
+    pub(super) fn has_own_start(&self, ty: Ty) -> R<bool> {
+        if self.types.own_start(ty).is_some() {
+            return Ok(true);
+        }
+        let Ty::Named(name, _) = ty else {
+            return Ok(false);
+        };
+        if BUILTIN_TYPES.contains(&name) {
+            return Ok(false);
+        }
+        let shape = self.layouts.shape(ty)?;
+        if shape.is_enum {
+            return Ok(false);
+        }
+        for part in shape.members.iter().flatten() {
+            if self.has_own_start(part.ty)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The words of a value to start from: 0, something empty, or what `Name::default()` gives.
+    pub(super) fn start_value(&mut self, ty: Ty) -> R<Vec<Expr>> {
+        if let (Some(function), Ty::Named(_, types)) = (self.types.own_start(ty), ty) {
+            let callee = Callee::Fn(self.symbol_of(function, types));
+            return self.result_of(callee, Vec::new(), ty);
+        }
+        let mut words = vec![Expr::Const(0); self.layouts.width(ty)?];
+        if self.has_own_start(ty)? {
+            let shape = self.layouts.shape(ty)?;
+            for part in shape.members.iter().flatten() {
+                let mut own = self.start_value(part.ty)?;
+                self.hold_all(&mut own);
+                words.splice(part.at..part.at + part.width, own);
+            }
+            return Ok(words);
+        }
+        if !matches!(ty, Ty::Named("option", _)) {
+            for owner in self.layouts.owners(ty)? {
+                words[owner] = Expr::Text(String::new());
+            }
+        }
+        Ok(words)
+    }
+
     /// The raw operations the library is made of.
     fn raw(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
         if check::raw_op(name).is_some() {
@@ -424,13 +473,7 @@ impl<'a> Lowerer<'a> {
         }
         if name == "__start" {
             let ty = self.ty(n)?;
-            let mut words = vec![Expr::Const(0); self.layouts.width(ty)?];
-            if !matches!(ty, Ty::Named("option", _)) {
-                for owner in self.layouts.owners(ty)? {
-                    words[owner] = Expr::Text(String::new());
-                }
-            }
-            return Ok(words);
+            return self.start_value(ty);
         }
         let Some(a) = n.kids.first() else {
             return internal(format!("`{name}` of nothing"));
@@ -642,6 +685,31 @@ impl<'a> Lowerer<'a> {
             let free = self.runtime("__drop_list", vec![text]);
             self.out.push(Stmt::Do(free));
         }
+    }
+
+    /// The same with what `Name::default()` gives for an entry that was not there.
+    pub(super) fn started_slot(&mut self, n: &'a Node, base: Spot, value: Ty) -> R<Expr> {
+        let Ty::Named(kind, types @ [key, _]) = base.ty else {
+            return internal("this is no map");
+        };
+        let (function, is_there) = match kind {
+            "BTreeMap" => ("__btree_slot", "std::BTreeMap::contains"),
+            _ => ("__map_slot", "std::map::contains"),
+        };
+        let mut words = vec![base.place.address()?];
+        let at = self.after(&mut words, |s| s.lend(&n.kids[1], *key))?;
+        words.push(at);
+        self.hold_all(&mut words);
+        let was_there = self.library(is_there, types, words.clone());
+        let was_there = self.steady(was_there);
+        let slot = self.library(function, types, words);
+        let slot = self.steady(slot);
+        let begin = self.aside(|s| {
+            let words = s.start_value(value)?;
+            s.write(Place::at(slot.clone()), words)
+        })?;
+        self.out.push(Stmt::If(was_there, Vec::new(), begin));
+        Ok(slot)
     }
 
     /// The address of the value of a map under a key, which is added if need be.

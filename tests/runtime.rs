@@ -168,6 +168,7 @@ fn equal_values_hash_alike_in_one_run_and_not_in_the_next() {
 #[test]
 fn a_map_is_fast_for_keys_that_differ_little() {
     let src = "fn main() uses io {\n\
+            let start = now_ms();\n\
             let mut by_number: map<f64, i64> = new_map();\n\
             let mut by_bits: map<i64, i64> = new_map();\n\
             for i in 0..60000 {\n\
@@ -177,12 +178,11 @@ fn a_map_is_fast_for_keys_that_differ_little() {
             let mut sum = 0;\n\
             for i in 0..60000 { sum += by_number[to_f64(i) * 1024.0] - by_bits[i << 44]; }\n\
             print(\"{} {} {}\", len(by_number), len(by_bits), sum);\n\
+            print(now_ms() - start < 5000);\n\
         }\n";
-    let started = std::time::Instant::now();
     for ran in run_everywhere("near-keys", src, "") {
-        assert_eq!(ran.out, "60000 60000 0\n", "{}", ran.err);
+        assert_eq!(ran.out, "60000 60000 0\ntrue\n", "{}", ran.err);
     }
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
 
 /// Memory that small blocks of one size had serves blocks of another one.

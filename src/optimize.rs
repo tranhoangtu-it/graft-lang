@@ -62,8 +62,8 @@ pub(crate) fn int_op(op: &str, a: i64, b: i64, kind: Ty) -> Option<i64> {
     })
 }
 
-/// The functions of a type that `{}`, `==` and `<` look for.
-const IMPLIED: [&str; 4] = ["to_string", "eq", "cmp", "partial_cmp"];
+/// The functions of a type that `{}`, `==`, `<` and an entry that a map lacks look for.
+const IMPLIED: [&str; 5] = ["to_string", "eq", "cmp", "partial_cmp", "default"];
 
 /// A call that is inlined can make its caller small enough to be inlined too.
 const INLINE_ROUNDS: usize = 4;
@@ -115,7 +115,7 @@ fn drop_unreachable(items: Vec<Node>, entry: &str) -> Vec<Node> {
     let Some(&start) = index.get(entry) else {
         return items;
     };
-    // What printing and comparing a value of the type calls, which no code names.
+    // What printing, comparing and making a value of the type calls, which no code names.
     let is_implied = |name: &str| {
         let function = name.rsplit("::").next().unwrap_or(name);
         name.contains("::") && IMPLIED.contains(&function)
