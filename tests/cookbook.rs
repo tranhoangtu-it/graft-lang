@@ -180,3 +180,19 @@ fn the_guide_command_has_every_recipe() {
         assert_eq!(Some(guide(&["examples", &name])), text(&name, "gft"));
     }
 }
+
+/// The skill for coding agents holds the guide, and may not fall behind it.
+#[test]
+fn the_skill_has_the_guide_as_it_is() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let read = |file: &str| {
+        let text = std::fs::read_to_string(docs.join(file)).expect("the page is there");
+        text.replace("\r\n", "\n")
+    };
+    let guide = read("guide.md");
+    let body = guide.split_once('\n').map_or("", |(_, rest)| rest);
+    assert!(
+        read("agents/SKILL.md").contains(body.trim()),
+        "copy docs/guide.md into SKILL.md"
+    );
+}
