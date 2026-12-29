@@ -195,7 +195,12 @@ impl<'s> Checker<'s> {
             });
         // One that only gives the value a name takes any.
         let is_named = |p: &Node| p.val == "_" && p.kids.is_empty() || self.is_new_name(p, cx);
+        // Elements are looked at where they are: none can be taken out of a list.
+        let asks_for_elements = (n.kids[1..].iter())
+            .flat_map(ast::patterns)
+            .any(ast::asks_for_elements);
         let supported = def.is_some()
+            || asks_for_elements && ty.element().is_some()
             || (n.kids[1..].iter())
                 .flat_map(ast::patterns)
                 .all(|p| p.kind == Kind::Pattern && is_named(p))
@@ -221,7 +226,10 @@ impl<'s> Checker<'s> {
         }
         let lent = value.kind == Kind::Ref;
         let mode = if looked.spot.is_none() {
-            Mode::Take
+            match asks_for_elements {
+                true => Mode::Look,
+                false => Mode::Take,
+            }
         } else if lent && value.val == "&mut"
             || !lent && self.changes_lent(n, looked, gives_place, cx)
         {
@@ -237,7 +245,7 @@ impl<'s> Checker<'s> {
                 s.movable == Movable::Yes && s.var.is_none_or(|v| cx.holder(v, &s.path).is_none())
             });
             let takes = |arm: &Node| self.binds_owned(arm, ty, cx);
-            if !lent && movable && n.kids[1..].iter().any(takes) {
+            if !lent && movable && !asks_for_elements && n.kids[1..].iter().any(takes) {
                 Mode::Take
             } else {
                 Mode::Look
@@ -311,7 +319,7 @@ impl<'s> Checker<'s> {
     /// Whether a pattern without values is a variable for the whole value.
     pub(super) fn is_new_name(&self, p: &Node, cx: &Cx<'_>) -> bool {
         p.kids.is_empty()
-            && !p.val.contains([':', '.'])
+            && !p.val.contains([':', '.', '['])
             && !p.val.starts_with(char::is_uppercase)
             && self.find_variant(&p.val, cx.module).is_none()
             && self.sigs.find_constant(&p.val, cx.module).is_none()
@@ -504,8 +512,42 @@ impl<'s> Checker<'s> {
         self.error(cx, "E0706", p, msg, None);
     }
 
+    /// `[first, "b", rest @ ..]` for the elements of a list.
+    fn list_pattern<'a>(&mut self, p: &'a Node, subject: &Subject<'s, 'a>, cx: &mut Cx<'a>) {
+        let Some(elem) = subject.ty.element().map(|e| cx.resolve(e)) else {
+            self.wrong_pattern(p, subject.ty, cx);
+            return;
+        };
+        for (i, k) in p.kids.iter().enumerate() {
+            cx.path.push((Kind::Pattern, i));
+            match k.kids.first().filter(|_| k.val == ast::REST) {
+                Some(_) if subject.mode == Mode::Change => {
+                    let msg = "a part of a list cannot be changed under a name of its own; change the elements by their index".to_string();
+                    self.error(cx, "E0403", k, msg, None);
+                }
+                // The rest is a list of its own.
+                Some(name) => {
+                    let rest = Ty::Vec(elem.leak());
+                    cx.note(name, rest);
+                    let source = Source {
+                        lender: None,
+                        ..subject.source()
+                    };
+                    self.bind(&name.val, Some(rest), name, source, cx);
+                }
+                None if k.val == ast::REST => {}
+                None => self.inner_pattern(k, Some(elem), subject, cx),
+            }
+            cx.path.pop();
+        }
+    }
+
     /// A pattern that is a name: a variant, a constant or a new variable.
     fn name_pattern<'a>(&mut self, p: &'a Node, subject: &Subject<'s, 'a>, cx: &mut Cx<'a>) {
+        if p.val == ast::LIST {
+            self.list_pattern(p, subject, cx);
+            return;
+        }
         if is_tuple(&p.val) && !p.kids.is_empty() {
             let parts = subject.ty.tuple_parts();
             if parts.is_none_or(|t| t.len() != p.kids.len()) {

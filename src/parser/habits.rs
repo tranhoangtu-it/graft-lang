@@ -523,6 +523,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".change_each", args)
         }
         "as_deref_mut" if count == 1 => call(".as_mut", args),
+        "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
         "as_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {

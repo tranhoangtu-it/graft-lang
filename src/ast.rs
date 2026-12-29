@@ -424,6 +424,18 @@ pub fn is_known_variant(word: &str) -> bool {
     matches!(word, "some" | "none" | "ok" | "err")
 }
 
+/// What a pattern for the elements of a list goes by: `[first, .., last]`.
+pub const LIST: &str = "[]";
+
+/// What stands for all elements that the pattern does not say anything else about. It can
+/// have a name for them: `rest @ ..`.
+pub const REST: &str = "..";
+
+/// Whether there is a pattern for a list in it.
+pub fn asks_for_elements(p: &Node) -> bool {
+    p.kind == Kind::Pattern && p.val == LIST || p.kids.iter().any(asks_for_elements)
+}
+
 /// The parts of a pattern that give a name to what they find.
 pub fn binding(p: &Node) -> Vec<&Node> {
     match p.kind {
@@ -431,7 +443,7 @@ pub fn binding(p: &Node) -> Vec<&Node> {
         // A variant or, by its capital letter, a constant.
         Kind::Pattern if p.kids.is_empty() => {
             let is_name = !is_known_variant(&p.val)
-                && !p.val.contains(':')
+                && !p.val.contains([':', '.', '['])
                 && !p.val.starts_with(|c: char| c.is_ascii_uppercase());
             if is_name {
                 vec![p]

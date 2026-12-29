@@ -1,0 +1,37 @@
+"" -> nothing
+"quit" -> bye
+"add 2 40" -> 42
+"add x 1" -> no numbers: x 1
+"say hello big world" -> hello big world
+"alone" -> one: alone
+"a b c d" -> a..d
+10 0
+racecar true
+ab false
+a true
+ true
+abca false
+[0, 1]: starts with zero
+[1, 0]: ends with zero
+[4, 4]: pair
+[1, 7, 3]: second is large
+[1]: short
+[1, 2]: short
+[1, 2, 3]: other
+[]: other
+Some(7.5) None
+[1, 2, 3, 4, 9, 10, 11]
+10 20
+30 40
+10 40
+not one
+key=value
+10 20 30 40 
+[3, 2, 1]
+[103, 2, 1]
+true
+#ff8000
+1
+a=1 and b=2
+run fast
+run ["fast"]

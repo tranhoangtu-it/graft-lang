@@ -1,0 +1,20 @@
+{
+  "a": [
+    1,
+    2.5,
+    -300
+  ],
+  "b": {
+    "c": null,
+    "d": true
+  },
+  "e": "hi",
+  "f": []
+}
+Some(List([Num(1.0), Num(2.5), Num(-300.0)]))
+true
+Err("bad list at 5: None")
+Err("expected ':' at 5")
+Err("expected null")
+Err("bad list at 3: Some('2')")
+Err("unexpected '@' at 0")

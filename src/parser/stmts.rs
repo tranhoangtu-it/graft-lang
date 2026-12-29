@@ -320,6 +320,9 @@ impl Parser {
         if *self.peek() == T::LParen && !mutable && self.has_inner_pattern() {
             return self.let_else(start);
         }
+        if *self.peek() == T::LBracket && !mutable && self.is_list_with_patterns() {
+            return self.let_else(start);
+        }
         let has_parts = matches!(self.peek(), T::LParen | T::LBracket);
         if has_parts && mutable {
             return self.err(

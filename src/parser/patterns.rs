@@ -1,6 +1,6 @@
 //! Patterns: what stands before the `=>` of an arm, and between `let` and `=`.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, LIST, REST};
 use crate::lexer::T;
 use crate::types::{tuple_name, Ty};
 
@@ -34,6 +34,9 @@ impl Parser {
             let mut n = self.tuple_pattern()?;
             n.kind = Kind::Pattern;
             return Ok(n);
+        }
+        if *self.peek() == T::LBracket {
+            return self.nested(Self::list_pattern);
         }
         if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::At {
             let mut named = self.named_pattern()?;
@@ -136,6 +139,65 @@ impl Parser {
             }
             Ok(Node::new(Kind::OneOf, "", all).at(p.span(start, p.last_end)))
         })
+    }
+
+    /// `[]`, `[a, "b"]`, `[first, .., last]` or `[first, rest @ ..]`
+    fn list_pattern(&mut self) -> R<Node> {
+        let (start, _) = self.expect(T::LBracket)?;
+        let mut parts = Vec::new();
+        let end = self.in_header(false, |p| {
+            p.list(&T::RBracket, |p| {
+                parts.push(p.element_pattern()?);
+                Ok(())
+            })
+        })?;
+        if parts.iter().filter(|p| p.val == REST).count() > 1 {
+            let msg = "`..` stands for all elements in between, so there is one of them at most";
+            return self.err("E0002", msg.to_string());
+        }
+        Ok(Node::new(Kind::Pattern, LIST, parts).at(self.span(start, end)))
+    }
+
+    fn element_pattern(&mut self) -> R<Node> {
+        self.skip_borrow()?;
+        let start = self.cur().start;
+        let after = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        let names_rest = after(1) == Some(&T::At) && after(2) == Some(&T::DotDot);
+        let mut name = Vec::new();
+        if matches!(self.peek(), T::Ident(_)) && names_rest {
+            let (own, from, to) = self.ident("a variable name")?;
+            name.push(Node::new(Kind::Bind, own, vec![]).at(self.span(from, to)));
+            self.bump()?;
+        }
+        if name.is_empty() && *self.peek() != T::DotDot {
+            return self.inner_pattern();
+        }
+        let (_, _, end) = self.bump()?;
+        Ok(Node::new(Kind::Pattern, REST, name).at(self.span(start, end)))
+    }
+
+    /// Whether the brackets that come next hold more than names, so that not every list fits.
+    pub(super) fn is_list_with_patterns(&self) -> bool {
+        let mut open = 0;
+        for (i, t) in self.toks[self.pos..].iter().enumerate() {
+            match t.t {
+                T::LBracket => open += 1,
+                T::RBracket => open -= 1,
+                T::Ident(_) | T::Comma | T::Mut | T::Amp => {}
+                T::LParen | T::RParen => {
+                    let before = self.toks.get((self.pos + i).wrapping_sub(1)).map(|t| &t.t);
+                    if t.t == T::LParen && matches!(before, Some(T::Ident(_))) {
+                        return true;
+                    }
+                }
+                T::Assign | T::Semi | T::Eof => return false,
+                _ => return true,
+            }
+            if open == 0 {
+                return false;
+            }
+        }
+        false
     }
 
     /// `n @ 1..=9` is `n` with the condition that it is one of these.

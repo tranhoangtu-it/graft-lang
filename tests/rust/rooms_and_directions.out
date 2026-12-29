@@ -1,0 +1,22 @@
+> look
+Hall [east south]
+> go south
+Cellar [north] you see lamp and rope
+> take lamp
+taken: lamp
+> take sword
+no sword here
+> n
+Hall [east south]
+> up
+I don't know how to "up"
+> 
+say something
+> go e
+Garden [west] you see rose
+> get rose
+taken: rose
+> bag
+lamp, rose
+> quit
+bye after 9 turns

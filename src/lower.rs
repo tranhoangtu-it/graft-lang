@@ -28,6 +28,7 @@ mod json;
 mod lambdas;
 mod lazy;
 mod lines;
+mod list_patterns;
 mod matches;
 mod names;
 mod objects;

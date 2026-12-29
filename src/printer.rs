@@ -1068,6 +1068,18 @@ impl Printer {
         match p.kind {
             Kind::Bind => self.text(&p.val),
             Kind::OneOf => self.alternatives(&p.kids),
+            Kind::Pattern if p.val == crate::ast::LIST => {
+                self.text("[");
+                self.separated(&p.kids, Self::pattern);
+                self.text("]");
+            }
+            Kind::Pattern if p.val == crate::ast::REST => {
+                if let Some(name) = p.kids.first() {
+                    self.text(&name.val);
+                    self.text(" @ ");
+                }
+                self.text("..");
+            }
             Kind::Pattern => {
                 if !is_tuple(&p.val) || p.kids.is_empty() {
                     self.text(&p.val);

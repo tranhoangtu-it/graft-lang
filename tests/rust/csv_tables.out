@@ -1,0 +1,11 @@
+["Rome", "say \"hi\"", "3.25"]
+  Oslo: 2.00
+  Rome: 4.75
+no column nope
+line 2: invalid float literal
+line 2: expected 2 columns, got 1
+Err("line 1: unclosed quote")
+| city | kind     | amount |
+| Rome | a, b     | 1.5    |
+| Oslo | x        | 2      |
+| Rome | say "hi" | 3.25   |

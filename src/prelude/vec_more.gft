@@ -21,6 +21,11 @@ fn rchunks<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
     out
 }
 
+// What is between the first `before` and the last `after` elements.
+fn __between<T>(v: &[T], before: i64, after: i64) -> vec<T> {
+    slice(v, before, len(v) - after)
+}
+
 fn get_part<T>(v: &[T], from: i64, to: i64) -> option<vec<T>> {
     if from >= 0 && from <= to && to <= len(v) { some(slice(v, from, to)) } else { none }
 }

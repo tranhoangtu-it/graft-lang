@@ -1,0 +1,3 @@
+Some((8.5, ["A", "C", "B", "D"]))
+None None
+{"C", "D", "Z"} Some("C")

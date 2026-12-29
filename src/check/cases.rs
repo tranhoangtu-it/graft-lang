@@ -4,7 +4,7 @@
 //! looked at. A column of an enum is taken apart variant by variant, and what a variant
 //! holds becomes columns of their own, until there are none left.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, LIST, REST};
 use crate::types::{is_tuple, tuple_name, Ty};
 
 use super::context::Cx;
@@ -21,6 +21,9 @@ pub(super) enum Pat {
     /// To be a number from the first to the second.
     Range(i64, i64),
     OneOf(Vec<Pat>),
+    /// To be a list that starts with elements that fit these. It ends with others if there are
+    /// any for that, with anything in between, or else has no more elements.
+    List(Vec<Pat>, Option<Vec<Pat>>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -33,6 +36,9 @@ pub(super) enum Case {
     Number(i64),
     Text(String),
     Constant(String),
+    /// A list with so many elements, or with at least as many. Longer ones than any pattern
+    /// names elements of are all alike.
+    Length(usize, bool),
 }
 
 type Row = Vec<Pat>;
@@ -71,6 +77,21 @@ fn add_fitting(first: &Pat, rest: &[Pat], case: &Case, count: usize, out: &mut V
             _ => return,
         },
         Pat::Case(..) => return,
+        Pat::List(first, last) => {
+            let (Case::Length(length, is_more), named) =
+                (case, first.len() + last.as_ref().map_or(0, Vec::len))
+            else {
+                return;
+            };
+            match last {
+                Some(last) if named <= *length => {
+                    let between = vec![Pat::Any; length - named];
+                    [first.as_slice(), &between, last].concat()
+                }
+                None if named == *length && !is_more => first.clone(),
+                _ => return,
+            }
+        }
         Pat::OneOf(all) => {
             for one in all {
                 add_fitting(one, rest, case, count, out);
@@ -95,6 +116,34 @@ fn open_rows(rows: &[Row]) -> Vec<Row> {
         .collect()
 }
 
+/// What patterns for lists say: how many elements they name at the start and at the end of one
+/// that can be longer, and the least length that none of the others has.
+#[derive(Default)]
+struct Told {
+    first: usize,
+    last: usize,
+    whole: usize,
+}
+
+impl Told {
+    fn add(&mut self, p: &Pat) {
+        match p {
+            Pat::List(first, None) => self.whole = self.whole.max(first.len() + 1),
+            Pat::List(first, Some(last)) => {
+                self.first = self.first.max(first.len());
+                self.last = self.last.max(last.len());
+            }
+            Pat::OneOf(all) => all.iter().for_each(|p| self.add(p)),
+            _ => {}
+        }
+    }
+
+    /// The least length from which on all lists are alike to the patterns.
+    fn most(&self) -> usize {
+        self.whole.max(self.first + self.last)
+    }
+}
+
 fn asks(rows: &[Row]) -> bool {
     rows.iter()
         .any(|r| r.first().is_some_and(|p| *p != Pat::Any))
@@ -113,8 +162,17 @@ impl<'c, 's> Table<'c, 's> {
         }
     }
 
-    /// All cases of a type with the types of what is inside, if they can be counted.
-    fn cases_of(&self, ty: Ty) -> Option<Vec<(Case, Vec<Ty>)>> {
+    /// All cases of a type with the types of what is inside, if they can be counted. For a
+    /// list it depends on the patterns, `rows` and one more, how many there are.
+    fn cases_of(&self, ty: Ty, rows: &[Row], more: Option<&Pat>) -> Option<Vec<(Case, Vec<Ty>)>> {
+        if let Some(elem) = ty.element() {
+            let mut told = Told::default();
+            let patterns = rows.iter().filter_map(|r| r.first()).chain(more);
+            patterns.for_each(|p| told.add(p));
+            let most = told.most();
+            let of_length = |n: usize| (Case::Length(n, n == most), vec![elem; n]);
+            return Some((0..=most).map(of_length).collect());
+        }
         if ty == Ty::Bool {
             return Some(vec![
                 (Case::Bool(true), vec![]),
@@ -149,7 +207,7 @@ impl<'c, 's> Table<'c, 's> {
         let Some((&first, others)) = types.split_first() else {
             return Ok(rows.is_empty().then(Vec::new));
         };
-        let cases = self.cases_of(first).filter(|_| asks(rows));
+        let cases = self.cases_of(first, rows, None).filter(|_| asks(rows));
         let Some(cases) = cases else {
             let found = self.missing(&open_rows(rows), others)?;
             return Ok(found.map(|mut rest| {
@@ -173,7 +231,7 @@ impl<'c, 's> Table<'c, 's> {
     /// Every case of `ty` that is not covered, as patterns.
     pub(super) fn all_missing(&mut self, rows: &[Row], ty: Ty) -> Result<Vec<String>, TooInvolved> {
         let mut out = Vec::new();
-        for (case, inside) in self.cases_of(ty).unwrap_or_default() {
+        for (case, inside) in self.cases_of(ty, rows, None).unwrap_or_default() {
             let rows = taken_apart(rows, &case, inside.len());
             if let Some(found) = self.missing(&rows, &inside)? {
                 out.push(self.written(ty, &case, &found));
@@ -183,6 +241,11 @@ impl<'c, 's> Table<'c, 's> {
     }
 
     fn written(&self, ty: Ty, case: &Case, inside: &[String]) -> String {
+        if let Case::Length(_, is_more) = case {
+            let mut parts = inside.to_vec();
+            parts.extend(is_more.then(|| "..".to_string()));
+            return format!("[{}]", parts.join(", "));
+        }
         let name = match (case, ty) {
             (Case::Variant(at), Ty::Named(owner, _)) => {
                 let def = self.checker.sigs.type_def(owner);
@@ -225,9 +288,23 @@ impl<'c, 's> Table<'c, 's> {
                 }
                 Ok(false)
             }
+            Pat::List(..) => {
+                for (case, inside) in self.cases_of(ty, rows, Some(first)).unwrap_or_default() {
+                    let mut own = Vec::new();
+                    add_fitting(first, rest, &case, inside.len(), &mut own);
+                    let rows = taken_apart(rows, &case, inside.len());
+                    let types = [&inside, others].concat();
+                    for row in own {
+                        if self.is_reached(&rows, &row, &types)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                Ok(false)
+            }
             Pat::Case(case, inside) => {
                 let types_inside = self
-                    .cases_of(ty)
+                    .cases_of(ty, rows, None)
                     .and_then(|all| all.into_iter().find(|(c, _)| c == case))
                     .map_or(Vec::new(), |(_, types)| types);
                 let rows = taken_apart(rows, case, inside.len());
@@ -252,7 +329,7 @@ impl<'c, 's> Table<'c, 's> {
                 self.is_reached(&rows, rest, others)
             }
             Pat::Any => {
-                let cases = self.cases_of(ty).filter(|_| asks(rows));
+                let cases = self.cases_of(ty, rows, None).filter(|_| asks(rows));
                 let Some(cases) = cases else {
                     return self.is_reached(&open_rows(rows), rest, others);
                 };
@@ -293,6 +370,17 @@ impl Checker<'_> {
             Kind::Bool => simple(Case::Bool(p.val == "true")),
             Kind::Str => simple(Case::Text(p.val.clone())),
             Kind::Char if ty == Ty::String => simple(Case::Text(p.val.clone())),
+            Kind::Pattern if p.val == LIST => {
+                let elem = ty.element()?;
+                let at = p.kids.iter().position(|k| k.val == REST);
+                let of = |kids: &[Node]| -> Option<Vec<Pat>> {
+                    kids.iter().map(|k| self.asked(k, elem, cx)).collect()
+                };
+                Some(match at {
+                    Some(at) => Pat::List(of(&p.kids[..at])?, Some(of(&p.kids[at + 1..])?)),
+                    None => Pat::List(of(&p.kids)?, None),
+                })
+            }
             Kind::Pattern if is_tuple(&p.val) && !p.kids.is_empty() => {
                 let parts = ty
                     .tuple_parts()

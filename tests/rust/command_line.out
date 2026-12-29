@@ -1,0 +1,5 @@
+Config { verbose: false, output: None, command: Add { a: 2, b: 40 } }
+  = 42
+Config { verbose: true, output: None, command: Echo("a b c") }
+Config { verbose: false, output: Some("f.txt"), command: Help }
+done

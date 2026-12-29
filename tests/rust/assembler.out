@@ -1,0 +1,4 @@
+7 instrs, Jnz(Reg("a"), -2)
+[42, 5]
+Arity { line: 1 }
+UnknownOp { line: 2, op: "foo" }

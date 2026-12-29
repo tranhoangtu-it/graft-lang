@@ -115,6 +115,9 @@ impl<'a> Lowerer<'a> {
 
     /// The same for one pattern.
     fn takes_over(&self, p: &Node) -> R<bool> {
+        if ast::asks_for_elements(p) {
+            return Ok(false);
+        }
         for b in ast::binding(p) {
             let is_name = b.val != "_" && self.target(b).is_none();
             if is_name && self.layouts.is_owned(self.ty(b)?) {
@@ -148,7 +151,13 @@ impl<'a> Lowerer<'a> {
         Ok(any)
     }
 
-    fn fits(&mut self, p: &'a Node, place: &Place, ty: Ty, key: &Expr) -> R<Option<Expr>> {
+    pub(super) fn fits(
+        &mut self,
+        p: &'a Node,
+        place: &Place,
+        ty: Ty,
+        key: &Expr,
+    ) -> R<Option<Expr>> {
         if ty == BIG && check::literal(p).is_some() | (p.kind == Kind::RangePattern) {
             return self.fits_big(p, key).map(Some);
         }
@@ -156,6 +165,9 @@ impl<'a> Lowerer<'a> {
         Ok(Some(match p.kind {
             Kind::Bind => return Ok(None),
             Kind::OneOf => return self.fits_any(&p.kids, place, ty, key),
+            Kind::Pattern if p.val == ast::LIST => {
+                return self.elements_fit(p, ty, key).map(Some);
+            }
             Kind::Pattern => {
                 let at = match self.target(p) {
                     None if p.kids.is_empty() => return Ok(None),
@@ -285,7 +297,10 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Names for what stays where it is.
-    fn bind_seen(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
+    pub(super) fn bind_seen(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
+        if p.val == ast::LIST && p.kind == Kind::Pattern {
+            return self.bind_elements(p, place, ty);
+        }
         let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && p.kids.is_empty();
         if is_name && self.target(p).is_none() {
             if p.val == "_" {
