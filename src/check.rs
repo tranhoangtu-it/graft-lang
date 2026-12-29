@@ -348,7 +348,17 @@ impl<'s> Checker<'s> {
             }
             for (k, t) in m.kids.iter().enumerate() {
                 cx.path.push((m.kind, k));
-                self.check_type(t, Position::Stored, &cx);
+                if t.kind == Kind::Param {
+                    if m.kids[..k].iter().any(|o| o.val == t.val) {
+                        let msg = format!("`{}` is declared twice in `{}`", t.val, m.val);
+                        self.error(&cx, "E0501", t, msg, None);
+                    }
+                    cx.path.push((Kind::Param, 0));
+                    self.check_type(&t.kids[0], Position::Stored, &cx);
+                    cx.path.pop();
+                } else {
+                    self.check_type(t, Position::Stored, &cx);
+                }
                 cx.path.pop();
             }
             cx.path.pop();

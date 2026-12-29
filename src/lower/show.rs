@@ -326,17 +326,23 @@ impl<'a> Lowerer<'a> {
             let tag = self.steady(place.word(0));
             for (i, (m, parts)) in def.members.iter().zip(&shape.members).enumerate() {
                 let member = shown_name(name, &m.name);
+                let names = def.names_inside(i);
+                let is_named = m.slots.first().is_some_and(|s| s.name.is_some());
+                let (open, close) = if is_named { (" { ", " }") } else { ("(", ")") };
                 let stmts = self.aside(|s| {
-                    let mut lead = format!("{member}(");
+                    let mut lead = format!("{member}{open}");
                     let mut any = false;
-                    for p in parts.iter().filter(|p| p.ty != Ty::Unit) {
+                    for (p, name) in parts.iter().zip(&names).filter(|(p, _)| p.ty != Ty::Unit) {
                         s.show_text(out, &lead);
+                        if is_named {
+                            s.show_text(out, &format!("{name}: "));
+                        }
                         let at = s.part(&place, p);
                         s.show_at(out, p.ty, at)?;
                         lead = ", ".to_string();
                         any = true;
                     }
-                    s.show_text(out, if any { ")" } else { &member });
+                    s.show_text(out, if any { close } else { &member });
                     Ok(())
                 })?;
                 let fits = Expr::bin(Bin::Eq, tag.clone(), Expr::Const(i as i64));

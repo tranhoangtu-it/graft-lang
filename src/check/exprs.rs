@@ -334,6 +334,12 @@ impl<'s> Checker<'s> {
     /// `Name { field: value, .. }`
     fn struct_literal<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let sigs = self.sigs;
+        if let Some(found) = self
+            .find_variant(&n.val, cx.module)
+            .filter(|v| v.at.is_some())
+        {
+            return self.variant_literal(n, found, want, cx);
+        }
         let found = sigs.find_type(&n.val, cx.module);
         let Some((name, def)) = found.and_then(|f| Some((f, sigs.type_def(f)?))) else {
             let is_struct = |name: &&str| {
@@ -407,6 +413,63 @@ impl<'s> Checker<'s> {
         // The unknown field is most likely the missing one.
         if !missing.is_empty() && !has_unknown {
             let msg = format!("missing in `{name}`: {}", missing.join(", "));
+            self.error(cx, "E0510", n, msg, None);
+        }
+        Some(ty)
+    }
+
+    /// `Name::Variant { name: value, .. }`
+    fn variant_literal<'a>(
+        &mut self,
+        n: &'a Node,
+        found: super::calls::Variant,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let sigs = self.sigs;
+        let def = sigs.type_def(found.owner)?;
+        let at = found.at?;
+        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        let ty = Ty::with_args(found.owner, &args);
+        self.adopt(ty, want, cx);
+        cx.note_target(
+            n,
+            &format!("{}::{}", found.owner, def.members[at].name),
+            &args,
+        );
+        let names = def.names_inside(at);
+        let types = def.types_inside(at, &args);
+        let mut given = vec![false; names.len()];
+        for (i, init) in n.kids.iter().enumerate() {
+            cx.path.push((Kind::StructLit, i));
+            match names.iter().position(|name| *name == init.val) {
+                Some(at) if !std::mem::replace(&mut given[at], true) => {
+                    self.child(init, 0, cx, |c, v, cx| {
+                        c.expect(v, types[at], &format!("`{}`", init.val), cx)
+                    });
+                }
+                Some(_) => {
+                    let msg = format!("`{}` is given twice", init.val);
+                    self.error(cx, "E0510", init, msg, None);
+                }
+                None => {
+                    let list = names.join(", ");
+                    let names = names.iter().copied().filter(|n| !n.is_empty());
+                    let fix = self.did_you_mean(cx, init, &init.val, names, str::to_string);
+                    let msg = match list.trim_matches([',', ' ']).is_empty() {
+                        true => format!("the values of `{}` have no names; write `{0}(..)`", n.val),
+                        false => format!("`{}` has no `{}`; it has {list}", n.val, init.val),
+                    };
+                    self.error(cx, "E0512", init, msg, fix);
+                    given.fill(true);
+                }
+            }
+            cx.path.pop();
+        }
+        let missing = names.iter().zip(&given).filter(|(_, g)| !**g);
+        let missing: Vec<String> = missing.map(|(f, _)| format!("`{f}`")).collect();
+        if !missing.is_empty() {
+            let msg = format!("missing in `{}`: {}", n.val, missing.join(", "));
             self.error(cx, "E0510", n, msg, None);
         }
         Some(ty)

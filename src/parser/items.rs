@@ -404,15 +404,13 @@ impl Parser {
 
     pub(super) fn variant(&mut self) -> R<Node> {
         let (name, start, mut end) = self.ident("a variant name")?;
-        if *self.peek() == T::LBrace {
-            return self.err(
-                "E0002",
-                format!(
-                    "the values of a variant have no names: write `{name}(type, ..)`, or give it one struct"
-                ),
-            );
-        }
         let mut types = Vec::new();
+        if self.eat(&T::LBrace)? {
+            end = self.list(&T::RBrace, |p| {
+                types.push(p.field()?);
+                Ok(())
+            })?;
+        }
         if self.eat(&T::LParen)? {
             end = self.list(&T::RParen, |p| {
                 types.push(p.kept_type()?);

@@ -522,7 +522,11 @@ impl Printer {
 
     fn variant(&mut self, v: &Node) {
         self.text(&v.val);
-        if !v.kids.is_empty() {
+        if v.kids.first().is_some_and(|k| k.kind == Kind::Param) {
+            self.text(" { ");
+            self.separated(&v.kids, Self::param);
+            self.text(" }");
+        } else if !v.kids.is_empty() {
             self.text("(");
             self.separated(&v.kids, Self::name);
             self.text(")");
@@ -906,7 +910,11 @@ impl Printer {
                 if !is_tuple(&p.val) || p.kids.is_empty() {
                     self.text(&p.val);
                 }
-                if !p.kids.is_empty() {
+                if p.kids.first().is_some_and(|k| k.kind == Kind::FieldInit) {
+                    self.text(" { ");
+                    self.separated(&p.kids, Self::field_pattern);
+                    self.text(" }");
+                } else if !p.kids.is_empty() {
                     self.text("(");
                     self.separated(&p.kids, Self::pattern);
                     self.text(")");
@@ -919,6 +927,21 @@ impl Printer {
             }
             _ => self.expr(p, 0, 0),
         }
+    }
+
+    fn field_pattern(&mut self, f: &Node) {
+        self.starts(f);
+        let Some(p) = f.kids.first() else {
+            return self.text(&f.val);
+        };
+        let (name, is_mut) = names::variable(&p.val);
+        if p.kind == Kind::Bind && name == f.val {
+            self.starts(p);
+            return self.text(if is_mut { &p.val } else { &f.val });
+        }
+        self.text(&f.val);
+        self.text(": ");
+        self.pattern(p);
     }
 
     // ---- expressions ------------------------------------------------------

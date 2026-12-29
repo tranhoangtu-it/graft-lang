@@ -127,14 +127,14 @@ impl<'c, 's> Table<'c, 's> {
         let Ty::Named(name, args) = ty else {
             return None;
         };
-        let def = self.checker.sigs.type_def(name).filter(|d| d.is_enum)?;
-        let types = |i: usize| -> Vec<Ty> {
-            let slots = def.members[i].slots.iter();
-            slots.map(|s| s.ty.subst(&def.generics, args)).collect()
-        };
+        let def = self.checker.sigs.type_def(name)?;
+        if !def.is_enum {
+            return Some(vec![(Case::Tuple, def.types_inside(0, args))]);
+        }
+        let variants = 0..def.members.len();
         Some(
-            (0..def.members.len())
-                .map(|i| (Case::Variant(i), types(i)))
+            variants
+                .map(|i| (Case::Variant(i), def.types_inside(i, args)))
                 .collect(),
         )
     }
@@ -193,6 +193,7 @@ impl<'c, 's> Table<'c, 's> {
                 }
             }
             (Case::Bool(b), _) => b.to_string(),
+            (Case::Tuple, Ty::Named(owner, _)) if !is_tuple(owner) => owner.to_string(),
             _ => String::new(),
         };
         let is_told = *case == Case::Tuple || inside.iter().any(|i| i != "_");
@@ -303,12 +304,20 @@ impl Checker<'_> {
                     let is_open = p.val == "_" || self.is_new_name(p, cx);
                     return is_open.then_some(Pat::Any);
                 };
-                let Some((def, _, at)) = self.sigs.variant(full) else {
-                    return simple(Case::Constant(full.to_string()));
+                let (def, case, at) = match (self.sigs.variant(full), self.sigs.type_def(full)) {
+                    (Some((def, _, at)), _) => (def, Case::Variant(at), at),
+                    (None, Some(def)) => (def, Case::Tuple, 0),
+                    _ => return simple(Case::Constant(full.to_string())),
                 };
-                let slots = def.members[at].slots.iter();
-                let types: Vec<Ty> = slots.map(|s| s.ty.subst(&def.generics, args)).collect();
-                Some(Pat::Case(Case::Variant(at), all(&types)?))
+                let types = def.types_inside(at, args);
+                if p.kids.first().is_none_or(|k| k.kind != Kind::FieldInit) {
+                    return Some(Pat::Case(case, all(&types)?));
+                }
+                let mut inside = vec![Pat::Any; types.len()];
+                for (i, k) in crate::ast::inner_patterns(p, &def.names_inside(at)) {
+                    inside[i] = self.asked(k, types[i], cx)?;
+                }
+                Some(Pat::Case(case, inside))
             }
             _ => simple(Case::Number(literal(p)?)),
         }

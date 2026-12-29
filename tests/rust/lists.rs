@@ -49,7 +49,7 @@ fn main() {
     println!("{:?}", v.windows(2).map(|w| w[1] - w[0]).collect::<Vec<i32>>());
     println!("{:?}", v.chunks(4).map(|c| c.len()).collect::<Vec<_>>());
     println!("{}", v.iter().fold(0, |acc, x| acc * 2 + x));
-    println!("{:?}", v.iter().zip(1..=6).map(|(a, b)| a * b).max());
+    println!("{:?}", v.iter().zip(1..=6).map(|(a, b)| a * b).max().unwrap());
 
     let mut sorted = v.clone();
     sorted.sort_unstable_by(|a, b| b.cmp(a));

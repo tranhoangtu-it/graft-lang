@@ -337,6 +337,18 @@ pub(super) fn kept(ty: Ty) -> Ty {
     }
 }
 
+/// `&x` as the value of a variable that gets others later: a copy, since a borrow stays
+/// with one place.
+pub(super) fn copied(n: Node) -> Node {
+    match n.kind {
+        Kind::Ref if n.val == "&" => {
+            let span = n.span;
+            call("clone", n.kids).at(span)
+        }
+        _ => n,
+    }
+}
+
 /// A key, an index or an operand: `m[&k]` is `m[k]`.
 pub(super) fn looked_at(mut n: Node) -> Node {
     match n.kind {
@@ -450,13 +462,11 @@ impl Parser {
     /// Whether a variable declared here is asked for one value after the other, as in
     /// `it.next()`, so that it has to be a deque.
     pub(super) fn is_iterated(&self, name: &str) -> bool {
-        let of_program = |i: usize| matches!(&self.toks[i].t, T::Ident(w) if w == "next");
-        let is_own = (1..self.toks.len()).any(|i| self.toks[i - 1].t == T::Fn && of_program(i));
         let asks = |t: &T| {
             matches!(t, T::Ident(w)
                 if w.strip_prefix(name).is_some_and(|rest| rest == ".next" || rest == ".by_ref"))
         };
-        !is_own
+        !self.has_next
             && self.toks[self.pos..]
                 .iter()
                 .take_while(|t| t.t != T::Fn)

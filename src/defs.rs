@@ -136,6 +136,8 @@ pub struct Slot {
     /// The type contains the declared type itself, so the value is kept in a heap
     /// cell of its own and the slot holds its address.
     pub indirect: bool,
+    /// The name of a value of a variant, if it has one: `Move { x: i64, y: i64 }`.
+    pub name: Option<&'static str>,
 }
 
 /// A field, which has one slot, or a variant.
@@ -156,6 +158,26 @@ impl TypeDef {
     /// Position of the field or variant called `name`.
     pub fn position(&self, name: &str) -> Option<usize> {
         self.members.iter().position(|m| m.name == name)
+    }
+
+    /// The names of the values inside: of the variant `at`, or the fields of a struct.
+    pub(crate) fn names_inside(&self, at: usize) -> Vec<&str> {
+        match self.is_enum {
+            true => {
+                let slots = self.members[at].slots.iter();
+                slots.map(|s| s.name.unwrap_or_default()).collect()
+            }
+            false => self.names().collect(),
+        }
+    }
+
+    /// The types of the values inside, for these type arguments.
+    pub(crate) fn types_inside(&self, at: usize, args: &[Ty]) -> Vec<Ty> {
+        let fill = |s: &Slot| s.ty.subst(&self.generics, args);
+        match self.is_enum {
+            true => self.members[at].slots.iter().map(fill).collect(),
+            false => self.members.iter().map(|m| fill(&m.slots[0])).collect(),
+        }
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
@@ -551,6 +573,7 @@ fn tuple_def(count: usize) -> TypeDef {
         slots: vec![Slot {
             ty: Ty::Param(name),
             indirect: false,
+            name: None,
         }],
     };
     TypeDef {
@@ -634,9 +657,15 @@ fn type_members(sigs: &Signatures, item: &Node) -> Vec<Member> {
             slots: m
                 .kids
                 .iter()
-                .map(|t| Slot {
-                    ty: sigs.resolve_type(written_type(t), module, &generics),
-                    indirect: false,
+                .map(|t| {
+                    // `name: type`
+                    let is_named = t.kind == Kind::Param;
+                    let written = if is_named { &t.kids[0] } else { t };
+                    Slot {
+                        ty: sigs.resolve_type(written_type(written), module, &generics),
+                        indirect: false,
+                        name: is_named.then(|| intern(&t.val)),
+                    }
                 })
                 .collect(),
         })

@@ -205,6 +205,8 @@ struct Parser {
     returned: Option<Ty>,
     /// Where a value ends that is only looked at, as in `let b = s.as_bytes();`.
     lent_until: u32,
+    /// Whether the file has a function `next` of its own.
+    has_next: bool,
     /// The type an `impl` around the current function is for, with its type parameters. It
     /// is what `self` and `Self` stand for.
     of_type: Option<(Ty, Vec<Node>)>,
@@ -214,7 +216,11 @@ struct Parser {
 
 impl Parser {
     fn new(toks: Vec<Token>, file: u32) -> Parser {
+        let is_next =
+            |t: &Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("next"));
+        let has_next = toks.windows(2).any(|w| w[0].t == T::Fn && is_next(&w[1]));
         Parser {
+            has_next,
             toks,
             pos: 0,
             file,
@@ -246,6 +252,7 @@ impl Parser {
         };
         *self = Parser {
             pos: self.pos,
+            has_next: self.has_next,
             aliases: mem::take(&mut self.aliases),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };

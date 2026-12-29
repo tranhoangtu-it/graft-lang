@@ -698,6 +698,19 @@ impl<'a> Lowerer<'a> {
         let Some((name, args)) = self.target(n) else {
             return internal(format!("no struct `{}`", n.val));
         };
+        if let Some((def, owner, at)) = self.types.variant(name) {
+            let names = def.names_inside(at);
+            let shape = self.layouts.shape(Ty::with_args(owner, args))?;
+            let mut words = vec![Expr::Const(0); shape.width];
+            words[0] = Expr::Const(at as i64);
+            let place = |init: &&'a Node| names.iter().position(|f| *f == init.val);
+            let fields: Vec<(Part, &'a Node)> = n
+                .kids
+                .iter()
+                .filter_map(|init| Some((shape.members[at][place(&init)?], &init.kids[0])))
+                .collect();
+            return self.compose(words, &fields);
+        }
         let ty = Ty::with_args(name, args);
         let shape = self.layouts.shape(ty)?;
         let def = self.types.type_def(name);

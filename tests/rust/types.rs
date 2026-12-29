@@ -25,7 +25,7 @@ impl Account {
             return Err(format!("{} has only {}", self.owner, self.balance));
         }
         self.balance += by;
-        self.history.push(format!("{:+}", by));
+        self.history.push(format!("{}", by));
         Ok(self.balance)
     }
 }
@@ -153,7 +153,10 @@ fn main() {
             Kind::Deposit(n) => accounts[*who].change(*n),
             Kind::Withdraw(n) => accounts[*who].change(-n),
             Kind::Transfer { to, amount } => {
-                accounts[*who].change(-amount).and_then(|_| accounts[*to].change(*amount))
+                match accounts[*who].change(-amount) {
+                    Ok(_) => accounts[*to].change(*amount),
+                    Err(e) => Err(e),
+                }
             }
         };
         match result {

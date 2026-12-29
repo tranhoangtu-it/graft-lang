@@ -5,7 +5,7 @@ use crate::ast::{self, Kind, Node};
 use crate::defs::{last_part, TypeDef};
 use crate::names;
 use crate::suggest::suggest;
-use crate::types::{is_tuple, Ty};
+use crate::types::{is_tuple, Ty, SEALED_TYPES};
 
 use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
@@ -180,7 +180,14 @@ impl<'s> Checker<'s> {
         let ty = cx.resolve(looked.ty);
         let def = self.enum_of(ty);
         let value = &n.kids[0];
+        // A pattern can name the fields of a struct.
+        let is_struct = matches!(ty, Ty::Named(name, _) if !SEALED_TYPES.contains(&name))
+            && n.kids[1..].iter().flat_map(ast::patterns).any(|p| {
+                let first = p.kids.first();
+                first.is_some_and(|k| k.kind == Kind::FieldInit)
+            });
         let supported = def.is_some()
+            || is_struct
             || ty.tuple_parts().is_some()
             || matches!(ty, Ty::I64 | Ty::Char | Ty::Bool | Ty::String);
         if !supported {
@@ -240,6 +247,19 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// What a pattern takes apart: a variant of an enum, or a struct by its fields.
+    fn taken_apart(&self, p: &Node, ty: Ty) -> Option<(&'s TypeDef, usize, &'static [Ty])> {
+        if let Some((_, def, args)) = self.enum_of(ty) {
+            return Some((def, def.position(last_part(&p.val))?, args));
+        }
+        let Ty::Named(name, args) = ty else {
+            return None;
+        };
+        let has_names = p.kids.first().is_some_and(|k| k.kind == Kind::FieldInit);
+        let sigs = self.sigs;
+        Some((sigs.type_def(name).filter(|_| has_names)?, 0, args))
+    }
+
     /// Whether the arm binds something that has one owner at a time.
     fn binds_owned(&self, arm: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
         ast::patterns(arm)
@@ -263,15 +283,13 @@ impl<'s> Checker<'s> {
             let mut both = p.kids.iter().zip(parts);
             return both.any(|(k, t)| self.takes_over(k, *t, cx));
         }
-        let variant = self.enum_of(ty).and_then(|(_, d, args)| {
-            let at = d.position(last_part(&p.val))?;
-            Some((&d.members[at], d, args))
-        });
-        let Some((member, d, args)) = variant else {
+        let Some((def, at, args)) = self.taken_apart(p, ty) else {
             return self.is_new_name(p, cx);
         };
-        let mut both = p.kids.iter().zip(&member.slots);
-        both.any(|(k, s)| self.takes_over(k, s.ty.subst(&d.generics, args), cx))
+        let types = def.types_inside(at, args);
+        ast::inner_patterns(p, &def.names_inside(at))
+            .into_iter()
+            .any(|(i, k)| types.get(i).is_some_and(|t| self.takes_over(k, *t, cx)))
     }
 
     /// Whether a pattern without values is a variable for the whole value.
@@ -468,6 +486,14 @@ impl<'s> Checker<'s> {
             }
             return;
         }
+        if let (Ty::Named(name, args), None) = (subject.ty, subject.def) {
+            let is_this = self.sigs.find_type(&p.val, cx.module) == Some(name);
+            if let Some((def, ..)) = self.taken_apart(p, subject.ty).filter(|_| is_this) {
+                cx.note_target(p, name, args);
+                self.values_inside(p, subject, (def, 0, args), cx);
+                return;
+            }
+        }
         if let Some(better) = foreign::variant(&p.val) {
             let mut renamed = p.clone();
             renamed.val = better.to_string();
@@ -570,6 +596,11 @@ impl<'s> Checker<'s> {
         };
         cx.note_target(p, &format!("{owner}::{}", member.name), args);
         // Without parentheses the values are left alone.
+        let has_names = p.kids.first().is_some_and(|k| k.kind == Kind::FieldInit);
+        if has_names {
+            self.values_inside(p, subject, (def, at, args), cx);
+            return;
+        }
         if p.kids.len() != member.slots.len() && !p.kids.is_empty() {
             let msg = format!(
                 "`{}` holds {} value(s), the pattern names {}",
@@ -585,6 +616,52 @@ impl<'s> Checker<'s> {
             cx.path.push((Kind::Pattern, i));
             self.inner_pattern(b, ty, subject, cx);
             cx.path.pop();
+        }
+    }
+
+    /// `{ name, other: pattern, .. }` after the name of a variant or a struct.
+    fn values_inside<'a>(
+        &mut self,
+        p: &'a Node,
+        subject: &Subject<'s, 'a>,
+        (def, at, args): (&'s TypeDef, usize, &'static [Ty]),
+        cx: &mut Cx<'a>,
+    ) {
+        let names = def.names_inside(at);
+        let types = def.types_inside(at, args);
+        let mut left: Vec<&str> = names.clone();
+        for (i, f) in p.kids.iter().enumerate() {
+            let Some(k) = f.kids.first() else {
+                left.clear();
+                continue;
+            };
+            let slot = names.iter().position(|n| *n == f.val);
+            left.retain(|n| *n != f.val);
+            cx.path.push((Kind::Pattern, i));
+            if slot.is_none() {
+                let known = names.iter().copied().filter(|n| !n.is_empty());
+                let fix = self.did_you_mean(cx, f, &f.val, known, str::to_string);
+                let msg = format!(
+                    "`{}` has no `{}`; it has {}",
+                    p.val,
+                    f.val,
+                    names.join(", ")
+                );
+                self.error(cx, "E0512", f, msg, fix);
+            }
+            cx.path.push((Kind::FieldInit, 0));
+            let ty = slot.map(|s| cx.resolve(types[s]));
+            self.inner_pattern(k, ty, subject, cx);
+            cx.path.pop();
+            cx.path.pop();
+        }
+        if !left.is_empty() {
+            let mut better = p.clone();
+            better.kids.push(Node::new(Kind::FieldInit, "..", vec![]));
+            let how = "leave the others out with `..`".to_string();
+            let fix = self.swap(cx, p, &better, how);
+            let msg = format!("this pattern does not say what `{}` is", left.join("`, `"));
+            self.error(cx, "E0703", p, msg, Some(fix));
         }
     }
 

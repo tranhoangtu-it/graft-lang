@@ -159,6 +159,7 @@ impl<'a> Lowerer<'a> {
                     None => 0,
                     Some((full, _)) => match self.types.variant(full) {
                         Some((_, _, at)) => at,
+                        None if self.types.type_def(full).is_some() => 0,
                         None => {
                             let mut value = self.constant(full)?;
                             let value = match self.layouts.width(ty)? {
@@ -171,9 +172,8 @@ impl<'a> Lowerer<'a> {
                     },
                 };
                 // A tuple has no word that says what it is.
-                let (is_enum, parts) = self.parts_of(ty, at)?;
-                let mut all = is_enum.then(|| same(at as i64));
-                for (k, part) in p.kids.iter().zip(&parts) {
+                let mut all = self.parts_of(ty, at)?.0.then(|| same(at as i64));
+                for (k, part) in &self.inside(p, ty)? {
                     let place = self.part(place, part);
                     let key = match self.layouts.width(part.ty)? {
                         0 => Expr::Const(0),
@@ -252,7 +252,15 @@ impl<'a> Lowerer<'a> {
             .and_then(|(full, _)| self.types.variant(full))
             .map_or(0, |(_, _, at)| at);
         let (_, parts) = self.parts_of(ty, at)?;
-        Ok(p.kids.iter().zip(parts).collect())
+        let names = match ty {
+            Ty::Named(name, _) => self.types.type_def(name).map(|d| d.names_inside(at)),
+            _ => None,
+        };
+        let inner = ast::inner_patterns(p, &names.unwrap_or_default());
+        Ok(inner
+            .into_iter()
+            .filter_map(|(i, k)| Some((k, *parts.get(i)?)))
+            .collect())
     }
 
     /// Names for what stays where it is.

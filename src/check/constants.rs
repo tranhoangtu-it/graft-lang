@@ -211,7 +211,30 @@ impl Evaluator<'_> {
         Ok(Value::Variant(at, parts))
     }
 
+    /// `Name::Variant { name: value, .. }`
+    fn named_variant<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        let full = self.full(&n.val);
+        let Some((def, _, at)) = self.sigs.variant(&full) else {
+            return Err((n, format!("`{}` is not a variant", n.val)));
+        };
+        let args: &[Ty] = match want {
+            Some(Ty::Named(_, args)) => args,
+            _ => &[],
+        };
+        let mut parts = Vec::new();
+        for (name, ty) in def.names_inside(at).iter().zip(def.types_inside(at, args)) {
+            let Some(init) = n.kids.iter().find(|i| i.val == *name) else {
+                return Err((n, format!("`{name}` is missing")));
+            };
+            parts.push(self.value(&init.kids[0], Some(ty))?);
+        }
+        Ok(Value::Variant(at, parts))
+    }
+
     fn structure<'n>(&self, n: &'n Node, want: Option<Ty>) -> Found<'n> {
+        if self.sigs.variant(&self.full(&n.val)).is_some() {
+            return self.named_variant(n, want);
+        }
         let def = self
             .sigs
             .find_type(&n.val, self.module)

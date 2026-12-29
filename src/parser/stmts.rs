@@ -205,7 +205,7 @@ impl Parser {
             );
         }
         self.bump()?;
-        let value = self.expr(0)?;
+        let value = habits::copied(self.ranged()?);
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
             let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
@@ -227,7 +227,8 @@ impl Parser {
     fn let_stmt(&mut self, start: u32) -> R<Node> {
         self.bump()?;
         let mutable = self.eat(&T::Mut)?;
-        if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::LParen {
+        let has_pattern = matches!(self.peek2(), T::LParen | T::LBrace);
+        if matches!(self.peek(), T::Ident(_)) && has_pattern {
             return self.let_else(start);
         }
         let has_parts = matches!(self.peek(), T::LParen | T::LBracket);
@@ -255,6 +256,9 @@ impl Parser {
         if self.lent_until == self.last_end {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
+        }
+        if mutable {
+            init = habits::copied(init);
         }
         if mutable && self.is_iterated(&name) && init.val != ".to_deque" {
             let span = init.span;
@@ -590,10 +594,11 @@ impl Parser {
             }
             let mut binds = Vec::new();
             if *self.peek() == T::LBrace && !self.header {
-                return self.err(
-                    "E0002",
-                    format!("the values of a variant have no names: write `{name}(a, b)`"),
-                );
+                self.bump()?;
+                end = self.list(&T::RBrace, |p| {
+                    binds.push(p.field_pattern()?);
+                    Ok(())
+                })?;
             }
             if self.eat(&T::LParen)? {
                 end = self.list(&T::RParen, |p| {
@@ -624,6 +629,29 @@ impl Parser {
         }
         let end = to.span.end;
         Ok(Node::new(Kind::RangePattern, "", vec![from, to]).at(self.span(start, end)))
+    }
+
+    /// `name`, `name: pattern` or `..` between the braces of a pattern.
+    fn field_pattern(&mut self) -> R<Node> {
+        let start = self.cur().start;
+        if self.eat(&T::DotDot)? {
+            let span = self.span(start, self.last_end);
+            return Ok(Node::new(Kind::FieldInit, "..", vec![]).at(span));
+        }
+        self.skip_borrow()?;
+        let mutable = self.eat(&T::Mut)?;
+        let (name, _, _) = self.ident("a field name")?;
+        let pattern = if self.eat(&T::Colon)? {
+            self.inner_pattern()?
+        } else {
+            let own = match mutable {
+                true => format!("mut {name}"),
+                false => name.clone(),
+            };
+            Node::new(Kind::Bind, own, vec![]).at(self.span(start, self.last_end))
+        };
+        let span = self.span(start, self.last_end);
+        Ok(Node::new(Kind::FieldInit, name, vec![pattern]).at(span))
     }
 
     /// What stands inside of a pattern: a variable, or another pattern.

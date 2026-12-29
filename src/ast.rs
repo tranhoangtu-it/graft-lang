@@ -408,9 +408,19 @@ pub fn binding(p: &Node) -> Vec<&Node> {
                 Vec::new()
             }
         }
-        Kind::Pattern | Kind::OneOf => p.kids.iter().flat_map(binding).collect(),
+        Kind::Pattern | Kind::OneOf | Kind::FieldInit => p.kids.iter().flat_map(binding).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The patterns inside of a pattern, each with the place of the value it is for. `names` are
+/// those of the values, for a pattern that names them: `Move { x, y: 0 }`.
+pub fn inner_patterns<'n>(p: &'n Node, names: &[&str]) -> Vec<(usize, &'n Node)> {
+    let placed = |(i, k): (usize, &'n Node)| match k.kind {
+        Kind::FieldInit => Some((names.iter().position(|n| *n == k.val)?, k.kids.first()?)),
+        _ => Some((i, k)),
+    };
+    p.kids.iter().enumerate().filter_map(placed).collect()
 }
 
 /// Whether a `break` with a value leaves the loop with this body and this name.
