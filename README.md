@@ -12,31 +12,144 @@
 <p align="center">
   <a href="#getting-started">Getting started</a> ·
   <a href="docs/language.md">Language reference</a> ·
+  <a href="docs/cookbook">Cookbook</a> ·
   <a href="docs/protocol.md">Protocol</a> ·
   <a href="#how-it-compares">Benchmarks</a> ·
   <a href="docs/README.vi.md">Tiếng Việt</a>
 </p>
 
-Graft is a small compiled language for programs that are mostly written by AI agents. An agent
-works in small steps: it changes something, checks whether the program still compiles, and
-tries again. Graft is an attempt to make each of those steps as short as possible.
+Graft is a compiled language for command line programs, servers and other small tools. It reads
+ordinary Rust, with the meaning it has there, and lets you leave out much of what Rust asks for:
+imports, most borrows and copies, `.iter()` and `.collect()`, the types of variables. A program of a
+few lines becomes a native executable for Windows or Linux in a few milliseconds, without anything
+else to install.
 
-If you change one function in a project of 10,000 small ones, Graft can tell you about any errors
-within about 0.1 ms and have a new native executable ready after about 3 ms. An error often comes
-with a patch that fixes it, and what is plain, such as a missing `mut`, doesn't stop a build at all.
-The compiler generates x86-64 code for Windows and Linux itself and has no dependencies.
+It is made for programs that are mostly written by AI agents. An agent works in small steps: it
+changes something, checks whether the program still compiles, and tries again. Graft tries to make
+each of those steps as short as possible. If you change one function in a project of 10,000 small ones,
+Graft can tell you about any errors within about 0.1 ms and have a new executable ready after about
+3 ms. An error often comes with a patch that repairs it, and what is plain, such as a missing `mut`,
+doesn't stop a build at all.
 
-Graft owes a lot to Rust. It reads most of what an ordinary Rust program is made of, with the
-meaning it has there, the ownership rules are a simplified version of the same idea, and the
-compiler is written in it.
+```rust
+struct Note { id: i64, text: string }
+
+fn main() {
+    let mut notes: vec<Note> = [];
+    serve(
+        "127.0.0.1:8080",
+        |req| match (req.method, req.path) {
+            ("GET", "/notes") => json(to_json(notes)),
+            ("POST", "/notes") => {
+                notes.push(Note { id: notes.len() + 1, text: req.body });
+                json(to_json(notes)).with_status(201)
+            }
+            _ => not_found(),
+        },
+    );
+}
+```
+
+Start it with `graft run --hot notes.gft`, change the answer while it runs, save, and the next request
+gets the new one. The notes are still there.
 
 > [!NOTE]
-> This is version 0.0.1 of an experiment, for people who want to find out how a language and an AI
-> agent can work together. The language has what an ordinary command-line program needs, and three
-> such programs are among the [samples](samples), but it is new and may still change. See
-> [what is missing](#what-is-missing).
+> This is version 1.0 of a young language. The programs in the [cookbook](docs/cookbook) and the
+> [samples](samples) show what it can do today, and [what is missing](#what-is-missing) says what it
+> can't.
 
-## An example
+## Getting started
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/tranhoangtu-it/graft-lang/main/install.ps1 | iex
+```
+
+On Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/tranhoangtu-it/graft-lang/main/install.sh | sh
+```
+
+Both take the newest [release](https://github.com/tranhoangtu-it/graft-lang/releases/latest), check
+its SHA-256 sum and put one executable into a folder of yours; nothing needs administrator rights. The
+executable isn't signed, so Windows may ask before it runs it for the first time. With
+[Rust](https://rustup.rs) you can also build it yourself:
+`cargo install --git https://github.com/tranhoangtu-it/graft-lang`.
+
+```console
+$ graft new hello                          # a project with a test
+$ cd hello
+$ graft run                                # build and run in one step
+$ graft test                               # run the tests
+$ graft run --hot                          # keep it running while you change it
+$ graft build --release                    # an executable, optimised
+$ graft build --target linux               # the same for Linux, also on Windows
+$ graft guide                              # the language on one page, without a network
+```
+
+For editors there is a language server, `graft lsp`, and an extension for VS Code in
+[`editors/vscode`](editors/vscode). `graft ide` opens a small editor in the browser that checks the
+code while you type and offers the same repairs an agent would get:
+
+<p align="center">
+  <img src="docs/ide/error-and-fix.png" alt="Graft IDE: a misspelt function name underlined, with a one-click fix" width="85%">
+</p>
+
+## The language
+
+If you have seen Rust before, all of this will look familiar, only shorter. This program shows the
+words that come up most in the files it is given:
+
+```rust
+fn count(text: &string) -> vec<(string, i64)> {
+    let words = text.to_lower().words().filter(|w| w.is_letter());
+    words.counts().entries().sorted_by_key(|(_, times)| -times)
+}
+
+fn main() -> result<unit, string> {
+    for path in args() {
+        print("{path}:");
+        for (word, times) in count(read_file(path)?).take(3) { print("{times:>6}  {word}"); }
+    }
+    ok()
+}
+```
+
+Lists have the functions that iterators have elsewhere, a value is lent to a function without a
+mark, and `main` may always print. Every other function that prints or reads a file says `uses io`
+in its signature, and so does every function that calls one, so you can tell from the signature
+alone that `count` does neither.
+
+Memory is managed without a garbage collector. A `vec`, a `map` or a `string` belongs to one
+variable, field or element and is freed together with it. You can lend it to a function you are
+calling, or work on a part of it under another name for a while, but a borrow can't be kept in
+another value. Rust allows that by using lifetimes. Graft gives up that flexibility to keep the
+language small.
+
+There are structs, enums and tuples with `match`, lambdas, generic functions and types, traits with
+`dyn` and `impl`, iterators of your own, and `option` and `result` with `?` for errors. The library covers
+strings, lists, maps, sets, queues, integers of 128 bits and of any size, and mathematics, and beyond that files and
+folders, other programs, dates, threads with channels and locks, sockets, an HTTP server and client,
+and JSON to and from any type without a line of code for it. A folder is a project in which every file
+is a module, `graft add` brings in a package from a folder or from git, and `graft test` runs the
+functions whose names start with `test_`.
+
+Whoever knows Rust can write what they always write. The suite compiles 277 programs that were
+written as Rust and compares what they print with the same programs compiled by `rustc`. A folder with a `main.rs` that uses
+nothing but the standard library runs as it is: `graft run path/to/project`. Where Graft does not know
+something that Rust has, the compiler says so, and says what to write instead.
+
+Integers wrap around when they overflow. Dividing by zero or reading past the end of a list stops
+the program with exit code 101 and a message that names the line. There is only one way to format
+the code, because `graft fmt` has no options.
+
+The [language reference](docs/language.md) covers everything on a single page, the
+[guide](docs/guide.md) is a quarter of a page for whoever knows Rust, and the
+[cookbook](docs/cookbook) has 53 complete programs for everyday tasks.
+
+## For agents
 
 This program has a mistake in it. The function `greet` prints a number, and in Graft a
 function that prints says so in its signature. For a program, which wants to hear about every
@@ -89,112 +202,47 @@ as if it were declared with `uses io`.
 
 Starting a new process for every step would take longer than the work itself, so agents can
 use `graft serve` instead. It keeps the project in memory and takes its commands as lines of
-JSON on standard input. The times quoted above were measured this way. The
-[protocol page](docs/protocol.md) describes the errors, the patches and the session.
+JSON on standard input. The times quoted above were measured this way.
 
-## Getting started
-
-Download the compiler for Windows or Linux from the
-[releases page](https://github.com/tranhoangtu-it/graft-lang/releases/latest) and unpack it. It is
-a single executable that needs nothing else to be installed. It isn't signed, so Windows may ask
-before it runs it for the first time. If you have [Rust](https://rustup.rs), you can also build it
-yourself with `cargo install --git https://github.com/tranhoangtu-it/graft-lang`.
-
-The commands below work in the unpacked folder, and in a clone of this repository:
-
-```console
-$ graft run samples/wordcount.gft README.md          # build and run in one step
-$ graft test samples/json                            # run the tests of a project
-$ graft build samples/json -o json.exe --release     # an executable, optimised
-$ graft build samples/json --target linux            # a static ELF, from Windows or Linux
-$ graft ide samples/csv-report                       # edit, check and run in the browser
-```
-
-The last command opens a small editor in your browser. It checks the code while you type and
-offers the same fixes an agent would get:
-
-<p align="center">
-  <img src="docs/ide/error-and-fix.png" alt="Graft IDE: a misspelt function name underlined, with a one-click fix" width="85%">
-</p>
-
-## The language
-
-If you have seen Rust before, all of this will look familiar, only shorter. The program shows the
-words that come up most in the files it is given:
-
-```rust
-fn count(text: &string) -> vec<(string, i64)> {
-    let words = text.to_lower().words().filter(|w| w.is_letter());
-    words.counts().entries().sorted_by_key(|(_, times)| -times)
-}
-
-fn main() -> result<unit, string> {
-    for path in args() {
-        print("{path}:");
-        for (word, times) in count(read_file(path)?).take(3) { print("{times:>6}  {word}"); }
-    }
-    ok()
-}
-```
-
-Lists have the functions that iterators have elsewhere, a value is lent to a function without a
-mark, and `main` may always print. Every other function that prints or reads a file says `uses io`
-in its signature, and so does every function that calls one, so you can tell from the signature
-alone that `count` does neither.
-
-Memory is managed without a garbage collector. A `vec`, a `map` or a `string` belongs to one
-variable, field or element and is freed together with it. You can lend it to a function you are
-calling, or work on a part of it under another name for a while, but a borrow can't be stored in
-another value or returned. Rust allows both by using lifetimes. Graft gives up that flexibility to
-keep the language small.
-
-There are structs, enums and tuples with `match`, lambdas, generic functions and types, and `option`
-and `result` with `?` for errors. The library covers strings, lists, maps, sets, queues, integers of
-any size, number theory, mathematics and files. A folder is a project in which every file is a
-module, and `graft test` runs the functions whose names start with `test_`.
-
-Whoever knows Rust can write what they always write. The suite compiles 51 programs that were
-written as Rust, 24 of them solutions of mathematical problems by agents that had never heard of
-Graft, and compares what they print with the same programs compiled by `rustc`. Trait objects,
-macros and iterators of your own, lifetimes in data structures and threads are not among it: there
-the compiler says what it does not know.
-
-Integers wrap around when they overflow. Dividing by zero or reading past the end of a list stops
-the program with exit code 101 and a message that names the line. There is also only one way to
-format the code, because `graft fmt` has no options.
-
-The [language reference](docs/language.md) covers everything on a single page. The
-[guide](docs/guide.md) is a quarter of a page for agents that know Rust, which is what the agents in
-the measurements below were given.
+An assistant that knows the Model Context Protocol, such as Claude Code or Cursor, can use Graft
+without knowing a command: `claude mcp add graft -- graft mcp` gives it tools to read about the
+language and to check, run and test programs. For others there is a [skill](docs/agents/SKILL.md) and a
+[text for `AGENTS.md`](docs/agents/AGENTS-snippet.md), which `graft new` puts into every new project. The
+[protocol page](docs/protocol.md) describes the errors, the patches, the session and the tools.
 
 ## How it compares
 
-C, Go and Rust are mature languages that do far more than Graft, and Graft can only build
-quickly because it does so little. The numbers below show what it gains by staying small and
-what it gives up.
+C, Go and Rust are mature languages that do far more than Graft, and Graft can build quickly partly
+because it does less. The numbers below show what it gains by staying small and what it gives up.
 
-They were measured on 29 December 2026 on a Windows 11 PC with a Ryzen 7 7800X3D, using gcc
+They were measured on 2026-12-29 on a Windows 11 PC with a Ryzen 7 7800X3D, using gcc
 15.2, clang 22.1, rustc 1.100 and Go 1.26. You can repeat them with
 [`benchmarks/compare.py`](benchmarks/compare.py), which does everything several times and takes
 the fastest run.
 
 ### Running speed
 
-Programs built with C, Rust or Go run faster than the same programs in Graft. For the six programs
-below, Graft takes between one and a half and five times as long as the fastest of the others.
-Their optimisers are the result of many years of work, while Graft only folds constants and inlines
-very small functions.
+With `--release`, Graft took 0.5 to 1.1 times as long as Go on these 12 programs, and 0.8 to 2.7 times as long as the fastest of all four
+others. The compilers for C and Rust do more: they work on several numbers at once and know many more
+ways to rewrite a loop, which shows most in the product of two matrices.
 
-| | `fib(38)` | arithmetic loop | small calls in a loop | growing array + sieve | Mandelbrot set | sort and count |
-|---|---:|---:|---:|---:|---:|---:|
-| C, gcc -O2 | 47 ms | 656 ms | 585 ms | 31 ms | 112 ms | – |
-| C, clang -O2 | 76 ms | 370 ms | 551 ms | 32 ms | 120 ms | – |
-| Rust, `-O` | 76 ms | 468 ms | 455 ms | 33 ms | 123 ms | 75 ms |
-| Go | 147 ms | 567 ms | 598 ms | 42 ms | 117 ms | 166 ms |
-| Graft `--release` | 218 ms | 785 ms | 917 ms | 47 ms | 428 ms | 365 ms |
+|  | C, gcc -O2 | C, clang -O2 | Rust, -O | Go | Graft --release |
+| --- | --- | --- | --- | --- | --- |
+| `fib(38)`, calls that call themselves | 45 ms | 73 ms | 73 ms | 143 ms | 123 ms |
+| arithmetic in a loop | 650 ms | 372 ms | 458 ms | 541 ms | 521 ms |
+| small functions called in a loop | 573 ms | 538 ms | 448 ms | 581 ms | 614 ms |
+| a growing list and a sieve | 27 ms | 28 ms | 28 ms | 39 ms | 33 ms |
+| Mandelbrot set | 109 ms | 115 ms | 116 ms | 113 ms | 118 ms |
+| planets that attract each other | 112 ms | 94 ms | 61 ms | 115 ms | 100 ms |
+| product of two matrices | 43 ms | 41 ms | 60 ms | 155 ms | 103 ms |
+| trees of two million nodes | 101 ms | 100 ms | 110 ms | 58 ms | 56 ms |
+| a million keys in a map | – | – | 69 ms | 85 ms | 54 ms |
+| sorting two million numbers and counting them | – | – | 75 ms | 161 ms | 135 ms |
+| a text of 27 MB, put together and read | 138 ms | 146 ms | 114 ms | 83 ms | 78 ms |
+| six million bytes of input, split and added up | – | – | 16 ms | 51 ms | 26 ms |
 
-The last program sorts two million numbers and counts them in a map. C's library has no map, so C
-is left out there.
+The library of C has no map, so C is left out where one is needed. Every version of a program does the
+same work in the same way. They are small programs, and a large one can behave quite differently.
 
 ### Build time
 
@@ -202,12 +250,12 @@ This is what Graft gets in return. The test project consists of 10,000 tiny func
 single package, which suits Graft well. Real projects in the other languages are divided into
 packages or crates, so that far less has to be rebuilt after a change.
 
-| 10,000 small functions | all files changed | one function changed |
-|---|---:|---:|
-| Graft | 266 ms | 81 ms |
-| C, gcc -O0 | 1,042 ms | 369 ms |
-| Go | 1,592 ms | 1,570 ms |
-| Rust, debug | 3,572 ms | 1,782 ms |
+| 10,000 small functions | built from nothing | after one function changed |
+| --- | --- | --- |
+| Graft | 273 ms | 94 ms |
+| C, gcc -O0 | 981 ms | 341 ms |
+| Go | 1,481 ms | 1,407 ms |
+| Rust, debug | 3,432 ms | 1,617 ms |
 
 Every number in this table includes starting the compiler. `graft build` keeps nothing between two
 runs and builds the whole project in both columns. Most of the difference is the time Windows takes
@@ -216,21 +264,42 @@ which stays in memory between edits, so it isn't comparable with these.
 The closest equivalents would be language servers such as rust-analyzer and gopls, and they
 haven't been measured.
 
+### Agents writing programs
+
+Agents (`claude-sonnet-5-6`) were given eight problems of the kind that comes up at work, such as the
+bill of a car park, the rules of a packet filter, a search with patterns or the windows on a screen, and
+were to solve all of them in Graft, Rust or Go, three agents for each language. The ones for Graft had
+not seen it before and were given the [one page guide](docs/guide.md). The programs were then run with
+82 inputs the agents had not seen.
+
+|  | programs right | compiled at the first try | lines per agent | tokens per agent | time per agent |
+| --- | --- | --- | --- | --- | --- |
+| Graft | 24 of 24 | 23 of 24 | 863 | 64,566 | 179 s |
+| Rust | 24 of 24 | 24 of 24 | 953 | 56,951 | 157 s |
+| Go | 24 of 24 | 24 of 24 | 1,042 | 59,272 | 184 s |
+
+All programs in all three languages gave the right answers. The agents with Graft wrote the fewest lines.
+They used more tokens and more time than the ones with Rust, mostly because two of the three tried their
+programs with large inputs of their own before they trusted them. The 24 programs that the agents wrote
+in Rust were then given to Graft as they are: all of them compile and give the right answers for the same
+inputs. This is a small experiment with one family of models. The scripts, the problems, the programs and
+the results are in [`benchmarks/agents`](benchmarks/agents).
+
 ### Choosing a language
 
 | | Graft | Rust | Go | C |
 |---|---|---|---|---|
-| Memory | one owner, borrows that never leave a function | ownership and lifetimes | garbage collector | managed by the programmer |
+| Memory | one owner, borrows without lifetimes | ownership and lifetimes | garbage collector | managed by the programmer |
 | Errors for tools | JSON with patches | JSON with suggestions | JSON | SARIF |
-| Optimiser | very simple | LLVM | its own | GCC or LLVM |
+| Optimiser | its own, for whole programs | LLVM | its own | GCC or LLVM |
 | Platforms | Windows and Linux on x86-64 | almost all | almost all | practically all |
 | Libraries | a small standard library | crates.io | a large standard library and modules | decades of them |
-| Stable since | not yet | 2015 | 2012 | the 1970s |
+| Version 1 | 2026 | 2015 | 2012 | the 1970s |
 
-For almost any real project, one of the other three is the right choice. Rust gives you speed
-and memory safety together, Go is quick to learn and quick to build, and C runs
-practically everywhere. Graft is for experimenting with how a language and an AI agent can work
-together.
+The other three have years of use behind them, run on far more systems and have far more libraries.
+Rust gives you speed and memory safety together, Go is quick to learn and quick to build, and C runs
+practically everywhere. Graft is worth a try where an agent writes a tool or a small server for Windows
+or Linux and builds it over and over, and a standard library is all it needs.
 
 ### Similar projects
 
@@ -244,46 +313,33 @@ are worth a look:
 - [MoonBit](https://www.moonbitlang.com) is a general-purpose language with AI tooling that
   compiles to WebAssembly, JavaScript and native code. It is much more mature than Graft.
 
-## Tried out by agents
-
-Since the language is meant for agents, four of them (Claude Sonnet) were asked to use it. None had
-seen Graft before. Each got the language reference, the compiler and three tasks, for example an
-interpreter for a small scripting language, a query tool for CSV files or a job scheduler. Together
-they wrote about 3,300 lines. Eight of the twelve programs compiled at the first attempt, and the
-other four had one mistake each. Those mistakes came from rules that were stricter than they had to
-be, and the rules have been relaxed since. The agents also pointed out what the reference did not
-explain and which functions they missed.
-
-This was a small test with one family of models and no comparison with other languages. One of the
-agents extended a program that was there already, the other three had nothing but the page. It shows
-that an agent can learn Graft from a single page, and no more than that.
-
 ## Testing
 
 The most important test compares the compiler with a second, much simpler implementation of the
-language: an interpreter. Random programs are generated, compiled and run, and their output and
-exit code have to match what the interpreter says. The last long run covered 3,000 programs on
-each of Windows and Linux, with and without `--release`, and found no differences.
+language: an interpreter. Random programs are generated, compiled with and without `--release` and run,
+and their output and exit code have to match what the interpreter says. The last long run covered
+2,997 programs and found no differences.
 
-Another test applies random patches to a project, some of which change a type that other functions
-depend on, and checks that the incremental build produces exactly the same bytes as a full one.
+The compiler for ordinary Rust has a judge as well: 277 programs are compiled by `rustc` and by Graft,
+and what they print has to be the same. Another test applies random patches to a project, some of which
+change a type that other functions depend on, and checks that the incremental build produces exactly the
+same bytes as a full one.
 
 To find out whether the tests would notice a real bug, [`tests/faults.py`](tests/faults.py) breaks
-the compiler on purpose, in 117 places one after the other. The first time something like this was
-done, about half of the faults went unnoticed. The missing tests have been added since, and now
-every one of them makes a test fail on Windows or on Linux.
+the compiler on purpose, in 146 places one after the other. The first time something like this was
+done, about half of the faults went unnoticed. The numbers of the last run are being measured.
 
-About 250 tests run on [Windows and Linux](.github/workflows/ci.yml) whenever `main` changes.
-They also compile the example programs in this README and in the language reference.
+About 400 tests run on [Windows and Linux](.github/workflows/ci.yml) whenever `main` changes.
+They also compile the example programs in this README, in the guide and in the language reference.
 
 ## What is missing
 
-Graft has no packages, so a program consists of its own code and the standard library. There are no
-threads and no network functions, no trait objects, and no macros. macOS and ARM aren't supported.
-There is no plugin for editors yet, apart from the small editor that comes with it.
-
-The largest piece of work is making the compiled programs faster. That needs a proper
-intermediate representation (SSA) and a real register allocator.
+macOS and ARM aren't supported. There is no debugger with breakpoints; `graft run --hot`, `dbg!` and the
+messages of runtime errors have to do. A program for Linux has no TLS, so `https://` works on Windows
+only, where the system does it. A borrow can't be kept in a value, so there are no lifetimes and none of
+what they allow. Packages come from folders and git, since there is no registry, and the library of
+ready ones is as small as it is in any new language. The section
+[Limits](docs/language.md#limits) has the rest.
 
 ## More information
 

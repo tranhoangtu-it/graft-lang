@@ -474,7 +474,8 @@ impl<'s> Checker<'s> {
                         false => format!("field `{}`", init.val),
                     };
                     self.child(init, 0, cx, |c, v, cx| {
-                        if v.kind == Kind::Ref && v.val == "&mut" {
+                        // The places in a tuple are for whoever takes it apart.
+                        if v.kind == Kind::Ref && v.val == "&mut" && !is_tuple(name) {
                             let got = c.peel(v, None, cx).map(|l| l.ty);
                             if got.is_some_and(|got| c.keeps_stream(v, got, cx)) {
                                 return;

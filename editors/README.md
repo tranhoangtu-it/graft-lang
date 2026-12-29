@@ -15,12 +15,12 @@ nothing to build. To use it, copy the folder into your extensions folder and sta
 
 ```sh
 # Linux and macOS
-cp -r editors/vscode ~/.vscode/extensions/graft-0.0.1
+cp -r editors/vscode ~/.vscode/extensions/graft-1.0.0
 ```
 
 ```powershell
 # Windows
-Copy-Item -Recurse editors\vscode "$env:USERPROFILE\.vscode\extensions\graft-0.0.1"
+Copy-Item -Recurse editors\vscode "$env:USERPROFILE\.vscode\extensions\graft-1.0.0"
 ```
 
 It adds highlighting, the language server and the commands *Graft: Run*, *Graft: Run with hot

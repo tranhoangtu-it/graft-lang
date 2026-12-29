@@ -164,7 +164,7 @@ def placeholders(data: dict) -> dict:
         else f"These pages describe version {version}. `graft --version` says which one you have."
     )
     rust = list((ROOT / "tests" / "rust").glob("*.rs"))
-    rust += list((ROOT / "benchmarks" / "agents" / "programs").glob("rust-*/*.rs"))
+    rust += list((ROOT / "benchmarks" / "agents").glob("**/rust-*/*.rs"))
     return {
         "version": version,
         "release-note": release_note,

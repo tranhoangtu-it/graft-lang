@@ -74,3 +74,17 @@ fn append<T>(h: &mut BinaryHeap<T>, more: &[T]) {
 fn append_from<T>(h: &mut BinaryHeap<T>, more: &mut BinaryHeap<T>) {
     while let some(x) = more.pop() { h.push(x); }
 }
+
+// The elements as a list, in the order the heap keeps them in, as Rust writes one.
+fn __show_binary_heap<T>(out: i64, h: &BinaryHeap<T>) -> i64 {
+    let mut text = __add(out, __word("["));
+    for i, x in h.items.items {
+        if i > 0 {
+            text = __add(text, __word(", "));
+        }
+        match x {
+            Reverse(y) => { text = __show(text, y); }
+        }
+    }
+    __add(text, __word("]"))
+}

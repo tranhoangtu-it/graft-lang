@@ -7,8 +7,8 @@ description: Write, check, test and run programs in Graft (.gft), a small compil
 
 ## Install
 
-`graft --version` says whether the compiler is there. These instructions need a release after
-0.0.1. If there is none, and Rust is installed, build it from source.
+`graft --version` says whether the compiler is there. These instructions are for version 1.0 and
+later. If it is missing or older, install it with one of these, or build it from source with Rust.
 
 ```powershell
 irm https://raw.githubusercontent.com/tranhoangtu-it/graft-lang/main/install.ps1 | iex

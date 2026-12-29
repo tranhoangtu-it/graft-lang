@@ -382,6 +382,11 @@ other way. With `&` instead of `&mut` it can be read but not changed. One that i
 `let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
 `*at = none;` changes what it stands for.
 
+A part of a list can get a name in the same way. After `let row = &mut grid[y * w..(y + 1) * w];`,
+`row` is a list of those elements where they are: `row[0] = 1`, `row.sort()` and a function that takes
+a `&mut [T]` change the list itself, and nothing is copied. Up to the last statement that mentions
+`row`, `grid` can't be used. `for part in list.chunks_mut(n)` gives one part after the other.
+
 A function can return a place in what it was lent to change, as `&mut T`, `option<&mut T>` or
 `result<&mut T, E>`, and `get_mut`, `first_mut`, `last_mut` and `find_mut` of lists, `get_mut` and
 `or_insert` of maps and `as_mut` of an `option` do. As long as the result is used, what was lent

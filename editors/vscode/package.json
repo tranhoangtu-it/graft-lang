@@ -2,7 +2,7 @@
   "name": "graft",
   "displayName": "Graft",
   "description": "Graft in VS Code: highlighting, errors and fixes, completion, navigation, renaming and formatting from `graft lsp`, and commands to run and test.",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "publisher": "graft",
   "engines": {
     "vscode": "^1.75.0"

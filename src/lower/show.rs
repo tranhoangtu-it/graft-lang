@@ -497,7 +497,7 @@ impl<'a> Lowerer<'a> {
             }
             Ty::Named(
                 name @ ("range" | "set" | "BTreeSet" | "BTreeMap" | "deque" | "heap" | "big"
-                | "u128" | "i128"),
+                | "u128" | "i128" | "BinaryHeap"),
                 types,
             ) => {
                 let function = match name {
@@ -506,6 +506,7 @@ impl<'a> Lowerer<'a> {
                     "BTreeSet" => "__show_btree_set",
                     "BTreeMap" => "__show_btree_map",
                     "heap" => "__show_heap",
+                    "BinaryHeap" => "__show_binary_heap",
                     "big" => "__show_whole",
                     "u128" => "__show_u128",
                     "i128" => "__show_i128",

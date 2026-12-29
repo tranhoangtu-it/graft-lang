@@ -556,16 +556,35 @@ def build() -> dict[str, str]:
     return programs
 
 
+def end_all(process: subprocess.Popen) -> None:
+    """Ends a test program with the programs it started: a fault can make one of those run forever."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(process.pid, 9)
+        except ProcessLookupError:
+            pass
+    process.wait()
+
+
 def fails(program: str, number: int) -> bool:
     env = {**os.environ, **CASES, "GRAFT_FAULT": str(number), "RUST_BACKTRACE": "0"}
-    process = subprocess.Popen([program], cwd=COPY, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    own_group = {"start_new_session": True} if os.name != "nt" else {}
+    process = subprocess.Popen(
+        [program], cwd=COPY, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **own_group
+    )
     try:
-        return process.wait(TIME_LIMIT) != 0
+        failed = process.wait(TIME_LIMIT) != 0
     except subprocess.TimeoutExpired:
         # A test that never ends notices the fault too.
-        process.kill()
-        process.wait()
+        end_all(process)
         return True
+    if failed and os.name == "nt":
+        # A test that gave up on a program it started may have left it running.
+        left = f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={process.pid}' | ForEach-Object {{ taskkill /T /F /PID $_.ProcessId }}"
+        subprocess.run(["powershell", "-NoProfile", "-Command", left], capture_output=True)
+    return failed
 
 
 def main() -> None:
