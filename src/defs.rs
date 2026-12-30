@@ -848,6 +848,12 @@ impl Signatures {
         !self.destructors.is_empty()
     }
 
+    /// What in a value of this type has a function `drop`, so that there is no copy of it.
+    pub(crate) fn with_drop(&self, ty: Ty) -> Option<Ty> {
+        let one = self.without_copy(ty).filter(|_| self.has_destructors());
+        one.filter(|t| self.destructor(*t).is_some())
+    }
+
     /// Whether it can be seen when a value of this type goes away: there is something with a
     /// function `drop` in it, or there may be.
     pub(crate) fn shows_end(&self, ty: Ty) -> bool {

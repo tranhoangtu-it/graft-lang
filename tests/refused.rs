@@ -166,7 +166,7 @@ fn nothing_copies_or_hides_what_has_a_function_drop() {
         ),
         (
             "E0408",
-            "let o = Own { id: 3 }; let f = move || show(&o); f();",
+            "let o = Own { id: 3 }; let p = Own { id: 4 }; let f = move || show(&o); f(); show(&p);",
             "leave out `move`",
         ),
         (

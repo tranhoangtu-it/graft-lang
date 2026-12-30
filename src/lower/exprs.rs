@@ -35,7 +35,7 @@ fn is_text(ty: Ty) -> bool {
 }
 
 /// Whether the expression names a place instead of making a value.
-pub(super) fn is_place(n: &Node) -> bool {
+pub(crate) fn is_place(n: &Node) -> bool {
     matches!(n.kind, Kind::Var | Kind::Field | Kind::Index) && !check::is_own_element(n)
 }
 

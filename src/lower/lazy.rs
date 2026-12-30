@@ -11,6 +11,7 @@ use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::{self, chained, given_by, gone_through};
+use crate::defs::Signatures;
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
@@ -253,18 +254,56 @@ fn acting(n: &Node) -> (usize, bool) {
     (count + own, is_cut || may_stop && count > 0)
 }
 
+/// The function that a call for lists is about, if it can be part of a chain or its end.
+fn chain_function(n: &Node) -> Option<&'static str> {
+    let function = match (n.kind, n.target.get()) {
+        (Kind::Call, Some(Ty::Named(full, _))) => list_function(full),
+        _ => None,
+    };
+    function.filter(|f| OF_VALUES.contains(f) || ENDS.contains(f))
+}
+
+/// Whether a call for lists is about values with a function `drop`, of which there are no
+/// copies, that nobody else has: they come one by one then, and no list is made of another
+/// one. `ty` gives the type of a node.
+pub(crate) fn takes_values_over(
+    n: &Node,
+    sigs: &Signatures,
+    ty: impl Fn(&Node) -> Option<Ty>,
+) -> bool {
+    let Some(function) = chain_function(n).filter(|_| sigs.has_destructors()) else {
+        return false;
+    };
+    let has_drop = |list: &Node| {
+        let elem = ty(list).and_then(|t| t.target().element());
+        elem.is_some_and(|e| sigs.with_drop(e).is_some())
+    };
+    let is_made = |list: &Node| {
+        let mut first = list;
+        while let (Some(_), Some(before)) = (chain_function(first), first.kids.first()) {
+            first = before;
+        }
+        let is_lent = matches!(ty(first), Some(Ty::Ref(..) | Ty::Slice(..)));
+        !is_lent && first.kind != Kind::Ref && !is_place(first)
+    };
+    let beside = n.kids.get(1).filter(|_| function == "zip");
+    n.kids.first().is_some_and(|v| has_drop(v) && is_made(v))
+        && beside.is_none_or(|v| !has_drop(v) || is_made(v))
+}
+
 impl<'a> Lowerer<'a> {
     /// Whether it can be seen in which order the functions of a chain of calls for lists are
     /// called, or how often: they come value by value then, as in Rust, and no list is made
     /// on the way.
     pub(super) fn shows_order(&self, n: &Node) -> bool {
         let (count, is_cut) = acting(n);
-        count > 1 || is_cut
+        count > 1 || is_cut || takes_values_over(n, self.types, |n| self.ty(n).ok())
     }
 
-    /// Whether a chain of calls for lists does something that can be seen.
+    /// Whether a chain of calls for lists does something that can be seen, or takes over what
+    /// it goes through.
     pub(super) fn is_acting(&self, n: &Node) -> bool {
-        acting(n).0 > 0
+        acting(n).0 > 0 || takes_values_over(n, self.types, |n| self.ty(n).ok())
     }
 
     /// A call of a function for lists as the end of a chain, if the order can be seen.
@@ -727,6 +766,38 @@ impl<'a> Lowerer<'a> {
         Ok(made)
     }
 
+    /// The same for the next value of a chain. An element that stays in its list and has a
+    /// function `drop` is looked at there, since there is no copy of it.
+    fn made_of_next(
+        &mut self,
+        (of, from): (&Lazy, Ty),
+        f: Function,
+        ret: Ty,
+        end: &End,
+    ) -> R<Vec<Expr>> {
+        if let Lazy::List {
+            at,
+            end: last,
+            step,
+            cloned: true,
+        } = of
+        {
+            if f.lent && self.types.with_drop(from).is_some() {
+                let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
+                self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
+                let mut now = Expr::Get(*at);
+                self.hold(&mut now);
+                self.set(*at, add(Expr::Get(*at), *step));
+                let word = self.borrowed(Place::at(now), from)?;
+                return self.made_by(f.at, vec![word], ret);
+            }
+        }
+        let width = self.layouts.width(from)?;
+        let value = self.word_locals(width);
+        self.pull(of, from, &value, end)?;
+        self.made_of(f, &value, from, ret)
+    }
+
     /// Whether a function that only looks at a value says yes.
     fn says(&mut self, f: Local, value: &[Local], ty: Ty) -> R<Expr> {
         let place = Place::Words(value.iter().map(|l| Expr::Get(*l)).collect());
@@ -859,9 +930,7 @@ impl<'a> Lowerer<'a> {
                 self.write(state.clone(), next)
             }
             Lazy::Map { of, from, f } => {
-                let value = locals_of(self, *from)?;
-                self.pull(of, *from, &value, end)?;
-                let words = self.made_of(*f, &value, *from, ty)?;
+                let words = self.made_of_next((of, *from), *f, ty, end)?;
                 self.put(out, words);
                 Ok(())
             }
@@ -883,15 +952,12 @@ impl<'a> Lowerer<'a> {
                 })
             }
             Lazy::FilterMap { of, from, f, ends } => {
-                let value = locals_of(self, *from)?;
                 if *ends {
-                    self.pull(of, *from, &value, end)?;
-                    let words = self.made_of(*f, &value, *from, option(ty))?;
+                    let words = self.made_of_next((of, *from), *f, option(ty), end)?;
                     return self.unpacked(words, ty, out, end);
                 }
                 self.again(|s| {
-                    s.pull(of, *from, &value, &end.deeper())?;
-                    let words = s.made_of(*f, &value, *from, option(ty))?;
+                    let words = s.made_of_next((of, *from), *f, option(ty), &end.deeper())?;
                     let next = End {
                         goes_on: true,
                         ..End::leave()

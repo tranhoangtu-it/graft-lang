@@ -6,6 +6,8 @@ use std::collections::HashSet;
 use crate::ast::{Kind, Node};
 use crate::defs::last_part;
 use crate::link::Os;
+use crate::lower::takes_values_over;
+use crate::names;
 use crate::prelude;
 use crate::types::Ty;
 
@@ -44,8 +46,10 @@ impl Checker<'_> {
         }
         let mut pending = vec![&f.kids[3]];
         while let Some(n) = pending.pop() {
-            if let Some((full, args)) = called(n) {
-                if let Some(ty) = self.copied_by(full, args, &mut HashSet::new()) {
+            let goes_on = takes_values_over(n, self.sigs, |n| n.ty.get());
+            if let Some((full, args)) = called(n).filter(|_| !goes_on) {
+                let copied = self.copied_by(full, args, &mut HashSet::new());
+                if let Some(ty) = copied.or_else(|| self.copied_on_the_way(n, full)) {
                     let name = last_part(full).trim_start_matches('_');
                     let instead = match GIVES_ONE.contains(&name) {
                         true => "use the element where it is, as in `list[0].name`, or take it out of the list with `remove`, `pop` or `swap_remove`",
@@ -61,7 +65,7 @@ impl Checker<'_> {
             }
             let is_part = n.kind == Kind::Index && copies(n);
             let part = n.ty.get().filter(|_| is_part);
-            if let Some(ty) = part.and_then(|t| self.with_drop(t)) {
+            if let Some(ty) = part.and_then(|t| self.sigs.with_drop(t)) {
                 let msg = format!(
                     "a part of a list is a copy, and there is none of a `{}`, which has one owner, since it has a function `drop`; use the elements where they are, by their index",
                     ty.name()
@@ -82,7 +86,7 @@ impl Checker<'_> {
         }
         let more = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx));
         match more.map(|l| cx.resolve(l.ty)) {
-            Some(Ty::Vec(elem)) => self.with_drop(cx.resolve(*elem)).is_some(),
+            Some(Ty::Vec(elem)) => self.sigs.with_drop(cx.resolve(*elem)).is_some(),
             _ => false,
         }
     }
@@ -112,6 +116,7 @@ impl Checker<'_> {
                     "the thread uses only `{0}`, and `{name}` has a function `drop`: in Rust `{name}` can stay behind then and go away later than the thread; take `{0}` out of it before, `let part = {0};`, or let the thread have all of it: `let {name} = {name};` as its first statement",
                     field.val
                 ),
+                (false, ..) if !self.shows_when(var, n, cx) => continue,
                 (false, true, ..) => format!(
                     "`{name}` has a function `drop`, and with `move` it would go away with this lambda, which only looks at it here; leave out `move`, and `{name}` goes away at the end of its own block"
                 ),
@@ -124,10 +129,49 @@ impl Checker<'_> {
         }
     }
 
-    /// What in a value of this type has a function `drop`, so that there is no copy of it.
-    fn with_drop(&self, ty: Ty) -> Option<Ty> {
-        let one = self.sigs.without_copy(ty);
-        one.filter(|t| self.sigs.destructor(*t).is_some())
+    /// Whether it shows if the variable goes away with the lambda `n` instead of at the end of
+    /// its own block. It does not if they are declared in the same block with nothing between
+    /// them whose end shows.
+    fn shows_when(&self, var: usize, n: &Node, cx: &Cx<'_>) -> bool {
+        let shows = |v: usize| {
+            let ty = cx.vars[v].ty.map(|t| cx.resolve(t));
+            let is_lent = matches!(ty, Some(Ty::Ref(..) | Ty::Slice(..)));
+            !is_lent && ty.is_some_and(|t| self.sigs.shows_end(t))
+        };
+        if cx.scope.iter().any(|v| *v > var && shows(*v)) {
+            return true;
+        }
+        let is_it = |s: &Node| {
+            let init = s
+                .kids
+                .get(1)
+                .filter(|_| matches!(s.kind, Kind::Let | Kind::LetMut));
+            init.is_some_and(|init| std::ptr::eq(init, n))
+        };
+        let body = &cx.f.kids[3];
+        let mut pending = vec![body];
+        while let Some(block) = pending.pop() {
+            if let Some(at) = block.kids.iter().position(is_it) {
+                let name = cx.vars[var].name;
+                let declares = |s: &Node| {
+                    matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple)
+                        && names::all(&s.val).any(|own| own == name)
+                };
+                let is_param = std::ptr::eq(block, body) && var < cx.f.kids[0].kids.len();
+                return !is_param && !block.kids[..at].iter().any(declares);
+            }
+            pending.extend(&block.kids);
+        }
+        true
+    }
+
+    /// What a chain copies that goes through a list which stays where it is.
+    fn copied_on_the_way(&self, n: &Node, full: &str) -> Option<Ty> {
+        let of_chains = full.strip_prefix("std::iter::")?;
+        let list = n.kids.first().filter(|_| of_chains != "of_list")?;
+        let stays = list.kind == Kind::Ref || crate::lower::is_place(list);
+        let elem = list.ty.get().filter(|_| stays)?.target().element()?;
+        self.sigs.with_drop(elem)
     }
 
     /// What the function `full` of the library copies when its type parameters stand for
@@ -139,7 +183,7 @@ impl Checker<'_> {
         seen: &mut HashSet<(&'static str, &'static [Ty])>,
     ) -> Option<Ty> {
         if !is_of_library(full)
-            || !args.iter().any(|a| self.with_drop(*a).is_some())
+            || !args.iter().any(|a| self.sigs.with_drop(*a).is_some())
             || !seen.insert((full, args))
         {
             return None;
@@ -151,7 +195,7 @@ impl Checker<'_> {
         while let Some(n) = pending.pop() {
             if copies(n) {
                 let ty = n.ty.get().map(|t| t.subst(generics, args));
-                if let Some(one) = ty.and_then(|t| self.with_drop(t)) {
+                if let Some(one) = ty.and_then(|t| self.sigs.with_drop(t)) {
                     return Some(one);
                 }
             }

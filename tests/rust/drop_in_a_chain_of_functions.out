@@ -106,3 +106,69 @@ drop 22
 drop 3
 drop 8
 drop 9
+-- const and static
+3
+drop w
+drop w
+0
+drop n
+drop n
+drop n
+3
+in l0
+drop l0
+in l1
+drop l1
+end
+drop k
+drop other
+drop other
+-- acting find
+make 0
+drop a
+make 1
+true
+make 0
+1
+drop a
+drop b
+-- place chains
+one a
+two a
+one b
+two b
+one c
+two c
+2
+fm a
+then a
+fm b
+fm c
+then c
+2
+Some("b")
+l 1
+l 1
+l 1
+drop a
+drop b
+drop c
+-- into iter loop with chain
+in a
+drop a
+drop b
+in c
+drop c
+mid
+drop d
+stop at e
+drop e
+drop f
+end
+-- return in chain loop
+drop aa
+short b
+drop b
+drop dd
+cc
+drop cc

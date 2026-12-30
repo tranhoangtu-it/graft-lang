@@ -149,6 +149,72 @@ fn extend() {
     println!("end");
 }
 
+const K: &str = "k";
+fn const_and_static() {
+    let v: Vec<Noisy> = (0..3).map(|i| Noisy(if i == 0 { K } else { "other" })).collect();
+    println!("{}", v.len());
+    let w: Vec<Noisy> = (0..2).map(|_| Noisy("w")).filter(|n| n.0 == "x").collect();
+    println!("{}", w.len());
+    let n = (0..3).map(|_| Noisy("n")).count();
+    println!("{}", n);
+    for n in (0..2).map(|i| if i == 0 { Noisy("l0") } else { Noisy("l1") }) {
+        println!("in {}", n.0);
+    }
+    println!("end");
+}
+
+fn make(i: i32) -> Noisy {
+    println!("make {}", i);
+    Noisy(["a", "b", "c"][i as usize])
+}
+fn acting_find() {
+    let w = (0..3).map(|i| make(i)).find(|n| n.0 == "b");
+    println!("{}", w.is_some());
+    let k: Vec<Noisy> = (0..3).map(|i| make(i)).take(1).collect();
+    println!("{}", k.len());
+}
+
+fn place_chains() {
+    let v = vec![Noisy("a"), Noisy("b"), Noisy("c")];
+    let n = v.iter().map(|n| { println!("one {}", n.0); n.0 }).filter(|s| { println!("two {}", s); *s != "b" }).count();
+    println!("{}", n);
+    let f = v.iter().filter_map(|n| { println!("fm {}", n.0); if n.0 == "b" { None } else { Some(n.0) } }).map(|s| { println!("then {}", s); s.len() }).sum::<usize>();
+    println!("{}", f);
+    let g = v.iter().map(|n| n.0).find(|s| *s == "b");
+    println!("{:?}", g);
+    v.iter().map(|n| n.0.len()).for_each(|l| println!("l {}", l));
+}
+
+fn into_iter_loop_with_chain() {
+    let v = vec![Noisy("a"), Noisy("b"), Noisy("c")];
+    for n in v.into_iter().filter(|n| n.0 != "b") {
+        println!("in {}", n.0);
+    }
+    println!("mid");
+    let w = vec![Noisy("d"), Noisy("e"), Noisy("f")];
+    for (i, n) in w.into_iter().enumerate() {
+        if i == 1 {
+            println!("stop at {}", n.0);
+            break;
+        }
+    }
+    println!("end");
+}
+
+fn first_long(v: Vec<Noisy>) -> Option<Noisy> {
+    for n in v.into_iter().skip(1) {
+        if n.0.len() > 1 {
+            return Some(n);
+        }
+        println!("short {}", n.0);
+    }
+    None
+}
+fn return_in_chain_loop() {
+    let r = first_long(vec![Noisy("aa"), Noisy("b"), Noisy("cc"), Noisy("dd")]);
+    println!("{}", r.unwrap().0);
+}
+
 fn main() {
     println!("-- chains");
     chains();
@@ -166,4 +232,14 @@ fn main() {
     iter_places();
     println!("-- extend");
     extend();
+    println!("-- const and static");
+    const_and_static();
+    println!("-- acting find");
+    acting_find();
+    println!("-- place chains");
+    place_chains();
+    println!("-- into iter loop with chain");
+    into_iter_loop_with_chain();
+    println!("-- return in chain loop");
+    return_in_chain_loop();
 }
