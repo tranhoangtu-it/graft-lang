@@ -2048,7 +2048,8 @@ impl<'a> Lowerer<'a> {
             None => self.with_zips(&s.kids[0], true, |l| l.open(&s.kids[0]))?,
         };
         // There may be no copy of what is behind a `dyn`.
-        let looks = self.types.has_object(ty).is_some() && self.lends(&lazy, ty);
+        let has_object = !matches!(ty, Ty::Ref(..)) && self.types.has_object(ty).is_some();
+        let looks = has_object && self.lends(&lazy, ty);
         let i = match first {
             Some(name) if name != "_" => Some((name, self.zero())),
             _ => None,
