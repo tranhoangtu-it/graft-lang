@@ -180,3 +180,44 @@ fn __int_error(s: &string, base: i64, limit: u64, signed: bool) -> ParseIntError
 fn __too_large_or_small(n: i64) -> TryFromIntError {
     TryFromIntError(if n < 0 { IntErrorKind::NegOverflow } else { IntErrorKind::PosOverflow })
 }
+
+// What a function that writes a text gives if it cannot: `fmt::Error`, which holds nothing.
+enum FmtError {
+    FmtError,
+}
+
+fn FmtError::to_string(e: &FmtError) -> string {
+    "an error occurred when formatting an argument"
+}
+
+fn FmtError::debug_text(e: &FmtError) -> string {
+    let _ = asked_format();
+    "Error"
+}
+
+// Why there is no text for a variable of the environment.
+enum VarError {
+    NotPresent,
+    NotUnicode(string),
+}
+
+fn VarError::to_string(e: &VarError) -> string {
+    match e {
+        VarError::NotPresent => "environment variable not found",
+        VarError::NotUnicode(text) => format("environment variable was not valid unicode: {:?}", text),
+    }
+}
+
+// How much later the time is that should have been the earlier one.
+enum SystemTimeError {
+    SystemTimeError(Duration),
+}
+
+fn SystemTimeError::duration(e: &SystemTimeError) -> Duration {
+    let SystemTimeError(time) = e;
+    clone(time)
+}
+
+fn SystemTimeError::to_string(e: &SystemTimeError) -> string {
+    "second time provided was later than self"
+}

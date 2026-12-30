@@ -514,8 +514,8 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
 
 // ---- the environment of this program ------------------------------------------
 
-fn env_var(name: &string) -> result<string, string> uses io {
-    env(name).ok_or("environment variable not found")
+fn env_var(name: &string) -> result<string, VarError> uses io {
+    env(name).ok_or(VarError::NotPresent)
 }
 
 fn set_env<V>(name: &string, value: &V) uses io {

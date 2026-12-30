@@ -3,6 +3,7 @@
 //! familiar slip saves a round.
 
 use crate::ast::{Kind, Node};
+use crate::defs::last_part;
 use crate::types::Ty;
 
 /// The type `name<args>` stands for in other languages.
@@ -136,6 +137,20 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "weak_count",
     ];
     KNOWN.contains(&name)
+}
+
+/// What to do without a function that has to do with going on after a panic, or doing something
+/// before the program ends with one.
+pub(super) fn after_panic(name: &str) -> Option<&'static str> {
+    let (module, function) = name.rsplit_once("::")?;
+    if last_part(module) != "panic" {
+        return None;
+    }
+    Some(match function {
+        "catch_unwind" | "resume_unwind" | "AssertUnwindSafe" => "a panic ends the whole program here, so nothing can catch one; let the function give a `Result` and look at that, or run what may fail as a program of its own with `Command`",
+        "set_hook" | "take_hook" | "panic_any" => "a panic writes its message to the error output and ends the program here, and nothing runs in between; print what there is to say and call `std::process::exit` instead",
+        _ => return None,
+    })
 }
 
 /// What to do without a function that changes elements where they are.

@@ -1,0 +1,9 @@
+0: int: invalid digit found in string / Int(ParseIntError { kind: InvalidDigit })
+1: float: invalid float literal / Float(ParseFloatError { kind: Invalid })
+2: utf8: invalid utf-8 sequence of 1 bytes from index 0 / Utf8(Utf8Error { valid_up_to: 0, error_len: Some(1) })
+3: text: invalid utf-8 sequence of 1 bytes from index 0 / Text(FromUtf8Error { bytes: [128], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } })
+4: 2
+5: I/O error: taken / Io(Custom { kind: AddrInUse, error: "taken" })
+6: a text / Msg("a text")
+7: fmt: an error occurred when formatting an argument / Fmt(Error)
+8: 9

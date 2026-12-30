@@ -360,7 +360,7 @@ fn SystemTime::now() -> SystemTime uses io {
 }
 
 // The time from `earlier` to `later`. The error says that it lies the other way round.
-fn SystemTime::duration_since(later: &SystemTime, earlier: SystemTime) -> result<Duration, string> {
+fn SystemTime::duration_since(later: &SystemTime, earlier: SystemTime) -> result<Duration, SystemTimeError> {
     let mut secs = later.secs - earlier.secs;
     let mut nanos = later.nanos - earlier.nanos;
     if nanos < 0 {
@@ -368,12 +368,13 @@ fn SystemTime::duration_since(later: &SystemTime, earlier: SystemTime) -> result
         secs -= 1;
     }
     if secs < 0 {
-        return err("second time provided was later than self");
+        let how = SystemTime::duration_since(&earlier, clone(later));
+        return err(SystemTimeError(how.unwrap_or(Duration::ZERO)));
     }
     ok(Duration { secs: to_u64(secs), nanos })
 }
 
-fn SystemTime::elapsed(since: &SystemTime) -> result<Duration, string> uses io {
+fn SystemTime::elapsed(since: &SystemTime) -> result<Duration, SystemTimeError> uses io {
     let now = __system_time(__wall_ns());
     SystemTime::duration_since(&now, clone(since))
 }

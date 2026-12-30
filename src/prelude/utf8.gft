@@ -111,17 +111,17 @@ fn from_utf8_lossy(bytes: &[u8]) -> string {
     }
     out
 }
-fn write_string(to: &mut string, text: &string) -> result<unit, string> {
+fn write_string(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     ok()
 }
 
-fn write_formatted(to: &mut string, text: &string) -> result<unit, string> {
+fn write_formatted(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     ok()
 }
 
-fn write_formatted_line(to: &mut string, text: &string) -> result<unit, string> {
+fn write_formatted_line(to: &mut string, text: &string) -> result<unit, FmtError> {
     to += text;
     to.push('\n');
     ok()

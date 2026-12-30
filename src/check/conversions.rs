@@ -4,7 +4,7 @@
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Fix;
-use crate::types::{Ty, ERROR, I128, IO_ERROR, U128};
+use crate::types::{as_text, Ty, ERROR, I128, U128};
 
 use super::context::Cx;
 use super::places::Looked;
@@ -115,9 +115,8 @@ impl<'s> Checker<'s> {
             cx.note_target(n, ANY_ERROR, &[from]);
             return None;
         }
-        // Rust has no such conversion, so nothing it does is done in another way.
-        if (to, from) == (Ty::String, IO_ERROR) {
-            cx.note_target(n, "std::IoError::told", &[]);
+        if let Some(function) = as_text(from).filter(|_| to == Ty::String) {
+            cx.note_target(n, function, &[]);
             return None;
         }
         let sigs: &'s Signatures = self.sigs;
