@@ -35,6 +35,7 @@ mod list_patterns;
 mod matches;
 mod names;
 mod nested;
+mod numeric;
 mod objects;
 mod once;
 mod put_in;
@@ -353,6 +354,8 @@ struct Lowerer<'a> {
     counting: Vec<usize>,
     /// The text that is handed on to a function which writes it.
     handed_on: Option<&'a Node>,
+    /// What is taken out of a place is a copy, see `numeric.rs`.
+    copies: bool,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -398,6 +401,7 @@ impl<'a> Lowerer<'a> {
             ends_block: false,
             counting: Vec::new(),
             handed_on: None,
+            copies: false,
         }
     }
 

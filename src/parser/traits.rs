@@ -335,7 +335,8 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
     let head = toks[end..].iter().take_while(|t| !is_end(t));
     let is_where = |t: &&Token| matches!(&t.t, T::Ident(w) if w == "where");
     let bounds: Vec<&T> = head.skip_while(|t| !is_where(t)).map(|t| &t.t).collect();
-    let is_function = |word: &str| matches!(crate::defs::last_part(word), "Fn" | "FnMut" | "FnOnce");
+    let is_function =
+        |word: &str| matches!(crate::defs::last_part(word), "Fn" | "FnMut" | "FnOnce");
     let (mut depth, mut of) = (0, None);
     for (i, t) in bounds.iter().enumerate().skip(1) {
         match t {
@@ -352,7 +353,8 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
             }
             _ => {}
         }
-    }    told
+    }
+    told
 }
 
 fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {

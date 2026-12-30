@@ -15,7 +15,7 @@ use crate::link::foreign_symbol;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U128, U64};
 
 /// The arguments of a call.
-struct Args {
+pub(super) struct Args {
     words: Vec<Expr>,
     /// Variables kept in locals that the function changes: it gets the address of a
     /// block of the frame, and the words are read back from there afterwards.
@@ -34,6 +34,9 @@ impl<'a> Lowerer<'a> {
         };
         if self.types.variant(name).is_some() {
             return self.variant(n, name, types);
+        }
+        if let (check::MADE_FROM, [to]) = (name, types) {
+            return self.made_from(n, *to);
         }
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
@@ -54,6 +57,11 @@ impl<'a> Lowerer<'a> {
                 return internal("a chain as a value");
             }
             return self.with_zips(n, false, |s| s.chain_ends(n, function));
+        }
+        if let Some(of) = types.first().filter(|_| !self.generics.is_empty()) {
+            if let Some(values) = self.own_total(n, name, *of)? {
+                return Ok(values);
+            }
         }
         if let Some(values) = self.in_order(n)? {
             return Ok(values);
@@ -167,7 +175,7 @@ impl<'a> Lowerer<'a> {
         self.need(Instance::Fn(name, types))
     }
 
-    fn prepared(
+    pub(super) fn prepared(
         &mut self,
         n: &'a Node,
         name: &'static str,
@@ -334,7 +342,7 @@ impl<'a> Lowerer<'a> {
         Ok(self.kept(vec![list], Ty::Vec(item.leak()))?.place.word(0))
     }
 
-    fn invoke(&mut self, callee: Callee, args: Args, ret: Ty) -> R<Vec<Expr>> {
+    pub(super) fn invoke(&mut self, callee: Callee, args: Args, ret: Ty) -> R<Vec<Expr>> {
         let mut result = self.result_of(callee, args.words, ret)?;
         if !args.back.is_empty() {
             self.hold_all(&mut result);
@@ -427,7 +435,7 @@ impl<'a> Lowerer<'a> {
 
     /// What `println!(..)`, `format!(..)` and `assert!(..)` make to look at is gone when they are
     /// done: these macros of Rust have a statement of their own inside.
-    fn special(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+    pub(super) fn special(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
         let is_macro = matches!(
             name,
             "print" | "eprint" | "print_text" | "format" | "assert" | "assert_eq"

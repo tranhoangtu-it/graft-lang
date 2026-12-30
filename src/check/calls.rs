@@ -316,6 +316,12 @@ impl<'s> Checker<'s> {
                     };
                     return self.call_function(n, "empty", callee, None, Some(param), cx);
                 }
+                if function == "from" && n.kids.len() == 1 {
+                    // `T::from(2)`: what that is follows from the type that `T` stands for.
+                    self.child(n, 0, cx, |c, x, cx| c.value(x, None, cx))?;
+                    cx.note_target(n, super::MADE_FROM, &[param]);
+                    return Some(param);
+                }
                 if function == "from_str" && n.kids.len() == 1 {
                     // `text.parse::<T>()`
                     let full = "std::string::parse".to_string();

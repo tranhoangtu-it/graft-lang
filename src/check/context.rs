@@ -512,7 +512,13 @@ impl<'a> Cx<'a> {
         for p in crate::ast::type_params(f) {
             for bound in &p.kids {
                 let of = sigs.resolve_type(crate::defs::written_bound(bound), module, &generics);
-                bounds.push((Ty::Param(crate::types::intern(&p.val)), of));
+                let param = Ty::Param(crate::types::intern(&p.val));
+                bounds.push((param, of));
+                // `trait Scalar: Add<Output = Self>`
+                let numeric = crate::traits::NUMERIC;
+                if of != numeric && sigs.lineage(of).contains(&numeric) {
+                    bounds.push((param, numeric));
+                }
             }
         }
         let is_fn = f.kind == Kind::Fn;

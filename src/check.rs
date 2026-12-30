@@ -66,14 +66,16 @@ use types::Position;
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
-pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, SAME};
+pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, MADE_FROM, SAME};
 pub(crate) use foreign::ITSELF;
 pub(crate) use handles::COPIED;
 pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;
-pub(crate) use operators::{assigns_itself, is_own_element};
+pub(crate) use operators::{
+    assigns_itself, function_of as operator_function, is_for_operator, is_own_element,
+};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use plain::tells_all;
 pub(crate) use rust_kinds::takes_limit;

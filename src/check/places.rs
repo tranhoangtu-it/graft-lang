@@ -232,7 +232,10 @@ impl<'s> Checker<'s> {
             // Every use of a constant is a value of its own, like a literal.
             return;
         }
-        let of = n.target.get().filter(|_| spot.var.is_none() && n.kind == Kind::Var);
+        let of = n
+            .target
+            .get()
+            .filter(|_| spot.var.is_none() && n.kind == Kind::Var);
         if let Some(Ty::Named(full, _)) = of {
             // So it is for one that a function works out, if there can be a copy.
             let is_static = self.sigs.function(full).is_some_and(|f| f.is_static);

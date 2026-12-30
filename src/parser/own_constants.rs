@@ -9,9 +9,9 @@ use crate::ast::{is_static, Kind, Node};
 use crate::lexer::{Token, T};
 use crate::types::Ty;
 
+use super::exprs::typed;
 use super::items::owner_name;
 use super::traits::closing;
-use super::exprs::typed;
 use super::Parser;
 
 /// The type parameters between the `<` at `open` and its `>`, and where that is.
@@ -68,7 +68,10 @@ fn with_types(toks: &[Token], constants: &[usize]) -> HashSet<String> {
             continue;
         }
         let head = &toks[end + 1..open];
-        let of = head.iter().position(|t| t.t == T::For).map_or(0, |at| at + 1);
+        let of = head
+            .iter()
+            .position(|t| t.t == T::For)
+            .map_or(0, |at| at + 1);
         let of = head[of..].iter().find_map(|t| match &t.t {
             T::Ident(name) => Some(name.as_str()),
             _ => None,
@@ -158,7 +161,12 @@ impl Parser {
 
     /// `Fixed::ONE::<8>` for `Fixed::<8>::ONE`, and `Fixed::ONE::<F>` for `Self::ONE`. The types
     /// of a constant that has none say nothing.
-    pub(super) fn constant_of_type(&self, name: &str, types: &[Ty], of_self: bool) -> Option<String> {
+    pub(super) fn constant_of_type(
+        &self,
+        name: &str,
+        types: &[Ty],
+        of_self: bool,
+    ) -> Option<String> {
         if self.with_types.is_empty() {
             return None;
         }
@@ -170,9 +178,14 @@ impl Parser {
         let own;
         let types = match (types, &self.of_type) {
             ([], Some((Ty::Named(of, _), generics))) if of_self => {
-                let is_of_it = whole.rsplit_once("::").is_some_and(|(o, _)| owner_name(of) == o);
+                let is_of_it = whole
+                    .rsplit_once("::")
+                    .is_some_and(|(o, _)| owner_name(of) == o);
                 is_of_it.then_some(())?;
-                own = generics.iter().map(|g| Ty::named(&g.val)).collect::<Vec<_>>();
+                own = generics
+                    .iter()
+                    .map(|g| Ty::named(&g.val))
+                    .collect::<Vec<_>>();
                 &own[..]
             }
             ([], _) => return None,

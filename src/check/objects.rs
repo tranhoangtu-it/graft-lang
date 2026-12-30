@@ -16,6 +16,9 @@ use super::context::{Cx, Promise};
 use super::types::Position;
 use super::Checker;
 
+/// The functions of a type of the program that operators call.
+const CALCULATING: [&str; 6] = ["add", "sub", "mul", "div", "rem", "neg"];
+
 /// Why a type does not have a trait.
 struct Lack {
     code: &'static str,
@@ -247,12 +250,20 @@ impl Checker<'_> {
         if of == NUMERIC && !matches!(ty, Ty::Infer(_) | Ty::Param(_)) {
             let msg = || {
                 Lack::new(format!(
-                    "a function that calculates with values of any type takes numbers, not `{}`; write one for that type",
+                    "a function that calculates with values of any type takes numbers and types with functions such as `add`, not `{}`",
                     ty.name()
                 ))
             };
+            // A type of the program that has functions for operators can be calculated with too.
+            let has = |f: &&str| self.sigs.has_own(ty, f);
+            let is_own = matches!(ty, Ty::Named(name, _) if !BUILTIN_TYPES.contains(&name));
             let is_number = ty.is_whole() || ty.has_point() || ty.is_wide();
-            return is_number.then_some(()).ok_or_else(msg);
+            if is_own {
+                self.implied
+                    .extend(CALCULATING.iter().map(|f| f.to_string()));
+            }
+            let is_fine = is_number || is_own && CALCULATING.iter().any(has);
+            return is_fine.then_some(()).ok_or_else(msg);
         }
         let known: Vec<Ty> = match ty {
             Ty::Infer(_) => return Ok(()),
@@ -296,6 +307,9 @@ impl Checker<'_> {
     fn functions_of_trait(&mut self, ty: Ty, of: Ty, cx: &mut Cx<'_>) -> Result<(), Lack> {
         let sigs = self.sigs;
         for part in sigs.lineage(of) {
+            if part == NUMERIC {
+                self.has_trait(ty, NUMERIC, cx)?;
+            }
             let Ty::Dyn(owner, args) = part else {
                 continue;
             };

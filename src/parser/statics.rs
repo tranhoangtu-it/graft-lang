@@ -56,10 +56,7 @@ pub(super) fn settle_kind(item: &mut Node) -> bool {
     }
     // One for each type is a function in any case.
     let has_types = item.kids.len() > 4;
-    if !is_static(item)
-        || has_types
-        || item.kids[2].val != STATIC
-        || !item.kids[2].kids.is_empty()
+    if !is_static(item) || has_types || item.kids[2].val != STATIC || !item.kids[2].kids.is_empty()
     {
         return false;
     }

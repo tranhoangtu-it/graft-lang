@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::lexer::{Token, T};
-use crate::projected::{follows, following};
+use crate::projected::{following, follows};
 use crate::traits::SELF;
 use crate::types::{intern, Ty};
 
@@ -142,7 +142,10 @@ impl Parser {
             match &t.t {
                 T::Ident(w) if w == "impl" || w == "trait" => {
                     // `x: impl Fn()` begins nothing.
-                    is_next |= matches!(before, None | Some(T::RBrace | T::Semi | T::RBracket | T::LBrace | T::Ident(_)));
+                    is_next |= matches!(
+                        before,
+                        None | Some(T::RBrace | T::Semi | T::RBracket | T::LBrace | T::Ident(_))
+                    );
                 }
                 T::LBrace => open.push(std::mem::take(&mut is_next)),
                 T::RBrace => {
@@ -165,9 +168,7 @@ impl Parser {
             let Some(open) = (start..self.toks.len()).find(|k| self.toks[*k].t == T::LBrace) else {
                 continue;
             };
-            let has_type = |w: &[Token]| {
-                matches!((&w[0].t, &w[1].t, &w[2].t), (T::Ident(word), T::Ident(_), T::Assign) if word == "type")
-            };
+            let has_type = |w: &[Token]| matches!((&w[0].t, &w[1].t, &w[2].t), (T::Ident(word), T::Ident(_), T::Assign) if word == "type");
             let close = closing(&self.toks, open);
             let is_of_trait = self.toks[start..open].iter().any(|t| t.t == T::For);
             if is_of_trait && self.toks[open..close].windows(3).any(has_type) {
@@ -201,7 +202,12 @@ impl Parser {
                     if let Some(is) = self.kept_type()?.ty.get() {
                         let is = with_params(is);
                         let names = names.clone();
-                        found.push(Given { names, of, name, is });
+                        found.push(Given {
+                            names,
+                            of,
+                            name,
+                            is,
+                        });
                     }
                 }
                 continue;

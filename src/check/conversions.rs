@@ -15,6 +15,9 @@ use super::Checker;
 /// any value, and lowering calls it there.
 pub(crate) const ANY_ERROR: &str = "std::any_error";
 
+/// The note on `T::from(x)` for a type parameter `T`. No function has this name.
+pub(crate) const MADE_FROM: &str = "T::from";
+
 /// The note on `x.into()` where that is `x` itself. No function has this name.
 pub(crate) const SAME: &str = "the same";
 

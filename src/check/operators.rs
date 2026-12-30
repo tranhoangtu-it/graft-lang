@@ -13,7 +13,7 @@ use super::places::Looked;
 use super::Checker;
 
 /// The function that an operator with so many operands calls.
-fn function_of(op: &str, operands: usize) -> Option<&'static str> {
+pub(crate) fn function_of(op: &str, operands: usize) -> Option<&'static str> {
     Some(match (op, operands) {
         ("+", 2) => "add",
         ("-", 2) => "sub",
@@ -29,6 +29,16 @@ fn function_of(op: &str, operands: usize) -> Option<&'static str> {
         ("!", 1) => "not",
         _ => return None,
     })
+}
+
+/// Whether a function of this name can be what an operator, or the sum of a list, calls:
+/// `add`, `mul_f64`, `add_assign`.
+pub(crate) fn is_for_operator(name: &str) -> bool {
+    let first = name.split('_').next().unwrap_or(name);
+    matches!(
+        first,
+        "add" | "sub" | "mul" | "div" | "rem" | "neg" | "sum" | "product"
+    )
 }
 
 /// The function that an operator between two sets stands for: `&a | &b` has what is in either.

@@ -1,0 +1,8 @@
+Some("three") None
+Some(1.5) 96
+2 Err("my: odd 5")
+Jump(7) Nop
+Ok(1) Err(Twice(4)) Err(Missing(9))
+Err(Twice('x')) true
+3 c
+Some(4)

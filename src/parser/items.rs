@@ -114,7 +114,8 @@ impl Parser {
                     }
                     made_of = made_of.map(meant);
                     operand = operand.map(meant);
-                    trait_args = Ty::leak_all(&trait_args.iter().map(|t| meant(*t)).collect::<Vec<_>>());
+                    trait_args =
+                        Ty::leak_all(&trait_args.iter().map(|t| meant(*t)).collect::<Vec<_>>());
                     self.aliases.insert(name, (vec![], is));
                 }
                 None => add_bounds(&mut generics, &name, bounds),
