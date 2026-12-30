@@ -24,6 +24,7 @@ const PEEKED: [&str; 4] = [
     "println!(\"{:?}\", it.peek());\nprintln!(\"{:?}\", it.nth(1));\nprintln!(\"{:?}\", it.peek());\nprintln!(\"{:?}\", it.next());",
     "println!(\"{:?}\", it.next_if(|x| say(*x) > 4));\nprintln!(\"{:?}\", it.next_if(|x| say(*x) < 4));\nprintln!(\"{:?}\", it.next());",
 ];
+
 /// How far Rust can go through a chain.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Goes {
@@ -39,7 +40,7 @@ use Goes::{Both, Counted, Forward};
 /// What comes behind a chain of numbers and gives numbers again. From the back it goes as far as
 /// the first of the two after a chain that is `Counted`, and as far as the second after one that
 /// goes `Both` ways.
-const STEPS: [(&str, Goes, Goes); 31] = [
+const STEPS: [(&str, Goes, Goes); 33] = [
     (".map(|x| say(x * 10))", Counted, Both),
     (".inspect(|x| { say(*x + 20); })", Counted, Both),
     (".filter(|x| say(*x) != 3)", Both, Both),
@@ -54,6 +55,16 @@ const STEPS: [(&str, Goes, Goes); 31] = [
         Both,
     ),
     (".map(|x| vec![say(x), 40]).flatten()", Both, Both),
+    (
+        ".map(|x| if say(x) == 3 { None } else { Some(x) }).flatten()",
+        Both,
+        Both,
+    ),
+    (
+        ".map(|x| if say(x) == 3 { Err(x) } else { Ok(x) }).flatten()",
+        Both,
+        Both,
+    ),
     (".take(0)", Counted, Forward),
     (".take(2)", Counted, Forward),
     (".take(9)", Counted, Forward),
@@ -280,6 +291,20 @@ const LEFT_OUT: [&str; 31] = [
     ".rev().skip(9).take(3).collect::<Vec<_>>()",
 ];
 
+/// Whole statements about a chain, for which `CHAIN` stands.
+const STATEMENTS: [&str; 10] = [
+    "let (a, b): (Vec<i64>, Vec<i64>) = CHAIN.partition(|x| say(*x) > 2);\nprintln!(\"{a:?} {b:?}\");",
+    "let (a, b): (Vec<i64>, Vec<i64>) = CHAIN.map(|x| (x, say(x + 1))).unzip();\nprintln!(\"{a:?} {b:?}\");",
+    "CHAIN.for_each(|x| println!(\"each {x}\"));",
+    "let mut sum = 0;\nfor x in CHAIN {\n    if say(x) == 3 { break; }\n    sum += x;\n}\nprintln!(\"{sum}\");",
+    "let mut it = CHAIN;\nlet first: Vec<i64> = it.by_ref().take_while(|x| say(*x) != 3).collect();\nprintln!(\"{first:?} {:?}\", it.next());",
+    "let mut it = CHAIN;\nlet last = it.by_ref().skip(1).step_by(2).last();\nprintln!(\"{last:?} {:?}\", it.next());",
+    "let mut it = CHAIN;\nlet mut other = it.clone();\nprintln!(\"{:?} {:?}\", it.nth(1), other.next());",
+    "let mut it = CHAIN;\nprintln!(\"{:?}\", it.find(|x| say(*x) < 3));\nprintln!(\"{} {:?}\", it.any(|x| say(x) == 3), it.next());",
+    "let mut it = CHAIN;\nprintln!(\"{} {:?}\", it.all(|x| say(x) != 3), it.next());",
+    "let mut n = 0i64;\nlet all: Vec<i64> = std::iter::from_fn(|| { n += 1; if say(n) < 4 { Some(n) } else { None } }).chain(CHAIN).collect();\nprintln!(\"{all:?} {n}\");",
+];
+
 /// A program and what it is about.
 pub struct Tabled {
     pub about: String,
@@ -353,6 +378,10 @@ pub fn single_steps() -> Vec<Tabled> {
             if goes >= least {
                 out.push(ended(chain, end));
             }
+        }
+        for statement in STATEMENTS {
+            let body = statement.replace("CHAIN", chain);
+            out.push(tabled(body.clone(), &body));
         }
     }
     out

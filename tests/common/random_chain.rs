@@ -3,7 +3,9 @@
 //! another one changed, so a value made too early, too often or in another order can be seen.
 //!
 //! The generator leaves out how often `zip` asks a first side that does something when the second
-//! one ends before it: Rust promises nothing there. What it does is in `chain_table.rs`.
+//! one ends before it: Rust promises nothing there. What it does is in `chain_table.rs`, for lists
+//! that are lent. Behind `skip` and `step_by` of a list that is given away it does something else,
+//! and that depends on the type of the values, so the interpreter knows no rule for it.
 #![allow(dead_code)]
 
 use super::random_program::Rng;
@@ -963,12 +965,16 @@ impl Gen {
         let it = self.fresh("it");
         let mut lines = vec![format!("let mut {it} = {};", chain.text)];
         let is_list = !self.ends_are_right && is_taken_for_a_list(&chain);
+        // The function that gave the chain back is the last one.
+        let is_unsure =
+            asks_once_more(&chain.text) || !chain.in_sight && asks_once_more(&self.functions);
         for _ in 0..1 + self.rng.below(4) {
             let mut same = chain.clone();
             let k = self.rng.below(4);
             let question = match self.rng.below(100) {
                 0..=39 => ".next()".to_string(),
                 40..=49 => format!(".by_ref().take({k}).collect::<Vec<_>>()"),
+                50..=52 if is_unsure => ".next()".to_string(),
                 50..=52 => ".by_ref().zip(w.iter().copied()).collect::<Vec<_>>()".to_string(),
                 53..=54 => {
                     let pairs = format!("w.iter().zip({it}.by_ref()).last()");
@@ -1061,6 +1067,13 @@ fn has_endless_step(text: &str) -> bool {
 fn is_taken_for_a_list(chain: &Chain) -> bool {
     let collected = chain.text.strip_suffix(".collect::<Vec<_>>().into_iter()");
     collected.is_some_and(has_endless_step)
+}
+
+/// Whether `zip` may ask a chain once more than there are partners, because its values come from a
+/// list that is given away and some are left out.
+fn asks_once_more(text: &str) -> bool {
+    let given_away = text.rsplit_once(".into_iter()");
+    given_away.is_some_and(|(_, after)| after.contains(".skip(") || after.contains(".step_by("))
 }
 
 /// Whether the chain itself has no closure, and what it is joined with has one.
