@@ -298,7 +298,11 @@ fn a_program_gets_its_arguments_and_input_and_ends_with_its_own_code() {
     );
     assert_eq!(
         run(&[]),
-        (format!("{lines}[]\n"), "error: too few\n".into(), Some(1))
+        (
+            format!("{lines}[]\n"),
+            "Error: \"too few\"\n".into(),
+            Some(1)
+        )
     );
 }
 
@@ -425,12 +429,15 @@ total 17.75
     for (args, error) in [
         (
             ["none.csv", "a", "b"],
-            "error: cannot read `none.csv`: no such file or folder\n",
+            "Error: \"cannot read `none.csv`: no such file or folder\"\n",
         ),
-        (["bad.csv", "a", "b"], "error: row 2 has 1 values, not 2\n"),
+        (
+            ["bad.csv", "a", "b"],
+            "Error: \"row 2 has 1 values, not 2\"\n",
+        ),
         (
             ["sales.csv", "town", "sold"],
-            "error: there is no column `town`; there are city, sold, note\n",
+            "Error: \"there is no column `town`; there are city, sold, note\"\n",
         ),
     ] {
         let [file, by, sum] = args;

@@ -97,8 +97,12 @@ fn an_input_that_cannot_be_read_is_no_empty_input() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-const PATHS: &str = "fn told<T>(r: result<T, string>) -> string {
-    return match r { ok(_) => \"fine\", err(why) => why };
+const PATHS: &str = "fn as_text<T>(r: result<T, io::Error>) -> result<T, string> {
+    ok(r?)
+}
+
+fn told<T>(r: result<T, io::Error>) -> string {
+    return match as_text(r) { ok(_) => \"fine\", err(why) => why };
 }
 
 fn main() uses io {

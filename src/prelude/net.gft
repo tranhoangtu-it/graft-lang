@@ -33,26 +33,6 @@ struct IpAddr {
     text: string,
 }
 
-// The kinds of errors that a program with sockets or files tells apart. An error is a
-// text here, and `kind` reads it.
-enum ErrorKind {
-    NotFound,
-    PermissionDenied,
-    ConnectionRefused,
-    ConnectionReset,
-    ConnectionAborted,
-    NotConnected,
-    AddrInUse,
-    AddrNotAvailable,
-    BrokenPipe,
-    AlreadyExists,
-    WouldBlock,
-    TimedOut,
-    UnexpectedEof,
-    InvalidData,
-    Other,
-}
-
 // Which way of a connection `shutdown` ends.
 enum Shutdown {
     Read,
@@ -101,16 +81,16 @@ fn __socket_of(s: &__Socket) -> i64 {
     __peek(s.block)
 }
 
-fn __other_socket(s: &__Socket) -> result<__Socket, string> {
+fn __other_socket(s: &__Socket) -> result<__Socket, IoError> {
     let socket = __net_dup(__socket_of(s));
     if socket < 0 {
-        return err(__net_text(socket));
+        return err(__net_error(socket));
     }
     ok(__new_socket(socket))
 }
 
-fn __net_result(code: i64) -> result<unit, string> {
-    if code < 0 { err(__net_text(code)) } else { ok() }
+fn __net_result(code: i64) -> result<unit, IoError> {
+    if code < 0 { err(__net_error(code)) } else { ok() }
 }
 
 // ---- addresses ----------------------------------------------------------------
@@ -290,16 +270,24 @@ fn __address_in(room: i64) -> SocketAddr {
     SocketAddr { ip, port }
 }
 
-fn __socket_name(socket: i64, peer: bool) -> result<SocketAddr, string> {
+fn __socket_name(socket: i64, peer: bool) -> result<SocketAddr, IoError> {
     let room = __alloc(128);
     let code = __net_name(socket, peer, room);
-    let out = if code < 0 { err(__net_text(code)) } else { ok(__address_in(room)) };
+    let out = if code < 0 { err(__net_error(code)) } else { ok(__address_in(room)) };
     __free(room);
     out
 }
 
+fn __net_error(code: i64) -> IoError {
+    __io_error("", -code)
+}
+
+fn __no_address(text: &string, why: string) -> IoError {
+    IoError::Message(ErrorKind::InvalidInput, why, "`{text}` is not an address such as `127.0.0.1:80`")
+}
+
 // The host and the port of `host:port`, `[v6]:port` or `("host", port)`.
-fn __split_address(text: &string) -> result<(string, i64), string> {
+fn __split_address(text: &string) -> result<(string, i64), IoError> {
     let mut host: string = "";
     let mut port: string = "";
     if text.starts_with("(\"") && text.ends_with(")") {
@@ -320,15 +308,15 @@ fn __split_address(text: &string) -> result<(string, i64), string> {
         }
     }
     let some(number) = __port_digits(&port, 65535) else {
-        return err("`{text}` is not an address such as `127.0.0.1:80`");
+        return err(__no_address(text, if text.contains(":") { "invalid port value" } else { "invalid socket address" }));
     };
     if len(host) == 0 || host.contains("\0") {
-        return err("`{text}` is not an address such as `127.0.0.1:80`");
+        return err(__no_address(text, "invalid socket address"));
     }
     ok((host, number))
 }
 
-fn __resolve_address(address: &string) -> result<vec<string>, string> uses io {
+fn __resolve_address(address: &string) -> result<vec<string>, IoError> uses io {
     let (host, port) = __split_address(address)?;
     __resolve(&host, port)
 }
@@ -336,7 +324,7 @@ fn __resolve_address(address: &string) -> result<vec<string>, string> uses io {
 // ---- listening and connecting -------------------------------------------------
 
 // A socket that listens (1) or only takes datagrams (0) at the first address that works.
-fn __open_at(address: &string, listening: bool) -> result<__Socket, string> uses io {
+fn __open_at(address: &string, listening: bool) -> result<__Socket, IoError> uses io {
     let mut why = -1;
     for at in __resolve_address(address)? {
         let socket = __net_socket(__family(&at), !listening);
@@ -357,7 +345,7 @@ fn __open_at(address: &string, listening: bool) -> result<__Socket, string> uses
         __net_close(socket);
         why = code;
     }
-    err("cannot use `{address}`: {__net_text(why)}")
+    err(__io_error("cannot use `{address}`", -why))
 }
 
 // Connects within `ms` milliseconds, or as long as the system tries with 0.
@@ -403,12 +391,15 @@ fn __connect_any(all: &[string], ms: i64) -> result<__Socket, i64> {
     err(why)
 }
 
-fn __connect_to(address: &string, ms: i64) -> result<TcpStream, string> uses io {
+fn __connect_to(address: &string, ms: i64) -> result<TcpStream, IoError> uses io {
     let all = __resolve_address(address)?;
     __flush(1);
     match __connect_any(&all, ms) {
+        err(code) if ms > 0 && code == __net_timed_out() => {
+            err(IoError::Message(ErrorKind::TimedOut, "connection timed out", "cannot connect to `{address}`: timed out"))
+        }
         ok(socket) => ok(TcpStream { socket }),
-        err(code) => err("cannot connect to `{address}`: {__net_text(code)}"),
+        err(code) => err(__io_error("cannot connect to `{address}`", -code)),
     }
 }
 
@@ -436,7 +427,7 @@ fn __stream_recv(s: &TcpStream, to: i64, count: i64) -> i64 {
 
 
 // Everything up to the end of the connection, at the end of `out`.
-fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, string> {
+fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, IoError> {
     let room = __alloc(65536);
     let mut got = __stream_recv(s, room, 65536);
     while got > 0 {
@@ -445,7 +436,7 @@ fn __read_all(s: &TcpStream, out: &mut string) -> result<unit, string> {
     }
     __free(room);
     if got < 0 {
-        return err(__net_text(got));
+        return err(__net_error(got));
     }
     ok()
 }
@@ -485,7 +476,7 @@ fn __read_ahead(block: i64) -> i64 {
 }
 
 // The bytes up to and with the next line break, or what is left at the end.
-fn __next_bytes_line(s: &TcpStream) -> result<string, string> {
+fn __next_bytes_line(s: &TcpStream) -> result<string, IoError> {
     let block = s.socket.block;
     if __threads() {
         __lock(block + 40);
@@ -497,7 +488,7 @@ fn __next_bytes_line(s: &TcpStream) -> result<string, string> {
     line
 }
 
-fn __line_of(block: i64) -> result<string, string> {
+fn __line_of(block: i64) -> result<string, IoError> {
     let mut line: string = "";
     loop {
         let from = __peek(block + 24);
@@ -516,7 +507,7 @@ fn __line_of(block: i64) -> result<string, string> {
         }
         let got = __read_ahead(block);
         if got < 0 {
-            return err(__net_text(got));
+            return err(__net_error(got));
         }
         if got == 0 {
             return ok(line);
@@ -545,12 +536,12 @@ fn __packed(data: &[u8]) -> i64 {
     room
 }
 
-fn __set_timeout(socket: i64, writing: bool, limit: option<Duration>) -> result<unit, string> {
+fn __set_timeout(socket: i64, writing: bool, limit: option<Duration>) -> result<unit, IoError> {
     let ms = match limit {
         some(d) => {
             let ms = to_i64(d.as_millis());
             if ms <= 0 {
-                return err("cannot set a 0 duration timeout");
+                return err(__io_message(ErrorKind::InvalidInput, "cannot set a 0 duration timeout"));
             }
             ms
         }
@@ -559,7 +550,7 @@ fn __set_timeout(socket: i64, writing: bool, limit: option<Duration>) -> result<
     __net_result(__net_timeout(socket, writing, ms))
 }
 
-fn __udp_target(s: &UdpSocket, address: &string) -> result<string, string> uses io {
+fn __udp_target(s: &UdpSocket, address: &string) -> result<string, IoError> uses io {
     // Of the addresses of a name one of the kind the socket has.
     let own = __socket_name(__socket_of(&s.socket), false)?;
     for at in __resolve_address(address)? {
@@ -567,5 +558,5 @@ fn __udp_target(s: &UdpSocket, address: &string) -> result<string, string> uses 
             return ok(at);
         }
     }
-    err("`{address}` has no address the socket can reach")
+    err(__no_address(address, "`{address}` has no address the socket can reach"))
 }

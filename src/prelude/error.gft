@@ -1,12 +1,17 @@
 // What can go wrong, under the names Rust has for it. `{}` and `{:?}` write what they
 // write there.
 
-// Any error: what it says, how `{:?}` writes it, and the one that caused it.
+// Any error: what it says, how `{:?}` writes it, the one that caused it, and what it was made of,
+// which `downcast_ref` asks for.
 struct error {
     text: string,
     shown: string,
     source: option<error>,
+    kept: dyn __Any,
 }
+
+// A value of any type, which knows nothing but which one that is.
+trait __Any {}
 
 enum IntErrorKind {
     Empty,
@@ -97,7 +102,7 @@ fn FromUtf8Error::bytes(e: &FromUtf8Error) -> vec<u8> {
 
 // An error as one of any kind.
 fn any_error<E>(e: &E) -> error {
-    error { text: to_string(e), shown: format("{e:?}"), source: __source(e) }
+    error { text: to_string(e), shown: format("{e:?}"), source: __source(e), kept: __kept(e) }
 }
 
 fn __overflow(kind: &IntErrorKind) -> string {

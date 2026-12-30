@@ -1,0 +1,11 @@
+io thing | Custom { kind: Other, error: "io thing" }
+invalid float literal | ParseFloatError { kind: Invalid }
+provided string was not `true` or `false` | ParseBoolError
+a text | "a text"
+a string 4 | "a string 4"
+number too large to fit in target type | TryFromIntError(PosOverflow)
+invalid utf-8 sequence of 1 bytes from index 0 | FromUtf8Error { bytes: [255], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } }
+no digit | "no digit"
+8
+Ok([8.0, 9.0, 10.0])
+Err("invalid utf-8 sequence of 1 bytes from index 0")

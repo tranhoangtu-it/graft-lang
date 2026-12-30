@@ -12,7 +12,7 @@ fn yield_now() uses io {
 }
 
 // How many threads can run at the same time.
-fn available_parallelism() -> result<i64, string> uses io {
+fn available_parallelism() -> result<i64, IoError> uses io {
     ok(__cores())
 }
 

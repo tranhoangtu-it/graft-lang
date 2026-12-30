@@ -14,7 +14,7 @@ fn is_err<T, E>(r: &result<T, E>) -> bool {
 fn unwrap<T, E>(r: result<T, E>, __line: i64, __site: i64) -> T {
     match r {
         ok(x) => x,
-        err(e) => panic("`unwrap` of an error: {}", e),
+        err(e) => panic("called `Result::unwrap()` on an `Err` value: {:?}", e),
     }
 }
 
@@ -22,14 +22,14 @@ fn unwrap<T, E>(r: result<T, E>, __line: i64, __site: i64) -> T {
 fn expect<T, E>(r: result<T, E>, why: &string, __line: i64, __site: i64) -> T {
     match r {
         ok(x) => x,
-        err(e) => panic("{}: {}", why, e),
+        err(e) => panic("{}: {:?}", why, e),
     }
 }
 
 // The error inside; it is a mistake of the program if there is none.
 fn unwrap_err<T, E>(r: result<T, E>, __line: i64, __site: i64) -> E {
     match r {
-        ok(_) => panic("`unwrap_err` of `ok`"),
+        ok(x) => panic("called `Result::unwrap_err()` on an `Ok` value: {:?}", x),
         err(e) => e,
     }
 }
@@ -169,7 +169,7 @@ fn inspect_err<T, E>(r: result<T, E>, f: fn(&E)) -> result<T, E> {
 // The error inside; `why` says what is wrong if there is none.
 fn expect_err<T, E>(r: result<T, E>, why: &string, __line: i64, __site: i64) -> E {
     match r {
-        ok(x) => panic("{}: {}", why, x),
+        ok(x) => panic("{}: {:?}", why, x),
         err(e) => e,
     }
 }

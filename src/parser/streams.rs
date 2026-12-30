@@ -18,8 +18,6 @@ pub(super) struct Streams {
 
     /// It has a reader of its own, which `BufReader::new` keeps what it read ahead for.
     pub(super) has_reader: bool,
-    /// It asks an error for its kind.
-    pub(super) asks_kind: bool,
 }
 
 pub(super) fn look(toks: &[Token]) -> Streams {
@@ -42,7 +40,6 @@ pub(super) fn look(toks: &[Token]) -> Streams {
             continue;
         }
         let last = word.rsplit("::").next().unwrap_or(word);
-        found.asks_kind |= last == "kind" || last.ends_with(".kind");
         if !matches!(last, "Write" | "Read") {
             continue;
         }
@@ -153,8 +150,8 @@ impl Parser {
         }
     }
 
-    /// What some functions of `std::io` are in a file with readers of its own, and errors that a
-    /// program makes itself. `Err` with the arguments for any other.
+    /// What some functions of `std::io` are in a file with readers of its own. `Err` with the
+    /// arguments for any other.
     pub(super) fn stream_function(
         &self,
         name: &str,
@@ -181,17 +178,6 @@ impl Parser {
                 Ok(new("ReadAhead::new", args.split_off(count - 1)))
             }
             (Some("Cursor"), Some("new"), 1) => Ok(new("Cursor::new", args)),
-            // An error is its text here.
-            (Some("Error"), Some("new"), 2) if args[0].val.contains("ErrorKind::") => {
-                let is_told = !args[0].val.ends_with("ErrorKind::Other") && self.streams.asks_kind;
-                match is_told {
-                    true => Err(args),
-                    false => Ok(new("to_string", args.split_off(1))),
-                }
-            }
-            (Some("Error"), Some("other"), 1) if name.contains("io::") => {
-                Ok(new("to_string", args))
-            }
             _ => Err(args),
         }
     }

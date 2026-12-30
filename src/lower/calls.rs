@@ -12,6 +12,7 @@ use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::link::foreign_symbol;
+use crate::traits::ANY;
 use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U128, U64};
 
 /// The arguments of a call.
@@ -825,6 +826,20 @@ impl<'a> Lowerer<'a> {
                 let symbol = self.symbol_of(crate::types::intern(&function), &[]);
                 self.result_of(Callee::Fn(symbol), value, ty)
             }
+            "__kept" => {
+                let ty = self.ty(a)?;
+                // Of what has one owner there is no copy, so that one is not asked for later.
+                if self.types.without_copy(ty).is_some() {
+                    return self.object(vec![Expr::Const(0)], Ty::Bool, ANY);
+                }
+                let place = self.spot(a)?.place;
+                let copy = self.clone_of(ty, place)?;
+                self.object(copy, ty, ANY)
+            }
+            "__table_of" => match self.ty(a)?.target() {
+                Ty::Named("option", [of]) => Ok(vec![self.object_table(*of, ANY)]),
+                ty => internal(format!("no type to ask for in `{}`", ty.name())),
+            },
             "__source" => {
                 let (ty, whole) = (self.ty(a)?, self.ty(n)?);
                 let source = match ty {

@@ -1,36 +1,36 @@
 // A socket that sends and takes datagrams.
 
-fn bind<A>(address: &A) -> result<UdpSocket, string> uses io {
+fn bind<A>(address: &A) -> result<UdpSocket, IoError> uses io {
     ok(UdpSocket { socket: __open_at(&format("{}", address), false)? })
 }
 
-fn connect<A>(s: &UdpSocket, address: &A) -> result<unit, string> uses io {
+fn connect<A>(s: &UdpSocket, address: &A) -> result<unit, IoError> uses io {
     let at = __udp_target(s, &format("{}", address))?;
     __net_result(__net_connect(__socket_of(&s.socket), &at))
 }
 
-fn send_to<A>(s: &UdpSocket, data: &[u8], address: &A) -> result<u64, string> uses io {
+fn send_to<A>(s: &UdpSocket, data: &[u8], address: &A) -> result<u64, IoError> uses io {
     let at = __udp_target(s, &format("{}", address))?;
     let room = __packed(data);
     let sent = __net_send_to(__socket_of(&s.socket), room, len(data), &at);
     __free(room);
     if sent < 0 {
-        return err(__net_text(sent));
+        return err(__net_error(sent));
     }
     ok(sent)
 }
 
-fn send(s: &UdpSocket, data: &[u8]) -> result<u64, string> uses io {
+fn send(s: &UdpSocket, data: &[u8]) -> result<u64, IoError> uses io {
     let room = __packed(data);
     let sent = __net_send(__socket_of(&s.socket), room, len(data));
     __free(room);
     if sent < 0 {
-        return err(__net_text(sent));
+        return err(__net_error(sent));
     }
     ok(sent)
 }
 
-fn recv_from(s: &UdpSocket, into: &mut [u8]) -> result<(u64, SocketAddr), string> uses io {
+fn recv_from(s: &UdpSocket, into: &mut [u8]) -> result<(u64, SocketAddr), IoError> uses io {
     let count = min(len(into), 65536);
     let room = __alloc(count + 1);
     let from = __alloc(128);
@@ -39,37 +39,37 @@ fn recv_from(s: &UdpSocket, into: &mut [u8]) -> result<(u64, SocketAddr), string
     for i in 0..got {
         into[i] = __peek8(room + i);
     }
-    let out = if got < 0 { err(__net_text(got)) } else { ok((got, __address_in(from))) };
+    let out = if got < 0 { err(__net_error(got)) } else { ok((got, __address_in(from))) };
     __free(from);
     __free(room);
     out
 }
 
-fn recv(s: &UdpSocket, into: &mut [u8]) -> result<u64, string> uses io {
+fn recv(s: &UdpSocket, into: &mut [u8]) -> result<u64, IoError> uses io {
     let (got, _) = UdpSocket::recv_from(s, into)?;
     ok(got)
 }
 
-fn local_addr(s: &UdpSocket) -> result<SocketAddr, string> uses io {
+fn local_addr(s: &UdpSocket) -> result<SocketAddr, IoError> uses io {
     __socket_name(__socket_of(&s.socket), false)
 }
 
-fn set_read_timeout(s: &UdpSocket, limit: option<Duration>) -> result<unit, string> uses io {
+fn set_read_timeout(s: &UdpSocket, limit: option<Duration>) -> result<unit, IoError> uses io {
     __set_timeout(__socket_of(&s.socket), false, limit)
 }
 
-fn set_write_timeout(s: &UdpSocket, limit: option<Duration>) -> result<unit, string> uses io {
+fn set_write_timeout(s: &UdpSocket, limit: option<Duration>) -> result<unit, IoError> uses io {
     __set_timeout(__socket_of(&s.socket), true, limit)
 }
 
-fn set_nonblocking(s: &UdpSocket, on: bool) -> result<unit, string> uses io {
+fn set_nonblocking(s: &UdpSocket, on: bool) -> result<unit, IoError> uses io {
     __net_result(__net_nonblocking(__socket_of(&s.socket), on))
 }
 
-fn set_broadcast(s: &UdpSocket, on: bool) -> result<unit, string> uses io {
+fn set_broadcast(s: &UdpSocket, on: bool) -> result<unit, IoError> uses io {
     __net_result(__net_broadcast(__socket_of(&s.socket), on))
 }
 
-fn try_clone(s: &UdpSocket) -> result<UdpSocket, string> uses io {
+fn try_clone(s: &UdpSocket) -> result<UdpSocket, IoError> uses io {
     ok(UdpSocket { socket: __other_socket(&s.socket)? })
 }

@@ -16,6 +16,9 @@ pub(crate) const SELF: &str = "Self";
 /// with `{:?}`. Every type has them.
 pub(crate) const DISPLAY: Ty = Ty::Dyn("Display", &[]);
 pub(crate) const DEBUG: Ty = Ty::Dyn("Debug", &[]);
+/// What an `error` keeps of the value it was made of: any value, of which only the type can be
+/// asked. No program can name it.
+pub(crate) const ANY: Ty = Ty::Dyn("__Any", &[]);
 /// What a type parameter has that stands for one of the types of numbers.
 pub(crate) const NUMERIC: Ty = Ty::Dyn("number", &[]);
 
@@ -329,6 +332,7 @@ impl Signatures {
         while let Some(t) = pending.pop() {
             t.any(&mut |part| {
                 match part {
+                    ANY => {}
                     Ty::Dyn(..) if is_one(part) => found = Some(part),
                     Ty::Named(name, _) if !seen.contains(&name) => {
                         seen.push(name);

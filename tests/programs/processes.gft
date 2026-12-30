@@ -46,7 +46,7 @@ fn main() {
     print(flood.stdout.len(), flood.stderr.len());
     match Command::new("no-such-program-here").output() {
         ok(_) => print("ran"),
-        err(e) => print("{}", e.starts_with("cannot run `no-such-program-here`")),
+        err(e) => print("{}", e.kind() == ErrorKind::NotFound),
     }
     set_env("GRAFT_T", "v1");
     print("{:?}", env_var("GRAFT_T"));

@@ -285,10 +285,12 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         }
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
+        ("io::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::named("io::Error")]),
+        ("io::Error", []) => Ty::named("io::Error"),
         // What went wrong is told by a text here.
-        ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
+        ("serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
-        ("io::Error" | "serde_json::Error" | "fmt::Error", []) => Ty::String,
+        ("serde_json::Error" | "fmt::Error", []) => Ty::String,
         (
             name @ ("num::ParseIntError"
             | "num::ParseFloatError"
@@ -439,16 +441,13 @@ pub(super) fn variant(name: &str) -> &str {
 }
 
 fn is_library_variant(name: &str) -> bool {
-    name.starts_with("Shutdown::") || name.starts_with("ErrorKind::")
+    name.starts_with("Shutdown::")
 }
 
-/// `std::net::Shutdown::Both` as `Shutdown::Both`, and likewise the kinds of errors.
+/// `std::net::Shutdown::Both` as `Shutdown::Both`.
 fn of_library(name: &str) -> &str {
     let inside = name.strip_prefix("std::").unwrap_or(name);
-    let inside = ["net::", "io::"]
-        .iter()
-        .find_map(|module| inside.strip_prefix(module))
-        .unwrap_or(inside);
+    let inside = inside.strip_prefix("net::").unwrap_or(inside);
     match is_library_variant(inside) {
         true => inside,
         false => name,

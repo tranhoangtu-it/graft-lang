@@ -14,7 +14,7 @@ fn is_none<T>(o: &option<T>) -> bool {
 fn unwrap<T>(o: option<T>, __line: i64, __site: i64) -> T {
     match o {
         some(x) => x,
-        none => panic("`unwrap` of `none`"),
+        none => panic("called `Option::unwrap()` on a `None` value"),
     }
 }
 

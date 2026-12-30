@@ -21,7 +21,7 @@ fn work() -> result<unit, string> uses io {
     print(exists(path));
     match read_file(path) {
         ok(_) => print("still there"),
-        err(why) => print(why),
+        err(why) => print("{why.kind():?} {why.raw_os_error()}"),
     }
     read_file("nowhere/at all")?;
     print("not reached");
@@ -41,8 +41,8 @@ fn main() -> result<unit, string> uses io {
 //> true false ["a.txt", "big.txt"]
 //> ["a.txt", "big.txt", "việt é 😀.txt"] ở đây
 //> false
-//> cannot read `graft-files-test/a.txt`: no such file or folder
+//> NotFound Some(2)
 //> cannot read `nowhere/at all`: no such file or folder
 //> 0
-//! error: the end
+//! Error: "the end"
 //= 1

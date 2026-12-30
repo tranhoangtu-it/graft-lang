@@ -202,31 +202,10 @@ fn __net_would_block(code: i64) -> bool {
     code == -10035
 }
 
-fn __net_text(code: i64) -> string {
-    match -code {
-        10013 => "permission denied",
-        10035 => "would block",
-        10048 => "address in use",
-        10049 => "address not available",
-        10050 | 10051 => "network unreachable",
-        10053 => "connection aborted",
-        10054 => "connection reset",
-        10057 => "not connected",
-        10058 => "broken pipe",
-        10060 => "timed out",
-        10061 => "connection refused",
-        10065 => "host unreachable",
-        10040 => "the message is too long",
-        10024 => "too many open sockets",
-        10022 => "the socket does not allow this",
-        _ => format("system error {}", -code),
-    }
-}
-
 // ---- names --------------------------------------------------------------------
 
 // The addresses a name stands for, each as the system takes it.
-fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
+fn __resolve(host: &string, port: i64) -> result<vec<string>, IoError> uses io {
     __net_init();
     let mut hints = __alloc(48);
     for i in 0..6 {
@@ -260,7 +239,7 @@ fn __resolve(host: &string, port: i64) -> result<vec<string>, string> uses io {
     __free(name);
     __free(hints);
     if len(out) == 0 {
-        return err("unknown host `{host}`");
+        return err(__io_error("unknown host `{host}`", failed));
     }
     ok(out)
 }

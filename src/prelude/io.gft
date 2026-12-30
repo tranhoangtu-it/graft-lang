@@ -231,8 +231,13 @@ fn shuffle<T>(v: &mut [T]) uses io {
 // ---- files ----------------------------------------------------------------------
 
 // What `err` holds when something cannot be done with a file.
-fn __file_error(what: &string, path: &string, code: i64) -> string {
-    format("cannot {} `{}`: {}", what, path, __error_text(code))
+fn __file_error(what: &string, path: &string, code: i64) -> IoError {
+    __io_error(format("cannot {} `{}`", what, path), code)
+}
+
+// The same where writing gave no number, `n` is 0, as nothing was taken.
+fn __write_failed(doing: string, n: i64) -> IoError {
+    if n == 0 { __io_message(ErrorKind::WriteZero, "failed to write whole buffer") } else { __io_error(doing, -n) }
 }
 
 // Why the system would take a path for another one than the program sees, if it would:
@@ -248,14 +253,16 @@ fn __is_sound(path: &string) -> bool {
     __path_problem(path) == ""
 }
 
-fn __path_error_text(what: &string, path: &string) -> string {
-    format("cannot {} `{}`: {}", what, path, __path_problem(path))
+fn __unsound(what: &string, path: &string) -> IoError {
+    let why = __path_problem(path);
+    let text = if __find_part(path, "\0", 0) >= 0 { __HAS_ZERO_BYTE } else { why.clone() };
+    IoError::Message(ErrorKind::InvalidInput, text, format("cannot {} `{}`: {}", what, path, why))
 }
 
 // The contents of a file.
-fn read_file(path: &string) -> result<string, string> uses io {
+fn read_file(path: &string) -> result<string, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("read", path));
+        return err(__unsound("read", path));
     }
     let file = __open(path, 0);
     if file < 0 {
@@ -282,9 +289,9 @@ fn read_file(path: &string) -> result<string, string> uses io {
     ok(__own(all))
 }
 
-fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, string> {
+fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, IoError> {
     if !__is_sound(path) {
-        return err(__path_error_text("write", path));
+        return err(__unsound("write", path));
     }
     let file = __open(path, mode);
     if file < 0 {
@@ -296,7 +303,7 @@ fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, stri
         let n = __write_some(file, at, left);
         if n <= 0 {
             __close(file);
-            return err(__file_error("write", path, -n));
+            return err(__write_failed("cannot write `{path}`", n));
         }
         at += n;
         left -= n;
@@ -306,12 +313,12 @@ fn __write_all(path: &string, contents: &string, mode: i64) -> result<unit, stri
 }
 
 // Makes a file with these contents, in place of the one that was there.
-fn write_file(path: &string, contents: &string) -> result<unit, string> uses io {
+fn write_file(path: &string, contents: &string) -> result<unit, IoError> uses io {
     __write_all(path, contents, 1)
 }
 
 // Writes at the end of a file, which is made if there is none.
-fn append_file(path: &string, contents: &string) -> result<unit, string> uses io {
+fn append_file(path: &string, contents: &string) -> result<unit, IoError> uses io {
     __write_all(path, contents, 2)
 }
 
@@ -325,13 +332,13 @@ fn is_dir(path: &string) -> bool uses io {
 }
 
 // The names of what is in a folder, in order.
-fn list_dir(path: &string) -> result<vec<string>, string> uses io {
+fn list_dir(path: &string) -> result<vec<string>, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("list", path));
+        return err(__unsound("list", path));
     }
     let mut names: vec<string> = [];
     // Nothing is not the folder the program runs in.
-    let code = if len(path) == 0 { 2 } else { __list_dir(path, &mut names) };
+    let code = if len(path) == 0 { __NO_PATH } else { __list_dir(path, &mut names) };
     if code != 0 {
         return err(__file_error("list", path, code));
     }
@@ -339,9 +346,9 @@ fn list_dir(path: &string) -> result<vec<string>, string> uses io {
     ok(names)
 }
 
-fn create_dir(path: &string) -> result<unit, string> uses io {
+fn create_dir(path: &string) -> result<unit, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("create", path));
+        return err(__unsound("create", path));
     }
     let code = __create_dir(path);
     if code != 0 {
@@ -350,9 +357,9 @@ fn create_dir(path: &string) -> result<unit, string> uses io {
     ok()
 }
 
-fn remove_file(path: &string) -> result<unit, string> uses io {
+fn remove_file(path: &string) -> result<unit, IoError> uses io {
     if !__is_sound(path) {
-        return err(__path_error_text("remove", path));
+        return err(__unsound("remove", path));
     }
     let code = __remove_file(path);
     if code != 0 {

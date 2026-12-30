@@ -1,0 +1,229 @@
+// What goes wrong with files, connections and other programs: `io::Error` and `ErrorKind` of Rust,
+// with the texts these have there. What the system says of its own errors is in `windows.gft` and
+// `linux.gft`.
+
+enum ErrorKind {
+    NotFound,
+    PermissionDenied,
+    ConnectionRefused,
+    ConnectionReset,
+    HostUnreachable,
+    NetworkUnreachable,
+    ConnectionAborted,
+    NotConnected,
+    AddrInUse,
+    AddrNotAvailable,
+    NetworkDown,
+    BrokenPipe,
+    AlreadyExists,
+    WouldBlock,
+    NotADirectory,
+    IsADirectory,
+    DirectoryNotEmpty,
+    ReadOnlyFilesystem,
+    FilesystemLoop,
+    StaleNetworkFileHandle,
+    InvalidInput,
+    InvalidData,
+    TimedOut,
+    WriteZero,
+    StorageFull,
+    NotSeekable,
+    QuotaExceeded,
+    FileTooLarge,
+    ResourceBusy,
+    ExecutableFileBusy,
+    Deadlock,
+    CrossesDevices,
+    TooManyLinks,
+    InvalidFilename,
+    ArgumentListTooLong,
+    Interrupted,
+    Unsupported,
+    UnexpectedEof,
+    OutOfMemory,
+    InProgress,
+    TooManyOpenFiles,
+    InputOutputError,
+    Other,
+    Uncategorized,
+}
+
+enum IoError {
+    // An error number of the system, and what was being done: "cannot read `notes.txt`".
+    Os(i64, string),
+    Kind(ErrorKind),
+    // What the library says itself, and how it says it where the error becomes a text, if that is
+    // something else.
+    Message(ErrorKind, string, string),
+    // What a program makes: `io::Error::new(kind, why)`.
+    Custom(ErrorKind, error),
+}
+
+fn ErrorKind::to_string(kind: &ErrorKind) -> string {
+    match kind {
+        ErrorKind::NotFound => "entity not found",
+        ErrorKind::PermissionDenied => "permission denied",
+        ErrorKind::ConnectionRefused => "connection refused",
+        ErrorKind::ConnectionReset => "connection reset",
+        ErrorKind::HostUnreachable => "host unreachable",
+        ErrorKind::NetworkUnreachable => "network unreachable",
+        ErrorKind::ConnectionAborted => "connection aborted",
+        ErrorKind::NotConnected => "not connected",
+        ErrorKind::AddrInUse => "address in use",
+        ErrorKind::AddrNotAvailable => "address not available",
+        ErrorKind::NetworkDown => "network down",
+        ErrorKind::BrokenPipe => "broken pipe",
+        ErrorKind::AlreadyExists => "entity already exists",
+        ErrorKind::WouldBlock => "operation would block",
+        ErrorKind::NotADirectory => "not a directory",
+        ErrorKind::IsADirectory => "is a directory",
+        ErrorKind::DirectoryNotEmpty => "directory not empty",
+        ErrorKind::ReadOnlyFilesystem => "read-only filesystem or storage medium",
+        ErrorKind::FilesystemLoop => "filesystem loop or indirection limit (e.g. symlink loop)",
+        ErrorKind::StaleNetworkFileHandle => "stale network file handle",
+        ErrorKind::InvalidInput => "invalid input parameter",
+        ErrorKind::InvalidData => "invalid data",
+        ErrorKind::TimedOut => "timed out",
+        ErrorKind::WriteZero => "write zero",
+        ErrorKind::StorageFull => "no storage space",
+        ErrorKind::NotSeekable => "seek on unseekable file",
+        ErrorKind::QuotaExceeded => "quota exceeded",
+        ErrorKind::FileTooLarge => "file too large",
+        ErrorKind::ResourceBusy => "resource busy",
+        ErrorKind::ExecutableFileBusy => "executable file busy",
+        ErrorKind::Deadlock => "deadlock",
+        ErrorKind::CrossesDevices => "cross-device link or rename",
+        ErrorKind::TooManyLinks => "too many links",
+        ErrorKind::InvalidFilename => "invalid filename",
+        ErrorKind::ArgumentListTooLong => "argument list too long",
+        ErrorKind::Interrupted => "operation interrupted",
+        ErrorKind::Unsupported => "unsupported",
+        ErrorKind::UnexpectedEof => "unexpected end of file",
+        ErrorKind::OutOfMemory => "out of memory",
+        ErrorKind::InProgress => "in progress",
+        ErrorKind::TooManyOpenFiles => "too many open files",
+        ErrorKind::InputOutputError => "input/output error",
+        ErrorKind::Other => "other error",
+        ErrorKind::Uncategorized => "uncategorized error",
+    }
+}
+
+fn IoError::new(kind: ErrorKind, why: error) -> IoError {
+    IoError::Custom(kind, why)
+}
+
+fn IoError::other(why: error) -> IoError {
+    IoError::Custom(ErrorKind::Other, why)
+}
+
+fn IoError::from(kind: ErrorKind) -> IoError {
+    IoError::Kind(kind)
+}
+
+fn IoError::from_raw_os_error(code: i32) -> IoError {
+    IoError::Os(to_i64(code), "")
+}
+
+// The one of the last function that failed in this thread.
+fn IoError::last_os_error() -> IoError uses io {
+    IoError::Os(__peek(__heap() + 5720), "")
+}
+
+fn IoError::kind(e: &IoError) -> ErrorKind {
+    match e {
+        IoError::Os(code, _) => __error_kind(__number_of_system(code)),
+        IoError::Kind(kind) => clone(kind),
+        IoError::Message(kind, _, _) => clone(kind),
+        IoError::Custom(kind, _) => clone(kind),
+    }
+}
+
+fn IoError::raw_os_error(e: &IoError) -> option<i32> {
+    match e {
+        IoError::Os(code, _) => some(to_i32(__number_of_system(code))),
+        _ => none,
+    }
+}
+
+// The error that a program put into it.
+fn IoError::get_ref(e: &IoError) -> option<error> {
+    match e {
+        IoError::Custom(_, why) => some(clone(why)),
+        _ => none,
+    }
+}
+
+fn IoError::into_inner(e: IoError) -> option<error> {
+    match e {
+        IoError::Custom(_, why) => some(why),
+        _ => none,
+    }
+}
+
+fn IoError::source(e: &IoError) -> option<error> {
+    match e {
+        IoError::Custom(_, why) => error::source(why),
+        _ => none,
+    }
+}
+
+fn IoError::to_string(e: &IoError) -> string {
+    match e {
+        IoError::Os(code, _) => {
+            let number = __number_of_system(code);
+            format("{} (os error {})", __system_text(number), number)
+        }
+        IoError::Kind(kind) => ErrorKind::to_string(kind),
+        IoError::Message(_, text, _) => clone(text),
+        IoError::Custom(_, why) => to_string(why),
+    }
+}
+
+fn IoError::debug_text(e: &IoError) -> string {
+    let asked = asked_format();
+    let mut f = "";
+    match e {
+        IoError::Os(code, _) => {
+            let number = __number_of_system(code);
+            f.debug_struct("Os", &asked).part_named("code", number).part_named("kind", __error_kind(number)).part_named("message", __system_text(number)).end_parts();
+        }
+        IoError::Kind(kind) => f.debug_tuple("Kind", &asked).part(kind).end_parts(),
+        IoError::Message(kind, text, _) => {
+            f.debug_struct("Error", &asked).part_named("kind", kind).part_named("message", text).end_parts();
+        }
+        IoError::Custom(kind, why) => {
+            f.debug_struct("Custom", &asked).part_named("kind", kind).part_named("error", why).end_parts();
+        }
+    }
+    f
+}
+
+// What `?` makes of it in a function whose errors are texts, which Rust has no word for: what was
+// being done, and why not in the words of the library.
+fn IoError::told(e: &IoError) -> string {
+    match e {
+        IoError::Os(code, "") => __error_text(code),
+        IoError::Os(code, doing) => format("{}: {}", doing, __error_text(code)),
+        IoError::Message(_, text, told) => if told == "" { clone(text) } else { clone(told) },
+        other => to_string(other),
+    }
+}
+
+// The error with a number of the system, which `last_os_error` gives from now on.
+fn __io_error(doing: string, code: i64) -> IoError {
+    __poke(__heap() + 5720, __number_of_system(code));
+    IoError::Os(code, doing)
+}
+
+fn __io_message(kind: ErrorKind, text: string) -> IoError {
+    IoError::Message(kind, text, "")
+}
+
+fn __not_enough() -> IoError {
+    __io_message(ErrorKind::UnexpectedEof, "failed to fill whole buffer")
+}
+
+fn __no_text() -> IoError {
+    __io_message(ErrorKind::InvalidData, "stream did not contain valid UTF-8")
+}

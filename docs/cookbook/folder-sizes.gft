@@ -1,7 +1,7 @@
 // Adds up the sizes of the files in a folder and everything below it, by their kind. Here it
 // makes a small folder of its own first and takes it away in the end.
 
-fn main() -> result<unit, string> {
+fn main() -> result<unit, io::Error> {
     let folder = temp_dir().join("graft-folder-sizes");
     create_dir_all(folder.join("notes"))?;
     write_file(folder.join("a.txt"), "12345")?;

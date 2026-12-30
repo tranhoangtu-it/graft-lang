@@ -365,7 +365,9 @@ impl Lowerer<'_> {
     /// Runs `f`, which returns a `result<unit, E>`, and ends the program with its
     /// error.
     fn start_glue(&mut self, error: Ty, f: &'static str) -> R<()> {
-        let result = Ty::with_args("result", &[Ty::Unit, error]);
+        // The function says it by the full name of the type, which the program need not write.
+        let gives = self.types.fn_types(f).map(|(_, ret)| ret);
+        let result = gives.unwrap_or_else(|| Ty::with_args("result", &[Ty::Unit, error]));
         let words = self.result_of(Callee::Fn(f.to_string()), Vec::new(), result)?;
         let shape = self.layouts.shape(result)?;
         let mut words = words;
@@ -373,10 +375,10 @@ impl Lowerer<'_> {
         let place = Place::Words(words);
         let failed = place.word(0);
         let stmts = self.aside(|s| {
-            let mut out = Expr::Text("error: ".to_string());
+            let mut out = Expr::Text("Error: ".to_string());
             if let Some(p) = shape.members[1].first() {
                 let word = s.borrowed(place.part(p.at, p.width), p.ty)?;
-                out = s.shown(out, p.ty, word, false)?;
+                out = s.shown(out, p.ty, word, true)?;
             }
             let call = s.runtime("__fail", vec![out]);
             s.out.push(Stmt::Do(call));

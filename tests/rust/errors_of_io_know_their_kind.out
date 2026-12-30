@@ -1,0 +1,12 @@
+InvalidData | bad -1 | Custom { kind: InvalidData, error: "bad -1" } | true
+NotFound | entity not found | Kind(NotFound) | false
+5
+PermissionDenied | permission denied | Kind(PermissionDenied) | false
+Other | much | Custom { kind: Other, error: "much" } | false
+Custom {
+    kind: InvalidData,
+    error: "bad -3",
+}
+None Some("bad -3")
+inv
+bad -3

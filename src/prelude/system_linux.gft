@@ -101,19 +101,19 @@ fn __remove_env(name: &string) {
     }
 }
 
-fn current_dir() -> result<string, string> uses io {
+fn current_dir() -> result<string, IoError> uses io {
     let block = __alloc(65536);
     let n = __system(79, block, 65536, 0, 0, 0, 0, 0);
     if n <= 0 {
         __free(block);
-        return err("cannot find the current folder");
+        return err(__io_error("cannot find the current folder", -n));
     }
     let path = __c_string(block);
     __free(block);
     ok(path)
 }
 
-fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
+fn set_current_dir<P>(path: &P) -> result<unit, IoError> uses io {
     let path = to_string(path);
     let code = -__with_path(80, path, 0, 0);
     if code != 0 {
@@ -123,12 +123,12 @@ fn set_current_dir<P>(path: &P) -> result<unit, string> uses io {
 }
 
 // The program that runs.
-fn current_exe() -> result<string, string> uses io {
+fn current_exe() -> result<string, IoError> uses io {
     let block = __alloc(65536);
     let n = __with_path(89, "/proc/self/exe", block, 65535);
     if n <= 0 {
         __free(block);
-        return err("cannot find the program that runs");
+        return err(__io_error("cannot find the program that runs", -n));
     }
     __poke8(block + n, 0);
     let path = __c_string(block);
@@ -191,12 +191,12 @@ fn __candidates(c: &Command, variables: &[string]) -> vec<string> {
     out
 }
 
-fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), string> {
+fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i64, i64, i64, i64), IoError> {
     let mut words = c.args.clone();
     words.insert(0, c.program.clone());
     for word in words {
         if word.contains("\0") {
-            return err(format("cannot run `{}`: an argument has a zero byte in it", c.program));
+            return err(IoError::Message(ErrorKind::InvalidInput, __HAS_NUL, format("cannot run `{}`: an argument has a zero byte in it", c.program)));
         }
     }
     let mut variables: vec<string> = [];
@@ -210,7 +210,7 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
     }
     for i, name in c.names {
         if name == "" || name.contains("=") || (name + c.values[i]).contains("\0") {
-            return err(format("cannot run `{}`: that cannot be an environment variable", c.program));
+            return err(IoError::Message(ErrorKind::InvalidInput, __HAS_NUL, format("cannot run `{}`: that cannot be an environment variable", c.program)));
         }
         variables.push(name + "=" + c.values[i]);
     }
@@ -265,7 +265,7 @@ fn __spawn(c: &Command, input: i64, output: i64, errors: i64) -> result<(i64, i6
                 __close(mine);
             }
         }
-        return err(format("cannot run `{}`: {}", c.program, __error_text(code)));
+        return err(__io_error(format("cannot run `{}`", c.program), code));
     }
     ok((pid, pid, mine_in, mine_out, mine_err))
 }
@@ -326,10 +326,10 @@ fn __wait(process: i64) -> (i64, i64) {
     if signal != 0 { (0, signal) } else { (status >> 8, 0) }
 }
 
-fn __kill(process: i64) -> result<unit, string> {
+fn __kill(process: i64) -> result<unit, IoError> {
     let answer = __system(62, process, 9, 0, 0, 0, 0, 0);
     if answer != 0 {
-        return err(format("cannot end the child: {}", __error_text(-answer)));
+        return err(__io_error("cannot end the child", -answer));
     }
     ok()
 }
@@ -473,18 +473,18 @@ fn __read_stat(at: i64) -> Metadata {
     Metadata { kind, size: __peek(at + 48), secs: __peek(at + 88), nanos: __peek(at + 96) }
 }
 
-fn __metadata_of(file: i64) -> result<Metadata, string> {
+fn __metadata_of(file: i64) -> result<Metadata, IoError> {
     let data = __alloc(144);
     let code = -__system(5, file, data, 0, 0, 0, 0, 0);
     let found = __read_stat(data);
     __free(data);
     if code != 0 {
-        return err(format("cannot look at the file: {}", __error_text(code)));
+        return err(__io_error("cannot look at the file", code));
     }
     ok(found)
 }
 
-fn __stat(path: &string, follow: bool) -> result<Metadata, string> {
+fn __stat(path: &string, follow: bool) -> result<Metadata, IoError> {
     let data = __alloc(144);
     let code = -__with_path(if follow { 4 } else { 6 }, path, data, 0);
     let found = __read_stat(data);
@@ -499,7 +499,7 @@ fn __remove_dir(path: &string) -> i64 {
     -__with_path(84, path, 0, 0)
 }
 
-fn __remove_link(path: &string) -> result<unit, string> {
+fn __remove_link(path: &string) -> result<unit, IoError> {
     let code = __remove_file(path);
     if code != 0 {
         return err(__file_error("remove", path, code));
@@ -538,4 +538,15 @@ fn __temp_folder() -> string uses io {
         some(path) if path != "" => clone(&path),
         _ => "/tmp",
     }
+}
+
+// What copying something else than a file gives.
+fn __not_copied(from: &string) -> IoError {
+    let text = "the source path is neither a regular file nor a symlink to a regular file";
+    IoError::Message(ErrorKind::InvalidInput, text, "cannot copy `{from}`: it is no file")
+}
+
+// Rust empties the file here, and says that it copied nothing.
+fn __onto_itself(from: &string) -> IoError {
+    __io_message(ErrorKind::InvalidInput, "cannot copy `{from}` onto itself")
 }

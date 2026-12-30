@@ -13,7 +13,8 @@ fn load() -> result<vec<Task>, string> uses io {
 
 fn save(tasks: &[Task]) -> result<unit, string> uses io {
     let lines = tasks.map(|t| (if t.done { "x " } else { "- " }) + t.text + "\n");
-    write_file(FILE, lines.join(""))
+    write_file(FILE, lines.join(""))?;
+    ok()
 }
 
 fn main() -> result<unit, string> {

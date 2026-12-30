@@ -1,0 +1,10 @@
+net: timed out after 30 ms true
+got Timeout(30)
+net: db refused false
+got Refused { host: "db" }
+io: BrokenPipe
+still pipe
+number: invalid digit found in string
+still invalid digit found in string
+unknown: text
+still text
