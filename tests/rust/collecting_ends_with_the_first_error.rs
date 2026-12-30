@@ -73,6 +73,9 @@ fn main() {
     println!("{:?}", read("a+b"));
     println!("{:?}", read("a?b"));
     println!("{:?}", Countdown(3).collect::<Option<Vec<i32>>>());
+    println!("{:?}", Lexer { chars: "a+b".chars().peekable() }.collect::<Result<String, _>>());
+    println!("{:?}", Lexer { chars: "a+B".chars().peekable() }.collect::<Result<String, _>>());
+    println!("{:?}", Countdown(2).collect::<Option<VecDeque<i32>>>());
 
     let mut board = Board::default();
     board.0[1][0] = 5;

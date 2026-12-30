@@ -656,7 +656,10 @@ impl Parser {
                 n.val = format!(".{name}::<{}>", all.join(", "));
             }
         }
-        if name == "collect" && matches!(&*n.val, ".all_ok" | ".all_some") {
+        // `.collect::<Result<String, _>>()` makes the text of all of them once none went wrong.
+        let is_whole = |n: &Node| matches!(&*n.val, ".all_ok" | ".all_some");
+        let is_made = n.val == ".map" && n.kids.first().is_some_and(is_whole);
+        if name == "collect" && (is_whole(&n) || is_made) {
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
