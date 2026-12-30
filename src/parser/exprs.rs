@@ -452,10 +452,14 @@ impl Parser {
         // The other list is gone then as well.
         if let ("zip" | "chain", true, [_, other]) = (name, self.beside.ends, &mut kids[..]) {
             let is_seen = self.toks[self.pos - 2].end == self.seen_until;
-            if habits::is_place(other) && !is_seen {
+            if habits::is_place(other) {
                 let span = other.span;
                 let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
-                *other = Node::new(Kind::Call, crate::ast::ONE_BY_ONE, vec![list]).at(span);
+                let (kind, how) = match is_seen {
+                    true => (Kind::Ref, "&"),
+                    false => (Kind::Call, crate::ast::ONE_BY_ONE),
+                };
+                *other = Node::new(kind, how, vec![list]).at(span);
             }
         }
         Self::without_orders(&mut kids);
@@ -1182,7 +1186,7 @@ impl Parser {
 }
 
 /// `base.path`, joined to the name or the field path that `base` ends in.
-fn field(base: Node, path: &str) -> Node {
+pub(super) fn field(base: Node, path: &str) -> Node {
     let base = changes::place_of(base);
     match base.kind {
         Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),

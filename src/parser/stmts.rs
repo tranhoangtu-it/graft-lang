@@ -87,6 +87,19 @@ fn lent_of_new(n: &mut Node) -> Option<(&mut Node, bool)> {
     matches!(at.kind, Kind::Call | Kind::StructLit).then_some((at, is_part))
 }
 
+/// Gives the fields of a name the form they have in the tree, `name.field` as one name.
+fn join_fields(n: &mut Node) {
+    if !matches!(n.kind, Kind::Field | Kind::Index) {
+        return;
+    }
+    join_fields(&mut n.kids[0]);
+    if n.kind == Kind::Field {
+        let span = n.span;
+        let base = n.kids.swap_remove(0);
+        *n = super::exprs::field(base, &n.val).at(span);
+    }
+}
+
 /// Whether something is made in an expression only to be looked at: `f(&make())`.
 fn makes_something(n: &Node) -> bool {
     let is_plain = |k: &Node| matches!(k.kind, Kind::Int | Kind::Str | Kind::Lambda);
@@ -509,9 +522,7 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
-        if let Some(part) = lent_of_new(&mut init).filter(|(_, is_part)| *is_part || has_parts) {
-            self.stays_apart(part.0);
-        }
+        self.stays_apart(&mut init, has_parts);
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -782,9 +793,7 @@ impl Parser {
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
         let mut value = self.expr(0)?;
-        if let Some((new, _)) = lent_of_new(&mut value) {
-            self.stays_apart(new);
-        }
+        self.stays_apart(&mut value, true);
         let value = lent_if(lends, habits::as_matched(self.as_option(value)));
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
@@ -802,17 +811,22 @@ impl Parser {
     }
 
     /// `let r = &make().part;` keeps all that was made as long as its variables. In a program
-    /// where that shows it has a variable of its own.
-    fn stays_apart(&mut self, new: &mut Node) {
-        if !self.beside.ends {
+    /// where that shows it has a variable of its own. What is lent as a whole has one already,
+    /// unless it is taken apart.
+    fn stays_apart(&mut self, value: &mut Node, has_parts: bool) {
+        let new = lent_of_new(value).filter(|(_, is_part)| *is_part || has_parts);
+        let Some((new, _)) = new.filter(|_| self.beside.ends) else {
             return;
-        }
+        };
         let span = new.span;
         let name = self.name_to_keep();
         let place = Node::new(Kind::Var, name.as_str(), vec![]).at(span);
-        let value = std::mem::replace(new, place);
+        let made = std::mem::replace(new, place);
         let ty = Node::new(Kind::Type, "_", vec![]).at(span);
-        self.before = Some(Node::new(Kind::Let, name, vec![ty, value]).at(span));
+        self.before = Some(Node::new(Kind::Let, name, vec![ty, made]).at(span));
+        if let Some(lent) = value.kids.first_mut() {
+            join_fields(lent);
+        }
     }
 
     /// The value of a `match`, which `value.as_ref()` leaves where it is. That shows if it has a
