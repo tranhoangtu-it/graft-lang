@@ -1,0 +1,2376 @@
+contains str true
+contains String true
+contains as_str true
+contains made true
+contains char true
+contains char_var true
+contains wide_char false
+contains array true
+contains ref_array true
+contains array_var true
+contains slice true
+contains as_slice true
+contains slice_var true
+contains field true
+contains constant true
+contains call true
+contains closure true
+contains typed_closure true
+contains path false
+contains function true
+contains closure_var true
+contains capturing true
+contains field_fn true
+starts_with str true
+starts_with String true
+starts_with as_str true
+starts_with made true
+starts_with char true
+starts_with char_var true
+starts_with wide_char false
+starts_with array true
+starts_with ref_array true
+starts_with array_var true
+starts_with slice true
+starts_with as_slice true
+starts_with slice_var true
+starts_with field true
+starts_with constant true
+starts_with call true
+starts_with closure true
+starts_with typed_closure true
+starts_with path false
+starts_with function true
+starts_with closure_var true
+starts_with capturing true
+starts_with field_fn true
+ends_with str true
+ends_with String true
+ends_with as_str true
+ends_with made true
+ends_with char true
+ends_with char_var true
+ends_with wide_char false
+ends_with array true
+ends_with ref_array true
+ends_with array_var true
+ends_with slice true
+ends_with as_slice true
+ends_with slice_var true
+ends_with field true
+ends_with constant true
+ends_with call true
+ends_with closure true
+ends_with typed_closure true
+ends_with path false
+ends_with function true
+ends_with closure_var true
+ends_with capturing true
+ends_with field_fn true
+find str Some(0)
+find String Some(0)
+find as_str Some(0)
+find made Some(0)
+find char Some(0)
+find char_var Some(0)
+find wide_char None
+find array Some(0)
+find ref_array Some(0)
+find array_var Some(0)
+find slice Some(0)
+find as_slice Some(0)
+find slice_var Some(0)
+find field Some(0)
+find constant Some(0)
+find call Some(0)
+find closure Some(0)
+find typed_closure Some(0)
+find path None
+find function Some(0)
+find closure_var Some(0)
+find capturing Some(0)
+find field_fn Some(0)
+rfind str Some(10)
+rfind String Some(10)
+rfind as_str Some(10)
+rfind made Some(10)
+rfind char Some(10)
+rfind char_var Some(10)
+rfind wide_char None
+rfind array Some(10)
+rfind ref_array Some(10)
+rfind array_var Some(10)
+rfind slice Some(10)
+rfind as_slice Some(10)
+rfind slice_var Some(10)
+rfind field Some(10)
+rfind constant Some(10)
+rfind call Some(10)
+rfind closure Some(10)
+rfind typed_closure Some(10)
+rfind path None
+rfind function Some(10)
+rfind closure_var Some(10)
+rfind capturing Some(10)
+rfind field_fn Some(10)
+split str ["", "a", "b;c", "", "d;", ""]
+split String ["", "a", "b;c", "", "d;", ""]
+split as_str ["", "a", "b;c", "", "d;", ""]
+split made ["", "a", "b;c", "", "d;", ""]
+split char ["", "a", "b;c", "", "d;", ""]
+split char_var ["", "a", "b;c", "", "d;", ""]
+split wide_char [".a.b;c..d;."]
+split array ["", "a", "b", "c", "", "d", "", ""]
+split ref_array ["", "a", "b", "c", "", "d", "", ""]
+split array_var ["", "a", "b", "c", "", "d", "", ""]
+split slice ["", "a", "b", "c", "", "d", "", ""]
+split as_slice ["", "a", "b", "c", "", "d", "", ""]
+split slice_var ["", "a", "b", "c", "", "d", "", ""]
+split field ["", "a", "b", "c", "", "d", "", ""]
+split constant ["", "a", "b", "c", "", "d", "", ""]
+split call ["", "a", "b", "c", "", "d", "", ""]
+split closure ["", "a", "b", "c", "", "d", "", ""]
+split typed_closure ["", "a", "b", "c", "", "d", "", ""]
+split path [".a.b;c..d;."]
+split function ["", "a", "b", "c", "", "d", "", ""]
+split closure_var ["", "a", "b", "c", "", "d", "", ""]
+split capturing ["", "a", "b", "c", "", "d", "", ""]
+split field_fn ["", "a", "b", "c", "", "d", "", ""]
+rsplit str ["", "d;", "", "b;c", "a", ""]
+rsplit String ["", "d;", "", "b;c", "a", ""]
+rsplit as_str ["", "d;", "", "b;c", "a", ""]
+rsplit made ["", "d;", "", "b;c", "a", ""]
+rsplit char ["", "d;", "", "b;c", "a", ""]
+rsplit char_var ["", "d;", "", "b;c", "a", ""]
+rsplit wide_char [".a.b;c..d;."]
+rsplit array ["", "", "d", "", "c", "b", "a", ""]
+rsplit ref_array ["", "", "d", "", "c", "b", "a", ""]
+rsplit array_var ["", "", "d", "", "c", "b", "a", ""]
+rsplit slice ["", "", "d", "", "c", "b", "a", ""]
+rsplit as_slice ["", "", "d", "", "c", "b", "a", ""]
+rsplit slice_var ["", "", "d", "", "c", "b", "a", ""]
+rsplit field ["", "", "d", "", "c", "b", "a", ""]
+rsplit constant ["", "", "d", "", "c", "b", "a", ""]
+rsplit call ["", "", "d", "", "c", "b", "a", ""]
+rsplit closure ["", "", "d", "", "c", "b", "a", ""]
+rsplit typed_closure ["", "", "d", "", "c", "b", "a", ""]
+rsplit path [".a.b;c..d;."]
+rsplit function ["", "", "d", "", "c", "b", "a", ""]
+rsplit closure_var ["", "", "d", "", "c", "b", "a", ""]
+rsplit capturing ["", "", "d", "", "c", "b", "a", ""]
+rsplit field_fn ["", "", "d", "", "c", "b", "a", ""]
+split_inclusive str [".", "a.", "b;c.", ".", "d;."]
+split_inclusive String [".", "a.", "b;c.", ".", "d;."]
+split_inclusive as_str [".", "a.", "b;c.", ".", "d;."]
+split_inclusive made [".", "a.", "b;c.", ".", "d;."]
+split_inclusive char [".", "a.", "b;c.", ".", "d;."]
+split_inclusive char_var [".", "a.", "b;c.", ".", "d;."]
+split_inclusive wide_char [".a.b;c..d;."]
+split_inclusive array [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive ref_array [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive array_var [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive slice [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive as_slice [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive slice_var [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive field [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive constant [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive call [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive closure [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive typed_closure [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive path [".a.b;c..d;."]
+split_inclusive function [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive closure_var [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive capturing [".", "a.", "b;", "c.", ".", "d;", "."]
+split_inclusive field_fn [".", "a.", "b;", "c.", ".", "d;", "."]
+split_terminator str ["", "a", "b;c", "", "d;"]
+split_terminator String ["", "a", "b;c", "", "d;"]
+split_terminator as_str ["", "a", "b;c", "", "d;"]
+split_terminator made ["", "a", "b;c", "", "d;"]
+split_terminator char ["", "a", "b;c", "", "d;"]
+split_terminator char_var ["", "a", "b;c", "", "d;"]
+split_terminator wide_char [".a.b;c..d;."]
+split_terminator array ["", "a", "b", "c", "", "d", ""]
+split_terminator ref_array ["", "a", "b", "c", "", "d", ""]
+split_terminator array_var ["", "a", "b", "c", "", "d", ""]
+split_terminator slice ["", "a", "b", "c", "", "d", ""]
+split_terminator as_slice ["", "a", "b", "c", "", "d", ""]
+split_terminator slice_var ["", "a", "b", "c", "", "d", ""]
+split_terminator field ["", "a", "b", "c", "", "d", ""]
+split_terminator constant ["", "a", "b", "c", "", "d", ""]
+split_terminator call ["", "a", "b", "c", "", "d", ""]
+split_terminator closure ["", "a", "b", "c", "", "d", ""]
+split_terminator typed_closure ["", "a", "b", "c", "", "d", ""]
+split_terminator path [".a.b;c..d;."]
+split_terminator function ["", "a", "b", "c", "", "d", ""]
+split_terminator closure_var ["", "a", "b", "c", "", "d", ""]
+split_terminator capturing ["", "a", "b", "c", "", "d", ""]
+split_terminator field_fn ["", "a", "b", "c", "", "d", ""]
+rsplit_terminator str ["d;", "", "b;c", "a", ""]
+rsplit_terminator String ["d;", "", "b;c", "a", ""]
+rsplit_terminator as_str ["d;", "", "b;c", "a", ""]
+rsplit_terminator made ["d;", "", "b;c", "a", ""]
+rsplit_terminator char ["d;", "", "b;c", "a", ""]
+rsplit_terminator char_var ["d;", "", "b;c", "a", ""]
+rsplit_terminator wide_char [".a.b;c..d;."]
+rsplit_terminator array ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator ref_array ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator array_var ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator slice ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator as_slice ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator slice_var ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator field ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator constant ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator call ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator closure ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator typed_closure ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator path [".a.b;c..d;."]
+rsplit_terminator function ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator closure_var ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator capturing ["", "d", "", "c", "b", "a", ""]
+rsplit_terminator field_fn ["", "d", "", "c", "b", "a", ""]
+splitn str ["", "a", "b;c..d;."]
+splitn String ["", "a", "b;c..d;."]
+splitn as_str ["", "a", "b;c..d;."]
+splitn made ["", "a", "b;c..d;."]
+splitn char ["", "a", "b;c..d;."]
+splitn char_var ["", "a", "b;c..d;."]
+splitn wide_char [".a.b;c..d;."]
+splitn array ["", "a", "b;c..d;."]
+splitn ref_array ["", "a", "b;c..d;."]
+splitn array_var ["", "a", "b;c..d;."]
+splitn slice ["", "a", "b;c..d;."]
+splitn as_slice ["", "a", "b;c..d;."]
+splitn slice_var ["", "a", "b;c..d;."]
+splitn field ["", "a", "b;c..d;."]
+splitn constant ["", "a", "b;c..d;."]
+splitn call ["", "a", "b;c..d;."]
+splitn closure ["", "a", "b;c..d;."]
+splitn typed_closure ["", "a", "b;c..d;."]
+splitn path [".a.b;c..d;."]
+splitn function ["", "a", "b;c..d;."]
+splitn closure_var ["", "a", "b;c..d;."]
+splitn capturing ["", "a", "b;c..d;."]
+splitn field_fn ["", "a", "b;c..d;."]
+rsplitn str ["", "d;", ".a.b;c."]
+rsplitn String ["", "d;", ".a.b;c."]
+rsplitn as_str ["", "d;", ".a.b;c."]
+rsplitn made ["", "d;", ".a.b;c."]
+rsplitn char ["", "d;", ".a.b;c."]
+rsplitn char_var ["", "d;", ".a.b;c."]
+rsplitn wide_char [".a.b;c..d;."]
+rsplitn array ["", "", ".a.b;c..d"]
+rsplitn ref_array ["", "", ".a.b;c..d"]
+rsplitn array_var ["", "", ".a.b;c..d"]
+rsplitn slice ["", "", ".a.b;c..d"]
+rsplitn as_slice ["", "", ".a.b;c..d"]
+rsplitn slice_var ["", "", ".a.b;c..d"]
+rsplitn field ["", "", ".a.b;c..d"]
+rsplitn constant ["", "", ".a.b;c..d"]
+rsplitn call ["", "", ".a.b;c..d"]
+rsplitn closure ["", "", ".a.b;c..d"]
+rsplitn typed_closure ["", "", ".a.b;c..d"]
+rsplitn path [".a.b;c..d;."]
+rsplitn function ["", "", ".a.b;c..d"]
+rsplitn closure_var ["", "", ".a.b;c..d"]
+rsplitn capturing ["", "", ".a.b;c..d"]
+rsplitn field_fn ["", "", ".a.b;c..d"]
+split_once str Some(("", "a.b;c..d;."))
+split_once String Some(("", "a.b;c..d;."))
+split_once as_str Some(("", "a.b;c..d;."))
+split_once made Some(("", "a.b;c..d;."))
+split_once char Some(("", "a.b;c..d;."))
+split_once char_var Some(("", "a.b;c..d;."))
+split_once wide_char None
+split_once array Some(("", "a.b;c..d;."))
+split_once ref_array Some(("", "a.b;c..d;."))
+split_once array_var Some(("", "a.b;c..d;."))
+split_once slice Some(("", "a.b;c..d;."))
+split_once as_slice Some(("", "a.b;c..d;."))
+split_once slice_var Some(("", "a.b;c..d;."))
+split_once field Some(("", "a.b;c..d;."))
+split_once constant Some(("", "a.b;c..d;."))
+split_once call Some(("", "a.b;c..d;."))
+split_once closure Some(("", "a.b;c..d;."))
+split_once typed_closure Some(("", "a.b;c..d;."))
+split_once path None
+split_once function Some(("", "a.b;c..d;."))
+split_once closure_var Some(("", "a.b;c..d;."))
+split_once capturing Some(("", "a.b;c..d;."))
+split_once field_fn Some(("", "a.b;c..d;."))
+rsplit_once str Some((".a.b;c..d;", ""))
+rsplit_once String Some((".a.b;c..d;", ""))
+rsplit_once as_str Some((".a.b;c..d;", ""))
+rsplit_once made Some((".a.b;c..d;", ""))
+rsplit_once char Some((".a.b;c..d;", ""))
+rsplit_once char_var Some((".a.b;c..d;", ""))
+rsplit_once wide_char None
+rsplit_once array Some((".a.b;c..d;", ""))
+rsplit_once ref_array Some((".a.b;c..d;", ""))
+rsplit_once array_var Some((".a.b;c..d;", ""))
+rsplit_once slice Some((".a.b;c..d;", ""))
+rsplit_once as_slice Some((".a.b;c..d;", ""))
+rsplit_once slice_var Some((".a.b;c..d;", ""))
+rsplit_once field Some((".a.b;c..d;", ""))
+rsplit_once constant Some((".a.b;c..d;", ""))
+rsplit_once call Some((".a.b;c..d;", ""))
+rsplit_once closure Some((".a.b;c..d;", ""))
+rsplit_once typed_closure Some((".a.b;c..d;", ""))
+rsplit_once path None
+rsplit_once function Some((".a.b;c..d;", ""))
+rsplit_once closure_var Some((".a.b;c..d;", ""))
+rsplit_once capturing Some((".a.b;c..d;", ""))
+rsplit_once field_fn Some((".a.b;c..d;", ""))
+matches str [".", ".", ".", ".", "."]
+matches String [".", ".", ".", ".", "."]
+matches as_str [".", ".", ".", ".", "."]
+matches made [".", ".", ".", ".", "."]
+matches char [".", ".", ".", ".", "."]
+matches char_var [".", ".", ".", ".", "."]
+matches wide_char []
+matches array [".", ".", ";", ".", ".", ";", "."]
+matches ref_array [".", ".", ";", ".", ".", ";", "."]
+matches array_var [".", ".", ";", ".", ".", ";", "."]
+matches slice [".", ".", ";", ".", ".", ";", "."]
+matches as_slice [".", ".", ";", ".", ".", ";", "."]
+matches slice_var [".", ".", ";", ".", ".", ";", "."]
+matches field [".", ".", ";", ".", ".", ";", "."]
+matches constant [".", ".", ";", ".", ".", ";", "."]
+matches call [".", ".", ";", ".", ".", ";", "."]
+matches closure [".", ".", ";", ".", ".", ";", "."]
+matches typed_closure [".", ".", ";", ".", ".", ";", "."]
+matches path []
+matches function [".", ".", ";", ".", ".", ";", "."]
+matches closure_var [".", ".", ";", ".", ".", ";", "."]
+matches capturing [".", ".", ";", ".", ".", ";", "."]
+matches field_fn [".", ".", ";", ".", ".", ";", "."]
+rmatches str [".", ".", ".", ".", "."]
+rmatches String [".", ".", ".", ".", "."]
+rmatches as_str [".", ".", ".", ".", "."]
+rmatches made [".", ".", ".", ".", "."]
+rmatches char [".", ".", ".", ".", "."]
+rmatches char_var [".", ".", ".", ".", "."]
+rmatches wide_char []
+rmatches array [".", ";", ".", ".", ";", ".", "."]
+rmatches ref_array [".", ";", ".", ".", ";", ".", "."]
+rmatches array_var [".", ";", ".", ".", ";", ".", "."]
+rmatches slice [".", ";", ".", ".", ";", ".", "."]
+rmatches as_slice [".", ";", ".", ".", ";", ".", "."]
+rmatches slice_var [".", ";", ".", ".", ";", ".", "."]
+rmatches field [".", ";", ".", ".", ";", ".", "."]
+rmatches constant [".", ";", ".", ".", ";", ".", "."]
+rmatches call [".", ";", ".", ".", ";", ".", "."]
+rmatches closure [".", ";", ".", ".", ";", ".", "."]
+rmatches typed_closure [".", ";", ".", ".", ";", ".", "."]
+rmatches path []
+rmatches function [".", ";", ".", ".", ";", ".", "."]
+rmatches closure_var [".", ";", ".", ".", ";", ".", "."]
+rmatches capturing [".", ";", ".", ".", ";", ".", "."]
+rmatches field_fn [".", ";", ".", ".", ";", ".", "."]
+matches_count str 5
+matches_count String 5
+matches_count as_str 5
+matches_count made 5
+matches_count char 5
+matches_count char_var 5
+matches_count wide_char 0
+matches_count array 7
+matches_count ref_array 7
+matches_count array_var 7
+matches_count slice 7
+matches_count as_slice 7
+matches_count slice_var 7
+matches_count field 7
+matches_count constant 7
+matches_count call 7
+matches_count closure 7
+matches_count typed_closure 7
+matches_count path 0
+matches_count function 7
+matches_count closure_var 7
+matches_count capturing 7
+matches_count field_fn 7
+match_indices str [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices String [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices as_str [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices made [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices char [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices char_var [(0, "."), (2, "."), (6, "."), (7, "."), (10, ".")]
+match_indices wide_char []
+match_indices array [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices ref_array [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices array_var [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices slice [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices as_slice [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices slice_var [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices field [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices constant [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices call [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices closure [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices typed_closure [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices path []
+match_indices function [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices closure_var [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices capturing [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+match_indices field_fn [(0, "."), (2, "."), (4, ";"), (6, "."), (7, "."), (9, ";"), (10, ".")]
+rmatch_indices str [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices String [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices as_str [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices made [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices char [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices char_var [(10, "."), (7, "."), (6, "."), (2, "."), (0, ".")]
+rmatch_indices wide_char []
+rmatch_indices array [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices ref_array [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices array_var [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices slice [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices as_slice [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices slice_var [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices field [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices constant [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices call [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices closure [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices typed_closure [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices path []
+rmatch_indices function [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices closure_var [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices capturing [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+rmatch_indices field_fn [(10, "."), (9, ";"), (7, "."), (6, "."), (4, ";"), (2, "."), (0, ".")]
+trim_matches char "a.b;c..d;"
+trim_matches char_var "a.b;c..d;"
+trim_matches wide_char ".a.b;c..d;."
+trim_matches array "a.b;c..d"
+trim_matches ref_array "a.b;c..d"
+trim_matches array_var "a.b;c..d"
+trim_matches slice "a.b;c..d"
+trim_matches as_slice "a.b;c..d"
+trim_matches slice_var "a.b;c..d"
+trim_matches field "a.b;c..d"
+trim_matches constant "a.b;c..d"
+trim_matches call "a.b;c..d"
+trim_matches closure "a.b;c..d"
+trim_matches typed_closure "a.b;c..d"
+trim_matches path ".a.b;c..d;."
+trim_matches function "a.b;c..d"
+trim_matches closure_var "a.b;c..d"
+trim_matches capturing "a.b;c..d"
+trim_matches field_fn "a.b;c..d"
+trim_start_matches str "a.b;c..d;."
+trim_start_matches String "a.b;c..d;."
+trim_start_matches as_str "a.b;c..d;."
+trim_start_matches made "a.b;c..d;."
+trim_start_matches char "a.b;c..d;."
+trim_start_matches char_var "a.b;c..d;."
+trim_start_matches wide_char ".a.b;c..d;."
+trim_start_matches array "a.b;c..d;."
+trim_start_matches ref_array "a.b;c..d;."
+trim_start_matches array_var "a.b;c..d;."
+trim_start_matches slice "a.b;c..d;."
+trim_start_matches as_slice "a.b;c..d;."
+trim_start_matches slice_var "a.b;c..d;."
+trim_start_matches field "a.b;c..d;."
+trim_start_matches constant "a.b;c..d;."
+trim_start_matches call "a.b;c..d;."
+trim_start_matches closure "a.b;c..d;."
+trim_start_matches typed_closure "a.b;c..d;."
+trim_start_matches path ".a.b;c..d;."
+trim_start_matches function "a.b;c..d;."
+trim_start_matches closure_var "a.b;c..d;."
+trim_start_matches capturing "a.b;c..d;."
+trim_start_matches field_fn "a.b;c..d;."
+trim_end_matches str ".a.b;c..d;"
+trim_end_matches String ".a.b;c..d;"
+trim_end_matches as_str ".a.b;c..d;"
+trim_end_matches made ".a.b;c..d;"
+trim_end_matches char ".a.b;c..d;"
+trim_end_matches char_var ".a.b;c..d;"
+trim_end_matches wide_char ".a.b;c..d;."
+trim_end_matches array ".a.b;c..d"
+trim_end_matches ref_array ".a.b;c..d"
+trim_end_matches array_var ".a.b;c..d"
+trim_end_matches slice ".a.b;c..d"
+trim_end_matches as_slice ".a.b;c..d"
+trim_end_matches slice_var ".a.b;c..d"
+trim_end_matches field ".a.b;c..d"
+trim_end_matches constant ".a.b;c..d"
+trim_end_matches call ".a.b;c..d"
+trim_end_matches closure ".a.b;c..d"
+trim_end_matches typed_closure ".a.b;c..d"
+trim_end_matches path ".a.b;c..d;."
+trim_end_matches function ".a.b;c..d"
+trim_end_matches closure_var ".a.b;c..d"
+trim_end_matches capturing ".a.b;c..d"
+trim_end_matches field_fn ".a.b;c..d"
+strip_prefix str Some("a.b;c..d;.")
+strip_prefix String Some("a.b;c..d;.")
+strip_prefix as_str Some("a.b;c..d;.")
+strip_prefix made Some("a.b;c..d;.")
+strip_prefix char Some("a.b;c..d;.")
+strip_prefix char_var Some("a.b;c..d;.")
+strip_prefix wide_char None
+strip_prefix array Some("a.b;c..d;.")
+strip_prefix ref_array Some("a.b;c..d;.")
+strip_prefix array_var Some("a.b;c..d;.")
+strip_prefix slice Some("a.b;c..d;.")
+strip_prefix as_slice Some("a.b;c..d;.")
+strip_prefix slice_var Some("a.b;c..d;.")
+strip_prefix field Some("a.b;c..d;.")
+strip_prefix constant Some("a.b;c..d;.")
+strip_prefix call Some("a.b;c..d;.")
+strip_prefix closure Some("a.b;c..d;.")
+strip_prefix typed_closure Some("a.b;c..d;.")
+strip_prefix path None
+strip_prefix function Some("a.b;c..d;.")
+strip_prefix closure_var Some("a.b;c..d;.")
+strip_prefix capturing Some("a.b;c..d;.")
+strip_prefix field_fn Some("a.b;c..d;.")
+strip_suffix str Some(".a.b;c..d;")
+strip_suffix String Some(".a.b;c..d;")
+strip_suffix as_str Some(".a.b;c..d;")
+strip_suffix made Some(".a.b;c..d;")
+strip_suffix char Some(".a.b;c..d;")
+strip_suffix char_var Some(".a.b;c..d;")
+strip_suffix wide_char None
+strip_suffix array Some(".a.b;c..d;")
+strip_suffix ref_array Some(".a.b;c..d;")
+strip_suffix array_var Some(".a.b;c..d;")
+strip_suffix slice Some(".a.b;c..d;")
+strip_suffix as_slice Some(".a.b;c..d;")
+strip_suffix slice_var Some(".a.b;c..d;")
+strip_suffix field Some(".a.b;c..d;")
+strip_suffix constant Some(".a.b;c..d;")
+strip_suffix call Some(".a.b;c..d;")
+strip_suffix closure Some(".a.b;c..d;")
+strip_suffix typed_closure Some(".a.b;c..d;")
+strip_suffix path None
+strip_suffix function Some(".a.b;c..d;")
+strip_suffix closure_var Some(".a.b;c..d;")
+strip_suffix capturing Some(".a.b;c..d;")
+strip_suffix field_fn Some(".a.b;c..d;")
+replace str "-a-b;c--d;-"
+replace String "-a-b;c--d;-"
+replace as_str "-a-b;c--d;-"
+replace made "-a-b;c--d;-"
+replace char "-a-b;c--d;-"
+replace char_var "-a-b;c--d;-"
+replace wide_char ".a.b;c..d;."
+replace array "-a-b-c--d--"
+replace ref_array "-a-b-c--d--"
+replace array_var "-a-b-c--d--"
+replace slice "-a-b-c--d--"
+replace as_slice "-a-b-c--d--"
+replace slice_var "-a-b-c--d--"
+replace field "-a-b-c--d--"
+replace constant "-a-b-c--d--"
+replace call "-a-b-c--d--"
+replace closure "-a-b-c--d--"
+replace typed_closure "-a-b-c--d--"
+replace path ".a.b;c..d;."
+replace function "-a-b-c--d--"
+replace closure_var "-a-b-c--d--"
+replace capturing "-a-b-c--d--"
+replace field_fn "-a-b-c--d--"
+replacen str "<>a<>b;c..d;."
+replacen String "<>a<>b;c..d;."
+replacen as_str "<>a<>b;c..d;."
+replacen made "<>a<>b;c..d;."
+replacen char "<>a<>b;c..d;."
+replacen char_var "<>a<>b;c..d;."
+replacen wide_char ".a.b;c..d;."
+replacen array "<>a<>b;c..d;."
+replacen ref_array "<>a<>b;c..d;."
+replacen array_var "<>a<>b;c..d;."
+replacen slice "<>a<>b;c..d;."
+replacen as_slice "<>a<>b;c..d;."
+replacen slice_var "<>a<>b;c..d;."
+replacen field "<>a<>b;c..d;."
+replacen constant "<>a<>b;c..d;."
+replacen call "<>a<>b;c..d;."
+replacen closure "<>a<>b;c..d;."
+replacen typed_closure "<>a<>b;c..d;."
+replacen path ".a.b;c..d;."
+replacen function "<>a<>b;c..d;."
+replacen closure_var "<>a<>b;c..d;."
+replacen capturing "<>a<>b;c..d;."
+replacen field_fn "<>a<>b;c..d;."
+contains str true
+contains String true
+contains as_str true
+contains made true
+contains char true
+contains char_var true
+contains wide_char true
+contains array true
+contains ref_array true
+contains array_var true
+contains slice true
+contains as_slice true
+contains slice_var true
+contains field true
+contains constant true
+contains call true
+contains closure true
+contains typed_closure true
+contains path true
+contains function true
+contains closure_var true
+contains capturing true
+contains field_fn true
+starts_with str false
+starts_with String false
+starts_with as_str false
+starts_with made false
+starts_with char false
+starts_with char_var false
+starts_with wide_char false
+starts_with array false
+starts_with ref_array false
+starts_with array_var false
+starts_with slice false
+starts_with as_slice false
+starts_with slice_var false
+starts_with field false
+starts_with constant false
+starts_with call false
+starts_with closure false
+starts_with typed_closure false
+starts_with path false
+starts_with function false
+starts_with closure_var false
+starts_with capturing false
+starts_with field_fn false
+ends_with str false
+ends_with String false
+ends_with as_str false
+ends_with made false
+ends_with char false
+ends_with char_var false
+ends_with wide_char false
+ends_with array false
+ends_with ref_array false
+ends_with array_var false
+ends_with slice false
+ends_with as_slice false
+ends_with slice_var false
+ends_with field false
+ends_with constant false
+ends_with call false
+ends_with closure false
+ends_with typed_closure false
+ends_with path false
+ends_with function false
+ends_with closure_var false
+ends_with capturing false
+ends_with field_fn false
+find str Some(4)
+find String Some(4)
+find as_str Some(4)
+find made Some(4)
+find char Some(4)
+find char_var Some(4)
+find wide_char Some(2)
+find array Some(4)
+find ref_array Some(4)
+find array_var Some(4)
+find slice Some(4)
+find as_slice Some(4)
+find slice_var Some(4)
+find field Some(4)
+find constant Some(4)
+find call Some(4)
+find closure Some(4)
+find typed_closure Some(4)
+find path Some(7)
+find function Some(4)
+find closure_var Some(4)
+find capturing Some(4)
+find field_fn Some(4)
+rfind str Some(4)
+rfind String Some(4)
+rfind as_str Some(4)
+rfind made Some(4)
+rfind char Some(4)
+rfind char_var Some(4)
+rfind wide_char Some(2)
+rfind array Some(11)
+rfind ref_array Some(11)
+rfind array_var Some(11)
+rfind slice Some(11)
+rfind as_slice Some(11)
+rfind slice_var Some(11)
+rfind field Some(11)
+rfind constant Some(11)
+rfind call Some(11)
+rfind closure Some(11)
+rfind typed_closure Some(11)
+rfind path Some(7)
+rfind function Some(11)
+rfind closure_var Some(11)
+rfind capturing Some(11)
+rfind field_fn Some(11)
+split str ["αβ", "γ δ;;ε"]
+split String ["αβ", "γ δ;;ε"]
+split as_str ["αβ", "γ δ;;ε"]
+split made ["αβ", "γ δ;;ε"]
+split char ["αβ", "γ δ;;ε"]
+split char_var ["αβ", "γ δ;;ε"]
+split wide_char ["α", ".γ δ;;ε"]
+split array ["αβ", "γ δ", "", "ε"]
+split ref_array ["αβ", "γ δ", "", "ε"]
+split array_var ["αβ", "γ δ", "", "ε"]
+split slice ["αβ", "γ δ", "", "ε"]
+split as_slice ["αβ", "γ δ", "", "ε"]
+split slice_var ["αβ", "γ δ", "", "ε"]
+split field ["αβ", "γ δ", "", "ε"]
+split constant ["αβ", "γ δ", "", "ε"]
+split call ["αβ", "γ δ", "", "ε"]
+split closure ["αβ", "γ δ", "", "ε"]
+split typed_closure ["αβ", "γ δ", "", "ε"]
+split path ["αβ.γ", "δ;;ε"]
+split function ["αβ", "γ δ", "", "ε"]
+split closure_var ["αβ", "γ δ", "", "ε"]
+split capturing ["αβ", "γ δ", "", "ε"]
+split field_fn ["αβ", "γ δ", "", "ε"]
+rsplit str ["γ δ;;ε", "αβ"]
+rsplit String ["γ δ;;ε", "αβ"]
+rsplit as_str ["γ δ;;ε", "αβ"]
+rsplit made ["γ δ;;ε", "αβ"]
+rsplit char ["γ δ;;ε", "αβ"]
+rsplit char_var ["γ δ;;ε", "αβ"]
+rsplit wide_char [".γ δ;;ε", "α"]
+rsplit array ["ε", "", "γ δ", "αβ"]
+rsplit ref_array ["ε", "", "γ δ", "αβ"]
+rsplit array_var ["ε", "", "γ δ", "αβ"]
+rsplit slice ["ε", "", "γ δ", "αβ"]
+rsplit as_slice ["ε", "", "γ δ", "αβ"]
+rsplit slice_var ["ε", "", "γ δ", "αβ"]
+rsplit field ["ε", "", "γ δ", "αβ"]
+rsplit constant ["ε", "", "γ δ", "αβ"]
+rsplit call ["ε", "", "γ δ", "αβ"]
+rsplit closure ["ε", "", "γ δ", "αβ"]
+rsplit typed_closure ["ε", "", "γ δ", "αβ"]
+rsplit path ["δ;;ε", "αβ.γ"]
+rsplit function ["ε", "", "γ δ", "αβ"]
+rsplit closure_var ["ε", "", "γ δ", "αβ"]
+rsplit capturing ["ε", "", "γ δ", "αβ"]
+rsplit field_fn ["ε", "", "γ δ", "αβ"]
+split_inclusive str ["αβ.", "γ δ;;ε"]
+split_inclusive String ["αβ.", "γ δ;;ε"]
+split_inclusive as_str ["αβ.", "γ δ;;ε"]
+split_inclusive made ["αβ.", "γ δ;;ε"]
+split_inclusive char ["αβ.", "γ δ;;ε"]
+split_inclusive char_var ["αβ.", "γ δ;;ε"]
+split_inclusive wide_char ["αβ", ".γ δ;;ε"]
+split_inclusive array ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive ref_array ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive array_var ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive slice ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive as_slice ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive slice_var ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive field ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive constant ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive call ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive closure ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive typed_closure ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive path ["αβ.γ ", "δ;;ε"]
+split_inclusive function ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive closure_var ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive capturing ["αβ.", "γ δ;", ";", "ε"]
+split_inclusive field_fn ["αβ.", "γ δ;", ";", "ε"]
+split_terminator str ["αβ", "γ δ;;ε"]
+split_terminator String ["αβ", "γ δ;;ε"]
+split_terminator as_str ["αβ", "γ δ;;ε"]
+split_terminator made ["αβ", "γ δ;;ε"]
+split_terminator char ["αβ", "γ δ;;ε"]
+split_terminator char_var ["αβ", "γ δ;;ε"]
+split_terminator wide_char ["α", ".γ δ;;ε"]
+split_terminator array ["αβ", "γ δ", "", "ε"]
+split_terminator ref_array ["αβ", "γ δ", "", "ε"]
+split_terminator array_var ["αβ", "γ δ", "", "ε"]
+split_terminator slice ["αβ", "γ δ", "", "ε"]
+split_terminator as_slice ["αβ", "γ δ", "", "ε"]
+split_terminator slice_var ["αβ", "γ δ", "", "ε"]
+split_terminator field ["αβ", "γ δ", "", "ε"]
+split_terminator constant ["αβ", "γ δ", "", "ε"]
+split_terminator call ["αβ", "γ δ", "", "ε"]
+split_terminator closure ["αβ", "γ δ", "", "ε"]
+split_terminator typed_closure ["αβ", "γ δ", "", "ε"]
+split_terminator path ["αβ.γ", "δ;;ε"]
+split_terminator function ["αβ", "γ δ", "", "ε"]
+split_terminator closure_var ["αβ", "γ δ", "", "ε"]
+split_terminator capturing ["αβ", "γ δ", "", "ε"]
+split_terminator field_fn ["αβ", "γ δ", "", "ε"]
+rsplit_terminator str ["γ δ;;ε", "αβ"]
+rsplit_terminator String ["γ δ;;ε", "αβ"]
+rsplit_terminator as_str ["γ δ;;ε", "αβ"]
+rsplit_terminator made ["γ δ;;ε", "αβ"]
+rsplit_terminator char ["γ δ;;ε", "αβ"]
+rsplit_terminator char_var ["γ δ;;ε", "αβ"]
+rsplit_terminator wide_char [".γ δ;;ε", "α"]
+rsplit_terminator array ["ε", "", "γ δ", "αβ"]
+rsplit_terminator ref_array ["ε", "", "γ δ", "αβ"]
+rsplit_terminator array_var ["ε", "", "γ δ", "αβ"]
+rsplit_terminator slice ["ε", "", "γ δ", "αβ"]
+rsplit_terminator as_slice ["ε", "", "γ δ", "αβ"]
+rsplit_terminator slice_var ["ε", "", "γ δ", "αβ"]
+rsplit_terminator field ["ε", "", "γ δ", "αβ"]
+rsplit_terminator constant ["ε", "", "γ δ", "αβ"]
+rsplit_terminator call ["ε", "", "γ δ", "αβ"]
+rsplit_terminator closure ["ε", "", "γ δ", "αβ"]
+rsplit_terminator typed_closure ["ε", "", "γ δ", "αβ"]
+rsplit_terminator path ["δ;;ε", "αβ.γ"]
+rsplit_terminator function ["ε", "", "γ δ", "αβ"]
+rsplit_terminator closure_var ["ε", "", "γ δ", "αβ"]
+rsplit_terminator capturing ["ε", "", "γ δ", "αβ"]
+rsplit_terminator field_fn ["ε", "", "γ δ", "αβ"]
+splitn str ["αβ", "γ δ;;ε"]
+splitn String ["αβ", "γ δ;;ε"]
+splitn as_str ["αβ", "γ δ;;ε"]
+splitn made ["αβ", "γ δ;;ε"]
+splitn char ["αβ", "γ δ;;ε"]
+splitn char_var ["αβ", "γ δ;;ε"]
+splitn wide_char ["α", ".γ δ;;ε"]
+splitn array ["αβ", "γ δ", ";ε"]
+splitn ref_array ["αβ", "γ δ", ";ε"]
+splitn array_var ["αβ", "γ δ", ";ε"]
+splitn slice ["αβ", "γ δ", ";ε"]
+splitn as_slice ["αβ", "γ δ", ";ε"]
+splitn slice_var ["αβ", "γ δ", ";ε"]
+splitn field ["αβ", "γ δ", ";ε"]
+splitn constant ["αβ", "γ δ", ";ε"]
+splitn call ["αβ", "γ δ", ";ε"]
+splitn closure ["αβ", "γ δ", ";ε"]
+splitn typed_closure ["αβ", "γ δ", ";ε"]
+splitn path ["αβ.γ", "δ;;ε"]
+splitn function ["αβ", "γ δ", ";ε"]
+splitn closure_var ["αβ", "γ δ", ";ε"]
+splitn capturing ["αβ", "γ δ", ";ε"]
+splitn field_fn ["αβ", "γ δ", ";ε"]
+rsplitn str ["γ δ;;ε", "αβ"]
+rsplitn String ["γ δ;;ε", "αβ"]
+rsplitn as_str ["γ δ;;ε", "αβ"]
+rsplitn made ["γ δ;;ε", "αβ"]
+rsplitn char ["γ δ;;ε", "αβ"]
+rsplitn char_var ["γ δ;;ε", "αβ"]
+rsplitn wide_char [".γ δ;;ε", "α"]
+rsplitn array ["ε", "", "αβ.γ δ"]
+rsplitn ref_array ["ε", "", "αβ.γ δ"]
+rsplitn array_var ["ε", "", "αβ.γ δ"]
+rsplitn slice ["ε", "", "αβ.γ δ"]
+rsplitn as_slice ["ε", "", "αβ.γ δ"]
+rsplitn slice_var ["ε", "", "αβ.γ δ"]
+rsplitn field ["ε", "", "αβ.γ δ"]
+rsplitn constant ["ε", "", "αβ.γ δ"]
+rsplitn call ["ε", "", "αβ.γ δ"]
+rsplitn closure ["ε", "", "αβ.γ δ"]
+rsplitn typed_closure ["ε", "", "αβ.γ δ"]
+rsplitn path ["δ;;ε", "αβ.γ"]
+rsplitn function ["ε", "", "αβ.γ δ"]
+rsplitn closure_var ["ε", "", "αβ.γ δ"]
+rsplitn capturing ["ε", "", "αβ.γ δ"]
+rsplitn field_fn ["ε", "", "αβ.γ δ"]
+split_once str Some(("αβ", "γ δ;;ε"))
+split_once String Some(("αβ", "γ δ;;ε"))
+split_once as_str Some(("αβ", "γ δ;;ε"))
+split_once made Some(("αβ", "γ δ;;ε"))
+split_once char Some(("αβ", "γ δ;;ε"))
+split_once char_var Some(("αβ", "γ δ;;ε"))
+split_once wide_char Some(("α", ".γ δ;;ε"))
+split_once array Some(("αβ", "γ δ;;ε"))
+split_once ref_array Some(("αβ", "γ δ;;ε"))
+split_once array_var Some(("αβ", "γ δ;;ε"))
+split_once slice Some(("αβ", "γ δ;;ε"))
+split_once as_slice Some(("αβ", "γ δ;;ε"))
+split_once slice_var Some(("αβ", "γ δ;;ε"))
+split_once field Some(("αβ", "γ δ;;ε"))
+split_once constant Some(("αβ", "γ δ;;ε"))
+split_once call Some(("αβ", "γ δ;;ε"))
+split_once closure Some(("αβ", "γ δ;;ε"))
+split_once typed_closure Some(("αβ", "γ δ;;ε"))
+split_once path Some(("αβ.γ", "δ;;ε"))
+split_once function Some(("αβ", "γ δ;;ε"))
+split_once closure_var Some(("αβ", "γ δ;;ε"))
+split_once capturing Some(("αβ", "γ δ;;ε"))
+split_once field_fn Some(("αβ", "γ δ;;ε"))
+rsplit_once str Some(("αβ", "γ δ;;ε"))
+rsplit_once String Some(("αβ", "γ δ;;ε"))
+rsplit_once as_str Some(("αβ", "γ δ;;ε"))
+rsplit_once made Some(("αβ", "γ δ;;ε"))
+rsplit_once char Some(("αβ", "γ δ;;ε"))
+rsplit_once char_var Some(("αβ", "γ δ;;ε"))
+rsplit_once wide_char Some(("α", ".γ δ;;ε"))
+rsplit_once array Some(("αβ.γ δ;", "ε"))
+rsplit_once ref_array Some(("αβ.γ δ;", "ε"))
+rsplit_once array_var Some(("αβ.γ δ;", "ε"))
+rsplit_once slice Some(("αβ.γ δ;", "ε"))
+rsplit_once as_slice Some(("αβ.γ δ;", "ε"))
+rsplit_once slice_var Some(("αβ.γ δ;", "ε"))
+rsplit_once field Some(("αβ.γ δ;", "ε"))
+rsplit_once constant Some(("αβ.γ δ;", "ε"))
+rsplit_once call Some(("αβ.γ δ;", "ε"))
+rsplit_once closure Some(("αβ.γ δ;", "ε"))
+rsplit_once typed_closure Some(("αβ.γ δ;", "ε"))
+rsplit_once path Some(("αβ.γ", "δ;;ε"))
+rsplit_once function Some(("αβ.γ δ;", "ε"))
+rsplit_once closure_var Some(("αβ.γ δ;", "ε"))
+rsplit_once capturing Some(("αβ.γ δ;", "ε"))
+rsplit_once field_fn Some(("αβ.γ δ;", "ε"))
+matches str ["."]
+matches String ["."]
+matches as_str ["."]
+matches made ["."]
+matches char ["."]
+matches char_var ["."]
+matches wide_char ["β"]
+matches array [".", ";", ";"]
+matches ref_array [".", ";", ";"]
+matches array_var [".", ";", ";"]
+matches slice [".", ";", ";"]
+matches as_slice [".", ";", ";"]
+matches slice_var [".", ";", ";"]
+matches field [".", ";", ";"]
+matches constant [".", ";", ";"]
+matches call [".", ";", ";"]
+matches closure [".", ";", ";"]
+matches typed_closure [".", ";", ";"]
+matches path [" "]
+matches function [".", ";", ";"]
+matches closure_var [".", ";", ";"]
+matches capturing [".", ";", ";"]
+matches field_fn [".", ";", ";"]
+rmatches str ["."]
+rmatches String ["."]
+rmatches as_str ["."]
+rmatches made ["."]
+rmatches char ["."]
+rmatches char_var ["."]
+rmatches wide_char ["β"]
+rmatches array [";", ";", "."]
+rmatches ref_array [";", ";", "."]
+rmatches array_var [";", ";", "."]
+rmatches slice [";", ";", "."]
+rmatches as_slice [";", ";", "."]
+rmatches slice_var [";", ";", "."]
+rmatches field [";", ";", "."]
+rmatches constant [";", ";", "."]
+rmatches call [";", ";", "."]
+rmatches closure [";", ";", "."]
+rmatches typed_closure [";", ";", "."]
+rmatches path [" "]
+rmatches function [";", ";", "."]
+rmatches closure_var [";", ";", "."]
+rmatches capturing [";", ";", "."]
+rmatches field_fn [";", ";", "."]
+matches_count str 1
+matches_count String 1
+matches_count as_str 1
+matches_count made 1
+matches_count char 1
+matches_count char_var 1
+matches_count wide_char 1
+matches_count array 3
+matches_count ref_array 3
+matches_count array_var 3
+matches_count slice 3
+matches_count as_slice 3
+matches_count slice_var 3
+matches_count field 3
+matches_count constant 3
+matches_count call 3
+matches_count closure 3
+matches_count typed_closure 3
+matches_count path 1
+matches_count function 3
+matches_count closure_var 3
+matches_count capturing 3
+matches_count field_fn 3
+match_indices str [(4, ".")]
+match_indices String [(4, ".")]
+match_indices as_str [(4, ".")]
+match_indices made [(4, ".")]
+match_indices char [(4, ".")]
+match_indices char_var [(4, ".")]
+match_indices wide_char [(2, "β")]
+match_indices array [(4, "."), (10, ";"), (11, ";")]
+match_indices ref_array [(4, "."), (10, ";"), (11, ";")]
+match_indices array_var [(4, "."), (10, ";"), (11, ";")]
+match_indices slice [(4, "."), (10, ";"), (11, ";")]
+match_indices as_slice [(4, "."), (10, ";"), (11, ";")]
+match_indices slice_var [(4, "."), (10, ";"), (11, ";")]
+match_indices field [(4, "."), (10, ";"), (11, ";")]
+match_indices constant [(4, "."), (10, ";"), (11, ";")]
+match_indices call [(4, "."), (10, ";"), (11, ";")]
+match_indices closure [(4, "."), (10, ";"), (11, ";")]
+match_indices typed_closure [(4, "."), (10, ";"), (11, ";")]
+match_indices path [(7, " ")]
+match_indices function [(4, "."), (10, ";"), (11, ";")]
+match_indices closure_var [(4, "."), (10, ";"), (11, ";")]
+match_indices capturing [(4, "."), (10, ";"), (11, ";")]
+match_indices field_fn [(4, "."), (10, ";"), (11, ";")]
+rmatch_indices str [(4, ".")]
+rmatch_indices String [(4, ".")]
+rmatch_indices as_str [(4, ".")]
+rmatch_indices made [(4, ".")]
+rmatch_indices char [(4, ".")]
+rmatch_indices char_var [(4, ".")]
+rmatch_indices wide_char [(2, "β")]
+rmatch_indices array [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices ref_array [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices array_var [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices slice [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices as_slice [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices slice_var [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices field [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices constant [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices call [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices closure [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices typed_closure [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices path [(7, " ")]
+rmatch_indices function [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices closure_var [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices capturing [(11, ";"), (10, ";"), (4, ".")]
+rmatch_indices field_fn [(11, ";"), (10, ";"), (4, ".")]
+trim_matches char "αβ.γ δ;;ε"
+trim_matches char_var "αβ.γ δ;;ε"
+trim_matches wide_char "αβ.γ δ;;ε"
+trim_matches array "αβ.γ δ;;ε"
+trim_matches ref_array "αβ.γ δ;;ε"
+trim_matches array_var "αβ.γ δ;;ε"
+trim_matches slice "αβ.γ δ;;ε"
+trim_matches as_slice "αβ.γ δ;;ε"
+trim_matches slice_var "αβ.γ δ;;ε"
+trim_matches field "αβ.γ δ;;ε"
+trim_matches constant "αβ.γ δ;;ε"
+trim_matches call "αβ.γ δ;;ε"
+trim_matches closure "αβ.γ δ;;ε"
+trim_matches typed_closure "αβ.γ δ;;ε"
+trim_matches path "αβ.γ δ;;ε"
+trim_matches function "αβ.γ δ;;ε"
+trim_matches closure_var "αβ.γ δ;;ε"
+trim_matches capturing "αβ.γ δ;;ε"
+trim_matches field_fn "αβ.γ δ;;ε"
+trim_start_matches str "αβ.γ δ;;ε"
+trim_start_matches String "αβ.γ δ;;ε"
+trim_start_matches as_str "αβ.γ δ;;ε"
+trim_start_matches made "αβ.γ δ;;ε"
+trim_start_matches char "αβ.γ δ;;ε"
+trim_start_matches char_var "αβ.γ δ;;ε"
+trim_start_matches wide_char "αβ.γ δ;;ε"
+trim_start_matches array "αβ.γ δ;;ε"
+trim_start_matches ref_array "αβ.γ δ;;ε"
+trim_start_matches array_var "αβ.γ δ;;ε"
+trim_start_matches slice "αβ.γ δ;;ε"
+trim_start_matches as_slice "αβ.γ δ;;ε"
+trim_start_matches slice_var "αβ.γ δ;;ε"
+trim_start_matches field "αβ.γ δ;;ε"
+trim_start_matches constant "αβ.γ δ;;ε"
+trim_start_matches call "αβ.γ δ;;ε"
+trim_start_matches closure "αβ.γ δ;;ε"
+trim_start_matches typed_closure "αβ.γ δ;;ε"
+trim_start_matches path "αβ.γ δ;;ε"
+trim_start_matches function "αβ.γ δ;;ε"
+trim_start_matches closure_var "αβ.γ δ;;ε"
+trim_start_matches capturing "αβ.γ δ;;ε"
+trim_start_matches field_fn "αβ.γ δ;;ε"
+trim_end_matches str "αβ.γ δ;;ε"
+trim_end_matches String "αβ.γ δ;;ε"
+trim_end_matches as_str "αβ.γ δ;;ε"
+trim_end_matches made "αβ.γ δ;;ε"
+trim_end_matches char "αβ.γ δ;;ε"
+trim_end_matches char_var "αβ.γ δ;;ε"
+trim_end_matches wide_char "αβ.γ δ;;ε"
+trim_end_matches array "αβ.γ δ;;ε"
+trim_end_matches ref_array "αβ.γ δ;;ε"
+trim_end_matches array_var "αβ.γ δ;;ε"
+trim_end_matches slice "αβ.γ δ;;ε"
+trim_end_matches as_slice "αβ.γ δ;;ε"
+trim_end_matches slice_var "αβ.γ δ;;ε"
+trim_end_matches field "αβ.γ δ;;ε"
+trim_end_matches constant "αβ.γ δ;;ε"
+trim_end_matches call "αβ.γ δ;;ε"
+trim_end_matches closure "αβ.γ δ;;ε"
+trim_end_matches typed_closure "αβ.γ δ;;ε"
+trim_end_matches path "αβ.γ δ;;ε"
+trim_end_matches function "αβ.γ δ;;ε"
+trim_end_matches closure_var "αβ.γ δ;;ε"
+trim_end_matches capturing "αβ.γ δ;;ε"
+trim_end_matches field_fn "αβ.γ δ;;ε"
+strip_prefix str None
+strip_prefix String None
+strip_prefix as_str None
+strip_prefix made None
+strip_prefix char None
+strip_prefix char_var None
+strip_prefix wide_char None
+strip_prefix array None
+strip_prefix ref_array None
+strip_prefix array_var None
+strip_prefix slice None
+strip_prefix as_slice None
+strip_prefix slice_var None
+strip_prefix field None
+strip_prefix constant None
+strip_prefix call None
+strip_prefix closure None
+strip_prefix typed_closure None
+strip_prefix path None
+strip_prefix function None
+strip_prefix closure_var None
+strip_prefix capturing None
+strip_prefix field_fn None
+strip_suffix str None
+strip_suffix String None
+strip_suffix as_str None
+strip_suffix made None
+strip_suffix char None
+strip_suffix char_var None
+strip_suffix wide_char None
+strip_suffix array None
+strip_suffix ref_array None
+strip_suffix array_var None
+strip_suffix slice None
+strip_suffix as_slice None
+strip_suffix slice_var None
+strip_suffix field None
+strip_suffix constant None
+strip_suffix call None
+strip_suffix closure None
+strip_suffix typed_closure None
+strip_suffix path None
+strip_suffix function None
+strip_suffix closure_var None
+strip_suffix capturing None
+strip_suffix field_fn None
+replace str "αβ-γ δ;;ε"
+replace String "αβ-γ δ;;ε"
+replace as_str "αβ-γ δ;;ε"
+replace made "αβ-γ δ;;ε"
+replace char "αβ-γ δ;;ε"
+replace char_var "αβ-γ δ;;ε"
+replace wide_char "α-.γ δ;;ε"
+replace array "αβ-γ δ--ε"
+replace ref_array "αβ-γ δ--ε"
+replace array_var "αβ-γ δ--ε"
+replace slice "αβ-γ δ--ε"
+replace as_slice "αβ-γ δ--ε"
+replace slice_var "αβ-γ δ--ε"
+replace field "αβ-γ δ--ε"
+replace constant "αβ-γ δ--ε"
+replace call "αβ-γ δ--ε"
+replace closure "αβ-γ δ--ε"
+replace typed_closure "αβ-γ δ--ε"
+replace path "αβ.γ-δ;;ε"
+replace function "αβ-γ δ--ε"
+replace closure_var "αβ-γ δ--ε"
+replace capturing "αβ-γ δ--ε"
+replace field_fn "αβ-γ δ--ε"
+replacen str "αβ<>γ δ;;ε"
+replacen String "αβ<>γ δ;;ε"
+replacen as_str "αβ<>γ δ;;ε"
+replacen made "αβ<>γ δ;;ε"
+replacen char "αβ<>γ δ;;ε"
+replacen char_var "αβ<>γ δ;;ε"
+replacen wide_char "α<>.γ δ;;ε"
+replacen array "αβ<>γ δ<>;ε"
+replacen ref_array "αβ<>γ δ<>;ε"
+replacen array_var "αβ<>γ δ<>;ε"
+replacen slice "αβ<>γ δ<>;ε"
+replacen as_slice "αβ<>γ δ<>;ε"
+replacen slice_var "αβ<>γ δ<>;ε"
+replacen field "αβ<>γ δ<>;ε"
+replacen constant "αβ<>γ δ<>;ε"
+replacen call "αβ<>γ δ<>;ε"
+replacen closure "αβ<>γ δ<>;ε"
+replacen typed_closure "αβ<>γ δ<>;ε"
+replacen path "αβ.γ<>δ;;ε"
+replacen function "αβ<>γ δ<>;ε"
+replacen closure_var "αβ<>γ δ<>;ε"
+replacen capturing "αβ<>γ δ<>;ε"
+replacen field_fn "αβ<>γ δ<>;ε"
+contains str false
+contains String false
+contains as_str false
+contains made false
+contains char false
+contains char_var false
+contains wide_char false
+contains array false
+contains ref_array false
+contains array_var false
+contains slice false
+contains as_slice false
+contains slice_var false
+contains field false
+contains constant false
+contains call false
+contains closure false
+contains typed_closure false
+contains path false
+contains function false
+contains closure_var false
+contains capturing false
+contains field_fn false
+starts_with str false
+starts_with String false
+starts_with as_str false
+starts_with made false
+starts_with char false
+starts_with char_var false
+starts_with wide_char false
+starts_with array false
+starts_with ref_array false
+starts_with array_var false
+starts_with slice false
+starts_with as_slice false
+starts_with slice_var false
+starts_with field false
+starts_with constant false
+starts_with call false
+starts_with closure false
+starts_with typed_closure false
+starts_with path false
+starts_with function false
+starts_with closure_var false
+starts_with capturing false
+starts_with field_fn false
+ends_with str false
+ends_with String false
+ends_with as_str false
+ends_with made false
+ends_with char false
+ends_with char_var false
+ends_with wide_char false
+ends_with array false
+ends_with ref_array false
+ends_with array_var false
+ends_with slice false
+ends_with as_slice false
+ends_with slice_var false
+ends_with field false
+ends_with constant false
+ends_with call false
+ends_with closure false
+ends_with typed_closure false
+ends_with path false
+ends_with function false
+ends_with closure_var false
+ends_with capturing false
+ends_with field_fn false
+find str None
+find String None
+find as_str None
+find made None
+find char None
+find char_var None
+find wide_char None
+find array None
+find ref_array None
+find array_var None
+find slice None
+find as_slice None
+find slice_var None
+find field None
+find constant None
+find call None
+find closure None
+find typed_closure None
+find path None
+find function None
+find closure_var None
+find capturing None
+find field_fn None
+rfind str None
+rfind String None
+rfind as_str None
+rfind made None
+rfind char None
+rfind char_var None
+rfind wide_char None
+rfind array None
+rfind ref_array None
+rfind array_var None
+rfind slice None
+rfind as_slice None
+rfind slice_var None
+rfind field None
+rfind constant None
+rfind call None
+rfind closure None
+rfind typed_closure None
+rfind path None
+rfind function None
+rfind closure_var None
+rfind capturing None
+rfind field_fn None
+split str [""]
+split String [""]
+split as_str [""]
+split made [""]
+split char [""]
+split char_var [""]
+split wide_char [""]
+split array [""]
+split ref_array [""]
+split array_var [""]
+split slice [""]
+split as_slice [""]
+split slice_var [""]
+split field [""]
+split constant [""]
+split call [""]
+split closure [""]
+split typed_closure [""]
+split path [""]
+split function [""]
+split closure_var [""]
+split capturing [""]
+split field_fn [""]
+rsplit str [""]
+rsplit String [""]
+rsplit as_str [""]
+rsplit made [""]
+rsplit char [""]
+rsplit char_var [""]
+rsplit wide_char [""]
+rsplit array [""]
+rsplit ref_array [""]
+rsplit array_var [""]
+rsplit slice [""]
+rsplit as_slice [""]
+rsplit slice_var [""]
+rsplit field [""]
+rsplit constant [""]
+rsplit call [""]
+rsplit closure [""]
+rsplit typed_closure [""]
+rsplit path [""]
+rsplit function [""]
+rsplit closure_var [""]
+rsplit capturing [""]
+rsplit field_fn [""]
+split_inclusive str []
+split_inclusive String []
+split_inclusive as_str []
+split_inclusive made []
+split_inclusive char []
+split_inclusive char_var []
+split_inclusive wide_char []
+split_inclusive array []
+split_inclusive ref_array []
+split_inclusive array_var []
+split_inclusive slice []
+split_inclusive as_slice []
+split_inclusive slice_var []
+split_inclusive field []
+split_inclusive constant []
+split_inclusive call []
+split_inclusive closure []
+split_inclusive typed_closure []
+split_inclusive path []
+split_inclusive function []
+split_inclusive closure_var []
+split_inclusive capturing []
+split_inclusive field_fn []
+split_terminator str []
+split_terminator String []
+split_terminator as_str []
+split_terminator made []
+split_terminator char []
+split_terminator char_var []
+split_terminator wide_char []
+split_terminator array []
+split_terminator ref_array []
+split_terminator array_var []
+split_terminator slice []
+split_terminator as_slice []
+split_terminator slice_var []
+split_terminator field []
+split_terminator constant []
+split_terminator call []
+split_terminator closure []
+split_terminator typed_closure []
+split_terminator path []
+split_terminator function []
+split_terminator closure_var []
+split_terminator capturing []
+split_terminator field_fn []
+rsplit_terminator str []
+rsplit_terminator String []
+rsplit_terminator as_str []
+rsplit_terminator made []
+rsplit_terminator char []
+rsplit_terminator char_var []
+rsplit_terminator wide_char []
+rsplit_terminator array []
+rsplit_terminator ref_array []
+rsplit_terminator array_var []
+rsplit_terminator slice []
+rsplit_terminator as_slice []
+rsplit_terminator slice_var []
+rsplit_terminator field []
+rsplit_terminator constant []
+rsplit_terminator call []
+rsplit_terminator closure []
+rsplit_terminator typed_closure []
+rsplit_terminator path []
+rsplit_terminator function []
+rsplit_terminator closure_var []
+rsplit_terminator capturing []
+rsplit_terminator field_fn []
+splitn str [""]
+splitn String [""]
+splitn as_str [""]
+splitn made [""]
+splitn char [""]
+splitn char_var [""]
+splitn wide_char [""]
+splitn array [""]
+splitn ref_array [""]
+splitn array_var [""]
+splitn slice [""]
+splitn as_slice [""]
+splitn slice_var [""]
+splitn field [""]
+splitn constant [""]
+splitn call [""]
+splitn closure [""]
+splitn typed_closure [""]
+splitn path [""]
+splitn function [""]
+splitn closure_var [""]
+splitn capturing [""]
+splitn field_fn [""]
+rsplitn str [""]
+rsplitn String [""]
+rsplitn as_str [""]
+rsplitn made [""]
+rsplitn char [""]
+rsplitn char_var [""]
+rsplitn wide_char [""]
+rsplitn array [""]
+rsplitn ref_array [""]
+rsplitn array_var [""]
+rsplitn slice [""]
+rsplitn as_slice [""]
+rsplitn slice_var [""]
+rsplitn field [""]
+rsplitn constant [""]
+rsplitn call [""]
+rsplitn closure [""]
+rsplitn typed_closure [""]
+rsplitn path [""]
+rsplitn function [""]
+rsplitn closure_var [""]
+rsplitn capturing [""]
+rsplitn field_fn [""]
+split_once str None
+split_once String None
+split_once as_str None
+split_once made None
+split_once char None
+split_once char_var None
+split_once wide_char None
+split_once array None
+split_once ref_array None
+split_once array_var None
+split_once slice None
+split_once as_slice None
+split_once slice_var None
+split_once field None
+split_once constant None
+split_once call None
+split_once closure None
+split_once typed_closure None
+split_once path None
+split_once function None
+split_once closure_var None
+split_once capturing None
+split_once field_fn None
+rsplit_once str None
+rsplit_once String None
+rsplit_once as_str None
+rsplit_once made None
+rsplit_once char None
+rsplit_once char_var None
+rsplit_once wide_char None
+rsplit_once array None
+rsplit_once ref_array None
+rsplit_once array_var None
+rsplit_once slice None
+rsplit_once as_slice None
+rsplit_once slice_var None
+rsplit_once field None
+rsplit_once constant None
+rsplit_once call None
+rsplit_once closure None
+rsplit_once typed_closure None
+rsplit_once path None
+rsplit_once function None
+rsplit_once closure_var None
+rsplit_once capturing None
+rsplit_once field_fn None
+matches str []
+matches String []
+matches as_str []
+matches made []
+matches char []
+matches char_var []
+matches wide_char []
+matches array []
+matches ref_array []
+matches array_var []
+matches slice []
+matches as_slice []
+matches slice_var []
+matches field []
+matches constant []
+matches call []
+matches closure []
+matches typed_closure []
+matches path []
+matches function []
+matches closure_var []
+matches capturing []
+matches field_fn []
+rmatches str []
+rmatches String []
+rmatches as_str []
+rmatches made []
+rmatches char []
+rmatches char_var []
+rmatches wide_char []
+rmatches array []
+rmatches ref_array []
+rmatches array_var []
+rmatches slice []
+rmatches as_slice []
+rmatches slice_var []
+rmatches field []
+rmatches constant []
+rmatches call []
+rmatches closure []
+rmatches typed_closure []
+rmatches path []
+rmatches function []
+rmatches closure_var []
+rmatches capturing []
+rmatches field_fn []
+matches_count str 0
+matches_count String 0
+matches_count as_str 0
+matches_count made 0
+matches_count char 0
+matches_count char_var 0
+matches_count wide_char 0
+matches_count array 0
+matches_count ref_array 0
+matches_count array_var 0
+matches_count slice 0
+matches_count as_slice 0
+matches_count slice_var 0
+matches_count field 0
+matches_count constant 0
+matches_count call 0
+matches_count closure 0
+matches_count typed_closure 0
+matches_count path 0
+matches_count function 0
+matches_count closure_var 0
+matches_count capturing 0
+matches_count field_fn 0
+match_indices str []
+match_indices String []
+match_indices as_str []
+match_indices made []
+match_indices char []
+match_indices char_var []
+match_indices wide_char []
+match_indices array []
+match_indices ref_array []
+match_indices array_var []
+match_indices slice []
+match_indices as_slice []
+match_indices slice_var []
+match_indices field []
+match_indices constant []
+match_indices call []
+match_indices closure []
+match_indices typed_closure []
+match_indices path []
+match_indices function []
+match_indices closure_var []
+match_indices capturing []
+match_indices field_fn []
+rmatch_indices str []
+rmatch_indices String []
+rmatch_indices as_str []
+rmatch_indices made []
+rmatch_indices char []
+rmatch_indices char_var []
+rmatch_indices wide_char []
+rmatch_indices array []
+rmatch_indices ref_array []
+rmatch_indices array_var []
+rmatch_indices slice []
+rmatch_indices as_slice []
+rmatch_indices slice_var []
+rmatch_indices field []
+rmatch_indices constant []
+rmatch_indices call []
+rmatch_indices closure []
+rmatch_indices typed_closure []
+rmatch_indices path []
+rmatch_indices function []
+rmatch_indices closure_var []
+rmatch_indices capturing []
+rmatch_indices field_fn []
+trim_matches char ""
+trim_matches char_var ""
+trim_matches wide_char ""
+trim_matches array ""
+trim_matches ref_array ""
+trim_matches array_var ""
+trim_matches slice ""
+trim_matches as_slice ""
+trim_matches slice_var ""
+trim_matches field ""
+trim_matches constant ""
+trim_matches call ""
+trim_matches closure ""
+trim_matches typed_closure ""
+trim_matches path ""
+trim_matches function ""
+trim_matches closure_var ""
+trim_matches capturing ""
+trim_matches field_fn ""
+trim_start_matches str ""
+trim_start_matches String ""
+trim_start_matches as_str ""
+trim_start_matches made ""
+trim_start_matches char ""
+trim_start_matches char_var ""
+trim_start_matches wide_char ""
+trim_start_matches array ""
+trim_start_matches ref_array ""
+trim_start_matches array_var ""
+trim_start_matches slice ""
+trim_start_matches as_slice ""
+trim_start_matches slice_var ""
+trim_start_matches field ""
+trim_start_matches constant ""
+trim_start_matches call ""
+trim_start_matches closure ""
+trim_start_matches typed_closure ""
+trim_start_matches path ""
+trim_start_matches function ""
+trim_start_matches closure_var ""
+trim_start_matches capturing ""
+trim_start_matches field_fn ""
+trim_end_matches str ""
+trim_end_matches String ""
+trim_end_matches as_str ""
+trim_end_matches made ""
+trim_end_matches char ""
+trim_end_matches char_var ""
+trim_end_matches wide_char ""
+trim_end_matches array ""
+trim_end_matches ref_array ""
+trim_end_matches array_var ""
+trim_end_matches slice ""
+trim_end_matches as_slice ""
+trim_end_matches slice_var ""
+trim_end_matches field ""
+trim_end_matches constant ""
+trim_end_matches call ""
+trim_end_matches closure ""
+trim_end_matches typed_closure ""
+trim_end_matches path ""
+trim_end_matches function ""
+trim_end_matches closure_var ""
+trim_end_matches capturing ""
+trim_end_matches field_fn ""
+strip_prefix str None
+strip_prefix String None
+strip_prefix as_str None
+strip_prefix made None
+strip_prefix char None
+strip_prefix char_var None
+strip_prefix wide_char None
+strip_prefix array None
+strip_prefix ref_array None
+strip_prefix array_var None
+strip_prefix slice None
+strip_prefix as_slice None
+strip_prefix slice_var None
+strip_prefix field None
+strip_prefix constant None
+strip_prefix call None
+strip_prefix closure None
+strip_prefix typed_closure None
+strip_prefix path None
+strip_prefix function None
+strip_prefix closure_var None
+strip_prefix capturing None
+strip_prefix field_fn None
+strip_suffix str None
+strip_suffix String None
+strip_suffix as_str None
+strip_suffix made None
+strip_suffix char None
+strip_suffix char_var None
+strip_suffix wide_char None
+strip_suffix array None
+strip_suffix ref_array None
+strip_suffix array_var None
+strip_suffix slice None
+strip_suffix as_slice None
+strip_suffix slice_var None
+strip_suffix field None
+strip_suffix constant None
+strip_suffix call None
+strip_suffix closure None
+strip_suffix typed_closure None
+strip_suffix path None
+strip_suffix function None
+strip_suffix closure_var None
+strip_suffix capturing None
+strip_suffix field_fn None
+replace str ""
+replace String ""
+replace as_str ""
+replace made ""
+replace char ""
+replace char_var ""
+replace wide_char ""
+replace array ""
+replace ref_array ""
+replace array_var ""
+replace slice ""
+replace as_slice ""
+replace slice_var ""
+replace field ""
+replace constant ""
+replace call ""
+replace closure ""
+replace typed_closure ""
+replace path ""
+replace function ""
+replace closure_var ""
+replace capturing ""
+replace field_fn ""
+replacen str ""
+replacen String ""
+replacen as_str ""
+replacen made ""
+replacen char ""
+replacen char_var ""
+replacen wide_char ""
+replacen array ""
+replacen ref_array ""
+replacen array_var ""
+replacen slice ""
+replacen as_slice ""
+replacen slice_var ""
+replacen field ""
+replacen constant ""
+replacen call ""
+replacen closure ""
+replacen typed_closure ""
+replacen path ""
+replacen function ""
+replacen closure_var ""
+replacen capturing ""
+replacen field_fn ""
+contains str false
+contains String false
+contains as_str false
+contains made false
+contains char false
+contains char_var false
+contains wide_char false
+contains array false
+contains ref_array false
+contains array_var false
+contains slice false
+contains as_slice false
+contains slice_var false
+contains field false
+contains constant false
+contains call false
+contains closure false
+contains typed_closure false
+contains path false
+contains function false
+contains closure_var false
+contains capturing false
+contains field_fn false
+starts_with str false
+starts_with String false
+starts_with as_str false
+starts_with made false
+starts_with char false
+starts_with char_var false
+starts_with wide_char false
+starts_with array false
+starts_with ref_array false
+starts_with array_var false
+starts_with slice false
+starts_with as_slice false
+starts_with slice_var false
+starts_with field false
+starts_with constant false
+starts_with call false
+starts_with closure false
+starts_with typed_closure false
+starts_with path false
+starts_with function false
+starts_with closure_var false
+starts_with capturing false
+starts_with field_fn false
+ends_with str false
+ends_with String false
+ends_with as_str false
+ends_with made false
+ends_with char false
+ends_with char_var false
+ends_with wide_char false
+ends_with array false
+ends_with ref_array false
+ends_with array_var false
+ends_with slice false
+ends_with as_slice false
+ends_with slice_var false
+ends_with field false
+ends_with constant false
+ends_with call false
+ends_with closure false
+ends_with typed_closure false
+ends_with path false
+ends_with function false
+ends_with closure_var false
+ends_with capturing false
+ends_with field_fn false
+find str None
+find String None
+find as_str None
+find made None
+find char None
+find char_var None
+find wide_char None
+find array None
+find ref_array None
+find array_var None
+find slice None
+find as_slice None
+find slice_var None
+find field None
+find constant None
+find call None
+find closure None
+find typed_closure None
+find path None
+find function None
+find closure_var None
+find capturing None
+find field_fn None
+rfind str None
+rfind String None
+rfind as_str None
+rfind made None
+rfind char None
+rfind char_var None
+rfind wide_char None
+rfind array None
+rfind ref_array None
+rfind array_var None
+rfind slice None
+rfind as_slice None
+rfind slice_var None
+rfind field None
+rfind constant None
+rfind call None
+rfind closure None
+rfind typed_closure None
+rfind path None
+rfind function None
+rfind closure_var None
+rfind capturing None
+rfind field_fn None
+split str ["abc"]
+split String ["abc"]
+split as_str ["abc"]
+split made ["abc"]
+split char ["abc"]
+split char_var ["abc"]
+split wide_char ["abc"]
+split array ["abc"]
+split ref_array ["abc"]
+split array_var ["abc"]
+split slice ["abc"]
+split as_slice ["abc"]
+split slice_var ["abc"]
+split field ["abc"]
+split constant ["abc"]
+split call ["abc"]
+split closure ["abc"]
+split typed_closure ["abc"]
+split path ["abc"]
+split function ["abc"]
+split closure_var ["abc"]
+split capturing ["abc"]
+split field_fn ["abc"]
+rsplit str ["abc"]
+rsplit String ["abc"]
+rsplit as_str ["abc"]
+rsplit made ["abc"]
+rsplit char ["abc"]
+rsplit char_var ["abc"]
+rsplit wide_char ["abc"]
+rsplit array ["abc"]
+rsplit ref_array ["abc"]
+rsplit array_var ["abc"]
+rsplit slice ["abc"]
+rsplit as_slice ["abc"]
+rsplit slice_var ["abc"]
+rsplit field ["abc"]
+rsplit constant ["abc"]
+rsplit call ["abc"]
+rsplit closure ["abc"]
+rsplit typed_closure ["abc"]
+rsplit path ["abc"]
+rsplit function ["abc"]
+rsplit closure_var ["abc"]
+rsplit capturing ["abc"]
+rsplit field_fn ["abc"]
+split_inclusive str ["abc"]
+split_inclusive String ["abc"]
+split_inclusive as_str ["abc"]
+split_inclusive made ["abc"]
+split_inclusive char ["abc"]
+split_inclusive char_var ["abc"]
+split_inclusive wide_char ["abc"]
+split_inclusive array ["abc"]
+split_inclusive ref_array ["abc"]
+split_inclusive array_var ["abc"]
+split_inclusive slice ["abc"]
+split_inclusive as_slice ["abc"]
+split_inclusive slice_var ["abc"]
+split_inclusive field ["abc"]
+split_inclusive constant ["abc"]
+split_inclusive call ["abc"]
+split_inclusive closure ["abc"]
+split_inclusive typed_closure ["abc"]
+split_inclusive path ["abc"]
+split_inclusive function ["abc"]
+split_inclusive closure_var ["abc"]
+split_inclusive capturing ["abc"]
+split_inclusive field_fn ["abc"]
+split_terminator str ["abc"]
+split_terminator String ["abc"]
+split_terminator as_str ["abc"]
+split_terminator made ["abc"]
+split_terminator char ["abc"]
+split_terminator char_var ["abc"]
+split_terminator wide_char ["abc"]
+split_terminator array ["abc"]
+split_terminator ref_array ["abc"]
+split_terminator array_var ["abc"]
+split_terminator slice ["abc"]
+split_terminator as_slice ["abc"]
+split_terminator slice_var ["abc"]
+split_terminator field ["abc"]
+split_terminator constant ["abc"]
+split_terminator call ["abc"]
+split_terminator closure ["abc"]
+split_terminator typed_closure ["abc"]
+split_terminator path ["abc"]
+split_terminator function ["abc"]
+split_terminator closure_var ["abc"]
+split_terminator capturing ["abc"]
+split_terminator field_fn ["abc"]
+rsplit_terminator str ["abc"]
+rsplit_terminator String ["abc"]
+rsplit_terminator as_str ["abc"]
+rsplit_terminator made ["abc"]
+rsplit_terminator char ["abc"]
+rsplit_terminator char_var ["abc"]
+rsplit_terminator wide_char ["abc"]
+rsplit_terminator array ["abc"]
+rsplit_terminator ref_array ["abc"]
+rsplit_terminator array_var ["abc"]
+rsplit_terminator slice ["abc"]
+rsplit_terminator as_slice ["abc"]
+rsplit_terminator slice_var ["abc"]
+rsplit_terminator field ["abc"]
+rsplit_terminator constant ["abc"]
+rsplit_terminator call ["abc"]
+rsplit_terminator closure ["abc"]
+rsplit_terminator typed_closure ["abc"]
+rsplit_terminator path ["abc"]
+rsplit_terminator function ["abc"]
+rsplit_terminator closure_var ["abc"]
+rsplit_terminator capturing ["abc"]
+rsplit_terminator field_fn ["abc"]
+splitn str ["abc"]
+splitn String ["abc"]
+splitn as_str ["abc"]
+splitn made ["abc"]
+splitn char ["abc"]
+splitn char_var ["abc"]
+splitn wide_char ["abc"]
+splitn array ["abc"]
+splitn ref_array ["abc"]
+splitn array_var ["abc"]
+splitn slice ["abc"]
+splitn as_slice ["abc"]
+splitn slice_var ["abc"]
+splitn field ["abc"]
+splitn constant ["abc"]
+splitn call ["abc"]
+splitn closure ["abc"]
+splitn typed_closure ["abc"]
+splitn path ["abc"]
+splitn function ["abc"]
+splitn closure_var ["abc"]
+splitn capturing ["abc"]
+splitn field_fn ["abc"]
+rsplitn str ["abc"]
+rsplitn String ["abc"]
+rsplitn as_str ["abc"]
+rsplitn made ["abc"]
+rsplitn char ["abc"]
+rsplitn char_var ["abc"]
+rsplitn wide_char ["abc"]
+rsplitn array ["abc"]
+rsplitn ref_array ["abc"]
+rsplitn array_var ["abc"]
+rsplitn slice ["abc"]
+rsplitn as_slice ["abc"]
+rsplitn slice_var ["abc"]
+rsplitn field ["abc"]
+rsplitn constant ["abc"]
+rsplitn call ["abc"]
+rsplitn closure ["abc"]
+rsplitn typed_closure ["abc"]
+rsplitn path ["abc"]
+rsplitn function ["abc"]
+rsplitn closure_var ["abc"]
+rsplitn capturing ["abc"]
+rsplitn field_fn ["abc"]
+split_once str None
+split_once String None
+split_once as_str None
+split_once made None
+split_once char None
+split_once char_var None
+split_once wide_char None
+split_once array None
+split_once ref_array None
+split_once array_var None
+split_once slice None
+split_once as_slice None
+split_once slice_var None
+split_once field None
+split_once constant None
+split_once call None
+split_once closure None
+split_once typed_closure None
+split_once path None
+split_once function None
+split_once closure_var None
+split_once capturing None
+split_once field_fn None
+rsplit_once str None
+rsplit_once String None
+rsplit_once as_str None
+rsplit_once made None
+rsplit_once char None
+rsplit_once char_var None
+rsplit_once wide_char None
+rsplit_once array None
+rsplit_once ref_array None
+rsplit_once array_var None
+rsplit_once slice None
+rsplit_once as_slice None
+rsplit_once slice_var None
+rsplit_once field None
+rsplit_once constant None
+rsplit_once call None
+rsplit_once closure None
+rsplit_once typed_closure None
+rsplit_once path None
+rsplit_once function None
+rsplit_once closure_var None
+rsplit_once capturing None
+rsplit_once field_fn None
+matches str []
+matches String []
+matches as_str []
+matches made []
+matches char []
+matches char_var []
+matches wide_char []
+matches array []
+matches ref_array []
+matches array_var []
+matches slice []
+matches as_slice []
+matches slice_var []
+matches field []
+matches constant []
+matches call []
+matches closure []
+matches typed_closure []
+matches path []
+matches function []
+matches closure_var []
+matches capturing []
+matches field_fn []
+rmatches str []
+rmatches String []
+rmatches as_str []
+rmatches made []
+rmatches char []
+rmatches char_var []
+rmatches wide_char []
+rmatches array []
+rmatches ref_array []
+rmatches array_var []
+rmatches slice []
+rmatches as_slice []
+rmatches slice_var []
+rmatches field []
+rmatches constant []
+rmatches call []
+rmatches closure []
+rmatches typed_closure []
+rmatches path []
+rmatches function []
+rmatches closure_var []
+rmatches capturing []
+rmatches field_fn []
+matches_count str 0
+matches_count String 0
+matches_count as_str 0
+matches_count made 0
+matches_count char 0
+matches_count char_var 0
+matches_count wide_char 0
+matches_count array 0
+matches_count ref_array 0
+matches_count array_var 0
+matches_count slice 0
+matches_count as_slice 0
+matches_count slice_var 0
+matches_count field 0
+matches_count constant 0
+matches_count call 0
+matches_count closure 0
+matches_count typed_closure 0
+matches_count path 0
+matches_count function 0
+matches_count closure_var 0
+matches_count capturing 0
+matches_count field_fn 0
+match_indices str []
+match_indices String []
+match_indices as_str []
+match_indices made []
+match_indices char []
+match_indices char_var []
+match_indices wide_char []
+match_indices array []
+match_indices ref_array []
+match_indices array_var []
+match_indices slice []
+match_indices as_slice []
+match_indices slice_var []
+match_indices field []
+match_indices constant []
+match_indices call []
+match_indices closure []
+match_indices typed_closure []
+match_indices path []
+match_indices function []
+match_indices closure_var []
+match_indices capturing []
+match_indices field_fn []
+rmatch_indices str []
+rmatch_indices String []
+rmatch_indices as_str []
+rmatch_indices made []
+rmatch_indices char []
+rmatch_indices char_var []
+rmatch_indices wide_char []
+rmatch_indices array []
+rmatch_indices ref_array []
+rmatch_indices array_var []
+rmatch_indices slice []
+rmatch_indices as_slice []
+rmatch_indices slice_var []
+rmatch_indices field []
+rmatch_indices constant []
+rmatch_indices call []
+rmatch_indices closure []
+rmatch_indices typed_closure []
+rmatch_indices path []
+rmatch_indices function []
+rmatch_indices closure_var []
+rmatch_indices capturing []
+rmatch_indices field_fn []
+trim_matches char "abc"
+trim_matches char_var "abc"
+trim_matches wide_char "abc"
+trim_matches array "abc"
+trim_matches ref_array "abc"
+trim_matches array_var "abc"
+trim_matches slice "abc"
+trim_matches as_slice "abc"
+trim_matches slice_var "abc"
+trim_matches field "abc"
+trim_matches constant "abc"
+trim_matches call "abc"
+trim_matches closure "abc"
+trim_matches typed_closure "abc"
+trim_matches path "abc"
+trim_matches function "abc"
+trim_matches closure_var "abc"
+trim_matches capturing "abc"
+trim_matches field_fn "abc"
+trim_start_matches str "abc"
+trim_start_matches String "abc"
+trim_start_matches as_str "abc"
+trim_start_matches made "abc"
+trim_start_matches char "abc"
+trim_start_matches char_var "abc"
+trim_start_matches wide_char "abc"
+trim_start_matches array "abc"
+trim_start_matches ref_array "abc"
+trim_start_matches array_var "abc"
+trim_start_matches slice "abc"
+trim_start_matches as_slice "abc"
+trim_start_matches slice_var "abc"
+trim_start_matches field "abc"
+trim_start_matches constant "abc"
+trim_start_matches call "abc"
+trim_start_matches closure "abc"
+trim_start_matches typed_closure "abc"
+trim_start_matches path "abc"
+trim_start_matches function "abc"
+trim_start_matches closure_var "abc"
+trim_start_matches capturing "abc"
+trim_start_matches field_fn "abc"
+trim_end_matches str "abc"
+trim_end_matches String "abc"
+trim_end_matches as_str "abc"
+trim_end_matches made "abc"
+trim_end_matches char "abc"
+trim_end_matches char_var "abc"
+trim_end_matches wide_char "abc"
+trim_end_matches array "abc"
+trim_end_matches ref_array "abc"
+trim_end_matches array_var "abc"
+trim_end_matches slice "abc"
+trim_end_matches as_slice "abc"
+trim_end_matches slice_var "abc"
+trim_end_matches field "abc"
+trim_end_matches constant "abc"
+trim_end_matches call "abc"
+trim_end_matches closure "abc"
+trim_end_matches typed_closure "abc"
+trim_end_matches path "abc"
+trim_end_matches function "abc"
+trim_end_matches closure_var "abc"
+trim_end_matches capturing "abc"
+trim_end_matches field_fn "abc"
+strip_prefix str None
+strip_prefix String None
+strip_prefix as_str None
+strip_prefix made None
+strip_prefix char None
+strip_prefix char_var None
+strip_prefix wide_char None
+strip_prefix array None
+strip_prefix ref_array None
+strip_prefix array_var None
+strip_prefix slice None
+strip_prefix as_slice None
+strip_prefix slice_var None
+strip_prefix field None
+strip_prefix constant None
+strip_prefix call None
+strip_prefix closure None
+strip_prefix typed_closure None
+strip_prefix path None
+strip_prefix function None
+strip_prefix closure_var None
+strip_prefix capturing None
+strip_prefix field_fn None
+strip_suffix str None
+strip_suffix String None
+strip_suffix as_str None
+strip_suffix made None
+strip_suffix char None
+strip_suffix char_var None
+strip_suffix wide_char None
+strip_suffix array None
+strip_suffix ref_array None
+strip_suffix array_var None
+strip_suffix slice None
+strip_suffix as_slice None
+strip_suffix slice_var None
+strip_suffix field None
+strip_suffix constant None
+strip_suffix call None
+strip_suffix closure None
+strip_suffix typed_closure None
+strip_suffix path None
+strip_suffix function None
+strip_suffix closure_var None
+strip_suffix capturing None
+strip_suffix field_fn None
+replace str "abc"
+replace String "abc"
+replace as_str "abc"
+replace made "abc"
+replace char "abc"
+replace char_var "abc"
+replace wide_char "abc"
+replace array "abc"
+replace ref_array "abc"
+replace array_var "abc"
+replace slice "abc"
+replace as_slice "abc"
+replace slice_var "abc"
+replace field "abc"
+replace constant "abc"
+replace call "abc"
+replace closure "abc"
+replace typed_closure "abc"
+replace path "abc"
+replace function "abc"
+replace closure_var "abc"
+replace capturing "abc"
+replace field_fn "abc"
+replacen str "abc"
+replacen String "abc"
+replacen as_str "abc"
+replacen made "abc"
+replacen char "abc"
+replacen char_var "abc"
+replacen wide_char "abc"
+replacen array "abc"
+replacen ref_array "abc"
+replacen array_var "abc"
+replacen slice "abc"
+replacen as_slice "abc"
+replacen slice_var "abc"
+replacen field "abc"
+replacen constant "abc"
+replacen call "abc"
+replacen closure "abc"
+replacen typed_closure "abc"
+replacen path "abc"
+replacen function "abc"
+replacen closure_var "abc"
+replacen capturing "abc"
+replacen field_fn "abc"

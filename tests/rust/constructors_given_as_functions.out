@@ -1,0 +1,6 @@
+Some(1) None
+9
+3
+[Some(1), Some(2)] [Ok(1), Ok(2)] Err("x")
+Some(Some(9)) Some(3)
+1

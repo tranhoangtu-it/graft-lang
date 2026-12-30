@@ -590,7 +590,10 @@ impl<'a> Walker<'a> {
     fn call(&mut self, n: &'a Node) {
         let (from, to) = (n.span.start, n.span.end);
         let method = n.val.starts_with('.');
-        let written = n.val.trim_start_matches('.');
+        let written = match n.val == crate::ast::TAKE_SOME {
+            true => "take",
+            false => n.val.trim_start_matches('.'),
+        };
         let mut args = n.kids.as_slice();
         if method {
             if let Some((receiver, rest)) = args.split_first() {

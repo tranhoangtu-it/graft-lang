@@ -32,11 +32,11 @@ fn __end_shared<T>(a: &arc<T>) {
     }
 }
 
-fn strong_count<T>(a: &arc<T>) -> i64 {
+fn strong_count<T>(a: &arc<T>) -> usize {
     __look(__word(a))
 }
 
-fn weak_count<T>(a: &arc<T>) -> i64 {
+fn weak_count<T>(a: &arc<T>) -> usize {
     __look(__word(a) + 8) - 1
 }
 

@@ -144,7 +144,9 @@ pub(super) fn changed_in_place<'a>(n: &'a Node, names: &mut HashSet<&'a str>) {
         n.ty.get()
             .is_some_and(|t| t.any(&mut |t| matches!(t, Ty::Ref(..))))
     };
-    if n.kind == Kind::Call && gives_place(n) {
+    // `c[i] = x` for a type with an `index_mut` is such a call as well.
+    let is_call = n.kind == Kind::Call || crate::check::is_own_element(n);
+    if is_call && gives_place(n) {
         names.extend(n.kids.iter().filter_map(root));
     } else if n.kind == Kind::Call {
         // What goes on after a chain that took some of its values.

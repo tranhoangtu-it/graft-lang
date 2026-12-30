@@ -7,7 +7,7 @@
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
 use crate::defs::{FnSig, Signatures, RESERVED_PREFIX};
-use crate::types::{intern, Ty, Whole, BUILTIN_TYPES};
+use crate::types::{intern, Ty, Whole, BUILTIN_TYPES, LEN, U64};
 
 /// The type parameter of a trait that stands for the type which has it.
 pub(crate) const SELF: &str = "Self";
@@ -206,13 +206,18 @@ impl Signatures {
                 _ => None,
             };
         }
+        if ty == LEN {
+            // A program says it for a `usize`, which is a `u64` there, or for any number.
+            let said = self.own_name(U64, function);
+            return said.or_else(|| self.own_name(Ty::I64, function));
+        }
         if let Some(of) = library_name(ty) {
             let known = |of: String| self.impls.get(&format!("{of}::{function}")).cloned();
             let others = || {
                 // A number whose kind nobody wrote down is an `i64`.
                 let kinds = [Whole::I32, Whole::U32, Whole::U64, Whole::U8, Whole::I16];
                 let kinds = kinds.into_iter().chain([Whole::U16, Whole::I8]);
-                let kinds = kinds.filter(|_| ty == Ty::I64);
+                let kinds = kinds.filter(|_| matches!(ty, Ty::I64 | Ty::Unkinded(_)));
                 kinds.map(|k| format!("<{}>", k.name())).find_map(known)
             };
             return known(of).or_else(others);

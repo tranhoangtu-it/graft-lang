@@ -28,16 +28,24 @@ fn wrapping_shr(a: u32, n: i64) -> u32 {
     a >> n % BITS
 }
 
+// By squares, so that an exponent of any size takes 64 steps at most.
 fn wrapping_pow(base: u32, exponent: i64) -> u32 {
-    let mut out = 1;
-    for _ in 0..exponent {
-        out = to_u32(out * base);
+    let mut out: u32 = 1;
+    let mut square = base;
+    let mut left = exponent;
+    while left > 0 {
+        if left & 1 != 0 {
+            out = to_u32(out * square);
+        }
+        square = to_u32(square * square);
+        left = left >> 1;
     }
     out
 }
 
 fn __turned_u32(a: u32, n: i64) -> u32 {
-    let low = a & (1 << u32::BITS) - 1;
+    // Only the bits of the type turn, and a negative number has more of them set above.
+    let low = to_i64(a) & (1 << u32::BITS) - 1;
     to_u32(low << n | low >> u32::BITS - n)
 }
 
@@ -69,14 +77,73 @@ fn checked_div(a: u32, b: u32) -> option<u32> {
     if b == 0 { none } else { __fitting_u32(a / b) }
 }
 
+// Nothing is left where there is no quotient: the least number has none by -1.
 fn checked_rem(a: u32, b: u32) -> option<u32> {
-    if b == 0 { none } else { some(a % b) }
+    if checked_div(a, b).is_none() { none } else { some(a % b) }
 }
 
 fn checked_pow(base: u32, exponent: i64) -> option<u32> {
     match i64::checked_pow(base, exponent) {
         some(n) => __fitting_u32(n),
         none => none,
+    }
+}
+
+fn checked_neg(a: u32) -> option<u32> {
+    __fitting_u32(-to_i64(a))
+}
+
+fn checked_abs(a: u32) -> option<u32> {
+    __fitting_u32(i64::abs(a))
+}
+
+fn wrapping_abs(a: u32) -> u32 {
+    to_u32(i64::abs(a))
+}
+
+// A shift by as many bits as the type has, or by more, is none.
+fn checked_shl(a: u32, n: i64) -> option<u32> {
+    if n < 0 || n >= BITS { none } else { some(a << n) }
+}
+
+fn checked_shr(a: u32, n: i64) -> option<u32> {
+    if n < 0 || n >= BITS { none } else { some(a >> n) }
+}
+
+fn wrapping_div(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
+    to_u32(i64::wrapping_div(a, b))
+}
+
+fn wrapping_rem(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
+    i64::wrapping_rem(a, b)
+}
+
+fn overflowing_neg(a: u32) -> (u32, bool) {
+    (wrapping_neg(a), checked_neg(a).is_none())
+}
+
+fn overflowing_pow(base: u32, exponent: i64) -> (u32, bool) {
+    (wrapping_pow(base, exponent), checked_pow(base, exponent).is_none())
+}
+
+fn saturating_neg(a: u32) -> u32 {
+    match checked_neg(a) {
+        some(n) => n,
+        none => if a < 0 { MAX } else { MIN },
+    }
+}
+
+fn saturating_abs(a: u32) -> u32 {
+    match checked_abs(a) {
+        some(n) => n,
+        none => MAX,
+    }
+}
+
+fn saturating_pow(base: u32, exponent: i64) -> u32 {
+    match checked_pow(base, exponent) {
+        some(n) => n,
+        none => if base < 0 && exponent % 2 == 1 { MIN } else { MAX },
     }
 }
 
@@ -113,6 +180,15 @@ fn count_ones(n: u32) -> i64 {
 
 fn count_zeros(n: u32) -> i64 {
     BITS - count_ones(n)
+}
+
+// How many bits are 1 above the highest that is 0, and below the lowest.
+fn leading_ones(n: u32) -> i64 {
+    leading_zeros(to_u32(!n))
+}
+
+fn trailing_ones(n: u32) -> i64 {
+    trailing_zeros(to_u32(!n))
 }
 
 fn reverse_bits(n: u32) -> u32 {
@@ -162,6 +238,10 @@ fn overflowing_mul(a: u32, b: u32) -> (u32, bool) {
 
 // The number a text says, if it is one of this type.
 fn read(s: &string) -> option<u32> {
+    // A number without a sign has none in its text either, not even before 0.
+    if MIN == 0 && starts_with(s, "-") {
+        return none;
+    }
     match parse_i64(s) {
         some(n) => __fitting_u32(n),
         none => none,

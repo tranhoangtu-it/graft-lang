@@ -71,7 +71,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "PI" | "math::PI" | "math.pi" | "Math.PI" | "M_PI" => named("f64::PI"),
         "math::E" | "math.e" | "Math.E" => named("f64::E"),
         "f64::MAX_VALUE" => named("f64::MAX"),
-        "i64::MAX_VALUE" | "INT_MAX" | "usize::MAX" | "i32::MAX" | "u64::MAX" => named("i64::MAX"),
+        "i64::MAX_VALUE" | "INT_MAX" | "i32::MAX" | "u64::MAX" => named("i64::MAX"),
+        "usize::MAX" => named("u64::MAX"),
         "i64::MIN_VALUE" | "INT_MIN" | "i32::MIN" => named("i64::MIN"),
         _ => return None,
     })
@@ -89,7 +90,7 @@ pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static
         ("powf", 2) => "pow",
         ("sort_unstable", 1) => "sort",
         ("sort_unstable_by", 2) => "sort_by",
-        ("sort_unstable_by_key" | "sort_by_cached_key", 2) => "sort_by_key",
+        ("sort_unstable_by_key", 2) => "sort_by_key",
         ("is_alphabetic", 1) => "is_letter",
         ("into_keys", 1) => "keys",
         ("into_values", 1) => "values",
@@ -109,7 +110,7 @@ pub(super) fn is_of_rust(name: &str) -> bool {
     if name.ends_with("_mut") {
         return true;
     }
-    const KNOWN: [&str; 40] = [
+    const KNOWN: [&str; 38] = [
         "array_chunks",
         "array_windows",
         "as_ptr",
@@ -136,9 +137,7 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "overflowing_sub",
         "partition_in_place",
         "rchunks_exact",
-        "rmatches",
         "rsplit_mut",
-        "rsplit_terminator",
         "select_nth_unstable",
         "split_at_mut",
         "split_first_mut",

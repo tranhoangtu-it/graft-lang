@@ -5,7 +5,8 @@ const MIN_POSITIVE: f64 = 2.2250738585072014e-308;
 const EPSILON: f64 = 2.220446049250313e-16;
 const INFINITY: f64 = 1e308 * 10.0;
 const NEG_INFINITY: f64 = -1e308 * 10.0;
-const NAN: f64 = 0.0 * (1e308 * 10.0);
+// Without a sign, as Rust has it: what the processor makes of such a product has one.
+const NAN: f64 = -(0.0 * (1e308 * 10.0));
 const PI: f64 = 3.141592653589793;
 const E: f64 = 2.718281828459045;
 
@@ -173,6 +174,11 @@ fn __rest_of(x: f64, y: f64) -> f64 {
     __with_sign(rest, x)
 }
 
+// The order in which every number has a place: -0.0 before 0.0, and what is no number at the
+// end that its sign says. The bits of a number are in that order as a whole number once
+// those of a negative one are turned around.
 fn total_cmp(a: f64, b: f64) -> Ordering {
-    cmp(a, b)
+    let left = __word(a) ^ __word(a) >> 63 & i64::MAX;
+    let right = __word(b) ^ __word(b) >> 63 & i64::MAX;
+    cmp(left, right)
 }

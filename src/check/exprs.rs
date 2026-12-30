@@ -66,11 +66,11 @@ impl<'s> Checker<'s> {
             {
                 want
             }
-            Kind::Int => Some(Ty::I64),
+            Kind::Int => Some(cx.written_number(want)),
             // Between single quotes stands what its place calls for: a character, its number
             // or a text of one character.
             Kind::Char => Some(match want.map(Ty::target) {
-                Some(ty @ (Ty::I64 | Ty::Int(_) | Ty::String)) => ty,
+                Some(ty @ (Ty::I64 | Ty::Int(_) | Ty::Unkinded(_) | Ty::String)) => ty,
                 _ => Ty::Char,
             }),
             Kind::Float => Some(want.filter(|t| *t == Ty::F32).unwrap_or(Ty::F64)),
@@ -109,7 +109,7 @@ impl<'s> Checker<'s> {
                 match self.both_ends(n, cx) {
                     wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
                     Ty::Char => Some(Ty::Vec(&Ty::Char)),
-                    _ => Some(RANGE),
+                    kind => Some(Ty::range_of(kind)),
                 }
             }
             Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {
@@ -132,11 +132,11 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// The ends of a range.
-    pub(super) fn ends<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) {
+    /// The ends of a range, which are called for as `kind`.
+    pub(super) fn ends<'a>(&mut self, n: &'a Node, kind: Ty, cx: &mut Cx<'a>) {
         for i in 0..n.kids.len() {
             self.child(n, i, cx, |c, x, cx| {
-                c.expect(x, Ty::I64, "end of the range", cx)
+                c.expect(x, kind, "end of the range", cx)
             });
         }
         cx.note(n, RANGE);
@@ -210,7 +210,8 @@ impl<'s> Checker<'s> {
             cx.flow = without.join(cx.flow.clone());
             return Some(Ty::Bool);
         }
-        let hint = want.filter(|t| matches!(t, Ty::F64 | Ty::F32 | Ty::Int(_)) || t.is_wide());
+        let is_hint = |t: &Ty| matches!(t, Ty::F64 | Ty::F32 | Ty::Int(_) | Ty::Unkinded(_));
+        let hint = want.filter(|t| is_hint(t) || t.is_wide());
         let hint = hint.filter(|_| !is_comparison(op));
         let left = self.child(n, 0, cx, |c, x, cx| c.look(x, hint, cx));
         let left = left.map(|l| self.through(&n.kids[0], l, cx));
@@ -236,7 +237,8 @@ impl<'s> Checker<'s> {
         }
         // A literal beside a number with a point is one as well, and so is one beside a wide one.
         let types = (cx.resolve(left.ty), cx.resolve(right.ty));
-        let is_other = |t: &Ty| t.has_point() || t.is_wide() && !matches!(op, "<<" | ">>");
+        let is_open = |t: &Ty| t.is_wide() || matches!(t, Ty::Unkinded(_));
+        let is_other = |t: &Ty| t.has_point() || is_open(t) && !matches!(op, "<<" | ">>");
         let beside = Some(types.1).filter(|t| is_other(t) && *t != types.0);
         if let Some(ty) = beside.filter(|t| is_literal_for(&n.kids[0], *t)) {
             left = self.child(n, 0, cx, |c, x, cx| c.look(x, Some(ty), cx))?;
@@ -286,6 +288,15 @@ impl<'s> Checker<'s> {
         }
         // A character counts as its number, and can be added to a text.
         let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
+        let is_open = |t: Ty| matches!(t, Ty::Unkinded(_));
+        let (left, right) = match (is_open(left) || is_open(right)) && !matches!(op, "<<" | ">>") {
+            true if cx.unify(left, right) => (cx.resolve(left), cx.resolve(right)),
+            _ => (left, right),
+        };
+        // One of 128 bits may have said what the other is.
+        if let Some(found) = super::wide::operation(op, left, right) {
+            return Some(found);
+        }
         if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
         {
             let kind = |t: Ty| if t == Ty::Char { Ty::I64 } else { t };
@@ -393,7 +404,8 @@ impl<'s> Checker<'s> {
                 .is_some();
         }
         if repeat {
-            self.child(n, 1, cx, |c, x, cx| c.expect(x, Ty::I64, "count", cx));
+            let count = cx.position();
+            self.child(n, 1, cx, |c, x, cx| c.expect(x, count, "count", cx));
         }
         if !fine {
             return None;
@@ -506,8 +518,9 @@ impl<'s> Checker<'s> {
                     self.child(init, 0, cx, |c, v, cx| c.look(v, None, cx));
                     let names: Vec<&str> = def.names().collect();
                     let list = names.join(", ");
+                    let wrong = (init.val.as_str(), name);
                     let fix =
-                        self.did_you_mean(cx, init, &init.val, names.into_iter(), str::to_string);
+                        self.member_you_mean(cx, init, wrong, names.into_iter(), str::to_string);
                     let msg = format!(
                         "struct `{name}` has no field `{}`; its fields are {list}",
                         init.val
@@ -569,7 +582,8 @@ impl<'s> Checker<'s> {
                 None => {
                     let list = names.join(", ");
                     let names = names.iter().copied().filter(|n| !n.is_empty());
-                    let fix = self.did_you_mean(cx, init, &init.val, names, str::to_string);
+                    let wrong = (init.val.as_str(), found.owner);
+                    let fix = self.member_you_mean(cx, init, wrong, names, str::to_string);
                     let msg = match list.trim_matches([',', ' ']).is_empty() {
                         true => format!("the values of `{}` have no names; write `{0}(..)`", n.val),
                         false => format!("`{}` has no `{}`; it has {list}", n.val, init.val),

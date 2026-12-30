@@ -141,6 +141,93 @@ fn count_zeros(n: u64) -> i64 {
     64 - count_ones(n)
 }
 
+// Half of these numbers are negative as an `i64`, so what asks how large one is has to be
+// said again for them.
+fn is_power_of_two(n: u64) -> bool {
+    n != 0 && n & (n - 1) == 0
+}
+
+// The least power of two that is not below `n`. The greatest one is 2^63: beyond it the
+// answer is 0, which is where a number that grows too large starts over.
+fn next_power_of_two(n: u64) -> u64 {
+    let mut out: u64 = 1;
+    while out < n && out != 0 {
+        out = out << 1;
+    }
+    out
+}
+
+// The greatest exponent whose power of 2 is not greater than `n`.
+fn ilog2(n: u64, __line: i64, __site: i64) -> i64 {
+    if n == 0 {
+        panic("`ilog2` takes at least 1, found 0");
+    }
+    63 - leading_zeros(n)
+}
+
+fn ilog10(n: u64, __line: i64, __site: i64) -> i64 {
+    if n == 0 {
+        panic("`ilog10` takes at least 1, found 0");
+    }
+    let mut out = 0;
+    let mut rest = n / 10;
+    while rest != 0 {
+        rest = rest / 10;
+        out += 1;
+    }
+    out
+}
+
+// The greatest number whose square is not above `n`. It has 32 bits at most, so the squares
+// below fit.
+fn isqrt(n: u64) -> u64 {
+    let mut root: u64 = min(4294967295, to_i64(sqrt(to_f64(n))));
+    while root * root > n {
+        root -= 1;
+    }
+    while root < 4294967295 && (root + 1) * (root + 1) <= n {
+        root += 1;
+    }
+    root
+}
+
+// Only 0 has a negative that is not below 0.
+fn checked_neg(a: u64) -> option<u64> {
+    if a == 0 { some(a) } else { none }
+}
+
+fn overflowing_neg(a: u64) -> (u64, bool) {
+    (-a, a != 0)
+}
+
+fn saturating_pow(base: u64, exponent: i64) -> u64 {
+    match checked_pow(base, exponent) {
+        some(n) => n,
+        none => MAX,
+    }
+}
+
+fn overflowing_pow(base: u64, exponent: i64) -> (u64, bool) {
+    (pow(base, exponent), checked_pow(base, exponent).is_none())
+}
+
+fn wrapping_div(a: u64, b: u64, __line: i64, __site: i64) -> u64 {
+    div_euclid(a, b)
+}
+
+fn wrapping_rem(a: u64, b: u64, __line: i64, __site: i64) -> u64 {
+    rem_euclid(a, b)
+}
+
+// A shift by 64 bits or more is none.
+fn checked_shl(a: u64, n: i64) -> option<u64> {
+    if n < 0 || n > 63 { none } else { some(a << n) }
+}
+
+fn checked_shr(a: u64, n: i64) -> option<u64> {
+    if n < 0 || n > 63 { none } else { some(a >> n) }
+}
+
 fn big(n: u64) -> big {
     let half = __big_of(n >> 1);
     half + half + to_i64(n & 1)
@@ -180,11 +267,30 @@ fn try_from(n: i64) -> result<u64, TryFromIntError> {
     if n < 0 { err(__too_large_or_small(n)) } else { ok(n) }
 }
 
+// The number that is written in the digits of another base, from 2 to 36. It has room for
+// twice what an `i64` holds, so it is read here.
 fn from_str_radix(s: &string, base: i64, __line: i64, __site: i64) -> result<u64, ParseIntError> {
-    match i64::from_str_radix(s, base) {
-        ok(n) if s[0] != '-' => ok(n),
-        _ => err(__int_error(s, base, MAX, false)),
+    if base < 2 || base > 36 {
+        panic("the digits of a number are for a base from 2 to 36, not {}", base);
     }
+    let from = if starts_with(s, "+") { 1 } else { 0 };
+    let mut out: u64 = 0;
+    for i in from..len(s) {
+        let c = s[i];
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if is_letter(c) { (c | 32) - 'a' + 10 } else { 36 };
+        let next = match checked_mul(out, base) {
+            some(more) if digit < base => checked_add(more, digit),
+            _ => none,
+        };
+        let some(sum) = next else {
+            return err(__int_error(s, base, MAX, false));
+        };
+        out = sum;
+    }
+    if len(s) == from {
+        return err(__int_error(s, base, MAX, false));
+    }
+    ok(out)
 }
 
 // ---- for the compiler ---------------------------------------------------------

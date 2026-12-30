@@ -1,0 +1,20 @@
+[1, 255, 255, 255] 10 Some(255) None None 4
+None Some(0) Some(11)
+[(0, 1), (1, 0)]
+Ok([1, -5]) Err(TryFromIntError(PosOverflow))
+3
+too much
+number too large to fit in target type
+number too small to fit in target type
+7
+7
+Some(20)
+10
+8
+[1] [300]
+A
+Err("number too small to fit in target type")
+128
+9223372036854775807
+0
+2147483647

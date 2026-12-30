@@ -7,12 +7,16 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::ast::Node;
 use crate::check;
-use crate::defs::{self, Signatures, Unread, LIBRARY, RESERVED_PREFIX};
+use crate::defs::{self, Signatures, Unread, UnreadConst, LIBRARY, RESERVED_PREFIX};
 use crate::lexer::SyntaxError;
 use crate::link::{foreign_symbol, Os};
-use crate::parser::parse_file;
+use crate::parser::parse_library;
 use crate::project::{Project, SourceFile};
 use crate::types::{guarded_type, Whole};
+
+pub(crate) use catalog::Catalog;
+
+mod catalog;
 
 /// The path the diagnostics of the library carry.
 pub const PATH: &str = "<library>";
@@ -46,6 +50,7 @@ const SHARED: &[(&str, &str)] = &[
     ("iter", include_str!("prelude/iter.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/string_more.gft")),
+    ("string", include_str!("prelude/string_patterns.gft")),
     ("string", include_str!("prelude/unicode.gft")),
     ("string", include_str!("prelude/unicode_more.gft")),
     ("map", include_str!("prelude/map.gft")),
@@ -59,6 +64,7 @@ const SHARED: &[(&str, &str)] = &[
     ("BTreeSet", include_str!("prelude/btree_set.gft")),
     ("big", include_str!("prelude/big.gft")),
     ("u64", include_str!("prelude/u64.gft")),
+    ("u64", include_str!("prelude/u64_signed.gft")),
     ("u128", include_str!("prelude/u128.gft")),
     ("i128", include_str!("prelude/i128.gft")),
     ("u32", U32),
@@ -114,36 +120,54 @@ const NET_WINDOWS: &str = include_str!("prelude/net_windows.gft");
 const NET_LINUX: &str = include_str!("prelude/net_linux.gft");
 const HTTPS_WINDOWS: &str = include_str!("prelude/https_windows.gft");
 
-/// The functions of the short whole numbers, which are those of `u32` with other bounds.
+/// The short whole numbers, whose functions are those of `u32` with other bounds.
+const SHORT: [Whole; 5] = [Whole::U8, Whole::U16, Whole::I8, Whole::I16, Whole::I32];
+
+/// Text of the file for `u32` as it is for another kind of short number.
+pub(crate) fn of_kind(text: &str, kind: Whole) -> String {
+    let half = 1i64 << (kind.bits() - 1);
+    let (least, greatest) = match kind.is_signed() {
+        true => (-half, half - 1),
+        false => (0, 2 * half - 1),
+    };
+    text.replace("MIN: u32 = 0;", &format!("MIN: u32 = {least};"))
+        .replace("4294967295", &greatest.to_string())
+        .replace("BITS: i64 = 32", &format!("BITS: i64 = {}", kind.bits()))
+        .replace("u32", kind.name())
+}
+
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
     static FILES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
     FILES.get_or_init(|| {
-        let kinds = [Whole::U8, Whole::U16, Whole::I8, Whole::I16, Whole::I32];
-        let of_kind = |kind: Whole| {
-            let half = 1i64 << (kind.bits() - 1);
-            let (least, greatest) = match kind.is_signed() {
-                true => (-half, half - 1),
-                false => (0, 2 * half - 1),
-            };
-            let text = U32
-                .replace("MIN: u32 = 0;", &format!("MIN: u32 = {least};"))
-                .replace("4294967295", &greatest.to_string())
-                .replace("BITS: i64 = 32", &format!("BITS: i64 = {}", kind.bits()))
-                .replace("u32", kind.name());
-            (kind.name(), &*Box::leak(text.into_boxed_str()))
+        let file = |kind: Whole| {
+            let text: &'static str = Box::leak(of_kind(U32, kind).into_boxed_str());
+            (kind.name(), text)
         };
-        kinds.into_iter().map(of_kind).collect()
+        SHORT.into_iter().map(file).collect()
     })
+}
+
+/// The files that are there for one system only.
+fn of_system(os: Os) -> &'static [&'static str] {
+    match os {
+        Os::Windows => &[WINDOWS, WINDOWS_MORE, NET_WINDOWS, HTTPS_WINDOWS],
+        Os::Linux => &[LINUX, LINUX_MORE, NET_LINUX],
+    }
 }
 
 /// The files of the library for one system, in order.
 fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
-    let system = match os {
-        Os::Windows => vec![WINDOWS, WINDOWS_MORE, NET_WINDOWS, HTTPS_WINDOWS],
-        Os::Linux => vec![LINUX, LINUX_MORE, NET_LINUX],
-    };
     let shared = SHARED.iter().chain(short_numbers()).copied();
-    shared.chain(system.into_iter().map(|text| ("", text)))
+    shared.chain(of_system(os).iter().map(|text| ("", *text)))
+}
+
+/// The same files as they lie in the compiler: for each kind of short number the text for
+/// `u32`, and the kind.
+fn lying(os: Os) -> impl Iterator<Item = (&'static str, &'static str, Option<Whole>)> {
+    let shared = SHARED.iter().map(|(module, text)| (*module, *text, None));
+    let short = SHORT.into_iter().map(|kind| (kind.name(), U32, Some(kind)));
+    let system = of_system(os).iter().map(|text| ("", *text, None));
+    shared.chain(short).chain(system)
 }
 
 /// Gives an item of the library its full name.
@@ -165,7 +189,7 @@ pub fn project(os: Os) -> Result<Project, String> {
     let mut files = Vec::new();
     let mut items = Vec::new();
     for (module, text) in sources(os) {
-        let parsed = parse_file(text, files.len() as u32).map_err(|e| broken(&e))?;
+        let parsed = parse_library(text, files.len() as u32).map_err(|e| broken(&e))?;
         items.extend(parsed.items.into_iter().map(|i| in_library(i, module)));
         files.push(SourceFile::new(PATH, text));
     }
@@ -181,57 +205,69 @@ fn broken(e: &SyntaxError) -> String {
 /// line and stands no deeper than the item itself.
 /// Each comes with the number of lines before it.
 fn split_items(file: &'static str) -> Vec<(u32, &'static str)> {
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(64);
     let mut start = None;
-    let mut at = 0;
-    for (above, line) in (0..).zip(file.split_inclusive('\n')) {
-        // Most lines are inside of an item or are comments, which neither starts nor ends one.
-        if let [b' ' | b'/' | b'\n' | b'\r', ..] = line.as_bytes() {
-            at += line.len();
-            continue;
-        }
-        let text = line.trim_end();
+    for_lines(file.as_bytes(), |above, at| {
+        let rest = &file[at..];
+        let end = rest.find('\n').map_or(rest.len(), |end| end + 1);
+        let text = rest[..end].trim_end();
         let begins = ["fn ", "struct ", "enum ", "const ", "trait "]
             .iter()
             .any(|word| text.starts_with(word));
         if begins {
             start = Some((above, at));
         }
-        at += line.len();
         let ends = match text.as_bytes() {
             [b'}' | b']', ..] => true,
             _ => begins && text.ends_with([';', '}']),
         };
         if let (true, Some((above, from))) = (ends && !text.ends_with('{'), start) {
-            items.push((above, &file[from..at]));
+            items.push((above, &file[from..at + end]));
             start = None;
         }
-    }
+    });
     items
 }
 
-/// The full name of a function of the library, by its text.
-fn name_of(text: &str, module: &str) -> Option<String> {
-    let rest = text.strip_prefix("fn ")?;
-    let name = &rest[..rest.find(['(', '<'])?];
-    Some(full_name(name, module))
+/// Calls `f` for every line that starts with something else than white space or a comment,
+/// with the number of lines before it and where it starts. The others, which are most, are
+/// inside of an item. This goes through all of the library in every run, so it looks at
+/// eight bytes at a time.
+fn for_lines(text: &[u8], mut f: impl FnMut(u32, usize)) {
+    const EACH: u64 = u64::from_ne_bytes([1; 8]);
+    const LOW: u64 = EACH * 0x7f;
+    let is_outside = |at: usize| !matches!(text.get(at), None | Some(b' ' | b'/' | b'\n' | b'\r'));
+    let mut above = 0;
+    if is_outside(0) {
+        f(0, 0);
+    }
+    let mut see = |at: usize| {
+        above += 1;
+        if is_outside(at + 1) {
+            f(above, at + 1);
+        }
+    };
+    let (parts, rest) = text.as_chunks::<8>();
+    for (i, part) in parts.iter().enumerate() {
+        let other = u64::from_le_bytes(*part) ^ (EACH * u64::from(b'\n'));
+        // The highest bit of each byte that is a line end.
+        let mut found = !(((other & LOW) + LOW) | other | LOW);
+        while found != 0 {
+            see(i * 8 + found.trailing_zeros() as usize / 8);
+            found &= found - 1;
+        }
+    }
+    for (i, _) in rest.iter().enumerate().filter(|(_, b)| **b == b'\n') {
+        see(text.len() - rest.len() + i);
+    }
 }
 
 fn full_name(name: &str, module: &str) -> String {
-    if name.starts_with(RESERVED_PREFIX) {
-        return name.to_string();
+    match module {
+        _ if name.starts_with(RESERVED_PREFIX) => name.to_string(),
+        "" => format!("{LIBRARY}::{name}"),
+        module => format!("{LIBRARY}::{module}::{name}"),
     }
-    // Without `format!`: this is done for every function of the library in every run.
-    let mut full = String::with_capacity(LIBRARY.len() + module.len() + name.len() + 4);
-    for part in [LIBRARY, module, name] {
-        if !part.is_empty() {
-            if !full.is_empty() {
-                full.push_str("::");
-            }
-            full.push_str(part);
-        }
-    }
-    full
 }
 
 /// The symbols of all functions of other libraries that the library calls, for a program that
@@ -266,20 +302,23 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     };
     let load = || {
         let mut declared = Vec::new();
-        // Room for all, so that the table is not made anew while it fills.
-        let mut unread = HashMap::with_capacity(2700);
-        for (file, (module, source)) in sources(os).enumerate() {
+        // Room for all, so that nothing is moved while it fills.
+        let mut unread = Catalog::with_room(2700);
+        let mut consts = HashMap::new();
+        for (file, (module, source, kind)) in (0..).zip(lying(os)) {
             for (above, text) in split_items(source) {
-                match name_of(text, module) {
-                    Some(name) => {
-                        unread.insert(name, Unread::new(module, file as u32, above, text));
-                    }
-                    None => declared.push(parse_one(text, file as u32, module)?),
+                if let Some(function) = Unread::new(module, file, above, text, kind) {
+                    unread.add(function);
+                } else if let Some(name) = UnreadConst::name(text) {
+                    let constant = UnreadConst::new(file, text, kind);
+                    consts.insert(full_name(name, module), constant);
+                } else {
+                    declared.push(parse_one(text, file, module)?);
                 }
             }
         }
         let mut sigs = defs::library_signatures(&declared);
-        sigs.set_unread(unread);
+        sigs.set_unread(unread, consts);
         Ok(Library {
             sigs,
             checked: Mutex::new(HashSet::new()),
@@ -297,7 +336,7 @@ fn move_down(n: &Node, lines: u32) {
 }
 
 fn parse_one(text: &str, file: u32, module: &str) -> Result<Node, String> {
-    let mut items = parse_file(text, file).map_err(|e| broken(&e))?.items;
+    let mut items = parse_library(text, file).map_err(|e| broken(&e))?.items;
     match (items.pop(), items.pop()) {
         (Some(item), None) => Ok(in_library(item, module)),
         _ => Err(format!("the library does not have one item in `{text}`")),
@@ -317,7 +356,7 @@ impl Library {
             return Ok(None);
         };
         let read = || {
-            let item = parse_one(function.text, function.file, function.module)?;
+            let item = parse_one(&function.text(), function.file, function.module)?;
             move_down(&item, function.above);
             Ok(item)
         };
@@ -353,6 +392,26 @@ mod tests {
     }
 
     #[test]
+    fn a_constant_read_alone_is_the_one_in_its_file() {
+        for os in [Os::Windows, Os::Linux] {
+            let whole = project(os).expect("the library parses");
+            let of_file = defs::library_signatures(&whole.items);
+            let library = library(os).expect("the library loads");
+            let named: Vec<&str> = library.sigs.constant_names("");
+            let consts = whole.items.iter().filter(|i| i.kind == Kind::Const);
+            let mut count = 0;
+            for item in consts {
+                let alone = library.sigs.constant(&item.val).expect("it is there");
+                let meant = of_file.constant(&item.val).expect("it is there");
+                let same = (alone.ty, alone.value.hash()) == (meant.ty, meant.value.hash());
+                assert!(same, "{}", item.val);
+                count += 1;
+            }
+            assert_eq!(named.len(), count);
+        }
+    }
+
+    #[test]
     fn a_function_read_alone_is_the_one_in_its_file() {
         for os in [Os::Windows, Os::Linux] {
             let whole = project(os).expect("the library parses");
@@ -367,10 +426,10 @@ mod tests {
                     functions += 1;
                 }
             }
-            assert_eq!(library.sigs.unread.len(), functions);
+            assert_eq!(library.sigs.unread.names().len(), functions);
             // What is read of a function before it is called says the same of its types.
             for item in whole.items.iter().filter(|i| i.kind == Kind::Fn) {
-                let unread = &library.sigs.unread[&item.val];
+                let unread = library.sigs.unread.get(&item.val).expect("it is there");
                 let declared = unread.declaration();
                 // `ParseIntError::to_string` says itself where it belongs.
                 let own = format!("fn {}::", unread.module);

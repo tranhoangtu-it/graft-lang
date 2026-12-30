@@ -1,0 +1,23 @@
+7 7 7 7 7 100
+Celsius(21.0) Celsius(5.0)
+Ok(Even(4)) Err("5 is odd or out") Err("300 is odd or out")
+4
+Totals { count: 0, sum: 0, mean: 0.0, best: None, name: "" } Totals { count: 1, sum: 0, mean: 0.0, best: None, name: "" }
+0 [] (0, "", false)
+0 12
+0 0 0
+256 4
+350 350 1000000
+6 4 0.020000001
+[("a", 1), ("b", 2)]
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(NegOverflow))
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow))
+255
+number too large to fit in target type
+-1
+-2
+-5 -5
+Err(TryFromIntError(PosOverflow))
+number too large to fit in target type / TryFromIntError(PosOverflow)
+Err(TryFromIntError(PosOverflow))
+[1, 2]

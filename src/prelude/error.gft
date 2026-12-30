@@ -26,6 +26,15 @@ enum TryFromIntError {
     TryFromIntError(IntErrorKind),
 }
 
+// Why a number is no character, and why a character is no number of a smaller kind.
+enum CharTryFromError {
+    CharTryFromError(unit),
+}
+
+enum TryFromCharError {
+    TryFromCharError(unit),
+}
+
 enum FloatErrorKind {
     Empty,
     Invalid,
@@ -72,6 +81,14 @@ fn ParseIntError::kind(e: &ParseIntError) -> IntErrorKind {
 fn TryFromIntError::to_string(e: &TryFromIntError) -> string {
     let TryFromIntError(kind) = e;
     __overflow(kind)
+}
+
+fn CharTryFromError::to_string(e: &CharTryFromError) -> string {
+    "converted integer out of range for `char`"
+}
+
+fn TryFromCharError::to_string(e: &TryFromCharError) -> string {
+    "unicode code point out of range"
 }
 
 fn ParseFloatError::to_string(e: &ParseFloatError) -> string {

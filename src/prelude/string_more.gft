@@ -37,20 +37,10 @@ fn replacen(s: &string, old: &string, new: &string, count: i64) -> string {
 }
 
 fn rsplitn(s: &string, count: i64, at: &string) -> vec<string> {
-    let mut out: vec<string> = [];
-    let mut to = len(s);
-    while len(out) < count - 1 {
-        let found = rfind(__part(s, 0, to), at);
-        let Some(i) = found else {
-            break;
-        };
-        out.push(__part(s, i + len(at), to));
-        to = i;
+    if count < 1 {
+        return [];
     }
-    if count > 0 {
-        out.push(__part(s, 0, to));
-    }
-    out
+    __before_spots(s, __spots_back(s, at).take(count - 1))
 }
 
 // Like `split`, but each part keeps what ended it.
@@ -77,7 +67,7 @@ fn matches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
     chars(s).filter(|c| is(c)).map(|c| to_string(c))
 }
 
-fn match_indices(s: &string, part: &string) -> vec<(i64, string)> {
+fn match_indices(s: &string, part: &string) -> vec<(usize, string)> {
     let mut out: vec<(i64, string)> = [];
     if len(part) == 0 {
         for i in 0..len(s) {
