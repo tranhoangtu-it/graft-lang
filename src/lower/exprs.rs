@@ -534,6 +534,13 @@ impl<'a> Lowerer<'a> {
         if matches!(ty, Ty::Dyn(..)) && spot.ty != ty {
             return self.object_lent(spot.place, spot.ty, ty)?.address();
         }
+        if spot.ty != ty && spot.ty.leads_as(ty).is_some() {
+            // `Rc::downgrade(&log)` for a `Weak<dyn Listener>`: one more owner until it is done.
+            let own = self.clone_of(spot.ty, spot.place)?;
+            let made = self.known_by_trait(own, spot.ty, ty)?;
+            let place = self.kept(made, ty)?.place;
+            return self.borrowed(place, ty);
+        }
         self.borrowed(spot.place, ty)
     }
 
@@ -587,6 +594,13 @@ impl<'a> Lowerer<'a> {
                     true => Ok(vec![Expr::Const(0); self.layouts.width(ty)?]),
                     false => self.object(values, own, ty),
                 };
+            }
+        }
+        if ty.behind().is_some() || matches!(ty, Ty::Named("weak", _)) {
+            let own = self.ty(n)?;
+            if own != ty && own.leads_as(ty).is_some() {
+                let values = self.value_of(n, own)?;
+                return self.known_by_trait(values, own, ty);
             }
         }
         let values = match ty == ERROR && self.is_other_error(n)? {

@@ -556,6 +556,12 @@ impl<'a> Lowerer<'a> {
     // ---- calls of the runtime ---------------------------------------------
 
     fn need(&mut self, what: Instance) -> String {
+        let what = match what {
+            Instance::Fn(name, types @ [of]) if of.is_known_by_trait() => {
+                Instance::Fn(objects::of_views(name).unwrap_or(name), types)
+            }
+            what => what,
+        };
         if !self.needs.contains(&what) {
             self.needs.push(what);
         }

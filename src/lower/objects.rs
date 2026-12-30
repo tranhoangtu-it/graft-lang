@@ -33,6 +33,41 @@ pub(crate) enum Word {
     Table(String),
 }
 
+/// The function that takes the place of one of the library where a handle can be a view, see
+/// `views.gft`.
+pub(super) fn of_views(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "__clone_arc" => "__view_clone_arc",
+        "__drop_arc" => "__view_drop_arc",
+        "std::arc::strong_count" => "__view_strong_count",
+        "std::arc::weak_count" => "__view_weak_count",
+        "std::arc::ptr_eq" => "__view_ptr_eq",
+        "std::arc::downgrade" => "__view_downgrade",
+        "std::arc::try_unwrap" => "__view_try_unwrap",
+        "__clone_weak" => "__view_clone_weak",
+        "__drop_weak" => "__view_drop_weak",
+        "std::weak::upgrade" => "__view_upgrade",
+        "std::weak::strong_count" => "__view_weak_strong_count",
+        "std::refcell::borrow" => "__view_borrow",
+        "std::refcell::borrow_mut" => "__view_borrow_mut",
+        "std::refcell::try_borrow" => "__view_try_borrow",
+        "std::refcell::try_borrow_mut" => "__view_try_borrow_mut",
+        "std::refcell::replace" => "__view_replace",
+        "__show_refcell" => "__view_show_refcell",
+        "std::rwlock::read" => "__view_read",
+        "std::rwlock::write" => "__view_write",
+        "std::rwlock::try_read" => "__view_try_read",
+        "std::rwlock::try_write" => "__view_try_write",
+        "std::mutex::new" => "__view_mutex",
+        "std::mutex::lock" => "__view_lock",
+        "std::mutex::try_lock" => "__view_try_lock",
+        "__drop_read_guard" => "__view_drop_read_guard",
+        "__drop_write_guard" => "__view_drop_write_guard",
+        "__drop_guard" => "__view_drop_guard",
+        _ => return None,
+    })
+}
+
 /// What stands for values that nobody can write.
 fn unwritten(of: Ty) -> Expr {
     Expr::Text(of.name())
@@ -53,6 +88,21 @@ impl Lowerer<'_> {
         }
         let cell = self.cell(values)?;
         Ok(vec![cell, self.object_table(ty, of)])
+    }
+
+    /// A handle of type `ty` as one of type `to`, which knows the value it leads to only by a
+    /// trait. Both have a share in the same value, see `views.gft`.
+    pub(super) fn known_by_trait(&mut self, values: Vec<Expr>, ty: Ty, to: Ty) -> R<Vec<Expr>> {
+        let (Some((value, of)), Ty::Named(_, held)) = (ty.leads_as(to), ty) else {
+            return internal(format!("a `{}` as a `{}`", ty.name(), to.name()));
+        };
+        let is_in_lock = held.first() != Some(&value);
+        let end = self.need(Instance::Fn("__let_go_of_arc", held));
+        let mut words = values;
+        words.push(self.object_table(value, of));
+        words.push(Expr::FnValue(end));
+        words.push(Expr::Const(i64::from(is_in_lock)));
+        Ok(vec![self.runtime("__view", words)])
     }
 
     /// Where the two words are for a value of type `ty` that is only lent as an `of`.

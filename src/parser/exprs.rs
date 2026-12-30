@@ -374,7 +374,8 @@ impl Parser {
     fn conversion_of_object(&mut self, value: Node) -> R<Node> {
         let ty = self.type_value()?;
         let span = self.span(value.span.start, self.last_end);
-        if !matches!(ty, Ty::Dyn(..)) {
+        let is_shared = matches!(ty, Ty::Named("arc" | "weak", [of]) if of.is_known_by_trait());
+        if !matches!(ty, Ty::Dyn(..)) && !is_shared {
             return Ok(value);
         }
         let to = Node::new(Kind::Type, ty.name(), vec![]).at(span);
@@ -388,7 +389,8 @@ impl Parser {
             T::Amp | T::LParen => true,
             T::Ident(w) => {
                 let last = w.rsplit("::").next().unwrap_or(w);
-                w == "dyn" || matches!(last, "Box" | "Rc" | "Arc") && *self.peek2() == T::Lt
+                let is_handle = matches!(last, "Box" | "Rc" | "Arc" | "Weak" | "arc" | "weak");
+                w == "dyn" || is_handle && *self.peek2() == T::Lt
             }
             _ => false,
         };

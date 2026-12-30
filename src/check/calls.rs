@@ -1850,6 +1850,7 @@ impl<'s> Checker<'s> {
                 let items = got.element().or(got.items().filter(|_| !mutable));
                 items.is_some_and(|g| cx.unify(*e, g))
             }
+            _ if mutable && got.leads_as(cx.resolve(target)).is_some() => false,
             _ => self.goes_into(a, target, got, cx),
         };
         if target == Ty::String && got == Ty::Char && !mutable {

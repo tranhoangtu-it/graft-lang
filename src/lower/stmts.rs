@@ -444,7 +444,13 @@ impl<'a> Lowerer<'a> {
         };
         // Another handle, or a value behind the one that is there.
         let target = match target.ty.behind().is_some() {
-            true => self.through(target, ty),
+            true => {
+                let there = self.through(target, ty);
+                if let Ty::Dyn(..) = ty {
+                    self.stays_the_same(&there.place, &mut values)?;
+                }
+                there
+            }
             false => target,
         };
         let width = self.layouts.width(ty)?;
@@ -458,6 +464,21 @@ impl<'a> Lowerer<'a> {
             None => self.replaced(target.place, ty, &mut values)?,
         };
         self.write(place, values)
+    }
+
+    /// Ends the program where another value would take the place of one in a lock that somebody
+    /// else knows by its own type.
+    fn stays_the_same(&mut self, place: &Place, values: &mut [Expr]) -> R<()> {
+        let Place::Memory { base, .. } = place else {
+            return Ok(());
+        };
+        let mut words = vec![base.clone()];
+        words.extend(self.blame_line(self.names_line));
+        self.after(values, |s| {
+            let check = s.runtime("__stays", words);
+            s.out.push(Stmt::Do(check));
+            Ok(())
+        })
     }
 
     /// Frees what is in a place that belongs to no variable, before `values` go
@@ -581,6 +602,9 @@ impl<'a> Lowerer<'a> {
             Ok(s.spot(target)?.place)
         })?;
         self.release(&guards)?;
+        if matches!((ty, &target.kind), (Ty::Dyn(..), Kind::Unary | Kind::Call)) {
+            self.stays_the_same(&place, &mut values)?;
+        }
         let place = self.replaced(place, ty, &mut values)?;
         self.write(place, values)
     }

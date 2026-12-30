@@ -756,6 +756,35 @@ impl Ty {
         }
     }
 
+    /// For a handle that others may share, and that goes where one of type `to` is called for
+    /// which knows the value only by a trait, as an `arc<Log>` where an `arc<dyn Listener>` is:
+    /// the type of the value and the `dyn`. The value can lie in a lock inside of the `arc`.
+    pub(crate) fn leads_as(self, to: Ty) -> Option<(Ty, Ty)> {
+        let (Ty::Named(name @ ("arc" | "weak"), [value]), Ty::Named(other, [of])) = (self, to)
+        else {
+            return None;
+        };
+        let (value, of) = match (*value, *of) {
+            (Ty::Named(lock @ ("refcell" | "mutex" | "rwlock"), [v]), Ty::Named(o, [of]))
+                if lock == o =>
+            {
+                (*v, *of)
+            }
+            both => both,
+        };
+        let is_known = !matches!(value, Ty::Dyn(..));
+        (name == other && is_known && matches!(of, Ty::Dyn(..))).then_some((value, of))
+    }
+
+    /// Whether a handle to a value of this type can be one that knows it only by a trait.
+    pub(crate) fn is_known_by_trait(self) -> bool {
+        match self {
+            Ty::Dyn(..) => true,
+            Ty::Named("refcell" | "mutex" | "rwlock", [of]) => matches!(of, Ty::Dyn(..)),
+            _ => false,
+        }
+    }
+
     /// The function in a value of type `once<fn(A) -> B>`.
     pub(crate) fn called_once(self) -> Option<Ty> {
         match self {

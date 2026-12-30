@@ -185,6 +185,12 @@ impl Checker<'_> {
             got,
             Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
         );
+        if let Some((value, of)) = got.leads_as(want) {
+            if let Err(lack) = self.has_trait(value, of, cx) {
+                self.error(cx, lack.code, n, lack.msg, lack.fix);
+            }
+            return true;
+        }
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }

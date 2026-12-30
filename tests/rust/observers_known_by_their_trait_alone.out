@@ -1,0 +1,9 @@
+2 1
+3 2
+16 ["log: hello", "log: bye"]
+2
+1
+drop counter c1 16
+gone
+true
+end

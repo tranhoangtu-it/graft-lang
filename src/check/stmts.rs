@@ -173,6 +173,8 @@ impl<'s> Checker<'s> {
             }
             let fits = match want {
                 Some(Ty::Slice(e, _)) => got.element().is_some_and(|g| cx.unify(*e, g)),
+                // A look at a handle is one at the handle itself, whatever it leads to.
+                Some(want) if got.leads_as(want.target()).is_some() => false,
                 Some(want) => c.goes_into(x, want.target(), got, cx),
                 None => true,
             };

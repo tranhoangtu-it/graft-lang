@@ -1,0 +1,355 @@
+// Handles to a value whose type somebody else knows. An `arc<dyn Listener>` that is made of an
+// `arc<Log>` leads to a block of its own, a view: how many handles lead to the view, the
+// address of the block that the value lies in with a minus before it, where a plain block
+// counts its `weak` handles, and from byte 16 on what the handle leads to. That is the address of
+// the value and of its table, or for an `arc<refcell<dyn Listener>>` a lock that is a view as
+// well: how many hold it by this view, the lock that is meant with a minus before it, and from
+// byte 16 on the address of the value and its table. At byte 32 of a view is the function
+// that takes one owner from the block of the value, and at byte 40 the lock, if there is one.
+//
+// All who own the value are counted in its own block. A program that has a `dyn` behind a
+// handle gets these functions in the place of those in `arc.gft`, `weak.gft`,
+// `refcell.gft`, `rwlock.gft` and `mutex.gft`, see `Lowerer::need`.
+
+// The block that counts and is locked.
+fn __root(at: i64) -> i64 {
+    let of = __peek(at + 8);
+    if of < 0 { -of } else { at }
+}
+
+fn __view(of: i64, table: i64, end: i64, is_in_lock: i64) -> i64 {
+    if of == 0 {
+        return 0;
+    }
+    let at = __alloc(48);
+    __poke(at, 1);
+    __poke(at + 8, -of);
+    __poke(at + 32, end);
+    if is_in_lock == 0 {
+        __poke(at + 16, of + 16);
+        __poke(at + 24, table);
+        __poke(at + 40, 0);
+        return at;
+    }
+    let inner = __peek(of + 16);
+    let lock = __alloc(32);
+    __poke(lock, 0);
+    __poke(lock + 8, -inner);
+    __poke(lock + 16, inner + 16);
+    __poke(lock + 24, table);
+    __poke(at + 16, lock);
+    __poke(at + 24, 0);
+    __poke(at + 40, lock);
+    at
+}
+
+// One handle less leads to a view. Who still holds its lock frees that.
+fn __leave_view(at: i64) {
+    if __fetch_add(at, -1) != 1 {
+        return;
+    }
+    let lock = __peek(at + 40);
+    if lock != 0 && __fetch_add(lock, 1 << 40) == 0 {
+        __free(lock);
+    }
+    __free(at);
+}
+
+fn __let_go_of_arc<T>(at: i64) {
+    let a: arc<T> = __own(at);
+    __drop_arc(a);
+    __forget(a);
+}
+
+// ---- `arc` and `weak` ----------------------------------------------------------------
+
+fn __view_clone_arc<T>(a: &arc<T>) -> arc<T> {
+    let at = __word(a);
+    let of = __root(at);
+    __fetch_add(of, 1);
+    if of != at {
+        __fetch_add(at, 1);
+    }
+    __own(at)
+}
+
+fn __view_drop_arc<T>(a: &arc<T>) {
+    let at = __word(a);
+    if at == 0 {
+        return;
+    }
+    let of = __root(at);
+    if of != at {
+        let end: fn(i64) = __own(__peek(at + 32));
+        end(of);
+        __leave_view(at);
+    } else if __fetch_add(at, -1) == 1 {
+        __end_shared(a);
+    }
+}
+
+fn __view_strong_count<T>(a: &arc<T>) -> usize {
+    __look(__root(__word(a)))
+}
+
+fn __view_weak_count<T>(a: &arc<T>) -> usize {
+    __look(__root(__word(a)) + 8) - 1
+}
+
+fn __view_ptr_eq<T>(a: &arc<T>, b: &arc<T>) -> bool {
+    __root(__word(a)) == __root(__word(b))
+}
+
+fn __view_downgrade<T>(a: &arc<T>) -> weak<T> {
+    let at = __word(a);
+    let of = __root(at);
+    __fetch_add(of + 8, 1);
+    if of != at {
+        __fetch_add(at, 1);
+    }
+    __own(at)
+}
+
+// Nobody can have the value itself without knowing its type.
+fn __view_try_unwrap<T>(a: arc<T>) -> result<T, arc<T>> {
+    let at = __word(a);
+    if __root(at) != at || __exchange_if(at, 1, 0) != 1 {
+        return err(a);
+    }
+    __forget(a);
+    let value: T = __take_value(at + 16);
+    if __fetch_add(at + 8, -1) == 1 {
+        __free(at);
+    }
+    ok(value)
+}
+
+fn __view_clone_weak<T>(w: &weak<T>) -> weak<T> {
+    let at = __word(w);
+    if at != 0 {
+        let of = __root(at);
+        __fetch_add(of + 8, 1);
+        if of != at {
+            __fetch_add(at, 1);
+        }
+    }
+    __own(at)
+}
+
+fn __view_drop_weak<T>(w: &weak<T>) {
+    let at = __word(w);
+    if at == 0 {
+        return;
+    }
+    let of = __root(at);
+    if __fetch_add(of + 8, -1) == 1 {
+        __free(of);
+    }
+    if of != at {
+        __leave_view(at);
+    }
+}
+
+fn __view_upgrade<T>(w: &weak<T>) -> option<arc<T>> {
+    let at = __word(w);
+    if at == 0 {
+        return none;
+    }
+    let of = __root(at);
+    loop {
+        let owners = __look(of);
+        if owners == 0 {
+            return none;
+        }
+        if __exchange_if(of, owners, owners + 1) == owners {
+            if of != at {
+                __fetch_add(at, 1);
+            }
+            return some(__own(at));
+        }
+    }
+}
+
+fn __view_weak_strong_count<T>(w: &weak<T>) -> usize {
+    if __word(w) == 0 { 0 } else { __look(__root(__word(w))) }
+}
+
+// ---- locks ---------------------------------------------------------------------------
+
+// Holds a lock whose own word was changed already.
+fn __held<G>(at: i64) -> G {
+    if __root(at) != at {
+        __fetch_add(at, 1);
+    }
+    __own(at)
+}
+
+// The holder of a lock that is a view is gone, and so is the lock itself, if `is_over`.
+fn __leave_lock(at: i64, is_over: bool) {
+    if is_over {
+        let of = __root(at);
+        let (table, value) = (__peek(at + 24), of + 16);
+        if __peek(table + 8) != 0 {
+            let end: fn(i64) = __own(table + 8);
+            end(if __peek(table) == 8 { __peek(value) } else { value });
+        }
+        __free(of);
+    }
+    if __fetch_add(at, -1) == (1 << 40) + 1 {
+        __free(at);
+    }
+}
+
+fn __view_borrow<T>(c: &refcell<T>, __line: i64, __site: i64) -> read_guard<T> {
+    let of = __root(__word(c));
+    if __peek(of) < 0 {
+        panic("already mutably borrowed");
+    }
+    __poke(of, __peek(of) + 1);
+    __held(__word(c))
+}
+
+fn __view_borrow_mut<T>(c: &refcell<T>, __line: i64, __site: i64) -> write_guard<T> {
+    let of = __root(__word(c));
+    if __peek(of) != 0 {
+        panic("already borrowed");
+    }
+    __poke(of, -1);
+    __held(__word(c))
+}
+
+fn __view_try_borrow<T>(c: &refcell<T>) -> result<read_guard<T>, string> {
+    if __peek(__root(__word(c))) < 0 { err("already mutably borrowed") } else { ok(borrow(c)) }
+}
+
+fn __view_try_borrow_mut<T>(c: &refcell<T>) -> result<write_guard<T>, string> {
+    if __peek(__root(__word(c))) != 0 { err("already borrowed") } else { ok(borrow_mut(c)) }
+}
+
+// Another value would have another type, which those who know the type could not tell.
+fn __stays(at: i64, __line: i64, __site: i64) {
+    if __root(at) != at {
+        panic("another value cannot take the place of one that is shared by its own type");
+    }
+}
+
+fn __view_replace<T>(c: &refcell<T>, value: T, __line: i64, __site: i64) -> T {
+    let at = __word(c);
+    __stays(at);
+    if __peek(at) != 0 {
+        panic("already borrowed");
+    }
+    let before: T = __take_value(at + 16);
+    __put_value(at + 16, value);
+    before
+}
+
+fn __view_show_refcell<T>(out: i64, c: &refcell<T>) -> i64 {
+    let start = __add(out, __word("RefCell { value: "));
+    if __peek(__root(__word(c))) < 0 {
+        return __add(start, __word("<borrowed> }"));
+    }
+    let value: T = __take_value(__word(c) + 16);
+    let shown = __show(start, value);
+    __forget(value);
+    __add(shown, __word(" }"))
+}
+
+fn __view_let_go<T>(at: i64, change: i64, like: &mutex<T>) {
+    let of = __root(at);
+    if of == at {
+        return __let_go_of(at, change, like);
+    }
+    let after = __fetch_add(of, change) + change;
+    if after == 0 && __peek(of + 8) != 0 {
+        __wake(of, -1);
+    }
+    __leave_lock(at, after == 1 << 40);
+}
+
+fn __view_drop_read_guard<T>(g: &read_guard<T>) {
+    let at = __word(g);
+    if at != 0 {
+        let like: mutex<T> = __own(at);
+        __view_let_go(at, -1, like);
+        __forget(like);
+    }
+}
+
+fn __view_drop_write_guard<T>(g: &write_guard<T>) {
+    let at = __word(g);
+    if at != 0 {
+        let like: mutex<T> = __own(at);
+        __view_let_go(at, 1, like);
+        __forget(like);
+    }
+}
+
+fn __view_read<T>(l: &rwlock<T>) -> result<read_guard<T>, poisoned<read_guard<T>>> {
+    let of = __root(__word(l));
+    while !__try_shared(of) {
+        __wait_for_change(of);
+    }
+    ok(__held(__word(l)))
+}
+
+fn __view_write<T>(l: &rwlock<T>) -> result<write_guard<T>, poisoned<write_guard<T>>> {
+    let of = __root(__word(l));
+    while __exchange_if(of, 0, -1) != 0 {
+        __wait_for_change(of);
+    }
+    ok(__held(__word(l)))
+}
+
+fn __view_try_read<T>(l: &rwlock<T>) -> result<read_guard<T>, string> {
+    if __try_shared(__root(__word(l))) { ok(__held(__word(l))) } else { err("WouldBlock") }
+}
+
+fn __view_try_write<T>(l: &rwlock<T>) -> result<write_guard<T>, string> {
+    if __exchange_if(__root(__word(l)), 0, -1) == 0 {
+        ok(__held(__word(l)))
+    } else {
+        err("WouldBlock")
+    }
+}
+
+// The second word of a mutex says nothing elsewhere.
+fn __view_mutex<T>(value: T) -> mutex<T> {
+    let like: vec<T> = [];
+    let at = __alloc(16 + __stride(like));
+    __poke(at, 0);
+    __poke(at + 8, 0);
+    __put_value(at + 16, value);
+    __own(at)
+}
+
+fn __view_lock<T>(m: &mutex<T>) -> result<guard<T>, poisoned<guard<T>>> {
+    __lock_of_program(__root(__word(m)));
+    ok(__held(__word(m)))
+}
+
+fn __view_try_lock<T>(m: &mutex<T>) -> result<guard<T>, string> {
+    if __exchange_if(__root(__word(m)), 0, 1) != 0 {
+        return err("WouldBlock");
+    }
+    ok(__held(__word(m)))
+}
+
+fn __view_drop_guard<T>(g: &guard<T>) {
+    let at = __word(g);
+    if at == 0 {
+        return;
+    }
+    let of = __root(at);
+    let before = __exchange(of, 0);
+    if before == 2 {
+        __wake(of, 1);
+    }
+    if of != at {
+        __leave_lock(at, before > 2);
+    } else if before > 2 {
+        let like: mutex<T> = __own(at);
+        __free_held(at, like);
+        __forget(like);
+    }
+}

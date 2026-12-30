@@ -226,3 +226,20 @@ fn the_parser_notes_the_line_of_every_statement() {
     let lines: Vec<u32> = body.kids.iter().map(|s| s.line.get()).collect();
     assert_eq!(lines, [3, 5]);
 }
+
+/// Who knows a shared value by its own type could not tell a value of another type in its place.
+#[test]
+fn another_value_does_not_take_the_place_of_one_that_is_shared() {
+    let known = "trait Up { fn up(self: &mut Self); }\nstruct Count { n: i64, name: string }\nfn Count::up(self: &mut Count) { self.n += 1; }\n";
+    for change in [
+        "*b.borrow_mut() = Count { n: 5, name: \"z\" };",
+        "b.replace(Count { n: 5, name: \"z\" });",
+    ] {
+        let source = format!(
+            "{known}fn main() {{\n    let a = arc::new(refcell::new(Count {{ n: 0, name: \"x\" }}));\n    let b: arc<refcell<dyn Up>> = a.clone();\n    {change}\n    print(a.borrow().n);\n}}\n"
+        );
+        let (_, error) = fails(&source);
+        let want = "another value cannot take the place of one that is shared by its own type";
+        assert!(error.contains(want), "{change}: {error}");
+    }
+}
