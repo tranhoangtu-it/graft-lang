@@ -749,7 +749,7 @@ impl Parser {
         Some(Node::new(Kind::Guard, "", vec![both]).at(span))
     }
 
-    fn taken_apart(
+    pub(super) fn taken_apart(
         &mut self,
         pattern: Node,
         cond: Option<Node>,

@@ -73,6 +73,8 @@ impl<'a> Lowerer<'a> {
             Ty::Char => self.runtime("__show_char", vec![out, value]),
             Ty::String if inside => self.runtime("__show_quoted", vec![out, value]),
             Ty::String => self.runtime("__add", vec![out, value]),
+            // In a map or a struct; alone it is not shown.
+            Ty::Unit if inside => self.runtime("__add", vec![out, Expr::Text("()".to_string())]),
             Ty::Unit => out,
             Ty::Fn(..) => {
                 self.discard(vec![value]);
@@ -599,9 +601,6 @@ impl<'a> Lowerer<'a> {
                     let mut any = false;
                     for (p, name) in parts.iter().zip(&names) {
                         s.show_text(out, &lead);
-                        if p.ty == Ty::Unit {
-                            s.show_text(out, "()");
-                        }
                         if is_named {
                             s.show_text(out, &format!("{name}: "));
                         }

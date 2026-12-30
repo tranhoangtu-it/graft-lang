@@ -783,6 +783,9 @@ impl<'a> Lowerer<'a> {
     /// A name that is no variable or constant: a variant without values or a
     /// function.
     fn name(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if n.val == crate::ast::NOTHING {
+            return Ok(Vec::new());
+        }
         let Some((full, args)) = self.target(n) else {
             return internal(format!("`{}` was not looked up", n.val));
         };

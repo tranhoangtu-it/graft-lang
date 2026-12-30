@@ -447,6 +447,9 @@ pub(crate) fn is_empty_part(n: &Node) -> bool {
         && n.kids[0].kids.is_empty()
 }
 
+/// The value that says nothing, `()`, as a name.
+pub const NOTHING: &str = "()";
+
 /// The condition of an arm, if it has one.
 pub fn guard(arm: &Node) -> Option<&Node> {
     let before = arm.kids.len().checked_sub(2)?;

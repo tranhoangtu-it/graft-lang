@@ -427,6 +427,9 @@ impl<'s> Checker<'s> {
         fields: &str,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        if n.val == crate::ast::NOTHING {
+            return Some(Looked::made(Ty::Unit));
+        }
         let hidden = root.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
         if let Some(ty) = self.const_of_param(n, root, cx) {
             return Some(Looked::made(ty));
