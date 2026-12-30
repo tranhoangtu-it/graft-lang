@@ -444,7 +444,10 @@ fn cut_down(seed: u64, of: Use, release: bool, why: &str) -> String {
         said.ok()?.err().map(|(_, why)| why)
     };
     let src = random_chain::program(seed, of);
-    let small = shrink::shrink(&src, |src| try_it(src).is_some());
+    // On a busy machine a program that is right can be late, which must not lead astray.
+    let never_ends = |why: &str| why.contains("does not end");
+    let fails = |src: &str| try_it(src).is_some_and(|now| never_ends(&now) == never_ends(why));
+    let small = shrink::shrink(&src, fails);
     let what = try_it(&small).unwrap_or_default().replace('\n', " ");
     let small = format!("// Seed {seed}: {what}\n{small}");
     format!("{}\n{small}", chain_failure(seed, of, &small, why))
