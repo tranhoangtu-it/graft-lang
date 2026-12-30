@@ -10,7 +10,8 @@ use super::{Chain, Machine, Source};
 impl Machine<'_> {
     /// Whether Rust can reach the values by their positions, which `zip` does where both sides
     /// allow it (`TrustedRandomAccess`). Of a range nothing says here whether it was written
-    /// with `..=`, for which that does not hold.
+    /// with `..=`, for which that does not hold, and of a list not whether it is given away, for
+    /// which it holds only in part.
     fn is_by_position(&self, from: &Source) -> bool {
         match &*from.0.borrow() {
             Chain::Items(_) | Chain::Numbers(_, 1, Some(_)) => true,

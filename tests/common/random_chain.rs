@@ -4,8 +4,9 @@
 //!
 //! The generator leaves out how often `zip` asks a first side that does something when the second
 //! one ends before it: Rust promises nothing there. What it does is in `chain_table.rs`, for lists
-//! that are lent. Behind `skip` and `step_by` of a list that is given away it does something else,
-//! and that depends on the type of the values, so the interpreter knows no rule for it.
+//! that are lent. Behind `skip` and `step_by` of a list that is given away or of a range with `..=`
+//! it does something else, and for lists that depends on the type of the values, so the interpreter
+//! knows no rule for it.
 #![allow(dead_code)]
 
 use super::random_program::Rng;
@@ -1069,11 +1070,12 @@ fn is_taken_for_a_list(chain: &Chain) -> bool {
     collected.is_some_and(has_endless_step)
 }
 
-/// Whether `zip` may ask a chain once more than there are partners, because its values come from a
-/// list that is given away and some are left out.
+/// Whether `zip` may ask a chain once more than there are partners, because some values are left out
+/// of a list that is given away or of a range with `..=`.
 fn asks_once_more(text: &str) -> bool {
-    let given_away = text.rsplit_once(".into_iter()");
-    given_away.is_some_and(|(_, after)| after.contains(".skip(") || after.contains(".step_by("))
+    let from = text.rfind(".into_iter()").max(text.rfind("..="));
+    let leaves_some = |after: &str| after.contains(".skip(") || after.contains(".step_by(");
+    from.is_some_and(|at| leaves_some(&text[at..]))
 }
 
 /// Whether the chain itself has no closure, and what it is joined with has one.
