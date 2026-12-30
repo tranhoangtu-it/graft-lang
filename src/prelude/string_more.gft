@@ -171,6 +171,34 @@ fn write_shown(to: &mut string, text: &string) {
     write_text(to, text);
 }
 
+// What `f.debug_struct(name)` and the like start in a function for `Debug`.
+fn debug_struct(f: &mut string, name: &string, asked: &AskedFormat) -> DebugParts<&mut string> {
+    __debug_parts(__at(f), name, 0, asked)
+}
+
+fn debug_tuple(f: &mut string, name: &string, asked: &AskedFormat) -> DebugParts<&mut string> {
+    __debug_parts(__at(f), name, 1, asked)
+}
+
+fn debug_list(f: &mut string, asked: &AskedFormat) -> DebugParts<&mut string> {
+    __debug_parts(__at(f), "[", 2, asked)
+}
+
+fn debug_map(f: &mut string, asked: &AskedFormat) -> DebugParts<&mut string> {
+    __debug_parts(__at(f), "{", 3, asked)
+}
+
+// `fmt::Debug::fmt(&value, f)`: the value as `{:?}` has it, with what the placeholder said.
+fn write_debug<T>(f: &mut string, value: &T, asked: &AskedFormat) {
+    let marks = asked.how & 16 != 0;
+    let mut s = __peek(__at(f));
+    if marks {
+        s = __add_byte(s, __PARTS);
+    }
+    s = __show_with(s, value, asked.how, asked.width.unwrap_or(0), asked.precision.unwrap_or(0));
+    __poke(__at(f), if marks { __add_byte(s, __RAW) } else { s });
+}
+
 fn escape_unicode(s: &string) -> string {
     s.chars().map(|c| c.escape_unicode()).join("")
 }

@@ -118,7 +118,7 @@ const CALCULATES: [&str; 13] = [
 
 /// Traits whose functions the operators and `print` look for, or that say nothing here.
 /// What others of the library do cannot be said for a type.
-const UNKNOWN: [&str; 2] = ["Debug", "Hash"];
+const UNKNOWN: [&str; 1] = ["Hash"];
 
 /// Functions for a text that take that of the input when they are given none.
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
@@ -362,14 +362,15 @@ fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
     given
 }
 
-/// What a function that writes for `Display` does, as one that gives the text: `f` is the
-/// text so far.
-pub(super) fn as_text(function: &mut Node) {
+/// What a function that writes for `Display` or `Debug` does, as one called `name` that gives the
+/// text: `f` is the text so far.
+pub(super) fn as_text(function: &mut Node, name: &str) {
     let Some(out) = function.kids[0].kids.get(1).map(|f| f.val.clone()) else {
         return;
     };
-    let body = function.kids[3].clone();
+    let mut body = function.kids[3].clone();
     let span = body.span;
+    super::debug::settle(&mut body, &out);
     let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
     let empty = Node::new(Kind::Str, "", vec![]).at(span);
     let mut body = written(body, &out, true);
@@ -384,7 +385,7 @@ pub(super) fn as_text(function: &mut Node) {
     stmts.push(Node::new(Kind::Var, out, vec![]).at(span));
     let string = Node::new(Kind::Type, "string", vec![]).at(span);
     string.ty.set(Ty::String);
-    function.val = "to_string".to_string();
+    function.val = name.to_string();
     function.kids[0].kids.truncate(1);
     function.kids[1] = string;
     function.kids[3] = Node::new(Kind::Block, "", stmts).at(span);
@@ -404,7 +405,17 @@ fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
         n.kids[0].val = asked.to_string();
         return true;
     }
-    if is_of_it && n.kids.len() == 2 && n.val == ".pad_text" {
+    let count = match n.val.as_str() {
+        ".pad_text" | ".debug_struct" | ".debug_tuple" | ".write_debug" => 2,
+        ".debug_list" | ".debug_map" => 1,
+        // It is written like a map.
+        ".debug_set" => {
+            n.val = ".debug_map".to_string();
+            1
+        }
+        _ => 0,
+    };
+    if is_of_it && n.kids.len() == count && count > 0 {
         let variable = Node::new(Kind::Var, asked, vec![]).at(n.span);
         n.kids
             .push(Node::new(Kind::Ref, "&", vec![variable]).at(n.span));

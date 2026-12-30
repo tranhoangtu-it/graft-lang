@@ -601,6 +601,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("io", "copy", 2) => "copy_stream",
         ("io", "empty", 0) => "empty_input",
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
+        (_, "fmt", 2) if owner.ends_with("Debug") => return Ok(debug_of(args)),
         ("io", "read_to_string", 1) if names_stdin(&args[0]) => {
             return Ok(call("ok", vec![call("read_input", vec![])]))
         }
@@ -822,6 +823,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "write_str" if count == 2 => call(".write_text", args),
         "pad" if count == 2 => call(".pad_text", args),
         "write_char" if count == 2 => call(".push", args),
+        "write_fmt" if count == 2 => {
+            let text = call("to_string", vec![args.remove(1)]);
+            args.push(text);
+            call(".write_text", args)
+        }
         "write_all" if count == 2 && args[1].kind == Kind::Call && args[1].val == ".bytes" => {
             let text = args.swap_remove(1).kids;
             args.extend(text);
@@ -1200,6 +1206,7 @@ pub(super) fn writes(n: &Node) -> bool {
         ".write_text",
         ".write_line",
         ".write_shown",
+        ".write_debug",
         ".pad_text",
         ".flush",
     ];
@@ -1214,6 +1221,13 @@ pub(super) fn writes(n: &Node) -> bool {
         return true;
     }
     n.kind == Kind::Call && known.contains(&n.val.as_str())
+}
+
+/// `value.fmt(f)` for `Debug`.
+pub(super) fn debug_of(mut args: Vec<Node>) -> Node {
+    let value = looked_at(args.remove(0));
+    args.push(value);
+    call(".write_debug", args)
 }
 
 /// `list[index]`. A string has its bytes as elements, so no list of them is made.

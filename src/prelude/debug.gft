@@ -1,0 +1,195 @@
+// What `f.debug_struct(name)` and the like give in a function for `Debug`. The parts go into the
+// text one by one. `P` is `&mut string`, so that the text is lent as long as somebody has this, and
+// `at` is where it lies. `from` is how long it was before the first part, and `kind` what it is: 0 for
+// a struct, 1 for a tuple, 2 for a list, 3 for a set or a map. The rest is what the placeholder said,
+// which goes on to every part.
+struct DebugParts<P> {
+    at: i64,
+    from: i64,
+    kind: i64,
+    how: i64,
+    width: i64,
+    digits: i64,
+}
+
+// Where a text of a function for `Debug` begins and ends that `{:#?}` leaves as it is, and that
+// has no numbers for `{:.2?}`. Between two of them stands what is spread over lines. They are only
+// there as long as the text is being made.
+const __RAW: i64 = 1;
+const __PARTS: i64 = 2;
+
+fn __debug_parts(at: i64, name: &string, kind: i64, asked: &AskedFormat) -> DebugParts<&mut string> {
+    let mut s = __peek(at);
+    if asked.how & 16 != 0 {
+        s = __add_byte(s, __PARTS);
+    }
+    s = __add(s, __word(name));
+    __poke(at, s);
+    DebugParts {
+        at,
+        from: __peek(s),
+        kind,
+        how: asked.how,
+        width: asked.width.unwrap_or(0),
+        digits: asked.precision.unwrap_or(0),
+    }
+}
+
+// What stands before the next part.
+fn __part_begins(d: &DebugParts<&mut string>) {
+    if __peek(__peek(d.at)) != d.from {
+        __part_text(d, ", ");
+    } else if d.kind == 0 {
+        __part_text(d, " { ");
+    } else if d.kind == 1 {
+        __part_text(d, "(");
+    }
+}
+
+fn __part_value<T>(d: &DebugParts<&mut string>, value: &T) {
+    __poke(d.at, __show_with(__peek(d.at), value, d.how, d.width, d.digits));
+}
+
+fn __part_text(d: &DebugParts<&mut string>, text: &string) {
+    __poke(d.at, __add(__peek(d.at), __word(text)));
+}
+
+// A value as a part of another one, to which goes what the placeholder said.
+fn __show_with<T>(s: i64, value: &T, how: i64, width: i64, digits: i64) -> i64 {
+    if how == 0 {
+        return __show(s, value);
+    }
+    __ask_format(how, width, digits);
+    let out = __show(s, value);
+    __ask_format(0, 0, 0);
+    out
+}
+
+fn DebugParts::part_named<T>(d: DebugParts<&mut string>, name: &string, value: &T) -> DebugParts<&mut string> {
+    __part_begins(&d);
+    __part_text(&d, name);
+    __part_text(&d, ": ");
+    __part_value(&d, value);
+    d
+}
+
+fn DebugParts::part<T>(d: DebugParts<&mut string>, value: &T) -> DebugParts<&mut string> {
+    __part_begins(&d);
+    __part_value(&d, value);
+    d
+}
+
+fn DebugParts::parts<T>(d: DebugParts<&mut string>, all: &[T]) -> DebugParts<&mut string> {
+    for x in all {
+        __part_begins(&d);
+        __part_value(&d, x);
+    }
+    d
+}
+
+fn DebugParts::pair<K, V>(d: DebugParts<&mut string>, key: &K, value: &V) -> DebugParts<&mut string> {
+    __part_begins(&d);
+    __part_value(&d, key);
+    __part_text(&d, ": ");
+    __part_value(&d, value);
+    d
+}
+
+fn DebugParts::pairs<K, V>(d: DebugParts<&mut string>, all: &[(K, V)]) -> DebugParts<&mut string> {
+    for (k, v) in all {
+        __part_begins(&d);
+        __part_value(&d, k);
+        __part_text(&d, ": ");
+        __part_value(&d, v);
+    }
+    d
+}
+
+fn DebugParts::key_of_pair<K>(d: DebugParts<&mut string>, key: &K) -> DebugParts<&mut string> {
+    __part_begins(&d);
+    __part_value(&d, key);
+    __part_text(&d, ": ");
+    d
+}
+
+fn DebugParts::value_of_pair<V>(d: DebugParts<&mut string>, value: &V) -> DebugParts<&mut string> {
+    __part_value(&d, value);
+    d
+}
+
+fn DebugParts::end_parts(d: DebugParts<&mut string>) {
+    let is_empty = __peek(__peek(d.at)) == d.from;
+    if d.kind == 0 {
+        __part_text(&d, if is_empty { "" } else { " }" });
+    } else if d.kind == 1 {
+        __part_text(&d, if is_empty { "" } else { ")" });
+    } else {
+        __part_text(&d, if d.kind == 2 { "]" } else { "}" });
+    }
+    __parts_end(&d);
+}
+
+// `finish_non_exhaustive()`: there is more that is not shown.
+fn DebugParts::end_open(d: DebugParts<&mut string>) {
+    __part_begins(&d);
+    __part_text(&d, "..");
+    __part_text(&d, if d.kind == 0 { " }" } else if d.kind == 1 { ")" } else if d.kind == 2 { "]" } else { "}" });
+    __parts_end(&d);
+}
+
+fn __parts_end(d: &DebugParts<&mut string>) {
+    if d.how & 16 != 0 {
+        __poke(d.at, __add_byte(__peek(d.at), __RAW));
+    }
+}
+
+// Writes the text that the function of a type for `Debug` made at the end of another one.
+fn __add_own(out: i64, text: i64, how: i64) -> i64 {
+    if how & 16 == 0 {
+        return __add(out, text);
+    }
+    __add_byte(__add(__add_byte(out, __RAW), text), __PARTS)
+}
+
+// What the placeholder said to the value that is being written.
+fn __asked(i: i64) -> i64 {
+    __peek(__heap() + 5696 + i * 8)
+}
+
+// Where a text ends that is left as it is, and starts at `from`.
+fn __after_raw(text: &string, from: i64) -> i64 {
+    let mut i = from + 1;
+    while i < len(text) && text[i] != __PARTS {
+        i += 1;
+    }
+    i + 1
+}
+
+// Takes the marks out of what stands after `start`.
+fn __without_marks(s: i64, start: i64) -> i64 {
+    let text = __text_after(s, start);
+    let mut out = s;
+    for i in 0..len(text) {
+        if text[i] != __RAW && text[i] != __PARTS {
+            out = __add_byte(out, text[i]);
+        }
+    }
+    out
+}
+
+// What `format_args!` gives: a text that `{:?}` writes as it is, without quotes.
+struct Arguments {
+    text: string,
+}
+
+fn format_args(text: string) -> Arguments {
+    Arguments { text }
+}
+
+fn Arguments::to_string(a: &Arguments) -> string {
+    clone(a.text)
+}
+
+fn Arguments::debug_text(a: &Arguments) -> string {
+    clone(a.text)
+}

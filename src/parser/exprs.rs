@@ -500,6 +500,7 @@ impl Parser {
             }
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
+            "fmt" if self.shows_debug && kids.len() == 2 => habits::debug_of(kids),
             // That of a `Formatter`, unless the program has one.
             "pad" if is_own(name) => Node::new(Kind::Call, ".pad", kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
@@ -1045,6 +1046,11 @@ impl Parser {
             T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
                 self.bump()?;
                 let (mut made, end) = self.called_macro(&name)?;
+                // A text that `{:?}` writes as it is.
+                if name == "format_args" {
+                    let span = self.span(s, end);
+                    made = Node::new(Kind::Call, "std::format_args", vec![made.at(span)]);
+                }
                 // What `Display` writes to is a text, also in a file with sockets.
                 if (self.sockets || self.streams.has_own) && !self.shows {
                     sockets::written(&mut made);

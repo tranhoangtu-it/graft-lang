@@ -6,7 +6,7 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
-use crate::defs::{module_of, Asks, LIBRARY};
+use crate::defs::{module_of, Asks, DEBUG_TEXT, LIBRARY};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
@@ -32,6 +32,23 @@ enum Shown {
 struct Given {
     width: Option<Expr>,
     digits: Option<Expr>,
+}
+
+/// What a placeholder says in one word, as `__ask_format` takes it.
+fn said_by(spec: &Spec, given: &Given) -> i64 {
+    let side = match spec.side {
+        Side::Natural | Side::Left => 0,
+        Side::Right => 1,
+        Side::Center => 3,
+    };
+    let has_width = given.width.is_some() || spec.width > 0;
+    let has_digits = given.digits.is_some() || spec.digits.is_some();
+    i64::from(has_width)
+        | i64::from(has_digits) << 1
+        | i64::from(spec.plus) << 2
+        | i64::from(spec.pretty) << 3
+        | side << 8
+        | i64::from(spec.fill.map_or(0, u32::from)) << 16
 }
 
 /// Types of the library whose text is the same inside of other values, as in Rust.
@@ -114,6 +131,9 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![call], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
+            Ty::Named(name, types) if inside && self.own(name, DEBUG_TEXT).is_some() => {
+                self.shown_by_debug(out, name, types, value)?
+            }
             Ty::Named(name, types) | Ty::Dyn(name, types)
                 if (!inside || is_always_text(name)) && self.own(name, "to_string").is_some() =>
             {
@@ -134,6 +154,44 @@ impl<'a> Lowerer<'a> {
                 Expr::call(&symbol, vec![out, value])
             }
         })
+    }
+
+    /// The string `out` with a value written at its end whose type has a function for `Debug`.
+    /// What the placeholder said is there for that function and for the next value after it.
+    fn shown_by_debug(
+        &mut self,
+        out: Expr,
+        name: &'static str,
+        types: &'static [Ty],
+        value: Expr,
+    ) -> R<Expr> {
+        let Some(function) = self.own(name, DEBUG_TEXT) else {
+            return internal(format!("no `Debug` for `{name}`"));
+        };
+        let asks = self.types.function(function).map(|f| f.asks);
+        let mut held = [out, value];
+        self.hold_all(&mut held);
+        let [out, value] = held;
+        let mut said = [0, 1, 2].map(|i| self.runtime("__asked", vec![Expr::Const(i)]));
+        self.hold_all(&mut said);
+        if asks == Some(Asks::Nothing) {
+            self.says_nothing();
+        }
+        let symbol = self.symbol_of(function, types);
+        let made = Expr::call(&symbol, vec![value]);
+        let text = self.kept(vec![made], Ty::String)?.place.word(0);
+        let mut more = self.runtime("__add_own", vec![out, text, said[0].clone()]);
+        self.hold(&mut more);
+        let again = self.runtime("__ask_format", said.to_vec());
+        self.out.push(Stmt::Do(again));
+        Ok(more)
+    }
+
+    /// Nobody asks for what the placeholder said any more.
+    fn says_nothing(&mut self) {
+        let nothing = [0; 3].map(Expr::Const).to_vec();
+        let call = self.runtime("__ask_format", nothing);
+        self.out.push(Stmt::Do(call));
     }
 
     // ---- templates --------------------------------------------------------
@@ -157,6 +215,15 @@ impl<'a> Lowerer<'a> {
             types.push(ty);
             words.push(word);
         }
+        // What the text says about the value at a place, but for one that heeds nothing of it.
+        let heeds: Vec<bool> = args.iter().map(|a| !self.heeds_nothing(a)).collect();
+        let said = |spec: Spec, i: usize| match heeds.get(i) {
+            Some(false) => Spec {
+                quoted: spec.quoted,
+                ..Spec::default()
+            },
+            _ => spec,
+        };
         let count = template.len();
         let has_numbers = |p: &Piece| matches!(p, Piece::Value(spec) if spec.at.is_some());
         if template.iter().any(has_numbers) {
@@ -169,7 +236,7 @@ impl<'a> Lowerer<'a> {
                         let (Some(ty), Some(word)) = (types.get(at), words.get(at)) else {
                             return internal("a template with too few values");
                         };
-                        let spec = Spec { at: None, ..spec };
+                        let spec = said(Spec { at: None, ..spec }, at);
                         Shown::Value(*ty, word.clone(), spec, Given::default())
                     }
                 });
@@ -180,20 +247,23 @@ impl<'a> Lowerer<'a> {
         if words.len() > 1 || count > 1 && matches!(template[0], Piece::Text(_)) {
             self.hold_all(&mut words);
         }
-        let mut values = types.into_iter().zip(words);
+        let mut values = types.into_iter().zip(words).enumerate();
         for piece in template {
             out.push(match piece {
                 Piece::Text(t) => Shown::Text(t),
                 Piece::Value(spec) => {
                     let mut given = Given::default();
                     if spec.given_width {
-                        given.width = values.next().map(|(_, word)| word);
+                        given.width = values.next().map(|(_, (_, word))| word);
                     }
                     if spec.given_digits {
-                        given.digits = values.next().map(|(_, word)| word);
+                        given.digits = values.next().map(|(_, (_, word))| word);
                     }
                     match values.next() {
-                        Some((ty, word)) => Shown::Value(ty, word, spec, given),
+                        Some((i, (ty, word))) if heeds[i] => Shown::Value(ty, word, spec, given),
+                        Some((i, (ty, word))) => {
+                            Shown::Value(ty, word, said(spec, i), Given::default())
+                        }
                         None => return internal("a template with too few values"),
                     }
                 }
@@ -201,6 +271,22 @@ impl<'a> Lowerer<'a> {
         }
         Self::ends(&mut out, ending);
         Ok(out)
+    }
+
+    /// `c.to_uppercase()` of a character and `text.escape_default()` give what writes its
+    /// characters one by one in Rust, whatever width there is.
+    fn heeds_nothing(&self, value: &Node) -> bool {
+        let is_char = || matches!(self.ty(&value.kids[0]), Ok(t) if t.target() == Ty::Char);
+        value.kind == Kind::Call
+            && value.kids.len() == 1
+            && match value.val.trim_start_matches('.') {
+                "to_uppercase" | "to_lowercase" => is_char(),
+                "escape_default" | "escape_unicode" | "escape_debug" => {
+                    is_char()
+                        || matches!(self.ty(&value.kids[0]), Ok(t) if t.target() == Ty::String)
+                }
+                _ => false,
+            }
     }
 
     /// Adds what comes after all of a text.
@@ -400,19 +486,7 @@ impl<'a> Lowerer<'a> {
                 ))
             }
         }
-        let side = match spec.side {
-            Side::Natural | Side::Left => 0,
-            Side::Right => 1,
-            Side::Center => 3,
-        };
-        let has_width = given.width.is_some() || spec.width > 0;
-        let has_digits = given.digits.is_some() || spec.digits.is_some();
-        let how = i64::from(has_width)
-            | i64::from(has_digits) << 1
-            | i64::from(spec.plus) << 2
-            | i64::from(spec.pretty) << 3
-            | side << 8
-            | i64::from(spec.fill.map_or(0, u32::from)) << 16;
+        let how = said_by(&spec, &given);
         let width = given.width.unwrap_or(Expr::Const(i64::from(spec.width)));
         let digits = given
             .digits
@@ -437,6 +511,9 @@ impl<'a> Lowerer<'a> {
         given: Given,
         has_numbers: bool,
     ) -> R<Expr> {
+        // What a function for `Debug` makes is not spread, but for what it hands on.
+        let is_marked = !self.types.with_name(DEBUG_TEXT).is_empty();
+        let how = said_by(&spec, &given) | 16;
         let width = given.width;
         let width = width.unwrap_or(Expr::Const(i64::from(spec.width)));
         let digits = given.digits.unwrap_or(Expr::Const(-1));
@@ -446,7 +523,16 @@ impl<'a> Lowerer<'a> {
         let out = self.steady(out);
         let mut start = out.clone().load(0);
         self.hold(&mut start);
+        if is_marked {
+            let said = vec![Expr::Const(how), width.clone(), digits.clone()];
+            let call = self.runtime("__ask_format", said);
+            self.out.push(Stmt::Do(call));
+        }
         let mut out = self.shown(out, ty, word, true)?;
+        if is_marked {
+            self.hold(&mut out);
+            self.says_nothing();
+        }
         if has_numbers {
             let side = match spec.side {
                 _ if spec.zeros => 2,
@@ -479,6 +565,8 @@ impl<'a> Lowerer<'a> {
         }
         if spec.pretty {
             out = self.runtime("__show_pretty", vec![out, start]);
+        } else if is_marked {
+            out = self.runtime("__without_marks", vec![out, start]);
         }
         Ok(out)
     }

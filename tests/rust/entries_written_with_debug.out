@@ -1,0 +1,3 @@
+Some(OccupiedEntry { key: 1, value: 'a' })
+Entry(OccupiedEntry { key: 1, value: 'a' })
+Entry(VacantEntry(2))

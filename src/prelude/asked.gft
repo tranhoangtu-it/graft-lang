@@ -2,6 +2,8 @@
 // writes the value leaves it in a word of the thread, and the function for `Display` that asks
 // for it takes it out first of all, so that what it writes itself does not find it any more.
 struct AskedFormat {
+    // all of it, as `__ask_format` takes it
+    how: i64,
     width: option<usize>,
     precision: option<usize>,
     fill: char,
@@ -11,8 +13,9 @@ struct AskedFormat {
     alternate: bool,
 }
 
-// `how` has bit 0 for a width, 1 for a precision, 2 for `+`, 3 for `#`, the side from bit 8 on
-// and what fills the text up from bit 16 on.
+// `how` has bit 0 for a width, 1 for a precision, 2 for `+`, 3 for `#`, bit 4 where a function for
+// `Debug` marks what it made, see `debug.gft`, the side from bit 8 on and what fills the text up
+// from bit 16 on.
 fn __ask_format(how: i64, width: i64, precision: i64) {
     let at = __heap() + 5696;
     __poke(at, how);
@@ -25,6 +28,7 @@ fn asked_format() -> AskedFormat {
     let how = __peek(at);
     __poke(at, 0);
     AskedFormat {
+        how,
         width: if how & 1 != 0 { some(__peek(at + 8)) } else { none },
         precision: if how & 2 != 0 { some(__peek(at + 16)) } else { none },
         fill: if how >> 16 == 0 { ' ' } else { to_char(how >> 16) },

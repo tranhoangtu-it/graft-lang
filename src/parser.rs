@@ -6,6 +6,7 @@ mod as_str;
 mod bounds;
 mod changes;
 mod conversions;
+mod debug;
 mod elements;
 mod exit_code;
 mod exprs;
@@ -503,6 +504,8 @@ struct Parser {
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
     shows: bool,
+    /// The functions are those of an `impl Debug`.
+    shows_debug: bool,
     /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
     /// The type parameters of the function whose parameters are being read. There, `impl Shape`
@@ -612,6 +615,7 @@ impl Parser {
             apart: Vec::new(),
             after: Vec::new(),
             shows: false,
+            shows_debug: false,
             hoisted: Vec::new(),
             anonymous: None,
             starts: false,

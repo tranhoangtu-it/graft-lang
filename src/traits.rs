@@ -6,7 +6,7 @@
 //! more, `Self`, for the type that has it: `Shape::area` for a `Circle` is `Circle::area`,
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
-use crate::defs::{FnSig, Signatures, RESERVED_PREFIX};
+use crate::defs::{FnSig, Signatures, DEBUG_TEXT, RESERVED_PREFIX};
 use crate::types::{intern, Ty, Whole, BUILTIN_TYPES, LEN, U64};
 
 /// The type parameter of a trait that stands for the type which has it.
@@ -313,7 +313,7 @@ impl Signatures {
     /// for the `dyn` itself says how.
     pub(crate) fn unwritten(&self, ty: Ty) -> Option<Ty> {
         let is_one = |of: Ty| {
-            let has_own = self.has_own(of, "to_string");
+            let has_own = self.has_own(of, "to_string") || self.has_own(of, DEBUG_TEXT);
             let all = self.lineage(of);
             !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
         };
@@ -332,7 +332,8 @@ impl Signatures {
                     Ty::Dyn(..) if is_one(part) => found = Some(part),
                     Ty::Named(name, _) if !seen.contains(&name) => {
                         seen.push(name);
-                        let has_text = by_text && self.has_own(part, "to_string");
+                        let has_text = by_text
+                            && (self.has_own(part, "to_string") || self.has_own(part, DEBUG_TEXT));
                         if let Some(def) = self.type_def(name).filter(|_| !has_text) {
                             pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
                         }

@@ -3,7 +3,7 @@
 use std::mem;
 
 use crate::ast::{Kind, Node, NEVER};
-use crate::defs::last_part;
+use crate::defs::{last_part, DEBUG_TEXT};
 use crate::lexer::{is_name, Comment, SyntaxError, T};
 
 use super::handles::settle_stars;
@@ -129,7 +129,8 @@ impl Parser {
         self.expect(T::LBrace)?;
         self.of_type = Some((of, generics));
         let mut items = Vec::new();
-        self.shows = of_trait == "Display";
+        self.shows = matches!(of_trait, "Display" | "Debug");
+        self.shows_debug = of_trait == "Debug";
         // `IndexMut` gives a place in what `Index` has the type of.
         if let Some(of) = self.elements.get(&owner).filter(|_| of_trait == "IndexMut") {
             let of = *of;
@@ -172,6 +173,11 @@ impl Parser {
             items.push(f);
         }
         self.shows = false;
+        self.shows_debug = false;
+        if of_trait == "Debug" && !items.iter().any(|f| f.val == DEBUG_TEXT) {
+            let msg = "`Debug` asks for `fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result`";
+            return self.err("E0002", msg.to_string());
+        }
         let is_end = |f: &Node| f.val == "drop" && f.kids[0].kids.len() == 1;
         if of_trait != "Drop" && items.iter().any(|f| f.kind == Kind::Fn && is_end(f)) {
             let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
@@ -509,7 +515,12 @@ impl Parser {
         kids.extend(generics);
         let mut f = Node::new(Kind::Fn, name, kids).at(self.span(start, end));
         if self.shows && f.val == "fmt" {
-            traits::as_text(&mut f);
+            let name = if self.shows_debug {
+                DEBUG_TEXT
+            } else {
+                "to_string"
+            };
+            traits::as_text(&mut f, name);
             self.tails = true;
         }
         if self.tails || f.val == "main" {

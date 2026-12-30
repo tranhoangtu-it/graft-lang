@@ -1,0 +1,52 @@
+P { x: 1, y: 0.5, name: "n1" }
+P {
+    x: 1,
+    y: 0.5,
+    name: "n1",
+}
+Empty Empty
+Outer { p: P { x: 2, y: 1.0, name: "n2" }, all: [P { x: 3, y: 1.5, name: "n3" }, P { x: 4, y: 2.0, name: "n4" }], maybe: Some(Empty), o: Open { a: Some(1), .. }, t: (P { x: 5, y: 2.5, name: "n5" }, 6) }
+Outer {
+    p: P {
+        x: 2,
+        y: 1.0,
+        name: "n2",
+    },
+    all: [
+        P {
+            x: 3,
+            y: 1.5,
+            name: "n3",
+        },
+        P {
+            x: 4,
+            y: 2.0,
+            name: "n4",
+        },
+    ],
+    maybe: Some(
+        Empty,
+    ),
+    o: Open {
+        a: Some(
+            1,
+        ),
+        ..
+    },
+    t: (
+        P {
+            x: 5,
+            y: 2.5,
+            name: "n5",
+        },
+        6,
+    ),
+}
+Some(P { x: 1, y: 0.5, name: "n1" }) Some(
+    P {
+        x: 1,
+        y: 0.5,
+        name: "n1",
+    },
+)
+P { x: 2, y: 1.0, name: "n2" } 30

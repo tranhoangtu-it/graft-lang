@@ -121,3 +121,29 @@ fn Entry::and_modify<K, V>(e: Entry<&mut V, K, V>, change: fn(&mut V)) -> Entry<
     }
     e
 }
+
+// What `{:?}` writes.
+fn OccupiedEntry::debug_text<P, K, V>(e: &OccupiedEntry<P, K, V>) -> string {
+    let asked = asked_format();
+    let value: &mut V = __own(e.at);
+    let mut f = "";
+    f.debug_struct("OccupiedEntry", &asked).part_named("key", &e.key).part_named("value", value).end_parts();
+    f
+}
+
+fn VacantEntry::debug_text<P, K, V>(e: &VacantEntry<P, K, V>) -> string {
+    let asked = asked_format();
+    let mut f = "";
+    f.debug_tuple("VacantEntry", &asked).part(&e.key).end_parts();
+    f
+}
+
+fn Entry::debug_text<P, K, V>(e: &Entry<P, K, V>) -> string {
+    let asked = asked_format();
+    let mut f = "";
+    match e {
+        Entry::Occupied(o) => f.debug_tuple("Entry", &asked).part(o).end_parts(),
+        Entry::Vacant(v) => f.debug_tuple("Entry", &asked).part(v).end_parts(),
+    }
+    f
+}

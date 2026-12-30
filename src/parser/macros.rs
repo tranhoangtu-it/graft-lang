@@ -15,7 +15,7 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
     Some(match name {
         "println" => "print",
         "eprintln" => "eprint",
-        "format" => "format",
+        "format" | "format_args" => "format",
         "print" => "print_text",
         "eprint" => EPRINT,
         "panic" | "unreachable" | "todo" | "unimplemented" => "panic",

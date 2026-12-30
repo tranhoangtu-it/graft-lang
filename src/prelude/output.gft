@@ -171,6 +171,32 @@ fn __complain(t: i64) {
     }
 }
 
+// What `eprint` does. Lines that were printed are written before it, and what stands after the
+// last one waits for the end of its line, as in Rust.
+fn __write_error(t: i64) {
+    if __threads() {
+        __hold(440);
+    }
+    let h = __shared();
+    let buffer = __peek(h + 256);
+    let used = __peek(h + 264);
+    let mut end = used;
+    while end > 0 && __peek8(buffer + end - 1) != '\n' {
+        end -= 1;
+    }
+    if end == used || used - end > 1024 {
+        __flush(1);
+    } else if end > 0 {
+        __write(1, buffer, end);
+        __copy(buffer + end, buffer, used - end);
+        __poke(h + 264, used - end);
+    }
+    __write(2, t + 8, __peek(t));
+    if __threads() {
+        __let_go(440);
+    }
+}
+
 // Ends the program with a message that needs no memory.
 fn __fatal(message: &string) {
     __complain(__word(message));
@@ -247,7 +273,7 @@ fn __panic(message: i64, __line: i64, __site: i64) {
 fn dbg<T>(x: T, what: &string, __line: i64, __site: i64) -> T {
     let file: string = __own(__clone_text(__site + __peek(__site + 8)));
     let said = "[{file}:{__peek(__site) + __line}] {what} = {x:?}\n";
-    __complain(__word(said));
+    __write_error(__word(said));
     x
 }
 

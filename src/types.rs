@@ -219,7 +219,9 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 31] = [
+const GUARDED: [(&str, &[&str]); 33] = [
+    ("std::Arguments", &["Arguments", "fmt::Arguments"]),
+    ("std::DebugParts", &["DebugParts"]),
     ("std::Utf8Error", &["Utf8Error", "str::Utf8Error"]),
     (
         "std::FromUtf8Error",
@@ -285,12 +287,13 @@ const GUARDED: [(&str, &[&str]); 31] = [
     ),
 ];
 
-/// Whether it is what `m.entry(key)` of a map gives, or a part of that. It holds a place in the
-/// map, which no other type of a program does.
+/// Whether it is what `m.entry(key)` of a map gives, or a part of that, or what
+/// `f.debug_struct(name)` gives. It holds a place in the map or the text, which no other type of a
+/// program does.
 pub(crate) fn is_entry(name: &str) -> bool {
     matches!(
         name,
-        "std::Entry" | "std::OccupiedEntry" | "std::VacantEntry"
+        "std::Entry" | "std::OccupiedEntry" | "std::VacantEntry" | "std::DebugParts"
     )
 }
 

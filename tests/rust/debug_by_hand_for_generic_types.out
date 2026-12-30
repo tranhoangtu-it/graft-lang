@@ -1,0 +1,32 @@
+Stack[1, 2, 3] Stack[
+    1,
+    2,
+    3,
+] <Stack[1, 2, 3]>
+Holder { inner: Stack["a", "b"], n: 2 } Holder {
+    inner: Stack[
+        "a",
+        "b",
+    ],
+    n: 2,
+}
+1=>"x" Some(1.5)=>Stack['c']
+{k1: Stack[1], k2: Stack[]} {
+    k1: Stack[
+        1,
+    ],
+    k2: Stack[],
+}
+{k9: k8} Some(k8)
+<k1> <Stack[1, 2, 3]>
+k1;1;"x";Stack[1, 2, 3];
+k4 k4 (k1, [k2, k3]) (
+    k1,
+    [
+        k2,
+        k3,
+    ],
+)
+Ok(k1) Some(k1) None
+      k1|<k2>    |
+6

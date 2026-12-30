@@ -244,7 +244,10 @@ impl<'s> Checker<'s> {
             cx.path.pop();
             return None;
         }
-        if self.is_chain(ty) && !self.sigs.runtime {
+        // A type of the program that has a function `next` is a value like any other.
+        let is_own = matches!(ty.target(), Ty::Named(name, _)
+            if !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY);
+        if self.is_chain(ty) && !is_own && !self.sigs.runtime {
             let msg = "what gives its values one by one, as `a..` does, cannot be printed; `.collect()` makes a list of them, if there is an end to them";
             cx.path.push((n.kind, i));
             self.error(cx, "E0207", &n.kids[i], msg.to_string(), None);
@@ -443,6 +446,8 @@ impl<'s> Checker<'s> {
                 Some(ty)
                     if (spec.digits.is_some() || spec.given_digits)
                         && !ty.has_point()
+                        // It says itself what it makes of them, once it is known.
+                        && !matches!(ty.target(), Ty::Param(_))
                         // A text and a truth value are cut to so many characters.
                         && !matches!(ty.target(), Ty::String | Ty::Bool)
                         && !is_inside =>
@@ -471,12 +476,15 @@ impl<'s> Checker<'s> {
                 |t: Ty| t.is_whole() || t.has_point() || t.is_wide() || matches!(t, Ty::Bool | BIG);
             let has_width = spec.width > 0 || spec.given_width;
             let has_own = |t: Ty| match t {
+                // Any error, of which only the texts are there.
+                ERROR => true,
                 Ty::Named(name, _) => {
                     !BUILTIN_TYPES.contains(&name)
                         && self.sigs.function(&format!("{name}::to_string")).is_some()
                 }
                 // Which type it is, and what that one makes of a width, is not known here.
                 Ty::Dyn(..) => true,
+
                 _ => false,
             };
             let unclear = ty.map(|t| t.target()).filter(|t| {
