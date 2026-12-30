@@ -322,6 +322,9 @@ impl Parser {
             match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
                 Some(ty) => {
+                    if is.is_iterator {
+                        self.iterators.push(name.clone());
+                    }
                     self.aliases.insert(name, (vec![], ty));
                 }
                 None => {
@@ -353,6 +356,8 @@ impl Parser {
         let of_type = self.of_type.as_ref().map(|(_, all)| all.clone());
         let mut generics = of_type.unwrap_or_default();
         let count = generics.len();
+        self.iterators.clear();
+        self.taken_from.clear();
         let written = self.generics()?;
         let mut at = self.span(start, start);
         if let Some(g) = written {
@@ -361,6 +366,9 @@ impl Parser {
         }
         for (name, mut bounds) in self.bounds_ahead()? {
             if let Some(ty) = bounds.ty.take() {
+                if bounds.is_iterator {
+                    self.iterators.push(name.clone());
+                }
                 generics.retain(|p| p.val != name);
                 self.aliases.insert(name, (vec![], ty));
                 continue;
@@ -478,7 +486,9 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
-        let own = self.own_targets(&params);
+        let mut params = params;
+        let mut own = self.own_targets(&params);
+        own.extend(self.own_iterators(&mut params));
         let mut body = self.block()?;
         body.kids.splice(0..0, own);
         if let Some(last) = body.kids.last().filter(|_| gives_iterator) {
@@ -504,7 +514,6 @@ impl Parser {
         self.default_for = None;
         self.aliases = aliases;
         let end = body.span.end;
-        let mut params = params;
         Self::lend_streams(&mut params, generics.as_ref(), &body);
         if !self.shows && matches!(ret.ty.get(), Some(Ty::Named("result", [Ty::Unit, _]))) {
             super::streams::gives_outcome(&mut body, true);
@@ -654,10 +663,15 @@ impl Parser {
             false => self.ident("a parameter name")?,
         };
         self.expect(T::Colon)?;
-        let t = self.type_node(|ty| match ty {
+        self.of_iterator = false;
+        let mut t = self.type_node(|ty| match ty {
             Ty::Arr(..) => habits::on_the_heap(ty),
             ty => ty,
         })?;
+        if let Some(ty) = self.handed(&name, t.ty.get(), mutable) {
+            t = Node::new(Kind::Type, ty.name(), vec![]).at(t.span);
+            t.ty.set(ty);
+        }
         let e = t.span.end;
         // What is lent is changed or not as its type says.
         let lent =

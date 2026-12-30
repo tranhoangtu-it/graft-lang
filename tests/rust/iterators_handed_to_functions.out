@@ -1,0 +1,12 @@
+Some(2) Some(5)
+Some(3.0) None
+1-2-3 (3, 3)
+Some(4)
+3 [10, 20, 30] Some("left")
+Some(5) None
+true Some('b')
+false 0
+12 Some('+') 3
+Some(7) Some(9)
+Some(7)
+[2, 4, 6]

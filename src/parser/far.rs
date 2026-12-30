@@ -159,7 +159,7 @@ impl Parser {
         }
     }
 
-    fn end_of_function(&self) -> usize {
+    pub(super) fn end_of_function(&self) -> usize {
         let mut rest = self.toks[self.pos..].iter();
         let end = rest.position(|t| t.t == crate::lexer::T::Fn);
         end.map_or(self.toks.len(), |end| self.pos + end)

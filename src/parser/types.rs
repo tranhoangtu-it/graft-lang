@@ -173,6 +173,7 @@ impl Parser {
         };
         if let Some(ty) = self.aliased(&name, &args).or_else(of_rust) {
             self.arrays.extend(entries::lengths(ty));
+            self.of_iterator = self.iterators.contains(&name);
             return Ok(ty);
         }
         if let Some(ty) = self.shared_type(&name, &args) {

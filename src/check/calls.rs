@@ -1896,6 +1896,14 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
+        // `number(&mut "7 8".split(' '))` where values are taken from what is handed over.
+        if let (Ty::Ref(Ty::Named("deque", _), true), Ty::Vec(_)) = (param, got) {
+            if let Some(fix) = self.made_deque(a, looked, cx) {
+                let msg = format!("argument: expected `{}`, found a list", param.name());
+                self.error(cx, "E0201", a, msg, Some(fix));
+                return;
+            }
+        }
         // `Store::open("data")` where a `P: AsRef<Path>` or `impl Into<PathBuf>` is taken.
         if param.target() == super::PATH && got.target() == Ty::String {
             let msg = "this takes a path".to_string();

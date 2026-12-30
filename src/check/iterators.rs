@@ -178,6 +178,28 @@ impl<'s> Checker<'s> {
         used
     }
 
+    /// The fix that makes a deque of a list, where it stands in the call or where the variable
+    /// that is lent gets it.
+    pub(super) fn made_deque(&self, a: &Node, looked: &Looked, cx: &Cx<'_>) -> Option<Fix> {
+        let lent = a.kids.first().filter(|_| a.kind == Kind::Ref)?;
+        let deque = |list: &Node| Node::new(Kind::Call, ".to_deque", vec![list.clone()]);
+        let how = "make something of the list that the values are taken out of";
+        if lent.kind == Kind::Call {
+            let better = Node::new(Kind::Ref, "&mut", vec![deque(lent)]);
+            return Some(self.swap(cx, a, &better, how.to_string()));
+        }
+        let decl = looked.var().and_then(|v| cx.vars[v].decl)?;
+        let is_open = decl.kind == Kind::LetMut && decl.kids[0].val == "_";
+        if !is_open || lent.kind != Kind::Var {
+            return None;
+        }
+        let mut better = decl.clone();
+        better.kids[1] = deque(&decl.kids[1]);
+        let text = crate::printer::print_snippet(&better);
+        let op = PatchOp::replace(cx.path_of(decl)?, decl.hash(), text);
+        Some(Fix::new(how, op))
+    }
+
     /// Notes what a chain uses, for the functions that go on with it.
     pub(super) fn note_chain(n: &Node, ret: Ty, cx: &mut Cx<'_>) {
         let used = std::mem::take(&mut cx.used_by_call);

@@ -32,6 +32,8 @@ pub(super) struct Bounds {
     pub(super) traits: Vec<Node>,
     /// One that says nothing, since every type has it.
     of_every: Option<String>,
+    /// Whether it is an iterator, whose values are taken one after the other.
+    pub(super) is_iterator: bool,
 }
 
 impl Bounds {
@@ -695,6 +697,7 @@ impl Parser {
     pub(super) fn object_type(&mut self, is_impl: bool) -> R<Ty> {
         let start = self.cur().start;
         let bounds = self.bounds()?;
+        self.of_iterator = bounds.is_iterator;
         if let Some(ty) = bounds.ty {
             return Ok(ty);
         }
@@ -817,6 +820,7 @@ impl Parser {
         let is = match (name, args.as_slice()) {
             _ if !is_of_rust => None,
             ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
+                found.is_iterator = name != "IntoIterator";
                 Some(Ty::Vec(item.leak()))
             }
             ("Into", [ty]) => Some(*ty),

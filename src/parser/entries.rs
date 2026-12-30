@@ -350,10 +350,7 @@ impl Parser {
         let at = self.toks.partition_point(|t| t.start < start);
         let before = at.checked_sub(1).map(|i| &self.toks[i].t);
         // Anywhere else it is not sure that this comes to pass.
-        let begins = match before {
-            Some(T::Assign | T::Match | T::In) => true,
-            _ => false,
-        };
+        let begins = matches!(before, Some(T::Assign | T::Match | T::In));
         let goes_on = *self.peek() == T::Dot;
         if goes_on && n.kind == Kind::Call && n.kids[0].kind == Kind::Index {
             if changes_something(&n.kids[0].kids[1]) {

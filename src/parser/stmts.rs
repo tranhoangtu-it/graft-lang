@@ -450,6 +450,7 @@ impl Parser {
         let arrays = std::mem::take(&mut self.arrays);
         let of_this = habits::DefaultFor::new(exact, arrays, self.lambdas);
         let outer = self.default_for.replace(of_this);
+
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
         let is_array = self.is_plain_array();
