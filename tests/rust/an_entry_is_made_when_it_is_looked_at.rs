@@ -7,6 +7,16 @@ struct Player {
     name: String,
 }
 
+impl Player {
+    fn double(&self) -> i32 {
+        self.points * 2
+    }
+
+    fn win(&mut self, points: i32) {
+        self.points += points;
+    }
+}
+
 fn main() {
     let mut players: BTreeMap<String, Player> = BTreeMap::new();
     println!("{}", players.entry("a".to_string()).or_default().points);
@@ -19,6 +29,12 @@ fn main() {
     let points = &mut players.entry("e".to_string()).or_default().points;
     *points += 1;
     println!("{:?}", players);
+    println!("{}", players.entry("f".to_string()).or_default().double());
+    players.entry("f".to_string()).or_default().win(4);
+    println!("{} {}", players["f"].double(), players.len());
+    let mut last: BTreeMap<u8, Option<u8>> = BTreeMap::new();
+    println!("{} {:?}", last.entry(1).or_default().is_none(), last.entry(2).or_default().map(|n| n + 1));
+    println!("{:?}", last);
 
     let mut lists: BTreeMap<u8, Vec<i32>> = BTreeMap::new();
     println!("{} {:?}", lists.entry(1).or_default().len(), lists.entry(2).or_default());

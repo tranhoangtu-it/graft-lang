@@ -563,12 +563,14 @@ impl Parser {
             _ => false,
         };
         let is_done = goes_through && habits::has_function(&n);
-        // A function of a type of the program can give a range or a set.
+        // A function of a type of the program can give a range or a set. One that is called
+        // `collect` itself, with arguments, is no `collect` of Rust.
         let is_own = is_list
             && n.kind == Kind::Call
+            && n.val != ".collect"
             && n.val
                 .strip_prefix('.')
-                .is_some_and(|name| self.functions.iter().any(|f| f == name));
+                .is_some_and(|f| self.is_own_function(f));
         let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
@@ -580,6 +582,10 @@ impl Parser {
         })
     }
 
+    fn is_own_function(&self, name: &str) -> bool {
+        self.functions.iter().any(|f| f == name)
+    }
+
     /// Whether what follows a value only looks at it: a function that changes nothing is called,
     /// or a field is read.
     fn is_looked_at(&self) -> bool {
@@ -588,7 +594,8 @@ impl Parser {
         };
         let last = path.rsplit('.').next().unwrap_or(path);
         match self.toks.get(self.pos + 2).map(|t| &t.t) {
-            Some(T::LParen) => habits::LOOKS.contains(&last),
+            // One of the program lends what is there for itself, if it changes that.
+            Some(T::LParen) => habits::LOOKS.contains(&last) || self.is_own_function(last),
             Some(T::Assign | T::Dot | T::LBracket) => false,
             Some(t) => super::stmts::compound(t).is_none(),
             None => false,

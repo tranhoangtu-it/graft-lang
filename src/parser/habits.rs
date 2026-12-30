@@ -879,7 +879,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 }
 
 /// Functions that change nothing about what they are called on, whatever that is.
-pub(super) const LOOKS: [&str; 16] = [
+pub(super) const LOOKS: [&str; 26] = [
     "iter",
     "len",
     "is_empty",
@@ -896,6 +896,16 @@ pub(super) const LOOKS: [&str; 16] = [
     "as_str",
     "chars",
     "join",
+    "is_some",
+    "is_none",
+    "unwrap_or",
+    "map",
+    "abs",
+    "pow",
+    "max",
+    "min",
+    "copied",
+    "cloned",
 ];
 
 /// `map.entry(key).or_default()` where it is only looked at: the entry is there from then on all
