@@ -239,6 +239,13 @@ impl<'s> Checker<'s> {
             cx.path.pop();
             return None;
         }
+        if self.is_chain(ty) && !self.sigs.runtime {
+            let msg = "what gives its values one by one, as `a..` does, cannot be printed; `.collect()` makes a list of them, if there is an end to them";
+            cx.path.push((n.kind, i));
+            self.error(cx, "E0207", &n.kids[i], msg.to_string(), None);
+            cx.path.pop();
+            return None;
+        }
         cx.path.push((n.kind, i));
         let is_fine = self.can_be_shown(&n.kids[i], ty, cx);
         cx.path.pop();

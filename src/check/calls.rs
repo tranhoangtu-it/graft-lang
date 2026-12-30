@@ -1147,8 +1147,26 @@ impl<'s> Checker<'s> {
                 None => return false,
             }
         }
-        if last.kind != Kind::Call || last.val.starts_with('.') {
+        if last.kind != Kind::Call {
             return false;
+        }
+        if let Some(name) = last.val.strip_prefix('.') {
+            const OPTIONS: [&str; 8] = [
+                "get",
+                "first",
+                "last",
+                "find",
+                "find_map",
+                "position",
+                "split_once",
+                "pop",
+            ];
+            // `map.get(key)` for a `map` from around the lambda, or no type has such a function.
+            let of = last.kids.first().filter(|x| x.kind == Kind::Var);
+            let of = of.and_then(|x| cx.vars[cx.lookup(&x.val)?].ty);
+            let of_library = of.is_some_and(|t| receiver_module(cx.resolve(t).target()).is_some());
+            let is_only = of_library || self.sigs.with_name(name).is_empty();
+            return OPTIONS.contains(&name) && is_only;
         }
         let function = self.sigs.find_function(&last.val, cx.module);
         function.is_some_and(|(_, f)| matches!(f.ret, Ty::Named("option", _)))

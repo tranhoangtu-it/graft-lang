@@ -13,24 +13,16 @@ enum Gives {
     Result,
 }
 
-/// The functions of Rust that give an `Option` whatever they are called on, but for a type of the
-/// program, where the checker finds that there is no `Option`.
-const OPTIONS: [&str; 15] = [
+/// The functions of Rust that give an `Option`, but for those with a name that a type of the
+/// program can well have a function of: about these the checker knows more.
+const OPTIONS: [&str; 7] = [
     ".ok",
     ".err",
-    ".get",
-    ".first",
-    ".last",
-    ".find",
-    ".find_map",
-    ".position",
     ".to_digit",
     ".strip_prefix",
     ".strip_suffix",
-    ".split_once",
     ".then",
     ".then_some",
-    ".pop",
 ];
 
 /// Functions that give what they are called on with another value in it.

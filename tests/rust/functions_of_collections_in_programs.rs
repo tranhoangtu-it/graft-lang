@@ -451,6 +451,20 @@ fn case_into_params() {
     println!("{:?}", o);
 }
 
+struct G {
+    v: Vec<i32>,
+}
+impl G {
+    fn get(&self) -> Vec<i32> {
+        self.v.clone()
+    }
+}
+fn case_flat_map_own_get() {
+    let g = vec![G { v: vec![1, 2] }, G { v: vec![3] }];
+    let a: Vec<i32> = g.iter().flat_map(|x| x.get()).collect();
+    println!("{:?}", a);
+}
+
 fn main() {
     case_lru_entry();
     case_entry_drop_unused();
@@ -477,4 +491,5 @@ fn main() {
     case_duration_report();
     case_inspect_debugging();
     case_into_params();
+    case_flat_map_own_get();
 }
