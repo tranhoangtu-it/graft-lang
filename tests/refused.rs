@@ -344,3 +344,17 @@ fn what_is_added_to_a_date_can_be_read() {
     let days = "2026-12-25T12:00:00Z\n2026-12-29T12:00:00Z\n2026-12-30T11:59:00Z\n";
     assert_eq!(run_full(&src).out, days);
 }
+
+/// What the text of any error makes of a width is known where the error was made, and a copy of
+/// what an entry lends cannot be changed in its place.
+#[test]
+fn what_would_get_lost_without_a_word_is_refused() {
+    let cases = [
+        "use std::error::Error;\nfn main() { let e: Box<dyn Error> = \"a\".into(); println!(\"{:>9}\", e); }\n",
+        "use std::collections::BTreeMap;\nfn main() { let mut m = BTreeMap::from([(1, (3, 4))]); if let Some(mut e) = m.first_entry() { let (ref mut p, _) = *e.get_mut(); *p += 1; } }\n",
+        "use std::fmt;\nstruct S;\nimpl fmt::Debug for S {}\nfn main() {}\n",
+    ];
+    for (src, code) in cases.iter().zip(["E0212", "E0002", "E0002"]) {
+        assert_eq!(diag_codes(src), [code], "{src}");
+    }
+}
