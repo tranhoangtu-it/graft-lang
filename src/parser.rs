@@ -220,10 +220,9 @@ fn parse_with(
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
-    if errors.is_empty() {
-        modules::unwrap(&mut toks);
-        errors = imports::bring_in(&mut toks);
-        inner::tell_apart(&mut toks);
+    // The library is written in the canonical form, and its functions are read one by one.
+    if errors.is_empty() && !beside.library {
+        errors = read_as_rust(&mut toks);
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -233,7 +232,6 @@ fn parse_with(
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
     p.beside = beside;
-    handles::share(&mut p.toks);
     p.look_ahead();
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
@@ -274,6 +272,17 @@ fn parse_with(
         items,
         end_comments,
     })
+}
+
+/// Brings what only Rust writes, such as modules and imports, into the form that is read here.
+fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
+    modules::unwrap(toks);
+    let errors = imports::bring_in(toks);
+    if errors.is_empty() {
+        inner::tell_apart(toks);
+        handles::share(toks);
+    }
+    errors
 }
 
 /// The item with the full name it has in `module`.
@@ -817,6 +826,31 @@ impl Parser {
         match self.bump()? {
             (T::Ident(n), s, e) => Ok((n, s, e)),
             _ => self.err("E0002", format!("expected {what}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// So it can be left out there, where it would be done for every function that is read.
+    #[test]
+    fn what_reads_a_text_as_rust_changes_nothing_in_the_library() {
+        for os in [crate::link::Os::Windows, crate::link::Os::Linux] {
+            let library = crate::prelude::project(os).expect("the library parses");
+            for file in &library.files {
+                let mut errors = Vec::new();
+                let before = lex_all(&file.text, &mut errors);
+                let mut after = before.clone();
+                errors.extend(read_as_rust(&mut after));
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(before.len(), after.len());
+                for (a, b) in before.iter().zip(&after) {
+                    assert_eq!((&a.t, a.start, a.end), (&b.t, b.start, b.end));
+                    assert_eq!(a.comments, b.comments);
+                }
+            }
         }
     }
 }

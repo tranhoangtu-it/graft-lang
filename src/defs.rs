@@ -5,15 +5,17 @@
 //! A full name is the name inside its module: `json::parse` for the function
 //! `parse` of module `json`, plain `main` at the root, `std::sort` in the library.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::ast::{members, type_params, Kind, Node};
 use crate::hash::Hasher;
+use crate::prelude::Catalog;
 use crate::projected::{following, follows};
 use crate::traits::{Method, TraitDef, SELF};
 use crate::types::{
-    guarded_type, intern, is_tuple, tuple_name, Ty, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
+    guarded_type, intern, is_tuple, tuple_name, Ty, Whole, BUILTIN_TYPES, CHILD_STDIN, HANDLES,
     LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,
 };
 
@@ -256,10 +258,15 @@ pub struct ConstDef {
 /// would take most of the time a small one takes to build.
 pub(crate) struct Unread {
     pub(crate) module: &'static str,
+    /// Its full name in two parts: what it belongs to, which may be nothing, and its own name.
+    pub(crate) owner: &'static str,
+    pub(crate) name: &'static str,
     pub(crate) file: u32,
     /// Lines of the file before it.
     pub(crate) above: u32,
-    pub(crate) text: &'static str,
+    text: &'static str,
+    /// The kind of number it is for, where the text is that of `u32`.
+    kind: Option<Whole>,
     sig: OnceLock<Option<Box<FnSig>>>,
     /// All of it, once a program calls it. Both are boxed to keep the entries small:
     /// there are many, and a program needs few.
@@ -267,35 +274,97 @@ pub(crate) struct Unread {
 }
 
 impl Unread {
-    pub(crate) fn new(module: &'static str, file: u32, above: u32, text: &'static str) -> Unread {
-        Unread {
+    /// A function by its text, `None` for any other item.
+    pub(crate) fn new(
+        module: &'static str,
+        file: u32,
+        above: u32,
+        text: &'static str,
+        kind: Option<Whole>,
+    ) -> Option<Unread> {
+        let rest = text.strip_prefix("fn ")?;
+        let end = rest.bytes().position(|b| matches!(b, b'(' | b'<'))?;
+        // A name such as `__turned_u32` says the kind as well.
+        let written = match kind {
+            Some(kind) if rest[..end].contains("u32") => {
+                intern(&crate::prelude::of_kind(&rest[..end], kind))
+            }
+            _ => &rest[..end],
+        };
+        let (owner, name) = match module {
+            _ if written.starts_with(RESERVED_PREFIX) => ("", written),
+            "" => written.rsplit_once("::").unwrap_or(("", written)),
+            module => (module, written),
+        };
+        Some(Unread {
             module,
+            owner,
+            name,
             file,
             above,
             text,
+            kind,
             sig: OnceLock::new(),
             parsed: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn full_name(&self) -> String {
+        match (self.owner, self.name) {
+            ("", name) if name.starts_with(RESERVED_PREFIX) => name.to_string(),
+            ("", name) => format!("{LIBRARY}::{name}"),
+            (owner, name) => format!("{LIBRARY}::{owner}::{name}"),
         }
     }
 
-    /// Its name and the kind of value it belongs to, if there is one.
-    fn name(&self) -> Option<(&'static str, &'static str)> {
-        let rest = self.text.strip_prefix("fn ")?;
-        let name = &rest[..rest.find(['(', '<'])?];
-        let (kind, name) = match self.module {
-            "" => name.split_once("::")?,
-            module => (module, name),
-        };
-        (!name.starts_with(RESERVED_PREFIX)).then_some((name, kind))
+    pub(crate) fn text(&self) -> Cow<'static, str> {
+        match self.kind {
+            Some(kind) => crate::prelude::of_kind(self.text, kind).into(),
+            None => self.text.into(),
+        }
     }
 
     /// The function without what it does.
     pub(crate) fn declaration(&self) -> String {
-        let end = self.text.find("{\n").or_else(|| self.text.find("{\r"));
+        let text = self.text();
+        let end = text.find("{\n").or_else(|| text.find("{\r"));
         match end {
-            Some(end) => format!("{}{{}}", &self.text[..end]),
-            None => self.text.to_string(),
+            Some(end) => format!("{}{{}}", &text[..end]),
+            None => text.into_owned(),
         }
+    }
+}
+
+/// A constant of the library by its text. The tables among them are longer than all types of
+/// the library together, and most programs need none.
+pub(crate) struct UnreadConst {
+    pub(crate) file: u32,
+    text: &'static str,
+    /// The kind of number it is for, where the text is that of `u32`.
+    kind: Option<Whole>,
+    def: OnceLock<Option<Box<ConstDef>>>,
+}
+
+impl UnreadConst {
+    pub(crate) fn new(file: u32, text: &'static str, kind: Option<Whole>) -> UnreadConst {
+        UnreadConst {
+            file,
+            text,
+            kind,
+            def: OnceLock::new(),
+        }
+    }
+
+    fn text(&self) -> Cow<'static, str> {
+        match self.kind {
+            Some(kind) => crate::prelude::of_kind(self.text, kind).into(),
+            None => self.text.into(),
+        }
+    }
+
+    /// The name it is declared with: `Duration::ZERO` of `const Duration::ZERO: Duration = ..`.
+    pub(crate) fn name(text: &'static str) -> Option<&'static str> {
+        text.strip_prefix("const ")?.split(": ").next()
     }
 }
 
@@ -314,9 +383,11 @@ pub struct Signatures {
     /// The constants that are a plain number, which can stand among type arguments.
     numbers: HashMap<String, &'static str>,
     /// The functions of the library, whose types are read when they are asked for.
-    pub(crate) unread: HashMap<String, Unread>,
-    /// The kinds of value the library has a function of some name for, from the
-    /// names of its modules: `contains` is there for `map`, `string` and `vec`.
+    pub(crate) unread: Catalog,
+    /// Its constants, which are read when they are asked for as well.
+    unread_consts: HashMap<String, UnreadConst>,
+    /// The kinds of value the library has something of some name for that is not among the
+    /// functions above.
     receivers: HashMap<&'static str, Vec<&'static str>>,
     /// The functions by which a type of the program is made of something else, by that type:
     /// `AppError::from` and those whose names go on after `from_`.
@@ -548,28 +619,23 @@ impl Signatures {
         self.base.and_then(|b| b.function(name))
     }
 
-    /// Notes for which kinds of value there is a function with this full name.
-    pub(crate) fn note_receiver(&mut self, full: &str) {
+    /// Notes for which kinds of value there is something with this full name.
+    fn note_receiver(&mut self, full: &str) {
         if let Some(("std", kind)) = module_of(full).split_once("::") {
-            self.note_kind(intern(last_part(full)), intern(kind));
+            let kind = intern(kind);
+            let kinds = self.receivers.entry(intern(last_part(full))).or_default();
+            let at = kinds.partition_point(|k| *k <= kind);
+            kinds.insert(at, kind);
         }
     }
 
-    /// Notes that there is a function of this name for this kind of value.
-    pub(crate) fn note_kind(&mut self, function: &'static str, kind: &'static str) {
-        let kinds = self.receivers.entry(function).or_default();
-        let at = kinds.partition_point(|k| *k <= kind);
-        kinds.insert(at, kind);
-    }
-
-    /// The functions of the library by their full names, with nothing read of them yet.
-    pub(crate) fn set_unread(&mut self, unread: HashMap<String, Unread>) {
-        self.receivers.reserve(unread.len());
-        for function in unread.values() {
-            if let Some((name, kind)) = function.name() {
-                self.note_kind(name, kind);
-            }
+    /// The functions and the constants of the library by their full names, with nothing read of
+    /// them yet.
+    pub(crate) fn set_unread(&mut self, unread: Catalog, consts: HashMap<String, UnreadConst>) {
+        for full in consts.keys() {
+            self.note_receiver(full);
         }
+        self.unread_consts = consts;
         self.unread = unread;
     }
 
@@ -619,18 +685,32 @@ impl Signatures {
     }
 
     /// The kinds of value the library has a function called `name` for.
-    pub(crate) fn receivers(&self, name: &str) -> Option<&[&'static str]> {
-        match self.receivers.get(name) {
-            Some(r) => Some(r),
-            None => self.base.and_then(|b| b.receivers(name)),
+    pub(crate) fn receivers(&self, name: &str) -> Option<Vec<&'static str>> {
+        if let Some(kinds) = self.receivers.get(name) {
+            return Some(kinds.clone());
+        }
+        let kinds = self.unread.kinds(name);
+        match kinds.is_empty() {
+            true => self.base.and_then(|b| b.receivers(name)),
+            false => Some(kinds),
         }
     }
 
     pub fn constant(&self, name: &str) -> Option<&ConstDef> {
-        match self.consts.get(name) {
-            Some(c) => Some(c),
-            None => self.base.and_then(|b| b.constant(name)),
+        if let Some(c) = self.consts.get(name) {
+            return Some(c);
         }
+        if let Some(unread) = self.unread_consts.get(name) {
+            let read = || {
+                let parsed = crate::parser::parse_library(&unread.text(), unread.file).ok()?;
+                let mut item = parsed.items.into_iter().next()?;
+                let ty = self.resolve_type(written_type(&item.kids[0]), module_of(name), &[]);
+                let value = item.kids.pop()?;
+                Some(Box::new(ConstDef { ty, value }))
+            };
+            return unread.def.get_or_init(read).as_deref();
+        }
+        self.base.and_then(|b| b.constant(name))
     }
 
     /// The enum and the position of the variant a full name such as
@@ -660,6 +740,7 @@ impl Signatures {
         self.packages.contains(first)
             || !(self.fns.contains_key(name)
                 || self.consts.contains_key(name)
+                || self.unread_consts.contains_key(name)
                 || self.types.contains_key(name))
     }
 
@@ -979,10 +1060,11 @@ impl Signatures {
         let names = self
             .fns
             .keys()
-            .chain(self.unread.keys())
+            .chain(self.unread.names())
             .chain(self.types.keys())
             .chain(self.traits.keys())
-            .chain(self.consts.keys());
+            .chain(self.consts.keys())
+            .chain(self.unread_consts.keys());
         names
             .filter_map(|n| n.strip_prefix(module))
             .any(|rest| rest.starts_with("::"))
@@ -1012,7 +1094,7 @@ impl Signatures {
         let mut names: Vec<&str> = BUILTINS.to_vec();
         for full in self
             .tables()
-            .flat_map(|t| t.fns.keys().chain(t.unread.keys()))
+            .flat_map(|t| t.fns.keys().chain(t.unread.names()))
         {
             // What a lock or a channel can do is only meant where there is one.
             let kind = full.strip_prefix("std::").and_then(|f| f.split_once("::"));
@@ -1038,7 +1120,7 @@ impl Signatures {
         };
         let all = self
             .tables()
-            .flat_map(|t| t.fns.keys().chain(t.unread.keys()));
+            .flat_map(|t| t.fns.keys().chain(t.unread.names()));
         all.filter_map(|full| own(full).map(|at| &full[at..]))
             .collect()
     }
@@ -1058,7 +1140,9 @@ impl Signatures {
     }
 
     pub(crate) fn constant_names(&self, module: &str) -> Vec<&str> {
-        let all = self.tables().flat_map(|t| t.consts.keys());
+        let all = self
+            .tables()
+            .flat_map(|t| t.consts.keys().chain(t.unread_consts.keys()));
         all.map(|full| written_in(full, module))
             .filter(|n| self.runtime || !n.starts_with(RESERVED_PREFIX))
             .collect()
