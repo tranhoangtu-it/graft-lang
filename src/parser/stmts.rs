@@ -542,12 +542,18 @@ impl Parser {
         // In a program with a `next` of its own that can be called as well.
         let is_list = habits::is_list(&init)
             || init.kind == Kind::Range
+            || self.is_far(&init)
             || self.chain_until == self.last_end && !self.beside.iter;
         let is_asked = mutable
             && (is_list || !self.beside.next)
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
+        if is_asked && self.is_far(&init) {
+            init = super::far::asked(init);
+        }
+        self.note_far(&name, &init);
         // What never ends cannot be a list: it stays what gives its values one by one.
         let ends = !habits::is_lazy(&init, false);
+        self.note_lazy(&name, !ends);
         // `let t = r.clone();` goes on where `r` is.
         let is_copy = |n: &Node| match n.kind {
             Kind::Call if matches!(&*n.val, "clone" | ".clone") => n.kids[0].kind == Kind::Var,

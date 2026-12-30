@@ -62,7 +62,7 @@ pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use foreign::ITSELF;
-pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
+pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;

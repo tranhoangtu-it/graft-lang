@@ -143,6 +143,16 @@ impl Checker<'_> {
         for a in &around {
             cx.note_use(a.var, &a.path);
         }
+        let is_chain = |a: &&Around| {
+            let ty = cx.vars[a.var].ty.map(|ty| cx.resolve(ty));
+            ty.is_some_and(|ty| super::chained(ty).is_some())
+        };
+        if let Some(name) = around.iter().find(is_chain).map(|a| cx.vars[a.var].name) {
+            let msg = format!(
+                "`{name}` gives its values one by one, which it does in the function it was made in and not in a lambda; give a value a name before it, `let x = {name}.next();`, or count in a variable: `let mut next = 0;`"
+            );
+            self.error(cx, "E0801", n, msg, None);
+        }
         // Lowering keeps what a lambda changes where both find it.
         let changed: HashSet<&str> = around
             .iter()

@@ -469,6 +469,7 @@ impl Parser {
             self.iter_until = end;
         }
         Self::without_orders(&mut kids);
+        self.one_after_the_other(name, &mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
         let name = match goes_on || of_own {
@@ -602,13 +603,14 @@ impl Parser {
         let is_done = is_open || is_late || goes_through && habits::has_function(&n);
         // A function of a type of the program can give a range or a set. One that is called
         // `collect` itself, with arguments, is no `collect` of Rust.
+        let is_lazy = is_list && (habits::is_lazy(&n, self.beside.next) || self.is_of_lazy(&n));
         let is_own = is_list
             && n.kind == Kind::Call
             && n.val != ".collect"
             && n.val
                 .strip_prefix('.')
                 .is_some_and(|f| self.is_own_function(f));
-        let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
+        let n = match is_own || is_list && is_done || is_lazy {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };

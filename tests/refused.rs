@@ -300,6 +300,19 @@ fn an_iterator_that_goes_on_is_not_turned_around() {
     }
 }
 
+/// What remembers where it is lies in the variables of its function.
+#[test]
+fn a_lambda_does_not_ask_an_iterator_without_an_end() {
+    for steps in [
+        "let mut it = 1..; let mut f = || it.next().unwrap(); println!(\"{} {}\", f(), f());",
+        "let mut it = 1..; let v: Vec<(char, i32)> = \"abc\".chars().map(|c| (c, it.next().unwrap())).collect(); println!(\"{v:?}\");",
+        "let mut ids = 0..u32::MAX; let mut f = move || ids.next(); println!(\"{:?}\", f());",
+    ] {
+        let codes = diag_codes(&main_of(steps));
+        assert!(codes.iter().any(|c| c == "E0801"), "{codes:?} {steps}");
+    }
+}
+
 /// An array is a list here, so its length has to be said by the type of the map.
 #[test]
 fn a_new_array_in_a_map_of_an_unknown_type_is_refused() {

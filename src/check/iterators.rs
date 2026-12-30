@@ -57,6 +57,15 @@ pub(crate) fn given_by(sigs: &Signatures, ty: Ty) -> Option<Ty> {
     (is_own && sig.generics.len() == args.len()).then(|| given.subst(&sig.generics, args))
 }
 
+/// Whether what gives the values can be asked again after this function of `iter`, which takes
+/// `&mut self` in Rust.
+pub(crate) fn goes_on_after(function: &str) -> bool {
+    const ASKS: [&str; 10] = [
+        "next", "by_ref", "peek", "next_if", "find", "find_map", "position", "any", "all", "get",
+    ];
+    ASKS.contains(&function)
+}
+
 /// The function that says what a loop over a type of the program goes through, and what that is.
 pub(crate) fn gone_through(sigs: &Signatures, ty: Ty) -> Option<(&'static str, Ty)> {
     let Ty::Named(name, args) = ty else {

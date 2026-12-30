@@ -1423,12 +1423,10 @@ impl<'s> Checker<'s> {
         // Whether what the values come from goes on after the call.
         let called = cx.called.take();
         let is_of_library = std::mem::take(&mut cx.is_of_library);
-        let keeps = matches!(
-            called.as_deref(),
-            Some(
-                "std::iter::next" | "std::iter::by_ref" | "std::iter::peek" | "std::iter::next_if"
-            )
-        );
+        let function = called
+            .as_deref()
+            .and_then(|f| f.strip_prefix("std::iter::"));
+        let keeps = function.is_some_and(super::iterators::goes_on_after);
         let mut lent: Vec<Lent> = Vec::new();
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);

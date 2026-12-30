@@ -8,6 +8,7 @@ mod conversions;
 mod elements;
 mod entries;
 mod exprs;
+mod far;
 mod habits;
 mod handles;
 mod imports;
@@ -534,6 +535,13 @@ struct Parser {
     one_by_one: Vec<(String, usize)>,
     /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
     handed_out: Vec<(String, usize)>,
+    /// The large ones of the constants so far, with their values.
+    large: Vec<(String, i128)>,
+    /// The variables that are ranges whose ends the text says, each with the token its function
+    /// ends before and how many numbers there are.
+    far: Vec<(String, usize, i128)>,
+    /// The variables that give their values one by one without a list of them.
+    lazy: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -629,6 +637,9 @@ impl Parser {
             lends: false,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),
+            large: Vec::new(),
+            far: Vec::new(),
+            lazy: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),
