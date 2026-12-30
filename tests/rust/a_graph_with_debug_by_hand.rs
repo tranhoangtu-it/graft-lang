@@ -1,0 +1,7 @@
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque}; use std::cmp::Reverse; use std::fmt;
+#[derive(Default)] struct Graph { e: BTreeMap<u32, Vec<(u32, u32)>> }
+impl Graph { fn edge(&mut self, a: u32, b: u32, w: u32) -> &mut Self { self.e.entry(a).or_default().push((b, w)); self.e.entry(b).or_default().push((a, w)); self }
+    fn bfs(&self, s: u32) -> Vec<u32> { let mut seen = BTreeSet::from([s]); let mut q = VecDeque::from([s]); let mut out = vec![]; while let Some(n) = q.pop_front() { out.push(n); for &(m, _) in self.e.get(&n).into_iter().flatten() { if seen.insert(m) { q.push_back(m); } } } out }
+    fn dist(&self, s: u32) -> BTreeMap<u32, u32> { let mut d = BTreeMap::new(); let mut h = BinaryHeap::new(); h.push(Reverse((0, s))); while let Some(Reverse((c, n))) = h.pop() { if d.contains_key(&n) { continue; } d.insert(n, c); for &(m, w) in &self.e[&n] { if !d.contains_key(&m) { h.push(Reverse((c + w, m))); } } } d } }
+impl fmt::Debug for Graph { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { for (i, (n, es)) in self.e.iter().enumerate() { if i > 0 { write!(f, "; ")?; } write!(f, "{n}->")?; f.debug_set().entries(es.iter().map(|(m, _)| m)).finish()?; } Ok(()) } }
+fn main() { let mut g = Graph::default(); g.edge(1, 2, 7).edge(1, 3, 9).edge(1, 6, 14).edge(2, 3, 10).edge(2, 4, 15).edge(3, 6, 2).edge(6, 5, 9).edge(4, 5, 6); println!("{:?}", g); println!("{:?} {:?}", g.bfs(1), g.dist(1)); println!("{:?}", g.dist(5).iter().max_by_key(|(_, d)| **d)); }

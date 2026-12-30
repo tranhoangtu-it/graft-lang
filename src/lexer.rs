@@ -443,12 +443,25 @@ fn lex_byte(src: &str, start: usize) -> Result<(u8, usize), SyntaxError> {
 }
 
 /// Whether the point at `at` ends a number, as in `vec![1., 2.]`: no digit, name or other point
-/// follows.
+/// follows. A function that is called for the number can stand in the next line.
 fn ends_in_point(b: &[u8], at: usize) -> bool {
-    let goes_on = |c: &u8| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.') || *c >= 0x80;
-    b.get(at) == Some(&b'.') && !b.get(at + 1).is_some_and(goes_on)
+    if b.get(at) != Some(&b'.') {
+        return false;
+    }
+    let mut next = at + 1;
+    loop {
+        match b.get(next) {
+            Some(c) if c.is_ascii_whitespace() => next += 1,
+            Some(b'/') if b.get(next + 1) == Some(&b'/') => {
+                next += b[next..].iter().take_while(|c| **c != b'\n').count();
+            }
+            Some(c) => {
+                return !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.') || *c >= 0x80)
+            }
+            None => return true,
+        }
+    }
 }
-
 /// Reads the number at `start`; returns its token and the index just past it.
 /// Underscores may separate digits.
 fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {

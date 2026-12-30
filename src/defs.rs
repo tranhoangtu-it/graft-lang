@@ -216,6 +216,10 @@ impl Asks {
         }
         let is_debug = last_part(&f.val) == DEBUG_TEXT;
         let is_text = is_debug || last_part(&f.val) == "to_string";
+        if is_debug && f.val.split("::").next() == Some(LIBRARY) {
+            // It is asked before it is read, and all of them take what the placeholder says.
+            return Asks::Itself;
+        }
         match f.kids.get(3).filter(|_| is_text) {
             Some(body) if !is_debug && calls(body, ".write_shown") => Asks::HandsOn,
             Some(body) if calls(body, "asked_format") => Asks::Itself,

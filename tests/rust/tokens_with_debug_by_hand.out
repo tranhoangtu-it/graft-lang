@@ -1,0 +1,9 @@
+[1.5, '+', (, $x1, '*', 20, )]
+Err("number: invalid float literal")
+Err(Bad { c: '#', at: 2 })
+bad '$' at 0 | Bad { c: '$', at: 0 }
+[
+    (,
+    1,
+    ),
+]

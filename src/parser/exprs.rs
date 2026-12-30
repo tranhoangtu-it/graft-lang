@@ -493,6 +493,13 @@ impl Parser {
             "flat_map" => super::flat::of_options(kids, &is_own),
             _ => (name, kids),
         };
+        // `map.get(k).into_iter().flatten()`: what is there or not gives one value or none.
+        let kids = match name {
+            "flatten" | "flat_map" | "chain" | "count" | "enumerate" | "zip" if begins_here => {
+                super::flat::one_or_none(kids, &is_own)
+            }
+            _ => kids,
+        };
         let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));

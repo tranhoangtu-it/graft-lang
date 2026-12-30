@@ -191,5 +191,6 @@ fn Arguments::to_string(a: &Arguments) -> string {
 }
 
 fn Arguments::debug_text(a: &Arguments) -> string {
+    let _ = asked_format();
     clone(a.text)
 }

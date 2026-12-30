@@ -96,6 +96,17 @@ fn is_tried(name: &str) -> bool {
     let of = name.strip_suffix("::try_from");
     of.is_some_and(|of| of.starts_with(|c: char| c.is_ascii_lowercase()))
 }
+/// The arguments of a function that goes through values, with a list of what is there if the
+/// first of them is an `Option`, as far as that can be seen.
+pub(super) fn one_or_none(mut args: Vec<Node>, is_own: &dyn Fn(&str) -> bool) -> Vec<Node> {
+    if gives(&args[0], is_own) == Some(Gives::Option) {
+        let value = args.remove(0);
+        let span = value.span;
+        args.insert(0, call(".to_vec", vec![value]).at(span));
+    }
+    args
+}
+
 /// The same value where it is a `Result`, as an `Option`.
 fn without_error(mut n: Node) -> Node {
     match n.kind {

@@ -119,7 +119,10 @@ pub struct Beside {
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 8] = [
+const LIKE_RUST: [&str; 11] = [
+    "Entry",
+    "OccupiedEntry",
+    "VacantEntry",
     "Iter",
     "IntoIter",
     "Chars",

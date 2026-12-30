@@ -327,7 +327,7 @@ impl Parser {
             ("RecvError" | "TryRecvError" | "RecvTimeoutError", []) => to(name),
             ("SendError" | "TrySendError", [_]) => to(name),
             // The first argument says that the map is lent as long as the entry is there.
-            (_, [key, value]) => {
+            (_, [key, value]) if !self.beside.types.iter().any(|t| t == name) => {
                 let own = match crate::defs::last_part(name) {
                     "Entry" => "std::Entry",
                     "OccupiedEntry" => "std::OccupiedEntry",

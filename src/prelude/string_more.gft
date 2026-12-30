@@ -207,6 +207,10 @@ fn escape_default(s: &string) -> string {
     s.chars().map(|c| c.escape_default()).join("")
 }
 
+fn escape_debug(s: &string) -> string {
+    s.chars().map(|c| c.escape_debug()).join("")
+}
+
 // A `Box<str>` is a text like any other here.
 fn into_boxed_str(s: string) -> string {
     s
