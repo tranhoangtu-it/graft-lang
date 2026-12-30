@@ -14,12 +14,19 @@ fn refused(src: &str) -> Vec<String> {
 }
 
 /// A file that writes `Some` and `Err` as Rust does has the small words for itself. Alone before
-/// `=>` such a word would be a new variable for Rust and the variant here, so it is refused.
+/// `=>` such a word is a new variable for Rust and the variant here, so it gets another name in its
+/// arm, and is refused where that name has a meaning already.
 #[test]
 fn an_own_name_alone_in_an_arm_says_what_to_write() {
-    let src = "fn parse(t: &str) -> Result<i32, String> { t.parse::<i32>().map_err(|e| e.to_string()) }\n\
-        fn main() { let again: Result<i32, String> = match parse(\"z\") { Ok(v) => Ok(v), err => err }; println!(\"{:?}\", again); }\n";
-    let said = refused(src);
+    let parse = "fn parse(t: &str) -> Result<i32, String> { t.parse::<i32>().map_err(|e| e.to_string()) }\n";
+    let src = format!(
+        "{parse}fn main() {{ let again: Result<i32, String> = match parse(\"z\") {{ Ok(v) => Ok(v), err => err }}; println!(\"{{}}\", again.is_err()); }}\n"
+    );
+    assert_eq!(run(&src).0, "true\n");
+    let src = format!(
+        "{parse}fn main() {{ let err_value = 1; let again: Result<i32, String> = match parse(\"z\") {{ Ok(v) => Ok(v), err => {{ println!(\"{{}}\", err_value); err }} }}; println!(\"{{:?}}\", again); }}\n"
+    );
+    let said = refused(&src);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
         said[0].starts_with("E0009 `err` alone before `=>`"),
