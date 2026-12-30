@@ -40,8 +40,9 @@ fn shared() -> &'static Shared {
 /// function or a type that uses itself with ever larger types, without an end.
 const MAX_TYPE_PARTS: usize = 200;
 
-/// Below this many instances one thread does it all.
-const PARALLEL_MIN: usize = 8;
+/// Below this many instances one thread does it all. Each takes less than a tenth of a
+/// millisecond, and on a busy machine it takes many to wait for a thread that was just started.
+const PARALLEL_MIN: usize = 256;
 
 /// What a program starts with: the function itself, or for one that returns a
 /// `result` a function around it that reports the error.

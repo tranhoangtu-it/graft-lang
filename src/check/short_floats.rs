@@ -40,9 +40,15 @@ impl Change {
         },
     ];
 
+    /// Whether a literal has this type by itself. A whole number of which nothing has said the
+    /// kind yet is as good as an `i64` here.
+    fn is_from(self, ty: Ty) -> bool {
+        ty == self.from || self.from == Ty::I64 && matches!(ty, Ty::Unkinded(_))
+    }
+
     /// The type with the one for every other in it.
     fn made(self, ty: Ty) -> Ty {
-        ty.map(&mut |t| (t == self.from).then_some(self.to))
+        ty.map(&mut |t| self.is_from(t).then_some(self.to))
     }
 
     /// The change that makes one of the two types the other, when nothing else is wrong.
@@ -86,7 +92,8 @@ impl<'s> Checker<'s> {
             Kind::ArrayLit => n.kids.iter().find_map(|v| self.short_literal(cx, v, how)),
             // `a.max(b)`, which takes two of any one type.
             Kind::Call if self.takes_any(n) => {
-                let other = n.kids.iter().find(|k| k.ty.get() == Some(how.from))?;
+                let is_from = |k: &&Node| k.ty.get().is_some_and(|t| how.is_from(cx.resolve(t)));
+                let other = n.kids.iter().find(is_from)?;
                 self.short_from(cx, other, how)
             }
             _ => None,
@@ -127,7 +134,7 @@ impl<'s> Checker<'s> {
         match n.kind {
             Kind::Float | Kind::Int => self.short_literal(cx, n, how),
             Kind::Unary | Kind::Binary => {
-                let is_long = |k: &&Node| k.ty.get() == Some(how.from);
+                let is_long = |k: &&Node| k.ty.get().is_some_and(|t| how.is_from(cx.resolve(t)));
                 let mut kids = n.kids.iter().filter(is_long);
                 kids.find_map(|k| self.short_from(cx, k, how))
             }
@@ -137,8 +144,11 @@ impl<'s> Checker<'s> {
             }
             Kind::Call if n.val == "clone" => self.short_from(cx, n.kids.first()?, how),
             Kind::Call if n.val.starts_with('.') && self.gives_same_kind(n, how) => {
-                self.short_from(cx, n.kids.first()?, how)
+                // `text.parse().unwrap_or(0.0)`, where only the literal is one by itself.
+                let mut parts = n.kids.iter();
+                parts.find_map(|k| self.short_from(cx, k, how))
             }
+            Kind::Lambda => self.short_from(cx, last_value(n.kids.last()?)?, how),
             _ => None,
         }
     }

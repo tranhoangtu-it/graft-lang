@@ -27,6 +27,21 @@ fn what_would_break_memory_or_types_is_refused() {
     }
 }
 
+/// A type that is written where Graft has no room for it says what is read there, so the error
+/// says where to write it instead.
+#[test]
+fn a_written_type_of_what_is_read_does_not_get_lost() {
+    let cases = [
+        "print(Vec::<u8>::from([\"300\".parse().unwrap_or(1)]));",
+        "print(Box::<u8>::new(\"300\".parse().unwrap_or(1)));",
+        "print(S::<u8> { v: \"300\".parse().unwrap_or(1) });",
+    ];
+    for body in cases {
+        let src = format!("struct S<T> {{ v: T }}\n{}", main_of(body));
+        assert_eq!(diag_codes(&src), ["E0002"], "{src}");
+    }
+}
+
 /// A list whose part is lent is not used before that is over: its length and one of its
 /// elements are not where they were.
 #[test]
@@ -188,4 +203,50 @@ fn nothing_copies_or_hides_what_has_a_function_drop() {
         assert_eq!(first.code, code, "{body}: {}", first.message);
         assert!(first.message.contains(says), "{body}: {}", first.message);
     }
+}
+
+/// A list hands out copies of its elements where Rust lends them, and copies them part by
+/// part where Rust calls `clone`. Nobody can tell as long as a `clone` only copies, so one
+/// that does anything else is refused instead of running at other times than in Rust.
+#[test]
+fn a_clone_written_by_hand_only_copies() {
+    let refused = [
+        "struct T { id: u32, copies: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, copies: self.copies + 1 } } }",
+        "struct T { a: u32, b: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { a: self.b, b: self.a } } }",
+        "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, String::new()) } }",
+        "enum T { A(u32), B }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(n) => T::A(*n), T::B => T::A(0) } } }",
+        "struct T { id: u32 }\nfn note(id: u32) -> u32 { id }\nimpl Clone for T { fn clone(&self) -> Self { T { id: note(self.id) } } }",
+    ];
+    for src in refused {
+        assert_eq!(
+            diag_codes(&format!("{src}\nfn main() {{}}\n")),
+            ["E0516"],
+            "{src}"
+        );
+    }
+    let plain = [
+        "struct T { id: u32, name: String }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, name: self.name.clone() } } }",
+        "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, self.1.clone()) } }",
+        "struct T { cells: Vec<u8>, name: String }\nimpl Clone for T { fn clone(&self) -> Self { Self { cells: self.cells.to_vec(), name: self.name.to_string() } } }",
+        "enum T { A(String), B { n: u32 }, C }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(s) => T::A(s.clone()), T::B { n } => T::B { n: *n }, T::C => T::C } } }",
+    ];
+    for src in plain {
+        let found = diag_codes(&format!("{src}\nfn main() {{}}\n"));
+        assert!(found.is_empty(), "{src}: {found:?}");
+    }
+}
+
+/// `clamp` with its bounds the wrong way round stops, as it does in Rust.
+#[test]
+fn clamp_takes_the_lower_bound_first() {
+    let crossed = run_full(&main_of("let low = 3; print(clamp(5, low, 1));"));
+    assert_eq!(crossed.code, 101);
+    assert!(
+        crossed
+            .err
+            .starts_with("error: `clamp` takes the lower bound first"),
+        "{}",
+        crossed.err
+    );
+    assert_eq!(run_full(&main_of("print(clamp(5, 1, 3));")).out, "3\n");
 }

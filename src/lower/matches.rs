@@ -362,7 +362,10 @@ impl<'a> Lowerer<'a> {
     /// Where the value is that the pattern `p` looks into, and its type: what was lent is
     /// somewhere else.
     fn where_lent(&mut self, p: &Node, place: Place, ty: Ty) -> R<(Place, Ty)> {
-        let is_name = p.kind == Kind::Bind || p.kids.is_empty() && self.target(p).is_none();
+        // A literal, as in `some(0)`, is compared with the value that was lent, not with where
+        // it is.
+        let is_plain = p.kind == Kind::Pattern && p.kids.is_empty() && self.target(p).is_none();
+        let is_name = p.kind == Kind::Bind || is_plain;
         match ty {
             Ty::Ref(inner, _) if !is_name => Ok((self.lent_there(ty, place)?, *inner)),
             _ => Ok((place, ty)),

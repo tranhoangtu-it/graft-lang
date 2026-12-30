@@ -1,0 +1,11 @@
+Named { id: 1, name: "n", tags: ["t"] } true
+[Named { id: 1, name: "n", tags: ["t"] }, Named { id: 1, name: "n", tags: ["t"] }]
+Some(Named { id: 1, name: "n", tags: ["t"] })
+Pair(2, "p")
+Point { x: 1, y: 2 } Point { x: 1, y: 2 } Point { x: 1, y: 2 }
+[Dot, Label("l"), Rect { w: 1, h: 2 }, Both(Point { x: 1, y: 2 }, "b")]
+[Both(Point { x: 1, y: 2 }, "b"), Rect { w: 1, h: 2 }, Label("l"), Dot]
+Around { named: Named { id: 1, name: "n", tags: ["t"] }, shape: Label("l"), stack: Stack { items: [Pair(1, "a")], limit: 4 } }
+Shared { inner: Named { id: 1, name: "n", tags: ["t"] }, count: 1 }
+[Stack { items: [Pair(1, "a")], limit: 4 }, Stack { items: [Pair(1, "a")], limit: 4 }]
+[Pair(3, "x")]

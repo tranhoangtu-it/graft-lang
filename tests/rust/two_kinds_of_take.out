@@ -1,0 +1,28 @@
+[1, 2] [3]
+{4, 5, 6} [1, 2, 3]
+true
+{1, 4, 5, 6} [2, 3]
+Some(5) None
+Some(5) None
+[10, 20]
+[30, 20]
+[10, 20, 30]
+30
+Some(10) [20, 30]
+None
+Some(20)
+{10, 30}
+Some(10)
+None
+Some(30)
+Some(2)
+None
+Some(10) None
+[20, 30]
+Some(true)
+Some(0)
+0
+Some(10) None
+[10, 30]
+[Some(30), None] {10, 20}
+[4, 5, 6] Some(7)

@@ -3,7 +3,7 @@
 use crate::ast::{is_value, Kind, Node};
 use crate::defs::last_part;
 use crate::names;
-use crate::types::{is_tuple, Ty, RANGE};
+use crate::types::{is_tuple, Ty, LEN};
 
 use super::binds::Source;
 use super::context::{overlap, Cx, Flow, Held, Loop, Moved, Var};
@@ -94,6 +94,12 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
+            // `map.entry(key).or_default();` makes the entry that a map lacks.
+            Kind::Ref if e.val == "&mut" => !e.kids.first().is_some_and(|place| {
+                let base = place.kids.first().and_then(|b| b.ty.get());
+                let is_map = matches!(base.map(Ty::target), Some(Ty::Named("map" | "BTreeMap", _)));
+                place.kind == Kind::Index && is_map
+            }),
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);
@@ -639,7 +645,7 @@ impl<'s> Checker<'s> {
         let (mut first, mut second) = names::of_loop(&s.val);
         let mut held = None;
         let mut taker = None;
-        let (mut key_ty, mut value_ty) = (Some(Ty::I64), None);
+        let (mut key_ty, mut value_ty) = (Some(LEN), None);
         if let Some((looked, elements)) = &shape {
             (key_ty, value_ty) = (Some(elements.key), Some(elements.value));
             if elements.taken {
@@ -755,7 +761,7 @@ impl<'s> Checker<'s> {
             lender: None,
         };
         if let Some(first) = first {
-            self.bind(first, Some(Ty::I64), s, source, cx);
+            self.bind(first, Some(LEN), s, source, cx);
         }
         self.bind(second, Some(elem), s, source, cx);
         self.child(s, 1, cx, Self::block);
@@ -776,7 +782,7 @@ impl<'s> Checker<'s> {
         // The values of these are only ever looked at.
         let stays = matches!(
             ty.target(),
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap", _) | Ty::String | RANGE
+            Ty::Named("set" | "BTreeSet" | "deque" | "heap" | "range", _) | Ty::String
         );
         let mutable = if lent {
             s.kids[0].val == "&mut"
@@ -816,32 +822,32 @@ impl<'s> Checker<'s> {
                 let e = *e;
                 let taken = (own || on_the_spot) && self.sigs.is_owned(e);
                 Some(Elements {
-                    key: Ty::I64,
+                    key: LEN,
                     value: if taken { e } else { view(self, e) },
                     taken,
                     is_map: false,
                 })
             }
             Ty::Arr(e, _) | Ty::Slice(e, _) => Some(Elements {
-                key: Ty::I64,
+                key: LEN,
                 value: view(self, *e),
                 taken: false,
                 is_map: false,
             }),
             Ty::String if !mutable => Some(Elements {
-                key: Ty::I64,
+                key: LEN,
                 value: Ty::I64,
                 taken: false,
                 is_map: false,
             }),
-            RANGE if !mutable => Some(Elements {
-                key: Ty::I64,
-                value: Ty::I64,
+            Ty::Named("range", [kind]) if !mutable => Some(Elements {
+                key: LEN,
+                value: *kind,
                 taken: false,
                 is_map: false,
             }),
             Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) if !mutable => Some(Elements {
-                key: Ty::I64,
+                key: LEN,
                 value: view(self, *t),
                 taken: false,
                 is_map: false,
@@ -851,7 +857,7 @@ impl<'s> Checker<'s> {
             Ty::Named("receiver", [t]) => {
                 self.need_effect(cx, s, "recv", "io");
                 Some(Elements {
-                    key: Ty::I64,
+                    key: LEN,
                     value: *t,
                     taken: own || on_the_spot,
                     is_map: false,

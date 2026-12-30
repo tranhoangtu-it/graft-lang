@@ -3,7 +3,7 @@
 //! are the arguments of the call, so the node itself is the call.
 
 use crate::ast::{Kind, Node};
-use crate::defs::Signatures;
+use crate::defs::{last_part, Signatures};
 use crate::traits::library_name;
 use crate::types::{Ty, Whole, BUILTIN_TYPES};
 
@@ -31,9 +31,13 @@ fn function_of(op: &str, operands: usize) -> Option<&'static str> {
     })
 }
 
-/// Whether the node is an element that a function of the program gives.
+/// Whether the node is an element that a function of the program gives: `index`, `index_mut`, or
+/// one for another type of index, such as `index_mut_string`.
 pub(crate) fn is_own_element(n: &Node) -> bool {
-    let is_function = |full: &str| full.ends_with("::index") || full.ends_with("::index_mut");
+    let is_function = |full: &str| {
+        let own = last_part(full).strip_prefix("index");
+        own.is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+    };
     n.kind == Kind::Index && matches!(n.target.get(), Some(Ty::Named(full, _)) if is_function(full))
 }
 
@@ -164,6 +168,16 @@ impl<'s> Checker<'s> {
             return false;
         };
         let function = format!("{function}_assign");
+        // Inside of `add_assign` itself, `*self = *self + other` is what says how that is done:
+        // there `+` is the function `add`, and to call `add_assign` again would never end.
+        let itself = cx.f.val.strip_suffix(&function);
+        let type_of = |own: &str| {
+            own.strip_suffix("::")
+                .map(|t| t.rsplit("::").next() == name.rsplit("::").next())
+        };
+        if itself.and_then(type_of) == Some(true) {
+            return false;
+        }
         let Some(callee) = self.by_operand(n, format!("{name}::{function}"), cx) else {
             return false;
         };
@@ -228,8 +242,13 @@ impl<'s> Checker<'s> {
                 Kind::AssignTuple => return i + 1 < parent.kids.len(),
                 Kind::Ref => return parent.val == "&mut",
                 Kind::Call if i == 0 && parent.val.starts_with('.') => {
+                    // `take` of an `option`, or of a set with a value. The one that is given a
+                    // number says how many of them.
+                    if parent.val == ".take" {
+                        return parent.kids.get(1).is_none_or(|x| x.kind != Kind::Int);
+                    }
                     let of = n.ty.get().map(Ty::target);
-                    return self.changes_receiver(&parent.val[1..], of);
+                    return self.changes_receiver(&parent.val[1..], parent.kids.len(), of);
                 }
                 _ => return false,
             }
@@ -237,27 +256,30 @@ impl<'s> Checker<'s> {
         false
     }
 
-    /// Whether a function called after a dot can change what it is called on. The type of that
-    /// is not known yet, so any function of the name counts.
-    fn changes_receiver(&self, name: &str, of: Option<Ty>) -> bool {
-        const LISTS: [&str; 8] = [
+    /// Whether a function called after a dot with `count` arguments can change the first of
+    /// them. The type of that is not known yet, so any function of the name counts.
+    fn changes_receiver(&self, name: &str, count: usize, of: Option<Ty>) -> bool {
+        const LISTS: [&str; 9] = [
             "vec",
             "string",
             "map",
             "set",
             "deque",
             "BTreeMap",
+            "BTreeSet",
             "option",
             "BinaryHeap",
         ];
         let is_changed = |full: &str| {
             let sig = self.sigs.function(full);
-            let first = sig.and_then(|s| s.params.first().copied());
+            let params = sig.map_or(&[][..], |s| &s.params);
+            let first = params.first().filter(|_| params.len() == count);
             matches!(first, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
         };
+
         let of_library = of.and_then(receiver_module).map(|m| vec![m]);
         let modules = of_library.unwrap_or(LISTS.to_vec());
-        let name = super::foreign::same(name, 2, true).unwrap_or(name);
+        let name = super::foreign::same(name, count, true).unwrap_or(name);
         modules
             .iter()
             .any(|m| is_changed(&format!("std::{m}::{name}")))

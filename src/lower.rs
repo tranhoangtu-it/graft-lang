@@ -59,6 +59,7 @@ use ends::Ending;
 pub(crate) use exprs::is_place;
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
+pub(crate) use lazy::acting;
 pub(crate) use lazy::takes_values_over;
 pub(crate) use objects::Word;
 use values::Place;

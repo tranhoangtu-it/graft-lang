@@ -6,7 +6,8 @@ use crate::defs::builtin_name;
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
 use crate::types::{
-    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, ORDERING, SEALED_TYPES, U128,
+    is_error, Ty, Whole, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, LEN, ORDERING, SEALED_TYPES,
+    U128,
 };
 
 use super::context::Cx;
@@ -270,7 +271,7 @@ impl<'s> Checker<'s> {
             self.child(n, 0, cx, |c, a, cx| {
                 c.gone_through(a, elem, Some(looked), false, cx)
             });
-            return Some(Ty::I64);
+            return Some(LEN);
         }
         let has_length = ty.element().is_some()
             || ty == Ty::String
@@ -284,7 +285,7 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", n, msg, None);
             return None;
         }
-        Some(Ty::I64)
+        Some(LEN)
     }
 
     fn conversion<'a>(
@@ -396,6 +397,7 @@ impl<'s> Checker<'s> {
         }
         for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
             let Some(spec) = spec else {
+                ty.into_iter().for_each(|t| cx.counts(t));
                 if ty.is_some_and(|t| !t.is_whole() && !matches!(t, Ty::Infer(_))) {
                     let msg = "how wide a value is written is an `i64`".to_string();
                     self.error(cx, "E0212", &n.kids[from + 1 + i], msg, None);
@@ -409,13 +411,14 @@ impl<'s> Checker<'s> {
                 Some(ty)
                     if (spec.digits.is_some() || spec.given_digits)
                         && !ty.has_point()
-                        && ty.target() != Ty::String
+                        // A text and a truth value are cut to so many characters.
+                        && !matches!(ty.target(), Ty::String | Ty::Bool)
                         && !is_inside =>
                 {
                     Some(("{:.2}", "f64", ty))
                 }
                 // How many digits a negative number has there depends on its type.
-                Some(ty) if spec.base == Some(Base::Exponent) => {
+                Some(ty) if spec.base.is_some_and(Base::is_exponent) => {
                     let fits = ty.has_point() || ty.is_whole() || ty.is_wide();
                     (!fits).then_some(("{:e}", "f64", ty))
                 }
@@ -589,6 +592,13 @@ impl<'s> Checker<'s> {
                 self.child(n, 1, cx, |c, a, cx| c.value(a, None, cx));
                 Ty::Unit
             }
+            // How two values stand to each other: below 0, 0 or above it, and the least
+            // number there is for two that stand in no order.
+            "__order" => {
+                let left = self.lend(n, 0, None, cx).map(|l| l.ty);
+                self.lend(n, 1, left, cx);
+                Ty::I64
+            }
             // `a + b` and `a * b` for numbers of either kind.
             "__plus" | "__times" => {
                 let left = self.lend(n, 0, None, cx).map(|l| l.ty);
@@ -605,8 +615,8 @@ impl<'s> Checker<'s> {
                 }
             }
             // Whether an answer to the question which of two values comes first says that
-            // it is the first one.
-            "__before" => {
+            // it is the first one, or the second one, and whether a function answers it so.
+            "__before" | "__after" | "__gives_order" => {
                 self.lend(n, 0, None, cx);
                 Ty::Bool
             }

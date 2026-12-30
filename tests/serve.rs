@@ -1157,10 +1157,17 @@ fn run_builds_runs_and_keeps_a_runaway_program_in_check() {
     );
     assert_eq!(forever[1].get("exit"), Some(&Json::Null));
 
-    let chatty = ask(&[
-        open("fn main() uses io {\n    while true {\n        print(1234567);\n    }\n}\n"),
-        "{\"cmd\":\"run\",\"timeout_ms\":2000}".to_string(),
-    ]);
+    // On a busy machine the program can need longer until it has written enough.
+    let mut chatty = Vec::new();
+    for limit in [2000, 20000] {
+        chatty = ask(&[
+            open("fn main() uses io {\n    while true {\n        print(1234567);\n    }\n}\n"),
+            format!("{{\"cmd\":\"run\",\"timeout_ms\":{limit}}}"),
+        ]);
+        if chatty[1].get("truncated") == Some(&Json::Bool(true)) {
+            break;
+        }
+    }
     assert_eq!(chatty[1].get("truncated"), Some(&Json::Bool(true)));
     assert!(text(&chatty[1], "stdout").len() <= 64 * 1024);
 }

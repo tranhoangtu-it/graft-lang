@@ -1,0 +1,27 @@
+once [4, 4, 4]
+array [5, 5]
+each each each [4, 4, 4]
+a! c? d! e? true
+[1, 4, 9, 16] 4
+ask ask ask ask [2, 1, 0]
+after1 after3 after9 after27 [1, 3, 9, 27]
+fill Some(6)
+insert 6
+map filter9 else 4
+default 7
+is6 true
+taken Some(5) None
+err <big3> fixed Ok(5)
+ok 14
+zip Some((12, 3))
+left right block 5
+x yy zzz 2
+cond? then 4
+ab 1
+compute1 compute2 compute3 [(1, 3), (2, 6), (3, 10)]
+56 ["fig", "nut", "fig", "pear", "kiwi", "date", "plum", "lime", "apple", "grape", "melon"]
+11 ["apple", "grape", "melon", "pear", "kiwi", "date", "plum", "lime", "fig", "nut", "fig"]
+20 ["apple", "pear", "fig"]
+Ok(4) 4
+Some("ddd") 4
+Some("b") 3

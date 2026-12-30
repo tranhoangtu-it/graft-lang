@@ -1,0 +1,1 @@
+2 T { v: 1, kids: [T { v: 2, kids: [] }, T { v: 3, kids: [T { v: 40, kids: [T { v: 5, kids: [] }] }] }] }

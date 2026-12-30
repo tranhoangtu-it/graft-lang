@@ -6,7 +6,8 @@ use crate::ast::{Kind, Node};
 
 use super::{Parser, R};
 
-const CHAINS: [&str; 16] = [
+const CHAINS: [&str; 17] = [
+    crate::ast::TAKE_SOME,
     ".map",
     ".filter",
     ".filter_map",

@@ -205,7 +205,8 @@ impl Checker<'_> {
             .dispatched(want)
             .first()
             .map(|(_, m)| m.name.clone());
-        if got == Ty::I64 && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
+        let is_plain = matches!(got, Ty::I64 | Ty::Unkinded(_));
+        if is_plain && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
             return true;
         }
         let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Field);

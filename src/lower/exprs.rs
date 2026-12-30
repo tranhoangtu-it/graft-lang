@@ -12,7 +12,7 @@ use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
 use crate::layout::{makeup, Part};
 use crate::link::STATIC_SLOT;
 use crate::parser::{number_of, CONST};
-use crate::types::{Ty, BIG, ERROR, JSON_VALUE, U64};
+use crate::types::{Ty, BIG, ERROR, JSON_VALUE, LEN, U64};
 
 /// A list of at least this many constants is copied from read-only data.
 const MIN_COPIED: usize = 4;
@@ -858,7 +858,8 @@ impl<'a> Lowerer<'a> {
         if is_text(ty) && op == "+" {
             return self.join(left, right);
         }
-        if ty == Ty::I64 && !matches!(op, "<<" | ">>") {
+        // A length beside a number of a kind is of that kind, as the checker has it.
+        if matches!(ty, Ty::I64 | LEN) && !matches!(op, "<<" | ">>") {
             ty = ty.with_whole(Some(self.ty(right)?).filter(|t| t.is_whole()).unwrap_or(ty));
         }
         if ty == BIG || self.ty(right)? == BIG {
@@ -934,7 +935,10 @@ impl<'a> Lowerer<'a> {
                 return Ok(match ty {
                     Ty::F64 | Ty::F32 => Expr::bin(point, a, b),
                     Ty::I64 | Ty::Int(_) | Ty::Bool | Ty::Char => Expr::bin(whole, a, b),
-                    _ => Expr::bin(whole, self.order(ty, a, b)?, Expr::Const(0)),
+                    _ => {
+                        let order = self.order(ty, a, b)?;
+                        self.ordered(whole, ty, order)
+                    }
                 });
             }
             "%" if float => return Ok(self.runtime("__rest_of", vec![a, b])),

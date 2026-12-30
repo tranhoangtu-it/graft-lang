@@ -1,0 +1,350 @@
+i8 rotate_left -128: -128 1 64 -128 1
+i8 rotate_right -128: -128 64 1 -128 64
+i8 wrapping_shl -128: -128 0 0 -128 0
+i8 wrapping_shr -128: -128 -64 -1 -128 -64
+i8 checked_shl -128: Some(-128) Some(0) Some(0) None None
+i8 checked_shr -128: Some(-128) Some(-64) Some(-1) None None
+i8 rotate_left -127: -127 3 -64 -127 3
+i8 rotate_right -127: -127 -64 3 -127 -64
+i8 wrapping_shl -127: -127 2 -128 -127 2
+i8 wrapping_shr -127: -127 -64 -1 -127 -64
+i8 checked_shl -127: Some(-127) Some(2) Some(-128) None None
+i8 checked_shr -127: Some(-127) Some(-64) Some(-1) None None
+i8 rotate_left -1: -1 -1 -1 -1 -1
+i8 rotate_right -1: -1 -1 -1 -1 -1
+i8 wrapping_shl -1: -1 -2 -128 -1 -2
+i8 wrapping_shr -1: -1 -1 -1 -1 -1
+i8 checked_shl -1: Some(-1) Some(-2) Some(-128) None None
+i8 checked_shr -1: Some(-1) Some(-1) Some(-1) None None
+i8 rotate_left 0: 0 0 0 0 0
+i8 rotate_right 0: 0 0 0 0 0
+i8 wrapping_shl 0: 0 0 0 0 0
+i8 wrapping_shr 0: 0 0 0 0 0
+i8 checked_shl 0: Some(0) Some(0) Some(0) None None
+i8 checked_shr 0: Some(0) Some(0) Some(0) None None
+i8 rotate_left 1: 1 2 -128 1 2
+i8 rotate_right 1: 1 -128 2 1 -128
+i8 wrapping_shl 1: 1 2 -128 1 2
+i8 wrapping_shr 1: 1 0 0 1 0
+i8 checked_shl 1: Some(1) Some(2) Some(-128) None None
+i8 checked_shr 1: Some(1) Some(0) Some(0) None None
+i8 rotate_left 126: 126 -4 63 126 -4
+i8 rotate_right 126: 126 63 -4 126 63
+i8 wrapping_shl 126: 126 -4 0 126 -4
+i8 wrapping_shr 126: 126 63 0 126 63
+i8 checked_shl 126: Some(126) Some(-4) Some(0) None None
+i8 checked_shr 126: Some(126) Some(63) Some(0) None None
+i8 rotate_left 127: 127 -2 -65 127 -2
+i8 rotate_right 127: 127 -65 -2 127 -65
+i8 wrapping_shl 127: 127 -2 -128 127 -2
+i8 wrapping_shr 127: 127 63 0 127 63
+i8 checked_shl 127: Some(127) Some(-2) Some(-128) None None
+i8 checked_shr 127: Some(127) Some(63) Some(0) None None
+i8 wrapping_pow -128: 1 -128 0 0 0 0
+i8 saturating_pow -128: 1 -128 127 -128 127 -128
+i8 checked_pow -128: Some(1) Some(-128) None None None None
+i8 overflowing_pow -128: (1, false) (-128, false) (0, true) (0, true) (0, true) (0, true)
+i8 wrapping_pow -127: 1 -127 1 -127 1 -127
+i8 saturating_pow -127: 1 -127 127 -128 127 -128
+i8 checked_pow -127: Some(1) Some(-127) None None None None
+i8 overflowing_pow -127: (1, false) (-127, false) (1, true) (-127, true) (1, true) (-127, true)
+i8 wrapping_pow -1: 1 -1 1 -1 1 -1
+i8 saturating_pow -1: 1 -1 1 -1 1 -1
+i8 checked_pow -1: Some(1) Some(-1) Some(1) Some(-1) Some(1) Some(-1)
+i8 overflowing_pow -1: (1, false) (-1, false) (1, false) (-1, false) (1, false) (-1, false)
+i8 wrapping_pow 0: 1 0 0 0 0 0
+i8 saturating_pow 0: 1 0 0 0 0 0
+i8 checked_pow 0: Some(1) Some(0) Some(0) Some(0) Some(0) Some(0)
+i8 overflowing_pow 0: (1, false) (0, false) (0, false) (0, false) (0, false) (0, false)
+i8 wrapping_pow 1: 1 1 1 1 1 1
+i8 saturating_pow 1: 1 1 1 1 1 1
+i8 checked_pow 1: Some(1) Some(1) Some(1) Some(1) Some(1) Some(1)
+i8 overflowing_pow 1: (1, false) (1, false) (1, false) (1, false) (1, false) (1, false)
+i8 wrapping_pow 126: 1 126 4 -8 0 0
+i8 saturating_pow 126: 1 126 127 127 127 127
+i8 checked_pow 126: Some(1) Some(126) None None None None
+i8 overflowing_pow 126: (1, false) (126, false) (4, true) (-8, true) (0, true) (0, true)
+i8 wrapping_pow 127: 1 127 1 127 1 127
+i8 saturating_pow 127: 1 127 127 127 127 127
+i8 checked_pow 127: Some(1) Some(127) None None None None
+i8 overflowing_pow 127: (1, false) (127, false) (1, true) (127, true) (1, true) (127, true)
+u8 rotate_left 0: 0 0 0 0 0
+u8 rotate_right 0: 0 0 0 0 0
+u8 wrapping_shl 0: 0 0 0 0 0
+u8 wrapping_shr 0: 0 0 0 0 0
+u8 checked_shl 0: Some(0) Some(0) Some(0) None None
+u8 checked_shr 0: Some(0) Some(0) Some(0) None None
+u8 rotate_left 1: 1 2 128 1 2
+u8 rotate_right 1: 1 128 2 1 128
+u8 wrapping_shl 1: 1 2 128 1 2
+u8 wrapping_shr 1: 1 0 0 1 0
+u8 checked_shl 1: Some(1) Some(2) Some(128) None None
+u8 checked_shr 1: Some(1) Some(0) Some(0) None None
+u8 rotate_left 2: 2 4 1 2 4
+u8 rotate_right 2: 2 1 4 2 1
+u8 wrapping_shl 2: 2 4 0 2 4
+u8 wrapping_shr 2: 2 1 0 2 1
+u8 checked_shl 2: Some(2) Some(4) Some(0) None None
+u8 checked_shr 2: Some(2) Some(1) Some(0) None None
+u8 rotate_left 127: 127 254 191 127 254
+u8 rotate_right 127: 127 191 254 127 191
+u8 wrapping_shl 127: 127 254 128 127 254
+u8 wrapping_shr 127: 127 63 0 127 63
+u8 checked_shl 127: Some(127) Some(254) Some(128) None None
+u8 checked_shr 127: Some(127) Some(63) Some(0) None None
+u8 rotate_left 128: 128 1 64 128 1
+u8 rotate_right 128: 128 64 1 128 64
+u8 wrapping_shl 128: 128 0 0 128 0
+u8 wrapping_shr 128: 128 64 1 128 64
+u8 checked_shl 128: Some(128) Some(0) Some(0) None None
+u8 checked_shr 128: Some(128) Some(64) Some(1) None None
+u8 rotate_left 254: 254 253 127 254 253
+u8 rotate_right 254: 254 127 253 254 127
+u8 wrapping_shl 254: 254 252 0 254 252
+u8 wrapping_shr 254: 254 127 1 254 127
+u8 checked_shl 254: Some(254) Some(252) Some(0) None None
+u8 checked_shr 254: Some(254) Some(127) Some(1) None None
+u8 rotate_left 255: 255 255 255 255 255
+u8 rotate_right 255: 255 255 255 255 255
+u8 wrapping_shl 255: 255 254 128 255 254
+u8 wrapping_shr 255: 255 127 1 255 127
+u8 checked_shl 255: Some(255) Some(254) Some(128) None None
+u8 checked_shr 255: Some(255) Some(127) Some(1) None None
+u8 wrapping_pow 0: 1 0 0 0 0 0
+u8 saturating_pow 0: 1 0 0 0 0 0
+u8 checked_pow 0: Some(1) Some(0) Some(0) Some(0) Some(0) Some(0)
+u8 overflowing_pow 0: (1, false) (0, false) (0, false) (0, false) (0, false) (0, false)
+u8 wrapping_pow 1: 1 1 1 1 1 1
+u8 saturating_pow 1: 1 1 1 1 1 1
+u8 checked_pow 1: Some(1) Some(1) Some(1) Some(1) Some(1) Some(1)
+u8 overflowing_pow 1: (1, false) (1, false) (1, false) (1, false) (1, false) (1, false)
+u8 wrapping_pow 2: 1 2 4 8 0 0
+u8 saturating_pow 2: 1 2 4 8 255 255
+u8 checked_pow 2: Some(1) Some(2) Some(4) Some(8) None None
+u8 overflowing_pow 2: (1, false) (2, false) (4, false) (8, false) (0, true) (0, true)
+u8 wrapping_pow 127: 1 127 1 127 1 127
+u8 saturating_pow 127: 1 127 255 255 255 255
+u8 checked_pow 127: Some(1) Some(127) None None None None
+u8 overflowing_pow 127: (1, false) (127, false) (1, true) (127, true) (1, true) (127, true)
+u8 wrapping_pow 128: 1 128 0 0 0 0
+u8 saturating_pow 128: 1 128 255 255 255 255
+u8 checked_pow 128: Some(1) Some(128) None None None None
+u8 overflowing_pow 128: (1, false) (128, false) (0, true) (0, true) (0, true) (0, true)
+u8 wrapping_pow 254: 1 254 4 248 0 0
+u8 saturating_pow 254: 1 254 255 255 255 255
+u8 checked_pow 254: Some(1) Some(254) None None None None
+u8 overflowing_pow 254: (1, false) (254, false) (4, true) (248, true) (0, true) (0, true)
+u8 wrapping_pow 255: 1 255 1 255 1 255
+u8 saturating_pow 255: 1 255 255 255 255 255
+u8 checked_pow 255: Some(1) Some(255) None None None None
+u8 overflowing_pow 255: (1, false) (255, false) (1, true) (255, true) (1, true) (255, true)
+u32 rotate_left 0: 0 0 0 0 0
+u32 rotate_right 0: 0 0 0 0 0
+u32 wrapping_shl 0: 0 0 0 0 0
+u32 wrapping_shr 0: 0 0 0 0 0
+u32 checked_shl 0: Some(0) Some(0) Some(0) None None
+u32 checked_shr 0: Some(0) Some(0) Some(0) None None
+u32 rotate_left 1: 1 2 2147483648 1 2
+u32 rotate_right 1: 1 2147483648 2 1 2147483648
+u32 wrapping_shl 1: 1 2 2147483648 1 2
+u32 wrapping_shr 1: 1 0 0 1 0
+u32 checked_shl 1: Some(1) Some(2) Some(2147483648) None None
+u32 checked_shr 1: Some(1) Some(0) Some(0) None None
+u32 rotate_left 2: 2 4 1 2 4
+u32 rotate_right 2: 2 1 4 2 1
+u32 wrapping_shl 2: 2 4 0 2 4
+u32 wrapping_shr 2: 2 1 0 2 1
+u32 checked_shl 2: Some(2) Some(4) Some(0) None None
+u32 checked_shr 2: Some(2) Some(1) Some(0) None None
+u32 rotate_left 2147483647: 2147483647 4294967294 3221225471 2147483647 4294967294
+u32 rotate_right 2147483647: 2147483647 3221225471 4294967294 2147483647 3221225471
+u32 wrapping_shl 2147483647: 2147483647 4294967294 2147483648 2147483647 4294967294
+u32 wrapping_shr 2147483647: 2147483647 1073741823 0 2147483647 1073741823
+u32 checked_shl 2147483647: Some(2147483647) Some(4294967294) Some(2147483648) None None
+u32 checked_shr 2147483647: Some(2147483647) Some(1073741823) Some(0) None None
+u32 rotate_left 2147483648: 2147483648 1 1073741824 2147483648 1
+u32 rotate_right 2147483648: 2147483648 1073741824 1 2147483648 1073741824
+u32 wrapping_shl 2147483648: 2147483648 0 0 2147483648 0
+u32 wrapping_shr 2147483648: 2147483648 1073741824 1 2147483648 1073741824
+u32 checked_shl 2147483648: Some(2147483648) Some(0) Some(0) None None
+u32 checked_shr 2147483648: Some(2147483648) Some(1073741824) Some(1) None None
+u32 rotate_left 4294967294: 4294967294 4294967293 2147483647 4294967294 4294967293
+u32 rotate_right 4294967294: 4294967294 2147483647 4294967293 4294967294 2147483647
+u32 wrapping_shl 4294967294: 4294967294 4294967292 0 4294967294 4294967292
+u32 wrapping_shr 4294967294: 4294967294 2147483647 1 4294967294 2147483647
+u32 checked_shl 4294967294: Some(4294967294) Some(4294967292) Some(0) None None
+u32 checked_shr 4294967294: Some(4294967294) Some(2147483647) Some(1) None None
+u32 rotate_left 4294967295: 4294967295 4294967295 4294967295 4294967295 4294967295
+u32 rotate_right 4294967295: 4294967295 4294967295 4294967295 4294967295 4294967295
+u32 wrapping_shl 4294967295: 4294967295 4294967294 2147483648 4294967295 4294967294
+u32 wrapping_shr 4294967295: 4294967295 2147483647 1 4294967295 2147483647
+u32 checked_shl 4294967295: Some(4294967295) Some(4294967294) Some(2147483648) None None
+u32 checked_shr 4294967295: Some(4294967295) Some(2147483647) Some(1) None None
+u32 wrapping_pow 0: 1 0 0 0 0 0
+u32 saturating_pow 0: 1 0 0 0 0 0
+u32 checked_pow 0: Some(1) Some(0) Some(0) Some(0) Some(0) Some(0)
+u32 overflowing_pow 0: (1, false) (0, false) (0, false) (0, false) (0, false) (0, false)
+u32 wrapping_pow 1: 1 1 1 1 1 1
+u32 saturating_pow 1: 1 1 1 1 1 1
+u32 checked_pow 1: Some(1) Some(1) Some(1) Some(1) Some(1) Some(1)
+u32 overflowing_pow 1: (1, false) (1, false) (1, false) (1, false) (1, false) (1, false)
+u32 wrapping_pow 2: 1 2 4 8 0 0
+u32 saturating_pow 2: 1 2 4 8 4294967295 4294967295
+u32 checked_pow 2: Some(1) Some(2) Some(4) Some(8) None None
+u32 overflowing_pow 2: (1, false) (2, false) (4, false) (8, false) (0, true) (0, true)
+u32 wrapping_pow 2147483647: 1 2147483647 1 2147483647 1 2147483647
+u32 saturating_pow 2147483647: 1 2147483647 4294967295 4294967295 4294967295 4294967295
+u32 checked_pow 2147483647: Some(1) Some(2147483647) None None None None
+u32 overflowing_pow 2147483647: (1, false) (2147483647, false) (1, true) (2147483647, true) (1, true) (2147483647, true)
+u32 wrapping_pow 2147483648: 1 2147483648 0 0 0 0
+u32 saturating_pow 2147483648: 1 2147483648 4294967295 4294967295 4294967295 4294967295
+u32 checked_pow 2147483648: Some(1) Some(2147483648) None None None None
+u32 overflowing_pow 2147483648: (1, false) (2147483648, false) (0, true) (0, true) (0, true) (0, true)
+u32 wrapping_pow 4294967294: 1 4294967294 4 4294967288 0 0
+u32 saturating_pow 4294967294: 1 4294967294 4294967295 4294967295 4294967295 4294967295
+u32 checked_pow 4294967294: Some(1) Some(4294967294) None None None None
+u32 overflowing_pow 4294967294: (1, false) (4294967294, false) (4, true) (4294967288, true) (0, true) (0, true)
+u32 wrapping_pow 4294967295: 1 4294967295 1 4294967295 1 4294967295
+u32 saturating_pow 4294967295: 1 4294967295 4294967295 4294967295 4294967295 4294967295
+u32 checked_pow 4294967295: Some(1) Some(4294967295) None None None None
+u32 overflowing_pow 4294967295: (1, false) (4294967295, false) (1, true) (4294967295, true) (1, true) (4294967295, true)
+i64 rotate_left -9223372036854775808: -9223372036854775808 1 4611686018427387904 -9223372036854775808 1
+i64 rotate_right -9223372036854775808: -9223372036854775808 4611686018427387904 1 -9223372036854775808 4611686018427387904
+i64 wrapping_shl -9223372036854775808: -9223372036854775808 0 0 -9223372036854775808 0
+i64 wrapping_shr -9223372036854775808: -9223372036854775808 -4611686018427387904 -1 -9223372036854775808 -4611686018427387904
+i64 checked_shl -9223372036854775808: Some(-9223372036854775808) Some(0) Some(0) None None
+i64 checked_shr -9223372036854775808: Some(-9223372036854775808) Some(-4611686018427387904) Some(-1) None None
+i64 rotate_left -9223372036854775807: -9223372036854775807 3 -4611686018427387904 -9223372036854775807 3
+i64 rotate_right -9223372036854775807: -9223372036854775807 -4611686018427387904 3 -9223372036854775807 -4611686018427387904
+i64 wrapping_shl -9223372036854775807: -9223372036854775807 2 -9223372036854775808 -9223372036854775807 2
+i64 wrapping_shr -9223372036854775807: -9223372036854775807 -4611686018427387904 -1 -9223372036854775807 -4611686018427387904
+i64 checked_shl -9223372036854775807: Some(-9223372036854775807) Some(2) Some(-9223372036854775808) None None
+i64 checked_shr -9223372036854775807: Some(-9223372036854775807) Some(-4611686018427387904) Some(-1) None None
+i64 rotate_left -1: -1 -1 -1 -1 -1
+i64 rotate_right -1: -1 -1 -1 -1 -1
+i64 wrapping_shl -1: -1 -2 -9223372036854775808 -1 -2
+i64 wrapping_shr -1: -1 -1 -1 -1 -1
+i64 checked_shl -1: Some(-1) Some(-2) Some(-9223372036854775808) None None
+i64 checked_shr -1: Some(-1) Some(-1) Some(-1) None None
+i64 rotate_left 0: 0 0 0 0 0
+i64 rotate_right 0: 0 0 0 0 0
+i64 wrapping_shl 0: 0 0 0 0 0
+i64 wrapping_shr 0: 0 0 0 0 0
+i64 checked_shl 0: Some(0) Some(0) Some(0) None None
+i64 checked_shr 0: Some(0) Some(0) Some(0) None None
+i64 rotate_left 1: 1 2 -9223372036854775808 1 2
+i64 rotate_right 1: 1 -9223372036854775808 2 1 -9223372036854775808
+i64 wrapping_shl 1: 1 2 -9223372036854775808 1 2
+i64 wrapping_shr 1: 1 0 0 1 0
+i64 checked_shl 1: Some(1) Some(2) Some(-9223372036854775808) None None
+i64 checked_shr 1: Some(1) Some(0) Some(0) None None
+i64 rotate_left 9223372036854775806: 9223372036854775806 -4 4611686018427387903 9223372036854775806 -4
+i64 rotate_right 9223372036854775806: 9223372036854775806 4611686018427387903 -4 9223372036854775806 4611686018427387903
+i64 wrapping_shl 9223372036854775806: 9223372036854775806 -4 0 9223372036854775806 -4
+i64 wrapping_shr 9223372036854775806: 9223372036854775806 4611686018427387903 0 9223372036854775806 4611686018427387903
+i64 checked_shl 9223372036854775806: Some(9223372036854775806) Some(-4) Some(0) None None
+i64 checked_shr 9223372036854775806: Some(9223372036854775806) Some(4611686018427387903) Some(0) None None
+i64 rotate_left 9223372036854775807: 9223372036854775807 -2 -4611686018427387905 9223372036854775807 -2
+i64 rotate_right 9223372036854775807: 9223372036854775807 -4611686018427387905 -2 9223372036854775807 -4611686018427387905
+i64 wrapping_shl 9223372036854775807: 9223372036854775807 -2 -9223372036854775808 9223372036854775807 -2
+i64 wrapping_shr 9223372036854775807: 9223372036854775807 4611686018427387903 0 9223372036854775807 4611686018427387903
+i64 checked_shl 9223372036854775807: Some(9223372036854775807) Some(-2) Some(-9223372036854775808) None None
+i64 checked_shr 9223372036854775807: Some(9223372036854775807) Some(4611686018427387903) Some(0) None None
+i64 wrapping_pow -9223372036854775808: 1 -9223372036854775808 0 0 0 0
+i64 saturating_pow -9223372036854775808: 1 -9223372036854775808 9223372036854775807 -9223372036854775808 9223372036854775807 -9223372036854775808
+i64 checked_pow -9223372036854775808: Some(1) Some(-9223372036854775808) None None None None
+i64 overflowing_pow -9223372036854775808: (1, false) (-9223372036854775808, false) (0, true) (0, true) (0, true) (0, true)
+i64 wrapping_pow -9223372036854775807: 1 -9223372036854775807 1 -9223372036854775807 1 -9223372036854775807
+i64 saturating_pow -9223372036854775807: 1 -9223372036854775807 9223372036854775807 -9223372036854775808 9223372036854775807 -9223372036854775808
+i64 checked_pow -9223372036854775807: Some(1) Some(-9223372036854775807) None None None None
+i64 overflowing_pow -9223372036854775807: (1, false) (-9223372036854775807, false) (1, true) (-9223372036854775807, true) (1, true) (-9223372036854775807, true)
+i64 wrapping_pow -1: 1 -1 1 -1 1 -1
+i64 saturating_pow -1: 1 -1 1 -1 1 -1
+i64 checked_pow -1: Some(1) Some(-1) Some(1) Some(-1) Some(1) Some(-1)
+i64 overflowing_pow -1: (1, false) (-1, false) (1, false) (-1, false) (1, false) (-1, false)
+i64 wrapping_pow 0: 1 0 0 0 0 0
+i64 saturating_pow 0: 1 0 0 0 0 0
+i64 checked_pow 0: Some(1) Some(0) Some(0) Some(0) Some(0) Some(0)
+i64 overflowing_pow 0: (1, false) (0, false) (0, false) (0, false) (0, false) (0, false)
+i64 wrapping_pow 1: 1 1 1 1 1 1
+i64 saturating_pow 1: 1 1 1 1 1 1
+i64 checked_pow 1: Some(1) Some(1) Some(1) Some(1) Some(1) Some(1)
+i64 overflowing_pow 1: (1, false) (1, false) (1, false) (1, false) (1, false) (1, false)
+i64 wrapping_pow 9223372036854775806: 1 9223372036854775806 4 -8 0 0
+i64 saturating_pow 9223372036854775806: 1 9223372036854775806 9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807
+i64 checked_pow 9223372036854775806: Some(1) Some(9223372036854775806) None None None None
+i64 overflowing_pow 9223372036854775806: (1, false) (9223372036854775806, false) (4, true) (-8, true) (0, true) (0, true)
+i64 wrapping_pow 9223372036854775807: 1 9223372036854775807 1 9223372036854775807 1 9223372036854775807
+i64 saturating_pow 9223372036854775807: 1 9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807 9223372036854775807
+i64 checked_pow 9223372036854775807: Some(1) Some(9223372036854775807) None None None None
+i64 overflowing_pow 9223372036854775807: (1, false) (9223372036854775807, false) (1, true) (9223372036854775807, true) (1, true) (9223372036854775807, true)
+u64 rotate_left 0: 0 0 0 0 0
+u64 rotate_right 0: 0 0 0 0 0
+u64 wrapping_shl 0: 0 0 0 0 0
+u64 wrapping_shr 0: 0 0 0 0 0
+u64 checked_shl 0: Some(0) Some(0) Some(0) None None
+u64 checked_shr 0: Some(0) Some(0) Some(0) None None
+u64 rotate_left 1: 1 2 9223372036854775808 1 2
+u64 rotate_right 1: 1 9223372036854775808 2 1 9223372036854775808
+u64 wrapping_shl 1: 1 2 9223372036854775808 1 2
+u64 wrapping_shr 1: 1 0 0 1 0
+u64 checked_shl 1: Some(1) Some(2) Some(9223372036854775808) None None
+u64 checked_shr 1: Some(1) Some(0) Some(0) None None
+u64 rotate_left 2: 2 4 1 2 4
+u64 rotate_right 2: 2 1 4 2 1
+u64 wrapping_shl 2: 2 4 0 2 4
+u64 wrapping_shr 2: 2 1 0 2 1
+u64 checked_shl 2: Some(2) Some(4) Some(0) None None
+u64 checked_shr 2: Some(2) Some(1) Some(0) None None
+u64 rotate_left 9223372036854775807: 9223372036854775807 18446744073709551614 13835058055282163711 9223372036854775807 18446744073709551614
+u64 rotate_right 9223372036854775807: 9223372036854775807 13835058055282163711 18446744073709551614 9223372036854775807 13835058055282163711
+u64 wrapping_shl 9223372036854775807: 9223372036854775807 18446744073709551614 9223372036854775808 9223372036854775807 18446744073709551614
+u64 wrapping_shr 9223372036854775807: 9223372036854775807 4611686018427387903 0 9223372036854775807 4611686018427387903
+u64 checked_shl 9223372036854775807: Some(9223372036854775807) Some(18446744073709551614) Some(9223372036854775808) None None
+u64 checked_shr 9223372036854775807: Some(9223372036854775807) Some(4611686018427387903) Some(0) None None
+u64 rotate_left 9223372036854775808: 9223372036854775808 1 4611686018427387904 9223372036854775808 1
+u64 rotate_right 9223372036854775808: 9223372036854775808 4611686018427387904 1 9223372036854775808 4611686018427387904
+u64 wrapping_shl 9223372036854775808: 9223372036854775808 0 0 9223372036854775808 0
+u64 wrapping_shr 9223372036854775808: 9223372036854775808 4611686018427387904 1 9223372036854775808 4611686018427387904
+u64 checked_shl 9223372036854775808: Some(9223372036854775808) Some(0) Some(0) None None
+u64 checked_shr 9223372036854775808: Some(9223372036854775808) Some(4611686018427387904) Some(1) None None
+u64 rotate_left 18446744073709551614: 18446744073709551614 18446744073709551613 9223372036854775807 18446744073709551614 18446744073709551613
+u64 rotate_right 18446744073709551614: 18446744073709551614 9223372036854775807 18446744073709551613 18446744073709551614 9223372036854775807
+u64 wrapping_shl 18446744073709551614: 18446744073709551614 18446744073709551612 0 18446744073709551614 18446744073709551612
+u64 wrapping_shr 18446744073709551614: 18446744073709551614 9223372036854775807 1 18446744073709551614 9223372036854775807
+u64 checked_shl 18446744073709551614: Some(18446744073709551614) Some(18446744073709551612) Some(0) None None
+u64 checked_shr 18446744073709551614: Some(18446744073709551614) Some(9223372036854775807) Some(1) None None
+u64 rotate_left 18446744073709551615: 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 rotate_right 18446744073709551615: 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 wrapping_shl 18446744073709551615: 18446744073709551615 18446744073709551614 9223372036854775808 18446744073709551615 18446744073709551614
+u64 wrapping_shr 18446744073709551615: 18446744073709551615 9223372036854775807 1 18446744073709551615 9223372036854775807
+u64 checked_shl 18446744073709551615: Some(18446744073709551615) Some(18446744073709551614) Some(9223372036854775808) None None
+u64 checked_shr 18446744073709551615: Some(18446744073709551615) Some(9223372036854775807) Some(1) None None
+u64 wrapping_pow 0: 1 0 0 0 0 0
+u64 saturating_pow 0: 1 0 0 0 0 0
+u64 checked_pow 0: Some(1) Some(0) Some(0) Some(0) Some(0) Some(0)
+u64 overflowing_pow 0: (1, false) (0, false) (0, false) (0, false) (0, false) (0, false)
+u64 wrapping_pow 1: 1 1 1 1 1 1
+u64 saturating_pow 1: 1 1 1 1 1 1
+u64 checked_pow 1: Some(1) Some(1) Some(1) Some(1) Some(1) Some(1)
+u64 overflowing_pow 1: (1, false) (1, false) (1, false) (1, false) (1, false) (1, false)
+u64 wrapping_pow 2: 1 2 4 8 0 0
+u64 saturating_pow 2: 1 2 4 8 18446744073709551615 18446744073709551615
+u64 checked_pow 2: Some(1) Some(2) Some(4) Some(8) None None
+u64 overflowing_pow 2: (1, false) (2, false) (4, false) (8, false) (0, true) (0, true)
+u64 wrapping_pow 9223372036854775807: 1 9223372036854775807 1 9223372036854775807 1 9223372036854775807
+u64 saturating_pow 9223372036854775807: 1 9223372036854775807 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 checked_pow 9223372036854775807: Some(1) Some(9223372036854775807) None None None None
+u64 overflowing_pow 9223372036854775807: (1, false) (9223372036854775807, false) (1, true) (9223372036854775807, true) (1, true) (9223372036854775807, true)
+u64 wrapping_pow 9223372036854775808: 1 9223372036854775808 0 0 0 0
+u64 saturating_pow 9223372036854775808: 1 9223372036854775808 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 checked_pow 9223372036854775808: Some(1) Some(9223372036854775808) None None None None
+u64 overflowing_pow 9223372036854775808: (1, false) (9223372036854775808, false) (0, true) (0, true) (0, true) (0, true)
+u64 wrapping_pow 18446744073709551614: 1 18446744073709551614 4 18446744073709551608 0 0
+u64 saturating_pow 18446744073709551614: 1 18446744073709551614 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 checked_pow 18446744073709551614: Some(1) Some(18446744073709551614) None None None None
+u64 overflowing_pow 18446744073709551614: (1, false) (18446744073709551614, false) (4, true) (18446744073709551608, true) (0, true) (0, true)
+u64 wrapping_pow 18446744073709551615: 1 18446744073709551615 1 18446744073709551615 1 18446744073709551615
+u64 saturating_pow 18446744073709551615: 1 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
+u64 checked_pow 18446744073709551615: Some(1) Some(18446744073709551615) None None None None
+u64 overflowing_pow 18446744073709551615: (1, false) (18446744073709551615, false) (1, true) (18446744073709551615, true) (1, true) (18446744073709551615, true)

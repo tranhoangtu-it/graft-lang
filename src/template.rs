@@ -41,6 +41,9 @@ pub struct Spec {
     pub quoted: bool,
     /// Every part of a value stands on a line of its own.
     pub pretty: bool,
+    /// Zeros between the sign and the digits fill a number up to the width, whatever else
+    /// is said about its side. For what is no number the `0` says nothing.
+    pub zeros: bool,
     /// The width, and the digits, come as values of their own before the value.
     pub given_width: bool,
     pub given_digits: bool,
@@ -62,16 +65,23 @@ pub enum Base {
     HexUpper,
     /// `1.5e3`, which is for numbers with a point as well.
     Exponent,
+    /// `1.5E3`.
+    ExponentUpper,
 }
 
 impl Base {
+    /// One digit before the point and the power of ten after it.
+    pub fn is_exponent(self) -> bool {
+        matches!(self, Base::Exponent | Base::ExponentUpper)
+    }
+
     /// How many bits one digit stands for.
     pub fn bits(self) -> u32 {
         match self {
             Base::Binary => 1,
             Base::Octal => 3,
             Base::Hex | Base::HexUpper => 4,
-            Base::Exponent => 0,
+            Base::Exponent | Base::ExponentUpper => 0,
         }
     }
 
@@ -80,7 +90,7 @@ impl Base {
             Base::Binary => "0b",
             Base::Octal => "0o",
             Base::Hex | Base::HexUpper => "0x",
-            Base::Exponent => "",
+            Base::Exponent | Base::ExponentUpper => "",
         }
     }
 }
@@ -93,8 +103,6 @@ pub enum Side {
     Left,
     Right,
     Center,
-    /// At the right, with zeros before it.
-    Zeros,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,9 +245,9 @@ fn spec(s: &str) -> Option<Spec> {
         spec.prefix = true;
         s = rest;
     }
-    let has_zeros = s.starts_with('0') && s[1..].starts_with(|c: char| c.is_ascii_digit());
-    if has_zeros && spec.fill.is_none() {
-        spec.side = Side::Zeros;
+    // `{:08}`, and `{:0w$}` with the width among the values.
+    if s.starts_with('0') && s[1..].starts_with(|c: char| c.is_ascii_digit() || c == '*') {
+        spec.zeros = true;
         s = &s[1..];
     }
     let bases = [
@@ -248,13 +256,13 @@ fn spec(s: &str) -> Option<Spec> {
         ('x', Base::Hex),
         ('X', Base::HexUpper),
         ('e', Base::Exponent),
+        ('E', Base::ExponentUpper),
     ];
     if let Some((_, base)) = bases.into_iter().find(|(c, _)| s.ends_with(*c)) {
         spec.base = Some(base);
         s = &s[..s.len() - 1];
     }
-    let has_exponent = spec.base == Some(Base::Exponent);
-    if has_exponent && (spec.quoted || s.contains('.')) {
+    if spec.quoted && spec.base.is_some_and(Base::is_exponent) {
         return None;
     }
     if spec.prefix && spec.base.is_none() {
@@ -427,7 +435,10 @@ fn without_names(spec: &str) -> (String, Vec<String>) {
     for c in spec.chars() {
         match c {
             '$' => {
-                names.push(std::mem::take(&mut word));
+                let (zero, name) = after_zero(&word);
+                out.push_str(zero);
+                names.push(name.to_string());
+                word.clear();
                 out.push('*');
             }
             c if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
@@ -438,10 +449,18 @@ fn without_names(spec: &str) -> (String, Vec<String>) {
         }
     }
     out.push_str(&word);
-    // `>08` and the like have no names, and `>0w$` is not split at the zero.
+    // `>08` and the like have no names.
     match names.is_empty() {
         true => (spec.to_string(), names),
         false => (out, names),
+    }
+}
+
+/// The zero that asks for zeros, and the name after it: `0w$` is a width `w`, as `08` is 8.
+fn after_zero(word: &str) -> (&str, &str) {
+    match word.len() > 1 && word.starts_with('0') {
+        true => word.split_at(1),
+        false => ("", word),
     }
 }
 
@@ -677,7 +696,8 @@ pub(crate) fn with_reserved(template: &str, is_named: impl Fn(&str) -> bool) -> 
                     let start = part.rfind(|c| !is_word(c)).map_or(0, |at| {
                         at + part[at..].chars().next().map_or(1, char::len_utf8)
                     });
-                    spec.push_str(&format!("{}{}$", &part[..start], own(&part[start..])));
+                    let (zero, word) = after_zero(&part[start..]);
+                    spec.push_str(&format!("{}{zero}{}$", &part[..start], own(word)));
                 }
                 out.push_str(&match spec.as_str() {
                     "" => format!("{{{}}}", own(&name)),
@@ -762,9 +782,21 @@ mod tests {
         assert_eq!((one("{:8}").width, one("{:8}").side), (8, Side::Natural));
         assert_eq!((one("{:<5}").width, one("{:<5}").side), (5, Side::Left));
         assert_eq!((one("{:>5}").width, one("{:>5}").side), (5, Side::Right));
-        assert_eq!((one("{:08}").width, one("{:08}").side), (8, Side::Zeros));
+        assert_eq!((one("{:08}").width, one("{:08}").zeros), (8, true));
+        assert!(one("{:*<08}").zeros && one("{:*<08}").side == Side::Left);
+        assert!(one("{:0*}").zeros && one("{:0*}").given_width && !one("{:8}").zeros);
+        assert_eq!(
+            without_names(">0w$.p$"),
+            (">0*.*".to_string(), vec!["w".to_string(), "p".to_string()])
+        );
+        assert_eq!(
+            without_names("0$"),
+            ("*".to_string(), vec!["0".to_string()])
+        );
         assert_eq!((one("{:8.3}").width, one("{:8.3}").digits), (8, Some(3)));
         assert!(one("{:x}").base == Some(Base::Hex) && one("{:02x}").width == 2);
+        assert_eq!(one("{:>12.3e}").digits, Some(3));
+        assert_eq!(one("{:E}").base, Some(Base::ExponentUpper));
         let framed = one("{:*^+#12b}");
         assert_eq!((framed.fill, framed.side), (Some('*'), Side::Center));
         assert!(framed.plus && framed.prefix && framed.base == Some(Base::Binary));

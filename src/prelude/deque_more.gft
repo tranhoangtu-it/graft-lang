@@ -61,6 +61,14 @@ fn drain<T>(d: &mut deque<T>, r: range, __line: i64, __site: i64) -> vec<T> {
     gone
 }
 
+// The elements from `i` on, which are no longer in the deque then.
+fn split_off<T>(d: &mut deque<T>, i: i64, __line: i64, __site: i64) -> deque<T> {
+    let mut all = to_vec(d);
+    let rest = all.split_off(i);
+    *d = to_deque(all);
+    to_deque(rest)
+}
+
 // All elements in one list, from the first to the last.
 fn make_contiguous<T>(d: &mut deque<T>) -> &mut vec<T> {
     if len(d.front) > 0 {
@@ -112,7 +120,7 @@ fn pop_find<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<T> {
     }
 }
 
-fn pop_position<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<i64> {
+fn pop_position<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<usize> {
     let mut at = 0;
     loop {
         let next = pop_front(d)?;

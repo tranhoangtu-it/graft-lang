@@ -121,7 +121,7 @@ const UNKNOWN: [&str; 2] = ["Debug", "Hash"];
 pub(super) const OF_INPUT: [&str; 5] = ["lines", "words", "ints", "floats", "chars"];
 
 /// Where the brace closes that opens at `from`.
-fn closing(toks: &[Token], from: usize) -> usize {
+pub(super) fn closing(toks: &[Token], from: usize) -> usize {
     let mut open = 0;
     for (i, t) in toks.iter().enumerate().skip(from) {
         match t.t {
@@ -485,6 +485,7 @@ impl Parser {
                         self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
                         self.beside.says(own);
+                        self.functions.push(own.to_string());
                     }
                 }
                 _ => {}
@@ -638,6 +639,7 @@ impl Parser {
         let header = self.header()?;
         self.aliases = aliases;
         self.apart.clear();
+        self.retargeted.clear();
         self.arrays.clear();
         if *self.peek() == T::LBrace {
             // It was read already, with its comments.
