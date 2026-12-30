@@ -789,6 +789,15 @@ impl Parser {
             T::Int(_) | T::Typed(..) | T::Float(_) | T::Char(_) | T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) | T::True | T::False => {
             }
             T::Pipe | T::OrOr => return self.lambda(),
+            // What is worked out while compiling is the same at any time.
+            T::Const if *self.peek2() == T::LBrace => {
+                self.bump()?;
+                let mut body = self.block()?;
+                return Ok(match body.kids.len() {
+                    1 if crate::ast::is_value(&body.kids[0]) => body.kids.swap_remove(0),
+                    _ => self.block_as_value(body),
+                });
+            }
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
             T::LBrace if !self.header => {
                 let body = self.block()?;

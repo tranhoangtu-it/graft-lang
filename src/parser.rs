@@ -38,6 +38,7 @@ mod statics;
 mod stmts;
 mod streams;
 mod targets;
+mod thread_locals;
 mod traits;
 mod types;
 mod within;
@@ -353,7 +354,8 @@ fn parse_with(
 /// Brings what only Rust writes, such as modules and imports, into the form that is read here.
 fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
     modules::unwrap(toks);
-    let errors = imports::bring_in(toks);
+    let mut errors = thread_locals::as_statics(toks);
+    errors.extend(imports::bring_in(toks));
     if errors.is_empty() {
         inner::tell_apart(toks);
         handles::share(toks);

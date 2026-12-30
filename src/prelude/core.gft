@@ -252,6 +252,21 @@ fn exchange<T>(a: &mut T, b: &mut T) {
     __put_value(__at(b), x);
 }
 
+// What `NAME.with(f)` is for a value that `thread_local!` declares.
+fn with_local<T, R>(x: &T, f: fn(&T) -> R) -> R {
+    f(x)
+}
+
+fn with_borrow<T, R>(x: &refcell<T>, f: fn(&T) -> R) -> R {
+    let held = x.borrow();
+    f(&*held)
+}
+
+fn with_borrow_mut<T, R>(x: &refcell<T>, f: fn(&mut T) -> R) -> R {
+    let mut held = x.borrow_mut();
+    f(&mut *held)
+}
+
 // The value is over here.
 fn drop<T>(x: T) {}
 

@@ -108,3 +108,20 @@ fn __make_static<T>(slot: i64, make: fn() -> T) -> i64 {
     }
     __peek(slot)
 }
+
+fn default<T>() -> once_lock<T> {
+    once_lock::new()
+}
+
+// `Once` of Rust, whose value says nothing.
+fn call_once(o: &once_lock<unit>, f: fn()) {
+    let at = __word(o);
+    if __look(at) != 3 && __begin_once(at) {
+        f();
+        __end_once(at, 3);
+    }
+}
+
+fn is_completed(o: &once_lock<unit>) -> bool {
+    __look(__word(o)) == 3
+}

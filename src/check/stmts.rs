@@ -115,7 +115,7 @@ impl<'s> Checker<'s> {
                 let name = last_part(called);
                 let stops = matches!(name, "unwrap" | "expect" | "unwrap_err");
                 // It writes to the errors, and says so to nobody.
-                let looks = called == "std::dbg";
+                let looks = called == "std::dbg" || called.starts_with("std::with_");
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     // One that takes the entry of a map changes the map.
                     let changes = |p: &Ty| {
