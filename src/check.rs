@@ -928,12 +928,17 @@ impl<'s> Checker<'s> {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }
-            // `words.collect::<HashSet<_>>().into_iter().collect()`
+            // `words.collect::<HashSet<_>>().into_iter().collect()`, and `total(set.iter())`
+            // where `total` takes an `impl Iterator`.
             (Ty::Vec(_), Ty::Named("set" | "BTreeSet" | "deque" | "heap", _))
-                if n.kind == Kind::Call =>
+                if n.kind == Kind::Call || what == "argument" =>
             {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the values".to_string()))
+            }
+            (Ty::Vec(_), Ty::Named("map" | "BTreeMap", _)) if what == "argument" => {
+                let call = Node::new(Kind::Call, ".entries", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "make a list of the entries".to_string()))
             }
             // Input that is not as it should be ends the program.
             _ if holds && n.kind == Kind::Call && is_input(n) => {
