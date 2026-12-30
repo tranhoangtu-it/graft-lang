@@ -417,6 +417,59 @@ fn kept_chains_are_interpreted_as_rustc_runs_them() {
     random_chains_are_interpreted_right(Use::Kept, 40);
 }
 
+/// One bad program must not keep the others from being compared.
+#[test]
+fn a_program_that_rustc_refuses_is_left_out_alone() {
+    let printing = |x: &str| format!("fn main() {{\n    println!(\"{{}}\", {x});\n}}\n");
+    let programs = ["1 + 1", "\"a\" * 2", "[1, 2].iter().len()", "2 + no"].map(printing);
+    let said = rustc::run_all("rustc-refuses", &programs);
+    let printed = |i: usize| said[i].as_ref().map(|p| p.out.as_str());
+    assert_eq!((printed(0), printed(2)), (Ok("2\n"), Ok("2\n")));
+    let refused = |i: usize| printed(i).is_err_and(|why| why.starts_with("error"));
+    assert!(refused(1) && refused(3), "{said:?}");
+}
+
+/// What the generator turns into something else in silence would never be compared.
+#[test]
+fn random_chains_have_every_end_behind_a_list() {
+    let all: String = (0..1500)
+        .map(|seed| random_chain::program(seed, Use::Direct))
+        .collect();
+    for end in [
+        "collect::<Option<",
+        "collect::<Result<",
+        "sum::<Option<",
+        ".len()",
+        ".try_fold(",
+        ".rposition(",
+        ".max_by_key(",
+        ".partition(",
+    ] {
+        let has_it = |l: &&str| l.contains(".iter()") && l.contains(end);
+        let count = all.lines().filter(has_it).count();
+        assert!(
+            count >= 10,
+            "`{end}` stands only {count} times behind a list"
+        );
+    }
+}
+
+/// `impl Iterator` says that somebody can ask from the front, and nothing else.
+#[test]
+fn random_chains_from_functions_are_asked_from_the_front() {
+    for seed in 0..5000 {
+        let src = random_chain::program(seed, Use::Kept);
+        for line in src.lines().filter(|l| !l.starts_with("fn made")) {
+            let Some((_, after)) = line.split_once("made") else {
+                continue;
+            };
+            let steps = after.split(".collect::<Vec<_>>().into_iter()").next();
+            let of_both = [".rev()", ".next_back()", ".rposition("];
+            let is_wrong = |s: &str| of_both.iter().any(|f| s.contains(f));
+            assert!(!steps.is_some_and(is_wrong), "seed {seed}: {line}");
+        }
+    }
+}
 fn table_is_interpreted_right(what: &'static str, table: fn() -> Vec<chain_table::Tabled>) {
     let count = table().len() as u64;
     let rows = std::sync::Arc::new(table());
