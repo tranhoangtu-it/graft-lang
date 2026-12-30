@@ -112,7 +112,9 @@ pub(super) fn typed(mut call: Node, types: &[Ty]) -> Option<Node> {
     Some(call)
 }
 
-/// `list.map(|s| s.parse().unwrap_or(0)).sum::<u32>()`: whether the type has to be kept.
+/// `[1, 2, 3].iter().sum::<u32>()`: whether the type has to be kept, since the numbers of the list
+/// may have no kind but this one. They are of 64 bits by themselves.
 pub(super) fn is_total(list: &Node, types: &[Ty]) -> bool {
-    matches!(types, [t] if is_number(*t) && (t.is_wide() || reads(list)))
+    let is_usual = |t: Ty| matches!(t, Ty::I64 | Ty::F64);
+    matches!(types, [t] if is_number(*t) && (!is_usual(*t) || reads(list)))
 }

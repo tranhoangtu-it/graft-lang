@@ -55,6 +55,23 @@ fn own_type(ty: Ty) -> Option<&'static str> {
 }
 
 impl<'s> Checker<'s> {
+    /// Calls the function that an operator stands for. Types that are written around it, as in
+    /// `lists[(0, 0)].iter().sum::<i32>()`, are for the call there.
+    fn call_operator<'a>(
+        &mut self,
+        n: &'a Node,
+        function: &str,
+        callee: Callee<'s>,
+        first: Option<Looked>,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let around = cx.type_args.take();
+        let ty = self.call_function(n, function, callee, first, want, cx);
+        cx.type_args = around;
+        ty
+    }
+
     fn own_callee(&self, full: String) -> Option<Callee<'s>> {
         let sigs: &'s Signatures = self.sigs;
         let sig = sigs.function(&full)?;
@@ -78,7 +95,7 @@ impl<'s> Checker<'s> {
         let function = function_of(&n.val, n.kids.len())?;
         let name = own_type(cx.resolve(first.ty))?;
         let callee = self.by_operand(n, format!("{name}::{function}"), cx)?;
-        Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
+        Some(self.call_operator(n, function, callee, Some(first.clone()), want, cx))
     }
 
     /// The function `full`, or one of those that do the same for another type on the right side,
@@ -149,7 +166,7 @@ impl<'s> Checker<'s> {
         let full = found.next()?;
         drop(found);
         let callee = self.by_operand(n, full, cx)?;
-        Some(self.call_function(n, function, callee, None, want, cx))
+        Some(self.call_operator(n, function, callee, None, want, cx))
     }
 
     /// `x += value`, where the type of `x` has a function `add_assign`. `n` has both as its
@@ -181,7 +198,7 @@ impl<'s> Checker<'s> {
         let Some(callee) = self.by_operand(n, format!("{name}::{function}"), cx) else {
             return false;
         };
-        self.call_function(n, &function, callee, first, None, cx);
+        self.call_operator(n, &function, callee, first, None, cx);
         cx.note(n, Ty::Unit);
         true
     }
@@ -216,7 +233,7 @@ impl<'s> Checker<'s> {
             full = format!("{name}::index");
         }
         let callee = self.by_operand(n, full, cx)?;
-        let ret = self.call_function(n, "index", callee, Some(base.clone()), None, cx);
+        let ret = self.call_operator(n, "index", callee, Some(base.clone()), None, cx);
         Some(ret.map(Looked::made))
     }
 
