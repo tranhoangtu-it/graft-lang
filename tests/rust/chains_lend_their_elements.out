@@ -1,0 +1,98 @@
+say 1
+say 2
+Some(2)
+say 1
+true
+say 1
+say 2
+[1, 2]
+say 1
+["a"]
+say 1
+say 2
+Some(3)
+say 2
+say 6
+Some(6)
+say 1
+say 5
+Some(5)
+say 4
+say 10
+Some(10)
+say 4
+say 10
+say 10
+10
+say 1
+say 3
+say 4
+say 5
+say 6
+Some(Row { a: 5, b: 6, c: "z" })
+say 1
+say 3
+say 5
+Some(Row { a: 5, b: 6, c: "z" })
+say 1
+say 3
+[Row { a: 3, b: 4, c: "y" }]
+say 1
+say 3
+say 5
+say 1
+say 3
+say 5
+2
+saw x
+say 2
+saw z
+say 6
+[2, 6]
+say 1
+say 3
+say 5
+say 1
+say 3
+say 5
+xzxz
+say 1
+say 4
+[11]
+say 1
+say 4
+say 5
+say 7
+say 8
+Some(Wide { a: 7, b: 8, c: 9 })
+say 11
+say 12
+Some(12) [RefCell { value: 11 }, RefCell { value: 12 }] 1
+say 3
+say 3
+say 5
+Some("THREE")
+say 3
+say 3
+say 3
+say 3
+say 5
+say 4
+false
+say 3
+say 3
+Some(1)
+say 3
+say 3
+say 5
+in the loop three
+say 3
+say 3
+onet
+say 2
+say 1
+1
+end
+drop a
+drop b
+drop c
