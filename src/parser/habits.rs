@@ -878,47 +878,6 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
 }
 
-/// Functions that change nothing about what they are called on, whatever that is.
-pub(super) const LOOKS: [&str; 26] = [
-    "iter",
-    "len",
-    "is_empty",
-    "first",
-    "last",
-    "get",
-    "contains",
-    "contains_key",
-    "keys",
-    "values",
-    "clone",
-    "to_vec",
-    "to_string",
-    "as_str",
-    "chars",
-    "join",
-    "is_some",
-    "is_none",
-    "unwrap_or",
-    "map",
-    "abs",
-    "pow",
-    "max",
-    "min",
-    "copied",
-    "cloned",
-];
-
-/// `map.entry(key).or_default()` where it is only looked at: the entry is there from then on all
-/// the same. `map[key]` alone would make none, unless something in it changes.
-pub(super) fn made_entry(place: Node) -> Node {
-    let span = place.span;
-    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-    let mut all = place_of(place).kids;
-    let body = new(Kind::Block, "", vec![new(Kind::Call, "empty", vec![])]);
-    all.push(new(Kind::Lambda, "", vec![body]));
-    new(Kind::Call, ".or_insert_with", all)
-}
-
 /// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
 /// calls it.
 pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {

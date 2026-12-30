@@ -374,7 +374,10 @@ impl Parser {
         let mut lengths = Vec::new();
         let close = self.list(&T::RParen, |p| {
             p.named_lengths.clear();
-            params.push(p.param()?);
+            p.written = None;
+            let param = p.param()?;
+            p.note_written(&param.val);
+            params.push(param);
             lengths.push(mem::take(&mut p.named_lengths));
             Ok(())
         })?;
@@ -697,6 +700,7 @@ impl Parser {
         self.expect(T::Colon)?;
         let start = self.cur().start;
         let written = self.type_value()?;
+        self.note_written(&format!(".{name}"));
         let mut lengths = Vec::new();
         let mut inner = written;
         while let Ty::Arr(elem, count) = inner {

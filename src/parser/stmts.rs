@@ -10,12 +10,13 @@ use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
 /// The tree has one form for `x = x + y` and `x += y`, which is the second. Where a type has a
-/// function for each, the first one starts from a copy of `x`. Numbers have neither.
-fn told_from_compound(name: &str, mut value: Node) -> Node {
+/// function for each, the first one starts from a copy of `x`. Numbers have neither, so where
+/// one is added that is done only in a program with such a function `with_numbers`.
+fn told_from_compound(name: &str, mut value: Node, with_numbers: bool) -> Node {
     let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float);
     let is_it = value.kind == Kind::Binary
         && matches!(value.kids.as_slice(), [x, y]
-            if x.kind == Kind::Var && x.val == name && !is_number(y));
+            if x.kind == Kind::Var && x.val == name && (with_numbers || !is_number(y)));
     if is_it {
         let span = value.kids[0].span;
         let own = value.kids.remove(0);
@@ -103,8 +104,11 @@ impl Parser {
                 self.inner_items()?;
                 continue;
             }
-            stmts.push(self.stmt()?);
+            let around = std::mem::take(&mut self.before);
+            let s = self.stmt()?;
+            stmts.push(self.after_entries(s));
             stmts.append(&mut self.after);
+            self.before = around;
         }
         let end_comments = self.take_comments();
         let (_, e) = self.expect(T::RBrace)?;
@@ -384,7 +388,7 @@ impl Parser {
         let name = target.val.clone();
         let value = if op.is_empty() {
             match self.beside.assigns {
-                true => told_from_compound(&name, value),
+                true => told_from_compound(&name, value, self.beside.assigns_number),
                 false => value,
             }
         } else {
@@ -416,8 +420,11 @@ impl Parser {
         let name = self.names(true)?;
         let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
-        let ty = if self.eat(&T::Colon)? {
-            self.ty()?
+        let is_typed = self.eat(&T::Colon)?;
+        let ty = if is_typed {
+            let ty = self.ty()?;
+            self.note_written(&name);
+            ty
         } else {
             let p = self.last_end;
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
@@ -436,7 +443,11 @@ impl Parser {
         let outer = self.default_for.replace(of_this);
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
+        let is_array = self.is_plain_array();
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
+        if !is_typed {
+            self.note_value(&name, &init, is_array);
+        }
         let mut init = lent_if(lends, init);
         self.not_too_early(&init)?;
         self.default_for = outer;
@@ -527,8 +538,9 @@ impl Parser {
             self.iterators.push(name.clone());
         }
         // In a program with a `next` of its own that can be called as well.
-        let is_list =
-            habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;
+        let is_list = habits::is_list(&init)
+            || init.kind == Kind::Range
+            || self.chain_until == self.last_end && !self.beside.iter;
         let is_asked = mutable
             && (is_list || !self.beside.next)
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));

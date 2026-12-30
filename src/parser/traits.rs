@@ -10,7 +10,7 @@ use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
-use super::{handles, Parser, R};
+use super::{handles, operators, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
 /// tokens, and the names of its type parameters.
@@ -439,6 +439,12 @@ impl Parser {
             (false, false, false, false);
         let mut function = 0;
         let mut counts = false;
+        // `type Number = f64;`
+        let named = |w: &[Token]| match (&w[0].t, &w[1].t) {
+            (T::Ident(w), T::Ident(name)) if w == "type" => Some(name.clone()),
+            _ => None,
+        };
+        let other_names: Vec<String> = self.toks.windows(2).filter_map(named).collect();
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
                 T::Arrow => {
@@ -486,6 +492,8 @@ impl Parser {
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
                         self.beside.assigns |= own.ends_with("_assign");
+                        self.beside.assigns_number |= own.ends_with("_assign")
+                            && operators::is_number_assigned(&self.toks[i..], &other_names);
                         self.beside.has_function(own);
                         self.beside.says(own);
                         self.functions.push(own.to_string());

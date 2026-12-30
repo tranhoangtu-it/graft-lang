@@ -1489,7 +1489,14 @@ impl<'s> Checker<'s> {
         }
         if wrong_kind {
             let marker = if mutable { "&mut" } else { "&" };
-            let better = Node::new(Kind::Ref, marker, vec![inner.clone()]);
+            // `size(map.entry(key).or_default())` makes the entry, whoever looks at it then.
+            let is_entry = a.val == "&mut"
+                && inner.kind == Kind::Index
+                && inner.kids[0].ty.get().is_some_and(|ty| is_map(ty, cx));
+            let better = match is_entry {
+                true => crate::parser::made_entry(a.clone()),
+                false => Node::new(Kind::Ref, marker, vec![inner.clone()]),
+            };
             let why = if mutable {
                 "the function changes this argument"
             } else {

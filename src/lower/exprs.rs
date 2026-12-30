@@ -488,10 +488,10 @@ impl<'a> Lowerer<'a> {
             let place = self.kept(made, ERROR)?.place;
             return self.borrowed(place, ERROR);
         }
-        if ty == Ty::String && n.kind != Kind::Ref && self.ty(n)? == Ty::Char {
+        if ty == Ty::String && n.kind != Kind::Ref && self.seen(n)? == Ty::Char {
             return self.added(n);
         }
-        if ty == Ty::String && n.kind == Kind::Ref && self.ty(&n.kids[0])? == Ty::Char {
+        if ty == Ty::String && n.kind == Kind::Ref && self.seen(&n.kids[0])? == Ty::Char {
             return self.added(&n.kids[0]);
         }
         let spot = self.spot(n)?;
@@ -879,7 +879,7 @@ impl<'a> Lowerer<'a> {
     // ---- operators --------------------------------------------------------
 
     fn unary(&mut self, n: &'a Node) -> R<Expr> {
-        let ty = self.ty(&n.kids[0])?;
+        let ty = self.seen(&n.kids[0])?;
         if ty == BIG {
             let value = self.lend(&n.kids[0], ty)?;
             return Ok(self.runtime("__big_neg", vec![value]));
@@ -907,15 +907,19 @@ impl<'a> Lowerer<'a> {
         if matches!(op, "&&" | "||") {
             return self.logic(n);
         }
-        let mut ty = self.ty(left)?;
+        let mut ty = self.seen(left)?;
         if is_text(ty) && op == "+" {
             return self.join(left, right);
         }
         // A length beside a number of a kind is of that kind, as the checker has it.
         if matches!(ty, Ty::I64 | LEN) && !matches!(op, "<<" | ">>") {
-            ty = ty.with_whole(Some(self.ty(right)?).filter(|t| t.is_whole()).unwrap_or(ty));
+            ty = ty.with_whole(
+                Some(self.seen(right)?)
+                    .filter(|t| t.is_whole())
+                    .unwrap_or(ty),
+            );
         }
-        if ty == BIG || self.ty(right)? == BIG {
+        if ty == BIG || self.seen(right)? == BIG {
             let mut a = [self.lend_big(left)?];
             let b = self.after(&mut a, |s| s.lend_big(right))?;
             let [a] = a;
@@ -931,11 +935,11 @@ impl<'a> Lowerer<'a> {
 
     /// An operand of an operation on whole numbers of any size: one of them, or an `i64`.
     pub(super) fn lend_big(&mut self, n: &'a Node) -> R<Expr> {
-        if self.ty(n)? == BIG {
+        if self.seen(n)? == BIG {
             return self.lend(n, BIG);
         }
         let word = self.word(n)?;
-        let made = match self.ty(n)? {
+        let made = match self.seen(n)? {
             U64 => self.runtime("std::u64::big", vec![word]),
             _ => self.runtime("__big_of", vec![word]),
         };
@@ -1060,7 +1064,7 @@ impl<'a> Lowerer<'a> {
 
     /// What is added to a text: another one, or a character as a text of its own.
     pub(super) fn added(&mut self, n: &'a Node) -> R<Expr> {
-        if self.ty(n)? != Ty::Char {
+        if self.seen(n)? != Ty::Char {
             return self.lend(n, Ty::String);
         }
         let code = self.word(n)?;

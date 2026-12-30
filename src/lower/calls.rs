@@ -47,9 +47,10 @@ impl<'a> Lowerer<'a> {
         if let Some(values) = self.in_order(n, name)? {
             return Ok(values);
         }
-        // A list that was made on the spot is nobody else's.
+        // A list that was made on the spot is nobody else's. One behind a lock or in a cell is.
         let made = n.kids.first().filter(|_| name == "std::vec::to_vec");
-        if let Some(list) = made.filter(|k| k.kind == Kind::Call) {
+        let made = made.filter(|k| k.kind == Kind::Call && k.ty.behind().is_none());
+        if let Some(list) = made {
             let ty = self.ty(list)?;
             if ty == self.ty(n)? {
                 return self.value_of(list, ty);
@@ -418,7 +419,7 @@ impl<'a> Lowerer<'a> {
                     return internal(format!("`{name}` makes no number"));
                 };
                 let arg = arg()?;
-                let from = self.ty(arg)?;
+                let from = self.seen(arg)?;
                 // `let x: u128 = 0xffff_ffff_ffff_ffff;`
                 let to = Some(self.ty(n)?).filter(|t| t.is_wide()).unwrap_or(to);
                 if let Some(words) = self.wide_conversion(n, from, to)? {
@@ -699,7 +700,7 @@ impl<'a> Lowerer<'a> {
                 self.result_of(Callee::Fn(symbol), vec![text], ty)
             }
             "__tried" => {
-                let (from, ty) = (self.ty(a)?, self.ty(n)?);
+                let (from, ty) = (self.seen(a)?, self.ty(n)?);
                 if let Ty::Named(_, [to, _]) = ty {
                     if from.is_wide() || to.is_wide() {
                         return self.wide_tried(a, from, *to, ty);

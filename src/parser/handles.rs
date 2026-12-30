@@ -394,17 +394,17 @@ impl Parser {
     /// `*operand`. A borrowed variable stands for the value it borrows, so there is mostly
     /// nothing for the star to say.
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
+        let at = self.pos;
         self.bump()?;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
-        let changes = |t: &T| *t == T::Assign || super::stmts::compound(t).is_some();
-        if self.entry_until == self.last_end && !changes(self.peek()) {
-            let made = super::habits::made_entry(operand);
+        if self.entry_until == self.last_end && !self.is_place_here(at) {
+            let made = super::entries::made_entry(operand);
             return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
         }
         // What a function lends is another name for a place; this is what is there.
-        if self.gives_place(&operand) {
+        if self.gives_place(&operand) || self.is_value_of_place(&operand, at) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         if !self.keeps_stars || !matches!(operand.kind, Kind::Var | Kind::Call) {

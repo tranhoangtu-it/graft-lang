@@ -4,7 +4,7 @@ use crate::ast::{Kind, Node, MAX_ARRAY_LEN};
 use crate::lexer::{SyntaxError, T};
 use crate::types::Ty;
 
-use super::{habits, Parser, R};
+use super::{entries, habits, Parser, R};
 
 impl Parser {
     /// A type. The node's value is the canonical spelling, so equal types are equal
@@ -28,6 +28,18 @@ impl Parser {
     }
 
     pub(super) fn type_value(&mut self) -> R<Ty> {
+        let written = self.written_type()?;
+        self.written = Some(written);
+        if !written.any(&mut |t| matches!(t, Ty::Arr(..))) {
+            return Ok(written);
+        }
+        self.has_kept_arrays |= entries::keeps_arrays(written);
+        Ok(entries::with_lists_inside(written))
+    }
+
+    /// A type with the arrays in it, all of which are lists for the rest of the compiler, except
+    /// one that is the type itself.
+    fn written_type(&mut self) -> R<Ty> {
         self.nested(Self::type_inner)
     }
 
@@ -35,7 +47,7 @@ impl Parser {
         match self.peek() {
             T::LBracket => {
                 self.bump()?;
-                let elem = habits::kept(self.type_value()?);
+                let elem = habits::kept(self.written_type()?);
                 if *self.peek() != T::Semi {
                     return self.err(
                         "E0005",
@@ -51,7 +63,7 @@ impl Parser {
             // `&&str` is lent twice, which says no more.
             T::AndAnd => {
                 self.bump()?;
-                Ok(Ty::Ref(self.type_value()?.leak(), false))
+                Ok(Ty::Ref(self.written_type()?.leak(), false))
             }
             T::Amp => {
                 self.bump()?;
@@ -67,7 +79,7 @@ impl Parser {
                     }
                     return Ok(Ty::Slice(elem.leak(), mutable));
                 }
-                Ok(match self.type_value()? {
+                Ok(match self.written_type()? {
                     // A function is handed over as it is.
                     ty @ Ty::Fn(..) => ty,
                     ty => Ty::Ref(ty.leak(), mutable),
@@ -88,14 +100,14 @@ impl Parser {
                 if self.eat(&T::RParen)? {
                     return Ok(Ty::Unit);
                 }
-                let first = self.type_value()?;
+                let first = self.written_type()?;
                 if !self.eat(&T::Comma)? {
                     self.expect(T::RParen)?;
                     return Ok(first);
                 }
                 let mut types = vec![habits::kept(first)];
                 self.list(&T::RParen, |p| {
-                    types.push(habits::kept(p.type_value()?));
+                    types.push(habits::kept(p.written_type()?));
                     Ok(())
                 })?;
                 match Ty::tuple(&types) {
@@ -128,7 +140,7 @@ impl Parser {
     fn named_type(&mut self) -> R<Ty> {
         let (name, s, e) = self.path("a type (`i64`, `string`, `vec<T>`, a declared type, ..)")?;
         let args = match self.eat(&T::Lt)? {
-            true => self.type_args()?,
+            true => self.written_args()?,
             false => Vec::new(),
         };
         if let ("Self", Some((of, _))) = (name.as_str(), &self.of_type) {
@@ -211,6 +223,11 @@ impl Parser {
 
     /// The types between `<`, which is already read, and `>`.
     pub(super) fn type_args(&mut self) -> R<Vec<Ty>> {
+        let written = self.written_args()?;
+        Ok(written.into_iter().map(habits::on_the_heap).collect())
+    }
+
+    fn written_args(&mut self) -> R<Vec<Ty>> {
         let mut args = Vec::new();
         loop {
             if self.skip_lifetime()? {
@@ -221,7 +238,7 @@ impl Parser {
             }
             args.push(match self.number_arg()? {
                 Some(number) => number,
-                None => habits::on_the_heap(habits::kept(self.type_value()?)),
+                None => habits::kept(self.written_type()?),
             });
             if !self.eat(&T::Comma)? {
                 break;

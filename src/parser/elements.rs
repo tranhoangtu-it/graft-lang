@@ -194,7 +194,14 @@ pub(super) fn method(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node>>
         ("next", 0) if !is_whole => lends(on_positions(".first", more)),
         ("last", 0) if !is_whole => lends(on_positions(".last", more)),
         ("nth", 1) if !is_whole => lends(on_positions(".get", more)),
-        ("count", 0) => on_positions(".len", more),
+        // Which ones they are does not matter then, so those of a map can be counted too.
+        ("count", 0) => {
+            let mut all = on_positions(".len", more);
+            if !super::habits::has_function(&all) {
+                by_length(&mut all, &list);
+            }
+            all
+        }
         ("any" | "all", 1) => on_positions(&format!(".{name}"), by(more)),
         _ => {
             args.extend(more);
@@ -277,6 +284,16 @@ pub(super) fn by_position_alone(name: &str, args: &mut [Node], list: &Node) {
         let positions = call(POSITIONS, vec![list.clone()]).at(all.span);
         all.kids.push(positions);
     }
+}
+
+/// The positions that `of_list` asked for by name, counted from 0 again.
+fn by_length(n: &mut Node, list: &Node) {
+    if n.kind == Kind::Call && n.val == POSITIONS && n.kids[0].same_tree(list) {
+        let int = Node::new(Kind::Int, "0", vec![]).at(n.span);
+        let end = call("len", vec![list.clone()]).at(n.span);
+        *n = Node::new(Kind::Range, "a..b", vec![int, end]).at(n.span);
+    }
+    n.kids.iter_mut().for_each(|k| by_length(k, list));
 }
 
 /// Asks for the positions in `n` by name where a program has maps. The entries of a map are found

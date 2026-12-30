@@ -6,6 +6,7 @@ mod as_str;
 mod changes;
 mod conversions;
 mod elements;
+mod entries;
 mod exprs;
 mod habits;
 mod handles;
@@ -40,6 +41,7 @@ use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
 pub(crate) use elements::{BY_KEYS, ONLY_THERE};
+pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
@@ -84,6 +86,8 @@ pub struct Beside {
     pub ends: bool,
     /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
     pub assigns: bool,
+    /// One of them takes a number, so the same goes for `x = x * 2`.
+    pub assigns_number: bool,
     /// There is a map somewhere, so that a loop can be one over its entries.
     pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
@@ -123,6 +127,7 @@ impl Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
+            assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts
                 .clone()
                 .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
@@ -151,7 +156,8 @@ impl Beside {
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
-                self.assigns |= own.ends_with("_assign");
+                self.assigns |= own.contains("_assign");
+                self.assigns_number |= operators::takes_number_assigned(item);
                 self.has_function(own);
                 self.says(own);
             }
@@ -431,6 +437,12 @@ struct Parser {
     iter_until: u32,
     /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
     entry_until: u32,
+    /// The type that was read last, and those of the variables and the fields so far, with the
+    /// arrays in them, see `entries.rs`.
+    written: Option<Ty>,
+    types_written: Vec<(String, Ty)>,
+    /// Whether there was a map with arrays as its values.
+    has_kept_arrays: bool,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -467,6 +479,8 @@ struct Parser {
     opened: HashMap<String, String>,
     /// Statements that belong behind the current one.
     after: Vec<Node>,
+    /// Entries of maps that have to be there before the current statement, see `entries.rs`.
+    before: Vec<Node>,
     /// The parts of parameters that are taken apart, and the names of those.
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
@@ -563,6 +577,9 @@ impl Parser {
             lent_until: 0,
             iter_until: u32::MAX,
             entry_until: u32::MAX,
+            written: None,
+            types_written: Vec::new(),
+            has_kept_arrays: false,
             said_str: None,
             gives_to_option: false,
             starts_over: false,
@@ -578,6 +595,7 @@ impl Parser {
             opened: HashMap::new(),
             apart: Vec::new(),
             after: Vec::new(),
+            before: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
             anonymous: None,
@@ -747,7 +765,17 @@ impl Parser {
         if tok.t == T::Eof {
             return Ok((T::Eof, s, e));
         }
-        let t = mem::replace(&mut tok.t, T::Eof);
+        // What some of them leave behind says how the value after them is used.
+        let left = match tok.t {
+            T::Amp => T::Amp,
+            T::Mut => T::Mut,
+            T::LParen => T::LParen,
+            T::Assign => T::Assign,
+            T::Match => T::Match,
+            T::In => T::In,
+            _ => T::Eof,
+        };
+        let t = mem::replace(&mut tok.t, left);
         self.pos += 1;
         self.last_end = e;
         Ok((t, s, e))
