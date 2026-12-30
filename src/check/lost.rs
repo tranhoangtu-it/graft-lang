@@ -291,7 +291,9 @@ impl<'n> Walk<'_, '_> {
         // `&list[1..]` is a look at it, whoever has the values.
         let is_part = matches!(value.kind, Kind::Ref | Kind::Index);
         let is_made = !is_part && value.ty.get().is_some_and(is_list);
-        self.counts && (is_looked_at(s) || is_made)
+        // `rest = &rest[1..];` for a variable that stands for parts of a list.
+        let moves_on = s.kind == Kind::Assign && matches!(s.ty.get(), Some(Ty::Ref(..)));
+        self.counts && (is_looked_at(s) || is_made || moves_on)
     }
 
     /// The call itself, if it changes something in a copy that it gets.
