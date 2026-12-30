@@ -913,6 +913,18 @@ impl<'a> Cx<'a> {
         taker.is_some() && holds.any(|h| self.is_needed(h))
     }
 
+    /// Whether something looks into the part of a list that this variable stands for, other than
+    /// one that has parts of its own.
+    pub(super) fn is_part_in_use(&self, var: usize) -> bool {
+        self.held.iter().any(|h| {
+            let has_own = matches!(&h.cursor, Some((of, _)) if self.part_cursors.contains(of));
+            !has_own
+                && self.looks_into(h, var, "")
+                && h.taker.is_none_or(|t| self.takers[t].looks)
+                && self.is_needed(h)
+        })
+    }
+
     /// What looks into a variable at this point.
     pub(super) fn holder(&self, var: usize, path: &str) -> Option<&Held<'a>> {
         self.held.iter().find(|h| {

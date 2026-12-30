@@ -373,7 +373,8 @@ impl<'a> Lowerer<'a> {
         }
         let ty = self.ty(s)?;
         if let (Ty::Ref(..), Some(var)) = (ty, self.find(&s.val)) {
-            if let (Some((at, _)), Some((part, alike))) = (self.vars[var].cursor, self.vars[var].part)
+            if let (Some((at, _)), Some((part, alike))) =
+                (self.vars[var].cursor, self.vars[var].part)
             {
                 let (word, own) = self.part_looked_at(&s.kids[0], alike)?;
                 self.drop_value(&Place::Words(vec![Expr::Get(part)]), alike)?;

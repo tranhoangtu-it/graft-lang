@@ -46,14 +46,11 @@ pub(super) fn settle_blocks(item: &mut Node) {
             if is_static(item) && settle_value(&mut item.kids[3]) {
                 return;
             }
-            let keeps_parts = super::handles::has_handles(item);
             let body = &mut item.kids[3];
             if has_targets(body) {
                 scopes::told_apart(body);
-                if keeps_parts {
-                    looked_at_through(body);
-                }
-                let cursors = cursors(body, keeps_parts);
+                looked_at_through(body);
+                let cursors = cursors(body);
                 if cursors.iter().any(|(_, how)| how == "&mut") {
                     let is_one =
                         |name: &str| cursors.iter().any(|(n, how)| n == name && how == "&mut");
@@ -131,7 +128,10 @@ fn is_part_of_variable(n: &Node) -> bool {
             _ => false,
         }
     }
-    let place = n.kids.first().filter(|_| n.kind == Kind::Ref && n.val == "&");
+    let place = n
+        .kids
+        .first()
+        .filter(|_| n.kind == Kind::Ref && n.val == "&");
     place.is_some_and(|p| changes::is_part(p) && is_of_variable(&p.kids[0]))
 }
 
@@ -143,14 +143,19 @@ fn looked_at_through(body: &mut Node) {
             || n.kids.iter().any(|k| gets_part(k, name))
     }
     let is_own = |s: &Node| {
-        let copy = s.kids.get(1).filter(|c| s.kind == Kind::LetMut && c.val == "clone");
+        let copy = s
+            .kids
+            .get(1)
+            .filter(|c| s.kind == Kind::LetMut && c.val == "clone");
         let of = copy.and_then(|c| c.kids.first());
         of.is_some_and(|of| {
             let name = s.val.split(scopes::APART).next();
             of.kind == Kind::Var && name == Some(&*of.val) && gets_part(body, &s.val)
         })
     };
-    let own: Vec<usize> = (0..body.kids.len()).filter(|i| is_own(&body.kids[*i])).collect();
+    let own: Vec<usize> = (0..body.kids.len())
+        .filter(|i| is_own(&body.kids[*i]))
+        .collect();
     for i in own {
         let copy = &mut body.kids[i].kids[1];
         (copy.kind, copy.val) = (Kind::Ref, "&".into());
@@ -159,16 +164,17 @@ fn looked_at_through(body: &mut Node) {
 
 /// The variables that stand for one place after the other, and how: `let mut at = &list;`
 /// and later `at = &node.next;`. One that is only looked at and gets something made on the
-/// spot as well, `text = &text[1..];`, or that changes places with another, has a copy. With
-/// `keeps_parts` a part of a list is not one of these: what is shared in it is counted, so
-/// somebody could tell a copy from it.
-fn cursors(body: &Node, keeps_parts: bool) -> Vec<(String, String)> {
+/// spot as well, `text = text.trim();`, or that changes places with another, has a copy. A part
+/// of a list or of a text, `rest = &rest[1..];`, is not one of these: what is shared in it is
+/// counted, so somebody could tell a copy from it.
+fn cursors(body: &Node) -> Vec<(String, String)> {
     #[derive(Default)]
     struct Found<'n> {
-        keeps_parts: bool,
         declared: Vec<&'n str>,
         moved: Vec<(&'n str, &'n str)>,
         copies: Vec<&'n str>,
+        /// Those that get a part of a list or of a text.
+        parts: Vec<&'n str>,
         /// What gets the value of which other variable.
         of: Vec<(&'n str, &'n str)>,
         /// The names of what a call gave or of something in it, each with how many of the
@@ -187,12 +193,15 @@ fn cursors(body: &Node, keeps_parts: bool) -> Vec<(String, String)> {
     fn collect<'n>(n: &'n Node, found: &mut Found<'n>) {
         let value = n.kids.last();
         let name = n.val.as_str();
-        let is_part = found.keeps_parts && value.is_some_and(is_part_of_variable);
-        let is_made = !is_part && value.is_some_and(targets::is_made);
-        if matches!(n.kind, Kind::LetMut | Kind::Assign) && is_made {
-            found.copies.push(name);
+        if let (Kind::LetMut | Kind::Assign, Some(value)) = (n.kind, value) {
+            if is_part_of_variable(value) {
+                found.parts.push(name);
+            } else if targets::is_made(value) {
+                found.copies.push(name);
+            }
         }
-        if n.kind == Kind::Lambda && found.keeps_parts {
+        // A lambda cannot leave a part behind for the variable of the function around it.
+        if n.kind == Kind::Lambda {
             assigned_in(n, &mut found.copies);
         }
         if let (Kind::LetMut | Kind::Assign, Some(value)) = (n.kind, value) {
@@ -234,19 +243,17 @@ fn cursors(body: &Node, keeps_parts: bool) -> Vec<(String, String)> {
         n.kids.iter().for_each(|k| collect(k, found));
     }
     fn assigned_in<'n>(n: &'n Node, names: &mut Vec<&'n str>) {
-        names.extend((n.kind == Kind::Assign && is_part_of_variable(&n.kids[0])).then_some(&*n.val));
+        names
+            .extend((n.kind == Kind::Assign && is_part_of_variable(&n.kids[0])).then_some(&*n.val));
         n.kids.iter().for_each(|k| assigned_in(k, names));
     }
-    let mut found = Found {
-        keeps_parts,
-        ..Found::default()
-    };
+    let mut found = Found::default();
     collect(body, &mut found);
     let Found {
-        keeps_parts: _,
         declared,
         mut moved,
         mut copies,
+        parts,
         of,
         made,
     } = found;
@@ -256,14 +263,15 @@ fn cursors(body: &Node, keeps_parts: bool) -> Vec<(String, String)> {
         at.is_some_and(|at| made.iter().any(|(m, count)| m == from && *count > at))
     });
     copies.extend(gets_made.map(|(name, _)| *name));
-    // Nor can one stand for the place of another that has a copy.
+    // Nor can one stand for the place of another that has a copy, or for one in a part that the
+    // other gives up for the next.
     let is_copy = |name: &str, copies: &[&str]| {
         copies.contains(&name) && moved.iter().any(|(m, how)| *m == name && *how == "&")
     };
-    while let Some((name, _)) = of
-        .iter()
-        .find(|(name, from)| !copies.contains(name) && is_copy(from, &copies))
-    {
+    let is_given_up = |name: &str, from: &str| parts.contains(&from) && !parts.contains(&name);
+    while let Some((name, _)) = of.iter().find(|(name, from)| {
+        !copies.contains(name) && (is_copy(from, &copies) || is_given_up(name, from))
+    }) {
         copies.push(name);
     }
     moved.retain(|(name, how)| {

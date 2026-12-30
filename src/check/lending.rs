@@ -508,9 +508,10 @@ impl<'s> Checker<'s> {
             match cx.part_cursors.contains(&var) {
                 // A part of a part is one of the list as well.
                 true => {
-                    let of = cx.held.iter().filter(|h| {
-                        matches!(&h.cursor, Some((cursor, _)) if *cursor == var)
-                    });
+                    let of = cx
+                        .held
+                        .iter()
+                        .filter(|h| matches!(&h.cursor, Some((cursor, _)) if *cursor == var));
                     let mut all: Vec<(usize, String, bool)> = Vec::new();
                     for h in of {
                         all.push((h.var, h.path.clone(), false));
@@ -533,9 +534,16 @@ impl<'s> Checker<'s> {
         };
         cx.note(s, Ty::Ref(inner.leak(), mutable));
         let is_of_parts = cx.part_cursors.contains(&var);
+        if is_of_parts && cx.is_part_in_use(var) {
+            let msg = format!(
+                "`{0}` cannot be given another part here: something found in the one it has is still used; copy that with `clone`, or keep its position",
+                s.val
+            );
+            self.error(cx, "E0404", s, msg, None);
+            return;
+        }
         if is_of_parts {
-            // Nothing can look into the part that is given up.
-            self.may_write(var, "", "given another part", s, cx);
+            cx.note_change(var, "");
         }
         let since = cx.lent.len();
         let place = Ty::Ref(inner.leak(), mutable);
