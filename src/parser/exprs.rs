@@ -480,8 +480,10 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
-            // `chars.as_str()`: the text that is still to come.
+            // `chars.as_str()`: the text that is still to come. It is made here, so there is
+            // nothing to be lent.
             "as_str" if kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) => {
+                self.lent_until = 0;
                 let rest = habits::call(".to_vec", kids);
                 habits::call(".join", vec![rest, Node::new(Kind::Str, "", vec![])])
             }
