@@ -1140,9 +1140,21 @@ impl<'a> Lowerer<'a> {
             }
         }
         let leaves = n.kids.iter().any(can_leave);
+        let mut guards = Vec::new();
+        // Those that are there when a later one leaves go away in the opposite order.
+        let mut ready = Vec::new();
+        if leaves && self.types.shows_end(elem) {
+            for k in &n.kids {
+                let mut values = self.value_of(k, elem)?;
+                self.guard(&mut values, elem, &mut guards)?;
+                ready.push(values);
+            }
+            self.release(&guards)?;
+            guards.clear();
+        }
+        let leaves = leaves && ready.is_empty();
         let mut made = self.runtime("__new_list", vec![Expr::Const(count as i64), step]);
         self.hold(&mut made);
-        let mut guards = Vec::new();
         let length = |s: &mut Self, len: usize| {
             s.out.push(Stmt::Poke {
                 at: made.clone(),
@@ -1157,8 +1169,12 @@ impl<'a> Lowerer<'a> {
         } else {
             length(self, count);
         }
+        let mut ready = ready.into_iter();
         for (i, k) in n.kids.iter().enumerate() {
-            let values = self.value_of(k, elem)?;
+            let values = match ready.next() {
+                Some(values) => values,
+                None => self.value_of(k, elem)?,
+            };
             let at = Place::at(made.clone()).part(1 + i * stride, values.len());
             self.write(at, values)?;
             if leaves {

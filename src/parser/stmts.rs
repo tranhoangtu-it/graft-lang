@@ -73,6 +73,23 @@ fn lent_if(lends: Option<bool>, value: Node) -> Node {
     }
 }
 
+/// Whether something is made in an expression only to be looked at: `f(&make())`.
+fn makes_something(n: &Node) -> bool {
+    let is_made = |k: &Node| matches!(k.kind, Kind::Call | Kind::StructLit);
+    let looks = n.kind == Kind::Ref || n.kind == Kind::Field || n.val.starts_with('.');
+    looks && n.kids.first().is_some_and(is_made)
+        || n.kind != Kind::Lambda && n.kids.iter().any(makes_something)
+}
+
+/// `{ statement }`, a block of its own.
+fn apart(s: Node) -> Node {
+    let span = s.span;
+    let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+    let any = new(Kind::Pattern, "_", vec![]);
+    let arm = new(Kind::Arm, "", vec![any, new(Kind::Block, "", vec![s])]);
+    new(Kind::Match, "", vec![new(Kind::Int, "0", vec![]), arm])
+}
+
 impl Parser {
     pub(super) fn block(&mut self) -> R<Node> {
         self.nested(|p| p.in_header(false, Self::block_inner))
@@ -144,7 +161,14 @@ impl Parser {
                     },
                     false => s,
                 };
-                return Ok(s.at(self.span(start, end)));
+                let s = s.at(self.span(start, end));
+                // `return f(&make());` is no value that a block ends in: what is made for it
+                // goes away first.
+                let is_last = *self.peek() == T::RBrace && s.kind == Kind::Return;
+                if is_last && self.beside.ends && makes_something(&s) {
+                    return Ok(apart(s));
+                }
+                return Ok(s);
             }
         };
         // `match value { .. }.unwrap();`
@@ -174,8 +198,13 @@ impl Parser {
             return Ok(Node::new(Kind::ExprStmt, "", vec![node]).at(span));
         }
         // `if .. { } ;` and `match .. { } ;` are common enough; the `;` says nothing.
-        if matches!(node.kind, Kind::If | Kind::Match) {
-            self.eat(&T::Semi)?;
+        // At the end of a block it says that what the `match` is about goes away before the
+        // variables of the block.
+        if matches!(node.kind, Kind::If | Kind::Match) && self.eat(&T::Semi)? {
+            let is_last = *self.peek() == T::RBrace && node.kind == Kind::Match;
+            if is_last && self.beside.ends && !habits::is_place(&node.kids[0]) {
+                return Ok(apart(node));
+            }
         }
         Ok(node)
     }

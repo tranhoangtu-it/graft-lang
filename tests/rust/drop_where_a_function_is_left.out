@@ -1,0 +1,48 @@
+-- partial vec
+drop 2
+drop 1
+true
+drop a
+true
+-- last return
+show t
+drop t
+drop a
+1
+-- match with semicolon
+some
+drop tmp
+drop a
+-- late init
+x0 y
+drop y
+drop x0
+x1 y
+drop y
+drop x1
+k 0
+drop z
+k 1
+k 2
+z again
+drop z again
+-- generic ignore
+ignored
+drop g
+first
+drop y
+x
+1
+drop h
+drop x
+-- labeled
+drop i
+continue outer 0
+drop i
+drop o
+break outer
+drop i
+drop o
+r v
+drop v
+drop top
