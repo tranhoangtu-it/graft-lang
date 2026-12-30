@@ -168,6 +168,16 @@ impl<'s> Checker<'s> {
             return false;
         };
         let function = format!("{function}_assign");
+        // Inside of `add_assign` itself, `*self = *self + other` is what says how that is done:
+        // there `+` is the function `add`, and to call `add_assign` again would never end.
+        let itself = cx.f.val.strip_suffix(&function);
+        let type_of = |own: &str| {
+            own.strip_suffix("::")
+                .map(|t| t.rsplit("::").next() == name.rsplit("::").next())
+        };
+        if itself.and_then(type_of) == Some(true) {
+            return false;
+        }
         let Some(callee) = self.by_operand(n, format!("{name}::{function}"), cx) else {
             return false;
         };

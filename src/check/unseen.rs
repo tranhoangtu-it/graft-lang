@@ -136,10 +136,14 @@ impl Checker<'_> {
             return;
         }
         let name = last_part(full);
-        cx.unseen = match full.strip_prefix(LIBRARY).and_then(|f| f.strip_prefix("::")) {
+        cx.unseen = match full
+            .strip_prefix(LIBRARY)
+            .and_then(|f| f.strip_prefix("::"))
+        {
             Some(function) => {
                 let of = function.split("::").next().unwrap_or_default();
-                FIXED.contains(&of) && CHANGES.contains(&name) || function == "once_lock::get_or_init"
+                FIXED.contains(&of) && CHANGES.contains(&name)
+                    || function == "once_lock::get_or_init"
             }
             None => {
                 let is_lent = params.iter().any(|p| can_change(self.sigs, *p));

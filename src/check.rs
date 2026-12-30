@@ -13,6 +13,7 @@ mod changes;
 mod constants;
 mod context;
 mod conversions;
+mod copies;
 mod exprs;
 mod foreign;
 mod formats;
@@ -30,6 +31,7 @@ mod special;
 mod stmts;
 mod threads;
 mod types;
+mod unkinded;
 mod unseen;
 mod variants;
 mod wide;
@@ -46,7 +48,7 @@ use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{packages_of, Project, SourceFile};
 use crate::suggest::closest;
-use crate::types::{Ty, BUILTIN_TYPES, JSON_VALUE, RANGE};
+use crate::types::{Ty, BUILTIN_TYPES, JSON_VALUE};
 
 use context::{Cx, Var};
 use types::Position;
@@ -60,10 +62,10 @@ pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
-pub(crate) use unseen::Program;
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
+pub(crate) use unseen::Program;
 pub(crate) use wide::number;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];
@@ -116,6 +118,7 @@ pub(crate) fn check_noting(
         open_lets: HashSet::new(),
         known: HashMap::new(),
         passed: None,
+        reads: false,
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -154,6 +157,8 @@ struct Checker<'s> {
     /// The fields that were followed last lie behind a handle, which says whether they can
     /// change.
     passed: Option<places::Writable>,
+    /// Whether the function reads a value whose type its place says, see `unkinded.rs`.
+    reads: bool,
 }
 
 /// How often a function is looked at again because more is known about its variables.
@@ -401,14 +406,16 @@ impl<'s> Checker<'s> {
 
     fn check_item(&mut self, item: &Node) {
         // What a name meant the last time it was checked may be no more.
-        fn forget(n: &Node) {
+        fn forget(n: &Node, sigs: &Signatures, reads: &mut bool) {
             n.target.clear();
             if n.ty.behind().is_some() {
                 n.ty.clear();
             }
-            n.kids.iter().for_each(forget);
+            *reads = *reads || unkinded::is_reading(n, sigs);
+            n.kids.iter().for_each(|k| forget(k, sigs, reads));
         }
-        forget(item);
+        self.reads = false;
+        forget(item, self.sigs, &mut self.reads);
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
@@ -423,7 +430,7 @@ impl<'s> Checker<'s> {
                         break;
                     }
                     self.diags.truncate(before);
-                    forget(item);
+                    forget(item, self.sigs, &mut self.reads);
                     self.check_fn(item);
                 }
             }
@@ -572,10 +579,13 @@ impl<'s> Checker<'s> {
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
+        cx.reads = self.reads;
         self.check_bounds(f, &mut cx);
+        let mut first = None;
         for (i, p) in f.kids[0].kids.iter().enumerate() {
             cx.path = vec![(Kind::Fn, 0), (Kind::Params, i), (Kind::Param, 0)];
             let ty = self.check_type(&p.kids[0], Position::Parameter, &cx);
+            first = first.or(ty.filter(|_| i == 0));
             if p.val != "_" && f.kids[0].kids[..i].iter().any(|q| q.val == p.val) {
                 cx.path.pop();
                 let msg = format!("parameter `{}` is declared twice", p.val);
@@ -632,6 +642,7 @@ impl<'s> Checker<'s> {
             }
         }
         self.check_frame_size(f);
+        self.check_own_clone(f, first);
         if self.diags.len() == before {
             self.check_value_sizes(f);
         }
@@ -714,6 +725,7 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
+        self.settle_kinds(cx);
         self.settle_leaving(cx);
         self.keep_promises(cx);
         for (open, mut doubt) in std::mem::take(&mut cx.doubts) {
@@ -883,7 +895,7 @@ impl<'s> Checker<'s> {
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
             }
             // `(0..3).flat_map(|n| 0..n)`
-            (Ty::Vec(_), RANGE) => {
+            (Ty::Vec(_), Ty::Named("range", _)) => {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }
@@ -963,15 +975,65 @@ impl<'s> Checker<'s> {
         names: impl Iterator<Item = &'n str>,
         rename: impl Fn(&str) -> String,
     ) -> Option<Fix> {
+        self.look_alike(cx, n, name, names, rename, |best| {
+            self.is_of_program(best, cx)
+        })
+    }
+
+    /// The same for a field or a variant of the type `owner`.
+    fn member_you_mean<'n>(
+        &self,
+        cx: &Cx<'_>,
+        n: &Node,
+        (name, owner): (&str, &str),
+        names: impl Iterator<Item = &'n str>,
+        rename: impl Fn(&str) -> String,
+    ) -> Option<Fix> {
+        let is_own = !self.sigs.is_library_type(owner);
+        self.look_alike(cx, n, name, names, rename, |_| is_own)
+    }
+
+    /// A name that only looks like the one that is written is put in by itself when the program
+    /// declares it: then it was a slip. One of the library can be another function than the one
+    /// that was meant, as `fold` is for the `rfold` of Rust, so it is no more than a guess.
+    fn look_alike<'n>(
+        &self,
+        cx: &Cx<'_>,
+        n: &Node,
+        name: &str,
+        names: impl Iterator<Item = &'n str>,
+        rename: impl Fn(&str) -> String,
+        is_own: impl Fn(&str) -> bool,
+    ) -> Option<Fix> {
         let names: Vec<&str> = names.collect();
         let near = closest(name, &names)?;
         let mut renamed = n.clone();
         renamed.val = rename(&near.name);
         let fix = self.swap(cx, n, &renamed, format!("did you mean `{}`?", near.name));
-        Some(match near.sure && !foreign::is_of_rust(name) {
-            true => fix,
-            false => fix.guess(),
-        })
+        Some(
+            match near.sure && !foreign::is_of_rust(name) && is_own(&near.name) {
+                true => fix,
+                false => fix.guess(),
+            },
+        )
+    }
+
+    /// Whether the program itself declares what goes by this name: a variable, a function, a
+    /// constant, a type or a variant of one of its enums.
+    fn is_of_program(&self, name: &str, cx: &Cx<'_>) -> bool {
+        let of_library = |full: &str| full.split("::").next() == Some(crate::defs::LIBRARY);
+        if cx.names().any(|v| v == name) {
+            return true;
+        }
+        if let Some((full, _)) = self.sigs.find_function(name, cx.module) {
+            return !of_library(&full);
+        }
+        if let Some((full, _)) = self.sigs.find_constant(name, cx.module) {
+            return !of_library(&full);
+        }
+        let owner = name.rsplit_once("::").map_or(name, |(owner, _)| owner);
+        let ty = self.sigs.find_type(owner, cx.module);
+        ty.is_some_and(|t| !self.sigs.is_library_type(t) && !of_library(t))
     }
 
     /// What to say about an unknown name whose module does not exist.

@@ -12,7 +12,7 @@ use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::link::foreign_symbol;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE, U128, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U128, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -283,7 +283,10 @@ impl<'a> Lowerer<'a> {
             Ty::Named("receiver", types) => {
                 ("std::receiver::to_vec", types, vec![spot.place.word(0)])
             }
-            RANGE => ("std::range::to_vec", &[][..], self.read(spot.place, RANGE)?),
+            Ty::Named("range", types) => {
+                let words = self.read(spot.place, spot.ty)?;
+                ("std::range::to_vec", types, words)
+            }
             // The first word of a set and of a heap is the list of what is in it.
             _ => return Ok(spot.place.word(0)),
         };
@@ -474,7 +477,7 @@ impl<'a> Lowerer<'a> {
                     }
                     (Ty::F64, U64) => self.runtime("__large_to_f64", vec![value]),
                     (Ty::F64, _) if from.is_whole() => Expr::Un(Un::ToFloat, Box::new(value)),
-                    (Ty::I64, Ty::F64) => self.whole_part(value),
+                    (Ty::I64 | LEN, Ty::F64) => self.whole_part(value),
                     (U64, Ty::F64) => self.runtime("__f64_to_large", vec![value]),
                     (Ty::Int(kind), Ty::F64) => {
                         let greatest = (1i64 << (kind.bits() - u32::from(kind.is_signed()))) - 1;
@@ -634,6 +637,13 @@ impl<'a> Lowerer<'a> {
                 let word = self.lend(a, ty)?;
                 Ok(vec![self.hash(ty, word)?])
             }
+            "__order" => {
+                let ty = self.ty(a)?.target();
+                let mut left = [self.lend(a, ty)?];
+                let right = self.after(&mut left, |s| s.lend(&n.kids[1], ty))?;
+                let [left] = left;
+                Ok(vec![self.order(ty, left, right)?])
+            }
             "__plus" | "__times" => {
                 let ty = self.ty(a)?;
                 let mut left = [self.lend(a, ty)?];
@@ -678,7 +688,7 @@ impl<'a> Lowerer<'a> {
                     Ty::Named(_, [Ty::Char, _]) => "std::string::try_char",
                     Ty::Named(_, [Ty::String, _]) => "std::string::try_string",
                     Ty::Named(_, [Ty::Int(kind), _]) => {
-                        crate::types::intern(&format!("std::{}::parsed", kind.name()))
+                        crate::types::intern(&format!("std::{}::parsed", kind.module()))
                     }
                     Ty::Named(_, [U128, _]) => "std::u128::parsed",
                     Ty::Named(_, [I128, _]) => "std::i128::parsed",
@@ -699,10 +709,25 @@ impl<'a> Lowerer<'a> {
                 }
                 let function = match ty {
                     Ty::Named(_, [Ty::Named(name, _), _]) => format!("{name}::try_from"),
+                    Ty::Named(_, [Ty::Int(kind), _]) => format!("std::{}::try_from", kind.module()),
                     Ty::Named(_, [to, _]) => format!("std::{}::try_from", to.name()),
                     _ => return internal("no type to try"),
                 };
                 let mut value = self.value_of(a, from)?;
+                if let (Ty::Char, Ty::Named(_, [to, _])) = (from, ty) {
+                    if to.is_whole() {
+                        let greatest = match to {
+                            Ty::Int(kind) if kind.bits() < 32 => {
+                                (1 << (kind.bits() - u32::from(kind.is_signed()))) - 1
+                            }
+                            _ => i64::MAX,
+                        };
+                        value.push(Expr::Const(greatest));
+                        let types = std::slice::from_ref(to);
+                        let symbol = self.symbol_of("__tried_char", types);
+                        return self.result_of(Callee::Fn(symbol), value, ty);
+                    }
+                }
                 // What is beyond an `i64` fits none of the smaller ones either.
                 let function = match (from, ty) {
                     (U64, Ty::Named(_, [Ty::I64, _])) => "__u64_as_i64".to_string(),

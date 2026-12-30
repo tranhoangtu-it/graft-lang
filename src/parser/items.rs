@@ -8,7 +8,7 @@ use crate::lexer::{is_name, Comment, SyntaxError, T};
 use super::handles::settle_stars;
 use super::settle::settle_blocks;
 use super::traits::{self, Bounds};
-use super::{habits, operators, settle, Parser, R};
+use super::{habits, operators, settle, targets, Parser, R};
 use crate::traits::library_name;
 use crate::types::{is_tuple, Ty, BUILTIN_TYPES, ERROR};
 
@@ -469,7 +469,9 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
+        let own = self.own_targets(&params);
         let mut body = self.block()?;
+        body.kids.splice(0..0, own);
         if let Some(last) = body.kids.last().filter(|_| gives_iterator) {
             self.not_too_early(last)?;
         }
@@ -639,8 +641,14 @@ impl Parser {
         })?;
         let e = t.span.end;
         // What is lent is changed or not as its type says.
-        let is_lent = matches!(t.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..)));
-        let kind = match mutable && !is_lent {
+        let lent =
+            t.ty.get()
+                .filter(|t| matches!(t, Ty::Ref(..) | Ty::Slice(..)));
+        if let Some(ty) = lent.filter(|_| mutable) {
+            let (name, span) = (name.clone(), self.span(s, e));
+            self.retargeted.push(targets::Own { name, ty, span });
+        }
+        let kind = match mutable && lent.is_none() {
             true => Kind::ParamMut,
             false => Kind::Param,
         };

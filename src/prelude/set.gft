@@ -43,19 +43,19 @@ fn clear<T>(s: &mut set<T>) {
     s.items.clear();
 }
 
-// All values, which are no longer in the set then.
-fn drain<T>(s: &mut set<T>) -> vec<T> {
-    let all = s.to_vec();
-    s.clear();
-    all
-}
-
 fn is_empty<T>(s: &set<T>) -> bool {
     len(s.items) == 0
 }
 
 fn to_vec<T>(s: &set<T>) -> vec<T> {
     s.items.keys()
+}
+
+// Takes all values out and leaves the set empty.
+fn drain<T>(s: &mut set<T>) -> vec<T> {
+    let all = to_vec(s);
+    clear(s);
+    all
 }
 
 fn union<T>(a: &set<T>, b: &set<T>) -> set<T> {

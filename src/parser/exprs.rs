@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -207,6 +207,9 @@ impl Parser {
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
+                if let Some(number) = self.negative_of_kind(op, start)? {
+                    return Ok(number);
+                }
                 self.negated = op == "-" && matches!(self.peek(), T::Int(_));
                 let operand = self.unary()?;
                 let span = self.span(start, operand.span.end);
@@ -214,6 +217,29 @@ impl Parser {
             }
             _ => self.postfix(),
         }
+    }
+
+    /// `-128i8`, read after its `-`: the sign belongs to the number, whose kind has no `128`.
+    /// Before a `.` it does not: `-1i8.abs()` is `-(1i8.abs())`.
+    fn negative_of_kind(&mut self, op: &str, start: u32) -> R<Option<Node>> {
+        let T::Typed(number) = self.peek() else {
+            return Ok(None);
+        };
+        let (digits, of_type) = (number.0.clone(), number.1);
+        let is_signed = matches!(of_type, "i8" | "i16" | "i32");
+        if op != "-" || !is_signed || *self.peek2() == T::Dot {
+            return Ok(None);
+        }
+        let Some(function) = habits::converts_to(of_type) else {
+            return Ok(None);
+        };
+        let (_, from, end) = self.bump()?;
+        let number = Node::new(Kind::Int, digits, vec![]).at(self.span(from, end));
+        let span = self.span(start, end);
+        let negative = Node::new(Kind::Unary, "-", vec![number]).at(span);
+        Ok(Some(
+            Node::new(Kind::Call, function, vec![negative]).at(span),
+        ))
     }
 
     /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
@@ -259,7 +285,14 @@ impl Parser {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
-                    habits::element(n, index).at(self.span(start, end))
+                    let span = self.span(start, end);
+                    let is_byte = n.kind == Kind::Call && n.val == ".bytes";
+                    let found = habits::element(n, index).at(span);
+                    match is_byte && found.kids[1].kind != Kind::Range {
+                        // One of the bytes of a text, as Rust has them: a `u8`.
+                        true => Node::new(Kind::Call, "to_u8", vec![found]).at(span),
+                        false => found,
+                    }
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
@@ -425,6 +458,9 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        if let ("collect", [to], [list]) = (name, types, &mut kids[..]) {
+            said::collected(list, *to);
+        }
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
@@ -449,8 +485,10 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
-            // `chars.as_str()`: the text that is still to come.
+            // `chars.as_str()`: the text that is still to come. It is made here, so there is
+            // nothing to be lent.
             "as_str" if kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) => {
+                self.lent_until = 0;
                 let rest = habits::call(".to_vec", kids);
                 habits::call(".join", vec![rest, Node::new(Kind::Str, "", vec![])])
             }
@@ -523,7 +561,7 @@ impl Parser {
                     p.bump()?;
                     p.bump()?;
                 } else {
-                    args.push(p.ranged()?);
+                    args.push(habits::as_function(p.ranged()?));
                 }
                 Ok(())
             })
@@ -610,7 +648,10 @@ impl Parser {
         let (kind, val) = match t {
             T::Raw(bytes) => {
                 let span = self.span(start, end);
-                let number = |b: u8| Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                let number = |b: u8| {
+                    let digits = Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                    Node::new(Kind::Call, "to_u8", vec![digits]).at(span)
+                };
                 let numbers = bytes.into_iter().map(number).collect();
                 return Ok(Node::new(Kind::ArrayLit, "", numbers).at(span));
             }
@@ -675,16 +716,19 @@ impl Parser {
                 Ok(())
             })?;
         }
-        if self.eat(&T::Arrow)? {
-            // The value says what it returns.
-            self.ty()?;
-        }
+        let gives = match self.eat(&T::Arrow)? {
+            true => said::of_lambda(self.ty()?.ty.get()),
+            false => String::new(),
+        };
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
         let is_nothing = *self.peek() == T::LParen && *self.peek2() == T::RParen;
-        let body = if *self.peek() == T::LBrace {
-            self.block()?
+        let mut body = if *self.peek() == T::LBrace {
+            let own = self.own_variables(&mut kids);
+            let mut body = self.block()?;
+            body.kids.splice(0..0, own);
+            body
         } else if is_nothing {
             // `|_| ()` does nothing and gives nothing.
             let from = self.cur().start;
@@ -706,6 +750,7 @@ impl Parser {
         };
         self.returned = returned;
         self.lambdas -= 1;
+        body.val = gives;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
@@ -768,6 +813,8 @@ impl Parser {
             let (last, _, end) = self.path("a function")?;
             // Its type is written nowhere else, so it goes with the call.
             let is_empty = matches!(last.as_str(), "new" | "default" | "with_capacity");
+            // `Box::<u8>::new(x)` is given what it holds.
+            let is_empty = is_empty && (last != "new" || *self.peek2() == T::RParen);
             if let Some(ty) = habits::type_of(&name, &types).filter(|_| is_empty) {
                 let _capacity = self.arguments(&mut Vec::new())?;
                 let name = format!("empty::<{}>", ty.name());
@@ -834,10 +881,18 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let is_read = !types.is_empty() && args.iter().any(said::reads);
                 let args = match self.stream_function(&name, args) {
                     Ok(known) => return Ok(known.at(self.span(s, end))),
                     Err(args) => args,
                 };
+                self.not_a_target(&name, &args)?;
+                if name.rsplit("::").next() == Some("swap") {
+                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
+                        self.tails = true;
+                        return Ok(swapped);
+                    }
+                }
                 let known = self.shared_function(&name, args);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
@@ -848,13 +903,29 @@ impl Parser {
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let mut n = match known.or_else(|args| habits::function(&name, args)) {
+                let of_rust =
+                    |args| habits::function(&name, args).map(|n| self.of_library(&name, n));
+                let mut n = match known.or_else(of_rust) {
+                    // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
+                    Ok(mut made)
+                        if !types.is_empty() && crate::ast::is_known_variant(&made.val) =>
+                    {
+                        made.val = typed(&made.val, &types);
+                        made
+                    }
+                    Ok(known) if is_read => said::typed(known, &types).ok_or(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "say of which type this is where it is read, as in `text.parse::<{}>()`",
+                            types[0].name()
+                        ),
+                        start: s,
+                        end: e,
+                    })?,
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
-                        let all: Vec<String> = types.iter().map(|t| t.name()).collect();
-                        let name = format!("{name}::<{}>", all.join(", "));
-                        Node::new(Kind::Call, name, args)
+                        Node::new(Kind::Call, typed(&name, &types), args)
                     }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
@@ -903,9 +974,25 @@ impl Parser {
                         end: e,
                     });
                 }
-                self.struct_literal(name, s)
+                let made = self.struct_literal(name, s)?;
+                if !types.is_empty() && said::reads(&made) {
+                    return Err(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "the types of `{0}` are said where the value gets a name: `let x: {0}<..> = {0} {{ .. }};`",
+                            made.val
+                        ),
+                        start: s,
+                        end: e,
+                    });
+                }
+                Ok(made)
             }
             _ => Ok(match habits::variable(&name) {
+                // `None::<i64>`
+                Some(known) if known.val == "none" && !types.is_empty() => {
+                    Node::new(Kind::Call, typed("none", &types), vec![]).at(self.span(s, e))
+                }
                 Some(known) => known.at(self.span(s, e)),
                 None => var(
                     self,
@@ -913,6 +1000,20 @@ impl Parser {
                 ),
             }),
         }
+    }
+
+    /// What a path through a module of Rust's library stands for is never a function of the
+    /// program: for `std::cmp::max(a, b)` in a file with a function `max` the library is named.
+    /// A path through a type, as `f64::max`, is left to the checker, which knows the type.
+    fn of_library(&self, written: &str, mut call: Node) -> Node {
+        let module = written.rsplit("::").nth(1).unwrap_or_default();
+        let through_module = module.starts_with(|c: char| c.is_ascii_lowercase())
+            && !crate::types::BUILTIN_TYPES.contains(&module);
+        let is_plain = call.kind == Kind::Call && !call.val.contains([':', '.']);
+        if through_module && is_plain && self.functions.contains(&call.val) {
+            call.val = format!("std::{}", call.val);
+        }
+        call
     }
 
     /// `matches!(value, pattern | pattern)`, with the name already read.
@@ -1011,7 +1112,12 @@ impl Parser {
             _ => self.ident("a field name")?,
         };
         let value = if self.eat(&T::Colon)? {
-            self.expr(0)?
+            // The `}` after it ends the literal, so a `.collect()` there makes what the field
+            // holds and not what the function gives.
+            let returned = self.returned.take();
+            let value = self.expr(0);
+            self.returned = returned;
+            value?
         } else {
             Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
         };
@@ -1057,4 +1163,10 @@ fn field(base: Node, path: &str) -> Node {
         Kind::Field => Node::new(Kind::Field, format!("{}.{path}", base.val), base.kids),
         _ => Node::new(Kind::Field, path, vec![base]),
     }
+}
+
+/// A name with the types that are written after it: `make::<Dog>`.
+fn typed(name: &str, types: &[Ty]) -> String {
+    let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+    format!("{name}::<{}>", all.join(", "))
 }

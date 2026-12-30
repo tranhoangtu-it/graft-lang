@@ -351,7 +351,9 @@ impl<'s> Checker<'s> {
             let path = cx.path_of(n).unwrap_or_default();
             let function = function.replace("least", "min").replace("greatest", "max");
             let how = match function.as_str() {
-                "cycle" => "again in every round of `cycle`, where they are called once here".to_string(),
+                "cycle" => {
+                    "again in every round of `cycle`, where they are called once here".to_string()
+                }
                 _ => format!("in another order for `{function}` than they are called here"),
             };
             let msg = format!(
@@ -387,7 +389,8 @@ impl<'s> Checker<'s> {
 
     /// `a..` as a value: the numbers from `a` on.
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        self.ends(n, cx);
+        let kind = cx.written_number(None);
+        self.ends(n, kind, cx);
         let kind = n.kids[0]
             .ty
             .get()

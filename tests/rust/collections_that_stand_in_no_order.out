@@ -1,0 +1,10 @@
+false false false false
+false false true true
+None Some(Less) Some(Equal)
+false false false false
+true true Some(Less)
+true true true Less
+true false Equal
+Some((3, 'c'))
+[(1, 'a'), (2, 'b'), (3, 'c')]
+false false

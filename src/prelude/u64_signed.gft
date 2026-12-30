@@ -1,0 +1,22 @@
+// A `u64` and a number with a sign together. Such a sum leaves the range in one way for
+// each sign: below zero, or beyond the greatest number.
+fn checked_add_signed(a: u64, b: i64) -> option<u64> {
+    let sum = a + b;
+    if (b < 0) == (sum < a) { some(sum) } else { none }
+}
+
+fn saturating_add_signed(a: u64, b: i64) -> u64 {
+    match checked_add_signed(a, b) {
+        some(sum) => sum,
+        none => if b < 0 { 0 } else { MAX },
+    }
+}
+
+fn wrapping_add_signed(a: u64, b: i64) -> u64 {
+    a + b
+}
+
+fn overflowing_add_signed(a: u64, b: i64) -> (u64, bool) {
+    let sum = a + b;
+    (sum, (b < 0) != (sum < a))
+}

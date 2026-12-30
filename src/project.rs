@@ -433,6 +433,9 @@ pub fn read_and_parse_own(path: &Path) -> Result<Loaded, String> {
     parse_files(collect_paths(path, None)?)
 }
 
+/// One thread reads fewer bytes than this before others would have started.
+const PARALLEL_MIN: usize = 256 << 10;
+
 fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
     let mut files = Vec::with_capacity(found.len());
     for f in found {
@@ -445,9 +448,12 @@ fn parse_files(found: Vec<Found>) -> Result<Loaded, String> {
     }
     let indexed: Vec<(usize, &SourceFile)> = files.iter().enumerate().collect();
     let ends = files.len() > 1 && files.iter().any(|f| f.text.contains("Drop for "));
-    let parsed = crate::par::par_map(&indexed, |&(i, f)| {
-        parse_one_of(&f.text, i as u32, &f.module, ends)
-    });
+    let parse = |&(i, f): &(usize, &SourceFile)| parse_one_of(&f.text, i as u32, &f.module, ends);
+    let bytes: usize = files.iter().map(|f| f.text.len()).sum();
+    let parsed = match bytes < PARALLEL_MIN {
+        true => indexed.iter().map(parse).collect(),
+        false => crate::par::par_map(&indexed, parse),
+    };
     Ok(Loaded { files, parsed })
 }
 

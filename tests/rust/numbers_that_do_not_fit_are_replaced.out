@@ -1,0 +1,74 @@
+0 300 -1 300 300 300 300 300 300
+1 300 300
+1 300
+4
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Ok(300) Ok(300)
+1 300
+Err(TryFromIntError(PosOverflow))
+300
+300
+0 7 -5 -5 0 1 0 5 -5
+1 65535 3
+1 -5
+4
+Err(TryFromIntError(NegOverflow)) Ok(-5) Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(NegOverflow))
+1 -5
+Ok(-5)
+-5
+-5
+0 0 0 0 0 0 0 0 0
+1 0 0
+0 0
+0
+Ok(0) Ok(0) Ok(0) Ok(0)
+0 0
+Ok(0)
+0
+0
+0 70000 -1 70000 70000 70000 0 5 -9
+1 65535 3
+1 2
+4
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Ok(70000) Ok(70000)
+1 70000
+Err(TryFromIntError(PosOverflow))
+70000
+70000
+0 7 -1 1 5000000000 5000000000 0 5 -9
+1 65535 3
+1 2
+4
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Ok(5000000000)
+1 -1
+Err(TryFromIntError(PosOverflow))
+5000000000
+0
+12 12 12 12 12 12 12 12 12
+13 12 12
+12 12
+12
+Ok(12) Ok(12) Ok(12) Ok(12)
+12 12
+Ok(12)
+12
+12
+0 7 -1 1 0 1 0 5 -9
+1 65535 3
+1 2
+4
+Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(NegOverflow))
+1 -1
+Err(TryFromIntError(NegOverflow))
+-9223372036854775808
+0
+0 7 -1 1 9223372036854775807 9223372036854775807 0 5 -9
+1 65535 3
+1 2
+4
+Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(PosOverflow)) Ok(9223372036854775807)
+1 -1
+Err(TryFromIntError(PosOverflow))
+9223372036854775807
+0
+[1, 0, 0]
+Err(TryFromIntError(NegOverflow)) Err(TryFromIntError(PosOverflow)) Err(TryFromIntError(NegOverflow))

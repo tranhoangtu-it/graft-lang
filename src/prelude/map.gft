@@ -168,11 +168,6 @@ fn clear<K, V>(m: &mut map<K, V>) {
     m.slots = [];
 }
 
-// All entries, which are no longer in the map then.
-fn drain<K, V>(m: &mut map<K, V>) -> vec<(K, V)> {
-    to_vec(take(&mut m))
-}
-
 fn get_key_value<K, V>(m: &map<K, V>, key: &K) -> option<(K, V)> {
     let i = __find(m, key, __hash(key));
     if i < 0 { none } else { some((clone(m.keys[i]), clone(m.values[i]))) }
@@ -210,6 +205,13 @@ fn __map_first_value<K, V>(m: &map<K, V>) -> option<V> {
 
 fn entries<K, V>(m: &map<K, V>) -> vec<(K, V)> {
     zip(m.keys, m.values)
+}
+
+// Takes all entries out and leaves the map empty.
+fn drain<K, V>(m: &mut map<K, V>) -> vec<(K, V)> {
+    let all = entries(m);
+    clear(m);
+    all
 }
 
 // Whether two maps have the same entries, in any order.

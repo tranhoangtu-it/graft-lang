@@ -154,6 +154,17 @@ impl Checker<'_> {
             // The note on what `index_mut` gives says that it is a place.
             _ => self.look(t, None, cx)?,
         };
+        let var = looked
+            .var()
+            .filter(|v| t.kind == Kind::Var && cx.cursors.contains(v));
+        if var.is_some_and(|v| matches!(cx.vars[v].ty, Some(Ty::Ref(_, true)))) {
+            let msg = format!(
+                "`{0}` stands for a place; give it another one in a statement of its own, `{0} = &mut place;`, or change what is there with `*{0} = value;`",
+                t.val
+            );
+            self.error(cx, "E0403", t, msg, None);
+            return None;
+        }
         if let Ty::Arr(..) | Ty::Slice(..) = cx.resolve(looked.ty) {
             let msg = "cannot assign a whole array; assign its elements one by one".to_string();
             self.error(cx, "E0402", t, msg, None);

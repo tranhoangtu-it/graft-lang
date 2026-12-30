@@ -1,0 +1,4 @@
+11 Point { x: 1, y: 2 } Point { x: 5, y: 6 }
+duo Team { name: "solo", members: ["s"] }
+[Team { name: "duo", members: ["a", "b"] }, Team { name: "none", members: [] }]
+Team { name: "solo", members: ["s"] } Team { name: "renamed", members: ["new"] }

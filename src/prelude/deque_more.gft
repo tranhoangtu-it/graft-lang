@@ -120,7 +120,7 @@ fn pop_find<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<T> {
     }
 }
 
-fn pop_position<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<i64> {
+fn pop_position<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<usize> {
     let mut at = 0;
     loop {
         let next = pop_front(d)?;

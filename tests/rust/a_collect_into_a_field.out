@@ -1,0 +1,9 @@
+Some([3, 2, 1])
+None
+Some([4, 0, 5])
+Ok([1, 2, 3])
+Err("no number: 12x")
+["the", "quick", "fox"] [3, 5, 3] Some('t')
+true
+{1: ["a", "d"], 2: ["bb", "cc"]} [("a", 1), ("bb", 2), ("cc", 2), ("d", 1)]
+Some([1, 2, 3]) None
