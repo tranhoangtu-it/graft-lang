@@ -300,6 +300,19 @@ fn an_iterator_that_goes_on_is_not_turned_around() {
     }
 }
 
+/// Rust calls `inspect` for the last value first there.
+#[test]
+fn what_prints_in_a_chain_is_not_turned_around() {
+    for steps in [
+        "for x in v.iter().inspect(|x| println!(\"at {x}\")).rev() { println!(\"{x}\"); }",
+        "let r: Vec<_> = v.iter().inspect(|x| println!(\"at {x}\")).rev().collect(); println!(\"{r:?}\");",
+        "let r: Vec<_> = v.iter().map(|x| { println!(\"at {x}\"); x * 2 }).rev().collect(); println!(\"{r:?}\");",
+    ] {
+        let src = main_of(&format!("let v = vec![1, 2, 3]; {steps}"));
+        assert_eq!(diag_codes(&src), ["E0408"], "{steps}");
+    }
+}
+
 /// What remembers where it is lies in the variables of its function.
 #[test]
 fn a_lambda_does_not_ask_an_iterator_without_an_end() {

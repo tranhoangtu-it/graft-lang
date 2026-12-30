@@ -403,7 +403,11 @@ impl<'s> Checker<'s> {
             let shows = |f: &&str| {
                 let acts = n.kids[1..].iter().any(super::acts);
                 let asks = OTHERS.contains(f) || acts && FOR_EACH.contains(f);
-                asks && crate::lower::acting(&n.kids[0]).0 > 0
+                let of = n.kids.first();
+                let gives =
+                    |k: &Node| matches!(k.target.get(), Some(Ty::Named(of, _)) if of_iter(of));
+                let one_by_one = of.is_some_and(|k| gives(k) && is_chain(k));
+                asks && (one_by_one || crate::lower::acting(&n.kids[0]).0 > 0)
             };
             let here = function.filter(shows).map(|f| (n, f));
             here.or_else(|| n.kids.iter().find_map(wrong))

@@ -817,7 +817,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
                 && args[1].kind == Kind::Range
                 && args[1].val == "a.."
                 && args[1].kids[0].kind != Kind::Char
-                && !is_lazy(&args[0], false) =>
+                && !is_lazy(&args[0], false)
+                && !super::late::shows(&args[0]) =>
         {
             let from = args.swap_remove(1).kids;
             args.extend(from);
