@@ -373,6 +373,8 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// The same without `x.into_iter()`, in a program in which it shows when a value goes away.
+    seen_until: u32,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -494,6 +496,7 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            seen_until: u32::MAX,
             said_str: None,
             gives_to_option: false,
             starts_over: false,

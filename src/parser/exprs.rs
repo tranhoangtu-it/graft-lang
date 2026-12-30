@@ -409,6 +409,9 @@ impl Parser {
         };
         if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
             self.iter_until = end;
+            if name == "iter" && self.beside.ends {
+                self.seen_until = end;
+            }
         }
         Self::without_orders(&mut kids);
         // Rust gives an `Option` there.

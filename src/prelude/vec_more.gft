@@ -121,3 +121,9 @@ fn swap_with_slice<T>(v: &mut [T], other: &mut [T]) {
         __swap(__word(v) + 8, __word(other) + 8, bytes);
     }
 }
+
+// Moves all elements of a list that is handed over to the end of another one.
+fn append_own<T>(v: &mut vec<T>, more: vec<T>) {
+    let mut more = more;
+    append_from(v, &mut more);
+}
