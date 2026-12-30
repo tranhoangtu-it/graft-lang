@@ -453,6 +453,9 @@ impl Parser {
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
         }
+        if begins_here && kids.len() == 1 && name == "enumerate" {
+            self.counted_until = end;
+        }
         Self::without_orders(&mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);

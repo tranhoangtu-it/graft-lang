@@ -942,10 +942,19 @@ impl Parser {
         let items = self.header_expr()?;
         self.hides(&names);
         let mut items = lent_if(lends, items);
-        // `for x in receiver.iter()` leaves the receiver where it is.
-        if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
-            let span = items.span;
-            items = Node::new(Kind::Ref, "&", vec![items]).at(span);
+        // `for x in receiver.iter()` leaves the receiver where it is, and `list.iter()` a list
+        // whose elements show when they go away, or are counted.
+        if self.has_channels || self.beside.ends || self.keeps_stars {
+            let of = match self.counted_until == self.last_end {
+                true => &mut items.kids[0],
+                false => &mut items,
+            };
+            let is_looked_at = [self.iter_until, self.counted_until].contains(&self.last_end);
+            if is_looked_at && habits::is_place(of) {
+                let (kind, val) = (Kind::Ref, "&");
+                let list = std::mem::replace(of, Node::new(kind, val, vec![]).at(of.span));
+                of.kids.push(list);
+            }
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;

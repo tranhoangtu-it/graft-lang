@@ -451,6 +451,8 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// The same for `x.iter().enumerate()`.
+    counted_until: u32,
     /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
     entry_until: u32,
     /// Where the last `as_str()` that was left out ended.
@@ -585,6 +587,7 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            counted_until: u32::MAX,
             entry_until: u32::MAX,
             said_str: None,
             gives_to_option: false,
