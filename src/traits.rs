@@ -212,7 +212,10 @@ impl Signatures {
             return said.or_else(|| self.own_name(Ty::I64, function));
         }
         if let Some(of) = library_name(ty) {
-            let known = |of: String| self.impls.get(&format!("{of}::{function}")).cloned();
+            let known = |of: String| {
+                let all = self.impls.get(&format!("{of}::{function}"))?;
+                all.first().cloned()
+            };
             let others = || {
                 // A number whose kind nobody wrote down is an `i64`.
                 let kinds = [Whole::I32, Whole::U32, Whole::U64, Whole::U8, Whole::I16];
@@ -225,7 +228,8 @@ impl Signatures {
         let (Ty::Named(name, _) | Ty::Dyn(name, _)) = ty else {
             return None;
         };
-        let elsewhere = self.impls.get(&format!("<{name}>::{function}")).cloned();
+        let elsewhere = self.impls.get(&format!("<{name}>::{function}"));
+        let elsewhere = elsewhere.and_then(|all| all.first().cloned());
         Some(elsewhere.unwrap_or_else(|| format!("{name}::{function}")))
     }
 

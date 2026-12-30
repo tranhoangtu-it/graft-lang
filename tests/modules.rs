@@ -356,6 +356,40 @@ fn an_operator_can_be_in_another_module_than_its_type() {
     ];
     let folder = Folder::new("module-operators", &files);
     assert_eq!(folder.says(&["run", "."]), "7 21 10\n9\n");
+    // Several files can say what one does with a number, each for a type of its own.
+    let of = |name: &str, by: i32| {
+        format!("use std::ops::Mul;\n#[derive(Clone, Copy)]\npub struct {name}(pub f64);\nimpl Mul<{name}> for f64 {{ type Output = {name}; fn mul(self, v: {name}) -> {name} {{ {name}(self * v.0 * {by}.0) }} }}\nimpl Mul<f64> for {name} {{ type Output = {name}; fn mul(self, k: f64) -> {name} {{ k * self }} }}\n")
+    };
+    let (a, b) = (of("A", 1), of("B", 10));
+    let files = [
+        (
+            "src/main.rs",
+            "mod a;\nmod b;\nfn main() { println!(\"{} {} {} {}\", (2.0 * a::A(3.0)).0, (2.0 * b::B(3.0)).0, (a::A(1.5) * 2.0).0, 2.0 * 3.0); }\n",
+        ),
+        ("src/a.rs", a.as_str()),
+        ("src/b.rs", b.as_str()),
+    ];
+    let folder = Folder::new("module-numbers", &files);
+    assert_eq!(folder.says(&["run", "."]), "6 60 3 6\n");
+}
+
+/// Two traits can give a type functions of one name, and a call does not say here which it means.
+#[test]
+fn two_functions_of_one_name_for_a_type_are_refused() {
+    let src = "mod a { pub trait Show { fn show(&self) -> String; } impl Show for i32 { fn show(&self) -> String { format!(\"a{}\", self) } } }\nmod b { pub trait Show { fn show(&self) -> String; } impl Show for i32 { fn show(&self) -> String { format!(\"b{}\", self) } } }\nfn main() { use a::Show; println!(\"{}\", 7.show()); }\n";
+    let found = errors(src);
+    let want = "E0103 `b::<i32>::show` is for the same type and has the same name, so a call of `show` would not say which one it means; give one of them another name";
+    assert!(
+        found.iter().any(|(line, m)| *line == 1 && m == want),
+        "{found:?}"
+    );
+    let project = project_of(&[
+        ("main.gft", "mod geo;\nmod b;\nfn main() { println!(\"{}\", geo::Sq.size()); }\n"),
+        ("geo.gft", "pub struct Sq;\nimpl Sq { pub fn size(&self) -> i32 { 1 } }\n"),
+        ("b.gft", "use crate::geo::Sq;\npub trait Sized2 { fn size(&self) -> i32; }\nimpl Sized2 for Sq { fn size(&self) -> i32 { 2 } }\n"),
+    ]);
+    let found = check_project(&project);
+    assert!(found.iter().any(|d| d.code == "E0103"), "{found:?}");
 }
 
 /// Every program of `tests/rust` does the same inside of a module.

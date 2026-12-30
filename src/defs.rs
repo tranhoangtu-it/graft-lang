@@ -424,7 +424,7 @@ pub struct Signatures {
     pub(crate) traits: HashMap<String, TraitDef>,
     /// The functions the program has for types of the library, such as `<vec>::total`, with
     /// the module they are in.
-    pub(crate) impls: HashMap<String, String>,
+    pub(crate) impls: HashMap<String, Vec<String>>,
     /// The functions whose first parameter is of any type, by their own names.
     pub(crate) every: HashMap<String, String>,
     pub(crate) consts: HashMap<String, ConstDef>,
@@ -582,29 +582,53 @@ impl Signatures {
     }
 
     /// Notes where a function or a constant is that belongs to a type which is not declared in
-    /// the same module, by the full name of the type: `<shapes::Square>::name`.
+    /// the same module.
     fn note_impl(&mut self, full: &str, module: &str) {
-        let Some((owner, last)) = own_part(full).rsplit_once("::") else {
-            return;
-        };
+        if let Some(key) = self.elsewhere(full, module) {
+            let known = self.impls.entry(key).or_default();
+            if let Err(at) = known.binary_search_by(|k| k.as_str().cmp(full)) {
+                known.insert(at, full.to_string());
+            }
+        }
+    }
+
+    /// What such a function goes by, with the full name of the type: `<shapes::Square>::name`.
+    /// None if it stands beside its type or belongs to none.
+    pub(crate) fn elsewhere(&self, full: &str, module: &str) -> Option<String> {
+        let (owner, last) = own_part(full).rsplit_once("::")?;
         let is_beside = !owner.starts_with('<')
             && (self.runtime
                 || full
                     .strip_suffix(last)
                     .is_some_and(|of| self.types.contains_key(of.trim_end_matches("::"))));
         if is_beside {
-            return;
+            return None;
         }
         let owner = owner.trim_matches(['<', '>']);
         let of = match BUILTIN_TYPES.contains(&owner) {
             true => owner,
-            false => match self.find_type(owner, module) {
-                Some(of) => of,
-                None => return,
-            },
+            false => self.find_type(owner, module)?,
         };
-        self.impls
-            .insert(format!("<{of}>::{last}"), full.to_string());
+        Some(format!("<{of}>::{last}"))
+    }
+
+    /// Another function with the name of `full` that belongs to the same type, where one of the
+    /// two is not in the module of the type. Nothing says which of them a call means.
+    pub(crate) fn other_for_type(&self, full: &str) -> Option<&str> {
+        let key = self.elsewhere(full, module_of(full))?;
+        let (of, last) = key.strip_prefix('<')?.rsplit_once(">::")?;
+        let beside = self.fns.get_key_value(&format!("{of}::{last}"));
+        let others = self.impls.get(&key).into_iter().flatten();
+        let mut all = beside.map(|(known, _)| known).into_iter().chain(others);
+        // An operator goes by what stands on its right side as well.
+        let operand = |full: &str| {
+            self.fns
+                .get(full)
+                .and_then(|sig| sig.params.get(1).copied())
+        };
+        let is_same = |other: &str| !is_operator(last) || operand(other) == operand(full);
+        all.find(|other| *other != full && is_same(other))
+            .map(|other| &**other)
     }
 
     pub fn remove(&mut self, name: &str) {
@@ -621,7 +645,10 @@ impl Signatures {
         self.types.remove(name);
         self.traits.remove(name);
         self.consts.remove(name);
-        self.impls.retain(|_, full| full != name);
+        self.impls.retain(|_, all| {
+            all.retain(|full| full != name);
+            !all.is_empty()
+        });
         self.every.retain(|_, full| full != name);
     }
 
@@ -889,7 +916,7 @@ impl Signatures {
             // `shapes::Square::name` that stands in another module than the type.
             let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
             let of = self.find_type(of, module)?;
-            let full = self.impls.get(&format!("<{of}>::{last}"))?;
+            let full = self.impls.get(&format!("<{of}>::{last}"))?.first()?;
             Some((full.clone(), self.function(full)?))
         })
     }
@@ -1261,7 +1288,8 @@ impl Signatures {
         if self.impls.is_empty() {
             return None;
         }
-        self.impls.get(by_type(full).as_ref()).map(|f| &**f)
+        let all = self.impls.get(by_type(full).as_ref())?;
+        all.first().map(|f| &**f)
     }
 
     /// The functions of the program that do what `full` does for another type on the right side
@@ -1280,7 +1308,9 @@ impl Signatures {
                 let rest = key.strip_prefix(full.as_ref());
                 rest.is_some_and(|r| r.starts_with('_') && !is_other(r))
             });
-            found.extend(elsewhere.map(|(_, declared)| &**declared));
+            let same = self.impls.get(full.as_ref()).into_iter();
+            let all = same.chain(elsewhere.map(|(_, all)| all)).flatten();
+            found.extend(all.map(|full| &**full));
         }
         found.sort_unstable();
         found
@@ -1487,6 +1517,25 @@ fn tuple_def(count: usize) -> TypeDef {
         is_enum: false,
         members: names.iter().map(field).collect(),
     }
+}
+
+/// Whether a function of this name says what an operator does.
+fn is_operator(name: &str) -> bool {
+    const ALL: [&str; 12] = [
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "rem",
+        "bitand",
+        "bitor",
+        "bitxor",
+        "shl",
+        "shr",
+        "index",
+        "index_mut",
+    ];
+    ALL.contains(&name.trim_end_matches("_assign"))
 }
 
 /// The name by which a function of a type is found that is declared in another module than it.
