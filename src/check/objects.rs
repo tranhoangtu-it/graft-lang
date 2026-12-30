@@ -6,7 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
-use crate::projected::follows;
+use crate::projected::{following, follows, plain, plain_trait, what_is_said};
 use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
@@ -104,8 +104,8 @@ impl Checker<'_> {
         }
         if let Some(def) = self.sigs.trait_def(name) {
             let takes = def.generics.len();
-            if takes != args.len() {
-                let given = args.len();
+            let given = plain(args).len();
+            if takes != given {
                 let msg = format!("trait `{name}` takes {takes} type argument(s), found {given}");
                 self.error(cx, "E0505", n, msg, None);
                 return false;
@@ -185,10 +185,12 @@ impl Checker<'_> {
             return true;
         }
         let (want, got) = (cx.resolve(want), cx.resolve(got));
-        let is_value = !matches!(
-            got,
-            Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
-        );
+        let is_function = matches!(got, Ty::Fn(..)) && self.sigs.has_functions_for(want);
+        let is_value = is_function
+            || !matches!(
+                got,
+                Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
+            );
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }
@@ -276,7 +278,8 @@ impl Checker<'_> {
         };
         let mut known = known.into_iter().flat_map(|t| self.sigs.lineage(t));
         // Every type has those.
-        if known.any(|t| cx.unify(t, of)) || matches!(of, Ty::Dyn("Display" | "Debug", _)) {
+        let is_it = |t: Ty, cx: &mut Cx<'_>| cx.unify(plain_trait(t), plain_trait(of));
+        if known.any(|t| is_it(t, cx)) || matches!(of, Ty::Dyn("Display" | "Debug", _)) {
             return Ok(());
         }
         let Ty::Dyn(name, _) = of else {
@@ -344,6 +347,18 @@ impl Checker<'_> {
                     listed(&missing)
                 )));
             }
+            // `T: Shape<Unit = Meters>`
+            for (own, is) in args.iter().filter_map(|a| what_is_said(*a)) {
+                let has = sigs.filled(following(ty, own), &[], &[]);
+                if !cx.unify(is, has) {
+                    return Err(Lack::new(format!(
+                        "`{own}` of the trait `{name}` is `{}` for `{}`, and here it has to be `{}`",
+                        has.name(),
+                        ty.name(),
+                        cx.resolve(is).name()
+                    )));
+                }
+            }
             // What a type parameter of the trait is one function says, and another needs to know:
             // `fn insert(&mut self, x: E)` before `fn get(&self, id: E::Id)`.
             let again = args.iter().any(|t| cx.resolve(*t).is_open());
@@ -357,7 +372,7 @@ impl Checker<'_> {
                 };
                 let of_type: Vec<Ty> = has.generics.iter().map(|_| cx.fresh()).collect();
                 let mut asked = vec![ty];
-                asked.extend(args);
+                asked.extend(plain(args));
                 asked.extend(m.sig.generics.iter().skip(asked.len()).map(|_| cx.fresh()));
                 let fill = |t: &Ty| t.subst(&has.generics, &of_type);
                 // What `Self::Out` is, the function itself says.

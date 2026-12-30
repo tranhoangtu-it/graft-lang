@@ -881,11 +881,19 @@ impl<'s> Checker<'s> {
             return;
         }
         // `field: list.iter().map(..).collect()`: what is made is what the field holds.
-        if let (Some(function), Ty::Vec(_), Kind::Call) = (collector(want), got, n.kind) {
-            if n.val.starts_with('.') {
+        if let (Some(function), Ty::Vec(_)) = (collector(want), got) {
+            if n.kind == Kind::ArrayLit || n.kind == Kind::Call && n.val.starts_with('.') {
                 let call = Node::new(Kind::Call, function, vec![n.clone()]);
                 let how = format!("make a `{}` of the list", want.name());
                 let fix = self.swap(cx, n, &call, how);
+                self.error(cx, "E0201", n, msg, Some(fix));
+                return;
+            }
+        }
+        // `let ids = list.iter().map(..).collect();` before `Table { ids }`: the use says what is
+        // collected.
+        if let (Some(_), Ty::Vec(_), false) = (collector(want), got, want.is_open()) {
+            if let Some(fix) = self.collected_as(cx, n, want) {
                 self.error(cx, "E0201", n, msg, Some(fix));
                 return;
             }
@@ -986,6 +994,31 @@ impl<'s> Checker<'s> {
             _ => None,
         };
         self.error(cx, "E0201", n, msg, fix);
+    }
+
+    /// A fix that writes the type `want` at the `let` of the variable `n`, whose value is a list
+    /// that a chain of calls gives.
+    fn collected_as(&self, cx: &Cx<'_>, n: &Node, want: Ty) -> Option<Fix> {
+        let var = cx.lookup(&n.val).filter(|_| n.kind == Kind::Var)?;
+        let decl = cx.vars[var].decl?;
+        let is_let = matches!(decl.kind, Kind::Let | Kind::LetMut) && decl.kids[0].val == "_";
+        let value = decl.kids.get(1).filter(|_| is_let)?;
+        let is_chain = value.kind == Kind::Call && value.val.starts_with('.');
+        if !is_chain && value.kind != Kind::ArrayLit {
+            return None;
+        }
+        let mut typed = decl.clone();
+        let ty = Node::new(Kind::Type, want.name(), vec![]);
+        ty.ty.set(want);
+        typed.kids[0] = ty;
+        Some(Fix::new(
+            format!("write its type where it is declared: `{}`", want.name()),
+            PatchOp::replace(
+                cx.path_of(decl)?,
+                decl.hash(),
+                printer::print_snippet(&typed),
+            ),
+        ))
     }
 
     /// A fix that declares the variable `name` of a `let` with `mut`.

@@ -608,7 +608,11 @@ struct Parser {
     /// What type parameters are if nothing is written, and the types that an `impl` gives to a
     /// trait, see `type_params.rs`.
     defaults: type_params::AllDefaults,
+    /// The types that say so far what the sum or the product of several is.
+    totals: Vec<String>,
     given: Vec<type_params::Given>,
+    /// The traits that nothing but functions have, by name.
+    by_functions: HashMap<String, type_params::OfFunctions>,
     /// The variables that are ranges whose ends the text says, each with the token its function
     /// ends before and how many numbers there are.
     far: Vec<(String, usize, i128)>,
@@ -742,6 +746,8 @@ impl Parser {
             counts: Vec::new(),
             with_types: HashSet::new(),
             defaults: HashMap::new(),
+            totals: Vec::new(),
+            by_functions: HashMap::new(),
             given: Vec::new(),
             far: Vec::new(),
             lazy: Vec::new(),
@@ -794,6 +800,8 @@ impl Parser {
             counts: mem::take(&mut self.counts),
             with_types: mem::take(&mut self.with_types),
             defaults: mem::take(&mut self.defaults),
+            totals: mem::take(&mut self.totals),
+            by_functions: mem::take(&mut self.by_functions),
             given: mem::take(&mut self.given),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),

@@ -29,6 +29,32 @@ pub(super) struct Given {
     is: Ty,
 }
 
+/// The type parameters between the `<` at `open` and its `>`, and where that is.
+pub(super) fn names_between(toks: &[Token], open: usize) -> (Vec<&str>, usize) {
+    let (mut depth, mut is_start, mut names) = (0, false, Vec::new());
+    for (i, t) in toks.iter().enumerate().skip(open) {
+        match &t.t {
+            T::Lt | T::LParen | T::LBracket => {
+                depth += 1;
+                is_start = depth == 1;
+            }
+            T::Gt | T::RParen | T::RBracket => depth -= 1,
+            T::Shr => depth -= 2,
+            T::Comma if depth == 1 => is_start = true,
+            T::Ident(name) if is_start => {
+                names.push(name.as_str());
+                is_start = false;
+            }
+            T::LBrace | T::Semi | T::Eof => return (names, i),
+            _ => {}
+        }
+        if depth <= 0 {
+            return (names, i);
+        }
+    }
+    (names, toks.len())
+}
+
 /// Where the type parameters end that begin with the `<` at `open`, and whether one of them has a
 /// type to begin with.
 fn end_of_params(toks: &[Token], open: usize) -> (usize, bool) {
@@ -50,7 +76,96 @@ fn end_of_params(toks: &[Token], open: usize) -> (usize, bool) {
     (toks.len(), has_default)
 }
 
+/// A trait that the file has for functions alone, `impl<T, F: Fn(&str) -> T> Parser<T> for F`:
+/// what has it is a function. `names` are the type parameters of the `impl`.
+#[derive(Clone)]
+pub(super) struct OfFunctions {
+    names: Vec<String>,
+    args: &'static [Ty],
+    is: Ty,
+}
+
+impl OfFunctions {
+    /// The type of the functions that have the trait with these type arguments.
+    pub(super) fn with(&self, given: &[Ty]) -> Option<Ty> {
+        let mut is = HashMap::new();
+        for (arg, given) in self.args.iter().zip(given) {
+            match arg {
+                Ty::Named(name, []) if self.names.iter().any(|n| n == name) => {
+                    is.insert(*name, *given);
+                }
+                arg if arg == given => {}
+                _ => return None,
+            }
+        }
+        let mut is_known = true;
+        let ty = self.is.map(&mut |t| match t {
+            Ty::Named(name, []) if self.names.iter().any(|n| n == name) => {
+                is_known &= is.contains_key(name);
+                is.get(name).copied()
+            }
+            _ => None,
+        });
+        (is_known && self.args.len() == given.len()).then_some(ty)
+    }
+}
+
 impl Parser {
+    /// Reads which traits only functions have.
+    pub(super) fn read_function_traits(&mut self) {
+        let mut found: HashMap<String, Option<OfFunctions>> = HashMap::new();
+        for start in 0..self.toks.len() {
+            let before = start.checked_sub(1).map(|at| &self.toks[at].t);
+            let begins = matches!(before, None | Some(T::RBrace | T::Semi | T::RBracket | T::LBrace));
+            if !begins || !matches!(&self.toks[start].t, T::Ident(w) if w == "impl") {
+                continue;
+            }
+            let rest = self.toks[start..].iter();
+            let head = rest.take_while(|t| !matches!(t.t, T::LBrace | T::Eof)).count();
+            let mut p = self.part(start + 1, (start + head + 1).min(self.toks.len()));
+            let Ok(Some((name, of))) = p.trait_of_functions() else {
+                continue;
+            };
+            let is_first = !found.contains_key(&name);
+            found.insert(name, of.filter(|_| is_first));
+        }
+        let found = found.into_iter();
+        self.by_functions = found.filter_map(|(name, of)| Some((name, of?))).collect();
+    }
+
+    /// The name of the trait of an `impl .. for ..`, and what it says if that is for functions.
+    fn trait_of_functions(&mut self) -> R<Option<(String, Option<OfFunctions>)>> {
+        let open = self.pos;
+        let names: Vec<String> = match *self.peek() == T::Lt {
+            true => {
+                let names = names_between(&self.toks, open).0.into_iter();
+                names.map(str::to_string).collect()
+            }
+            false => Vec::new(),
+        };
+        self.generics()?;
+        let Some(Ty::Named(name, args)) = self.ty()?.ty.get() else {
+            return Ok(None);
+        };
+        if !self.eat(&T::For)? {
+            return Ok(None);
+        }
+        let own = match self.peek() {
+            T::Ident(own) if names.contains(own) => own.clone(),
+            _ => return Ok(Some((name.to_string(), None))),
+        };
+        self.bump()?;
+        for (param, bounds) in self.bounds_ahead()? {
+            if let Some(is) = bounds.ty {
+                self.aliases.insert(param, (vec![], is));
+            }
+        }
+        let is = self.aliases.get(&own).map(|(_, is)| *is);
+        let is = is.filter(|is| matches!(is, Ty::Fn(..)));
+        let of = is.map(|is| OfFunctions { names, args, is });
+        Ok(Some((name.to_string(), of)))
+    }
+
     /// A parser for some of the tokens that knows the types of the file.
     fn part(&self, from: usize, to: usize) -> Parser {
         let mut toks = self.toks[from..to].to_vec();

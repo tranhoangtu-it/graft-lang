@@ -1364,7 +1364,16 @@ impl<'s> Checker<'s> {
             }
         }
         for (i, of) in &sig.bounds {
-            self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
+            let of = of.subst(&sig.generics, &args);
+            self.promise(args[*i], of, n, cx);
+            // `fn all<R: Rule>(rule: R)` can be handed a lambda, if functions have the trait.
+            let param = Ty::Param(sig.generics[*i]);
+            let mut given = sig.params.iter().zip(&n.kids);
+            if given.any(|(p, a)| p.target() == param && a.kind == Kind::Lambda) {
+                if let Some(function) = self.as_function(of, cx) {
+                    cx.unify(args[*i], function);
+                }
+            }
         }
         // `"7".parse().unwrap_or(18446744073709551615)` for an `i128`
         let wide = want.filter(|t| t.is_wide() && n.kids.iter().any(super::wide::is_large));

@@ -592,7 +592,7 @@ impl Signatures {
             return;
         }
         let owner = owner.trim_matches(['<', '>']);
-        let of = match BUILTIN_TYPES.contains(&owner) {
+        let of = match BUILTIN_TYPES.contains(&owner) || owner == "fn" {
             true => owner,
             false => match self.find_type(owner, module) {
                 Some(of) => of,

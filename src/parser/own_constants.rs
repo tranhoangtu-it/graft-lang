@@ -12,33 +12,8 @@ use crate::types::Ty;
 use super::exprs::typed;
 use super::items::owner_name;
 use super::traits::closing;
+use super::type_params::names_between;
 use super::Parser;
-
-/// The type parameters between the `<` at `open` and its `>`, and where that is.
-fn names_between(toks: &[Token], open: usize) -> (Vec<&str>, usize) {
-    let (mut depth, mut is_start, mut names) = (0, false, Vec::new());
-    for (i, t) in toks.iter().enumerate().skip(open) {
-        match &t.t {
-            T::Lt | T::LParen | T::LBracket => {
-                depth += 1;
-                is_start = depth == 1;
-            }
-            T::Gt | T::RParen | T::RBracket => depth -= 1,
-            T::Shr => depth -= 2,
-            T::Comma if depth == 1 => is_start = true,
-            T::Ident(name) if is_start => {
-                names.push(name.as_str());
-                is_start = false;
-            }
-            T::LBrace | T::Semi | T::Eof => return (names, i),
-            _ => {}
-        }
-        if depth <= 0 {
-            return (names, i);
-        }
-    }
-    (names, toks.len())
-}
 
 /// The constants of the file that have to do with the type parameters of their type, by their
 /// names: `Fixed::ONE`.

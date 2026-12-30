@@ -374,6 +374,8 @@ pub(super) struct Cx<'a> {
     pub(super) f: &'a Node,
     pub(super) module: &'a str,
     pub(super) generics: Vec<&'static str>,
+    /// What the bounds say that a type of a trait is: `B::Item` for `B: Source<Item = i64>`.
+    same: Vec<(Ty, Ty)>,
     /// Which traits its type parameters have.
     pub(super) bounds: Vec<(Ty, Ty)>,
     /// Types that have to have a trait, and the node that says so.
@@ -509,10 +511,17 @@ impl<'a> Cx<'a> {
             generics.push(crate::traits::SELF);
         }
         let mut bounds = Vec::new();
+        let mut same = Vec::new();
         for p in crate::ast::type_params(f) {
             for bound in &p.kids {
                 let of = sigs.resolve_type(crate::defs::written_bound(bound), module, &generics);
                 let param = Ty::Param(crate::types::intern(&p.val));
+                if let Ty::Dyn(_, args) = of {
+                    let known = args.iter().filter_map(|a| crate::projected::what_is_said(*a));
+                    same.extend(known.map(|(own, is)| {
+                        (crate::projected::following(param, own), is)
+                    }));
+                }
                 bounds.push((param, of));
                 // `trait Scalar: Add<Output = Self>`
                 let numeric = crate::traits::NUMERIC;
@@ -539,6 +548,7 @@ impl<'a> Cx<'a> {
             module,
             generics,
             bounds,
+            same,
             promises: Vec::new(),
             effects,
             reported: Vec::new(),
@@ -1022,9 +1032,16 @@ impl<'a> Cx<'a> {
     /// Makes two types the same if they can be.
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> bool {
         let open = [a, b];
-        let (a, b) = (self.resolve(a), self.resolve(b));
+        let (mut a, mut b) = (self.resolve(a), self.resolve(b));
         if a == b {
             return true;
+        }
+        if !self.same.is_empty() {
+            let said = |t: Ty| Some(self.same.iter().find(|(of, _)| *of == t)?.1);
+            (a, b) = (a.map(&mut |t| said(t)), b.map(&mut |t| said(t)));
+            if a == b {
+                return true;
+            }
         }
         if let Some(fits) = self.say_unkinded(a, b) {
             return fits;

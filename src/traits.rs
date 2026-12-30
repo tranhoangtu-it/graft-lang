@@ -264,6 +264,13 @@ impl Signatures {
         !self.impls.is_empty() && has("i32") && has("i64")
     }
 
+    /// Whether the program has the functions of the trait `of` for functions.
+    pub(crate) fn has_functions_for(&self, of: Ty) -> bool {
+        let of = self.dispatched(of);
+        let has = |name: &str| self.impls.contains_key(&format!("{FUNCTION}::{name}"));
+        !of.is_empty() && of.iter().all(|(_, m)| has(&m.name))
+    }
+
     /// Whether the program has a function of this name for a type.
     pub(crate) fn has_own(&self, ty: Ty, function: &str) -> bool {
         let own = self.own_name(ty, function);
@@ -353,6 +360,9 @@ impl Signatures {
     }
 }
 
+/// What stands for every type of functions there. A program has such a trait for one kind of them.
+pub(crate) const FUNCTION: &str = "<fn>";
+
 /// What stands for a type of the library in the names of the functions that a program has for
 /// it, as in `<vec>::total`. No module can have this name. What belongs to a type of another
 /// module is named in the same way: `<shapes::Square>::total`.
@@ -361,6 +371,8 @@ pub(crate) fn library_name(ty: Ty) -> Option<String> {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "<vec>".to_string(),
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => format!("<{name}>"),
         Ty::String => "<string>".to_string(),
+        // `impl<F: Fn(i64) -> i64> Shape for F`
+        Ty::Fn(..) => FUNCTION.to_string(),
         ty if ty.is_scalar() => format!("<{}>", ty.name()),
         _ => return None,
     })

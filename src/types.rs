@@ -569,6 +569,8 @@ impl Ty {
             Ty::Named(name, args) if is_tuple(name) => format!("({})", list(args)),
             // `V::Out`
             Ty::Named(name, [of]) if name.starts_with("::") => format!("{}{name}", of.name()),
+            // `Shape<Unit = Meters>`
+            Ty::Named(name, [is]) if name.ends_with('=') => format!("{name} {}", is.name()),
             Ty::Named(name, args) => format!("{name}<{}>", list(args)),
             Ty::Dyn(name, []) => format!("dyn {name}"),
             Ty::Dyn(name, args) => format!("dyn {name}<{}>", list(args)),
@@ -610,6 +612,8 @@ impl Ty {
             // To look at a place that was lent is to look at what is there.
             Ty::Ref(t, m) => match one(t, change) {
                 Ty::Ref(inner, k) if !matches!(*t, Ty::Ref(..)) => Ty::Ref(inner, m && *k),
+                // A function is handed over as it is.
+                inner @ Ty::Fn(..) if !m && matches!(*t, Ty::Param(_)) => *inner,
                 inner => Ty::Ref(inner, m),
             },
             Ty::Fn(params, ret) => Ty::Fn(all(params, change), one(ret, change)),

@@ -24,6 +24,33 @@ pub(crate) fn following(of: Ty, name: &str) -> Ty {
     Ty::Named(intern(&format!("::{name}")), Ty::leak_all(&[of]))
 }
 
+/// `Unit = Meters` among the type arguments of a trait, behind all others.
+pub(crate) fn said(name: &str, is: Ty) -> Ty {
+    Ty::Named(intern(&format!("{name} =")), Ty::leak_all(&[is]))
+}
+
+/// The name and the type of such an argument.
+pub(crate) fn what_is_said(arg: Ty) -> Option<(&'static str, Ty)> {
+    match arg {
+        Ty::Named(name, [is]) => Some((name.strip_suffix(" =")?, *is)),
+        _ => None,
+    }
+}
+
+/// The type arguments of a trait without these.
+pub(crate) fn plain(args: &'static [Ty]) -> &'static [Ty] {
+    let count = args.iter().take_while(|a| what_is_said(**a).is_none());
+    &args[..count.count()]
+}
+
+/// The trait without what is said about its types.
+pub(crate) fn plain_trait(of: Ty) -> Ty {
+    match of {
+        Ty::Dyn(name, args) => Ty::Dyn(name, plain(args)),
+        of => of,
+    }
+}
+
 /// What stands in `found` where `asked` has the type that is looked for.
 fn part_at(asked: Ty, found: Ty, wanted: Ty) -> Option<Ty> {
     let all = |xs: &[Ty], ys: &[Ty]| {
@@ -85,6 +112,15 @@ impl Signatures {
             "::Err" => return self.error_of_reading(of, "from_str"),
             "::Error" if of.is_whole() || of.is_wide() => {
                 return self.error_of_reading(of, "try_from")
+            }
+            _ if matches!(of, Ty::Dyn(..)) => {
+                // `dyn Source<Item = i64>`
+                let Ty::Dyn(_, args) = of else {
+                    return None;
+                };
+                let known = args.iter().filter_map(|a| what_is_said(*a));
+                let mut known = known.filter(|(own, _)| *own == &name[2..]);
+                return known.next().map(|(_, is)| is);
             }
             "::Item" => {
                 if let Some(elem) = of.element().or(of.items()) {

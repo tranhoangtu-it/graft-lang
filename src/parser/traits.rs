@@ -625,6 +625,9 @@ impl Parser {
         }
         if has_traits {
             self.traits = read_traits(&self.toks);
+            if !self.beside.library {
+                self.read_function_traits();
+            }
             for (name, given) in &self.traits {
                 self.beside.declares_trait(name);
                 let functions = given.asks.iter();
@@ -688,6 +691,7 @@ impl Parser {
                 end,
                 comments: Vec::new(),
             });
+            self.with_other_names(&mut toks);
             let known = typed_self(&toks);
             // The same place in the file, so an error is shown where the trait is.
             let rest = mem::replace(&mut self.toks, toks);
@@ -703,6 +707,37 @@ impl Parser {
         }
         self.aliases = outer;
         Ok(more)
+    }
+
+    /// Gives the type parameters of a function that a trait has a body for other names where the
+    /// `impl` around it uses the same: `fn and<V>(self, other: V)` for an `impl<V> .. for V`.
+    fn with_other_names(&self, toks: &mut [Token]) {
+        let taken: Vec<&str> = match &self.of_type {
+            Some((_, generics)) => generics.iter().map(|g| g.val.as_str()).collect(),
+            None => return,
+        };
+        if taken.is_empty() || toks.get(2).is_none_or(|t| t.t != T::Lt) {
+            return;
+        }
+        let own: Vec<String> = super::type_params::names_between(toks, 2)
+            .0
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for name in own.iter().filter(|n| taken.contains(&n.as_str())) {
+            let is_free = |new: &String| !taken.contains(&&**new) && !own.contains(new);
+            let Some(new) = (2..).map(|i| format!("{name}{i}")).find(is_free) else {
+                continue;
+            };
+            for t in toks.iter_mut() {
+                if let T::Ident(word) = &mut t.t {
+                    let rest = word.strip_prefix(name.as_str());
+                    if let Some(rest) = rest.filter(|r| r.is_empty() || r.starts_with("::")) {
+                        *word = format!("{new}{rest}");
+                    }
+                }
+            }
+        }
     }
 
     /// `trait Name<T>: Other { fn f(&self); .. }`. A function with a body belongs to each type
@@ -899,15 +934,28 @@ impl Parser {
             return Ok(());
         }
         let mut args = Vec::new();
+        // `Shape<Unit = Meters>` of a trait of the program, behind all others.
+        let mut said = Vec::new();
         if self.eat(&T::Lt)? {
             while !matches!(self.peek(), T::Gt | T::Shr | T::Ge) {
                 // `Item = T`, `Output = T`
+                let mut of = None;
                 if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::Assign {
-                    self.bump()?;
+                    if let T::Ident(name) = self.bump()?.0 {
+                        of = Some(name).filter(|_| !is_of_rust);
+                    }
                     self.bump()?;
                 }
                 if !self.skip_lifetime()? {
-                    args.push(super::habits::kept(self.type_value()?));
+                    let number = self.number_arg()?;
+                    let ty = match number {
+                        Some(number) => number,
+                        None => super::habits::kept(self.type_value()?),
+                    };
+                    match of {
+                        Some(name) => said.push(crate::projected::said(&name, ty)),
+                        None => args.push(ty),
+                    }
                 }
                 if !self.eat(&T::Comma)? {
                     break;
@@ -915,8 +963,14 @@ impl Parser {
             }
             self.close_angle()?;
         }
+        if !is_of_rust {
+            args = self.with_defaults(name, args);
+        }
+        args.extend(said);
+        let of_functions = self.by_functions.get(name).filter(|_| !is_of_rust);
+        let of_functions = of_functions.and_then(|of| of.with(&args));
         let is = match (name, args.as_slice()) {
-            _ if !is_of_rust => None,
+            _ if !is_of_rust => of_functions,
             ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
                 found.is_iterator = name != "IntoIterator";
                 Some(Ty::Vec(item.leak()))
@@ -933,6 +987,7 @@ impl Parser {
             _ => None,
         };
         let named = match name {
+            _ if of_functions.is_some() => vec![],
             _ if !is_of_rust => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
             _ if is.is_some() && name != "Error" => vec![],
             "Display" | "ToString" => vec![DISPLAY],
@@ -993,10 +1048,19 @@ impl Parser {
         };
         let mut p = Parser::new(rest[at + 1..].to_vec(), self.file);
         p.aliases = self.aliases.clone();
-        p.traits = mem::take(&mut self.traits);
+        self.lend_what_is_known(&mut p);
         let found = p.bounds_of_params();
-        self.traits = p.traits;
+        self.lend_what_is_known(&mut p);
         found
+    }
+
+    /// Exchanges what the file says with another parser, which has it until it is called again.
+    fn lend_what_is_known(&mut self, p: &mut Parser) {
+        mem::swap(&mut p.traits, &mut self.traits);
+        mem::swap(&mut p.beside, &mut self.beside);
+        mem::swap(&mut p.defaults, &mut self.defaults);
+        mem::swap(&mut p.given, &mut self.given);
+        mem::swap(&mut p.by_functions, &mut self.by_functions);
     }
 
     /// `T: A + B, U: C` up to the body.

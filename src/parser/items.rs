@@ -199,6 +199,14 @@ impl Parser {
             let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
             return self.err("E0009", msg.to_string());
         }
+        // `impl<'a> Sum<&'a Money> for Money` beside `impl Sum for Money`: a list says neither.
+        if matches!(of_trait, "Sum" | "Product") && operand.is_none_or(|t| t.target() == of) {
+            let own = format!("{owner}::{of_trait}");
+            if self.totals.contains(&own) {
+                items.clear();
+            }
+            self.totals.push(own);
+        }
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {
             items = self.made_from(&owner, from, items)?;
@@ -602,6 +610,11 @@ impl Parser {
     pub(super) fn name_of_type(&mut self) -> R<()> {
         let (start, _) = self.expect(T::Lt)?;
         let of = match (self.peek(), self.peek2()) {
+            // `<fn>::check`, a function for functions.
+            (T::Fn, T::Gt) => {
+                self.bump()?;
+                crate::traits::FUNCTION.to_string()
+            }
             // `vec` alone is no type.
             (T::Ident(w), T::Gt) if BUILTIN_TYPES.contains(&w.as_str()) => {
                 let name = format!("<{w}>");
@@ -670,6 +683,11 @@ impl Parser {
             self.bump()?;
         }
         let span = self.span(start, self.last_end);
+        // A function is handed over as it is.
+        let ty = match ty {
+            Ty::Ref(of @ Ty::Fn(..), false) => *of,
+            ty => ty,
+        };
         let node = Node::new(Kind::Type, ty.name(), vec![]).at(span);
         node.ty.set(ty);
         Ok(Some(Node::new(kind, "self", vec![node]).at(span)))
