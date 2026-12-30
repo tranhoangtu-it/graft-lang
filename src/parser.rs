@@ -363,6 +363,13 @@ fn parse_with(
 
 /// Brings what only Rust writes, such as modules and imports, into the form that is read here.
 fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
+    // `*const T` declares nothing.
+    for at in 1..toks.len().saturating_sub(1) {
+        let is_pointer = toks[at].t == T::Const && toks[at - 1].t == T::Star;
+        if is_pointer && matches!(toks[at + 1].t, T::Ident(_)) {
+            toks[at].t = T::Mut;
+        }
+    }
     modules::unwrap(toks);
     let mut errors = thread_locals::as_statics(toks);
     errors.extend(imports::bring_in(toks));

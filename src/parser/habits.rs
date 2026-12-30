@@ -847,8 +847,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     let name = match name {
         "try_for_each" if count == 2 => {
             let (each, how) = match super::traits::only_writes(args.remove(1)) {
-                Ok(each) => (each, "for_each"),
-                Err(each) => (each, name),
+                (each, true) => (each, "for_each"),
+                (each, false) => (each, name),
             };
             args.push(each);
             how

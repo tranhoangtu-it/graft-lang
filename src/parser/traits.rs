@@ -476,9 +476,9 @@ fn done(v: Node, out: Option<&str>) -> Option<Node> {
 }
 
 /// A lambda that does nothing but write, whatever way it takes, as one that gives nothing:
-/// `|x| write!(f, "{x}")` or `|x| { if x > 0 { write!(f, "+")?; } Ok(()) }`. Writing fails
-/// nowhere it is only noticed by a `?`.
-pub(super) fn only_writes(mut lambda: Node) -> Result<Node, Node> {
+/// `|x| write!(f, "{x}")` or `|x| { if x > 0 { write!(f, "+")?; } Ok(()) }`; and whether it is one.
+/// What is written to ends the program itself when that fails.
+pub(super) fn only_writes(mut lambda: Node) -> (Node, bool) {
     fn returned<'n>(n: &'n Node, found: &mut Vec<&'n Node>) {
         match n.kind {
             Kind::Lambda => {}
@@ -487,7 +487,7 @@ pub(super) fn only_writes(mut lambda: Node) -> Result<Node, Node> {
         }
     }
     if lambda.kind != Kind::Lambda {
-        return Err(lambda);
+        return (lambda, false);
     }
     let mut found = Vec::new();
     if let Some(body) = lambda.kids.last() {
@@ -499,12 +499,12 @@ pub(super) fn only_writes(mut lambda: Node) -> Result<Node, Node> {
         |v: &&Node| v.kind == Kind::Call && v.val == "ok" && v.kids.iter().all(is_nothing);
     let writes = found.iter().any(|v| super::habits::writes(v));
     if !writes || !found.iter().all(|v| is_done(v) || super::habits::writes(v)) {
-        return Err(lambda);
+        return (lambda, false);
     }
     if let Some(body) = lambda.kids.pop() {
         lambda.kids.push(written(body, None, true));
     }
-    Ok(lambda)
+    (lambda, true)
 }
 
 /// Type parameters without what they have to have, which says nothing in a type.
