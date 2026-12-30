@@ -976,7 +976,9 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
     // `.map_err(AppError::from)`: which function that is follows from the value.
-    let converts = last == "from" && owner.starts_with(char::is_uppercase);
+    // The same for `.map(Duration::from_secs)`, which has to know where it is called.
+    let of_time = crate::defs::last_part(owner) == "Duration" && last.starts_with("from_");
+    let converts = last == "from" && owner.starts_with(char::is_uppercase) || of_time;
     let is_type = converts
         || matches!(
             owner,

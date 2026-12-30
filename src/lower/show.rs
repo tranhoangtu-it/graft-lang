@@ -158,6 +158,25 @@ impl<'a> Lowerer<'a> {
             words.push(word);
         }
         let count = template.len();
+        let has_numbers = |p: &Piece| matches!(p, Piece::Value(spec) if spec.at.is_some());
+        if template.iter().any(has_numbers) {
+            self.hold_all(&mut words);
+            for piece in template {
+                out.push(match piece {
+                    Piece::Text(t) => Shown::Text(t),
+                    Piece::Value(spec) => {
+                        let at = spec.at.unwrap_or_default() as usize;
+                        let (Some(ty), Some(word)) = (types.get(at), words.get(at)) else {
+                            return internal("a template with too few values");
+                        };
+                        let spec = Spec { at: None, ..spec };
+                        Shown::Value(*ty, word.clone(), spec, Given::default())
+                    }
+                });
+            }
+            Self::ends(&mut out, ending);
+            return Ok(out);
+        }
         if words.len() > 1 || count > 1 && matches!(template[0], Piece::Text(_)) {
             self.hold_all(&mut words);
         }
@@ -180,13 +199,17 @@ impl<'a> Lowerer<'a> {
                 }
             });
         }
-        if !ending.is_empty() {
-            match out.last_mut() {
-                Some(Shown::Text(t)) => t.push_str(ending),
-                _ => out.push(Shown::Text(ending.to_string())),
-            }
-        }
+        Self::ends(&mut out, ending);
         Ok(out)
+    }
+
+    /// Adds what comes after all of a text.
+    fn ends(out: &mut Vec<Shown>, ending: &str) {
+        match out.last_mut() {
+            _ if ending.is_empty() => {}
+            Some(Shown::Text(t)) => t.push_str(ending),
+            _ => out.push(Shown::Text(ending.to_string())),
+        }
     }
 
     /// The text a message makes, and whether it was built and has to be freed.

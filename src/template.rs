@@ -47,6 +47,8 @@ pub struct Spec {
     /// The width, and the digits, come as values of their own before the value.
     pub given_width: bool,
     pub given_digits: bool,
+    /// Which of the values it is for, where the template says so by a number: `{1}`.
+    pub at: Option<u32>,
 }
 
 impl Spec {
@@ -286,11 +288,68 @@ fn spec(s: &str) -> Option<Spec> {
     Some(spec)
 }
 
+/// Whether a placeholder says by a number which value it is for, and needs no other one.
+fn is_numbered(name: &str, how: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) && !how.contains(['$', '*'])
+}
+
+/// Whether every placeholder of a template has a number, or none.
+pub(crate) fn is_even(pieces: &[Piece]) -> bool {
+    let mut values = pieces.iter().filter_map(|p| match p {
+        Piece::Value(spec) => Some(spec.at.is_some()),
+        Piece::Text(_) => None,
+    });
+    let first = values.next();
+    values.all(|at| Some(at) == first)
+}
+
+/// The template with a number in every placeholder, for values with these names that stand after
+/// `count` others. `None` when a placeholder holds a value itself or takes several.
+pub(crate) fn numbered(template: &str, names: &[&str], count: usize) -> Option<String> {
+    let mut text = String::new();
+    let mut next = 0;
+    for raw in split(template).ok()? {
+        let (name, how) = match raw {
+            Raw::Text(t) => {
+                text.push_str(&escape(&t));
+                continue;
+            }
+            Raw::Hole(name, how) => (name, how),
+        };
+        let at = match names.iter().position(|n| *n == name) {
+            Some(at) => count + at,
+            None if name.is_empty() => {
+                next += 1;
+                next - 1
+            }
+            None => name.parse().ok()?,
+        };
+        if !is_numbered(&at.to_string(), &how) {
+            return None;
+        }
+        let colon = if how.is_empty() { "" } else { ":" };
+        text.push_str(&format!("{{{at}{colon}{how}}}"));
+    }
+    Some(text)
+}
+
+/// Whether working the value out can do something that others see, as far as its form says.
+pub(crate) fn acts(value: &Node) -> bool {
+    let is_call = value.kind == Kind::Call && !value.val.starts_with('.');
+    is_call && !matches!(&*value.val, "len" | "to_string" | "clone" | "format")
+        || value.kids.iter().any(acts)
+}
+
 pub fn parse(template: &str) -> Result<Vec<Piece>, String> {
     split(template)?
         .into_iter()
         .map(|raw| match raw {
             Raw::Text(t) => Ok(Piece::Text(t)),
+            Raw::Hole(name, how) if is_numbered(&name, &how) => {
+                let at = name.parse().ok();
+                let spec = spec(&how).map(|s| Piece::Value(Spec { at, ..s }));
+                spec.ok_or_else(|| format!("unknown format `{{{name}:{how}}}`"))
+            }
             Raw::Hole(name, _) if !name.is_empty() => Err(format!(
                 "a placeholder is `{{}}`, with its value after the template, or it holds the value itself; `{{{name}}}` is neither, and braces that are part of the text are doubled"
             )),
@@ -575,6 +634,17 @@ pub(crate) fn take_names_out(function: &str, args: &mut Vec<Node>) {
         return;
     }
     let args_after = &args[at + 1..];
+    // Values that act are worked out in the order they are written in, so they stay in it.
+    let used = raw.iter().filter_map(|r| match r {
+        Raw::Hole(name, how) if is_numbered(name, how) => name.parse::<usize>().ok(),
+        _ => None,
+    });
+    let used: Vec<usize> = used
+        .filter(|i| args_after.get(*i).is_some_and(acts))
+        .collect();
+    if used.windows(2).any(|w| w[0] > w[1]) {
+        return;
+    }
     // `{0}` is the first value.
     let mut by_number = vec![0; args_after.len()];
     let mut named = |name: &str| -> Option<Node> {

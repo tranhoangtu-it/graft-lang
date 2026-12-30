@@ -48,7 +48,8 @@ fn show_options(args: &mut [Node], elements: &[Span]) {
             continue;
         };
         next += spec.takes();
-        let value = next.checked_sub(1).and_then(|i| values.get_mut(i));
+        let place = spec.at.map_or(next.checked_sub(1), |at| Some(at as usize));
+        let value = place.and_then(|i| values.get_mut(i));
         if let Some(value) = value.filter(|v| elements.contains(&v.span)) {
             *value = match spec.quoted {
                 true => habits::as_option(value.clone()),
@@ -191,6 +192,19 @@ impl Parser {
         }
         if named.is_empty() {
             return Ok((called_macro(name, args, &elements), end));
+        }
+        // `{b} {a}` where both do something: they are worked out in the order they stand in.
+        if let Some((at, text)) = &template {
+            let acting = args.iter().chain(named.iter().map(|a| &a.value));
+            let names: Vec<&str> = named.iter().map(|a| a.name.as_str()).collect();
+            let count = args.len() - at - 1;
+            let text = Some(text).filter(|_| acting.filter(|v| template::acts(v)).count() > 1);
+            if let Some(text) = text.and_then(|t| template::numbered(t, &names, count)) {
+                let span = args[*at].span;
+                args[*at] = Node::new(Kind::Str, text, vec![]).at(span);
+                args.extend(named.into_iter().map(|a| a.value));
+                return Ok((called_macro(name, args, &elements), end));
+            }
         }
         // Names that no program can have, so that no variable is taken for one of them.
         if let Some((at, text)) = template {

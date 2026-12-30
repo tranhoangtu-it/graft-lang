@@ -13,34 +13,27 @@ enum End {
     Unbounded,
 }
 
-/// Reads an end. The node is given back if it is something else, which may be a value that is an
-/// end only while the program runs.
-fn end_of(mut n: Node) -> Result<End, Node> {
-    let kind = last_part(&n.val).to_string();
-    let is_of_bound = |n: &Node| n.val == kind || n.val.ends_with(&format!("Bound::{kind}"));
-    match (n.kind, kind.as_str(), n.kids.len()) {
-        (Kind::Var, "Unbounded", _) if is_of_bound(&n) => Ok(End::Unbounded),
-        (Kind::Call, "Included", 1) if is_of_bound(&n) => {
-            Ok(End::Included(looked_at(n.kids.swap_remove(0))))
-        }
-        (Kind::Call, "Excluded", 1) if is_of_bound(&n) => {
-            Ok(End::Excluded(looked_at(n.kids.swap_remove(0))))
-        }
-        _ => Err(n),
+/// Reads an end. `None` for something else, which may be a value that is an end only while the
+/// program runs.
+fn end_of(n: &Node) -> Option<End> {
+    let kind = last_part(&n.val);
+    if n.val != kind && !n.val.ends_with(&format!("Bound::{kind}")) {
+        return None;
+    }
+    match (n.kind, kind, n.kids.as_slice()) {
+        (Kind::Var, "Unbounded", _) => Some(End::Unbounded),
+        (Kind::Call, "Included", [key]) => Some(End::Included(looked_at(key.clone()))),
+        (Kind::Call, "Excluded", [key]) => Some(End::Excluded(looked_at(key.clone()))),
+        _ => None,
     }
 }
-
 /// The function that gives the part of `args[0]` between the two ends in the tuple `args[1]`, and
 /// its arguments.
 pub(super) fn of(mut args: Vec<Node>) -> Result<(&'static str, Vec<Node>), Vec<Node>> {
     let is_pair = crate::types::is_tuple(&args[1].val) && args[1].kids.len() == 2;
-    let parts: Vec<Node> = args[1]
-        .kids
-        .iter()
-        .filter_map(|field| field.kids.first().cloned())
-        .collect();
-    let ends: Result<Vec<End>, Node> = parts.into_iter().map(end_of).collect();
-    let (true, Ok(ends)) = (is_pair, ends) else {
+    let parts = args[1].kids.iter().filter_map(|field| field.kids.first());
+    let ends: Option<Vec<End>> = parts.map(end_of).collect();
+    let (true, Some(ends)) = (is_pair, ends) else {
         return Err(args);
     };
     let mut ends = ends.into_iter();

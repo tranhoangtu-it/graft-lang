@@ -854,6 +854,17 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
+        if callee.full.ends_with("::flat_map") && self.ends_in_option(&n.kids[1], cx) {
+            // Of what is there or not, `filter_map` takes what is there.
+            let mut better = n.clone();
+            better.val = better.val.replace("flat_map", "filter_map");
+            let how = "take what is there with `filter_map`".to_string();
+            let fix = self.swap(cx, n, &better, how);
+            let msg =
+                "`flat_map` takes a function that gives a list, and this one gives an `option`";
+            self.error(cx, "E0201", n, msg.to_string(), Some(fix));
+            return None;
+        }
         if callee.full == "std::string::push" {
             // A number is a byte, and a character is all bytes it takes.
             let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
@@ -1125,6 +1136,22 @@ impl<'s> Checker<'s> {
         }
         let ret = self.sigs.filled(cx.resolve(ret), &[], &[]);
         Some(Self::given_back(ret, sig.never, cx))
+    }
+
+    /// Whether a lambda ends with a call of a function of the program that gives an `option`.
+    fn ends_in_option(&self, lambda: &Node, cx: &Cx<'_>) -> bool {
+        let mut last = lambda;
+        while matches!(last.kind, Kind::Lambda | Kind::Block) {
+            match last.kids.last() {
+                Some(value) => last = value,
+                None => return false,
+            }
+        }
+        if last.kind != Kind::Call || last.val.starts_with('.') {
+            return false;
+        }
+        let function = self.sigs.find_function(&last.val, cx.module);
+        function.is_some_and(|(_, f)| matches!(f.ret, Ty::Named("option", _)))
     }
 
     /// The type of a call. One that does not come back fits everywhere.

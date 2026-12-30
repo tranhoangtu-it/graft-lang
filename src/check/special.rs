@@ -382,8 +382,16 @@ impl<'s> Checker<'s> {
                 Piece::Text(_) => None,
             })
             .collect();
+        // `{1} {0}`: each value is for the placeholders with its number.
+        let has_numbers = specs.iter().any(|s| s.at.is_some());
+        let is_there = |s: &template::Spec| s.at.is_some_and(|at| (at as usize) < values);
+        if has_numbers && !(template::is_even(&pieces) && specs.iter().all(is_there)) {
+            let msg = "a template has a number in every placeholder or in none, and there is a value for each";
+            self.error(cx, "E0212", n, msg.to_string(), None);
+            return;
+        }
         let takes: usize = specs.iter().map(template::Spec::takes).sum();
-        if takes != values {
+        if takes != values && !has_numbers {
             let msg =
                 format!("the template has {takes} placeholder(s) `{{}}` for {values} value(s)");
             self.error(cx, "E0212", n, msg, None);
@@ -395,7 +403,9 @@ impl<'s> Checker<'s> {
             roles.extend(std::iter::repeat_n(None, spec.takes() - 1));
             roles.push(Some(spec));
         }
-        for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
+        for (i, spec) in roles.into_iter().enumerate() {
+            let i = spec.and_then(|s| s.at).map_or(i, |at| at as usize);
+            let ty = types.get(i).copied().flatten();
             let Some(spec) = spec else {
                 ty.into_iter().for_each(|t| cx.counts(t));
                 if ty.is_some_and(|t| !t.is_whole() && !matches!(t, Ty::Infer(_))) {
