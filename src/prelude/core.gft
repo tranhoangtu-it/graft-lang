@@ -82,11 +82,6 @@ struct heap<T> {
     items: vec<T>,
 }
 
-// Nothing but a type, which it is about.
-enum PhantomData<T> {
-    PhantomData,
-}
-
 // A value that comes before those it would come after.
 enum Reverse<T> {
     Reverse(T),
@@ -284,4 +279,9 @@ fn replace<T>(place: &mut T, value: T) -> T {
     let old: T = __take_value(__at(place));
     __put_value(__at(place), value);
     old
+}
+
+// Nothing but a type, which it is about.
+enum PhantomData<T> {
+    PhantomData,
 }

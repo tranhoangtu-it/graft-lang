@@ -50,6 +50,14 @@ impl Checker<'_> {
             cx.note(n, value);
             n = &n.kids[0];
         }
+        // A function that gives a place gives the one of the handle: `o.as_ref().unwrap()`.
+        let gives = matches!(n.kind, Kind::Call | Kind::Try);
+        let handle = match n.ty.get().filter(|_| gives) {
+            Some(Ty::Ref(of, mutable)) if cx.resolve(*of) == handle => {
+                Ty::Ref(handle.leak(), mutable)
+            }
+            _ => handle,
+        };
         n.ty.set_behind(handle, value);
         if handle.is_open() || value.is_open() {
             cx.open.push(n);
