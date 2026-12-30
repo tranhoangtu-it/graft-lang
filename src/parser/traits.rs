@@ -611,8 +611,15 @@ impl Parser {
         self.streams = super::streams::look(&self.toks);
         self.read_numbers(&constants);
         self.read_constants(&constants);
+        if !self.beside.library {
+            self.read_defaults();
+        }
         if has_aliases {
             self.read_aliases();
+            if !self.defaults.is_empty() {
+                self.read_defaults();
+            }
+            self.read_given_types();
         }
         if has_traits {
             self.traits = read_traits(&self.toks);

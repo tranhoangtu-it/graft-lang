@@ -329,6 +329,9 @@ impl Parser {
             }
             if *self.peek() == T::Const {
                 params.push(self.number_param()?);
+                if self.eat(&T::Assign)? && self.number_arg()?.is_none() {
+                    self.type_value()?;
+                }
                 if !self.eat(&T::Comma)? {
                     break;
                 }
@@ -342,6 +345,10 @@ impl Parser {
             if is.converts {
                 self.converted.push(name.clone());
             }
+            // What it is when nothing is written was read before.
+            if self.eat(&T::Assign)? {
+                self.type_value()?;
+            }
             // `E: Error` says no more than that there is a text for it.
             match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
@@ -352,6 +359,8 @@ impl Parser {
                     self.aliases.insert(name, (vec![], ty));
                 }
                 None => {
+                    // It hides a `type` of the file with this name.
+                    self.aliases.remove(&name);
                     let param = Node::new(Kind::TypeParam, name, is.own());
                     params.push(param.at(self.span(s, e)));
                 }

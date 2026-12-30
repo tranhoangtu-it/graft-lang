@@ -40,6 +40,7 @@ mod stmts;
 mod streams;
 mod targets;
 mod traits;
+mod type_params;
 mod types;
 mod within;
 
@@ -604,6 +605,10 @@ struct Parser {
     /// The constants that have to do with the type parameters of their type, see
     /// `own_constants.rs`.
     with_types: HashSet<String>,
+    /// What type parameters are if nothing is written, and the types that an `impl` gives to a
+    /// trait, see `type_params.rs`.
+    defaults: type_params::AllDefaults,
+    given: Vec<type_params::Given>,
     /// The variables that are ranges whose ends the text says, each with the token its function
     /// ends before and how many numbers there are.
     far: Vec<(String, usize, i128)>,
@@ -736,6 +741,8 @@ impl Parser {
             taken_from: Vec::new(),
             counts: Vec::new(),
             with_types: HashSet::new(),
+            defaults: HashMap::new(),
+            given: Vec::new(),
             far: Vec::new(),
             lazy: Vec::new(),
             conversions: HashMap::new(),
@@ -786,6 +793,8 @@ impl Parser {
             aliased_arrays: mem::take(&mut self.aliased_arrays),
             counts: mem::take(&mut self.counts),
             with_types: mem::take(&mut self.with_types),
+            defaults: mem::take(&mut self.defaults),
+            given: mem::take(&mut self.given),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),

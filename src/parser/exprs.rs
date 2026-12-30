@@ -1013,6 +1013,24 @@ impl Parser {
             of => library_name(*of),
         });
         let of_self = name.starts_with("Self::");
+        // `Self::Weight::default()`
+        let of_given = name.rsplit_once("::").and_then(|(of, last)| {
+            let of = of.starts_with("Self::").then(|| self.aliased(of, &[]))??;
+            Some((of, last.to_string()))
+        });
+        if let Some((of, last)) = of_given {
+            name = match (library_name(of), of) {
+                (Some(_), _) if last == "default" && *self.peek() == T::LParen => {
+                    self.arguments(&mut Vec::new())?;
+                    let span = self.span(s, self.last_end);
+                    let name = format!("empty::<{}>", of.name());
+                    return Ok(Node::new(Kind::Call, name, vec![]).at(span));
+                }
+                (Some(own), _) => format!("{own}::{last}"),
+                (_, Ty::Named(own, _)) => format!("{}::{last}", owner_name(own)),
+                _ => name,
+            };
+        }
         if let Some(own) = owner {
             if let Some(rest) = name
                 .strip_prefix("Self")

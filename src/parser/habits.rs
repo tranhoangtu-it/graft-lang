@@ -1258,7 +1258,7 @@ fn takes_short(lambda: &Node) -> bool {
 
 /// Functions of numbers and other values that take another one, as in
 /// `v.fold(0.0, f64::max)`.
-const OF_TWO: [&str; 22] = [
+const OF_TWO: [&str; 34] = [
     "max",
     "min",
     "cmp",
@@ -1280,6 +1280,18 @@ const OF_TWO: [&str; 22] = [
     "checked_add",
     "checked_sub",
     "checked_mul",
+    "checked_div",
+    "checked_rem",
+    "checked_pow",
+    "saturating_mul",
+    "saturating_pow",
+    "wrapping_div",
+    "wrapping_rem",
+    "wrapping_pow",
+    "overflowing_add",
+    "overflowing_sub",
+    "overflowing_mul",
+    "log",
     "abs_diff",
 ];
 
@@ -1814,6 +1826,14 @@ impl Parser {
             .filter(|i| is_type(&self.toks[*i]) && matches!(self.toks[i + 1].t, T::Ident(_)))
             .filter(|i| matches!(self.toks[i + 2].t, T::Assign | T::Lt))
             .collect();
+        let of_impls = match starts.is_empty() {
+            true => Vec::new(),
+            false => self.types_of_impls(),
+        };
+        let starts: Vec<usize> = starts
+            .into_iter()
+            .filter(|i| !of_impls.contains(i))
+            .collect();
         // One can be made of others that come after it.
         for _ in 0..starts.len().min(3) {
             for &start in &starts {
@@ -1822,6 +1842,7 @@ impl Parser {
                 p.aliases = self.aliases.clone();
                 p.aliased_arrays = self.aliased_arrays.clone();
                 p.counts = self.counts.clone();
+                p.defaults = self.defaults.clone();
                 if let Ok((name, params, ty)) = p.alias() {
                     let is_array = |t: Ty| matches!(t, Ty::Arr(..));
                     let written = p.written.filter(|ty| ty.any(&mut |t| is_array(t)));
@@ -1843,7 +1864,14 @@ impl Parser {
         if self.eat(&T::Lt)? {
             self.list(&T::Gt, |p| {
                 if !p.skip_lifetime()? {
+                    let is_number = p.eat(&T::Const)?;
                     params.push(p.ident("a type parameter")?.0);
+                    if is_number && p.eat(&T::Colon)? {
+                        p.type_value()?;
+                    }
+                    if p.eat(&T::Assign)? && p.number_arg()?.is_none() {
+                        p.type_value()?;
+                    }
                 }
                 Ok(())
             })?;
@@ -1861,11 +1889,13 @@ impl Parser {
         if params.len() != args.len() {
             return None;
         }
+        let is = |of: &str| Some(args[params.iter().position(|p| p == of)?]);
         Some(ty.map(&mut |t| match t {
-            Ty::Named(name, []) => {
-                let at = params.iter().position(|p| p == name)?;
-                Some(args[at])
-            }
+            Ty::Named(name, []) => match name.split_once("::") {
+                // `<E as Entity>::Id`
+                Some((of, own)) => Some(self.type_given(is(of)?, own)),
+                None => is(name),
+            },
             _ => None,
         }))
     }

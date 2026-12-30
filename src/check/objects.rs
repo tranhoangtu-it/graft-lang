@@ -6,6 +6,7 @@ use crate::defs::{last_part, written_bound, FnSig};
 use crate::diag::Fix;
 use crate::parser::{number_of, number_type, CONST};
 use crate::patch::PatchOp;
+use crate::projected::follows;
 use crate::streams::{is_of_streams, BUF_READ, READ, WRITE};
 use crate::suggest::closest;
 use crate::traits::{NUMERIC, SELF};
@@ -329,7 +330,14 @@ impl Checker<'_> {
                     listed(&missing)
                 )));
             }
-            for m in &def.methods {
+            // What a type parameter of the trait is one function says, and another needs to know:
+            // `fn insert(&mut self, x: E)` before `fn get(&self, id: E::Id)`.
+            let again = args.iter().any(|t| cx.resolve(*t).is_open());
+            let first = def.methods.iter().filter(|_| again);
+            for (m, is_first) in first
+                .map(|m| (m, true))
+                .chain(def.methods.iter().map(|m| (m, false)))
+            {
                 let Some((full, has)) = own(&m.name) else {
                     continue;
                 };
@@ -339,24 +347,34 @@ impl Checker<'_> {
                 asked.extend(m.sig.generics.iter().skip(asked.len()).map(|_| cx.fresh()));
                 let fill = |t: &Ty| t.subst(&has.generics, &of_type);
                 // What `Self::Out` is, the function itself says.
-                let want = |t: &Ty| sigs.filled(*t, &m.sig.generics, &asked);
+                let want = |t: &Ty, cx: &Cx<'_>| {
+                    let asked: Vec<Ty> = asked.iter().map(|t| cx.resolve(*t)).collect();
+                    sigs.filled(*t, &m.sig.generics, &asked)
+                };
+                let is_unknown = |t: Ty| {
+                    t.any(&mut |t| matches!(t, Ty::Named(name, [Ty::Infer(_)]) if follows(name)))
+                };
                 let mut types = m.sig.params.iter().chain([&m.sig.ret]);
                 let mut given = has.params.iter().chain([&has.ret]);
                 let fits = has.params.len() == m.sig.params.len()
                     && types.all(|t| {
                         given.next().is_some_and(|g| {
                             let has = sigs.filled(cx.resolve(fill(g)), &[], &[]);
-                            cx.unify(want(t), has)
+                            let want = want(t, cx);
+                            is_unknown(want) || cx.unify(want, has)
                         })
                     });
                 if !fits {
                     let written = |params: &[Ty], ret: Ty| Ty::Fn(Ty::leak_all(params), ret.leak());
-                    let asked: Vec<Ty> = m.sig.params.iter().map(want).collect();
+                    let asked: Vec<Ty> = m.sig.params.iter().map(|t| want(t, cx)).collect();
                     return Err(Lack::new(format!(
                         "`{full}` is a `{}`, and the trait `{name}` asks for a `{}`",
                         written(&has.params, has.ret).name(),
-                        written(&asked, want(&m.sig.ret)).name()
+                        written(&asked, want(&m.sig.ret, cx)).name()
                     )));
+                }
+                if is_first {
+                    continue;
                 }
                 let missing = has.effects.iter().find(|e| !m.sig.effects.contains(e));
                 if let Some(effect) = missing {
