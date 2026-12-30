@@ -1,0 +1,3 @@
+["abc", "def", "gh"] [abcdefgh]
+["abcd", "ef", "g", "h"] [abcdefgh]
+["a", "b", "c", "d", "e", "f", "g", "h"] [] [abcdefgh]

@@ -1,0 +1,17 @@
+10 7
+3
+[Item { id: 1, qty: 0, price: 1.5 }, Item { id: 2, qty: 5, price: 0.0 }, Item { id: 4, qty: 40, price: 2.0 }]
+Some(Item { id: 2, qty: 5, price: 0.0 }) true true
+Ok(2) Err("only 2") Err("count: invalid digit found in string") Err("id: invalid digit found in string") Err("count: number too large to fit in target type")
+[[1, 2, -1], [-1, -4]]
+2
+Some(1)
+[1, 2]
+[1, 9, 2]
+[9, 1, 2]
+([9], [1, 2])
+  7|  3
+ello
+Some('l') 2
+8 8 32
+[("a", 2020), ("b", 1900)]

@@ -34,6 +34,21 @@ fn what_would_break_memory_or_types_is_refused() {
     }
 }
 
+/// A type that is written where Graft has no room for it says what is read there, so the error
+/// says where to write it instead.
+#[test]
+fn a_written_type_of_what_is_read_does_not_get_lost() {
+    let cases = [
+        "print(Vec::<u8>::from([\"300\".parse().unwrap_or(1)]));",
+        "print(Box::<u8>::new(\"300\".parse().unwrap_or(1)));",
+        "print(S::<u8> { v: \"300\".parse().unwrap_or(1) });",
+    ];
+    for body in cases {
+        let src = format!("struct S<T> {{ v: T }}\n{}", main_of(body));
+        assert_eq!(diag_codes(&src), ["E0002"], "{src}");
+    }
+}
+
 /// A list whose part is lent is not used before that is over: its length and one of its
 /// elements are not where they were.
 #[test]

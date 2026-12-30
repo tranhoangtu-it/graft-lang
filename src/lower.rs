@@ -56,6 +56,7 @@ use crate::types::Ty;
 
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
+pub(crate) use lazy::acting;
 pub(crate) use objects::Word;
 use values::Place;
 

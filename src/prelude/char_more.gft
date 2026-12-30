@@ -14,6 +14,18 @@ fn from_u32(code: i64) -> option<char> {
     if code < 0 || code > 0x10FFFF || code >> 11 == 27 { none } else { some(__own(code)) }
 }
 
+fn try_from(code: i64) -> result<char, CharTryFromError> {
+    match from_u32(code) {
+        some(c) => ok(c),
+        none => err(CharTryFromError(())),
+    }
+}
+
+// The number of a character as one up to `greatest`.
+fn __tried_char<T>(c: char, greatest: i64) -> result<T, TryFromCharError> {
+    if c <= greatest { ok(__own(c + 0)) } else { err(TryFromCharError(())) }
+}
+
 // A character in upper or lower case can be several in Rust, of which this is the first.
 fn first(c: char) -> option<char> {
     some(c)

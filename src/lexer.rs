@@ -357,9 +357,15 @@ fn too_large(number: &str) -> String {
     format!("`{number}` is out of range for its type")
 }
 
-fn whole(digits: String, of_type: Option<&'static str>) -> T {
+/// A number with the type written behind it. That it is an `i64` need not be said, except beside
+/// a value that takes its type from what it meets: `text.parse().unwrap_or(0i64)`.
+fn whole(src: &str, digits: String, of_type: Option<&'static str>) -> T {
+    let is_usual = |name: &str| matches!(name, "i64" | "isize");
+    let is_asked = || src.contains(".parse()") || src.contains(".try_into()");
+    // Only the negative of the last one is an `i64`, which the parser looks for.
+    let is_asked = || digits != "9223372036854775808" && is_asked();
     match of_type {
-        Some(name) if !matches!(name, "i64" | "isize") => T::Typed(Box::new((digits, name))),
+        Some(name) if !is_usual(name) || is_asked() => T::Typed(Box::new((digits, name))),
         _ => T::Int(digits),
     }
 }
@@ -463,7 +469,7 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         };
         let most = most_of(suffix);
         return match u128::from_str_radix(&text, radix) {
-            Ok(v) if v <= most => Ok((whole(format!("0x{v:x}"), suffix), end)),
+            Ok(v) if v <= most => Ok((whole(src, format!("0x{v:x}"), suffix), end)),
             Ok(_) => Err(fail("E0003", too_large(&src[start..end]), end)),
             Err(_) => Err(fail(
                 "E0003",
@@ -528,18 +534,18 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
         return Err(fail("E0003", too_large(&src[start..end]), end));
     }
     if let (Some("u128" | "i128"), Some(v)) = (suffix, crate::ast::wide_value(&text)) {
-        return Ok((whole(v.to_string(), suffix), end));
+        return Ok((whole(src, v.to_string(), suffix), end));
     }
     Ok((
         match text.parse::<u64>() {
             // Canonical decimal text, so `007` and `7` are the same tree. The magnitude of
             // the smallest `i64` is allowed so that its negative works.
-            Ok(v) if v <= 1u64 << 63 => whole(v.to_string(), suffix),
+            Ok(v) if v <= 1u64 << 63 => whole(src, v.to_string(), suffix),
             // One that only a `u64` has room for, as the bits it is made of.
-            Ok(v) => whole(format!("0x{v:x}"), Some("u64")),
+            Ok(v) => whole(src, format!("0x{v:x}"), Some("u64")),
             // One with a word more, or of any size.
             Err(_) if crate::ast::wide_value(&text).is_some() => T::Int(text),
-            Err(_) => whole(text, Some("big")),
+            Err(_) => whole(src, text, Some("big")),
         },
         end,
     ))

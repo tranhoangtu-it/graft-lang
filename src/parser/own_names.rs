@@ -44,7 +44,20 @@ fn is_variant_for_sure(name: &str) -> bool {
 fn says_variants(toks: &[Token]) -> bool {
     let mut open = 0;
     let mut in_enum = false;
-    for t in toks {
+    // A type of the program can be called `Err` too, as in `Result<i64, Err>`: the variant is
+    // called, has types after it or is given to a function.
+    let is_value = |i: usize| {
+        let before = i.checked_sub(1).map(|at| &toks[at].t);
+        let after = toks.get(i + 1).map(|t| &t.t);
+        matches!(after, Some(T::LParen | T::Colon))
+            || matches!(before, Some(T::LParen | T::Comma))
+                && matches!(after, Some(T::RParen | T::Comma))
+    };
+    let is_variant = |name: &str, i: usize| {
+        let can_be_type = matches!(name, "Some" | "Ok" | "Err");
+        is_variant_for_sure(name) && (!can_be_type || is_value(i))
+    };
+    for (i, t) in toks.iter().enumerate() {
         match &t.t {
             T::Enum => (open, in_enum) = (0, true),
             T::LBrace if in_enum => open += 1,
@@ -52,7 +65,7 @@ fn says_variants(toks: &[Token]) -> bool {
                 open -= 1;
                 in_enum = open > 0;
             }
-            T::Ident(w) if !in_enum && is_variant_for_sure(w) => return true,
+            T::Ident(w) if !in_enum && is_variant(w, i) => return true,
             _ => {}
         }
     }

@@ -1,0 +1,28 @@
+Ok('A') true false
+Some('\0') Ok('\0') Ok('\0') Ok('\0')
+Some('A') Ok('A') Ok('A') Ok('A')
+Some('\u{7f}') Ok('\u{7f}') Ok('\u{7f}') Ok('\u{7f}')
+Some('힣') Ok('힣') Ok('힣') Ok('힣')
+None Err(CharTryFromError(())) Err(CharTryFromError(())) Err("converted integer out of range for `char`")
+None Err(CharTryFromError(())) Err(CharTryFromError(())) Err("converted integer out of range for `char`")
+Some('😀') Ok('😀') Ok('😀') Ok('😀')
+None Err(CharTryFromError(())) Err(CharTryFromError(())) Err("converted integer out of range for `char`")
+None Err(CharTryFromError(())) Err(CharTryFromError(())) Err("converted integer out of range for `char`")
+Some('7') Some('b') None Some('z')
+A 255 97
+Some(35) None Some(15)
+['H', 'i'] ['H', '_', 'i'] ['H', 'i']
+Ok(97) Ok(97) 97 97
+97 true
+Ok(233) Ok(233) 233 233
+233 true
+Err(TryFromCharError(())) Ok(8364) 8364 172
+63 false
+Err(TryFromCharError(())) Err(TryFromCharError(())) 128512 0
+63 false
+Ok(0) Ok(0) 0 0
+0 true
+Ok(255) Ok(255) 255 255
+255 true
+Err(TryFromCharError(())) Ok(256) 256 0
+63 false

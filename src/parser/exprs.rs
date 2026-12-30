@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -430,7 +430,8 @@ impl Parser {
             self.lent_until = end;
         }
         // `x.iter().next()` is the first one every time, and leaves `x` as it is.
-        let starts_over = std::mem::take(&mut self.starts_over) && kids.len() == 1;
+        let begins_here = std::mem::take(&mut self.starts_over);
+        let starts_over = begins_here && kids.len() == 1;
         let name = match name {
             "next" if starts_over => "first",
             "next_back" if starts_over => "last",
@@ -440,7 +441,8 @@ impl Parser {
             true => habits::taking(name, kids.len()),
             false => name,
         };
-        if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
+        let is_same = begins_here && matches!(name, "copied" | "cloned");
+        if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
         }
         Self::without_orders(&mut kids);
@@ -460,6 +462,9 @@ impl Parser {
             "unzip" | "partition" => habits::two_kinds(name, types, self.wanted_here()),
             _ => None,
         };
+        if let ("collect", [to], [list]) = (name, types, &mut kids[..]) {
+            said::collected(list, *to);
+        }
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
@@ -511,6 +516,15 @@ impl Parser {
             Some(kinds) => habits::into_two(n, kinds),
             None => n,
         };
+        // `s.iter().take(n)` of a set is not its own `take`.
+        let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
+        let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
+        if n.val == ".take" && n.kids.len() == 2 && may_count(&n.kids[1]) {
+            let of = &n.kids[0];
+            if begins_here || goes_on && is_open(of) || self.is_iterator(of) {
+                n.val = crate::ast::TAKE_SOME.to_string();
+            }
+        }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
                 let all: Vec<String> = types.iter().map(|t| t.name()).collect();
@@ -527,14 +541,15 @@ impl Parser {
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
-        // A function of the program can give a range or a set as well.
-        let is_own = is_list
-            && n.kind == Kind::Call
-            && self
-                .functions
-                .iter()
-                .any(|f| f == crate::defs::last_part(n.val.trim_start_matches('.')));
-        let n = match is_own || is_list && habits::is_lazy(&n, self.beside.next) {
+        // Where something goes through the list, all functions before it are called first.
+        let goes_through = match self.peek() {
+            T::LBrace => true,
+            T::Dot => matches!(self.peek2(), T::Ident(w)
+                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
+            _ => false,
+        };
+        let is_done = goes_through && habits::has_function(&n);
+        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };
@@ -710,16 +725,19 @@ impl Parser {
                 Ok(())
             })?;
         }
-        if self.eat(&T::Arrow)? {
-            // The value says what it returns.
-            self.ty()?;
-        }
+        let gives = match self.eat(&T::Arrow)? {
+            true => said::of_lambda(self.ty()?.ty.get()),
+            false => String::new(),
+        };
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
         let is_nothing = *self.peek() == T::LParen && *self.peek2() == T::RParen;
-        let body = if *self.peek() == T::LBrace {
-            self.block()?
+        let mut body = if *self.peek() == T::LBrace {
+            let own = self.own_variables(&mut kids);
+            let mut body = self.block()?;
+            body.kids.splice(0..0, own);
+            body
         } else if is_nothing {
             // `|_| ()` does nothing and gives nothing.
             let from = self.cur().start;
@@ -741,6 +759,7 @@ impl Parser {
         };
         self.returned = returned;
         self.lambdas -= 1;
+        body.val = gives;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
@@ -803,6 +822,8 @@ impl Parser {
             let (last, _, end) = self.path("a function")?;
             // Its type is written nowhere else, so it goes with the call.
             let is_empty = matches!(last.as_str(), "new" | "default" | "with_capacity");
+            // `Box::<u8>::new(x)` is given what it holds.
+            let is_empty = is_empty && (last != "new" || *self.peek2() == T::RParen);
             if let Some(ty) = habits::type_of(&name, &types).filter(|_| is_empty) {
                 let _capacity = self.arguments(&mut Vec::new())?;
                 let name = format!("empty::<{}>", ty.name());
@@ -869,10 +890,18 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let is_read = !types.is_empty() && args.iter().any(said::reads);
                 let args = match self.stream_function(&name, args) {
                     Ok(known) => return Ok(known.at(self.span(s, end))),
                     Err(args) => args,
                 };
+                self.not_a_target(&name, &args)?;
+                if name.rsplit("::").next() == Some("swap") {
+                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
+                        self.tails = true;
+                        return Ok(swapped);
+                    }
+                }
                 let known = self.shared_function(&name, args);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
@@ -893,6 +922,15 @@ impl Parser {
                         made.val = typed(&made.val, &types);
                         made
                     }
+                    Ok(known) if is_read => said::typed(known, &types).ok_or(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "say of which type this is where it is read, as in `text.parse::<{}>()`",
+                            types[0].name()
+                        ),
+                        start: s,
+                        end: e,
+                    })?,
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
@@ -945,7 +983,19 @@ impl Parser {
                         end: e,
                     });
                 }
-                self.struct_literal(name, s)
+                let made = self.struct_literal(name, s)?;
+                if !types.is_empty() && said::reads(&made) {
+                    return Err(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "the types of `{0}` are said where the value gets a name: `let x: {0}<..> = {0} {{ .. }};`",
+                            made.val
+                        ),
+                        start: s,
+                        end: e,
+                    });
+                }
+                Ok(made)
             }
             _ => Ok(match habits::variable(&name) {
                 // `None::<i64>`

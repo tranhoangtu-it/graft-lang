@@ -1,0 +1,23 @@
+Some("fig") None
+Some("apple") Some("pear")
+Some("pear") None
+true false
+true false
+Some("date") None
+["date"]
+{"fig"}
+Some("x") None
+Some("x") None
+0
+Some('h') None
+Some('l')
+{'e', 'h', 'o'}
+Some((1, 2)) None
+Some((0, 5))
+{(1, 2)}
+Some(7)
+Some(7)
+0
+Some(1)
+Some(0)
+[Some(1), Some(0)]

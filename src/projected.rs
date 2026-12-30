@@ -43,14 +43,26 @@ fn part_at(asked: Ty, found: Ty, wanted: Ty) -> Option<Ty> {
     }
 }
 
+/// By which function another type is made of a value of type `from`, for [`Signatures::error_of_reading`].
+pub(crate) fn tried_from(from: Ty) -> &'static str {
+    match from {
+        Ty::Char => "try_from a character",
+        _ => "try_from",
+    }
+}
+
 impl Signatures {
     /// What can go wrong when a value of this type is made by the function `by`.
     pub(crate) fn error_of_reading(&self, ty: Ty, by: &str) -> Option<Ty> {
+        let is_character = by == tried_from(Ty::Char);
+        let by = if is_character { "try_from" } else { by };
         Some(match ty {
+            _ if is_character && ty.is_whole() => Ty::named("TryFromCharError"),
+            Ty::Char if by == "try_from" => Ty::named("CharTryFromError"),
             _ if by == "try_from" && (ty.is_whole() || ty.is_wide()) => {
                 Ty::named("TryFromIntError")
             }
-            Ty::I64 | Ty::Int(_) | U128 | I128 => Ty::named("ParseIntError"),
+            Ty::I64 | Ty::Int(_) | Ty::Unkinded(_) | U128 | I128 => Ty::named("ParseIntError"),
             Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
             Ty::Bool => Ty::named("ParseBoolError"),
             Ty::Char => Ty::named("ParseCharError"),

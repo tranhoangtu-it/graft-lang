@@ -39,6 +39,7 @@ pub(crate) fn is_for_part(name: &str) -> bool {
             | "sort_unstable_by"
             | "sort_by_key"
             | "sort_unstable_by_key"
+            | "sort_by_cached_key"
             | "reverse"
             | "fill"
             | "swap"

@@ -1,0 +1,15 @@
+3 3
+1 true
+[text ] [   text ]
+3 [1] [1, 2, 3]
+abcd ab ["abcd", "abc"]
+[9, 3, 2, 1] 3 [9]
+<hey hey!!!
+3 [0, 1] [0, 0, 2]
+a b b a
+a b b a
+11 22
+banana fig ["pear", "fig", "banana"]
+2 3 1
+2 [4] [1, 2, 3, 4]
+["a", "b", "c", "d"] d

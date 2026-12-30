@@ -1,0 +1,16 @@
+Config { name: "a", port: 8080, level: -1, ratio: 1.5, on: false, retries: None, tags: [1, 0, 0, 7] }
+Config { name: "", port: 80, level: -128, ratio: 0.5, on: true, retries: Some(3), tags: [0] }
+Some(Move(1, -2))
+None
+Some(Speed(1))
+Some(Speed(1))
+Some(Speed(7))
+Some(Wait { ms: 100 })
+Some(Wait { ms: 100 })
+Some(Wait { ms: 10 })
+Some(Quit)
+None
+[1, 9, 9, 4]
+6
+[[1, 2, 0], [4, 0, 6]]
+[("a", 1), ("b", 0)]

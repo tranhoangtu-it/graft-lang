@@ -5,7 +5,7 @@ use crate::lexer::T;
 
 use super::exprs::tuple;
 use super::handles::{hold_lock, is_star, unstarred, with_lock};
-use super::{changes, elements, habits, sockets, Parser, R};
+use super::{changes, elements, habits, sockets, targets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
@@ -297,6 +297,7 @@ impl Parser {
             _ => {}
         }
         let is_there = *self.peek() == T::Star;
+        let starred = self.starred_in_tuple();
         // Before the block of a loop `a..b` belongs to the loop.
         let mut target = match self.header {
             true => self.expr(0)?,
@@ -348,13 +349,16 @@ impl Parser {
             true => self.ranged()?,
             false => habits::looked_at(self.ranged()?),
         };
-        let is_cursor = target.kind == Kind::Var && self.cursors.contains(&target.val);
-        let value = match value.kind {
-            Kind::Ref => value,
+        let cursor = self
+            .cursor(&target.val)
+            .filter(|_| target.kind == Kind::Var);
+        let is_cursor = cursor == Some("&mut");
+        let value = match (value.kind, cursor) {
+            (Kind::Ref, _) => value,
             // `at = next;` stands for another place, `*at = next;` changes what is there.
-            _ if is_cursor && op.is_empty() && !is_there && habits::is_place(&value) => {
-                let span = value.span;
-                Node::new(Kind::Ref, "&mut", vec![value]).at(span)
+            (_, Some(how)) if op.is_empty() && !is_there => {
+                self.tails = true;
+                targets::as_places(value, how)
             }
             // `at = node.next.as_ref();`
             _ if self.lent_until == self.last_end && op.is_empty() => {
@@ -366,6 +370,10 @@ impl Parser {
         self.tails |= value.kind == Kind::Ref;
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
+            self.tails |= !self.cursors.is_empty();
+            if let Some(all) = self.tuple_of_places(&starred, &target, &value, span)? {
+                return Ok(all);
+            }
             let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
             kids.push(value);
             return Ok(Node::new(Kind::AssignTuple, "", kids).at(span));
@@ -479,12 +487,16 @@ impl Parser {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
         }
         if mutable {
+            init = self.moves_from(&name, init);
             let moves = self.moves_on(&name).filter(|_| habits::is_place(&init));
             // Whether it is a copy shows when the whole function is read.
             self.tails |= init.kind == Kind::Ref || moves.is_some();
             if moves == Some("&mut") || init.kind == Kind::Ref && init.val == "&mut" {
-                self.cursors.push(name.clone());
+                self.cursors.push((name.clone(), "&mut"));
             }
+        }
+        if init.kind == Kind::Ref && init.val == "&mut" {
+            self.lent.push((name.clone(), None));
         }
         let mut ty = ty;
         // `let n = match .. { .. }; *n += 1;`: another name for a place.
@@ -509,6 +521,11 @@ impl Parser {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
+        // `let it = s.iter();`: what `it.take(n)` means is not what the set itself does.
+        self.iterators.retain(|known| *known != name);
+        if self.iter_until == self.last_end {
+            self.iterators.push(name.clone());
+        }
         // In a program with a `next` of its own that can be called as well.
         let is_list =
             habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;
@@ -529,6 +546,15 @@ impl Parser {
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);
         }
         let (_, end) = self.expect(T::Semi)?;
+        if has_parts && ty.val == "_" {
+            if let Some(each) = self.targets_apart(&name, &init, self.span(start, end)) {
+                let mut each = each.into_iter();
+                if let Some(first) = each.next() {
+                    self.after.extend(each);
+                    return Ok(first);
+                }
+            }
+        }
         let kind = match (has_parts, mutable) {
             (true, _) => Kind::LetTuple,
             (_, true) => Kind::LetMut,
@@ -538,7 +564,7 @@ impl Parser {
     }
 
     /// Whether what a variable stands for is changed later in the function: `*n += 1;`
-    fn is_changed_there(&self, name: &str) -> bool {
+    pub(super) fn is_changed_there(&self, name: &str) -> bool {
         let rest = self.toks[self.pos..].iter().map(|t| &t.t);
         let rest: Vec<&T> = rest.take_while(|t| **t != T::Fn).collect();
         rest.windows(4).any(|w| {

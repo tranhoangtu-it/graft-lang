@@ -47,6 +47,14 @@ impl<'a> Lowerer<'a> {
         if let Some(values) = self.in_order(n, name)? {
             return Ok(values);
         }
+        // A list that was made on the spot is nobody else's.
+        let made = n.kids.first().filter(|_| name == "std::vec::to_vec");
+        if let Some(list) = made.filter(|k| k.kind == Kind::Call) {
+            let ty = self.ty(list)?;
+            if ty == self.ty(n)? {
+                return self.value_of(list, ty);
+            }
+        }
         if let Some((n, name, types)) = self.short_way(n, name) {
             let (callee, args, ret) = self.prepared(n, name, types)?;
             return self.invoke(callee, args, ret);
@@ -657,6 +665,17 @@ impl<'a> Lowerer<'a> {
                     _ => answer,
                 }])
             }
+            "__after" => {
+                let answer = self.word(a)?;
+                Ok(vec![match self.ty(a)? {
+                    ORDERING => Expr::bin(Bin::Eq, answer, Expr::Const(2)),
+                    _ => answer,
+                }])
+            }
+            "__gives_order" => {
+                let gives = matches!(self.ty(a)?, Ty::Fn(_, ret) if *ret == ORDERING);
+                Ok(vec![Expr::Const(i64::from(gives))])
+            }
             "__parsed" => {
                 let text = self.lend(a, Ty::String)?;
                 let ty = self.ty(n)?;
@@ -693,6 +712,20 @@ impl<'a> Lowerer<'a> {
                     _ => return internal("no type to try"),
                 };
                 let mut value = self.value_of(a, from)?;
+                if let (Ty::Char, Ty::Named(_, [to, _])) = (from, ty) {
+                    if to.is_whole() {
+                        let greatest = match to {
+                            Ty::Int(kind) if kind.bits() < 32 => {
+                                (1 << (kind.bits() - u32::from(kind.is_signed()))) - 1
+                            }
+                            _ => i64::MAX,
+                        };
+                        value.push(Expr::Const(greatest));
+                        let types = std::slice::from_ref(to);
+                        let symbol = self.symbol_of("__tried_char", types);
+                        return self.result_of(Callee::Fn(symbol), value, ty);
+                    }
+                }
                 // What is beyond an `i64` fits none of the smaller ones either.
                 let function = match (from, ty) {
                     (U64, Ty::Named(_, [Ty::I64, _])) => "__u64_as_i64".to_string(),

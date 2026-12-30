@@ -49,6 +49,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "ParseBoolError",
     "ParseCharError",
     "TryFromIntError",
+    "CharTryFromError",
+    "TryFromCharError",
     "IntErrorKind",
     "FloatErrorKind",
     "CharErrorKind",
@@ -438,6 +440,9 @@ pub enum Ty {
     Param(&'static str),
     /// A type the checker has not worked out yet. No finished tree contains one.
     Infer(u32),
+    /// A whole number of which only its use will say what kind it is, as a type like
+    /// [`Ty::Infer`] and with a number from the same row. See `check/unkinded.rs`.
+    Unkinded(u32),
 }
 
 /// `&string`, the read-only borrow of a string.
@@ -498,7 +503,7 @@ impl Ty {
 
     pub fn name(self) -> String {
         match self {
-            Ty::I64 => "i64".to_string(),
+            Ty::I64 | Ty::Unkinded(_) => "i64".to_string(),
             Ty::Int(kind) => kind.name().to_string(),
             Ty::F64 => "f64".to_string(),
             Ty::F32 => "f32".to_string(),
@@ -619,7 +624,7 @@ impl Ty {
 
     /// Whether part of the type is still to be worked out.
     pub fn is_open(self) -> bool {
-        self.any(&mut |t| matches!(t, Ty::Infer(_)))
+        self.any(&mut |t| matches!(t, Ty::Infer(_) | Ty::Unkinded(_)))
     }
 
     /// Plain values of one word that have no address of their own.
@@ -633,7 +638,7 @@ impl Ty {
     }
 
     pub fn is_whole(self) -> bool {
-        matches!(self, Ty::I64 | Ty::Int(_))
+        matches!(self, Ty::I64 | Ty::Int(_) | Ty::Unkinded(_))
     }
 
     /// Whole numbers of two words, which go together with no others.
@@ -654,7 +659,7 @@ impl Ty {
     /// kind of the other, and so does a length beside one of a kind that a program wrote.
     pub(crate) fn with_whole(self, other: Ty) -> Ty {
         match (self, other) {
-            (Ty::I64, _) => other,
+            (Ty::I64 | Ty::Unkinded(_), _) => other,
             (LEN, Ty::Int(_)) => other,
             _ => self,
         }

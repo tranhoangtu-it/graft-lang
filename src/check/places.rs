@@ -354,8 +354,8 @@ impl<'s> Checker<'s> {
     }
 
     /// Reports the use of a value that was moved away.
-    pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
-        let changes = |h: &&Held<'_>| h.mutable && h.has(var, path) && cx.is_needed(h);
+    pub(super) fn still_there<'a>(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'a>) {
+        let changes = |h: &&Held<'a>| h.mutable && cx.looks_into(h, var, path) && cx.is_needed(h);
         if let Some(h) = cx.held.iter().find(changes) {
             let msg = format!(
                 "`{}` cannot be used here: {} can change it",
@@ -639,7 +639,8 @@ impl<'s> Checker<'s> {
         let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
         if n.kids[1].kind == Kind::Range {
-            self.child(n, 1, cx, |c, r, cx| c.ends(r, cx));
+            let position = cx.position();
+            self.child(n, 1, cx, |c, r, cx| c.ends(r, position, cx));
             self.index_kept(n, base.as_ref(), mark, cx);
             let container = container?;
             if let Some(e) = container.element().filter(|_| is_lent_part(n)) {
@@ -665,13 +666,14 @@ impl<'s> Checker<'s> {
             self.index_kept(n, base.as_ref(), mark, cx);
             return Some(element(base?, json));
         }
+        let position = cx.position();
         self.child(n, 1, cx, |c, i, cx| {
-            let got = c.value(i, Some(Ty::I64), cx)?;
+            let got = c.value(i, Some(position), cx)?;
             if cx.resolve(got).is_range() {
                 let msg = "which part is meant is written with its ends: `list[r.start..r.end]`, and `list[*r.start()..=*r.end()]` for a range that was made with `..=`";
                 c.error(cx, "E0201", i, msg.to_string(), None);
-            } else if !c.goes_into(i, Ty::I64, got, cx) {
-                c.mismatch(cx, i, Ty::I64, got, "index");
+            } else if !c.goes_into(i, position, got, cx) {
+                c.mismatch(cx, i, position, got, "index");
             }
             Some(got)
         });
@@ -914,10 +916,16 @@ impl<'s> Checker<'s> {
         }
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         if matches!(want, Some(Ty::Arr(..) | Ty::Slice(..))) {
-            let msg = format!(
-                "cannot assign a whole array to `{}`; assign its elements one by one",
-                name.val
-            );
+            let msg = match want {
+                Some(Ty::Slice(_, true)) => format!(
+                    "`{}` is one part of a list and cannot come to stand for another; go through it with an index, or hand the rest on as `&mut {0}[a..b]` to a function",
+                    name.val
+                ),
+                _ => format!(
+                    "cannot assign a whole array to `{}`; assign its elements one by one",
+                    name.val
+                ),
+            };
             self.error(cx, "E0402", s, msg, None);
             return;
         }

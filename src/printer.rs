@@ -369,6 +369,7 @@ fn breaks_itself(args: &[&Node]) -> bool {
 
 /// The body of a lambda that is written without braces.
 fn lambda_value(body: &Node) -> Option<&Node> {
+    let body = Some(body).filter(|b| b.val.is_empty())?;
     only(body).filter(|v| is_value(v) || matches!(v.kind, Kind::If | Kind::Match))
 }
 
@@ -1459,6 +1460,9 @@ impl Printer {
                     }
                 });
                 self.text("| ");
+                if !body.val.is_empty() {
+                    self.text(&format!("-> {} ", body.val));
+                }
                 match lambda_value(body) {
                     Some(value) => {
                         self.starts(body);
