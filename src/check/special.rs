@@ -254,6 +254,10 @@ impl<'s> Checker<'s> {
         let types = (from..n.kids.len())
             .map(|i| {
                 let looked = self.shown(n, i, cx)?;
+                // Nobody has asked for the values yet, and there may be no end to them.
+                if self.only_here(&n.kids[i], looked.ty, true, cx) {
+                    return None;
+                }
                 operands.extend(looked.operand(i, cx));
                 Some(looked.ty)
             })

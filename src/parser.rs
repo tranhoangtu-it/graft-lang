@@ -15,6 +15,7 @@ mod items;
 mod late;
 mod lengths;
 mod macros;
+mod maps;
 mod modules;
 mod numbered;
 mod operators;
@@ -40,7 +41,7 @@ use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
-pub(crate) use elements::ONLY_THERE;
+pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
@@ -83,6 +84,10 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
+    pub assigns: bool,
+    /// There is a map somewhere, so that a loop can be one over its entries.
+    pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
     /// Functions called `lines` or like it, which then don't read the input.
@@ -105,9 +110,31 @@ pub struct Beside {
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 6] = ["Iter", "IntoIter", "Chars", "Lines", "Peekable", "Error"];
+const LIKE_RUST: [&str; 8] = [
+    "Iter",
+    "IntoIter",
+    "Chars",
+    "Lines",
+    "Peekable",
+    "Error",
+    "Range",
+    "RangeInclusive",
+];
 
 impl Beside {
+    /// What the files of a project say to each other.
+    pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
+        Beside {
+            ends: texts.clone().any(|text| text.contains("Drop for ")),
+            assigns: texts.clone().any(|text| text.contains("_assign(")),
+            maps: texts
+                .clone()
+                .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
+                && texts.clone().any(maps::may_say_map),
+            ..Beside::default()
+        }
+    }
+
     /// What the items of a project say.
     pub(crate) fn of(items: &[Node]) -> Beside {
         let mut beside = Beside::default();
@@ -118,6 +145,7 @@ impl Beside {
     pub(crate) fn add(&mut self, item: &Node) {
         let own = crate::defs::last_part(&item.val);
         self.stars = self.stars || handles::has_star(item);
+        self.maps = self.maps || maps::has_map(item);
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
@@ -127,6 +155,7 @@ impl Beside {
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
+                self.assigns |= own.ends_with("_assign");
                 self.has_function(own);
                 self.says(own);
             }
@@ -214,19 +243,14 @@ pub(crate) fn parse_all(
     parse_with(src, file, module, Beside::default())
 }
 
-/// The same for one of several files. `ends` is whether a type in any of them has a function
-/// `drop`.
+/// The same for one of several files. `beside` is what the others say.
 pub(crate) fn parse_one_of(
     src: &str,
     file: u32,
     module: &str,
-    ends: bool,
+    beside: &Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    let beside = Beside {
-        ends,
-        ..Beside::default()
-    };
-    parse_with(src, file, module, beside)
+    parse_with(src, file, module, beside.clone())
 }
 
 fn parse_with(
@@ -420,6 +444,8 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
+    entry_until: u32,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -487,6 +513,8 @@ struct Parser {
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
+    /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
+    handed_out: Vec<(String, usize)>,
     /// The variables of the function that stand for an iterator: `let it = list.iter();`
     iterators: Vec<String>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
@@ -549,6 +577,7 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            entry_until: u32::MAX,
             said_str: None,
             gives_to_option: false,
             starts_over: false,
@@ -577,6 +606,7 @@ impl Parser {
             also: Vec::new(),
             lends: false,
             one_by_one: Vec::new(),
+            handed_out: Vec::new(),
             iterators: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),

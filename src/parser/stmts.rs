@@ -9,8 +9,24 @@ use super::{changes, elements, habits, sockets, targets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
+/// The tree has one form for `x = x + y` and `x += y`, which is the second. Where a type has a
+/// function for each, the first one starts from a copy of `x`. Numbers have neither.
+fn told_from_compound(name: &str, mut value: Node) -> Node {
+    let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float);
+    let is_it = value.kind == Kind::Binary
+        && matches!(value.kids.as_slice(), [x, y]
+            if x.kind == Kind::Var && x.val == name && !is_number(y));
+    if is_it {
+        let span = value.kids[0].span;
+        let own = value.kids.remove(0);
+        let copy = Node::new(Kind::Call, "clone", vec![own]).at(span);
+        value.kids.insert(0, copy);
+    }
+    value
+}
+
 /// The operator of `a += b`, for the tokens that have one.
-fn compound(t: &T) -> Option<&'static str> {
+pub(super) fn compound(t: &T) -> Option<&'static str> {
     Some(match t {
         T::PlusEq => "+",
         T::MinusEq => "-",
@@ -130,7 +146,7 @@ impl Parser {
                 }
                 let (_, end) = self.expect(T::Semi)?;
                 let s = match crate::ast::is_value(&s) {
-                    true => match changes::as_loop(&s) {
+                    true => match changes::as_loop(&s, self.beside.maps) {
                         Some(each) => {
                             self.tails = true;
                             each
@@ -367,7 +383,10 @@ impl Parser {
         }
         let name = target.val.clone();
         let value = if op.is_empty() {
-            value
+            match self.beside.assigns {
+                true => told_from_compound(&name, value),
+                false => value,
+            }
         } else {
             Node::new(Kind::Binary, op, vec![target, value]).at(span)
         };
@@ -515,11 +534,15 @@ impl Parser {
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
         // What never ends cannot be a list: it stays what gives its values one by one.
         let ends = !habits::is_lazy(&init, false);
+        self.handed_out.retain(|(known, _)| *known != name);
         if is_asked && ends {
             let rest = &self.toks[self.pos..];
             let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
             self.one_by_one.retain(|(_, until)| *until > self.pos);
             self.one_by_one.push((name.clone(), self.pos + end));
+            if init.val != ".to_deque" {
+                self.handed_out.push((name.clone(), self.pos + end));
+            }
         }
         if is_asked && ends && !matches!(&*init.val, ".to_deque" | ".peekable") {
             let span = init.span;
@@ -896,12 +919,16 @@ impl Parser {
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;
-            if let Some((names, positions, places)) = elements::in_loop(&names, &items, Some(&body))
+            if let Some((names, mut positions, places)) =
+                elements::in_loop(&names, &items, Some(&body))
             {
+                if let Some(list) = elements::list_of(&items.kids).filter(|_| self.beside.maps) {
+                    elements::of_list(&mut positions, &list);
+                }
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
                 let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);
-                super::settle::plain_loop(&mut each);
+                super::settle::plain_loop(&mut each, self.beside.maps);
                 return Ok(each);
             }
         }
@@ -925,7 +952,7 @@ impl Parser {
             }
             let mut n =
                 Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end));
-            super::settle::plain_loop(&mut n);
+            super::settle::plain_loop(&mut n, self.beside.maps);
             return Ok(n);
         }
         if names.contains(',') {

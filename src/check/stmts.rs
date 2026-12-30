@@ -643,6 +643,7 @@ impl<'s> Checker<'s> {
         }
         let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
+        let mut position = None;
         let mut held = None;
         let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(LEN), None);
@@ -664,12 +665,11 @@ impl<'s> Checker<'s> {
                 cursor: None,
                 is_part: false,
             });
-            if first.is_none() && elements.is_map {
-                match names::parts(second).as_deref() {
-                    // The entries of a map are pairs.
-                    Some([key, value]) => (first, second) = (Some(*key), *value),
-                    // One name stands for its keys.
-                    _ => value_ty = key_ty,
+            if elements.is_map {
+                let entry = names::of_entry(&s.val);
+                (position, first, second) = (entry.position, entry.key, entry.value);
+                if first.is_none() {
+                    value_ty = self.entry_type(s, elements, cx);
                 }
             }
             if let (Some(k), Some(v)) = (key_ty, value_ty) {
@@ -693,6 +693,9 @@ impl<'s> Checker<'s> {
             decl: None,
             lender,
         };
+        if let Some(position) = position {
+            self.bind(position, Some(LEN), s, source(None), cx);
+        }
         if let Some(first) = first {
             self.bind(first, key_ty, s, source(None), cx);
         }
@@ -717,6 +720,23 @@ impl<'s> Checker<'s> {
             cx.held.pop();
         }
         self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// The type of an entry of a map that has one name: a look at its key and its value, which
+    /// lie apart from each other, so neither can be changed through it.
+    fn entry_type(&mut self, s: &Node, of: &Elements, cx: &mut Cx<'_>) -> Option<Ty> {
+        if matches!(of.value, Ty::Ref(_, true)) {
+            let msg = "the key and the value of an entry that changes have a name each: `for (key, value) in map.iter_mut()`";
+            cx.path.push((Kind::ForEach, 0));
+            self.error(cx, "E0407", &s.kids[0], msg.to_string(), None);
+            cx.path.pop();
+            return None;
+        }
+        let entry = Ty::tuple(&[of.key.target(), of.value.target()])?;
+        Some(match self.sigs.is_owned(entry) {
+            true => Ty::Ref(entry.leak(), false),
+            false => entry,
+        })
     }
 
     /// The same for what gives its values one by one, and for a type of the program that says
@@ -877,7 +897,12 @@ impl<'s> Checker<'s> {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option", _) => "; look inside with `match`",
-                    Ty::Named("set", _) => " to change; the values of a set stay as they are",
+                    Ty::Named("set" | "BTreeSet", _) => {
+                        " to change; the values of a set stay as they are"
+                    }
+                    Ty::Named("deque", _) => {
+                        " to change; go through its positions, `for i in 0..queue.len() { queue[i] = ..; }`"
+                    }
                     _ => "",
                 };
                 let msg = format!(

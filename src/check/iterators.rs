@@ -370,6 +370,7 @@ impl<'s> Checker<'s> {
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let kind = cx.written_number(None);
         self.ends(n, kind, cx);
+        cx.chains.insert(std::ptr::from_ref(n) as usize, Vec::new());
         let kind = n.kids[0]
             .ty
             .get()

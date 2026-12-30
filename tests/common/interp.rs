@@ -751,7 +751,13 @@ impl<'a> Machine<'a> {
             Val::Set(v) => v.len(),
             list => list.items().len(),
         };
-        let mut names = pieces(&s.val);
+        // Written with `.enumerate()`, which counts the entries of a map as well.
+        let is_counted = s.val.ends_with(',');
+        let mut names = pieces(s.val.trim_end_matches(','));
+        let mut position = None;
+        if is_counted && is_map {
+            position = Some(names.remove(0));
+        }
         if let ([both], true) = (&names[..], is_map) {
             if let Some(inside) = both.strip_prefix('(').and_then(|n| n.strip_suffix(')')) {
                 names = pieces(inside);
@@ -770,6 +776,10 @@ impl<'a> Machine<'a> {
                 None if is_map => items.then(Step::Key(i)),
                 None => items.then(Step::Item(i)),
             };
+            if let Some(position) = position {
+                let place = self.new_place(Val::Int(i as i64));
+                self.bind(position, place, s)?;
+            }
             if let [first, second] = names[..] {
                 let (first_place, second_place) = if is_map {
                     (element, items.then(Step::Value(i)))
@@ -778,6 +788,16 @@ impl<'a> Machine<'a> {
                 };
                 self.bind(first, first_place, s)?;
                 self.bind(second, second_place, s)?;
+            } else if is_map {
+                // One name for the whole entry.
+                let parts = [element, items.then(Step::Value(i))];
+                let mut numbered = parts.iter().zip(["0", "1"]);
+                let entry = numbered
+                    .by_ref()
+                    .map(|(part, name)| (name.to_string(), self.read(part).clone()));
+                let entry = Val::Struct("(,)".into(), Rc::new(entry.collect()));
+                let place = self.new_place(entry);
+                self.bind(names[0], place, s)?;
             } else {
                 self.bind(names[0], element, s)?;
             }

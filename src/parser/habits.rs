@@ -218,6 +218,9 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("io::Stdout" | "io::StdoutLock" | "Stdout" | "StdoutLock", _) => Ty::named("Stdout"),
         ("io::BufReader" | "io::BufWriter" | "BufReader" | "BufWriter", [inner]) => *inner,
         ("Vec", [_]) => Ty::Vec(elem(args)?),
+        ("Range" | "ops::Range" | "RangeInclusive" | "ops::RangeInclusive", [_]) => {
+            Ty::with_args("range", args)
+        }
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
         // What went wrong is told by a text here.
@@ -875,6 +878,47 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
 }
 
+/// Functions that change nothing about what they are called on, whatever that is.
+pub(super) const LOOKS: [&str; 26] = [
+    "iter",
+    "len",
+    "is_empty",
+    "first",
+    "last",
+    "get",
+    "contains",
+    "contains_key",
+    "keys",
+    "values",
+    "clone",
+    "to_vec",
+    "to_string",
+    "as_str",
+    "chars",
+    "join",
+    "is_some",
+    "is_none",
+    "unwrap_or",
+    "map",
+    "abs",
+    "pow",
+    "max",
+    "min",
+    "copied",
+    "cloned",
+];
+
+/// `map.entry(key).or_default()` where it is only looked at: the entry is there from then on all
+/// the same. `map[key]` alone would make none, unless something in it changes.
+pub(super) fn made_entry(place: Node) -> Node {
+    let span = place.span;
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let mut all = place_of(place).kids;
+    let body = new(Kind::Block, "", vec![new(Kind::Call, "empty", vec![])]);
+    all.push(new(Kind::Lambda, "", vec![body]));
+    new(Kind::Call, ".or_insert_with", all)
+}
+
 /// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
 /// calls it.
 pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
@@ -1073,6 +1117,40 @@ pub(super) fn is_place(n: &Node) -> bool {
     matches!(n.kind, Kind::Var | Kind::Field | Kind::Index)
 }
 
+/// What `unzip` and `partition` make their two collections of, by the types at the call or the
+/// type that is wanted there, unless both are lists.
+pub(super) fn two_kinds(name: &str, types: &[Ty], wanted: Option<Ty>) -> Option<[Ty; 2]> {
+    let kinds = match (name, types) {
+        ("unzip", [_, _, first, second]) => [*first, *second],
+        ("partition", [both, _]) => [*both, *both],
+        (_, []) => match wanted?.tuple_parts()? {
+            [first, second] => [*first, *second],
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let is_list = |ty: &Ty| matches!(ty, Ty::Vec(_) | Ty::Named("_", _));
+    (!kinds.iter().all(is_list)).then_some(kinds)
+}
+
+/// `pairs.unzip()` with a function for each of the lists that makes the collection of it.
+pub(super) fn into_two(n: Node, kinds: [Ty; 2]) -> Node {
+    let into = match n.val.as_str() {
+        ".unzip" => ".unzip_into",
+        ".partition" => ".partition_into",
+        _ => return n,
+    };
+    let span = n.span;
+    let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+    let mut kids = n.kids;
+    kids.extend(kinds.map(|kind| {
+        let made = collected(new(Kind::Var, "all", vec![]), Some(kind));
+        let body = new(Kind::Block, "", vec![made]);
+        new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body])
+    }));
+    call(into, kids).at(span)
+}
+
 /// `list` as the kind of collection `.collect()` makes of it.
 fn collected(list: Node, to: Option<Ty>) -> Node {
     let to = match to {
@@ -1166,6 +1244,28 @@ pub(super) fn is_made(n: &Node) -> bool {
     }
 }
 
+/// Functions that give what is in something, or a place in it.
+const OPENS: [&str; 18] = [
+    "unwrap",
+    "expect",
+    "unwrap_or",
+    "unwrap_or_else",
+    "unwrap_or_default",
+    "unwrap_unchecked",
+    "borrow",
+    "borrow_mut",
+    "lock",
+    "read",
+    "write",
+    "get_mut",
+    "or_default",
+    "or_insert",
+    "or_insert_with",
+    "get_or_insert_with",
+    "as_ref",
+    "to_owned",
+];
+
 /// Whether the value need not be a list, although a loop can go over it.
 fn is_other(n: &Node) -> bool {
     let keeps = [
@@ -1181,7 +1281,12 @@ fn is_other(n: &Node) -> bool {
         Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone") => is_other(&n.kids[0]),
         // What a function of the program gives can be a range or a set.
         Kind::Call if !n.val.starts_with('.') => true,
-        Kind::Call => keeps.contains(&n.val.as_str()),
+        // What was inside of something can be anything.
+        Kind::Call => {
+            keeps.contains(&n.val.as_str()) || OPENS.contains(&n.val.trim_start_matches('.'))
+        }
+        Kind::Try | Kind::If | Kind::Match | Kind::Block => true,
+        Kind::Ref => is_other(&n.kids[0]),
         _ => false,
     }
 }

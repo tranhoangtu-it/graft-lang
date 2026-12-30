@@ -29,11 +29,15 @@ struct map<K, V> {
 }
 
 // The numbers `a..b`: `count` of them, `from` first, `step` apart. They are of the kind `N`,
-// that of the ends; `range` alone is one of plain numbers.
+// that of the ends; `range` alone is one of plain numbers. `end` is the second one as it was
+// written, which `through` says is one of the numbers: `a..=b`. In a program `start` and `end`
+// are what can be read.
 struct range<N> {
     from: i64,
     step: i64,
     count: i64,
+    end: N,
+    through: bool,
 }
 
 // Different values in the order they were added.

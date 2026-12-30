@@ -403,6 +403,12 @@ impl Parser {
         self.bump()?;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
+        // `*map.entry(key).or_default()`, whose entry is there from then on.
+        let changes = |t: &T| *t == T::Assign || super::stmts::compound(t).is_some();
+        if self.entry_until == self.last_end && !changes(self.peek()) {
+            let made = super::habits::made_entry(operand);
+            return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+        }
         // What a function lends is another name for a place; this is what is there.
         if self.gives_place(&operand) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));

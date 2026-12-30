@@ -27,10 +27,28 @@ fn __more_input() -> bool {
 
 // The next line of the input without its line break, or `none` at the end.
 fn read_line() -> option<string> uses io {
+    let some(line) = __whole_line() else {
+        return none;
+    };
+    // A `\r` is part of a line break only with the `\n` after it.
+    let word = __word(line);
+    let mut end = len(line);
+    if end > 0 && __peek8(word + 7 + end) == '\n' {
+        end -= 1;
+        if end > 0 && __peek8(word + 7 + end) == '\r' {
+            end -= 1;
+        }
+        __poke(word, end);
+    }
+    some(line)
+}
+
+// The next line with its line break, which the last one need not have.
+fn __whole_line() -> option<string> uses io {
     if __threads() {
         // One thread after the other.
         if __hold(448) {
-            let line = read_line();
+            let line = __whole_line();
             __let_go(448);
             return line;
         }
@@ -40,7 +58,6 @@ fn read_line() -> option<string> uses io {
     }
     let h = __shared();
     let mut line = __word("");
-    let mut ended = false;
     loop {
         let from = __peek(h + 320) + __peek(h + 328);
         let end = __peek(h + 320) + __peek(h + 336);
@@ -48,21 +65,16 @@ fn read_line() -> option<string> uses io {
         while at < end && __peek8(at) != '\n' {
             at += 1;
         }
-        line = __add_bytes(line, from, at - from);
         if at < end {
+            line = __add_bytes(line, from, at + 1 - from);
             __poke(h + 328, at + 1 - __peek(h + 320));
-            ended = true;
             break;
         }
+        line = __add_bytes(line, from, at - from);
         __poke(h + 328, __peek(h + 336));
         if !__more_input() {
             break;
         }
-    }
-    // A `\r` is part of a line break only with the `\n` after it.
-    let len = __peek(line);
-    if ended && len > 0 && __peek8(line + 7 + len) == '\r' {
-        __poke(line, len - 1);
     }
     some(__own(line))
 }

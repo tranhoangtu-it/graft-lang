@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, elements, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -458,6 +458,10 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        let two_kinds = match name {
+            "unzip" | "partition" => habits::two_kinds(name, types, self.wanted_here()),
+            _ => None,
+        };
         if let ("collect", [to], [list]) = (name, types, &mut kids[..]) {
             said::collected(list, *to);
         }
@@ -472,7 +476,11 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
-        let n = match name {
+        let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
+        if let Some(list) = &places_in {
+            elements::by_position_alone(name, &mut kids, list);
+        }
+        let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
                 Node::new(Kind::Call, function.unwrap_or_default(), kids)
@@ -504,11 +512,24 @@ impl Parser {
             }
             _ => habits::method(name, kids, &wanted),
         };
+        if let Some(list) = places_in {
+            elements::of_list(&mut n, &list);
+        }
+        let is_entry = matches!(name, "or_default" | "or_insert" | "or_insert_with");
+        if is_entry && n.kind == Kind::Ref && n.kids[0].kind == Kind::Index {
+            match self.is_looked_at() {
+                true => n = habits::made_entry(n),
+                false => self.entry_until = end,
+            }
+        }
         if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
         }
         // What gives its values one by one is made a list by `collect` only.
-        let mut n = n;
+        let mut n = match two_kinds {
+            Some(kinds) => habits::into_two(n, kinds),
+            None => n,
+        };
         // `s.iter().take(n)` of a set is not its own `take`.
         let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
         let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
@@ -542,7 +563,15 @@ impl Parser {
             _ => false,
         };
         let is_done = goes_through && habits::has_function(&n);
-        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
+        // A function of a type of the program can give a range or a set. One that is called
+        // `collect` itself, with arguments, is no `collect` of Rust.
+        let is_own = is_list
+            && n.kind == Kind::Call
+            && n.val != ".collect"
+            && n.val
+                .strip_prefix('.')
+                .is_some_and(|f| self.is_own_function(f));
+        let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };
@@ -551,6 +580,26 @@ impl Parser {
             0 => n.at(self.span(start, end)),
             _ => n,
         })
+    }
+
+    fn is_own_function(&self, name: &str) -> bool {
+        self.functions.iter().any(|f| f == name)
+    }
+
+    /// Whether what follows a value only looks at it: a function that changes nothing is called,
+    /// or a field is read.
+    fn is_looked_at(&self) -> bool {
+        let (T::Dot, T::Ident(path)) = (self.peek(), self.peek2()) else {
+            return false;
+        };
+        let last = path.rsplit('.').next().unwrap_or(path);
+        match self.toks.get(self.pos + 2).map(|t| &t.t) {
+            // One of the program lends what is there for itself, if it changes that.
+            Some(T::LParen) => habits::LOOKS.contains(&last) || self.is_own_function(last),
+            Some(T::Assign | T::Dot | T::LBracket) => false,
+            Some(t) => super::stmts::compound(t).is_none(),
+            None => false,
+        }
     }
 
     /// `(a, b)`; returns where it ends.
@@ -693,7 +742,7 @@ impl Parser {
         let mut values = vec![first];
         let end = self.in_header(false, |p| {
             p.list(&T::RParen, |p| {
-                values.push(p.expr(0)?);
+                values.push(p.ranged()?);
                 Ok(())
             })
         })?;
@@ -1117,7 +1166,7 @@ impl Parser {
             // The `}` after it ends the literal, so a `.collect()` there makes what the field
             // holds and not what the function gives.
             let returned = self.returned.take();
-            let value = self.expr(0);
+            let value = self.ranged();
             self.returned = returned;
             value?
         } else {
@@ -1136,7 +1185,7 @@ impl Parser {
         self.in_header(false, |p| {
             let mut elems = Vec::new();
             if *p.peek() != T::RBracket {
-                elems.push(p.expr(0)?);
+                elems.push(p.ranged()?);
             }
             if elems.len() == 1 && p.eat(&T::Semi)? {
                 elems.push(p.expr(0)?);
@@ -1145,7 +1194,7 @@ impl Parser {
             }
             if elems.is_empty() || p.eat(&T::Comma)? {
                 p.list(&T::RBracket, |p| {
-                    elems.push(p.expr(0)?);
+                    elems.push(p.ranged()?);
                     Ok(())
                 })?;
             } else {
