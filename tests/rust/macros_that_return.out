@@ -1,0 +1,5 @@
+42
+error: empty
+error: cannot parse "abc"
+error: 500 not in 1..=100
+7

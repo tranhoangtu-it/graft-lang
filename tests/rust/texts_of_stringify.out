@@ -1,0 +1,22 @@
+fn foo(a: i32) -> Vec<u8> { a + 1 }
+x.iter().map(|a| a * 2).collect::<Vec<_>>()
+if x > 1 { "a" } else { "b" }
+foo(1, 2)[3]
+&mut x
+!a && b || c
+Point { x: 1, y: 2 }
+"text \"q\" \n"
+[1, 2, 3]
+a[..3]
+HashMap<String, Vec<(i32, &str)>>
+Some(x) | None
+a, b; c :: d
+a=>b, c -> d
+'a' 'b "c" 1.0 0xFF
+let x = 1; #[attr] struct X;
+1..=5
+-x
+println!("hi {}", 3)
+x as f64 / 2.0
+(a, b)
+return 5

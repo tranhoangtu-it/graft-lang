@@ -1,0 +1,2 @@
+Server { host: "localhost", port: 99, tags: ["a"], rate: 1.0 }
+localhost 8080 1

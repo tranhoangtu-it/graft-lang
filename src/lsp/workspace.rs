@@ -12,7 +12,8 @@ use crate::check::{self, Signatures};
 use crate::diag::Diagnostic;
 use crate::lexer::SyntaxError;
 use crate::package::MANIFEST;
-use crate::parser::parse_all;
+use crate::macros;
+use crate::parser::parse_among;
 use crate::project::{self, module_of_path, Project, SourceFile};
 
 use super::index::Index;
@@ -147,12 +148,24 @@ impl Proj {
         if !self.stale {
             return;
         }
+        // A macro of one file can be called in all others, so a change of it changes them.
+        let texts = self.code.files.iter().map(|f| f.text.as_str());
+        let with_macros: Vec<(usize, &str)> = match self.units.len() {
+            1 => Vec::new(),
+            _ => texts.enumerate().filter(|(_, t)| macros::has_some(t)).collect(),
+        };
         let mut start = 0;
+        let mut calls = Vec::new();
         for (k, (unit, file)) in self.units.iter_mut().zip(&self.code.files).enumerate() {
-            if unit.changed {
+            if unit.changed || !with_macros.is_empty() {
+                let others = with_macros.iter().filter(|(of, _)| *of != k);
+                let others: Vec<&str> = others.map(|(_, text)| *text).collect();
                 let (items, end_comments, errors) =
-                    match parse_all(&file.text, k as u32, &file.module) {
-                        Ok(p) => (p.items, p.end_comments, Vec::new()),
+                    match parse_among(&file.text, k as u32, &file.module, &others) {
+                        Ok(p) => {
+                            calls.push((k, p.written));
+                            (p.items, p.end_comments, Vec::new())
+                        }
                         Err(errors) => (
                             parse_around_errors(&file.text, k as u32, &file.module, &errors),
                             Vec::new(),
@@ -168,6 +181,9 @@ impl Proj {
                 unit.changed = false;
             }
             start += unit.count;
+        }
+        for (k, written) in calls {
+            self.code.files[k].written = written;
         }
         // The check notes types and targets in the tree, which everything else reads.
         self.sigs = check::signatures_of(&self.code);

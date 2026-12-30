@@ -23,12 +23,13 @@ use calls::Writer;
 use rules::Macro;
 
 /// A part of the new text: where it starts there, and where it comes from.
+#[derive(Debug)]
 struct Piece {
     out: u32,
     from: Origin,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Origin {
     /// It stands in the file as it is, from this offset on.
     There(u32),
@@ -37,6 +38,7 @@ enum Origin {
 }
 
 /// A call in the file, from the first character of its name to its last bracket.
+#[derive(Debug)]
 struct Call {
     start: u32,
     end: u32,
@@ -44,6 +46,7 @@ struct Call {
 }
 
 /// The file whose macros were written out, and which part of the new text is which of it.
+#[derive(Debug)]
 pub struct Written {
     /// The text as it is in the file.
     pub source: String,
@@ -155,6 +158,28 @@ impl SourceFile {
     }
 }
 
+/// What a person is told once when files are written whose macros are written out.
+pub fn note<'f>(files: impl Iterator<Item = &'f SourceFile>) -> Option<String> {
+    const SHOWN: usize = 4;
+    let mut names: Vec<&str> = Vec::new();
+    for name in files.filter_map(|f| f.written.as_ref()).flat_map(|w| &w.names) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let shown: Vec<String> = names.iter().take(SHOWN).map(|n| format!("`{n}!`")).collect();
+    let more = match names.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!shown.is_empty()).then(|| {
+        format!(
+            "Graft has no macros of its own, so what {}{more} stood for is written out in their place",
+            shown.join(", ")
+        )
+    })
+}
+
 /// Whether a text can have anything to write out: a look at every `!` in it.
 fn may_have(src: &str) -> bool {
     const NAMES: [&str; 6] = [
@@ -171,7 +196,7 @@ fn may_have(src: &str) -> bool {
 
 /// The macros of a text. What is wrong with one is for its own file to say.
 fn declared<'s>(src: &'s str) -> Vec<Rc<Macro<'s>>> {
-    if !src.contains("macro_rules!") {
+    if !has_some(src) {
         return Vec::new();
     }
     let Some(tokens) = tokens::read(src) else {
@@ -204,20 +229,35 @@ impl Alone {
         self.map.error(e)
     }
 
-    /// Gives the items their places in the file, and the lines.
-    pub(crate) fn take_back(&self, items: &mut [Node]) {
+    /// Gives the items their places in the file, and the lines. What is left says which parts
+    /// of the file are calls.
+    pub(crate) fn take_back(self, items: &mut [Node]) -> Box<Written> {
         self.map.number_lines(items);
         self.map.take_back(items);
+        let whole = Piece {
+            out: 0,
+            from: Origin::There(0),
+        };
+        Box::new(Written {
+            pieces: vec![whole],
+            ..self.map
+        })
     }
 }
 
-/// Writes out the macros of a text that is parsed by itself.
-pub(crate) fn alone(src: &str) -> Result<Option<Alone>, SyntaxError> {
-    if !may_have(src) {
+/// Writes out the macros of a text that is parsed by itself. Those of `others` are known in it.
+pub(crate) fn alone(src: &str, others: &[&str]) -> Result<Option<Alone>, SyntaxError> {
+    if others.is_empty() && !may_have(src) {
         return Ok(None);
     }
-    let made = written_out(src, "", &[])?;
+    let others: Vec<Rc<Macro>> = others.iter().flat_map(|text| declared(text)).collect();
+    let made = written_out(src, "", &others)?;
     Ok(made.map(|(text, map)| Alone { text, map }))
+}
+
+/// Whether other files can call a macro of this one.
+pub(crate) fn has_some(src: &str) -> bool {
+    src.contains("macro_rules!")
 }
 
 /// Writes out the macros of the files of a project. A file with an error in them keeps its
@@ -225,7 +265,7 @@ pub(crate) fn alone(src: &str) -> Result<Option<Alone>, SyntaxError> {
 pub(crate) fn write_out(files: &mut [SourceFile]) -> Vec<Option<SyntaxError>> {
     let mut errors: Vec<Option<SyntaxError>> = files.iter().map(|_| None).collect();
     let texts: Vec<&str> = files.iter().map(|f| f.text.as_str()).collect();
-    let is_shared = texts.len() > 1 && texts.iter().any(|t| t.contains("macro_rules!"));
+    let is_shared = texts.len() > 1 && texts.iter().any(|t| has_some(t));
     if !is_shared && !texts.iter().any(|t| may_have(t)) {
         return errors;
     }

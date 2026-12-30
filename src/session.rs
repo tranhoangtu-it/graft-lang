@@ -850,6 +850,12 @@ impl Session {
         self.edited.contains(&file) && !self.project.files[file].is_of_package()
     }
 
+    /// What to say about the macros of the files that were saved.
+    pub fn note_on_macros(&self, saved: &[String]) -> Option<String> {
+        let files = self.project.files.iter();
+        macros::note(files.filter(|f| saved.contains(&f.path)))
+    }
+
     /// Writes the files that were changed, all or none, and returns their paths. What
     /// somebody else wrote meanwhile is not overwritten.
     pub fn save(&mut self) -> Result<Vec<String>, String> {

@@ -1,0 +1,3 @@
+["READ", "EXEC"] false
+["WRITE", "EXEC"] Perm { bits: 6 } true
+0

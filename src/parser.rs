@@ -81,6 +81,8 @@ pub struct ParsedFile {
     pub items: Vec<Node>,
     /// Comments after the last item.
     pub end_comments: Vec<String>,
+    /// Which parts of the text are calls of macros, if it was one with macros that was parsed.
+    pub(crate) written: Option<Box<crate::macros::Written>>,
 }
 
 /// What the declarations of a file say about how the rest of it is read. Text that is read
@@ -280,17 +282,37 @@ pub(crate) fn parse_one_of(
     parse_with(src, file, module, beside.clone())
 }
 
+/// The same for one of several files, some of which have macros: the texts of `others`.
+pub(crate) fn parse_among(
+    src: &str,
+    file: u32,
+    module: &str,
+    others: &[&str],
+) -> Result<ParsedFile, Vec<SyntaxError>> {
+    parse_with_macros(src, file, module, Beside::default(), others)
+}
+
 fn parse_with(
     src: &str,
     file: u32,
     module: &str,
     beside: Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
+    parse_with_macros(src, file, module, beside, &[])
+}
+
+fn parse_with_macros(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: Beside,
+    others: &[&str],
+) -> Result<ParsedFile, Vec<SyntaxError>> {
     if !beside.library {
-        if let Some(alone) = crate::macros::alone(src).map_err(|e| vec![e])? {
+        if let Some(alone) = crate::macros::alone(src, others).map_err(|e| vec![e])? {
             let mut parsed = parse_written(&alone.text, file, module, beside)
                 .map_err(|all| all.into_iter().map(|e| alone.error(e)).collect::<Vec<_>>())?;
-            alone.take_back(&mut parsed.items);
+            parsed.written = Some(alone.take_back(&mut parsed.items));
             return Ok(parsed);
         }
     }
@@ -365,6 +387,7 @@ fn parse_written(
     Ok(ParsedFile {
         items,
         end_comments,
+        written: None,
     })
 }
 

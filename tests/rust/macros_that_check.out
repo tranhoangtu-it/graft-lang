@@ -1,0 +1,9 @@
+ok   add
+FAIL got: got 10, want 11
+fib(5) is not 6
+fib: 3 passed, 1 failed
+size: 2 passed, 0 failed
+10 outer
+fib done
+610
+a=1 b="two" c=[3.0] 

@@ -839,7 +839,7 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                     return Err(SyntaxError {
                         code: "E0001",
                         msg: match ch {
-                            '$' => "a program has no macros of its own; write a function, with `<T>` after its name if it takes several types, or write out what the macro stands for".to_string(),
+                            '$' => "`$` belongs into the rules of a `macro_rules!`, before a name they know".to_string(),
                             _ => format!("unexpected character `{ch}`"),
                         },
                         start: i as u32,

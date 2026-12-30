@@ -15,7 +15,7 @@ use graft::repair::{repair, understand, Repaired};
 use graft::serve::{OpenError, Session};
 use graft::testing::{self, TestError};
 use graft::{
-    ast, bench_gen, build, check, guide, link, lsp, mcp, optimize, package, patch, printer,
+    ast, bench_gen, build, check, guide, link, lsp, macros, mcp, optimize, package, patch, printer,
     project, serve,
 };
 
@@ -267,9 +267,12 @@ fn load_and_check(path: &str, fix: bool) -> Result<(project::Project, Vec<Diagno
         return Ok((proj, diags));
     };
     let fixed = repair(&mut session);
-    session.save()?;
+    let saved = session.save()?;
     for f in &fixed {
         eprintln!("{}", told(f));
+    }
+    if let Some(note) = session.note_on_macros(&saved) {
+        eprintln!("note: {note}");
     }
     load_and_check(path, false)
 }
@@ -668,6 +671,10 @@ fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
     }
     if a.has("--write") {
         project::write_all(&changed).map_err(|e| fail(&e))?;
+        let is_written = |f: &&project::SourceFile| changed.iter().any(|(p, _)| *p == f.path);
+        if let Some(note) = macros::note(trees.iter().map(|(file, _)| file).filter(is_written)) {
+            eprintln!("note: {note}");
+        }
     }
     let ok = a.has("--write") || changed.is_empty();
     let paths = changed.iter().map(|(path, _)| path);
@@ -793,6 +800,9 @@ fn fix_files(path: &str, dry_run: bool, human: bool) -> Result<i32, i32> {
         return Ok(i32::from(!left.is_empty()));
     }
     let files = session.save().map_err(|e| fail(&e))?;
+    if let Some(note) = session.note_on_macros(&files) {
+        eprintln!("note: {note}");
+    }
     let files = json_list(files.iter());
     if human {
         for f in &fixed {

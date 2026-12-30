@@ -603,6 +603,11 @@ impl<'a, 's> Writer<'a, 's> {
             "line" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.line))),
             "column" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.col))),
             "file" if args.is_empty() => text(self.path),
+            // Rust stops with this text, so it is what is said here.
+            "compile_error" => match args {
+                [lit] if lit.k == K::Lit => return Err(said(&lit.s)?),
+                _ => None,
+            },
             _ => None,
         })
     }
