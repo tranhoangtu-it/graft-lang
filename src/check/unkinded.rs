@@ -43,6 +43,8 @@ pub(super) struct Unkinded {
     is_position: bool,
     /// It is an end of a range as a value, which has no room for a number of 128 bits.
     ends_range: bool,
+    /// All its bits were turned, `!n`, so that the upper ones are no longer those of a length.
+    is_turned: bool,
 }
 
 impl Checker<'_> {
@@ -145,6 +147,7 @@ impl Cx<'_> {
             at,
             is_position: false,
             ends_range: false,
+            is_turned: false,
         });
         Ty::Unkinded(at)
     }
@@ -176,6 +179,7 @@ impl Cx<'_> {
             if let Some(both) = self.about(other) {
                 both.is_position |= known.is_position;
                 both.ends_range |= known.ends_range;
+                both.is_turned |= known.is_turned;
             }
         }
         let has_room = known.is_none_or(|u| !u.ends_range && !u.is_position);
@@ -207,6 +211,15 @@ impl Cx<'_> {
     pub(super) fn ends_a_range(&mut self, at: u32) {
         if let Some(number) = self.about(at) {
             number.ends_range = true;
+        }
+    }
+
+    /// Notes that all bits of a number were turned, for one that may turn out to be a length.
+    pub(super) fn turns_bits(&mut self, ty: Ty) {
+        if let Ty::Unkinded(at) = self.resolve(ty) {
+            if let Some(number) = self.about(at) {
+                number.is_turned = true;
+            }
         }
     }
 
@@ -307,6 +320,7 @@ impl Cx<'_> {
         for u in std::mem::take(&mut self.unkinded) {
             let kind = match (read.contains(&Ty::Unkinded(u.at)), u.is_position) {
                 (true, true) => U64,
+                (false, true) if u.is_turned => U64,
                 (true, false) => rust_kinds::I32,
                 (false, true) => LEN,
                 (false, false) => Ty::I64,

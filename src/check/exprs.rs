@@ -203,6 +203,9 @@ impl<'s> Checker<'s> {
             // The upper bits of a length are 0, so it is no length any more, as with `wrapping_neg`.
             return Some(U64);
         }
+        if n.val == "!" {
+            cx.turns_bits(ty);
+        }
         if fits {
             return Some(ty);
         }

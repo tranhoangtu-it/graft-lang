@@ -86,8 +86,8 @@ pub(super) fn given(full: &str, written: &str, of: Ty) -> Option<Ty> {
         _ if is_distance && of != LEN => Some(without_sign(of)),
         // Rust has nothing like these.
         "digits" | "factors" | "divisors" | "primes" => None,
-        // A length has functions of two modules, see `stays_length`.
-        _ => Some(of).filter(|of| of.is_whole() && *of != LEN),
+        // Of a length, those without a sign say themselves what they give, see `stays_length`.
+        _ => Some(of).filter(|of| of.is_whole() && (*of != LEN || module == "i64")),
     }
 }
 
