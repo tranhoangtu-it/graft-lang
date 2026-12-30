@@ -525,7 +525,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn length(&mut self, a: &'a Node) -> R<Expr> {
-        if self.is_chain(a)? {
+        if self.is_chain(a)? || self.ends_one_by_one(a) {
             return self.count_of(a);
         }
         let spot = self.spot(a)?;

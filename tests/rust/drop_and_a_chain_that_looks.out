@@ -1,0 +1,75 @@
+see 1
+see 2
+Some(2)
+f 1
+f 2
+m 2
+f 3
+f 4
+m 4
+[4, 8]
+g 1
+in 1
+g 2
+g 3
+in 3
+h 0 1
+in 0 1
+h 1 2
+h 2 3
+in 2 3
+h 3 4
+in 3 4
+s 2
+a 2
+s 3
+a 3
+true
+t 1
+t 2
+t 3
+6
+p 1
+p 2
+p 3
+Some(1)
+q 1
+q 2
+q 3
+q 4
+3
+r 1
+r 2
+u 2
+r 3
+u 3
+3
+w 1
+w 2
+y 2
+w 3
+y 3
+w 4
+y 4
+9
+z 1
+z 2
+z 3
+z 4
+each 4
+fm 2
+fm 3
+Some(3)
+drop 5
+drop 6
+drop 7
+2
+drop 5
+drop 6
+drop 7
+5
+end
+drop 1
+drop 2
+drop 3
+drop 4

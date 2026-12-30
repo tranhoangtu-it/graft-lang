@@ -38,6 +38,12 @@ pub(super) enum Lazy {
         step: i64,
         cloned: bool,
     },
+    /// Where the elements of a list are, which stay there.
+    Places {
+        at: Local,
+        end: Expr,
+        step: i64,
+    },
     Numbers {
         x: Local,
         step: Expr,
@@ -191,7 +197,7 @@ fn through(n: &Node) -> &Node {
 }
 
 /// The functions that make a list of another one, value by value.
-const OF_VALUES: [&str; 14] = [
+const OF_VALUES: [&str; 18] = [
     "map",
     "filter",
     "filter_map",
@@ -206,7 +212,15 @@ const OF_VALUES: [&str; 14] = [
     "enumerate",
     "zip",
     "chain",
+    // The same for the places of elements that there is no copy of.
+    "filter_seen",
+    "enumerate_seen",
+    "skip_seen",
+    "take_seen",
 ];
+
+/// Those of them whose function makes the values.
+const MAKES: [&str; 4] = ["map", "filter_map", "flat_map", "map_while"];
 
 /// Those that need not see all values, and those that do something for each.
 const ENDS: [&str; 11] = [
@@ -244,6 +258,7 @@ pub(crate) fn acting(n: &Node) -> (usize, bool) {
     let may_stop = matches!(
         function,
         "take"
+            | "take_seen"
             | "take_while"
             | "map_while"
             | "zip"
@@ -286,7 +301,10 @@ pub(crate) fn takes_values_over(
     };
     let is_made = |list: &Node| {
         let mut first = list;
-        while let (Some(_), Some(before)) = (chain_function(first), first.kids.first()) {
+        while let (Some(function), Some(before)) = (chain_function(first), first.kids.first()) {
+            if MAKES.contains(&function) {
+                return true;
+            }
             first = before;
         }
         let is_lent = matches!(ty(first), Some(Ty::Ref(..) | Ty::Slice(..)));
@@ -303,7 +321,7 @@ fn makes_ended(n: &Node, sigs: &Signatures, ty: &impl Fn(&Node) -> Option<Ty>) -
     let Some(function) = chain_function(n).filter(|_| sigs.has_destructors()) else {
         return false;
     };
-    let makes = matches!(function, "map" | "filter_map" | "flat_map" | "map_while");
+    let makes = MAKES.contains(&function);
     let elem = ty(n).filter(|_| makes).and_then(|t| t.element());
     elem.is_some_and(|e| sigs.shows_end(e))
         || n.kids.first().is_some_and(|k| makes_ended(k, sigs, ty))
@@ -311,7 +329,7 @@ fn makes_ended(n: &Node, sigs: &Signatures, ty: &impl Fn(&Node) -> Option<Ty>) -
 
 impl<'a> Lowerer<'a> {
     /// Whether values with a function `drop` come one by one through a chain.
-    fn ends_one_by_one(&self, n: &Node) -> bool {
+    pub(super) fn ends_one_by_one(&self, n: &Node) -> bool {
         let ty = |n: &Node| self.ty(n).ok();
         takes_values_over(n, self.types, ty) || makes_ended(n, self.types, &ty)
     }
@@ -509,6 +527,18 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// The places of the elements of a list that is only looked at.
+    fn places_in(&mut self, n: &'a Node) -> R<Lazy> {
+        let elem = self.values_of(self.ty(n)?)?;
+        let step = 8 * self.layouts.stride(elem)? as i64;
+        let spot = self.spot(n)?;
+        let list = self.steady(spot.place.word(0));
+        let at = self.word_local();
+        let end = self.end_of(&list, step);
+        self.set(at, add(list, 8));
+        Ok(Lazy::Places { at, end, step })
+    }
+
     /// The address behind the last element of a list.
     fn end_of(&mut self, list: &Expr, step: i64) -> Expr {
         let bytes = Expr::bin(Bin::Mul, list.clone().load(0), Expr::Const(step));
@@ -534,7 +564,10 @@ impl<'a> Lowerer<'a> {
     /// One of the functions of `iter` that give a chain.
     fn stage(&mut self, n: &'a Node, function: &str, types: &'static [Ty]) -> R<Lazy> {
         let lent = self.only_looks(n, 1);
+        let seen = function.strip_suffix("_seen");
+        let function = seen.unwrap_or(function);
         let of = match function {
+            _ if seen.is_some() => Rc::new(self.places_in(&n.kids[0])?),
             "from_fn" | "repeat_with" => {
                 let f = self.function_in(&n.kids[0])?;
                 let may_end = function == "from_fn";
@@ -905,6 +938,17 @@ impl<'a> Lowerer<'a> {
                 self.set(*at, add(Expr::Get(*at), *step));
                 Ok(())
             }
+            Lazy::Places {
+                at,
+                end: last,
+                step,
+            } => {
+                let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
+                self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
+                self.set(out[0], Expr::Get(*at));
+                self.set(*at, add(Expr::Get(*at), *step));
+                Ok(())
+            }
             Lazy::Cycle {
                 list,
                 at,
@@ -1152,8 +1196,19 @@ impl<'a> Lowerer<'a> {
         each: impl FnOnce(&mut Self, &[Local], Ty) -> R<()>,
     ) -> R<()> {
         let ty = self.values_of(self.ty(n)?)?;
+        let mark = self.vars.len();
         let lazy = self.open(n)?;
-        self.all_of(&lazy, ty, each)
+        self.all_of(&lazy, ty, each)?;
+        self.chain_is_over(mark, &mut [])
+    }
+
+    /// Whoever asked for all values has the chain, whose variables start at `mark`: what it did
+    /// not give goes before the result is used.
+    fn chain_is_over(&mut self, mark: usize, result: &mut [Expr]) -> R<()> {
+        match self.types.has_destructors() {
+            true => self.leave_with(mark, result),
+            false => Ok(()),
+        }
     }
 
     fn all_of(
@@ -1347,6 +1402,7 @@ impl<'a> Lowerer<'a> {
             _ => {}
         }
         let from = self.values_of(self.ty(&n.kids[0])?)?;
+        let mark = self.vars.len();
         let lazy = self.open_from(&n.kids[0], function == "next")?;
         let width = self.layouts.width(ret)?;
         let result = self.word_locals(width);
@@ -1371,7 +1427,9 @@ impl<'a> Lowerer<'a> {
                 s.put(&result, made);
                 Ok(())
             })?;
-            return Ok(words(&result));
+            let mut made = words(&result);
+            self.chain_is_over(mark, &mut made)?;
+            return Ok(made);
         }
         for l in &result {
             self.set(*l, Expr::Const(0));
@@ -1458,6 +1516,9 @@ impl<'a> Lowerer<'a> {
             }
             Ok(())
         })?;
+        if function == "for_each" {
+            self.chain_is_over(mark, &mut [])?;
+        }
         Ok(words(&result))
     }
 
