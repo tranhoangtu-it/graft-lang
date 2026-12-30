@@ -58,7 +58,7 @@ impl<'a> Lowerer<'a> {
     /// Whether an operator has a number of 128 bits on one of its sides.
     pub(super) fn is_wide_operator(&self, n: &Node) -> R<bool> {
         for side in &n.kids {
-            if self.ty(side)?.is_wide() {
+            if self.seen(side)?.is_wide() {
                 return Ok(true);
             }
         }
@@ -67,13 +67,13 @@ impl<'a> Lowerer<'a> {
 
     /// `a op b`, `-a` or `!a` for such numbers.
     pub(super) fn wide_operator(&mut self, n: &'a Node) -> R<Vec<Expr>> {
-        let ty = self.ty(&n.kids[0])?;
+        let ty = self.seen(&n.kids[0])?;
         let mut words = self.value_of(&n.kids[0], ty)?;
         let Some(right) = n.kids.get(1) else {
             self.hold_all(&mut words);
             return Ok(self.wide_unary(&n.val, pair(words)?));
         };
-        let other = self.ty(right)?;
+        let other = self.seen(right)?;
         let more = self.after(&mut words, |s| s.value_of(right, other))?;
         self.wide_operation(&n.val, (ty, words), (other, more), n)
     }

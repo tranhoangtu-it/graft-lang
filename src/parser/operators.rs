@@ -2,6 +2,7 @@
 //! which are told apart by what stands on the right side; here each has a name of its own.
 
 use crate::ast::{is_value, Kind, Node};
+use crate::lexer::{Token, T};
 use crate::types::Ty;
 
 use super::conversions::{meaning, words_of};
@@ -37,6 +38,40 @@ const OPERATORS: [(&str, &str); 22] = [
 /// The operator a trait of Rust is for.
 pub(super) fn operator(name: &str) -> Option<&'static str> {
     OPERATORS.iter().find(|(own, _)| *own == name).map(|o| o.1)
+}
+
+/// Whether a word is a type that a literal can be of: `f64`, and also the `T` of
+/// `impl<T> MulAssign<T>` and any other type than those with a name of their own.
+fn is_for_numbers(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_lowercase()) || word.len() == 1
+}
+
+/// Whether the function `add_assign` or the like that begins with these tokens, or a name for a
+/// type in the file, takes a number on the right side.
+pub(super) fn is_number_assigned(function: &[Token], names: &[String]) -> bool {
+    let head = function.iter().take_while(|t| t.t != T::RParen);
+    let of = head.filter_map(|t| match &t.t {
+        T::Ident(word) => Some(word),
+        _ => None,
+    });
+    of.last()
+        .is_some_and(|word| is_for_numbers(word) || names.iter().any(|n| n == word))
+}
+
+/// The same for the text of another file.
+pub(super) fn says_number_assigned(text: &str) -> bool {
+    text.split("_assign(").skip(1).any(|rest| {
+        let params = rest.split(')').next().unwrap_or_default();
+        let of = params.rsplit(':').next().unwrap_or_default();
+        is_for_numbers(of.trim_start_matches([' ', '&']))
+    })
+}
+
+/// The same for a function that was read already.
+pub(super) fn takes_number_assigned(function: &Node) -> bool {
+    let params = &function.kids[0].kids;
+    let of = params.get(1).and_then(|p| p.kids[0].ty.get());
+    function.val.contains("_assign") && !matches!(of.map(Ty::target), None | Some(Ty::Named(..)))
 }
 
 /// Whether all a function does is to use the operator it is for: `&self + &other`. In Rust that

@@ -325,6 +325,9 @@ impl Parser {
             match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
                 Some(ty) => {
+                    if is.is_iterator {
+                        self.iterators.push(name.clone());
+                    }
                     self.aliases.insert(name, (vec![], ty));
                 }
                 None => {
@@ -357,6 +360,8 @@ impl Parser {
         let mut generics = of_type.unwrap_or_default();
         let count = generics.len();
         self.converted.clear();
+        self.iterators.clear();
+        self.taken_from.clear();
         let written = self.generics()?;
         let mut at = self.span(start, start);
         if let Some(g) = written {
@@ -365,6 +370,9 @@ impl Parser {
         }
         for (name, mut bounds) in self.bounds_ahead()? {
             if let Some(ty) = bounds.ty.take() {
+                if bounds.is_iterator {
+                    self.iterators.push(name.clone());
+                }
                 generics.retain(|p| p.val != name);
                 if bounds.converts {
                     self.converted.push(name.clone());
@@ -382,7 +390,10 @@ impl Parser {
         let mut lengths = Vec::new();
         let close = self.list(&T::RParen, |p| {
             p.named_lengths.clear();
-            params.push(p.param()?);
+            p.written = None;
+            let param = p.param()?;
+            p.note_written(&param.val);
+            params.push(param);
             lengths.push(mem::take(&mut p.named_lengths));
             Ok(())
         })?;
@@ -396,7 +407,7 @@ impl Parser {
             self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
         }
         self.arrays.clear();
-        let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
+        self.written = None;
         let is_iterator = |t: &crate::lexer::Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("Iterator"));
         let mut given = self.toks[self.pos..].iter();
         self.gives_iterator = *self.peek() == T::Arrow
@@ -436,6 +447,7 @@ impl Parser {
             unit.ty.set(crate::types::Ty::Unit);
             unit
         };
+        let gives_array = matches!(self.written, Some(Ty::Arr(..)));
         let effects = self.effects()?;
         self.skip_where()?;
         self.asked = Self::ask_lengths(&mut generics, count, [&params, &ret], &lengths);
@@ -481,7 +493,9 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
-        let own = self.own_targets(&params);
+        let mut params = params;
+        let mut own = self.own_targets(&params);
+        own.extend(self.own_iterators(&mut params));
         let mut body = self.block()?;
         body.kids.splice(0..0, own);
         if let Some(last) = body.kids.last().filter(|_| gives_iterator) {
@@ -507,7 +521,6 @@ impl Parser {
         self.default_for = None;
         self.aliases = aliases;
         let end = body.span.end;
-        let mut params = params;
         Self::lend_streams(&mut params, generics.as_ref(), &body);
         if !self.shows && matches!(ret.ty.get(), Some(Ty::Named("result", [Ty::Unit, _]))) {
             super::streams::gives_outcome(&mut body, true);
@@ -658,6 +671,7 @@ impl Parser {
         };
         self.expect(T::Colon)?;
         let is_converted = self.is_converted();
+        self.of_iterator = false;
         let mut t = self.type_node(|ty| match ty {
             Ty::Arr(..) => habits::on_the_heap(ty),
             ty => ty,
@@ -665,6 +679,10 @@ impl Parser {
         let number = t.ty.get().filter(|ty| ty.is_whole() || ty.is_wide());
         if let Some(number) = number.filter(|_| is_converted) {
             t.val = crate::defs::converted(number);
+        }
+        if let Some(ty) = self.handed(&name, t.ty.get(), mutable) {
+            t = Node::new(Kind::Type, ty.name(), vec![]).at(t.span);
+            t.ty.set(ty);
         }
         let e = t.span.end;
         // What is lent is changed or not as its type says.
@@ -736,14 +754,12 @@ impl Parser {
         self.expect(T::Colon)?;
         let start = self.cur().start;
         let written = self.type_value()?;
-        let mut lengths = Vec::new();
-        let mut inner = written;
-        while let Ty::Arr(elem, count) = inner {
-            lengths.push((name.clone(), count));
-            inner = *elem;
-        }
+        let exact = self.written.unwrap_or(written);
+        self.note_written(&format!(".{name}"));
         // The innermost one is made first.
-        self.lengths.extend(lengths.into_iter().rev());
+        let lengths = super::entries::lengths(exact).into_iter();
+        self.lengths
+            .extend(lengths.map(|count| (name.clone(), count)));
         let ty = habits::on_the_heap(habits::kept(written));
         let e = self.last_end;
         let t = Node::new(Kind::Type, ty.name(), vec![]).at(self.span(start, e));

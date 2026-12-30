@@ -7,10 +7,13 @@ mod bounds;
 mod changes;
 mod conversions;
 mod elements;
+mod entries;
 mod exit_code;
 mod exprs;
+mod far;
 mod flat;
 mod habits;
+mod handed;
 mod handles;
 mod imports;
 mod inner;
@@ -48,6 +51,7 @@ use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
 pub(crate) use elements::{BY_KEYS, ONLY_THERE};
+pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
@@ -93,6 +97,8 @@ pub struct Beside {
     pub ends: bool,
     /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
     pub assigns: bool,
+    /// One of them takes a number, so the same goes for `x = x * 2`.
+    pub assigns_number: bool,
     /// There is a map somewhere, so that a loop can be one over its entries.
     pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
@@ -135,6 +141,7 @@ impl Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
+            assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts
                 .clone()
                 .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
@@ -163,7 +170,8 @@ impl Beside {
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
-                self.assigns |= own.ends_with("_assign");
+                self.assigns |= own.contains("_assign");
+                self.assigns_number |= operators::takes_number_assigned(item);
                 self.has_function(own);
                 self.says(own);
             }
@@ -467,6 +475,12 @@ struct Parser {
     counted_until: u32,
     /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
     entry_until: u32,
+    /// The type that was read last, and those of the variables and the fields so far, with the
+    /// arrays in them, see `entries.rs`.
+    written: Option<Ty>,
+    types_written: Vec<(String, Ty)>,
+    /// Whether there was a map with arrays as its values.
+    has_kept_arrays: bool,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -486,6 +500,8 @@ struct Parser {
     of_type: Option<(Ty, Vec<Node>)>,
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
+    /// Those that have an array in them, with the lengths of these.
+    aliased_arrays: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
     /// The variables of the current function that stand for a text whose bytes they were made of,
     /// see `is_only_indexed`.
@@ -504,6 +520,8 @@ struct Parser {
     opened: HashMap<String, String>,
     /// Statements that belong behind the current one.
     after: Vec<Node>,
+    /// Entries of maps that have to be there before the current statement, see `entries.rs`.
+    before: Vec<Node>,
     /// The parts of parameters that are taken apart, and the names of those.
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
@@ -539,6 +557,19 @@ struct Parser {
     acting: HashSet<String>,
     /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
     handed_out: Vec<(String, usize)>,
+    /// The bounds that were read last are those of an iterator.
+    of_iterator: bool,
+    /// The type parameters of the current function that are iterators.
+    iterators: Vec<String>,
+    /// The parameters that values are taken from, and whether they are handed over as lists.
+    taken_from: Vec<(String, bool)>,
+    /// The constants that are whole numbers, with their values.
+    counts: Vec<(String, i128)>,
+    /// The variables that are ranges whose ends the text says, each with the token its function
+    /// ends before and how many numbers there are.
+    far: Vec<(String, usize, i128)>,
+    /// The variables that give their values one by one without a list of them.
+    lazy: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -609,12 +640,16 @@ impl Parser {
             iter_lends: false,
             counted_until: u32::MAX,
             entry_until: u32::MAX,
+            written: None,
+            types_written: Vec::new(),
+            has_kept_arrays: false,
             said_str: None,
             gives_to_option: false,
             starts_over: false,
             chain_until: u32::MAX,
             of_type: None,
             aliases: HashMap::new(),
+            aliased_arrays: HashMap::new(),
             traits: HashMap::new(),
             seen_as_bytes: Vec::new(),
             known: Vec::new(),
@@ -625,6 +660,7 @@ impl Parser {
             opened: HashMap::new(),
             apart: Vec::new(),
             after: Vec::new(),
+            before: Vec::new(),
             shows: false,
             hoisted: Vec::new(),
             anonymous: None,
@@ -640,6 +676,12 @@ impl Parser {
             one_by_one: Vec::new(),
             acting: HashSet::new(),
             handed_out: Vec::new(),
+            of_iterator: false,
+            iterators: Vec::new(),
+            taken_from: Vec::new(),
+            counts: Vec::new(),
+            far: Vec::new(),
+            lazy: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),
@@ -682,6 +724,8 @@ impl Parser {
             sockets: self.sockets,
             readers: mem::take(&mut self.readers),
             aliases: mem::take(&mut self.aliases),
+            aliased_arrays: mem::take(&mut self.aliased_arrays),
+            counts: mem::take(&mut self.counts),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),
@@ -801,7 +845,17 @@ impl Parser {
         if tok.t == T::Eof {
             return Ok((T::Eof, s, e));
         }
-        let t = mem::replace(&mut tok.t, T::Eof);
+        // What some of them leave behind says how the value after them is used.
+        let left = match tok.t {
+            T::Amp => T::Amp,
+            T::Mut => T::Mut,
+            T::LParen => T::LParen,
+            T::Assign => T::Assign,
+            T::Match => T::Match,
+            T::In => T::In,
+            _ => T::Eof,
+        };
+        let t = mem::replace(&mut tok.t, left);
         self.pos += 1;
         self.last_end = e;
         Ok((t, s, e))

@@ -330,8 +330,33 @@ impl<'a> Lowerer<'a> {
         ends[1] = to;
         self.leave_with(mark, &mut ends)?;
         let [from, mut to] = ends;
+        // The upper half of the numbers without a sign looks negative. Up to one of them from a
+        // small one a loop never ends, for all that anybody can see.
+        let is_large = ty == U64 || self.ty(&s.kids[1])? == U64;
+        let is_small = matches!(from, Expr::Const(from) if (0..1 << 62).contains(&from));
+        match to {
+            Expr::Const(end) if is_large && is_small && end < 0 => to = Expr::Const(i64::MAX),
+            Expr::Const(_) => {}
+            _ if is_large && is_small => {
+                let end = self.word_local();
+                self.set(end, to);
+                let is_far = Expr::bin(Bin::Lt, Expr::Get(end), Expr::Const(0));
+                let most = vec![Stmt::Set(end, Expr::Const(i64::MAX))];
+                self.out.push(Stmt::If(is_far, most, Vec::new()));
+                to = Expr::Get(end);
+            }
+            _ => {}
+        }
+        let (less, at_most) = match is_large && !is_small {
+            true => (Bin::Ult, Bin::Ule),
+            false => (Bin::Lt, Bin::Le),
+        };
+        let around_none = |from: &Expr, to: &Expr| {
+            let after = matches!(from, Expr::Const(from) if *from >= 0xD800);
+            after || matches!(to, Expr::Const(to) if *to < 0xD800)
+        };
+        let skips = ty == Ty::Char && !around_none(&from, &to);
         let i = self.word_local();
-        let starts_small = matches!(from, Expr::Const(0..=i64::MAX));
         self.set(i, from);
         let mut more = None;
         if self.is_hot {
@@ -362,22 +387,22 @@ impl<'a> Lowerer<'a> {
             }
         };
         let mut next = vec![Stmt::Set(i, add(Expr::Get(i), 1))];
-        // Numbers without a sign may be larger than an `i64`, which those that are known here say.
-        let is_small = |end: &Expr| matches!(end, Expr::Const(0..=i64::MAX));
-        let (below, up_to, last) = match ty == U64 && !(starts_small && is_small(&to)) {
-            true => (Bin::Ult, Bin::Ule, -1),
-            false => (Bin::Lt, Bin::Le, i64::MAX),
-        };
+        if skips {
+            // The numbers from D800 to DFFF are no characters.
+            let is_none = Expr::bin(Bin::Eq, Expr::Get(i), Expr::Const(0xD800));
+            let after = vec![Stmt::Set(i, Expr::Const(0xE000))];
+            next.push(Stmt::If(is_none, after, Vec::new()));
+        }
         let cond = match (s.kind, to) {
-            (Kind::ForRange, to) => Expr::bin(below, Expr::Get(i), to),
-            (_, Expr::Const(to)) if to != last => {
-                Expr::bin(below, Expr::Get(i), Expr::Const(to + 1))
+            (Kind::ForRange, to) => Expr::bin(less, Expr::Get(i), to),
+            (_, Expr::Const(to)) if to < i64::MAX && less == Bin::Lt => {
+                Expr::bin(Bin::Lt, Expr::Get(i), Expr::Const(to + 1))
             }
             // One past the end may be no number any more.
             (_, to) => {
                 let more = more.unwrap_or_else(|| self.word_local());
-                self.set(more, Expr::bin(up_to, Expr::Get(i), to.clone()));
-                let goes_on = Expr::bin(below, Expr::Get(i), to);
+                self.set(more, Expr::bin(at_most, Expr::Get(i), to.clone()));
+                let goes_on = Expr::bin(less, Expr::Get(i), to);
                 next.insert(0, Stmt::Set(more, goes_on));
                 Expr::Get(more)
             }

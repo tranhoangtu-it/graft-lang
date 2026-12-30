@@ -48,6 +48,18 @@ fn lines(from: &Stdin) -> vec<result<string, string>> uses io {
     out
 }
 
+// So many lines, or fewer if there are no more. What comes after them can still be read.
+fn lines_up_to(from: &Stdin, count: i64) -> vec<result<string, string>> uses io {
+    let mut out: vec<result<string, string>> = [];
+    while len(out) < count {
+        match std::read_line() {
+            some(line) => out.push(ok(line)),
+            none => break,
+        }
+    }
+    out
+}
+
 fn lines_while(from: &Stdin, make: fn(result<string, string>) -> string, wanted: fn(&string) -> bool) -> vec<string> uses io {
     let mut out: vec<string> = [];
     while let some(line) = std::read_line() {

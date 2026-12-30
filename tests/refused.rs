@@ -1,7 +1,7 @@
 //! What must be refused, or stop with an error: cases no other test holds.
 mod common;
 
-use common::{diag_codes, run_full};
+use common::{diag_codes, project_from, run_full};
 
 fn main_of(body: &str) -> String {
     format!("fn main() uses io {{\n{body}\n}}\n")
@@ -273,6 +273,10 @@ fn an_iterator_that_gave_some_values_is_not_shown_as_a_list() {
         "let mut r = 1..=9; r.next(); println!(\"{r:?}\");",
         "let v = vec![1, 2]; let mut it = v.iter(); it.next(); let s = format!(\"{:?}\", it); println!(\"{s}\");",
         "let mut it = \"ab\".chars(); it.next(); dbg!(&it);",
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", Some(r.clone()));",
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", (1, r));",
+        "let mut r = 1..9; r.next(); let t = r.clone(); println!(\"{:?}\", t);",
+        "let mut r = 1..9; r.find(|x| x % 2 == 0); println!(\"{:?}\", r);",
     ] {
         assert_eq!(diag_codes(&main_of(steps)), ["E0002"], "{steps}");
     }
@@ -283,6 +287,74 @@ fn an_iterator_that_gave_some_values_is_not_shown_as_a_list() {
     ] {
         assert_eq!(diag_codes(&main_of(steps)), [""; 0], "{steps}");
     }
+}
+
+/// What is not taken from the end of an iterator is still there afterwards.
+#[test]
+fn an_iterator_that_goes_on_is_not_turned_around() {
+    for steps in [
+        "let mut r = 0..10; let a: Vec<i32> = r.by_ref().rev().take(3).collect(); println!(\"{a:?} {:?}\", r.next());",
+        "let mut r = 0..10; let a: Vec<i32> = (&mut r).rev().take(3).collect(); println!(\"{a:?} {:?}\", r.next());",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), ["E0002"], "{steps}");
+    }
+}
+
+/// `lines` reads all there is, so nothing can go on after it.
+#[test]
+fn lines_of_what_goes_on_are_not_read_at_once() {
+    let src = "use std::io::{BufRead, Cursor, Read};\nfn main() { let mut c = Cursor::new(\"a\\nb\"); let v: Vec<_> = c.by_ref().lines().take(1).collect(); println!(\"{}\", v.len()); }\n";
+    assert_eq!(diag_codes(src), ["E0002"]);
+}
+
+/// Rust calls `inspect` for the last value first there.
+#[test]
+fn what_prints_in_a_chain_is_not_turned_around() {
+    for steps in [
+        "for x in v.iter().inspect(|x| println!(\"at {x}\")).rev() { println!(\"{x}\"); }",
+        "let r: Vec<_> = v.iter().inspect(|x| println!(\"at {x}\")).rev().collect(); println!(\"{r:?}\");",
+        "let r: Vec<_> = v.iter().map(|x| { println!(\"at {x}\"); x * 2 }).rev().collect(); println!(\"{r:?}\");",
+    ] {
+        let src = main_of(&format!("let v = vec![1, 2, 3]; {steps}"));
+        assert_eq!(diag_codes(&src), ["E0408"], "{steps}");
+    }
+}
+
+/// What remembers where it is lies in the variables of its function.
+#[test]
+fn a_lambda_does_not_ask_an_iterator_without_an_end() {
+    for steps in [
+        "let mut it = 1..; let mut f = || it.next().unwrap(); println!(\"{} {}\", f(), f());",
+        "let mut it = 1..; let v: Vec<(char, i32)> = \"abc\".chars().map(|c| (c, it.next().unwrap())).collect(); println!(\"{v:?}\");",
+        "let mut ids = 0..u32::MAX; let mut f = move || ids.next(); println!(\"{:?}\", f());",
+    ] {
+        let codes = diag_codes(&main_of(steps));
+        assert!(codes.iter().any(|c| c == "E0801"), "{codes:?} {steps}");
+    }
+}
+
+/// An array is a list here, so its length has to be said by the type of the map.
+#[test]
+fn a_new_array_in_a_map_of_an_unknown_type_is_refused() {
+    let given = "use std::collections::HashMap;\nfn fill(m: &mut HashMap<u8, [i32; 2]>) { m.insert(1, [1, 2]); }\n";
+    let of = |step: &str| {
+        let src =
+            format!("{given}fn main() {{ let mut m = HashMap::new(); fill(&mut m); {step} }}\n");
+        diag_codes(&src)
+    };
+    assert_eq!(of("m.entry(2).or_default()[0] = 5;"), ["E0005"]);
+    assert_eq!(
+        of("println!(\"{:?}\", m.entry(2).or_default());"),
+        ["E0005"]
+    );
+    assert_eq!(of("m.entry(2).or_insert([0; 2])[0] = 5;"), [""; 0]);
+}
+
+/// The key is worked out for every element that is looked for.
+#[test]
+fn a_key_that_changes_something_needs_a_name() {
+    let step = "let mut keys = vec![1, 1]; let mut m: BTreeMap<i32, Vec<i32>> = BTreeMap::new(); for x in m.entry(keys.pop().unwrap()).or_default().iter_mut().rev() { *x += 1; }";
+    assert_eq!(diag_codes(&main_of(step)), ["E0002"]);
 }
 
 #[test]

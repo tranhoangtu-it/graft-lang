@@ -698,7 +698,8 @@ fn loops_of_whole_programs_can_be_handed_over() {
         assert!(fixed.status.success(), "{name} is right");
         let text = std::fs::read_to_string(&copy).expect("it is there");
         let want = std::fs::read_to_string(program.with_extension("out")).expect("its output");
-        let got = project_of(&[("main.gft", text)]).and_then(|p| said_when_handed_over(&p, ""));
+        let input = std::fs::read_to_string(program.with_extension("in")).unwrap_or_default();
+        let got = project_of(&[("main.gft", text)]).and_then(|p| said_when_handed_over(&p, &input));
         match got {
             Ok(got) if got.trim_end() == want.trim_end() => None,
             Ok(got) => Some(format!("{name}: {}", first_difference(&got, &want))),

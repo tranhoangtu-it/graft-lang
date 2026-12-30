@@ -11,7 +11,7 @@ use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
 use super::self_calls::{asked_in, name_traits, typed_self, Asked};
-use super::{handles, Parser, R};
+use super::{handles, operators, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
 /// tokens, and the names of its type parameters.
@@ -34,6 +34,8 @@ pub(super) struct Bounds {
     of_every: Option<String>,
     /// It is what a value is turned into, `Into<i64>`, and not what the value is.
     pub(super) converts: bool,
+    /// Whether it is an iterator, whose values are taken one after the other.
+    pub(super) is_iterator: bool,
 }
 
 impl Bounds {
@@ -476,6 +478,13 @@ impl Parser {
             (false, false, false, false);
         let mut function = 0;
         let mut counts = false;
+        let mut constants = Vec::new();
+        // `type Number = f64;`
+        let named = |w: &[Token]| match (&w[0].t, &w[1].t) {
+            (T::Ident(w), T::Ident(name)) if w == "type" => Some(name.clone()),
+            _ => None,
+        };
+        let other_names: Vec<String> = self.toks.windows(2).filter_map(named).collect();
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
                 T::Arrow => {
@@ -491,6 +500,7 @@ impl Parser {
                         }
                     }
                 }
+                T::Const => constants.push(i),
                 T::Struct | T::Enum => {
                     has_types |= t.t == T::Struct;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
@@ -534,6 +544,8 @@ impl Parser {
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
                         self.beside.assigns |= own.ends_with("_assign");
+                        self.beside.assigns_number |= own.ends_with("_assign")
+                            && operators::is_number_assigned(&self.toks[i..], &other_names);
                         self.beside.has_function(own);
                         self.beside.says(own);
                         self.functions.push(own.to_string());
@@ -545,6 +557,7 @@ impl Parser {
         self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
+        self.read_numbers(&constants);
         if has_aliases {
             self.read_aliases();
         }
@@ -720,6 +733,7 @@ impl Parser {
     pub(super) fn object_type(&mut self, is_impl: bool) -> R<Ty> {
         let start = self.cur().start;
         let bounds = self.bounds()?;
+        self.of_iterator = bounds.is_iterator;
         if let Some(ty) = bounds.ty {
             return Ok(ty);
         }
@@ -842,6 +856,7 @@ impl Parser {
         let is = match (name, args.as_slice()) {
             _ if !is_of_rust => None,
             ("Iterator" | "IntoIterator" | "DoubleEndedIterator" | "ExactSizeIterator", [item]) => {
+                found.is_iterator = name != "IntoIterator";
                 Some(Ty::Vec(item.leak()))
             }
             ("Into", [ty]) => Some(*ty),
@@ -980,6 +995,10 @@ impl Parser {
             T::Ident(w) => match w.as_str() {
                 "impl" => named || *self.peek2() == T::Lt,
                 "static" | "trait" | "use" => named,
+                "type" => {
+                    let after = self.toks.get(self.pos + 2).map(|t| &t.t);
+                    named && matches!(after, Some(T::Assign | T::Lt))
+                }
                 _ => false,
             },
             _ => false,

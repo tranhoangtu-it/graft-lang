@@ -10,12 +10,13 @@ use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
 /// The tree has one form for `x = x + y` and `x += y`, which is the second. Where a type has a
-/// function for each, the first one starts from a copy of `x`. Numbers have neither.
-fn told_from_compound(name: &str, mut value: Node) -> Node {
+/// function for each, the first one starts from a copy of `x`. Numbers have neither, so where
+/// one is added that is done only in a program with such a function `with_numbers`.
+fn told_from_compound(name: &str, mut value: Node, with_numbers: bool) -> Node {
     let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float);
     let is_it = value.kind == Kind::Binary
         && matches!(value.kids.as_slice(), [x, y]
-            if x.kind == Kind::Var && x.val == name && !is_number(y));
+            if x.kind == Kind::Var && x.val == name && (with_numbers || !is_number(y)));
     if is_it {
         let span = value.kids[0].span;
         let own = value.kids.remove(0);
@@ -104,8 +105,11 @@ impl Parser {
                 self.inner_items()?;
                 continue;
             }
-            stmts.push(self.stmt()?);
+            let around = std::mem::take(&mut self.before);
+            let s = self.stmt()?;
+            stmts.push(self.after_entries(s));
             stmts.append(&mut self.after);
+            self.before = around;
         }
         self.known.truncate(known);
         let end_comments = self.take_comments();
@@ -386,7 +390,7 @@ impl Parser {
         let name = target.val.clone();
         let value = if op.is_empty() {
             match self.beside.assigns {
-                true => told_from_compound(&name, value),
+                true => told_from_compound(&name, value, self.beside.assigns_number),
                 false => value,
             }
         } else {
@@ -421,8 +425,14 @@ impl Parser {
         };
         let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
-        let ty = if self.eat(&T::Colon)? {
-            self.ty()?
+        let is_typed = self.eat(&T::Colon)?;
+        self.written = None;
+        let mut exact = None;
+        let ty = if is_typed {
+            let ty = self.ty()?;
+            exact = self.written.or(ty.ty.get());
+            self.note_written(&name);
+            ty
         } else {
             let p = self.last_end;
             Node::new(Kind::Type, "_", vec![]).at(self.span(p, p))
@@ -438,13 +448,18 @@ impl Parser {
         }
         self.expect(T::Assign)?;
         let arrays = std::mem::take(&mut self.arrays);
-        let of_this = habits::DefaultFor::new(ty.ty.get(), arrays, self.lambdas);
+        let of_this = habits::DefaultFor::new(exact, arrays, self.lambdas);
         let outer = self.default_for.replace(of_this);
+
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
+        let is_array = self.is_plain_array();
         // `let n = *at;` is a copy of what is there.
         let is_there = *self.peek() == T::Star;
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
+        if !is_typed {
+            self.note_value(&name, &init, is_array);
+        }
         let mut init = lent_if(lends, init);
         if let Some(Ty::Arr(_, count)) = ty.ty.get().map(Ty::target) {
             init = super::lengths::as_array(init, count);
@@ -543,14 +558,35 @@ impl Parser {
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
         // In a program with a `next` of its own that can be called as well.
-        let is_list =
-            habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;
+        let is_list = habits::is_list(&init)
+            || init.kind == Kind::Range
+            || self.is_far(&init)
+            || self.chain_until == self.last_end && !self.beside.iter;
         let is_asked = mutable
             && (is_list || !self.beside.next)
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
+        if is_asked && self.is_far(&init) {
+            init = super::far::asked(init);
+        }
+        self.note_far(&name, &init);
         // What never ends cannot be a list: it stays what gives its values one by one.
         let ends = !habits::is_lazy(&init, false);
+        self.note_lazy(&name, !ends);
+        // `let t = r.clone();` goes on where `r` is.
+        let is_copy = |n: &Node| match n.kind {
+            Kind::Call if matches!(&*n.val, "clone" | ".clone") => n.kids[0].kind == Kind::Var,
+            kind => kind == Kind::Var,
+        };
+        let of = match init.kind {
+            Kind::Call if is_copy(&init) => &init.kids[0].val,
+            _ => &init.val,
+        };
+        let from = self.handed_out.iter().find(|(known, _)| known == of);
+        let from = from.filter(|_| is_copy(&init)).map(|(_, until)| *until);
         self.handed_out.retain(|(known, _)| *known != name);
+        if let Some(until) = from {
+            self.handed_out.push((name.clone(), until));
+        }
         if is_asked && ends {
             let rest = &self.toks[self.pos..];
             let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
@@ -1017,13 +1053,16 @@ impl Parser {
         }
         self.bump()?;
         // `for i in 1.. {` goes on until something leaves it.
-        let to = match *self.peek() == T::LBrace && !inclusive {
+        let is_open = *self.peek() == T::LBrace && !inclusive;
+        let of_chars = is_open && items.kind == Kind::Char;
+        let to = match is_open {
+            true if of_chars => Node::new(Kind::Char, "\u{10FFFF}", vec![]).at(items.span),
             true => Node::new(Kind::Var, "i64::MAX", vec![]).at(items.span),
             false => self.header_expr()?,
         };
         let body = self.body_of(&changing)?;
         let end = body.span.end;
-        let kind = match inclusive {
+        let kind = match inclusive || of_chars {
             true => Kind::ForThrough,
             false => Kind::ForRange,
         };

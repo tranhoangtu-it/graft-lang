@@ -57,6 +57,47 @@ pub(crate) fn given_by(sigs: &Signatures, ty: Ty) -> Option<Ty> {
     (is_own && sig.generics.len() == args.len()).then(|| given.subst(&sig.generics, args))
 }
 
+/// Whether what gives the values can be asked again after this function of `iter`, which takes
+/// `&mut self` in Rust.
+pub(crate) fn goes_on_after(function: &str) -> bool {
+    const ASKS: [&str; 10] = [
+        "next", "by_ref", "peek", "next_if", "find", "find_map", "position", "any", "all", "get",
+    ];
+    ASKS.contains(&function)
+}
+
+/// What `stdin().lines().next()` and `stdin().lines().map(f).take(n)` are without reading more
+/// lines than that: the call `n` of `first` or `take` with `stdin().lines_up_to(n)` in it.
+pub(super) fn only_some_lines(n: &Node) -> Option<Node> {
+    fn up_to(n: &Node, count: &Node) -> Option<Node> {
+        let Some(Ty::Named(function, _)) = n.target.get() else {
+            return None;
+        };
+        let mut better = n.clone();
+        match function {
+            "std::Stdin::lines" => {
+                better.val = ".lines_up_to".to_string();
+                better.kids.push(count.clone());
+            }
+            "std::vec::map" | "std::vec::enumerate" => {
+                better.kids[0] = up_to(n.kids.first()?, count)?;
+            }
+            _ => return None,
+        }
+        Some(better)
+    }
+    let one = Node::new(Kind::Int, "1", vec![]);
+    match n.kids.as_slice() {
+        [lines] => {
+            let mut better = n.clone();
+            better.kids[0] = up_to(lines, &one)?;
+            Some(better)
+        }
+        [lines, count] => up_to(lines, count),
+        _ => None,
+    }
+}
+
 /// The function that says what a loop over a type of the program goes through, and what that is.
 pub(crate) fn gone_through(sigs: &Signatures, ty: Ty) -> Option<(&'static str, Ty)> {
     let Ty::Named(name, args) = ty else {
@@ -167,6 +208,28 @@ impl<'s> Checker<'s> {
         }
         self.consume(inner, &looked, cx);
         used
+    }
+
+    /// The fix that makes a deque of a list, where it stands in the call or where the variable
+    /// that is lent gets it.
+    pub(super) fn made_deque(&self, a: &Node, looked: &Looked, cx: &Cx<'_>) -> Option<Fix> {
+        let lent = a.kids.first().filter(|_| a.kind == Kind::Ref)?;
+        let deque = |list: &Node| Node::new(Kind::Call, ".to_deque", vec![list.clone()]);
+        let how = "make something of the list that the values are taken out of";
+        if lent.kind == Kind::Call {
+            let better = Node::new(Kind::Ref, "&mut", vec![deque(lent)]);
+            return Some(self.swap(cx, a, &better, how.to_string()));
+        }
+        let decl = looked.var().and_then(|v| cx.vars[v].decl)?;
+        let is_open = decl.kind == Kind::LetMut && decl.kids[0].val == "_";
+        if !is_open || lent.kind != Kind::Var {
+            return None;
+        }
+        let mut better = decl.clone();
+        better.kids[1] = deque(&decl.kids[1]);
+        let text = crate::printer::print_snippet(&better);
+        let op = PatchOp::replace(cx.path_of(decl)?, decl.hash(), text);
+        Some(Fix::new(how, op))
     }
 
     /// Notes what a chain uses, for the functions that go on with it.
@@ -372,7 +435,11 @@ impl<'s> Checker<'s> {
             let shows = |f: &&str| {
                 let acts = n.kids[1..].iter().any(super::acts);
                 let asks = OTHERS.contains(f) || acts && FOR_EACH.contains(f);
-                asks && crate::lower::acting(&n.kids[0]).0 > 0
+                let of = n.kids.first();
+                let gives =
+                    |k: &Node| matches!(k.target.get(), Some(Ty::Named(of, _)) if of_iter(of));
+                let one_by_one = of.is_some_and(|k| gives(k) && is_chain(k));
+                asks && (one_by_one || crate::lower::acting(&n.kids[0]).0 > 0)
             };
             let here = function.filter(shows).map(|f| (n, f));
             here.or_else(|| n.kids.iter().find_map(wrong))
@@ -430,9 +497,17 @@ impl<'s> Checker<'s> {
 
     /// `a..` as a value: the numbers from `a` on.
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        let kind = cx.written_number(None);
+        let is_char =
+            n.kids[0].kind == Kind::Char || self.operand_ahead(n, 0, cx) == Some(Ty::Char);
+        let kind = match is_char {
+            true => Ty::Char,
+            false => cx.written_number(None),
+        };
         self.ends(n, kind, cx);
         cx.chains.insert(std::ptr::from_ref(n) as usize, Vec::new());
+        if is_char {
+            return iter_of(kind);
+        }
         let kind = n.kids[0]
             .ty
             .get()

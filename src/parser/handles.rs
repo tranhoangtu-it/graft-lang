@@ -431,18 +431,25 @@ impl Parser {
     /// `*operand`. A borrowed variable stands for the value it borrows, so there is mostly
     /// nothing for the star to say.
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
+        let at = self.pos;
         self.bump()?;
         let is_first = *self.peek() != T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
-        let changes = |t: &T| *t == T::Assign || super::stmts::compound(t).is_some();
-        if self.entry_until == self.last_end && !changes(self.peek()) {
-            let made = super::habits::made_entry(operand);
-            return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+        if self.entry_until == self.last_end {
+            if !self.is_place_here(at) {
+                let made = super::entries::made_entry(operand);
+                return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+            }
+            // `(*map.entry(key).or_default()).max(3)`
+            if self.is_handed_on(at) && *self.peek() == T::RParen && !self.is_changed_from(1) {
+                return Ok(super::entries::made_entry(operand));
+            }
         }
         // What a function lends is another name for a place; this is what is there.
-        if self.gives_place(&operand) {
+        let is_there = self.gives_place(&operand) && !self.is_handed_on(at);
+        if is_there || self.is_value_of_place(&operand, at) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         // `(*x).sin()` is not the `sin` that a trait has for a look at a number, as `x.sin()` is.

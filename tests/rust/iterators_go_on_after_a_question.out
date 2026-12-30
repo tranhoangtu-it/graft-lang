@@ -1,0 +1,13 @@
+Some(1) true Some(6)
+Some(10) Some(11)
+Some(2) Some(15)
+Some(17) Some(18)
+false Some(22)
+Some(4) Some(25)
+[26, 27] 3
+7 14 21 28 [7, 14, 21, 28]
+true Some(9)
+Some(10) false
+Some(1) true
+Some(81) Some(144) Some(7)
+Some(441)

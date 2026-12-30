@@ -96,7 +96,8 @@ fn all_agree(name: &str, cases: Vec<(PathBuf, String, String)>) {
 fn rust_programs_print_the_same() {
     let cases = programs("tests/rust").into_iter().map(|p| {
         let want = std::fs::read_to_string(p.with_extension("out")).expect("what it prints");
-        (p, String::new(), want)
+        let input = std::fs::read_to_string(p.with_extension("in")).unwrap_or_default();
+        (p, input, want)
     });
     all_agree("rust", cases.collect());
 }

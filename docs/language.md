@@ -1411,9 +1411,9 @@ only one can own, such as a `Mutex` or a `Receiver`, can't be copied out of a li
 or `remove`. `s.spawn` can't be called in a thread of the scope `s`, the parts of a list that
 `chunks_mut` gives can't go to threads, and there is no `Arc::get_mut`, `Arc::make_mut` or `thread::current`.
 
-What Rust hands on as an `impl Iterator` is a list here, worked out at once. A chain whose lambdas print or change
-something can't be kept, handed on or returned like that, since it would happen at another time. This is seen
-in the lambda itself, not in the functions it calls.
+What Rust hands on as an `impl Iterator` is a list here, worked out at once. A function can take values from it, by
+`mut it: impl Iterator<Item = T>` or `it: &mut impl Iterator<Item = T>`, and the caller goes on where it stopped. A chain whose
+lambdas print or change something can't be kept, handed on or returned like that, since it would happen at another time.
 
 A variable that gives its values one by one without an end, such as `v.iter().cycle()` or `(1..).map(f)`,
 answers `next()` and `by_ref()`. A question that stops at the first answer, such as `any`, `find`,

@@ -306,8 +306,13 @@ fn Instant::checked_sub(moment: &Instant, d: Duration) -> option<Instant> {
     if before { none } else { some(Instant::sub_duration(clone(moment), d)) }
 }
 
-fn Instant::add(moment: Instant, d: Duration) -> Instant {
-    Instant { ns: moment.ns + to_i64(d.secs) * 1000000000 + d.nanos }
+fn Instant::add(moment: Instant, d: Duration, __line: i64, __site: i64) -> Instant {
+    // The clock counts nanoseconds, which is enough for 292 years.
+    let ns = if d.secs < 9000000000 { moment.ns + to_i64(d.secs) * 1000000000 + d.nanos } else { -1 };
+    if ns < moment.ns {
+        panic("overflow when adding duration to instant");
+    }
+    Instant { ns: ns }
 }
 
 // A moment of the clock of the system, as seconds and what is left since 1970 in UTC.

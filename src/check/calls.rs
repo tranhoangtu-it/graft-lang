@@ -179,6 +179,12 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     }
 }
 
+/// Whether the values of a range or a set can be a list for the parameter, as an iterator over
+/// them is for `it: impl Iterator<Item = i32>`.
+fn takes_list_of(param: Ty, got: Ty) -> bool {
+    matches!(param.target(), Ty::Vec(_)) && got.items().is_some()
+}
+
 /// Whether it is a map, or what leads to one.
 fn is_map(ty: Ty, cx: &Cx<'_>) -> bool {
     let mut ty = cx.resolve(ty);
@@ -407,7 +413,10 @@ impl<'s> Checker<'s> {
             };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
-            let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
+            let is_own = |c: &Callee<'_>| {
+                let first = c.sig.params.first();
+                first.is_some_and(|p| could_take(*p, got) || takes_list_of(*p, got))
+            };
             let has_own =
                 |c: &Callee<'_>| c.of.is_some() || matches!(got, Ty::Named(..) | Ty::Dyn(..));
             if let Some(callee) = own.filter(is_own).filter(has_own) {
@@ -834,6 +843,15 @@ impl<'s> Checker<'s> {
             matches!(first, Some(Ty::Slice(..))) && got.is_some_and(|g| g.items().is_some())
         };
         let exact = known.iter().position(|c| fits(c) && !is_wide(c));
+        // `first(1..5)` is the `first` of the program, which takes a list, in any case.
+        let is_own = |c: &Callee<'_>| {
+            let first = c.sig.params.first().zip(got);
+            let takes = first.is_some_and(|(p, g)| takes_list_of(*p, g));
+            let takes = takes && c.sig.params.len() == n.kids.len();
+            !method && !sigs.runtime && !is_library(&c.full) && (takes || fits(c))
+        };
+        let own = known.iter().position(is_own);
+        let exact = own.or(exact);
         let best = exact.or_else(|| known.iter().position(fits));
         if let (None, Some(got)) = (best.filter(|_| got.is_some()), got.filter(|_| method)) {
             // What anything has that can be read or written to.
@@ -1107,6 +1125,35 @@ impl<'s> Checker<'s> {
                 let callee = Callee {
                     full: full.to_string(),
                     sig: sigs.function(full)?,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
+        if matches!(callee.full.as_str(), "std::vec::first" | "std::vec::take") {
+            if let Some(better) = super::iterators::only_some_lines(n) {
+                let how = "read only the lines that are wanted".to_string();
+                let fix = self.swap(cx, n, &better, how);
+                let msg = "`lines` reads all lines of the input at once, and nothing is left for what reads after this; `lines_up_to(n)` reads the first ones".to_string();
+                self.error(cx, "E0604", n, msg, Some(fix));
+                return None;
+            }
+        }
+        if callee.full == "std::option::flatten" {
+            // `for x in lists.get(key).into_iter().flatten()`: what is in the list, if there is one.
+            let inside = first.as_ref().map(|l| cx.resolve(l.ty).target());
+            let list = match inside {
+                Some(Ty::Named("option", [inside])) => Some(cx.resolve(*inside).target()),
+                _ => None,
+            };
+            let is_list = list.is_some_and(|t| t.element().is_some() || t.items().is_some());
+            let sigs: &'s Signatures = self.sigs;
+            let other = "std::option::unwrap_or_default";
+            if let Some(sig) = sigs.function(other).filter(|_| is_list) {
+                let callee = Callee {
+                    full: other.to_string(),
+                    sig,
                     fits: true,
                     of: None,
                 };
@@ -1484,12 +1531,10 @@ impl<'s> Checker<'s> {
         // Whether what the values come from goes on after the call.
         let called = cx.called.take();
         let is_of_library = std::mem::take(&mut cx.is_of_library);
-        let keeps = matches!(
-            called.as_deref(),
-            Some(
-                "std::iter::next" | "std::iter::by_ref" | "std::iter::peek" | "std::iter::next_if"
-            )
-        );
+        let function = called
+            .as_deref()
+            .and_then(|f| f.strip_prefix("std::iter::"));
+        let keeps = function.is_some_and(super::iterators::goes_on_after);
         let mut lent: Vec<Lent> = Vec::new();
         // Where the part of the log about each argument starts.
         let mut marks: Vec<usize> = Vec::with_capacity(params.len() + 1);
@@ -1754,7 +1799,14 @@ impl<'s> Checker<'s> {
         }
         if wrong_kind {
             let marker = if mutable { "&mut" } else { "&" };
-            let better = Node::new(Kind::Ref, marker, vec![inner.clone()]);
+            // `size(map.entry(key).or_default())` makes the entry, whoever looks at it then.
+            let is_entry = a.val == "&mut"
+                && inner.kind == Kind::Index
+                && inner.kids[0].ty.get().is_some_and(|ty| is_map(ty, cx));
+            let better = match is_entry {
+                true => crate::parser::made_entry(a.clone()),
+                false => Node::new(Kind::Ref, marker, vec![inner.clone()]),
+            };
             let why = if mutable {
                 "the function changes this argument"
             } else {
@@ -1997,6 +2049,14 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
+        // `number(&mut "7 8".split(' '))` where values are taken from what is handed over.
+        if let (Ty::Ref(Ty::Named("deque", _), true), Ty::Vec(_)) = (param, got) {
+            if let Some(fix) = self.made_deque(a, looked, cx) {
+                let msg = format!("argument: expected `{}`, found a list", param.name());
+                self.error(cx, "E0201", a, msg, Some(fix));
+                return;
+            }
+        }
         // `Store::open("data")` where a `P: AsRef<Path>` or `impl Into<PathBuf>` is taken.
         if param.target() == super::PATH && got.target() == Ty::String {
             let msg = "this takes a path".to_string();
@@ -2004,7 +2064,10 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", a, msg, Some(fix));
             return;
         }
-        let is_parts = matches!(got, Ty::Vec(Ty::Char | Ty::String));
+        let is_parts = matches!(
+            got,
+            Ty::Vec(Ty::Char | Ty::String) | Ty::Named("range", [Ty::Char])
+        );
         let is_joined = is_parts && matches!(param, Ty::Ref(Ty::String, false));
         // Any other borrowed parameter is not converted by a call around it.
         if matches!(param, Ty::Ref(..) | Ty::Slice(..)) && !is_joined {

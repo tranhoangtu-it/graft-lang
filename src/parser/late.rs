@@ -140,6 +140,11 @@ fn shows(n: &Node, asked: &dyn Fn(&str) -> bool) -> bool {
     given.iter().any(is_acting) || shows(from, asked)
 }
 
+/// The same where it is not known which functions of the program do.
+pub(super) fn shows_itself(n: &Node) -> bool {
+    shows(n, &|_| false)
+}
+
 /// Whether a chain begins with a range: `(0..n).map(..)`
 pub(super) fn is_of_range(n: &Node) -> bool {
     match (n.kind, n.kids.first()) {

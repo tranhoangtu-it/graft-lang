@@ -240,7 +240,11 @@ impl Parser {
             match n.kind {
                 Kind::Var => Some(n.val.as_str()).filter(|name| is_it(name)),
                 Kind::Ref => shown(&n.kids[0], is_it),
-                Kind::Call if matches!(&*n.val, "format" | "dbg") => {
+                Kind::Call if matches!(&*n.val, "format" | "dbg" | "clone" | ".clone" | "some") => {
+                    n.kids.iter().find_map(|k| shown(k, is_it))
+                }
+                // The values of a tuple or a list.
+                Kind::StructLit | Kind::FieldInit | Kind::ArrayLit => {
                     n.kids.iter().find_map(|k| shown(k, is_it))
                 }
                 _ => None,

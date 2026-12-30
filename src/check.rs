@@ -63,7 +63,7 @@ pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, SAME};
 pub(crate) use foreign::ITSELF;
-pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
+pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;
@@ -830,6 +830,9 @@ impl<'s> Checker<'s> {
         if holds {
             msg.push_str("; take the value out with `.unwrap()`, `?` or `match`");
         }
+        if what == "end of the range" && matches!(got, Ty::F64 | Ty::F32) {
+            msg.push_str("; a range has whole numbers or characters: compare with both ends, as in `low <= x && x < high`");
+        }
         if let (Ty::Vec(_), Ty::Named("iter", _)) = (want, got) {
             msg.push_str("; these come one by one, and `.collect()` makes a list of them, if there is an end to them");
         }
@@ -930,19 +933,27 @@ impl<'s> Checker<'s> {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }
-            // `words.collect::<HashSet<_>>().into_iter().collect()`
+            // `words.collect::<HashSet<_>>().into_iter().collect()`, and `total(set.iter())`
+            // where `total` takes an `impl Iterator`.
             (Ty::Vec(_), Ty::Named("set" | "BTreeSet" | "deque" | "heap", _))
-                if n.kind == Kind::Call =>
+                if n.kind == Kind::Call || what == "argument" =>
             {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the values".to_string()))
+            }
+            (Ty::Vec(_), Ty::Named("map" | "BTreeMap", _)) if what == "argument" => {
+                let call = Node::new(Kind::Call, ".entries", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "make a list of the entries".to_string()))
             }
             // Input that is not as it should be ends the program.
             _ if holds && n.kind == Kind::Call && is_input(n) => {
                 let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "take it out with `unwrap`".to_string()))
             }
-            (Ty::Ref(Ty::String, false), Ty::Vec(Ty::Char | Ty::String)) => {
+            (
+                Ty::Ref(Ty::String, false),
+                Ty::Vec(Ty::Char | Ty::String) | Ty::Named("range", [Ty::Char]),
+            ) => {
                 let nothing = Node::new(Kind::Str, "", vec![]);
                 let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))

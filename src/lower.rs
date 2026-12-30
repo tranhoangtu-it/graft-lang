@@ -497,6 +497,11 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// The type of an operand: that of the value where a function gives the place of one.
+    fn seen(&self, n: &Node) -> R<Ty> {
+        Ok(self.ty(n)?.target())
+    }
+
     /// What the checker found a name to refer to: the full name and type arguments.
     fn target(&self, n: &Node) -> Option<(&'static str, &'static [Ty])> {
         match self.concrete(n.target.get()?) {

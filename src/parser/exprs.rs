@@ -32,7 +32,7 @@ pub(crate) fn binary_strength(op: &str) -> u8 {
     }
 }
 
-fn binary_operator(t: &T) -> Option<&'static str> {
+pub(super) fn binary_operator(t: &T) -> Option<&'static str> {
     Some(match t {
         T::OrOr => "||",
         T::AndAnd => "&&",
@@ -61,6 +61,12 @@ const NO_LENGTH: &str =
 
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
+
+/// Whether a function gives what its type begins with: `Default::default`.
+fn gives_empty(n: &Node) -> bool {
+    let body = n.kids.last().and_then(|body| body.kids.last());
+    n.kind == Kind::Lambda && body.is_some_and(|b| b.kind == Kind::Call && b.val == "empty")
+}
 
 /// Whether one of the patterns fits the value: a `match` that gives a `bool`.
 pub(super) fn fits(value: Node, patterns: Vec<Node>, span: Span) -> Node {
@@ -445,6 +451,19 @@ impl Parser {
             "next_back" if starts_over => "last",
             name => name,
         };
+        // The rest goes on from its end, which a list of what is left does not say.
+        let goes_on_after = |n: &Node| {
+            let is_lent = n.kind == Kind::Ref && n.val == "&mut" && habits::is_place(&n.kids[0]);
+            is_lent || n.kind == Kind::Call && n.val == ".by_ref"
+        };
+        if name == "rev" && kids.len() == 1 && goes_on_after(&kids[0]) {
+            let msg = "`rev` takes all values out of an iterator here, also those that nobody asks for; take them from its end with `next_back()`, or go through a copy: `it.clone().rev()`";
+            return self.err("E0002", msg.to_string());
+        }
+        if name == "lines" && kids[0].kind == Kind::Call && kids[0].val == ".by_ref" {
+            let msg = "`lines` reads all there is at once, and `by_ref` says that something goes on after it; read the lines that are wanted one by one, `input.read_line(&mut line)?`, or give all lines a name, `let mut lines = input.lines();`, and take from them";
+            return self.err("E0002", msg.to_string());
+        }
         let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
             true => habits::taking(name, kids.len()),
             false => name,
@@ -458,6 +477,7 @@ impl Parser {
             self.counted_until = end;
         }
         Self::without_orders(&mut kids);
+        self.one_after_the_other(name, &mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
         let name = match goes_on || of_own {
@@ -488,6 +508,14 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
+        let is_of_entry = name == "iter_mut" && self.entry_until == kids[0].span.end;
+        let name = match name == "or_insert_with" && kids.get(1).is_some_and(gives_empty) {
+            true => {
+                kids.truncate(1);
+                "or_default"
+            }
+            false => name,
+        };
         let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
         if let Some(list) = &places_in {
             elements::by_position_alone(name, &mut kids, list);
@@ -524,15 +552,19 @@ impl Parser {
             }
             _ => habits::method(name, kids, &wanted),
         };
-        if let Some(list) = places_in {
+        // How many there are is the same whether they change or not.
+        if let Some(list) = places_in.filter(|_| name != "count") {
             elements::of_list(&mut n, &list);
+        }
+        if is_of_entry {
+            self.entry_before(&n, start)?;
         }
         let is_entry = matches!(name, "or_default" | "or_insert" | "or_insert_with");
         if is_entry && n.kind == Kind::Ref && n.kids[0].kind == Kind::Index {
-            match self.is_looked_at() {
-                true => n = habits::made_entry(n),
-                false => self.entry_until = end,
-            }
+            n = self.entry(n, name == "or_default", end)?;
+        }
+        if name == "unwrap_or_default" {
+            n = self.start_written(n);
         }
         if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
@@ -579,13 +611,14 @@ impl Parser {
         let is_done = is_open || is_late || goes_through && habits::has_function(&n);
         // A function of a type of the program can give a range or a set. One that is called
         // `collect` itself, with arguments, is no `collect` of Rust.
+        let is_lazy = is_list && (habits::is_lazy(&n, self.beside.next) || self.is_of_lazy(&n));
         let is_own = is_list
             && n.kind == Kind::Call
             && n.val != ".collect"
             && n.val
                 .strip_prefix('.')
                 .is_some_and(|f| self.is_own_function(f));
-        let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
+        let n = match is_own || is_list && is_done || is_lazy {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };
@@ -598,22 +631,6 @@ impl Parser {
 
     fn is_own_function(&self, name: &str) -> bool {
         self.functions.iter().any(|f| f == name)
-    }
-
-    /// Whether what follows a value only looks at it: a function that changes nothing is called,
-    /// or a field is read.
-    fn is_looked_at(&self) -> bool {
-        let (T::Dot, T::Ident(path)) = (self.peek(), self.peek2()) else {
-            return false;
-        };
-        let last = path.rsplit('.').next().unwrap_or(path);
-        match self.toks.get(self.pos + 2).map(|t| &t.t) {
-            // One of the program lends what is there for itself, if it changes that.
-            Some(T::LParen) => habits::LOOKS.contains(&last) || self.is_own_function(last),
-            Some(T::Assign | T::Dot | T::LBracket) => false,
-            Some(t) => super::stmts::compound(t).is_none(),
-            None => false,
-        }
     }
 
     /// `(a, b)`; returns where it ends.
@@ -1001,7 +1018,7 @@ impl Parser {
                 }
                 let of_rust =
                     |args| habits::function(&name, args).map(|n| self.of_library(&name, n));
-                let mut n = match known.or_else(of_rust) {
+                let mut n = match known.or_else(of_rust).map(|n| self.start_written(n)) {
                     // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
                     Ok(mut made)
                         if !types.is_empty() && crate::ast::is_known_variant(&made.val) =>

@@ -403,7 +403,9 @@ impl<'a> Lowerer<'a> {
             if given_by(self.types, ty).is_some() {
                 let node = if n.kind == Kind::Ref { &n.kids[0] } else { n };
                 let stays = matches!(node.target.get(), Some(Ty::Named(check::IN_PLACE, _)));
-                let place = match is_there || stays {
+                // One that was made for this call is nowhere yet.
+                let is_made = !is_place(node) && !matches!(self.ty(node)?, Ty::Ref(..));
+                let place = match (is_there || stays) && !is_made {
                     true => self.spot(n)?.place.address()?,
                     false => {
                         let values = self.value_of(n, ty)?;
@@ -927,6 +929,12 @@ impl<'a> Lowerer<'a> {
                 }
                 self.set(out[0], Expr::Get(*x));
                 self.set(*x, Expr::bin(Bin::Add, Expr::Get(*x), step.clone()));
+                if ty == Ty::Char && left.is_none() {
+                    // The numbers from D800 to DFFF are no characters.
+                    let is_none = Expr::bin(Bin::Eq, Expr::Get(*x), Expr::Const(0xD800));
+                    let after = vec![Stmt::Set(*x, Expr::Const(0xE000))];
+                    self.out.push(Stmt::If(is_none, after, Vec::new()));
+                }
                 Ok(())
             }
             Lazy::Made { f, may_end } => {
@@ -1366,7 +1374,7 @@ impl<'a> Lowerer<'a> {
             _ => {}
         }
         let from = self.values_of(self.ty(&n.kids[0])?)?;
-        let lazy = self.open_from(&n.kids[0], function == "next")?;
+        let lazy = self.open_from(&n.kids[0], check::goes_on_after(function))?;
         let width = self.layouts.width(ret)?;
         let result = self.word_locals(width);
         let words =

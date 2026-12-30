@@ -718,6 +718,20 @@ const TAKES_ONE: [&str; 15] = [
 ];
 const TAKES_NONE: [&str; 4] = ["collect", "enumerate", "peekable", "sum"];
 
+/// Whether an end of the range that is asked for a value is a number with a point, and the
+/// value a place, which can be looked at twice.
+fn is_between_points(args: &[Node]) -> bool {
+    fn is_point(n: &Node) -> bool {
+        n.kind == Kind::Float || n.kind == Kind::Unary && is_point(&n.kids[0])
+    }
+    fn calls(n: &Node) -> bool {
+        n.kind == Kind::Call || n.kids.iter().any(calls)
+    }
+    let x = &args[1];
+    let x = if x.kind == Kind::Ref { &x.kids[0] } else { x };
+    args[0].kids.iter().any(is_point) && (is_place(x) && !calls(x) || is_point(x))
+}
+
 /// What `receiver.name::<types>(args)` is called here. `args` starts with the receiver.
 pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     // The function says whether it changes what it is called on.
@@ -785,6 +799,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
         "as_bytes" | "into_bytes" if count == 1 => call(".bytes", args),
+
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
             call(&format!(".{name}"), args.swap_remove(0).kids)
@@ -873,8 +888,36 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "sum" | "product" if super::said::is_total(&args[0], types) => {
             call(&format!(".{name}::<{}>", types[0].name()), args)
         }
+        // `(3..).contains(&x)`, without going through what never ends.
+        "contains" if count == 2 && args[0].kind == Kind::Range && args[0].val == "a.." => {
+            let from = args.remove(0).kids.swap_remove(0);
+            let x = looked_at(args.swap_remove(0));
+            Node::new(Kind::Binary, "<=", vec![from, x])
+        }
+        // `(0.0..=1.0).contains(&x)`: there are no ranges of numbers with a point.
+        "contains" if count == 2 && args[0].kind == Kind::Range && is_between_points(&args) => {
+            let (range, x) = (args.remove(0), looked_at(args.remove(0)));
+            let last = if range.val.contains('=') { "<=" } else { "<" };
+            let is_from = range.val.starts_with('a');
+            let mut ends = range.kids.into_iter();
+            let side = |op: &str, a: Node, b: Node| Node::new(Kind::Binary, op, vec![a, b]);
+            let from = if is_from { ends.next() } else { None };
+            let from = from.map(|from| side("<=", from, x.clone()));
+            let to = ends.next().map(|to| side(last, x, to));
+            match (from, to) {
+                (Some(from), Some(to)) => side("&&", from, to),
+                (one, other) => one.or(other).unwrap_or_else(|| call("empty", vec![])),
+            }
+        }
         // `x.zip(1..)` counts along.
-        "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
+        "zip"
+            if count == 2
+                && args[1].kind == Kind::Range
+                && args[1].val == "a.."
+                && args[1].kids[0].kind != Kind::Char
+                && !is_lazy(&args[0], false)
+                && !super::late::shows_itself(&args[0]) =>
+        {
             let from = args.swap_remove(1).kids;
             args.extend(from);
             call(".zip_from", args)
@@ -1040,47 +1083,6 @@ fn are_for_the_same(a: &Node, b: &Node) -> bool {
             .any(|s| matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple))
     };
     is_plain(a) && is_plain(b) && a.kids[0].val == b.kids[0].val && !declares(a)
-}
-
-/// Functions that change nothing about what they are called on, whatever that is.
-pub(super) const LOOKS: [&str; 26] = [
-    "iter",
-    "len",
-    "is_empty",
-    "first",
-    "last",
-    "get",
-    "contains",
-    "contains_key",
-    "keys",
-    "values",
-    "clone",
-    "to_vec",
-    "to_string",
-    "as_str",
-    "chars",
-    "join",
-    "is_some",
-    "is_none",
-    "unwrap_or",
-    "map",
-    "abs",
-    "pow",
-    "max",
-    "min",
-    "copied",
-    "cloned",
-];
-
-/// `map.entry(key).or_default()` where it is only looked at: the entry is there from then on all
-/// the same. `map[key]` alone would make none, unless something in it changes.
-pub(super) fn made_entry(place: Node) -> Node {
-    let span = place.span;
-    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-    let mut all = place_of(place).kids;
-    let body = new(Kind::Block, "", vec![new(Kind::Call, "empty", vec![])]);
-    all.push(new(Kind::Lambda, "", vec![body]));
-    new(Kind::Call, ".or_insert_with", all)
 }
 
 /// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
@@ -1392,6 +1394,15 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             let make = new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body]);
             return call(".map", vec![call(all, vec![list]), make]);
         }
+        // `let ((a, b), c): ((Vec<_>, Vec<_>), Vec<_>) = ..unzip()`
+        Some(ty) if ty.tuple_parts().is_some_and(|parts| parts.len() == 2) => {
+            let span = list.span;
+            let apart = call(".unzip", vec![list]).at(span);
+            return match two_kinds("unzip", &[], to) {
+                Some(kinds) => into_two(apart, kinds),
+                None => apart,
+            };
+        }
         // What comes out of a function for lists is one already.
         Some(Ty::Vec(of)) if is_other(&list) => &super::said::making(".to_vec", &[*of]),
         _ if is_other(&list) || is_new_entry(&list) => ".to_vec",
@@ -1692,7 +1703,16 @@ impl Parser {
                 let toks = self.toks[start + 1..].to_vec();
                 let mut p = Parser::new(toks, self.file);
                 p.aliases = self.aliases.clone();
+                p.aliased_arrays = self.aliased_arrays.clone();
+                p.counts = self.counts.clone();
                 if let Ok((name, params, ty)) = p.alias() {
+                    let is_array = |t: Ty| matches!(t, Ty::Arr(..));
+                    let written = p.written.filter(|ty| ty.any(&mut |t| is_array(t)));
+                    if let Some(written) = written {
+                        let written = super::entries::with_lengths(written, super::entries::NAMED);
+                        let own = (params.clone(), written);
+                        self.aliased_arrays.insert(name.clone(), own);
+                    }
                     self.aliases.insert(name, (params, ty));
                 }
             }
@@ -1719,7 +1739,8 @@ impl Parser {
 
     /// The type that `name<args>` was declared to stand for.
     pub(super) fn aliased(&self, name: &str, args: &[Ty]) -> Option<Ty> {
-        let (params, ty) = self.aliases.get(name)?;
+        let written = self.aliased_arrays.get(name);
+        let (params, ty) = written.or_else(|| self.aliases.get(name))?;
         if params.len() != args.len() {
             return None;
         }
@@ -1777,10 +1798,17 @@ impl Parser {
                     _ => false,
                 }
         };
+        // `input.by_ref().lines()` is about something that is read from.
+        let reads = |after: &[crate::lexer::Token]| {
+            let (dot, function) = (after.get(3).map(|t| &t.t), after.get(4).map(|t| &t.t));
+            dot == Some(&T::Dot)
+                && matches!(function, Some(T::Ident(f)) if f == "lines" || f.starts_with("read"))
+        };
         // A field can be called `next` as well.
         rest[..end]
             .windows(2)
-            .any(|w| asks(&w[0].t) && w[1].t == T::LParen)
+            .enumerate()
+            .any(|(i, w)| asks(&w[0].t) && w[1].t == T::LParen && !reads(&rest[i..end]))
             || (0..end.saturating_sub(8)).any(|i| {
                 // The arguments of a call have parentheses as well.
                 let before = (self.pos + i).checked_sub(1).map(|at| &self.toks[at].t);
