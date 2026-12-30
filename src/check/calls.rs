@@ -2,7 +2,7 @@
 //! take, and that no borrow made for a call can be disturbed by its other
 //! arguments.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, TAKE_SOME};
 use crate::defs::{
     can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
 };
@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -45,22 +45,50 @@ pub(super) struct Callee<'s> {
 /// Which argument of a function for texts says what to look for, where that need not be a
 /// text.
 fn pattern_at(function: &str) -> Option<usize> {
-    match function.strip_prefix("std::string::")? {
-        "split" | "contains" | "index_of" | "rfind" | "starts_with" | "ends_with"
-        | "trim_matches" | "trim_start_matches" | "trim_end_matches" | "split_once" | "replace"
-        | "strip_prefix" | "strip_suffix" | "count" | "matches" => Some(1),
-        "splitn" => Some(2),
-        _ => None,
-    }
+    let name = function.strip_prefix("std::string::")?;
+    let at = PATTERNS.iter().find(|(known, _)| *known == name)?.1;
+    Some(at)
 }
+
+/// The functions of a text that look for something in it, and which argument says for what.
+/// The library has each of them three times: for a text, and with `_where` and `_any` after
+/// the name for a function and for a list of characters.
+const PATTERNS: [(&str, usize); 26] = [
+    ("contains", 1),
+    ("starts_with", 1),
+    ("ends_with", 1),
+    ("index_of", 1),
+    ("rfind", 1),
+    ("count", 1),
+    ("split", 1),
+    ("rsplit", 1),
+    ("split_inclusive", 1),
+    ("split_terminator", 1),
+    ("rsplit_terminator", 1),
+    ("splitn", 2),
+    ("rsplitn", 2),
+    ("split_once", 1),
+    ("rsplit_once", 1),
+    ("matches", 1),
+    ("rmatches", 1),
+    ("match_indices", 1),
+    ("rmatch_indices", 1),
+    ("trim_matches", 1),
+    ("trim_start_matches", 1),
+    ("trim_end_matches", 1),
+    ("strip_prefix", 1),
+    ("strip_suffix", 1),
+    ("replace", 1),
+    ("replacen", 1),
+];
 
 /// The library keeps functions for one kind of value in a module named after it.
 pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
     Some(match ty {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
-        Ty::I64 => "i64",
-        Ty::Int(kind) => kind.name(),
+        Ty::I64 | Ty::Unkinded(_) => "i64",
+        Ty::Int(kind) => kind.module(),
         Ty::F64 => "f64",
         Ty::F32 => "f32",
         Ty::Char => "char",
@@ -68,6 +96,30 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
         Ty::Named(name, _) if BUILTIN_TYPES.contains(&name) => name,
         _ => return None,
     })
+}
+
+/// Whether a function of whole numbers says what happens where the result would leave the range
+/// of the kind. Of a length these are the ones of a number without a sign; every other
+/// function takes it as the `i64` that it is for the operators.
+fn leaves_range(name: &str) -> bool {
+    const FIRST: [&str; 5] = [
+        "checked_",
+        "saturating_",
+        "wrapping_",
+        "overflowing_",
+        "rotate_",
+    ];
+    FIRST.iter().any(|first| name.starts_with(first))
+        || matches!(name, "abs_diff" | "reverse_bits" | "swap_bytes")
+}
+
+/// Whether the result of such a function starts over from the other end, so that it shows
+/// as the `u64` it is. What stops, or is `none`, stays a length.
+fn starts_over(name: &str) -> bool {
+    !["checked_", "saturating_"]
+        .iter()
+        .any(|first| name.starts_with(first))
+        && name != "abs_diff"
 }
 
 /// Where to look for a function that the module of a type does not have: any collection
@@ -121,7 +173,23 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     }
 }
 
+/// Whether a call says that the library is meant: `std::max(a, b)`, or `i64::max(a, b)` for a
+/// function `name` that `i64` has not got from the program.
+fn names_library(written: &str, name: &str) -> bool {
+    let written = written.trim_start_matches('.');
+    let written = written.split_once("::<").map_or(written, |(name, _)| name);
+    written.split_once("::").is_some_and(|(owner, last)| {
+        last == name && (owner == crate::defs::LIBRARY || BUILTIN_TYPES.contains(&owner))
+    })
+}
+
 impl<'s> Checker<'s> {
+    /// Whether a value is of a type of the library, which says what a call with a dot means.
+    fn is_of_library(&self, ty: Ty) -> bool {
+        receiver_module(ty).is_some()
+            || matches!(ty, Ty::Named(name, _) if self.sigs.is_library_type(name))
+    }
+
     /// `list.into_iter()` before a function. The list stays as it is and `into_iter` says
     /// nothing, unless something happens at the end of each element: in Rust that is after
     /// each round.
@@ -154,13 +222,34 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        // The types written at the call that this one is an argument of are for that one.
+        let around = cx.type_args.take();
+        let ty = self.call_alone(n, want, cx);
+        cx.type_args = around;
+        ty
+    }
+
+    fn call_alone<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let (written, types) = without_types(&n.val);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
-        let written = written.trim_start_matches('.');
+        let written = match n.val == TAKE_SOME {
+            true => "take",
+            false => written.trim_start_matches('.'),
+        };
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
         }
+        // `T::max(a, b)` for a type parameter `T` is `max(a, b)`, which is there for any type,
+        // unless a trait of the program gives `T` a function of that name.
+        let written = match self.of_param(written, cx) {
+            Some((param, any @ ("max" | "min" | "clamp" | "cmp" | "partial_cmp")))
+                if self.function_by_trait(param, any, cx).is_none() =>
+            {
+                any
+            }
+            _ => written,
+        };
         if let Some((param, function)) = self.of_param(written, cx) {
             // `T::new(a)` for a type parameter `T`.
             let sigs: &'s Signatures = self.sigs;
@@ -209,6 +298,11 @@ impl<'s> Checker<'s> {
                 return made;
             }
         }
+        // `std::max(a, b)` is what the library has, whatever the program calls `max`.
+        let written = match written.strip_prefix("std::") {
+            Some(rest) if !rest.contains("::") && self.sigs.function(written).is_none() => rest,
+            _ => written,
+        };
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let whole_name = written;
         let written = match written.split_once("::") {
@@ -240,13 +334,21 @@ impl<'s> Checker<'s> {
             }
             self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
         });
+        // With a dot, a value of the library has what the library says, under the name it has
+        // here: no function of the program is called that way in Rust.
+        let of_library = looked
+            .as_ref()
+            .is_some_and(|l| !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
+        let names_library = !self.sigs.runtime && names_library(&n.val, written);
         let name = match same {
             _ if has_own => written,
-            Some(known) if method && is_builtin(known) => known,
-            Some(known) if !self.is_declared(written, cx.module) => known,
+            // `let count = |s: &str| ..; count(text)`
+            Some(_) if !method && !names_library && cx.callable(written).is_some() => written,
+            Some(known) if method && (is_builtin(known) || of_library) => known,
+            Some(known) if names_library || !self.is_declared(written, cx.module) => known,
             _ => written,
         };
-        if !method {
+        if !method && !names_library {
             if let Some((var, ty)) = cx.callable(name) {
                 let once = ty.called_once();
                 if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
@@ -369,7 +471,13 @@ impl<'s> Checker<'s> {
             "peek" => Some("front"),
             _ => None,
         };
-        let known = |c: &Callee<'_>| c.fits || first.is_none();
+        // With a dot, a value of the library has the library's, not a `find` of the program.
+        let of_value = first
+            .as_ref()
+            .is_some_and(|l| method && !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
+        let known = |c: &Callee<'_>| {
+            (c.fits || first.is_none()) && (!of_value || of_library(c) || c.of.is_some())
+        };
         let found = match other.filter(|_| !found.as_ref().is_some_and(known)) {
             Some(other) => self
                 .resolve_callee(n, other, method, first.as_ref(), cx)
@@ -403,11 +511,21 @@ impl<'s> Checker<'s> {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
-        let is_number = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == Ty::I64);
+        let of = first.as_ref().map(|l| cx.resolve(l.ty));
+        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
-        self.call_function(n, name, callee, first, want, cx)
+        let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
+        let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
+        let made = self.call_function(n, name, callee, first, want, cx)?;
+        if !stays {
+            return Some(made);
+        }
+        // Asked of a number without a sign, the answer is a length again.
+        let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
+        cx.note(n, made);
+        Some(made)
     }
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
@@ -421,8 +539,17 @@ impl<'s> Checker<'s> {
         if !n.val.starts_with('.') || n.kids.len() < 2 {
             return name;
         }
-        match (name, of) {
+        // `set.take(&x)`. No `x` is written as a number: that says how many of them.
+        let is_value = n.kids[1].kind != Kind::Int && n.val != TAKE_SOME;
+        match (name, of.map(Ty::target)) {
             ("replace", Some(Ty::Named("option", _))) => "put_in",
+            ("take", Some(Ty::Named("set" | "BTreeSet", _))) if is_value => "take_out",
+            // `m.iter().nth(1)` has nothing to do with the key 1.
+            ("get", Some(Ty::Named("set" | "BTreeSet" | "map" | "BTreeMap", _)))
+                if n.val == ".nth" =>
+            {
+                "nth"
+            }
             _ => name,
         }
     }
@@ -478,7 +605,10 @@ impl<'s> Checker<'s> {
             Ty::Named(ty, _) if sigs.is_library_type(ty) => Some(ty),
             _ => None,
         });
-        let receiver = got.and_then(receiver_module).or(of_library);
+        let receiver = match got {
+            Some(LEN) if !leaves_range(name) => Some("i64"),
+            _ => got.and_then(receiver_module).or(of_library),
+        };
         let special = match is_chain {
             true => of_chains.clone(),
             false => receiver.map(in_library),
@@ -505,12 +635,20 @@ impl<'s> Checker<'s> {
             false => None,
         };
         let plain = elsewhere.or(plain);
+        // `std::max(a, b)` and `i64::max(a, b)` are never a function `max` of the program.
+        let (written, _) = without_types(&n.val);
+        // The library itself names its own modules that way, as `f64::name` in `f32`.
+        let is_named = !sigs.runtime && names_library(written, name);
+        let is_library = |full: &String| full.split("::").next() == Some(crate::defs::LIBRARY);
+        let [inside, package, plain, beside] = [inside, package, plain, beside]
+            .map(|full| full.filter(|f| !is_named || is_library(f)));
         // `text.trim()` is what the library has for a text, also in a program with a function
-        // `trim`, and even inside of that one.
+        // `trim`, and even inside of that one. The same for what it has for any value, as
+        // `1.max(2)`.
         let names = match method && (receiver.is_some() || got.and_then(receiver_module).is_some())
         {
             true => [
-                own, special, wider, inside, package, plain, beside, library, of_chains,
+                own, special, wider, library, inside, package, plain, beside, of_chains,
             ],
             false => [
                 own, inside, package, plain, beside, special, wider, library, of_chains,
@@ -724,15 +862,16 @@ impl<'s> Checker<'s> {
             };
             let kind = match what.kind {
                 Kind::Lambda => Some("where"),
-                Kind::Var | Kind::ArrayLit => {
+                Kind::Str | Kind::Char => None,
+                // Whatever gives the value: its type says which of the three it is.
+                _ => {
                     let looked = self.child(n, at, cx, |c, a, cx| c.peel(a, None, cx))?;
-                    match cx.resolve(looked.ty) {
+                    match cx.resolve(looked.ty).target() {
                         Ty::Fn(..) => Some("where"),
                         ty if ty.element().is_some() => Some("any"),
                         _ => None,
                     }
                 }
-                _ => None,
             };
             let sigs: &'s Signatures = self.sigs;
             let other = kind.map(|kind| format!("{}_{kind}", callee.full));
@@ -878,6 +1017,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
+        if cx.reads && !cx.is_of_library {
+            cx.made
+                .extend(args.iter().map(|t| (*t, callee.full.clone())));
+        }
         if !self.of_trait(n, name, &callee.full, callee.of, &args, cx) {
             return None;
         }
@@ -1002,10 +1145,13 @@ impl<'s> Checker<'s> {
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
         let read = match (full, args) {
             ("std::string::parse", [t, e]) => Some((*t, *e, "from_str")),
-            ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
+            ("std::try_into", [from, t, e]) => {
+                Some((*t, *e, crate::projected::tried_from(cx.resolve(*from))))
+            }
             _ => None,
         };
-        if read.is_some() {
+        if let Some((ty, ..)) = read {
+            cx.read.push(ty);
             cx.readings.extend(read);
             self.settle_readings(cx);
         }
@@ -1026,9 +1172,9 @@ impl<'s> Checker<'s> {
                 |sigs, t| match t {
                     t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
-                    t => t.is_whole(),
+                    t => t.is_whole() || t == Ty::Char,
                 },
-                "`try_into` makes a whole number or a type with a function `try_from`, not a `_`",
+                "`try_into` makes a whole number, a character or a type with a function `try_from`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
                 *r,
@@ -1130,9 +1276,15 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
+            let asked = match is_of_library && !receiver {
+                true => cx.asked_by_library(n, i, *param),
+                false => *param,
+            };
+            let param = &asked;
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             self.no_second_state(n, &n.kids[i], cx);
+            Self::note_named(&n.kids[i], cx);
             let (outer, mark) = (cx.vars.len(), cx.mark());
             if let Ty::Named("iter", [elem]) = *param {
                 let used = self.child(n, i, cx, |c, a, cx| {
@@ -1373,10 +1525,27 @@ impl<'s> Checker<'s> {
             (Kind::Var, _) => true,
             (Kind::Call, Some(Ty::Named(function, _))) => {
                 let is_copy = matches!(function, "clone" | "format" | "std::to_string");
-                is_copy || function.starts_with("std::new_") || self.makes_own(n)
+                is_copy
+                    || function.starts_with("std::new_")
+                    || self.makes_own(n)
+                    || Self::makes_list(n, function)
             }
             _ => false,
         }
+    }
+
+    /// Whether a function of the library makes a list of its own, as in
+    /// `&mut "abcd".chars().collect()` and `&mut v.iter().map(f).collect()`. An element that
+    /// is a list itself, as `rows.max()` gives one, is a part of what it was taken from in
+    /// Rust, and so is what a function such as `iter_mut` gives.
+    fn makes_list(n: &Node, function: &str) -> bool {
+        let of_lists = ["std::string::", "std::vec::", "std::range::", "std::iter::"];
+        let made = n.ty.get();
+        let is_list = matches!(made, Some(Ty::Vec(_) | Ty::Named("deque", _)));
+        let first = n.kids.first().and_then(|k| k.ty.get()).map(Ty::target);
+        let is_element = first.and_then(Ty::element) == made;
+        let lends = function.ends_with("_mut") || function.ends_with("by_ref");
+        is_list && !is_element && !lends && of_lists.iter().any(|m| function.starts_with(m))
     }
 
     /// Whether the value is made here by the program itself. What a function of the library
@@ -1449,7 +1618,10 @@ impl<'s> Checker<'s> {
         // serves where one is called with a borrow of it.
         if let (Ty::Fn(wants, _), Ty::Fn(has, ret)) = (param, got) {
             let alike = |(w, h): (&Ty, &Ty)| match (cx.resolve(*w), *h) {
-                (Ty::Ref(t, false), h) if h.is_scalar() && matches!(*t, Ty::Infer(_)) => {
+                (Ty::Ref(t, false), h)
+                    if h.is_scalar() && matches!(*t, Ty::Infer(_))
+                        || h.is_whole() && matches!(*t, Ty::Unkinded(_)) =>
+                {
                     w.to_owned()
                 }
                 (Ty::Ref(t, false), h) if h.is_scalar() && *t == h => w.to_owned(),
@@ -1559,7 +1731,7 @@ impl<'s> Checker<'s> {
                 got.name()
             );
             let list = |t: Ty| {
-                let elem = t.element().or((t == RANGE).then_some(Ty::I64));
+                let elem = t.element().or(t.items().filter(|_| t.is_range()));
                 elem.map_or(t, |e| Ty::Vec(e.leak()))
             };
             let fix = self.made_short(cx, a, list(param.target()), list(got));
@@ -1580,5 +1752,21 @@ impl Looked {
                     matches!(vars[v].ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
                 })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Otherwise a list of characters would be taken for the text they make together.
+    #[test]
+    fn what_looks_for_a_text_looks_for_characters_too() {
+        let sigs = crate::prelude::signatures().expect("the library loads");
+        for (name, at) in super::PATTERNS {
+            for ending in ["", "_where", "_any"] {
+                let full = format!("std::string::{name}{ending}");
+                let sig = sigs.function(&full);
+                assert!(sig.is_some_and(|s| s.params.len() > at), "{full}");
+            }
+        }
     }
 }

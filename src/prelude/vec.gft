@@ -188,7 +188,7 @@ fn is_empty<T>(v: &[T]) -> bool {
     len(v) == 0
 }
 
-fn index_of<T>(v: &[T], x: &T) -> option<i64> {
+fn index_of<T>(v: &[T], x: &T) -> option<usize> {
     for i in 0..len(v) {
         if v[i] == x {
             return some(i);
@@ -200,6 +200,11 @@ fn index_of<T>(v: &[T], x: &T) -> option<i64> {
 // A copy of the element at `i`, if there is one.
 fn get<T>(v: &[T], i: i64) -> option<T> {
     if i < 0 || i >= len(v) { none } else { some(clone(v[i])) }
+}
+
+// The same for what is no list, such as a map, where `get` takes a key.
+fn nth<T>(v: &[T], i: i64) -> option<T> {
+    get(v, i)
 }
 
 fn contains<T>(v: &[T], x: &T) -> bool {
@@ -382,7 +387,7 @@ fn map_while<T, U>(v: &[T], f: fn(&T) -> option<U>) -> vec<U> {
 fn dedup_by_key<T, K>(v: &mut vec<T>, key: fn(&T) -> K) {
     let mut out: vec<T> = [];
     for x in v {
-        if len(out) == 0 || key(out[len(out) - 1]) != key(x) {
+        if len(out) == 0 || key(x) != key(out[len(out) - 1]) {
             out.push(clone(x));
         }
     }
@@ -440,7 +445,7 @@ fn all<T>(v: &[T], wanted: fn(&T) -> bool) -> bool {
     true
 }
 
-fn count<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+fn count<T>(v: &[T], wanted: fn(&T) -> bool) -> usize {
     let mut out = 0;
     for x in v {
         out += to_i64(wanted(x));
@@ -458,7 +463,7 @@ fn find<T>(v: &[T], wanted: fn(&T) -> bool) -> option<T> {
     none
 }
 
-fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<usize> {
     for i, x in v {
         if wanted(x) {
             return some(i);
@@ -468,7 +473,7 @@ fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
 }
 
 // The place of the last element that is wanted.
-fn rposition<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+fn rposition<T>(v: &[T], wanted: fn(&T) -> bool) -> option<usize> {
     for i in (0..len(v)).rev() {
         if wanted(v[i]) {
             return some(i);
@@ -583,13 +588,14 @@ fn min<T>(v: &[T], __line: i64, __site: i64) -> T {
     clone(v[best])
 }
 
+// The greatest element, the last of several.
 fn max<T>(v: &[T], __line: i64, __site: i64) -> T {
     if len(v) == 0 {
         __none_in("max");
     }
     let mut best = 0;
     for i, x in v {
-        if x > v[best] {
+        if x >= v[best] {
             best = i;
         }
     }
@@ -621,6 +627,16 @@ fn greatest_by<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<T> {
     if len(v) == 0 { none } else { some(max_by(v, order)) }
 }
 
+// Whether `x` takes the place of the best one so far. An order says so with that one before
+// `x`, as in Rust; one that only says whether the first comes before the second cannot.
+fn __is_least<T, R>(order: fn(&T, &T) -> R, x: &T, best: &T) -> bool {
+    if __gives_order(order) { __after(order(best, x)) } else { __before(order(x, best)) }
+}
+
+fn __is_greatest<T, R>(order: fn(&T, &T) -> R, x: &T, best: &T) -> bool {
+    if __gives_order(order) { !__after(order(best, x)) } else { !__before(order(x, best)) }
+}
+
 // The least element by an order as for `sort_by`, the first of several.
 fn min_by<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> T {
     if len(v) == 0 {
@@ -628,7 +644,7 @@ fn min_by<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> T 
     }
     let mut best = 0;
     for i in 1..len(v) {
-        if __before(order(v[i], v[best])) {
+        if __is_least(order, v[i], v[best]) {
             best = i;
         }
     }
@@ -642,7 +658,7 @@ fn max_by<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> T 
     }
     let mut best = 0;
     for i in 1..len(v) {
-        if !__before(order(v[i], v[best])) {
+        if __is_greatest(order, v[i], v[best]) {
             best = i;
         }
     }
@@ -696,7 +712,7 @@ fn zip<T, U>(v: &[T], w: &[U]) -> vec<(T, U)> {
     out
 }
 
-fn enumerate<T>(v: &[T]) -> vec<(i64, T)> {
+fn enumerate<T>(v: &[T]) -> vec<(usize, T)> {
     let mut out: vec<(i64, T)> = __room(len(v));
     for i, x in v {
         out.push((i, clone(x)));
@@ -1073,7 +1089,7 @@ fn permutations<T>(v: &[T]) -> vec<vec<T>> {
 }
 
 // How many elements of a sorted list are less than `x`: where it is, or would be.
-fn lower_bound<T>(v: &[T], x: &T) -> i64 {
+fn lower_bound<T>(v: &[T], x: &T) -> usize {
     let mut low = 0;
     let mut high = len(v);
     while low < high {
@@ -1088,7 +1104,7 @@ fn lower_bound<T>(v: &[T], x: &T) -> i64 {
 }
 
 // How many elements of a sorted list are not greater than `x`.
-fn upper_bound<T>(v: &[T], x: &T) -> i64 {
+fn upper_bound<T>(v: &[T], x: &T) -> usize {
     let mut low = 0;
     let mut high = len(v);
     while low < high {
@@ -1102,44 +1118,69 @@ fn upper_bound<T>(v: &[T], x: &T) -> i64 {
     low
 }
 
-// Where `x` is in a sorted list, or where it would have to go.
-fn binary_search<T>(v: &[T], x: &T) -> result<i64, i64> {
-    let i = lower_bound(v, x);
-    if i < len(v) && v[i] == x { ok(i) } else { err(i) }
+// Where `x` is in a sorted list, or where it would have to go. All searches here ask about
+// the same elements in the same order as those of Rust, so that they find the same one of
+// several that are equal.
+fn binary_search<T>(v: &[T], x: &T) -> result<usize, usize> {
+    let mut size = len(v);
+    if size == 0 {
+        return err(0);
+    }
+    let mut at = 0;
+    while size > 1 {
+        let half = size / 2;
+        if v[at + half] <= x {
+            at += half;
+        }
+        size -= half;
+    }
+    match v[at].cmp(x) {
+        Ordering::Equal => ok(at),
+        Ordering::Less => err(at + 1),
+        Ordering::Greater => err(at),
+    }
 }
 
 // The same where `order` says how an element compares with the one that is looked for.
-fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<i64, i64> {
-    let mut low = 0;
-    let mut high = len(v);
-    while low < high {
-        let middle = (low + high) / 2;
-        match order(v[middle]) {
-            Ordering::Less => { low = middle + 1; }
-            _ => { high = middle; }
-        }
+fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<usize, usize> {
+    let mut size = len(v);
+    if size == 0 {
+        return err(0);
     }
-    if low < len(v) && order(v[low]) == Ordering::Equal { ok(low) } else { err(low) }
+    let mut at = 0;
+    while size > 1 {
+        let half = size / 2;
+        if order(v[at + half]) != Ordering::Greater {
+            at += half;
+        }
+        size -= half;
+    }
+    match order(v[at]) {
+        Ordering::Equal => ok(at),
+        Ordering::Less => err(at + 1),
+        Ordering::Greater => err(at),
+    }
 }
 
-fn binary_search_by_key<T, K>(v: &[T], key: &K, of: fn(&T) -> K) -> result<i64, i64> {
-    let low = v.partition_point(|x| of(x) < key);
-    if low < len(v) && of(v[low]) == key { ok(low) } else { err(low) }
+fn binary_search_by_key<T, K>(v: &[T], key: &K, of: fn(&T) -> K) -> result<usize, usize> {
+    binary_search_by(v, |x| of(x).cmp(key))
 }
 
 // How many elements are wanted, where these come before all others.
-fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
-    let mut low = 0;
-    let mut high = len(v);
-    while low < high {
-        let middle = (low + high) / 2;
-        if wanted(v[middle]) {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
+fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> usize {
+    let mut size = len(v);
+    if size == 0 {
+        return 0;
     }
-    low
+    let mut at = 0;
+    while size > 1 {
+        let half = size / 2;
+        if wanted(v[at + half]) {
+            at += half;
+        }
+        size -= half;
+    }
+    if wanted(v[at]) { at + 1 } else { at }
 }
 
 fn is_sorted<T>(v: &[T]) -> bool {
@@ -1231,15 +1272,38 @@ fn sort_by_key<T, K>(v: &mut [T], key: fn(&T) -> K) {
     __sort(v, |a, b| key(a) < key(b), false);
 }
 
+// Sorts by what `key` gives, and asks for it once for each element, in order.
+fn sort_by_cached_key<T, K>(v: &mut [T], key: fn(&T) -> K) {
+    let n = len(v);
+    if n < 2 {
+        return;
+    }
+    let mut keyed: vec<(K, i64)> = __room(n);
+    for i, x in v {
+        keyed.push((key(x), i));
+    }
+    __sort(&mut keyed, |a, b| a.0 < b.0, false);
+    let step = __stride(v);
+    let base = __word(v) + 8;
+    let spare = __new_list(n, step);
+    for i, k in keyed {
+        __copy(base + k.1 * step, spare + 8 + i * step, step);
+    }
+    __copy(spare + 8, base, n * step);
+    __drop_list(spare);
+}
+
 // Sorts runs of eight in place, then merges runs from the list to a second one and
-// back, twice as long each time. `natural` is for `<` instead of `less`.
+// back, twice as long each time. `natural` is for `<` instead of `less`. A short list is
+// one run, which compares the same elements in the same order as Rust does.
 fn __sort<T>(v: &mut [T], less: fn(&T, &T) -> bool, natural: bool) {
     let n = len(v);
     let step = __stride(v);
     let base = __word(v) + 8;
+    let run = if n <= 20 { 31 } else { 7 };
     for i in 1..n {
         let mut j = i;
-        while j & 7 != 0 {
+        while j & run != 0 {
             let wrong = if natural { v[j] < v[j - 1] } else { less(v[j], v[j - 1]) };
             if !wrong {
                 break;
@@ -1248,7 +1312,7 @@ fn __sort<T>(v: &mut [T], less: fn(&T, &T) -> bool, natural: bool) {
             j -= 1;
         }
     }
-    if n <= 8 {
+    if n <= 20 {
         return;
     }
     let spare = __new_list(n, step);

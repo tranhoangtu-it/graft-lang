@@ -1,0 +1,37 @@
+Some(4)
+None
+Some(6)
+None false
+None false
+None false
+{2, 8, 10, 12, 14, 16, 18}
+[2, 8] [2, 8, 10, 12, 14, 16, 18]
+8 -1
+[2, 8, 10]
+[2, 8] Some(18)
+10
+18,16
+2
+2 8 
+0:2 1:8 
+{2, 8}
+[8, 10]
+Some(10) Some(2)
+Some(18) Some(18)
+Some(7) None
+true false [1] Some(8) None
+Some(8) Some(1)
+[1, 8] Some(1)
+Some("ann") None
+took ann
+0
+Some((3, 'c')) None
+Some('a') None
+["1a", "3c"]
+Some((1, 5)) None Some(5)
+Some(1) None
+Some(6) Some(7) [5, 6]
+"eh" Some('h')
+ab [9, 8, 7] Some(9)
+Some((0, 3)) [(0, 3), (1, 2)]
+Some(true) None

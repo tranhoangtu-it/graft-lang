@@ -468,6 +468,7 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
+        self.iterators.clear();
         let own = self.own_targets(&params);
         let mut body = self.block()?;
         body.kids.splice(0..0, own);

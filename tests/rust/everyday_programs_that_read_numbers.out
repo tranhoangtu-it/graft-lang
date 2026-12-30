@@ -1,0 +1,16 @@
+[Int(3), Num(4.5), Op('+'), Num(1e19), Int(-7)]
+5
+(4, 1, -0.5)
+240 3
+Some((1, 2, 3)) None None
+Ok([1, 2, 3, 4]) Err("256: number too large to fit in target type") Err("3 parts") Err("-4: invalid digit found in string")
+Some(750) None None None
+Some(14) None None
+[Ok(1), Ok(2), Err(ParseIntError { kind: PosOverflow })]
+["1", "2"] ["300"]
+3
+1.5
+1
+moved
+true
+{"a": 1, "b": 0, "c": 0} 1

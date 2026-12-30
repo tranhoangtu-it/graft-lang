@@ -469,7 +469,10 @@ impl Parser {
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {
             init = habits::looked_at(init);
         }
-        if init.val == ".bytes" && !mutable && !has_parts && self.is_only_indexed(&name) {
+        // The bytes of a text that has a place are read where they lie; `b"text"` has none.
+        let of_place =
+            init.val == ".bytes" && init.kids.first().is_some_and(|t| t.kind != Kind::Str);
+        if of_place && !mutable && !has_parts && self.is_only_indexed(&name) {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
         }
         let mut moves = None;
@@ -504,6 +507,11 @@ impl Parser {
             self.tails |= mutable;
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
+        }
+        // `let it = s.iter();`: what `it.take(n)` means is not what the set itself does.
+        self.iterators.retain(|known| *known != name);
+        if self.iter_until == self.last_end {
+            self.iterators.push(name.clone());
         }
         // In a program with a `next` of its own that can be called as well.
         let is_list =

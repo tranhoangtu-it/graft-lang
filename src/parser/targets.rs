@@ -307,7 +307,9 @@ impl Parser {
                 Ok(Some(all_at_once(both, span)))
             }
             // `std::mem::swap(&mut a, &mut { next })`: what has no name cannot be a `&mut` here.
-            (true, false) | (false, true) if !habits::is_place(&own) || !habits::is_place(&other) => {
+            (true, false) | (false, true)
+                if !habits::is_place(&own) || !habits::is_place(&other) =>
+            {
                 let name = if is_one(&own) { own.val } else { other.val };
                 let msg = format!("`{name}` is a `&mut` and changes places only with another variable that is one; give it another place by an assignment, `{name} = &mut place;`");
                 self.err("E0002", msg)

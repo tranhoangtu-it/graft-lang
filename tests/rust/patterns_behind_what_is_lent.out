@@ -1,0 +1,27 @@
+1 is ann
+someone
+2 is bob
+bobbed
+3 unknown
+nobody
+x first
+last yes
+hi
+five
+on
+off
+off
+a
+set
+['a', 'z']
+idle
+busy zero
+busy 5
+out
+[Idle, Busy(0), Busy(5)]
+zero with a
+b now 11
+as_mut zero
+as_ref zero
+ok some zero
+ok some zero

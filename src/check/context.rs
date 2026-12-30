@@ -384,7 +384,7 @@ pub(super) struct Cx<'a> {
     /// The variables in scope, innermost last.
     pub(super) scope: Vec<usize>,
     /// What each type variable stands for, once known.
-    infer: Vec<Option<Ty>>,
+    pub(super) infer: Vec<Option<Ty>>,
     /// The types of expressions that never yield a value.
     never: Vec<u32>,
     /// Nodes noted with a type that was not complete at the time.
@@ -435,6 +435,20 @@ pub(super) struct Cx<'a> {
     /// go with them, as long as the first is not known. The third says by which function a
     /// type of the program does that.
     pub(super) readings: Vec<(Ty, Ty, &'static str)>,
+    /// Whether the function makes a value of something by a call that leaves it to the place of
+    /// the value which type that is. Only then are its whole numbers without a kind.
+    pub(super) reads: bool,
+    /// The types of all that was made in such a way.
+    pub(super) read: Vec<Ty>,
+    /// The same for what functions of the program gave, with their names: whether it was read is
+    /// looked at only if nothing says what it is.
+    pub(super) made: Vec<(Ty, String)>,
+    /// The numbers without a kind, and those of them that were used as a position or a count.
+    pub(super) unkinded: Vec<u32>,
+    pub(super) positions: Vec<u32>,
+    /// Those of them that are the ends of a range as a value, which has no room for a number of
+    /// 128 bits.
+    pub(super) in_ranges: Vec<u32>,
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
     /// The places that values which are places themselves were made of, in the order in
@@ -445,6 +459,8 @@ pub(super) struct Cx<'a> {
     /// What the chains made so far use, by the addresses of their nodes, and what the last
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,
+    /// A lambda of the function does something besides giving a value.
+    pub(super) has_acting: bool,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -533,10 +549,17 @@ impl<'a> Cx<'a> {
             doubts: Vec::new(),
             demands: Vec::new(),
             readings: Vec::new(),
+            reads: false,
+            read: Vec::new(),
+            made: Vec::new(),
+            unkinded: Vec::new(),
+            positions: Vec::new(),
+            in_ranges: Vec::new(),
             leaving: Vec::new(),
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
+            has_acting: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
@@ -938,7 +961,7 @@ impl<'a> Cx<'a> {
             return ty;
         }
         ty.map(&mut |t| match t {
-            Ty::Infer(i) => self.infer[i as usize].map(|t| self.resolve(t)),
+            Ty::Infer(i) | Ty::Unkinded(i) => self.infer[i as usize].map(|t| self.resolve(t)),
             _ => None,
         })
     }
@@ -949,6 +972,9 @@ impl<'a> Cx<'a> {
         let (a, b) = (self.resolve(a), self.resolve(b));
         if a == b {
             return true;
+        }
+        if let Some(fits) = self.say_unkinded(a, b) {
+            return fits;
         }
         if a.is_whole() && b.is_whole() {
             // What was taken for an `i64` so far may be a number of another kind.

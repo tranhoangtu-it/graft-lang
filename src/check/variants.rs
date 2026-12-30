@@ -57,7 +57,7 @@ impl<'s> Checker<'s> {
         let variant = last_part(&n.val);
         let head = &n.val[..n.val.len() - variant.len()];
         let list = names.join(", ");
-        let fix = self.did_you_mean(cx, n, variant, names.into_iter(), |best| {
+        let fix = self.member_you_mean(cx, n, (variant, owner), names.into_iter(), |best| {
             format!("{head}{best}")
         });
         let msg = format!("enum `{owner}` has no variant `{variant}`; it has {list}");
@@ -79,8 +79,17 @@ impl<'s> Checker<'s> {
             return None;
         };
         let member = &def.members[at];
-        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        // `ok::<i64, string>(n)` says what nothing else may say.
+        let written = cx.type_args.take().filter(|_| n.kind == Kind::Call);
+        let args: Vec<Ty> = match written.filter(|w| w.len() == def.generics.len()) {
+            Some(written) => written,
+            None => def.generics.iter().map(|_| cx.fresh()).collect(),
+        };
         let ty = Ty::with_args(found.owner, &args);
+        // `Some::<u8>(x)`
+        for (arg, written) in args.iter().zip(cx.type_args.take().unwrap_or_default()) {
+            cx.unify(*arg, written);
+        }
         self.adopt(ty, want, cx);
         cx.note_target(n, &format!("{}::{}", found.owner, member.name), &args);
         let slots: Vec<Ty> = member

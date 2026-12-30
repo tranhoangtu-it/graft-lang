@@ -93,10 +93,8 @@ fn start(name: &str, src: &str, limited: bool) -> Running {
     if limited {
         command.arg("limited");
     }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("start the server");
+    command.stdout(Stdio::piped());
+    let mut child = graft::runner::start(&mut command).expect("start the server");
     let stdout = child.stdout.take().expect("a pipe");
     let (tell, told) = mpsc::channel();
     thread::spawn(move || {

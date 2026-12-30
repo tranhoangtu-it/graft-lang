@@ -28,8 +28,9 @@ struct map<K, V> {
     slots: vec<i64>,
 }
 
-// The numbers `a..b`: `count` of them, `from` first, `step` apart.
-struct range {
+// The numbers `a..b`: `count` of them, `from` first, `step` apart. They are of the kind `N`,
+// that of the ends; `range` alone is one of plain numbers.
+struct range<N> {
     from: i64,
     step: i64,
     count: i64,
@@ -126,12 +127,16 @@ fn min<T>(a: T, b: T) -> T {
     if b < a { b } else { a }
 }
 
+// Of two that are equal the second, as `min` gives the first: so the two are never the same one.
 fn max<T>(a: T, b: T) -> T {
-    if b > a { b } else { a }
+    if a > b { a } else { b }
 }
 
 // The value, or the bound it is beyond.
-fn clamp<T>(x: T, low: T, high: T) -> T {
+fn clamp<T>(x: T, low: T, high: T, __line: i64, __site: i64) -> T {
+    if low > high {
+        panic("`clamp` takes the lower bound first, and here it is above the upper one");
+    }
     if x < low { low } else if x > high { high } else { x }
 }
 
@@ -140,13 +145,28 @@ fn hash<T>(x: &T) -> i64 {
     __hash(x)
 }
 
+// What `to = from.clone()` does.
+fn clone_from<T>(to: &mut T, from: &T) {
+    *to = clone(from);
+}
+
 fn cmp<T>(a: &T, b: &T) -> Ordering {
     if a < b { Ordering::Less } else if b < a { Ordering::Greater } else { Ordering::Equal }
 }
 
-// The same for numbers that may be no number, which stand to none.
+// The same for values that may stand in no order, as a number that is none does to any other:
+// `__order` gives the least number there is for those.
 fn partial_cmp<T>(a: &T, b: &T) -> option<Ordering> {
-    if a < b || a == b || a > b { some(cmp(a, b)) } else { none }
+    let order = __order(a, b);
+    if order > 0 {
+        some(Ordering::Greater)
+    } else if order == 0 {
+        some(Ordering::Equal)
+    } else if order == -9223372036854775807 - 1 {
+        none
+    } else {
+        some(Ordering::Less)
+    }
 }
 
 // Lets two places change their values.

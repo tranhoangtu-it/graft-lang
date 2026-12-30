@@ -485,6 +485,7 @@ impl Parser {
                         self.beside.ends |= own == "drop";
                         self.beside.has_function(own);
                         self.beside.says(own);
+                        self.functions.push(own.to_string());
                     }
                 }
                 _ => {}

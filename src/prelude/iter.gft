@@ -53,7 +53,7 @@ fn inspect<T>(it: iter<T>, f: fn(&T)) -> iter<T> {
     __start()
 }
 
-fn enumerate<T>(it: iter<T>) -> iter<(i64, T)> {
+fn enumerate<T>(it: iter<T>) -> iter<(usize, T)> {
     __start()
 }
 
@@ -132,7 +132,7 @@ fn find_map<T, U>(it: iter<T>, f: fn(T) -> option<U>) -> option<U> {
     __start()
 }
 
-fn position<T>(it: iter<T>, wanted: fn(T) -> bool) -> option<i64> {
+fn position<T>(it: iter<T>, wanted: fn(T) -> bool) -> option<usize> {
     __start()
 }
 

@@ -192,7 +192,7 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
         (Val::Int(i), _, Some(_)) => text = format!("{prefix}{}", base(i)).into_bytes(),
         _ => v.show(&mut text, spec.quoted),
     }
-    if spec.plus && text.first() != Some(&b'-') {
+    if spec.plus && text.first() != Some(&b'-') && text != b"NaN" {
         text.insert(0, b'+');
     }
     let count = text.iter().filter(|b| *b & 0xC0 != 0x80).count();
@@ -207,6 +207,10 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
             .into_bytes()
     };
     match spec.side {
+        _ if spec.zeros && numeric => {
+            let sign = usize::from(matches!(text.first(), Some(b'-' | b'+'))) + prefix.len();
+            text.splice(sign..sign, vec![b'0'; missing]);
+        }
         Side::Left => text.extend(fill(missing)),
         Side::Natural if !numeric => text.extend(fill(missing)),
         Side::Natural | Side::Right => {
@@ -215,10 +219,6 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
         Side::Center => {
             text.splice(0..0, fill(missing / 2));
             text.extend(fill(missing - missing / 2));
-        }
-        Side::Zeros => {
-            let sign = usize::from(matches!(text.first(), Some(b'-' | b'+'))) + prefix.len();
-            text.splice(sign..sign, vec![b'0'; missing]);
         }
     }
     text
@@ -565,12 +565,17 @@ impl<'a> Machine<'a> {
                 x
             }
             .clone(),
-            ("max", [x, y]) => if y.order(x) == Some(Ordering::Greater) {
-                y
-            } else {
+            // Of two that are equal the second, as `min` gives the first.
+            ("max", [x, y]) => if x.order(y) == Some(Ordering::Greater) {
                 x
+            } else {
+                y
             }
             .clone(),
+            ("clamp", [_, low, high]) if low.order(high) == Some(Ordering::Greater) => {
+                let why = "`clamp` takes the lower bound first, and here it is above the upper one";
+                return self.trap(why, n);
+            }
             ("clamp", [x, low, high]) => match (x.order(low), x.order(high)) {
                 (Some(Ordering::Less), _) => low.clone(),
                 (_, Some(Ordering::Greater)) => high.clone(),
@@ -827,9 +832,9 @@ impl<'a> Machine<'a> {
             "split" => Val::list(split(s, rest[0].str())),
             "lines" => {
                 let mut parts = split(s, b"\n");
-                if parts.last().is_some_and(|p| p.str().is_empty()) {
-                    parts.pop();
-                }
+                // What follows the last line break is a line if there is something, and it
+                // has no line break that a `\r` could be part of.
+                let last = parts.pop().filter(|p| !p.str().is_empty());
                 let without = |p: Val| {
                     Val::bytes(
                         p.str()
@@ -837,7 +842,7 @@ impl<'a> Machine<'a> {
                             .map_or_else(|| p.str().to_vec(), <[u8]>::to_vec),
                     )
                 };
-                Val::list(parts.into_iter().map(without).collect())
+                Val::list(parts.into_iter().map(without).chain(last).collect())
             }
             "words" => {
                 let parts = words(s).into_iter();
