@@ -1,0 +1,161 @@
+std::i64::gcd divides by y
+std::i64::lcm divides by gcd(a, b)
+std::i64::is_prime calls std::i64::pow_mod
+std::i64::is_prime divides by p
+std::i64::primes divides by i
+std::i64::primes takes [i >> 6]
+std::i64::primes takes [k >> 6]
+std::i64::checked_mul divides by b
+std::i64::checked_div divides by b
+std::i64::checked_rem divides by b
+std::char::to_upper calls std::i64::to_char
+std::char::to_lower calls std::i64::to_char
+std::vec::append takes [i]
+std::vec::first takes [0]
+std::vec::last takes [len(v) - 1]
+std::vec::get_mut takes [i]
+std::vec::index_of takes [i]
+std::vec::get takes [i]
+std::vec::reduce takes [0]
+std::vec::reduce takes [i]
+std::vec::dedup_by_key takes [len(out) - 1]
+std::vec::rposition takes [i]
+std::vec::take_while calls std::vec::slice
+std::vec::skip_while calls std::vec::slice
+std::vec::retain takes [i]
+std::vec::least calls std::vec::min
+std::vec::greatest calls std::vec::max
+std::vec::least_by_key calls std::vec::min_by_key
+std::vec::greatest_by_key calls std::vec::max_by_key
+std::vec::least_by calls std::vec::min_by
+std::vec::greatest_by calls std::vec::max_by
+std::vec::zip takes [i]
+std::vec::take calls std::clamp
+std::vec::take calls std::vec::slice
+std::vec::skip calls std::clamp
+std::vec::skip calls std::vec::slice
+std::vec::split_first calls std::vec::slice
+std::vec::split_first takes [0]
+std::vec::split_last calls std::vec::slice
+std::vec::split_last takes [last]
+std::vec::fill takes [i]
+std::vec::strip_prefix takes [len(w)..]
+std::vec::strip_suffix takes [..len(v) - len(w)]
+std::vec::dedup takes [i]
+std::vec::dedup takes [kept - 1]
+std::vec::counts takes [x]
+std::vec::combinations takes [i - 1]
+std::vec::combinations takes [i]
+std::vec::combinations takes [k]
+std::vec::permutations calls std::vec::swap
+std::vec::permutations takes [i]
+std::vec::permutations takes [k + 1]
+std::vec::permutations takes [k]
+std::vec::permutations takes [other]
+std::vec::lower_bound takes [middle]
+std::vec::upper_bound takes [middle]
+std::vec::binary_search takes [at + half]
+std::vec::binary_search takes [at]
+std::vec::binary_search_by takes [at + half]
+std::vec::binary_search_by takes [at]
+std::vec::partition_point takes [at + half]
+std::vec::partition_point takes [at]
+std::vec::is_sorted takes [i - 1]
+std::vec::is_sorted takes [i]
+std::vec::to_btree_set takes [i + 1]
+std::vec::to_btree_map takes [i]
+std::vec::to_btree_map takes [j]
+std::vec::to_btree_map takes [n + 1]
+std::vec::to_btree_map takes [order[n + 1]]
+std::vec::get_part calls std::vec::slice
+std::vec::chunk_by calls std::vec::slice
+std::vec::chunk_by takes [i - 1]
+std::vec::chunk_by takes [i]
+std::string::pop takes [last]
+std::string::write_line calls std::string::push_char
+std::string::lines takes [found - 1]
+std::string::replace_where calls std::string::push_char
+std::string::replace takes [i]
+std::string::repeat divides by n
+std::string::parse_i64 takes [0]
+std::string::parse_i64 takes [i]
+std::string::try_char takes [0]
+std::string::is_char_boundary takes [at]
+std::string::eq_ignore_ascii_case takes [i]
+std::string::match_indices takes [i]
+std::string::retain calls std::string::push_char
+std::string::rsplit_terminator calls std::vec::remove
+std::string::to_upper calls std::string::push_char
+std::string::to_upper takes [at]
+std::string::to_lower calls std::string::push_char
+std::string::to_lower takes [at]
+std::string::split_ascii_whitespace takes [i]
+std::map::insert takes [i]
+std::map::get takes [i]
+std::map::get_mut takes [i]
+std::map::get_or takes [i]
+std::map::remove calls std::vec::swap_remove
+std::map::remove takes [last]
+std::map::remove takes [moved]
+std::map::get_key_value takes [i]
+std::map::remove_entry takes [i]
+std::map::or_insert takes [key]
+std::map::or_insert_with takes [key]
+std::map::modify_or_insert takes [key]
+std::map::modify_or_insert_with takes [key]
+std::range::contains divides by r.step
+std::set::get takes [i]
+std::deque::get_mut takes [i]
+std::deque::to_vec takes [i]
+std::deque::remove calls std::vec::remove
+std::heap::pop takes [below + 1]
+std::heap::pop takes [below]
+std::BinaryHeap::into_sorted_vec calls std::vec::swap
+std::BTreeMap::insert calls std::vec::insert
+std::BTreeMap::insert takes [c]
+std::BTreeMap::insert takes [i]
+std::BTreeMap::get takes [c]
+std::BTreeMap::get takes [i]
+std::BTreeMap::get_mut takes [c]
+std::BTreeMap::get_mut takes [i]
+std::BTreeMap::get_or takes [c]
+std::BTreeMap::get_or takes [i]
+std::BTreeMap::pop_last takes [c]
+std::BTreeMap::or_insert takes [key]
+std::BTreeMap::or_insert_with takes [key]
+std::BTreeMap::retain takes [c]
+std::BTreeMap::modify_or_insert takes [key]
+std::BTreeMap::modify_or_insert_with takes [key]
+std::BTreeSet::insert calls std::vec::insert
+std::BTreeSet::insert takes [c]
+std::BTreeSet::insert takes [i]
+std::BTreeSet::get takes [c]
+std::BTreeSet::get takes [i]
+std::BTreeSet::split_off calls std::vec::split_off
+std::BTreeSet::pop_last takes [c]
+std::big::checked_div divides by b
+std::big::gcd calls __big_rem
+std::u64::checked_mul divides by b
+std::u64::checked_div divides by b
+std::u64::checked_rem divides by b
+std::u64::gcd divides by y
+std::u64::read takes [i]
+std::u128::checked_div divides by b
+std::u128::checked_rem divides by b
+std::u128::gcd divides by y
+std::u128::lcm divides by gcd(a, b)
+std::u128::isqrt divides by root
+std::u128::parsed calls std::u128::from_str_radix
+std::i128::checked_div divides by b
+std::i128::checked_rem divides by b
+std::i128::lcm divides by gcd(a, b)
+std::i128::parsed calls std::i128::from_str_radix
+std::u32::wrapping_shl divides by BITS
+std::u32::wrapping_shr divides by BITS
+std::u32::rotate_left divides by BITS
+std::u32::rotate_right divides by BITS
+std::u32::checked_div divides by b
+std::u32::checked_rem divides by b
+std::string::from_utf8_lossy calls std::i64::to_char
+std::string::from_utf8_lossy calls std::string::push_char
+std::string::write_formatted_line calls std::string::push_char
