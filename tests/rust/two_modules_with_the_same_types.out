@@ -1,0 +1,6 @@
+Config { size: 1 }
+Config { size: 2, name: "two" } two
+Config { size: 1, name: "old" } old
+1 0
+AAC
+0

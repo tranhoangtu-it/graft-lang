@@ -832,13 +832,31 @@ impl Signatures {
             && full.split("::").skip(1).any(|part| part.starts_with('_'))
     }
 
-    /// The full names `name` can mean in `module`, best first: in the module, at the
-    /// root of its package, as it stands, in the library.
+    /// The full name of what is called `name` in `module` or in one around it. Without such a
+    /// thing, the name it would have in `module`.
+    fn nearest(&self, name: &str, module: &str) -> String {
+        let is_known = |full: &str| {
+            self.fns.contains_key(full)
+                || self.types.contains_key(full)
+                || self.consts.contains_key(full)
+                || self.traits.contains_key(full)
+        };
+        let inside = format!("{module}::{name}");
+        if self.runtime || !module.contains("::") || is_known(&inside) {
+            return inside;
+        }
+        let around = std::iter::successors(module.rsplit_once("::"), |(m, _)| m.rsplit_once("::"));
+        let mut around = around.map(|(outer, _)| format!("{outer}::{name}"));
+        around.find(|full| is_known(full)).unwrap_or(inside)
+    }
+
+    /// The full names `name` can mean in `module`, best first: in the module or the nearest one
+    /// around it, at the root of its package, as it stands, in the library.
     pub(crate) fn candidates(&self, name: &str, module: &str) -> [Option<String>; 4] {
         if let Some(own) = name.strip_prefix(FROM_ROOT) {
             return self.candidates(own, self.package_of(module));
         }
-        let inside = (!module.is_empty()).then(|| format!("{module}::{name}"));
+        let inside = (!module.is_empty()).then(|| self.nearest(name, module));
         let package = self.package_of(module);
         let package =
             (!package.is_empty() && package != module).then(|| format!("{package}::{name}"));
@@ -889,7 +907,7 @@ impl Signatures {
             return self.find_type(own, self.package_of(module));
         }
         if !module.is_empty() {
-            let inside = format!("{module}::{name}");
+            let inside = self.nearest(name, module);
             if self.types.contains_key(&inside) {
                 return Some(intern(&inside));
             }
@@ -933,7 +951,7 @@ impl Signatures {
         if let Some(own) = name.strip_prefix(FROM_ROOT) {
             return self.find_trait(own, self.package_of(module));
         }
-        let inside = format!("{module}::{name}");
+        let inside = self.nearest(name, module);
         if self.traits.contains_key(&inside) {
             return Some(intern(&inside));
         }

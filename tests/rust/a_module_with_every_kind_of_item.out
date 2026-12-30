@@ -1,0 +1,8 @@
+[s2.5 2.5] 6.25 12.5 Sq { side: 2.5, name: "s2.5" }
+s2.5 3 hello
+(2, 1) 203
+609
+[Round, Flat(2), Deep { by: 3 }]
+r
+f2
+d3

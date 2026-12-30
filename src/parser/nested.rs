@@ -307,7 +307,7 @@ impl Look {
                     "use" if matches!(around, Around::Module(_) | Around::Brace) => {
                         skip_to = look.imports(toks, i, around, current);
                     }
-                    _ => look.is_member[i] = is_member(toks, i, around),
+                    _ => look.is_member[i] |= is_member(toks, i, around),
                 },
                 _ => {}
             }
@@ -537,9 +537,10 @@ impl Modules {
         }
         let found = self.member(seen.module, name, more, 0);
         found.or_else(|| {
-            // What the text of a program in Graft says is seen from the root.
-            let is_other = seen.module == 0 || ALWAYS.contains(&name);
-            (!is_other).then(|| self.member(0, name, more, 0))?
+            // In a program in Graft what the modules around this one have is seen as well.
+            let around = std::iter::successors(m.parent, |outer| self.all[*outer].parent);
+            let mut around = around.filter(|_| !ALWAYS.contains(&name));
+            around.find_map(|outer| self.member(outer, name, more, 0))
         })
     }
 
