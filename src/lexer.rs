@@ -232,7 +232,7 @@ fn bytes_of(text: &str) -> Option<(Vec<u8>, usize)> {
 
 /// Reads a string or character literal whose opening quote is at `start`; returns
 /// its decoded contents and the index just past the closing quote.
-fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
+pub(crate) fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
     let quote = if src[start..].starts_with('"') {
         '"'
     } else {
@@ -328,7 +328,7 @@ fn lex_quoted(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
 
 /// `r"text"` and `r#"text"#` at the start of `src`: the text, in which nothing is an escape,
 /// and how many bytes it all takes.
-fn raw_text(src: &str) -> Option<(String, usize)> {
+pub(crate) fn raw_text(src: &str) -> Option<(String, usize)> {
     let rest = src.strip_prefix('r')?;
     let marks = rest.bytes().take_while(|b| *b == b'#').count();
     let inside = rest[marks..].strip_prefix('"')?;
@@ -635,7 +635,7 @@ fn comment_text(after_slashes: &str) -> String {
 }
 
 /// The index just past the `*/` that closes the `/*` at `start`; they can be nested.
-fn block_comment_end(src: &str, start: usize) -> Result<usize, SyntaxError> {
+pub(crate) fn block_comment_end(src: &str, start: usize) -> Result<usize, SyntaxError> {
     let b = src.as_bytes();
     let mut open = 0;
     let mut i = start;

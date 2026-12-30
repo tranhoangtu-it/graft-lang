@@ -135,6 +135,7 @@ impl Proj {
                 text: texts.get(&k).unwrap_or(&file.text).clone(),
                 module: file.module.clone(),
                 shown: file.shown.clone(),
+                written: None,
             });
         }
         copy.analyze();
@@ -503,6 +504,7 @@ impl Workspace {
                 text,
                 module: source.module,
                 shown: source.shown,
+                written: None,
             });
         }
         proj

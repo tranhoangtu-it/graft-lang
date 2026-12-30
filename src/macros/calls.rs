@@ -1,0 +1,718 @@
+//! Finds the calls of the program's macros in the tokens of a file and writes out what they
+//! stand for, by where each stands: among items or statements, as a value or as a pattern.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::extent::{is_closed, last_statement};
+use super::names::{keep_apart, made, Around};
+use super::rules::Macro;
+use super::text::Text;
+use super::tokens::{close_of, escaped, open_of, stringified, Frag, Tok, K};
+use super::Written;
+use crate::diag::line_col;
+use crate::lexer::{lex_quoted, raw_text, SyntaxError};
+
+/// How deep macros can call each other. Rust stops at 128.
+const MAX_CALLS: usize = 200;
+
+/// How many tokens all macros of a file can stand for.
+const MAX_TOKENS: usize = 1 << 20;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    Items,
+    Statements,
+    /// The arms of a `match`.
+    Arms,
+    Value,
+    Pattern,
+}
+
+/// What is known inside of one pair of brackets.
+struct Level {
+    place: Place,
+    /// Where the current item or statement starts.
+    head: usize,
+    /// The `=>` of the current arm was there.
+    is_past_arrow: bool,
+    /// There was a `match` whose `{` is still to come.
+    awaits_arms: bool,
+    /// How many macros there were before it.
+    macros: usize,
+}
+
+impl Level {
+    fn new(place: Place, head: usize, macros: usize) -> Level {
+        Level {
+            place,
+            head,
+            is_past_arrow: false,
+            awaits_arms: false,
+            macros,
+        }
+    }
+}
+
+/// What happens to a part of the tokens.
+enum Step<'s> {
+    Keep(usize, usize),
+    /// The definition of a macro.
+    Gone(usize, usize),
+    /// A call from one token to another, its name, and what it stands for.
+    Made(usize, usize, String, Vec<Tok<'s>>),
+}
+
+/// What is wrong, where, and whether it was found on the way.
+struct Fault {
+    msg: String,
+    code: &'static str,
+    from: usize,
+    to: usize,
+}
+
+/// A variable of the file, by the token that names it.
+struct Variable {
+    at: usize,
+    by_let: bool,
+    /// Where nobody can see it any more.
+    ends: usize,
+}
+
+pub(super) struct Writer<'a, 's> {
+    src: &'s str,
+    path: &'a str,
+    /// The macros that can be seen, the last one of a name first.
+    seen: Vec<(Rc<Macro<'s>>, bool)>,
+    /// All of the file, for one that is called by its path, and those of the other files.
+    all: Vec<Rc<Macro<'s>>>,
+    others: &'a [Rc<Macro<'s>>],
+    words: HashMap<String, usize>,
+    variables: Vec<Variable>,
+    /// Those that can be seen where the call is that is written out.
+    visible: HashSet<String>,
+    /// How many tokens there are so far.
+    count: usize,
+    /// The place of the call in the file.
+    line: usize,
+    col: usize,
+    names: Vec<String>,
+}
+
+fn is_definition(t: &[Tok], i: usize) -> bool {
+    t[i].is("macro_rules") && t.get(i + 1).is_some_and(|t| t.is("!"))
+}
+
+/// All macros that a file defines, those inside of others left out.
+pub(super) fn definitions<'s>(t: &[Tok<'s>]) -> Result<Vec<Rc<Macro<'s>>>, (String, usize)> {
+    let mut all = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if is_definition(t, i) {
+            let read = Macro::read(t, i).map_err(|msg| (msg, i))?;
+            i = read.end;
+            all.push(Rc::new(read));
+        } else {
+            i += 1;
+        }
+    }
+    Ok(all)
+}
+
+fn next_seen<'t, 's>(t: &'t [Tok<'s>], from: usize) -> Option<&'t Tok<'s>> {
+    t.get(from..)?.iter().find(|t| !t.is_hidden())
+}
+
+fn last_seen<'t, 's>(t: &'t [Tok<'s>], to: usize) -> Option<&'t Tok<'s>> {
+    t[..to].iter().rev().find(|t| !t.is_hidden())
+}
+
+/// Where the attributes start that stand right before `at`.
+fn attributes_before(t: &[Tok], at: usize) -> usize {
+    let mut start = at;
+    while start > 0 && t[start - 1].is("]") {
+        match open_of(t, start - 1) {
+            Some(open) if open > 0 && t[open - 1].is("#") => start = open - 1,
+            _ => break,
+        }
+    }
+    start
+}
+
+/// What the `{` at `at` opens, by the words of the item or statement it belongs to.
+fn opened(t: &[Tok], head: usize, at: usize) -> Place {
+    let mut i = head;
+    while i < at {
+        let tok = &t[i];
+        if tok.is("#") {
+            i = close_of(t, i + 1).map_or(at, |end| end + 1);
+            continue;
+        }
+        if tok.is("(") {
+            i = close_of(t, i).map_or(at, |end| end + 1);
+            continue;
+        }
+        if tok.is_hidden() || matches!(&*tok.s, "pub" | "unsafe" | "default") {
+            i += 1;
+            continue;
+        }
+        let holds_items = matches!(&*tok.s, "impl" | "trait" | "mod" | "extern");
+        return match holds_items && tok.is_word() {
+            true if !t[head..at].iter().any(|t| t.is("fn")) => Place::Items,
+            _ => Place::Statements,
+        };
+    }
+    Place::Statements
+}
+
+impl<'a, 's> Writer<'a, 's> {
+    pub(super) fn new(src: &'s str, path: &'a str, others: &'a [Rc<Macro<'s>>]) -> Self {
+        Writer {
+            src,
+            path,
+            seen: Vec::new(),
+            all: Vec::new(),
+            others,
+            words: HashMap::new(),
+            variables: Vec::new(),
+            visible: HashSet::new(),
+            count: 0,
+            line: 0,
+            col: 0,
+            names: Vec::new(),
+        }
+    }
+
+    fn offset(&self, t: &[Tok], i: usize) -> usize {
+        t.get(i)
+            .and_then(|t| t.at)
+            .map_or(self.src.len(), |at| at as usize)
+    }
+
+    fn end_of(&self, t: &[Tok], i: usize) -> usize {
+        self.offset(t, i) + t.get(i).map_or(0, |t| t.s.len())
+    }
+
+    pub(super) fn run(
+        mut self,
+        t: &[Tok<'s>],
+    ) -> Result<Option<(String, Written)>, SyntaxError> {
+        let error = |f: Fault, this: &Self| SyntaxError {
+            code: f.code,
+            msg: f.msg,
+            start: this.offset(t, f.from) as u32,
+            end: this.end_of(t, f.to.saturating_sub(1)) as u32,
+        };
+        self.all = definitions(t).map_err(|(msg, i)| {
+            let fault = Fault {
+                msg,
+                code: "E0002",
+                from: i,
+                to: i + 3,
+            };
+            error(fault, &self)
+        })?;
+        for tok in t.iter().filter(|t| t.is_word()) {
+            *self.words.entry(tok.s.to_string()).or_default() += 1;
+        }
+        self.variables = variables(t);
+        let steps = self
+            .walk(t, Place::Items, 0)
+            .map_err(|f| error(f, &self))?;
+        if let [Step::Keep(..)] | [] = steps.as_slice() {
+            return Ok(None);
+        }
+        let mut text = Text::new(self.src);
+        let mut at = 0;
+        for step in &steps {
+            match step {
+                Step::Keep(..) => {}
+                Step::Gone(from, to) => {
+                    text.keep(at, self.offset(t, *from));
+                    text.without_comments_above();
+                    at = self.end_of(t, to - 1);
+                }
+                Step::Made(from, to, name, made) => {
+                    let start = self.offset(t, *from);
+                    text.keep(at, start);
+                    at = self.end_of(t, to - 1);
+                    text.call(name, start, at);
+                    text.made(made, last_seen(t, *from), next_seen(t, *to));
+                }
+            }
+        }
+        text.keep(at, self.src.len());
+        let names = std::mem::take(&mut self.names);
+        Ok(Some(text.end(names)))
+    }
+
+    /// Goes over some tokens that stand in `base`.
+    fn walk(&mut self, t: &[Tok<'s>], base: Place, depth: usize) -> Result<Vec<Step<'s>>, Fault> {
+        let mut levels = vec![Level::new(base, 0, self.seen.len())];
+        let mut steps = Vec::new();
+        let (mut kept, mut i) = (0, 0);
+        while i < t.len() {
+            let tok = &t[i];
+            let Some(level) = levels.last_mut() else {
+                break;
+            };
+            if is_definition(t, i) {
+                let fault = |msg| Fault {
+                    msg,
+                    code: "E0002",
+                    from: i,
+                    to: i + 3,
+                };
+                let read = Rc::new(Macro::read(t, i).map_err(fault)?);
+                let start = attributes_before(t, i).max(kept);
+                steps.extend((kept < start).then_some(Step::Keep(kept, start)));
+                steps.push(Step::Gone(start, read.end));
+                (kept, i) = (read.end, read.end);
+                level.head = i;
+                self.seen.push((read, depth == 0));
+                continue;
+            }
+            if tok.is("use") {
+                if let Some(end) = self.imported(t, i) {
+                    let start = match i > kept && t[i - 1].is("pub") {
+                        true => i - 1,
+                        false => self.past_visibility(t, i).max(kept),
+                    };
+                    let start = attributes_before(t, start).max(kept);
+                    steps.extend((kept < start).then_some(Step::Keep(kept, start)));
+                    steps.push(Step::Gone(start, end));
+                    (kept, i) = (end, end);
+                    level.head = i;
+                    continue;
+                }
+            }
+            let is_call = tok.is_word()
+                && t.get(i + 1).is_some_and(|t| t.is("!"))
+                && t.get(i + 2).is_some_and(|t| t.k == K::Open);
+            if is_call {
+                if let Some((from, to, name, made)) = self.called(t, i, &levels, depth)? {
+                    let from = from.max(kept);
+                    steps.extend((kept < from).then_some(Step::Keep(kept, from)));
+                    steps.push(Step::Made(from, to, name, made));
+                    (kept, i) = (to, to);
+                    if let Some(level) = levels.last_mut() {
+                        if t[to - 1].is(";") || t[to - 1].is("}") {
+                            level.head = to;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let Some(level) = levels.last_mut() else {
+                break;
+            };
+            match tok.k {
+                K::Open => {
+                    let place = match tok.is("{") {
+                        true if level.awaits_arms => Place::Arms,
+                        true => opened(t, level.head, i),
+                        false => Place::Value,
+                    };
+                    level.awaits_arms &= !tok.is("{");
+                    let macros = self.seen.len();
+                    levels.push(Level::new(place, i + 1, macros));
+                }
+                K::Close => {
+                    if levels.len() > 1 {
+                        let closed = levels.pop();
+                        self.seen.truncate(closed.map_or(0, |l| l.macros));
+                    }
+                    if let Some(level) = levels.last_mut().filter(|_| tok.is("}")) {
+                        let goes_on = next_seen(t, i + 1).is_some_and(|t| {
+                            matches!(&*t.s, "else" | "." | "?" | ")" | ",") && t.k != K::Lit
+                        });
+                        if !goes_on {
+                            level.head = i + 1;
+                            level.is_past_arrow = false;
+                        }
+                    }
+                }
+                _ if tok.is(";") => level.head = i + 1,
+                _ if tok.is("match") => level.awaits_arms = true,
+                _ if tok.is("=>") => level.is_past_arrow = true,
+                _ if tok.is(",") && level.place == Place::Arms => {
+                    level.is_past_arrow = false;
+                    level.head = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        steps.extend((kept < t.len()).then_some(Step::Keep(kept, t.len())));
+        Ok(steps)
+    }
+
+    /// Where `pub(crate)` starts before the word at `i`.
+    fn past_visibility(&self, t: &[Tok], i: usize) -> usize {
+        if i > 0 && t[i - 1].is(")") {
+            if let Some(open) = open_of(t, i - 1).filter(|open| *open > 0) {
+                if t[open - 1].is("pub") {
+                    return open - 1;
+                }
+            }
+        }
+        i
+    }
+
+    /// The end of a `use` that names nothing but macros of the program.
+    fn imported(&self, t: &[Tok], at: usize) -> Option<usize> {
+        let end = (at..t.len()).find(|&i| t[i].is(";"))?;
+        let mut names = 0;
+        for i in at + 1..end {
+            let ends = matches!(&*t[i + 1].s, "," | ";" | "}" | "as");
+            if t[i].is_word() && ends {
+                let name = &*t[i].s;
+                let mut all = self.all.iter().chain(self.others);
+                if !all.any(|m| m.name == name) {
+                    return None;
+                }
+                names += 1;
+            }
+        }
+        (names > 0).then_some(end + 1)
+    }
+
+    fn find(&self, name: &str) -> Result<Option<(Rc<Macro<'s>>, bool)>, String> {
+        let is_it = |m: &&Rc<Macro>| m.name == name;
+        if let Some((found, is_of_file)) = self.seen.iter().rev().find(|(m, _)| m.name == name) {
+            return Ok(Some((found.clone(), *is_of_file)));
+        }
+        if let Some(found) = self.all.iter().rev().find(is_it) {
+            return Ok(Some((found.clone(), true)));
+        }
+        let mut others = self.others.iter().filter(is_it);
+        match (others.next(), others.next()) {
+            (Some(_), Some(_)) => Err(format!(
+                "several files have a macro `{name}!`; give one of them another name"
+            )),
+            (found, _) => Ok(found.map(|m| (m.clone(), false))),
+        }
+    }
+
+    /// The call whose name is at `i`: its first token, the one behind it, the name, and what it
+    /// stands for. None for a macro that is not one of the program.
+    #[allow(clippy::type_complexity)]
+    fn called(
+        &mut self,
+        t: &[Tok<'s>],
+        i: usize,
+        levels: &[Level],
+        depth: usize,
+    ) -> Result<Option<(usize, usize, String, Vec<Tok<'s>>)>, Fault> {
+        let name = t[i].s.to_string();
+        let mut from = i;
+        while from >= 2 && t[from - 1].is("::") && t[from - 2].is_word() {
+            from -= 2;
+        }
+        let Some(close) = close_of(t, i + 2) else {
+            return Ok(None);
+        };
+        let fault = |(code, msg)| Fault {
+            msg,
+            code,
+            from,
+            to: close + 1,
+        };
+        let found = self.find(&name).map_err(|msg| fault(("E0002", msg)))?;
+        if depth == 0 {
+            let at = line_col(self.src, self.offset(t, from));
+            (self.line, self.col) = (at.line, at.col);
+        }
+        let args = &t[i + 3..close];
+        let Some((found, is_of_file)) = found else {
+            let made = self.standard(&name, args, depth);
+            let made = made.map_err(|msg| fault(("E0002", msg)))?;
+            return Ok(made.map(|tok| (from, close + 1, name, vec![tok])));
+        };
+        let place = place_of(t, from, close, levels);
+        if depth == 0 {
+            self.look_around(t, from, levels, found.end, is_of_file);
+            if !self.names.contains(&name) {
+                self.names.push(name.clone());
+            }
+        }
+        let mut made = self
+            .written(&found, is_of_file, args, place, depth)
+            .map_err(fault)?;
+        let has_semicolon = t.get(close + 1).is_some_and(|t| t.is(";"));
+        let is_block = t[i + 2].is("{");
+        let mut to = close + 1;
+        match place {
+            Place::Items => to += usize::from(has_semicolon),
+            Place::Statements => {
+                let is_last = next_seen(t, to).is_none_or(|t| t.is("}"));
+                to += usize::from(has_semicolon);
+                if has_semicolon || is_block && !is_last {
+                    end_statement(&mut made);
+                } else if !is_block {
+                    // Rust reads one at the end of a block as a value.
+                    let is_one = last_statement(&made) == Some(0);
+                    if is_one && made.last().is_some_and(|t| t.is(";")) && !made[0].is("let") {
+                        made.pop();
+                    }
+                }
+            }
+            Place::Value if !made.is_empty() => {
+                made.insert(
+                    0,
+                    Tok {
+                        glued: true,
+                        ..Tok::made(K::In(Frag::Expr), "")
+                    },
+                );
+                if let Some(last) = made.last_mut() {
+                    last.glued = t[close].glued;
+                    last.ends_line = t[close].ends_line;
+                }
+                made.push(Tok::made(K::Out, ""));
+            }
+            _ => {}
+        }
+        if matches!(place, Place::Items | Place::Statements) {
+            if let Some(last) = made.last_mut() {
+                last.glued = false;
+                last.ends_line = t[to - 1].ends_line;
+            }
+        }
+        Ok(Some((from, to, name, made)))
+    }
+
+    /// What a macro of the program stands for, with everything it calls.
+    fn written(
+        &mut self,
+        found: &Rc<Macro<'s>>,
+        is_of_file: bool,
+        args: &[Tok<'s>],
+        place: Place,
+        depth: usize,
+    ) -> Result<Vec<Tok<'s>>, (&'static str, String)> {
+        if depth >= MAX_CALLS {
+            let msg = format!(
+                "macros call each other more than {MAX_CALLS} deep here, the last one is `{}!`; Rust stops at 128",
+                found.name
+            );
+            return Err(("E0006", msg));
+        }
+        let most = MAX_TOKENS.saturating_sub(self.count);
+        let mut made = found.written(args, most).map_err(|msg| ("E0002", msg))?;
+        self.count += made.len();
+        if place == Place::Value && made.last().is_some_and(|t| t.is(";")) {
+            made.pop();
+        }
+        let mut around = Around {
+            visible: &self.visible,
+            words: &mut self.words,
+            own: if is_of_file { &found.words } else { &[] },
+            is_open: place == Place::Statements,
+        };
+        keep_apart(&mut made, &mut around)
+            .map_err(|why| ("E0002", format!("`{}!`: {why}", found.name)))?;
+        self.finished(&made, place, depth + 1)
+    }
+
+    /// The same tokens with the macros in them written out.
+    fn finished(
+        &mut self,
+        t: &[Tok<'s>],
+        place: Place,
+        depth: usize,
+    ) -> Result<Vec<Tok<'s>>, (&'static str, String)> {
+        let macros = self.seen.len();
+        let steps = self.walk(t, place, depth).map_err(|f| (f.code, f.msg))?;
+        // One that is defined among statements or items stays for what comes after the call.
+        if !matches!(place, Place::Statements | Place::Items) {
+            self.seen.truncate(macros);
+        }
+        let mut out = Vec::with_capacity(t.len());
+        for step in steps {
+            match step {
+                Step::Keep(from, to) => out.extend_from_slice(&t[from..to]),
+                Step::Gone(..) => {}
+                Step::Made(_, _, _, made) => out.extend(made),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Finds the variables that can be seen at the call at `from`.
+    fn look_around(
+        &mut self,
+        t: &[Tok],
+        from: usize,
+        levels: &[Level],
+        defined: usize,
+        is_of_file: bool,
+    ) {
+        let items = levels.iter().rev().find(|l| l.place == Place::Items);
+        let mut start = items.map_or(0, |l| l.head);
+        if is_of_file && defined <= from {
+            start = start.max(defined);
+        }
+        // The `let` whose value the call is a part of has not made its variables yet.
+        let current = levels
+            .iter()
+            .rev()
+            .find(|l| l.place == Place::Statements)
+            .map(|l| l.head)
+            .filter(|head| t.get(*head).is_some_and(|t| t.is("let")));
+        self.visible = self
+            .variables
+            .iter()
+            .filter(|v| v.at >= start && v.at < from && v.ends > from)
+            .filter(|v| !(v.by_let && current.is_some_and(|head| v.at >= head)))
+            .map(|v| t[v.at].s.to_string())
+            .collect();
+    }
+
+    /// What one of the macros of Rust stands for that say something about the text.
+    fn standard(
+        &mut self,
+        name: &str,
+        args: &[Tok<'s>],
+        depth: usize,
+    ) -> Result<Option<Tok<'s>>, String> {
+        let text = |text: &str| Some(Tok::made(K::Lit, format!("\"{}\"", escaped(text))));
+        Ok(match name {
+            "stringify" => text(&stringified(args)),
+            "concat" => {
+                let args = self
+                    .finished(args, Place::Value, depth + 1)
+                    .map_err(|(_, msg)| msg)?;
+                text(&joined(&args)?)
+            }
+            "line" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.line))),
+            "column" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.col))),
+            "file" if args.is_empty() => text(self.path),
+            _ => None,
+        })
+    }
+}
+
+/// Where a call stands, from its first token to its last bracket.
+fn place_of(t: &[Tok], from: usize, close: usize, levels: &[Level]) -> Place {
+    let Some(level) = levels.last() else {
+        return Place::Value;
+    };
+    let before = last_seen(t, from);
+    let is_attribute = attributes_before(t, from) < from;
+    let starts = match before {
+        None => true,
+        Some(t) => t.is(";") || t.is("{") || t.is("}") || is_attribute,
+    };
+    let next = next_seen(t, close + 1);
+    match level.place {
+        Place::Items if starts => Place::Items,
+        Place::Pattern if before.is_none() => Place::Pattern,
+        // Behind an `if` stands the condition of the arm.
+        Place::Arms if !level.is_past_arrow && !t[level.head..from].iter().any(|t| t.is("if")) => {
+            Place::Pattern
+        }
+        Place::Statements if starts => {
+            let ends = match next {
+                None => true,
+                Some(next) if next.is(";") || next.is("}") => true,
+                Some(next) => t[close].is("}") && !next.is(".") && !next.is("?"),
+            };
+            match ends {
+                true => Place::Statements,
+                false => Place::Value,
+            }
+        }
+        _ => Place::Value,
+    }
+}
+
+/// Puts a `;` behind the last statement if it needs one.
+fn end_statement(t: &mut Vec<Tok>) {
+    let is_ended = match t.last() {
+        None => true,
+        Some(last) if last.is(";") => true,
+        Some(last) => match last_statement(t) {
+            Some(start) => is_closed(&t[start..]),
+            None => last.is("}"),
+        },
+    };
+    if !is_ended {
+        if let Some(last) = t.last_mut() {
+            last.glued = true;
+        }
+        t.push(Tok::made(K::Punct, ";"));
+    }
+}
+
+fn variables(t: &[Tok]) -> Vec<Variable> {
+    let mut open: Vec<usize> = Vec::new();
+    let mut inside: Vec<Option<usize>> = Vec::with_capacity(t.len());
+    let mut outer: HashMap<usize, Option<usize>> = HashMap::new();
+    for (i, tok) in t.iter().enumerate() {
+        if tok.k == K::Close {
+            open.pop();
+        }
+        inside.push(open.last().copied());
+        if tok.k == K::Open {
+            outer.insert(i, open.last().copied());
+            open.push(i);
+        }
+    }
+    let ends_of = |at: usize| {
+        // Out of the brackets of its own pattern: the block around is what it lives in.
+        let mut around = inside[at];
+        while let Some(open) = around.filter(|open| !t[*open].is("{")) {
+            around = outer.get(&open).copied().flatten();
+        }
+        around.and_then(|open| close_of(t, open)).unwrap_or(t.len())
+    };
+    made(t)
+        .into_iter()
+        .map(|(at, by_let)| Variable {
+            at,
+            by_let,
+            ends: ends_of(at),
+        })
+        .collect()
+}
+
+/// The text of `concat!`.
+fn joined(args: &[Tok]) -> Result<String, String> {
+    let seen: Vec<&Tok> = args.iter().filter(|t| !t.is_hidden()).collect();
+    let mut out = String::new();
+    for one in seen.split(|t| t.is(",")) {
+        match one {
+            [] => {}
+            [sign, number] if sign.is("-") && number.k == K::Lit => {
+                out.push('-');
+                out.push_str(&said(&number.s)?);
+            }
+            [lit] if lit.k == K::Lit => out.push_str(&said(&lit.s)?),
+            [word] if word.is("true") || word.is("false") => out.push_str(&word.s),
+            _ => return Err("`concat!` puts literals together, and this is none".to_string()),
+        }
+    }
+    Ok(out)
+}
+
+/// What a literal says in a text.
+fn said(lit: &str) -> Result<String, String> {
+    if let Some((text, _)) = raw_text(lit) {
+        return Ok(text);
+    }
+    if lit.starts_with(['"', '\'']) {
+        return lex_quoted(lit, 0).map(|(text, _)| text).map_err(|e| e.msg);
+    }
+    let digits = lit.replace('_', "");
+    let suffixes = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        "f32", "f64",
+    ];
+    let is_plain = lit.starts_with(|c: char| c.is_ascii_digit()) && !digits.starts_with("0x");
+    if !is_plain || digits.starts_with("0b") || digits.starts_with("0o") {
+        return Err(format!("`concat!` of `{lit}` is not read here; write its text"));
+    }
+    let suffix = suffixes.iter().find(|s| digits.ends_with(**s));
+    Ok(digits[..digits.len() - suffix.map_or(0, |s| s.len())].to_string())
+}

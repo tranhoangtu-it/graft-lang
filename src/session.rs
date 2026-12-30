@@ -13,6 +13,7 @@ use crate::codegen::FnCode;
 use crate::defs::{is_generic, is_implied, is_reserved};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
+use crate::macros;
 use crate::parser::{number_lines, parse_all, parse_beside, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
@@ -287,18 +288,20 @@ impl Session {
     /// A project of files with paths from its root. One that cannot be a module by
     /// its name belongs to the root.
     pub fn from_sources(sources: &[(&str, &str)]) -> Result<Session, Vec<Diagnostic>> {
-        let files: Vec<SourceFile> = sources
+        let mut files: Vec<SourceFile> = sources
             .iter()
             .map(|(path, text)| SourceFile {
                 module: module_of_path(path).unwrap_or_default(),
                 ..SourceFile::new(*path, *text)
             })
             .collect();
+        let wrong = macros::write_out(&mut files);
         let parsed = files
             .iter()
             .enumerate()
             .map(|(i, f)| parse_all(&f.text, i as u32, &f.module))
             .collect();
+        let parsed = project::with_macros(&files, parsed, wrong);
         Session::from_loaded(Loaded { files, parsed })
     }
 
@@ -325,8 +328,13 @@ impl Session {
         if !syntax.is_empty() {
             return Err(syntax);
         }
-        // Positions come from canonical text, not from this one.
-        let on_disk = files.iter_mut().map(|f| mem::take(&mut f.text)).collect();
+        // Positions come from canonical text, not from this one. A text without its macros is
+        // kept, since it is on no disk.
+        let taken = |f: &mut SourceFile| match &f.written {
+            Some(map) => map.source.clone(),
+            None => mem::take(&mut f.text),
+        };
+        let on_disk = files.iter_mut().map(taken).collect();
         let mut session = Session {
             project: Project { files, items },
             on_disk,
@@ -354,12 +362,18 @@ impl Session {
             ..
         } = self;
         for (file, text) in project.files.iter_mut().zip(on_disk) {
-            file.text = text;
+            if file.written.is_none() {
+                file.text = text;
+            }
         }
         let of = |n: &Node| n.span.file;
         for items in project.items.chunk_by(|a, b| of(a) == of(b)) {
-            if let Some(file) = project.files.get(of(&items[0]) as usize) {
-                number_lines(&file.text, items);
+            let Some(file) = project.files.get(of(&items[0]) as usize) else {
+                continue;
+            };
+            match &file.written {
+                Some(map) => map.number_lines(items),
+                None => number_lines(&file.text, items),
             }
         }
         project

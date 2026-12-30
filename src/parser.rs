@@ -286,6 +286,24 @@ fn parse_with(
     module: &str,
     beside: Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
+    if !beside.library {
+        if let Some(alone) = crate::macros::alone(src).map_err(|e| vec![e])? {
+            let mut parsed = parse_written(&alone.text, file, module, beside)
+                .map_err(|all| all.into_iter().map(|e| alone.error(e)).collect::<Vec<_>>())?;
+            alone.take_back(&mut parsed.items);
+            return Ok(parsed);
+        }
+    }
+    parse_written(src, file, module, beside)
+}
+
+/// Parses a text in which no macro of the program is left.
+fn parse_written(
+    src: &str,
+    file: u32,
+    module: &str,
+    beside: Beside,
+) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
     // The library is written in the canonical form, and its functions are read one by one.
