@@ -515,6 +515,13 @@ impl Parser {
         if let Some(list) = places_in {
             elements::of_list(&mut n, &list);
         }
+        let is_entry = matches!(name, "or_default" | "or_insert" | "or_insert_with");
+        if is_entry && n.kind == Kind::Ref && n.kids[0].kind == Kind::Index {
+            match self.is_looked_at() {
+                true => n = habits::made_entry(n),
+                false => self.entry_until = end,
+            }
+        }
         if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
         }
@@ -571,6 +578,21 @@ impl Parser {
             0 => n.at(self.span(start, end)),
             _ => n,
         })
+    }
+
+    /// Whether what follows a value only looks at it: a function that changes nothing is called,
+    /// or a field is read.
+    fn is_looked_at(&self) -> bool {
+        let (T::Dot, T::Ident(path)) = (self.peek(), self.peek2()) else {
+            return false;
+        };
+        let last = path.rsplit('.').next().unwrap_or(path);
+        match self.toks.get(self.pos + 2).map(|t| &t.t) {
+            Some(T::LParen) => habits::LOOKS.contains(&last),
+            Some(T::Assign | T::Dot | T::LBracket) => false,
+            Some(t) => super::stmts::compound(t).is_none(),
+            None => false,
+        }
     }
 
     /// `(a, b)`; returns where it ends.

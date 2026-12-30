@@ -26,7 +26,7 @@ fn told_from_compound(name: &str, mut value: Node) -> Node {
 }
 
 /// The operator of `a += b`, for the tokens that have one.
-fn compound(t: &T) -> Option<&'static str> {
+pub(super) fn compound(t: &T) -> Option<&'static str> {
     Some(match t {
         T::PlusEq => "+",
         T::MinusEq => "-",
