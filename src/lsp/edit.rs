@@ -50,7 +50,8 @@ pub fn formatting(proj: &Proj, file: usize) -> String {
     if !unit.errors.is_empty() {
         return "[]".to_string();
     }
-    let text = printer::print_file(proj.items_of(file), &unit.end_comments);
+    let module = proj.code.files.get(file).map_or("", |f| &f.module);
+    let text = printer::print_items(proj.items_of(file).iter(), &unit.end_comments, module);
     format!("[{}]", difference(proj, file, &text).unwrap_or_default())
 }
 
@@ -60,8 +61,8 @@ fn reads_as(proj: &Proj, file: usize, text: &str, items: &[&Node], end: &[String
     let Ok(parsed) = parse_all(text, file as u32, module) else {
         return false;
     };
-    let wanted = printer::print_items(items.iter().copied(), end);
-    printer::print_file(&parsed.items, &parsed.end_comments) == wanted
+    let wanted = printer::print_items(items.iter().copied(), end, module);
+    printer::print_items(parsed.items.iter(), &parsed.end_comments, module) == wanted
 }
 
 /// `with`, its later lines indented like the line that `at` is in.
@@ -142,7 +143,11 @@ fn apply(proj: &Proj, op: &PatchOp) -> Option<(usize, String)> {
     };
     match fits(&new) {
         true => Some((file, new?)),
-        false => Some((file, printer::print_items(of_file.into_iter(), end))),
+        false => {
+            let module = proj.code.files.get(file).map_or("", |f| &f.module);
+            let text = printer::print_items(of_file.into_iter(), end, module);
+            Some((file, text))
+        }
     }
 }
 

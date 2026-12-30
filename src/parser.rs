@@ -21,10 +21,12 @@ mod inner;
 mod items;
 mod late;
 mod lengths;
+mod locals;
 mod looked_at_last;
 mod macros;
 mod maps;
 mod modules;
+mod nested;
 mod numbered;
 mod operators;
 mod own_names;
@@ -288,9 +290,10 @@ fn parse_with(
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
+    let mut modules = None;
     // The library is written in the canonical form, and its functions are read one by one.
     if errors.is_empty() && !beside.library {
-        errors = read_as_rust(&mut toks);
+        (modules, errors) = read_as_rust(&mut toks, module);
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -307,17 +310,28 @@ fn parse_with(
     }
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
+        let mut at = 0;
         let item = p.skip_imports().and_then(|()| match p.peek() {
             T::Eof => Ok(Vec::new()),
-            _ => p.items(),
+            _ => {
+                at = p.cur().start;
+                p.items()
+            }
         });
         match item {
             Ok(all) => {
                 let inner = mem::take(&mut p.hoisted);
                 let all = all.into_iter().chain(inner);
+                let all = all.map(|i| match &modules {
+                    Some(modules) => modules.place(i, at),
+                    None => i,
+                });
                 items.extend(all.map(|i| in_module(i, module)));
             }
-            Err(e) => {
+            Err(mut e) => {
+                if let Some(modules) = &modules {
+                    modules.unmark_error(&mut e);
+                }
                 errors.push(e);
                 if errors.len() == MAX_ERRORS {
                     break;
@@ -350,14 +364,25 @@ fn parse_with(
 }
 
 /// Brings what only Rust writes, such as modules and imports, into the form that is read here.
-fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
-    modules::unwrap(toks);
+/// The modules inside of the file `module` are what is left to do for its items.
+fn read_as_rust(
+    toks: &mut Vec<Token>,
+    module: &str,
+) -> (Option<nested::Modules>, Vec<SyntaxError>) {
+    let found = modules::unwrap(toks);
+    let mut inside = None;
+    if found.has_modules {
+        match nested::flatten(toks, module, &found.tests) {
+            Ok(modules) => inside = Some(modules),
+            Err(errors) => return (None, errors),
+        }
+    }
     let errors = imports::bring_in(toks);
     if errors.is_empty() {
         inner::tell_apart(toks);
         handles::share(toks);
     }
-    errors
+    (inside, errors)
 }
 
 /// The item with the full name it has in `module`.
@@ -1040,7 +1065,7 @@ mod tests {
                 let mut errors = Vec::new();
                 let before = lex_all(&file.text, &mut errors);
                 let mut after = before.clone();
-                errors.extend(read_as_rust(&mut after));
+                errors.extend(read_as_rust(&mut after, "").1);
                 assert!(errors.is_empty(), "{errors:?}");
                 assert_eq!(before.len(), after.len());
                 for (a, b) in before.iter().zip(&after) {

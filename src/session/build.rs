@@ -13,7 +13,7 @@ use crate::diag::Diagnostic;
 use crate::instance::Instance;
 use crate::link;
 use crate::lower;
-use crate::printer;
+use crate::printer::{self, depth_of, lines_between};
 use crate::project::{self, Project};
 
 impl Session {
@@ -22,7 +22,11 @@ impl Session {
             .filter(|&i| self.slots[i].lines.is_none())
             .collect();
         let items = &self.project.items;
-        let counts = map_work(&missing, |&i| printer::number_lines(&items[i]));
+        let depth = |i: usize| depth_of(self.inside(i));
+        let missed: Vec<(usize, usize)> = missing.iter().map(|&i| (i, depth(i))).collect();
+        let counts = map_work(&missed, |&(i, depth)| {
+            printer::number_lines(&items[i], depth)
+        });
         for (&i, n) in missing.iter().zip(counts) {
             self.slots[i].lines = Some(n);
         }
@@ -37,8 +41,11 @@ impl Session {
         let mut offsets = vec![0u32; self.project.files.len()];
         let mut out = Vec::with_capacity(self.slots.len() + instances.len());
         let mut generic: HashMap<&str, (usize, u32)> = HashMap::new();
-        for (f, slot) in self.project.items.iter().zip(&self.slots) {
+        let mut modules = vec![""; self.project.files.len()];
+        for (i, (f, slot)) in self.project.items.iter().zip(&self.slots).enumerate() {
             let file = slot.file;
+            offsets[file] += lines_between(modules[file], self.inside(i)) as u32;
+            modules[file] = self.inside(i);
             let line = offsets[file] + f.comments.len() as u32 + 1;
             if let Some(code) = &slot.code {
                 out.push(link::Placed { code, file, line });

@@ -76,6 +76,7 @@ fn declared(toks: &[Token]) -> Vec<Declared> {
 
 /// The name with that of the function in front: `solve_go`, or `SolveState` for a type.
 fn full_name(d: &Declared, of: &str) -> String {
+    let of = &super::nested::plain(of);
     if !d.is_type {
         return format!("{of}_{}", d.name);
     }

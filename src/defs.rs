@@ -19,6 +19,10 @@ use crate::types::{
     LIBRARY_TYPES, MAX_TUPLE, SOCKET, TUPLE_FIELDS,
 };
 
+/// What a path starts with that is seen from the root of the program or the package, where the
+/// module has something of the same name.
+const FROM_ROOT: &str = "crate::";
+
 /// The module the functions of the library live in.
 pub const LIBRARY: &str = "std";
 
@@ -831,6 +835,9 @@ impl Signatures {
     /// The full names `name` can mean in `module`, best first: in the module, at the
     /// root of its package, as it stands, in the library.
     pub(crate) fn candidates(&self, name: &str, module: &str) -> [Option<String>; 4] {
+        if let Some(own) = name.strip_prefix(FROM_ROOT) {
+            return self.candidates(own, self.package_of(module));
+        }
         let inside = (!module.is_empty()).then(|| format!("{module}::{name}"));
         let package = self.package_of(module);
         let package =
@@ -878,6 +885,9 @@ impl Signatures {
 
     /// The full name of the type `name` means in `module`.
     pub(crate) fn find_type(&self, name: &str, module: &str) -> Option<&'static str> {
+        if let Some(own) = name.strip_prefix(FROM_ROOT) {
+            return self.find_type(own, self.package_of(module));
+        }
         if !module.is_empty() {
             let inside = format!("{module}::{name}");
             if self.types.contains_key(&inside) {
@@ -920,6 +930,9 @@ impl Signatures {
 
     /// The full name of the trait `name` means in `module`.
     pub(crate) fn find_trait(&self, name: &str, module: &str) -> Option<&'static str> {
+        if let Some(own) = name.strip_prefix(FROM_ROOT) {
+            return self.find_trait(own, self.package_of(module));
+        }
         let inside = format!("{module}::{name}");
         if self.traits.contains_key(&inside) {
             return Some(intern(&inside));
