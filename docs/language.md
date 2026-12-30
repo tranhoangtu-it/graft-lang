@@ -1074,10 +1074,13 @@ comes next, whatever white space is between; `read_line() -> option<string>` wit
 **Integers**: `abs`, `signum`, `pow(base, exponent)`, `gcd`, `lcm`, `isqrt`, `rem_euclid(m)`,
 `div_euclid(m)`, `mul_mod(a, b, m)`, `pow_mod(base, exponent, m)`, `is_prime`, `primes(n)` up to `n`,
 `factors -> vec<(i64, i64)>` with the exponents, `divisors`, `digits`, `count_ones`, `leading_zeros`,
-`trailing_zeros`, and `wrapping_`, `checked_` and `saturating_` before `add`, `sub`, `mul`; `random(n)`
-(*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. `u128` and `i128` have these too, but for the
-prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. A `big` has `abs`, `pow`, `gcd`, `isqrt` and
-`pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
+`trailing_zeros`, and `wrapping_`, `checked_`, `saturating_` and `overflowing_` before `add`, `sub`,
+`mul`; `random(n)` (*io*) from 0 to `n - 1`; `i64::MAX`, `i64::MIN`. `u128` and `i128` have these too,
+but for the prime numbers, and `to_le_bytes`, `from_le_bytes` and `from_str_radix`. Whole numbers of
+every size have `abs_diff`, `rotate_left`, `rotate_right`, `leading_ones`, `trailing_ones`, `ilog2` and `ilog10`,
+those without a sign `is_power_of_two` and `next_power_of_two`, and `neg`, `pow`, `div`, `rem`, `shl` and
+`shr` can come after `checked_` and `wrapping_`; each gives at the ends of its type what it gives in Rust.
+A `big` has `abs`, `pow`, `gcd`, `isqrt` and `pow_mod`, and goes together with an `i64` in `+ - * / %` and comparisons.
 
 **`f64`**: `abs`, `sqrt`, `cbrt`, `hypot(y)`, `floor`, `ceil`, `round`, `trunc`, `fract`, `exp`, `ln`,
 `log2`, `log10`, `pow`, `powi`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`,
