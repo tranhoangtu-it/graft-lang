@@ -9,6 +9,22 @@ use super::{changes, elements, habits, sockets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
 
+/// The tree has one form for `x = x + y` and `x += y`, which is the second. Where a type has a
+/// function for each, the first one starts from a copy of `x`. Numbers have neither.
+fn told_from_compound(name: &str, mut value: Node) -> Node {
+    let is_number = |n: &Node| matches!(n.kind, Kind::Int | Kind::Float);
+    let is_it = value.kind == Kind::Binary
+        && matches!(value.kids.as_slice(), [x, y]
+            if x.kind == Kind::Var && x.val == name && !is_number(y));
+    if is_it {
+        let span = value.kids[0].span;
+        let own = value.kids.remove(0);
+        let copy = Node::new(Kind::Call, "clone", vec![own]).at(span);
+        value.kids.insert(0, copy);
+    }
+    value
+}
+
 /// The operator of `a += b`, for the tokens that have one.
 fn compound(t: &T) -> Option<&'static str> {
     Some(match t {
@@ -359,7 +375,10 @@ impl Parser {
         }
         let name = target.val.clone();
         let value = if op.is_empty() {
-            value
+            match self.beside.assigns {
+                true => told_from_compound(&name, value),
+                false => value,
+            }
         } else {
             Node::new(Kind::Binary, op, vec![target, value]).at(span)
         };

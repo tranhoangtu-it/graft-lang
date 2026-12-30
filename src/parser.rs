@@ -80,6 +80,8 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
+    pub assigns: bool,
     /// There is a map somewhere, so that a loop can be one over its entries.
     pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
@@ -118,6 +120,7 @@ impl Beside {
     pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
+            assigns: texts.clone().any(|text| text.contains("_assign(")),
             maps: texts.clone().any(|text| text.contains(maps::ENUMERATE))
                 && texts.clone().any(maps::may_say_map),
             ..Beside::default()
@@ -144,6 +147,7 @@ impl Beside {
 
                 self.iter |= own == "iter";
                 self.ends |= own == "drop";
+                self.assigns |= own.ends_with("_assign");
                 self.has_function(own);
                 self.says(own);
             }
