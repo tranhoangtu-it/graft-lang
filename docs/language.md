@@ -210,12 +210,12 @@ are called value by value as well, in the order Rust has.
 A string literal is a template: `"{name}"` and `"{a + b}"` hold the value itself, and every `{}`
 stands for one of the values that follow, as in `print("{} of {}", a, b)`. After a colon comes how
 to write it. `{:8}` makes the value at least 8 characters wide, `{:<8}`, `{:>8}` and `{:^8}` choose
-the side, `{:*>8}` fills up with `*`, `{:08}` with zeros, `{:.2}` rounds to two digits, `{:>10.2}`
-does both, `{:+}` shows the sign, and `{:x}`, `{:X}`, `{:b}` and `{:o}` write an integer in another
+the side, `{:*>8}` fills up with `*`, `{:08}` puts zeros before the digits of a number, `{:.2}` rounds to
+two digits, `{:>10.2}` does both, `{:+}` shows the sign, and `{:x}`, `{:X}`, `{:b}` and `{:o}` write an integer in another
 base. A width can come from a variable: `{x:>w$}`. `{:?}` puts strings and characters in quotes, and
 `{:#?}` writes a value over several lines, a line for each part. In `{:.2?}`, `{:4?}` and `{:02x?}` the
-rest is for every number inside of the value. `{:.3}` of a text is its first three characters, and
-`{:e}` writes a number as `1.5e3`.
+rest is for every number inside of the value. `{:.3}` of a text is its first three characters, `{:e}`
+writes a number as `1.5e3` and `{:E}` as `1.5E3`, and `{:.2e}` keeps two digits after the point of an `f64`.
 Braces that are part of the text are written `\{` and `\}`, or doubled in a template.
 
 Any value can be printed, including lists, maps, structs and enums. `print(a, b, c)` puts a space
@@ -435,6 +435,9 @@ and changed all the time.
 
 A value can't be moved out of an element of a list. Use `clone`, `remove`, `pop`, `take(&mut place)`,
 which leaves something empty behind, or `replace(&mut place, new)`; both give back the old value.
+A type needs no `clone` of its own. One that is written for it may only copy the value part by part, as
+`#[derive(Clone)]` does, since a list or a struct around the value is copied without it; a function that
+does more gets another name.
 
 ## Values with several owners
 
@@ -1100,8 +1103,11 @@ character, `pop`, `append(more)`, `clear`, `is_empty`, `slice(from, to)` or `s[a
 `replace(old, new)`, `repeat(count)`, `rev`, `pad_start(width)`, `pad_end(width)`, `to_upper`,
 `to_lower`, `parse_i64 -> option<i64>`, `parse_f64 -> option<f64>`, `split_once(at)`,
 `strip_prefix(part)`, `strip_suffix(part)`. `split(at)`, `lines`, `words`, `chars`, `char_indices` and
-`bytes` give lists, and `ints` and `floats` the numbers of a text. What to look for is a string, a
-character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`. `trim` and
+`bytes` give lists, and `ints` and `floats` the numbers of a text. So do `splitn(count, at)`,
+`split_inclusive`, `split_terminator`, `matches` and `match_indices`, and each that Rust has with an `r`
+before its name, such as `rsplit` and `rmatches`, goes from the end. What to look for is a string, a
+character, a list of characters, or a function that says so: `s.split(|c| c.is_space())`. A line ends
+with `\n` or `\r\n`; a `\r` alone belongs to it. `trim` and
 `words` take away white space of any kind, also a no-break space. `to_upper` and `to_lower` of a text
 follow Unicode as Rust does: `ß` becomes `SS`, and a capital sigma at the end of a word gets the
 form it has there.
@@ -1117,7 +1123,9 @@ form it has there.
 `max_by_key(key)`, `count(wanted)`, `any`, `all`, `contains(x)`, `fold(start, f)`, `join(between)`,
 `is_sorted`, `lower_bound(x)`, `binary_search(x) -> result<i64, i64>` a value. `counts`, `to_map`,
 `to_set`, `to_deque` and `to_heap` make another kind of collection. Sorting keeps equal elements in
-order.
+order; of equal elements, `min` gives the first and `max` the last. An `f64` that is no number stands in
+no order to any other: `<`, `<=`, `>` and `>=` are all `false` for it, as they are for two tuples, lists or
+structs whose first difference is such a number, and `partial_cmp` gives `none`.
 
 **`map`**: `m[key]`, `m[key] = value`, `insert(key, value)`, `get(key) -> option<V>`,
 `get_or(key, other)`, `contains(key)`, `remove(key) -> option<V>`, `retain`, `keys`, `values`,
@@ -1324,7 +1332,8 @@ a part such as `v[a..b]` is a copy.
 
 A character has one character in the other case: for the hundred or so whose upper case is several, such
 as `ß`, `c.to_uppercase()` gives the character itself, while a text gets all of them. `{:?}` writes
-a text with the characters in it that can't be seen as they are, where Rust writes their numbers.
+the characters that can't be seen by their number, as Rust does, but not the ones that have no meaning yet
+nor the marks of every script.
 
 The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
 `names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
