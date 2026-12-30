@@ -15,6 +15,7 @@ mod items;
 mod late;
 mod lengths;
 mod macros;
+mod maps;
 mod modules;
 mod numbered;
 mod operators;
@@ -79,6 +80,8 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// There is a map somewhere, so that a loop can be one over its entries.
+    pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
     /// Functions called `lines` or like it, which then don't read the input.
@@ -102,6 +105,16 @@ pub struct Beside {
 const LIKE_RUST: [&str; 6] = ["Iter", "IntoIter", "Chars", "Lines", "Peekable", "Error"];
 
 impl Beside {
+    /// What the files of a project say to each other.
+    pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
+        Beside {
+            ends: texts.clone().any(|text| text.contains("Drop for ")),
+            maps: texts.clone().any(|text| text.contains(maps::ENUMERATE))
+                && texts.clone().any(maps::may_say_map),
+            ..Beside::default()
+        }
+    }
+
     /// What the items of a project say.
     pub(crate) fn of(items: &[Node]) -> Beside {
         let mut beside = Beside::default();
@@ -112,6 +125,7 @@ impl Beside {
     pub(crate) fn add(&mut self, item: &Node) {
         let own = crate::defs::last_part(&item.val);
         self.stars = self.stars || handles::has_star(item);
+        self.maps = self.maps || maps::has_map(item);
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
@@ -197,19 +211,14 @@ pub(crate) fn parse_all(
     parse_with(src, file, module, Beside::default())
 }
 
-/// The same for one of several files. `ends` is whether a type in any of them has a function
-/// `drop`.
+/// The same for one of several files. `beside` is what the others say.
 pub(crate) fn parse_one_of(
     src: &str,
     file: u32,
     module: &str,
-    ends: bool,
+    beside: &Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    let beside = Beside {
-        ends,
-        ..Beside::default()
-    };
-    parse_with(src, file, module, beside)
+    parse_with(src, file, module, beside.clone())
 }
 
 fn parse_with(

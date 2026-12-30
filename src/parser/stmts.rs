@@ -130,7 +130,7 @@ impl Parser {
                 }
                 let (_, end) = self.expect(T::Semi)?;
                 let s = match crate::ast::is_value(&s) {
-                    true => match changes::as_loop(&s) {
+                    true => match changes::as_loop(&s, self.beside.maps) {
                         Some(each) => {
                             self.tails = true;
                             each
@@ -875,7 +875,7 @@ impl Parser {
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
                 let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);
-                super::settle::plain_loop(&mut each);
+                super::settle::plain_loop(&mut each, self.beside.maps);
                 return Ok(each);
             }
         }
@@ -899,7 +899,7 @@ impl Parser {
             }
             let mut n =
                 Node::new(Kind::ForEach, names, vec![items, body]).at(self.span(start, end));
-            super::settle::plain_loop(&mut n);
+            super::settle::plain_loop(&mut n, self.beside.maps);
             return Ok(n);
         }
         if names.contains(',') {

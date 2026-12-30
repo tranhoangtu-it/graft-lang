@@ -912,9 +912,26 @@ impl Printer {
             }
             Kind::ForEach => {
                 self.text("for ");
-                self.text(&s.val);
-                self.text(" in ");
-                self.expr(&s.kids[0], 0, level);
+                match crate::names::of_loop(&s.val) {
+                    (Some(i), x) if crate::names::is_counted(&s.val) => {
+                        self.text(&format!("({i}, {x}) in "));
+                        let items = &s.kids[0];
+                        let (items, how) = match items.kind {
+                            Kind::Ref => {
+                                self.starts(items);
+                                (&items.kids[0], ".iter_mut().enumerate()")
+                            }
+                            _ => (items, ".enumerate()"),
+                        };
+                        self.expr(items, TIGHT, level);
+                        self.text(how);
+                    }
+                    _ => {
+                        self.text(&s.val);
+                        self.text(" in ");
+                        self.expr(&s.kids[0], 0, level);
+                    }
+                }
                 self.text(" ");
                 self.block(&s.kids[1], level, Tail::Nobody);
             }

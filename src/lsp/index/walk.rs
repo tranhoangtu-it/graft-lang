@@ -91,19 +91,25 @@ fn target_of(n: &Node) -> Option<&'static str> {
     }
 }
 
-/// The type of the variable `name` of `for first, second in ..` over a value of type `over`.
-fn loop_type(over: Ty, first: Option<&str>, second: &str, name: &str) -> Option<Ty> {
-    let pair = match over {
-        Ty::Named("map" | "BTreeMap", [key, value]) => Some((*key, *value)),
-        _ => None,
-    };
+/// The type of the variable `name` of a loop over a value of type `over`, which gives values to
+/// `all`.
+fn loop_type(over: Ty, all: &str, name: &str) -> Option<Ty> {
+    let is_in = |part: &str| names::all(part).any(|n| n == name);
     let element = over.element().or_else(|| over.items());
-    let (written, ty) = match first {
-        Some(first) if names::all(first).any(|n| n == name) => {
-            (first, Some(pair.map_or(Ty::I64, |p| p.0)))
+    let (written, ty) = match over {
+        Ty::Named("map" | "BTreeMap", [key, value]) => {
+            let entry = names::of_entry(all);
+            match (entry.position, entry.key) {
+                (Some(position), _) if is_in(position) => (position, Some(Ty::I64)),
+                (_, Some(name)) if is_in(name) => (name, Some(*key)),
+                (_, Some(_)) => (entry.value, Some(*value)),
+                (_, None) => (entry.value, element),
+            }
         }
-        Some(_) => (second, pair.map(|p| p.1).or(element)),
-        None => (second, element),
+        _ => match names::of_loop(all) {
+            (Some(first), _) if is_in(first) => (first, Some(Ty::I64)),
+            (_, second) => (second, element),
+        },
     };
     match names::parts(written) {
         None => ty,
@@ -525,11 +531,10 @@ impl<'a> Walker<'a> {
                     .filter_map(|w| Some((w, self.claim(w, from, items.span.start)?)))
                     .collect();
                 self.node(items);
-                let (first, second) = names::of_loop(&n.val);
                 let over = items.ty.get().map(Ty::target);
                 let mark = self.scope.len();
                 for (name, at) in found {
-                    let ty = over.and_then(|over| loop_type(over, first, second, name));
+                    let ty = over.and_then(|over| loop_type(over, &n.val, name));
                     let mut local = self.new_local(name, at, ty, body.span.start);
                     local.to = to;
                     self.declare(name, at, local, Short::No);

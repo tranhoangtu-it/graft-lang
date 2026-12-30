@@ -246,7 +246,8 @@ fn stmt(s: &mut Node, tail: Tail) {
         Kind::Labeled => stmt(&mut s.kids[0], Tail::Nobody),
         _ => {
             if s.kind == Kind::ForEach {
-                plain_loop(s);
+                // What it goes through came with a patch and can be a map.
+                plain_loop(s, true);
             }
             for k in &mut s.kids {
                 if k.kind == Kind::Block {
@@ -260,7 +261,9 @@ fn stmt(s: &mut Node, tail: Tail) {
 }
 
 /// `for i in (0..n)` is `for i in 0..n`, and `for (i, x) in v.enumerate()` is `for i, x in v`.
-pub(super) fn plain_loop(s: &mut Node) {
+/// In a program that `has_maps` the loop notes that it counts, see `names::is_counted`: `v` can
+/// be one of them, whose entries have two parts of their own.
+pub(super) fn plain_loop(s: &mut Node, has_maps: bool) {
     let [items, _] = s.kids.as_mut_slice() else {
         return;
     };
@@ -275,10 +278,16 @@ pub(super) fn plain_loop(s: &mut Node) {
     }
     if items.kind == Kind::Call && items.val == ".enumerate" && items.kids.len() == 1 {
         if let Some([i, x]) = names::parts(&s.val).as_deref() {
-            s.val = format!("{i}, {x}");
+            let mark = if has_maps { "," } else { "" };
+            s.val = format!("{i}, {x}{mark}");
             let list = items.kids.swap_remove(0);
             s.kids[0] = list;
         }
+    }
+    // `(&map).enumerate()` is written `map.enumerate()`.
+    while names::is_counted(&s.val) && s.kids[0].kind == Kind::Ref && s.kids[0].val == "&" {
+        let list = s.kids[0].kids.swap_remove(0);
+        s.kids[0] = list;
     }
 }
 

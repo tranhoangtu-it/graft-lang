@@ -438,6 +438,7 @@ impl Parser {
         let (mut has_types, mut has_traits, mut has_uses, mut has_aliases) =
             (false, false, false, false);
         let mut function = 0;
+        let mut counts = false;
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
                 T::Arrow => {
@@ -470,6 +471,7 @@ impl Parser {
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
                     w if handles::is_hint(w) => self.keeps_stars = true,
+                    w if w.ends_with(super::maps::ENUMERATE) => counts = true,
                     w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },
                 T::Fn => {
@@ -491,6 +493,7 @@ impl Parser {
                 _ => {}
             }
         }
+        self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
         if has_aliases {

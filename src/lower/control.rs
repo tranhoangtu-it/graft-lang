@@ -31,6 +31,29 @@ impl Walk {
     }
 }
 
+/// What a loop over a map names in every round.
+struct Entry<'a> {
+    names: names::OfEntry<'a>,
+    key: Ty,
+    /// The type of the value, or of the whole entry if it has one name.
+    value: Ty,
+    /// Counts the entries, if somebody asks.
+    position: Option<Local>,
+}
+
+impl Entry<'_> {
+    fn value_type(&self) -> Ty {
+        match (self.names.key, self.value.target().tuple_parts()) {
+            (None, Some([_, value])) => *value,
+            _ => self.value,
+        }
+    }
+
+    fn count(&self) -> Option<Stmt> {
+        self.position.map(|i| Stmt::Set(i, add(Expr::Get(i), 1)))
+    }
+}
+
 fn is_written(stmts: &[Stmt], local: Local) -> bool {
     stmts.iter().any(|s| match s {
         Stmt::Set(l, _) => *l == local,
@@ -427,17 +450,22 @@ impl<'a> Lowerer<'a> {
             return self.for_lines(s, &items.kids[0], next, first, second);
         }
         let spot = self.spot(items)?;
-        if let Ty::Named("map" | "BTreeMap", _) = spot.ty {
-            // The entries of a map are pairs.
-            let (first, second) = match names::parts(second).as_deref() {
-                Some([key, value]) if first.is_none() => (Some(*key), *value),
-                _ => (first, second),
+        if let Ty::Named(name @ ("map" | "BTreeMap"), _) = spot.ty {
+            let mut entry = Entry {
+                names: names::of_entry(&s.val),
+                key: self.key_type(s)?,
+                value: noted,
+                position: None,
             };
-            if let Ty::Named("BTreeMap", _) = spot.ty {
-                self.for_ordered(s, spot.place, first, second, noted)?;
-                return self.leave(mark);
+            if entry.names.position.is_some_and(|name| name != "_") {
+                let i = self.word_local();
+                self.set(i, Expr::Const(0));
+                entry.position = Some(i);
             }
-            self.for_entries(s, spot.place, first, second, noted)?;
+            match name {
+                "BTreeMap" => self.for_ordered(s, spot.place, &entry)?,
+                _ => self.for_entries(s, spot.place, &entry)?,
+            }
             return self.leave(mark);
         }
         if spot.ty.is_range() {
@@ -644,41 +672,27 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A loop over the entries of a map, which lie in two lists.
-    fn for_entries(
-        &mut self,
-        s: &'a Node,
-        map: Place,
-        first: Option<&'a str>,
-        second: &'a str,
-        noted: Ty,
-    ) -> R<()> {
+    fn for_entries(&mut self, s: &'a Node, map: Place, entry: &Entry<'a>) -> R<()> {
         let map = self.steady_place(map);
-        let key_ty = self.key_type(s)?;
         let keys = {
-            let step = self.step_of(key_ty)?;
+            let step = self.step_of(entry.key)?;
             self.walk(map.word(0), step)
         };
-        let values = match first {
-            Some(_) => {
-                let step = self.step_of(noted)?;
-                let at = self.word_local();
-                self.set(at, add(map.word(1), 8));
-                Some(Walk {
-                    at,
-                    end: Expr::Const(0),
-                    step,
-                })
-            }
-            None => None,
+        let values = {
+            let step = self.step_of(entry.value_type())?;
+            let at = self.word_local();
+            self.set(at, add(map.word(1), 8));
+            let end = Expr::Const(0);
+            Walk { at, end, step }
         };
         self.enter_loop(&s.kids[1..], None)?;
-        let value_at = values.as_ref().map(|walk| walk.at);
-        let mut hidden = vec![Expr::Get(keys.at), keys.end.clone()];
-        hidden.extend(value_at.map(Expr::Get));
-        self.hide("entries", hidden, vec![key_ty, noted]);
-        let body = self.entry_round(s, (first, second), (key_ty, noted), keys.at, value_at)?;
-        let mut next = vec![keys.next()];
-        next.extend(values.iter().map(Walk::next));
+        let mut hidden = vec![Expr::Get(keys.at), keys.end.clone(), Expr::Get(values.at)];
+        hidden.extend(entry.position.map(Expr::Get));
+        let kind = format!("entries {}", entry.position.is_some());
+        self.hide(&kind, hidden, vec![entry.key, entry.value]);
+        let body = self.entry_round(s, entry, keys.at, values.at)?;
+        let mut next = vec![keys.next(), values.next()];
+        next.extend(entry.count());
         self.end_loop(keys.cond(), body, next, true);
         Ok(())
     }
@@ -699,20 +713,23 @@ impl<'a> Lowerer<'a> {
     fn entry_round(
         &mut self,
         s: &'a Node,
-        (first, second): (Option<&'a str>, &'a str),
-        (key_ty, value_ty): (Ty, Ty),
+        entry: &Entry<'a>,
         key_at: Local,
-        value_at: Option<Local>,
+        value_at: Local,
     ) -> R<Vec<Stmt>> {
         self.aside(|l| {
             let mark = l.vars.len();
-            let (key, value) = match first {
-                Some(key) => (key, Some(second)),
-                None => (second, None),
-            };
-            l.loop_var(key, key_ty, Expr::Get(key_at))?;
-            if let (Some(value), Some(at)) = (value, value_at) {
-                l.loop_var(value, value_ty, Expr::Get(at))?;
+            if let (Some(name), Some(i)) = (entry.names.position, entry.position) {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            let (key, value) = (Expr::Get(key_at), Expr::Get(value_at));
+            match entry.names.key {
+                Some(name) => {
+                    l.loop_var(name, entry.key, key)?;
+                    l.loop_var(entry.names.value, entry.value, value)?;
+                }
+                None => l.entry_var(entry, key, value)?,
             }
             l.round(&s.kids[1])?;
             l.vars.truncate(mark);
@@ -720,18 +737,32 @@ impl<'a> Lowerer<'a> {
         })
     }
 
+    /// The variable for a whole entry, whose key and value lie at these addresses: the words of
+    /// both. They still belong to the map.
+    fn entry_var(&mut self, entry: &Entry<'a>, key: Expr, value: Expr) -> R<()> {
+        let ty = entry.value.target();
+        let mut words = Vec::new();
+        for (at, part) in [(key, entry.key), (value, entry.value_type())] {
+            let width = self.layouts.width(part.target())?;
+            words.extend(Place::at(at).words(width));
+        }
+        let place = match self.layouts.has_map(ty) {
+            // A map is worked on where it lies.
+            true => {
+                let block = self.local(words.len(), false);
+                let place = Place::at(Expr::Addr(block, 0));
+                self.write(place.clone(), words)?;
+                place
+            }
+            false => Place::Words(words),
+        };
+        self.declare_seen(entry.names.value, entry.value, place, Self::loop_name)
+    }
+
     /// A loop over the entries of a map in order, which lie in many short lists.
-    fn for_ordered(
-        &mut self,
-        s: &'a Node,
-        map: Place,
-        first: Option<&'a str>,
-        second: &'a str,
-        noted: Ty,
-    ) -> R<()> {
+    fn for_ordered(&mut self, s: &'a Node, map: Place, entry: &Entry<'a>) -> R<()> {
         let map = self.steady_place(map);
-        let key_ty = self.key_type(s)?;
-        let key_step = self.step_of(key_ty)?;
+        let key_step = self.step_of(entry.key)?;
         let lists = self.walk(map.word(0), 8);
         let [at, end] = [(); 2].map(|()| self.word_local());
         self.set(at, Expr::Const(0));
@@ -746,27 +777,24 @@ impl<'a> Lowerer<'a> {
             lists.next(),
         ];
         let mut next = vec![Stmt::Set(at, add(Expr::Get(at), key_step))];
-        let mut value_at = None;
+        next.extend(entry.count());
         let mut hidden = vec![Expr::Get(lists.at), lists.end.clone()];
         hidden.extend([at, end, list].map(Expr::Get));
-        if first.is_some() {
-            let [values, value] = [(); 2].map(|()| self.word_local());
-            self.set(values, add(map.word(1), 8));
-            self.set(value, Expr::Const(0));
-            enter.push(Stmt::Set(value, add(Expr::Get(values).load(0), 8)));
-            enter.push(Stmt::Set(values, add(Expr::Get(values), 8)));
-            next.push(Stmt::Set(
-                value,
-                add(Expr::Get(value), self.step_of(noted)?),
-            ));
-            value_at = Some(value);
-            hidden.extend([values, value].map(Expr::Get));
-        }
+        hidden.extend(entry.position.map(Expr::Get));
+        let [values, value] = [(); 2].map(|()| self.word_local());
+        self.set(values, add(map.word(1), 8));
+        self.set(value, Expr::Const(0));
+        enter.push(Stmt::Set(value, add(Expr::Get(values).load(0), 8)));
+        enter.push(Stmt::Set(values, add(Expr::Get(values), 8)));
+        let value_step = self.step_of(entry.value_type())?;
+        next.push(Stmt::Set(value, add(Expr::Get(value), value_step)));
+        hidden.extend([values, value].map(Expr::Get));
         self.out
             .push(Stmt::If(lists.cond(), enter.clone(), Vec::new()));
         self.enter_loop(&s.kids[1..], None)?;
-        self.hide("ordered", hidden, vec![key_ty, noted]);
-        let body = self.entry_round(s, (first, second), (key_ty, noted), at, value_at)?;
+        let kind = format!("ordered {}", entry.position.is_some());
+        self.hide(&kind, hidden, vec![entry.key, entry.value]);
+        let body = self.entry_round(s, entry, at, value)?;
         let is_over = Expr::bin(Bin::Eq, Expr::Get(at), Expr::Get(end));
         let go_on = vec![Stmt::If(lists.cond(), enter, Vec::new())];
         next.push(Stmt::If(is_over, go_on, Vec::new()));
