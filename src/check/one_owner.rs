@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use crate::ast::{Kind, Node};
 use crate::defs::last_part;
 use crate::link::Os;
-use crate::lower::takes_values_over;
 use crate::names;
 use crate::prelude;
 use crate::types::Ty;
 
 use super::context::Cx;
 use super::places::{Looked, Movable, Spot};
+use super::taken_over::{looks_only, takes_values_over};
 use super::Checker;
 
 /// The functions that give one element of a list.
@@ -51,7 +51,10 @@ impl Checker<'_> {
                 pending.extend(part.kids.iter().rev());
                 continue;
             }
-            let goes_on = takes_values_over(n, self.sigs, |n| n.ty.get());
+            if looks_only(n, self.sigs, &mut pending) {
+                continue;
+            }
+            let goes_on = takes_values_over(n, self.sigs, &|n: &Node| n.ty.get());
             // A list that was made on the spot is handed on as it is.
             let is_whole = n.kids.first().is_some_and(|k| k.kind == Kind::Call);
             let is_same = |full: &str| full == "std::vec::to_vec" && is_whole;
@@ -181,7 +184,7 @@ impl Checker<'_> {
     /// Whether a function for lists goes through one of places that `only_seen` made: the
     /// elements have a function `drop`, so nobody can have copies of them instead.
     pub(super) fn goes_through_places(&self, full: &str, ty: Ty) -> bool {
-        const GO_THROUGH: [&str; 31] = [
+        const GO_THROUGH: [&str; 32] = [
             "all",
             "any",
             "chain",
@@ -213,6 +216,7 @@ impl Checker<'_> {
             "step_by",
             "take",
             "take_while",
+            "zip",
         ];
         let function = full.strip_prefix("std::vec::");
         function.is_some_and(|f| GO_THROUGH.contains(&f))

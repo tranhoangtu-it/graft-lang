@@ -48,6 +48,7 @@ const SHARED: &[(&str, &str)] = &[
     ("vec", include_str!("prelude/vec.gft")),
     ("vec", include_str!("prelude/vec_more.gft")),
     ("iter", include_str!("prelude/iter.gft")),
+    ("", include_str!("prelude/one_by_one.gft")),
     ("string", include_str!("prelude/string.gft")),
     ("string", include_str!("prelude/string_more.gft")),
     ("string", include_str!("prelude/string_patterns.gft")),

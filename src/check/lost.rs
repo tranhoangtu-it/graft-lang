@@ -283,7 +283,10 @@ impl<'n> Walk<'_, '_> {
             }
             _ => None,
         };
-        let by = n.kids.first().and_then(|of| self.copied(of, names));
+        let by = match super::taken_over::lent_from(n, self.checker.sigs) {
+            Some(from) => from.into_iter().find_map(|of| self.copied(of, names)),
+            None => n.kids.first().and_then(|of| self.copied(of, names)),
+        };
         for (i, k) in n.kids.iter().enumerate() {
             let scope = names.len();
             if let (Kind::Lambda, Some((full, sig))) = (k.kind, &sig) {

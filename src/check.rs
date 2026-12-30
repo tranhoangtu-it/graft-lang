@@ -30,11 +30,14 @@ mod objects;
 mod one_owner;
 mod operators;
 mod places;
+mod plain;
 mod rust_kinds;
 mod short_floats;
 mod special;
 mod stmts;
+mod taken_over;
 mod threads;
+mod turns;
 mod types;
 mod unkinded;
 mod unseen;
@@ -71,6 +74,10 @@ pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::{APART, TAKEN};
+pub(crate) use taken_over::ends_one_by_one;
+pub(crate) use turns::{
+    come_in_turn, counted, counting, in_chain, in_turn, is_loud, nested, shows, without_seen,
+};
 pub(crate) use unseen::Program;
 pub(crate) use wide::number;
 
@@ -661,7 +668,7 @@ impl<'s> Checker<'s> {
         if self.diags.len() == before {
             self.check_generator(f, &cx);
             self.chains_in_place(f, &cx);
-            if cx.has_acting {
+            if cx.calls_for_each {
                 self.chains_in_order(f, &cx);
             }
             if cx.has_unseen {

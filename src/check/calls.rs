@@ -217,6 +217,12 @@ impl<'s> Checker<'s> {
         let elem = elem.filter(|e| is_beside || self.sigs.shows_end(*e));
         let is_own = |spot: &Spot| spot.movable == Movable::Yes;
         let is_lent = !looked.spot.as_ref().is_none_or(is_own);
+        // `let mut it = list.into_iter().map(f);` is asked for one value after the other,
+        // whatever is in the list.
+        let mut around = cx.path.iter().rev();
+        let kept = around.find(|(kind, at)| (*kind, *at) != (Kind::Call, 0));
+        let is_kept = kept == Some(&(Kind::LetMut, 1));
+        let elem = elem.or(ty.element().filter(|_| is_kept));
         if is_beside && (is_lent || !matches!(ty, Ty::Vec(_))) {
             self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, None, cx));
             cx.note_target(n, super::SAME, &[]);
@@ -876,7 +882,11 @@ impl<'s> Checker<'s> {
         if first.is_some_and(|l| self.lacks_itself(n, l, cx)) {
             return;
         }
-        if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
+        // One type of the library has an `eq` that can be called, but no list has.
+        let is_list = |ty: Ty| self.is_chain(ty) || ty.element().is_some();
+        let is_unknown = name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
+        let kinds = self.sigs.receivers(name).filter(|_| !is_unknown);
+        if let (Some(l), Some(kinds)) = (first, kinds) {
             let ty = cx.resolve(l.ty);
             if name == "as_mut" && n.kids.len() == 1 && !matches!(ty, Ty::Infer(_)) {
                 // What is in a `Box` stands for itself.
@@ -1130,7 +1140,8 @@ impl<'s> Checker<'s> {
         }
         if matches!(callee.full.as_str(), "std::vec::sum" | "std::vec::product") {
             // Up to the first that is missing or went wrong.
-            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            let elem = first.as_ref().map(|l| cx.resolve(l.ty));
+            let elem = elem.and_then(|ty| self.values_of(ty));
             let kind = match elem.map(|e| cx.resolve(e)) {
                 Some(Ty::Named("option", _)) => Some("some"),
                 Some(Ty::Named("result", _)) => Some("ok"),
@@ -1152,6 +1163,7 @@ impl<'s> Checker<'s> {
             cx.called = Some(callee.full.clone());
         }
         cx.is_of_library = callee.full.split("::").next() == Some(crate::defs::LIBRARY);
+        cx.calls_for_each |= super::turns::is_step(&callee.full);
         let changes = matches!(sig.params.first(), Some(Ty::Ref(_, true)));
         if callee.full.starts_with("std::string::") && !changes {
             self.no_value_to_find(n, cx);

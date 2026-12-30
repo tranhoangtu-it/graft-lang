@@ -18,6 +18,7 @@
 //! Runs after the checker, so the tree is known to be well typed, every expression
 //! carries its type and every name what it refers to.
 
+mod backwards;
 mod calls;
 mod control;
 mod doors;
@@ -33,8 +34,10 @@ mod lines;
 mod list_patterns;
 mod matches;
 mod names;
+mod nested;
 mod objects;
 mod once;
+mod put_in;
 mod show;
 mod stmts;
 mod types;
@@ -58,8 +61,6 @@ use crate::types::Ty;
 pub(crate) use exprs::is_place;
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
-pub(crate) use lazy::acting;
-pub(crate) use lazy::takes_values_over;
 pub(crate) use objects::Word;
 use values::Place;
 
@@ -348,6 +349,8 @@ struct Lowerer<'a> {
     frames: Vec<usize>,
     /// The next `match` is what a block ends in.
     ends_block: bool,
+    /// The calls of `zip`, by their addresses, that look how long their sides are.
+    counting: Vec<usize>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -391,6 +394,7 @@ impl<'a> Lowerer<'a> {
             lasts: Vec::new(),
             frames: Vec::new(),
             ends_block: false,
+            counting: Vec::new(),
         }
     }
 

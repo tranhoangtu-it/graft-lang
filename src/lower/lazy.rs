@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use super::exprs::{is_place, Spot};
 use super::flow::Var;
+use super::nested::Nested;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check::{self, chained, given_by, gone_through};
-use crate::defs::Signatures;
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
@@ -31,18 +31,22 @@ pub(super) enum Lazy {
         symbol: String,
         at: Expr,
     },
-    /// The elements of a list from one address to another. `cloned` ones stay in the list.
+    /// The elements of a list from one address to another. They are looked at where they are,
+    /// or copied, if the list `stays`.
     List {
         at: Local,
         end: Expr,
         step: i64,
-        cloned: bool,
+        stays: bool,
+        /// How many there were at the start.
+        len: Expr,
     },
     /// Where the elements of a list are, which stay there.
     Places {
         at: Local,
         end: Expr,
         step: i64,
+        len: Expr,
     },
     Numbers {
         x: Local,
@@ -107,6 +111,12 @@ pub(super) enum Lazy {
     Enumerate {
         of: Rc<Lazy>,
         i: Local,
+        step: i64,
+    },
+    /// What is in the options or the results, whose type is `from`, that have something good.
+    Present {
+        of: Rc<Lazy>,
+        from: Ty,
     },
     Inspect {
         of: Rc<Lazy>,
@@ -135,6 +145,8 @@ pub(super) enum Lazy {
         state: Local,
         value: Place,
     },
+    /// The values of the chains that a function gives.
+    Nested(Nested),
     /// The elements of the list that `f` makes of each value, or of the value itself.
     Flat {
         of: Rc<Lazy>,
@@ -146,9 +158,16 @@ pub(super) enum Lazy {
     },
 }
 
+/// A value of a chain, and whether it has to be freed: it belongs to a list that stays, or owns
+/// nothing, unless it `is_own`.
+pub(super) struct Given {
+    pub(super) place: Place,
+    is_own: bool,
+}
+
 /// What happens when there is no value left.
 #[derive(Clone)]
-struct End {
+pub(super) struct End {
     first: Vec<Stmt>,
     /// Goes on with the next round of a loop instead of leaving it.
     goes_on: bool,
@@ -166,8 +185,17 @@ impl End {
         }
     }
 
+    /// Goes on with the next round of the loop around the point.
+    pub(super) fn next_round(first: Vec<Stmt>) -> End {
+        End {
+            first,
+            goes_on: true,
+            depth: 0,
+        }
+    }
+
     /// The same inside of one more loop.
-    fn deeper(&self) -> End {
+    pub(super) fn deeper(&self) -> End {
         End {
             depth: self.depth + 1,
             ..self.clone()
@@ -184,12 +212,17 @@ impl End {
     }
 }
 
-fn is_zero(e: Expr) -> Expr {
+/// The value whose words are in these locals.
+fn in_locals(value: &[Local]) -> Place {
+    Place::Words(value.iter().map(|l| Expr::Get(*l)).collect())
+}
+
+pub(super) fn is_zero(e: Expr) -> Expr {
     Expr::bin(Bin::Eq, e, Expr::Const(0))
 }
 
 /// The node that a call of a function which says nothing is about: `x.iter()`, `x.by_ref()`.
-fn through(n: &Node) -> &Node {
+pub(super) fn through(n: &Node) -> &Node {
     match (n.kind, n.target.get()) {
         (Kind::Call, Some(Ty::Named(check::SAME | "std::iter::by_ref", _))) => through(&n.kids[0]),
         _ => n,
@@ -197,12 +230,14 @@ fn through(n: &Node) -> &Node {
 }
 
 /// The functions that make a list of another one, value by value.
-const OF_VALUES: [&str; 18] = [
+const OF_VALUES: [&str; 19] = [
     "map",
     "filter",
     "filter_map",
     "flat_map",
     "flatten",
+    "flatten_some",
+    "flatten_ok",
     "take",
     "skip",
     "take_while",
@@ -211,152 +246,86 @@ const OF_VALUES: [&str; 18] = [
     "step_by",
     "enumerate",
     "zip",
+    "zip_from",
     "chain",
-    // The same for the places of elements that there is no copy of.
-    "filter_seen",
-    "enumerate_seen",
-    "skip_seen",
-    "take_seen",
+    "rev",
+    "peekable",
 ];
 
-/// Those of them whose function makes the values.
-const MAKES: [&str; 4] = ["map", "filter_map", "flat_map", "map_while"];
-
-/// Those that need not see all values, and those that do something for each.
-const ENDS: [&str; 11] = [
+/// Those whose loop is written here. Of the others the library has the loop, see `put_in`.
+const ENDS: [&str; 13] = [
     "find", "find_map", "position", "any", "all", "first", "get", "fold", "for_each", "all_ok",
-    "all_some",
+    "all_some", "rfind", "nth_back",
 ];
 
-/// The name of a function of the library that is about lists.
-fn list_function(full: &'static str) -> Option<&'static str> {
-    full.strip_prefix("std::vec::")
-        .or(full.strip_prefix("std::range::"))
-}
-
-/// The same if it makes a list of another one, value by value.
-fn of_list(full: &'static str) -> Option<&'static str> {
-    list_function(full).filter(|f| OF_VALUES.contains(f))
-}
-
-/// How many functions in a chain of calls for lists do something that can be seen, besides
-/// giving a value, and whether one of them comes before a function that need not see all
-/// values.
-pub(crate) fn acting(n: &Node) -> (usize, bool) {
-    let function = match (n.kind, n.target.get()) {
-        (Kind::Call, Some(Ty::Named(full, _))) => list_function(full),
-        _ => None,
-    };
-    let Some(function) = function.filter(|f| OF_VALUES.contains(f) || ENDS.contains(f)) else {
-        return (0, false);
-    };
-    let (mut count, is_cut) = n.kids.first().map_or((0, false), acting);
-    if matches!(function, "zip" | "chain") {
-        count += n.kids.get(1).map_or(0, |other| acting(other).0);
-    }
-    let own = n.kids[1..].iter().filter(|k| check::acts(k)).count();
-    let may_stop = matches!(
-        function,
-        "take"
-            | "take_seen"
-            | "take_while"
-            | "map_while"
-            | "zip"
-            | "find"
-            | "find_map"
-            | "position"
-            | "any"
-            | "all"
-            | "first"
-            | "get"
-            | "all_ok"
-            | "all_some"
-    );
-    (count + own, is_cut || may_stop && count > 0)
-}
-
-/// The function that a call for lists is about, if it can be part of a chain or its end.
-fn chain_function(n: &Node) -> Option<&'static str> {
-    let function = match (n.kind, n.target.get()) {
-        (Kind::Call, Some(Ty::Named(full, _))) => list_function(full),
-        _ => None,
-    };
-    function.filter(|f| OF_VALUES.contains(f) || ENDS.contains(f))
-}
-
-/// Whether a call for lists is about values with a function `drop`, of which there are no
-/// copies, that nobody else has: they come one by one then, and no list is made of another
-/// one. `ty` gives the type of a node.
-pub(crate) fn takes_values_over(
-    n: &Node,
-    sigs: &Signatures,
-    ty: impl Fn(&Node) -> Option<Ty>,
-) -> bool {
-    let Some(function) = chain_function(n).filter(|_| sigs.has_destructors()) else {
-        return false;
-    };
-    let has_drop = |list: &Node| {
-        let elem = ty(list).and_then(|t| t.target().element());
-        elem.is_some_and(|e| sigs.with_drop(e).is_some())
-    };
-    let is_made = |list: &Node| {
-        let mut first = list;
-        while let (Some(function), Some(before)) = (chain_function(first), first.kids.first()) {
-            if MAKES.contains(&function) {
-                return true;
-            }
-            first = before;
-        }
-        let is_lent = matches!(ty(first), Some(Ty::Ref(..) | Ty::Slice(..)));
-        !is_lent && first.kind != Kind::Ref && !is_place(first)
-    };
-    let beside = n.kids.get(1).filter(|_| function == "zip");
-    n.kids.first().is_some_and(|v| has_drop(v) && is_made(v))
-        && beside.is_none_or(|v| !has_drop(v) || is_made(v))
-}
-
-/// Whether a function of a chain of calls for lists makes values with a function `drop`: each
-/// of them goes away before the next one is made.
-fn makes_ended(n: &Node, sigs: &Signatures, ty: &impl Fn(&Node) -> Option<Ty>) -> bool {
-    let Some(function) = chain_function(n).filter(|_| sigs.has_destructors()) else {
-        return false;
-    };
-    let makes = MAKES.contains(&function);
-    let elem = ty(n).filter(|_| makes).and_then(|t| t.element());
-    elem.is_some_and(|e| sigs.shows_end(e))
-        || n.kids.first().is_some_and(|k| makes_ended(k, sigs, ty))
+/// The name of a function of the library that makes a list of another one, value by value. One
+/// that gives the places of elements which there is no copy of goes by the same name, see
+/// `places_in`.
+pub(super) fn of_list(full: &'static str) -> Option<&'static str> {
+    let name = full
+        .strip_prefix("std::vec::")
+        .or(full.strip_prefix("std::range::"));
+    name.map(check::without_seen)
+        .filter(|f| OF_VALUES.contains(f))
 }
 
 impl<'a> Lowerer<'a> {
-    /// Whether values with a function `drop` come one by one through a chain.
+    /// Whether values with a function `drop` come one by one through a chain. What stands for
+    /// the types of a function is known here, and not to the checker.
     pub(super) fn ends_one_by_one(&self, n: &Node) -> bool {
-        let ty = |n: &Node| self.ty(n).ok();
-        takes_values_over(n, self.types, ty) || makes_ended(n, self.types, &ty)
+        check::ends_one_by_one(n, self.types, &|n: &Node| self.ty(n).ok())
     }
 
-    /// Whether it can be seen in which order the functions of a chain of calls for lists are
-    /// called, or how often: they come value by value then, as in Rust, and no list is made
-    /// on the way.
-    pub(super) fn shows_order(&self, n: &Node) -> bool {
-        let (count, is_cut) = acting(n);
-        count > 1 || is_cut || self.ends_one_by_one(n)
-    }
-
-    /// Whether a chain of calls for lists does something that can be seen, or takes over what
-    /// it goes through.
-    pub(super) fn is_acting(&self, n: &Node) -> bool {
-        acting(n).0 > 0 || self.ends_one_by_one(n)
-    }
-
-    /// A call of a function for lists as the end of a chain, if the order can be seen.
-    pub(super) fn in_order(&mut self, n: &'a Node, full: &'static str) -> R<Option<Vec<Expr>>> {
-        let Some(function) = list_function(full).filter(|_| self.shows_order(n)) else {
+    /// A call of a function for lists as the end of a chain, if somebody can tell in which
+    /// order the functions of the chain are called, or how often: they come value by value
+    /// then, as in Rust, and no list is made on the way.
+    pub(super) fn in_order(&mut self, n: &'a Node) -> R<Option<Vec<Expr>>> {
+        let told = match self.sigs.runtime {
+            true => None,
+            false => check::in_turn(n, self.sigs),
+        };
+        let told = told.or_else(|| check::in_chain(n).filter(|_| self.ends_one_by_one(n)));
+        let Some(function) = told else {
             return Ok(None);
         };
-        match ENDS.contains(&function) {
-            true => self.chain_ends(n, function).map(Some),
-            false => self.all_in_list(n).map(Some),
+        // Nobody can tell from which end a list is made that is turned round then.
+        if function == "rev" && !check::is_loud(&n.kids[0], self.sigs) {
+            return Ok(None);
         }
+        self.with_zips(n, false, |s| {
+            if OF_VALUES.contains(&function) {
+                return s.all_in_list(n);
+            }
+            match ENDS.contains(&function) {
+                true => s.chain_ends(n, function),
+                false => s.put_in(n, function),
+            }
+        })
+        .map(Some)
+    }
+
+    /// Notes which calls of `zip` in the chain look how long their sides are, while `lower`
+    /// runs.
+    pub(super) fn with_zips<X>(
+        &mut self,
+        n: &'a Node,
+        in_loop: bool,
+        lower: impl FnOnce(&mut Self) -> R<X>,
+    ) -> R<X> {
+        let counting = match self.sigs.runtime {
+            true => Vec::new(),
+            false => check::counting(n, in_loop, self.sigs),
+        };
+        let around = std::mem::replace(&mut self.counting, counting);
+        let made = lower(self);
+        self.counting = around;
+        made
+    }
+
+    /// Whether what the functions of a chain of calls for lists do shows between the rounds of
+    /// a loop.
+    pub(super) fn is_acting(&self, n: &Node) -> bool {
+        !self.sigs.runtime && check::shows(n, self.sigs) || self.ends_one_by_one(n)
     }
 
     /// Whether the function that is the argument `at` of a call only looks at the last value
@@ -376,7 +345,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The type of the values that something of this type gives.
-    fn values_of(&self, ty: Ty) -> R<Ty> {
+    pub(super) fn values_of(&self, ty: Ty) -> R<Ty> {
         let ty = ty.target();
         let known = chained(ty).or_else(|| given_by(self.types, ty));
         let known = known.or_else(|| ty.element()).or_else(|| ty.items());
@@ -391,14 +360,14 @@ impl<'a> Lowerer<'a> {
         Ok(f)
     }
 
-    fn number_in(&mut self, n: &'a Node) -> R<Local> {
+    pub(super) fn number_in(&mut self, n: &'a Node) -> R<Local> {
         let value = self.word(n)?;
         let l = self.word_local();
         self.set(l, value);
         Ok(l)
     }
 
-    fn zero(&mut self) -> Local {
+    pub(super) fn zero(&mut self) -> Local {
         let l = self.word_local();
         self.set(l, Expr::Const(0));
         l
@@ -416,7 +385,13 @@ impl<'a> Lowerer<'a> {
     fn open_from(&mut self, n: &'a Node, is_there: bool) -> R<Rc<Lazy>> {
         let is_there =
             is_there || matches!(n.target.get(), Some(Ty::Named("std::iter::by_ref", _)));
-        let n = through(n);
+        let mut n = through(n);
+        // `for x in &mut list.iter().map(f)`
+        if n.kind == Kind::Ref
+            && matches!(self.target(&n.kids[0]), Some((f, _)) if of_list(f).is_some())
+        {
+            n = &n.kids[0];
+        }
         if n.kind == Kind::Var {
             if let Some(lazy) = self.find(&n.val).and_then(|v| self.vars[v].lazy.clone()) {
                 return Ok(lazy);
@@ -441,8 +416,17 @@ impl<'a> Lowerer<'a> {
             if chained(self.ty(n)?).is_some() {
                 return self.open_function(n, name, types);
             }
-            if let Some(function) = of_list(name).filter(|_| self.is_acting(n)) {
-                return self.stage(n, function, types).map(Rc::new);
+            // One of a range stays one if that is what comes out.
+            let is_range = self.ty(n)?.target().is_range();
+            match of_list(name).filter(|_| !is_range) {
+                Some("rev") if name.ends_with("_seen") => {
+                    return self.places_in(&n.kids[0], true).map(Rc::new);
+                }
+                Some("rev") => return self.open_back(&n.kids[0]),
+                None => {}
+                // The next value can be looked at in what is kept only.
+                Some("peekable") => return self.open(&n.kids[0]),
+                Some(function) => return self.stage(n, function, types).map(Rc::new),
             }
         }
         self.source(n, is_there || n.kind == Kind::Ref && n.val == "&mut")
@@ -497,7 +481,7 @@ impl<'a> Lowerer<'a> {
         let owner = spot
             .owner
             .filter(|_| matches!(ty, Ty::Vec(_)) && !is_place(n));
-        let (list, cloned) = match owner {
+        let (list, stays) = match owner {
             Some(_) => {
                 let mut list = self.take(spot)?.remove(0);
                 self.hold(&mut list);
@@ -511,7 +495,8 @@ impl<'a> Lowerer<'a> {
         let at = self.word_local();
         let end = self.end_of(&list, step);
         self.set(at, add(list.clone(), 8));
-        if !cloned {
+        let len = list.clone().load(0);
+        if !stays {
             // What nobody asks for is freed with the list.
             self.vars.push(Var {
                 owners: vec![0],
@@ -523,20 +508,29 @@ impl<'a> Lowerer<'a> {
             at,
             end,
             step,
-            cloned: cloned && self.layouts.is_owned(elem),
+            stays,
+            len,
         })
     }
 
-    /// The places of the elements of a list that is only looked at.
-    fn places_in(&mut self, n: &'a Node) -> R<Lazy> {
+    /// The places of the elements of a list that is only looked at, from the last one on if it
+    /// `is_back`.
+    pub(super) fn places_in(&mut self, n: &'a Node, is_back: bool) -> R<Lazy> {
         let elem = self.values_of(self.ty(n)?)?;
         let step = 8 * self.layouts.stride(elem)? as i64;
         let spot = self.spot(n)?;
         let list = self.steady(spot.place.word(0));
         let at = self.word_local();
-        let end = self.end_of(&list, step);
-        self.set(at, add(list, 8));
-        Ok(Lazy::Places { at, end, step })
+        let mut len = list.clone().load(0);
+        self.hold(&mut len);
+        let behind = self.end_of(&list, step);
+        let first = add(list, 8);
+        let (from, end, step) = match is_back {
+            true => (add(behind, -step), add(first, -step), -step),
+            false => (first, behind, step),
+        };
+        self.set(at, from);
+        Ok(Lazy::Places { at, end, step, len })
     }
 
     /// The address behind the last element of a list.
@@ -563,11 +557,10 @@ impl<'a> Lowerer<'a> {
 
     /// One of the functions of `iter` that give a chain.
     fn stage(&mut self, n: &'a Node, function: &str, types: &'static [Ty]) -> R<Lazy> {
-        let lent = self.only_looks(n, 1);
-        let seen = function.strip_suffix("_seen");
-        let function = seen.unwrap_or(function);
+        // The places of the elements of a list that is only looked at.
+        let is_seen = matches!(self.target(n), Some((full, _)) if full.ends_with("_seen"));
         let of = match function {
-            _ if seen.is_some() => Rc::new(self.places_in(&n.kids[0])?),
+            _ if is_seen => Rc::new(self.places_in(&n.kids[0], false)?),
             "from_fn" | "repeat_with" => {
                 let f = self.function_in(&n.kids[0])?;
                 let may_end = function == "from_fn";
@@ -615,6 +608,18 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.open(&n.kids[0])?,
         };
+        self.stage_after(n, function, types, of)
+    }
+
+    /// The same after the chain that it goes on with.
+    pub(super) fn stage_after(
+        &mut self,
+        n: &'a Node,
+        function: &str,
+        types: &'static [Ty],
+        of: Rc<Lazy>,
+    ) -> R<Lazy> {
+        let lent = self.only_looks(n, 1);
         let from = match self.values_of(self.ty(&n.kids[0])?) {
             Ok(ty) => ty,
             Err(_) => types.first().copied().unwrap_or(Ty::Unit),
@@ -660,6 +665,10 @@ impl<'a> Lowerer<'a> {
             "step_by" => {
                 let mut step = self.word(arg()?)?;
                 self.hold(&mut step);
+                let mut words = vec![Expr::Text("step_by".to_string()), step.clone()];
+                words.extend(self.blame(n));
+                let check = self.runtime("__step", words);
+                self.out.push(Stmt::Do(check));
                 let has_begun = self.zero();
                 Lazy::StepBy {
                     of,
@@ -667,7 +676,12 @@ impl<'a> Lowerer<'a> {
                     has_begun,
                 }
             }
-            "enumerate" => Lazy::Enumerate { of, i: self.zero() },
+            "enumerate" => Lazy::Enumerate {
+                of,
+                i: self.zero(),
+                step: 1,
+            },
+            "flatten_some" | "flatten_ok" => Lazy::Present { of, from },
             "inspect" => Lazy::Inspect {
                 of,
                 f: self.function_in(arg()?)?,
@@ -679,11 +693,50 @@ impl<'a> Lowerer<'a> {
                 let state = self.zero();
                 Lazy::Peekable { of, state, value }
             }
-            "zip" => Lazy::Zip {
-                a: of,
-                b: self.open(arg()?)?,
-                first: from,
-            },
+            "zip" => {
+                let b = self.open(arg()?)?;
+                // Rust looks how long the sides are where it can, and calls nothing for a value
+                // that has no partner.
+                let left = match self.counting.contains(&(std::ptr::from_ref(n) as usize)) {
+                    true => {
+                        let left = self.word_local();
+                        let size = self.known_size(&of)?;
+                        self.set(left, size);
+                        let other = Lazy::Take {
+                            of: b.clone(),
+                            left,
+                        };
+                        let size = self.known_size(&other)?;
+                        self.set(left, size);
+                        Some(left)
+                    }
+                    false => None,
+                };
+                let zip = Lazy::Zip {
+                    a: of,
+                    b,
+                    first: from,
+                };
+                match left {
+                    Some(left) => Lazy::Take {
+                        of: Rc::new(zip),
+                        left,
+                    },
+                    None => zip,
+                }
+            }
+            "zip_from" => {
+                let numbers = Lazy::Numbers {
+                    x: self.number_in(arg()?)?,
+                    step: Expr::Const(1),
+                    left: None,
+                };
+                Lazy::Zip {
+                    a: of,
+                    b: Rc::new(numbers),
+                    first: from,
+                }
+            }
             "chain" => {
                 let b = self.open(arg()?)?;
                 let is_second = self.zero();
@@ -698,6 +751,13 @@ impl<'a> Lowerer<'a> {
                 let state = self.in_block(start, types[1])?;
                 let f = self.function_in(&n.kids[2])?;
                 Lazy::Scan { of, from, state, f }
+            }
+            "flat_map" if check::nested(arg()?, self.sigs).is_some() => {
+                let f = arg()?;
+                let Some(tail) = check::nested(f, self.sigs) else {
+                    return internal("a function that gives no chain");
+                };
+                Lazy::Nested(self.open_nested(of, (f, tail), from, lent)?)
             }
             "flat_map" | "flatten" => {
                 let f = match function {
@@ -815,97 +875,30 @@ impl<'a> Lowerer<'a> {
         self.result_of(Callee::Local(f), words, ret)
     }
 
-    /// What a function makes of a value, which is gone then.
-    fn made_of(&mut self, f: Function, value: &[Local], from: Ty, ret: Ty) -> R<Vec<Expr>> {
-        let words: Vec<Expr> = value.iter().map(|l| Expr::Get(*l)).collect();
+    /// What a function makes of a value, which is gone then unless it stays in its list.
+    fn made_of(&mut self, f: Function, value: Given, from: Ty, ret: Ty) -> R<Vec<Expr>> {
+        let Given { place, is_own } = value;
         if !f.lent {
+            let words = self.read(place, from)?;
             return self.made_by(f.at, words, ret);
         }
-        let word = self.borrowed(Place::Words(words), from)?;
+        let word = self.borrowed(place.clone(), from)?;
         let mut made = self.made_by(f.at, vec![word], ret)?;
-        self.after(&mut made, |s| s.drop_words(value, from))?;
+        if is_own {
+            self.after(&mut made, |s| s.drop_value(&place, from))?;
+        }
         Ok(made)
     }
 
-    /// What a function makes of the next value. One that only looks at an element of a list
-    /// gets the element itself, which can have a `Cell` in it that changes.
-    fn made_of_next(
-        &mut self,
-        of: &Lazy,
-        f: Function,
-        from: Ty,
-        ret: Ty,
-        end: &End,
-    ) -> R<Vec<Expr>> {
-        if let (Lazy::List { cloned: true, .. }, true) = (of, f.lent) {
-            let place = self.next_element(of, end)?;
-            let word = self.borrowed(place, from)?;
-            return self.made_by(f.at, vec![word], ret);
-        }
-        let width = self.layouts.width(from)?;
-        let value = self.word_locals(width);
-        self.pull(of, from, &value, end)?;
-        self.made_of(f, &value, from, ret)
-    }
-
-    /// Where the next element of a list is.
-    fn next_element(&mut self, list: &Lazy, end: &End) -> R<Place> {
-        let Lazy::List {
-            at,
-            end: last,
-            step,
-            ..
-        } = list
-        else {
-            return internal("no list");
-        };
-        let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
-        self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
-        let element = self.word_local();
-        self.set(element, Expr::Get(*at));
-        self.set(*at, add(Expr::Get(*at), *step));
-        Ok(Place::at(Expr::Get(element)))
-    }
-
-    /// Asks a function that only looks at the next value whether it is wanted. Gives what it
-    /// says, what puts the value into `out` then, and what is to be done if it is not wanted. An
-    /// element of a list is looked at where it is.
-    fn asked(
-        &mut self,
-        of: &Lazy,
-        f: Local,
-        ty: Ty,
-        out: &[Local],
-        end: &End,
-    ) -> R<(Expr, Vec<Stmt>, Vec<Stmt>)> {
-        if let Lazy::List { cloned: true, .. } = of {
-            let place = self.next_element(of, end)?;
-            let word = self.borrowed(place.clone(), ty)?;
-            let mut said = self.made_by(f, vec![word], Ty::Bool)?.remove(0);
-            self.hold(&mut said);
-            let yes = self.aside(|s| {
-                let words = s.clone_of(ty, place)?;
-                s.put(out, words);
-                Ok(())
-            })?;
-            return Ok((said, yes, Vec::new()));
-        }
-        self.pull(of, ty, out, end)?;
-        let said = self.says(f, out, ty)?;
-        let no = self.aside(|s| s.drop_words(out, ty))?;
-        Ok((said, Vec::new(), no))
-    }
-
     /// Whether a function that only looks at a value says yes.
-    fn says(&mut self, f: Local, value: &[Local], ty: Ty) -> R<Expr> {
-        let place = Place::Words(value.iter().map(|l| Expr::Get(*l)).collect());
-        let word = self.borrowed(place, ty)?;
+    fn says(&mut self, f: Local, place: &Place, ty: Ty) -> R<Expr> {
+        let word = self.borrowed(place.clone(), ty)?;
         let mut said = self.made_by(f, vec![word], Ty::Bool)?.remove(0);
         self.hold(&mut said);
         Ok(said)
     }
 
-    fn put(&mut self, out: &[Local], words: Vec<Expr>) {
+    pub(super) fn put(&mut self, out: &[Local], words: Vec<Expr>) {
         for (l, w) in out.iter().zip(words) {
             self.set(*l, w);
         }
@@ -913,8 +906,23 @@ impl<'a> Lowerer<'a> {
 
     /// Frees a value that nobody asked for.
     fn drop_words(&mut self, value: &[Local], ty: Ty) -> R<()> {
-        let place = Place::Words(value.iter().map(|l| Expr::Get(*l)).collect());
-        self.drop_value(&place, ty)
+        self.drop_value(&in_locals(value), ty)
+    }
+
+    /// The words of a value for somebody who takes it over: a copy of what stays in its list.
+    fn taken_over(&mut self, value: &Given, ty: Ty) -> R<Vec<Expr>> {
+        match value.is_own {
+            true => self.read(value.place.clone(), ty),
+            false => self.clone_of(ty, value.place.clone()),
+        }
+    }
+
+    /// The statements that free a value, if it has to be.
+    fn unasked(&mut self, value: &Given, ty: Ty) -> R<Vec<Stmt>> {
+        match value.is_own {
+            true => self.aside(|s| s.drop_value(&value.place, ty)),
+            false => Ok(Vec::new()),
+        }
     }
 
     /// The value in an `option`, or the end if there is none.
@@ -928,13 +936,13 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where the value of a `some` starts.
-    fn payload(&mut self, ty: Ty) -> R<usize> {
+    pub(super) fn payload(&mut self, ty: Ty) -> R<usize> {
         let shape = self.layouts.shape(Ty::with_args("option", &[ty]))?;
         Ok(shape.members[1].first().map_or(1, |p| p.at))
     }
 
     /// Repeats what `each` writes until it leaves the loop.
-    fn again(&mut self, each: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
+    pub(super) fn again(&mut self, each: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
         let body = self.aside(each)?;
         self.out.push(Stmt::Loop {
             cond: Expr::Const(1),
@@ -944,14 +952,262 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// Whether nobody has to free the values of a chain: they own nothing, or are still in a
+    /// list that stays.
+    pub(super) fn lends(&self, lazy: &Lazy, ty: Ty) -> bool {
+        let [first, second] = match ty.tuple_parts() {
+            Some([a, b]) => [*a, *b],
+            _ => [ty, ty],
+        };
+        !self.layouts.is_owned(ty)
+            || match lazy {
+                Lazy::List { stays, .. } => *stays,
+                Lazy::Cycle { .. } | Lazy::Repeat { .. } => true,
+                Lazy::Filter { of, .. }
+                | Lazy::Take { of, .. }
+                | Lazy::Skip { of, .. }
+                | Lazy::SkipWhile { of, .. }
+                | Lazy::StepBy { of, .. }
+                | Lazy::Inspect { of, .. } => self.lends(of, ty),
+                Lazy::Enumerate { of, .. } => self.lends(of, second),
+                Lazy::Zip { a, b, .. } => self.lends(a, first) && self.lends(b, second),
+                Lazy::Chain { a, b, .. } => self.lends(a, ty) && self.lends(b, ty),
+                _ => false,
+            }
+    }
+
+    pub(super) fn locals_of(&mut self, ty: Ty) -> R<Vec<Local>> {
+        let width = self.layouts.width(ty)?;
+        Ok(self.word_locals(width))
+    }
+
+    /// The next value, for somebody who only looks at it if `looks` says so: it need not be
+    /// copied out of a list that stays then.
+    pub(super) fn next_of(&mut self, lazy: &Lazy, ty: Ty, looks: bool, end: &End) -> R<Given> {
+        if looks && self.lends(lazy, ty) {
+            let place = self.look(lazy, ty, end)?;
+            let is_own = false;
+            return Ok(Given { place, is_own });
+        }
+        let out = self.locals_of(ty)?;
+        self.pull(lazy, ty, &out, end)?;
+        Ok(Given {
+            place: in_locals(&out),
+            is_own: true,
+        })
+    }
+
+    /// The element that `at` has come to, and goes on to the one after it.
+    fn element_after(&mut self, at: Local, step: i64, ty: Ty) -> R<Place> {
+        let place = match self.layouts.width(ty)? {
+            1 => {
+                let mut word = Expr::Get(at).load(0);
+                self.hold(&mut word);
+                Place::Words(vec![word])
+            }
+            _ => {
+                let mut now = Expr::Get(at);
+                self.hold(&mut now);
+                Place::at(now)
+            }
+        };
+        self.set(at, add(Expr::Get(at), step));
+        Ok(place)
+    }
+
+    /// Where the next value of a chain that `lends` its values is, or what is to be done at the
+    /// end.
+    fn look(&mut self, lazy: &Lazy, ty: Ty, end: &End) -> R<Place> {
+        match lazy {
+            Lazy::List {
+                at,
+                end: last,
+                step,
+                ..
+            } => {
+                let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
+                self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
+                self.element_after(*at, *step, ty)
+            }
+            Lazy::Cycle {
+                list,
+                at,
+                end: last,
+                step,
+            } => {
+                self.around(list, *at, last, end);
+                self.element_after(*at, *step, ty)
+            }
+            Lazy::Repeat { place } => Ok(place.clone()),
+            Lazy::Filter { of, f, ends: true } => {
+                let place = self.look(of, ty, end)?;
+                let fits = self.says(*f, &place, ty)?;
+                self.out.push(Stmt::If(fits, Vec::new(), end.stmts()));
+                Ok(place)
+            }
+            Lazy::Filter { of, f, .. } => self.until(|s| {
+                let place = s.look(of, ty, &end.deeper())?;
+                let fits = s.says(*f, &place, ty)?;
+                s.out.push(Stmt::If(fits, vec![Stmt::Break(0)], Vec::new()));
+                Ok(place)
+            }),
+            Lazy::Take { of, left } => {
+                self.one_less(*left, end);
+                self.look(of, ty, end)
+            }
+            Lazy::Skip { of, left } => {
+                self.again(|s| {
+                    s.one_less(*left, &End::leave());
+                    s.look(of, ty, &end.deeper())?;
+                    Ok(())
+                })?;
+                self.look(of, ty, end)
+            }
+            Lazy::SkipWhile { of, f, is_over } => self.until(|s| {
+                let place = s.look(of, ty, &end.deeper())?;
+                s.leaves_if(Expr::Get(*is_over));
+                let skips = s.says(*f, &place, ty)?;
+                let no = vec![Stmt::Set(*is_over, Expr::Const(1)), Stmt::Break(0)];
+                s.out.push(Stmt::If(skips, Vec::new(), no));
+                Ok(place)
+            }),
+            Lazy::StepBy { of, n, has_begun } => {
+                let skip = self.step_over(of, n, *has_begun);
+                self.look(&skip, ty, end)
+            }
+            Lazy::Inspect { of, f } => {
+                let place = self.look(of, ty, end)?;
+                let word = self.borrowed(place.clone(), ty)?;
+                self.made_by(*f, vec![word], Ty::Unit)?;
+                Ok(place)
+            }
+            Lazy::Enumerate { of, i, step } => {
+                let [_, inner] = ty.tuple_parts().unwrap_or(&[]) else {
+                    return internal("no pair");
+                };
+                let place = self.look(of, *inner, end)?;
+                let mut words = vec![Expr::Get(*i)];
+                self.hold(&mut words[0]);
+                self.set(*i, add(Expr::Get(*i), *step));
+                words.extend(self.read(place, *inner)?);
+                Ok(Place::Words(words))
+            }
+            Lazy::Zip { a, b, first } => {
+                let [_, second] = ty.tuple_parts().unwrap_or(&[]) else {
+                    return internal("no pair");
+                };
+                let left = self.look(a, *first, end)?;
+                let right = self.look(b, *second, end)?;
+                let mut words = self.read(left, *first)?;
+                words.extend(self.read(right, *second)?);
+                Ok(Place::Words(words))
+            }
+            // Its value can be in one of two lists.
+            Lazy::Chain { a, b, is_second } => {
+                let out = self.locals_of(ty)?;
+                self.one_of(*is_second, end, |s, is_first, end| {
+                    let place = s.look(if is_first { a } else { b }, ty, end)?;
+                    let words = s.read(place, ty)?;
+                    s.put(&out, words);
+                    Ok(())
+                })?;
+                Ok(in_locals(&out))
+            }
+            _ => {
+                let out = self.locals_of(ty)?;
+                self.pull(lazy, ty, &out, end)?;
+                Ok(in_locals(&out))
+            }
+        }
+    }
+
+    /// The same for what `each` finds in a loop, which it leaves when there is something.
+    fn until(&mut self, each: impl FnOnce(&mut Self) -> R<Place>) -> R<Place> {
+        let mut found = None;
+        self.again(|s| {
+            found = Some(each(s)?);
+            Ok(())
+        })?;
+        found.map_or_else(|| internal("a loop that finds nothing"), Ok)
+    }
+
+    /// Does what is to be done at the end if nothing is left to be counted.
+    fn one_less(&mut self, left: Local, end: &End) {
+        let is_over = Expr::bin(Bin::Le, Expr::Get(left), Expr::Const(0));
+        self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
+        self.set(left, add(Expr::Get(left), -1));
+    }
+
+    fn leaves_if(&mut self, cond: Expr) {
+        self.out
+            .push(Stmt::If(cond, vec![Stmt::Break(0)], Vec::new()));
+    }
+
+    /// Goes back to the start of a list behind its last element.
+    fn around(&mut self, list: &Expr, at: Local, last: &Expr, end: &End) {
+        let is_over = Expr::bin(Bin::Eq, Expr::Get(at), last.clone());
+        let is_empty = is_over.clone();
+        let again = vec![
+            Stmt::Set(at, add(list.clone(), 8)),
+            Stmt::If(is_empty, end.stmts(), Vec::new()),
+        ];
+        self.out.push(Stmt::If(is_over, again, Vec::new()));
+    }
+
+    /// What `step_by` leaves out before the next value.
+    fn step_over(&mut self, of: &Rc<Lazy>, n: &Expr, has_begun: Local) -> Lazy {
+        let left = self.word_local();
+        let between = Expr::bin(Bin::Mul, add(n.clone(), -1), Expr::Get(has_begun));
+        self.set(left, between);
+        self.set(has_begun, Expr::Const(1));
+        Lazy::Skip {
+            of: of.clone(),
+            left,
+        }
+    }
+
+    /// A value of the first of two chains, or of the second one if there is none left. `each`
+    /// gets which of them it is and what to do at its end.
+    fn one_of(
+        &mut self,
+        is_second: Local,
+        end: &End,
+        mut each: impl FnMut(&mut Self, bool, &End) -> R<()>,
+    ) -> R<()> {
+        self.again(|s| {
+            let first = s.aside(|s| {
+                let next = End {
+                    first: vec![Stmt::Set(is_second, Expr::Const(1))],
+                    goes_on: true,
+                    depth: 0,
+                };
+                each(s, true, &next)?;
+                s.out.push(Stmt::Break(0));
+                Ok(())
+            })?;
+            s.out
+                .push(Stmt::If(Expr::Get(is_second), Vec::new(), first));
+            each(s, false, &end.deeper())?;
+            s.out.push(Stmt::Break(0));
+            Ok(())
+        })
+    }
+
     /// Puts the next value into `out`, or does what is to be done at the end. The value is of
     /// type `ty`.
-    fn pull(&mut self, lazy: &Lazy, ty: Ty, out: &[Local], end: &End) -> R<()> {
+    pub(super) fn pull(&mut self, lazy: &Lazy, ty: Ty, out: &[Local], end: &End) -> R<()> {
         let option = |t: Ty| Ty::with_args("option", &[t]);
-        let locals_of = |s: &mut Self, t: Ty| -> R<Vec<Local>> {
-            let width = s.layouts.width(t)?;
-            Ok(s.word_locals(width))
-        };
+        // What is copied anyway need not be copied before a function has looked at it.
+        let is_seen = matches!(
+            lazy,
+            Lazy::Filter { .. } | Lazy::SkipWhile { .. } | Lazy::Inspect { .. }
+        );
+        if (self.layouts.is_owned(ty) || is_seen && out.len() > 1) && self.lends(lazy, ty) {
+            let place = self.look(lazy, ty, end)?;
+            let words = self.clone_of(ty, place)?;
+            self.put(out, words);
+            return Ok(());
+        }
         match lazy {
             Lazy::Next { symbol, at } => {
                 let callee = Callee::Fn(symbol.clone());
@@ -962,15 +1218,11 @@ impl<'a> Lowerer<'a> {
                 at,
                 end: last,
                 step,
-                cloned,
+                ..
             } => {
                 let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
                 self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
-                let place = Place::at(Expr::Get(*at));
-                let words = match cloned {
-                    true => self.clone_of(ty, place)?,
-                    false => self.read(place, ty)?,
-                };
+                let words = self.read(Place::at(Expr::Get(*at)), ty)?;
                 self.put(out, words);
                 self.set(*at, add(Expr::Get(*at), *step));
                 Ok(())
@@ -979,6 +1231,7 @@ impl<'a> Lowerer<'a> {
                 at,
                 end: last,
                 step,
+                ..
             } => {
                 let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
                 self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
@@ -992,12 +1245,8 @@ impl<'a> Lowerer<'a> {
                 end: last,
                 step,
             } => {
-                let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
-                let mut again = vec![Stmt::Set(*at, add(list.clone(), 8))];
-                let is_empty = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
-                again.push(Stmt::If(is_empty, end.stmts(), Vec::new()));
-                self.out.push(Stmt::If(is_over, again, Vec::new()));
-                let words = self.clone_of(ty, Place::at(Expr::Get(*at)))?;
+                self.around(list, *at, last, end);
+                let words = self.read(Place::at(Expr::Get(*at)), ty)?;
                 self.put(out, words);
                 self.set(*at, add(Expr::Get(*at), *step));
                 Ok(())
@@ -1032,38 +1281,43 @@ impl<'a> Lowerer<'a> {
                 self.unpacked(words, ty, out, end)?;
                 // While the function runs the value is here and not there.
                 self.write(state.part(0, 1), vec![Expr::Const(0)])?;
-                let place = Place::Words(out.iter().map(|l| Expr::Get(*l)).collect());
-                let word = self.borrowed(place, ty)?;
+                let word = self.borrowed(in_locals(out), ty)?;
                 let mut next = self.made_by(*f, vec![word], whole)?;
                 self.hold_all(&mut next);
                 self.write(state.clone(), next)
             }
             Lazy::Map { of, from, f } => {
-                let words = self.made_of_next(of, *f, *from, ty, end)?;
+                let value = self.next_of(of, *from, f.lent, end)?;
+                let words = self.made_of(*f, value, *from, ty)?;
                 self.put(out, words);
                 Ok(())
             }
             Lazy::Filter { of, f, ends } => {
                 if *ends {
-                    let (fits, yes, mut no) = self.asked(of, *f, ty, out, end)?;
+                    self.pull(of, ty, out, end)?;
+                    let fits = self.says(*f, &in_locals(out), ty)?;
+                    let mut no = self.aside(|s| s.drop_words(out, ty))?;
                     no.extend(end.stmts());
-                    self.out.push(Stmt::If(fits, yes, no));
+                    self.out.push(Stmt::If(fits, Vec::new(), no));
                     return Ok(());
                 }
                 self.again(|s| {
-                    let (fits, mut yes, no) = s.asked(of, *f, ty, out, &end.deeper())?;
-                    yes.push(Stmt::Break(0));
-                    s.out.push(Stmt::If(fits, yes, no));
+                    s.pull(of, ty, out, &end.deeper())?;
+                    let fits = s.says(*f, &in_locals(out), ty)?;
+                    let no = s.aside(|s| s.drop_words(out, ty))?;
+                    s.out.push(Stmt::If(fits, vec![Stmt::Break(0)], no));
                     Ok(())
                 })
             }
             Lazy::FilterMap { of, from, f, ends } => {
                 if *ends {
-                    let words = self.made_of_next(of, *f, *from, option(ty), end)?;
+                    let value = self.next_of(of, *from, f.lent, end)?;
+                    let words = self.made_of(*f, value, *from, option(ty))?;
                     return self.unpacked(words, ty, out, end);
                 }
                 self.again(|s| {
-                    let words = s.made_of_next(of, *f, *from, option(ty), &end.deeper())?;
+                    let value = s.next_of(of, *from, f.lent, &end.deeper())?;
+                    let words = s.made_of(*f, value, *from, option(ty))?;
                     let next = End {
                         goes_on: true,
                         ..End::leave()
@@ -1074,17 +1328,12 @@ impl<'a> Lowerer<'a> {
                 })
             }
             Lazy::Take { of, left } => {
-                let is_over = Expr::bin(Bin::Le, Expr::Get(*left), Expr::Const(0));
-                self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
-                self.set(*left, add(Expr::Get(*left), -1));
+                self.one_less(*left, end);
                 self.pull(of, ty, out, end)
             }
             Lazy::Skip { of, left } => {
                 self.again(|s| {
-                    let is_over = Expr::bin(Bin::Le, Expr::Get(*left), Expr::Const(0));
-                    s.out
-                        .push(Stmt::If(is_over, vec![Stmt::Break(0)], Vec::new()));
-                    s.set(*left, add(Expr::Get(*left), -1));
+                    s.one_less(*left, &End::leave());
                     s.pull(of, ty, out, &end.deeper())?;
                     s.drop_words(out, ty)
                 })?;
@@ -1092,49 +1341,29 @@ impl<'a> Lowerer<'a> {
             }
             Lazy::SkipWhile { of, f, is_over } => self.again(|s| {
                 s.pull(of, ty, out, &end.deeper())?;
-                s.out.push(Stmt::If(
-                    Expr::Get(*is_over),
-                    vec![Stmt::Break(0)],
-                    Vec::new(),
-                ));
-                let skips = s.says(*f, out, ty)?;
+                s.leaves_if(Expr::Get(*is_over));
+                let skips = s.says(*f, &in_locals(out), ty)?;
                 let yes = s.aside(|s| s.drop_words(out, ty))?;
                 let no = vec![Stmt::Set(*is_over, Expr::Const(1)), Stmt::Break(0)];
                 s.out.push(Stmt::If(skips, yes, no));
                 Ok(())
             }),
             Lazy::StepBy { of, n, has_begun } => {
-                let left = self.word_local();
-                let between = Expr::bin(Bin::Mul, add(n.clone(), -1), Expr::Get(*has_begun));
-                self.set(left, between);
-                self.set(*has_begun, Expr::Const(1));
-                let skip = Lazy::Skip {
-                    of: of.clone(),
-                    left,
-                };
+                let skip = self.step_over(of, n, *has_begun);
                 self.pull(&skip, ty, out, end)
             }
-            Lazy::Enumerate { of, i } => {
+            Lazy::Enumerate { of, i, step } => {
                 let [_, inner] = ty.tuple_parts().unwrap_or(&[]) else {
                     return internal("no pair");
                 };
                 self.pull(of, *inner, &out[1..], end)?;
                 self.set(out[0], Expr::Get(*i));
-                self.set(*i, add(Expr::Get(*i), 1));
+                self.set(*i, add(Expr::Get(*i), *step));
                 Ok(())
             }
             Lazy::Inspect { of, f } => {
-                if let Lazy::List { cloned: true, .. } = &**of {
-                    let place = self.next_element(of, end)?;
-                    let word = self.borrowed(place.clone(), ty)?;
-                    self.made_by(*f, vec![word], Ty::Unit)?;
-                    let words = self.clone_of(ty, place)?;
-                    self.put(out, words);
-                    return Ok(());
-                }
                 self.pull(of, ty, out, end)?;
-                let place = Place::Words(out.iter().map(|l| Expr::Get(*l)).collect());
-                let word = self.borrowed(place, ty)?;
+                let word = self.borrowed(in_locals(out), ty)?;
                 self.made_by(*f, vec![word], Ty::Unit)?;
                 Ok(())
             }
@@ -1152,25 +1381,29 @@ impl<'a> Lowerer<'a> {
                 };
                 self.pull(b, *second, right, &end)
             }
-            Lazy::Chain { a, b, is_second } => self.again(|s| {
-                let first = s.aside(|s| {
-                    let next = End {
-                        first: vec![Stmt::Set(*is_second, Expr::Const(1))],
-                        goes_on: true,
-                        depth: 0,
-                    };
-                    s.pull(a, ty, out, &next)?;
+            Lazy::Chain { a, b, is_second } => self.one_of(*is_second, end, |s, is_first, end| {
+                s.pull(if is_first { a } else { b }, ty, out, end)
+            }),
+            Lazy::Present { of, from } => {
+                let shape = self.layouts.shape(*from)?;
+                // `none` comes before `some`, and `ok` before `err`.
+                let good = usize::from(matches!(from, Ty::Named("option", _)));
+                let at = shape.members[good].first().map_or(1, |p| p.at);
+                self.again(|s| {
+                    let value = s.locals_of(*from)?;
+                    s.pull(of, *from, &value, &end.deeper())?;
+                    let is_good = Expr::bin(Bin::Eq, Expr::Get(value[0]), Expr::Const(good as i64));
+                    let mut no = s.aside(|s| s.drop_words(&value, *from))?;
+                    no.push(Stmt::Continue(0));
+                    s.out.push(Stmt::If(is_good, Vec::new(), no));
+                    let inside = &value[at..at + out.len()];
+                    s.put(out, inside.iter().map(|l| Expr::Get(*l)).collect());
                     s.out.push(Stmt::Break(0));
                     Ok(())
-                })?;
-                s.out
-                    .push(Stmt::If(Expr::Get(*is_second), Vec::new(), first));
-                s.pull(b, ty, out, &end.deeper())?;
-                s.out.push(Stmt::Break(0));
-                Ok(())
-            }),
+                })
+            }
             Lazy::Scan { of, from, state, f } => {
-                let value = locals_of(self, *from)?;
+                let value = self.locals_of(*from)?;
                 self.pull(of, *from, &value, end)?;
                 let mut words = vec![state.clone()];
                 words.extend(value.iter().map(|l| Expr::Get(*l)));
@@ -1189,6 +1422,7 @@ impl<'a> Lowerer<'a> {
                 self.out.push(Stmt::If(Expr::Get(*state), ready, not));
                 Ok(())
             }
+            Lazy::Nested(nested) => self.pull_nested(nested, ty, out, end),
             Lazy::Flat {
                 of,
                 from,
@@ -1197,7 +1431,6 @@ impl<'a> Lowerer<'a> {
                 at,
                 step,
             } => {
-                let value = locals_of(self, *from)?;
                 self.again(|s| {
                     let bytes = Expr::bin(Bin::Mul, Expr::Get(*list).load(0), Expr::Const(*step));
                     let last = Expr::bin(Bin::Add, add(Expr::Get(*list), 8), bytes);
@@ -1210,10 +1443,11 @@ impl<'a> Lowerer<'a> {
                         Ok(())
                     })?;
                     s.out.push(Stmt::If(is_left, some, Vec::new()));
-                    s.pull(of, *from, &value, &end.deeper())?;
+                    let looks = f.is_some_and(|f| f.lent);
+                    let value = s.next_of(of, *from, looks, &end.deeper())?;
                     let mut words = match f {
-                        Some(f) => s.made_of(*f, &value, *from, Ty::Vec(ty.leak()))?,
-                        None => value.iter().map(|l| Expr::Get(*l)).collect(),
+                        Some(f) => s.made_of(*f, value, *from, Ty::Vec(ty.leak()))?,
+                        None => s.read(value.place, *from)?,
                     };
                     let mut new = words.remove(0);
                     s.hold(&mut new);
@@ -1240,30 +1474,35 @@ impl<'a> Lowerer<'a> {
         let ty = self.values_of(self.ty(n)?)?;
         let mark = self.vars.len();
         let lazy = self.open(n)?;
-        self.all_of(&lazy, ty, each)?;
+        let out = self.locals_of(ty)?;
+        self.again(|s| {
+            s.pull(&lazy, ty, &out, &End::leave())?;
+            each(s, &out, ty)
+        })?;
         self.chain_is_over(mark, &mut [])
     }
 
     /// Whoever asked for all values has the chain, whose variables start at `mark`: what it did
     /// not give goes before the result is used.
-    fn chain_is_over(&mut self, mark: usize, result: &mut [Expr]) -> R<()> {
+    pub(super) fn chain_is_over(&mut self, mark: usize, result: &mut [Expr]) -> R<()> {
         match self.types.has_destructors() {
             true => self.leave_with(mark, result),
             false => Ok(()),
         }
     }
 
+    /// The same for a chain that is ready. `looks` says that `each` need not take the values
+    /// over.
     fn all_of(
         &mut self,
         lazy: &Lazy,
         ty: Ty,
-        each: impl FnOnce(&mut Self, &[Local], Ty) -> R<()>,
+        looks: bool,
+        each: impl FnOnce(&mut Self, Given, Ty) -> R<()>,
     ) -> R<()> {
-        let width = self.layouts.width(ty)?;
-        let out = self.word_locals(width);
         self.again(|s| {
-            s.pull(lazy, ty, &out, &End::leave())?;
-            each(s, &out, ty)
+            let value = s.next_of(lazy, ty, looks, &End::leave())?;
+            each(s, value, ty)
         })
     }
 
@@ -1425,12 +1664,17 @@ impl<'a> Lowerer<'a> {
 
     /// How many values there are.
     pub(super) fn count_of(&mut self, n: &'a Node) -> R<Expr> {
+        let ty = self.values_of(self.ty(n)?)?;
+        let mark = self.vars.len();
+        let lazy = self.open(n)?;
         let count = self.zero();
-        self.go_through(n, |s, value, ty| {
-            s.drop_words(value, ty)?;
+        self.all_of(&lazy, ty, true, |s, value, ty| {
+            let free = s.unasked(&value, ty)?;
+            s.out.extend(free);
             s.set(count, add(Expr::Get(count), 1));
             Ok(())
         })?;
+        self.chain_is_over(mark, &mut [])?;
         Ok(Expr::Get(count))
     }
 
@@ -1445,7 +1689,16 @@ impl<'a> Lowerer<'a> {
         }
         let from = self.values_of(self.ty(&n.kids[0])?)?;
         let mark = self.vars.len();
-        let lazy = self.open_from(&n.kids[0], function == "next")?;
+        let is_back = matches!(function, "rfind" | "nth_back");
+        let lazy = match is_back {
+            true => self.open_back(&n.kids[0])?,
+            false => self.open_from(&n.kids[0], function == "next")?,
+        };
+        let function = match function {
+            "rfind" => "find",
+            "nth_back" => "get",
+            _ => function,
+        };
         let width = self.layouts.width(ret)?;
         let result = self.word_locals(width);
         let words =
@@ -1455,16 +1708,17 @@ impl<'a> Lowerer<'a> {
             self.put(&result, start);
             let f = self.function_in(&n.kids[2])?;
             let lent = self.only_looks(n, 2);
-            self.all_of(&lazy, from, |s, value, ty| {
+            self.all_of(&lazy, from, lent, |s, value, ty| {
                 let mut args = words(&result);
                 match lent {
-                    true => args.push(s.borrowed(Place::Words(words(value)), ty)?),
-                    false => args.extend(words(value)),
+                    true => args.push(s.borrowed(value.place.clone(), ty)?),
+                    false => args.extend(s.read(value.place.clone(), ty)?),
                 }
                 let mut made = s.made_by(f, args, ret)?;
                 s.hold_all(&mut made);
                 if lent {
-                    s.drop_words(value, ty)?;
+                    let free = s.unasked(&value, ty)?;
+                    s.out.extend(free);
                 }
                 s.put(&result, made);
                 Ok(())
@@ -1499,24 +1753,36 @@ impl<'a> Lowerer<'a> {
         if function == "all" {
             self.set(result[0], Expr::Const(1));
         }
-        self.all_of(&lazy, from, |s, value, ty| {
+        let looks = lent || matches!(function, "get" | "find");
+        self.all_of(&lazy, from, looks, |s, value, ty| {
             let Some(arg) = arg else {
-                let stmts = found(s, words(value))?;
+                let words = s.taken_over(&value, ty)?;
+                let stmts = found(s, words)?;
                 s.out.extend(stmts);
                 return Ok(());
             };
             match function {
                 "get" => {
                     let is_it = is_zero(Expr::Get(arg));
-                    let yes = found(s, words(value))?;
-                    let mut no = s.aside(|s| s.drop_words(value, ty))?;
+                    let yes = s.aside(|s| {
+                        let words = s.taken_over(&value, ty)?;
+                        let stmts = found(s, words)?;
+                        s.out.extend(stmts);
+                        Ok(())
+                    })?;
+                    let mut no = s.unasked(&value, ty)?;
                     no.push(Stmt::Set(arg, add(Expr::Get(arg), -1)));
                     s.out.push(Stmt::If(is_it, yes, no));
                 }
                 "find" => {
-                    let is_it = s.says(arg, value, ty)?;
-                    let yes = found(s, words(value))?;
-                    let no = s.aside(|s| s.drop_words(value, ty))?;
+                    let is_it = s.says(arg, &value.place, ty)?;
+                    let yes = s.aside(|s| {
+                        let words = s.taken_over(&value, ty)?;
+                        let stmts = found(s, words)?;
+                        s.out.extend(stmts);
+                        Ok(())
+                    })?;
+                    let no = s.unasked(&value, ty)?;
                     s.out.push(Stmt::If(is_it, yes, no));
                 }
                 "find_map" => {
@@ -1583,7 +1849,7 @@ impl<'a> Lowerer<'a> {
                 let values = self.result_of(Callee::Fn(symbol), vec![word], gives)?;
                 Rc::new(self.source_of(values, gives)?)
             }
-            None => self.open(&s.kids[0])?,
+            None => self.with_zips(&s.kids[0], true, |l| l.open(&s.kids[0]))?,
         };
         let i = match first {
             Some(name) if name != "_" => Some((name, self.zero())),
@@ -1643,6 +1909,7 @@ impl<'a> Lowerer<'a> {
         let at = self.word_local();
         let end = self.end_of(&list, step);
         self.set(at, add(list.clone(), 8));
+        let len = list.clone().load(0);
         self.vars.push(Var {
             owners: vec![0],
             is_rest: true,
@@ -1652,7 +1919,8 @@ impl<'a> Lowerer<'a> {
             at,
             end,
             step,
-            cloned: false,
+            stays: false,
+            len,
         })
     }
 

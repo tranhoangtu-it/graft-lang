@@ -689,7 +689,10 @@ impl<'s> Checker<'s> {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
         let since = cx.lent.len();
+        let start = cx.mark();
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
+        let is_call = |n: &Node| n.kind == Kind::Call || lent && n.kids[0].kind == Kind::Call;
+        let used = start..if is_call(items) { cx.mark() } else { start };
         let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         if let Some(looked) = looked.as_ref().filter(|l| {
             let ty = cx.resolve(l.ty);
@@ -797,7 +800,9 @@ impl<'s> Checker<'s> {
                 }
             }
         }
+        let inside = cx.mark();
         self.child(s, 1, cx, Self::block);
+        self.note_changes(s, used, inside..cx.mark(), cx);
         cx.scope.truncate(scope);
         cx.held.truncate(held_before);
         self.leave_loop(&before, Some(before.clone()), cx);
@@ -856,6 +861,60 @@ impl<'s> Checker<'s> {
             true => Ty::Ref(entry.leak(), false),
             false => entry,
         })
+    }
+
+    /// Whether what these fields of a value lead to owns something.
+    fn owns_at(&self, ty: Ty, path: &str) -> bool {
+        let mut ty = ty.target();
+        for field in path.split('.').filter(|f| !f.is_empty()) {
+            let part = match (ty, ty.tuple_parts()) {
+                (_, Some(parts)) => field
+                    .parse()
+                    .ok()
+                    .and_then(|i: usize| parts.get(i).copied()),
+                (Ty::Named(name, args), _) => self.sigs.type_def(name).and_then(|def| {
+                    let member = def.members.iter().find(|m| m.name == field)?;
+                    Some(member.slots.first()?.ty.subst(&def.generics, args))
+                }),
+                _ => None,
+            };
+            let Some(part) = part else {
+                return true;
+            };
+            ty = part.target();
+        }
+        self.sigs.is_owned(ty)
+    }
+
+    /// Notes a loop over a call that uses a variable which the rounds of the loop change.
+    fn note_changes(
+        &self,
+        s: &Node,
+        used: std::ops::Range<usize>,
+        inside: std::ops::Range<usize>,
+        cx: &mut Cx<'_>,
+    ) {
+        if used.is_empty() {
+            return;
+        }
+        let used = cx.logged(used);
+        let changes = cx.logged(inside);
+        // A number was read before the first round.
+        let is_owned = |a: &&super::context::Access| {
+            let ty = cx.vars[a.var].ty.map(|t| cx.resolve(t));
+            ty.is_none_or(|ty| self.owns_at(ty, &a.path))
+        };
+        let changes = changes.iter().filter(|a| a.write && a.taker.is_none());
+        let changes = changes.filter(is_owned);
+        let is_used = |a: &&super::context::Access| {
+            let mut all = used.iter();
+            all.any(|u| u.var == a.var && super::overlap(&u.path, &a.path))
+        };
+        if let Some(changed) = changes.into_iter().find(is_used) {
+            let name = cx.vars[changed.var].name.to_string();
+            let at = std::ptr::from_ref(s) as usize;
+            cx.changing_loops.push((at, name));
+        }
     }
 
     /// The same for what gives its values one by one, and for a type of the program that says

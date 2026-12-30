@@ -594,8 +594,9 @@ impl<'a> Lowerer<'a> {
         }
         if values.len() != width {
             return internal(format!(
-                "a {} of {} words as `{}`",
+                "a {} `{}` of {} words as `{}`",
                 n.kind.name(),
+                n.val,
                 values.len(),
                 ty.name()
             ));

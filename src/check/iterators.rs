@@ -10,6 +10,7 @@ use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::{Cx, Held};
 use super::places::{Looked, Movable, Writable};
+use super::plain::Shows;
 use super::Checker;
 
 /// A place that a chain goes through or that a function in it uses, by its variable, and
@@ -297,111 +298,46 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Reports a chain whose functions print or change something where a list is made of its
-    /// values before the last function sees them, or sees them the other way round: Rust calls
-    /// one function after the other for each value.
+    /// Reports a chain whose functions Rust calls for one value after the other, which shows,
+    /// where something in it cannot go through the values like that here.
     pub(super) fn chains_in_order(&mut self, f: &Node, cx: &Cx<'_>) {
-        // Those that call their own function for each value.
-        const FOR_EACH: [&str; 10] = [
-            "min_by_key",
-            "max_by_key",
-            "least_by_key",
-            "greatest_by_key",
-            "min_by",
-            "max_by",
-            "least_by",
-            "greatest_by",
-            "reduce",
-            "partition",
-        ];
-        // Those that need not see all values, and those that begin at the end.
-        const OTHERS: [&str; 5] = ["rev", "rposition", "try_fold", "try_fold_ok", "is_sorted"];
-        // Whether such a function is called for the values of a chain that `n` ends.
-        fn is_chain(n: &Node) -> bool {
-            let is_function = |full: &str| {
-                full != "std::vec::to_vec"
-                    && ["std::vec::", "std::range::", "std::iter::"]
-                        .iter()
-                        .any(|of| full.starts_with(of))
-            };
-            matches!((n.kind, n.target.get()), (Kind::Call, Some(Ty::Named(full, _))) if is_function(full))
-                && (n.kids[1..].iter().any(super::acts) || n.kids.first().is_some_and(is_chain))
-        }
-        // Whether the chain up to `n` has a `flat_map` whose lambda makes a list by functions that
-        // show: all of them are called for the whole list, before anything after the `flat_map`.
-        fn makes_lists(n: &Node) -> bool {
-            let Some(from) = n.kids.first().filter(|_| n.kind == Kind::Call) else {
-                return false;
-            };
-            fn last(n: &Node) -> &Node {
-                match (n.kind, n.kids.last()) {
-                    (Kind::Lambda | Kind::Block | Kind::Return | Kind::ExprStmt, Some(k)) => {
-                        last(k)
-                    }
-                    _ => n,
-                }
-            }
-            let is_flat = matches!(
-                n.target.get(),
-                Some(Ty::Named("std::vec::flat_map" | "std::range::flat_map", _))
-            );
-            is_flat
-                && n.kids[1..]
-                    .iter()
-                    .any(|f| crate::lower::acting(last(f)).0 > 0)
-                || makes_lists(from)
-        }
-        fn wrong(n: &Node) -> Option<(&Node, &'static str)> {
-            let of_iter = |full: &str| full.starts_with("std::iter::");
-            let is_whole = !matches!(n.target.get(), Some(Ty::Named(full, _)) if of_iter(full));
-            if n.kind == Kind::Call && n.val == ".peekable" && is_whole && is_chain(&n.kids[0]) {
-                return Some((n, "peekable"));
-            }
-            let (count, is_cut) = crate::lower::acting(n);
-            if (count > 1 || is_cut) && makes_lists(n) {
-                return Some((n, "flat_map"));
-            }
-            let function = match (n.kind, n.target.get()) {
-                // It goes through the values that it got in the first round again.
-                (Kind::Call, Some(Ty::Named("std::iter::cycle", _))) if is_chain(&n.kids[0]) => {
-                    return Some((n, "cycle"));
-                }
-                (Kind::Call, Some(Ty::Named(full, _))) => full.strip_prefix("std::vec::"),
-                _ => None,
-            };
-            let shows = |f: &&str| {
-                let acts = n.kids[1..].iter().any(super::acts);
-                let asks = OTHERS.contains(f) || acts && FOR_EACH.contains(f);
-                asks && crate::lower::acting(&n.kids[0]).0 > 0
-            };
-            let here = function.filter(shows).map(|f| (n, f));
-            here.or_else(|| n.kids.iter().find_map(wrong))
-        }
         if self.sigs.runtime {
             return;
         }
-        if let Some((n, function)) = wrong(&f.kids[3]) {
+        if let Some((n, name)) = super::turns::disturbed(&f.kids[3], &cx.changing_loops, self.sigs)
+        {
             let path = cx.path_of(n).unwrap_or_default();
-            let function = function.replace("least", "min").replace("greatest", "max");
-            let how = match function.as_str() {
-                "cycle" => {
-                    "again in every round of `cycle`, where they are called once here".to_string()
-                }
-                "peekable" => {
-                    "only when the next value is asked for, where all are called at once here"
-                        .to_string()
-                }
-                "flat_map" => {
-                    "one after the other for each value that `flat_map` gives, where those inside of it are called for a whole list here"
-                        .to_string()
-                }
-                _ => format!("in another order for `{function}` than they are called here"),
-            };
             let msg = format!(
-                "the functions of this chain print or change something, and Rust calls them {how}; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+                "`{name}` is changed while a chain that uses it is gone through: its functions are called for one value after the other, so it has to stay as it is until the last one; give the list a name first, `let all: Vec<_> = .. .collect();`, and go on with that"
             );
-            self.emit("E0408", msg, n.span, path, None);
+            self.emit("E0404", msg, n.span, path, None);
+            return;
         }
+        let Some(wrong) = super::turns::wrong(&f.kids[3], self.sigs) else {
+            return;
+        };
+        let path = cx.path_of(wrong.at).unwrap_or_default();
+        let by = wrong.cause.by;
+        // Of a longer text the call says as much.
+        let text = match by.kind {
+            Kind::Lambda => "this chain has a function that".to_string(),
+            _ => format!("`{}`", crate::printer::print_snippet(by)),
+        };
+        let does = match wrong.cause.shows {
+            Shows::End => "can end the program",
+            _ => "can print or change something",
+        };
+        let function = wrong.function.replace("least", "min");
+        let function = function.replace("greatest", "max");
+        let msg = match &*function {
+            "len" => format!(
+                "{text} {does}, and Rust does not call it to know the `len`; ask the list itself how long it is, or write `.count()` to have it called for each value"
+            ),
+            _ => format!(
+                "{text} {does}, and Rust calls it in another order for `{function}` than it is called here, or less often; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+            ),
+        };
+        self.emit("E0408", msg, wrong.at.span, path, None);
     }
 
     /// Holds what a chain uses as long as one of the names is used, or for a loop.
