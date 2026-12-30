@@ -304,7 +304,8 @@ impl Checker<'_> {
             let name = last_part(owner);
             let missing = def.consts.iter().find(|(c, _)| {
                 let own = sigs.own_name(ty, c);
-                own.is_none_or(|full| sigs.constant(&full).is_none())
+                let is_static = |full: &str| sigs.function(full).is_some_and(|f| f.is_static);
+                own.is_none_or(|full| sigs.constant(&full).is_none() && !is_static(&full))
             });
             if let Some((c, _)) = missing {
                 return Err(Lack::new(format!(

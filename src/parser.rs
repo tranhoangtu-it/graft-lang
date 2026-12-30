@@ -27,6 +27,7 @@ mod maps;
 mod modules;
 mod numbered;
 mod operators;
+mod own_constants;
 mod own_names;
 mod patterns;
 mod said;
@@ -339,6 +340,7 @@ fn parse_with(
     if module.is_empty() {
         exit_code::started(&mut items);
     }
+    own_constants::follow(&mut items);
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();
     if end_comments.last().is_some_and(|c| c == EMPTY_LINE) {
@@ -599,6 +601,9 @@ struct Parser {
     taken_from: Vec<(String, bool)>,
     /// The constants that are whole numbers, with their values.
     counts: Vec<(String, i128)>,
+    /// The constants that have to do with the type parameters of their type, see
+    /// `own_constants.rs`.
+    with_types: HashSet<String>,
     /// The variables that are ranges whose ends the text says, each with the token its function
     /// ends before and how many numbers there are.
     far: Vec<(String, usize, i128)>,
@@ -730,6 +735,7 @@ impl Parser {
             iterators: Vec::new(),
             taken_from: Vec::new(),
             counts: Vec::new(),
+            with_types: HashSet::new(),
             far: Vec::new(),
             lazy: Vec::new(),
             conversions: HashMap::new(),
@@ -779,6 +785,7 @@ impl Parser {
             aliases: mem::take(&mut self.aliases),
             aliased_arrays: mem::take(&mut self.aliased_arrays),
             counts: mem::take(&mut self.counts),
+            with_types: mem::take(&mut self.with_types),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),

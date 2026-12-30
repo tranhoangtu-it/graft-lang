@@ -26,27 +26,41 @@ fn needs_a_call(n: &Node) -> bool {
     n.kind == Kind::Call && is_function || n.kids.iter().any(needs_a_call)
 }
 
+/// Makes a constant a `static`, whose value is worked out when it is first asked for.
+pub(super) fn as_static(item: &mut Node) -> bool {
+    let Some(value) = item.kids.pop() else {
+        return false;
+    };
+    let span = value.span;
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    // What a function gives is a list, however long it is.
+    if let Some(ty @ Ty::Arr(..)) = item.kids[0].ty.get() {
+        let list = habits::on_the_heap(ty);
+        item.kids[0].val = list.name();
+        item.kids[0].ty.set(list);
+    }
+    item.kind = Kind::Fn;
+    item.kids.insert(0, new(Kind::Params, "", vec![]));
+    item.kids.push(new(Kind::Effects, STATIC, vec![]));
+    item.kids.push(new(Kind::Block, "", vec![value]));
+    true
+}
+
 /// A constant that calls a function for its value is a `static`, and one that does not is a
 /// constant, whatever it was before a patch. Whether that changed.
 pub(super) fn settle_kind(item: &mut Node) -> bool {
     if item.kind == Kind::Const {
         // Nothing is no value to keep, so that is left to the checker.
         let is_nothing = item.kids[0].ty.get() == Some(Ty::Unit) || item.kids[0].val == "unit";
-        if is_nothing || !needs_a_call(&item.kids[1]) {
-            return false;
-        }
-        let Some(value) = item.kids.pop() else {
-            return false;
-        };
-        let span = value.span;
-        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
-        item.kind = Kind::Fn;
-        item.kids.insert(0, new(Kind::Params, "", vec![]));
-        item.kids.push(new(Kind::Effects, STATIC, vec![]));
-        item.kids.push(new(Kind::Block, "", vec![value]));
-        return true;
+        return !is_nothing && needs_a_call(&item.kids[1]) && as_static(item);
     }
-    if !is_static(item) || item.kids[2].val != STATIC || !item.kids[2].kids.is_empty() {
+    // One for each type is a function in any case.
+    let has_types = item.kids.len() > 4;
+    if !is_static(item)
+        || has_types
+        || item.kids[2].val != STATIC
+        || !item.kids[2].kids.is_empty()
+    {
         return false;
     }
     let value = item.kids[3].kids.first().filter(|s| s.kind == Kind::Return);
@@ -69,12 +83,13 @@ impl Parser {
             let msg = "two threads could change a `static mut` at once; write `static NAME: Mutex<T> = Mutex::new(..);`, or an atomic number, which change without `mut`";
             return self.err("E0002", msg.to_string());
         }
-        let (name, _, _) = self.ident("a name")?;
+        let (name, _, _) = self.function_name()?;
+        let generics = self.generics()?.map_or(Vec::new(), |g| g.kids);
         self.expect(T::Colon)?;
         let is_lazy = matches!(self.peek(), T::Ident(w) if LAZY_TYPES.contains(&w.as_str()));
         if !is_lazy {
             let ty = self.type_node(kept_type)?;
-            return self.constant(start, name, ty);
+            return self.constant(start, name, ty, generics);
         }
         self.bump()?;
         self.expect(T::Lt)?;
@@ -110,13 +125,24 @@ impl Parser {
     }
 
     /// The rest of `NAME: type = value;` from the effects or the `=` on.
-    pub(super) fn constant(&mut self, start: u32, name: String, ty: Node) -> R<Node> {
+    /// `generics` are its type parameters, see `own_constants.rs`.
+    pub(super) fn constant(
+        &mut self,
+        start: u32,
+        name: String,
+        ty: Node,
+        generics: Vec<Node>,
+    ) -> R<Node> {
         let mut effects = self.effects()?;
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
         if effects.kids.is_empty() {
             let (_, end) = self.expect(T::Semi)?;
             let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
+            if !generics.is_empty() && as_static(&mut item) {
+                let generics = Node::new(Kind::Generics, "", generics).at(item.span);
+                item.kids.push(generics);
+            }
             settle(&mut item);
             return Ok(item);
         }

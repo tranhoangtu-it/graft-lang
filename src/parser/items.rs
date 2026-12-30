@@ -1006,8 +1006,12 @@ impl Parser {
     fn const_item(&mut self) -> R<Node> {
         let (_, start, _) = self.bump()?;
         let (name, _, _) = self.function_name()?;
+        let generics = match *self.peek() == T::Lt {
+            true => self.generics()?.map_or(Vec::new(), |g| g.kids),
+            false => self.types_of_constant(&name),
+        };
         self.expect(T::Colon)?;
         let ty = self.type_node(super::statics::kept_type)?;
-        self.constant(start, name, ty)
+        self.constant(start, name, ty, generics)
     }
 }

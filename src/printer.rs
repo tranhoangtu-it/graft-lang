@@ -730,6 +730,7 @@ impl Printer {
         let is_lazy = f.kids[2].val == LAZY;
         self.text("static ");
         self.text(own_part(&f.val));
+        self.generics(f);
         self.text(": ");
         self.starts(&f.kids[1]);
         if is_lazy {

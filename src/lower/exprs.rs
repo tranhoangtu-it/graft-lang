@@ -777,8 +777,13 @@ impl<'a> Lowerer<'a> {
             return Ok(None);
         };
         // `T::NAME` is the one of the type that the parameter stands for.
-        let own = args.first().and_then(|ty| self.types.const_for(full, *ty));
-        let full = own.map_or(full, |own| crate::types::intern(&own));
+        let of_param = args.first().filter(|ty| self.types.const_for(full, **ty).is_some());
+        let own = of_param.and_then(|ty| {
+            let name = crate::defs::last_part(full);
+            let made = self.types.function_for(*ty, name, &[]);
+            made.or_else(|| Some((crate::types::intern(&self.types.const_for(full, *ty)?), &[])))
+        });
+        let (full, args) = own.unwrap_or((full, args));
         let whole = match self.sigs.constant(full) {
             Some(def) => Spot {
                 place: Place::Words(self.constant(full)?),
@@ -787,7 +792,10 @@ impl<'a> Lowerer<'a> {
                 held: false,
             },
             None => match self.sigs.function(full).filter(|f| f.is_static) {
-                Some(f) => self.static_spot(full, f.ret)?,
+                Some(f) => {
+                    let ty = self.types.filled(f.ret, &f.generics, args);
+                    self.static_spot(full, args, ty)?
+                }
                 None => return Ok(None),
             },
         };
@@ -799,14 +807,21 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where a `static` is, which is worked out here if nobody has asked for it before.
-    fn static_spot(&mut self, full: &'static str, ty: Ty) -> R<Spot> {
+    fn static_spot(
+        &mut self,
+        full: &'static str,
+        args: &'static [Ty],
+        ty: Ty,
+    ) -> R<Spot> {
         // Later code with another type of the same name has another place.
         let type_ = match self.is_hot {
             true => makeup(vec![ty], self.types),
             false => String::new(),
         };
-        let slot = Expr::Table(format!("{STATIC_SLOT}{full} {type_}"));
-        let make = Expr::FnValue(self.symbol_of(full, &[]));
+        let make = self.symbol_of(full, args);
+        let name = if args.is_empty() { full } else { &make };
+        let slot = Expr::Table(format!("{STATIC_SLOT}{name} {type_}"));
+        let make = Expr::FnValue(make);
         let at = self.library("__static", Ty::leak_all(&[ty]), vec![slot, make]);
         Ok(Spot {
             place: Place::Memory {

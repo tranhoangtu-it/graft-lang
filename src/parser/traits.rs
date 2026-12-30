@@ -610,6 +610,7 @@ impl Parser {
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
         self.read_numbers(&constants);
+        self.read_constants(&constants);
         if has_aliases {
             self.read_aliases();
         }

@@ -232,6 +232,14 @@ impl<'s> Checker<'s> {
             // Every use of a constant is a value of its own, like a literal.
             return;
         }
+        let of = n.target.get().filter(|_| spot.var.is_none() && n.kind == Kind::Var);
+        if let Some(Ty::Named(full, _)) = of {
+            // So it is for one that a function works out, if there can be a copy.
+            let is_static = self.sigs.function(full).is_some_and(|f| f.is_static);
+            if is_static && self.sigs.without_copy(ty).is_none() {
+                return;
+            }
+        }
         if spot.movable != Movable::Yes {
             let why = match spot.movable {
                 Movable::Element => "an element stays in its container",
@@ -437,7 +445,8 @@ impl<'s> Checker<'s> {
         if let Some(ty) = self.number_param(n, cx) {
             return Some(Looked::made(ty));
         }
-        if let Some((full, c)) = self.sigs.find_constant(root, cx.module) {
+        let (bare, written) = crate::defs::without_types(root);
+        if let Some((full, c)) = self.sigs.find_constant(bare, cx.module) {
             let ty = self.fields(n, root, c.ty, fields, cx)?;
             cx.note_target(n, &full, &[]);
             return Some(Looked {
@@ -452,16 +461,28 @@ impl<'s> Checker<'s> {
         }
         if let Some((full, sig)) = self
             .sigs
-            .find_function(root, cx.module)
+            .find_function(bare, cx.module)
             .filter(|f| f.1.is_static)
         {
-            let ty = self.fields(n, root, sig.ret, fields, cx)?;
+            // `Fixed::ONE::<8>`: each type has one of its own.
+            let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
+            if let Some(text) = written {
+                let types = self.written_types(n, text, cx);
+                if !self.take_types(n, bare, &types, &args, cx) {
+                    return None;
+                }
+            }
+            for (at, of) in &sig.bounds {
+                self.promise(args[*at], of.subst(&sig.generics, &args), n, cx);
+            }
+            let ret = self.sigs.filled(sig.ret, &sig.generics, &args);
+            let ty = self.fields(n, root, ret, fields, cx)?;
             // What holds a lock on the way to the field can change it.
             let writable = self.passed.take().unwrap_or(Writable::Behind);
             for effect in &sig.effects {
                 self.need_effect(cx, n, root, effect);
             }
-            cx.note_target(n, &full, &[]);
+            cx.note_target(n, &full, &args);
             return Some(Looked {
                 ty,
                 spot: Some(Spot {
