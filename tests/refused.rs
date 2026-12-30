@@ -219,6 +219,19 @@ fn digits_are_for_a_base_up_to_36() {
     }
 }
 
+/// What is read for an `impl Into<i128>` is an `i32` in Rust. It is made one of 128 bits by a call
+/// that says so, and never read as one.
+#[test]
+fn what_is_read_is_not_turned_into_128_bits_unsaid() {
+    let wide = "fn wide(x: impl Into<i128>) -> i128 { x.into() }";
+    let read = |with: &str| {
+        format!("{wide}\nfn main() {{ let n = \"3000000000\".parse().unwrap_or(3); println!(\"{{}}\", wide({with})); }}\n")
+    };
+    assert_eq!(diag_codes(&read("n")), ["E0201"]);
+    assert_eq!(run_full(&read("i128::from(n)")).out, "3\n");
+    assert_eq!(run_full(&read("7")).out, "7\n");
+}
+
 /// Days and seconds are added to a date by numbers that can be negative, also those that are read.
 #[test]
 fn what_is_added_to_a_date_can_be_read() {

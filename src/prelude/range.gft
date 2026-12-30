@@ -8,7 +8,8 @@ fn step_by<N>(r: range<N>, step: i64, __line: i64, __site: i64) -> range<N> {
     if step < 1 {
         panic("a step is at least 1, found {}", step);
     }
-    range { from: r.from, step: r.step * step, count: (r.count + step - 1) / step }
+    let count = if r.count == 0 { 0 } else { (r.count - 1) / step + 1 };
+    range { from: r.from, step: r.step * step, count: count }
 }
 
 fn to_vec<N>(r: range<N>) -> vec<N> {

@@ -80,13 +80,14 @@ impl Parser {
             let name = habits::variant(&name);
             return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
         }
-        let from = self.literal()?;
+        let (mut from, kind) = self.literal()?;
         let is_open = *self.peek() == T::DotDot;
         if !is_open && *self.peek() != T::DotDotEq {
+            say_kind(&mut from, kind);
             return Ok(from);
         }
         self.bump()?;
-        let mut to = self.literal()?;
+        let (mut to, kind_of_end) = self.literal()?;
         if is_open {
             // `1..5` is `1..=4`.
             let last = to.val.parse::<i64>().ok().filter(|_| to.kind == Kind::Int);
@@ -98,6 +99,8 @@ impl Parser {
             };
             to.val = last.to_string();
         }
+        say_kind(&mut from, kind);
+        say_kind(&mut to, kind_of_end);
         let end = to.span.end;
         Ok(Node::new(Kind::RangePattern, "", vec![from, to]).at(self.span(start, end)))
     }
@@ -264,13 +267,14 @@ impl Parser {
         Ok(Node::new(Kind::Pattern, name, parts).at(span))
     }
 
-    /// A literal in a pattern.
-    fn literal(&mut self) -> R<Node> {
+    /// A literal in a pattern, and the kind that is written behind a whole number.
+    fn literal(&mut self) -> R<(Node, Option<&'static str>)> {
         let start = self.cur().start;
         let negative = self.eat(&T::Minus)?;
         self.negated = negative;
-        // What is matched says of what type it is.
+        let mut kind = None;
         if let T::Typed(number) = self.peek() {
+            kind = Some(number.1).filter(|k| !matches!(*k, "f32" | "big"));
             let digits = T::Int(number.0.clone());
             self.toks[self.pos].t = digits;
         }
@@ -292,13 +296,26 @@ impl Parser {
             // Braces are only braces here.
             let text = Node::new(Kind::Str, text.clone(), vec![]);
             let (_, start, end) = self.bump()?;
-            return Ok(text.at(self.span(start, end)));
+            return Ok((text.at(self.span(start, end)), None));
         }
         let n = self.primary()?;
         if !negative {
-            return Ok(n);
+            return Ok((n, kind));
         }
         let end = n.span.end;
-        Ok(Node::new(Kind::Unary, "-", vec![n]).at(self.span(start, end)))
+        let negative = Node::new(Kind::Unary, "-", vec![n]).at(self.span(start, end));
+        Ok((negative, kind))
+    }
+}
+
+/// Keeps the kind of a number in a pattern, which says what a value is that was read:
+/// `Ok(1..=100u8)`. The call that says it elsewhere would be another pattern here.
+fn say_kind(n: &mut Node, kind: Option<&str>) {
+    let number = match n.kind {
+        Kind::Unary => &mut n.kids[0],
+        _ => n,
+    };
+    if let (Kind::Int, Some(kind)) = (number.kind, kind) {
+        number.val.push_str(kind);
     }
 }

@@ -419,6 +419,9 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
+        if let Some(Ty::Arr(_, count)) = ty.ty.get().map(Ty::target) {
+            init = super::lengths::as_array(init, count);
+        }
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {

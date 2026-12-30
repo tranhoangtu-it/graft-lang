@@ -12,7 +12,7 @@ use crate::diag::Fix;
 use crate::names;
 use crate::patch::PatchOp;
 use crate::printer;
-use crate::types::{Ty, I128, U128};
+use crate::types::{Ty, I128, LEN, U128, U64};
 
 use super::context::Cx;
 use super::Checker;
@@ -43,7 +43,9 @@ impl Change {
     /// Whether a literal has this type by itself. A whole number of which nothing has said the
     /// kind yet is as good as an `i64` here.
     fn is_from(self, ty: Ty) -> bool {
-        ty == self.from || self.from == Ty::I64 && matches!(ty, Ty::Unkinded(_))
+        ty == self.from
+            || self.from == Ty::I64 && matches!(ty, Ty::Unkinded(_))
+            || self.to == U64 && ty == LEN
     }
 
     /// The type with the one for every other in it.
@@ -98,6 +100,37 @@ impl<'s> Checker<'s> {
             }
             _ => None,
         })
+    }
+
+    /// `best = usize::MAX;` or `sizes.push(usize::MAX)` where the numbers there have been taken
+    /// for those that go up to `i64::MAX`, and this one would be -1: the fix that says of what
+    /// kind they are.
+    pub(super) fn made_large(&self, cx: &Cx<'_>, n: &Node, want: Ty, got: Ty) -> Option<Fix> {
+        fn is_greatest(n: &Node) -> bool {
+            n.kind == Kind::Var && n.val == "u64::MAX" || n.kids.iter().any(is_greatest)
+        }
+        let is_apart = matches!(cx.resolve(want), Ty::I64 | LEN) && cx.resolve(got) == U64;
+        if !is_apart || self.sigs.runtime || !is_greatest(n) {
+            return None;
+        }
+        let how = Change {
+            from: Ty::I64,
+            to: U64,
+        };
+        let mut around = vec![cx.f];
+        for (_, i) in cx.path.iter().take(cx.path.len().saturating_sub(1)) {
+            around.push(around.last()?.kids.get(*i)?);
+        }
+        // `best = if found { i } else { usize::MAX };`
+        let passes_on =
+            |n: &&&Node| matches!(n.kind, Kind::If | Kind::Match | Kind::Arm | Kind::Block);
+        let around = *around.iter().rev().find(|n| !passes_on(n))?;
+        match around.kind {
+            Kind::Assign => self.short_variable(cx, &around.val, how),
+            Kind::AssignIndex => self.short_from(cx, &around.kids[0], how),
+            Kind::Call if self.takes_any(around) => self.short_from(cx, &around.kids[0], how),
+            _ => None,
+        }
     }
 
     /// The function that a call goes to, if it is known by now.

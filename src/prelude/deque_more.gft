@@ -36,6 +36,7 @@ fn truncate<T>(d: &mut deque<T>, count: i64) {
 }
 
 fn resize<T>(d: &mut deque<T>, count: i64, x: T) {
+    __can_hold(count);
     truncate(d, count);
     while len(d) < count {
         d.push_back(clone(x));

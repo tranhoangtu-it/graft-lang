@@ -51,6 +51,27 @@ pub(super) fn taken(full: &str, at: usize) -> Takes {
     }
 }
 
+/// Whether the function called `full` takes a count that says how far it goes at most. In Rust that
+/// is often `usize::MAX`, for no limit, which no `i64` can be.
+pub(crate) fn takes_limit(full: &str) -> bool {
+    let (module, name) = parts(full);
+    let of_parts = ["splitn", "rsplitn", "replacen"];
+    let is_one = matches!(
+        name,
+        "take"
+            | "skip"
+            | "step_by"
+            | "truncate"
+            | "chunks"
+            | "chunks_exact"
+            | "rchunks"
+            | "windows"
+            | "resize"
+            | "repeat"
+    );
+    !is_of_numbers(module) && (is_one || of_parts.iter().any(|part| name.starts_with(part)))
+}
+
 /// What kind the numbers are that the function called `full` gives, which the library says to be
 /// of 64 bits, for a value of type `of`. `written` is the name at the call.
 pub(super) fn given(full: &str, written: &str, of: Ty) -> Option<Ty> {

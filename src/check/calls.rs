@@ -298,6 +298,9 @@ impl<'s> Checker<'s> {
                 return made;
             }
         }
+        if method && written == "contains" && n.kids.len() == 2 {
+            self.asked_of_range(n, cx)?;
+        }
         // `std::max(a, b)` is what the library has, whatever the program calls `max`.
         let written = match written.strip_prefix("std::") {
             Some(rest) if !rest.contains("::") && self.sigs.function(written).is_none() => rest,
@@ -525,7 +528,9 @@ impl<'s> Checker<'s> {
         let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
         let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
         let made = self.call_function(n, name, callee, first, want, cx)?;
-        if !stays {
+        // `v.len().saturating_add(limit)` is what the limit is.
+        let is_beside = |k: &Node| k.ty.get().is_some_and(|t| cx.resolve(t) == U64);
+        if !stays || n.kids[1..].iter().any(is_beside) {
             return Some(made);
         }
         // Asked of a number without a sign, the answer is a length again.
@@ -1288,9 +1293,13 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
-            let asked = match is_of_library && (!receiver || *param == RANGE) {
-                true => cx.asked_by_library(n, i, *param),
-                false => *param,
+            let asked = match is_of_library {
+                true if !receiver || *param == RANGE => cx.asked_by_library(n, i, *param),
+                true => *param,
+                false => match self.asked_to_convert(n, i, *param, cx) {
+                    Some(asked) => asked,
+                    None => continue,
+                },
             };
             let param = &asked;
             let is_lambda = n.kids[i].kind == Kind::Lambda;
@@ -1315,6 +1324,16 @@ impl<'s> Checker<'s> {
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, (receiver, is_slot, is_of_library), known, cx)
             });
+            // `v.len().min(limit)`: both are of the kind that a program wrote for one of them.
+            let mut given = &n.kids[i];
+            while given.kind == Kind::Ref {
+                given = &given.kids[0];
+            }
+            let got = given.ty.get().filter(|_| param.is_open());
+            let got = got.map(|t| cx.resolve(t.target()));
+            if let Some(got) = got.filter(|t| t.any(&mut |t| t == U64)) {
+                cx.unify(param.target(), got);
+            }
             if let Some((var, path, mutable)) = found {
                 lent.push(Lent {
                     arg: i,
@@ -1345,6 +1364,41 @@ impl<'s> Checker<'s> {
             cx.note_write(l.var, &l.path, None);
         }
         cx.lent_to_call = changed.into_iter().map(|l| (l.var, l.path)).collect();
+    }
+
+    /// What the argument `i` of a function of the program is called for as. An `impl Into<i64>`
+    /// does not say what a number is that was read, which is an `i32` unless something else says
+    /// otherwise. `None` when the argument was looked at and is no such value.
+    fn asked_to_convert<'a>(
+        &mut self,
+        n: &'a Node,
+        i: usize,
+        param: Ty,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let sigs = self.sigs;
+        let sig = match n.target.get() {
+            Some(Ty::Named(full, _)) if cx.reads => sigs.function(full),
+            _ => None,
+        };
+        if !sig.is_some_and(|s| s.converting.contains(&i)) {
+            return Some(param);
+        }
+        if param.is_whole() {
+            return Some(cx.fresh_unkinded());
+        }
+        if super::wide::is_literal(&n.kids[i]) {
+            return Some(param);
+        }
+        self.child(n, i, cx, |c, a, cx| {
+            let looked = c.peel(a, None, cx)?;
+            if !matches!(cx.resolve(looked.ty), Ty::Unkinded(_)) {
+                return Some(param);
+            }
+            // It has two words only once it is made one of 128 bits.
+            c.mismatch(cx, a, param, super::rust_kinds::I32, "argument");
+            None
+        })
     }
 
     /// The borrows made for one call must not disturb each other.

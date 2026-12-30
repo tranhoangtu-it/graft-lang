@@ -8,7 +8,7 @@ use crate::ast::{child_label, Kind, Node};
 use crate::defs::Signatures;
 use crate::diag::Diagnostic;
 use crate::names;
-use crate::types::Ty;
+use crate::types::{Ty, LEN};
 
 use super::conversions::{becomes_error, Leaving};
 use super::iterators::Used;
@@ -1008,12 +1008,14 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Notes of what kind the numbers of a type are that is not known by its name.
+    /// Notes of what kind the numbers of a type are that is not known by its name. What was taken
+    /// for a length is one of the kind that a program wrote beside it, as with an operator:
+    /// `text.find('x').unwrap_or(usize::MAX)`.
     fn say_kind(&mut self, ty: Ty, kind: Ty) {
         let mut ty = ty;
         while let Ty::Infer(i) = ty {
             match self.infer[i as usize] {
-                Some(Ty::I64) => {
+                Some(known @ (Ty::I64 | LEN)) if known.with_whole(kind) == kind => {
                     self.infer[i as usize] = Some(kind);
                     return;
                 }

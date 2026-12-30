@@ -5,6 +5,15 @@ fn concat<T>(v: &[vec<T>]) -> vec<T> {
     flatten(v)
 }
 
+// `list.try_into().unwrap()` where an array of `count` elements is called for: a list that has as
+// many.
+fn to_array<T>(v: &[T], count: i64, __line: i64, __site: i64) -> vec<T> {
+    if len(v) != count {
+        panic("a list of {} elements does not become an array of {}", len(v), count);
+    }
+    to_vec(v)
+}
+
 fn concat_text<T>(v: &[T]) -> string {
     join(v, "")
 }

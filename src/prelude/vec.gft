@@ -817,6 +817,10 @@ fn unzip<A, B>(v: &[(A, B)]) -> (vec<A>, vec<B>) {
 // The elements `n` times over.
 fn repeat<T>(v: &[T], n: i64) -> vec<T> {
     let mut out: vec<T> = [];
+    if len(v) == 0 {
+        return out;
+    }
+    __can_hold(n);
     for _ in 0..n {
         out.append(v);
     }
@@ -829,8 +833,16 @@ fn fill<T>(v: &mut [T], x: T) {
     }
 }
 
+// There is no room for so many elements of any size, which is better said before the first.
+fn __can_hold(n: i64) {
+    if n > 1 << 46 {
+        __fatal("error: out of memory\n");
+    }
+}
+
 // Makes the list `n` elements long; those that are missing are copies of `x`.
 fn resize<T>(v: &mut vec<T>, n: i64, x: T) {
+    __can_hold(n);
     v.truncate(n);
     while len(v) < n {
         v.push(clone(x));

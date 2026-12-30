@@ -3,7 +3,7 @@
 // around, and a shift counts modulo the bits they have.
 const MAX: u128 = u128 { hi: 0xffffffffffffffff, lo: 0xffffffffffffffff };
 const MIN: u128 = u128 { hi: 0, lo: 0 };
-const BITS: i64 = 128;
+const BITS: u32 = 128;
 
 fn __wide_shl(a: u128, n: i64) -> u128 {
     let low = a.lo << n;
