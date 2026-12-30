@@ -244,7 +244,7 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
-            if matches!(self.peek(), T::Dot | T::LBracket) {
+            if matches!(self.peek(), T::Dot | T::LBracket) && !self.star_counts(&n) {
                 n = unstarred(n);
             }
             n = match self.peek() {

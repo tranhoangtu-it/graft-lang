@@ -10,6 +10,7 @@ use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
+use super::self_calls::{asked_in, name_traits, typed_self, Asked};
 use super::{handles, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
@@ -18,6 +19,8 @@ use super::{handles, Parser, R};
 pub(super) struct Given {
     generics: Vec<String>,
     functions: Vec<(String, Vec<Token>)>,
+    /// All that it asks for.
+    pub(super) asks: Vec<Asked>,
 }
 
 /// What stands after the `:` of a type parameter, or after `impl` or `dyn`.
@@ -156,6 +159,7 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
         let starts = |pair: &[&Token]| matches!(pair[0].t, T::Lt | T::Comma);
         let generics = list.collect::<Vec<_>>();
         let generics = generics.windows(2).filter(|p| starts(p));
+        let inside = &toks[open + 1..closing(toks, open)];
         let given = Given {
             generics: generics
                 .filter_map(|p| match &p[1].t {
@@ -163,7 +167,8 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
                     _ => None,
                 })
                 .collect(),
-            functions: given_in(&toks[open + 1..closing(toks, open)]),
+            functions: given_in(inside),
+            asks: asked_in(inside),
         };
         traits.insert(name.clone(), given);
     }
@@ -558,13 +563,18 @@ impl Parser {
                 end,
                 comments: Vec::new(),
             });
+            let known = typed_self(&toks);
             // The same place in the file, so an error is shown where the trait is.
             let rest = mem::replace(&mut self.toks, toks);
             let pos = mem::replace(&mut self.pos, 0);
             let item = self.item();
             self.toks = rest;
             self.pos = pos;
-            more.push(item?);
+            let mut item = item?;
+            if let Some((ty, _)) = &self.of_type {
+                name_traits(&mut item, known, *ty, name, &self.traits);
+            }
+            more.push(item);
         }
         self.aliases = outer;
         Ok(more)

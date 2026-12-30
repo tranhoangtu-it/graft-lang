@@ -238,7 +238,8 @@ impl<'s> Checker<'s> {
             while let Some((inner, _)) = ty.behind() {
                 ty = cx.resolve(inner);
             }
-            self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
+            self.sigs.has_own(ty, written) && !self.is_by_itself(n, ty, cx)
+                || self.function_by_trait(ty, written, cx).is_some()
         });
         let name = match same {
             _ if has_own => written,
@@ -491,8 +492,10 @@ impl<'s> Checker<'s> {
             .filter(|_| method)
             .and_then(module_of_type)
             .map(|m| format!("{m}::{name}"));
-        // The functions written into an `impl` of the type come before all others.
-        let own = got.and_then(|t| self.sigs.own_name(t, name));
+        // The functions written into an `impl` of the type come before all others, but for those
+        // that a number has by itself.
+        let own = got.filter(|t| !self.is_by_itself(n, *t, cx));
+        let own = own.and_then(|t| self.sigs.own_name(t, name));
         let by_trait = got.and_then(|t| Some((t, self.function_by_trait(t, name, cx)?)));
         let own = match &by_trait {
             Some((_, (full, _))) => Some(full.clone()),
@@ -589,6 +592,9 @@ impl<'s> Checker<'s> {
         let from = usize::from(first.is_some());
         for i in from..n.kids.len() {
             self.child(n, i, cx, |c, a, cx| c.peel(a, None, cx));
+        }
+        if first.is_some_and(|l| self.lacks_itself(n, l, cx)) {
+            return;
         }
         if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
             let ty = cx.resolve(l.ty);

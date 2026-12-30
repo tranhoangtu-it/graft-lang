@@ -19,6 +19,7 @@ mod modules;
 mod numbered;
 mod operators;
 mod patterns;
+mod self_calls;
 mod settle;
 mod sockets;
 mod statics;

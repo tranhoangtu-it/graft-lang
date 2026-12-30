@@ -401,7 +401,13 @@ impl Parser {
         if self.gives_place(&operand) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
-        if !self.keeps_stars || !matches!(operand.kind, Kind::Var | Kind::Call) {
+        // `(*x).sin()` is not the `sin` that a trait has for a look at a number, as `x.sin()` is.
+        let is_kept = match operand.kind {
+            Kind::Var => self.keeps_stars || self.star_counts(&operand),
+            Kind::Call => self.keeps_stars,
+            _ => false,
+        };
+        if !is_kept {
             return Ok(operand);
         }
         Ok(Node::new(Kind::Unary, "*", vec![operand]).at(span))

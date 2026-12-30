@@ -17,6 +17,7 @@ mod exprs;
 mod foreign;
 mod formats;
 mod handles;
+mod inherent;
 mod iterators;
 mod json;
 mod lambdas;
