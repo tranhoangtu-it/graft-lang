@@ -387,6 +387,35 @@ impl Signatures {
         self.object_in(ty, &is_one, true)
     }
 
+    /// Whether a value of this type has a `PhantomData` in it that would be written with it.
+    pub(crate) fn has_phantom(&self, ty: Ty) -> bool {
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            let mut found = false;
+            t.any(&mut |part| {
+                let Ty::Named(name, _) = part else {
+                    return false;
+                };
+                found |= name == crate::types::PHANTOM;
+                let is_own = !BUILTIN_TYPES.contains(&name) && !seen.contains(&name);
+                if is_own {
+                    seen.push(name);
+                    let has_text =
+                        self.has_own(part, "to_string") || self.has_own(part, DEBUG_TEXT);
+                    if let Some(def) = self.types.get(name).filter(|_| !has_text) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                found
+            });
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
     /// `is_one` says which ones count. What a type of the program has a text of its own for is
     /// not looked into then.
     fn object_in(&self, ty: Ty, is_one: &dyn Fn(Ty) -> bool, by_text: bool) -> Option<Ty> {

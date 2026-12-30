@@ -86,6 +86,7 @@ impl Parser {
         let mut changes = false;
         let mut trait_args: &[Ty] = &[];
         let mut operand = None;
+        let mut in_box = false;
         if *self.peek() == T::For {
             if let Some(Ty::Named(name, args)) = ty.ty.get() {
                 of_trait = name.rsplit("::").next().unwrap_or(name);
@@ -94,6 +95,11 @@ impl Parser {
             }
             self.known_trait(of_trait)?;
             self.bump()?;
+            in_box = match self.peek() {
+                T::Ident(w) => matches!(last_part(w), "Box" | "Rc") && *self.peek2() == T::Lt,
+                T::Amp => true,
+                _ => false,
+            };
             ty = self.ty()?;
             // `impl IntoIterator for &Grid`
             if let (Some(Ty::Ref(of, mutable)), "IntoIterator") = (ty.ty.get(), of_trait) {
@@ -111,6 +117,7 @@ impl Parser {
         // `impl Add for &Matrix`: the function looks at its operands.
         let named = match operators::operator(of_trait) {
             Some(_) => of.target(),
+            None if in_box => of.target(),
             None => of,
         };
         // What is written for every type is a function that takes any.
@@ -127,6 +134,8 @@ impl Parser {
             }
         };
         self.expect(T::LBrace)?;
+        let names: Vec<String> = generics.iter().map(|g| g.val.clone()).collect();
+        let is_generic = |name: &str| names.iter().any(|g| g == name);
         self.of_type = Some((of, generics));
         let mut items = Vec::new();
         self.shows = matches!(of_trait, "Display" | "Debug");
@@ -197,6 +206,21 @@ impl Parser {
                     end: f.span.end,
                 });
             }
+        }
+        // `impl Shape for Box<dyn Shape>`, `impl<T: Shape> Shape for &T`
+        let has_it = match of.target() {
+            Ty::Dyn(name, _) => last_part(name) == of_trait,
+            Ty::Named(name, []) => is_generic(name),
+            _ => false,
+        };
+        if let Some(given) = self.traits.get(of_trait).filter(|_| in_box && has_it) {
+            let wants: Vec<String> = given.names().map(str::to_string).collect();
+            super::same_type::of_box(&items, &wants)?;
+            items.clear();
+            self.of_type = None;
+            self.aliases = aliases;
+            self.expect(T::RBrace)?;
+            return Ok(items);
         }
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {

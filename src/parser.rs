@@ -31,6 +31,7 @@ mod own_functions;
 mod own_names;
 mod patterns;
 mod said;
+mod same_type;
 mod scopes;
 mod self_calls;
 mod settle;
@@ -347,6 +348,7 @@ fn parse_with(
     if has_own {
         own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
     }
+    same_type::one_for_texts(&mut items);
     if module.is_empty() {
         exit_code::started(&mut items);
     }

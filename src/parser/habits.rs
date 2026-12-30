@@ -356,6 +356,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
     let name = short(name);
     match name.strip_prefix("Option::").unwrap_or(name) {
         "None" => named("none"),
+        "PhantomData" | "marker::PhantomData" => named("PhantomData::PhantomData"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
         _ if name.strip_prefix("f64::consts::").is_some_and(is_ratio) => {

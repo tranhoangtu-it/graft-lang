@@ -503,6 +503,11 @@ impl Checker<'_> {
     /// Reports a value that is to be written out and has something inside whose trait does not
     /// say how.
     pub(super) fn can_be_shown(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
+        if self.sigs.has_phantom(ty) {
+            let msg = "Rust writes a `PhantomData` with the whole path of its type, which nobody knows here; say with `impl fmt::Debug for ..` how the value is written, without it";
+            self.error(cx, "E0207", n, msg.to_string(), None);
+            return false;
+        }
         let Some(Ty::Dyn(name, _)) = self.sigs.unwritten(ty) else {
             return true;
         };

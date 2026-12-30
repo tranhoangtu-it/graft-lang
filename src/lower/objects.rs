@@ -44,6 +44,7 @@ pub(super) fn of_views(name: &str) -> Option<&'static str> {
         "std::arc::ptr_eq" => "__view_ptr_eq",
         "std::arc::downgrade" => "__view_downgrade",
         "std::arc::try_unwrap" => "__view_try_unwrap",
+        "std::arc::get_mut" => "__view_get_mut",
         "__clone_weak" => "__view_clone_weak",
         "__drop_weak" => "__view_drop_weak",
         "std::weak::upgrade" => "__view_upgrade",

@@ -82,6 +82,11 @@ struct heap<T> {
     items: vec<T>,
 }
 
+// Nothing but a type, which it is about.
+enum PhantomData<T> {
+    PhantomData,
+}
+
 // A value that comes before those it would come after.
 enum Reverse<T> {
     Reverse(T),

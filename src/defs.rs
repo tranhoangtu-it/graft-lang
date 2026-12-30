@@ -1202,7 +1202,7 @@ impl Signatures {
         match ty {
             t if t.is_scalar() => true,
             Ty::String | Ty::Vec(_) => true,
-            Ty::Named("option", _) => true,
+            Ty::Named("option" | crate::types::PHANTOM, _) => true,
             Ty::Named("range", _) => false,
             ty if ty.handle().is_some() => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {

@@ -124,6 +124,13 @@ fn __view_try_unwrap<T>(a: arc<T>) -> result<T, arc<T>> {
     ok(value)
 }
 
+fn __view_get_mut<T>(a: &mut arc<T>) -> option<&mut T> {
+    let at = __word(a);
+    let of = __root(at);
+    let is_only = __look(of) == 1 && __look(of + 8) == 1;
+    if is_only { some(__own(at + 16)) } else { none }
+}
+
 fn __view_clone_weak<T>(w: &weak<T>) -> weak<T> {
     let at = __word(w);
     if at != 0 {

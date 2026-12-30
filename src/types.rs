@@ -198,6 +198,8 @@ pub(crate) const BIG: Ty = Ty::Named("big", &[]);
 /// them compare like any other struct.
 pub(crate) const U128: Ty = Ty::Named("u128", &[]);
 pub(crate) const I128: Ty = Ty::Named("i128", &[]);
+/// What a type holds of a type parameter that none of its fields is about.
+pub(crate) const PHANTOM: &str = "std::PhantomData";
 /// The full name of the type of a JSON value. No program can declare one of that name;
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
@@ -219,7 +221,8 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 33] = [
+const GUARDED: [(&str, &[&str]); 34] = [
+    (PHANTOM, &["PhantomData", "marker::PhantomData"]),
     ("std::Arguments", &["Arguments", "fmt::Arguments"]),
     ("std::DebugParts", &["DebugParts"]),
     ("std::Utf8Error", &["Utf8Error", "str::Utf8Error"]),
