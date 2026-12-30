@@ -4,7 +4,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
-use crate::types::Ty;
+use crate::types::{is_entry, Ty};
 
 use super::context::{bound_in, Cx, Held};
 use super::places::{Looked, Movable, Spot, Writable};
@@ -29,6 +29,7 @@ pub(super) fn keeps_place(ty: Ty) -> bool {
         Ty::Vec(e) => has_place(*e),
         Ty::Named(name, args) => {
             !matches!(name, "option" | "result")
+                && !is_entry(name)
                 && !crate::types::is_tuple(name)
                 && args.iter().any(|a| has_place(*a))
         }
@@ -555,6 +556,7 @@ impl<'s> Checker<'s> {
     /// Whether a type argument can be a place in a call of this function.
     pub(super) fn takes_places(&self, full: &str, ty: Ty) -> bool {
         let _: &'s Signatures = self.sigs;
-        matches!(ty, Ty::Ref(_, true)) && hands_on(full)
+        let of_entry = || full.rsplit_once("::").is_some_and(|(of, _)| is_entry(of));
+        matches!(ty, Ty::Ref(_, true)) && (hands_on(full) || of_entry())
     }
 }

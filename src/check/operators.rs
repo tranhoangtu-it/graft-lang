@@ -31,6 +31,17 @@ fn function_of(op: &str, operands: usize) -> Option<&'static str> {
     })
 }
 
+/// The function that an operator between two sets stands for: `&a | &b` has what is in either.
+fn of_sets(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "|" => "union",
+        "&" => "intersection",
+        "-" => "difference",
+        "^" => "symmetric_difference",
+        _ => return None,
+    })
+}
+
 /// Whether the node is an element that a function of the program gives: `index`, `index_mut`, or
 /// one for another type of index, such as `index_mut_string`.
 pub(crate) fn is_own_element(n: &Node) -> bool {
@@ -75,8 +86,14 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Option<Ty>> {
+        let ty = cx.resolve(first.ty);
+        if let Ty::Named(set @ ("set" | "BTreeSet"), _) = ty.target() {
+            let function = of_sets(&n.val).filter(|_| n.kids.len() == 2)?;
+            let callee = self.own_callee(format!("std::{set}::{function}"))?;
+            return Some(self.call_function(n, function, callee, Some(first.clone()), want, cx));
+        }
         let function = function_of(&n.val, n.kids.len())?;
-        let name = own_type(cx.resolve(first.ty))?;
+        let name = own_type(ty)?;
         let callee = self.by_operand(n, format!("{name}::{function}"), cx)?;
         Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
     }

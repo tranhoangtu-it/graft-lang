@@ -3,10 +3,12 @@
 //! only follows from another.
 
 mod as_str;
+mod bounds;
 mod changes;
 mod conversions;
 mod elements;
 mod exprs;
+mod flat;
 mod habits;
 mod handles;
 mod imports;

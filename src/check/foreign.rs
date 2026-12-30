@@ -94,7 +94,6 @@ pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static
         ("is_alphabetic", 1) => "is_letter",
         ("into_keys", 1) => "keys",
         ("into_values", 1) => "values",
-        ("unsigned_abs", 1) => "abs",
         ("nth", 2) => "get",
         ("count", 1) => "len",
         ("to_owned", 1) => "clone",
@@ -110,7 +109,7 @@ pub(super) fn is_of_rust(name: &str) -> bool {
     if name.ends_with("_mut") {
         return true;
     }
-    const KNOWN: [&str; 38] = [
+    const KNOWN: [&str; 34] = [
         "array_chunks",
         "array_windows",
         "as_ptr",
@@ -118,17 +117,14 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "borrow_mut",
         "capacity",
         "copy_from_slice",
-        "copy_within",
         "downcast_ref",
         "escape_debug",
         "escape_default",
         "extract_if",
-        "fill_with",
         "first_chunk",
         "from_be_bytes",
         "from_le_bytes",
         "get_many_mut",
-        "is_sorted_by",
         "max_by_partial_cmp",
         "next_back",
         "next_chunk",
@@ -138,7 +134,6 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "partition_in_place",
         "rchunks_exact",
         "rsplit_mut",
-        "select_nth_unstable",
         "split_at_mut",
         "split_first_mut",
         "split_last_mut",

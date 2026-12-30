@@ -291,11 +291,13 @@ fn pop_last<K, V>(m: &mut BTreeMap<K, V>) -> option<(K, V)> {
 }
 
 // The entries with keys from `from` on up to `to`, which is not among them.
-fn range_to<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K) -> vec<(K, V)> {
+fn range_to<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
+    __btree_ends(from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, false), __btree_cut(m.keys, to, false))
 }
 
-fn range_through<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K) -> vec<(K, V)> {
+fn range_through<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
+    __btree_ends(from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, false), __btree_cut(m.keys, to, true))
 }
 
@@ -325,14 +327,14 @@ fn or_insert_with<K, V>(m: &mut BTreeMap<K, V>, key: K, value: fn() -> V) -> &mu
     &mut m[key]
 }
 
-fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &V) -> bool) {
+fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &mut V) -> bool) {
     let lists = take(&mut m.keys);
     let values = take(&mut m.values);
     m.size = 0;
     for c, keys in lists {
         for i, key in keys {
-            let value: V = __take_value(__word(values[c]) + 8 + i * __stride(values[c]));
-            if wanted(&key, &value) { __btree_add_last(m, key, value); }
+            let mut value: V = __take_value(__word(values[c]) + 8 + i * __stride(values[c]));
+            if wanted(&key, &mut value) { __btree_add_last(m, key, value); }
         }
         // They were all taken out, and none of these lists is empty.
         __poke(__word(values[c]), 0);
@@ -394,8 +396,9 @@ fn __show_btree_map<K, V>(out: i64, m: &BTreeMap<K, V>) -> i64 {
 }
 
 // Changes the value under a key, or adds one if there is none.
-fn modify_or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, change: fn(&mut V), value: V) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value); }
+fn modify_or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, change: fn(&mut V), value: V) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value); }
+    &mut m[key]
 }
 
 fn modify_or_insert_with<K, V>(
@@ -403,11 +406,85 @@ fn modify_or_insert_with<K, V>(
     key: K,
     change: fn(&mut V),
     value: fn() -> V,
-) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value()); }
+) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value()); }
+    &mut m[key]
 }
 
 // Moves all entries of another map into this one.
 fn append_from<K, V>(m: &mut BTreeMap<K, V>, more: &mut BTreeMap<K, V>) {
     for (k, v) in to_vec(take(&mut more)) { m.insert(k, v); }
+}
+
+// The entry of a key as a value, to look at it first and then decide, see `entry.gft`.
+fn entry<K, V>(m: &mut BTreeMap<K, V>, key: K) -> Entry<&mut V, K, V> {
+    let (c, i) = __btree_find(m.keys, &key);
+    if i < 0 {
+        return Entry::Vacant(VacantEntry { key, map: __at(m), is_tree: true });
+    }
+    Entry::Occupied(__btree_occupied(m, key, (c, i)))
+}
+
+fn __btree_occupied<K, V>(
+    m: &mut BTreeMap<K, V>,
+    key: K,
+    at: (i64, i64),
+) -> OccupiedEntry<&mut V, K, V> {
+    let (c, i) = at;
+    let at = __word(m.values[c]) + 8 + i * __stride(m.values[c]);
+    OccupiedEntry { key, at, map: __at(m), is_tree: true }
+}
+
+fn first_entry<K, V>(m: &mut BTreeMap<K, V>) -> option<OccupiedEntry<&mut V, K, V>> {
+    if m.size == 0 {
+        return none;
+    }
+    let key = clone(m.keys[0][0]);
+    some(__btree_occupied(m, key, (0, 0)))
+}
+
+fn last_entry<K, V>(m: &mut BTreeMap<K, V>) -> option<OccupiedEntry<&mut V, K, V>> {
+    if m.size == 0 {
+        return none;
+    }
+    let c = len(m.keys) - 1;
+    let i = len(m.keys[c]) - 1;
+    let key = clone(m.keys[c][i]);
+    some(__btree_occupied(m, key, (c, i)))
+}
+
+// What Rust says to a range whose start lies after its end. Where both ends are left out they
+// cannot be the same either.
+fn __btree_ends<K>(from: &K, to: &K, both_out: bool, __line: i64, __site: i64) {
+    if from > to {
+        panic("range start is greater than range end in BTreeMap");
+    }
+    if both_out && from == to {
+        panic("range start and end are equal and excluded in BTreeMap");
+    }
+}
+
+// `m.range(..)`, and those with a start that is not among them itself.
+fn range_all<K, V>(m: &BTreeMap<K, V>) -> vec<(K, V)> {
+    entries(m)
+}
+
+fn range_after<K, V>(m: &BTreeMap<K, V>, from: &K) -> vec<(K, V)> {
+    __btree_part(m, __btree_cut(m.keys, from, true), (len(m.keys), 0))
+}
+
+fn range_between<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
+    __btree_ends(from, to, true);
+    __btree_part(m, __btree_cut(m.keys, from, true), __btree_cut(m.keys, to, false))
+}
+
+fn range_after_through<K, V>(
+    m: &BTreeMap<K, V>,
+    from: &K,
+    to: &K,
+    __line: i64,
+    __site: i64,
+) -> vec<(K, V)> {
+    __btree_ends(from, to, false);
+    __btree_part(m, __btree_cut(m.keys, from, true), __btree_cut(m.keys, to, true))
 }

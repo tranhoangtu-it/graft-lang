@@ -6,8 +6,10 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 use crate::types::{Ty, Whole, I128, LIBRARY_TYPES, U128};
 
+use super::bounds;
 use super::changes::{self, lent, place_of};
 use super::elements;
+use super::flat;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -239,7 +241,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
         ("BTreeSet", [_]) => Ty::with_args("BTreeSet", args),
-        ("VecDeque", [_]) => Ty::with_args("deque", args),
+        ("VecDeque" | "LinkedList", [_]) => Ty::with_args("deque", args),
         // What gives one value after the other is a deque, of which the first is taken.
         ("Chars", []) => Ty::with_args("deque", &[Ty::Char]),
         ("CharIndices", []) => Ty::with_args("deque", &[Ty::tuple(&[Ty::I64, Ty::Char])?]),
@@ -398,7 +400,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             "HashSet" => Some(call("new_set", vec![])),
             "BTreeMap" => Some(call("new_btree_map", vec![])),
             "BTreeSet" => Some(call("new_btree_set", vec![])),
-            "VecDeque" => Some(call("new_deque", vec![])),
+            "VecDeque" | "LinkedList" => Some(call("new_deque", vec![])),
             "BinaryHeap" => Some(call("new_binary_heap", vec![])),
             // `bool::default()` is `false`, and that of a number with a point is its zero.
             "bool" if last == "default" => Some(Node::new(Kind::Bool, "false", vec![])),
@@ -473,7 +475,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
         ("BTreeMap", "from" | "from_iter", 1) => ".to_btree_map",
         ("BTreeSet", "from" | "from_iter", 1) => ".to_btree_set",
-        ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
+        ("VecDeque" | "LinkedList", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
         ("char", "from_u32" | "from_digit", _) => {
@@ -664,6 +666,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         Ok(done) => return done,
         Err(args) => args,
     };
+    if name == "flat_map" {
+        args = match flat::of_options(args) {
+            Ok(args) => return call(".filter_map", args),
+            Err(args) => args,
+        };
+    }
     let on = |kind: Kind, val: &str, count: usize| {
         args[0].kind == kind && inner == val && args[0].kids.len() == count
     };
@@ -671,7 +679,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What it is to change is found where it is, by a loop or a pattern.
         "iter_mut" if count == 1 => call(".iter_mut", args),
         "for_each" if count == 2 && on(Kind::Call, ".iter_mut", 1) => {
-            let list = lent(args.remove(0).kids.swap_remove(0));
+            // The function says that it changes the list, and nobody writes `&mut` before a dot.
+            let list = place_of(args.remove(0).kids.swap_remove(0));
             args.insert(0, list);
             call(".change_each", args)
         }
@@ -781,8 +790,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
         }
         // A place in a list up to its end, or from its start.
-        "drain" | "splice" | "replace_range"
-            if count >= 2 && matches!(args[1].val.as_str(), "a.." | "..b" | "..") =>
+        "drain" | "splice" | "replace_range" | "extend_from_within" | "copy_within"
+            if count >= 2
+                && args[1].kind == Kind::Range
+                && matches!(args[1].val.as_str(), "a.." | "..b" | "..=b" | "..") =>
         {
             let ends = args.remove(1);
             let (list, span) = (args[0].clone(), ends.span);
@@ -791,11 +802,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let mut kids = ends.kids;
             match ends.val.as_str() {
                 "a.." => kids.push(length()),
-                "..b" => kids.insert(0, zero()),
+                "..b" | "..=b" => kids.insert(0, zero()),
                 _ => kids = vec![zero(), length()],
             }
-            args.insert(1, Node::new(Kind::Range, "a..b", kids).at(span));
+            let how = if ends.val == "..=b" { "a..=b" } else { "a..b" };
+            args.insert(1, Node::new(Kind::Range, how, kids).at(span));
             method(name, args, types)
+        }
+        // What is left of the list after the parts of `v.chunks_exact(n)`.
+        "remainder" if count == 1 && on(Kind::Call, ".chunks_exact", 2) => {
+            call(".chunks_exact_remainder", args.swap_remove(0).kids)
         }
         // `m.range(a..b)`: the bounds are keys, which need not be numbers.
         "range" if count == 2 && args[1].kind == Kind::Range => {
@@ -805,11 +821,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
                 "a..=b" => ".range_through",
                 "a.." => ".range_from",
                 "..b" => ".range_before",
-                _ => ".range_up_to",
+                "..=b" => ".range_up_to",
+                _ => ".range_all",
             };
             args.extend(ends.kids.into_iter().map(looked_at));
             call(function, args)
         }
+        "range" if count == 2 && args[1].kind == Kind::StructLit => match bounds::of(args) {
+            Ok((function, args)) => call(function, args),
+            Err(args) => call(".range", args),
+        },
         // `v.get(a..b)`
         "get" if count == 2 && args[1].kind == Kind::Range => {
             let range = args.swap_remove(1);
@@ -1171,6 +1192,13 @@ fn is_other(n: &Node) -> bool {
     let keeps = [
         ".rev",
         ".step_by",
+        // `HashSet::from(..)` and the like
+        ".to_set",
+        ".to_btree_set",
+        ".to_map",
+        ".to_btree_map",
+        ".to_deque",
+        ".to_binary_heap",
         ".union",
         ".intersection",
         ".difference",
@@ -1178,6 +1206,8 @@ fn is_other(n: &Node) -> bool {
     ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
+        // `(&a | &b).into_iter()` for two sets
+        Kind::Binary => matches!(&*n.val, "|" | "&" | "-" | "^"),
         Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone") => is_other(&n.kids[0]),
         // What a function of the program gives can be a range or a set.
         Kind::Call if !n.val.starts_with('.') => true,

@@ -219,7 +219,7 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 22] = [
+const GUARDED: [(&str, &[&str]); 25] = [
     ("std::Cursor", &["Cursor", "io::Cursor"]),
     ("std::ReadAhead", &["ReadAhead"]),
     (
@@ -248,7 +248,42 @@ const GUARDED: [(&str, &[&str]); 22] = [
     (CHILD_STDIN, &["ChildStdin", "process::ChildStdin"]),
     ("std::ChildStdout", &["ChildStdout", "process::ChildStdout"]),
     ("std::ChildStderr", &["ChildStderr", "process::ChildStderr"]),
+    (
+        "std::Entry",
+        &[
+            "Entry",
+            "hash_map::Entry",
+            "btree_map::Entry",
+            "collections::hash_map::Entry",
+            "collections::btree_map::Entry",
+        ],
+    ),
+    (
+        "std::OccupiedEntry",
+        &[
+            "OccupiedEntry",
+            "hash_map::OccupiedEntry",
+            "btree_map::OccupiedEntry",
+        ],
+    ),
+    (
+        "std::VacantEntry",
+        &[
+            "VacantEntry",
+            "hash_map::VacantEntry",
+            "btree_map::VacantEntry",
+        ],
+    ),
 ];
+
+/// Whether it is what `m.entry(key)` of a map gives, or a part of that. It holds a place in the
+/// map, which no other type of a program does.
+pub(crate) fn is_entry(name: &str) -> bool {
+    matches!(
+        name,
+        "std::Entry" | "std::OccupiedEntry" | "std::VacantEntry"
+    )
+}
 
 /// The full name of the type of the library that `name` means.
 pub(crate) fn guarded_type(name: &str) -> Option<&'static str> {
@@ -677,9 +712,10 @@ impl Ty {
     /// over where a list is looked at. Of a map these are pairs.
     pub fn items(self) -> Option<Ty> {
         match self {
-            Ty::Named("range" | "set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => {
-                Some(*t)
-            }
+            Ty::Named(
+                "range" | "set" | "deque" | "heap" | "BinaryHeap" | "BTreeSet" | "receiver",
+                [t],
+            ) => Some(*t),
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }

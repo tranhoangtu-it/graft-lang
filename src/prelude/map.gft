@@ -255,15 +255,15 @@ fn or_insert_with<K, V>(m: &mut map<K, V>, key: K, value: fn() -> V) -> &mut V {
 }
 
 // Keeps the entries that are wanted.
-fn retain<K, V>(m: &mut map<K, V>, wanted: fn(&K, &V) -> bool) {
+fn retain<K, V>(m: &mut map<K, V>, wanted: fn(&K, &mut V) -> bool) {
     let keys = take(&mut m.keys);
     let values = take(&mut m.values);
     m.hashes = [];
     m.slots = [];
     let count = len(keys);
     for i, key in keys {
-        let value: V = __take_value(__word(values) + 8 + i * __stride(values));
-        if wanted(&key, &value) { m.insert(key, value); }
+        let mut value: V = __take_value(__word(values) + 8 + i * __stride(values));
+        if wanted(&key, &mut value) { m.insert(key, value); }
     }
     // They were all taken out.
     if count > 0 {
@@ -271,16 +271,17 @@ fn retain<K, V>(m: &mut map<K, V>, wanted: fn(&K, &V) -> bool) {
     }
 }
 
-// Adds the entries of another map.
-fn append<K, V>(m: &mut map<K, V>, more: &map<K, V>) {
-    for key, value in more {
+// Adds the entries of another map, or pairs of a key and a value.
+fn append<K, V>(m: &mut map<K, V>, more: &[(K, V)]) {
+    for (key, value) in more {
         m.insert(clone(key), clone(value));
     }
 }
 
 // Changes the value under a key, or adds one if there is none.
-fn modify_or_insert<K, V>(m: &mut map<K, V>, key: K, change: fn(&mut V), value: V) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value); }
+fn modify_or_insert<K, V>(m: &mut map<K, V>, key: K, change: fn(&mut V), value: V) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value); }
+    &mut m[key]
 }
 
 fn modify_or_insert_with<K, V>(
@@ -288,6 +289,22 @@ fn modify_or_insert_with<K, V>(
     key: K,
     change: fn(&mut V),
     value: fn() -> V,
-) {
-    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value()); }
+) -> &mut V {
+    if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(clone(key), value()); }
+    &mut m[key]
 }
+
+// The entry of a key as a value, to look at it first and then decide, see `entry.gft`.
+fn entry<K, V>(m: &mut map<K, V>, key: K) -> Entry<&mut V, K, V> {
+    let i = __find(m, key, __hash(key));
+    if i < 0 {
+        return Entry::Vacant(VacantEntry { key, map: __at(m), is_tree: false });
+    }
+    let at = __word(m.values) + 8 + i * __stride(m.values);
+    Entry::Occupied(OccupiedEntry { key, at, map: __at(m), is_tree: false })
+}
+
+// There is nothing to do for how much room there is.
+fn reserve<K, V>(x: &mut map<K, V>, more: i64) {}
+
+fn shrink_to_fit<K, V>(x: &mut map<K, V>) {}

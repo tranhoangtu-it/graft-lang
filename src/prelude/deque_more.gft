@@ -147,3 +147,69 @@ fn pop_nth<T>(d: &mut deque<T>, n: i64) -> option<T> {
     }
     pop_front(d)
 }
+
+// Takes the element at `i` out and puts the last one, or the first one, in its place.
+fn swap_remove_back<T>(d: &mut deque<T>, i: i64) -> option<T> {
+    if i < 0 || i >= len(d) {
+        return none;
+    }
+    let mut all = to_vec(d);
+    let x = all.swap_remove(i);
+    *d = to_deque(all);
+    some(x)
+}
+
+fn swap_remove_front<T>(d: &mut deque<T>, i: i64) -> option<T> {
+    if i < 0 || i >= len(d) {
+        return none;
+    }
+    d.swap(0, i);
+    d.pop_front()
+}
+
+fn resize_with<T>(d: &mut deque<T>, count: i64, f: fn() -> T) {
+    truncate(d, count);
+    while len(d) < count {
+        d.push_back(f());
+    }
+}
+
+// The elements where they are, to be changed.
+fn change_each<T>(d: &mut deque<T>, f: fn(&mut T)) {
+    vec::change_each(make_contiguous(d), f);
+}
+
+// `d.range(a..b)`: the bounds are positions.
+fn range_to<T>(d: &deque<T>, from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
+    slice(to_vec(d), from, to)
+}
+
+fn range_through<T>(d: &deque<T>, from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
+    slice(to_vec(d), from, to + 1)
+}
+
+fn range_from<T>(d: &deque<T>, from: i64, __line: i64, __site: i64) -> vec<T> {
+    slice(to_vec(d), from, len(d))
+}
+
+fn range_before<T>(d: &deque<T>, to: i64, __line: i64, __site: i64) -> vec<T> {
+    slice(to_vec(d), 0, to)
+}
+
+fn range_up_to<T>(d: &deque<T>, to: i64, __line: i64, __site: i64) -> vec<T> {
+    slice(to_vec(d), 0, to + 1)
+}
+
+fn range_all<T>(d: &deque<T>) -> vec<T> {
+    to_vec(d)
+}
+
+// Looks for something among the elements where they are.
+fn find_mut<T>(d: &mut deque<T>, wanted: fn(&T) -> bool) -> option<&mut T> {
+    vec::find_mut(make_contiguous(d), wanted)
+}
+
+// There is nothing to do for how much room there is.
+fn reserve<T>(x: &mut deque<T>, more: i64) {}
+
+fn shrink_to_fit<T>(x: &mut deque<T>) {}

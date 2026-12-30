@@ -209,3 +209,49 @@ fn flatten<T>(o: option<option<T>>) -> option<T> {
         none => none,
     }
 }
+
+// The value goes on as it is, after `f` had a look at it.
+fn inspect<T>(o: option<T>, f: fn(&T)) -> option<T> {
+    match &o {
+        some(x) => f(x),
+        none => {}
+    }
+    o
+}
+
+// Takes the value out if it is wanted, which may change it first.
+fn take_if<T>(o: &mut option<T>, wanted: fn(&mut T) -> bool) -> option<T> {
+    let is_wanted = match o {
+        some(x) => wanted(&mut x),
+        none => false,
+    };
+    if is_wanted { take(o) } else { none }
+}
+
+// The value as a list of one, or of none.
+fn to_vec<T>(o: option<T>) -> vec<T> {
+    match o {
+        some(x) => [x],
+        none => [],
+    }
+}
+
+fn get_or_insert_default<T>(o: &mut option<T>) -> &mut T {
+    get_or_insert_with(o, || __start())
+}
+
+fn unzip<T, U>(o: option<(T, U)>) -> (option<T>, option<U>) {
+    match o {
+        some((x, y)) => (some(x), some(y)),
+        none => (none, none),
+    }
+}
+
+// What went wrong comes first, and that there is nothing after it.
+fn transpose<T, E>(o: option<result<T, E>>) -> result<option<T>, E> {
+    match o {
+        some(ok(x)) => ok(some(x)),
+        some(err(e)) => err(e),
+        none => ok(none),
+    }
+}

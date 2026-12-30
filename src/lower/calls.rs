@@ -278,6 +278,11 @@ impl<'a> Lowerer<'a> {
                 types,
                 vec![self.borrowed(spot.place, spot.ty)?],
             ),
+            Ty::Named("BinaryHeap", types) => (
+                "std::BinaryHeap::to_vec",
+                types,
+                vec![self.borrowed(spot.place, spot.ty)?],
+            ),
             Ty::Named("receiver", types) => {
                 ("std::receiver::to_vec", types, vec![spot.place.word(0)])
             }

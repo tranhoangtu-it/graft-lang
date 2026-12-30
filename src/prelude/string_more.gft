@@ -143,3 +143,8 @@ fn is_ascii(s: &string) -> bool {
     }
     true
 }
+
+// There is nothing to do for how much room there is.
+fn reserve(s: &mut string, more: i64) {}
+
+fn shrink_to_fit(s: &mut string) {}

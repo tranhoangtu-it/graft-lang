@@ -1,0 +1,123 @@
+// `m.entry(key)` of a map as a value: what is under a key, or the place where it would go.
+// `P` is `&mut V`, so that the map is lent as long as somebody has this. `map` is where the map
+// lies, which is a `BTreeMap` if `is_tree` says so, and `at` where the value does.
+enum Entry<P, K, V> {
+    Occupied(OccupiedEntry<P, K, V>),
+    Vacant(VacantEntry<P, K, V>),
+}
+
+struct OccupiedEntry<P, K, V> {
+    key: K,
+    at: i64,
+    map: i64,
+    is_tree: bool,
+}
+
+struct VacantEntry<P, K, V> {
+    key: K,
+    map: i64,
+    is_tree: bool,
+}
+
+fn OccupiedEntry::key<P, K, V>(e: &OccupiedEntry<P, K, V>) -> &mut K {
+    __own(__at(e.key))
+}
+
+fn OccupiedEntry::get<K, V>(e: &OccupiedEntry<&mut V, K, V>) -> &mut V {
+    __own(e.at)
+}
+
+fn OccupiedEntry::get_mut<K, V>(e: &OccupiedEntry<&mut V, K, V>) -> &mut V {
+    __own(e.at)
+}
+
+fn OccupiedEntry::into_mut<K, V>(e: OccupiedEntry<&mut V, K, V>) -> &mut V {
+    __own(e.at)
+}
+
+// Gives the value that was there before.
+fn OccupiedEntry::insert<K, V>(e: &OccupiedEntry<&mut V, K, V>, value: V) -> V {
+    let before: V = __take_value(e.at);
+    __put_value(e.at, value);
+    before
+}
+
+fn OccupiedEntry::remove_entry<K, V>(e: OccupiedEntry<&mut V, K, V>) -> (K, V) {
+    if e.is_tree {
+        let tree: &mut BTreeMap<K, V> = __own(e.map);
+        return tree.remove_entry(&e.key).unwrap();
+    }
+    let map: &mut map<K, V> = __own(e.map);
+    map.remove_entry(&e.key).unwrap()
+}
+
+fn OccupiedEntry::remove<K, V>(e: OccupiedEntry<&mut V, K, V>) -> V {
+    let (_, value) = OccupiedEntry::remove_entry(e);
+    value
+}
+
+fn VacantEntry::key<P, K, V>(e: &VacantEntry<P, K, V>) -> &mut K {
+    __own(__at(e.key))
+}
+
+fn VacantEntry::into_key<P, K, V>(e: VacantEntry<P, K, V>) -> K {
+    e.key
+}
+
+fn VacantEntry::insert<K, V>(e: VacantEntry<&mut V, K, V>, value: V) -> &mut V {
+    let mut at = 0;
+    if e.is_tree {
+        let tree: &mut BTreeMap<K, V> = __own(e.map);
+        at = __btree_slot(tree, &e.key);
+    } else {
+        let map: &mut map<K, V> = __own(e.map);
+        at = __map_slot(map, &e.key);
+    }
+    __put_value(at, value);
+    __own(at)
+}
+fn Entry::key<P, K, V>(e: &Entry<P, K, V>) -> &mut K {
+    match e {
+        Entry::Occupied(o) => OccupiedEntry::key(o),
+        Entry::Vacant(v) => VacantEntry::key(v),
+    }
+}
+
+fn Entry::or_insert<K, V>(e: Entry<&mut V, K, V>, value: V) -> &mut V {
+    match e {
+        Entry::Occupied(o) => OccupiedEntry::into_mut(o),
+        Entry::Vacant(v) => VacantEntry::insert(v, value),
+    }
+}
+
+fn Entry::or_insert_with<K, V>(e: Entry<&mut V, K, V>, value: fn() -> V) -> &mut V {
+    match e {
+        Entry::Occupied(o) => OccupiedEntry::into_mut(o),
+        Entry::Vacant(v) => VacantEntry::insert(v, value()),
+    }
+}
+
+fn Entry::or_insert_with_key<K, V>(e: Entry<&mut V, K, V>, value: fn(&K) -> V) -> &mut V {
+    match e {
+        Entry::Occupied(o) => OccupiedEntry::into_mut(o),
+        Entry::Vacant(v) => {
+            let made = value(&v.key);
+            VacantEntry::insert(v, made)
+        }
+    }
+}
+
+fn Entry::or_default<K, V>(e: Entry<&mut V, K, V>) -> &mut V {
+    match e {
+        Entry::Occupied(o) => OccupiedEntry::into_mut(o),
+        Entry::Vacant(v) => VacantEntry::insert(v, __start()),
+    }
+}
+
+fn Entry::and_modify<K, V>(e: Entry<&mut V, K, V>, change: fn(&mut V)) -> Entry<&mut V, K, V> {
+    if let Entry::Occupied(o) = &e {
+        let place: &mut V = __own(o.at);
+        change(place);
+    }
+    e
+}

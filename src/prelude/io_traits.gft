@@ -126,6 +126,12 @@ fn __stderr__write_text(to: &mut Stderr, text: &string) -> result<unit, string> 
     ok()
 }
 
+// What `eprint!` does.
+fn eprint_text(text: &string) uses io {
+    let mut to = stderr();
+    let _ = __stderr__write_text(&mut to, text);
+}
+
 fn __stderr__flush(to: &mut Stderr) -> result<unit, string> uses io {
     ok()
 }

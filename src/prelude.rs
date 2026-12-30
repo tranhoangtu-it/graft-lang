@@ -54,6 +54,7 @@ const SHARED: &[(&str, &str)] = &[
     ("string", include_str!("prelude/unicode.gft")),
     ("string", include_str!("prelude/unicode_more.gft")),
     ("map", include_str!("prelude/map.gft")),
+    ("", include_str!("prelude/entry.gft")),
     ("range", include_str!("prelude/range.gft")),
     ("set", include_str!("prelude/set.gft")),
     ("deque", include_str!("prelude/deque.gft")),
@@ -72,6 +73,7 @@ const SHARED: &[(&str, &str)] = &[
     ("Stdout", include_str!("prelude/stdout.gft")),
     ("", include_str!("prelude/threads.gft")),
     ("vec", include_str!("prelude/par.gft")),
+    ("vec", include_str!("prelude/slices.gft")),
     ("thread", include_str!("prelude/thread.gft")),
     ("joiner", include_str!("prelude/joiner.gft")),
     ("scope", include_str!("prelude/scope.gft")),
@@ -112,6 +114,8 @@ const SHARED: &[(&str, &str)] = &[
     ("Read", include_str!("prelude/reading.gft")),
 ];
 const U32: &str = include_str!("prelude/u32.gft");
+/// What only the short numbers with a sign have.
+const SIGNED: &str = include_str!("prelude/signed.gft");
 const WINDOWS: &str = include_str!("prelude/windows.gft");
 const LINUX: &str = include_str!("prelude/linux.gft");
 const WINDOWS_MORE: &str = include_str!("prelude/system_windows.gft");
@@ -122,6 +126,13 @@ const HTTPS_WINDOWS: &str = include_str!("prelude/https_windows.gft");
 
 /// The short whole numbers, whose functions are those of `u32` with other bounds.
 const SHORT: [Whole; 5] = [Whole::U8, Whole::U16, Whole::I8, Whole::I16, Whole::I32];
+
+/// The files for the short numbers, each with the kind of number it is for.
+fn files_of_kinds() -> impl Iterator<Item = (&'static str, Whole)> {
+    let of_all = SHORT.into_iter().map(|kind| (U32, kind));
+    let signed = SHORT.into_iter().filter(|kind| kind.is_signed());
+    of_all.chain(signed.map(|kind| (SIGNED, kind)))
+}
 
 /// Text of the file for `u32` as it is for another kind of short number.
 pub(crate) fn of_kind(text: &str, kind: Whole) -> String {
@@ -134,16 +145,17 @@ pub(crate) fn of_kind(text: &str, kind: Whole) -> String {
         .replace("4294967295", &greatest.to_string())
         .replace("BITS: i64 = 32", &format!("BITS: i64 = {}", kind.bits()))
         .replace("u32", kind.name())
+        .replace("unsigned_of_i", "u")
 }
 
 fn short_numbers() -> &'static [(&'static str, &'static str)] {
     static FILES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
     FILES.get_or_init(|| {
-        let file = |kind: Whole| {
-            let text: &'static str = Box::leak(of_kind(U32, kind).into_boxed_str());
+        let file = |(text, kind): (&str, Whole)| {
+            let text: &'static str = Box::leak(of_kind(text, kind).into_boxed_str());
             (kind.name(), text)
         };
-        SHORT.into_iter().map(file).collect()
+        files_of_kinds().map(file).collect()
     })
 }
 
@@ -165,7 +177,7 @@ fn sources(os: Os) -> impl Iterator<Item = (&'static str, &'static str)> {
 /// `u32`, and the kind.
 fn lying(os: Os) -> impl Iterator<Item = (&'static str, &'static str, Option<Whole>)> {
     let shared = SHARED.iter().map(|(module, text)| (*module, *text, None));
-    let short = SHORT.into_iter().map(|kind| (kind.name(), U32, Some(kind)));
+    let short = files_of_kinds().map(|(text, kind)| (kind.name(), text, Some(kind)));
     let system = of_system(os).iter().map(|text| ("", *text, None));
     shared.chain(short).chain(system)
 }
@@ -303,7 +315,7 @@ pub(crate) fn library(os: Os) -> Result<&'static Library, String> {
     let load = || {
         let mut declared = Vec::new();
         // Room for all, so that nothing is moved while it fills.
-        let mut unread = Catalog::with_room(2700);
+        let mut unread = Catalog::with_room(3200);
         let mut consts = HashMap::new();
         for (file, (module, source, kind)) in (0..).zip(lying(os)) {
             for (above, text) in split_items(source) {

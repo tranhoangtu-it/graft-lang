@@ -8,6 +8,9 @@ use crate::lexer::T;
 use crate::printer::print_snippet;
 use crate::template::{self, Piece};
 
+/// The function for `eprint!`, which does not end the line as `eprint` does.
+const EPRINT: &str = "std::eprint_text";
+
 /// The function that does what a macro of Rust does.
 pub(super) fn macro_name(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -15,6 +18,7 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
         "eprintln" => "eprint",
         "format" => "format",
         "print" => "print_text",
+        "eprint" => EPRINT,
         "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
         "assert" | "debug_assert" | "assert_ne" => "assert",
         "assert_eq" | "debug_assert_eq" => "assert_eq",
@@ -82,7 +86,7 @@ fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
     }
     template::take_names_out(function, &mut args);
     show_options(&mut args, elements);
-    if function == "print_text" {
+    if matches!(function, "print_text" | EPRINT) {
         args = match args.len() {
             // Its braces are doubled as in every template.
             1 => vec![template::plain(args.swap_remove(0))],

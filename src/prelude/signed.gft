@@ -1,0 +1,7 @@
+// Functions of the short numbers with a sign that have to do with the numbers of the same size
+// without one, as `unsigned_of_u32` is called here, see `prelude.rs`.
+
+// How far a number is from 0. That of the least number has no room among those with a sign.
+fn unsigned_abs(n: u32) -> unsigned_of_u32 {
+    i64::abs(n)
+}

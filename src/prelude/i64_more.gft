@@ -39,3 +39,8 @@ fn to_ascii_uppercase(byte: u8) -> u8 {
 fn to_ascii_lowercase(byte: u8) -> u8 {
     if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }
+
+// How far a number is from 0. That of the least number has no room among those with a sign.
+fn unsigned_abs(n: i64) -> u64 {
+    to_u64(i64::abs(n))
+}

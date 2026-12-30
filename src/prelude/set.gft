@@ -125,3 +125,8 @@ fn retain<T>(s: &mut set<T>, wanted: fn(&T) -> bool) {
     let kept = to_set(filter(s, wanted));
     *s = kept;
 }
+
+// There is nothing to do for how much room there is.
+fn reserve<T>(x: &mut set<T>, more: i64) {}
+
+fn shrink_to_fit<T>(x: &mut set<T>) {}

@@ -154,6 +154,31 @@ fn cmp<T>(a: &T, b: &T) -> Ordering {
     if a < b { Ordering::Less } else if b < a { Ordering::Greater } else { Ordering::Equal }
 }
 
+// The operators under the names they have as functions.
+fn eq<T>(a: &T, b: &T) -> bool {
+    a == b
+}
+
+fn ne<T>(a: &T, b: &T) -> bool {
+    a != b
+}
+
+fn lt<T>(a: &T, b: &T) -> bool {
+    a < b
+}
+
+fn le<T>(a: &T, b: &T) -> bool {
+    a <= b
+}
+
+fn gt<T>(a: &T, b: &T) -> bool {
+    a > b
+}
+
+fn ge<T>(a: &T, b: &T) -> bool {
+    a >= b
+}
+
 // The same for values that may stand in no order, as a number that is none does to any other:
 // `__order` gives the least number there is for those.
 fn partial_cmp<T>(a: &T, b: &T) -> option<Ordering> {

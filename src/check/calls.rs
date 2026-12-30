@@ -946,6 +946,25 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if callee.full == "std::vec::join" && n.kids.len() == 2 {
+            // `lists.join(&0)` has an element between two of them, and `lists.join(&[0, 0][..])` a list.
+            let elem = first.as_ref().and_then(|l| cx.resolve(l.ty).element());
+            if let Some(Ty::Vec(_)) = elem.map(|e| cx.resolve(e)) {
+                let between = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
+                let full = match cx.resolve(between.ty).element() {
+                    Some(_) => "std::vec::join_lists",
+                    None => "std::vec::join_with",
+                };
+                let sigs: &'s Signatures = self.sigs;
+                let callee = Callee {
+                    full: full.to_string(),
+                    sig: sigs.function(full)?,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         let is_wide = |types: &Vec<Ty>| types.iter().any(|t| t.is_wide());
         if cx.type_args.as_ref().is_some_and(is_wide) {
             // `(1..=30).product::<u128>()`: a range has the usual numbers only.

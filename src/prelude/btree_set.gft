@@ -142,11 +142,13 @@ fn __btree_set_part<T>(s: &BTreeSet<T>, from: (i64, i64), to: (i64, i64)) -> vec
 }
 
 // The values from `from` on up to `to`, which is not among them.
-fn range_to<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
+fn range_to<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
+    __btree_ends(from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, false))
 }
 
-fn range_through<T>(s: &BTreeSet<T>, from: &T, to: &T) -> vec<T> {
+fn range_through<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
+    __btree_ends(from, to, false);
     __btree_set_part(s, __btree_cut(s.items, from, false), __btree_cut(s.items, to, true))
 }
 
@@ -231,4 +233,23 @@ fn __show_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
 // Moves all elements of another set into this one.
 fn append_from<T>(s: &mut BTreeSet<T>, more: &mut BTreeSet<T>) {
     for x in to_vec(take(&mut more)) { s.insert(x); }
+}
+
+// `s.range(..)`, and those with a start that is not among them itself.
+fn range_all<T>(s: &BTreeSet<T>) -> vec<T> {
+    to_vec(s)
+}
+
+fn range_after<T>(s: &BTreeSet<T>, from: &T) -> vec<T> {
+    __btree_set_part(s, __btree_cut(s.items, from, true), (len(s.items), 0))
+}
+
+fn range_between<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
+    __btree_ends(from, to, true);
+    __btree_set_part(s, __btree_cut(s.items, from, true), __btree_cut(s.items, to, false))
+}
+
+fn range_after_through<T>(s: &BTreeSet<T>, from: &T, to: &T, __line: i64, __site: i64) -> vec<T> {
+    __btree_ends(from, to, false);
+    __btree_set_part(s, __btree_cut(s.items, from, true), __btree_cut(s.items, to, true))
 }

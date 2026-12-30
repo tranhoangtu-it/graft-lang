@@ -849,7 +849,8 @@ impl<'a> Lowerer<'a> {
         if matches!(op, "&&" | "||") {
             return self.logic(n);
         }
-        let mut ty = self.ty(left)?;
+        // What a function gives a place of is worked with where it is.
+        let mut ty = self.ty(left)?.target();
         if is_text(ty) && op == "+" {
             return self.join(left, right);
         }
