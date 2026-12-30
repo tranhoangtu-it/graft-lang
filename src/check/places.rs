@@ -120,6 +120,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        if !cx.parts.is_empty() && cx.parts.contains(&(std::ptr::from_ref(n) as usize)) {
+            return self.part_at_end(n, want, cx);
+        }
         let known = want.map(|t| cx.resolve(t));
         if let Some((inner, mutable)) = Self::lends_on(n, known) {
             return self.lent_on(n, Some(inner), mutable, cx);

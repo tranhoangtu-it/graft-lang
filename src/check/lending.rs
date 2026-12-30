@@ -80,6 +80,16 @@ fn assigned_to<'n>(n: &'n Node, name: &str, found: &mut Vec<&'n str>) {
 /// The note on a variable that comes to stand for parts of lists or texts.
 pub(crate) const OF_PARTS: &str = "variable for parts";
 
+/// Whether the value is `&list[1..]`, itself or in one of the ways through it.
+pub(super) fn is_look(n: &Node) -> bool {
+    let mut ends = Vec::new();
+    crate::ast::ends_of(n, &mut ends);
+    ends.iter().any(|end| {
+        let is_ref = end.kind == Kind::Ref && end.val == "&";
+        is_ref && super::places::is_part(&end.kids[0]) || crate::ast::is_empty_part(end)
+    })
+}
+
 /// Whether the variable that is declared by `s` stands for a part of a list or of a text, now
 /// or later in the function.
 pub(super) fn gets_part(s: &Node, cx: &Cx<'_>) -> bool {
@@ -87,11 +97,18 @@ pub(super) fn gets_part(s: &Node, cx: &Cx<'_>) -> bool {
         n.kind == Kind::Assign && n.val == name && is_look(&n.kids[0])
             || n.kids.iter().any(|k| assigned(k, name))
     }
-    fn is_look(n: &Node) -> bool {
-        n.kind == Kind::Ref && n.val == "&" && super::places::is_part(&n.kids[0])
-    }
     let body = cx.f.kids.get(3);
     is_look(&s.kids[1]) || body.is_some_and(|body| assigned(body, &s.val))
+}
+
+/// Notes that each way through `n` that has a value gives a part.
+fn note_part(n: &Node) {
+    if matches!(n.kind, Kind::If | Kind::Match) {
+        n.target.set(Ty::named(OF_PARTS));
+        n.kids[1..].iter().for_each(note_part);
+    } else if matches!(n.kind, Kind::Arm | Kind::Block) {
+        n.kids.last().into_iter().for_each(note_part);
+    }
 }
 
 /// Whether a block gives several variables that stand for places others at once, as for
@@ -480,6 +497,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        if matches!(x.kind, Kind::If | Kind::Match) {
+            return self.part_by_ways(x, want, cx);
+        }
         if x.kind != Kind::Ref {
             let msg = "this variable comes to stand for parts of a list; give it a list that has a name or a part of one, `&list[a..b]`";
             self.error(cx, "E0403", x, msg.to_string(), None);
@@ -524,6 +544,37 @@ impl<'s> Checker<'s> {
             }
         }
         Some(got)
+    }
+
+    /// The same for `if left { &list[..m] } else { &list[m..] }`, where each way has its own.
+    fn part_by_ways<'a>(&mut self, x: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
+        let mut ends = Vec::new();
+        crate::ast::ends_of(x, &mut ends);
+        cx.parts
+            .extend(ends.into_iter().map(|end| std::ptr::from_ref(end) as usize));
+        let place = Ty::Ref(want.unwrap_or_else(|| cx.fresh()).leak(), false);
+        let got = match x.kind {
+            Kind::If => self.if_value(x, Some(place), cx),
+            _ => self.match_value(x, Some(place), cx),
+        }?;
+        note_part(x);
+        cx.note(x, got);
+        Some(cx.resolve(got).target())
+    }
+
+    /// The end of one of these ways.
+    pub(super) fn part_at_end<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let want = want.map(|t| cx.resolve(t).target());
+        let got = self.part(n, want.filter(|t| !matches!(t, Ty::Infer(_))), cx)?;
+        let ty = Ty::Ref(got.leak(), false);
+        n.target.set(Ty::named(OF_PARTS));
+        cx.note(n, ty);
+        Some(ty)
     }
 
     /// `at = &node.next;`: from here on the variable stands for that place.

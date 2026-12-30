@@ -473,6 +473,9 @@ pub(super) struct Cx<'a> {
     /// Those of them that also come to stand for a part of a list or of a text, which has
     /// room of its own as long as they do.
     pub(super) part_cursors: HashSet<usize>,
+    /// The values that such a variable gets by the ways through an `if` or a `match`, by the
+    /// addresses of their nodes.
+    pub(super) parts: HashSet<usize>,
     /// The variables that these came to stand for a place in so far.
     pub(super) come_to: HashSet<(usize, usize)>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
@@ -569,6 +572,7 @@ impl<'a> Cx<'a> {
             origins: HashMap::new(),
             cursors: HashSet::new(),
             part_cursors: HashSet::new(),
+            parts: HashSet::new(),
             come_to: HashSet::new(),
             copied: HashSet::new(),
             taken_over: HashSet::new(),

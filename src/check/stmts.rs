@@ -267,6 +267,21 @@ impl<'s> Checker<'s> {
         let by = format!("`{}`", s.val);
         Self::hold_lent(since, var, &by, (cx.path.len() - 1, at + 1), cx);
         let also = self.moves_to(s, cx);
+        if cx.held.len() == held {
+            // `&[]` is in nothing, so all there is to know is what it comes to later.
+            cx.held.push(Held {
+                var,
+                path: String::new(),
+                mutable: false,
+                by,
+                taker: None,
+                names: Some(vec![&s.val]),
+                depth: cx.path.len() - 1,
+                since: at + 1,
+                cursor: None,
+                is_part: false,
+            });
+        }
         for h in &mut cx.held[held..] {
             h.cursor = Some((var, also.clone()));
         }
@@ -279,6 +294,11 @@ impl<'s> Checker<'s> {
         let stays = s.kind == Kind::LetTuple && cx.is_lent(&s.kids[1]);
         if (s.kids[1].kind == Kind::Ref || stays) && s.val != "_" {
             return self.let_borrow(s, cx);
+        }
+        // `let mut rest = if short { &list[..] } else { &list[1..] };`
+        let has_ways = matches!(s.kids[1].kind, Kind::If | Kind::Match);
+        if s.kind == Kind::LetMut && has_ways && super::lending::is_look(&s.kids[1]) {
+            return self.let_part(s, cx);
         }
         let written = s.kids[0].val != "_";
         let want = if written {

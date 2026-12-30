@@ -168,7 +168,10 @@ impl Checker<'_> {
         looked: &Looked,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
-        let of = n.kids.first().filter(|_| n.kind == Kind::Unary && n.val == "*")?;
+        let of = n
+            .kids
+            .first()
+            .filter(|_| n.kind == Kind::Unary && n.val == "*")?;
         let var = cx.lookup(&of.val).filter(|_| of.kind == Kind::Var)?;
         let is_lent = matches!(cx.vars[var].ty, Some(Ty::Ref(..) | Ty::Slice(..)));
         let ty = cx.resolve(looked.ty);

@@ -474,6 +474,9 @@ impl<'a> Lowerer<'a> {
     /// The words of a value of type `ty`, whatever they are when evaluating it
     /// never ends.
     pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        if super::stmts::is_of_parts(n) {
+            return self.part_by_way(n);
+        }
         if let Ty::Ref(..) = ty {
             let place = self.spot(n)?.place;
             return Ok(vec![match self.flow.stopped {

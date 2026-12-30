@@ -425,6 +425,27 @@ pub fn is_value(n: &Node) -> bool {
     category(n.kind) == Some(Category::Expr)
 }
 
+/// Adds the values that the ways through an `if` or a `match` end in, or the value itself.
+pub(crate) fn ends_of<'n>(n: &'n Node, ends: &mut Vec<&'n Node>) {
+    match n.kind {
+        Kind::If | Kind::Match => n.kids[1..].iter().for_each(|way| ends_of(way, ends)),
+        Kind::Arm | Kind::Block => {
+            if let Some(last) = n.kids.last() {
+                ends_of(last, ends);
+            }
+        }
+        _ => ends.push(n),
+    }
+}
+
+/// Whether it is `&[]`, which is a part of any list.
+pub(crate) fn is_empty_part(n: &Node) -> bool {
+    n.kind == Kind::Ref
+        && n.val == "&"
+        && n.kids[0].kind == Kind::ArrayLit
+        && n.kids[0].kids.is_empty()
+}
+
 /// The condition of an arm, if it has one.
 pub fn guard(arm: &Node) -> Option<&Node> {
     let before = arm.kids.len().checked_sub(2)?;

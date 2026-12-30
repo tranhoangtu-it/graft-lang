@@ -1220,6 +1220,7 @@ pub(super) fn copied(n: Node) -> Node {
     match n.kind {
         // A part of a list or of a text is a copy already.
         Kind::Ref if n.val == "&" && super::changes::is_part(&n.kids[0]) => looked_at(n),
+        Kind::Ref if crate::ast::is_empty_part(&n) => looked_at(n),
         Kind::Ref if n.val == "&" => {
             let span = n.span;
             call("clone", n.kids).at(span)
