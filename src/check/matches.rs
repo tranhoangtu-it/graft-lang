@@ -656,6 +656,10 @@ impl<'s> Checker<'s> {
                 Some(_) if subject.mode == Mode::Change => {
                     let msg = "a part of a list cannot be changed under a name of its own; change the elements by their index".to_string();
                     self.error(cx, "E0403", k, msg, None);
+                    let source = subject.source();
+                    k.kids
+                        .iter()
+                        .for_each(|b| self.bind(&b.val, None, b, source, cx));
                 }
                 // The rest is a list of its own.
                 Some(name) => {

@@ -75,7 +75,11 @@ fn acting_themselves<'t>(
             T::RParen | T::RBracket => -1,
             _ => 0,
         };
-        in_params = if named.is_some() { in_params + depth } else { 0 };
+        in_params = if named.is_some() {
+            in_params + depth
+        } else {
+            0
+        };
         if in_params > 0 {
             continue;
         }

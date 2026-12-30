@@ -21,6 +21,11 @@ pub(super) fn gives_names(p: &Node) -> bool {
     names.any(|name| name != "_")
 }
 
+/// Whether one of the names starts with a capital letter, as those of variables do not.
+pub(super) fn has_capital(names: &str) -> bool {
+    names::all(names).any(|name| name.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 /// How many patterns without such alternatives `one_each` would make of this one.
 fn ways(p: &Node) -> usize {
     match p.kind {
@@ -87,6 +92,27 @@ impl Parser {
             after_name = matches!(t, T::Ident(w) if w != "ref");
         }
         false
+    }
+
+    /// The pattern that names stand for where they need not fit: one with a capital letter is a
+    /// constant or a variant, as in `let (LIMIT, n) = pair else { .. };`.
+    pub(super) fn pattern_of(&self, text: &str, span: crate::ast::Span) -> Node {
+        let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+        let Some(parts) = names::parts(text) else {
+            return match has_capital(text) {
+                true => {
+                    let name = self.opened.get(text).map_or(text, String::as_str);
+                    new(Kind::Pattern, name, vec![])
+                }
+                false => new(Kind::Bind, text, vec![]),
+            };
+        };
+        let name = match names::is_list(text) {
+            true => crate::ast::LIST,
+            false => crate::types::tuple_name(parts.len()).unwrap_or_default(),
+        };
+        let parts = parts.into_iter().map(|p| self.pattern_of(p, span));
+        new(Kind::Pattern, name, parts.collect())
     }
 
     /// A name for the whole value that a pattern takes apart. Nothing below has it.

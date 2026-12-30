@@ -284,7 +284,7 @@ fn pattern(r: &mut Rng) -> Node {
             let name = match r.chance(30) {
                 true => {
                     let rest = node(Kind::Pattern, graft::ast::REST, vec![]);
-                    parts.insert(r.below(3) as usize, rest);
+                    parts.insert(r.below(3), rest);
                     graft::ast::PARTS
                 }
                 false => "(,)",

@@ -5,7 +5,7 @@ use crate::lexer::{Token, T};
 
 use super::exprs::tuple;
 use super::handles::{hold_lock, is_star, unstarred, with_lock};
-use super::opened::{gives_names, Apart};
+use super::opened::{gives_names, has_capital, Apart};
 use super::{changes, elements, habits, sockets, targets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
@@ -659,7 +659,8 @@ impl Parser {
                 init = habits::as_option(init);
             }
         }
-        if name.starts_with('[') && self.eat(&T::Else)? {
+        let has_capital = has_capital(&name);
+        if name.starts_with('[') && !has_capital && self.eat(&T::Else)? {
             init = self.of_length(&name, init)?;
         }
         // `&v[a..b]` is a copy of that part, and `&[1, 2]` is a list of its own.
@@ -774,8 +775,14 @@ impl Parser {
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);
         }
         // Names alone fit any value, so what follows an `else` is never done.
-        if (has_parts || may_leave) && self.eat(&T::Else)? {
+        if (has_parts || may_leave || has_capital) && self.eat(&T::Else)? {
             let otherwise = self.block()?;
+            if has_capital {
+                let (_, end) = self.expect(T::Semi)?;
+                let span = self.span(start, end);
+                let pattern = self.pattern_of(&name, span);
+                return self.taken_apart(vec![pattern], init, Some(otherwise), span);
+            }
             self.leaves = may_leave.then_some(otherwise);
         }
         let (_, end) = self.expect(T::Semi)?;
