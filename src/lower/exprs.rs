@@ -595,7 +595,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whether the node is a call or the like that gives a place and not a value.
-    fn gives_place(&self, n: &Node) -> bool {
+    pub(super) fn gives_place(&self, n: &Node) -> bool {
         !is_place(n)
             && n.kind != Kind::Ref
             && matches!(n.ty.get().map(|t| self.concrete(t)), Some(Ty::Ref(..)))

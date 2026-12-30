@@ -1520,14 +1520,6 @@ impl Parser {
         pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
     }
 
-    /// Whether `n` is a variable that `let it = x.iter();` declared, or a copy of one.
-    pub(super) fn is_iterator(&self, n: &Node) -> bool {
-        match n.kind {
-            Kind::Var => self.iterators.contains(&n.val),
-            Kind::Call if matches!(&*n.val, "clone" | ".clone") => self.is_iterator(&n.kids[0]),
-            _ => false,
-        }
-    }
     /// Whether the variable `name` gives its values one by one here.
     pub(super) fn is_asked(&self, name: &str) -> bool {
         let mut known = self.one_by_one.iter().rev();

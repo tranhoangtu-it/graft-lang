@@ -520,8 +520,6 @@ struct Parser {
     one_by_one: Vec<(String, usize)>,
     /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
     handed_out: Vec<(String, usize)>,
-    /// The variables of the function that stand for an iterator: `let it = list.iter();`
-    iterators: Vec<String>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -613,7 +611,6 @@ impl Parser {
             lends: false,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),
-            iterators: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),

@@ -94,12 +94,14 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
-            // `map.entry(key).or_default();` makes the entry that a map lacks.
-            Kind::Ref if e.val == "&mut" => !e.kids.first().is_some_and(|place| {
-                let base = place.kids.first().and_then(|b| b.ty.get());
-                let is_map = matches!(base.map(Ty::target), Some(Ty::Named("map" | "BTreeMap", _)));
-                place.kind == Kind::Index && is_map
-            }),
+            // `m.entry(key).or_default();` adds the entry.
+            Kind::Ref if e.val == "&mut" && looked.is_writable() => {
+                self.freshen(&e.kids[0]);
+                !matches!(
+                    e.kids[0].target.get(),
+                    Some(Ty::Named(super::places::FRESH, _))
+                )
+            }
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);
@@ -116,7 +118,9 @@ impl<'s> Checker<'s> {
                 let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
-                    !f.effects.is_empty() || f.params.iter().any(changes)
+                    !f.effects.is_empty()
+                        || f.params.iter().any(changes)
+                        || self.changes_unseen(called, &f.params)
                 });
                 !stops && !acts && !looks && !Self::is_of_chains(called)
             }

@@ -91,13 +91,14 @@ fn diagnose(
     f: &Node,
     is_dup: bool,
     sigs: &Signatures,
+    program: &check::Program<'_>,
     scratch: &Project,
     file: &SourceFile,
     beside: &Beside,
 ) -> Verdict {
     let (found, implied) = match is_dup {
         true => (Vec::new(), Vec::new()),
-        false => check::check_noting(scratch, sigs, f),
+        false => check::check_noting(scratch, program, sigs, f),
     };
     let calls = called_names(f, &implied);
     if !is_dup && found.is_empty() {
@@ -132,7 +133,7 @@ fn diagnose(
     };
     Verdict {
         dup: is_dup.then(|| Box::new(check::duplicate_diag(&local, &g))),
-        diags: check::check_function(&local, sigs, &g),
+        diags: check::check_noting(&local, program, sigs, &g).0,
         calls,
     }
 }
@@ -424,11 +425,20 @@ impl Session {
         let sigs = &self.sigs;
         let names = &self.names;
         let beside = &self.beside;
+        let program = check::Program::of(items);
         let scratch = scratch_project(files.len());
         let verdicts = map_work(work, |&i| {
             let f = &items[i];
             let is_dup = is_reserved(f) || names.first(&f.val) != Some(i);
-            diagnose(f, is_dup, sigs, &scratch, &files[slots[i].file], beside)
+            diagnose(
+                f,
+                is_dup,
+                sigs,
+                &program,
+                &scratch,
+                &files[slots[i].file],
+                beside,
+            )
         });
         for (&i, v) in work.iter().zip(verdicts) {
             let slot = &mut self.slots[i];

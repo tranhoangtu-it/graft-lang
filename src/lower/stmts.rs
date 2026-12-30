@@ -500,8 +500,11 @@ impl<'a> Lowerer<'a> {
     fn plain_words(&mut self, targets: &[Node]) -> R<Option<Vec<Expr>>> {
         let mut words = Vec::new();
         for t in targets.iter() {
-            let is_name = t.kind == Kind::Var && !t.val.contains('.');
-            let Some(spot) = self.variable(&t.val)?.filter(|_| is_name) else {
+            // What is no variable has no name, and neither have values made on the way.
+            if t.kind != Kind::Var || t.val.contains('.') {
+                return Ok(None);
+            }
+            let Some(spot) = self.variable(&t.val)? else {
                 return Ok(None);
             };
             match spot.place {

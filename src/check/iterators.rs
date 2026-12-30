@@ -316,8 +316,56 @@ impl<'s> Checker<'s> {
         ];
         // Those that need not see all values, and those that begin at the end.
         const OTHERS: [&str; 5] = ["rev", "rposition", "try_fold", "try_fold_ok", "is_sorted"];
+        // Whether such a function is called for the values of a chain that `n` ends.
+        fn is_chain(n: &Node) -> bool {
+            let is_function = |full: &str| {
+                full != "std::vec::to_vec"
+                    && ["std::vec::", "std::range::", "std::iter::"]
+                        .iter()
+                        .any(|of| full.starts_with(of))
+            };
+            matches!((n.kind, n.target.get()), (Kind::Call, Some(Ty::Named(full, _))) if is_function(full))
+                && (n.kids[1..].iter().any(super::acts) || n.kids.first().is_some_and(is_chain))
+        }
+        // Whether the chain up to `n` has a `flat_map` whose lambda makes a list by functions that
+        // show: all of them are called for the whole list, before anything after the `flat_map`.
+        fn makes_lists(n: &Node) -> bool {
+            let Some(from) = n.kids.first().filter(|_| n.kind == Kind::Call) else {
+                return false;
+            };
+            fn last(n: &Node) -> &Node {
+                match (n.kind, n.kids.last()) {
+                    (Kind::Lambda | Kind::Block | Kind::Return | Kind::ExprStmt, Some(k)) => {
+                        last(k)
+                    }
+                    _ => n,
+                }
+            }
+            let is_flat = matches!(
+                n.target.get(),
+                Some(Ty::Named("std::vec::flat_map" | "std::range::flat_map", _))
+            );
+            is_flat
+                && n.kids[1..]
+                    .iter()
+                    .any(|f| crate::lower::acting(last(f)).0 > 0)
+                || makes_lists(from)
+        }
         fn wrong(n: &Node) -> Option<(&Node, &'static str)> {
+            let of_iter = |full: &str| full.starts_with("std::iter::");
+            let is_whole = !matches!(n.target.get(), Some(Ty::Named(full, _)) if of_iter(full));
+            if n.kind == Kind::Call && n.val == ".peekable" && is_whole && is_chain(&n.kids[0]) {
+                return Some((n, "peekable"));
+            }
+            let (count, is_cut) = crate::lower::acting(n);
+            if (count > 1 || is_cut) && makes_lists(n) {
+                return Some((n, "flat_map"));
+            }
             let function = match (n.kind, n.target.get()) {
+                // It goes through the values that it got in the first round again.
+                (Kind::Call, Some(Ty::Named("std::iter::cycle", _))) if is_chain(&n.kids[0]) => {
+                    return Some((n, "cycle"));
+                }
                 (Kind::Call, Some(Ty::Named(full, _))) => full.strip_prefix("std::vec::"),
                 _ => None,
             };
@@ -335,8 +383,22 @@ impl<'s> Checker<'s> {
         if let Some((n, function)) = wrong(&f.kids[3]) {
             let path = cx.path_of(n).unwrap_or_default();
             let function = function.replace("least", "min").replace("greatest", "max");
+            let how = match function.as_str() {
+                "cycle" => {
+                    "again in every round of `cycle`, where they are called once here".to_string()
+                }
+                "peekable" => {
+                    "only when the next value is asked for, where all are called at once here"
+                        .to_string()
+                }
+                "flat_map" => {
+                    "one after the other for each value that `flat_map` gives, where those inside of it are called for a whole list here"
+                        .to_string()
+                }
+                _ => format!("in another order for `{function}` than they are called here"),
+            };
             let msg = format!(
-                "the functions of this chain print or change something, and Rust calls them in another order for `{function}` than they are called here; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
+                "the functions of this chain print or change something, and Rust calls them {how}; give the list before it a name, `let all: Vec<_> = .. .collect();`, and go on with that, or write a loop"
             );
             self.emit("E0408", msg, n.span, path, None);
         }
