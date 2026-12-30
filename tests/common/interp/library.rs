@@ -37,6 +37,16 @@ pub fn changes_first(name: &str) -> bool {
     )
 }
 
+/// Whether a function works on the place of its first argument though the variable need not be
+/// one that changes. What a cell holds is the value of its place here.
+pub fn lends_first(full: &str) -> bool {
+    let cells = ["std::cell::", "std::refcell::"];
+    let Some(name) = cells.iter().find_map(|cell| full.strip_prefix(cell)) else {
+        return false;
+    };
+    matches!(name, "set" | "replace" | "take")
+}
+
 /// What the program says about a key that is not there.
 pub fn missing_key(key: &str) -> String {
     format!("the map has no key {key}")
@@ -340,10 +350,18 @@ impl<'a> Machine<'a> {
             "heap_live" => return Ok(Val::Int(0)),
             _ => {}
         }
+        if matches!(module, "cell" | "refcell") {
+            return Ok(self.of_cell(name, &args));
+        }
         if changes_first(name) {
             let Arg::At(place) = args[0].clone() else {
                 panic!("interpreter: `{name}` needs a place")
             };
+            if let Val::Chain(_) = self.read(&place) {
+                let given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
+                let answer = self.one_by_one(module, name, &given, n)?;
+                return Ok(answer.unwrap_or_else(|| panic!("interpreter: `{name}` of a chain")));
+            }
             let rest: Vec<Val> = args[1..].iter().map(|a| self.value(a)).collect();
             if matches!(module, "set" | "deque" | "heap") {
                 return Ok(self.change_kept(module, name, &place, &rest));
@@ -361,15 +379,12 @@ impl<'a> Machine<'a> {
             return Ok(std::mem::replace(self.at(&place), new));
         }
         let mut given: Vec<Val> = args.iter().map(|a| self.value(a)).collect();
-        if module == "vec" && matches!(name, "zip" | "chain")
-            || matches!(given.first(), Some(Val::Map(_))) && module == "vec"
-        {
+        if let Some(v) = self.one_by_one(module, name, &given, n)? {
+            return Ok(v);
+        }
+        if matches!(given.first(), Some(Val::Map(_))) && module == "vec" {
             // Any collection can stand where a list is looked at.
-            for v in &mut given {
-                if matches!(v, Val::Range(..) | Val::Set(_) | Val::Map(_)) {
-                    *v = Val::list(v.listed());
-                }
-            }
+            given[0] = Val::list(given[0].listed());
         }
         if matches!(
             given.first(),
@@ -382,6 +397,20 @@ impl<'a> Machine<'a> {
             }
         }
         self.compute(name, &given, n)
+    }
+
+    /// A cell is the place of what it holds.
+    fn of_cell(&mut self, name: &str, args: &[Arg]) -> Val {
+        let new = args.get(1).map(|a| self.value(a));
+        match (name, args.first(), new) {
+            ("new" | "get" | "into_inner", Some(cell), None) => self.value(cell),
+            ("set", Some(Arg::At(place)), Some(new)) => {
+                *self.at(place) = new;
+                Val::Unit
+            }
+            ("replace", Some(Arg::At(place)), Some(new)) => std::mem::replace(self.at(place), new),
+            _ => panic!("interpreter: no `{name}` of a cell"),
+        }
     }
 
     /// The functions that change what their first argument lends them.
@@ -520,6 +549,8 @@ impl<'a> Machine<'a> {
                 // What does not fit gives the nearest number, and what is no number gives 0.
                 Val::Int(*v as i64)
             }
+            // Every whole number is an `i64` here.
+            ("to_usize" | "to_u64", [Val::Int(v)]) if *v >= 0 => a[0].clone(),
             ("to_i64", [Val::Bool(v)]) => Val::Int(i64::from(*v)),
             ("to_i64", [Val::Char(v)]) => Val::Int(*v),
             ("to_char", [v]) => {

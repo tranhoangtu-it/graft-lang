@@ -5,8 +5,12 @@
 //!
 //! A borrow is the place of the value it borrows. Everything else is a value of its
 //! own, so moving and copying are the same thing here, and nothing is ever freed.
+//!
+//! A chain of functions such as `v.map(f).filter(g)` gives its values when it is asked for them
+//! and works nothing out before. Where a list has to be, it is asked for all of them.
 #![allow(dead_code)]
 
+mod chains;
 mod library;
 mod lists;
 mod values;
@@ -19,6 +23,7 @@ use graft::ast::{is_value, members, Kind, Node};
 use graft::types::Ty;
 
 use super::Ran;
+use chains::Source;
 use values::{Place, Step, Val};
 
 /// Why the normal order of things ends.
@@ -65,6 +70,12 @@ pub struct Machine<'a> {
     lambdas: Vec<Lambda<'a>>,
     /// The name of the loop that comes next.
     label: &'a str,
+    /// The slots below this stay: a chain that left the function or the block it was made in
+    /// may still look at them.
+    kept_slots: usize,
+    /// Whether what a variable, an argument or a result holds can be a chain that has not been
+    /// asked yet, as it is in Rust. In a program written as Graft it is a list by then.
+    keeps_chains: bool,
 }
 
 /// A lambda with the variables around it and the function it is in. As a value it is a
@@ -83,6 +94,18 @@ pub fn interpret(items: &[Node]) -> Option<(String, i32)> {
 /// Like `interpret`, with what the program reports as errors. The lines are the
 /// ones the parser noted, in a file called `test.gft`.
 pub fn interpret_full(items: &[Node]) -> Option<Ran> {
+    run(items, false)
+}
+
+/// Like `interpret_full` for a program whose text is Rust: a chain goes on being one until
+/// something collects it, also in a variable, as an argument and as a result. Of a program that
+/// collects one on the way there, the tree says no longer that it did, unless the type of a
+/// variable is written: `let all: Vec<_> = .. .collect();`.
+pub fn interpret_rust(items: &[Node]) -> Option<Ran> {
+    run(items, true)
+}
+
+fn run(items: &[Node], keeps_chains: bool) -> Option<Ran> {
     let of = |kind: Kind| -> HashMap<&str, &Node> {
         let items = items.iter().filter(|i| i.kind == kind);
         items.map(|i| (i.val.as_str(), i)).collect()
@@ -100,6 +123,8 @@ pub fn interpret_full(items: &[Node]) -> Option<Ran> {
         running: Vec::new(),
         lambdas: Vec::new(),
         label: "",
+        kept_slots: 0,
+        keeps_chains,
     };
     let main = m.fns["main"];
     let (more, code) = match m.call(main, Vec::new()) {
@@ -170,6 +195,19 @@ impl<'a> Machine<'a> {
 
     // ---- places -----------------------------------------------------------
 
+    /// Lets go of the slots from `mark` on.
+    fn release(&mut self, mark: usize) {
+        self.slots.truncate(mark.max(self.kept_slots));
+    }
+
+    /// The same at the end of what gave `result`, which can be a chain that looks at them.
+    fn release_after(&mut self, mark: usize, result: &Val) {
+        if holds_chain(result) {
+            self.kept_slots = self.slots.len();
+        }
+        self.release(mark);
+    }
+
     fn new_place(&mut self, v: Val) -> Place {
         self.slots.push(v);
         Place {
@@ -202,6 +240,8 @@ impl<'a> Machine<'a> {
     fn place(&mut self, n: &'a Node) -> R<Place> {
         match n.kind {
             Kind::Ref => return self.place(&n.kids[0]),
+            Kind::Unary if n.val == "*" => return self.place(&n.kids[0]),
+            Kind::Call if is_opened(n) => return self.place(&n.kids[0]),
             Kind::Var => {
                 if let Some(p) = self.variable(&n.val) {
                     return Ok(p);
@@ -353,14 +393,18 @@ impl<'a> Machine<'a> {
         };
         self.running.pop();
         self.vars = outer;
-        self.slots.truncate(mark);
+        self.release_after(mark, &result);
         Ok(result)
     }
 
     /// Calls a function by its full name with values, as the library does with the
     /// functions it is given.
     fn call_value(&mut self, name: &str, args: Vec<Val>) -> R<Val> {
-        let args = args.into_iter().map(Arg::Val).collect();
+        let answer = self.call_function(name, args.into_iter().map(Arg::Val).collect())?;
+        self.collected(answer)
+    }
+
+    fn call_function(&mut self, name: &str, args: Vec<Arg>) -> R<Val> {
         match name.strip_prefix('|') {
             Some(number) => self.call_lambda(number.parse().expect("a number"), args),
             None => self.call(self.fns[name], args),
@@ -396,7 +440,7 @@ impl<'a> Machine<'a> {
         };
         self.running.pop();
         self.vars = outer;
-        self.slots.truncate(mark);
+        self.release_after(mark, &result);
         Ok(result)
     }
 
@@ -420,15 +464,21 @@ impl<'a> Machine<'a> {
             for a in &n.kids {
                 args.push(Arg::Val(self.eval(a)?));
             }
-            return self.call_lambda(number.parse().expect("a number"), args);
+            let result = self.call_lambda(number.parse().expect("a number"), args)?;
+            return self.kept(result);
         }
         let user = self.fns.get(target.as_str()).copied();
+        let name = last_part(&target);
         let mut args = Vec::with_capacity(n.kids.len());
         for (i, a) in n.kids.iter().enumerate() {
             let borrowed = match user {
                 Some(f) => f.kids[0].kids[i].kids[0].val.starts_with('&'),
-                None => a.kind == Kind::Ref || i == 0 && library::changes_first(&target),
+                None => {
+                    let looks = library::changes_first(&target) || library::lends_first(&target);
+                    a.kind == Kind::Ref || i == 0 && looks
+                }
             };
+            let is_asked = user.is_none() && chains::takes_chain(name, i);
             let is_list = user.is_some_and(|f| f.kids[0].kids[i].kids[0].val.starts_with("&["));
             args.push(if borrowed {
                 let place = self.place(a)?;
@@ -439,6 +489,10 @@ impl<'a> Machine<'a> {
                     }
                     _ => Arg::At(place),
                 }
+            } else if is_asked {
+                Arg::Val(self.lazy(a)?)
+            } else if user.is_some() {
+                Arg::Val(self.kept_value(a)?)
             } else {
                 Arg::Val(self.eval(a)?)
             });
@@ -519,7 +573,7 @@ impl<'a> Machine<'a> {
         for s in &b.kids {
             last = self.stmt(s)?;
         }
-        self.slots.truncate(slots);
+        self.release_after(slots, &last);
         self.vars.truncate(vars);
         Ok(last)
     }
@@ -567,7 +621,10 @@ impl<'a> Machine<'a> {
                 self.bind(&s.val, place, s)?;
             }
             Kind::Let | Kind::LetMut | Kind::LetTuple => {
-                let v = self.eval(&s.kids[1])?;
+                let v = match s.kids[0].val.as_str() {
+                    "" | "_" => self.kept_value(&s.kids[1])?,
+                    _ => self.eval(&s.kids[1])?,
+                };
                 self.not_too_large(&v)?;
                 let place = self.new_place(v);
                 self.bind(&s.val, place, s)?;
@@ -581,13 +638,17 @@ impl<'a> Machine<'a> {
                 }
             }
             Kind::Assign => {
-                let v = self.eval(&s.kids[0])?;
-                self.not_too_large(&v)?;
+                let v = self.lazy(&s.kids[0])?;
                 let place = self.variable(&s.val).expect("a variable");
+                let v = match self.read(&place) {
+                    Val::Chain(_) => v,
+                    _ => self.collected(v)?,
+                };
+                self.not_too_large(&v)?;
                 *self.at(&place) = v;
             }
             Kind::AssignIndex => self.assign(s)?,
-            Kind::If | Kind::Match => return self.eval(s),
+            Kind::If | Kind::Match => return self.lazy(s),
             Kind::Labeled => {
                 self.label = &s.val;
                 return self.stmt(&s.kids[0]);
@@ -612,7 +673,7 @@ impl<'a> Machine<'a> {
                     let (slots, vars) = (self.slots.len(), self.vars.len());
                     self.declare(&s.val, Val::Int(i));
                     let more = self.round(&s.kids[2], label)?;
-                    self.slots.truncate(slots);
+                    self.release(slots);
                     self.vars.truncate(vars);
                     if !more {
                         break;
@@ -630,17 +691,18 @@ impl<'a> Machine<'a> {
             Kind::Continue => return Err(Stop::Continue(s.val.clone())),
             Kind::Return => {
                 let v = match s.kids.first() {
-                    Some(e) => self.eval(e)?,
+                    Some(e) => self.kept_value(e)?,
                     None => Val::Unit,
                 };
                 return Err(Stop::Return(v));
             }
             Kind::ExprStmt => {
+                // A chain nobody asks does nothing.
                 let slots = self.slots.len();
-                self.eval(&s.kids[0])?;
-                self.slots.truncate(slots);
+                self.lazy(&s.kids[0])?;
+                self.release(slots);
             }
-            _ if is_value(s) => return self.eval(s),
+            _ if is_value(s) => return self.lazy(s),
             other => panic!("interpreter: unexpected statement {}", other.name()),
         }
         Ok(Val::Unit)
@@ -656,7 +718,7 @@ impl<'a> Machine<'a> {
             Err(Stop::Break(name, _)) if is_this(&name) => false,
             Err(stop) => return Err(stop),
         };
-        self.slots.truncate(slots);
+        self.release(slots);
         self.vars.truncate(vars);
         Ok(go_on)
     }
@@ -664,7 +726,20 @@ impl<'a> Machine<'a> {
     fn for_each(&mut self, s: &'a Node) -> R<()> {
         let label = std::mem::take(&mut self.label);
         let mark = self.slots.len();
-        let mut items = self.place(&s.kids[0])?;
+        let head = &s.kids[0];
+        let mut items = match head.kind {
+            Kind::Call if !is_opened(head) => {
+                let value = self.lazy(head)?;
+                self.new_place(value)
+            }
+            _ => self.place(head)?,
+        };
+        if let Val::Chain(_) = self.read(&items) {
+            let chain = Source::of(self.read(&items).clone());
+            self.for_asked(&chain, s, label)?;
+            self.release(mark);
+            return Ok(());
+        }
         if !lends(s) {
             items = self.new_place(self.read(&items).clone());
         }
@@ -707,13 +782,38 @@ impl<'a> Machine<'a> {
                 self.bind(names[0], element, s)?;
             }
             let more = self.round(&s.kids[1], label)?;
-            self.slots.truncate(slots);
+            self.release(slots);
             self.vars.truncate(vars);
             if !more {
                 break;
             }
         }
-        self.slots.truncate(mark);
+        self.release(mark);
+        Ok(())
+    }
+
+    /// A loop over a chain, which is asked for a value before each round.
+    fn for_asked(&mut self, chain: &Source, s: &'a Node, label: &str) -> R<()> {
+        let names = pieces(&s.val);
+        let mut at = 0;
+        while let Some(x) = self.next(chain)? {
+            let (slots, vars) = (self.slots.len(), self.vars.len());
+            let element = self.new_place(x);
+            if let [first, second] = names[..] {
+                let count = self.new_place(Val::Int(at));
+                self.bind(first, count, s)?;
+                self.bind(second, element, s)?;
+            } else {
+                self.bind(names[0], element, s)?;
+            }
+            at += 1;
+            let more = self.round(&s.kids[1], label)?;
+            self.release(slots);
+            self.vars.truncate(vars);
+            if !more {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -728,7 +828,7 @@ impl<'a> Machine<'a> {
             let new = self.operation(&s.val, old, value, s)?;
             self.not_too_large(&new)?;
             *self.at(&place) = new;
-            self.slots.truncate(mark);
+            self.release(mark);
             return Ok(());
         }
         let value = self.eval(&s.kids[1])?;
@@ -744,7 +844,7 @@ impl<'a> Machine<'a> {
             if matches!(self.read(&base), Val::Map(_)) {
                 let key = self.eval(&target.kids[1])?;
                 self.set_entry(&base, key, value);
-                self.slots.truncate(mark);
+                self.release(mark);
                 return Ok(());
             }
             let index = self.eval(&target.kids[1])?.int();
@@ -755,13 +855,33 @@ impl<'a> Machine<'a> {
             let place = self.place(target)?;
             *self.at(&place) = value;
         }
-        self.slots.truncate(mark);
+        self.release(mark);
         Ok(())
     }
 
     // ---- expressions ------------------------------------------------------
 
+    /// The value of an expression, which of a chain is the list of all its values.
     fn eval(&mut self, n: &'a Node) -> R<Val> {
+        let v = self.lazy(n)?;
+        self.collected(v)
+    }
+
+    /// The value for a variable, an argument or a result.
+    fn kept_value(&mut self, n: &'a Node) -> R<Val> {
+        let v = self.lazy(n)?;
+        self.kept(v)
+    }
+
+    fn kept(&mut self, v: Val) -> R<Val> {
+        match self.keeps_chains {
+            true => Ok(v),
+            false => self.collected(v),
+        }
+    }
+
+    /// The value of an expression, or a chain that has not been asked for anything.
+    fn lazy(&mut self, n: &'a Node) -> R<Val> {
         let v = self.evaluated(n)?;
         // A character counts as its number where that is called for.
         Ok(match (n.ty.get(), v) {
@@ -791,7 +911,7 @@ impl<'a> Machine<'a> {
                         Err(Stop::Break(name, v)) if name.is_empty() || name == n.val => break v,
                         Err(stop) => return Err(stop),
                     }
-                    self.slots.truncate(slots);
+                    self.release(slots);
                     self.vars.truncate(vars);
                 }
             }
@@ -804,7 +924,7 @@ impl<'a> Machine<'a> {
                 let mark = self.slots.len();
                 let place = self.place(n)?;
                 let v = self.read(&place).clone();
-                self.slots.truncate(mark);
+                self.release(mark);
                 v
             }
             Kind::StructLit => self.struct_value(n)?,
@@ -826,6 +946,7 @@ impl<'a> Machine<'a> {
                 }
                 Val::list(vec![value; count as usize])
             }
+            Kind::Unary if n.val == "*" => self.lazy(&n.kids[0])?,
             Kind::Unary => match (n.val.as_str(), self.eval(&n.kids[0])?) {
                 ("-", Val::Int(v) | Val::Char(v)) => Val::Int(v.wrapping_neg()),
                 ("-", Val::Float(v)) => Val::Float(-v),
@@ -833,10 +954,14 @@ impl<'a> Machine<'a> {
                 ("!", Val::Int(v)) => Val::Int(!v),
                 (_, v) => Val::Bool(!v.truth()),
             },
+            Kind::Call if is_opened(n) => {
+                let place = self.place(n)?;
+                self.read(&place).clone()
+            }
             Kind::Call => {
                 let mark = self.slots.len();
                 let v = self.call_node(n)?;
-                self.slots.truncate(mark);
+                self.release(mark);
                 v
             }
             Kind::Try => match self.eval(&n.kids[0])? {
@@ -844,6 +969,7 @@ impl<'a> Machine<'a> {
                 other => return Err(Stop::Return(other)),
             },
             Kind::Binary => self.binary(n)?,
+            Kind::Range if n.val == "a.." => chains::numbers_from(self.eval(&n.kids[0])?.int()),
             Kind::Range => {
                 let (from, to) = (self.eval(&n.kids[0])?.int(), self.eval(&n.kids[1])?.int());
                 let to = to.wrapping_add(i64::from(n.val.contains('=')));
@@ -862,7 +988,7 @@ impl<'a> Machine<'a> {
                     return self.block(&n.kids[1]);
                 }
                 match n.kids.get(2) {
-                    Some(e) if e.kind == Kind::If => return self.eval(e),
+                    Some(e) if e.kind == Kind::If => return self.lazy(e),
                     Some(e) => return self.block(e),
                     None => Val::Unit,
                 }
@@ -870,7 +996,7 @@ impl<'a> Machine<'a> {
             Kind::Match => {
                 let (slots, vars) = (self.slots.len(), self.vars.len());
                 let v = self.match_(n)?;
-                self.slots.truncate(slots);
+                self.release_after(slots, &v);
                 self.vars.truncate(vars);
                 v
             }
@@ -1118,6 +1244,22 @@ impl<'a> Machine<'a> {
             (l, r) => panic!("interpreter: {l:?} {op} {r:?}"),
         })
     }
+}
+
+/// Whether a value is a chain or has one directly inside.
+fn holds_chain(v: &Val) -> bool {
+    match v {
+        Val::Chain(_) => true,
+        Val::Variant(_, _, holds) => holds.iter().any(holds_chain),
+        Val::Struct(_, fields) => fields.iter().any(|(_, v)| holds_chain(v)),
+        _ => false,
+    }
+}
+
+/// Whether a call opens a `RefCell`, whose value is in the place of the cell here.
+fn is_opened(n: &Node) -> bool {
+    let opens = ["std::refcell::borrow", "std::refcell::borrow_mut"];
+    matches!(n.target.get(), Some(Ty::Named(full, _)) if opens.contains(&full))
 }
 
 /// The parts of a list of names between commas that stand in no parentheses.
