@@ -47,6 +47,14 @@ impl<'a> Lowerer<'a> {
         if let Some(values) = self.in_order(n, name)? {
             return Ok(values);
         }
+        // A list that was made on the spot is nobody else's.
+        let made = n.kids.first().filter(|_| name == "std::vec::to_vec");
+        if let Some(list) = made.filter(|k| k.kind == Kind::Call) {
+            let ty = self.ty(list)?;
+            if ty == self.ty(n)? {
+                return self.value_of(list, ty);
+            }
+        }
         if let Some((n, name, types)) = self.short_way(n, name) {
             let (callee, args, ret) = self.prepared(n, name, types)?;
             return self.invoke(callee, args, ret);

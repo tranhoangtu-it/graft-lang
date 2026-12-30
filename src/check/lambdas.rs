@@ -146,6 +146,7 @@ impl Checker<'_> {
         }
         // And in which order several of them do something shows.
         let is_acting = cx.acts || !changed.is_empty();
+        cx.has_acting |= is_acting;
         let args = if is_acting { ACTS } else { &[] };
         let stays = cx.acts || !around.is_empty();
         // One that is kept gets copies of what it uses, so it may outlive the function.

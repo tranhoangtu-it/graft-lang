@@ -489,7 +489,15 @@ impl Parser {
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
-        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+        // Where something goes through the list, all functions before it are called first.
+        let goes_through = match self.peek() {
+            T::LBrace => true,
+            T::Dot => matches!(self.peek2(), T::Ident(w)
+                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
+            _ => false,
+        };
+        let is_done = goes_through && habits::has_function(&n);
+        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };

@@ -453,6 +453,8 @@ pub(super) struct Cx<'a> {
     /// What the chains made so far use, by the addresses of their nodes, and what the last
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,
+    /// A lambda of the function does something besides giving a value.
+    pub(super) has_acting: bool,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -543,6 +545,7 @@ impl<'a> Cx<'a> {
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
+            has_acting: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
