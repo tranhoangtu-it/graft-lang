@@ -141,16 +141,22 @@ fn kind_given(written: &str, full: &str, ret: Ty, of: Option<Ty>) -> Option<(Ty,
     if SMALL.contains(&name) {
         return Some((Ty::I64, Ty::Int(Whole::U32)));
     }
-    if name == "abs" && written.ends_with("unsigned_abs") {
+    // How large a number is, and how far it is from another one.
+    if name == "abs" && written.ends_with("unsigned_abs") || name == "abs_diff" && of != Some(LEN) {
         let to = match of? {
-            // 5i64 is one without a kind as well: its suffix says nothing new.
+            // `5i64` is one without a kind as well: its suffix says nothing new.
             Ty::I64 | Ty::Unkinded(_) => U64,
             Ty::Int(Whole::I8) => Ty::Int(Whole::U8),
             Ty::Int(Whole::I16) => Ty::Int(Whole::U16),
             Ty::Int(Whole::I32) => Ty::Int(Whole::U32),
+            kind @ Ty::Int(_) => kind,
             _ => return None,
         };
         return Some((ret, to));
+    }
+    // The other functions of an `i64` give a short number again when they are asked about one.
+    if let Some(kind @ Ty::Int(_)) = of.filter(|t| *t != LEN && full.starts_with("std::i64::")) {
+        return Some((Ty::I64, kind));
     }
     // Asked of a number without a sign, the answer about a length is one again.
     let stays = of == Some(LEN) && full.starts_with("std::u64::") && !starts_over(name);

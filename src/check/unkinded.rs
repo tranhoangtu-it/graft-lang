@@ -202,7 +202,8 @@ impl Cx<'_> {
 
     /// The type that a function of the library, called by `n`, wants its argument `at` to be. Where
     /// the library takes an `i64`, Rust says more: `x.min(y)` takes another one of the kind of `x`,
-    /// `u8::max(a, b)` two of the kind it is written with, and the rest are counts and positions.
+    /// `u8::max(a, b)` two of the kind it is written with, `x.pow(y)` a `u32`, and the rest are
+    /// counts and positions.
     pub(super) fn asked_by_library(&mut self, n: &Node, at: usize, param: Ty) -> Ty {
         if !self.has_kinds {
             return param;
@@ -226,8 +227,13 @@ impl Cx<'_> {
                 .any(|c| name.contains(c))
         };
         let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
-        let of_same_kind = first.filter(|t| at > 0 && t.is_whole() && !counts(&n.val));
-        of_same_kind.unwrap_or_else(|| self.position())
+        match first.filter(|_| at > 0) {
+            // An exponent, and by how many bits something is moved.
+            Some(t) if (t.is_whole() || t.is_wide()) && counts(&n.val) => Ty::Int(Whole::U32),
+            Some(t) if t.has_point() && counts(&n.val) => Ty::Int(Whole::I32),
+            Some(t) if t.is_whole() => t,
+            _ => self.position(),
+        }
     }
 
     /// Gives a kind to every number that has none at the end of the function.

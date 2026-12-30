@@ -30,6 +30,12 @@ fn main() {
     println!("{} {}", a.unsigned_abs(), !a.unsigned_abs());
     println!("{} {:?}", !b.unsigned_abs(), b.unsigned_abs().checked_sub(8));
     println!("{} {}", c.unsigned_abs(), c.unsigned_abs().wrapping_sub(301));
+    println!("{} {} {}", !(-5i32).abs_diff(3), !3u8.abs_diff(9), !c.abs_diff(1));
+    println!("{} {}", !200u16.isqrt(), (-7i32).rem_euclid(3).wrapping_sub(i32::MAX));
+    // An exponent is a `u32`, and so is by how many bits something is moved.
+    let (e, by) = (3, 4);
+    println!("{} {}", 2u16.pow(e), !e);
+    println!("{} {} {:?}", 1u8.rotate_left(by), !by, by.checked_sub(5));
     // A length has no sign either.
     let v = vec![1, 2, 3];
     println!("{} {:x} {}", !v.len(), !v.len(), 10 & !(v.len() - 1));
