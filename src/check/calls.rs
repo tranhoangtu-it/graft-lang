@@ -74,7 +74,13 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
 /// of the kind. Of a length these are the ones of a number without a sign; every other
 /// function takes it as the `i64` that it is for the operators.
 fn leaves_range(name: &str) -> bool {
-    const FIRST: [&str; 5] = ["checked_", "saturating_", "wrapping_", "overflowing_", "rotate_"];
+    const FIRST: [&str; 5] = [
+        "checked_",
+        "saturating_",
+        "wrapping_",
+        "overflowing_",
+        "rotate_",
+    ];
     FIRST.iter().any(|first| name.starts_with(first))
         || matches!(name, "abs_diff" | "reverse_bits" | "swap_bytes")
 }
@@ -82,7 +88,10 @@ fn leaves_range(name: &str) -> bool {
 /// Whether the result of such a function starts over from the other end, so that it shows
 /// as the `u64` it is. What stops, or is `none`, stays a length.
 fn starts_over(name: &str) -> bool {
-    !["checked_", "saturating_"].iter().any(|first| name.starts_with(first)) && name != "abs_diff"
+    !["checked_", "saturating_"]
+        .iter()
+        .any(|first| name.starts_with(first))
+        && name != "abs_diff"
 }
 
 /// Where to look for a function that the module of a type does not have: any collection

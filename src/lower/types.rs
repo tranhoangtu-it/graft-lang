@@ -9,9 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{
-    end_and_copy, Ty, BIG, BUILTIN_TYPES, I128, ORDERING, SOCKET, U128, U64,
-};
+use crate::types::{end_and_copy, Ty, BIG, BUILTIN_TYPES, I128, ORDERING, SOCKET, U128, U64};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);

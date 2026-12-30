@@ -237,7 +237,9 @@ impl Parser {
         let number = Node::new(Kind::Int, digits, vec![]).at(self.span(from, end));
         let span = self.span(start, end);
         let negative = Node::new(Kind::Unary, "-", vec![number]).at(span);
-        Ok(Some(Node::new(Kind::Call, function, vec![negative]).at(span)))
+        Ok(Some(
+            Node::new(Kind::Call, function, vec![negative]).at(span),
+        ))
     }
 
     /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is

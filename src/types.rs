@@ -672,7 +672,9 @@ impl Ty {
     /// over where a list is looked at. Of a map these are pairs.
     pub fn items(self) -> Option<Ty> {
         match self {
-            Ty::Named("range" | "set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
+            Ty::Named("range" | "set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => {
+                Some(*t)
+            }
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }

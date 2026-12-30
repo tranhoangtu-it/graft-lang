@@ -535,7 +535,8 @@ impl Signatures {
         }
         if let Some(unread) = self.unread.get(name) {
             let read = || {
-                let parsed = crate::parser::parse_library(&unread.declaration(), unread.file).ok()?;
+                let parsed =
+                    crate::parser::parse_library(&unread.declaration(), unread.file).ok()?;
                 let item = parsed.items.first()?;
                 Some(Box::new(self.sig_of(item, module_of(name), &[])))
             };

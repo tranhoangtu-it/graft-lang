@@ -454,7 +454,8 @@ impl Parser {
             init = habits::looked_at(init);
         }
         // The bytes of a text that has a place are read where they lie; `b"text"` has none.
-        let of_place = init.val == ".bytes" && init.kids.first().is_some_and(|t| t.kind != Kind::Str);
+        let of_place =
+            init.val == ".bytes" && init.kids.first().is_some_and(|t| t.kind != Kind::Str);
         if of_place && !mutable && !has_parts && self.is_only_indexed(&name) {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
         }

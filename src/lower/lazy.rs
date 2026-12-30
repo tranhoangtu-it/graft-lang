@@ -14,7 +14,7 @@ use crate::check::{self, chained, given_by, gone_through};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::{Ty};
+use crate::types::Ty;
 
 /// A function in a local that takes a value over, or only looks at it if it is `lent`.
 #[derive(Clone, Copy)]

@@ -10,7 +10,7 @@ use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::{Ty};
+use crate::types::Ty;
 
 /// The rounds of a loop over neighbouring values in memory.
 struct Walk {
