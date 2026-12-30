@@ -69,6 +69,12 @@ is 260 for a `u8` as well, where Rust ends the program or, in a release build, g
 of a `u64` know no sign, `x as u8` keeps 8 bits, and `wrapping_add`, `checked_sub`,
 `saturating_sub`, `leading_zeros` and the like go by the size of the type.
 
+A length, a position or a count calculates like an `i64`, so `len(v) - 5` can be below 0 and
+`len(v) - 1 >= 0` asks what it says. Only what would leave its range answers as for a `usize` in Rust: of a
+list of three elements, `len(v).checked_sub(5)` is `none` and `len(v).saturating_sub(5)` is 0. The numbers of a
+range are of the type of its ends. `b'a'` and the `bytes()` of a text are of the type `u8`, while a byte that is
+taken out by its position, `s[i]`, is an `i64`.
+
 `u128` and `i128` are two words that are copied like an `i64`, and they have its operators and
 functions. They go together with no other numbers, so `x as u128` or `to_u128(x)` stands where one of
 64 bits meets them; a literal is of whatever type its place calls for. `let mut sum = 0;` to which a
@@ -1150,10 +1156,14 @@ number of heap blocks in use; it has no effect.
 A path is text in UTF-8 on Windows and any bytes on Linux. `/` works in paths on both.
 
 A program may define a function with the same name as one of the library's. Its own comes first, but
-after a dot the library's does if it has one for that kind of value: `s.trim()` is always the library's.
+after a dot the library's does if it has one for that kind of value: `s.trim()` is always the library's,
+and so is what is called by its path, as in `std::cmp::max(a, b)`.
 The names `print`, `print_text`, `eprint`, `format`, `panic`, `assert`, `assert_eq`, `clone`,
 `to_f64`, `to_i64` and the other conversions, `exit`, `some`, `none`, `ok` and `err` can't be defined
-again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`.
+again. `len` and `to_string` can, for a type of the program: `fn len(s: &Stack) -> i64`. A file that writes
+`Some`, `None`, `Ok` or `Err` with a capital letter, as Rust does, may use the small words as names of its own,
+such as `|err|` or `let none = 5;`; the canonical form then says the variants by their whole names, `option::none`
+or `result::ok(x)`.
 
 ## Network
 
