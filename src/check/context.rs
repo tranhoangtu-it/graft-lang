@@ -341,6 +341,10 @@ fn is_used_later<'a>(
                 }
             }
             _ if !is_reached => {}
+            // Nothing else is worked out there: `at = if n.key < key { &mut .. } else { .. };`
+            Kind::Let | Kind::LetMut | Kind::LetTuple if at == 1 => {}
+            Kind::Loop | Kind::Lambda => return mentions(n, &names),
+            _ if n.kids.len() == 1 && !names.contains(&n.val.as_str()) => {}
             _ => return mentions(n, &names),
         }
         n = &n.kids[at];
@@ -406,6 +410,8 @@ pub(super) struct Cx<'a> {
     pub(super) unseen: bool,
     /// The same anywhere in the function.
     pub(super) has_unseen: bool,
+    /// Whether one was called that asks how many owners something has.
+    pub(super) has_counts: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
     /// The function that comes next is handed to one that does not keep it.
@@ -570,6 +576,7 @@ impl<'a> Cx<'a> {
             has_acting: false,
             unseen: false,
             has_unseen: false,
+            has_counts: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
