@@ -101,6 +101,10 @@ pub(super) fn tuple(values: Vec<Node>) -> Result<Node, usize> {
     Ok(Node::new(Kind::StructLit, name, parts))
 }
 
+/// One more than the greatest `i64`, and how it is written so that nothing else is seen in it.
+const PAST_I64: &str = "9223372036854775808";
+const PAST_I64_HEX: &str = "0x8000000000000000";
+
 impl Parser {
     /// Precedence climbing.
     pub(super) fn expr(&mut self, min: u8) -> R<Node> {
@@ -286,7 +290,11 @@ impl Parser {
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
                     let span = self.span(start, end);
-                    let is_byte = n.kind == Kind::Call && n.val == ".bytes";
+                    let is_byte = match n.kind {
+                        Kind::Call => n.val == ".bytes",
+                        Kind::Var => self.seen_as_bytes.contains(&n.val),
+                        _ => false,
+                    };
                     let found = habits::element(n, index).at(span);
                     match is_byte && found.kids[1].kind != Kind::Range {
                         // One of the bytes of a text, as Rust has them: a `u8`.
@@ -623,8 +631,8 @@ impl Parser {
         let start = self.cur().start;
         let negated = std::mem::take(&mut self.negated);
         // One more than the greatest `i64`, which only its negative is: a `u64` like all above it.
-        if !negated && matches!(self.peek(), T::Int(d) if d == "9223372036854775808") {
-            let digits = "0x8000000000000000".to_string();
+        if !negated && matches!(self.peek(), T::Int(d) if d == PAST_I64) {
+            let digits = PAST_I64_HEX.to_string();
             self.toks[self.pos].t = T::Typed(Box::new((digits, "u64")));
         }
         match self.peek() {
@@ -713,6 +721,17 @@ impl Parser {
             }
             T::Typed(number) => {
                 let (digits, of_type) = *number;
+                // Only its negative has room for the last one, see `negative_of_kind`.
+                let is_one_more = match (of_type, crate::ast::int_value(&digits)) {
+                    ("i8", Some(n)) => n == 1 << 7,
+                    ("i16", Some(n)) => n == 1 << 15,
+                    ("i32", Some(n)) => n == 1 << 31,
+                    _ => false,
+                };
+                if is_one_more {
+                    let msg = format!("`{digits}{of_type}` is out of range for its type");
+                    return self.err("E0003", msg);
+                }
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
                 let kind = match of_type {
                     "f32" => Kind::Float,
@@ -721,6 +740,11 @@ impl Parser {
                     _ => Kind::Int,
                 };
                 let span = self.span(start, end);
+                // By its digits alone it would be read as another one of a kind.
+                let digits = match kind == Kind::Int && digits == PAST_I64 {
+                    true => PAST_I64_HEX.to_string(),
+                    false => digits,
+                };
                 let number = Node::new(kind, digits, vec![]).at(span);
                 return Ok(Node::new(Kind::Call, function, vec![number]).at(span));
             }

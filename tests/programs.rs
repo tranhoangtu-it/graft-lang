@@ -134,12 +134,13 @@ fn the_interpreter_agrees_with_every_program_it_can_run() {
     on_big_stack(|| {
         let mut compared = 0;
         for case in cases() {
-            // It knows no files, no input and no powers.
+            // It knows no files, no input, no powers and no kinds of whole numbers.
             if [
                 "files",
                 "folders",
                 "input",
                 "json",
+                "kinds",
                 "processes",
                 "text",
                 "time",

@@ -469,6 +469,9 @@ struct Parser {
     /// The variables of the current function that stand for a place and can stand for another
     /// one later, `let mut at = &mut list;`, and how: `&mut` or `&`.
     cursors: Vec<(String, &'static str)>,
+    /// The variables of the current function that stand for a text whose bytes they were made of,
+    /// see `is_only_indexed`.
+    seen_as_bytes: Vec<String>,
     /// The parameters of the function whose head was read last that are `mut x: &T`.
     retargeted: Vec<targets::Own>,
     /// The variables of the current function that are a `&mut`, with the type of what is there
@@ -586,6 +589,7 @@ impl Parser {
             aliases: HashMap::new(),
             traits: HashMap::new(),
             cursors: Vec::new(),
+            seen_as_bytes: Vec::new(),
             retargeted: Vec::new(),
             lent: Vec::new(),
             lenders: Vec::new(),

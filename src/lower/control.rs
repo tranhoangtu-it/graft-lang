@@ -10,7 +10,7 @@ use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::Ty;
+use crate::types::{Ty, U64};
 
 /// The rounds of a loop over neighbouring values in memory.
 struct Walk {
@@ -331,6 +331,7 @@ impl<'a> Lowerer<'a> {
         self.leave_with(mark, &mut ends)?;
         let [from, mut to] = ends;
         let i = self.word_local();
+        let starts_small = matches!(from, Expr::Const(0..=i64::MAX));
         self.set(i, from);
         let mut more = None;
         if self.is_hot {
@@ -361,16 +362,22 @@ impl<'a> Lowerer<'a> {
             }
         };
         let mut next = vec![Stmt::Set(i, add(Expr::Get(i), 1))];
+        // Numbers without a sign may be larger than an `i64`, which those that are known here say.
+        let is_small = |end: &Expr| matches!(end, Expr::Const(0..=i64::MAX));
+        let (below, up_to, last) = match ty == U64 && !(starts_small && is_small(&to)) {
+            true => (Bin::Ult, Bin::Ule, -1),
+            false => (Bin::Lt, Bin::Le, i64::MAX),
+        };
         let cond = match (s.kind, to) {
-            (Kind::ForRange, to) => Expr::bin(Bin::Lt, Expr::Get(i), to),
-            (_, Expr::Const(to)) if to < i64::MAX => {
-                Expr::bin(Bin::Lt, Expr::Get(i), Expr::Const(to + 1))
+            (Kind::ForRange, to) => Expr::bin(below, Expr::Get(i), to),
+            (_, Expr::Const(to)) if to != last => {
+                Expr::bin(below, Expr::Get(i), Expr::Const(to + 1))
             }
             // One past the end may be no number any more.
             (_, to) => {
                 let more = more.unwrap_or_else(|| self.word_local());
-                self.set(more, Expr::bin(Bin::Le, Expr::Get(i), to.clone()));
-                let goes_on = Expr::bin(Bin::Lt, Expr::Get(i), to);
+                self.set(more, Expr::bin(up_to, Expr::Get(i), to.clone()));
+                let goes_on = Expr::bin(below, Expr::Get(i), to);
                 next.insert(0, Stmt::Set(more, goes_on));
                 Expr::Get(more)
             }

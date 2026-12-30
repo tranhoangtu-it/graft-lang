@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
+use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -120,6 +120,47 @@ fn starts_over(name: &str) -> bool {
         .iter()
         .any(|first| name.starts_with(first))
         && name != "abs_diff"
+}
+
+/// The kind of number that a function of the library gives in Rust, called as `written` for a
+/// value of type `of`, where the library gives another one: that, and what it is.
+fn kind_given(written: &str, full: &str, ret: Ty, of: Option<Ty>) -> Option<(Ty, Ty)> {
+    // How many bits there are, and digits.
+    const SMALL: [&str; 9] = [
+        "count_ones",
+        "count_zeros",
+        "leading_zeros",
+        "leading_ones",
+        "trailing_zeros",
+        "trailing_ones",
+        "ilog2",
+        "ilog10",
+        "to_digit",
+    ];
+    let name = full.strip_prefix("std::")?.rsplit("::").next()?;
+    if SMALL.contains(&name) {
+        return Some((Ty::I64, Ty::Int(Whole::U32)));
+    }
+    // How large a number is, and how far it is from another one.
+    if name == "abs" && written.ends_with("unsigned_abs") || name == "abs_diff" && of != Some(LEN) {
+        let to = match of? {
+            // `5i64` is one without a kind as well: its suffix says nothing new.
+            Ty::I64 | Ty::Unkinded(_) => U64,
+            Ty::Int(Whole::I8) => Ty::Int(Whole::U8),
+            Ty::Int(Whole::I16) => Ty::Int(Whole::U16),
+            Ty::Int(Whole::I32) => Ty::Int(Whole::U32),
+            kind @ Ty::Int(_) => kind,
+            _ => return None,
+        };
+        return Some((ret, to));
+    }
+    // The other functions of an `i64` give a short number again when they are asked about one.
+    if let Some(kind @ Ty::Int(_)) = of.filter(|t| *t != LEN && full.starts_with("std::i64::")) {
+        return Some((Ty::I64, kind));
+    }
+    // Asked of a number without a sign, the answer about a length is one again.
+    let stays = of == Some(LEN) && full.starts_with("std::u64::") && !starts_over(name);
+    stays.then_some((U64, LEN))
 }
 
 /// Where to look for a function that the module of a type does not have: any collection
@@ -333,7 +374,8 @@ impl<'s> Checker<'s> {
             looked = self.of_wide_owner(n, whole_name, cx)?;
         }
         if method && same.is_some() {
-            looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
+            let first = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            looked = Some(self.as_position(first, written, cx));
         }
         let has_own = looked.as_ref().is_some_and(|l| {
             let mut ty = cx.resolve(l.ty);
@@ -385,6 +427,7 @@ impl<'s> Checker<'s> {
                 Some(known) => known,
                 None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
             };
+            let looked = self.as_position(looked, name, cx);
             let looked = match name {
                 "clone" => looked,
                 _ => self.through(&n.kids[0], looked, cx),
@@ -444,6 +487,7 @@ impl<'s> Checker<'s> {
                 t => t,
             });
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
+            let looked = self.as_position(looked, name, cx);
             Some(self.receiver(&n.kids[0], name, looked, cx))
         };
         let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
@@ -535,16 +579,26 @@ impl<'s> Checker<'s> {
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
-        let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
-        let stays = of_length && callee.full.starts_with("std::u64::") && !starts_over(name);
+        let kind = match self.sigs.runtime {
+            true => None,
+            false => kind_given(&n.val, &callee.full, callee.sig.ret, of),
+        };
         let made = self.call_function(n, name, callee, first, want, cx)?;
-        if !stays {
+        let Some((from, to)) = kind else {
             return Some(made);
-        }
-        // Asked of a number without a sign, the answer is a length again.
-        let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
+        };
+        let made = cx.resolve(made).map(&mut |t| (t == from).then_some(to));
         cx.note(n, made);
         Some(made)
+    }
+
+    /// What a function `name` is called on. A number that was only used as a position so far is
+    /// one for a function that goes by the kind of its number.
+    fn as_position(&self, looked: Looked, name: &str, cx: &mut Cx<'_>) -> Looked {
+        if !cx.is_position(looked.ty) || !leaves_range(name) && !self.sigs.has_own(LEN, name) {
+            return looked;
+        }
+        Looked { ty: LEN, ..looked }
     }
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
@@ -872,6 +926,11 @@ impl<'s> Checker<'s> {
     ) -> Option<Ty> {
         let sig = callee.sig;
         self.count(n, name, sig.params.len(), cx)?;
+        if callee.full.split("::").next() != Some(crate::defs::LIBRARY) {
+            for (a, param) in n.kids.iter().zip(&sig.params) {
+                self.has_room_in(a, *param, cx);
+            }
+        }
         if callee.full == "std::string::push" {
             // A number is a byte, and a character is all bytes it takes.
             let added = self.child(n, 1, cx, |c, a, cx| c.peel(a, None, cx))?;
@@ -1046,7 +1105,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
-        if cx.reads && !cx.is_of_library {
+        if cx.has_kinds
+            && self.sigs.makes_any(crate::defs::last_part(&callee.full))
+            && !cx.is_of_library
+        {
             cx.made
                 .extend(args.iter().map(|t| (*t, callee.full.clone())));
         }
@@ -1071,6 +1133,13 @@ impl<'s> Checker<'s> {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
         }
         self.adopt(ret, want, cx);
+        if let Some(kind) = want.map(|t| cx.resolve(t)).filter(|t| t.is_whole()) {
+            // `let sum: u8 = v.iter().fold(0, |a, b| ..);`, whose lambda goes by the kind of `a`.
+            let starts = |(a, p): (&Node, &Ty)| *p == ret && super::exprs::is_int_literal(a);
+            if matches!(ret, Ty::Infer(_)) && n.kids.iter().zip(&params).any(starts) {
+                cx.unify(ret, kind);
+            }
+        }
         cx.note_target(n, &callee.full, &args);
         let kept = match self.as_objects(sig, callee.of, n, cx) {
             Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),

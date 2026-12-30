@@ -274,6 +274,9 @@ impl<'s> Checker<'s> {
                         c.mismatch(cx, x, want, got, "initial value");
                     }
                 });
+                if !self.sigs.runtime {
+                    self.has_room_in(&s.kids[1], want, cx);
+                }
                 Some(want)
             }
             (true, want, _) => want,
@@ -285,6 +288,7 @@ impl<'s> Checker<'s> {
             if let Some(known) = self.known.get(&at) {
                 let known = known.map(&mut |t| match t {
                     Ty::Infer(_) => Some(cx.fresh()),
+                    Ty::Unkinded(_) => Some(cx.fresh_unkinded()),
                     _ => None,
                 });
                 cx.unify(open, known);
@@ -391,6 +395,7 @@ impl<'s> Checker<'s> {
                         c.mismatch(cx, x, ret, got, "returned value");
                     }
                 }
+                c.has_room_in(x, ret, cx);
                 if super::lending::has_place(ret) {
                     c.outlive_the_call(x, since, cx);
                 }
