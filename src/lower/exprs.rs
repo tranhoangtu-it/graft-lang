@@ -402,6 +402,11 @@ impl<'a> Lowerer<'a> {
         }
         let width = self.layouts.width(ty)?;
         if let Some((var, at)) = owner {
+            let whole = self.vars[var].ty;
+            if self.types.shows_end(whole) && self.lies_in_ended(whole, at, ty)? == Some(true) {
+                // Its function `drop` runs for the whole value later, so the part stays.
+                return self.clone_of(ty, place);
+            }
             let values = self.read(place, ty)?;
             self.moved(var, at, width);
             return Ok(values);

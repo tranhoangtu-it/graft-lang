@@ -60,11 +60,16 @@ fn one_each(arm: Node) -> Vec<Node> {
     (0..count).map(one).collect()
 }
 
-/// The place a `match` is about, lent to be changed if a pattern has a `ref mut`.
-fn lent_if(lends: bool, value: Node) -> Node {
-    match lends && habits::is_place(&value) {
-        true => changes::lent(value),
-        false => value,
+/// The place a `match` is about, lent if a pattern has a `ref`, and to be changed if there is
+/// a `mut` after that.
+fn lent_if(lends: Option<bool>, value: Node) -> Node {
+    match lends.filter(|_| habits::is_place(&value)) {
+        Some(true) => changes::lent(value),
+        Some(false) => {
+            let span = value.span;
+            Node::new(Kind::Ref, "&", vec![value]).at(span)
+        }
+        None => value,
     }
 }
 
@@ -356,6 +361,11 @@ impl Parser {
         }
         if target.kind != Kind::Var || is_cursor && is_there {
             return Ok(Node::new(Kind::AssignIndex, op, vec![target, value]).at(span));
+        }
+        if target.val == "_" && op.is_empty() {
+            // `_ = f();` is `let _ = f();`
+            let ty = Node::new(Kind::Type, "_", vec![]).at(target.span);
+            return Ok(Node::new(Kind::Let, "_", vec![ty, value]).at(span));
         }
         let name = target.val.clone();
         let value = if op.is_empty() {
@@ -859,7 +869,7 @@ impl Parser {
         self.expect(T::In)?;
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
-        let mut items = lent_if(lends, items);
+        let mut items = lent_if(lends.filter(|changes| *changes), items);
         // `for x in receiver.iter()` leaves the receiver where it is.
         if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
             let span = items.span;
@@ -974,10 +984,9 @@ impl Parser {
             end_comments = p.take_comments();
             Ok(p.expect(T::RBrace)?.1)
         })?;
-        if std::mem::take(&mut self.lends) {
-            let value = kids.remove(0);
-            kids.insert(0, lent_if(true, value));
-        }
+        let lends = std::mem::take(&mut self.lends);
+        let value = kids.remove(0);
+        kids.insert(0, lent_if(lends, value));
         let whole = Node::new(Kind::Match, "", kids)
             .at(self.span(start, end))
             .with_end_comments(end_comments);

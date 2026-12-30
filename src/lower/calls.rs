@@ -335,8 +335,12 @@ impl<'a> Lowerer<'a> {
             params.any(|(p, a)| lent(p) && !self.outlives(a))
         });
         let (callee, mut args, ret) = self.prepared(e, name, types)?;
+        // What a function `drop` does shows whether it runs before the call or after it.
+        let types = self.types;
+        let shows = |v: usize| types.shows_end(self.vars[v].ty) && self.is_full(v);
         let stays = !args.back.is_empty()
             || (borrows && self.frees(0))
+            || (0..self.vars.len()).any(shows)
             || args.words.iter().any(|w| self.in_frame(w));
         if stays {
             let mut values = self.invoke(callee, args, ret)?;

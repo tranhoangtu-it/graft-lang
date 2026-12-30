@@ -430,8 +430,9 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
-    /// A `ref mut` was read in the pattern, so what it is for is lent to be changed.
-    lends: bool,
+    /// A `ref` was read in the pattern, so what it is for is lent, to be changed if there was
+    /// a `mut` after one.
+    lends: Option<bool>,
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
@@ -517,7 +518,7 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
-            lends: false,
+            lends: None,
             one_by_one: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),

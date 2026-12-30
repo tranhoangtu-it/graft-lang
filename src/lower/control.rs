@@ -505,7 +505,7 @@ impl<'a> Lowerer<'a> {
                 let mut values = l.read(Place::at(at), noted)?;
                 l.hold_all(&mut values);
                 l.out.push(list.next());
-                l.declare_all(second, noted, values)?;
+                l.declare_given(second, noted, values)?;
             } else if is_text {
                 let byte = l.steady(Expr::LoadByte(Box::new(at), 0));
                 let place = Place::Words(vec![byte]);
@@ -574,7 +574,7 @@ impl<'a> Lowerer<'a> {
                 Some(p) => words[p.at..p.at + p.width].to_vec(),
                 None => Vec::new(),
             };
-            l.declare_all(second, noted, values)?;
+            l.declare_given(second, noted, values)?;
             l.block(&s.kids[1])?;
             l.leave(mark)?;
             if !l.flow.stopped {

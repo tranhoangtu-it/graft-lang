@@ -12,6 +12,7 @@ use crate::types::{Ty, BIG};
 
 impl<'a> Lowerer<'a> {
     pub(super) fn match_(&mut self, n: &'a Node, want: Option<&Want>) -> R<()> {
+        let ends_block = std::mem::take(&mut self.ends_block);
         let mark = self.vars.len();
         let value = &n.kids[0];
         let takes = value.kind != Kind::Ref && self.binds_owned(n)?;
@@ -23,6 +24,9 @@ impl<'a> Lowerer<'a> {
             spot = self.kept(values, ty)?;
         }
         spot.place = self.steady_place(spot.place);
+        if ends_block {
+            self.names_begin();
+        }
         // The first word, which most patterns are about, is read once.
         let mut key = match self.layouts.width(spot.ty)? {
             0 => Expr::Const(0),
@@ -55,6 +59,12 @@ impl<'a> Lowerer<'a> {
                 if let Some(guard) = guard {
                     let cond = s.condition(&guard.kids[0])?;
                     before = Some((std::mem::take(&mut s.out), cond));
+                    // The condition only looked. Now the arm has what its names stand for.
+                    if let ([pattern], true) = (patterns, s.goes_with_arm(value, &spot)) {
+                        if !ast::asks_for_elements(pattern) {
+                            s.take_named(pattern, &spot)?;
+                        }
+                    }
                 }
                 s.branch(body, want)?;
                 s.leave(mark)
@@ -73,6 +83,11 @@ impl<'a> Lowerer<'a> {
             };
         }
         self.out.extend(rest);
+        let made = &self.vars[mark..];
+        if ends_block && made.iter().any(|v| self.types.shows_end(v.ty)) {
+            // What it is about goes away after the variables of the block.
+            return Ok(());
+        }
         self.leave(mark)
     }
 
@@ -261,6 +276,9 @@ impl<'a> Lowerer<'a> {
         if !takes || !self.takes_over(p)? {
             return self.bind_seen(p, &subject.place, subject.ty);
         }
+        if self.types.shows_end(subject.ty) {
+            return self.take_named(p, subject);
+        }
         if p.kids.is_empty() {
             let values = self.take(subject.clone())?;
             return self.declare_all(&p.val, subject.ty, values);
@@ -282,12 +300,27 @@ impl<'a> Lowerer<'a> {
         Ok(())
     }
 
+    /// The variant that a pattern is about.
+    fn variant_of(&self, p: &Node) -> usize {
+        let full = self.target(p).map(|(full, _)| full);
+        let variant = full.and_then(|full| self.types.variant(full));
+        variant.map_or(0, |(_, _, at)| at)
+    }
+
+    /// The parts that own something and that a pattern leaves out with `..`; `inside` are the
+    /// others.
+    pub(super) fn unnamed(&self, p: &Node, ty: Ty, inside: &[(&Node, Part)]) -> R<Vec<Part>> {
+        let (_, mut parts) = self.parts_of(ty, self.variant_of(p))?;
+        parts.retain(|part| {
+            let is_owned = part.in_cell || self.layouts.is_owned(part.ty);
+            is_owned && !inside.iter().any(|(_, named)| named.at == part.at)
+        });
+        Ok(parts)
+    }
+
     /// The parts that a pattern has patterns for, each with its place in the value.
-    fn inside(&self, p: &'a Node, ty: Ty) -> R<Vec<(&'a Node, Part)>> {
-        let at = self
-            .target(p)
-            .and_then(|(full, _)| self.types.variant(full))
-            .map_or(0, |(_, _, at)| at);
+    pub(super) fn inside(&self, p: &'a Node, ty: Ty) -> R<Vec<(&'a Node, Part)>> {
+        let at = self.variant_of(p);
         let (_, parts) = self.parts_of(ty, at)?;
         let names = match ty {
             Ty::Named(name, _) => self.types.type_def(name).map(|d| d.names_inside(at)),
@@ -349,7 +382,7 @@ impl<'a> Lowerer<'a> {
 
     /// Takes everything out of a value: what has a name goes to a variable, and the rest is
     /// freed.
-    fn take_apart(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
+    pub(super) fn take_apart(&mut self, p: &'a Node, place: &Place, ty: Ty) -> R<()> {
         let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && p.kids.is_empty();
         if is_name && self.target(p).is_none() && p.val != "_" {
             let mut values = self.read(place.clone(), ty)?;
@@ -359,7 +392,11 @@ impl<'a> Lowerer<'a> {
         if p.kind != Kind::Pattern || p.kids.is_empty() {
             return self.drop_value(place, ty);
         }
-        for (k, part) in self.inside(p, ty)? {
+        let inside = self.inside(p, ty)?;
+        for part in self.unnamed(p, ty, &inside)? {
+            self.drop_part(place, &part)?;
+        }
+        for (k, part) in inside {
             if !part.in_cell {
                 let place = self.part(place, &part);
                 self.take_apart(k, &place, part.ty)?;

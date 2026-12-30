@@ -1,0 +1,54 @@
+-- underscore assign
+make a
+drop a
+after a
+still k
+drop k
+-- let underscore place
+still x
+still pa
+moved
+still 1
+drop v1
+drop pb
+drop pa
+drop x
+-- mem
+old a new a2
+a b b a2
+true true
+replaced true
+drop b
+end
+drop o2
+drop o
+drop o3
+drop a2
+drop a
+drop a4
+-- assign
+drop x1
+after x2
+drop n1
+after n2
+drop m1
+after none
+drop v0
+after v0b
+drop v0b
+drop v1
+after clear
+drop v3
+after truncate
+end 1
+drop v2
+drop n2
+drop renamed
+-- shadow
+one first
+two second
+in inner
+drop inner
+end 6
+drop second
+drop first

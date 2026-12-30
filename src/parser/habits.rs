@@ -508,7 +508,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(method("parse", args, &types));
         }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
-        ("mem", "replace", 2) | ("mem", "take", 1) => last,
+        ("mem", "replace", 2) | ("mem", "take" | "drop", 1) => last,
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
         ("io", "copy", 2) => "copy_stream",
@@ -1192,7 +1192,11 @@ impl Parser {
                 _ => return Ok(()),
             }
             self.bump()?;
-            self.lends |= self.eat(&T::Mut)? && is_ref;
+            let changes = self.eat(&T::Mut)? && is_ref;
+            // `ref` leaves the value where it is, which shows if it has a function `drop`.
+            if changes || is_ref && self.beside.ends {
+                self.lends = Some(changes || self.lends == Some(true));
+            }
         }
     }
 

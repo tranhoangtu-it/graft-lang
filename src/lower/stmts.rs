@@ -63,8 +63,25 @@ fn is_arithmetic(op: &str) -> bool {
 impl<'a> Lowerer<'a> {
     /// A block whose value nobody takes.
     pub(super) fn block(&mut self, b: &'a Node) -> R<()> {
+        self.block_from(b, 0)
+    }
+
+    /// The same without the first statements of the block.
+    pub(super) fn block_from(&mut self, b: &'a Node, first: usize) -> R<()> {
         let mark = self.vars.len();
-        self.stmts(&b.kids, &b.kids, mark)?;
+        let Some(last) = b.kids.last().filter(|s| self.gives_back(s)) else {
+            self.stmts(&b.kids[first..], &b.kids, mark)?;
+            return self.leave(mark);
+        };
+        self.stmts(&b.kids[first..b.kids.len() - 1], &b.kids, mark)?;
+        if !self.flow.stopped {
+            self.begin_ending(mark);
+            self.ends_block = last.kind == Kind::Match;
+            self.stmt(last)?;
+            self.leave(mark)?;
+            self.endings.pop();
+            return Ok(());
+        }
         self.leave(mark)
     }
 
@@ -95,8 +112,13 @@ impl<'a> Lowerer<'a> {
         self.stmts(before, &b.kids, mark)?;
         let ends = matches!(last.kind, Kind::If | Kind::Match) || crate::ast::is_value(last);
         let mut values = Vec::new();
+        let shows = self.types.has_destructors();
+        if shows {
+            self.begin_ending(mark);
+        }
         if !self.flow.stopped {
             if ends {
+                self.ends_block = shows && last.kind == Kind::Match;
                 values = self.value_of(last, ty)?;
             } else {
                 self.stmt(last)?;
@@ -106,6 +128,9 @@ impl<'a> Lowerer<'a> {
             values = vec![Expr::Const(0); self.layouts.width(ty)?];
         }
         self.leave_with(mark, &mut values)?;
+        if shows {
+            self.endings.pop();
+        }
         Ok(values)
     }
 
@@ -253,6 +278,14 @@ impl<'a> Lowerer<'a> {
             let place = Place::Words(vec![Expr::Text(init.val.clone())]);
             self.vars.push(Var::plain(&s.val, ty, place));
             return Ok(());
+        }
+        if s.kind == Kind::LetTuple && init.kind == Kind::Var {
+            // What gets no name stays in the variable it is in.
+            let whole = self.variable(&init.val)?;
+            let stays = |w: &Spot| w.owner.is_some() && w.ty == ty && self.types.shows_end(ty);
+            if let Some(spot) = whole.filter(stays) {
+                return self.let_named(&s.val, spot);
+            }
         }
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;

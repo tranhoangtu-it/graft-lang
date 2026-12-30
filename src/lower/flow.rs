@@ -15,7 +15,8 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::instance::Glue;
-use crate::ir::{Expr, Local, Stmt};
+use crate::ir::{Bin, Expr, Local, Stmt};
+use crate::layout::Part;
 use crate::types::Ty;
 
 pub(super) struct Var<'a> {
@@ -43,6 +44,8 @@ pub(super) struct Var<'a> {
     pub(super) lazy: Option<Rc<Lazy>>,
     /// It was declared without a value.
     pub(super) is_unset: bool,
+    /// The parameter that it is a part of, as in `fn f((a, b): (A, B))`.
+    pub(super) of_param: Option<usize>,
 }
 
 impl<'a> Var<'a> {
@@ -60,6 +63,7 @@ impl<'a> Var<'a> {
             cursor: None,
             lazy: None,
             is_unset: false,
+            of_param: None,
         }
     }
 }
@@ -381,7 +385,24 @@ impl<'a> Lowerer<'a> {
             return self.drop_value(place, ty);
         }
         let shape = self.layouts.shape(ty)?;
-        for part in shape.members.iter().flatten() {
+        if shape.is_enum && shape.members.len() > 1 {
+            // Which of its variants it is shows only when the program runs.
+            let tag = self.steady(place.word(0));
+            for (i, parts) in shape.members.iter().enumerate() {
+                let stmts = self.aside(|s| s.free_parts(var, at, place, parts))?;
+                if !stmts.is_empty() {
+                    let fits = Expr::bin(Bin::Eq, tag.clone(), Expr::Const(i as i64));
+                    self.out.push(Stmt::If(fits, stmts, Vec::new()));
+                }
+            }
+            return Ok(());
+        }
+        let parts: Vec<Part> = shape.members.iter().flatten().copied().collect();
+        self.free_parts(var, at, place, &parts)
+    }
+
+    fn free_parts(&mut self, var: usize, at: usize, place: &Place, parts: &[Part]) -> R<()> {
+        for part in parts {
             if part.in_cell {
                 if !self.is_dead((var, at + part.at)) {
                     self.drop_part(place, part)?;
@@ -396,14 +417,23 @@ impl<'a> Lowerer<'a> {
 
     /// Whether leaving the variables from `mark` on frees anything.
     pub(super) fn frees(&self, mark: usize) -> bool {
-        (mark..self.vars.len()).any(|v| {
-            let owners = &self.vars[v].owners;
-            owners.iter().any(|o| !self.is_dead((v, *o)))
-        })
+        (mark..self.vars.len()).any(|v| self.is_full(v))
+    }
+
+    /// Whether a variable still holds something that it has to free.
+    pub(super) fn is_full(&self, var: usize) -> bool {
+        let owners = &self.vars[var].owners;
+        owners.iter().any(|o| !self.is_dead((var, *o)))
     }
 
     /// Frees what the variables from `mark` on hold, for a jump out of their scope.
     pub(super) fn free_down_to(&mut self, mark: usize) -> R<()> {
+        if self.types.has_destructors() {
+            for v in self.in_order_of_ends(mark) {
+                self.free_var(v)?;
+            }
+            return Ok(());
+        }
         for v in (mark..self.vars.len()).rev() {
             self.free_var(v)?;
         }
@@ -437,10 +467,15 @@ impl<'a> Lowerer<'a> {
         if !self.flow.stopped {
             self.free_down_to(mark)?;
         }
+        self.forget(mark);
+        Ok(())
+    }
+
+    /// The variables from `mark` on are gone.
+    pub(super) fn forget(&mut self, mark: usize) {
         self.vars.truncate(mark);
         self.flow.dead.retain(|(v, _)| *v < mark);
         self.flow.maybe.retain(|(v, _)| *v < mark);
-        Ok(())
     }
 
     /// The same with values that are still needed afterwards.

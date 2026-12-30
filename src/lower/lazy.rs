@@ -1389,7 +1389,7 @@ impl<'a> Lowerer<'a> {
                     .push(Var::plain(name, Ty::I64, Place::Words(vec![now])));
             }
             let values = out.iter().map(|o| Expr::Get(*o)).collect();
-            l.declare_all(second, ty, values)?;
+            l.declare_given(second, ty, values)?;
             l.block(&s.kids[1])?;
             l.leave(mark)?;
             if !l.flow.stopped {

@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use super::ends::Ending;
 use super::exprs::Spot;
 use super::flow::{changed_in_place, Flow, Loop, Var};
 use super::values::Place;
@@ -88,6 +89,7 @@ pub(super) struct Body<'a> {
     inner: Vec<Func>,
     around: Option<Around<'a>>,
     doors: Vec<Door>,
+    endings: Vec<Ending>,
 }
 
 impl<'a> Body<'a> {
@@ -109,6 +111,7 @@ impl<'a> Body<'a> {
             inner: Vec::new(),
             around: None,
             doors: Vec::new(),
+            endings: Vec::new(),
         }
     }
 }
@@ -133,6 +136,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.inner, &mut other.inner);
         swap(&mut self.around, &mut other.around);
         swap(&mut self.doors, &mut other.doors);
+        swap(&mut self.endings, &mut other.endings);
     }
 
     /// Lowers a function that stands inside of the current one.
@@ -269,7 +273,7 @@ impl<'a> Lowerer<'a> {
                 let place = self.lent(words.remove(0), *inner)?;
                 self.declare_seen(names, ty, place, Self::name_place)?;
             } else {
-                self.declare_all(names, ty, words)?;
+                self.declare_given(names, ty, words)?;
             }
         }
         if self.ret == Ty::Unit {
