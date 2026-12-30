@@ -728,7 +728,11 @@ impl<'s> Checker<'s> {
         for i in from..n.kids.len() {
             self.child(n, i, cx, |c, a, cx| c.peel(a, None, cx));
         }
-        if let (Some(l), Some(kinds)) = (first, self.sigs.receivers(name)) {
+        // One type of the library has an `eq` that can be called, but no list has.
+        let is_list = |ty: Ty| self.is_chain(ty) || ty.element().is_some();
+        let is_unknown = name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
+        let kinds = self.sigs.receivers(name).filter(|_| !is_unknown);
+        if let (Some(l), Some(kinds)) = (first, kinds) {
             let ty = cx.resolve(l.ty);
             if name == "as_mut" && n.kids.len() == 1 && !matches!(ty, Ty::Infer(_)) {
                 // What is in a `Box` stands for itself.

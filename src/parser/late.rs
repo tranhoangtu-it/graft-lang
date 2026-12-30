@@ -51,6 +51,21 @@ fn shows(n: &Node) -> bool {
     given.iter().any(is_acting) || shows(from)
 }
 
+/// `(0..n).map(..)`
+fn is_of_range(n: &Node) -> bool {
+    let mut from = n;
+    while let (Kind::Call, Some(first)) = (from.kind, from.kids.first()) {
+        from = first;
+    }
+    from.kind == Kind::Range
+}
+
+/// Whether a chain that is collected has to say so, since without that it is taken for one that
+/// nobody collects.
+pub(super) fn needs_collect(n: &Node) -> bool {
+    is_of_range(n) && shows(n)
+}
+
 impl Parser {
     /// Notes that `.iter()` or the like was called on what begins at `start`, or `.collect()`.
     pub(super) fn note_chain(&mut self, name: &str, start: u32) {
@@ -67,13 +82,9 @@ impl Parser {
         if let Some((_, is_open)) = self.chains.iter().rev().find(of_this) {
             return *is_open;
         }
-        // `(0..n).map(..)`
-        let mut from = n;
-        while let (Kind::Call, Some(first)) = (from.kind, from.kids.first()) {
-            from = first;
-        }
-        from.kind == Kind::Range
+        is_of_range(n)
     }
+
     /// Refuses a chain that would do now what it does later in Rust.
     pub(super) fn not_too_early(&self, n: &Node) -> R<()> {
         if !shows(n) || !self.is_uncollected(n) {

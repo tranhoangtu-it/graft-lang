@@ -602,7 +602,7 @@ pub(super) fn disturbed<'n>(
             _ => {}
         }
     }
-    fn changed<'n>(n: &'n Node, found: &mut Vec<&'static str>) {
+    fn changed(n: &Node, found: &mut Vec<&'static str>) {
         if in_chain(through(n)).is_none() {
             return;
         }

@@ -535,7 +535,7 @@ impl Parser {
                 if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get" | "len" | "is_sorted" | "cmp" | "partial_cmp")),
             _ => false,
         };
-        let is_done = goes_through && habits::has_function(&n);
+        let is_done = goes_through && habits::has_function(&n) || super::late::needs_collect(&n);
         if is_list && !is_done && habits::has_function(&n) {
             self.collected = n.span.end;
         }

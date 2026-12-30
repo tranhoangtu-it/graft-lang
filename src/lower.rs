@@ -18,6 +18,7 @@
 //! Runs after the checker, so the tree is known to be well typed, every expression
 //! carries its type and every name what it refers to.
 
+mod backwards;
 mod calls;
 mod control;
 mod doors;
@@ -35,6 +36,7 @@ mod names;
 mod nested;
 mod objects;
 mod once;
+mod put_in;
 mod show;
 mod stmts;
 mod types;

@@ -14,13 +14,8 @@ use crate::ast::{Kind, Node};
 use crate::check::{self, chained, given_by, gone_through};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
-use crate::link::Os;
 use crate::names;
 use crate::types::Ty;
-
-/// What the names of the functions of the library start with that are put in where a chain
-/// ends in them.
-const PUT_IN: &str = "__one_by_one_";
 
 /// A function in a local that takes a value over, or only looks at it if it is `lent`.
 #[derive(Clone, Copy)]
@@ -215,12 +210,12 @@ fn in_locals(value: &[Local]) -> Place {
     Place::Words(value.iter().map(|l| Expr::Get(*l)).collect())
 }
 
-fn is_zero(e: Expr) -> Expr {
+pub(super) fn is_zero(e: Expr) -> Expr {
     Expr::bin(Bin::Eq, e, Expr::Const(0))
 }
 
 /// The node that a call of a function which says nothing is about: `x.iter()`, `x.by_ref()`.
-fn through(n: &Node) -> &Node {
+pub(super) fn through(n: &Node) -> &Node {
     match (n.kind, n.target.get()) {
         (Kind::Call, Some(Ty::Named(check::SAME | "std::iter::by_ref", _))) => through(&n.kids[0]),
         _ => n,
@@ -257,7 +252,7 @@ const ENDS: [&str; 13] = [
 ];
 
 /// The name of a function of the library that makes a list of another one, value by value.
-fn of_list(full: &'static str) -> Option<&'static str> {
+pub(super) fn of_list(full: &'static str) -> Option<&'static str> {
     let name = full
         .strip_prefix("std::vec::")
         .or(full.strip_prefix("std::range::"));
@@ -332,7 +327,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The type of the values that something of this type gives.
-    fn values_of(&self, ty: Ty) -> R<Ty> {
+    pub(super) fn values_of(&self, ty: Ty) -> R<Ty> {
         let ty = ty.target();
         let known = chained(ty).or_else(|| given_by(self.types, ty));
         let known = known.or_else(|| ty.element()).or_else(|| ty.items());
@@ -347,14 +342,14 @@ impl<'a> Lowerer<'a> {
         Ok(f)
     }
 
-    fn number_in(&mut self, n: &'a Node) -> R<Local> {
+    pub(super) fn number_in(&mut self, n: &'a Node) -> R<Local> {
         let value = self.word(n)?;
         let l = self.word_local();
         self.set(l, value);
         Ok(l)
     }
 
-    fn zero(&mut self) -> Local {
+    pub(super) fn zero(&mut self) -> Local {
         let l = self.word_local();
         self.set(l, Expr::Const(0));
         l
@@ -517,145 +512,6 @@ impl<'a> Lowerer<'a> {
         place.address()
     }
 
-    /// The same values as those of `open` or `source`, from the last one on.
-    fn open_back(&mut self, n: &'a Node) -> R<Rc<Lazy>> {
-        let n = through(n);
-        let called = self.target(n).filter(|_| n.kind == Kind::Call);
-        let called = called.and_then(|(name, types)| {
-            let function = name.strip_prefix("std::iter::").or(of_list(name))?;
-            Some((function, types))
-        });
-        let Some((function, types)) = called.filter(|_| check::is_loud(n, self.sigs)) else {
-            return self.source_back(n).map(Rc::new);
-        };
-        if function == "rev" {
-            return self.open(&n.kids[0]);
-        }
-        let of = self.open_back(&n.kids[0])?;
-        Ok(Rc::new(match function {
-            "chain" => {
-                let last = self.open_back(&n.kids[1])?;
-                let is_second = self.zero();
-                Lazy::Chain {
-                    a: last,
-                    b: of,
-                    is_second,
-                }
-            }
-            // The first of them are the last here.
-            "take" | "skip" => {
-                let count = self.known_size(&of)?;
-                let some = self.number_in(&n.kids[1])?;
-                let left = self.word_local();
-                self.set(left, Expr::bin(Bin::Sub, count, Expr::Get(some)));
-                match function {
-                    "take" => Lazy::Skip { of, left },
-                    _ => Lazy::Take { of, left },
-                }
-            }
-            "enumerate" => {
-                let count = self.known_size(&of)?;
-                let i = self.word_local();
-                self.set(i, add(count, -1));
-                Lazy::Enumerate { of, i, step: -1 }
-            }
-            _ => self.stage_after(n, function, types, of)?,
-        }))
-    }
-
-    /// A list or a range from its end on. The list stays until the statement is over.
-    fn source_back(&mut self, n: &'a Node) -> R<Lazy> {
-        let ty = self.ty(n)?.target();
-        let from_last = |first: Expr, count: Expr, step: Expr| {
-            let more = Expr::bin(Bin::Mul, add(count, -1), step);
-            Expr::bin(Bin::Add, first, more)
-        };
-        if ty.is_range() {
-            let spot = self.spot(n)?;
-            let words = self.steady_place(spot.place).words(3);
-            let [x, left] = [self.word_local(), self.word_local()];
-            self.set(left, words[2].clone());
-            let mut step = words[1].clone();
-            self.hold(&mut step);
-            self.set(
-                x,
-                from_last(words[0].clone(), Expr::Get(left), step.clone()),
-            );
-            return Ok(Lazy::Numbers {
-                x,
-                step: Expr::bin(Bin::Sub, Expr::Const(0), step),
-                left: Some(left),
-            });
-        }
-        let elem = self.values_of(ty)?;
-        let step = 8 * self.layouts.stride(elem)? as i64;
-        let list = match self.is_chain(n)? {
-            true => self.collected(n)?,
-            false => {
-                let spot = self.spot(n)?;
-                self.as_list(spot)?
-            }
-        };
-        let list = self.steady(list);
-        let mut len = list.clone().load(0);
-        self.hold(&mut len);
-        let first = add(list, 8);
-        let at = self.word_local();
-        self.set(at, from_last(first.clone(), len.clone(), Expr::Const(step)));
-        let mut end = add(first, -step);
-        self.hold(&mut end);
-        Ok(Lazy::List {
-            at,
-            end,
-            step: -step,
-            stays: true,
-            len,
-        })
-    }
-
-    /// How many values are still to come, if that is known before one is asked for.
-    fn size_of(&mut self, lazy: &Lazy) -> Option<Expr> {
-        let lesser = |s: &mut Self, a: Expr, b: Expr| {
-            let least = s.word_local();
-            s.set(least, a);
-            let is_less = Expr::bin(Bin::Lt, b.clone(), Expr::Get(least));
-            s.out
-                .push(Stmt::If(is_less, vec![Stmt::Set(least, b)], Vec::new()));
-            Expr::Get(least)
-        };
-        match lazy {
-            Lazy::List { len, .. } => Some(len.clone()),
-            Lazy::Numbers { left, .. } => left.map(Expr::Get),
-            Lazy::Map { of, .. } | Lazy::Enumerate { of, .. } | Lazy::Inspect { of, .. } => {
-                self.size_of(of)
-            }
-            Lazy::Take { of, left } => Some(match self.size_of(of) {
-                Some(all) => lesser(self, all, Expr::Get(*left)),
-                None => Expr::Get(*left),
-            }),
-            Lazy::Skip { of, left } => {
-                let all = self.size_of(of)?;
-                let skipped = lesser(self, all.clone(), Expr::Get(*left));
-                Some(Expr::bin(Bin::Sub, all, skipped))
-            }
-            Lazy::Chain { a, b, .. } => {
-                let first = self.size_of(a)?;
-                let second = self.size_of(b)?;
-                Some(Expr::bin(Bin::Add, first, second))
-            }
-            Lazy::StepBy { of, n, .. } => {
-                let all = Expr::bin(Bin::Add, self.size_of(of)?, add(n.clone(), -1));
-                self.operation("/", Ty::I64, all, n.clone(), 0).ok()
-            }
-            _ => None,
-        }
-    }
-
-    fn known_size(&mut self, lazy: &Lazy) -> R<Expr> {
-        self.size_of(lazy)
-            .map_or_else(|| internal("a chain of a size nobody knows"), Ok)
-    }
-
     /// One of the functions of `iter` that give a chain.
     fn stage(&mut self, n: &'a Node, function: &str, types: &'static [Ty]) -> R<Lazy> {
         let of = match function {
@@ -705,7 +561,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The same after the chain that it goes on with.
-    fn stage_after(
+    pub(super) fn stage_after(
         &mut self,
         n: &'a Node,
         function: &str,
@@ -1029,7 +885,7 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Where the value of a `some` starts.
-    fn payload(&mut self, ty: Ty) -> R<usize> {
+    pub(super) fn payload(&mut self, ty: Ty) -> R<usize> {
         let shape = self.layouts.shape(Ty::with_args("option", &[ty]))?;
         Ok(shape.members[1].first().map_or(1, |p| p.at))
     }
@@ -1875,101 +1731,6 @@ impl<'a> Lowerer<'a> {
             Ok(())
         })?;
         Ok(words(&result))
-    }
-
-    /// A call of a function for lists whose loop over a chain the library has: it is put in here,
-    /// as a function of the program is that gives a chain.
-    fn put_in(&mut self, n: &'a Node, function: &str) -> R<Vec<Expr>> {
-        // Those without an answer for an empty list are the others and an error.
-        let (inner, asks) = match function {
-            "min" | "min_by" | "min_by_key" => (function.replacen("min", "least", 1), true),
-            "max" | "max_by" | "max_by_key" => (function.replacen("max", "greatest", 1), true),
-            _ => (function.to_string(), false),
-        };
-        let name = format!("{PUT_IN}{inner}");
-        let library = crate::prelude::library(Os::Windows)?;
-        let (Some(f), Some(sig)) = (library.function(&name)?, library.sigs.function(&name)) else {
-            return internal(format!("no function `{name}` to put in here"));
-        };
-        let types = self.target(n).map_or(&[] as &[Ty], |(_, types)| types);
-        let is_back = function == "rposition";
-        let lazy = match is_back {
-            true => self.open_back(&n.kids[0])?,
-            false => self.open(&n.kids[0])?,
-        };
-        let mut given = Vec::new();
-        for (k, param) in n.kids[1..].iter().zip(&sig.params[1..]) {
-            let ty = self.types.filled(*param, &sig.generics, types);
-            let mut words = self.value_of(k, ty)?;
-            self.hold_all(&mut words);
-            given.push((ty, words));
-        }
-        if is_back {
-            given.push((Ty::I64, vec![self.known_size(&lazy)?]));
-        }
-        let ret = self.types.filled(sig.ret, &sig.generics, types);
-        let line = self.line(n);
-        let own = self.vars.len();
-        let sigs = std::mem::replace(&mut self.sigs, &library.sigs);
-        let base = std::mem::replace(&mut self.base, own);
-        let generics = std::mem::replace(&mut self.generics, sig.generics.clone());
-        let args = std::mem::replace(&mut self.args, types);
-        let at_line = self.at_line.replace(line);
-        let made = self.done_here(f, lazy, given, ret);
-        self.sigs = sigs;
-        self.base = base;
-        self.generics = generics;
-        self.args = args;
-        self.at_line = at_line;
-        let made = made?;
-        if !asks {
-            return Ok(made);
-        }
-        let Ty::Named("option", [t]) = ret else {
-            return internal("no `option`");
-        };
-        let mut words = vec![Expr::Text(function.to_string())];
-        words.extend(self.blame(n));
-        let none = self.runtime("__none_in", words);
-        self.out.push(Stmt::If(
-            is_zero(made[0].clone()),
-            vec![Stmt::Do(none)],
-            Vec::new(),
-        ));
-        let at = self.payload(*t)?;
-        Ok(made[at..at + self.layouts.width(*t)?].to_vec())
-    }
-
-    /// What the body of a function gives whose first parameter is a chain. The variables of it
-    /// are gone then.
-    fn done_here(
-        &mut self,
-        f: &'a Node,
-        lazy: Rc<Lazy>,
-        given: Vec<(Ty, Vec<Expr>)>,
-        ret: Ty,
-    ) -> R<Vec<Expr>> {
-        let own = self.vars.len();
-        super::flow::changed_in_place(&f.kids[3], &mut self.in_memory);
-        let params = &f.kids[0].kids;
-        self.vars.push(Var {
-            lazy: Some(lazy),
-            ..Var::plain(&params[0].val, Ty::Unit, Place::Words(Vec::new()))
-        });
-        for (p, (ty, words)) in params[1..].iter().zip(given) {
-            self.declare(&p.val, ty, words)?;
-        }
-        let last = f.kids[3].kids.split_last();
-        let Some((last, before)) = last.filter(|(last, _)| last.kind == Kind::Return) else {
-            return internal(format!("`{}` does not end in a value", f.val));
-        };
-        for s in before {
-            self.stmt(s)?;
-        }
-        let mut words = self.value_of(&last.kids[0], ret)?;
-        self.hold_all(&mut words);
-        self.leave_with(own, &mut words)?;
-        Ok(words)
     }
 
     /// `for x in chain { }`, and a loop over a type of the program that says with `into_iter`
