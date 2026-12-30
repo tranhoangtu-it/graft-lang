@@ -158,7 +158,11 @@ fn is_kept(n: &Node, at: usize) -> bool {
         Kind::Assign | Kind::FieldInit | Kind::ArrayRepeat | Kind::Return | Kind::Break => at == 0,
         Kind::Block | Kind::AssignIndex => at + 1 == n.kids.len(),
         Kind::ArrayLit => true,
-        Kind::Call => at > 0 && n.val.starts_with('.') || matches!(&*n.val, "some" | "ok" | "err"),
+        // With an own `some` in the program that of the library is `option::some`.
+        Kind::Call => {
+            let last = n.val.rsplit("::").next().unwrap_or(&n.val);
+            at > 0 && n.val.starts_with('.') || matches!(last, "some" | "ok" | "err")
+        }
         _ => false,
     }
 }
