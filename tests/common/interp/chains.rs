@@ -544,7 +544,7 @@ impl<'a> Machine<'a> {
             Chain::StepBy(of, step, is_first) => {
                 if std::mem::take(is_first) {
                     let first = self.next(of)?;
-                    if count == 0 {
+                    if count == 0 || first.is_none() {
                         return Ok(first);
                     }
                     count -= 1;
@@ -901,10 +901,12 @@ impl<'a> Machine<'a> {
             },
             "clone" => from.clone().value(),
             "by_ref" => Source::new(Chain::Through(from.same())).value(),
-            // A chain in a variable goes on being one; without that both give a deque.
-            "to_deque" | "peekable" => match self.keeps_chains {
-                true => Source::new(Chain::Peekable(from.same(), None)).value(),
-                false => Val::list(self.all_of(from)?),
+            // A chain in a variable goes on being one; without that both give a deque. The first
+            // is what the parser writes around such a chain, and Rust has no step for it.
+            "to_deque" | "peekable" => match (self.keeps_chains, name) {
+                (true, "to_deque") => from.same().value(),
+                (true, _) => Source::new(Chain::Peekable(from.same(), None)).value(),
+                (false, _) => Val::list(self.all_of(from)?),
             },
             "peek" | "front" => {
                 let x = self.next(from)?;

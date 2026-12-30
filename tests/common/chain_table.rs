@@ -257,7 +257,7 @@ const ENDS: [(&str, Goes); 40] = [
 ];
 
 /// What `take`, `skip` and `zip` leave out is asked for in some of these and not in others.
-const LEFT_OUT: [&str; 31] = [
+const LEFT_OUT: [&str; 34] = [
     ".take(2).rev().step_by(2).next()",
     ".take(2).rev().step_by(2).nth(1)",
     ".take(1).rev().nth(1)",
@@ -289,10 +289,14 @@ const LEFT_OUT: [&str; 31] = [
     ".enumerate().zip(w.iter()).map(|((i, a), b)| a + b + i as i64).max()",
     ".skip(9).collect::<Vec<_>>()",
     ".rev().skip(9).take(3).collect::<Vec<_>>()",
+    // The first value is none already, and the source would go on.
+    ".map_while(|x| if say(x) == 4 { None } else { Some(x) }).step_by(2).nth(1)",
+    ".map_while(|x| if say(x) == 4 { None } else { Some(x) }).step_by(2).skip(2).next()",
+    ".map_while(|x| if say(x) == 4 { None } else { Some(x) }).skip(2).nth(1)",
 ];
 
 /// Whole statements about a chain, for which `CHAIN` stands.
-const STATEMENTS: [&str; 10] = [
+const STATEMENTS: [&str; 12] = [
     "let (a, b): (Vec<i64>, Vec<i64>) = CHAIN.partition(|x| say(*x) > 2);\nprintln!(\"{a:?} {b:?}\");",
     "let (a, b): (Vec<i64>, Vec<i64>) = CHAIN.map(|x| (x, say(x + 1))).unzip();\nprintln!(\"{a:?} {b:?}\");",
     "CHAIN.for_each(|x| println!(\"each {x}\"));",
@@ -302,6 +306,8 @@ const STATEMENTS: [&str; 10] = [
     "let mut it = CHAIN;\nlet mut other = it.clone();\nprintln!(\"{:?} {:?}\", it.nth(1), other.next());",
     "let mut it = CHAIN;\nprintln!(\"{:?}\", it.find(|x| say(*x) < 3));\nprintln!(\"{} {:?}\", it.any(|x| say(x) == 3), it.next());",
     "let mut it = CHAIN;\nprintln!(\"{} {:?}\", it.all(|x| say(x) != 3), it.next());",
+    "let mut it = CHAIN;\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.skip(9).take(2).collect::<Vec<_>>());",
+    "let mut it = CHAIN;\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.take(9).zip(w.iter().take(1)).last());",
     "let mut n = 0i64;\nlet all: Vec<i64> = std::iter::from_fn(|| { n += 1; if say(n) < 4 { Some(n) } else { None } }).chain(CHAIN).collect();\nprintln!(\"{all:?} {n}\");",
 ];
 
