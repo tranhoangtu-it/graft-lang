@@ -24,6 +24,19 @@ pub(super) fn reader(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether it is a function or a constant that Rust has for the types of numbers themselves.
+pub(super) fn belongs_to_numbers(name: &str) -> bool {
+    let of_kinds = [
+        "wrapping_",
+        "checked_",
+        "saturating_",
+        "overflowing_",
+        "from_",
+    ];
+    matches!(name, "from" | "try_from" | "pow" | "MAX" | "MIN" | "BITS")
+        || of_kinds.iter().any(|part| name.starts_with(part))
+}
+
 fn is_number(ty: Ty) -> bool {
     ty.is_whole() || ty.has_point() || ty.is_wide()
 }

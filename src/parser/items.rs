@@ -553,8 +553,11 @@ impl Parser {
                 }
             }
         };
+        let mut is_of_rust = true;
         if self.is_word("as") {
             self.bump()?;
+            let of = |w: &str| matches!(crate::defs::last_part(w), "From" | "TryFrom" | "FromStr");
+            is_of_rust = matches!(self.peek(), T::Ident(w) if of(w));
             self.bounds()?;
         }
         self.close_angle()?;
@@ -567,6 +570,11 @@ impl Parser {
                 return self.err("E0002", msg);
             }
         };
+        // `<u8>::try_from(x)` and `<u8 as TryFrom<i32>>::try_from(x)` are `u8::try_from(x)`.
+        let plain = of.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
+        let plain = plain.filter(|_| is_of_rust && super::said::belongs_to_numbers(&function));
+        let is_number = |of: &&str| Ty::parse(of).is_some_and(|t| t.is_scalar() || t.is_wide());
+        let of = plain.filter(is_number).unwrap_or(&of);
         let token = &mut self.toks[self.pos];
         token.t = T::Ident(format!("{of}::{function}"));
         token.start = start;

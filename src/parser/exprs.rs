@@ -810,10 +810,6 @@ impl Parser {
                 }
             }
         }
-        // `<u8>::try_from(x)` and `<u8 as TryFrom<i32>>::try_from(x)`
-        if let Some(known) = self.of_number_type(&name) {
-            name = known;
-        }
         // `Vec::<i64>::new()`
         if !types.is_empty() && *self.peek() == T::Colon && *self.peek2() == T::Colon {
             self.bump()?;
@@ -1018,17 +1014,6 @@ impl Parser {
                 ),
             }),
         }
-    }
-
-    /// `u8::try_from` for `<u8>::try_from`, unless the program has a function of that name, which
-    /// can be one of a trait that the type has.
-    fn of_number_type(&self, name: &str) -> Option<String> {
-        let (of, last) = name.strip_prefix('<')?.split_once(">::")?;
-        let is_number = Ty::parse(of).is_some_and(|ty| ty.is_scalar() || ty.is_wide());
-        let is_own = |w: &str| crate::defs::last_part(w) == last;
-        let mut named = self.toks.windows(2).filter(|w| w[0].t == T::Fn);
-        let has_own = named.any(|w| matches!(&w[1].t, T::Ident(w) if is_own(w)));
-        (is_number && !has_own).then(|| format!("{of}::{last}"))
     }
 
     /// What a path through a module of Rust's library stands for is never a function of the
