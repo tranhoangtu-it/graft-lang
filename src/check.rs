@@ -667,6 +667,9 @@ impl<'s> Checker<'s> {
             if cx.has_unseen {
                 self.changes_in_copies(f, &cx);
             }
+            if cx.has_counts {
+                self.owners_of_copies(f, &cx);
+            }
         }
         self.check_frame_size(f);
         self.check_own_clone(f, first);

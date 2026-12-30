@@ -276,6 +276,7 @@ fn parse_with(
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
+    p.counts = src.contains("strong_count");
     p.beside = beside;
     p.look_ahead();
     let mut items = Vec::new();
@@ -549,6 +550,8 @@ struct Parser {
     ordered: bool,
     /// Whether a `*` is kept that can matter, see `handles.rs`.
     keeps_stars: bool,
+    /// The text asks how many owners a shared value has, so a copy that is made is said.
+    counts: bool,
     /// Whether there was such a star in the function being read.
     has_stars: bool,
     /// Functions of the library that a `use` lets stand by their last name.
@@ -626,6 +629,7 @@ impl Parser {
             numbers: Vec::new(),
             ordered: false,
             keeps_stars: false,
+            counts: false,
             has_stars: false,
             imported: Vec::new(),
             has_channels: false,
@@ -662,6 +666,7 @@ impl Parser {
             sized: mem::take(&mut self.sized),
             streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
+            counts: self.counts,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
             functions: mem::take(&mut self.functions),

@@ -35,6 +35,8 @@ pub(crate) struct Program<'p> {
     /// Whether one of its types has something in it that changes although it is only lent.
     has_cells: OnceLock<bool>,
     has_statics: OnceLock<bool>,
+    /// The names of its functions that ask how many owners something has, once somebody asked.
+    counting: OnceLock<HashSet<String>>,
 }
 
 impl<'p> Program<'p> {
@@ -44,6 +46,7 @@ impl<'p> Program<'p> {
             unseen: OnceLock::new(),
             has_cells: OnceLock::new(),
             has_statics: OnceLock::new(),
+            counting: OnceLock::new(),
         }
     }
 
@@ -89,23 +92,45 @@ impl<'p> Program<'p> {
                 let changes = calls_of(f, *is_lent, &mut called);
                 (last_part(&f.val), changes, called)
             });
-            let calls: Vec<(&str, bool, Vec<&str>)> = calls.collect();
-            let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
-            for (name, _, called) in &calls {
-                for c in called {
-                    callers.entry(c).or_default().push(name);
-                }
-            }
-            let mut found: HashSet<&str> = HashSet::new();
-            let mut pending: Vec<&str> = calls.iter().filter(|c| c.1).map(|c| c.0).collect();
-            while let Some(name) = pending.pop() {
-                if found.insert(name) {
-                    pending.extend(callers.remove(name).unwrap_or_default());
-                }
-            }
-            found.into_iter().map(str::to_string).collect()
+            with_callers(calls.collect())
         })
     }
+
+    /// The names of the functions that ask how many owners a shared value has, themselves or by
+    /// what they call.
+    fn counting(&self) -> &HashSet<String> {
+        self.counting.get_or_init(|| {
+            let functions = self.items.iter().filter(|f| f.kind == Kind::Fn);
+            let calls = functions.map(|f| {
+                let mut called = Vec::new();
+                calls_of(f, false, &mut called);
+                (last_part(&f.val), called.contains(&COUNTS), called)
+            });
+            with_callers(calls.collect())
+        })
+    }
+}
+
+/// The function that tells how many owners a shared value has.
+const COUNTS: &str = "strong_count";
+
+/// The names of the functions that do something, as the `bool` says, and of all that call one of
+/// them. With each function are the names of those it calls.
+fn with_callers(calls: Vec<(&str, bool, Vec<&str>)>) -> HashSet<String> {
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (name, _, called) in &calls {
+        for c in called {
+            callers.entry(c).or_default().push(name);
+        }
+    }
+    let mut found: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&str> = calls.iter().filter(|c| c.1).map(|c| c.0).collect();
+    while let Some(name) = pending.pop() {
+        if found.insert(name) {
+            pending.extend(callers.remove(name).unwrap_or_default());
+        }
+    }
+    found.into_iter().map(str::to_string).collect()
 }
 
 /// Whether it is a `Cell` or the like, or something that can have anything in it.
@@ -120,6 +145,28 @@ fn has_inside(sigs: &Signatures, ty: Ty) -> bool {
     while let Some(t) = pending.pop() {
         match t {
             t if is_cell(t) => return true,
+            Ty::Named(name, args) => {
+                pending.extend_from_slice(args);
+                if let Some(def) = sigs.type_def(name).filter(|_| seen.insert(name)) {
+                    pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                }
+            }
+            Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a value of this type is or has an owner of something that is shared, which a copy of
+/// the value would be as well.
+pub(super) fn has_shared(sigs: &Signatures, ty: Ty) -> bool {
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut pending = vec![ty];
+    while let Some(t) = pending.pop() {
+        match t {
+            Ty::Named("arc", _) => return true,
+            Ty::Named("weak", _) => {}
             Ty::Named(name, args) => {
                 pending.extend_from_slice(args);
                 if let Some(def) = sigs.type_def(name).filter(|_| seen.insert(name)) {
@@ -162,6 +209,16 @@ impl Checker<'_> {
         if !(cx.unseen && cx.has_unseen) && self.changes_unseen(full, params) {
             cx.unseen = true;
             cx.has_unseen = true;
+        }
+        cx.has_counts |= self.asks_owners(full, params);
+    }
+
+    /// Whether the function `full` asks how many owners something has that is lent to it.
+    pub(super) fn asks_owners(&self, full: &str, params: &[Ty]) -> bool {
+        let shares = |p: &Ty| matches!(p, Ty::Ref(..) | Ty::Slice(..)) && has_shared(self.sigs, *p);
+        match full.strip_prefix(LIBRARY) {
+            Some(function) => function == "::arc::strong_count",
+            None => params.iter().any(shares) && self.program.counting().contains(last_part(full)),
         }
     }
 

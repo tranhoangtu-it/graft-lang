@@ -508,6 +508,10 @@ impl Parser {
                 let rest = habits::call(".to_vec", kids);
                 habits::call(".join", vec![rest, Node::new(Kind::Str, "", vec![])])
             }
+            // `first().cloned()` is an owner more, and what `first()` gives alone is none.
+            "cloned" | "copied" if self.counts && habits::gives_one(&kids[0]) => {
+                Node::new(Kind::Call, "clone", kids)
+            }
             "flush" if self.streams.has_own && kids.len() == 1 => habits::call(".flush_all", kids),
             _ if self.sockets || self.streams.has_own || !self.readers.is_empty() => {
                 let is_lent = kids.first().is_some_and(|k| k.kind == Kind::Ref);

@@ -454,10 +454,12 @@ impl<'s> Checker<'s> {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
             let looked = self.as_position(looked, name, cx);
             let handle = cx.resolve(looked.ty).handle();
-            Some(match want.is_some_and(|t| handle.is_some() && t.handle() == handle) {
-                true => looked,
-                false => self.receiver(&n.kids[0], name, looked, cx),
-            })
+            Some(
+                match want.is_some_and(|t| handle.is_some() && t.handle() == handle) {
+                    true => looked,
+                    false => self.receiver(&n.kids[0], name, looked, cx),
+                },
+            )
         };
         let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
         let is_place = matches!(

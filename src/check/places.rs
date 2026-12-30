@@ -242,12 +242,13 @@ impl<'s> Checker<'s> {
                 ty.name()
             );
             let mut fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
-            // `let b = a;` for a `&mut` is another name for the same place, and no copy.
+            // `let b = a;` for a `&` or a `&mut` is another name for the same place, and no copy.
             let is_let = matches!(cx.path.last(), Some((Kind::Let, 1)));
             let of = spot.var.and_then(|v| cx.vars[v].ty);
-            if is_let && spot.path.is_empty() && matches!(of, Some(Ty::Ref(_, true))) {
-                let lent = Node::new(Kind::Ref, "&mut", vec![n.clone()]);
-                fix = self.swap(cx, n, &lent, "borrow it on with `&mut`".to_string());
+            if let (true, true, Some(Ty::Ref(_, mutable))) = (is_let, spot.path.is_empty(), of) {
+                let how = if mutable { "&mut" } else { "&" };
+                let lent = Node::new(Kind::Ref, how, vec![n.clone()]);
+                fix = self.swap(cx, n, &lent, format!("borrow it on with `{how}`"));
             }
             self.error_if_owned(ty, "E0604", n, (cx.path_str(), msg), Some(fix), cx);
             return;
@@ -1163,7 +1164,7 @@ impl<'s> Checker<'s> {
 }
 
 /// The note on a part of a list, `v[a..b]`, that is lent to be changed where it is.
-const PART: &str = "part where it is";
+pub(super) const PART: &str = "part where it is";
 
 /// Whether it names a part of a list.
 pub(super) fn is_part(n: &Node) -> bool {

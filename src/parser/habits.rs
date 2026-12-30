@@ -55,6 +55,36 @@ const OF_SOME: [(&str, usize, &str); 6] = [
     (".min_by", 2, ".least_by"),
 ];
 
+/// Whether it is the call of a function that gives one of the elements, if there is one.
+pub(super) fn gives_one(n: &Node) -> bool {
+    let gives = [
+        "get",
+        "first",
+        "last",
+        "find",
+        "nth",
+        "next",
+        "next_back",
+        "peek",
+        "front",
+        "back",
+        "greatest",
+        "least",
+        "greatest_by_key",
+        "least_by_key",
+        "greatest_by",
+        "least_by",
+        "max",
+        "min",
+        "max_by_key",
+        "min_by_key",
+        "max_by",
+        "min_by",
+    ];
+    let name = n.val.strip_prefix('.').filter(|_| n.kind == Kind::Call);
+    name.is_some_and(|name| gives.contains(&name))
+}
+
 /// The function that gives an `option` where `n` is a call of one that gives the element.
 fn of_some(n: &Node) -> Option<&'static str> {
     let known = OF_SOME

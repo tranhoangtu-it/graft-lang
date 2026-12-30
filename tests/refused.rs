@@ -160,6 +160,35 @@ fn a_list_stays_alone_as_long_as_a_part_of_it_is_lent() {
         .starts_with("error: index 5 is out of range for length 4\n"));
 }
 
+/// `list.first()` and the like give a copy of the element, which owns what is shared as well: how
+/// many owners there are cannot be asked about that, neither here nor in a function.
+#[test]
+fn the_owners_of_a_copy_are_not_counted() {
+    let count = "fn count(a: &arc<string>) -> i64 { arc::strong_count(a) as i64 }\n";
+    let list = "let a = arc::new(\"a\".to_string()); let v = [clone(&a)]; ";
+    for body in [
+        "print(arc::strong_count(v.first().unwrap()));",
+        "if let some(x) = v.last() { print(count(x)); }",
+        "let x = v.get(0).unwrap(); print(count(x));",
+        "for x in v.rev() { print(arc::strong_count(x)); }",
+        "print(v.rev().map(|x| count(x)).sum());",
+        "let c = &v[..1]; print(count(&c[0]));",
+    ] {
+        let found = diag_codes(&format!("{count}{}", main_of(&format!("{list}{body}"))));
+        assert_eq!(found, ["E0408"], "{body}");
+    }
+    for body in [
+        "print(arc::strong_count(&v[0]));",
+        "for x in &v { print(count(x)); }",
+        "let x = &v[0]; let y = &x; print(count(y));",
+        "let x = clone(v.first()).unwrap(); print(count(&x));",
+        "let mut r = &v[..]; while !r.is_empty() { print(count(&r[0])); r = &r[1..]; }",
+    ] {
+        let found = diag_codes(&format!("{count}{}", main_of(&format!("{list}{body}"))));
+        assert!(found.is_empty(), "{body}: {found:?}");
+    }
+}
+
 #[test]
 fn every_function_that_takes_a_position_checks_it() {
     for (what, message) in [

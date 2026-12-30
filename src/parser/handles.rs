@@ -157,7 +157,9 @@ fn is_kept(n: &Node, at: usize) -> bool {
     match n.kind {
         Kind::Let | Kind::LetMut | Kind::LetTuple => at == 1,
         Kind::Assign | Kind::FieldInit | Kind::ArrayRepeat | Kind::Return | Kind::Break => at == 0,
-        Kind::Block | Kind::AssignIndex => at + 1 == n.kids.len(),
+        Kind::Block => at + 1 == n.kids.len(),
+        // What is added by a `+=` stays where it is.
+        Kind::AssignIndex => at + 1 == n.kids.len() && n.val.is_empty(),
         Kind::ArrayLit => true,
         // `(*x).sin()` is not the `sin` of a trait, see `star_counts`.
         Kind::Call if at == 0 && n.val.strip_prefix('.').is_some_and(is_of_numbers) => true,
