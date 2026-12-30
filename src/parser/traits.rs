@@ -298,9 +298,12 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
         ) || word.ends_with("fmt::Write")
     };
     let (mut depth, mut told) = (0, Vec::new());
+    let mut names: Vec<&str> = Vec::new();
     let mut is_start = false;
     let mut is_bound = false;
+    let mut end = open;
     for t in &toks[open..] {
+        end += 1;
         match &t.t {
             T::Lt | T::LParen | T::LBracket => {
                 depth += 1;
@@ -310,8 +313,9 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
             T::Shr => depth -= 2,
             T::Comma if depth == 1 => (is_start, is_bound) = (true, false),
             T::Colon if depth == 1 => is_bound = true,
-            T::Ident(_) if is_start => {
+            T::Ident(name) if is_start => {
                 told.push(false);
+                names.push(name);
                 is_start = false;
             }
             T::Ident(w) if is_bound && depth == 1 && says(w) => {
@@ -326,7 +330,29 @@ fn told_by_bounds(toks: &[Token], open: usize) -> Vec<bool> {
             break;
         }
     }
-    told
+    // `struct Heap<T, F> where F: Fn(&T, &T) -> bool {`
+    let is_end = |t: &&Token| matches!(t.t, T::LBrace | T::Semi | T::Eof);
+    let head = toks[end..].iter().take_while(|t| !is_end(t));
+    let is_where = |t: &&Token| matches!(&t.t, T::Ident(w) if w == "where");
+    let bounds: Vec<&T> = head.skip_while(|t| !is_where(t)).map(|t| &t.t).collect();
+    let is_function = |word: &str| matches!(crate::defs::last_part(word), "Fn" | "FnMut" | "FnOnce");
+    let (mut depth, mut of) = (0, None);
+    for (i, t) in bounds.iter().enumerate().skip(1) {
+        match t {
+            T::Lt | T::LParen | T::LBracket => depth += 1,
+            T::Gt | T::RParen | T::RBracket => depth -= 1,
+            T::Shr => depth -= 2,
+            T::Ident(name) if depth == 0 && bounds.get(i + 1) == Some(&&T::Colon) => {
+                of = names.iter().position(|n| n == name);
+            }
+            T::Ident(w) if depth == 0 && is_function(w) => {
+                if let Some(is) = of.and_then(|at: usize| told.get_mut(at)) {
+                    *is = true;
+                }
+            }
+            _ => {}
+        }
+    }    told
 }
 
 fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {

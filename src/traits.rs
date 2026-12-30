@@ -7,7 +7,7 @@
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
 use crate::defs::{FnSig, Signatures, DEBUG_TEXT, RESERVED_PREFIX};
-use crate::types::{intern, Ty, Whole, BUILTIN_TYPES, LEN, U64};
+use crate::types::{intern, Ty, Whole, BUILTIN_TYPES, LEN, PHANTOM, U64};
 
 /// The type parameter of a trait that stands for the type which has it.
 pub(crate) const SELF: &str = "Self";
@@ -306,13 +306,16 @@ impl Signatures {
 
     /// The `dyn` among the parts of a value of this type, if there is one.
     pub(crate) fn has_object(&self, ty: Ty) -> Option<Ty> {
-        self.object_in(ty, &|_| true, false)
+        self.object_in(ty, &|of| matches!(of, Ty::Dyn(..)), false)
     }
 
     /// The same for one that cannot be written out: neither its trait nor one that is written
-    /// for the `dyn` itself says how.
+    /// for the `dyn` itself says how. So it is with a `PhantomData`, which names its type.
     pub(crate) fn unwritten(&self, ty: Ty) -> Option<Ty> {
         let is_one = |of: Ty| {
+            if !matches!(of, Ty::Dyn(..)) {
+                return matches!(of, Ty::Named(PHANTOM, _));
+            }
             let has_own = self.has_own(of, "to_string") || self.has_own(of, DEBUG_TEXT);
             let all = self.lineage(of);
             !has_own && !all.contains(&DISPLAY) && !all.contains(&DEBUG)
@@ -329,7 +332,7 @@ impl Signatures {
         while let Some(t) = pending.pop() {
             t.any(&mut |part| {
                 match part {
-                    Ty::Dyn(..) if is_one(part) => found = Some(part),
+                    Ty::Dyn(..) | Ty::Named(PHANTOM, _) if is_one(part) => found = Some(part),
                     Ty::Named(name, _) if !seen.contains(&name) => {
                         seen.push(name);
                         let has_text = by_text

@@ -102,8 +102,23 @@ impl Parser {
             }
             operand = trait_args.first().copied();
         }
-        for (name, bounds) in self.bounds_ahead()? {
-            add_bounds(&mut generics, &name, bounds);
+        for (name, mut bounds) in self.bounds_ahead()? {
+            match bounds.ty.take().filter(|_| !bounds.converts) {
+                // `where F: Fn(i64) -> bool` says what `F` is, also before it.
+                Some(is) => {
+                    generics.retain(|p| p.val != name);
+                    let known = |t: Ty| matches!(t, Ty::Named(n, []) if n == name).then_some(is);
+                    let meant = |t: Ty| t.map(&mut |t| known(t));
+                    if let Some(of) = ty.ty.get() {
+                        ty.ty.set(meant(of));
+                    }
+                    made_of = made_of.map(meant);
+                    operand = operand.map(meant);
+                    trait_args = Ty::leak_all(&trait_args.iter().map(|t| meant(*t)).collect::<Vec<_>>());
+                    self.aliases.insert(name, (vec![], is));
+                }
+                None => add_bounds(&mut generics, &name, bounds),
+            }
         }
         self.skip_where()?;
         let is_param = |name: &str| generics.iter().any(|g| g.val == name);
@@ -855,11 +870,29 @@ impl Parser {
         })
     }
 
+    /// The type parameters of a struct or an enum, without those whose bound says what they are,
+    /// between `<` and `>` or behind `where`.
+    fn generics_of_type(&mut self) -> R<Option<Node>> {
+        let mut generics = self.generics()?;
+        for (name, bounds) in self.bounds_ahead()? {
+            let is_function = |ty: &Ty| matches!(ty, Ty::Fn(..) | Ty::Named("once", _));
+            let Some(is) = bounds.ty.filter(is_function) else {
+                continue;
+            };
+            if let Some(all) = &mut generics {
+                all.kids.retain(|p| p.val != name);
+            }
+            self.aliases.insert(name, (vec![], is));
+        }
+        let generics = generics.filter(|all| !all.kids.is_empty());
+        Ok(generics.map(traits::without_bounds))
+    }
+
     /// `struct Name<T> { field: type, .. }`; the fields are `Param` nodes.
     fn struct_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Struct)?;
         let name = self.type_name("a struct name")?;
-        let generics = self.generics()?.map(traits::without_bounds);
+        let generics = self.generics_of_type()?;
         self.skip_where()?;
         self.ordered = false;
         if matches!(self.peek(), T::LParen | T::Semi) {
@@ -928,7 +961,8 @@ impl Parser {
     fn enum_item(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Enum)?;
         let name = self.type_name("an enum name")?;
-        let generics = self.generics()?.map(traits::without_bounds);
+        let generics = self.generics_of_type()?;
+        self.skip_where()?;
         self.starts = false;
         self.first_variant = T::Eof;
         self.numbers.clear();

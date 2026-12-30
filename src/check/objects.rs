@@ -497,13 +497,14 @@ impl Checker<'_> {
     /// Reports a value that is to be written out and has something inside whose trait does not
     /// say how.
     pub(super) fn can_be_shown(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> bool {
-        let Some(Ty::Dyn(name, _)) = self.sigs.unwritten(ty) else {
-            return true;
+        let msg = match self.sigs.unwritten(ty) {
+            Some(Ty::Dyn(name, _)) => {
+                let name = last_part(name);
+                format!("a `dyn {name}` cannot be printed, since its trait does not say so; declare `trait {name}: Display` or `trait {name}: Debug`")
+            }
+            Some(_) => "`{:?}` of a `PhantomData` writes the whole path of a type, which a program here does not know; write an `impl fmt::Debug` for the type that has it, or print its other fields".to_string(),
+            None => return true,
         };
-        let name = last_part(name);
-        let msg = format!(
-            "a `dyn {name}` cannot be printed, since its trait does not say so; declare `trait {name}: Display` or `trait {name}: Debug`"
-        );
         self.error(cx, "E0207", n, msg, None);
         false
     }

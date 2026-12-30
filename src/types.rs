@@ -206,6 +206,9 @@ pub(crate) const FILE: &str = "std::File";
 /// The type of the pipe into a child, which is closed in the same way.
 pub(crate) const CHILD_STDIN: &str = "std::ChildStdin";
 
+/// The type of what holds nothing, `PhantomData`.
+pub(crate) const PHANTOM: &str = "std::PhantomData";
+
 /// The functions that end and copy a value of this type, for one where there is more to do
 /// than to free or copy its parts.
 pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
@@ -219,7 +222,8 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 33] = [
+const GUARDED: [(&str, &[&str]); 34] = [
+    (PHANTOM, &["PhantomData", "marker::PhantomData"]),
     ("std::Arguments", &["Arguments", "fmt::Arguments"]),
     ("std::DebugParts", &["DebugParts"]),
     ("std::Utf8Error", &["Utf8Error", "str::Utf8Error"]),
