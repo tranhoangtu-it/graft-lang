@@ -247,6 +247,7 @@ impl Gen {
         let kind = match (self.is_alone, self.of, self.rng.below(100)) {
             // Written into a closure that is kept, these are refused before anything else.
             (_, Use::Kept, 48..=59 | 72..=81) if self.rng.pct(85) => 40,
+            (_, Use::Kept, 60..=71) if self.rng.pct(85) => 44,
             (true, _, 32..=39 | 60..=100) => 0,
             (_, _, kind) => kind,
         };
@@ -312,14 +313,16 @@ impl Gen {
 
     fn test(&mut self, x: &str) -> Body {
         let k = self.rng.below(6);
-        let prints = self.of == Use::Direct || self.rng.pct(15);
+        // The parser refuses a closure that is kept and prints or changes something itself.
+        let shows = self.of == Use::Direct || self.rng.pct(15);
         let text = match self.rng.below(100) {
             0..=69 => return self.short_test(x),
-            70..=79 if prints => format!("{{ println!(\"  is {{}}\", {x}); {x} > {k} }}"),
+            70..=79 if shows => format!("{{ println!(\"  is {{}}\", {x}); {x} > {k} }}"),
             _ if self.is_alone => return self.short_test(x),
+            80..=93 if !shows => format!("say({x}) > {k}"),
             80..=86 => format!("{{ asked.set(asked.get() + 1); {x} > {k} }}"),
             87..=93 => format!("{{ log.borrow_mut().push({x}); {x} != {k} }}"),
-            _ if prints && self.may_change => {
+            _ if shows && self.may_change => {
                 let n = self.changed();
                 format!("{{ {n} += 1; {x} > {n} }}")
             }

@@ -1,6 +1,8 @@
 //! What `rustc` makes of Rust programs, to check the reference interpreter itself.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use graft::runner::Input;
@@ -12,18 +14,80 @@ pub struct Printed {
     pub panicked: bool,
 }
 
+/// What the programs of a normal run did when `rustc` had made them, so that it need not make them
+/// each time: a line for each, with a hash of the text and one of what it printed. This can only
+/// confirm. Whoever says something else about a program asks `rustc` itself.
+///
+/// `GRAFT_RUSTC_AGAIN=1` asks it about every program and writes the files anew.
+pub struct Known {
+    file: PathBuf,
+    ran: HashMap<u64, u64>,
+}
+
+impl Known {
+    pub fn read(what: &str) -> Known {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/common/rustc_ran")
+            .join(format!("{what}.txt"));
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let number = |s: &str| u64::from_str_radix(s, 16).ok();
+        let line = |l: &str| {
+            l.split_once(' ')
+                .and_then(|(a, b)| Some((number(a)?, number(b)?)))
+        };
+        let ran = match is_asked_again() {
+            true => HashMap::new(),
+            false => text.lines().filter_map(line).collect(),
+        };
+        Known { file, ran }
+    }
+
+    /// Whether `rustc` took the program, and it did this if anybody says what it did.
+    pub fn confirms(&self, src: &str, printed: Option<&Printed>) -> bool {
+        let did = self.ran.get(&hash(src));
+        did.is_some_and(|did| printed.is_none_or(|p| *did == p.hash()))
+    }
+
+    /// Writes down what these programs did, and forgets all others.
+    pub fn write<'a>(&self, all: impl Iterator<Item = (&'a str, &'a Printed)>) {
+        let line = |(src, p): (&str, &Printed)| format!("{:016x} {:016x}\n", hash(src), p.hash());
+        let folder = self.file.parent().expect("a folder");
+        std::fs::create_dir_all(folder).expect("make the folder");
+        std::fs::write(&self.file, all.map(line).collect::<String>()).expect("write what ran");
+    }
+}
+
+pub fn is_asked_again() -> bool {
+    super::setting("GRAFT_RUSTC_AGAIN", 0) == 1
+}
+
+impl Printed {
+    fn hash(&self) -> u64 {
+        hash(&format!("{} {}", self.panicked, self.out))
+    }
+}
+
+/// FNV-1a, which is the same for every version of Rust.
+fn hash(text: &str) -> u64 {
+    let step = |h: u64, b: u8| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, step)
+}
+
 const MARK: &str = "=== the program ";
 
 /// Runs whole Rust programs, all of them compiled as one, which takes a fraction of the time.
 /// Whole numbers wrap around as they do in Graft. `Err` says why `rustc` refuses a program; the
 /// others run without it.
 pub fn run_all(tag: &str, programs: &[String]) -> Vec<Result<Printed, String>> {
+    if programs.is_empty() {
+        return Vec::new();
+    }
     let dir = super::scratch_dir(tag);
     let (source, exe) = (dir.join("all.rs"), dir.join("all.exe"));
     let mut all: Vec<Result<Printed, String>> = vec![Err(String::new()); programs.len()];
     let mut left: Vec<usize> = (0..programs.len()).collect();
     // Some errors are looked for only where there are no others, so this can take a few rounds.
-    loop {
+    while !left.is_empty() {
         let (text, starts) = together(&left, programs);
         std::fs::write(&source, text).expect("write the programs");
         let made = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()))
@@ -48,7 +112,10 @@ pub fn run_all(tag: &str, programs: &[String]) -> Vec<Result<Printed, String>> {
         left.retain(|i| all[*i].as_ref().is_err_and(String::is_empty));
         assert!(left.len() < before, "rustc refuses all of it:\n{said}");
     }
-    let said = super::run_exe(&exe, &Input::default()).out;
+    let said = match left.is_empty() {
+        true => String::new(),
+        false => super::run_exe(&exe, &Input::default()).out,
+    };
     let _ = std::fs::remove_dir_all(&dir);
     let parts: Vec<&str> = said.split(MARK).skip(1).collect();
     assert_eq!(parts.len(), left.len(), "every program ends");

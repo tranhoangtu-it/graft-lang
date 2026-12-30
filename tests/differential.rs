@@ -279,6 +279,7 @@ fn chain_failure(name: &str, src: &str, why: &str) -> String {
 fn name_of(seed: u64, of: Use) -> String {
     format!("chain-{of:?}-{seed}").to_lowercase()
 }
+
 /// Runs `check` for the numbers below `count`, on several threads, and gives what it said in
 /// order.
 fn for_all<T: Send + 'static>(
@@ -352,36 +353,49 @@ fn interpreted(name: String, src: String) -> Tried {
 const PANICKED: &str = "the interpreter panicked";
 
 /// Whoever checks others has to be right: the interpreter must print of every program what
-/// `rustc` makes it print. Programs that the checker has no tree for are left out, which may be
+/// `rustc` makes it print, now or when `rustc_ran` was written. Programs that the checker has no tree for are left out, which may be
 /// `most_unknown` in a hundred.
 fn interpreter_agrees_with_rustc(what: &str, tried: Vec<Tried>, most_unknown: usize) {
     let count = tried.len();
-    let texts: Vec<String> = tried.iter().map(|t| t.src.clone()).collect();
-    let printed = rustc::run_all(&format!("rustc-{}", what.replace(' ', "-")), &texts);
-    let (mut wrong, mut why_not) = (Vec::new(), Vec::new());
-    for (t, want) in tried.iter().zip(&printed) {
-        let mut fails = |why: &str| wrong.push(chain_failure(&t.name, &t.src, why));
-        match (&t.ran, want) {
-            (_, Err(why)) => fails(&format!("this is no program for rustc: {why}")),
-            (Err(why), _) if why == PANICKED => fails(why),
-            (Err(why), _) => why_not.push(chain_failure(&t.name, &t.src, why)),
-            (Ok(ran), Ok(want)) => {
-                let got = rustc::Printed {
-                    out: ran.out.clone(),
-                    panicked: ran.code == 101,
-                };
-                if got != *want {
-                    fails(&format!(
-                        "the interpreter prints\n{got:?}\nand rustc's program\n{want:?}"
-                    ));
-                }
-            }
+    let printed = |t: &Tried| {
+        let ran = t.ran.as_ref().ok()?;
+        Some(rustc::Printed {
+            out: ran.out.clone(),
+            panicked: ran.code == 101,
+        })
+    };
+    let file = what.replace(' ', "-").to_lowercase();
+    let known = rustc::Known::read(&file);
+    let is_new = |t: &&Tried| !known.confirms(&t.src, printed(t).as_ref());
+    let new: Vec<&Tried> = tried.iter().filter(is_new).collect();
+    let texts: Vec<String> = new.iter().map(|t| t.src.clone()).collect();
+    let made = rustc::run_all(&format!("rustc-{file}"), &texts);
+    let mut wrong = Vec::new();
+    let mut fails = |t: &Tried, why: &str| wrong.push(chain_failure(&t.name, &t.src, why));
+    for (t, want) in new.iter().zip(&made) {
+        match (printed(t), want) {
+            (_, Err(why)) => fails(t, &format!("this is no program for rustc: {why}")),
+            (Some(got), Ok(want)) if got != *want => fails(
+                t,
+                &format!("the interpreter prints\n{got:?}\nand rustc's program\n{want:?}"),
+            ),
+            _ => {}
         }
     }
+    let mut why_not = Vec::new();
+    for t in &tried {
+        match &t.ran {
+            Err(why) if why == PANICKED => fails(t, why),
+            Err(why) => why_not.push(chain_failure(&t.name, &t.src, why)),
+            Ok(_) => {}
+        }
+    }
+    let panicked = |t: &&Tried| printed(t).is_some_and(|p| p.panicked);
     println!(
-        "{what}: {} of {count} compared with rustc, {} of them ended in an error, {} refused for their order; not compared:\n{}",
+        "{what}: {} of {count} compared with rustc, {} of these programs made just now, {} ended in an error, {} refused for their order; not compared:\n{}",
         count - why_not.len(),
-        printed.iter().flatten().filter(|p| p.panicked).count(),
+        new.len(),
+        tried.iter().filter(panicked).count(),
         tried.iter().filter(|t| t.is_refused).count(),
         why_not.join("\n")
     );
@@ -396,6 +410,10 @@ fn interpreter_agrees_with_rustc(what: &str, tried: Vec<Tried>, most_unknown: us
         count < 100 || why_not.len() * 100 <= count * most_unknown,
         "too few programs can be compared"
     );
+    if rustc::is_asked_again() {
+        let ran = new.iter().zip(&made);
+        known.write(ran.filter_map(|(t, p)| Some((t.src.as_str(), p.as_ref().ok()?))));
+    }
 }
 
 fn random_chains_are_interpreted_right(of: Use, most_unknown: usize) {
