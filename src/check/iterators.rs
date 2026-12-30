@@ -66,6 +66,38 @@ pub(crate) fn goes_on_after(function: &str) -> bool {
     ASKS.contains(&function)
 }
 
+/// What `stdin().lines().next()` and `stdin().lines().map(f).take(n)` are without reading more
+/// lines than that: the call `n` of `first` or `take` with `stdin().lines_up_to(n)` in it.
+pub(super) fn only_some_lines(n: &Node) -> Option<Node> {
+    fn up_to(n: &Node, count: &Node) -> Option<Node> {
+        let Some(Ty::Named(function, _)) = n.target.get() else {
+            return None;
+        };
+        let mut better = n.clone();
+        match function {
+            "std::Stdin::lines" => {
+                better.val = ".lines_up_to".to_string();
+                better.kids.push(count.clone());
+            }
+            "std::vec::map" | "std::vec::enumerate" => {
+                better.kids[0] = up_to(n.kids.first()?, count)?;
+            }
+            _ => return None,
+        }
+        Some(better)
+    }
+    let one = Node::new(Kind::Int, "1", vec![]);
+    match n.kids.as_slice() {
+        [lines] => {
+            let mut better = n.clone();
+            better.kids[0] = up_to(lines, &one)?;
+            Some(better)
+        }
+        [lines, count] => up_to(lines, count),
+        _ => None,
+    }
+}
+
 /// The function that says what a loop over a type of the program goes through, and what that is.
 pub(crate) fn gone_through(sigs: &Signatures, ty: Ty) -> Option<(&'static str, Ty)> {
     let Ty::Named(name, args) = ty else {

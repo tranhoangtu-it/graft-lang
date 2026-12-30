@@ -703,6 +703,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
         "as_bytes" | "into_bytes" if count == 1 => call(".bytes", args),
+
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
             call(&format!(".{name}"), args.swap_remove(0).kids)
@@ -1571,10 +1572,17 @@ impl Parser {
                     _ => false,
                 }
         };
+        // `input.by_ref().lines()` is about something that is read from.
+        let reads = |after: &[crate::lexer::Token]| {
+            let (dot, function) = (after.get(3).map(|t| &t.t), after.get(4).map(|t| &t.t));
+            dot == Some(&T::Dot)
+                && matches!(function, Some(T::Ident(f)) if f == "lines" || f.starts_with("read"))
+        };
         // A field can be called `next` as well.
         rest[..end]
             .windows(2)
-            .any(|w| asks(&w[0].t) && w[1].t == T::LParen)
+            .enumerate()
+            .any(|(i, w)| asks(&w[0].t) && w[1].t == T::LParen && !reads(&rest[i..end]))
             || (0..end.saturating_sub(8)).any(|i| {
                 // The arguments of a call have parentheses as well.
                 let before = (self.pos + i).checked_sub(1).map(|at| &self.toks[at].t);

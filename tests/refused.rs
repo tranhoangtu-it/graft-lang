@@ -300,6 +300,13 @@ fn an_iterator_that_goes_on_is_not_turned_around() {
     }
 }
 
+/// `lines` reads all there is, so nothing can go on after it.
+#[test]
+fn lines_of_what_goes_on_are_not_read_at_once() {
+    let src = "use std::io::{BufRead, Cursor, Read};\nfn main() { let mut c = Cursor::new(\"a\\nb\"); let v: Vec<_> = c.by_ref().lines().take(1).collect(); println!(\"{}\", v.len()); }\n";
+    assert_eq!(diag_codes(src), ["E0002"]);
+}
+
 /// Rust calls `inspect` for the last value first there.
 #[test]
 fn what_prints_in_a_chain_is_not_turned_around() {

@@ -460,6 +460,10 @@ impl Parser {
             let msg = "`rev` takes all values out of an iterator here, also those that nobody asks for; take them from its end with `next_back()`, or go through a copy: `it.clone().rev()`";
             return self.err("E0002", msg.to_string());
         }
+        if name == "lines" && kids[0].kind == Kind::Call && kids[0].val == ".by_ref" {
+            let msg = "`lines` reads all there is at once, and `by_ref` says that something goes on after it; read the lines that are wanted one by one, `input.read_line(&mut line)?`, or give all lines a name, `let mut lines = input.lines();`, and take from them";
+            return self.err("E0002", msg.to_string());
+        }
         let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
             true => habits::taking(name, kids.len()),
             false => name,

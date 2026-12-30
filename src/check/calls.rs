@@ -1092,6 +1092,15 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if matches!(callee.full.as_str(), "std::vec::first" | "std::vec::take") {
+            if let Some(better) = super::iterators::only_some_lines(n) {
+                let how = "read only the lines that are wanted".to_string();
+                let fix = self.swap(cx, n, &better, how);
+                let msg = "`lines` reads all lines of the input at once, and nothing is left for what reads after this; `lines_up_to(n)` reads the first ones".to_string();
+                self.error(cx, "E0604", n, msg, Some(fix));
+                return None;
+            }
+        }
         if callee.full == "std::option::flatten" {
             // `for x in lists.get(key).into_iter().flatten()`: what is in the list, if there is one.
             let inside = first.as_ref().map(|l| cx.resolve(l.ty).target());
