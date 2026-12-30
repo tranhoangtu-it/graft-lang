@@ -538,7 +538,9 @@ impl Parser {
             _ => false,
         };
         // `list.pop().into_iter().collect()`: what a function gives may be an `option`.
-        let is_open = begins_here && n.kind == Kind::Call && n.val.starts_with('.');
+        // What was made for `collect` itself has no place in the text yet.
+        let is_same = n.span.end != 0;
+        let is_open = begins_here && is_same && n.kind == Kind::Call && n.val.starts_with('.');
         // `(0..n).map(f)` does nothing yet when `f` shows, unless something says that it is done.
         let is_late = is_list && super::late::shows(&n) && super::late::is_of_range(&n);
         let is_done = is_open || is_late || goes_through && habits::has_function(&n);
