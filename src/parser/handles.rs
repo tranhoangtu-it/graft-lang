@@ -106,9 +106,11 @@ pub(super) fn share(toks: &mut [crate::lexer::Token]) {
         return;
     }
     let shares = |t: &T| matches!(t, T::Ident(w) if is_shared_by(w));
-    // What happens at the end of a value happens once, when its last owner is gone.
+    // What happens at the end of a value happens once, when its last owner is gone, and a
+    // `clone` of its own does not run for one more owner.
     let has_end = |w: &[crate::lexer::Token]| {
-        w[1].t == T::For && matches!(&w[0].t, T::Ident(n) if n.rsplit("::").next() == Some("Drop"))
+        let is_one = |n: &str| matches!(n.rsplit("::").next(), Some("Drop" | "Clone"));
+        w[1].t == T::For && matches!(&w[0].t, T::Ident(n) if is_one(n))
     };
     if !toks.iter().any(|t| shares(&t.t)) && !toks.windows(2).any(has_end) {
         return;

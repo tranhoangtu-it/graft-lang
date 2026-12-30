@@ -66,6 +66,7 @@ pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatu
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, SAME};
+pub(crate) use copies::copies_plainly;
 pub(crate) use foreign::ITSELF;
 pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
@@ -681,7 +682,6 @@ impl<'s> Checker<'s> {
             self.copies_of_one(f, &cx);
         }
         self.check_frame_size(f);
-        self.check_own_clone(f, first);
         if self.diags.len() == before {
             self.check_value_sizes(f);
         }

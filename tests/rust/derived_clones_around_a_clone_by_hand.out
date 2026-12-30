@@ -1,0 +1,10 @@
+clone 1
+clone 2
+clone 3
+clone 4
+Outer { a: T { id: 101, name: "t1" }, list: [T { id: 102, name: "t2" }, T { id: 103, name: "t3" }], o: Some(T { id: 104, name: "t4" }), n: 5 }
+clone 6
+A(T { id: 106, name: "t6" })
+clone 7
+B { t: T { id: 107, name: "t7" }, k: 1 }
+C

@@ -1,0 +1,8 @@
+true false true
+Ok([1, 2])
+true
+Ok([1, 2])
+None
+6
+None
+Some(6)

@@ -1319,6 +1319,14 @@ pub(super) fn as_function(given: Node) -> Node {
     new(Kind::Lambda, "", parts.collect())
 }
 
+/// `|x| x.clone()`
+pub(super) fn cloner(span: crate::ast::Span) -> Node {
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let copy = new(Kind::Call, ".clone", vec![new(Kind::Var, "x", vec![])]);
+    let body = new(Kind::Block, "", vec![copy]);
+    new(Kind::Lambda, "", vec![new(Kind::Bind, "x", vec![]), body])
+}
+
 /// `|x| Some(x)` for `Some`.
 fn maker(name: Node) -> Node {
     let span = name.span;

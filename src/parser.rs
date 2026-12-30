@@ -99,6 +99,10 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// A type has a `clone` that does more than to copy, so it matters where one is made.
+    pub copies: bool,
+    /// Those that the file has are known to do nothing else.
+    pub plain_copies: bool,
     /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
     pub assigns: bool,
     /// One of them takes a number, so the same goes for `x = x * 2`.
@@ -151,6 +155,7 @@ impl Beside {
     pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
+            copies: texts.clone().any(|text| text.contains("Clone for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts
@@ -169,6 +174,9 @@ impl Beside {
     pub(crate) fn of(items: &[Node]) -> Beside {
         let mut beside = Beside::default();
         items.iter().for_each(|i| beside.add(i));
+        if items.iter().any(|i| i.val.ends_with("::clone")) && counts_copies(items) {
+            (beside.ends, beside.copies) = (true, true);
+        }
         beside
     }
 
@@ -247,6 +255,11 @@ impl Beside {
     }
 }
 
+/// Whether a type has a `clone` that does more than to copy.
+fn counts_copies(items: &[Node]) -> bool {
+    crate::defs::signatures(items).has_copiers()
+}
+
 /// Parses a file of the root module.
 pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
     parse_in(src, file, "")
@@ -309,6 +322,7 @@ fn parse_with(
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
+    let around = beside.clone();
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
@@ -347,6 +361,14 @@ fn parse_with(
     }
     if has_own {
         own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
+    }
+    // Whether a `clone` that was written by hand does more than to copy shows when all is read.
+    if p.beside.copies && !around.copies && !counts_copies(&items) {
+        let beside = Beside {
+            plain_copies: true,
+            ..around
+        };
+        return parse_with(src, file, module, beside);
     }
     same_type::one_for_texts(&mut items);
     if module.is_empty() {
@@ -543,6 +565,10 @@ struct Parser {
     traits: HashMap<String, traits::Given>,
     /// What the types of the file have more than once: the type and the name.
     several: HashSet<(String, String)>,
+    /// The types whose `clone` was written by hand.
+    counted: Vec<String>,
+    /// The file has such types, and calls macros.
+    is_rust: bool,
     /// The types whose values can be compared by what they derive, each with the trait.
     derived: Vec<(String, String)>,
     /// The variables of the current function that stand for a text whose bytes they were made of,
@@ -712,6 +738,8 @@ impl Parser {
             aliased_arrays: HashMap::new(),
             traits: HashMap::new(),
             several: HashSet::new(),
+            counted: Vec::new(),
+            is_rust: false,
             derived: Vec::new(),
             seen_as_bytes: Vec::new(),
             known: Vec::new(),
@@ -795,6 +823,8 @@ impl Parser {
             counts: mem::take(&mut self.counts),
             traits: mem::take(&mut self.traits),
             several: mem::take(&mut self.several),
+            counted: mem::take(&mut self.counted),
+            is_rust: self.is_rust,
             derived: mem::take(&mut self.derived),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),

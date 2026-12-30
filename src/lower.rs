@@ -324,6 +324,8 @@ struct Lowerer<'a> {
     /// The line and the record to blame, when the caller handed them on.
     place: Option<(Local, Local)>,
     needs: Vec<Instance>,
+    /// The program says at this point that a copy is made.
+    is_told: bool,
     /// The lambdas of the function.
     inner: Vec<Func>,
     /// The functions around the lambda that is being lowered, the innermost last.
@@ -383,6 +385,8 @@ impl<'a> Lowerer<'a> {
             ret_at: None,
             place: None,
             needs: Vec::new(),
+            // What the library copies was looked at where it is called.
+            is_told: sigs.runtime,
             inner: Vec::new(),
             outer: Vec::new(),
             around: None,

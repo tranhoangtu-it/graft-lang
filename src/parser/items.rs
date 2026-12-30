@@ -503,7 +503,9 @@ impl Parser {
                 _ => self.kept_type()?,
             };
             let known = ty.ty.get().filter(|_| is_lent);
-            if let Some(fixed) = known.filter(|t| t.is_fixed()) {
+            let is_counted =
+                |t: &Ty| matches!(t, Ty::Named(n, _) if self.counted.iter().any(|c| c == n));
+            if let Some(fixed) = known.filter(|t| t.is_fixed() || is_counted(t)) {
                 let place = Ty::Ref(fixed.leak(), true);
                 let place_type = Node::new(Kind::Type, place.name(), vec![]).at(ty.span);
                 place_type.ty.set(place);

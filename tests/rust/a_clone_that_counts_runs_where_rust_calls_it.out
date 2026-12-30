@@ -1,0 +1,39 @@
+  clone 1
+z1 Tracked { id: 1, gen: 0 } Tracked { id: 1, gen: 1 }
+  clone 2
+  clone 2
+z2 [1, 1, 0]
+  clone 2
+  clone 2
+  clone 2
+z3 [2, 2, 1]
+z4 0 0
+z5 1 2
+z6 1 Some(1)
+z7 2
+z8 1
+  clone 3
+z9 0 1 o
+  clone 4
+z10 Some(0) Some(1)
+z11 0 0 0
+  clone 6
+z12 0 1
+z13 0 0
+  clone 7
+  clone 8
+0 0 1 1 z14
+  clone 7
+  clone 8
+  clone 7
+  clone 8
+z15 1 1
+  clone 9
+z16 0 1
+  clone 10
+  clone 11
+z17 [(10, 0), (10, 1), (11, 6)]
+  clone 10
+  clone 10
+  clone 11
+z18 [(11, 7), (10, 2), (10, 1)]

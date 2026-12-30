@@ -1317,6 +1317,12 @@ impl<'a> Lowerer<'a> {
         for v in &mut values {
             self.hold(v);
         }
+        if self.types.counted_in(elem).is_some() {
+            let count = self.after(&mut values, |s| s.word(&n.kids[1]))?;
+            values.push(count);
+            values.extend(self.blame(n));
+            return Ok(self.library("__repeat_own", Ty::leak_all(&[elem]), values));
+        }
         let value = self.kept(values, elem)?;
         let mut words = vec![self.borrowed(value.place, elem)?];
         let count = self.after(&mut words, |s| s.word(&n.kids[1]))?;

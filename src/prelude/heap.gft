@@ -395,6 +395,19 @@ fn __repeat<T>(value: &T, count: i64, __line: i64, __site: i64) -> vec<T> {
     __own(list)
 }
 
+// The same for a value whose copies are counted: the last element is the value itself.
+fn __repeat_own<T>(value: T, count: i64, __line: i64, __site: i64) -> vec<T> {
+    if count <= 0 {
+        return __repeat(value, count);
+    }
+    let mut out: vec<T> = [];
+    for i in 1..count {
+        out.push(clone(value));
+    }
+    out.push(value);
+    out
+}
+
 // ---- strings ----------------------------------------------------------------
 
 // Writes `n` bytes at the end of a string. Gives the string in its new place.

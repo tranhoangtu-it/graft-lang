@@ -248,6 +248,35 @@ fn compared<'t>(before: &'t [Token], name: &'t str) -> impl Iterator<Item = (Str
     })
 }
 
+/// Whether the function that comes next is the one of an `impl Clone for Name`: how often a value
+/// is copied can show then, as it does when a value goes away.
+fn in_clone(before: &[Token]) -> bool {
+    let head = before.iter().rev().take(16);
+    let mut head = head.skip_while(|t| t.t != T::For).skip(1);
+    matches!(head.next().map(|t| &t.t), Some(T::Ident(w)) if w.rsplit("::").next() == Some("Clone"))
+}
+
+/// Whether the `clone` that comes next is called on what something leads to: `(*shared).clone()`,
+/// `shared.as_ref().clone()`.
+fn is_of_what_is_behind(before: &[Token]) -> bool {
+    let [.., close, dot] = before else {
+        return false;
+    };
+    let has_star = |t: &Token| t.t == T::Star;
+    let is_ref = |t: &Token| matches!(&t.t, T::Ident(w) if w.ends_with("as_ref"));
+    let near = &before[before.len().saturating_sub(9)..];
+    dot.t == T::Dot && close.t == T::RParen && near.iter().any(|t| has_star(t) || is_ref(t))
+}
+
+/// The type that the `impl .. for Name {` before the tokens is for.
+fn type_before(before: &[Token]) -> Option<String> {
+    let at = before.iter().rposition(|t| t.t == T::For)?;
+    match before.get(at + 1).map(|t| &t.t) {
+        Some(T::Ident(name)) => Some(name.clone()),
+        _ => None,
+    }
+}
+
 /// Whether the type that goes on after a `[` says how many elements it has.
 fn has_length(rest: &[Token]) -> bool {
     let mut depth = 0;
@@ -598,6 +627,7 @@ impl Parser {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
+                    "clone" => self.keeps_stars |= is_of_what_is_behind(&self.toks[..i]),
                     w if handles::is_cell(w) => {
                         self.has_cells = true;
                         self.keeps_stars |= handles::is_hint(w);
@@ -626,6 +656,14 @@ impl Parser {
                         }
 
                         self.beside.iter |= own == "iter";
+                        let is_copy = own == "clone" && !self.beside.plain_copies;
+                        // `fn Name::clone(..)`, as it is called when it was read once.
+                        let of = name.rsplit_once("::").map(|(of, _)| of.to_string());
+                        if is_copy && (of.is_some() || in_clone(&self.toks[..i])) {
+                            let of = of.or_else(|| type_before(&self.toks[..i]));
+                            self.counted.extend(of);
+                            (self.beside.ends, self.beside.copies) = (true, true);
+                        }
                         if own == "drop" {
                             self.beside.ends = true;
                             // `impl Drop for Name { fn drop`, `fn Name::drop`
@@ -650,6 +688,7 @@ impl Parser {
                 _ => {}
             }
         }
+        self.is_rust = self.beside.copies && super::own_functions::is_rust(&self.toks);
         self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);

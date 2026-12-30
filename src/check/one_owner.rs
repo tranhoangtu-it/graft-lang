@@ -40,6 +40,14 @@ fn is_of_library(full: &str) -> bool {
 }
 
 impl Checker<'_> {
+    /// Why a value of this type has one owner.
+    fn why_one(&self, ty: Ty) -> &'static str {
+        match self.sigs.copier(ty) {
+            Some(_) => "`clone` of its own that does more than to copy",
+            None => "function `drop`",
+        }
+    }
+
     /// Reports the calls in a function that would copy what there can be no copy of.
     pub(super) fn copies_of_one(&mut self, f: &Node, cx: &Cx<'_>) {
         if self.sigs.runtime || !self.sigs.has_destructors() {
@@ -68,8 +76,9 @@ impl Checker<'_> {
                         false => "write a loop that looks at each, `for x in &list { .. }`, or takes each out of the list, `for x in list { .. }`",
                     };
                     let msg = format!(
-                        "`{name}` makes a copy of a `{}`, which has one owner, since it has a function `drop`; {instead}",
-                        ty.name()
+                        "`{name}` makes a copy of a `{}`, which has one owner, since it has a {}; {instead}",
+                        ty.name(),
+                        self.why_one(ty)
                     );
                     let path = cx.path_of(n).unwrap_or_default();
                     self.emit("E0201", msg, n.span, path, None);
@@ -79,8 +88,9 @@ impl Checker<'_> {
             let part = n.ty.get().filter(|_| is_part);
             if let Some(ty) = part.and_then(|t| self.sigs.with_drop(t)) {
                 let msg = format!(
-                    "a part of a list is a copy, and there is none of a `{}`, which has one owner, since it has a function `drop`; use the elements where they are, by their index",
-                    ty.name()
+                    "a part of a list is a copy, and there is none of a `{}`, which has one owner, since it has a {}; use the elements where they are, by their index",
+                    ty.name(),
+                    self.why_one(ty)
                 );
                 let path = cx.path_of(n).unwrap_or_default();
                 self.emit("E0201", msg, n.span, path, None);
@@ -360,7 +370,10 @@ impl Checker<'_> {
         args: &'static [Ty],
         seen: &mut HashSet<(&'static str, &'static [Ty])>,
     ) -> Option<Ty> {
+        // Rust calls `clone` there as well.
+        let is_told = matches!(full, "std::arc::make_mut" | "std::arc::unwrap_or_clone");
         if !is_of_library(full)
+            || is_told
             || !args.iter().any(|a| self.sigs.with_drop(*a).is_some())
             || !seen.insert((full, args))
         {

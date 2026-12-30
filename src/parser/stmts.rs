@@ -539,6 +539,13 @@ impl Parser {
         Ok(Node::new(Kind::Assign, name, vec![value]).at(span))
     }
 
+    /// Whether the type that comes next is `Vec<&T>` or `Option<&T>`.
+    fn holds_looks(&self) -> bool {
+        let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        let is_one = matches!(at(0), Some(T::Ident(w)) if w == "Vec" || w == "Option");
+        is_one && at(1) == Some(&T::Lt) && at(2) == Some(&T::Amp)
+    }
+
     fn let_stmt(&mut self, start: u32) -> R<Node> {
         self.bump()?;
         let mutable = self.eat(&T::Mut)?;
@@ -568,10 +575,24 @@ impl Parser {
         let is_typed = self.eat(&T::Colon)?;
         self.written = None;
         let mut exact = None;
+        let looks = self.beside.copies && self.holds_looks();
         let ty = if is_typed {
-            let ty = self.ty()?;
+            let mut ty = self.ty()?;
             exact = self.written.or(ty.ty.get());
             self.note_written(&name);
+            if looks {
+                // Whether these are places or copies, the value says.
+                let any = Ty::named("_");
+                let open = match ty.ty.get() {
+                    Some(Ty::Vec(_)) => Some(Ty::Vec(any.leak())),
+                    Some(Ty::Named(of, [_])) => Some(Ty::with_args(of, &[any])),
+                    _ => None,
+                };
+                if let Some(open) = open {
+                    ty = Node::new(Kind::Type, open.name(), vec![]).at(ty.span);
+                    ty.ty.set(open);
+                }
+            }
             ty
         } else {
             let p = self.last_end;

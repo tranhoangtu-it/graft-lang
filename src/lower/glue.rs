@@ -173,6 +173,18 @@ impl Lowerer<'_> {
     }
 
     fn clone_glue(&mut self, ty: Ty, value: Expr) -> R<()> {
+        // Whoever needs this was told to make a copy.
+        self.is_told = true;
+        // `impl Clone for Box<dyn Shape>`
+        let of_object = match ty {
+            Ty::Dyn(..) => self.types.function_for(ty, "clone", &[]),
+            _ => None,
+        };
+        if let Some((full, args)) = self.types.copier(ty).or(of_object) {
+            let symbol = self.symbol_of(full, args);
+            let words = self.result_of(Callee::Fn(symbol), vec![value], ty)?;
+            return self.give(words);
+        }
         if let Ty::Dyn(..) = ty {
             return self.clone_object(ty, value);
         }
@@ -208,13 +220,13 @@ impl Lowerer<'_> {
         }
         let place = self.lent(value, ty)?;
         let tag = self.tag(ty, &place)?;
-        let width = self.layouts.width(ty)?;
-        let is_enum = self.layouts.shape(ty)?.is_enum;
+        let shape = self.layouts.shape(ty)?;
+        let is_enum = shape.is_enum;
         self.for_members(ty, &tag, |s, i, parts| {
             if is_enum && !parts.iter().any(|p| p.in_cell || s.layouts.is_owned(p.ty)) {
                 return Ok(());
             }
-            let mut words = vec![Expr::Const(0); width];
+            let mut words = shape.nothing();
             if is_enum {
                 words[0] = Expr::Const(i as i64);
             }

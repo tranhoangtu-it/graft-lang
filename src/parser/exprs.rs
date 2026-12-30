@@ -280,7 +280,12 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
-            if matches!(self.peek(), T::Dot | T::LBracket) && !self.star_counts(&n) {
+            // `(*shared).clone()` is a copy of the value and no other owner of it.
+            let is_copy = self.keeps_stars
+                && *self.peek() == T::Dot
+                && matches!(self.peek2(), T::Ident(w) if w == "clone");
+            let is_place = matches!(self.peek(), T::Dot | T::LBracket);
+            if is_place && !is_copy && !self.star_counts(&n) {
                 n = unstarred(n);
             }
             n = match self.peek() {
@@ -470,6 +475,36 @@ impl Parser {
             true => habits::taking(name, kids.len()),
             false => name,
         };
+        // Each of these calls `clone` for every element, or for the one that is there.
+        let name = match (name, &mut kids[..]) {
+            // In the canonical text `to_vec` is what `collect` was.
+            ("cloned", [_]) if self.beside.copies => {
+                kids.push(habits::cloner(self.span(start, end)));
+                "map"
+            }
+            ("to_vec", [_]) if self.is_rust => {
+                kids.push(habits::cloner(self.span(start, end)));
+                "map"
+            }
+            ("extend_from_slice", [_, more]) if self.beside.copies => {
+                let span = more.span;
+                let list = std::mem::replace(more, Node::new(Kind::Block, "", vec![]));
+                let kids = vec![habits::looked_at(list), habits::cloner(span)];
+                let copies = Node::new(Kind::Call, ".map", kids).at(span);
+                *more = Node::new(Kind::Call, ".to_vec", vec![copies]).at(span);
+                "extend"
+            }
+            // `all.extend(more.iter().cloned())`
+            ("extend", [_, more])
+                if self.beside.copies && more.val == ".map" && more.kids.len() == 2 =>
+            {
+                let span = more.span;
+                let copies = std::mem::replace(more, Node::new(Kind::Block, "", vec![]));
+                *more = Node::new(Kind::Call, ".to_vec", vec![copies]).at(span);
+                "extend"
+            }
+            _ => name,
+        };
         let is_same = begins_here && matches!(name, "copied" | "cloned");
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
@@ -590,6 +625,20 @@ impl Parser {
             "fmt" if self.shows_debug && kids.len() == 2 => habits::debug_of(kids),
             // That of a `Formatter`, unless the program has one.
             "pad" if is_own(name) => Node::new(Kind::Call, ".pad", kids),
+            // `shared.as_ref().clone()` is a copy of the value and no other owner of it.
+            "as_ref"
+                if self.keeps_stars
+                    && kids.len() == 1
+                    && is_place
+                    && *self.peek() == T::Dot
+                    && matches!(self.peek2(), T::Ident(w) if w == "clone") =>
+            {
+                Node::new(Kind::Unary, "*", kids)
+            }
+            // Every value is a copy there, and of `vec![x; n]` the last one is `x` itself.
+            "take" if self.beside.copies && kids[0].val == "std::iter::repeat" => {
+                Node::new(Kind::Call, ".take", kids)
+            }
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
             _ if stays_there && kids.len() == 1 => Node::new(Kind::Call, crate::ast::AS_REF, kids),
             // The list stays until the statement is over, which can show.

@@ -99,7 +99,7 @@ fn uses_of(toks: &[Token], name: &str) -> Uses {
 }
 
 /// Whether the file calls a macro, as every program in Rust that prints does.
-fn is_rust(toks: &[Token]) -> bool {
+pub(super) fn is_rust(toks: &[Token]) -> bool {
     toks.windows(3).any(|w| {
         matches!(w[0].t, T::Ident(_))
             && w[1].t == T::Bang

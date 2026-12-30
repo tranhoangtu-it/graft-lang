@@ -1,0 +1,7 @@
+[20] 5
+Ok(2) [100]
+Ok(2) [500]
+Err("no macro zz")
+Some("x1: invalid digit found in string")
+Err("empty")
+Push(2)

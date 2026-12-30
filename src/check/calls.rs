@@ -220,7 +220,8 @@ impl<'s> Checker<'s> {
         let elem = ty.element().or(ty.items());
         // The other list of a `zip` or a `chain`, whatever is in it.
         let is_beside = matches!(cx.path.last(), Some((Kind::Call, at)) if *at > 0);
-        let elem = elem.filter(|e| is_beside || self.sigs.shows_end(*e));
+        let shows = |e: &Ty| self.sigs.shows_end(*e) || self.sigs.counted_in(*e).is_some();
+        let elem = elem.filter(|e| is_beside || shows(e));
         let is_own = |spot: &Spot| spot.movable == Movable::Yes;
         let is_lent = !looked.spot.as_ref().is_none_or(is_own);
         // `let mut it = list.into_iter().map(f);` is asked for one value after the other,
