@@ -1530,6 +1530,8 @@ impl<'s> Checker<'s> {
         // A parameter that is a `&mut` already is handed on by its name.
         let passed_on = looked.is_lent_whole(&cx.vars);
         let wrong_kind = match (a.kind == Kind::Ref, a.val == "&mut") {
+            // `m.entry(k).or_default().len()` adds the entry and looks at it.
+            (true, true) if receiver => false,
             (true, is_mut) => is_mut != mutable,
             _ => mutable && !receiver && !passed_on,
         };

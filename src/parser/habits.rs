@@ -636,14 +636,18 @@ const TAKES_NONE: [&str; 4] = ["collect", "enumerate", "peekable", "sum"];
 pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     // The function says whether it changes what it is called on.
     let receiver = args.remove(0);
+    // `m.entry(k).or_default().len()` adds the entry although it is only looked at.
+    let is_added = is_new_entry(&receiver) && !changes::is_known_change(name);
     // `(&mut numbers).take(2)` takes them out of what gives them, which goes on after that.
-    let goes_on = receiver.kind == Kind::Ref
+    let goes_on = !is_added
+        && receiver.kind == Kind::Ref
         && receiver.val == "&mut"
         && is_place(&receiver.kids[0])
         && args.len() == usize::from(TAKES_ONE.contains(&name))
         && (TAKES_ONE.contains(&name) || TAKES_NONE.contains(&name));
     let receiver = match goes_on {
         true => call(".by_ref", vec![place_of(receiver)]),
+        false if is_added => receiver,
         false => place_of(receiver),
     };
     args.insert(0, receiver);
@@ -779,6 +783,17 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "drain" if count == 2 && args[1].kind == Kind::Range && args[1].kids.is_empty() => {
             args.truncate(1);
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
+        }
+        // The end is not known here, and what the list is may do something when it is asked twice.
+        "drain" | "splice" | "replace_range"
+            if count >= 2 && matches!(args[1].val.as_str(), "a.." | "..") && has_call(&args[0]) =>
+        {
+            if args[1].val == ".." {
+                let span = args[1].span;
+                let zero = Node::new(Kind::Int, "0", vec![]).at(span);
+                args[1] = Node::new(Kind::Range, "a..", vec![zero]).at(span);
+            }
+            call(&format!(".{name}"), args)
         }
         // A place in a list up to its end, or from its start.
         "drain" | "splice" | "replace_range"
@@ -1100,7 +1115,7 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             return call(".map", vec![call(all, vec![list]), make]);
         }
         // What comes out of a function for lists is one already.
-        _ if is_other(&list) => ".to_vec",
+        _ if is_other(&list) || is_new_entry(&list) => ".to_vec",
         _ => return list,
     };
     call(to, vec![list])
@@ -1224,6 +1239,29 @@ pub(super) fn copied(n: Node) -> Node {
         }
         _ => n,
     }
+}
+
+/// `&mut m[k]`, which adds the entry if there is none.
+pub(super) fn is_new_entry(n: &Node) -> bool {
+    n.kind == Kind::Ref
+        && n.val == "&mut"
+        && n.kids[0].kind == Kind::Index
+        && !changes::is_part(&n.kids[0])
+}
+
+/// Whether it is the place of an entry of a map: `m.entry(k).or_insert(value)`.
+pub(super) fn gives_entry(n: &Node) -> bool {
+    let gives = [
+        ".or_insert",
+        ".or_insert_with",
+        ".modify_or_insert",
+        ".modify_or_insert_with",
+    ];
+    is_new_entry(n) || n.kind == Kind::Call && gives.contains(&&*n.val)
+}
+
+fn has_call(n: &Node) -> bool {
+    n.kind == Kind::Call || n.kids.iter().any(has_call)
 }
 
 /// A key, an index or an operand: `m[&k]` is `m[k]`.

@@ -40,6 +40,8 @@ struct Var<'n> {
     lambda: Option<&'n Node>,
     /// The steps at which it is mentioned.
     seen: Vec<usize>,
+    /// Those at which something in it is that can change.
+    seen_cells: Vec<usize>,
 }
 
 /// What is known about the value of an expression.
@@ -88,6 +90,8 @@ impl<'n> Flow<'n> {
 /// Something that is changed in a copy: the call, what is copied and by which function.
 struct Change<'n> {
     call: &'n Node,
+    /// The function that makes the change.
+    function: &'n str,
     ty: Ty,
     at: Flow<'n>,
     step: usize,
@@ -104,6 +108,8 @@ struct Walk<'c, 's, 'n> {
     /// The first and the last step of each loop and each lambda.
     rounds: Vec<(usize, usize)>,
     changes: Vec<Change<'n>>,
+    /// The part of a variable that is mentioned at a step.
+    paths: HashMap<usize, &'n str>,
     /// What the `break`s and `return`s around here give.
     given: Flow<'n>,
     known: RefCell<HashMap<(Ty, Option<&'n str>), bool>>,
@@ -337,8 +343,13 @@ impl<'n> Walk<'_, '_, 'n> {
             // A `static` is there for all.
             return Flow::lent(self.step);
         };
+        let has_cell = n.ty.get().is_none_or(|ty| self.has_cell(ty, None));
+        self.paths.insert(self.step, &n.val);
         let var = &mut self.vars[id];
         var.seen.push(self.step);
+        if has_cell {
+            var.seen_cells.push(self.step);
+        }
         Flow {
             from: vec![(id, self.step)],
             copied: var.copied,
@@ -618,6 +629,7 @@ impl<'n> Walk<'_, '_, 'n> {
             if self.has_cell(ty, None) {
                 self.changes.push(Change {
                     call: n,
+                    function: changing,
                     ty: ty.target(),
                     at: flow.clone(),
                     step: self.step,
@@ -628,7 +640,8 @@ impl<'n> Walk<'_, '_, 'n> {
 
     /// Notes the call itself, if it changes something in a copy that it gets.
     fn changed_by(&mut self, n: &'n Node, full: &'static str, args: &[Flow<'n>]) {
-        if args.iter().all(|flow| flow.copied.is_none()) {
+        let is_place = |flow: &Flow<'_>| flow.copied.is_some() || !flow.from.is_empty();
+        if !args.iter().any(is_place) {
             return;
         }
         let function = last_part(full);
@@ -646,12 +659,13 @@ impl<'n> Walk<'_, '_, 'n> {
                         .changes(function, i, args.len())
                 }
             };
-            let Some(ty) = k.ty.get().filter(|_| changes && flow.copied.is_some()) else {
+            let Some(ty) = k.ty.get().filter(|_| changes && is_place(flow)) else {
                 continue;
             };
             if self.has_cell(ty, Some(function)) {
                 self.changes.push(Change {
                     call: n,
+                    function,
                     ty: ty.target(),
                     at: flow.clone(),
                     step: self.step,
@@ -663,12 +677,16 @@ impl<'n> Walk<'_, '_, 'n> {
     /// Whether somebody looks at a variable after a step, which may be in the next round of a
     /// loop that the variable is not declared in.
     fn is_seen_after(&self, id: usize, step: usize) -> bool {
+        self.is_among_after(id, &self.vars[id].seen, step)
+    }
+
+    fn is_among_after(&self, id: usize, seen: &[usize], step: usize) -> bool {
         let var = &self.vars[id];
         let again = |(start, end): &(usize, usize)| {
             let holds = |at: usize| *start <= at && at <= *end;
-            holds(step) && !holds(var.declared) && var.seen.iter().any(|s| holds(*s))
+            holds(step) && !holds(var.declared) && seen.iter().any(|s| holds(*s))
         };
-        var.seen.iter().any(|s| *s > step) || self.rounds.iter().any(again)
+        seen.iter().any(|s| *s > step) || self.rounds.iter().any(again)
     }
 
     /// Whether somebody sees the value of a variable, or what it is a part of, after a step.
@@ -681,9 +699,41 @@ impl<'n> Walk<'_, '_, 'n> {
         var.from.clone().iter().any(of)
     }
 
+    /// Whether something was copied out of the place that is changed, and the copy is looked at
+    /// after that, where Rust shows the change.
+    fn is_copied_before(&self, change: &Change<'n>) -> bool {
+        let mut places: Vec<Seen> = Vec::new();
+        let mut pending = change.at.from.clone();
+        while let Some(place) = pending.pop() {
+            if !places.contains(&place) {
+                places.push(place);
+                pending.extend(&self.vars[place.0].from);
+            }
+        }
+        let overlap = |a: usize, b: usize| {
+            let (Some(a), Some(b)) = (self.paths.get(&a), self.paths.get(&b)) else {
+                return true;
+            };
+            let mut parts = a.split('.').zip(b.split('.'));
+            parts.all(|(a, b)| a == b)
+        };
+        self.vars.iter().enumerate().any(|(id, var)| {
+            let is_copy = |(of, at): &Seen| {
+                let mut places = places.iter();
+                *at < change.step && places.any(|(p, step)| p == of && overlap(*at, *step))
+            };
+            var.copied.is_some()
+                && var.of.iter().any(is_copy)
+                && self.is_among_after(id, &var.seen_cells, change.step)
+        })
+    }
+
     /// Whether it shows that what was changed is a copy.
     fn is_noticed(&self, change: &Change<'n>) -> bool {
         let at = &change.at;
+        if at.copied.is_none() {
+            return self.is_copied_before(change);
+        }
         if at
             .of
             .iter()
@@ -722,6 +772,7 @@ impl Checker<'_> {
             step: 0,
             rounds: Vec::new(),
             changes: Vec::new(),
+            paths: HashMap::new(),
             given: Flow::default(),
             known: RefCell::default(),
         };
@@ -735,21 +786,25 @@ impl Checker<'_> {
         }
         walk.value(&f.kids[3]);
         let noticed = walk.changes.iter().find(|change| walk.is_noticed(change));
-        let Some((n, ty, by)) = noticed.map(|c| (c.call, c.ty, c.at.copied.unwrap_or(PART))) else {
+        let Some(change) = noticed else {
             return;
         };
-        let function = last_part(match n.target.get() {
-            Some(Ty::Named(full, _)) => full,
-            _ => &n.val,
-        });
+        let (n, ty, function) = (change.call, change.ty.name(), change.function);
+        let Some(by) = change.at.copied else {
+            let msg = format!(
+                "`{function}` changes something in a `{ty}`, and what was taken from there before and is used after this is a copy, which stays as it was; take it again after the change, or keep the values in an `Rc`, as in `Vec<Rc<..>>`"
+            );
+            let path = cx.path_of(n).unwrap_or_default();
+            self.emit("E0408", msg, n.span, path, None);
+            return;
+        };
         let how = match by {
             PART => "a part of a list".to_string(),
             LOOP => "what a loop takes out of a `deque` or a set".to_string(),
             by => format!("what `{by}` gives"),
         };
         let msg = format!(
-            "`{function}` changes something in a `{}` that is only lent, and here it is a copy, as {how} is, so the change would be lost; keep the values in an `Rc`, as in `Vec<Rc<..>>`, or go over the list itself, `for x in &list`, or by an index, `list[i]`",
-            ty.name()
+            "`{function}` changes something in a `{ty}` that is only lent, and here it is a copy, as {how} is, so the change would be lost; keep the values in an `Rc`, as in `Vec<Rc<..>>`, or go over the list itself, `for x in &list`, or by an index, `list[i]`"
         );
         let path = cx.path_of(n).unwrap_or_default();
         self.emit("E0408", msg, n.span, path, None);

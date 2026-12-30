@@ -235,6 +235,9 @@ fn parse_with(
     p.keeps_stars = beside.stars;
     p.beside = beside;
     p.look_ahead();
+    if !p.beside.library {
+        p.acting = late::acting(&p.toks);
+    }
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
@@ -472,6 +475,8 @@ struct Parser {
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
+    /// The functions of the file that do something that shows, see `late.rs`.
+    acting: HashSet<String>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
     conversions: HashMap<String, Node>,
     /// The functions for operators so far, by their names, each with what stands on the right
@@ -560,6 +565,7 @@ impl Parser {
             also: Vec::new(),
             lends: false,
             one_by_one: Vec::new(),
+            acting: HashSet::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
             chains: Vec::new(),
@@ -610,6 +616,7 @@ impl Parser {
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
             functions: mem::take(&mut self.functions),
+            acting: mem::take(&mut self.acting),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

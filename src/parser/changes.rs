@@ -54,6 +54,45 @@ pub(crate) fn is_for_part(name: &str) -> bool {
     )
 }
 
+/// Whether a function of this name changes what it is called on, for all that Rust has it for.
+/// Then it adds an entry to a map by itself.
+pub(super) fn is_known_change(name: &str) -> bool {
+    is_for_part(name)
+        || name.ends_with("_mut")
+        || matches!(
+            name,
+            "push"
+                | "push_str"
+                | "push_back"
+                | "push_front"
+                | "insert"
+                | "insert_str"
+                | "extend"
+                | "extend_from_slice"
+                | "append"
+                | "entry"
+                | "pop"
+                | "pop_front"
+                | "pop_back"
+                | "pop_first"
+                | "pop_last"
+                | "remove"
+                | "swap_remove"
+                | "clear"
+                | "truncate"
+                | "retain"
+                | "dedup"
+                | "dedup_by_key"
+                | "resize"
+                | "drain"
+                | "splice"
+                | "split_off"
+                | "get_or_insert"
+                | "get_or_insert_with"
+                | "add_assign"
+        )
+}
+
 /// The start and the end of a range for a list: `a..=b` as `a` and `b + 1`, `..` as all of it.
 pub(super) fn ends_of(range: Node, list: &Node) -> [Node; 2] {
     let span = range.span;

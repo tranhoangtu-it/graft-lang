@@ -417,8 +417,14 @@ impl Parser {
         let outer = self.default_for.replace(of_this);
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();
+        let is_value = *self.peek() == T::Star;
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
+        // `let n = *m.entry(k).or_default();`: the number that is there now.
+        if is_value && *self.peek() == T::Semi && habits::gives_entry(&init) {
+            let span = init.span;
+            init = habits::call(".clone", vec![init]).at(span);
+        }
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {

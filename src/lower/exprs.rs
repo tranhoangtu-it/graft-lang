@@ -201,6 +201,12 @@ impl<'a> Lowerer<'a> {
             return Ok(vec![self.wide_range(n, ty)?]);
         }
         let mut from = [self.word(&n.kids[0])?];
+        if n.kids.len() == 1 {
+            let [from] = from;
+            let from = self.steady(from);
+            let count = Expr::bin(Bin::Sub, Expr::Const(i64::MAX), from.clone());
+            return Ok(vec![from, Expr::Const(1), count]);
+        }
         let mut to = self.after(&mut from, |s| s.word(&n.kids[1]))?;
         let [from] = from;
         let from = self.steady(from);

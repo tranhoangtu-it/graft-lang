@@ -848,14 +848,15 @@ fn join(s: &string, between: &string) -> string {
 
 // Takes the bytes at these places out of the text.
 fn drain(s: &mut string, r: range, __line: i64, __site: i64) -> string {
-    let out = slice(s, r.from, r.from + r.count);
-    *s = slice(s, 0, r.from) + slice(s, r.from + r.count, len(s));
+    let end = __end_of(r, len(s));
+    let out = slice(s, r.from, end);
+    *s = slice(s, 0, r.from) + slice(s, end, len(s));
     out
 }
 
 // Puts another text where the bytes at these places were.
 fn replace_range(s: &mut string, r: range, part: &string, __line: i64, __site: i64) {
-    *s = slice(s, 0, r.from) + part + slice(s, r.from + r.count, len(s));
+    *s = slice(s, 0, r.from) + part + slice(s, __end_of(r, len(s)), len(s));
 }
 
 // Puts a text into another one, before the byte at `i`.

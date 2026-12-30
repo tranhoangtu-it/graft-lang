@@ -208,9 +208,22 @@ const OF_VALUES: [&str; 14] = [
 ];
 
 /// Those that need not see all values, and those that do something for each.
-const ENDS: [&str; 11] = [
-    "find", "find_map", "position", "any", "all", "first", "get", "fold", "for_each", "all_ok",
+const ENDS: [&str; 15] = [
+    "find",
+    "find_map",
+    "position",
+    "any",
+    "all",
+    "first",
+    "get",
+    "fold",
+    "for_each",
+    "all_ok",
     "all_some",
+    "sum_ok",
+    "sum_some",
+    "product_ok",
+    "product_some",
 ];
 
 /// The name of a function of the library that is about lists.
@@ -255,6 +268,10 @@ pub(crate) fn acting(n: &Node) -> (usize, bool) {
             | "get"
             | "all_ok"
             | "all_some"
+            | "sum_ok"
+            | "sum_some"
+            | "product_ok"
+            | "product_some"
     );
     (count + own, is_cut || may_stop && count > 0)
 }
@@ -1287,6 +1304,34 @@ impl<'a> Lowerer<'a> {
         Ok(result.into_iter().map(Expr::Get).collect())
     }
 
+    /// The sum or the product of what is in the values, which ends with the first that went
+    /// wrong or has nothing in it: the library works it out for a list up to that one.
+    fn total_of_good(&mut self, n: &'a Node, function: &str) -> R<Vec<Expr>> {
+        let Some((full, types)) = self.target(n) else {
+            return internal("a sum without a function");
+        };
+        let good = i64::from(function.ends_with("_some"));
+        let list = &n.kids[0];
+        let elem = self.values_of(self.ty(list)?)?;
+        let ty = Ty::Vec(elem.leak());
+        let at = self.in_block(vec![Expr::Text(String::new())], ty)?;
+        self.go_through(list, |s, value, ty| {
+            let mut words = vec![at.clone()];
+            words.extend(value.iter().map(|l| Expr::Get(*l)));
+            let push = s.library("std::vec::push", Ty::leak_all(&[ty]), words);
+            s.out.push(Stmt::Do(push));
+            let is_good = Expr::bin(Bin::Eq, Expr::Get(value[0]), Expr::Const(good));
+            s.out
+                .push(Stmt::If(is_good, Vec::new(), vec![Stmt::Break(0)]));
+            Ok(())
+        })?;
+        let ret = self.ty(n)?;
+        let callee = Callee::Fn(self.symbol_of(full, types));
+        let mut words = self.result_of(callee, vec![Place::at(at).word(0)], ret)?;
+        self.hold_all(&mut words);
+        Ok(words)
+    }
+
     /// How many values there are.
     pub(super) fn count_of(&mut self, n: &'a Node) -> R<Expr> {
         let count = self.zero();
@@ -1305,6 +1350,9 @@ impl<'a> Lowerer<'a> {
             "to_vec" => return self.all_in_list(&n.kids[0]),
             "peek" | "next_if" => return self.peeked(n, function),
             "all_ok" | "all_some" => return self.all_good(n, function),
+            "sum_ok" | "sum_some" | "product_ok" | "product_some" => {
+                return self.total_of_good(n, function)
+            }
             _ => {}
         }
         let from = self.values_of(self.ty(&n.kids[0])?)?;

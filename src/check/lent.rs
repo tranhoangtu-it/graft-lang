@@ -259,8 +259,10 @@ fn facts<'n>(
         for k in n.kids.iter().filter(|k| k.kind == Kind::Var) {
             let name = last_part(&k.val);
             if own(name) && !marks.contains_key(&*k.val) {
-                // `list.for_each(show)`
-                found.handed_on.push(name);
+                // `list.for_each(show)`, where it is known who calls it, or `each(&list, show)`.
+                if !n.val.starts_with('.') || own(called(n)) {
+                    found.handed_on.push(name);
+                }
                 let args = vec![all; ANY];
                 found.calls.push(Called { name, args });
             }
