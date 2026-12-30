@@ -49,6 +49,15 @@ fn is_control(c: char) -> bool {
     c < ' ' || c >= 127 && c < 160
 }
 
+// How many characters there are from one to another, which is one of them if `through` is 1.
+fn __char_count(from: char, to: char, through: i64, __line: i64, __site: i64) -> i64 {
+    let last = to + through - 1;
+    if from <= 0xD7FF && last >= 0xE000 {
+        panic("a range of characters cannot go over the numbers D800 to DFFF, which are none");
+    }
+    max(last - from + 1, 0)
+}
+
 // The characters from one to another, which is one of them if `through` is 1. The numbers
 // that stand for no character are left out.
 fn __char_range(from: char, to: char, through: i64) -> vec<char> {

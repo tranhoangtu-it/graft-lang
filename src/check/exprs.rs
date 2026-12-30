@@ -47,6 +47,18 @@ fn is_comparison(op: &str) -> bool {
     matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
 }
 
+/// Whether numbers that are no characters lie between the ends of a range, both of which are
+/// written there. It is a list of the others then: a range goes from each number to the next.
+fn leaves_out(range: &Node) -> bool {
+    let of = |n: &Node| match n.kind {
+        Kind::Char => n.val.chars().next(),
+        Kind::Var if n.val == "char::MAX" => Some(char::MAX),
+        _ => None,
+    };
+    let ends = (of(&range.kids[0]), of(&range.kids[1]));
+    matches!(ends, (Some(from), Some(to)) if from <= '\u{D7FF}' && to >= '\u{E000}')
+}
+
 impl<'s> Checker<'s> {
     /// The type of an expression that makes its value on the spot.
     pub(super) fn compute<'a>(
@@ -108,7 +120,7 @@ impl<'s> Checker<'s> {
                 // One of 128 bits is a list: a range has room for the usual numbers only.
                 match self.both_ends(n, cx) {
                     wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
-                    Ty::Char => Some(Ty::Vec(&Ty::Char)),
+                    Ty::Char if leaves_out(n) => Some(Ty::Vec(&Ty::Char)),
                     kind => Some(Ty::range_of(kind)),
                 }
             }

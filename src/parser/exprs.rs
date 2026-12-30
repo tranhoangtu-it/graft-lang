@@ -671,7 +671,7 @@ impl Parser {
         let mut values = vec![first];
         let end = self.in_header(false, |p| {
             p.list(&T::RParen, |p| {
-                values.push(p.expr(0)?);
+                values.push(p.ranged()?);
                 Ok(())
             })
         })?;
@@ -1060,7 +1060,7 @@ impl Parser {
             // The `}` after it ends the literal, so a `.collect()` there makes what the field
             // holds and not what the function gives.
             let returned = self.returned.take();
-            let value = self.expr(0);
+            let value = self.ranged();
             self.returned = returned;
             value?
         } else {
@@ -1079,7 +1079,7 @@ impl Parser {
         self.in_header(false, |p| {
             let mut elems = Vec::new();
             if *p.peek() != T::RBracket {
-                elems.push(p.expr(0)?);
+                elems.push(p.ranged()?);
             }
             if elems.len() == 1 && p.eat(&T::Semi)? {
                 elems.push(p.expr(0)?);
@@ -1088,7 +1088,7 @@ impl Parser {
             }
             if elems.is_empty() || p.eat(&T::Comma)? {
                 p.list(&T::RBracket, |p| {
-                    elems.push(p.expr(0)?);
+                    elems.push(p.ranged()?);
                     Ok(())
                 })?;
             } else {

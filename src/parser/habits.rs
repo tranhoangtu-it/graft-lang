@@ -218,6 +218,9 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("io::Stdout" | "io::StdoutLock" | "Stdout" | "StdoutLock", _) => Ty::named("Stdout"),
         ("io::BufReader" | "io::BufWriter" | "BufReader" | "BufWriter", [inner]) => *inner,
         ("Vec", [_]) => Ty::Vec(elem(args)?),
+        ("Range" | "ops::Range" | "RangeInclusive" | "ops::RangeInclusive", [_]) => {
+            Ty::with_args("range", args)
+        }
         ("Option", [_]) => Ty::with_args("option", args),
         ("Result", [_, _]) => Ty::with_args("result", args),
         // What went wrong is told by a text here.

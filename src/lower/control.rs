@@ -469,7 +469,7 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         }
         if spot.ty.is_range() {
-            self.for_numbers(s, spot.place, first, second)?;
+            self.for_numbers(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
         if let Ty::Named("receiver", types) = spot.ty {
@@ -630,6 +630,7 @@ impl<'a> Lowerer<'a> {
         range: Place,
         first: Option<&'a str>,
         second: &'a str,
+        noted: Ty,
     ) -> R<()> {
         let words = self.steady_place(range).words(3);
         let [x, left] = [self.word_local(), self.word_local()];
@@ -649,10 +650,10 @@ impl<'a> Lowerer<'a> {
         self.hide("numbers", hidden, Vec::new());
         let body = self.aside(|l| {
             let mark = l.vars.len();
-            for (name, local) in [(first.unwrap_or("_"), i), (second, x)] {
+            for (name, local, ty) in [(first.unwrap_or("_"), i, Ty::I64), (second, x, noted)] {
                 if name != "_" {
                     let place = Place::Words(vec![Expr::Get(local)]);
-                    l.vars.push(Var::plain(name, Ty::I64, place));
+                    l.vars.push(Var::plain(name, ty, place));
                 }
             }
             l.round(&s.kids[1])?;

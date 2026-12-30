@@ -102,7 +102,16 @@ pub struct Beside {
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 6] = ["Iter", "IntoIter", "Chars", "Lines", "Peekable", "Error"];
+const LIKE_RUST: [&str; 8] = [
+    "Iter",
+    "IntoIter",
+    "Chars",
+    "Lines",
+    "Peekable",
+    "Error",
+    "Range",
+    "RangeInclusive",
+];
 
 impl Beside {
     /// What the files of a project say to each other.

@@ -21,6 +21,12 @@ fn what_would_break_memory_or_types_is_refused() {
         ("E0303", format!("fn loud(n: &i64) -> i64 uses io {{ print(n); return n; }}\nfn apply(f: fn(&i64) -> i64) -> i64 {{ return f(1); }}\n{}", main_of("print(apply(loud));"))),
         ("E0301", format!("fn loud(n: i64) -> i64 uses io {{ print(n); return n; }}\nfn pure(n: i64) -> i64 {{ return n.loud(); }}\n{}", main_of("print(pure(1));"))),
         ("E0201", format!("fn a(x: i64) -> i64 {{ return x; }}\n{}", main_of("let f = a; print(f == a);"))),
+        // An end goes with how many numbers there are.
+        ("E0203", main_of("let mut r = 1..5; r.end = 9; print(r);")),
+        // There is no end to them, or it is not known yet.
+        ("E0801", main_of("print(\"{:?}\", 2..);")),
+        ("E0801", main_of("let mut it; it = 10..; print(it.next());")),
+        ("E0801", main_of("let c = args().is_empty(); let r = if c { 1.. } else { 5.. }; for i in r { print(i); break; }")),
         ("E0407", main_of("let mut m: map<i64, i64> = new_map(); for entry in m.iter_mut() { entry.1 += 1; }")),
     ];
     for (code, src) in cases {
