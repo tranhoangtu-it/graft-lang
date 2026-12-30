@@ -245,14 +245,14 @@ fn main() {
 fn a_list_is_not_changed_while_a_chain_goes_through_it() {
     let refused = [
         "for s in v.map(|s| s + v[0]) { v.push(s); }",
-        "for s in v.map(|s| { print(s); s }) { v = [s]; }",
-        "for i in [0, 1].map(|i| v[i]) { v.push(i); }",
-        "v.map(|s| { print(s); s }).for_each(|s| { v.push(s); });",
+        "for s in v.map(|s| { print(s); s + \"!\" }) { v = [s]; }",
+        "for s in [0, 1].map(|i| v[i] + \"!\") { v.push(s); }",
+        "v.map(|s| { print(s); s + \"!\" }).for_each(|s| { v.push(s + \"?\"); });",
     ];
     let fine = [
         "let all = v.map(|s| s + v[0]).to_vec(); for s in all { v.push(s); }",
         "for s in v.map(|s| s + \"!\") { v.push(s); }",
-        "for i in (0..n).map(|i| v[i]) { n += i.len(); }",
+        "for s in (0..n).map(|i| v[i] + \"!\") { n += s.len(); }",
         "for s in v.map(|s| s + v[0]) { other.push(s); }",
     ];
     let main = |body: &str| {
