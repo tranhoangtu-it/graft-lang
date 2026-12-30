@@ -19,6 +19,45 @@ const MAX_CALLS: usize = 200;
 /// How many tokens all macros of a file can stand for.
 const MAX_TOKENS: usize = 1 << 20;
 
+/// The macros that every program has.
+const IN_RUST: [&str; 35] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "env",
+    "eprint",
+    "eprintln",
+    "file",
+    "format",
+    "format_args",
+    "include",
+    "include_bytes",
+    "include_str",
+    "line",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "print",
+    "println",
+    "stringify",
+    "thread_local",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Place {
     Items,
@@ -75,8 +114,7 @@ struct Fault {
 #[derive(Clone)]
 struct Defined<'s> {
     of: Rc<Macro<'s>>,
-    within: u32,
-    /// Where the definition ends in the file, 0 if it is not there.
+    /// Where the definition ends in the file, 0 if it is in another one.
     end: usize,
     is_of_file: bool,
 }
@@ -281,9 +319,8 @@ impl<'a, 's> Writer<'a, 's> {
                 (kept, i) = (read.end, read.end);
                 level.head = i;
                 self.seen.push(Defined {
-                    end: if depth == 0 { read.end } else { 0 },
+                    end: if depth == 0 { read.end } else { self.site.from },
                     of: read,
-                    within: tok.mark,
                     is_of_file: true,
                 });
                 continue;
@@ -403,17 +440,20 @@ impl<'a, 's> Writer<'a, 's> {
         (names > 0).then_some(end + 1)
     }
 
-    fn find(&self, name: &str) -> Result<Option<Defined<'s>>, String> {
+    fn find(&self, name: &str, by_path: bool) -> Result<Option<Defined<'s>>, String> {
         let is_it = |m: &&Rc<Macro>| m.name == name;
         if let Some(found) = self.seen.iter().rev().find(|m| m.of.name == name) {
             return Ok(Some(found.clone()));
         }
         let defined = |of: &Rc<Macro<'s>>, is_of_file: bool| Defined {
             of: of.clone(),
-            within: 0,
             end: if is_of_file { of.end } else { 0 },
             is_of_file,
         };
+        // One of Rust is what it is where no other can be seen.
+        if !by_path && IN_RUST.contains(&name) {
+            return Ok(None);
+        }
         if let Some(found) = self.all.iter().rev().find(is_it) {
             return Ok(Some(defined(found, true)));
         }
@@ -450,7 +490,17 @@ impl<'a, 's> Writer<'a, 's> {
             from,
             to: close + 1,
         };
-        let found = self.find(&name).map_err(|msg| fault(("E0002", msg)))?;
+        let is_own = from == i || matches!(&*t[from].s, "crate" | "self" | "super");
+        let is_of_rust = !is_own && matches!(&*t[from].s, "std" | "core" | "alloc");
+        if !is_own && !is_of_rust {
+            return Ok(None);
+        }
+        let found = match is_of_rust {
+            true => None,
+            false => self
+                .find(&name, from < i)
+                .map_err(|msg| fault(("E0002", msg)))?,
+        };
         if depth == 0 {
             let at = line_col(self.src, self.offset(t, from));
             (self.line, self.col) = (at.line, at.col);
@@ -472,6 +522,7 @@ impl<'a, 's> Writer<'a, 's> {
             .written(found, args, place, depth)
             .map_err(fault)?;
         if depth == 0 {
+            without_empty(&mut made);
             let site = &self.site;
             let mut around = Around {
                 marks: &self.marks,
@@ -540,13 +591,13 @@ impl<'a, 's> Writer<'a, 's> {
             return Err(("E0006", msg));
         }
         let most = MAX_TOKENS.saturating_sub(self.count);
-        self.marks.push(Mark {
+        let mark = self.marks.len() as u32 + 1;
+        self.marks.extend(found.of.origins.iter().map(|within| Mark {
             of: found.of.clone(),
-            within: found.within,
+            within: *within,
             defined: found.end,
             is_of_file: found.is_of_file,
-        });
-        let mark = self.marks.len() as u32;
+        }));
         let made = found.of.written(args, mark, most);
         let mut made = made.map_err(|msg| ("E0002", msg))?;
         self.count += made.len();
@@ -645,6 +696,18 @@ fn place_of(t: &[Tok], from: usize, close: usize, levels: &[Level]) -> Place {
         }
         _ => Place::Value,
     }
+}
+
+/// Leaves out the statements that are nothing but a `;`.
+fn without_empty(t: &mut Vec<Tok>) {
+    let mut is_after = false;
+    t.retain(|tok| {
+        let is_empty = is_after && tok.is(";");
+        if !tok.is_hidden() {
+            is_after = tok.is(";") || tok.is("{");
+        }
+        !is_empty
+    });
 }
 
 /// Puts a `;` behind the last statement if it needs one.

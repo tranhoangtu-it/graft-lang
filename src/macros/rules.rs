@@ -24,8 +24,10 @@ pub(super) struct Macro<'s> {
     rules: Vec<Rule<'s>>,
     /// Where its definition ends among the tokens it was read from.
     pub(super) end: usize,
-    /// How often a word stands in it.
+    /// All words in it.
     pub(super) words: Vec<String>,
+    /// Which macros wrote its tokens, 0 for the file. More than one if a macro defines it.
+    pub(super) origins: Vec<u32>,
 }
 
 /// What a variable of the pattern stands for.
@@ -58,8 +60,12 @@ fn parts<'s>(t: &[Tok<'s>], is_pattern: bool) -> Result<Vec<Part<'s>>, String> {
             i += 1;
             continue;
         }
-        let Some(next) = t.get(i + 1) else {
-            return Err("`$` stands alone".to_string());
+        let is_mark = |t: &&Tok| t.is_word() || t.is("(");
+        let Some(next) = t.get(i + 1).filter(is_mark) else {
+            // Nothing but a `$`.
+            out.push(Part::Tok(tok.clone()));
+            i += 1;
+            continue;
         };
         if next.is("(") {
             let end = close_of(t, i + 1).ok_or("a bracket is not closed")?;
@@ -77,9 +83,6 @@ fn parts<'s>(t: &[Tok<'s>], is_pattern: bool) -> Result<Vec<Part<'s>>, String> {
             out.push(Part::Repeat(inside, sep, op));
             i = after;
             continue;
-        }
-        if !next.is_word() {
-            return Err(format!("`${}` is no variable of a macro", next.s));
         }
         if next.s == "crate" {
             out.push(Part::Tok(next.clone()));
@@ -163,17 +166,24 @@ impl<'s> Macro<'s> {
                 i += 1;
             }
         }
+        let mut origins = vec![0];
+        for tok in &own {
+            if !origins.contains(&tok.mark) {
+                origins.push(tok.mark);
+            }
+        }
         let words = own.iter().filter(|t| t.is_word());
         Ok(Macro {
             name: name.s.to_string(),
             rules,
             end: end + 1 + usize::from(needs_semicolon),
             words: words.map(|t| t.s.to_string()).collect(),
+            origins,
         })
     }
 
     /// What a call with these arguments stands for, by the first rule that fits. What is not
-    /// from the arguments bears the mark.
+    /// from the arguments bears the mark, or one of those behind it, by its origin.
     pub(super) fn written(
         &self,
         args: &[Tok<'s>],
@@ -183,8 +193,7 @@ impl<'s> Macro<'s> {
         let fits = |args: &[Tok<'s>]| {
             self.rules.iter().find_map(|rule| {
                 let mut found = Vec::new();
-                let end = matches(&rule.pattern, args, 0, &mut found)?;
-                (end == args.len()).then_some((rule, found))
+                matches(&rule.pattern, args, 0, true, &mut found).map(|_| (rule, found))
             })
         };
         // A type can end in the middle of a `>>`.
@@ -221,9 +230,12 @@ impl<'s> Macro<'s> {
         most: usize,
         out: &mut Vec<Tok<'s>>,
     ) -> Result<(), String> {
-        let own = |tok: &Tok<'s>| Tok {
-            mark,
-            ..tok.clone()
+        let own = |tok: &Tok<'s>| {
+            let origin = self.origins.iter().position(|o| *o == tok.mark);
+            Tok {
+                mark: mark + origin.unwrap_or(0) as u32,
+                ..tok.clone()
+            }
         };
         for part in parts {
             if out.len() > most {
@@ -356,15 +368,17 @@ fn halved<'s>(t: &[Tok<'s>]) -> Option<Vec<Tok<'s>>> {
     Some(out)
 }
 
-/// Whether the parts fit what stands from `i` on: where they end, and what they found.
+/// Whether the parts fit what stands from `i` on: where they end, and what they found. With
+/// `whole` they have to end where the tokens do.
 fn matches<'s>(
     parts: &[Part<'s>],
     t: &[Tok<'s>],
     i: usize,
+    whole: bool,
     found: &mut Found<'s>,
 ) -> Option<usize> {
     let mut at = i;
-    for part in parts {
+    for (k, part) in parts.iter().enumerate() {
         at = match part {
             Part::Tok(tok) => t.get(at).filter(|t| t.same(tok)).map(|_| at + 1)?,
             Part::Group(open, inside, _) => {
@@ -372,7 +386,8 @@ fn matches<'s>(
                     .get(at)
                     .filter(|t| t.same(open))
                     .and_then(|_| close_of(t, at))?;
-                (matches(inside, &t[..end], at + 1, found)? == end).then_some(end + 1)?
+                matches(inside, &t[..end], at + 1, true, found)?;
+                end + 1
             }
             Part::Var(name, frag, _) => {
                 let frag = (*frag)?;
@@ -380,32 +395,41 @@ fn matches<'s>(
                 found.push((name.clone(), Bound::One(frag, t[at..end].to_vec())));
                 end
             }
-            Part::Repeat(inside, sep, op) => repeated(inside, sep.as_ref(), *op, t, at, found)?,
+            Part::Repeat(inside, sep, op) => {
+                let rest = &parts[k + 1..];
+                return repeated(inside, sep.as_ref(), *op, t, at, rest, whole, found);
+            }
         };
     }
-    Some(at)
+    (!whole || at == t.len()).then_some(at)
 }
 
+/// The same for a repetition and the parts behind it. It takes as much as it can, and less if
+/// what is behind it does not fit then.
+#[allow(clippy::too_many_arguments)]
 fn repeated<'s>(
     inside: &[Part<'s>],
     sep: Option<&Tok<'s>>,
     op: char,
     t: &[Tok<'s>],
     i: usize,
+    rest: &[Part<'s>],
+    whole: bool,
     found: &mut Found<'s>,
 ) -> Option<usize> {
     let mut used = Vec::new();
     names(inside, &mut used);
     let mut all: Vec<Vec<Bound>> = used.iter().map(|_| Vec::new()).collect();
-    let (mut at, mut count) = (i, 0usize);
-    while op != '?' || count == 0 {
-        let from = match sep.filter(|_| count > 0) {
+    let mut ends = vec![i];
+    while op != '?' || ends.len() == 1 {
+        let at = *ends.last()?;
+        let from = match sep.filter(|_| ends.len() > 1) {
             Some(sep) if t.get(at).is_some_and(|t| t.same(sep)) => at + 1,
             Some(_) => break,
             None => at,
         };
         let mut inner = Vec::new();
-        let Some(end) = matches(inside, t, from, &mut inner) else {
+        let Some(end) = matches(inside, t, from, false, &mut inner) else {
             break;
         };
         // One that takes nothing would fit without an end.
@@ -417,13 +441,25 @@ fn repeated<'s>(
                 all[k].push(bound);
             }
         }
-        at = end;
-        count += 1;
+        ends.push(end);
     }
-    if op == '+' && count == 0 {
-        return None;
+    let least = usize::from(op == '+');
+    let before = found.len();
+    while ends.len() > least {
+        let at = ends.pop()?;
+        all.iter_mut().for_each(|a| a.truncate(ends.len()));
+        let bounds = all.iter_mut().map(|a| Bound::Many(std::mem::take(a)));
+        found.extend(used.iter().map(|n| (*n).to_string()).zip(bounds));
+        let mine = found.len();
+        if let Some(end) = matches(rest, t, at, whole, found) {
+            return Some(end);
+        }
+        found.truncate(mine);
+        for (a, (_, bound)) in all.iter_mut().zip(found.drain(before..)) {
+            if let Bound::Many(back) = bound {
+                *a = back;
+            }
+        }
     }
-    let names = used.iter().map(|n| (*n).to_string());
-    found.extend(names.zip(all.into_iter().map(Bound::Many)));
-    Some(at)
+    None
 }

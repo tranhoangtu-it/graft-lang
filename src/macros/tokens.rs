@@ -261,7 +261,15 @@ pub(super) fn read(src: &str) -> Option<Vec<Tok<'_>>> {
             if let Some(last) = out.last_mut() {
                 last.glued = false;
             }
-            at = block_comment_end(src, at).ok()?;
+            let end = block_comment_end(src, at).ok()?;
+            let text = &src[at..end];
+            let is_doc = text.starts_with("/**") && !text.starts_with("/***") && text.len() > 4;
+            if is_doc {
+                let from = out.len();
+                documentation(&text[3..text.len() - 2], &mut out);
+                out[from..].iter_mut().for_each(|t| t.at = Some(at as u32));
+            }
+            at = end;
             continue;
         }
         let is_place = out.last().is_some_and(|t| t.is("."));
@@ -270,7 +278,8 @@ pub(super) fn read(src: &str) -> Option<Vec<Tok<'_>>> {
             'b' | 'r' | 'c' if quoted(src, at).is_some() => quoted(src, at)?,
             c if c.is_ascii_digit() => (K::Lit, at + number_length(rest, is_place)),
             c if is_part(c) => {
-                let len = rest.find(|c| !is_part(c)).unwrap_or(rest.len());
+                let mark = if rest.starts_with("r#") { 2 } else { 0 };
+                let len = mark + rest[mark..].find(|c| !is_part(c)).unwrap_or(rest.len() - mark);
                 (K::Word, at + len)
             }
             '(' | '[' | '{' => {

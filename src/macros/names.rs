@@ -16,6 +16,8 @@ fn may_be_variable(t: &Tok) -> bool {
         && t.s != "_"
         && !is_reserved(&t.s)
         && t.s.starts_with(|c: char| c.is_lowercase() || c == '_')
+        && !crate::types::BUILTIN_TYPES.contains(&&*t.s)
+        && !matches!(&*t.s, "str" | "usize" | "isize" | "char")
 }
 
 /// The next one, or the one before, that is seen.
@@ -144,7 +146,7 @@ fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
             (K::Punct, "|") if starts_closure(t, i) => {
                 let end = until(t, i + 1, &["|"]);
                 let ends = until(t, end + 1, &[",", ";"]);
-                parameters(t, i + 1, end, |a, b| pattern(a, b, false, Some(ends)));
+                parameters(t, i + 1, end, false, |a, b| pattern(a, b, false, Some(ends)));
             }
             (K::Word, "fn") => {
                 // Past the name and its types.
@@ -152,7 +154,7 @@ fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
                 if t.get(open).is_some_and(|t| t.is("(")) {
                     let end = close_of(t, open).unwrap_or(open);
                     let ends = body_end(t, end + 1);
-                    parameters(t, open + 1, end, |a, b| pattern(a, b, false, Some(ends)));
+                    parameters(t, open + 1, end, true, |a, b| pattern(a, b, false, Some(ends)));
                 }
             }
             _ => {}
@@ -161,11 +163,22 @@ fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
     out
 }
 
-fn parameters(t: &[Tok], from: usize, to: usize, mut pattern: impl FnMut(usize, usize)) {
+/// The names of parameters. Those of a function all have a type: a part without one is the rest
+/// of `Cow<'a, T>`.
+fn parameters(
+    t: &[Tok],
+    from: usize,
+    to: usize,
+    have_types: bool,
+    mut pattern: impl FnMut(usize, usize),
+) {
     let mut i = from;
     while i < to {
         let end = until(&t[..to], i, &[","]);
-        pattern(i, until(&t[..end], i, &[":"]));
+        let name = until(&t[..end], i, &[":"]);
+        if name < end || !have_types {
+            pattern(i, name);
+        }
         i = end + 1;
     }
 }
@@ -415,6 +428,18 @@ pub(super) fn keep_apart(t: &mut [Tok], around: &mut Around) -> Result<(), Strin
     Ok(())
 }
 
+/// Whether it is in `#[ .. ]`.
+fn in_attribute(t: &[Tok], inside: &[Option<usize>], i: usize) -> bool {
+    let mut around = inside[i];
+    while let Some(open) = around {
+        if t[open].is("[") && seen(before(t, open), &["#"]) {
+            return true;
+        }
+        around = inside[open].filter(|_| !t[open].is("{"));
+    }
+    false
+}
+
 /// Whether the word at `i` reads a variable, as far as one can say.
 fn reads_variable(t: &[Tok], inside: &[Option<usize>], i: usize) -> bool {
     let is_label = seen(next(t, i), &[":"])
@@ -425,6 +450,7 @@ fn reads_variable(t: &[Tok], inside: &[Option<usize>], i: usize) -> bool {
         && inside[i].is_some_and(|open| open > 0 && t[open - 1].is("!"));
     !is_label
         && !is_argument
+        && !in_attribute(t, inside, i)
         && !seen(next(t, i), &["::", "!"])
         && !seen(before(t, i), &[".", "::", "fn", "mod", "use", "macro_rules"])
 }

@@ -161,8 +161,12 @@ pub(super) fn ty(t: &[Tok], i: usize) -> Option<usize> {
         (K::Punct, "!") => Some(i + 1),
         (K::Word, "dyn" | "impl") => bounds(t, i + 1),
         (K::Word, "for") => ty(t, angles(t, i + 1)?),
-        (K::Word, "unsafe" | "extern") => ty(t, i + 1),
-        (K::Lit, _) if i > 0 && is(t, i - 1, "extern") => ty(t, i + 1),
+        (K::Word, "unsafe") => ty(t, i + 1),
+        // `extern "C" fn()`
+        (K::Word, "extern") => match fragment(Frag::Literal, t, i + 1) {
+            Some(end) => ty(t, end),
+            None => ty(t, i + 1),
+        },
         (K::Word, "fn") => {
             let end = is(t, i + 1, "(").then(|| group(t, i + 1)).flatten()?;
             match is(t, end, "->") {
@@ -506,6 +510,7 @@ fn item_word(t: &[Tok], i: usize) -> Option<usize> {
     let is_item = match &*word.s {
         "fn" | "struct" | "enum" | "impl" | "trait" | "mod" | "use" | "type" | "extern" => true,
         "const" | "static" => !is(t, first + 1, "{"),
+        "union" => at(t, first + 1).is_some_and(Tok::is_word),
         "macro_rules" => is(t, first + 1, "!"),
         _ => false,
     };
@@ -545,6 +550,10 @@ fn item(t: &[Tok], i: usize) -> Option<usize> {
 fn statement(t: &[Tok], i: usize) -> Option<usize> {
     if at(t, i)?.k == K::In(Frag::Stmt) {
         return group(t, i);
+    }
+    // `;` alone is one, so `$($s:stmt)*` takes several with it between them.
+    if is(t, i, ";") {
+        return Some(i + 1);
     }
     if !is(t, i, "let") {
         return item(t, i).or_else(|| expression(t, i, false));
@@ -622,14 +631,27 @@ pub(super) fn fragment(frag: Frag, t: &[Tok], i: usize) -> Option<usize> {
             }
             K::Lit => Some(i + 1),
             K::Word => matches!(&*tok.s, "true" | "false").then_some(i + 1),
-            _ => (tok.is("-") && at(t, i + 1).is_some_and(|t| t.k == K::Lit)).then_some(i + 2),
+            _ if tok.is("-") => match at(t, i + 1)?.is("-") {
+                true => None,
+                false => fragment(Frag::Literal, t, i + 1),
+            },
+            _ => None,
         },
         Frag::Pat => pattern(t, i, true),
         Frag::PatParam => pattern(t, i, false),
         Frag::Stmt => statement(t, i),
         Frag::Block => block(t, i),
         Frag::Path => path(t, i, true),
-        Frag::Item => item(t, i),
+        Frag::Item => item(t, i).or_else(|| {
+            // The call of another macro.
+            let end = path(t, i, false).filter(|end| is(t, *end, "!"))?;
+            let is_whole = is(t, end + 1, "{");
+            let end = group(t, end + 1)?;
+            match is_whole {
+                true => Some(end),
+                false => is(t, end, ";").then_some(end + 1),
+            }
+        }),
         Frag::Meta if tok.k == K::In(Frag::Meta) => group(t, i),
         Frag::Meta => {
             let end = path(t, i, false)?;
