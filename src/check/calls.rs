@@ -45,14 +45,42 @@ pub(super) struct Callee<'s> {
 /// Which argument of a function for texts says what to look for, where that need not be a
 /// text.
 fn pattern_at(function: &str) -> Option<usize> {
-    match function.strip_prefix("std::string::")? {
-        "split" | "contains" | "index_of" | "rfind" | "starts_with" | "ends_with"
-        | "trim_matches" | "trim_start_matches" | "trim_end_matches" | "split_once" | "replace"
-        | "strip_prefix" | "strip_suffix" | "count" | "matches" => Some(1),
-        "splitn" => Some(2),
-        _ => None,
-    }
+    let name = function.strip_prefix("std::string::")?;
+    let at = PATTERNS.iter().find(|(known, _)| *known == name)?.1;
+    Some(at)
 }
+
+/// The functions of a text that look for something in it, and which argument says for what.
+/// The library has each of them three times: for a text, and with `_where` and `_any` after
+/// the name for a function and for a list of characters.
+const PATTERNS: [(&str, usize); 26] = [
+    ("contains", 1),
+    ("starts_with", 1),
+    ("ends_with", 1),
+    ("index_of", 1),
+    ("rfind", 1),
+    ("count", 1),
+    ("split", 1),
+    ("rsplit", 1),
+    ("split_inclusive", 1),
+    ("split_terminator", 1),
+    ("rsplit_terminator", 1),
+    ("splitn", 2),
+    ("rsplitn", 2),
+    ("split_once", 1),
+    ("rsplit_once", 1),
+    ("matches", 1),
+    ("rmatches", 1),
+    ("match_indices", 1),
+    ("rmatch_indices", 1),
+    ("trim_matches", 1),
+    ("trim_start_matches", 1),
+    ("trim_end_matches", 1),
+    ("strip_prefix", 1),
+    ("strip_suffix", 1),
+    ("replace", 1),
+    ("replacen", 1),
+];
 
 /// The library keeps functions for one kind of value in a module named after it.
 pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
@@ -734,15 +762,16 @@ impl<'s> Checker<'s> {
             };
             let kind = match what.kind {
                 Kind::Lambda => Some("where"),
-                Kind::Var | Kind::ArrayLit => {
+                Kind::Str | Kind::Char => None,
+                // Whatever gives the value: its type says which of the three it is.
+                _ => {
                     let looked = self.child(n, at, cx, |c, a, cx| c.peel(a, None, cx))?;
-                    match cx.resolve(looked.ty) {
+                    match cx.resolve(looked.ty).target() {
                         Ty::Fn(..) => Some("where"),
                         ty if ty.element().is_some() => Some("any"),
                         _ => None,
                     }
                 }
-                _ => None,
             };
             let sigs: &'s Signatures = self.sigs;
             let other = kind.map(|kind| format!("{}_{kind}", callee.full));
@@ -1601,5 +1630,21 @@ impl Looked {
                     matches!(vars[v].ty, Some(Ty::Ref(_, true) | Ty::Slice(_, true)))
                 })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Otherwise a list of characters would be taken for the text they make together.
+    #[test]
+    fn what_looks_for_a_text_looks_for_characters_too() {
+        let sigs = crate::prelude::signatures().expect("the library loads");
+        for (name, at) in super::PATTERNS {
+            for ending in ["", "_where", "_any"] {
+                let full = format!("std::string::{name}{ending}");
+                let sig = sigs.function(&full);
+                assert!(sig.is_some_and(|s| s.params.len() > at), "{full}");
+            }
+        }
     }
 }

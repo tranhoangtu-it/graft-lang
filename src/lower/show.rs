@@ -243,6 +243,8 @@ impl<'a> Lowerer<'a> {
             // The sign of a number with a point is the same bit.
             let sign = match ty {
                 U64 | U128 => Expr::Const(0),
+                // Written in bits a number has no sign of its own, so it always gets one.
+                _ if is_whole && spec.base.is_some_and(|b| b.bits() > 0) => Expr::Const(0),
                 // Its upper word.
                 I128 => {
                     word = self.steady(word);
@@ -263,6 +265,25 @@ impl<'a> Lowerer<'a> {
             out = self.runtime("__add", vec![out, Expr::Text(base.prefix().to_string())]);
         }
         out = match (ty, digits, spec.base) {
+            (_, digits, Some(base)) if base.is_exponent() => {
+                self.hold_all(std::slice::from_mut(&mut word));
+                let number = self.shown(Expr::Text(String::new()), ty, word.clone(), true)?;
+                let text = self.kept(vec![number], Ty::String)?.place.word(0);
+                let letter = if base == Base::ExponentUpper {
+                    b'E'
+                } else {
+                    b'e'
+                };
+                let letter = Expr::Const(i64::from(letter));
+                match digits {
+                    // The number itself says which digits these are.
+                    Some(digits) => {
+                        let words = vec![out, text, word, digits, letter];
+                        self.runtime("__show_exponent_places", words)
+                    }
+                    None => self.runtime("__show_exponent", vec![out, text, letter]),
+                }
+            }
             (_, Some(digits), _) if ty.has_point() => {
                 self.runtime("__show_fixed", vec![out, word, digits])
             }
@@ -270,10 +291,11 @@ impl<'a> Lowerer<'a> {
             (Ty::String, Some(count), _) if !spec.quoted => {
                 self.runtime("__show_start", vec![out, word, count])
             }
-            (_, _, Some(Base::Exponent)) => {
-                let number = self.shown(Expr::Text(String::new()), ty, word, true)?;
-                let text = self.kept(vec![number], Ty::String)?.place.word(0);
-                self.runtime("__show_exponent", vec![out, text])
+            // A truth value is cut as the word it is written with.
+            (Ty::Bool, Some(count), _) => {
+                let whole = self.shown(Expr::Text(String::new()), ty, word, true)?;
+                let text = self.kept(vec![whole], Ty::String)?.place.word(0);
+                self.runtime("__show_start", vec![out, text, count])
             }
             (_, _, Some(base)) if ty.is_whole() || ty.is_wide() => {
                 let word = match ty {
@@ -296,16 +318,18 @@ impl<'a> Lowerer<'a> {
         };
         if aligned {
             let numeric = is_whole || ty.has_point();
+            // Zeros are for numbers: a text is filled up as without them.
+            let zeros = spec.zeros && numeric;
             let side = match spec.side {
+                _ if zeros => 2,
                 Side::Left => 0,
                 Side::Natural if !numeric => 0,
                 Side::Natural | Side::Right => 1,
-                Side::Zeros => 2,
                 Side::Center => 3,
             };
-            let fill = match spec.side {
-                Side::Zeros => '0',
-                _ => spec.fill.unwrap_or(' '),
+            let fill = match zeros {
+                true => '0',
+                false => spec.fill.unwrap_or(' '),
             };
             let fill = Expr::Const(i64::from(u32::from(fill)));
             let width = Expr::Const(i64::from(spec.width));
@@ -338,15 +362,15 @@ impl<'a> Lowerer<'a> {
         let mut out = self.shown(out, ty, word, true)?;
         if has_numbers {
             let side = match spec.side {
+                _ if spec.zeros => 2,
                 Side::Natural => -1,
                 Side::Left => 0,
                 Side::Right => 1,
-                Side::Zeros => 2,
                 Side::Center => 3,
             };
-            let fill = match spec.side {
-                Side::Zeros => '0',
-                _ => spec.fill.unwrap_or(' '),
+            let fill = match spec.zeros {
+                true => '0',
+                false => spec.fill.unwrap_or(' '),
             };
             let base = spec.base.map_or(0, |b| i64::from(b.bits()));
             let ten = if spec.base == Some(Base::HexUpper) {

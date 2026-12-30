@@ -1,0 +1,1247 @@
+"aaaa" "aa"
+ split ["", "", ""]
+ rsplit ["", "", ""]
+ split_inclusive ["aa", "aa"]
+ split_terminator ["", ""]
+ rsplit_terminator ["", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "-aa"
+ splitn 2 ["", "aa"]
+ rsplitn 2 ["", "aa"]
+ replacen 2 "--"
+ splitn 3 ["", "", ""]
+ rsplitn 3 ["", "", ""]
+ replacen 3 "--"
+ split_once Some(("", "aa"))
+ rsplit_once Some(("aa", ""))
+ matches ["aa", "aa"]
+ rmatches ["aa", "aa"]
+ match_indices [(0, "aa"), (2, "aa")]
+ rmatch_indices [(2, "aa"), (0, "aa")]
+ find Some(0) rfind Some(2)
+ trims "" ""
+ strips Some("aa") Some("aa")
+ replace "--"
+ tests true true true
+"aaaa" "a"
+ split ["", "", "", "", ""]
+ rsplit ["", "", "", "", ""]
+ split_inclusive ["a", "a", "a", "a"]
+ split_terminator ["", "", "", ""]
+ rsplit_terminator ["", "", "", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "-aaa"
+ splitn 2 ["", "aaa"]
+ rsplitn 2 ["", "aaa"]
+ replacen 2 "--aa"
+ splitn 3 ["", "", "aa"]
+ rsplitn 3 ["", "", "aa"]
+ replacen 3 "---a"
+ split_once Some(("", "aaa"))
+ rsplit_once Some(("aaa", ""))
+ matches ["a", "a", "a", "a"]
+ rmatches ["a", "a", "a", "a"]
+ match_indices [(0, "a"), (1, "a"), (2, "a"), (3, "a")]
+ rmatch_indices [(3, "a"), (2, "a"), (1, "a"), (0, "a")]
+ find Some(0) rfind Some(3)
+ trims "" ""
+ strips Some("aaa") Some("aaa")
+ replace "----"
+ tests true true true
+"aaaa" ""
+ split ["", "a", "a", "a", "a", ""]
+ rsplit ["", "a", "a", "a", "a", ""]
+ split_inclusive ["", "a", "a", "a", "a"]
+ split_terminator ["", "a", "a", "a", "a"]
+ rsplit_terminator ["a", "a", "a", "a", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "-aaaa"
+ splitn 2 ["", "aaaa"]
+ rsplitn 2 ["", "aaaa"]
+ replacen 2 "-a-aaa"
+ splitn 3 ["", "a", "aaa"]
+ rsplitn 3 ["", "a", "aaa"]
+ replacen 3 "-a-a-aa"
+ split_once Some(("", "aaaa"))
+ rsplit_once Some(("aaaa", ""))
+ matches ["", "", "", "", ""]
+ rmatches ["", "", "", "", ""]
+ match_indices [(0, ""), (1, ""), (2, ""), (3, ""), (4, "")]
+ rmatch_indices [(4, ""), (3, ""), (2, ""), (1, ""), (0, "")]
+ find Some(0) rfind Some(4)
+ trims "aaaa" "aaaa"
+ strips Some("aaaa") Some("aaaa")
+ replace "-a-a-a-a-"
+ tests true true true
+"aaaa" "ab"
+ split ["aaaa"]
+ rsplit ["aaaa"]
+ split_inclusive ["aaaa"]
+ split_terminator ["aaaa"]
+ rsplit_terminator ["aaaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "aaaa"
+ splitn 2 ["aaaa"]
+ rsplitn 2 ["aaaa"]
+ replacen 2 "aaaa"
+ splitn 3 ["aaaa"]
+ rsplitn 3 ["aaaa"]
+ replacen 3 "aaaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaaa" "aaaa"
+ strips None None
+ replace "aaaa"
+ tests false false false
+"aaaa" "aba"
+ split ["aaaa"]
+ rsplit ["aaaa"]
+ split_inclusive ["aaaa"]
+ split_terminator ["aaaa"]
+ rsplit_terminator ["aaaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "aaaa"
+ splitn 2 ["aaaa"]
+ rsplitn 2 ["aaaa"]
+ replacen 2 "aaaa"
+ splitn 3 ["aaaa"]
+ rsplitn 3 ["aaaa"]
+ replacen 3 "aaaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaaa" "aaaa"
+ strips None None
+ replace "aaaa"
+ tests false false false
+"aaaa" "x"
+ split ["aaaa"]
+ rsplit ["aaaa"]
+ split_inclusive ["aaaa"]
+ split_terminator ["aaaa"]
+ rsplit_terminator ["aaaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaaa"
+ splitn 1 ["aaaa"]
+ rsplitn 1 ["aaaa"]
+ replacen 1 "aaaa"
+ splitn 2 ["aaaa"]
+ rsplitn 2 ["aaaa"]
+ replacen 2 "aaaa"
+ splitn 3 ["aaaa"]
+ rsplitn 3 ["aaaa"]
+ replacen 3 "aaaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaaa" "aaaa"
+ strips None None
+ replace "aaaa"
+ tests false false false
+"aaa" "aa"
+ split ["", "a"]
+ rsplit ["", "a"]
+ split_inclusive ["aa", "a"]
+ split_terminator ["", "a"]
+ rsplit_terminator ["a"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "-a"
+ splitn 2 ["", "a"]
+ rsplitn 2 ["", "a"]
+ replacen 2 "-a"
+ splitn 3 ["", "a"]
+ rsplitn 3 ["", "a"]
+ replacen 3 "-a"
+ split_once Some(("", "a"))
+ rsplit_once Some(("a", ""))
+ matches ["aa"]
+ rmatches ["aa"]
+ match_indices [(0, "aa")]
+ rmatch_indices [(1, "aa")]
+ find Some(0) rfind Some(1)
+ trims "a" "a"
+ strips Some("a") Some("a")
+ replace "-a"
+ tests true true true
+"aaa" "a"
+ split ["", "", "", ""]
+ rsplit ["", "", "", ""]
+ split_inclusive ["a", "a", "a"]
+ split_terminator ["", "", ""]
+ rsplit_terminator ["", "", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "-aa"
+ splitn 2 ["", "aa"]
+ rsplitn 2 ["", "aa"]
+ replacen 2 "--a"
+ splitn 3 ["", "", "a"]
+ rsplitn 3 ["", "", "a"]
+ replacen 3 "---"
+ split_once Some(("", "aa"))
+ rsplit_once Some(("aa", ""))
+ matches ["a", "a", "a"]
+ rmatches ["a", "a", "a"]
+ match_indices [(0, "a"), (1, "a"), (2, "a")]
+ rmatch_indices [(2, "a"), (1, "a"), (0, "a")]
+ find Some(0) rfind Some(2)
+ trims "" ""
+ strips Some("aa") Some("aa")
+ replace "---"
+ tests true true true
+"aaa" ""
+ split ["", "a", "a", "a", ""]
+ rsplit ["", "a", "a", "a", ""]
+ split_inclusive ["", "a", "a", "a"]
+ split_terminator ["", "a", "a", "a"]
+ rsplit_terminator ["a", "a", "a", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "-aaa"
+ splitn 2 ["", "aaa"]
+ rsplitn 2 ["", "aaa"]
+ replacen 2 "-a-aa"
+ splitn 3 ["", "a", "aa"]
+ rsplitn 3 ["", "a", "aa"]
+ replacen 3 "-a-a-a"
+ split_once Some(("", "aaa"))
+ rsplit_once Some(("aaa", ""))
+ matches ["", "", "", ""]
+ rmatches ["", "", "", ""]
+ match_indices [(0, ""), (1, ""), (2, ""), (3, "")]
+ rmatch_indices [(3, ""), (2, ""), (1, ""), (0, "")]
+ find Some(0) rfind Some(3)
+ trims "aaa" "aaa"
+ strips Some("aaa") Some("aaa")
+ replace "-a-a-a-"
+ tests true true true
+"aaa" "ab"
+ split ["aaa"]
+ rsplit ["aaa"]
+ split_inclusive ["aaa"]
+ split_terminator ["aaa"]
+ rsplit_terminator ["aaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "aaa"
+ splitn 2 ["aaa"]
+ rsplitn 2 ["aaa"]
+ replacen 2 "aaa"
+ splitn 3 ["aaa"]
+ rsplitn 3 ["aaa"]
+ replacen 3 "aaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaa" "aaa"
+ strips None None
+ replace "aaa"
+ tests false false false
+"aaa" "aba"
+ split ["aaa"]
+ rsplit ["aaa"]
+ split_inclusive ["aaa"]
+ split_terminator ["aaa"]
+ rsplit_terminator ["aaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "aaa"
+ splitn 2 ["aaa"]
+ rsplitn 2 ["aaa"]
+ replacen 2 "aaa"
+ splitn 3 ["aaa"]
+ rsplitn 3 ["aaa"]
+ replacen 3 "aaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaa" "aaa"
+ strips None None
+ replace "aaa"
+ tests false false false
+"aaa" "x"
+ split ["aaa"]
+ rsplit ["aaa"]
+ split_inclusive ["aaa"]
+ split_terminator ["aaa"]
+ rsplit_terminator ["aaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaa"
+ splitn 1 ["aaa"]
+ rsplitn 1 ["aaa"]
+ replacen 1 "aaa"
+ splitn 2 ["aaa"]
+ rsplitn 2 ["aaa"]
+ replacen 2 "aaa"
+ splitn 3 ["aaa"]
+ rsplitn 3 ["aaa"]
+ replacen 3 "aaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaa" "aaa"
+ strips None None
+ replace "aaa"
+ tests false false false
+"abab" "aa"
+ split ["abab"]
+ rsplit ["abab"]
+ split_inclusive ["abab"]
+ split_terminator ["abab"]
+ rsplit_terminator ["abab"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "abab"
+ splitn 2 ["abab"]
+ rsplitn 2 ["abab"]
+ replacen 2 "abab"
+ splitn 3 ["abab"]
+ rsplitn 3 ["abab"]
+ replacen 3 "abab"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "abab" "abab"
+ strips None None
+ replace "abab"
+ tests false false false
+"abab" "a"
+ split ["", "b", "b"]
+ rsplit ["b", "b", ""]
+ split_inclusive ["a", "ba", "b"]
+ split_terminator ["", "b", "b"]
+ rsplit_terminator ["b", "b", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "-bab"
+ splitn 2 ["", "bab"]
+ rsplitn 2 ["b", "ab"]
+ replacen 2 "-b-b"
+ splitn 3 ["", "b", "b"]
+ rsplitn 3 ["b", "b", ""]
+ replacen 3 "-b-b"
+ split_once Some(("", "bab"))
+ rsplit_once Some(("ab", "b"))
+ matches ["a", "a"]
+ rmatches ["a", "a"]
+ match_indices [(0, "a"), (2, "a")]
+ rmatch_indices [(2, "a"), (0, "a")]
+ find Some(0) rfind Some(2)
+ trims "bab" "abab"
+ strips Some("bab") None
+ replace "-b-b"
+ tests true true false
+"abab" ""
+ split ["", "a", "b", "a", "b", ""]
+ rsplit ["", "b", "a", "b", "a", ""]
+ split_inclusive ["", "a", "b", "a", "b"]
+ split_terminator ["", "a", "b", "a", "b"]
+ rsplit_terminator ["b", "a", "b", "a", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "-abab"
+ splitn 2 ["", "abab"]
+ rsplitn 2 ["", "abab"]
+ replacen 2 "-a-bab"
+ splitn 3 ["", "a", "bab"]
+ rsplitn 3 ["", "b", "aba"]
+ replacen 3 "-a-b-ab"
+ split_once Some(("", "abab"))
+ rsplit_once Some(("abab", ""))
+ matches ["", "", "", "", ""]
+ rmatches ["", "", "", "", ""]
+ match_indices [(0, ""), (1, ""), (2, ""), (3, ""), (4, "")]
+ rmatch_indices [(4, ""), (3, ""), (2, ""), (1, ""), (0, "")]
+ find Some(0) rfind Some(4)
+ trims "abab" "abab"
+ strips Some("abab") Some("abab")
+ replace "-a-b-a-b-"
+ tests true true true
+"abab" "ab"
+ split ["", "", ""]
+ rsplit ["", "", ""]
+ split_inclusive ["ab", "ab"]
+ split_terminator ["", ""]
+ rsplit_terminator ["", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "-ab"
+ splitn 2 ["", "ab"]
+ rsplitn 2 ["", "ab"]
+ replacen 2 "--"
+ splitn 3 ["", "", ""]
+ rsplitn 3 ["", "", ""]
+ replacen 3 "--"
+ split_once Some(("", "ab"))
+ rsplit_once Some(("ab", ""))
+ matches ["ab", "ab"]
+ rmatches ["ab", "ab"]
+ match_indices [(0, "ab"), (2, "ab")]
+ rmatch_indices [(2, "ab"), (0, "ab")]
+ find Some(0) rfind Some(2)
+ trims "" ""
+ strips Some("ab") Some("ab")
+ replace "--"
+ tests true true true
+"abab" "aba"
+ split ["", "b"]
+ rsplit ["b", ""]
+ split_inclusive ["aba", "b"]
+ split_terminator ["", "b"]
+ rsplit_terminator ["b", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "-b"
+ splitn 2 ["", "b"]
+ rsplitn 2 ["b", ""]
+ replacen 2 "-b"
+ splitn 3 ["", "b"]
+ rsplitn 3 ["b", ""]
+ replacen 3 "-b"
+ split_once Some(("", "b"))
+ rsplit_once Some(("", "b"))
+ matches ["aba"]
+ rmatches ["aba"]
+ match_indices [(0, "aba")]
+ rmatch_indices [(0, "aba")]
+ find Some(0) rfind Some(0)
+ trims "b" "abab"
+ strips Some("b") None
+ replace "-b"
+ tests true true false
+"abab" "x"
+ split ["abab"]
+ rsplit ["abab"]
+ split_inclusive ["abab"]
+ split_terminator ["abab"]
+ rsplit_terminator ["abab"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "abab"
+ splitn 1 ["abab"]
+ rsplitn 1 ["abab"]
+ replacen 1 "abab"
+ splitn 2 ["abab"]
+ rsplitn 2 ["abab"]
+ replacen 2 "abab"
+ splitn 3 ["abab"]
+ rsplitn 3 ["abab"]
+ replacen 3 "abab"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "abab" "abab"
+ strips None None
+ replace "abab"
+ tests false false false
+"" "aa"
+ split [""]
+ rsplit [""]
+ split_inclusive []
+ split_terminator []
+ rsplit_terminator []
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 ""
+ splitn 2 [""]
+ rsplitn 2 [""]
+ replacen 2 ""
+ splitn 3 [""]
+ rsplitn 3 [""]
+ replacen 3 ""
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "" ""
+ strips None None
+ replace ""
+ tests false false false
+"" "a"
+ split [""]
+ rsplit [""]
+ split_inclusive []
+ split_terminator []
+ rsplit_terminator []
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 ""
+ splitn 2 [""]
+ rsplitn 2 [""]
+ replacen 2 ""
+ splitn 3 [""]
+ rsplitn 3 [""]
+ replacen 3 ""
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "" ""
+ strips None None
+ replace ""
+ tests false false false
+"" ""
+ split ["", ""]
+ rsplit ["", ""]
+ split_inclusive [""]
+ split_terminator [""]
+ rsplit_terminator [""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 "-"
+ splitn 2 ["", ""]
+ rsplitn 2 ["", ""]
+ replacen 2 "-"
+ splitn 3 ["", ""]
+ rsplitn 3 ["", ""]
+ replacen 3 "-"
+ split_once Some(("", ""))
+ rsplit_once Some(("", ""))
+ matches [""]
+ rmatches [""]
+ match_indices [(0, "")]
+ rmatch_indices [(0, "")]
+ find Some(0) rfind Some(0)
+ trims "" ""
+ strips Some("") Some("")
+ replace "-"
+ tests true true true
+"" "ab"
+ split [""]
+ rsplit [""]
+ split_inclusive []
+ split_terminator []
+ rsplit_terminator []
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 ""
+ splitn 2 [""]
+ rsplitn 2 [""]
+ replacen 2 ""
+ splitn 3 [""]
+ rsplitn 3 [""]
+ replacen 3 ""
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "" ""
+ strips None None
+ replace ""
+ tests false false false
+"" "aba"
+ split [""]
+ rsplit [""]
+ split_inclusive []
+ split_terminator []
+ rsplit_terminator []
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 ""
+ splitn 2 [""]
+ rsplitn 2 [""]
+ replacen 2 ""
+ splitn 3 [""]
+ rsplitn 3 [""]
+ replacen 3 ""
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "" ""
+ strips None None
+ replace ""
+ tests false false false
+"" "x"
+ split [""]
+ rsplit [""]
+ split_inclusive []
+ split_terminator []
+ rsplit_terminator []
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 ""
+ splitn 1 [""]
+ rsplitn 1 [""]
+ replacen 1 ""
+ splitn 2 [""]
+ rsplitn 2 [""]
+ replacen 2 ""
+ splitn 3 [""]
+ rsplitn 3 [""]
+ replacen 3 ""
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "" ""
+ strips None None
+ replace ""
+ tests false false false
+"a" "aa"
+ split ["a"]
+ rsplit ["a"]
+ split_inclusive ["a"]
+ split_terminator ["a"]
+ rsplit_terminator ["a"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "a"
+ splitn 2 ["a"]
+ rsplitn 2 ["a"]
+ replacen 2 "a"
+ splitn 3 ["a"]
+ rsplitn 3 ["a"]
+ replacen 3 "a"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "a" "a"
+ strips None None
+ replace "a"
+ tests false false false
+"a" "a"
+ split ["", ""]
+ rsplit ["", ""]
+ split_inclusive ["a"]
+ split_terminator [""]
+ rsplit_terminator [""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "-"
+ splitn 2 ["", ""]
+ rsplitn 2 ["", ""]
+ replacen 2 "-"
+ splitn 3 ["", ""]
+ rsplitn 3 ["", ""]
+ replacen 3 "-"
+ split_once Some(("", ""))
+ rsplit_once Some(("", ""))
+ matches ["a"]
+ rmatches ["a"]
+ match_indices [(0, "a")]
+ rmatch_indices [(0, "a")]
+ find Some(0) rfind Some(0)
+ trims "" ""
+ strips Some("") Some("")
+ replace "-"
+ tests true true true
+"a" ""
+ split ["", "a", ""]
+ rsplit ["", "a", ""]
+ split_inclusive ["", "a"]
+ split_terminator ["", "a"]
+ rsplit_terminator ["a", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "-a"
+ splitn 2 ["", "a"]
+ rsplitn 2 ["", "a"]
+ replacen 2 "-a-"
+ splitn 3 ["", "a", ""]
+ rsplitn 3 ["", "a", ""]
+ replacen 3 "-a-"
+ split_once Some(("", "a"))
+ rsplit_once Some(("a", ""))
+ matches ["", ""]
+ rmatches ["", ""]
+ match_indices [(0, ""), (1, "")]
+ rmatch_indices [(1, ""), (0, "")]
+ find Some(0) rfind Some(1)
+ trims "a" "a"
+ strips Some("a") Some("a")
+ replace "-a-"
+ tests true true true
+"a" "ab"
+ split ["a"]
+ rsplit ["a"]
+ split_inclusive ["a"]
+ split_terminator ["a"]
+ rsplit_terminator ["a"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "a"
+ splitn 2 ["a"]
+ rsplitn 2 ["a"]
+ replacen 2 "a"
+ splitn 3 ["a"]
+ rsplitn 3 ["a"]
+ replacen 3 "a"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "a" "a"
+ strips None None
+ replace "a"
+ tests false false false
+"a" "aba"
+ split ["a"]
+ rsplit ["a"]
+ split_inclusive ["a"]
+ split_terminator ["a"]
+ rsplit_terminator ["a"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "a"
+ splitn 2 ["a"]
+ rsplitn 2 ["a"]
+ replacen 2 "a"
+ splitn 3 ["a"]
+ rsplitn 3 ["a"]
+ replacen 3 "a"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "a" "a"
+ strips None None
+ replace "a"
+ tests false false false
+"a" "x"
+ split ["a"]
+ rsplit ["a"]
+ split_inclusive ["a"]
+ split_terminator ["a"]
+ rsplit_terminator ["a"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "a"
+ splitn 1 ["a"]
+ rsplitn 1 ["a"]
+ replacen 1 "a"
+ splitn 2 ["a"]
+ rsplitn 2 ["a"]
+ replacen 2 "a"
+ splitn 3 ["a"]
+ rsplitn 3 ["a"]
+ replacen 3 "a"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "a" "a"
+ strips None None
+ replace "a"
+ tests false false false
+"xaax" "aa"
+ split ["x", "x"]
+ rsplit ["x", "x"]
+ split_inclusive ["xaa", "x"]
+ split_terminator ["x", "x"]
+ rsplit_terminator ["x", "x"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "x-x"
+ splitn 2 ["x", "x"]
+ rsplitn 2 ["x", "x"]
+ replacen 2 "x-x"
+ splitn 3 ["x", "x"]
+ rsplitn 3 ["x", "x"]
+ replacen 3 "x-x"
+ split_once Some(("x", "x"))
+ rsplit_once Some(("x", "x"))
+ matches ["aa"]
+ rmatches ["aa"]
+ match_indices [(1, "aa")]
+ rmatch_indices [(1, "aa")]
+ find Some(1) rfind Some(1)
+ trims "xaax" "xaax"
+ strips None None
+ replace "x-x"
+ tests true false false
+"xaax" "a"
+ split ["x", "", "x"]
+ rsplit ["x", "", "x"]
+ split_inclusive ["xa", "a", "x"]
+ split_terminator ["x", "", "x"]
+ rsplit_terminator ["x", "", "x"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "x-ax"
+ splitn 2 ["x", "ax"]
+ rsplitn 2 ["x", "xa"]
+ replacen 2 "x--x"
+ splitn 3 ["x", "", "x"]
+ rsplitn 3 ["x", "", "x"]
+ replacen 3 "x--x"
+ split_once Some(("x", "ax"))
+ rsplit_once Some(("xa", "x"))
+ matches ["a", "a"]
+ rmatches ["a", "a"]
+ match_indices [(1, "a"), (2, "a")]
+ rmatch_indices [(2, "a"), (1, "a")]
+ find Some(1) rfind Some(2)
+ trims "xaax" "xaax"
+ strips None None
+ replace "x--x"
+ tests true false false
+"xaax" ""
+ split ["", "x", "a", "a", "x", ""]
+ rsplit ["", "x", "a", "a", "x", ""]
+ split_inclusive ["", "x", "a", "a", "x"]
+ split_terminator ["", "x", "a", "a", "x"]
+ rsplit_terminator ["x", "a", "a", "x", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "-xaax"
+ splitn 2 ["", "xaax"]
+ rsplitn 2 ["", "xaax"]
+ replacen 2 "-x-aax"
+ splitn 3 ["", "x", "aax"]
+ rsplitn 3 ["", "x", "xaa"]
+ replacen 3 "-x-a-ax"
+ split_once Some(("", "xaax"))
+ rsplit_once Some(("xaax", ""))
+ matches ["", "", "", "", ""]
+ rmatches ["", "", "", "", ""]
+ match_indices [(0, ""), (1, ""), (2, ""), (3, ""), (4, "")]
+ rmatch_indices [(4, ""), (3, ""), (2, ""), (1, ""), (0, "")]
+ find Some(0) rfind Some(4)
+ trims "xaax" "xaax"
+ strips Some("xaax") Some("xaax")
+ replace "-x-a-a-x-"
+ tests true true true
+"xaax" "ab"
+ split ["xaax"]
+ rsplit ["xaax"]
+ split_inclusive ["xaax"]
+ split_terminator ["xaax"]
+ rsplit_terminator ["xaax"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "xaax"
+ splitn 2 ["xaax"]
+ rsplitn 2 ["xaax"]
+ replacen 2 "xaax"
+ splitn 3 ["xaax"]
+ rsplitn 3 ["xaax"]
+ replacen 3 "xaax"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "xaax" "xaax"
+ strips None None
+ replace "xaax"
+ tests false false false
+"xaax" "aba"
+ split ["xaax"]
+ rsplit ["xaax"]
+ split_inclusive ["xaax"]
+ split_terminator ["xaax"]
+ rsplit_terminator ["xaax"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "xaax"
+ splitn 2 ["xaax"]
+ rsplitn 2 ["xaax"]
+ replacen 2 "xaax"
+ splitn 3 ["xaax"]
+ rsplitn 3 ["xaax"]
+ replacen 3 "xaax"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "xaax" "xaax"
+ strips None None
+ replace "xaax"
+ tests false false false
+"xaax" "x"
+ split ["", "aa", ""]
+ rsplit ["", "aa", ""]
+ split_inclusive ["x", "aax"]
+ split_terminator ["", "aa"]
+ rsplit_terminator ["aa", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "xaax"
+ splitn 1 ["xaax"]
+ rsplitn 1 ["xaax"]
+ replacen 1 "-aax"
+ splitn 2 ["", "aax"]
+ rsplitn 2 ["", "xaa"]
+ replacen 2 "-aa-"
+ splitn 3 ["", "aa", ""]
+ rsplitn 3 ["", "aa", ""]
+ replacen 3 "-aa-"
+ split_once Some(("", "aax"))
+ rsplit_once Some(("xaa", ""))
+ matches ["x", "x"]
+ rmatches ["x", "x"]
+ match_indices [(0, "x"), (3, "x")]
+ rmatch_indices [(3, "x"), (0, "x")]
+ find Some(0) rfind Some(3)
+ trims "aax" "xaa"
+ strips Some("aax") Some("xaa")
+ replace "-aa-"
+ tests true true true
+"aaXaa" "aa"
+ split ["", "X", ""]
+ rsplit ["", "X", ""]
+ split_inclusive ["aa", "Xaa"]
+ split_terminator ["", "X"]
+ rsplit_terminator ["X", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "-Xaa"
+ splitn 2 ["", "Xaa"]
+ rsplitn 2 ["", "aaX"]
+ replacen 2 "-X-"
+ splitn 3 ["", "X", ""]
+ rsplitn 3 ["", "X", ""]
+ replacen 3 "-X-"
+ split_once Some(("", "Xaa"))
+ rsplit_once Some(("aaX", ""))
+ matches ["aa", "aa"]
+ rmatches ["aa", "aa"]
+ match_indices [(0, "aa"), (3, "aa")]
+ rmatch_indices [(3, "aa"), (0, "aa")]
+ find Some(0) rfind Some(3)
+ trims "Xaa" "aaX"
+ strips Some("Xaa") Some("aaX")
+ replace "-X-"
+ tests true true true
+"aaXaa" "a"
+ split ["", "", "X", "", ""]
+ rsplit ["", "", "X", "", ""]
+ split_inclusive ["a", "a", "Xa", "a"]
+ split_terminator ["", "", "X", ""]
+ rsplit_terminator ["", "X", "", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "-aXaa"
+ splitn 2 ["", "aXaa"]
+ rsplitn 2 ["", "aaXa"]
+ replacen 2 "--Xaa"
+ splitn 3 ["", "", "Xaa"]
+ rsplitn 3 ["", "", "aaX"]
+ replacen 3 "--X-a"
+ split_once Some(("", "aXaa"))
+ rsplit_once Some(("aaXa", ""))
+ matches ["a", "a", "a", "a"]
+ rmatches ["a", "a", "a", "a"]
+ match_indices [(0, "a"), (1, "a"), (3, "a"), (4, "a")]
+ rmatch_indices [(4, "a"), (3, "a"), (1, "a"), (0, "a")]
+ find Some(0) rfind Some(4)
+ trims "Xaa" "aaX"
+ strips Some("aXaa") Some("aaXa")
+ replace "--X--"
+ tests true true true
+"aaXaa" ""
+ split ["", "a", "a", "X", "a", "a", ""]
+ rsplit ["", "a", "a", "X", "a", "a", ""]
+ split_inclusive ["", "a", "a", "X", "a", "a"]
+ split_terminator ["", "a", "a", "X", "a", "a"]
+ rsplit_terminator ["a", "a", "X", "a", "a", ""]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "-aaXaa"
+ splitn 2 ["", "aaXaa"]
+ rsplitn 2 ["", "aaXaa"]
+ replacen 2 "-a-aXaa"
+ splitn 3 ["", "a", "aXaa"]
+ rsplitn 3 ["", "a", "aaXa"]
+ replacen 3 "-a-a-Xaa"
+ split_once Some(("", "aaXaa"))
+ rsplit_once Some(("aaXaa", ""))
+ matches ["", "", "", "", "", ""]
+ rmatches ["", "", "", "", "", ""]
+ match_indices [(0, ""), (1, ""), (2, ""), (3, ""), (4, ""), (5, "")]
+ rmatch_indices [(5, ""), (4, ""), (3, ""), (2, ""), (1, ""), (0, "")]
+ find Some(0) rfind Some(5)
+ trims "aaXaa" "aaXaa"
+ strips Some("aaXaa") Some("aaXaa")
+ replace "-a-a-X-a-a-"
+ tests true true true
+"aaXaa" "ab"
+ split ["aaXaa"]
+ rsplit ["aaXaa"]
+ split_inclusive ["aaXaa"]
+ split_terminator ["aaXaa"]
+ rsplit_terminator ["aaXaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "aaXaa"
+ splitn 2 ["aaXaa"]
+ rsplitn 2 ["aaXaa"]
+ replacen 2 "aaXaa"
+ splitn 3 ["aaXaa"]
+ rsplitn 3 ["aaXaa"]
+ replacen 3 "aaXaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaXaa" "aaXaa"
+ strips None None
+ replace "aaXaa"
+ tests false false false
+"aaXaa" "aba"
+ split ["aaXaa"]
+ rsplit ["aaXaa"]
+ split_inclusive ["aaXaa"]
+ split_terminator ["aaXaa"]
+ rsplit_terminator ["aaXaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "aaXaa"
+ splitn 2 ["aaXaa"]
+ rsplitn 2 ["aaXaa"]
+ replacen 2 "aaXaa"
+ splitn 3 ["aaXaa"]
+ rsplitn 3 ["aaXaa"]
+ replacen 3 "aaXaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaXaa" "aaXaa"
+ strips None None
+ replace "aaXaa"
+ tests false false false
+"aaXaa" "x"
+ split ["aaXaa"]
+ rsplit ["aaXaa"]
+ split_inclusive ["aaXaa"]
+ split_terminator ["aaXaa"]
+ rsplit_terminator ["aaXaa"]
+ splitn 0 []
+ rsplitn 0 []
+ replacen 0 "aaXaa"
+ splitn 1 ["aaXaa"]
+ rsplitn 1 ["aaXaa"]
+ replacen 1 "aaXaa"
+ splitn 2 ["aaXaa"]
+ rsplitn 2 ["aaXaa"]
+ replacen 2 "aaXaa"
+ splitn 3 ["aaXaa"]
+ rsplitn 3 ["aaXaa"]
+ replacen 3 "aaXaa"
+ split_once None
+ rsplit_once None
+ matches []
+ rmatches []
+ match_indices []
+ rmatch_indices []
+ find None rfind None
+ trims "aaXaa" "aaXaa"
+ strips None None
+ replace "aaXaa"
+ tests false false false
+["key", "value", "more;x.y"]
+"y"
+4
+14
+("key", "value : more;x.y")
+["key ", "= ", "value ", ": ", "more;", "x.", "y"] Some("y") false
+Some("more;x.y") Some(":")
+Some("key =") Some(" value :") Some(" more;x.y")
+Some((3, " ")) Some((5, " "))
+Some("key = value : more") Some("x.y") None
+Some("y") Some("key = value : more;x") None
+Some("k") Some("y")
+0 x.y
+1 more
+2 :
+3 value
+4 =
+5 key
+["x.y", "more", ":", "value", "=", "key"]
+Some("x.y")
+Some("more")
+[4, 2, 6, 2, 8]
+["x19", "e17", "e10", "e1"]
+5
+["y", "x", "key = value : more"]
+" = value : more;x."
+Some("ey = value : more;x.")
+"key_=_value_: more;x.y"
+"ky = vlu : mor;x.y"

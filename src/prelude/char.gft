@@ -81,7 +81,7 @@ fn __show_quoted_char(out: i64, c: char) -> i64 {
         '\0' => '0',
         _ => '\0',
     };
-    if escape == '\0' && (c < ' ' || c == '\x7f') {
+    if escape == '\0' && (c < ' ' || c == '\x7f' || __is_hidden(to_i64(c))) {
         return __add_byte(__show_code(__add_byte(out, '\''), to_i64(c)), '\'');
     }
     let mut s = __add_byte(out, '\'');
