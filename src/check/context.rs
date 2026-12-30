@@ -137,14 +137,6 @@ pub(super) struct Held<'a> {
     pub(super) is_part: bool,
 }
 
-impl Held<'_> {
-    /// Whether it looks into this part of a variable or into something around it.
-    pub(super) fn has(&self, var: usize, path: &str) -> bool {
-        self.var == var && overlap(&self.path, path)
-            || matches!(&self.cursor, Some((_, also)) if also.contains(&var))
-    }
-}
-
 /// One use of a variable that matters to a borrow made in the same expression.
 #[derive(Clone)]
 pub(super) struct Access {
@@ -473,6 +465,8 @@ pub(super) struct Cx<'a> {
     pub(super) origins: HashMap<usize, Vec<usize>>,
     /// The variables that can stand for another place later.
     pub(super) cursors: HashSet<usize>,
+    /// The variables that these came to stand for a place in so far.
+    pub(super) come_to: HashSet<(usize, usize)>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
     pub(super) copied: HashSet<usize>,
     /// The names that a `let` takes over from a pattern as they are, see `taken_over`.
@@ -564,6 +558,7 @@ impl<'a> Cx<'a> {
             is_of_library: false,
             origins: HashMap::new(),
             cursors: HashSet::new(),
+            come_to: HashSet::new(),
             copied: HashSet::new(),
             taken_over: HashSet::new(),
             params: if is_fn { f.kids[0].kids.len() } else { 0 },
@@ -852,6 +847,54 @@ impl<'a> Cx<'a> {
         is_used_later(start, h.since, &self.path[h.depth..], names.clone())
     }
 
+    /// Whether it looks into this part of a variable or into something around it. A variable
+    /// that stands for one place after the other is in nobody's way in those that it has not
+    /// come to yet.
+    pub(super) fn looks_into(&self, h: &Held<'a>, var: usize, path: &str) -> bool {
+        if h.var == var && overlap(&h.path, path) {
+            return true;
+        }
+        let Some((cursor, also)) = &h.cursor else {
+            return false;
+        };
+        also.contains(&var)
+            && (self.come_to.contains(&(*cursor, var))
+                || self.comes_back(h.depth, self.vars[*cursor].name))
+    }
+
+    /// Whether a loop around this point, below the node at `depth`, assigns to the variable.
+    fn comes_back(&self, depth: usize, name: &str) -> bool {
+        fn assigns(n: &Node, name: &str) -> bool {
+            n.kind == Kind::Assign && n.val == name || n.kids.iter().any(|k| assigns(k, name))
+        }
+        let mut n = self.f;
+        for (level, (_, at)) in self.path.iter().enumerate() {
+            // What a `for` goes through is worked out once.
+            let is_loop = match n.kind {
+                Kind::While | Kind::Loop => true,
+                Kind::ForEach | Kind::ForRange | Kind::ForThrough => at + 1 == n.kids.len(),
+                _ => false,
+            };
+            if level > depth && is_loop && assigns(n, name) {
+                return true;
+            }
+            n = &n.kids[*at];
+        }
+        false
+    }
+
+    /// Notes that a variable stands for one of the places lent since `since` from here on.
+    pub(super) fn note_come_to(&mut self, cursor: usize, since: usize) {
+        let mut into: Vec<usize> = self.lent[since..].iter().map(|(v, ..)| *v).collect();
+        while let Some(var) = into.pop() {
+            if self.come_to.insert((cursor, var)) {
+                into.extend(self.origins.get(&var).into_iter().flatten());
+                let further = self.come_to.iter().filter(|(of, _)| *of == var);
+                into.extend(further.map(|(_, place)| *place));
+            }
+        }
+    }
+
     /// Whether this point is inside of the loop or the arm, and what that binds is used
     /// after it.
     pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
@@ -862,7 +905,9 @@ impl<'a> Cx<'a> {
     /// What looks into a variable at this point.
     pub(super) fn holder(&self, var: usize, path: &str) -> Option<&Held<'a>> {
         self.held.iter().find(|h| {
-            h.has(var, path) && h.taker.is_none_or(|t| self.takers[t].looks) && self.is_needed(h)
+            self.looks_into(h, var, path)
+                && h.taker.is_none_or(|t| self.takers[t].looks)
+                && self.is_needed(h)
         })
     }
 
@@ -872,7 +917,7 @@ impl<'a> Cx<'a> {
         let stale: Vec<usize> = self
             .held
             .iter()
-            .filter(|h| h.has(var, path) && self.is_needed(h))
+            .filter(|h| self.looks_into(h, var, path) && self.is_needed(h))
             .filter_map(|h| h.taker)
             .collect();
         for t in stale {

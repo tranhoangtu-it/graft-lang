@@ -1,0 +1,5 @@
+Some(Num(3))
+None None
+true
+false
+Obj([("a", Num(1)), ("b", List([Num(20), Obj([("c", Num(3))])]))])

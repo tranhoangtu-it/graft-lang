@@ -352,8 +352,8 @@ impl<'s> Checker<'s> {
     }
 
     /// Reports the use of a value that was moved away.
-    pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
-        let changes = |h: &&Held<'_>| h.mutable && h.has(var, path) && cx.is_needed(h);
+    pub(super) fn still_there<'a>(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'a>) {
+        let changes = |h: &&Held<'a>| h.mutable && cx.looks_into(h, var, path) && cx.is_needed(h);
         if let Some(h) = cx.held.iter().find(changes) {
             let msg = format!(
                 "`{}` cannot be used here: {} can change it",
@@ -893,10 +893,16 @@ impl<'s> Checker<'s> {
         }
         let want = target.as_ref().map(|t| cx.resolve(t.ty));
         if matches!(want, Some(Ty::Arr(..) | Ty::Slice(..))) {
-            let msg = format!(
-                "cannot assign a whole array to `{}`; assign its elements one by one",
-                name.val
-            );
+            let msg = match want {
+                Some(Ty::Slice(_, true)) => format!(
+                    "`{}` is one part of a list and cannot come to stand for another; go through it with an index, or hand the rest on as `&mut {0}[a..b]` to a function",
+                    name.val
+                ),
+                _ => format!(
+                    "cannot assign a whole array to `{}`; assign its elements one by one",
+                    name.val
+                ),
+            };
             self.error(cx, "E0402", s, msg, None);
             return;
         }
