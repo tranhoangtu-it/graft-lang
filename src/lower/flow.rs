@@ -46,6 +46,8 @@ pub(super) struct Var<'a> {
     pub(super) is_unset: bool,
     /// The parameter that it is a part of, as in `fn f((a, b): (A, B))`.
     pub(super) of_param: Option<usize>,
+    /// It holds what is there of a value while the rest is worked out.
+    pub(super) is_half: bool,
 }
 
 impl<'a> Var<'a> {
@@ -64,6 +66,7 @@ impl<'a> Var<'a> {
             lazy: None,
             is_unset: false,
             of_param: None,
+            is_half: false,
         }
     }
 }

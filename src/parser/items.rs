@@ -509,6 +509,9 @@ impl Parser {
             self.tails = true;
         }
         if self.tails || f.val == "main" {
+            if self.beside.ends {
+                super::stmts::note_lasts(&mut f.kids[3]);
+            }
             settle_blocks(&mut f);
         }
         if self.keeps_stars {

@@ -6,7 +6,7 @@ use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{int_value, Kind, Node};
 use crate::check::{self, evaluate, Value, FRESH};
-use crate::defs::module_of;
+use crate::defs::{module_of, Signatures};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Cell, Expr, Stmt, Un};
 use crate::layout::{makeup, Part};
@@ -28,6 +28,22 @@ pub(super) struct Spot {
     /// The variable that owns the value and the word in it where the value starts.
     /// None for what is borrowed, and for what lies in a heap cell.
     pub(super) owner: Option<(usize, usize)>,
+    /// It is part of something with a function `drop`, which has to see it later. Who wants it
+    /// gets a copy.
+    pub(super) held: bool,
+}
+
+impl Spot {
+    /// The part of it that lies at `place`.
+    pub(super) fn part(&self, place: Place, part: &Part, types: &Signatures) -> Spot {
+        let owner = self.owner.filter(|_| !part.in_cell);
+        Spot {
+            place,
+            ty: part.ty,
+            owner: owner.map(|(var, first)| (var, first + part.at)),
+            held: self.held || types.destructor(self.ty).is_some(),
+        }
+    }
 }
 
 fn is_text(ty: Ty) -> bool {
@@ -85,6 +101,7 @@ impl<'a> Lowerer<'a> {
                 place: self.place_of(at, ty)?,
                 ty: *inner,
                 owner: None,
+                held: false,
             });
         }
         let values = self.sized(values, n, ty)?;
@@ -98,6 +115,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::Words(values),
                 ty,
                 owner: None,
+                held: false,
             });
         }
         let var = self.vars.len();
@@ -105,6 +123,7 @@ impl<'a> Lowerer<'a> {
             place: self.keep(values, ty)?,
             ty,
             owner: Some((var, 0)),
+            held: false,
         })
     }
 
@@ -123,6 +142,7 @@ impl<'a> Lowerer<'a> {
                         place: self.place_of(now, of)?,
                         ty,
                         owner: None,
+                        held: false,
                     };
                     return match fields.is_empty() {
                         true => Ok(Some(spot)),
@@ -134,6 +154,7 @@ impl<'a> Lowerer<'a> {
                     place: v.place.clone(),
                     ty: v.ty,
                     owner: (!v.owners.is_empty()).then_some((var, 0)),
+                    held: false,
                 }
             }
             None => match self.variable_around(root)? {
@@ -158,14 +179,7 @@ impl<'a> Lowerer<'a> {
             spot = self.through_all(spot);
             if let Some((_, at)) = self.types.numbered(spot.ty, name) {
                 let part = self.layouts.shape(spot.ty)?.members[0][at];
-                spot = Spot {
-                    place: self.part(&spot.place, &part),
-                    ty: part.ty,
-                    owner: spot
-                        .owner
-                        .filter(|_| !part.in_cell)
-                        .map(|(var, first)| (var, first + part.at)),
-                };
+                spot = spot.part(self.part(&spot.place, &part), &part, self.types);
                 continue;
             }
             let at = match spot.ty {
@@ -176,14 +190,7 @@ impl<'a> Lowerer<'a> {
                 return internal(format!("no field `{name}` in `{}`", spot.ty.name()));
             };
             let part = self.layouts.shape(spot.ty)?.members[at][0];
-            spot = Spot {
-                place: self.part(&spot.place, &part),
-                ty: part.ty,
-                owner: spot
-                    .owner
-                    .filter(|_| !part.in_cell)
-                    .map(|(var, first)| (var, first + part.at)),
-            };
+            spot = spot.part(self.part(&spot.place, &part), &part, self.types);
         }
         Ok(spot)
     }
@@ -286,6 +293,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::at(at),
                 ty,
                 owner: None,
+                held: false,
             });
         }
         let at = self.map_slot(n, base)?;
@@ -307,6 +315,7 @@ impl<'a> Lowerer<'a> {
             place,
             ty,
             owner: None,
+            held: false,
         })
     }
 
@@ -319,6 +328,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::Words(vec![at]),
                 ty: self.ty(n)?,
                 owner: None,
+                held: false,
             });
         }
         if n.kids[1].kind == Kind::Range {
@@ -344,6 +354,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::at(found),
                 ty: *value,
                 owner: None,
+                held: false,
             });
         }
         if let Ty::Named(JSON_VALUE, _) = base.ty {
@@ -362,6 +373,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::at(found),
                 ty: *ty,
                 owner: None,
+                held: false,
             });
         }
         let mut list = [base.place.word(0)];
@@ -377,6 +389,7 @@ impl<'a> Lowerer<'a> {
                 }]),
                 ty: Ty::I64,
                 owner: None,
+                held: false,
             });
         }
         let Some(ty) = base.ty.element() else {
@@ -391,22 +404,26 @@ impl<'a> Lowerer<'a> {
             }),
             ty,
             owner: None,
+            held: false,
         })
     }
 
     /// Takes the value out of a place: a copy, or the value itself.
     pub(super) fn take(&mut self, spot: Spot) -> R<Vec<Expr>> {
-        let Spot { place, ty, owner } = spot;
+        let Spot {
+            place,
+            ty,
+            owner,
+            held,
+        } = spot;
         if !self.layouts.is_owned(ty) {
             return self.read(place, ty);
         }
+        if held {
+            return self.clone_of(ty, place);
+        }
         let width = self.layouts.width(ty)?;
         if let Some((var, at)) = owner {
-            let whole = self.vars[var].ty;
-            if self.types.shows_end(whole) && self.lies_in_ended(whole, at, ty)? == Some(true) {
-                // Its function `drop` runs for the whole value later, so the part stays.
-                return self.clone_of(ty, place);
-            }
             let values = self.read(place, ty)?;
             self.moved(var, at, width);
             return Ok(values);
@@ -688,6 +705,7 @@ impl<'a> Lowerer<'a> {
                 place: Place::Words(self.constant(full)?),
                 ty: def.ty,
                 owner: None,
+                held: false,
             },
             None => match self.sigs.function(full).filter(|f| f.is_static) {
                 Some(f) => self.static_spot(full, f.ret)?,
@@ -718,6 +736,7 @@ impl<'a> Lowerer<'a> {
             },
             ty,
             owner: None,
+            held: false,
         })
     }
 
@@ -1028,7 +1047,15 @@ impl<'a> Lowerer<'a> {
         }
         guards.push(self.vars.len());
         self.keep(values.to_vec(), ty)?;
+        self.is_half();
         Ok(())
+    }
+
+    /// The last variable holds what is there of a value while the rest is worked out.
+    fn is_half(&mut self) {
+        if let Some(v) = self.vars.last_mut() {
+            v.is_half = true;
+        }
     }
 
     /// Whoever the guarded values were for has them now.
@@ -1170,6 +1197,7 @@ impl<'a> Lowerer<'a> {
             length(self, 0);
             guards.push(self.vars.len());
             self.keep(vec![made.clone()], Ty::Vec(elem.leak()))?;
+            self.is_half();
         } else {
             length(self, count);
         }

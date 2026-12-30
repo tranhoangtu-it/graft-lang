@@ -46,6 +46,7 @@ impl<'a> Lowerer<'a> {
             place: Place::at(found),
             ty: base.ty,
             owner: None,
+            held: false,
         })
     }
 

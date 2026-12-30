@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{gives_nothing, is_static, is_value, Kind, Node};
+use crate::ast::{gives_nothing, is_static, is_value, Kind, Node, LAST};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -240,6 +240,17 @@ fn block(b: &mut Node, tail: Tail) {
     let count = b.kids.len();
     for (i, s) in b.kids.iter_mut().enumerate() {
         let last = i + 1 == count;
+        if s.kind == Kind::ExprStmt && s.val == LAST {
+            match last && tail != Tail::Nobody {
+                true => {
+                    let comments = mem::take(&mut s.comments);
+                    let value = s.kids.swap_remove(0);
+                    *s = value.with_comments(comments);
+                }
+                false if !last => s.val.clear(),
+                false => {}
+            }
+        }
         if s.kind == Kind::Return && s.kids.first().is_some_and(has_branches) {
             let comments = mem::take(&mut s.comments);
             let value = s.kids.swap_remove(0);

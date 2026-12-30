@@ -20,6 +20,7 @@ impl Lowerer<'_> {
             },
             ty: inner,
             owner: None,
+            held: false,
         }
     }
 

@@ -75,19 +75,60 @@ fn lent_if(lends: Option<bool>, value: Node) -> Node {
 
 /// Whether something is made in an expression only to be looked at: `f(&make())`.
 fn makes_something(n: &Node) -> bool {
-    let is_made = |k: &Node| matches!(k.kind, Kind::Call | Kind::StructLit);
+    let is_plain = |k: &Node| matches!(k.kind, Kind::Int | Kind::Str | Kind::Lambda);
+    let is_made = |k: &Node| !habits::is_place(k) && !is_plain(k);
     let looks = n.kind == Kind::Ref || n.kind == Kind::Field || n.val.starts_with('.');
     looks && n.kids.first().is_some_and(is_made)
         || n.kind != Kind::Lambda && n.kids.iter().any(makes_something)
 }
 
-/// `{ statement }`, a block of its own.
-fn apart(s: Node) -> Node {
+/// Whether one of the statements declares a variable.
+fn declares(stmts: &[Node]) -> bool {
+    let is_let = |s: &Node| matches!(s.kind, Kind::Let | Kind::LetMut | Kind::LetTuple);
+    stmts.iter().any(is_let)
+}
+
+/// Whether a statement makes something that goes away with it, although it stands where the
+/// value of a block does: `return f(&make());` and `match make() { .. };`
+fn makes_for_itself(s: &Node) -> bool {
+    let is_about_new = |n: &Node| {
+        let value = n.kids.first().filter(|_| n.kind == Kind::Match);
+        value.is_some_and(|v| v.kind != Kind::Int && !habits::is_place(v))
+    };
+    match s.kind {
+        Kind::Return => makes_something(s) || s.kids.first().is_some_and(is_about_new),
+        _ => is_about_new(s),
+    }
+}
+
+/// Puts a statement into a block of its own: `{ statement }`.
+fn apart(s: &mut Node) {
     let span = s.span;
     let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+    let comments = std::mem::take(&mut s.comments);
+    let inner = std::mem::replace(s, new(Kind::Block, "", vec![]));
     let any = new(Kind::Pattern, "_", vec![]);
-    let arm = new(Kind::Arm, "", vec![any, new(Kind::Block, "", vec![s])]);
-    new(Kind::Match, "", vec![new(Kind::Int, "0", vec![]), arm])
+    let arm = new(Kind::Arm, "", vec![any, new(Kind::Block, "", vec![inner])]);
+    let kids = vec![new(Kind::Int, "0", vec![]), arm];
+    *s = new(Kind::Match, "", kids).with_comments(comments);
+}
+
+/// Notes which blocks end in a call without `;` that something is made for: where nobody takes
+/// its value, that goes away after the variables of the block. With a `;` it goes first.
+pub(super) fn note_lasts(n: &mut Node) {
+    n.kids.iter_mut().for_each(note_lasts);
+    if n.kind != Kind::Block || !declares(&n.kids) {
+        return;
+    }
+    let is_one = |s: &&mut Node| s.kind == Kind::Call && makes_something(s);
+    if let Some(last) = n.kids.last_mut().filter(is_one) {
+        let span = last.span;
+        let comments = std::mem::take(&mut last.comments);
+        let value = std::mem::replace(last, Node::new(Kind::Block, "", vec![]));
+        *last = Node::new(Kind::ExprStmt, crate::ast::LAST, vec![value])
+            .at(span)
+            .with_comments(comments);
+    }
 }
 
 impl Parser {
@@ -111,6 +152,11 @@ impl Parser {
             }
             stmts.push(self.stmt()?);
             stmts.append(&mut self.after);
+        }
+        if self.beside.ends && self.ended_at == self.last_end && declares(&stmts) {
+            if let Some(last) = stmts.last_mut().filter(|s| makes_for_itself(s)) {
+                apart(last);
+            }
         }
         let end_comments = self.take_comments();
         let (_, e) = self.expect(T::RBrace)?;
@@ -151,6 +197,7 @@ impl Parser {
                     return Ok(s);
                 }
                 let (_, end) = self.expect(T::Semi)?;
+                self.ended_at = self.last_end;
                 let s = match crate::ast::is_value(&s) {
                     true => match changes::as_loop(&s) {
                         Some(each) => {
@@ -161,14 +208,7 @@ impl Parser {
                     },
                     false => s,
                 };
-                let s = s.at(self.span(start, end));
-                // `return f(&make());` is no value that a block ends in: what is made for it
-                // goes away first.
-                let is_last = *self.peek() == T::RBrace && s.kind == Kind::Return;
-                if is_last && self.beside.ends && makes_something(&s) {
-                    return Ok(apart(s));
-                }
-                return Ok(s);
+                return Ok(s.at(self.span(start, end)));
             }
         };
         // `match value { .. }.unwrap();`
@@ -198,13 +238,8 @@ impl Parser {
             return Ok(Node::new(Kind::ExprStmt, "", vec![node]).at(span));
         }
         // `if .. { } ;` and `match .. { } ;` are common enough; the `;` says nothing.
-        // At the end of a block it says that what the `match` is about goes away before the
-        // variables of the block.
         if matches!(node.kind, Kind::If | Kind::Match) && self.eat(&T::Semi)? {
-            let is_last = *self.peek() == T::RBrace && node.kind == Kind::Match;
-            if is_last && self.beside.ends && !habits::is_place(&node.kids[0]) {
-                return Ok(apart(node));
-            }
+            self.ended_at = self.last_end;
         }
         Ok(node)
     }

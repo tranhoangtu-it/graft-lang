@@ -419,6 +419,10 @@ impl Category {
     }
 }
 
+/// The `val` of an `ExprStmt` at the end of a block that is written without a `;`, where that
+/// says something: what is made for it goes away after the variables of the block.
+pub(crate) const LAST: &str = "last";
+
 /// Whether a node is an expression in the place of a statement: the value of the
 /// block it ends. `If` and `Match` can be either and count as statements.
 pub fn is_value(n: &Node) -> bool {

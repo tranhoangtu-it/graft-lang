@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use super::ends::Ending;
 use super::exprs::Spot;
 use super::flow::{changed_in_place, Flow, Loop, Var};
 use super::values::Place;
@@ -89,7 +88,7 @@ pub(super) struct Body<'a> {
     inner: Vec<Func>,
     around: Option<Around<'a>>,
     doors: Vec<Door>,
-    endings: Vec<Ending>,
+    frames: Vec<usize>,
 }
 
 impl<'a> Body<'a> {
@@ -111,7 +110,7 @@ impl<'a> Body<'a> {
             inner: Vec::new(),
             around: None,
             doors: Vec::new(),
-            endings: Vec::new(),
+            frames: Vec::new(),
         }
     }
 }
@@ -136,7 +135,7 @@ impl<'a> Lowerer<'a> {
         swap(&mut self.inner, &mut other.inner);
         swap(&mut self.around, &mut other.around);
         swap(&mut self.doors, &mut other.doors);
-        swap(&mut self.endings, &mut other.endings);
+        swap(&mut self.frames, &mut other.frames);
     }
 
     /// Lowers a function that stands inside of the current one.
@@ -327,6 +326,7 @@ impl<'a> Lowerer<'a> {
                 place: v.place.clone(),
                 ty: v.ty,
                 owner: None,
+                held: false,
             }));
         }
         let Some(mut outer) = self.outer.pop() else {
@@ -369,6 +369,7 @@ impl<'a> Lowerer<'a> {
             place,
             ty: spot.ty,
             owner: None,
+            held: false,
         }))
     }
 

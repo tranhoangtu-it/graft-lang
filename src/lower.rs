@@ -55,7 +55,6 @@ use crate::par::par_map;
 use crate::prelude;
 use crate::types::Ty;
 
-use ends::Ending;
 pub(crate) use exprs::is_place;
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
@@ -344,8 +343,9 @@ struct Lowerer<'a> {
     doors: Vec<Door>,
     /// The statements that give back the value the body of the function ends in.
     lasts: Vec<&'a Node>,
-    /// The values of blocks that are being worked out, from the outermost on.
-    endings: Vec<Ending>,
+    /// Where the variables start of the statements and the blocks that are being worked out,
+    /// from the outermost on, see `in_order_of_ends`.
+    frames: Vec<usize>,
     /// The next `match` is what a block ends in.
     ends_block: bool,
 }
@@ -389,7 +389,7 @@ impl<'a> Lowerer<'a> {
             is_hot: false,
             doors: Vec::new(),
             lasts: Vec::new(),
-            endings: Vec::new(),
+            frames: Vec::new(),
             ends_block: false,
         }
     }

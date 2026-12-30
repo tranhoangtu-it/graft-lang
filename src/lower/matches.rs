@@ -24,9 +24,6 @@ impl<'a> Lowerer<'a> {
             spot = self.kept(values, ty)?;
         }
         spot.place = self.steady_place(spot.place);
-        if ends_block {
-            self.names_begin();
-        }
         // The first word, which most patterns are about, is read once.
         let mut key = match self.layouts.width(spot.ty)? {
             0 => Expr::Const(0),

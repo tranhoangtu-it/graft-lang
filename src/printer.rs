@@ -925,7 +925,9 @@ impl Printer {
                 Some(value) => self.expr(value, 0, level),
                 None => {
                     self.simple(s, level);
-                    self.text(";");
+                    if s.kind != Kind::ExprStmt || s.val.is_empty() {
+                        self.text(";");
+                    }
                 }
             },
         }

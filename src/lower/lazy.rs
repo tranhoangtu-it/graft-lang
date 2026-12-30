@@ -1172,6 +1172,7 @@ impl<'a> Lowerer<'a> {
             place: Place::at(at),
             ty,
             owner: Some((var, 0)),
+            held: false,
         })
     }
 

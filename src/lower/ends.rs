@@ -9,45 +9,12 @@
 use super::exprs::Spot;
 use super::values::Place;
 use super::{Lowerer, R};
-use crate::ast::{Kind, Node};
+use crate::ast::{is_value, Kind, Node, LAST};
 use crate::ir::{Expr, Stmt};
 use crate::names;
 use crate::types::Ty;
 
-/// The value that a block ends in while it is worked out: where the variables of the block
-/// start, what was made for the value, and the names of the arms if it is a `match`.
-pub(super) struct Ending {
-    mark: usize,
-    made: usize,
-    names: usize,
-}
-
 impl<'a> Lowerer<'a> {
-    /// Whether the value of type `part` that starts at word `at` of a value of type `whole`
-    /// lies in something with a function `drop`. Then it stays there for that function, and
-    /// who wants it gets a copy. None when no such part is found.
-    pub(super) fn lies_in_ended(&self, whole: Ty, at: usize, part: Ty) -> R<Option<bool>> {
-        if at == 0 && whole == part {
-            return Ok(Some(false));
-        }
-        let Ty::Named(name, _) = whole else {
-            return Ok(None);
-        };
-        if self.types.type_def(name).is_none() {
-            return Ok(None);
-        }
-        let shape = self.layouts.shape(whole)?;
-        for p in shape.members.iter().flatten() {
-            if p.in_cell || !(p.at..p.at + p.width).contains(&at) {
-                continue;
-            }
-            if let Some(inside) = self.lies_in_ended(p.ty, at - p.at, part)? {
-                return Ok(Some(inside || self.types.destructor(whole).is_some()));
-            }
-        }
-        Ok(None)
-    }
-
     /// Takes out of a place what the pattern has names for. The rest stays in it.
     pub(super) fn take_named(&mut self, p: &'a Node, spot: &Spot) -> R<()> {
         let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && p.kids.is_empty();
@@ -58,26 +25,22 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         }
         for (k, part) in self.inside(p, spot.ty)? {
-            let owner = spot.owner.map(|(var, first)| (var, first + part.at));
-            if part.in_cell && !self.leaves_some(k, part.ty)? {
+            let place = self.part(&spot.place, &part);
+            let inner = spot.part(place, &part, self.types);
+            if part.in_cell && !inner.held && !self.leaves_some(k, part.ty)? {
                 // A heap cell that is emptied as a whole is nobody's any more.
                 let cell = self.steady(spot.place.word(part.at));
                 self.take_apart(k, &Place::at(cell.clone()), part.ty)?;
                 let free = self.runtime("__free", vec![cell]);
                 self.out.push(Stmt::Do(free));
-                match owner {
-                    Some((var, at)) => self.moved(var, at, 1),
+                match spot.owner {
+                    Some((var, first)) => self.moved(var, first + part.at, 1),
                     None => self.write(spot.place.part(part.at, 1), vec![Expr::Const(0)])?,
                 }
                 continue;
             }
-            let place = self.part(&spot.place, &part);
-            let inner = Spot {
-                place: self.steady_place(place),
-                ty: part.ty,
-                owner: owner.filter(|_| !part.in_cell),
-            };
-            self.take_named(k, &inner)?;
+            let place = self.steady_place(inner.place);
+            self.take_named(k, &Spot { place, ..inner })?;
         }
         Ok(())
     }
@@ -89,7 +52,9 @@ impl<'a> Lowerer<'a> {
             && match last.kind {
                 Kind::Match => true,
                 Kind::Return => self.lasts.iter().any(|s| std::ptr::eq(*s, last)),
-                _ => false,
+                Kind::ExprStmt => last.val == LAST,
+                // In a lambda that gives nothing.
+                _ => is_value(last),
             }
     }
 
@@ -113,39 +78,24 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The value that a block ends in begins here; the variables of the block start at `mark`.
-    /// What is made for the value on the way goes away after these, as in Rust.
-    pub(super) fn begin_ending(&mut self, mark: usize) {
-        self.endings.push(Ending {
-            mark,
-            made: self.vars.len(),
-            names: usize::MAX,
-        });
-    }
-
-    /// What the `match` that a block ends in is about is there. The names of its arms follow.
-    pub(super) fn names_begin(&mut self) {
-        let names = self.vars.len();
-        if let Some(ending) = self.endings.last_mut() {
-            ending.names = names;
-        }
-    }
-
-    /// The variables from `mark` on in the order in which they go away.
+    /// The variables from `mark` on in the order in which they go away: the last one first, and
+    /// in each statement what was only made to be looked at after all else. In a block that is
+    /// so with the value it ends in, which belongs to the statement around it. What is there of
+    /// a value that is half made goes before what it was made with.
     pub(super) fn in_order_of_ends(&self, mark: usize) -> Vec<usize> {
         let mut order = Vec::new();
         let mut end = self.vars.len();
-        for e in self.endings.iter().rev().take_while(|e| e.mark >= mark) {
-            let [names, made] = [e.names, e.made].map(|at| at.min(end));
-            order.extend((names..end).rev());
+        for frame in self.frames.iter().rev().chain([&mark]) {
+            let start = mark.max(*frame);
             // A part of a list that is lent ends before the list does.
-            let is_part = |v: &usize| self.vars[*v].is_part;
-            order.extend((made..names).rev().filter(is_part));
-            order.extend((e.mark..made).rev());
-            order.extend((made..names).rev().filter(|v| !is_part(v)));
-            end = e.mark;
+            let is_looked_at = |v: &usize| {
+                let v = &self.vars[*v];
+                v.name.is_empty() && !v.is_half && !v.is_part
+            };
+            order.extend((start..end).rev().filter(|v| !is_looked_at(v)));
+            order.extend((start..end).rev().filter(is_looked_at));
+            end = end.min(start);
         }
-        order.extend((mark..end).rev());
         // The parts of a parameter that have names go away with it.
         let of = |v: usize| self.vars[v].of_param.filter(|p| *p >= mark);
         if !order.iter().any(|v| of(*v).is_some()) {
@@ -221,15 +171,8 @@ impl<'a> Lowerer<'a> {
         for (text, member) in parts.into_iter().zip(&shape.members) {
             let part = member[0];
             let place = self.part(&spot.place, &part);
-            let inner = Spot {
-                place: self.steady_place(place),
-                ty: part.ty,
-                owner: spot
-                    .owner
-                    .filter(|_| !part.in_cell)
-                    .map(|(var, first)| (var, first + part.at)),
-            };
-            self.let_named(text, inner)?;
+            let place = self.steady_place(place);
+            self.let_named(text, spot.part(place, &part, self.types))?;
         }
         Ok(())
     }
