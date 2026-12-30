@@ -308,9 +308,9 @@ impl Lowerer<'_> {
             self.out.push(Stmt::Do(call));
             return Ok(());
         }
-        let is_shown = matches!(ty, Ty::Named("deque", [elem]) if self.types.shows_end(*elem));
-        let has_end = end_and_copy(ty).is_some() || self.types.destructor(ty).is_some();
-        let has_end = has_end || is_shown;
+        // The elements of a deque end in the order they stand in, see `drop_glue`.
+        let is_deque = matches!(ty, Ty::Named("deque", [e]) if self.layouts.is_owned(*e));
+        let has_end = is_deque || end_and_copy(ty).is_some() || self.types.destructor(ty).is_some();
         if let (Ty::Named(..), Place::Words(_), false) = (ty, place, has_end) {
             let shape = self.layouts.shape(ty)?;
             if !shape.is_enum {

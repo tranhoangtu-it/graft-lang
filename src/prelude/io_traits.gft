@@ -117,12 +117,12 @@ fn __stdout__flush(to: &mut Stdout) -> result<unit, string> uses io {
 }
 
 fn __stderr__write(to: &mut Stderr, data: &[u8]) -> result<u64, string> uses io {
-    __complain(__word(__text_of(data)));
+    __write_error(__word(__text_of(data)));
     ok(len(data))
 }
 
 fn __stderr__write_text(to: &mut Stderr, text: &string) -> result<unit, string> uses io {
-    __complain(__word(text));
+    __write_error(__word(text));
     ok()
 }
 

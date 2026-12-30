@@ -113,16 +113,16 @@ impl Lowerer<'_> {
             self.out
                 .push(Stmt::If(is_alive, vec![Stmt::Do(call)], Vec::new()));
         }
-        if let Ty::Named("deque", [elem]) = ty {
-            if self.types.shows_end(*elem) {
-                self.drop_backwards(place.word(0), *elem)?;
-                return self.drop_value(&place.part(1, 1), Ty::Vec(elem));
-            }
-        }
         let tag = self.tag(ty, &place)?;
         self.for_members(ty, &tag, |s, _, parts| {
-            for p in parts {
-                s.drop_part(&place, p)?;
+            for (i, p) in parts.iter().enumerate() {
+                match ty {
+                    // Its first list goes the other way round.
+                    Ty::Named("deque", [elem]) if i == 0 && s.layouts.is_owned(*elem) => {
+                        s.drop_backwards(place.word(p.at), *elem)?;
+                    }
+                    _ => s.drop_part(&place, p)?,
+                }
             }
             Ok(())
         })

@@ -566,6 +566,18 @@ impl Parser {
         if let Some(list) = &places_in {
             elements::by_position_alone(name, &mut kids, list);
         }
+        let is_own = |f: &str| self.beside.gives.iter().any(|own| own == f);
+        let (name, kids) = match name {
+            "flat_map" => super::flat::of_options(kids, &is_own),
+            _ => (name, kids),
+        };
+        // `map.get(k).into_iter().flatten()`: what is there or not gives one value or none.
+        let kids = match name {
+            "flatten" | "flat_map" | "chain" | "count" | "enumerate" | "zip" if begins_here => {
+                super::flat::one_or_none(kids, &is_own)
+            }
+            _ => kids,
+        };
         let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
@@ -573,6 +585,9 @@ impl Parser {
             }
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
+            "fmt" if self.shows_debug && kids.len() == 2 => habits::debug_of(kids),
+            // That of a `Formatter`, unless the program has one.
+            "pad" if is_own(name) => Node::new(Kind::Call, ".pad", kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
             _ if stays_there && kids.len() == 1 => Node::new(Kind::Call, crate::ast::AS_REF, kids),
             // The list stays until the statement is over, which can show.
@@ -1118,6 +1133,11 @@ impl Parser {
             T::Bang if *self.peek2() == T::LParen && macro_name(&name).is_some() => {
                 self.bump()?;
                 let (mut made, end) = self.called_macro(&name)?;
+                // A text that `{:?}` writes as it is.
+                if name == "format_args" {
+                    let span = self.span(s, end);
+                    made = Node::new(Kind::Call, "std::format_args", vec![made.at(span)]);
+                }
                 // What `Display` writes to is a text, also in a file with sockets.
                 if (self.sockets || self.streams.has_own) && !self.shows {
                     sockets::written(&mut made);

@@ -6,6 +6,7 @@ mod as_str;
 mod bounds;
 mod changes;
 mod conversions;
+mod debug;
 mod elements;
 mod entries;
 mod exit_code;
@@ -103,6 +104,8 @@ pub struct Beside {
     pub maps: bool,
     /// Functions called `max` or like it, which need not be those of a list.
     pub elements: Vec<String>,
+    /// Functions called `get`, `parse` or `pad`, which need not give what those of Rust do.
+    pub gives: Vec<String>,
     /// Functions called `lines` or like it, which then don't read the input.
     pub of_input: Vec<String>,
     /// Types that bear the name of one of Rust's iterators.
@@ -124,7 +127,10 @@ pub struct Beside {
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
-const LIKE_RUST: [&str; 8] = [
+const LIKE_RUST: [&str; 11] = [
+    "Entry",
+    "OccupiedEntry",
+    "VacantEntry",
     "Iter",
     "IntoIter",
     "Chars",
@@ -195,6 +201,10 @@ impl Beside {
     fn has_function(&mut self, own: &str) {
         if habits::gives_option_in_rust(own) && !self.elements.iter().any(|e| e == own) {
             self.elements.push(own.to_string());
+        }
+        if flat::looks_at(own) && !self.gives.iter().any(|e| e == own) {
+            self.gives.push(own.to_string());
+            self.gives.sort();
         }
         if traits::OF_INPUT.contains(&own) && !self.of_input.iter().any(|e| e == own) {
             self.of_input.push(own.to_string());
@@ -539,6 +549,8 @@ struct Parser {
     apart: Vec<(String, String)>,
     /// The function that is being read belongs to `Display`.
     shows: bool,
+    /// The functions are those of an `impl Debug`.
+    shows_debug: bool,
     /// Declarations from inside of functions, and functions that a declaration stands for.
     hoisted: Vec<Node>,
     /// The type parameters of the function whose parameters are being read. There, `impl Shape`
@@ -625,6 +637,8 @@ struct Parser {
     ordered: bool,
     /// Whether a `*` is kept that can matter, see `handles.rs`.
     keeps_stars: bool,
+    /// Whether the file has to do with entries of maps as values.
+    has_entries: bool,
     /// Functions of the library that a `use` lets stand by their last name.
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
@@ -689,6 +703,7 @@ impl Parser {
             after: Vec::new(),
             before: Vec::new(),
             shows: false,
+            shows_debug: false,
             hoisted: Vec::new(),
             anonymous: None,
             starts: false,
@@ -727,6 +742,7 @@ impl Parser {
             numbers: Vec::new(),
             ordered: false,
             keeps_stars: false,
+            has_entries: false,
             imported: Vec::new(),
             has_channels: false,
             has_cells: false,
@@ -766,6 +782,7 @@ impl Parser {
             streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
             asks_for_kinds: self.asks_for_kinds,
+            has_entries: self.has_entries,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
             has_cells: self.has_cells,

@@ -213,7 +213,6 @@ fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
         "let pair = (v.first().unwrap(), 1); pair.0.hit();",
         "if let [_, rest @ ..] = &v[..] { rest[0].hit(); }",
         // The function that changes it is a value.
-        "v.iter().rev().for_each(strike);",
         "let change = |m: &Mark| { m.hit(); }; change(v.last().unwrap());",
         "each(&v, |m| { m.hit(); });",
         // Elements of a deque are put into a list for a function of lists.
@@ -232,6 +231,7 @@ fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
         "v.iter().for_each(|m| { m.hit(); });",
         "v.iter().skip(1).for_each(|m| { m.hit(); });",
         "v.iter().rev().for_each(|m| { m.hit(); });",
+        "v.iter().rev().for_each(strike);",
         "println!(\"{}\", v.iter().skip(1).any(|m| m.hit() == 1));",
         "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.hit()).next());",
         "v[2].hit(); let m = &v[1]; m.hit();",

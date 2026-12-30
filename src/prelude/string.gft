@@ -865,8 +865,11 @@ fn insert_str(s: &mut string, i: i64, part: &string, __line: i64, __site: i64) {
     *s = slice(s, 0, i) + part + slice(s, i, len(s));
 }
 
-fn truncate(s: &mut string, count: i64) {
+fn truncate(s: &mut string, count: i64, __line: i64, __site: i64) {
     if count < len(s) {
+        if count > 0 && __peek8(__word(s) + 8 + count) & 0xC0 == 0x80 {
+            __inside_error(count, __line, __site);
+        }
         *s = __part(s, 0, max(count, 0));
     }
 }

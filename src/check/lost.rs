@@ -113,8 +113,9 @@ struct Walk<'c, 's, 'n> {
     /// What the `break`s and `return`s around here give.
     given: Flow<'n>,
     known: RefCell<HashMap<(Ty, Option<&'n str>), bool>>,
-    /// The calls in chains that hand on the elements where they are.
-    lending: HashSet<*const Node>,
+    /// What is known about the lists that chains go through, for the functions further on that
+    /// look at the elements where they are.
+    gone_through: HashMap<*const Node, Flow<'n>>,
 }
 
 /// Whether a value of this type leads to the place of another one.
@@ -242,6 +243,14 @@ impl<'n> Walk<'_, '_, 'n> {
     }
 
     fn value(&mut self, n: &'n Node) -> Flow<'n> {
+        let flow = self.known_value(n);
+        if let Some(noted) = self.gone_through.get_mut(&std::ptr::from_ref(n)) {
+            *noted = flow.clone();
+        }
+        flow
+    }
+
+    fn known_value(&mut self, n: &'n Node) -> Flow<'n> {
         let flow = self.value_of(n);
         if let Some((Ty::Named("arc", _), _)) = n.ty.behind() {
             return Flow::lent(self.step);
@@ -458,12 +467,8 @@ impl<'n> Walk<'_, '_, 'n> {
         };
         let by = last_part(full);
         let is_library = full.starts_with(LIBRARY);
-        if is_library {
-            let steps = super::taken_over::lending_steps(n, checker.sigs);
-            self.lending
-                .extend(steps.into_iter().map(std::ptr::from_ref));
-        }
-        let is_lending = self.lending.contains(&std::ptr::from_ref(n));
+        let lists = self.looked_at(n, is_library);
+        let mut lent = None;
         let mut args: Vec<Flow<'n>> = Vec::with_capacity(n.kids.len());
         let mut kept: Vec<Flow<'n>> = Vec::new();
         for (i, k) in n.kids.iter().enumerate() {
@@ -472,12 +477,15 @@ impl<'n> Walk<'_, '_, 'n> {
                 (Kind::Lambda, Some(Ty::Fn(params, _))) if is_library => {
                     let handed: Vec<Flow<'n>> = params
                         .iter()
-                        .map(|p| self.handed(*p, by, n, &sig.params, &args))
+                        .map(|p| self.handed(*p, by, n, &sig.params, &args, lent.as_ref()))
                         .collect();
                     self.lambda(k, |j| handed.get(j).cloned().unwrap_or_default())
                 }
                 _ => self.value(k),
             };
+            if i == 0 {
+                lent = lists.as_deref().map(|all| self.noted(all));
+            }
             // A list that takes something in, as with `refs.push(a)`.
             if let Some(Ty::Ref(_, true)) = sig.params.first().filter(|_| i > 0) {
                 if flow.copied.is_some() {
@@ -498,7 +506,7 @@ impl<'n> Walk<'_, '_, 'n> {
             if let (Kind::Var, Some(Ty::Fn(params, _))) = (k.kind, sig.params.get(i)) {
                 let handed = params
                     .iter()
-                    .map(|p| self.handed(*p, by, n, &sig.params, &args));
+                    .map(|p| self.handed(*p, by, n, &sig.params, &args, lent.as_ref()));
                 let handed: Vec<Flow<'n>> = handed.collect();
                 self.changed_by_value(n, k, &handed);
             }
@@ -518,7 +526,7 @@ impl<'n> Walk<'_, '_, 'n> {
                 continue;
             }
             let is_copied = self.is_copied(param, n.kids.get(i)) || matches!(param, Ty::Fn(..));
-            given = given.and(match gives_place || !is_copied || is_lending {
+            given = given.and(match gives_place || !is_copied {
                 true => flow,
                 false => flow.copy(by),
             });
@@ -531,6 +539,39 @@ impl<'n> Walk<'_, '_, 'n> {
             given.of.push((LENT, self.step));
         }
         given
+    }
+
+    /// The lists whose elements a function of the library hands on where they are, if it does.
+    fn looked_at(&mut self, n: &'n Node, is_library: bool) -> Option<Vec<&'n Node>> {
+        // The elements of a deque are put into a list for this.
+        let is_list = |of: &&Node| {
+            let ty = of.ty.get();
+            ty.is_none_or(|ty| ty.target().items().is_none())
+        };
+        let takes_function = || {
+            n.kids
+                .iter()
+                .any(|k| matches!(k.ty.get(), Some(Ty::Fn(..))))
+        };
+        if !is_library || !takes_function() {
+            return None;
+        }
+        let all = super::taken_over::lent_from(n, self.checker.sigs)?;
+        if !all.iter().all(is_list) {
+            return None;
+        }
+        let new = all
+            .iter()
+            .map(|l| (std::ptr::from_ref(*l), Flow::default()));
+        self.gone_through.extend(new);
+        Some(all)
+    }
+
+    /// What was found out about these lists.
+    fn noted(&self, lists: &[&'n Node]) -> Flow<'n> {
+        let noted = |list: &&Node| self.gone_through.get(&std::ptr::from_ref(*list));
+        let flows = lists.iter().filter_map(noted).cloned();
+        flows.fold(Flow::default(), Flow::and)
     }
 
     /// Whether a function of the library copies what it takes out of an argument.
@@ -547,7 +588,8 @@ impl<'n> Walk<'_, '_, 'n> {
         }
     }
 
-    /// What a function of the library hands to a parameter of type `param` of a lambda.
+    /// What a function of the library hands to a parameter of type `param` of a lambda. `lent` are
+    /// the elements, if they are looked at where they are.
     fn handed(
         &self,
         param: Ty,
@@ -555,6 +597,7 @@ impl<'n> Walk<'_, '_, 'n> {
         n: &'n Node,
         params: &[Ty],
         args: &[Flow<'n>],
+        lent: Option<&Flow<'n>>,
     ) -> Flow<'n> {
         // The elements of a deque are put into a list for this.
         let is_list = |i: usize| {
@@ -572,6 +615,13 @@ impl<'n> Walk<'_, '_, 'n> {
                 false => i == 0,
             };
             if !is_part || matches!(of, Ty::Fn(..)) {
+                continue;
+            }
+            if let Some(lent) = lent.filter(|_| i == 0) {
+                handed = handed.and(match is_place {
+                    true => lent.clone(),
+                    false => lent.clone().copy(by),
+                });
                 continue;
             }
             let flow = flow.clone();
@@ -782,7 +832,7 @@ impl Checker<'_> {
             paths: HashMap::new(),
             given: Flow::default(),
             known: RefCell::default(),
-            lending: HashSet::new(),
+            gone_through: HashMap::new(),
         };
         let params = self
             .sigs

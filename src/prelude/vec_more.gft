@@ -332,7 +332,3 @@ fn rfind<T>(v: &[T], wanted: fn(&T) -> bool) -> option<T> {
     }
     none
 }
-
-fn nth_back<T>(v: &[T], i: i64) -> option<T> {
-    get(v, len(v) - 1 - i)
-}

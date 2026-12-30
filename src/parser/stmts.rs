@@ -192,8 +192,28 @@ pub(super) fn note_lasts(n: &mut Node) {
             .with_comments(comments);
     }
 }
-
 impl Parser {
+    /// `lent_if` for a value that was read just now.
+    fn lent_if(&self, lends: Option<bool>, value: Node) -> R<Node> {
+        self.is_no_copy(lends, &value)?;
+        Ok(lent_if(lends, value))
+    }
+
+    /// `lent_whole` for a value that was read just now.
+    fn lent_whole(&self, lends: Option<bool>, takes: bool, value: Node) -> R<Node> {
+        self.is_no_copy(lends, &value)?;
+        Ok(lent_whole(lends, takes, value))
+    }
+
+    /// `*e.get_mut()` is a copy by now, see `star`, and a change through `ref mut` would get lost.
+    fn is_no_copy(&self, lends: Option<bool>, value: &Node) -> R<()> {
+        if lends == Some(true) && value.kind == Kind::Call && value.val == "clone" {
+            let msg = "`ref mut` does not reach into what a function lends; give the part a name: `let part = &mut e.get_mut().0;`";
+            return self.err("E0002", msg.to_string());
+        }
+        Ok(())
+    }
+
     pub(super) fn block(&mut self) -> R<Node> {
         self.nested(|p| p.in_header(false, Self::block_inner))
     }
@@ -580,7 +600,7 @@ impl Parser {
         if !is_typed {
             self.note_value(&name, &init, is_array);
         }
-        let mut init = lent_if(lends, init);
+        let mut init = self.lent_if(lends, init)?;
         if let Some(Ty::Arr(_, count)) = ty.ty.get().map(Ty::target) {
             init = super::lengths::as_array(init, count);
         }
@@ -894,7 +914,7 @@ impl Parser {
         self.expect(T::Assign)?;
         let mut value = self.expr(0)?;
         self.stays_apart(&mut value, true);
-        let value = lent_if(lends, habits::as_matched(self.as_option(value)));
+        let value = self.lent_if(lends, habits::as_matched(self.as_option(value)))?;
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
             true => Some(self.block()?),
@@ -1041,7 +1061,7 @@ impl Parser {
             let value = self.left_there(value);
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
-            let value = lent_whole(lends, takes, habits::as_matched(value));
+            let value = self.lent_whole(lends, takes, habits::as_matched(value))?;
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let then = self.block()?;
@@ -1101,7 +1121,7 @@ impl Parser {
             let value = self.header_expr()?;
             let mut value = self.left_there(value);
             let held = hold_lock(&mut value);
-            let value = lent_whole(lends, takes, habits::as_matched(value));
+            let value = self.lent_whole(lends, takes, habits::as_matched(value))?;
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let body = self.block()?;

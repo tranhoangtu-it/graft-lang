@@ -150,10 +150,6 @@ std::i128::checked_div divides by b
 std::i128::checked_rem divides by b
 std::i128::lcm divides by gcd(a, b)
 std::i128::parsed calls std::i128::from_str_radix
-std::u32::wrapping_shl divides by BITS
-std::u32::wrapping_shr divides by BITS
-std::u32::rotate_left divides by BITS
-std::u32::rotate_right divides by BITS
 std::u32::checked_div divides by b
 std::u32::checked_rem divides by b
 std::string::from_utf8_lossy calls std::i64::to_char
@@ -165,3 +161,43 @@ std::vec::filter_seen takes [i]
 std::BTreeMap::get_seen takes [c]
 std::BTreeSet::all_seen takes [c]
 std::BTreeMap::values_seen takes [c]
+std::char::escape_debug calls std::string::slice
+std::i64::checked_isqrt calls std::i64::isqrt
+std::i64::checked_div_euclid calls std::i64::div_euclid
+std::i64::checked_rem_euclid calls std::i64::rem_euclid
+std::i64::checked_ilog calls std::i64::ilog
+std::i64::checked_ilog2 calls std::i64::ilog2
+std::i64::checked_ilog10 calls std::i64::ilog10
+std::i64::is_multiple_of divides by m
+std::string::pad_text calls std::string::push_char
+std::string::from_utf16_lossy calls std::i64::to_char
+std::string::from_utf16_lossy calls std::string::push_char
+std::deque::retain calls std::vec::swap
+std::deque::retain takes [i]
+std::deque::swap_remove_back calls std::vec::swap_remove
+std::deque::swap_remove_front calls std::deque::swap
+std::BinaryHeap::retain calls std::vec::slice
+std::BTreeMap::first_entry takes [0]
+std::BTreeMap::last_entry takes [c]
+std::BTreeMap::last_entry takes [i]
+std::u64::checked_ilog calls std::u64::ilog
+std::u64::checked_ilog2 calls std::u64::ilog2
+std::u64::checked_ilog10 calls std::u64::ilog10
+std::u64::checked_next_multiple_of divides by m
+std::u64::is_multiple_of divides by m
+std::u64::bit_width calls std::u64::ilog2
+std::u32::wrapping_shl divides by to_i64(BITS)
+std::u32::wrapping_shr divides by to_i64(BITS)
+std::u32::rotate_left divides by to_i64(BITS)
+std::u32::rotate_right divides by to_i64(BITS)
+std::u32::checked_div_euclid calls std::i64::div_euclid
+std::u32::checked_rem_euclid calls std::i64::rem_euclid
+std::u32::checked_next_multiple_of calls std::i64::next_multiple_of
+std::vec::splitn calls std::vec::slice
+std::vec::rsplitn calls std::vec::slice
+std::vec::rsplitn takes [i]
+std::vec::split_inclusive calls std::vec::slice
+std::vec::fill_with takes [i]
+std::vec::is_sorted_by takes [i - 1]
+std::vec::is_sorted_by takes [i]
+std::vec::split_at_checked calls std::vec::split_at

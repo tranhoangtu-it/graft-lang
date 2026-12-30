@@ -453,6 +453,26 @@ fn lex_byte(src: &str, start: usize) -> Result<(u8, usize), SyntaxError> {
     }
 }
 
+/// Whether the point at `at` ends a number, as in `vec![1., 2.]`: no digit, name or other point
+/// follows. A function that is called for the number can stand in the next line.
+fn ends_in_point(b: &[u8], at: usize) -> bool {
+    if b.get(at) != Some(&b'.') {
+        return false;
+    }
+    let mut next = at + 1;
+    loop {
+        match b.get(next) {
+            Some(c) if c.is_ascii_whitespace() => next += 1,
+            Some(b'/') if b.get(next + 1) == Some(&b'/') => {
+                next += b[next..].iter().take_while(|c| **c != b'\n').count();
+            }
+            Some(c) => {
+                return !(c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.') || *c >= 0x80)
+            }
+            None => return true,
+        }
+    }
+}
 /// Reads the number at `start`; returns its token and the index just past it.
 /// Underscores may separate digits.
 fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
@@ -504,6 +524,9 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     if b.get(end) == Some(&b'.') && b.get(end + 1).is_some_and(u8::is_ascii_digit) {
         float = true;
         end = digits(end + 1, |c| c.is_ascii_digit());
+    } else if ends_in_point(b, end) {
+        float = true;
+        end += 1;
     }
     if matches!(b.get(end), Some(b'e' | b'E')) {
         let sign = usize::from(matches!(b.get(end + 1), Some(b'+' | b'-')));
@@ -512,7 +535,10 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
             end = digits(end + 1 + sign, |c| c.is_ascii_digit());
         }
     }
-    let text = src[start..end].replace('_', "");
+    let mut text = src[start..end].replace('_', "");
+    if text.ends_with('.') {
+        text.push('0');
+    }
     // `10i64`, `0usize`, `1.0f64`: the type of a number is plain to see from what it is for.
     let suffix = INTEGERS.into_iter().chain(["f64", "f32"]).find(|s| {
         let rest = &b[end..];

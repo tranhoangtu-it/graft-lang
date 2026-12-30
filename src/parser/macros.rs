@@ -3,7 +3,6 @@
 use super::handles::unstarred;
 use super::{habits, Parser, R};
 use crate::ast::{Kind, Node, Span};
-use crate::defs::RESERVED_PREFIX;
 use crate::lexer::T;
 use crate::printer::print_snippet;
 use crate::template::{self, Piece};
@@ -16,7 +15,7 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
     Some(match name {
         "println" => "print",
         "eprintln" => "eprint",
-        "format" => "format",
+        "format" | "format_args" => "format",
         "print" => "print_text",
         "eprint" => EPRINT,
         "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
@@ -98,43 +97,14 @@ fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
     Node::new(Kind::Call, function, args)
 }
 
-/// A value with a name, as in `println!("{n}", n = count())`.
-struct Named {
-    name: String,
-    value: Node,
-    is_used: bool,
-}
-
-/// Puts the named values where the template asks for them.
-fn put_named(n: &mut Node, named: &mut [Named]) -> Result<(), String> {
-    let name = n.val.strip_prefix(RESERVED_PREFIX);
-    let wanted = name.filter(|_| n.kind == Kind::Var);
-    if let Some(found) = wanted.and_then(|w| named.iter_mut().find(|a| a.name == w)) {
-        // Working it out twice could do something twice.
-        if found.is_used
-            && !matches!(
-                found.value.kind,
-                Kind::Var
-                    | Kind::Field
-                    | Kind::Int
-                    | Kind::Float
-                    | Kind::Str
-                    | Kind::Bool
-                    | Kind::Char
-            )
-        {
-            return Err(format!(
-                "`{0}` is written twice; put it into a variable first: `let {0} = ..;`",
-                found.name
-            ));
-        }
-        found.is_used = true;
-        *n = found.value.clone();
-        return Ok(());
+/// Which argument of the macro is the text for a reader.
+fn text_of(name: &str) -> usize {
+    match name {
+        "write" | "writeln" | "assert" | "debug_assert" => 1,
+        "assert_eq" | "assert_ne" | "debug_assert_eq" => 2,
+        _ => 0,
     }
-    n.kids.iter_mut().try_for_each(|k| put_named(k, named))
 }
-
 /// `dbg!(a, b)`: each value goes through `dbg`, with its text.
 fn looked_into(args: Vec<Node>) -> Option<Node> {
     let shown = args.into_iter().map(|a| {
@@ -153,32 +123,35 @@ fn looked_into(args: Vec<Node>) -> Option<Node> {
 impl Parser {
     /// The arguments of the macro `name` and what its call stands for, with where it ends.
     pub(super) fn called_macro(&mut self, name: &str) -> R<(Node, u32)> {
+        let at = text_of(name);
         let mut args = Vec::new();
-        let mut named: Vec<Named> = Vec::new();
+        let mut named: Vec<(String, Node)> = Vec::new();
         let mut elements: Vec<Span> = Vec::new();
-        // A text that is an argument by itself, as it is written.
-        let mut template: Option<(usize, String)> = None;
+        // The text as it is written, without the values of the names in it.
+        let mut text: Option<String> = None;
         self.expect(T::LParen)?;
         let end = self.in_header(false, |p| {
             p.list(&T::RParen, |p| {
-                if let (T::Ident(name), T::Assign) = (p.peek().clone(), p.peek2()) {
-                    p.bump()?;
-                    p.bump()?;
-                    let value = unstarred(p.ranged()?);
-                    named.push(Named {
-                        name,
-                        value,
-                        is_used: false,
-                    });
-                    return Ok(());
-                }
-                if let (T::Str(text), T::Comma) = (p.peek(), p.peek2()) {
-                    template.get_or_insert((args.len(), text.clone()));
-                }
+                let name = match (p.peek().clone(), p.peek2()) {
+                    (T::Ident(name), T::Assign) => {
+                        p.bump()?;
+                        p.bump()?;
+                        Some(name)
+                    }
+                    (T::Str(literal) | T::Plain(literal), T::Comma) if args.len() == at => {
+                        text = Some(literal);
+                        None
+                    }
+                    _ => None,
+                };
                 let is_element = p.ends_in_element();
                 let value = unstarred(p.ranged()?);
                 if is_element {
                     elements.push(value.span);
+                }
+                if let Some(name) = name {
+                    named.push((name, value));
+                    return Ok(());
                 }
                 args.push(value);
                 Ok(())
@@ -190,49 +163,50 @@ impl Parser {
                 None => self.err("E0002", "`dbg!` takes a value to write".to_string()),
             };
         }
-        if named.is_empty() {
-            let mut before = self.worked_out_before(name, &mut args);
+        let Some(mut text) = text else {
+            return match named.first() {
+                Some((name, _)) => self.err("E0002", format!("the text has no `{{{name}}}`")),
+                None => {
+                    let made = called_macro(name, args, &elements);
+                    self.without_iterators(made).map(|n| (n, end))
+                }
+            };
+        };
+        // `{n}` with `n = count()` after the text: the value with this number.
+        let first = args.len() - at - 1;
+        if !named.is_empty() {
+            let number = |wanted: &str| named.iter().position(|(n, _)| n == wanted);
+            text = template::with_numbers(&text, |n| number(n).map(|i| first + i));
+            let uses = template::uses(&text);
+            let is_used = |i: usize| uses.iter().any(|(at, _)| *at == first + i);
+            if let Some(i) = (0..named.len()).find(|i| !is_used(*i)) {
+                return self.err("E0002", format!("the text has no `{{{}}}`", named[i].0));
+            }
+        }
+        args.extend(named.into_iter().map(|(_, value)| value));
+        let mut text = Node::new(Kind::Str, text, vec![]).at(args[at].span);
+        let mut before = self.worked_out_before(&mut text, &mut args[at + 1..], &elements);
+        args[at] = text;
+        if before.is_empty() {
             let made = called_macro(name, args, &elements);
-            let made = self.without_iterators(made)?;
-            if before.is_empty() {
-                return Ok((made, end));
-            }
-            before.push(made);
-            let span = before[0].span;
-            let body = Node::new(Kind::Block, "", before).at(span);
-            return Ok((self.block_as_value(body), end));
+            return self.without_iterators(made).map(|n| (n, end));
         }
-        // `{b} {a}` where both do something: they are worked out in the order they stand in.
-        if let Some((at, text)) = &template {
-            let acting = args.iter().chain(named.iter().map(|a| &a.value));
-            let names: Vec<&str> = named.iter().map(|a| a.name.as_str()).collect();
-            let count = args.len() - at - 1;
-            let is_told = acting.filter(|v| template::acts(v)).count() > 1;
-            let numbered = is_told.then(|| template::numbered(text, &names, count));
-            if let Some(text) = numbered.flatten() {
-                let span = args[*at].span;
-                args[*at] = Node::new(Kind::Str, text, vec![]).at(span);
-                args.extend(named.into_iter().map(|a| a.value));
-                return Ok((called_macro(name, args, &elements), end));
-            }
+        let span = before[0].span;
+        let block = |mut before: Vec<Node>, last: Node| {
+            before.push(last);
+            Node::new(Kind::Block, "", before).at(span)
+        };
+        // The values of a condition that has to hold are worked out only if it does not.
+        if name.contains("assert") {
+            let text = called_macro("format", args.split_off(at), &elements);
+            let text = block(std::mem::take(&mut before), text);
+            args.push(self.block_as_value(text));
+            return Ok((called_macro(name, args, &elements), end));
         }
-        // Names that no program can have, so that no variable is taken for one of them.
-        if let Some((at, text)) = template {
-            let is_named = |n: &str| named.iter().any(|a| a.name == n);
-            let span = args[at].span;
-            args[at] =
-                Node::new(Kind::Str, template::with_reserved(&text, is_named), vec![]).at(span);
-        }
-        let mut made = called_macro(name, args, &elements);
-        let done = put_named(&mut made, &mut named);
-        let unused = named.iter().find(|a| !a.is_used);
-        let unused = unused.map(|a| format!("the text has no `{{{}}}`", a.name));
-        match done.err().or(unused) {
-            Some(why) => self.err("E0002", why),
-            None => self.without_iterators(made).map(|n| (n, end)),
-        }
+        let made = self.without_iterators(called_macro(name, args, &elements))?;
+        let body = block(before, made);
+        Ok((self.block_as_value(body), end))
     }
-
     /// `let mut r = 1..9; r.next(); println!("{:?}", r);` writes `2..9`, and an iterator over a
     /// list `Iter([..])`. What is still to come is a list here, which would be written as one.
     fn without_iterators(&self, made: Node) -> R<Node> {

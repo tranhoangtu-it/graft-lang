@@ -292,12 +292,12 @@ fn pop_last<K, V>(m: &mut BTreeMap<K, V>) -> option<(K, V)> {
 
 // The entries with keys from `from` on up to `to`, which is not among them.
 fn range_to<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(m.keys), from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, false), __btree_cut(m.keys, to, false))
 }
 
 fn range_through<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(m.keys), from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, false), __btree_cut(m.keys, to, true))
 }
 
@@ -455,7 +455,11 @@ fn last_entry<K, V>(m: &mut BTreeMap<K, V>) -> option<OccupiedEntry<&mut V, K, V
 
 // What Rust says to a range whose start lies after its end. Where both ends are left out they
 // cannot be the same either.
-fn __btree_ends<K>(from: &K, to: &K, both_out: bool, __line: i64, __site: i64) {
+fn __btree_ends<K>(count: i64, from: &K, to: &K, both_out: bool, __line: i64, __site: i64) {
+    // Rust looks at the ends only where there is something between them to look for.
+    if count == 0 {
+        return;
+    }
     if from > to {
         panic("range start is greater than range end in BTreeMap");
     }
@@ -474,7 +478,7 @@ fn range_after<K, V>(m: &BTreeMap<K, V>, from: &K) -> vec<(K, V)> {
 }
 
 fn range_between<K, V>(m: &BTreeMap<K, V>, from: &K, to: &K, __line: i64, __site: i64) -> vec<(K, V)> {
-    __btree_ends(from, to, true);
+    __btree_ends(len(m.keys), from, to, true);
     __btree_part(m, __btree_cut(m.keys, from, true), __btree_cut(m.keys, to, false))
 }
 
@@ -485,7 +489,7 @@ fn range_after_through<K, V>(
     __line: i64,
     __site: i64,
 ) -> vec<(K, V)> {
-    __btree_ends(from, to, false);
+    __btree_ends(len(m.keys), from, to, false);
     __btree_part(m, __btree_cut(m.keys, from, true), __btree_cut(m.keys, to, true))
 }
 

@@ -104,13 +104,16 @@ fn sources<'n>(n: &'n Node, is_taken: bool, sigs: &Signatures, found: &mut Vec<(
     }
 }
 
-/// The calls between a list and the function of a call for lists that gets its elements, if they
-/// are looked at there one after the other: none of these makes a copy of one.
-pub(super) fn lending_steps<'n>(n: &'n Node, sigs: &Signatures) -> Vec<&'n Node> {
+/// Where the elements come from that the function of a call for lists gets, if they are looked at
+/// there one after the other and no call before it made anything of them.
+pub(super) fn lent_from<'n>(n: &'n Node, sigs: &Signatures) -> Option<Vec<&'n Node>> {
     fn picked<'n>(n: &'n Node, found: &mut Vec<&'n Node>) -> bool {
         let n = through(n);
         let sides = match in_chain(n) {
-            None => return true,
+            None => {
+                found.push(n);
+                return true;
+            }
             Some(
                 "filter" | "take" | "skip" | "take_while" | "skip_while" | "step_by" | "enumerate"
                 | "inspect" | "rev",
@@ -118,21 +121,18 @@ pub(super) fn lending_steps<'n>(n: &'n Node, sigs: &Signatures) -> Vec<&'n Node>
             Some("zip" | "chain") => 2,
             Some(_) => return false,
         };
-        found.push(n);
         n.kids[..sides].iter().all(|k| picked(k, found))
     }
-    let Some(first) = n.kids.first() else {
-        return Vec::new();
-    };
+    let first = n.kids.first()?;
     let is_chain = first
         .ty
         .get()
         .is_some_and(|ty| super::chained(ty).is_some());
-    let mut found = Vec::new();
-    match (is_chain || in_turn(n, sigs).is_some()) && picked(first, &mut found) {
-        true => found,
-        false => Vec::new(),
+    if !is_chain {
+        in_turn(n, sigs)?;
     }
+    let mut found = Vec::new();
+    picked(first, &mut found).then_some(found)
 }
 
 /// Whether a call for lists goes through elements where they are, one after the other, and nobody

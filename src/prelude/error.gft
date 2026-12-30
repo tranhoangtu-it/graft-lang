@@ -55,6 +55,46 @@ struct ParseCharError {
     kind: CharErrorKind,
 }
 
+// Where bytes are no text, and how many of them go wrong there: `none` if the text ends inside
+// of a character.
+struct Utf8Error {
+    valid_up_to: usize,
+    error_len: option<u8>,
+}
+
+struct FromUtf8Error {
+    bytes: vec<u8>,
+    error: Utf8Error,
+}
+
+fn Utf8Error::to_string(e: &Utf8Error) -> string {
+    match e.error_len {
+        some(count) => format("invalid utf-8 sequence of {} bytes from index {}", count, e.valid_up_to),
+        none => format("incomplete utf-8 byte sequence from index {}", e.valid_up_to),
+    }
+}
+
+fn Utf8Error::valid_up_to(e: &Utf8Error) -> usize {
+    e.valid_up_to
+}
+
+fn Utf8Error::error_len(e: &Utf8Error) -> option<usize> {
+    e.error_len.map(|n| to_i64(n))
+}
+
+fn FromUtf8Error::to_string(e: &FromUtf8Error) -> string {
+    Utf8Error::to_string(e.error)
+}
+
+fn FromUtf8Error::utf8_error(e: &FromUtf8Error) -> Utf8Error {
+    clone(e.error)
+}
+
+// The bytes that were handed in.
+fn FromUtf8Error::bytes(e: &FromUtf8Error) -> vec<u8> {
+    clone(e.bytes)
+}
+
 // An error as one of any kind.
 fn any_error<E>(e: &E) -> error {
     error { text: to_string(e), shown: format("{e:?}"), source: __source(e) }

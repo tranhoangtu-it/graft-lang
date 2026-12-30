@@ -27,6 +27,7 @@ pub const LIBRARY: &str = "std";
 pub(crate) fn is_implied(name: &str) -> bool {
     let implied = [
         "to_string",
+        DEBUG_TEXT,
         "eq",
         "cmp",
         "partial_cmp",
@@ -49,6 +50,9 @@ fn converts_to(full: &str) -> Option<&str> {
     let is_one = function == "from" || function.starts_with("from_");
     is_one.then_some(owner)
 }
+
+/// The function that gives the text of a value for `{:?}`, which is what `impl Debug` is read as.
+pub(crate) const DEBUG_TEXT: &str = "debug_text";
 
 /// Names that start with this belong to the runtime: only the library may define
 /// or use them.
@@ -212,9 +216,14 @@ impl Asks {
         fn calls(n: &Node, name: &str) -> bool {
             n.kind == Kind::Call && n.val == name || n.kids.iter().any(|k| calls(k, name))
         }
-        let body = f.kids.get(3).filter(|_| last_part(&f.val) == "to_string");
-        match body {
-            Some(body) if calls(body, ".write_shown") => Asks::HandsOn,
+        let is_debug = last_part(&f.val) == DEBUG_TEXT;
+        let is_text = is_debug || last_part(&f.val) == "to_string";
+        if is_debug && f.val.split("::").next() == Some(LIBRARY) {
+            // It is asked before it is read, and all of them take what the placeholder says.
+            return Asks::Itself;
+        }
+        match f.kids.get(3).filter(|_| is_text) {
+            Some(body) if !is_debug && calls(body, ".write_shown") => Asks::HandsOn,
             Some(body) if calls(body, "asked_format") => Asks::Itself,
             _ => Asks::Nothing,
         }

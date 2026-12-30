@@ -101,11 +101,11 @@ fn Duration::div_f64(d: Duration, by: f64, __line: i64, __site: i64) -> Duration
 }
 
 fn Duration::mul_f32(d: Duration, times: f32, __line: i64, __site: i64) -> Duration {
-    Duration::from_secs_f32(times * Duration::as_secs_f32(&d))
+    Duration::from_secs_f64(to_f64(times) * Duration::as_secs_f64(&d))
 }
 
 fn Duration::div_f32(d: Duration, by: f32, __line: i64, __site: i64) -> Duration {
-    Duration::from_secs_f32(Duration::as_secs_f32(&d) / by)
+    Duration::from_secs_f64(Duration::as_secs_f64(&d) / to_f64(by))
 }
 
 // How often one goes into another.
@@ -224,6 +224,31 @@ fn Duration::div(a: Duration, by: u32, __line: i64, __site: i64) -> Duration {
 }
 
 // As `{:?}` of Rust writes it: in the largest unit that has a whole part.
+// `total += part` where the total is part of something else.
+fn Duration::add_assign(a: &mut Duration, b: Duration, __line: i64, __site: i64) {
+    *a = Duration::add(clone(a), b);
+}
+
+fn Duration::sub_assign(a: &mut Duration, b: Duration, __line: i64, __site: i64) {
+    *a = Duration::sub(clone(a), b);
+}
+
+fn Duration::mul_assign(a: &mut Duration, times: u32, __line: i64, __site: i64) {
+    *a = Duration::mul(clone(a), times);
+}
+
+fn Duration::div_assign(a: &mut Duration, by: u32, __line: i64, __site: i64) {
+    *a = Duration::div(clone(a), by);
+}
+
+fn Instant::add_assign(a: &mut Instant, b: Duration) {
+    *a = clone(a) + b;
+}
+
+fn Instant::sub_assign(a: &mut Instant, b: Duration) {
+    *a = clone(a) - b;
+}
+
 fn Duration::to_string(d: &Duration) -> string {
     if d.secs > 0 {
         return __with_fraction(d.secs, d.nanos, 9, "s");

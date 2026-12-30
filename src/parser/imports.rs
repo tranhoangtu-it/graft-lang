@@ -179,9 +179,57 @@ fn in_template(text: &str, known: &HashMap<String, String>) -> Option<String> {
     Some(out)
 }
 
+/// `use std::collections::VecDeque as Queue;`: writes what such a name stands for wherever the
+/// file has it.
+fn without_other_names(toks: &mut [Token]) {
+    let mut known: HashMap<String, String> = HashMap::new();
+    let mut imports = Vec::new();
+    for at in 0..toks.len() {
+        let path = word(toks.get(at)).filter(|w| *w == "use");
+        let path = path.and_then(|_| word(toks.get(at + 1)));
+        let first = path.map(|p| p.split("::").next().unwrap_or_default());
+        if !first.is_some_and(|f| OF_RUST.contains(&f)) {
+            continue;
+        }
+        let rest = &toks[at + 1..];
+        let ends = |t: &&Token| !matches!(t.t, T::Semi | T::Eof);
+        let import = &rest[..rest.iter().take_while(ends).count()];
+        if !import.iter().any(|t| word(Some(t)) == Some("as")) {
+            continue;
+        }
+        imports.push(at..at + 1 + import.len());
+        for (short, full) in names(import).unwrap_or_default() {
+            let last = full.rsplit("::").next().unwrap_or(&full);
+            if short != last && short != "_" {
+                let collection = full.strip_prefix("std::collections::");
+                let full = collection.unwrap_or(&full).to_string();
+                known.insert(short, full);
+            }
+        }
+    }
+    if known.is_empty() {
+        return;
+    }
+    for i in 0..toks.len() {
+        let T::Ident(path) = &toks[i].t else {
+            continue;
+        };
+        let after_dot = i > 0 && toks[i - 1].t == T::Dot;
+        if after_dot || imports.iter().any(|r| r.contains(&i)) {
+            continue;
+        }
+        let name = head(path);
+        if let Some(full) = known.get(name) {
+            let written = format!("{full}{}", &path[name.len()..]);
+            toks[i].t = T::Ident(written);
+        }
+    }
+}
+
 /// Takes the imports out of the tokens and writes every name they give as what it
 /// stands for.
 pub(super) fn bring_in(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
+    without_other_names(toks);
     let mut errors = Vec::new();
     // Almost no file has one.
     if !(0..toks.len()).any(|i| starts_import(toks, i)) {

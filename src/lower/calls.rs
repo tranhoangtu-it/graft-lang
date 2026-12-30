@@ -449,7 +449,7 @@ impl<'a> Lowerer<'a> {
             "print" => self.print(n)?,
             "eprint" => {
                 let (text, owned) = self.message(n, 0, "\n")?;
-                self.say("__complain", text, owned);
+                self.say("__write_error", text, owned);
             }
             "print_text" => {
                 self.handed_on = first;

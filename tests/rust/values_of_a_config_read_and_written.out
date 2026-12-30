@@ -1,0 +1,12 @@
+    a = 1
+    b = 2.5
+    c = [1, "x", true]
+ name = "n m"
+[
+    1,
+    "x",
+    true,
+]
+Err("line 1: no `=`")
+Err("line 1: empty value (x)")
+Err("line 2: `a` twice in line 2")

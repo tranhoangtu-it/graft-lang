@@ -9,7 +9,6 @@ use crate::types::{Ty, Whole, I128, LIBRARY_TYPES, U128};
 use super::bounds;
 use super::changes::{self, lent, place_of};
 use super::elements;
-use super::flat;
 use super::within;
 use super::{Parser, R};
 
@@ -123,7 +122,7 @@ pub(super) fn taking(name: &str, count: usize) -> &str {
 }
 
 /// `.greatest().unwrap()` is `.max()`.
-fn without_option(n: &Node) -> Option<&'static str> {
+pub(super) fn without_option(n: &Node) -> Option<&'static str> {
     let mut known = OF_SOME.iter();
     let known = known.find(|(_, count, some)| n.val == *some && n.kids.len() == *count)?;
     (n.kind == Kind::Call).then_some(known.0)
@@ -259,7 +258,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         // What went wrong is told by a text here.
         ("io::Result" | "serde_json::Result", [ok]) => Ty::with_args("result", &[*ok, Ty::String]),
         ("fmt::Result", []) => Ty::with_args("result", &[Ty::Unit, Ty::String]),
-        ("io::Error" | "serde_json::Error", []) => Ty::String,
+        ("io::Error" | "serde_json::Error" | "fmt::Error", []) => Ty::String,
         (
             name @ ("num::ParseIntError"
             | "num::ParseFloatError"
@@ -371,6 +370,12 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
+        // What went wrong is a text here.
+        "fmt::Error" => Some(Node::new(
+            Kind::Str,
+            "an error occurred when formatting an argument",
+            vec![],
+        )),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
@@ -453,7 +458,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     let Some((owner, last)) = name.rsplit_once("::") else {
         // `std::str::from_utf8`, whose module is left out by now.
         if name == "from_utf8" {
-            return Ok(call("string::from_utf8", args));
+            return Ok(call("string::of_utf8", args));
         }
         let renamed = variant(name);
         return match renamed == name {
@@ -635,6 +640,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("io", "copy", 2) => "copy_stream",
         ("io", "empty", 0) => "empty_input",
         (_, "fmt", 2) if owner.ends_with("Display") => return Ok(method("fmt", args, &[])),
+        (_, "fmt", 2) if owner.ends_with("Debug") => return Ok(debug_of(args)),
         ("io", "read_to_string", 1) if names_stdin(&args[0]) => {
             return Ok(call("ok", vec![call("read_input", vec![])]))
         }
@@ -798,12 +804,6 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         Ok(done) => return done,
         Err(args) => args,
     };
-    if name == "flat_map" {
-        args = match flat::of_options(args) {
-            Ok(args) => return call(".filter_map", args),
-            Err(args) => args,
-        };
-    }
     let on = |kind: Kind, val: &str, count: usize| {
         args[0].kind == kind && inner == val && args[0].kids.len() == count
     };
@@ -886,6 +886,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "write_str" if count == 2 => call(".write_text", args),
         "pad" if count == 2 => call(".pad_text", args),
         "write_char" if count == 2 => call(".push", args),
+        "write_fmt" if count == 2 => {
+            let text = call("to_string", vec![args.remove(1)]);
+            args.push(text);
+            call(".write_text", args)
+        }
         "write_all" if count == 2 && args[1].kind == Kind::Call && args[1].val == ".bytes" => {
             let text = args.swap_remove(1).kids;
             args.extend(text);
@@ -1327,6 +1332,7 @@ pub(super) fn writes(n: &Node) -> bool {
         ".write_text",
         ".write_line",
         ".write_shown",
+        ".write_debug",
         ".pad_text",
         ".flush",
     ];
@@ -1341,6 +1347,13 @@ pub(super) fn writes(n: &Node) -> bool {
         return true;
     }
     n.kind == Kind::Call && known.contains(&n.val.as_str())
+}
+
+/// `value.fmt(f)` for `Debug`.
+pub(super) fn debug_of(mut args: Vec<Node>) -> Node {
+    let value = looked_at(args.remove(0));
+    args.push(value);
+    call(".write_debug", args)
 }
 
 /// `list[index]`. A string has its bytes as elements, so no list of them is made.

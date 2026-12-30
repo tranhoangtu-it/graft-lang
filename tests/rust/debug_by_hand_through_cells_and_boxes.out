@@ -1,0 +1,15 @@
+Node { v: 1, next: "end" } Node { v: 2, next: 1 } Node {
+    v: 2,
+    next: 1,
+}
+Node { v: 2, next: 7 }
+T(Some(1), 2, None) T(
+    Some(
+        1,
+    ),
+    2,
+    None,
+)
+[Loud<1>, Loud<2>] "Loud<1>|Loud<2>"
+drop Loud<1>
+drop Loud<2>
