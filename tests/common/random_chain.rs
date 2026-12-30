@@ -2,9 +2,11 @@
 //! closures divide, index, print, count, write down what they saw, change a variable or read what
 //! another one changed, so a value made too early, too often or in another order can be seen.
 //!
-//! The generator keeps to what Rust promises. It leaves out how often `zip` asks a first side that
-//! does something when the second one ends before it, and whether `zip` asks once more behind the
-//! last value, which can be seen behind `step_by` and `skip`: both depend on what comes after it.
+//! The generator leaves out how often `zip` asks a first side that does something when the second
+//! one ends before it: Rust promises nothing there. What it does is in `chain_table.rs`, for lists
+//! that are lent. Behind `skip` and `step_by` of a list that is given away or of a range with `..=`
+//! it does something else, and for lists that depends on the type of the values, so the interpreter
+//! knows no rule for it.
 #![allow(dead_code)]
 
 use super::random_program::Rng;
@@ -19,7 +21,7 @@ pub const DIRECT_CHAINS: bool = false;
 /// switch this on, such a chain has to be asked value by value as well, or refused.
 pub const KEPT_CHAINS: bool = false;
 
-/// Whether the ends are written that the parser reads as something else today. The interpreter
+/// Whether the forms are written that the parser reads as something else today. The interpreter
 /// is given the tree the parser makes, so it goes wrong together with the compiled program, and
 /// only `rustc` tells. To switch this on, the tree has to say what Rust does for:
 /// - `collect::<Option<Vec<_>>>()` and `sum` of such values behind steps that are taken for
@@ -27,6 +29,13 @@ pub const KEPT_CHAINS: bool = false;
 ///   `.to_vec().all_some()`, which asks for every value, and Rust for none after the first `None`.
 /// - `max`, `min` and their kin of a chain in a variable. `let m = it.map(f).max();` becomes the
 ///   value itself, and in Rust it is an `Option`.
+/// - `.collect::<Vec<_>>()` in the middle, where only the second side of a `chain` before it has a
+///   function: `(3..4).chain(w.iter().map(f)).collect::<Vec<_>>().into_iter().next()`. It is left
+///   out, and `f` is not called.
+/// - `let mut it = ...collect::<Vec<_>>().into_iter();` behind steps that are taken for endless.
+///   It becomes a list, from which `it.position(..)`, `any`, `find` and `nth` take nothing away.
+/// - `.collect::<Vec<_>>().len()`. It becomes the `len` of the chain, which calls no function.
+/// - `[1, 2, 3].map(f)`, which Rust works out at once. It becomes a step of the chain.
 pub const ENDS_ARE_READ_RIGHT: bool = false;
 
 /// What a program does with its chains.
@@ -241,6 +250,7 @@ impl Gen {
         let kind = match (self.is_alone, self.of, self.rng.below(100)) {
             // Written into a closure that is kept, these are refused before anything else.
             (_, Use::Kept, 48..=59 | 72..=81) if self.rng.pct(85) => 40,
+            (_, Use::Kept, 60..=71) if self.rng.pct(85) => 44,
             (true, _, 32..=39 | 60..=100) => 0,
             (_, _, kind) => kind,
         };
@@ -306,14 +316,16 @@ impl Gen {
 
     fn test(&mut self, x: &str) -> Body {
         let k = self.rng.below(6);
-        let prints = self.of == Use::Direct || self.rng.pct(15);
+        // The parser refuses a closure that is kept and prints or changes something itself.
+        let shows = self.of == Use::Direct || self.rng.pct(15);
         let text = match self.rng.below(100) {
             0..=69 => return self.short_test(x),
-            70..=79 if prints => format!("{{ println!(\"  is {{}}\", {x}); {x} > {k} }}"),
+            70..=79 if shows => format!("{{ println!(\"  is {{}}\", {x}); {x} > {k} }}"),
             _ if self.is_alone => return self.short_test(x),
+            80..=93 if !shows => format!("say({x}) > {k}"),
             80..=86 => format!("{{ asked.set(asked.get() + 1); {x} > {k} }}"),
             87..=93 => format!("{{ log.borrow_mut().push({x}); {x} != {k} }}"),
-            _ if prints && self.may_change => {
+            _ if shows && self.may_change => {
                 let n = self.changed();
                 format!("{{ {n} += 1; {x} > {n} }}")
             }
@@ -365,7 +377,16 @@ impl Gen {
                 let text = "v.clone().into_iter()".to_string();
                 (text, Item::Number(false), true, true)
             }
-            58..=62 => (format!("[{list}].iter()"), Item::Number(true), true, true),
+            58..=60 => (format!("[{list}].iter()"), Item::Number(true), true, true),
+            61..=62 => {
+                let step = if self.ends_are_right {
+                    ".map(|x| say(x))"
+                } else {
+                    ""
+                };
+                let text = format!("[{list}]{step}.into_iter()");
+                (text, Item::Number(false), true, true)
+            }
             63..=67 => {
                 let text = "v.windows(2).map(|p| p[0] - p[1])".to_string();
                 (text, Item::Number(false), true, true)
@@ -486,7 +507,7 @@ impl Gen {
                 chain.text += &format!(".cycle().take({})", k * 2);
                 (chain.back, chain.sized) = (false, false);
             }
-            98..=99 if !chain.endless => {
+            98..=99 if !chain.endless && (self.ends_are_right || !is_only_beside(&chain.text)) => {
                 chain.text += ".collect::<Vec<_>>().into_iter()";
                 (chain.back, chain.sized, chain.plain) = (true, true, true);
                 chain.copies = true;
@@ -757,7 +778,7 @@ impl Gen {
         }
         let owns = chain.item == Item::Number(false);
         let kind = match self.rng.below(100) {
-            41..=51 if !self.ends_are_right && seems_endless(&chain.text) => 0,
+            41..=51 if !self.ends_are_right && seems_endless(&chain) => 0,
             80..=85 | 96..=97 if !self.ends_are_right && !chain.in_sight => 0,
             kind => kind,
         };
@@ -803,6 +824,8 @@ impl Gen {
             60..=62 if chain.back => ".next_back()".to_string(),
             63..=69 => format!(".take({k}).collect::<Vec<_>>()"),
             70..=74 => ".collect::<Vec<_>>()".to_string(),
+            75 if self.ends_are_right => ".collect::<Vec<_>>().len()".to_string(),
+            76 if chain.sized => ".len()".to_string(),
             75..=77 => ".count()".to_string(),
             78..=79 => ".last()".to_string(),
             80..=81 => format!(".{}()", self.rng.pick(&["min", "max"])),
@@ -931,6 +954,9 @@ impl Gen {
             plain: false,
             copies: false,
             in_sight: false,
+            // `impl Iterator` says nothing else.
+            back: false,
+            sized: false,
             ..chain
         }
     }
@@ -939,12 +965,24 @@ impl Gen {
     fn asked_by_name(&mut self, chain: Chain) -> String {
         let it = self.fresh("it");
         let mut lines = vec![format!("let mut {it} = {};", chain.text)];
+        let is_list = !self.ends_are_right && is_taken_for_a_list(&chain);
+        // The function that gave the chain back is the last one.
+        let is_unsure =
+            asks_once_more(&chain.text) || !chain.in_sight && asks_once_more(&self.functions);
         for _ in 0..1 + self.rng.below(4) {
             let mut same = chain.clone();
             let k = self.rng.below(4);
             let question = match self.rng.below(100) {
                 0..=39 => ".next()".to_string(),
-                40..=54 => format!(".by_ref().take({k}).collect::<Vec<_>>()"),
+                40..=49 => format!(".by_ref().take({k}).collect::<Vec<_>>()"),
+                50..=52 if is_unsure => ".next()".to_string(),
+                50..=52 => ".by_ref().zip(w.iter().copied()).collect::<Vec<_>>()".to_string(),
+                53..=54 => {
+                    let pairs = format!("w.iter().zip({it}.by_ref()).last()");
+                    lines.push(format!("println!(\"{{:?}}\", {pairs});"));
+                    continue;
+                }
+                55..=64 | 85..=94 if is_list => ".next()".to_string(),
                 55..=64 => format!(".nth({k})"),
                 65..=84 => {
                     lines.push(self.between());
@@ -1017,16 +1055,41 @@ impl Gen {
 }
 
 /// Whether the parser takes a chain for one without an end, or cannot tell.
-fn seems_endless(text: &str) -> bool {
-    let signs = [
-        "..)",
-        "successors",
-        ".scan(",
-        ".inspect(",
-        ".cycle()",
-        "by_ref",
-        "made",
-        "it",
-    ];
+fn seems_endless(chain: &Chain) -> bool {
+    !chain.in_sight || has_endless_step(&chain.text)
+}
+
+fn has_endless_step(text: &str) -> bool {
+    let signs = ["..)", "successors", ".scan(", ".inspect(", ".cycle()"];
     signs.iter().any(|sign| text.contains(sign))
+}
+
+/// Whether a chain is a list that was collected from one that is taken for endless.
+fn is_taken_for_a_list(chain: &Chain) -> bool {
+    let collected = chain.text.strip_suffix(".collect::<Vec<_>>().into_iter()");
+    collected.is_some_and(has_endless_step)
+}
+
+/// Whether `zip` may ask a chain once more than there are partners, because some values are left out
+/// of a list that is given away or of a range with `..=`.
+fn asks_once_more(text: &str) -> bool {
+    let from = text.rfind(".into_iter()").max(text.rfind("..="));
+    let leaves_some = |after: &str| after.contains(".skip(") || after.contains(".step_by(");
+    from.is_some_and(|at| leaves_some(&text[at..]))
+}
+
+/// Whether the chain itself has no closure, and what it is joined with has one.
+fn is_only_beside(text: &str) -> bool {
+    let mut open = 0;
+    let mut is_beside = false;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => open += 1,
+            ')' | ']' | '}' => open -= 1,
+            '|' if open == 1 => return false,
+            '|' => is_beside = true,
+            _ => {}
+        }
+    }
+    is_beside
 }

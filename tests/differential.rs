@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use common::random_chain::{self, Use};
 use common::{
-    first_seed, interp, on_big_stack, project_from, project_from_rust, random_program, run_project,
-    run_tier, rustc, setting, shrink, Ran,
+    chain_table, first_seed, interp, on_big_stack, project_from, project_from_rust, random_program,
+    run_project, run_tier, rustc, setting, shrink, Ran,
 };
 
 /// What the programs must keep on doing, by a piece of source that shows it, and how
@@ -71,6 +71,11 @@ const FEATURES: [(&str, usize); 46] = [
 
 /// Most failures that are written out.
 const MOST_SHOWN: usize = 12;
+
+/// The same for programs about chains, of which GRAFT_MOST_SHOWN can ask for more.
+fn most_shown() -> usize {
+    setting("GRAFT_MOST_SHOWN", MOST_SHOWN as u64) as usize
+}
 
 /// How many programs have each of the features.
 struct Counts([usize; FEATURES.len()]);
@@ -264,16 +269,21 @@ fn compiled_code_matches_the_reference_interpreter() {
 }
 
 /// Writes a program down that went wrong and says why.
-fn chain_failure(seed: u64, of: Use, src: &str, why: &str) -> String {
-    let name = format!("chain-{of:?}-{seed}.rs").to_lowercase();
-    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+fn chain_failure(name: &str, src: &str, why: &str) -> String {
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.rs"));
     std::fs::write(&file, src).expect("write the program");
-    format!("seed {seed} {of:?}: {why}\n    {}", file.display())
+    format!("{name}: {why}\n    {}", file.display())
 }
 
-/// Runs `check` for every seed, on several threads, and gives what it said in order.
-fn for_seeds<T: Send + 'static>(
-    cases: u64,
+/// What the random program of a seed is called.
+fn name_of(seed: u64, of: Use) -> String {
+    format!("chain-{of:?}-{seed}").to_lowercase()
+}
+
+/// Runs `check` for the numbers below `count`, on several threads, and gives what it said in
+/// order.
+fn for_all<T: Send + 'static>(
+    count: u64,
     check: impl Fn(u64) -> T + Send + Sync + 'static,
 ) -> Vec<T> {
     let next = std::sync::Arc::new(AtomicU64::new(0));
@@ -287,10 +297,10 @@ fn for_seeds<T: Send + 'static>(
                     let mut said = Vec::new();
                     loop {
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        if i >= cases {
+                        if i >= count {
                             return said;
                         }
-                        said.push((i, check(first_seed() + i)));
+                        said.push((i, check(i)));
                     }
                 })
             })
@@ -306,7 +316,7 @@ fn for_seeds<T: Send + 'static>(
 
 /// A program about chains and what the interpreter says it does.
 struct Tried {
-    seed: u64,
+    name: String,
     src: String,
     /// Why there is no tree to interpret, or what else went wrong.
     ran: Result<Ran, String>,
@@ -317,8 +327,7 @@ struct Tried {
 /// The code for a chain that the compiler has no loop for.
 const NO_LOOP: &str = "E0408";
 
-fn interpreted(seed: u64, of: Use) -> Tried {
-    let src = random_chain::program(seed, of);
+fn interpreted(name: String, src: String) -> Tried {
     let first = |all: &[graft::diag::Diagnostic]| format!("{} {}", all[0].code, all[0].message);
     let tried = catch_unwind(AssertUnwindSafe(|| match project_from_rust(&src) {
         Err(why) => (Err(first(&why)), why[0].code == NO_LOOP),
@@ -334,7 +343,7 @@ fn interpreted(seed: u64, of: Use) -> Tried {
     }));
     let (ran, is_refused) = tried.unwrap_or_else(|_| (Err(PANICKED.to_string()), false));
     Tried {
-        seed,
+        name,
         src,
         ran,
         is_refused,
@@ -344,61 +353,168 @@ fn interpreted(seed: u64, of: Use) -> Tried {
 const PANICKED: &str = "the interpreter panicked";
 
 /// Whoever checks others has to be right: the interpreter must print of every program what
-/// `rustc` makes it print. Programs that the checker has no tree for are left out.
-fn interpreter_agrees_with_rustc(of: Use, cases: u64) {
-    let tried = for_seeds(cases, move |seed| interpreted(seed, of));
-    let (known, unknown): (Vec<_>, Vec<_>) = tried.into_iter().partition(|t| t.ran.is_ok());
-    let texts: Vec<String> = known.iter().map(|t| t.src.clone()).collect();
-    let printed = rustc::run_all(&format!("rustc-{of:?}"), &texts);
-    let mut wrong = Vec::new();
-    for (t, want) in known.iter().zip(&printed) {
-        let ran = t.ran.as_ref().expect("it is known");
-        let got = rustc::Printed {
+/// `rustc` makes it print, now or when `rustc_ran` was written. Programs that the checker has no tree for are left out, which may be
+/// `most_unknown` in a hundred.
+fn interpreter_agrees_with_rustc(what: &str, tried: Vec<Tried>, most_unknown: usize) {
+    let count = tried.len();
+    let printed = |t: &Tried| {
+        let ran = t.ran.as_ref().ok()?;
+        Some(rustc::Printed {
             out: ran.out.clone(),
             panicked: ran.code == 101,
-        };
-        if got != *want {
-            let why = format!("the interpreter prints\n{got:?}\nand rustc's program\n{want:?}");
-            wrong.push(chain_failure(t.seed, of, &t.src, &why));
+        })
+    };
+    let file = what.replace(' ', "-").to_lowercase();
+    let known = rustc::Known::read(&file);
+    let is_new = |t: &&Tried| !known.confirms(&t.src, printed(t).as_ref());
+    let new: Vec<&Tried> = tried.iter().filter(is_new).collect();
+    let texts: Vec<String> = new.iter().map(|t| t.src.clone()).collect();
+    let made = rustc::run_all(&format!("rustc-{file}"), &texts);
+    let mut wrong = Vec::new();
+    let mut fails = |t: &Tried, why: &str| wrong.push(chain_failure(&t.name, &t.src, why));
+    for (t, want) in new.iter().zip(&made) {
+        match (printed(t), want) {
+            (_, Err(why)) => fails(t, &format!("this is no program for rustc: {why}")),
+            (Some(got), Ok(want)) if got != *want => fails(
+                t,
+                &format!("the interpreter prints\n{got:?}\nand rustc's program\n{want:?}"),
+            ),
+            _ => {}
         }
     }
     let mut why_not = Vec::new();
-    for t in &unknown {
-        let why = t.ran.as_ref().expect_err("it is unknown");
-        let failure = chain_failure(t.seed, of, &t.src, why);
-        match why == PANICKED {
-            true => wrong.push(failure),
-            false => why_not.push(failure),
+    for t in &tried {
+        match &t.ran {
+            Err(why) if why == PANICKED => fails(t, why),
+            Err(why) => why_not.push(chain_failure(&t.name, &t.src, why)),
+            Ok(_) => {}
         }
     }
+    let panicked = |t: &&Tried| printed(t).is_some_and(|p| p.panicked);
     println!(
-        "{of:?} chains: {} of {cases} compared with rustc, {} of them ended in an error, {} refused for their order; not compared:\n{}",
-        known.len(),
-        printed.iter().filter(|p| p.panicked).count(),
-        known.iter().filter(|t| t.is_refused).count(),
+        "{what}: {} of {count} compared with rustc, {} of these programs made just now, {} ended in an error, {} refused for their order; not compared:\n{}",
+        count - why_not.len(),
+        new.len(),
+        tried.iter().filter(panicked).count(),
+        tried.iter().filter(|t| t.is_refused).count(),
         why_not.join("\n")
     );
     assert!(
         wrong.is_empty(),
         "{} programs are interpreted wrong, such as:\n{}",
         wrong.len(),
-        wrong[..wrong.len().min(MOST_SHOWN)].join("\n")
+        wrong[..wrong.len().min(most_shown())].join("\n")
     );
+    // A few seeds that somebody looks into say nothing about all of them.
     assert!(
-        known.len() as u64 * 10 >= cases * 3,
+        count < 100 || why_not.len() * 100 <= count * most_unknown,
         "too few programs can be compared"
     );
+    if rustc::is_asked_again() {
+        let ran = new.iter().zip(&made);
+        known.write(ran.filter_map(|(t, p)| Some((t.src.as_str(), p.as_ref().ok()?))));
+    }
 }
+
+fn random_chains_are_interpreted_right(of: Use, most_unknown: usize) {
+    let cases = setting("GRAFT_RUSTC_CASES", 200);
+    let tried = for_all(cases, move |i| {
+        let seed = first_seed() + i;
+        interpreted(name_of(seed, of), random_chain::program(seed, of))
+    });
+    interpreter_agrees_with_rustc(&format!("{of:?} chains"), tried, most_unknown);
+}
+
 #[test]
 fn chains_are_interpreted_as_rustc_runs_them() {
-    let cases = setting("GRAFT_RUSTC_CASES", 40);
-    interpreter_agrees_with_rustc(Use::Direct, cases);
+    random_chains_are_interpreted_right(Use::Direct, 2);
 }
 
 #[test]
 fn kept_chains_are_interpreted_as_rustc_runs_them() {
-    let cases = setting("GRAFT_RUSTC_CASES", 40);
-    interpreter_agrees_with_rustc(Use::Kept, cases);
+    random_chains_are_interpreted_right(Use::Kept, 40);
+}
+
+/// One bad program must not keep the others from being compared.
+#[test]
+fn a_program_that_rustc_refuses_is_left_out_alone() {
+    let printing = |x: &str| format!("fn main() {{\n    println!(\"{{}}\", {x});\n}}\n");
+    let programs = ["1 + 1", "\"a\" * 2", "[1, 2].iter().len()", "2 + no"].map(printing);
+    let said = rustc::run_all("rustc-refuses", &programs);
+    let printed = |i: usize| said[i].as_ref().map(|p| p.out.as_str());
+    assert_eq!((printed(0), printed(2)), (Ok("2\n"), Ok("2\n")));
+    let refused = |i: usize| printed(i).is_err_and(|why| why.starts_with("error"));
+    assert!(refused(1) && refused(3), "{said:?}");
+}
+
+/// What the generator turns into something else in silence would never be compared.
+#[test]
+fn random_chains_have_every_end_behind_a_list() {
+    let all: String = (0..1500)
+        .map(|seed| random_chain::program(seed, Use::Direct))
+        .collect();
+    for end in [
+        "collect::<Option<",
+        "collect::<Result<",
+        "sum::<Option<",
+        ".len()",
+        ".try_fold(",
+        ".rposition(",
+        ".max_by_key(",
+        ".partition(",
+    ] {
+        let has_it = |l: &&str| l.contains(".iter()") && l.contains(end);
+        let count = all.lines().filter(has_it).count();
+        assert!(
+            count >= 10,
+            "`{end}` stands only {count} times behind a list"
+        );
+    }
+}
+
+/// `impl Iterator` says that somebody can ask from the front, and nothing else.
+#[test]
+fn random_chains_from_functions_are_asked_from_the_front() {
+    for seed in 0..5000 {
+        let src = random_chain::program(seed, Use::Kept);
+        for line in src.lines().filter(|l| !l.starts_with("fn made")) {
+            let Some((_, after)) = line.split_once("made") else {
+                continue;
+            };
+            let steps = after.split(".collect::<Vec<_>>().into_iter()").next();
+            let of_both = [".rev()", ".next_back()", ".rposition("];
+            let is_wrong = |s: &str| of_both.iter().any(|f| s.contains(f));
+            assert!(!steps.is_some_and(is_wrong), "seed {seed}: {line}");
+        }
+    }
+}
+fn table_is_interpreted_right(what: &'static str, table: fn() -> Vec<chain_table::Tabled>) {
+    let count = table().len() as u64;
+    let rows = std::sync::Arc::new(table());
+    let tried = for_all(count, move |i| {
+        let row = &rows[i as usize];
+        let src = format!("// {}\n{}", row.about.replace('\n', " "), row.src);
+        interpreted(format!("{}-{i}", what.replace(' ', "-")), src)
+    });
+    interpreter_agrees_with_rustc(what, tried, 10);
+}
+
+#[test]
+fn every_step_of_a_chain_is_interpreted_as_rustc_runs_it() {
+    table_is_interpreted_right("every step", chain_table::single_steps);
+}
+
+#[test]
+fn steps_behind_each_other_are_interpreted_as_rustc_runs_them() {
+    // One pair of four each time; `GRAFT_EVERY_PAIR=1` is for all of them.
+    let some = || {
+        let every = setting("GRAFT_EVERY_PAIR", 4) as usize;
+        chain_table::pairs_of_steps()
+            .into_iter()
+            .step_by(every)
+            .collect()
+    };
+    table_is_interpreted_right("pairs of steps", some);
 }
 /// How long a program about chains may run. All of them are done in no time, and one that goes on
 /// making a list without an end takes a lot of memory until it is stopped.
@@ -450,7 +566,10 @@ fn cut_down(seed: u64, of: Use, release: bool, why: &str) -> String {
     let small = shrink::shrink(&src, fails);
     let what = try_it(&small).unwrap_or_default().replace('\n', " ");
     let small = format!("// Seed {seed}: {what}\n{small}");
-    format!("{}\n{small}", chain_failure(seed, of, &small, why))
+    format!(
+        "{}\n{small}",
+        chain_failure(&name_of(seed, of), &small, why)
+    )
 }
 fn compiled_chains_agree(of: Use) {
     if !of.is_on() {
@@ -458,8 +577,8 @@ fn compiled_chains_agree(of: Use) {
         return;
     }
     let cases = setting("GRAFT_CHAIN_CASES", 200);
-    let all = for_seeds(cases, move |seed| {
-        let src = random_chain::program(seed, of);
+    let all = for_all(cases, move |i| {
+        let src = random_chain::program(first_seed() + i, of);
         check_chains(&src, &[false, true], CHAIN_DEADLINE)
     });
     let compared = all.iter().filter(|r| !matches!(r, Ok(false))).count();
@@ -469,10 +588,9 @@ fn compiled_chains_agree(of: Use) {
         .filter_map(|(seed, r)| Some((seed, r.err()?)))
         .collect();
     let count = wrong.len();
-    wrong.truncate(setting("GRAFT_MOST_SHOWN", MOST_SHOWN as u64) as usize);
-    let shown = wrong.len() as u64;
-    let said = for_seeds(shown, move |at| {
-        let (seed, (release, why)) = &wrong[(at - first_seed()) as usize];
+    wrong.truncate(most_shown());
+    let said = for_all(wrong.len() as u64, move |at| {
+        let (seed, (release, why)) = &wrong[at as usize];
         cut_down(*seed, of, *release, why)
     });
     assert!(
