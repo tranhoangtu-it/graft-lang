@@ -130,6 +130,13 @@ impl Cx<'_> {
         ty
     }
 
+    /// Notes that a number is used as a position or a count, for one that has no kind yet.
+    pub(super) fn counts(&mut self, ty: Ty) {
+        if let Ty::Unkinded(at) = self.resolve(ty) {
+            self.positions.push(at);
+        }
+    }
+
     /// The type that a function of the library, called by `n`, wants its argument `at` to be. Where
     /// the library takes an `i64`, Rust says more: `x.min(y)` takes another one of the kind of `x`,
     /// `u8::max(a, b)` two of the kind it is written with, and the rest are counts and positions.

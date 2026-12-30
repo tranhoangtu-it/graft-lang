@@ -396,6 +396,7 @@ impl<'s> Checker<'s> {
         }
         for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
             let Some(spec) = spec else {
+                ty.into_iter().for_each(|t| cx.counts(t));
                 if ty.is_some_and(|t| !t.is_whole() && !matches!(t, Ty::Infer(_))) {
                     let msg = "how wide a value is written is an `i64`".to_string();
                     self.error(cx, "E0212", &n.kids[from + 1 + i], msg, None);

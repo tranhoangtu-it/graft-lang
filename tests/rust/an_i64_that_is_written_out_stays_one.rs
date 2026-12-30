@@ -20,6 +20,7 @@ fn main() {
     for i in 0..3i64 { print!("{i} "); }
     println!("{}", -9223372036854775808i64);
     match total { 0i64 => println!("zero"), _ => println!("{}", START) }
+    let b = Box::<u8>::new(5); println!("{b}");
     let x = 300i64;
     let y: u8 = x.try_into().unwrap_or(1);
     println!("{y} {}", x / 7i64);
@@ -44,4 +45,5 @@ fn main() {
     a += "5000000000".parse().unwrap_or(3); b += "4".parse().unwrap_or(0);
     println!("{a} {b}");
 }
+
 
