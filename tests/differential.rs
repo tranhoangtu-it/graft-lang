@@ -7,11 +7,12 @@ mod common;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use common::random_chain::{self, Use};
 use common::{
     first_seed, interp, on_big_stack, project_from, project_from_rust, random_program, run_project,
-    run_tier, rustc, setting, Ran,
+    run_tier, rustc, setting, shrink, Ran,
 };
 
 /// What the programs must keep on doing, by a piece of source that shows it, and how
@@ -273,13 +274,14 @@ fn chain_failure(seed: u64, of: Use, src: &str, why: &str) -> String {
 /// Runs `check` for every seed, on several threads, and gives what it said in order.
 fn for_seeds<T: Send + 'static>(
     cases: u64,
-    check: impl Fn(u64) -> T + Send + Copy + 'static,
+    check: impl Fn(u64) -> T + Send + Sync + 'static,
 ) -> Vec<T> {
     let next = std::sync::Arc::new(AtomicU64::new(0));
+    let check = std::sync::Arc::new(check);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
     let workers: Vec<_> = (0..threads)
         .map(|_| {
-            let next = next.clone();
+            let (next, check) = (next.clone(), check.clone());
             std::thread::spawn(move || {
                 on_big_stack(move || {
                     let mut said = Vec::new();
@@ -398,52 +400,85 @@ fn kept_chains_are_interpreted_as_rustc_runs_them() {
     let cases = setting("GRAFT_RUSTC_CASES", 40);
     interpreter_agrees_with_rustc(Use::Kept, cases);
 }
-/// Compares what a program about chains does in both builds with what the interpreter says.
+/// How long a program about chains may run. All of them are done in no time, and one that goes on
+/// making a list without an end takes a lot of memory until it is stopped.
+const CHAIN_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Compares what a program about chains does in some builds with what the interpreter says.
 /// `Ok` says whether there was something to compare: the checker may refuse a program.
-fn check_chains(seed: u64, of: Use) -> Result<bool, String> {
-    let src = random_chain::program(seed, of);
-    let run = || -> Result<bool, String> {
-        let proj = match project_from_rust(&src) {
-            Ok((proj, left)) if left.is_empty() => proj,
-            _ => return Ok(false),
+fn check_chains(src: &str, builds: &[bool], deadline: Duration) -> Result<bool, (bool, String)> {
+    let proj = match project_from_rust(src) {
+        Ok((proj, left)) if left.is_empty() => proj,
+        _ => return Ok(false),
+    };
+    let Some(want) = interp::interpret_rust(&proj.items) else {
+        return Ok(false);
+    };
+    for release in builds.iter().copied() {
+        let what = if release {
+            "the release build"
+        } else {
+            "compiled code"
         };
-        let Some(want) = interp::interpret_rust(&proj.items) else {
-            return Ok(false);
-        };
-        for (what, release) in [("compiled code", false), ("the release build", true)] {
-            let got = run_project(&proj, release);
+        let run = || run_project(&proj, release, deadline);
+        let why = match catch_unwind(AssertUnwindSafe(run)) {
+            Err(_) => "does not build".to_string(),
+            Ok(None) => format!("does not end; the interpreter does with {}", want.code),
             // Where several functions of a chain can end the program, another one may do it, as
             // long as everything that was printed before is the same.
-            if (&got.out, got.code) != (&want.out, want.code) {
-                return Err(format!("{what} differs: {}", difference(&got, &want)));
+            Ok(Some(got)) if (&got.out, got.code) != (&want.out, want.code) => {
+                format!("differs: {}", difference(&got, &want))
             }
-        }
-        Ok(true)
-    };
-    let said = catch_unwind(AssertUnwindSafe(run));
-    said.unwrap_or_else(|_| Err("something panicked".to_string()))
-        .map_err(|why| chain_failure(seed, of, &src, &why))
+            Ok(Some(_)) => continue,
+        };
+        return Err((release, format!("{what} {why}")));
+    }
+    Ok(true)
 }
 
+/// Says why a program went wrong and shows the few lines of it that go wrong as well.
+fn cut_down(seed: u64, of: Use, release: bool, why: &str) -> String {
+    let short = Duration::from_secs(2);
+    let try_it = |src: &str| {
+        let said = catch_unwind(AssertUnwindSafe(|| check_chains(src, &[release], short)));
+        said.ok()?.err().map(|(_, why)| why)
+    };
+    let src = random_chain::program(seed, of);
+    let small = shrink::shrink(&src, |src| try_it(src).is_some());
+    let what = try_it(&small).unwrap_or_default().replace('\n', " ");
+    let small = format!("// Seed {seed}: {what}\n{small}");
+    format!("{}\n{small}", chain_failure(seed, of, &small, why))
+}
 fn compiled_chains_agree(of: Use) {
     if !of.is_on() {
         println!("{of:?} chains are switched off in `random_chain.rs`");
         return;
     }
     let cases = setting("GRAFT_CHAIN_CASES", 200);
-    let all = for_seeds(cases, move |seed| check_chains(seed, of));
+    let all = for_seeds(cases, move |seed| {
+        let src = random_chain::program(seed, of);
+        check_chains(&src, &[false, true], CHAIN_DEADLINE)
+    });
     let compared = all.iter().filter(|r| !matches!(r, Ok(false))).count();
-    let failures: Vec<String> = all.into_iter().filter_map(Result::err).collect();
     println!("{of:?} chains: {compared} of {cases} programs compared, the others are refused");
+    let mut wrong: Vec<(u64, (bool, String))> = (first_seed()..)
+        .zip(all)
+        .filter_map(|(seed, r)| Some((seed, r.err()?)))
+        .collect();
+    let count = wrong.len();
+    wrong.truncate(setting("GRAFT_MOST_SHOWN", MOST_SHOWN as u64) as usize);
+    let shown = wrong.len() as u64;
+    let said = for_seeds(shown, move |at| {
+        let (seed, (release, why)) = &wrong[(at - first_seed()) as usize];
+        cut_down(*seed, of, *release, why)
+    });
     assert!(
-        failures.is_empty(),
-        "{} of {compared} programs about chains went wrong, such as:\n{}",
-        failures.len(),
-        failures[..failures.len().min(MOST_SHOWN)].join("\n")
+        count == 0,
+        "{count} of {compared} programs about chains went wrong, such as:\n{}",
+        said.join("\n")
     );
     assert!(compared as u64 * 10 >= cases * 6, "too many are refused");
 }
-
 #[test]
 fn compiled_chains_match_the_reference_interpreter() {
     compiled_chains_agree(Use::Direct);

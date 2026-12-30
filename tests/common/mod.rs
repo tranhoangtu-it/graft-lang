@@ -6,6 +6,7 @@ pub mod linux;
 pub mod random_chain;
 pub mod random_program;
 pub mod rustc;
+pub mod shrink;
 
 use graft::build;
 use graft::check;
@@ -44,6 +45,7 @@ pub fn project_from_rust(src: &str) -> Result<(Project, Vec<Diagnostic>), Vec<Di
     let left = session.diagnostics();
     Ok((session.into_project(), left))
 }
+
 /// Error codes from the syntax check, or the semantic check when the syntax is fine.
 pub fn diag_codes(src: &str) -> Vec<String> {
     match project_from(src) {
@@ -147,22 +149,15 @@ pub fn run_full(src: &str) -> Ran {
 }
 
 pub fn run_tier(src: &str, release: bool) -> Ran {
-    match compile_tier(target(), src, release) {
-        Ok(image) => run_image(image),
+    let os = target();
+    let image = match compile_tier(os, src, release) {
+        Ok(b) => b,
         Err(d) => panic!(
             "program should compile, got: {:?}",
             d.iter().map(Diagnostic::to_human).collect::<Vec<_>>()
         ),
-    }
-}
-
-/// Builds a program that has been checked and runs it.
-pub fn run_project(proj: &Project, release: bool) -> Ran {
-    run_image(link(target(), proj, release))
-}
-
-fn run_image(image: Vec<u8>) -> Ran {
-    match target() {
+    };
+    match os {
         Os::Linux => {
             assert!(
                 linux::available(),
@@ -181,15 +176,35 @@ fn run_windows_image(_image: Vec<u8>) -> Ran {
 
 #[cfg(windows)]
 fn run_windows_image(exe: Vec<u8>) -> Ran {
+    with_exe(exe, |path| run_exe(path, &Input::default()))
+}
+
+/// Puts an executable into a file for as long as `run` takes.
+#[cfg(windows)]
+fn with_exe<T>(exe: Vec<u8>, run: impl FnOnce(&std::path::Path) -> T) -> T {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!("graft-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join(format!("t{}.exe", COUNTER.fetch_add(1, Ordering::SeqCst)));
     std::fs::write(&path, exe).expect("write exe");
-    let ran = run_exe(&path, &Input::default());
+    let ran = run(&path);
     let _ = std::fs::remove_file(&path);
     ran
+}
+
+/// Builds a program that has been checked and runs it. `None` when it is not done in time.
+#[cfg(windows)]
+pub fn run_project(proj: &Project, release: bool, deadline: std::time::Duration) -> Option<Ran> {
+    let image = link(Os::Windows, proj, release);
+    let r = with_exe(image, |exe| {
+        runner::run(exe, &Input::default(), deadline, OUTPUT_CAP).expect("run exe")
+    });
+    (!r.timed_out).then(|| Ran {
+        out: r.stdout,
+        err: r.stderr,
+        code: r.exit.unwrap_or(-1),
+    })
 }
 
 /// A new folder for the files of one test.

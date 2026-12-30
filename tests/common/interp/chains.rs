@@ -92,6 +92,7 @@ pub enum Chain {
 pub(super) fn takes_chain(name: &str, at: usize) -> bool {
     match name {
         "zip" | "chain" => at < 2,
+        "iter" | "into_iter" => at == 0,
         _ => at == 0 && (is_step(name) || is_end(name) || is_end_of_chain(name)),
     }
 }
@@ -596,6 +597,9 @@ impl<'a> Machine<'a> {
             return self.range_step(name, (*from, *step, *count), rest, n);
         }
         let from = || Source::of(a[0].clone());
+        if matches!(name, "iter" | "into_iter") {
+            return Ok(Some(from().value()));
+        }
         if is_step(name) {
             return Ok(Some(Source::new(self.step(name, from(), rest, n)?).value()));
         }
