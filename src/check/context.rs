@@ -406,6 +406,8 @@ pub(super) struct Cx<'a> {
     pub(super) unseen: bool,
     /// The same anywhere in the function.
     pub(super) has_unseen: bool,
+    /// Whether a function is called that is a value, or handed on as one.
+    pub(super) has_values: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
     /// The function that comes next is handed to one that does not keep it.
@@ -566,6 +568,7 @@ impl<'a> Cx<'a> {
             has_acting: false,
             unseen: false,
             has_unseen: false,
+            has_values: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,

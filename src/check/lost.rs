@@ -1,11 +1,13 @@
-//! What a program changes in a `Cell`, in a `RefCell` or behind a lock that lies in an element
-//! of a list, where the element is a copy. Rust lends the elements of `list.iter().rev()` or
-//! `list.first()`, so what is changed in them stays. Functions of the library hand on copies here,
-//! which nobody notices unless something in them changes although they were only lent.
+//! What a program changes in a `Cell`, in a `RefCell` or behind a lock that lies in a copy of
+//! something. Rust lends the elements of `list.iter().rev()` or `list.first()`, so what is
+//! changed in them stays. Functions of the library hand on copies here, which nobody notices
+//! unless something in them changes although they were only lent, and somebody looks at what they
+//! were copied from, or at another copy, after that.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
-use crate::ast::{Kind, Node};
+use crate::ast::{binding, patterns, Kind, Node};
 use crate::defs::{last_part, LIBRARY};
 use crate::names;
 use crate::types::Ty;
@@ -13,23 +15,134 @@ use crate::types::Ty;
 use super::context::Cx;
 use super::Checker;
 
-/// The names in reach, each with what made the copy that it stands for, if it is one.
-type Names<'n> = Vec<(&'n str, Option<&'n str>)>;
+/// What stands for the maker of a copy that is no function.
+const PART: &str = "[..]";
+const LOOP: &str = "for";
 
-/// The functions that change something in what is only lent to them, found in the notes of the
-/// tree.
-struct Walk<'c, 's> {
-    checker: &'c Checker<'s>,
+/// A variable, by its place in `Walk::vars`, and the step at which it was looked at.
+type Seen = (usize, usize);
+
+/// The variable that stands for everything that others hold on to as well.
+const LENT: usize = 0;
+
+/// What is known about a variable.
+#[derive(Default)]
+struct Var<'n> {
+    /// The step at which it is there.
+    declared: usize,
+    /// The step at which its value was there: for the variable of a loop, before the loop.
+    made: usize,
+    /// The variables whose values it leads to, or is a part of.
+    from: Vec<Seen>,
+    is_lent: bool,
+    copied: Option<&'n str>,
+    of: Vec<Seen>,
+    lambda: Option<&'n Node>,
+    /// The steps at which it is mentioned.
+    seen: Vec<usize>,
+}
+
+/// What is known about the value of an expression.
+#[derive(Clone, Default)]
+struct Flow<'n> {
+    /// The variables that it lies in.
+    from: Vec<Seen>,
+    /// The function that made a copy which it is, or has in itself.
+    copied: Option<&'n str>,
+    /// What was copied.
+    of: Vec<Seen>,
+}
+
+impl<'n> Flow<'n> {
+    fn lent(step: usize) -> Flow<'n> {
+        Flow {
+            from: vec![(LENT, step)],
+            ..Flow::default()
+        }
+    }
+
+    fn and(mut self, other: Flow<'n>) -> Flow<'n> {
+        self.from.extend(other.from);
+        self.copied = self.copied.or(other.copied);
+        self.of.extend(other.of);
+        self
+    }
+
+    /// A copy of this value, or of parts of it. One of a value that nobody else has is the
+    /// value itself.
+    fn copy(mut self, by: &'n str) -> Flow<'n> {
+        if !self.from.is_empty() {
+            self.copied = self.copied.or(Some(by));
+            self.of.append(&mut self.from);
+        }
+        self
+    }
+
+    /// The value in a place of its own.
+    fn own(mut self) -> Flow<'n> {
+        self.from.clear();
+        self
+    }
 }
 
 /// Something that is changed in a copy: the call, what is copied and by which function.
-type Lost<'n> = (&'n Node, Ty, &'n str);
+struct Change<'n> {
+    call: &'n Node,
+    ty: Ty,
+    at: Flow<'n>,
+    step: usize,
+}
 
-impl<'n> Walk<'_, '_> {
+/// Follows the values of a function from where they are made to where they are changed. What the
+/// checker found is noted in the tree.
+struct Walk<'c, 's, 'n> {
+    checker: &'c Checker<'s>,
+    vars: Vec<Var<'n>>,
+    /// The names in reach.
+    names: Vec<(&'n str, usize)>,
+    step: usize,
+    /// The first and the last step of each loop and each lambda.
+    rounds: Vec<(usize, usize)>,
+    changes: Vec<Change<'n>>,
+    /// What the `break`s and `return`s around here give.
+    given: Flow<'n>,
+    known: RefCell<HashMap<(Ty, Option<&'n str>), bool>>,
+}
+
+/// Whether a value of this type leads to the place of another one.
+fn leads_on(ty: Ty) -> bool {
+    ty.any(&mut |t| {
+        matches!(t, Ty::Ref(..) | Ty::Slice(..) | Ty::Fn(..))
+            || t.handle().is_some() && !t.is_fixed()
+    })
+}
+
+/// Whether a type parameter is part of both types.
+fn shares(a: Ty, b: Ty) -> bool {
+    a.any(&mut |t| matches!(t, Ty::Param(_)) && b.any(&mut |u| t == u))
+}
+
+fn has_params(ty: Ty) -> bool {
+    ty.any(&mut |t| matches!(t, Ty::Param(_)))
+}
+
+impl<'n> Walk<'_, '_, 'n> {
     /// Whether a value of this type has something in itself that changes although the value is
     /// only lent. What it shares with others, in an `Rc`, is not in a copy of it. Where the type
     /// is not known here, it can be any that has the function `changing`.
-    fn has_cell(&self, ty: Ty, changing: Option<&str>) -> bool {
+    fn has_cell(&self, ty: Ty, changing: Option<&'n str>) -> bool {
+        if ty.is_scalar() || ty == Ty::String {
+            return false;
+        }
+        if let Some(known) = self.known.borrow().get(&(ty, changing)) {
+            return *known;
+        }
+        let has_one = self.finds_cell(ty, changing);
+        self.known.borrow_mut().insert((ty, changing), has_one);
+        has_one
+    }
+
+    fn finds_cell(&self, ty: Ty, changing: Option<&str>) -> bool {
         let sigs = self.checker.sigs;
         let mut seen: HashSet<&'static str> = HashSet::new();
         let mut pending = vec![ty];
@@ -66,292 +179,518 @@ impl<'n> Walk<'_, '_> {
         false
     }
 
-    /// The function that made a copy which this expression is, or is a part of.
-    fn copied(&self, n: &'n Node, names: &Names<'n>) -> Option<&'n str> {
-        // What lies in an `Rc` is shared by all of its copies.
-        if matches!(n.ty.behind(), Some((Ty::Named("arc", _), _))) {
-            return None;
+    fn declare(&mut self, name: &'n str, flow: Flow<'n>, made: usize) -> usize {
+        let id = self.vars.len();
+        self.vars.push(Var {
+            declared: self.step,
+            made,
+            from: flow.from,
+            copied: flow.copied,
+            of: flow.of,
+            ..Var::default()
+        });
+        self.names.push((name, id));
+        id
+    }
+
+    fn named(&self, name: &str) -> Option<usize> {
+        let root = name.split('.').next()?;
+        let mut known = self.names.iter().rev();
+        known.find(|(n, _)| *n == root).map(|(_, id)| *id)
+    }
+
+    /// Looks at something that has names of its own. What is left of them outside is what
+    /// their values came from.
+    fn scoped(&mut self, inside: impl FnOnce(&mut Self) -> Flow<'n>) -> Flow<'n> {
+        let (names, vars) = (self.names.len(), self.vars.len());
+        let mut flow = inside(self);
+        self.names.truncate(names);
+        let mut pending = std::mem::take(&mut flow.from);
+        while let Some((id, step)) = pending.pop() {
+            match id < vars {
+                true => flow.from.push((id, step)),
+                false => pending.extend(&self.vars[id].from),
+            }
         }
-        let first = || self.copied(n.kids.first()?, names);
+        flow
+    }
+
+    /// The same for something that can be done more than once.
+    fn repeated(&mut self, inside: impl FnOnce(&mut Self) -> Flow<'n>) -> Flow<'n> {
+        self.step += 1;
+        let start = self.step;
+        let flow = self.scoped(inside);
+        self.rounds.push((start, self.step));
+        flow
+    }
+
+    /// What more is put into a variable.
+    fn put(&mut self, into: &Flow<'n>, more: Flow<'n>) {
+        for (id, _) in &into.from {
+            let var = &mut self.vars[*id];
+            var.copied = var.copied.or(more.copied);
+            var.of.extend(&more.of);
+        }
+    }
+
+    fn value(&mut self, n: &'n Node) -> Flow<'n> {
+        let flow = self.value_of(n);
+        if let Some((Ty::Named("arc", _), _)) = n.ty.behind() {
+            return Flow::lent(self.step);
+        }
+        match n.ty.get() {
+            // What lies in an `Rc` is shared by all of its copies.
+            Some(Ty::Named("arc", _)) => Flow::lent(self.step),
+            Some(ty) if !self.has_cell(ty, None) => Flow::default(),
+            Some(ty) if n.kind == Kind::Call && !leads_on(ty) => flow.own(),
+            _ => flow,
+        }
+    }
+
+    fn all(&mut self, kids: &'n [Node]) -> Flow<'n> {
+        kids.iter()
+            .fold(Flow::default(), |flow, k| flow.and(self.value(k)))
+    }
+
+    fn value_of(&mut self, n: &'n Node) -> Flow<'n> {
         match n.kind {
-            Kind::Var => {
-                let root = n.val.split('.').next()?;
-                names.iter().rev().find(|(name, _)| *name == root)?.1
-            }
-            // `list[1..]`
-            Kind::Index if n.kids[1].kind == Kind::Range => first().or(Some("[..]")),
-            Kind::Field | Kind::Index | Kind::Ref | Kind::Unary | Kind::Try | Kind::As => first(),
-            Kind::If | Kind::Match | Kind::Arm | Kind::Block => {
-                let from = usize::from(matches!(n.kind, Kind::If | Kind::Match));
-                let last = |k: &'n Node| match k.kind {
-                    Kind::Block => self.copied(k.kids.last()?, names),
-                    Kind::Arm | Kind::If | Kind::Match => self.copied(k, names),
-                    _ => None,
-                };
-                n.kids[from..].iter().find_map(last)
-            }
-            Kind::Call => {
-                let by = self.copied_by_call(n, names)?;
-                n.ty.get()
-                    .is_some_and(|t| self.has_cell(t, None))
-                    .then_some(by)
-            }
-            _ => None,
-        }
-    }
-
-    fn copied_by_call(&self, n: &'n Node, names: &Names<'n>) -> Option<&'n str> {
-        let Some(Ty::Named(full, _)) = n.target.get() else {
-            return None;
-        };
-        let given = || n.kids.iter().find_map(|k| self.copied(k, names));
-        let gives_place = matches!(n.ty.get(), Some(Ty::Ref(..)));
-        if !full.starts_with(LIBRARY) {
-            return match gives_place {
-                true => given(),
-                false => self.hands_on(full).then(|| last_part(full)),
-            };
-        }
-        let of = n.kids.first()?;
-        if let Some(by) = self.copied(of, names) {
-            return Some(by);
-        }
-        let sig = self.checker.sigs.function(full)?;
-        let is_lent = matches!(
-            sig.params.first(),
-            Some(Ty::Ref(_, false) | Ty::Slice(_, false))
-        );
-        // `option.as_ref()` leaves the value where it is.
-        let gives_place = gives_place || sig.ret.any(&mut |t| matches!(t, Ty::Ref(..)));
-        let is_kept = is_lent && !gives_place && lies_somewhere(of);
-        is_kept.then(|| last_part(full))
-    }
-
-    /// Whether a function of the program returns a copy of something that is only lent to it, or
-    /// of a part of that, where Rust returns a reference: `self.items.iter().find(..)`.
-    fn hands_on(&self, full: &str) -> bool {
-        let items = self.checker.program.items;
-        let (Some(f), Some(sig)) = (
-            items.iter().find(|f| f.kind == Kind::Fn && f.val == full),
-            self.checker.sigs.function(full),
-        ) else {
-            return false;
-        };
-        let is_lent = |t: &Ty| matches!(t, Ty::Ref(..) | Ty::Slice(..));
-        let params = f.kids[0].kids.iter().zip(&sig.params);
-        let lent: Vec<&str> = params
-            .filter(|(_, t)| is_lent(t))
-            .map(|(p, _)| p.val.as_str())
-            .collect();
-        !lent.is_empty() && self.returns_part(&f.kids[3], &f.kids[3], &lent)
-    }
-
-    fn returns_part(&self, n: &Node, body: &Node, lent: &[&str]) -> bool {
-        match n.kind {
-            Kind::Lambda => false,
-            Kind::Return => n
-                .kids
-                .first()
-                .is_some_and(|e| self.is_part(e, body, lent, MAX_STEPS)),
-            _ => n.kids.iter().any(|k| self.returns_part(k, body, lent)),
-        }
-    }
-
-    /// Whether an expression in the body of another function, which may have no notes yet, is
-    /// a copy of a part of one of its parameters `lent`.
-    fn is_part(&self, n: &Node, body: &Node, lent: &[&str], steps: usize) -> bool {
-        let Some(steps) = steps.checked_sub(1) else {
-            return false;
-        };
-        let of = |k: &Node| self.is_part(k, body, lent, steps);
-        match n.kind {
-            Kind::Var => {
-                let root = n.val.split('.').next().unwrap_or(&n.val);
-                lent.contains(&root) || made_from(body, root).is_some_and(of)
-            }
-            Kind::Call => {
-                let name = last_part(&n.val).trim_start_matches('.');
-                let is_wrap = matches!(&*n.val, "some" | "ok");
-                let is_own = || self.can_be_own(n, name);
-                (is_wrap || n.val.starts_with('.') && !is_own()) && n.kids.first().is_some_and(of)
-            }
-            Kind::Field | Kind::Index | Kind::Ref | Kind::Unary | Kind::Try => of(&n.kids[0]),
-            Kind::Block => n.kids.last().is_some_and(of),
-            Kind::Arm => n.kids.last().is_some_and(of),
-            Kind::If | Kind::Match => n.kids[1..].iter().any(of),
-            _ => false,
-        }
-    }
-
-    /// Whether a call of a function called `name` can mean one of the program, as far as the
-    /// call itself tells.
-    fn can_be_own(&self, n: &Node, name: &str) -> bool {
-        let sigs = self.checker.sigs;
-        sigs.with_name(name).iter().any(|full| {
-            let Some(sig) = sigs.function(full) else {
-                return false;
-            };
-            let fits = |(k, p): (&Node, &Ty)| k.kind != Kind::Lambda || matches!(p, Ty::Fn(..));
-            sig.params.len() == n.kids.len() && n.kids.iter().zip(&sig.params).all(fits)
-        })
-    }
-
-    /// The first change of something in a copy.
-    fn lost(&self, n: &'n Node, names: &mut Names<'n>) -> Option<Lost<'n>> {
-        let scope = names.len();
-        let found = self.lost_in(n, names);
-        // A `let` is there for the statements after it.
-        if !matches!(
-            n.kind,
-            Kind::Let
-                | Kind::LetMut
-                | Kind::LetTuple
-                | Kind::Assign
-                | Kind::Bind
-                | Kind::Pattern
-                | Kind::OneOf
-        ) {
-            names.truncate(scope);
-        }
-        found
-    }
-
-    fn lost_in(&self, n: &'n Node, names: &mut Names<'n>) -> Option<Lost<'n>> {
-        match n.kind {
-            Kind::Let | Kind::LetMut | Kind::LetTuple => {
-                let init = n.kids.get(1)?;
-                let found = self.lost(init, names);
-                let by = self.copied(init, names);
-                names.extend(names::all(&n.val).map(|name| (name, by)));
-                found
-            }
-            Kind::Assign => {
-                let found = self.lost(&n.kids[0], names);
-                if let Some(by) = self.copied(&n.kids[0], names) {
-                    names.push((&n.val, Some(by)));
+            Kind::Type => Flow::default(),
+            Kind::Var => self.var(n),
+            Kind::Index => {
+                let of = self.value(&n.kids[0]);
+                self.value(&n.kids[1]);
+                match n.kids[1].kind {
+                    // `list[1..]`
+                    Kind::Range => of.copy(PART),
+                    _ => of,
                 }
-                found
             }
-            Kind::ForEach => {
-                let by = self.copied(&n.kids[0], names);
-                let found = self.lost(&n.kids[0], names);
-                names.extend(names::all(&n.val).map(|name| (name, by)));
-                found.or_else(|| self.lost(&n.kids[1], names))
+            Kind::Let | Kind::LetMut | Kind::LetTuple => self.let_value(n),
+            Kind::Assign => {
+                let flow = self.value(&n.kids[0]);
+                if let Some(id) = self.named(&n.val) {
+                    self.put(&Flow { from: vec![(id, 0)], ..Flow::default() }, flow);
+                }
+                Flow::default()
             }
-            Kind::Match => {
-                let by = self.copied(&n.kids[0], names);
-                self.lost(&n.kids[0], names).or_else(|| {
-                    n.kids[1..].iter().find_map(|arm| {
-                        let scope = names.len();
-                        bound(arm, by, names);
-                        let found = arm.kids.iter().find_map(|k| self.lost(k, names));
-                        names.truncate(scope);
-                        found
-                    })
-                })
+            Kind::AssignIndex | Kind::AssignTuple => {
+                let Some((value, places)) = n.kids.split_last() else {
+                    return Flow::default();
+                };
+                let into = self.all(places);
+                let flow = self.value(value);
+                self.put(&into, flow);
+                Flow::default()
             }
-            Kind::Call => self
-                .changed_by(n, names)
-                .or_else(|| self.in_arguments(n, names)),
-            _ => n.kids.iter().find_map(|k| self.lost(k, names)),
+            Kind::If => {
+                self.value(&n.kids[0]);
+                self.all(&n.kids[1..])
+            }
+            Kind::Match => self.matched(n),
+            Kind::Block => self.scoped(|w| {
+                let Some((last, rest)) = n.kids.split_last() else {
+                    return Flow::default();
+                };
+                w.all(rest);
+                w.value(last)
+            }),
+            Kind::ForEach => self.loop_over(n),
+            Kind::While | Kind::ForRange | Kind::ForThrough => {
+                self.repeated(|w| {
+                    for name in names::all(&n.val) {
+                        w.declare(name, Flow::default(), w.step);
+                    }
+                    w.all(&n.kids)
+                });
+                Flow::default()
+            }
+            Kind::Loop => {
+                let around = std::mem::take(&mut self.given);
+                self.repeated(|w| w.all(&n.kids));
+                let given = std::mem::replace(&mut self.given, around);
+                given
+            }
+            Kind::Break | Kind::Return => {
+                let flow = self.all(&n.kids);
+                self.given = std::mem::take(&mut self.given).and(flow);
+                Flow::default()
+            }
+            Kind::Lambda => self.lambda(n, |_| Flow::default()),
+            Kind::Call => self.call(n),
+            Kind::ExprStmt => {
+                self.all(&n.kids);
+                Flow::default()
+            }
+            _ => self.all(&n.kids),
         }
     }
 
-    /// The call itself, if it changes something in a copy that it gets.
-    fn changed_by(&self, n: &'n Node, names: &Names<'n>) -> Option<Lost<'n>> {
-        let Some(Ty::Named(full, _)) = n.target.get() else {
-            return None;
+    fn var(&mut self, n: &'n Node) -> Flow<'n> {
+        self.step += 1;
+        let Some(id) = self.named(&n.val) else {
+            // A `static` is there for all.
+            return Flow::lent(self.step);
         };
-        let params = &self.checker.sigs.function(full)?.params;
-        if !self.checker.changes_unseen(full, params) {
-            return None;
+        let var = &mut self.vars[id];
+        var.seen.push(self.step);
+        Flow {
+            from: vec![(id, self.step)],
+            copied: var.copied,
+            of: var.of.clone(),
+        }
+    }
+
+    fn let_value(&mut self, n: &'n Node) -> Flow<'n> {
+        let Some(init) = n.kids.get(1) else {
+            return Flow::default();
+        };
+        let mut flow = self.value(init);
+        // What has a type without references is moved into the variable.
+        if n.ty.get().is_some_and(|ty| !leads_on(ty)) {
+            flow = flow.own();
+        }
+        for name in names::all(&n.val) {
+            let id = self.declare(name, flow.clone(), self.step);
+            self.vars[id].lambda = Some(init).filter(|init| init.kind == Kind::Lambda);
+        }
+        Flow::default()
+    }
+
+    fn matched(&mut self, n: &'n Node) -> Flow<'n> {
+        let of = self.value(&n.kids[0]);
+        let mut given = Flow::default();
+        for arm in &n.kids[1..] {
+            let flow = self.scoped(|w| {
+                for pattern in patterns(arm) {
+                    w.bound(pattern, &of);
+                }
+                w.all(&arm.kids[patterns(arm).len()..])
+            });
+            given = given.and(flow);
+        }
+        given
+    }
+
+    /// Declares the names that a pattern binds.
+    fn bound(&mut self, pattern: &'n Node, of: &Flow<'n>) {
+        if pattern.kind == Kind::Pattern && pattern.val == ".." {
+            // The rest of a list is a list of its own.
+            for bind in &pattern.kids {
+                self.bound(bind, &of.clone().copy(PART));
+            }
+            return;
+        }
+        if pattern.kind == Kind::Bind || pattern.kids.is_empty() {
+            for bind in binding(pattern) {
+                for name in names::all(&bind.val) {
+                    self.declare(name, of.clone(), self.step);
+                }
+            }
+        }
+        for k in &pattern.kids {
+            self.bound(k, of);
+        }
+    }
+
+    fn loop_over(&mut self, n: &'n Node) -> Flow<'n> {
+        let mut items = self.value(&n.kids[0]);
+        // Only a list is gone through in its place.
+        let of = n.kids[0].ty.get().map(Ty::target);
+        if let Some(Ty::Named("deque" | "heap" | "BinaryHeap" | "set" | "BTreeSet", _)) = of {
+            items = items.copy(LOOP);
+        }
+        let made = self.step;
+        self.repeated(|w| {
+            for name in names::all(&n.val) {
+                w.declare(name, items.clone(), made);
+            }
+            w.value(&n.kids[1])
+        });
+        Flow::default()
+    }
+
+    /// Goes through a lambda, whose parameters get what `handed` says. Returns what it gives.
+    fn lambda(&mut self, n: &'n Node, handed: impl Fn(usize) -> Flow<'n>) -> Flow<'n> {
+        let Some((body, binds)) = n.kids.split_last() else {
+            return Flow::default();
+        };
+        let around = std::mem::take(&mut self.given);
+        let made = self.step;
+        let flow = self.repeated(|w| {
+            for (i, bind) in binds.iter().enumerate() {
+                for name in names::all(&bind.val) {
+                    w.declare(name, handed(i), made);
+                }
+            }
+            let last = w.value(body);
+            std::mem::take(&mut w.given).and(last)
+        });
+        self.given = around;
+        flow
+    }
+
+    fn call(&mut self, n: &'n Node) -> Flow<'n> {
+        let full = match n.target.get() {
+            Some(Ty::Named(full, _)) => full,
+            _ => return self.call_of_value(n),
+        };
+        let checker = self.checker;
+        let Some(sig) = checker.sigs.function(full) else {
+            return self.all(&n.kids);
+        };
+        let by = last_part(full);
+        let is_library = full.starts_with(LIBRARY);
+        let mut args: Vec<Flow<'n>> = Vec::with_capacity(n.kids.len());
+        let mut kept: Vec<Flow<'n>> = Vec::new();
+        for (i, k) in n.kids.iter().enumerate() {
+            let param = sig.params.get(i).copied();
+            let flow = match (k.kind, param) {
+                (Kind::Lambda, Some(Ty::Fn(params, _))) if is_library => {
+                    let handed: Vec<Flow<'n>> = params
+                        .iter()
+                        .map(|p| self.handed(*p, by, n, &sig.params, &args))
+                        .collect();
+                    self.lambda(k, |j| handed.get(j).cloned().unwrap_or_default())
+                }
+                _ => self.value(k),
+            };
+            // A list that takes something in, as with `refs.push(a)`.
+            if let Some(Ty::Ref(_, true)) = sig.params.first().filter(|_| i > 0) {
+                if flow.copied.is_some() {
+                    kept.push(flow.clone());
+                }
+            }
+            args.push(flow);
+        }
+        for more in kept {
+            let into = args[0].clone();
+            self.put(&into, more);
+        }
+        self.changed_by(n, full, &args);
+        if !is_library {
+            return self.given_by_own(by, sig.ret, &sig.params, args);
+        }
+        for (i, k) in n.kids.iter().enumerate() {
+            if let (Kind::Var, Some(Ty::Fn(params, _))) = (k.kind, sig.params.get(i)) {
+                let handed = params
+                    .iter()
+                    .map(|p| self.handed(*p, by, n, &sig.params, &args));
+                let handed: Vec<Flow<'n>> = handed.collect();
+                self.changed_by_value(n, k, &handed);
+            }
+        }
+        let gives_place = leads_on(sig.ret);
+        let mut given = Flow::default();
+        for (i, flow) in args.into_iter().enumerate() {
+            let Some(param) = sig.params.get(i).copied() else {
+                continue;
+            };
+            let is_part = match param {
+                Ty::Fn(_, ret) => shares(*ret, sig.ret),
+                param if has_params(sig.ret) => shares(param, sig.ret),
+                _ => i == 0,
+            };
+            if !is_part {
+                continue;
+            }
+            let is_copied = self.is_copied(param, n.kids.get(i)) || matches!(param, Ty::Fn(..));
+            given = given.and(match gives_place || !is_copied {
+                true => flow,
+                false => flow.copy(by),
+            });
+        }
+        // `list.windows(2)` gives most of the elements twice.
+        if matches!(by, "windows" | "cycle" | "repeat" | "combinations" | "permutations") {
+            given.of.push((LENT, self.step));
+        }
+        given
+    }
+
+    /// Whether a function of the library copies what it takes out of an argument.
+    fn is_copied(&self, param: Ty, given: Option<&Node>) -> bool {
+        match param {
+            Ty::Ref(_, is_changed) | Ty::Slice(_, is_changed) => !is_changed,
+            // A list becomes something that gives its elements one by one.
+            Ty::Named("iter", _) => {
+                let given = given.and_then(|k| k.ty.get());
+                !matches!(given.map(Ty::target), Some(Ty::Named("iter", _)))
+            }
+            // `option.unwrap_or(&a)`
+            _ => given.is_some_and(|k| k.kind == Kind::Ref),
+        }
+    }
+
+    /// What a function of the library hands to a parameter of type `param` of a lambda.
+    fn handed(
+        &self,
+        param: Ty,
+        by: &'n str,
+        n: &'n Node,
+        params: &[Ty],
+        args: &[Flow<'n>],
+    ) -> Flow<'n> {
+        let is_place = matches!(param, Ty::Ref(..) | Ty::Slice(..));
+        let mut handed = Flow::default();
+        for (i, flow) in args.iter().enumerate() {
+            let Some(of) = params.get(i).copied() else {
+                continue;
+            };
+            let is_part = match has_params(param) {
+                true => shares(param, of),
+                false => i == 0,
+            };
+            if !is_part || matches!(of, Ty::Fn(..)) {
+                continue;
+            }
+            let flow = flow.clone();
+            handed = handed.and(match is_place || !self.is_copied(of, n.kids.get(i)) {
+                true => flow,
+                false => flow.copy(by),
+            });
+        }
+        handed
+    }
+
+    /// What a function of the program returns.
+    fn given_by_own(
+        &self,
+        by: &'n str,
+        ret: Ty,
+        params: &[Ty],
+        args: Vec<Flow<'n>>,
+    ) -> Flow<'n> {
+        let gives_place = leads_on(ret);
+        let hands_on = || self.checker.program.lent(self.checker.sigs).hands_on(by);
+        let hands_on = !gives_place && hands_on();
+        let mut given = Flow::default();
+        for (flow, param) in args.into_iter().zip(params) {
+            let is_lent = matches!(param, Ty::Ref(..) | Ty::Slice(..));
+            if gives_place || !is_lent {
+                given = given.and(flow);
+            } else if hands_on {
+                given = given.and(flow.copy(by));
+            }
+        }
+        given
+    }
+
+    /// A call of a variable, of a variant or of something the compiler does itself.
+    fn call_of_value(&mut self, n: &'n Node) -> Flow<'n> {
+        let args: Vec<Flow<'n>> = n.kids.iter().map(|k| self.value(k)).collect();
+        if !n.val.starts_with('.') && self.named(&n.val).is_some() {
+            self.changed_by_value(n, n, &args);
+        }
+        args.into_iter().fold(Flow::default(), Flow::and)
+    }
+
+    /// Notes what a function that is a value, by the name in `called`, changes in what it gets.
+    fn changed_by_value(&mut self, n: &'n Node, called: &'n Node, args: &[Flow<'n>]) {
+        let known = self.named(&called.val);
+        let lambda = known.and_then(|id| self.vars[id].lambda);
+        let changing = last_part(&called.val);
+        let lent = self.checker.program.lent(self.checker.sigs);
+        let changes = |i: usize| match (known, lambda) {
+            (_, Some(lambda)) => lent.is_changed_in(lambda, i),
+            (Some(_), None) => lent.unknown_changes(),
+            (None, None) => lent.changes(changing, i),
+        };
+        for (i, flow) in args.iter().enumerate() {
+            let ty = match called.kind {
+                Kind::Call => called.kids.get(i).and_then(|k| k.ty.get()),
+                _ => match called.ty.get() {
+                    Some(Ty::Fn(params, _)) => params.get(i).copied(),
+                    _ => None,
+                },
+            };
+            let Some(ty) = ty.filter(|_| flow.copied.is_some() && changes(i)) else {
+                continue;
+            };
+            if self.has_cell(ty, None) {
+                self.changes.push(Change {
+                    call: n,
+                    ty: ty.target(),
+                    at: flow.clone(),
+                    step: self.step,
+                });
+            }
+        }
+    }
+
+    /// Notes the call itself, if it changes something in a copy that it gets.
+    fn changed_by(&mut self, n: &'n Node, full: &'static str, args: &[Flow<'n>]) {
+        if args.iter().all(|flow| flow.copied.is_none()) {
+            return;
         }
         let function = last_part(full);
-        n.kids.iter().zip(params).find_map(|(k, param)| {
-            let ty = k.ty.get()?;
-            let is_lent = matches!(param, Ty::Ref(..) | Ty::Slice(..));
-            let by = self.copied(k, names)?;
-            (is_lent && self.has_cell(ty, Some(function))).then_some((n, ty.target(), by))
-        })
-    }
-
-    /// The same in the arguments of a call: what a lambda gets may be a copy.
-    fn in_arguments(&self, n: &'n Node, names: &mut Names<'n>) -> Option<Lost<'n>> {
-        let sig = match n.target.get() {
-            Some(Ty::Named(full, _)) if full.starts_with(LIBRARY) => {
-                self.checker.sigs.function(full).map(|s| (full, s))
-            }
-            _ => None,
-        };
-        let by = n.kids.first().and_then(|of| self.copied(of, names));
-        for (i, k) in n.kids.iter().enumerate() {
-            let scope = names.len();
-            if let (Kind::Lambda, Some((full, sig))) = (k.kind, &sig) {
-                let params = match sig.params.get(i) {
-                    Some(Ty::Fn(params, _)) => *params,
-                    _ => &[],
-                };
-                let of = n.kids.first().filter(|of| lies_somewhere(of));
-                let (_, binds) = k.kids.split_last()?;
-                for (j, bind) in binds.iter().enumerate() {
-                    // What is no reference was copied out of the list for the lambda.
-                    let is_value = !matches!(params.get(j), Some(Ty::Ref(..)) | None);
-                    let by = by.or(of.filter(|_| is_value).map(|_| last_part(full)));
-                    names.extend(names::all(&bind.val).map(|name| (name, by)));
+        let is_library = full.starts_with(LIBRARY);
+        if is_library && !self.checker.changes_unseen(full, &[]) {
+            return;
+        }
+        for (i, (k, flow)) in n.kids.iter().zip(args).enumerate() {
+            let changes = match is_library {
+                true => i == 0 || function == "swap",
+                false => {
+                    let program = self.checker.program;
+                    program.lent(self.checker.sigs).changes(function, i)
                 }
-            }
-            let found = self.lost(k, names);
-            names.truncate(scope);
-            if found.is_some() {
-                return found;
+            };
+            let Some(ty) = k.ty.get().filter(|_| changes && flow.copied.is_some()) else {
+                continue;
+            };
+            if self.has_cell(ty, Some(function)) {
+                self.changes.push(Change {
+                    call: n,
+                    ty: ty.target(),
+                    at: flow.clone(),
+                    step: self.step,
+                });
             }
         }
-        None
     }
-}
 
-/// How many expressions are followed to find out what a function returns.
-const MAX_STEPS: usize = 24;
-
-/// What a variable of a function was made from, by the first place that declares its name.
-fn made_from<'n>(n: &'n Node, name: &str) -> Option<&'n Node> {
-    let declares = |n: &Node| names::all(&n.val).any(|v| v == name);
-    fn binds(n: &Node, name: &str) -> bool {
-        let is_it = n.kind == Kind::Bind && names::all(&n.val).any(|v| v == name);
-        let is_pattern = matches!(n.kind, Kind::Bind | Kind::Pattern | Kind::OneOf | Kind::Arm);
-        is_it || is_pattern && n.kids.iter().any(|k| binds(k, name))
+    /// Whether somebody looks at a variable after a step, which may be in the next round of a
+    /// loop that the variable is not declared in.
+    fn is_seen_after(&self, id: usize, step: usize) -> bool {
+        let var = &self.vars[id];
+        let again = |(start, end): &(usize, usize)| {
+            let holds = |at: usize| *start <= at && at <= *end;
+            holds(step) && !holds(var.declared) && var.seen.iter().any(|s| holds(*s))
+        };
+        var.seen.iter().any(|s| *s > step) || self.rounds.iter().any(again)
     }
-    match n.kind {
-        Kind::Let | Kind::LetMut | Kind::LetTuple if declares(n) => n.kids.get(1),
-        Kind::ForEach if declares(n) => n.kids.first(),
-        Kind::Match if n.kids[1..].iter().any(|arm| binds(arm, name)) => n.kids.first(),
-        _ => n.kids.iter().find_map(|k| made_from(k, name)),
-    }
-}
 
-/// Whether a value stays where it is when somebody looks at it: it is no value made on the spot.
-fn lies_somewhere(n: &Node) -> bool {
-    match n.kind {
-        Kind::Var | Kind::Field | Kind::Index => true,
-        Kind::Ref | Kind::Unary => n.kids.first().is_some_and(lies_somewhere),
-        Kind::Call => {
-            n.ty.behind().is_some() || matches!(n.ty.get(), Some(Ty::Ref(..) | Ty::Slice(..)))
+    /// Whether somebody sees the value of a variable, or what it is a part of, after a step.
+    fn is_known_after(&self, (id, step): Seen, asked: &mut HashSet<usize>) -> bool {
+        let var = &self.vars[id];
+        if var.is_lent || self.is_seen_after(id, step) {
+            return true;
         }
-        _ => false,
+        let of = |(of, _): &Seen| asked.insert(*of) && self.is_known_after((*of, var.made), asked);
+        var.from.clone().iter().any(of)
     }
-}
 
-/// Adds the names that a pattern binds.
-fn bound<'n>(n: &'n Node, by: Option<&'n str>, names: &mut Names<'n>) {
-    for k in &n.kids {
-        match k.kind {
-            Kind::Bind => {
-                names.extend(names::all(&k.val).map(|name| (name, by)));
-                bound(k, by, names);
+    /// Whether it shows that what was changed is a copy.
+    fn is_noticed(&self, change: &Change<'n>) -> bool {
+        let at = &change.at;
+        if at
+            .of
+            .iter()
+            .any(|of| self.is_known_after(*of, &mut HashSet::new()))
+        {
+            return true;
+        }
+        // `let b = a.clone();`, where Rust has a reference to the same value.
+        let mut held: HashSet<usize> = HashSet::new();
+        let mut pending: Vec<usize> = at.from.iter().map(|(id, _)| *id).collect();
+        while let Some(id) = pending.pop() {
+            if held.insert(id) {
+                pending.extend(self.vars[id].from.iter().map(|(id, _)| *id));
             }
-            Kind::Pattern | Kind::OneOf => bound(k, by, names),
-            _ => {}
         }
+        self.vars.iter().enumerate().any(|(id, var)| {
+            let is_copy = var.of.iter().any(|(of, _)| held.contains(of));
+            is_copy && !held.contains(&id) && self.is_seen_after(id, change.step)
+        })
     }
 }
 
@@ -361,8 +700,27 @@ impl Checker<'_> {
         if self.sigs.runtime {
             return;
         }
-        let lost = Walk { checker: self }.lost(&f.kids[3], &mut Vec::new());
-        let Some((n, ty, by)) = lost else {
+        let mut walk = Walk {
+            checker: self,
+            vars: vec![Var {
+                is_lent: true,
+                ..Var::default()
+            }],
+            names: Vec::new(),
+            step: 0,
+            rounds: Vec::new(),
+            changes: Vec::new(),
+            given: Flow::default(),
+            known: RefCell::default(),
+        };
+        let params = self.sigs.function(&f.val).map_or(&[][..], |sig| &sig.params);
+        for (p, ty) in f.kids[0].kids.iter().zip(params) {
+            let id = walk.declare(&p.val, Flow::default(), 0);
+            walk.vars[id].is_lent = leads_on(*ty);
+        }
+        walk.value(&f.kids[3]);
+        let noticed = walk.changes.iter().find(|change| walk.is_noticed(change));
+        let Some((n, ty, by)) = noticed.map(|c| (c.call, c.ty, c.at.copied.unwrap_or(PART))) else {
             return;
         };
         let function = last_part(match n.target.get() {
@@ -370,7 +728,8 @@ impl Checker<'_> {
             _ => &n.val,
         });
         let how = match by {
-            "[..]" => "a part of a list".to_string(),
+            PART => "a part of a list".to_string(),
+            LOOP => "what a loop takes out of a `deque` or a set".to_string(),
             by => format!("what `{by}` gives"),
         };
         let msg = format!(

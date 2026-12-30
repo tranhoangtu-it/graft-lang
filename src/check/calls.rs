@@ -353,6 +353,7 @@ impl<'s> Checker<'s> {
                 let once = ty.called_once();
                 if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
                     cx.note_look(var, "");
+                    cx.has_values = true;
                     // One that was kept somewhere may print or change something, which nobody
                     // sees here. What a parameter does is known where the function is called.
                     let is_param = cx.f.kids.first().is_some_and(|all| {
