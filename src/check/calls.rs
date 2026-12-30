@@ -315,6 +315,15 @@ impl<'s> Checker<'s> {
         if method && same.is_some() {
             looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
         }
+        // `map.iter().nth(1)` is the second entry, and `map.get(1)` what is there under the key 1.
+        let of_map = looked.as_ref().is_some_and(|l| {
+            let mut ty = cx.resolve(l.ty);
+            while let Some((inner, _)) = ty.behind() {
+                ty = cx.resolve(inner);
+            }
+            matches!(ty, Ty::Named("map" | "BTreeMap", _))
+        });
+        let same = same.filter(|_| written != "nth" || !of_map);
         let has_own = looked.as_ref().is_some_and(|l| {
             let mut ty = cx.resolve(l.ty);
             // It can be a function of what an `Arc` or a lock leads to.

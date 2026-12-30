@@ -897,7 +897,12 @@ impl<'s> Checker<'s> {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option", _) => "; look inside with `match`",
-                    Ty::Named("set", _) => " to change; the values of a set stay as they are",
+                    Ty::Named("set" | "BTreeSet", _) => {
+                        " to change; the values of a set stay as they are"
+                    }
+                    Ty::Named("deque", _) => {
+                        " to change; go through its positions, `for i in 0..queue.len() { queue[i] = ..; }`"
+                    }
                     _ => "",
                 };
                 let msg = format!(

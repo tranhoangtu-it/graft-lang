@@ -197,6 +197,16 @@ fn index_of<T>(v: &[T], x: &T) -> option<usize> {
     none
 }
 
+// The positions of the elements of a list that is about to change.
+fn positions<T>(v: &mut [T]) -> range<usize> {
+    0..len(v)
+}
+
+// What is at `i` when somebody goes through a map, whose entries are looked at as a list.
+fn nth<T>(v: &[T], i: i64) -> option<T> {
+    get(v, i)
+}
+
 // A copy of the element at `i`, if there is one.
 fn get<T>(v: &[T], i: i64) -> option<T> {
     if i < 0 || i >= len(v) { none } else { some(clone(v[i])) }

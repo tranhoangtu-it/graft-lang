@@ -889,8 +889,11 @@ impl Parser {
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;
-            if let Some((names, positions, places)) = elements::in_loop(&names, &items, Some(&body))
-            {
+            let all = elements::in_loop(&names, &items, Some(&body));
+            if let Some((names, positions, places)) = all.map(|all| match self.beside.maps {
+                true => elements::of_lists(all),
+                false => all,
+            }) {
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
                 let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);

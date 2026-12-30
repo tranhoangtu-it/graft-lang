@@ -527,7 +527,14 @@ impl Parser {
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
-        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+        // A function of the program can give a range or a set as well.
+        let is_own = is_list
+            && n.kind == Kind::Call
+            && self
+                .functions
+                .iter()
+                .any(|f| f == crate::defs::last_part(n.val.trim_start_matches('.')));
+        let n = match is_own || is_list && habits::is_lazy(&n, self.beside.next) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };

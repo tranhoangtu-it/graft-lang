@@ -665,7 +665,16 @@ impl<'s> Checker<'s> {
             self.index_kept(n, base.as_ref(), mark, cx);
             return Some(element(base?, json));
         }
-        self.child(n, 1, cx, |c, i, cx| c.expect(i, Ty::I64, "index", cx));
+        self.child(n, 1, cx, |c, i, cx| {
+            let got = c.value(i, Some(Ty::I64), cx)?;
+            if cx.resolve(got).is_range() {
+                let msg = "which part is meant is written with its ends: `list[r.start..r.end]`, and `list[*r.start()..=*r.end()]` for a range that was made with `..=`";
+                c.error(cx, "E0201", i, msg.to_string(), None);
+            } else if !c.goes_into(i, Ty::I64, got, cx) {
+                c.mismatch(cx, i, Ty::I64, got, "index");
+            }
+            Some(got)
+        });
         self.index_kept(n, base.as_ref(), mark, cx);
         let (base, container) = (base?, container?);
         let container = match container {

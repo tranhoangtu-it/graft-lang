@@ -255,6 +255,28 @@ fn by_chunks(names: &str, items: &Node, body: Option<&Node>) -> Option<InLoop> {
     Some((at, all, stmts))
 }
 
+/// The same loop where what it goes through can be a map: `(a, b)` can be the key and the value
+/// of an entry then, which is found by its key and at no position. `.positions()` is there for
+/// lists alone, so that a map is refused.
+pub(super) fn of_lists((names, mut positions, places): InLoop) -> InLoop {
+    fn ask(n: &mut Node, list: &Node) {
+        let is_all = n.kind == Kind::Range
+            && matches!(n.kids.as_slice(), [_, end] if end.val == "len" && end.kids[0].same_tree(list));
+        if is_all {
+            *n = call(".positions", vec![super::changes::lent(list.clone())]).at(n.span);
+        } else if n.kind == Kind::Call {
+            n.kids.first_mut().into_iter().for_each(|k| ask(k, list));
+        }
+    }
+    if let [place, ..] = places.as_slice() {
+        let list = &place.kids[1].kids[0];
+        if place.kind == Kind::LetTuple && list.kind == Kind::Index {
+            ask(&mut positions, &list.kids[0]);
+        }
+    }
+    (names, positions, places)
+}
+
 /// A loop over such a chain: over the positions, with a name for the place at each. The `body`
 /// may need the usual name of a position for something else.
 pub(super) fn in_loop(names: &str, items: &Node, body: Option<&Node>) -> Option<InLoop> {

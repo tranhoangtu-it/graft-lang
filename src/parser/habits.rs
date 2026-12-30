@@ -1201,8 +1201,13 @@ fn is_other(n: &Node) -> bool {
     ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
-        Kind::Call if n.val == ".rev" || n.val == ".step_by" => is_other(&n.kids[0]),
+        Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone" | "clone") => {
+            is_other(&n.kids[0])
+        }
+        // What was inside of something can be anything.
+        Kind::Call if matches!(&*n.val, ".unwrap" | ".expect" | ".unwrap_or_default") => true,
         Kind::Call => keeps.contains(&n.val.as_str()),
+        Kind::Ref => is_other(&n.kids[0]),
         _ => false,
     }
 }

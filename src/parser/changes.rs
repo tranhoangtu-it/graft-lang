@@ -102,7 +102,12 @@ pub(super) fn as_loop(n: &Node, has_maps: bool) -> Option<Node> {
     let (items, lambda) = (&n.kids[0], &n.kids[1]);
     let names = &lambda.kids[0].val;
     let mut body = lambda.kids[1].clone();
-    let (names, items) = match super::elements::in_loop(names, items, Some(&body)) {
+    let all = super::elements::in_loop(names, items, Some(&body));
+    let all = all.map(|all| match has_maps {
+        true => super::elements::of_lists(all),
+        false => all,
+    });
+    let (names, items) = match all {
         Some((names, positions, places)) => {
             body.kids.splice(0..0, places);
             (names, positions)
