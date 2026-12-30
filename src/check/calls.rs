@@ -507,7 +507,7 @@ impl<'s> Checker<'s> {
                 return Some(made);
             }
         }
-        let Some(callee) = found else {
+        let Some(mut callee) = found else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
@@ -515,6 +515,11 @@ impl<'s> Checker<'s> {
         if let Some(of) = of.filter(|_| callee.full.contains('<')) {
             if !self.is_kind_known(&n.kids[0], of, name, cx) {
                 return None;
+            }
+            if matches!(of, Ty::Unkinded(_)) {
+                // Now that it has a kind, the function is the one for that.
+                let known = self.resolve_callee(n, name, method, first.as_ref(), cx);
+                callee = known.unwrap_or(callee);
             }
         }
         let of_length = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == LEN);
@@ -1043,6 +1048,11 @@ impl<'s> Checker<'s> {
         for (i, of) in &sig.bounds {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
         }
+        // `"7".parse().unwrap_or(18446744073709551615)` for an `i128`
+        let wide = want.filter(|t| t.is_wide() && n.kids.iter().any(super::wide::is_large));
+        if let (Ty::Infer(_), Some(wide)) = (ret, wide) {
+            cx.unify(ret, wide);
+        }
         self.adopt(ret, want, cx);
         cx.note_target(n, &callee.full, &args);
         let kept = match self.as_objects(sig, callee.of, n, cx) {
@@ -1278,7 +1288,7 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
-            let asked = match is_of_library && !receiver {
+            let asked = match is_of_library && (!receiver || *param == RANGE) {
                 true => cx.asked_by_library(n, i, *param),
                 false => *param,
             };
@@ -1305,9 +1315,6 @@ impl<'s> Checker<'s> {
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, (receiver, is_slot, is_of_library), known, cx)
             });
-            if is_of_library && *param == RANGE {
-                cx.ends_count(&n.kids[i]);
-            }
             if let Some((var, path, mutable)) = found {
                 lent.push(Lent {
                     arg: i,

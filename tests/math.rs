@@ -162,7 +162,7 @@ fn a_product_and_a_sum_are_rounded_once() {
     let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
     let answers: Vec<String> = cases
         .iter()
-        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
+        .map(|[x, y, z]| x.mul_add(*y, *z).to_bits().to_string())
         .collect();
     // The plain product and sum would be wrong in many of them.
     let plain = cases

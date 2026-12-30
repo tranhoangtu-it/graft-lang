@@ -718,17 +718,18 @@ fn try_i64(s: &string) -> result<i64, ParseIntError> {
 fn try_f64(s: &string) -> result<f64, ParseFloatError> {
     match parse_f64(s) {
         some(x) => ok(x),
-        none => {
-            let kind = if len(s) == 0 { FloatErrorKind::Empty } else { FloatErrorKind::Invalid };
-            err(ParseFloatError { kind })
-        }
+        none => err(__point_error(s)),
     }
 }
 
+fn __point_error(s: &string) -> ParseFloatError {
+    ParseFloatError { kind: if len(s) == 0 { FloatErrorKind::Empty } else { FloatErrorKind::Invalid } }
+}
+
 fn try_f32(s: &string) -> result<f32, ParseFloatError> {
-    match try_f64(s) {
-        ok(x) => ok(to_f32(x)),
-        err(why) => err(why),
+    match __parse_point(s, true) {
+        some(x) => ok(to_f32(x)),
+        none => err(__point_error(s)),
     }
 }
 

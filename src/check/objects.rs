@@ -633,8 +633,9 @@ impl Checker<'_> {
 
     /// Reports a whole number whose kind nobody wrote down, where the program has a function
     /// for several kinds. True when it is fine. One that only its use says is of the kind the
-    /// function is for, if there is one. If there are several, the function around it is looked at
-    /// again when the end of it is known, and then the variable has the kind that it got there.
+    /// function is for, if there is one. If there are several and it is in a variable, the function
+    /// around it is looked at again when the end of it is known, and then the variable has the kind
+    /// that it got there.
     pub(super) fn is_kind_known(
         &mut self,
         n: &Node,
@@ -649,8 +650,19 @@ impl Checker<'_> {
             Ty::Unkinded(_) => self.sigs.kinds_with(function),
             _ => return true,
         };
-        let [first, second, ..] = kinds[..] else {
-            kinds.first().map(|kind| cx.unify(got, *kind));
+        // What no variable holds is met by nothing else, and is an `i32` then.
+        let i32 = super::rust_kinds::I32;
+        let is_held = |cx: &Cx<'_>| {
+            let mut held = cx.vars.iter().filter_map(|v| v.ty);
+            held.any(|t| cx.resolve(t).any(&mut |t| t == got))
+        };
+        let only = match kinds[..] {
+            [kind] => Some(kind),
+            _ if got != Ty::I64 && kinds.contains(&i32) && !is_held(cx) => Some(i32),
+            _ => None,
+        };
+        let (None, [first, second, ..]) = (only, &kinds[..]) else {
+            only.map(|kind| cx.unify(got, kind));
             return true;
         };
         let (first, second) = (first.name(), second.name());

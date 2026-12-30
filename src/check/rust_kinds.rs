@@ -37,7 +37,6 @@ pub(super) fn taken(full: &str, at: usize) -> Takes {
     let is_exponent = ["pow", "shl", "shr", "rotate_"];
     match (module, name) {
         ("f64" | "f32", "powi") => Takes::Kind(I32),
-        ("f64", "from_bits") => Takes::Kind(U64),
         ("char", "from_digit" | "from_u32") => Takes::Kind(U32),
         ("range", "contains") => Takes::Same,
         // Rust has nothing like these: they take what they say.
@@ -45,13 +44,15 @@ pub(super) fn taken(full: &str, at: usize) -> Takes {
         _ if !is_of_numbers(module) => Takes::Position,
         (_, "pow_mod" | "mul_mod") => Takes::Same,
         (_, "from_str_radix" | "to_digit") if at == 1 => Takes::Kind(U32),
+        // `size.checked_add_signed(by)`, which the library has for 64 bits.
+        _ if at == 1 && name.ends_with("_signed") => Takes::Kind(Ty::I64),
         _ if is_exponent.iter().any(|part| name.contains(part)) => Takes::Kind(U32),
         _ => Takes::Same,
     }
 }
 
-/// What kind the numbers are that the function called `full` gives as an `i64` for a value of
-/// type `of`. `written` is the name at the call.
+/// What kind the numbers are that the function called `full` gives, which the library says to be
+/// of 64 bits, for a value of type `of`. `written` is the name at the call.
 pub(super) fn given(full: &str, written: &str, of: Ty) -> Option<Ty> {
     let (module, name) = parts(full);
     if !is_of_numbers(module) {

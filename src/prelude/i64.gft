@@ -623,7 +623,10 @@ fn is_ascii(code: i64) -> bool {
 }
 
 // The value of a digit in base `radix`: 0 to 9, then `a` or `A` for 10 and so on.
-fn to_digit(byte: i64, radix: i64) -> option<i64> {
+fn to_digit(byte: i64, radix: i64, __line: i64, __site: i64) -> option<i64> {
+    if radix < 2 || radix > 36 {
+        panic("a base is from 2 to 36, found {}", radix);
+    }
     let digit = if is_digit(byte) {
         byte - '0'
     } else if is_lower(byte) {
