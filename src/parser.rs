@@ -26,6 +26,7 @@ mod macros;
 mod maps;
 mod modules;
 mod numbered;
+mod opened;
 mod operators;
 mod own_names;
 mod patterns;
@@ -503,6 +504,10 @@ struct Parser {
     made_before: Option<Node>,
     /// How many of those there were.
     kept: usize,
+    /// Whether the variable of the `let` being read is taken apart by a pattern that need not
+    /// fit, and the block behind its `else`.
+    may_leave: bool,
+    leaves: Option<Node>,
     /// The types with a function `drop`.
     ended: Vec<String>,
     /// Where the last `as_str()` that was left out ended.
@@ -547,7 +552,7 @@ struct Parser {
     /// Entries of maps that have to be there before the current statement, see `entries.rs`.
     before: Vec<Node>,
     /// The parts of parameters that are taken apart, and the names of those.
-    apart: Vec<(String, String)>,
+    apart: Vec<opened::Apart>,
     /// The function that is being read belongs to `Display`.
     shows: bool,
     /// The functions are those of an `impl Debug`.
@@ -572,8 +577,6 @@ struct Parser {
     default_for: Option<habits::DefaultFor>,
     /// The variant with `#[default]` of the enum being read.
     first_variant: T,
-    /// What the names before an `@` in the patterns of the current arm have to be.
-    also: Vec<Node>,
     /// A `ref` was read in the pattern, so what it is for is lent, to be changed if there was
     /// a `mut` after one.
     lends: Option<bool>,
@@ -688,6 +691,8 @@ impl Parser {
             ended_at: u32::MAX,
             made_before: None,
             kept: 0,
+            may_leave: false,
+            leaves: None,
             ended: Vec::new(),
             said_str: None,
             gives_to_option: false,
@@ -718,7 +723,6 @@ impl Parser {
             lambdas: 0,
             array_fields: Vec::new(),
             default_for: None,
-            also: Vec::new(),
             lends: None,
             refs: 0,
             looked_until: 0,

@@ -469,37 +469,6 @@ pub fn patterns(arm: &Node) -> &[Node] {
     &arm.kids[..arm.kids.len().saturating_sub(others)]
 }
 
-/// The patterns of an arm `x @ pattern`, which is one for `x` with the condition that one of
-/// them fits. Empty for any other arm.
-pub(crate) fn named_patterns(arm: &Node) -> &[Node] {
-    let (Some(guard), [name]) = (guard(arm), patterns(arm)) else {
-        return &[];
-    };
-    let says = |arm: &Node, what: &str| {
-        let body = arm.kids.last().map(|b| b.kids.as_slice());
-        matches!(body, Some([v]) if v.kind == Kind::Bool && v.val == what)
-    };
-    match guard.kids.as_slice() {
-        [Node {
-            kind: Kind::Match,
-            kids,
-            ..
-        }] => match kids.as_slice() {
-            [value, fits, other]
-                if value.kind == Kind::Var
-                    && value.val == name.val
-                    && says(fits, "true")
-                    && says(other, "false")
-                    && self::guard(fits).is_none() =>
-            {
-                patterns(fits)
-            }
-            _ => &[],
-        },
-        _ => &[],
-    }
-}
-
 /// The value of `let x;`.
 pub fn is_unset(n: &Node) -> bool {
     n.kind == Kind::Call && n.val == UNSET && n.kids.is_empty()
@@ -519,6 +488,42 @@ pub const LIST: &str = "[]";
 /// What stands for all elements that the pattern does not say anything else about. It can
 /// have a name for them: `rest @ ..`.
 pub const REST: &str = "..";
+
+/// What a pattern for a tuple goes by that has a `..` in it, since only the type of the value
+/// says how many parts there are: `(first, .., last)`.
+pub const PARTS: &str = "(..)";
+
+/// What a pattern goes by that gives what it is for a name as well, `name @ pattern`: the name
+/// and the pattern are in it.
+pub const NAMED: &str = "@";
+
+/// The name and the pattern of `name @ pattern`.
+pub(crate) fn named(p: &Node) -> Option<(&Node, &Node)> {
+    match p.kids.as_slice() {
+        [name, what] if p.kind == Kind::Pattern && p.val == NAMED => Some((name, what)),
+        _ => None,
+    }
+}
+
+/// Whether it stands for what the patterns beside it leave out.
+pub(crate) fn is_rest(p: &Node) -> bool {
+    p.kind == Kind::Pattern && p.val == REST
+}
+
+/// The patterns for the values of a tuple or a variant that holds `count`, each with the place
+/// of its value. A `..` stands for those in between. `None` if there are not as many.
+pub(crate) fn placed(patterns: &[Node], count: usize) -> Option<Vec<(usize, &Node)>> {
+    let Some(at) = patterns.iter().position(is_rest) else {
+        return (patterns.len() == count).then(|| patterns.iter().enumerate().collect());
+    };
+    let left_out = (count + 1).checked_sub(patterns.len())?;
+    let after = patterns.iter().enumerate().skip(at + 1);
+    let after = after.map(|(i, p)| (i + left_out - 1, p));
+    Some(patterns[..at].iter().enumerate().chain(after).collect())
+}
+
+/// What a program ends with where a list has not as many elements as an array would have.
+pub(crate) const OTHER_LENGTH: &str = "the list has another number of elements";
 
 /// Whether there is a pattern for a list in it.
 pub fn asks_for_elements(p: &Node) -> bool {
@@ -546,13 +551,13 @@ pub fn binding(p: &Node) -> Vec<&Node> {
 }
 
 /// The patterns inside of a pattern, each with the place of the value it is for. `names` are
-/// those of the values, for a pattern that names them: `Move { x, y: 0 }`.
+/// those of all values, which a pattern can use: `Move { x, y: 0 }`.
 pub fn inner_patterns<'n>(p: &'n Node, names: &[&str]) -> Vec<(usize, &'n Node)> {
-    let placed = |(i, k): (usize, &'n Node)| match k.kind {
-        Kind::FieldInit => Some((names.iter().position(|n| *n == k.val)?, k.kids.first()?)),
-        _ => Some((i, k)),
-    };
-    p.kids.iter().enumerate().filter_map(placed).collect()
+    if p.kids.first().is_none_or(|k| k.kind != Kind::FieldInit) {
+        return placed(&p.kids, names.len()).unwrap_or_default();
+    }
+    let named = |k: &'n Node| Some((names.iter().position(|n| *n == k.val)?, k.kids.first()?));
+    p.kids.iter().filter_map(named).collect()
 }
 
 /// Whether a `break` with a value leaves the loop with this body and this name.

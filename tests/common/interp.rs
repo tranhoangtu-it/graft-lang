@@ -1133,8 +1133,19 @@ impl<'a> Machine<'a> {
                 }
                 return Ok(false);
             }
+            Kind::Pattern if p.val == graft::ast::NAMED => {
+                self.bind(&p.kids[0].val, subject.clone(), &p.kids[0])?;
+                return self.fits(subject, &p.kids[1]);
+            }
             Kind::Pattern if p.val.starts_with('(') && !p.kids.is_empty() => {
-                for (i, k) in p.kids.iter().enumerate() {
+                let Val::Struct(_, parts) = self.read(subject) else {
+                    panic!(
+                        "interpreter: a tuple as the pattern of {:?}",
+                        self.read(subject)
+                    )
+                };
+                let names = vec![""; parts.len()];
+                for (i, k) in graft::ast::inner_patterns(p, &names) {
                     if !self.fits(&subject.then(Step::Field(i.to_string())), k)? {
                         return Ok(false);
                     }
@@ -1168,7 +1179,7 @@ impl<'a> Machine<'a> {
             }
             return Ok(true);
         }
-        let Val::Variant(name, ..) = self.read(subject) else {
+        let Val::Variant(name, _, holds) = self.read(subject) else {
             panic!(
                 "interpreter: a variant as the pattern of {:?}",
                 self.read(subject)
@@ -1178,7 +1189,10 @@ impl<'a> Machine<'a> {
         if name != last_part(full) {
             return Ok(false);
         }
-        let names: Vec<&str> = fields.trim_end_matches('}').split(',').collect();
+        let names: Vec<&str> = match fields.is_empty() {
+            true => vec![""; holds.len()],
+            false => fields.trim_end_matches('}').split(',').collect(),
+        };
         for (i, k) in graft::ast::inner_patterns(p, &names) {
             if !self.fits(&subject.then(Step::Item(i)), k)? {
                 return Ok(false);

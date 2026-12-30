@@ -1,0 +1,40 @@
+d 1
+drop 1
+after
+d 2
+drop 2
+after
+drop 3
+c 4
+drop 4
+after
+none
+after
+g 5
+drop 5
+after
+else
+after
+drop 6
+g 8
+drop 8
+after
+drop 7
+h
+drop 10
+leave
+drop 11
+true false
+whole
+d 12
+drop 12
+after
+g 14
+drop 14
+after
+drop 13
+true
+drop 15
+true
+end
+drop 9

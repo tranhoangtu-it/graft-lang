@@ -5,6 +5,7 @@ use crate::lexer::{Token, T};
 
 use super::exprs::tuple;
 use super::handles::{hold_lock, is_star, unstarred, with_lock};
+use super::opened::{gives_names, Apart};
 use super::{changes, elements, habits, sockets, targets, Parser, R};
 use crate::names;
 use crate::types::{is_tuple, tuple_name, Ty};
@@ -56,10 +57,9 @@ fn jumps_out(n: &Node, is_inner: bool) -> bool {
 }
 
 /// `A(x) | B(x) => ..` as an arm for each of the patterns, if they give names to anything.
-fn one_each(arm: Node) -> Vec<Node> {
+pub(super) fn one_each(arm: Node) -> Vec<Node> {
     let count = crate::ast::patterns(&arm).len();
-    let has_names = |p: &Node| crate::ast::binding(p).iter().any(|b| b.val != "_");
-    if count < 2 || !crate::ast::patterns(&arm).iter().any(has_names) {
+    if count < 2 || !crate::ast::patterns(&arm).iter().any(gives_names) {
         return vec![arm];
     }
     let one = |i: usize| {
@@ -542,18 +542,16 @@ impl Parser {
     fn let_stmt(&mut self, start: u32) -> R<Node> {
         self.bump()?;
         let mutable = self.eat(&T::Mut)?;
-        let has_pattern = matches!(self.peek2(), T::LParen | T::LBrace);
-        if matches!(self.peek(), T::Ident(_)) && has_pattern {
-            return self.let_else(start);
+        match self.is_pattern_ahead() {
+            true => self.let_else(start),
+            false => self.let_names(start, mutable),
         }
-        if *self.peek() == T::LParen && !mutable && self.has_inner_pattern() {
-            return self.let_else(start);
-        }
-        if *self.peek() == T::LBracket && !mutable && self.is_list_with_patterns() {
-            return self.let_else(start);
-        }
-        let has_parts = matches!(self.peek(), T::LParen | T::LBracket);
-        if has_parts && mutable {
+    }
+
+    /// A `let` with the names that come next: `a`, `(a, b)` or `[a, b]`.
+    fn let_names(&mut self, start: u32, mutable: bool) -> R<Node> {
+        let may_leave = std::mem::take(&mut self.may_leave);
+        if matches!(self.peek(), T::LParen | T::LBracket) && mutable {
             return self.err(
                 "E0002",
                 "`mut` stands before each variable that changes: `let (mut a, b) = ..`".to_string(),
@@ -563,6 +561,7 @@ impl Parser {
             true => self.path("a variable name")?.0,
             false => self.names(true)?,
         };
+        let has_parts = names::parts(&name).is_some();
         let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
         let is_typed = self.eat(&T::Colon)?;
@@ -586,6 +585,21 @@ impl Parser {
             let unset = Node::new(Kind::Call, crate::ast::UNSET, vec![]).at(span);
             return Ok(Node::new(Kind::LetMut, name, vec![ty, unset]).at(span));
         }
+        // `let (a, b);` is one of these for each.
+        if *self.peek() == T::Semi && has_parts && !is_typed {
+            let (_, end) = self.expect(T::Semi)?;
+            let span = self.span(start, end);
+            self.hides(&name);
+            let unset = |name: &str| {
+                let value = Node::new(Kind::Call, crate::ast::UNSET, vec![]).at(span);
+                Node::new(Kind::LetMut, name, vec![ty.clone(), value]).at(span)
+            };
+            let mut all = names::all(&name).filter(|n| *n != "_").map(unset);
+            if let Some(first) = all.next() {
+                self.after.extend(all);
+                return Ok(first);
+            }
+        }
         self.expect(T::Assign)?;
         let arrays = std::mem::take(&mut self.arrays);
         let of_this = habits::DefaultFor::new(exact, arrays, self.lambdas);
@@ -603,6 +617,10 @@ impl Parser {
         let mut init = self.lent_if(lends, init)?;
         if let Some(Ty::Arr(_, count)) = ty.ty.get().map(Ty::target) {
             init = super::lengths::as_array(init, count);
+        } else if names::is_list(&name) {
+            // `let [a, b] = part.try_into().unwrap();`
+            let count = names::parts(&name).map_or(0, |parts| parts.len());
+            init = super::lengths::as_array(init, count as u32);
         }
         // `let n = *m.entry(k).or_default();`: the number that is there now.
         if is_there && *self.peek() == T::Semi {
@@ -698,7 +716,11 @@ impl Parser {
         }
         if let Some(written) = ty.ty.get().filter(|_| init.kind != Kind::Ref) {
             // `let s: &str = "text";`
-            let of_let = habits::array_or_list(habits::kept(written));
+            let of_let = match has_parts {
+                // It is taken apart at once, and needs no room.
+                true => habits::on_the_heap(habits::kept(written)),
+                false => habits::array_or_list(habits::kept(written)),
+            };
             ty = Node::new(Kind::Type, of_let.name(), vec![]).at(ty.span);
             ty.ty.set(of_let);
         }
@@ -750,6 +772,10 @@ impl Parser {
             let span = init.span;
             let list = habits::looked_at(init);
             init = Node::new(Kind::Call, ".to_deque", vec![list]).at(span);
+        }
+        // Names alone fit any value, so what follows an `else` is never done.
+        if (has_parts || may_leave) && self.eat(&T::Else)? {
+            self.leaves = Some(self.block()?).filter(|_| may_leave);
         }
         let (_, end) = self.expect(T::Semi)?;
         if has_parts && ty.val == "_" {
@@ -820,25 +846,6 @@ impl Parser {
         })
     }
 
-    /// Whether the parts of the tuple that comes next are more than names, as in
-    /// `(Some(a), Some(b))`.
-    fn has_inner_pattern(&self) -> bool {
-        let mut open = 0;
-        for pair in self.toks[self.pos..].windows(2) {
-            match (&pair[0].t, &pair[1].t) {
-                (T::Ident(_), T::LParen | T::LBrace) => return true,
-                (T::LParen, _) => open += 1,
-                (T::RParen, _) => open -= 1,
-                (T::Assign | T::Semi | T::Eof, _) => return false,
-                _ => {}
-            }
-            if open == 0 {
-                return false;
-            }
-        }
-        false
-    }
-
     /// What follows the `else` of `let [a, b] = list else { .. };`: the list if it has as many
     /// elements as there are names, which is
     /// `match list { parts if len(parts) == 2 => parts, _ => { .. } }`.
@@ -895,6 +902,14 @@ impl Parser {
             if is_list && !parts.is_empty() {
                 return Ok(format!("[{}]", parts.join(", ")));
             }
+            // `()` is a value that there is nothing to say about, and `(x)` is `x`.
+            if parts.is_empty() {
+                return Ok("_".to_string());
+            }
+            let before = p.pos.checked_sub(2).map(|at| &p.toks[at].t);
+            if parts.len() == 1 && before != Some(&T::Comma) {
+                return Ok(parts.swap_remove(0));
+            }
             if tuple_name(parts.len()).is_none() {
                 return p.err("E0002", super::tuple_size(parts.len()));
             }
@@ -920,9 +935,11 @@ impl Parser {
     /// `let some(x) = value else { .. };` is `let x = match value { some(x) => x, _ => { .. } };`,
     /// and `let some((a, b)) = ..` is `let (a, b) = match value { some((a, b)) => (a, b), .. };`
     fn let_else(&mut self, start: u32) -> R<Node> {
-        let pattern = self.pattern()?;
+        let patterns = self.patterns()?;
         let lends = std::mem::take(&mut self.lends);
-        let cond = self.also_wanted();
+        if *self.peek() == T::Colon {
+            return self.let_typed(start, patterns, lends);
+        }
         self.expect(T::Assign)?;
         let mut value = self.expr(0)?;
         self.stays_apart(&mut value, true);
@@ -933,11 +950,31 @@ impl Parser {
             false => None,
         };
         let (_, end) = self.expect(T::Semi)?;
-        self.taken_apart(pattern, cond, value, otherwise, self.span(start, end))
+        self.taken_apart(patterns, value, otherwise, self.span(start, end))
+    }
+
+    /// `let Point { x, .. }: Point = value;` is `let x: Point = value;`, which says the type of
+    /// the value, and `let Point { x, .. } = x;`.
+    fn let_typed(&mut self, start: u32, patterns: Vec<Node>, lends: Option<bool>) -> R<Node> {
+        let whole = match self.name_of_whole(&patterns[0]) {
+            none if none == "_" => self.name_to_keep(),
+            whole => whole,
+        };
+        self.pos -= 1;
+        self.toks[self.pos].t = T::Ident(whole.clone());
+        self.may_leave = true;
+        let first = self.let_names(start, false)?;
+        let otherwise = self.leaves.take();
+        let span = first.span;
+        let value = Node::new(Kind::Var, whole, vec![]).at(span);
+        let value = self.lent_if(lends, value)?;
+        let apart = self.taken_apart(patterns, value, otherwise, span)?;
+        self.after.push(apart);
+        Ok(first)
     }
 
     /// The name of a variable that only keeps what was made on the spot.
-    fn name_to_keep(&mut self) -> String {
+    pub(super) fn name_to_keep(&mut self) -> String {
         self.kept += 1;
         format!("_kept_by_let_{}", self.kept)
     }
@@ -979,45 +1016,34 @@ impl Parser {
         lent_whole(is_seen.then_some(false), false, value)
     }
 
-    /// The condition for the names before an `@` in the pattern that was just read.
-    fn also_wanted(&mut self) -> Option<Node> {
-        let conds = std::mem::take(&mut self.also);
-        let both = conds.into_iter().reduce(|a, b| {
-            let span = a.span;
-            Node::new(Kind::Binary, "&&", vec![a, b]).at(span)
-        })?;
-        let span = both.span;
-        Some(Node::new(Kind::Guard, "", vec![both]).at(span))
-    }
-
-    pub(super) fn taken_apart(
+    /// `let` with patterns that give the same names.
+    fn taken_apart(
         &mut self,
-        pattern: Node,
-        cond: Option<Node>,
+        patterns: Vec<Node>,
         value: Node,
         otherwise: Option<Node>,
         span: Span,
     ) -> R<Node> {
-        let bound = crate::ast::binding(&pattern);
+        let pattern = &patterns[0];
+        let bound = crate::ast::binding(pattern);
         let name = names::kept(bound.iter().map(|b| b.val.as_str()));
         let changing: Vec<String> = bound.iter().flat_map(|b| names::changing(&b.val)).collect();
         if name == "()" {
-            return self.err(
-                "E0002",
-                "this `let` gives nothing a name; use `if let` or `match`".to_string(),
-            );
+            return Ok(self.only_looked_at(patterns, value, otherwise, span));
         }
         let names_at = pattern.span;
         let bound = self.named(&name, names_at)?;
         let changing = changing.iter().filter(|_| value.kind != Kind::Ref);
         let name = changing.fold(name, |all, one| names::with_mut(&all, one));
         let take = Node::new(Kind::Block, "", vec![bound]).at(names_at);
-        let parts = [Some(pattern), cond, Some(take)];
-        let mut arms = vec![
-            value,
-            Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span),
-        ];
-        arms.extend(otherwise.map(|b| self.otherwise(b)));
+        let is_list = patterns.iter().any(crate::ast::asks_for_elements);
+        let otherwise = match otherwise {
+            Some(block) => Some(self.otherwise(block)),
+            None => is_list.then(|| self.no_other_length(span)),
+        };
+        let mut arms = vec![value];
+        arms.extend(Self::arms_of(patterns, take, span));
+        arms.extend(otherwise);
         let init = Node::new(Kind::Match, "", arms).at(span);
         let is_one = crate::names::parts(&name).is_none();
         let ty = match is_one && self.is_changed_there(&name) {
@@ -1035,6 +1061,32 @@ impl Parser {
         };
         self.hides(name);
         Ok(Node::new(kind, name, vec![ty, init]).at(span))
+    }
+
+    /// `let Shape::Dot = shape else { .. };` gives nothing a name, so it is a `match` whose other
+    /// arm leaves. One that always fits only works the value out.
+    fn only_looked_at(
+        &self,
+        patterns: Vec<Node>,
+        value: Node,
+        otherwise: Option<Node>,
+        span: Span,
+    ) -> Node {
+        let Some(otherwise) = otherwise else {
+            let ty = Node::new(Kind::Type, "_", vec![]).at(span);
+            return Node::new(Kind::Let, "_", vec![ty, value]).at(span);
+        };
+        let nothing = Node::new(Kind::Block, "", vec![]).at(span);
+        let mut arms = vec![value];
+        arms.extend(Self::arms_of(patterns, nothing, span));
+        arms.push(self.otherwise(otherwise));
+        Node::new(Kind::Match, "", arms).at(span)
+    }
+
+    /// The arms with these patterns and this body.
+    fn arms_of(mut patterns: Vec<Node>, body: Node, span: Span) -> Vec<Node> {
+        patterns.push(body);
+        one_each(Node::new(Kind::Arm, "", patterns).at(span))
     }
 
     /// The arm `_ => { .. }`.
@@ -1064,10 +1116,9 @@ impl Parser {
         if self.eat(&T::Let)? {
             // Its braces are its own, also where those of a block come next.
             let refs = self.refs;
-            let pattern = self.in_header(false, Self::pattern)?;
-            let takes = names_in(&pattern) > self.refs - refs;
+            let patterns = self.in_header(false, Self::patterns)?;
+            let takes = patterns.iter().map(names_in).sum::<usize>() > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
-            let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
             let value = self.left_there(value);
@@ -1075,7 +1126,7 @@ impl Parser {
             let held = hold_lock(&mut value);
             let value = self.lent_whole(lends, takes, habits::as_matched(value))?;
             let known = self.known.len();
-            self.hides_bound(std::slice::from_ref(&pattern));
+            self.hides_bound(&patterns);
             let then = self.block()?;
             self.known.truncate(known);
             let otherwise = if self.eat(&T::Else)? {
@@ -1091,9 +1142,9 @@ impl Parser {
                 Node::new(Kind::Block, "", vec![]).at(self.span(p, p))
             };
             let span = self.span(start, self.last_end);
-            let parts = [Some(pattern), cond, Some(then)];
-            let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
-            let arms = vec![value, arm, self.otherwise(otherwise)];
+            let mut arms = vec![value];
+            arms.extend(Self::arms_of(patterns, then, span));
+            arms.push(self.otherwise(otherwise));
             return Ok(with_lock(held, Node::new(Kind::Match, "", arms).at(span)));
         }
         let cond = self.header_expr()?;
@@ -1125,25 +1176,24 @@ impl Parser {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
             let refs = self.refs;
-            let pattern = self.in_header(false, Self::pattern)?;
-            let takes = names_in(&pattern) > self.refs - refs;
+            let patterns = self.in_header(false, Self::patterns)?;
+            let takes = patterns.iter().map(names_in).sum::<usize>() > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
-            let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
             let mut value = self.left_there(value);
             let held = hold_lock(&mut value);
             let value = self.lent_whole(lends, takes, habits::as_matched(value))?;
             let known = self.known.len();
-            self.hides_bound(std::slice::from_ref(&pattern));
+            self.hides_bound(&patterns);
             let body = self.block()?;
             self.known.truncate(known);
             let span = self.span(start, self.last_end);
             let leave = Node::new(Kind::Break, "", vec![]).at(span);
             let leave = Node::new(Kind::Block, "", vec![leave]).at(span);
-            let parts = [Some(pattern), cond, Some(body)];
-            let arm = Node::new(Kind::Arm, "", parts.into_iter().flatten().collect()).at(span);
-            let arms = vec![value, arm, self.otherwise(leave)];
+            let mut arms = vec![value];
+            arms.extend(Self::arms_of(patterns, body, span));
+            arms.push(self.otherwise(leave));
             let step = with_lock(held, Node::new(Kind::Match, "", arms).at(span));
             let always = Node::new(Kind::Bool, "true", vec![]).at(self.span(start, after));
             let body = Node::new(Kind::Block, "", vec![step]).at(span);
@@ -1166,27 +1216,11 @@ impl Parser {
 
     fn for_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::For)?;
-        // `for Point { x, y } in points { .. }`
-        self.skip_borrow()?;
-        let of_type = matches!(self.peek(), T::Ident(_));
-        if of_type && matches!(self.peek2(), T::LBrace | T::LParen) {
-            let pattern = self.in_header(false, Self::pattern)?;
-            self.expect(T::In)?;
-            let items = self.header_expr()?;
-            self.hides_bound(std::slice::from_ref(&pattern));
-            let mut body = self.block()?;
-            let each = Node::new(Kind::Var, "each", vec![]).at(pattern.span);
-            let span = pattern.span;
-            let parts = self.taken_apart(pattern, None, each, None, span)?;
-            body.kids.insert(0, parts);
-            let end = body.span.end;
-            return Ok(
-                Node::new(Kind::ForEach, "each", vec![items, body]).at(self.span(start, end))
-            );
-        }
-        let mut names = self.loop_names()?;
+        // What the body takes apart: `for Point { x, y } in points { .. }`
+        let mut apart = Vec::new();
+        let mut names = self.loop_names(&mut apart)?;
         if self.eat(&T::Comma)? {
-            names = format!("{names}, {}", self.loop_names()?);
+            names = format!("{names}, {}", self.loop_names(&mut apart)?);
         }
         let lends = std::mem::take(&mut self.lends);
         let changing = names::changing(&names);
@@ -1195,6 +1229,9 @@ impl Parser {
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
         self.hides(&names);
+        for (pattern, _) in &apart {
+            self.hides_bound(std::slice::from_ref(pattern));
+        }
         let mut items = lent_if(lends.filter(|changes| *changes), items);
         // `for x in receiver.iter()` leaves the receiver where it is, and `list.iter()` a list
         // whose elements show when they go away, or are counted.
@@ -1225,7 +1262,7 @@ impl Parser {
             }
         }
         if elements::in_loop(&names, &items, None).is_some() {
-            let mut body = self.body_of(&changing)?;
+            let mut body = self.body_of(&changing, &mut apart)?;
             if let Some((names, mut positions, places)) =
                 elements::in_loop(&names, &items, Some(&body))
             {
@@ -1249,13 +1286,13 @@ impl Parser {
         let has_readers = self.sockets || !self.readers.is_empty();
         if has_readers && !inclusive && !names.contains(['(', ',']) {
             if let Some((step, count)) = sockets::pieces(&items, &self.readers, made_reader) {
-                let body = self.body_of(&changing)?;
+                let body = self.body_of(&changing, &mut apart)?;
                 let span = self.span(start, body.span.end);
                 return Ok(sockets::one_by_one(&names, step, count, body, span));
             }
         }
         if !inclusive && *self.peek() != T::DotDot {
-            let body = self.body_of(&changing)?;
+            let body = self.body_of(&changing, &mut apart)?;
             let end = body.span.end;
             if changing.is_empty() {
                 if let Some(all) = changes::for_each_place(&names, &items, &body) {
@@ -1282,7 +1319,7 @@ impl Parser {
             true => Node::new(Kind::Var, "i64::MAX", vec![]).at(items.span),
             false => self.header_expr()?,
         };
-        let body = self.body_of(&changing)?;
+        let body = self.body_of(&changing, &mut apart)?;
         let end = body.span.end;
         let kind = match inclusive || of_chars {
             true => Kind::ForThrough,
@@ -1298,7 +1335,11 @@ impl Parser {
         before.is_some_and(|end| end == self.seen_until)
     }
 
-    fn loop_names(&mut self) -> R<String> {
+    fn loop_names(&mut self, apart: &mut Vec<Apart>) -> R<String> {
+        self.skip_borrow()?;
+        if self.is_pattern_ahead() {
+            return self.in_header(false, |p| p.loop_pattern(apart));
+        }
         Ok(match self.eat(&T::Mut)? {
             true => format!("mut {}", self.names(false)?),
             false => self.names(true)?,
@@ -1307,8 +1348,9 @@ impl Parser {
 
     /// The body of a loop. A variable of the loop that changes, as in `for mut x in items`, is
     /// one of the body that starts with that value: `let mut x = x;`.
-    fn body_of(&mut self, changing: &[String]) -> R<Node> {
+    fn body_of(&mut self, changing: &[String], apart: &mut Vec<Apart>) -> R<Node> {
         let mut body = self.block()?;
+        self.taken_apart_in(&mut body, std::mem::take(apart));
         let span = body.span;
         let own = changing.iter().map(|name| {
             let ty = Node::new(Kind::Type, "_", vec![]).at(span);
@@ -1379,22 +1421,7 @@ impl Parser {
         self.hides_bound(&kids);
         self.takes |= kids.iter().map(names_in).sum::<usize>() > self.refs - refs;
         let lends = std::mem::take(&mut self.lends);
-        let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);
-        for cond in also {
-            let span = cond.span;
-            let both = match kids.pop() {
-                Some(mut g) if g.kind == Kind::Guard => {
-                    let all = vec![cond, g.kids.swap_remove(0)];
-                    Node::new(Kind::Binary, "&&", all).at(span)
-                }
-                before => {
-                    kids.extend(before);
-                    cond
-                }
-            };
-            kids.push(Node::new(Kind::Guard, "", vec![both]).at(span));
-        }
         self.expect(T::FatArrow)?;
         let body = if *self.peek() == T::LBrace {
             let b = self.block()?;

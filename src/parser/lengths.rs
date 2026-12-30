@@ -213,9 +213,41 @@ pub(super) fn as_array(mut n: Node, count: u32) -> Node {
         && is_call(&n.kids[0], &[".try_into"])
         && n.kids[0].kids.len() == 1;
     if !is_made {
+        try_array(&mut n, count);
         return n;
     }
     let list = n.kids.swap_remove(0).kids.swap_remove(0);
     let count = Node::new(Kind::Int, count.to_string(), vec![]).at(n.span);
     Node::new(Kind::Call, ".to_array", vec![list, count]).at(n.span)
+}
+
+/// `list.try_into()?`, `list.try_into().ok()?` and the like, where nobody looks at the error: the
+/// list, or the error that it has another length.
+fn try_array(n: &mut Node, count: u32) {
+    // `.map_err(|_| ..)`
+    let ignores = |n: &Node| {
+        let param = n.kids.get(1).and_then(|f| f.kids.first());
+        param.is_some_and(|p| p.kind == Kind::Bind && p.val == "_")
+    };
+    let goes_on = match (n.kind, &*n.val) {
+        (Kind::Try, _) => true,
+        // An `unwrap_or_default` would give a list without elements.
+        (Kind::Call, ".ok" | ".unwrap_or") => true,
+        (Kind::Call, ".map_err" | ".unwrap_or_else") => ignores(n),
+        (Kind::Call, ".ok_or" | ".ok_or_else" | ".unwrap" | ".expect") => {
+            // Behind `.ok()` there is no error that could be shown.
+            n.kids.first().is_some_and(|k| k.val != ".try_into")
+        }
+        _ => false,
+    };
+    let Some(before) = n.kids.first_mut().filter(|_| goes_on) else {
+        return;
+    };
+    if before.kind == Kind::Call && before.val == ".try_into" && before.kids.len() == 1 {
+        let count = Node::new(Kind::Int, count.to_string(), vec![]).at(before.span);
+        before.val = ".try_array".to_string();
+        before.kids.push(count);
+        return;
+    }
+    try_array(before, count);
 }

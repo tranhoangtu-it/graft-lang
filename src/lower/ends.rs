@@ -23,6 +23,10 @@ impl<'a> Lowerer<'a> {
         if is_name && self.target(p).is_none() {
             return self.let_named(&p.val, spot.clone());
         }
+        if let Some((name, what)) = crate::ast::named(p) {
+            self.bind_seen(what, &spot.place, spot.ty)?;
+            return self.take_named(name, spot);
+        }
         if p.kind != Kind::Pattern || p.kids.is_empty() {
             return Ok(());
         }
@@ -116,7 +120,9 @@ impl<'a> Lowerer<'a> {
             let init = s.kids.get(1).filter(|_| s.kind == Kind::LetTuple);
             init.is_some_and(|init| {
                 let names: Vec<&str> = names::all(&s.val).collect();
-                init.kind == Kind::Var && init.val == names.join("_")
+                let own = names.join("_");
+                init.kind == Kind::Var
+                    && init.val.trim_end_matches('_') == own.trim_end_matches('_')
             })
         };
         let count = body.kids.iter().take_while(is_one).count();
@@ -234,6 +240,9 @@ impl<'a> Lowerer<'a> {
         if p.kind != Kind::Pattern || p.kids.is_empty() {
             let is_name = matches!(p.kind, Kind::Bind | Kind::Pattern) && self.target(p).is_none();
             return Ok(!is_name || names::all(&p.val).any(|name| name == "_"));
+        }
+        if let Some((name, _)) = crate::ast::named(p) {
+            return self.leaves_some(name, ty);
         }
         let inside = self.inside(p, ty)?;
         if !self.unnamed(p, ty, &inside)?.is_empty() {

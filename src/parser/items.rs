@@ -517,13 +517,7 @@ impl Parser {
                 body.kids.insert(0, number);
             }
         }
-        for (names, whole) in apart.into_iter().rev() {
-            let span = body.span;
-            let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
-            let value = Node::new(Kind::Var, whole, vec![]).at(span);
-            let parts = Node::new(Kind::LetTuple, names, vec![unknown, value]).at(span);
-            body.kids.insert(0, parts);
-        }
+        self.taken_apart_first(&mut body, apart, &mut params);
         self.returned = None;
         self.default_for = None;
         self.aliases = aliases;
@@ -667,17 +661,8 @@ impl Parser {
                     .to_string(),
             );
         }
-        // `(a, b): (A, B)`
-        if *self.peek() == T::LParen {
-            let start = self.cur().start;
-            let names = self.names(true)?;
-            let own: Vec<&str> = crate::names::all(&names).collect();
-            let whole = own.join("_");
-            self.expect(T::Colon)?;
-            let ty = self.ty()?;
-            let span = self.span(start, ty.span.end);
-            self.apart.push((names, whole.clone()));
-            return Ok(Node::new(Kind::Param, whole, vec![ty]).at(span));
+        if let Some(whole) = self.taken_apart_param()? {
+            return Ok(whole);
         }
         let mutable = self.eat(&T::Mut)?;
         let (name, s, _) = match is_own {

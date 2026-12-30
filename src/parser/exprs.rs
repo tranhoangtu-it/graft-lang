@@ -880,10 +880,7 @@ impl Parser {
         if !self.eat(&T::OrOr)? {
             self.expect(T::Pipe)?;
             self.list(&T::Pipe, |p| {
-                kids.push(match p.is_pattern_ahead() {
-                    true => p.lambda_pattern(&mut apart)?,
-                    false => p.lambda_param()?,
-                });
+                kids.push(p.lambda_param(&mut apart)?);
                 Ok(())
             })?;
         }
@@ -893,13 +890,9 @@ impl Parser {
         };
         let known = self.known.len();
         kids.iter().for_each(|p| self.hides(&p.val));
-        let mut opened = Vec::new();
-        for (pattern, whole) in apart {
-            let span = pattern.span;
-            let whole = Node::new(Kind::Var, whole, vec![]).at(span);
-            opened.push(self.taken_apart(pattern, None, whole, None, span)?);
+        for (pattern, _) in &apart {
+            self.hides_bound(std::slice::from_ref(pattern));
         }
-        self.tails |= !opened.is_empty();
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
@@ -928,7 +921,6 @@ impl Parser {
             let span = value.span;
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
-        body.kids.splice(0..0, opened);
         self.returned = returned;
         self.known.truncate(known);
         self.lambdas -= 1;
@@ -939,60 +931,31 @@ impl Parser {
             let span = list.span;
             *value = Node::new(Kind::Call, ".to_vec", vec![list]).at(span);
         }
+        match self.beside.ends && kids.len() > 1 {
+            true => self.taken_apart_in_order(&mut body, apart, &mut kids),
+            false => self.taken_apart_in(&mut body, apart),
+        }
         body.val = gives;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
     }
 
-    /// Whether the next parameter of a lambda takes a struct apart, itself or in a tuple:
-    /// `|Reverse(x)|`, `|&Point { x, .. }|`, `|(i, Reverse(x))|`.
-    fn is_pattern_ahead(&self) -> bool {
-        let rest = self.toks[self.pos..].iter().map(|t| &t.t);
-        let mut open = 0;
-        let mut name = false;
-        for t in rest {
-            match t {
-                T::LParen | T::LBrace if name => return true,
-                T::LParen => open += 1,
-                T::RParen => open -= 1,
-                T::Pipe | T::Colon | T::Eof => return false,
-                T::Comma if open == 0 => return false,
-                _ => {}
-            }
-            name = matches!(t, T::Ident(w)
-                if crate::defs::last_part(w).starts_with(char::is_uppercase));
-        }
-        false
-    }
-
-    /// Such a parameter: a name for all of it, which the body takes `apart` first.
-    fn lambda_pattern(&mut self, apart: &mut Vec<(Node, String)>) -> R<Node> {
-        let start = self.cur().start;
-        let pattern = self.pattern()?;
-        self.lends = None;
-        let bound = crate::ast::binding(&pattern);
-        let own: Vec<&str> = bound.iter().flat_map(|b| names::all(&b.val)).collect();
-        let whole = match own.iter().filter(|name| **name != "_").count() {
-            0 => "_".to_string(),
-            _ => own.join("_"),
-        };
-        let mut kids = Vec::new();
-        if self.eat(&T::Colon)? {
-            kids.push(self.ty()?);
-        }
-        let param = Node::new(Kind::Bind, whole.clone(), kids);
-        if whole != "_" {
-            apart.push((pattern, whole));
-        }
-        Ok(param.at(self.span(start, self.last_end)))
-    }
-
     /// `a`, `(a, b)` or either with `: type`. A `&` before it says nothing here: a borrowed
-    /// variable stands for the value.
-    fn lambda_param(&mut self) -> R<Node> {
+    /// variable stands for the value. What the body takes `apart` first is `|Reverse(x)|`,
+    /// `|&Point { x, .. }|` or `|(first, ..)|`.
+    fn lambda_param(&mut self, apart: &mut Vec<super::opened::Apart>) -> R<Node> {
         let start = self.cur().start;
         self.skip_borrow()?;
+        if self.is_pattern_ahead() {
+            let whole = self.whole_of_pattern(apart)?;
+            self.lends = None;
+            let mut kids = Vec::new();
+            if self.eat(&T::Colon)? {
+                kids.push(self.ty()?);
+            }
+            return Ok(Node::new(Kind::Bind, whole, kids).at(self.span(start, self.last_end)));
+        }
         let mutable = self.eat(&T::Mut)?;
         let mut names = self.names(true)?;
         if mutable && names::parts(&names).is_none() {
@@ -1282,7 +1245,11 @@ impl Parser {
             let span = p.span(at, p.last_end);
             p.eat(&T::Comma)?;
             let (_, end) = p.expect(T::RParen)?;
-            Ok(fits(value, arm, span).at(p.span(start, end)))
+            let mut whole = fits(value, arm, span).at(p.span(start, end));
+            // `matches!(x, A(n) | B(n) if n > 1)`
+            let arm = whole.kids.remove(1);
+            whole.kids.splice(1..1, super::stmts::one_each(arm));
+            Ok(whole)
         })
     }
 

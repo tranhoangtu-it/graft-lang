@@ -1,0 +1,15 @@
+5 Node([Leaf(2), Node([Leaf(3)], "in!")], "out!")
+a
+r a
+(1, "a")
+6 a
+Acc { name: "a", bal: 6, log: [5, 6] }
+0 1
+1 none
+2 3
+n 3
+text
+Some(6)
+(3, [1, 2, 3])
+3
+2

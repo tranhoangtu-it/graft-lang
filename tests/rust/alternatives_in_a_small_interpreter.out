@@ -1,0 +1,23 @@
+4 None
+Bin { op: '+', l: Un('-', Lit(2)), r: Call("f", [Let("x", Lit(2))]) }
+1.5
+add +
+*
+abc
+<a>
+paren
+paren
+eof
+Some(3) Some(1) Some(3) None
+one
+one
+eq
+low
+some
+none
+1 2
+- 3
+r
+q
+7
+15
