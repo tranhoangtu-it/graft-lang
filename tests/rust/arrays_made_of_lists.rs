@@ -15,6 +15,4 @@ fn main() {
     println!("{z}");
     let w: [i32; 2] = v[1..].try_into().unwrap_or([0, 0]);
     println!("{:?}", w);
-    let w: [i32; 4] = v[1..].try_into().unwrap_or_default();
-    println!("{:?}", w);
 }

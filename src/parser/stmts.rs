@@ -775,7 +775,8 @@ impl Parser {
         }
         // Names alone fit any value, so what follows an `else` is never done.
         if (has_parts || may_leave) && self.eat(&T::Else)? {
-            self.leaves = Some(self.block()?).filter(|_| may_leave);
+            let otherwise = self.block()?;
+            self.leaves = may_leave.then_some(otherwise);
         }
         let (_, end) = self.expect(T::Semi)?;
         if has_parts && ty.val == "_" {

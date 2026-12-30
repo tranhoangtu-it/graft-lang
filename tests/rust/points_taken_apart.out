@@ -1,0 +1,4 @@
+5 V2 { x: 1.5, y: 2.0 }
+tri has 3 points, area 6.00
+Some((V2 { x: 0.0, y: 0.0 }, V2 { x: 4.0, y: 3.0 })) None
+tri 0 V2 { x: 9.0, y: 9.0 } 4

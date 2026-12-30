@@ -10,6 +10,7 @@ use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
+use super::scopes::end_of_header;
 use super::self_calls::{asked_in, name_traits, typed_self, Asked};
 use super::{handles, operators, Parser, R};
 
@@ -350,10 +351,10 @@ fn given_in(toks: &[Token]) -> Vec<(String, Vec<Token>)> {
             at += 1;
             continue;
         }
-        let ends = |t: &Token| matches!(t.t, T::Semi | T::LBrace);
-        let Some(stop) = (at..toks.len()).find(|k| ends(&toks[*k])) else {
+        let stop = end_of_header(toks, at);
+        if stop >= toks.len() {
             break;
-        };
+        }
         let last = match toks[stop].t {
             T::LBrace => closing(toks, stop),
             _ => stop,
@@ -946,8 +947,7 @@ impl Parser {
     /// needed for, so they are read ahead.
     pub(super) fn bounds_ahead(&mut self) -> R<Vec<(String, Bounds)>> {
         let rest = &self.toks[self.pos..];
-        let ends = |t: &&Token| !matches!(t.t, T::LBrace | T::Semi | T::Eof);
-        let before = rest.iter().take_while(ends);
+        let before = rest[..end_of_header(rest, 0)].iter();
         let Some(at) = before
             .enumerate()
             .find(|(_, t)| matches!(&t.t, T::Ident(w) if w == "where"))

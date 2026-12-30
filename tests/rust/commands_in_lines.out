@@ -1,0 +1,15 @@
+ok
+error: Number("x")
+small 5
+get: only 0
+6
+16
+error: Number("z")
+1
+del: only 0
+-
+error: Unknown("fly")
+{}
+dump: only 1
+nil
+ok

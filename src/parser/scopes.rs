@@ -106,7 +106,7 @@ pub(super) fn meant<'t>(toks: &'t [Token], name: &str) -> Vec<&'t [Token]> {
 }
 
 /// Where the brackets close that are open at `from`, or one of `ends` stands outside of others.
-fn until(toks: &[Token], from: usize, ends: &[T]) -> usize {
+pub(super) fn until(toks: &[Token], from: usize, ends: &[T]) -> usize {
     let mut open = 0;
     for (i, t) in toks.iter().enumerate().skip(from) {
         if open == 0 && ends.contains(&t.t) {
@@ -121,6 +121,12 @@ fn until(toks: &[Token], from: usize, ends: &[T]) -> usize {
         }
     }
     toks.len()
+}
+
+/// Where the function whose `fn` is at `from` has its body, or its `;` without one. A parameter can
+/// have braces and a `;` of its own: `Point { x, .. }: Point, [a, b]: [u8; 2]`.
+pub(super) fn end_of_header(toks: &[Token], from: usize) -> usize {
+    until(toks, from, &[T::LBrace, T::Semi])
 }
 
 /// The end of the block that starts at `from`, or without one that of the expression there.
