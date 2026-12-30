@@ -681,6 +681,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
     let count = args.len();
     let inner = args[0].val.clone();
+    // `(0..3).to_vec::<u8>()` as it is printed.
+    const MAKES: [&str; 5] = ["to_vec", "to_set", "to_map", "to_btree_map", "to_btree_set"];
+    if count == 1 && !types.is_empty() && MAKES.contains(&name) {
+        return call(&super::said::making(&format!(".{name}"), types), args);
+    }
     if count == 1 && SAYS_NOTHING.contains(&name) {
         return args.swap_remove(0);
     }
@@ -1230,10 +1235,10 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             let nothing = Node::new(Kind::Str, "", vec![]);
             return call(".join", vec![list, nothing]);
         }
-        Some(Ty::Named("set", _)) => ".to_set",
-        Some(Ty::Named("map", _)) => ".to_map",
-        Some(Ty::Named("BTreeMap", _)) => ".to_btree_map",
-        Some(Ty::Named("BTreeSet", _)) => ".to_btree_set",
+        Some(Ty::Named("set", of)) => &super::said::making(".to_set", of),
+        Some(Ty::Named("map", of)) => &super::said::making(".to_map", of),
+        Some(Ty::Named("BTreeMap", of)) => &super::said::making(".to_btree_map", of),
+        Some(Ty::Named("BTreeSet", of)) => &super::said::making(".to_btree_set", of),
         Some(Ty::Named("deque", _)) => ".to_deque",
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
         Some(Ty::Named("result", [Ty::Vec(_) | Ty::Named("_", _), _])) => ".all_ok",
@@ -1253,6 +1258,7 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             return call(".map", vec![call(all, vec![list]), make]);
         }
         // What comes out of a function for lists is one already.
+        Some(Ty::Vec(of)) if is_other(&list) => &super::said::making(".to_vec", &[*of]),
         _ if is_other(&list) => ".to_vec",
         _ => return list,
     };
