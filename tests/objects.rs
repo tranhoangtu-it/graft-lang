@@ -235,24 +235,24 @@ fn a_lambda_that_is_kept_has_copies_and_changes_nothing_around_it() {
 /// another function than in Rust, or one that calls itself for ever.
 #[test]
 fn a_function_that_only_the_numbers_of_rust_have_is_not_taken_from_a_trait() {
-    let float = "trait Float { fn next_up(self) -> f64; fn half(self) -> f64; }\n";
-    let handed_on = "impl Float for f64 { fn next_up(self) -> f64 { self.next_up() } fn half(self) -> f64 { self / 2.0 } }\nfn main() {}";
+    let float = "trait Float { fn algebraic_add(self, o: f64) -> f64; fn half(self) -> f64; }\n";
+    let handed_on = "impl Float for f64 { fn algebraic_add(self, o: f64) -> f64 { self.algebraic_add(o) } fn half(self) -> f64 { self / 2.0 } }\nfn main() {}";
     assert_eq!(
         messages(&format!("{float}{handed_on}")),
-        ["E0102: in Rust `next_up` here is the function that `f64` has by itself, not the one being written, and Graft has none; write out what it does"]
+        ["E0102: in Rust `algebraic_add` here is the function that `f64` has by itself, not the one being written, and Graft has none; write out what it does"]
     );
-    let of_trait = "impl Float for f64 { fn next_up(self) -> f64 { self } fn half(self) -> f64 { self / 2.0 } }\n";
+    let of_trait = "impl Float for f64 { fn algebraic_add(self, o: f64) -> f64 { self } fn half(self) -> f64 { self / 2.0 } }\n";
     let with = |call: &str| {
         messages(&format!(
             "{float}{of_trait}fn main() {{ print({call}); }}\n"
         ))
     };
     assert_eq!(
-        with("1.0.next_up()"),
-        ["E0102: in Rust `next_up` here is the function that `f64` has by itself, not the one of `Float`, and Graft has none; the one of the trait is `Float::next_up`"]
+        with("1.0.algebraic_add(2.0)"),
+        ["E0102: in Rust `algebraic_add` here is the function that `f64` has by itself, not the one of `Float`, and Graft has none; the one of the trait is `Float::algebraic_add`"]
     );
     // Said like that it is clear, and so is a name that no number has.
-    assert_eq!(with("Float::next_up(1.0)"), Vec::<String>::new());
+    assert_eq!(with("Float::algebraic_add(1.0, 2.0)"), Vec::<String>::new());
     assert_eq!(with("1.0.half()"), Vec::<String>::new());
 }
 

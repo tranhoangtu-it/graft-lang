@@ -1,0 +1,205 @@
+// Functions of lists that Rust has for slices and `Vec` and that few programs need.
+
+// The parts between the elements that `at` finds, the last of them first.
+fn rsplit<T>(v: &[T], at: fn(&T) -> bool) -> vec<vec<T>> {
+    split(v, |x| at(x)).rev()
+}
+
+// No more than `n` parts, the last of which is all that is left.
+fn splitn<T>(v: &[T], n: i64, at: fn(&T) -> bool) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let mut from = 0;
+    for i, x in v {
+        if len(out) + 1 >= n {
+            break;
+        }
+        if at(x) {
+            out.push(slice(v, from, i));
+            from = i + 1;
+        }
+    }
+    if n > 0 {
+        out.push(slice(v, from, len(v)));
+    }
+    out
+}
+
+fn rsplitn<T>(v: &[T], n: i64, at: fn(&T) -> bool) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let mut to = len(v);
+    for i in (0..len(v)).rev() {
+        if len(out) + 1 >= n {
+            break;
+        }
+        if at(v[i]) {
+            out.push(slice(v, i + 1, to));
+            to = i;
+        }
+    }
+    if n > 0 {
+        out.push(slice(v, 0, to));
+    }
+    out
+}
+
+// Each part ends with the element that was found; there is no empty one at the end.
+fn split_inclusive<T>(v: &[T], at: fn(&T) -> bool) -> vec<vec<T>> {
+    let mut out: vec<vec<T>> = [];
+    let mut from = 0;
+    for i, x in v {
+        if at(x) || i + 1 == len(v) {
+            out.push(slice(v, from, i + 1));
+            from = i + 1;
+        }
+    }
+    out
+}
+
+// What `v.chunks_exact(n)` leaves out at the end.
+fn chunks_exact_remainder<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<T> {
+    __step("chunks_exact", n);
+    slice(v, len(v) - len(v) % n, len(v))
+}
+
+fn rchunks_exact<T>(v: &[T], n: i64, __line: i64, __site: i64) -> vec<vec<T>> {
+    __step("rchunks_exact", n);
+    let mut out: vec<vec<T>> = [];
+    let mut to = len(v);
+    while to >= n {
+        out.push(slice(v, to - n, to));
+        to -= n;
+    }
+    out
+}
+
+// The element that would be at `i` in order, between those that come before and after it. In
+// which order the others are is up to the library in Rust as well.
+fn select_nth_unstable<T>(v: &mut [T], i: i64, __line: i64, __site: i64) -> (vec<T>, T, vec<T>) {
+    __check_place(i, len(v));
+    sort(v);
+    __around(v, i)
+}
+
+fn select_nth_unstable_by<T, R>(
+    v: &mut [T],
+    i: i64,
+    order: fn(&T, &T) -> R,
+    __line: i64,
+    __site: i64,
+) -> (vec<T>, T, vec<T>) {
+    __check_place(i, len(v));
+    sort_by(v, order);
+    __around(v, i)
+}
+
+fn select_nth_unstable_by_key<T, K>(
+    v: &mut [T],
+    i: i64,
+    key: fn(&T) -> K,
+    __line: i64,
+    __site: i64,
+) -> (vec<T>, T, vec<T>) {
+    __check_place(i, len(v));
+    sort_by_key(v, key);
+    __around(v, i)
+}
+
+fn __check_place(i: i64, len: i64, __line: i64, __site: i64) {
+    if i < 0 || i >= len {
+        __index_error(i, len, __line, __site);
+    }
+}
+
+fn __around<T>(v: &[T], i: i64) -> (vec<T>, T, vec<T>) {
+    (slice(v, 0, i), clone(v[i]), slice(v, i + 1, len(v)))
+}
+
+// Adds a copy of a part of the list to its end.
+fn extend_from_within<T>(v: &mut vec<T>, r: range, __line: i64, __site: i64) {
+    let part = slice(v, r.from, r.from + r.count);
+    append(v, part);
+}
+
+fn resize_with<T>(v: &mut vec<T>, n: i64, f: fn() -> T) {
+    truncate(v, n);
+    while len(v) < n {
+        push(v, f());
+    }
+}
+
+fn fill_with<T>(v: &mut [T], f: fn() -> T) {
+    for i in 0..len(v) {
+        v[i] = f();
+    }
+}
+
+// Copies a part of the list to where `to` says.
+fn copy_within<T>(v: &mut [T], r: range, to: i64, __line: i64, __site: i64) {
+    let part = slice(v, r.from, r.from + r.count);
+    if to < 0 || to > len(v) - len(part) {
+        panic("dest is out of bounds");
+    }
+    for i, x in part {
+        v[to + i] = clone(x);
+    }
+}
+
+// The lists in one, with an element or a list between each two of them.
+fn join_with<T>(v: &[vec<T>], between: &T) -> vec<T> {
+    let mut out: vec<T> = [];
+    for i, part in v {
+        if i > 0 {
+            out.push(clone(between));
+        }
+        append(&mut out, part);
+    }
+    out
+}
+
+fn join_lists<T>(v: &[vec<T>], between: &[T]) -> vec<T> {
+    let mut out: vec<T> = [];
+    for i, part in v {
+        if i > 0 {
+            append(&mut out, between);
+        }
+        append(&mut out, part);
+    }
+    out
+}
+
+fn is_sorted_by<T>(v: &[T], in_order: fn(&T, &T) -> bool) -> bool {
+    for i in 1..len(v) {
+        if !in_order(v[i - 1], v[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_sorted_by_key<T, K>(v: &[T], key: fn(&T) -> K) -> bool {
+    is_sorted(map(v, key))
+}
+
+fn split_at_checked<T>(v: &[T], i: i64) -> option<(vec<T>, vec<T>)> {
+    if i < 0 || i > len(v) { none } else { some(split_at(v, i)) }
+}
+
+fn nth_back<T>(v: &[T], n: i64) -> option<T> {
+    get(v, len(v) - 1 - n)
+}
+
+// Takes the last element out if it is wanted.
+fn pop_if<T>(v: &mut vec<T>, wanted: fn(&mut T) -> bool) -> option<T> {
+    let is_wanted = match last_mut(v) {
+        some(x) => wanted(x),
+        none => false,
+    };
+    if is_wanted { pop(v) } else { none }
+}
+
+// How much room a list has is up to the library here, so there is nothing to do.
+fn reserve<T>(v: &mut vec<T>, more: i64) {}
+
+fn reserve_exact<T>(v: &mut vec<T>, more: i64) {}
+
+fn shrink_to_fit<T>(v: &mut vec<T>) {}

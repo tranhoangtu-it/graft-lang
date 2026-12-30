@@ -9,7 +9,7 @@ use crate::parser::number_of;
 use crate::patch::PatchOp;
 use crate::projected::follows;
 use crate::suggest::closest;
-use crate::types::{intern, is_tuple, Ty, BUILTIN_TYPES};
+use crate::types::{intern, is_entry, is_tuple, Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
 use super::{foreign, Checker};
@@ -171,6 +171,9 @@ impl Checker<'_> {
 /// Why a type cannot stand where it does, and what to write instead.
 fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
     match (ty, at) {
+        // The place in the map comes with them.
+        (Ty::Named(name, _), _) if is_entry(name) => None,
+        (Ty::Ref(Ty::Named(name, _), _), Position::Parameter) if is_entry(name) => None,
         (Ty::Arr(e, _), Position::Parameter) => {
             if let Some(found) = misplaced(*e, Position::Stored) {
                 return Some(found);

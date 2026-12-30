@@ -8,6 +8,9 @@ use crate::lexer::T;
 use crate::printer::print_snippet;
 use crate::template::{self, Piece};
 
+/// The function for `eprint!`, which does not end the line as `eprint` does.
+const EPRINT: &str = "std::eprint_text";
+
 /// The function that does what a macro of Rust does.
 pub(super) fn macro_name(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -15,6 +18,7 @@ pub(super) fn macro_name(name: &str) -> Option<&'static str> {
         "eprintln" => "eprint",
         "format" => "format",
         "print" => "print_text",
+        "eprint" => EPRINT,
         "panic" | "unreachable" | "todo" | "unimplemented" => "panic",
         "assert" | "debug_assert" | "assert_ne" => "assert",
         "assert_eq" | "debug_assert_eq" => "assert_eq",
@@ -44,7 +48,8 @@ fn show_options(args: &mut [Node], elements: &[Span]) {
             continue;
         };
         next += spec.takes();
-        let value = next.checked_sub(1).and_then(|i| values.get_mut(i));
+        let place = spec.at.map_or(next.checked_sub(1), |at| Some(at as usize));
+        let value = place.and_then(|i| values.get_mut(i));
         if let Some(value) = value.filter(|v| elements.contains(&v.span)) {
             *value = match spec.quoted {
                 true => habits::as_option(value.clone()),
@@ -82,7 +87,7 @@ fn called_macro(name: &str, mut args: Vec<Node>, elements: &[Span]) -> Node {
     }
     template::take_names_out(function, &mut args);
     show_options(&mut args, elements);
-    if function == "print_text" {
+    if matches!(function, "print_text" | EPRINT) {
         args = match args.len() {
             // Its braces are doubled as in every template.
             1 => vec![template::plain(args.swap_remove(0))],
@@ -196,6 +201,20 @@ impl Parser {
             let span = before[0].span;
             let body = Node::new(Kind::Block, "", before).at(span);
             return Ok((self.block_as_value(body), end));
+        }
+        // `{b} {a}` where both do something: they are worked out in the order they stand in.
+        if let Some((at, text)) = &template {
+            let acting = args.iter().chain(named.iter().map(|a| &a.value));
+            let names: Vec<&str> = named.iter().map(|a| a.name.as_str()).collect();
+            let count = args.len() - at - 1;
+            let is_told = acting.filter(|v| template::acts(v)).count() > 1;
+            let numbered = is_told.then(|| template::numbered(text, &names, count));
+            if let Some(text) = numbered.flatten() {
+                let span = args[*at].span;
+                args[*at] = Node::new(Kind::Str, text, vec![]).at(span);
+                args.extend(named.into_iter().map(|a| a.value));
+                return Ok((called_macro(name, args, &elements), end));
+            }
         }
         // Names that no program can have, so that no variable is taken for one of them.
         if let Some((at, text)) = template {

@@ -1,0 +1,55 @@
+// What the placeholder says that a value of a type of the program is written for: `{:>8}`. Whoever
+// writes the value leaves it in a word of the thread, and the function for `Display` that asks
+// for it takes it out first of all, so that what it writes itself does not find it any more.
+struct AskedFormat {
+    width: option<usize>,
+    precision: option<usize>,
+    fill: char,
+    // 0 for left, 1 for right, 3 for the middle
+    side: i64,
+    sign_plus: bool,
+    alternate: bool,
+}
+
+// `how` has bit 0 for a width, 1 for a precision, 2 for `+`, 3 for `#`, the side from bit 8 on
+// and what fills the text up from bit 16 on.
+fn __ask_format(how: i64, width: i64, precision: i64) {
+    let at = __heap() + 5696;
+    __poke(at, how);
+    __poke(at + 8, width);
+    __poke(at + 16, precision);
+}
+
+fn asked_format() -> AskedFormat {
+    let at = __heap() + 5696;
+    let how = __peek(at);
+    __poke(at, 0);
+    AskedFormat {
+        width: if how & 1 != 0 { some(__peek(at + 8)) } else { none },
+        precision: if how & 2 != 0 { some(__peek(at + 16)) } else { none },
+        fill: if how >> 16 == 0 { ' ' } else { to_char(how >> 16) },
+        side: how >> 8 & 255,
+        sign_plus: how & 4 != 0,
+        alternate: how & 8 != 0,
+    }
+}
+
+fn AskedFormat::width(asked: &AskedFormat) -> option<usize> {
+    asked.width
+}
+
+fn AskedFormat::precision(asked: &AskedFormat) -> option<usize> {
+    asked.precision
+}
+
+fn AskedFormat::fill(asked: &AskedFormat) -> char {
+    asked.fill
+}
+
+fn AskedFormat::sign_plus(asked: &AskedFormat) -> bool {
+    asked.sign_plus
+}
+
+fn AskedFormat::alternate(asked: &AskedFormat) -> bool {
+    asked.alternate
+}

@@ -487,7 +487,7 @@ impl<'a> Lowerer<'a> {
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let elem = match spot.ty {
             // Its values are the keys of a map.
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) => Some(*t),
+            Ty::Named("set" | "BTreeSet" | "deque" | "heap" | "BinaryHeap", [t]) => Some(*t),
             ty => ty.element(),
         };
         let is_other = matches!(spot.ty, Ty::Named(..));

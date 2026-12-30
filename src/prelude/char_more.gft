@@ -83,3 +83,41 @@ fn __char_range(from: char, to: char, through: i64) -> vec<char> {
     }
     out
 }
+
+const MAX: char = '\u{10FFFF}';
+const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
+
+// How many words of 16 bits the character takes.
+fn len_utf16(c: char) -> usize {
+    if to_i64(c) > 65535 { 2 } else { 1 }
+}
+
+fn escape_unicode(c: char) -> string {
+    format("\\u{{{:x}}}", to_i64(c))
+}
+
+// As it can stand in a program, with ASCII only.
+fn escape_default(c: char) -> string {
+    if c == '\t' {
+        "\\t"
+    } else if c == '\n' {
+        "\\n"
+    } else if c == '\r' {
+        "\\r"
+    } else if c == '\'' || c == '"' || c == '\\' {
+        format("\\{}", c)
+    } else if c >= ' ' && c <= '~' {
+        to_string(c)
+    } else {
+        escape_unicode(c)
+    }
+}
+
+// The same, where what can be seen stays.
+fn escape_debug(c: char) -> string {
+    if c == '"' {
+        return "\\\"";
+    }
+    let quoted = format("{:?}", c);
+    slice(quoted, 1, len(quoted) - 1)
+}

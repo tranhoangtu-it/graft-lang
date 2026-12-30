@@ -19,6 +19,15 @@ enum Ordering {
     Greater,
 }
 
+// What kind of number with a point one is.
+enum FpCategory {
+    Nan,
+    Infinite,
+    Zero,
+    Subnormal,
+    Normal,
+}
+
 // Values by key. The entries lie in `keys` and `values` in the order they were
 // added; `slots` is a hash table of positions in them, see `map.gft`.
 struct map<K, V> {
@@ -127,6 +136,19 @@ fn new_deque<T>() -> deque<T> {
     deque { front: [], back: [] }
 }
 
+// The `LinkedList` of Rust: a deque does all that one does.
+fn LinkedList::new<T>() -> deque<T> {
+    new_deque()
+}
+
+fn LinkedList::from<T>(all: &[T]) -> deque<T> {
+    to_deque(all)
+}
+
+fn LinkedList::from_iter<T>(all: &[T]) -> deque<T> {
+    to_deque(all)
+}
+
 fn min<T>(a: T, b: T) -> T {
     if b < a { b } else { a }
 }
@@ -144,6 +166,24 @@ fn clamp<T>(x: T, low: T, high: T, __line: i64, __site: i64) -> T {
     if x < low { low } else if x > high { high } else { x }
 }
 
+// `std::cmp::max_by(a, b, order)` and the like: of two that are equal the first is the least one
+// and the second the greatest.
+fn max_of_by<T>(a: T, b: T, order: fn(&T, &T) -> Ordering) -> T {
+    if order(&b, &a) == Ordering::Less { a } else { b }
+}
+
+fn min_of_by<T>(a: T, b: T, order: fn(&T, &T) -> Ordering) -> T {
+    if order(&b, &a) == Ordering::Less { b } else { a }
+}
+
+fn max_of_by_key<T, K>(a: T, b: T, key: fn(&T) -> K) -> T {
+    if key(&b) < key(&a) { a } else { b }
+}
+
+fn min_of_by_key<T, K>(a: T, b: T, key: fn(&T) -> K) -> T {
+    if key(&b) < key(&a) { b } else { a }
+}
+
 // A number that is the same for equal values.
 fn hash<T>(x: &T) -> i64 {
     __hash(x)
@@ -156,6 +196,31 @@ fn clone_from<T>(to: &mut T, from: &T) {
 
 fn cmp<T>(a: &T, b: &T) -> Ordering {
     if a < b { Ordering::Less } else if b < a { Ordering::Greater } else { Ordering::Equal }
+}
+
+// The operators under the names they have as functions.
+fn eq<T>(a: &T, b: &T) -> bool {
+    a == b
+}
+
+fn ne<T>(a: &T, b: &T) -> bool {
+    a != b
+}
+
+fn lt<T>(a: &T, b: &T) -> bool {
+    a < b
+}
+
+fn le<T>(a: &T, b: &T) -> bool {
+    a <= b
+}
+
+fn gt<T>(a: &T, b: &T) -> bool {
+    a > b
+}
+
+fn ge<T>(a: &T, b: &T) -> bool {
+    a >= b
 }
 
 // The same for values that may stand in no order, as a number that is none does to any other:

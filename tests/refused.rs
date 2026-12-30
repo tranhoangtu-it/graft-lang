@@ -24,7 +24,7 @@ fn what_would_break_memory_or_types_is_refused() {
         // An end goes with how many numbers there are.
         ("E0203", main_of("let mut r = 1..5; r.end = 9; print(r);")),
         // There is no end to them, or it is not known yet.
-        ("E0801", main_of("print(\"{:?}\", 2..);")),
+        ("E0207", main_of("print(\"{:?}\", 2..);")),
         ("E0801", main_of("let mut it; it = 10..; print(it.next());")),
         ("E0801", main_of("let c = args().is_empty(); let r = if c { 1.. } else { 5.. }; for i in r { print(i); break; }")),
         ("E0407", main_of("let mut m: map<i64, i64> = new_map(); for entry in m.iter_mut() { entry.1 += 1; }")),
@@ -294,15 +294,12 @@ fn a_part_of_a_list_is_not_said_by_a_range_that_was_kept() {
         assert_eq!(diag_codes(&main_of(steps)), ["E0201"], "{steps}");
     }
     // Nor is what stays as it is changed in a loop.
-    for steps in [
-        "let mut s: BTreeSet<i64> = new_btree_set(); s.insert(1); for x in &mut s { x += 1; }",
-        "let mut d: deque<i64> = [1].to_deque(); for x in &mut d { x += 1; }",
-    ] {
-        assert!(
-            diag_codes(&main_of(steps)).contains(&"E0407".to_string()),
-            "{steps}"
-        );
-    }
+    let steps =
+        "let mut s: BTreeSet<i64> = new_btree_set(); s.insert(1); for x in &mut s { x += 1; }";
+    assert!(
+        diag_codes(&main_of(steps)).contains(&"E0407".to_string()),
+        "{steps}"
+    );
 }
 
 #[test]

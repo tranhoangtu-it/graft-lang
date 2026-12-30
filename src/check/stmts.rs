@@ -117,7 +117,11 @@ impl<'s> Checker<'s> {
                 // It writes to the errors, and says so to nobody.
                 let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
-                    let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
+                    // One that takes the entry of a map changes the map.
+                    let changes = |p: &Ty| {
+                        let is_place = &mut |t| matches!(t, Ty::Ref(_, true) | Ty::Slice(_, true));
+                        p.any(is_place)
+                    };
                     !f.effects.is_empty()
                         || f.params.iter().any(changes)
                         || self.changes_unseen(called, &f.params)
@@ -858,7 +862,10 @@ impl<'s> Checker<'s> {
         // The values of these are only ever looked at.
         let stays = matches!(
             ty.target(),
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap" | "range", _) | Ty::String
+            Ty::Named(
+                "set" | "BTreeSet" | "deque" | "heap" | "BinaryHeap" | "range",
+                _
+            ) | Ty::String
         );
         let mutable = if lent {
             s.kids[0].val == "&mut"
@@ -922,12 +929,14 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) if !mutable => Some(Elements {
-                key: LEN,
-                value: view(self, *t),
-                taken: false,
-                is_map: false,
-            }),
+            Ty::Named("set" | "BTreeSet" | "deque" | "heap" | "BinaryHeap", [t]) if !mutable => {
+                Some(Elements {
+                    key: LEN,
+                    value: view(self, *t),
+                    taken: false,
+                    is_map: false,
+                })
+            }
             // Each round waits for the next value. Without `&` the loop takes the receiver
             // over, so that the senders see its end.
             Ty::Named("receiver", [t]) => {
@@ -952,12 +961,9 @@ impl<'s> Checker<'s> {
             _ => {
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
-                    Ty::Named("option", _) => "; look inside with `match`",
+                    Ty::Named("option" | "result", _) => "; look inside with `if let`",
                     Ty::Named("set" | "BTreeSet", _) => {
                         " to change; the values of a set stay as they are"
-                    }
-                    Ty::Named("deque", _) => {
-                        " to change; go through its positions, `for i in 0..queue.len() { queue[i] = ..; }`"
                     }
                     _ => "",
                 };
@@ -966,7 +972,23 @@ impl<'s> Checker<'s> {
                     ty.name()
                 );
                 cx.path.push((Kind::ForEach, 0));
-                self.error(cx, "E0407", &s.kids[0], msg, None);
+                let items = match &s.kids[0] {
+                    r if r.kind == Kind::Ref => &r.kids[0],
+                    items => items,
+                };
+                let list = match ty {
+                    Ty::Named("option" | "result", _) if s.kids[0].val != "&mut" => Some(".to_vec"),
+                    // Its elements are where they are only as one list.
+                    Ty::Named("deque", _) => Some(".make_contiguous"),
+                    _ => None,
+                };
+                // Which list is meant is plain, so nobody has to be asked.
+                let code = if list.is_some() { "E0201" } else { "E0407" };
+                let fix = list.map(|function| {
+                    let list = Node::new(Kind::Call, function, vec![items.clone()]);
+                    self.swap(cx, &s.kids[0], &list, "go through a list of it".to_string())
+                });
+                self.error(cx, code, &s.kids[0], msg, fix);
                 cx.path.pop();
                 None
             }

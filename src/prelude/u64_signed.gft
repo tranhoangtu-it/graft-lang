@@ -20,3 +20,134 @@ fn overflowing_add_signed(a: u64, b: i64) -> (u64, bool) {
     let sum = a + b;
     (sum, (b < 0) != (sum < a))
 }
+
+// ---- functions that only few programs need ------------------------------------------------
+
+fn cast_signed(a: u64) -> i64 {
+    to_i64(a)
+}
+
+fn checked_div_euclid(a: u64, b: u64) -> option<u64> {
+    checked_div(a, b)
+}
+
+fn checked_rem_euclid(a: u64, b: u64) -> option<u64> {
+    checked_rem(a, b)
+}
+
+fn wrapping_div_euclid(a: u64, b: u64, __line: i64, __site: i64) -> u64 {
+    div_euclid(a, b)
+}
+
+fn wrapping_rem_euclid(a: u64, b: u64, __line: i64, __site: i64) -> u64 {
+    rem_euclid(a, b)
+}
+
+fn overflowing_div(a: u64, b: u64, __line: i64, __site: i64) -> (u64, bool) {
+    (div_euclid(a, b), false)
+}
+
+fn overflowing_rem(a: u64, b: u64, __line: i64, __site: i64) -> (u64, bool) {
+    (rem_euclid(a, b), false)
+}
+
+fn overflowing_shl(a: u64, n: i64) -> (u64, bool) {
+    (a << (n & 63), n < 0 || n > 63)
+}
+
+fn overflowing_shr(a: u64, n: i64) -> (u64, bool) {
+    (a >> (n & 63), n < 0 || n > 63)
+}
+
+fn saturating_div(a: u64, b: u64, __line: i64, __site: i64) -> u64 {
+    div_euclid(a, b)
+}
+
+fn unbounded_shl(a: u64, n: i64) -> u64 {
+    if n > 63 { 0 } else { a << n }
+}
+
+fn unbounded_shr(a: u64, n: i64) -> u64 {
+    if n > 63 { 0 } else { a >> n }
+}
+
+fn ilog(n: u64, base: u64, __line: i64, __site: i64) -> i64 {
+    if n == 0 || base < 2 {
+        panic("`ilog` takes at least 1 and a base of at least 2, found {} and {}", n, base);
+    }
+    let mut out = 0;
+    let mut rest = n / base;
+    while rest > 0 {
+        rest = rest / base;
+        out += 1;
+    }
+    out
+}
+
+fn checked_ilog(n: u64, base: u64) -> option<i64> {
+    if n == 0 || base < 2 { none } else { some(ilog(n, base)) }
+}
+
+fn checked_ilog2(n: u64) -> option<i64> {
+    if n == 0 { none } else { some(ilog2(n)) }
+}
+
+fn checked_ilog10(n: u64) -> option<i64> {
+    if n == 0 { none } else { some(ilog10(n)) }
+}
+
+fn checked_next_power_of_two(n: u64) -> option<u64> {
+    if n > 0x8000000000000000 { none } else { some(next_power_of_two(n)) }
+}
+
+fn checked_next_multiple_of(n: u64, m: u64) -> option<u64> {
+    if m == 0 {
+        return none;
+    }
+    let rest = n % m;
+    if rest == 0 { some(n) } else { checked_add(n, m - rest) }
+}
+
+fn next_multiple_of(n: u64, m: u64, __line: i64, __site: i64) -> u64 {
+    if m == 0 {
+        __divide_error(__line, __site);
+    }
+    let next = checked_next_multiple_of(n, m);
+    next.expect("the next multiple does not fit into the type of the number")
+}
+
+fn is_multiple_of(n: u64, m: u64) -> bool {
+    if m == 0 { n == 0 } else { n % m == 0 }
+}
+
+fn midpoint(a: u64, b: u64) -> u64 {
+    (a & b) + ((a ^ b) >> 1)
+}
+
+fn bit_width(n: u64) -> i64 {
+    if n == 0 { 0 } else { ilog2(n) + 1 }
+}
+
+fn to_ne_bytes(n: u64) -> vec<u8> {
+    to_le_bytes(n)
+}
+
+fn from_ne_bytes(bytes: &[u8]) -> u64 {
+    from_le_bytes(bytes)
+}
+
+fn to_be(n: u64) -> u64 {
+    swap_bytes(n)
+}
+
+fn from_be(n: u64) -> u64 {
+    swap_bytes(n)
+}
+
+fn to_le(n: u64) -> u64 {
+    n
+}
+
+fn from_le(n: u64) -> u64 {
+    n
+}

@@ -3,10 +3,13 @@
 //! only follows from another.
 
 mod as_str;
+mod bounds;
 mod changes;
 mod conversions;
 mod elements;
+mod exit_code;
 mod exprs;
+mod flat;
 mod habits;
 mod handles;
 mod imports;
@@ -307,6 +310,9 @@ fn parse_with(
     }
     if has_own {
         own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
+    }
+    if module.is_empty() {
+        exit_code::started(&mut items);
     }
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();

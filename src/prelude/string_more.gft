@@ -143,3 +143,95 @@ fn is_ascii(s: &string) -> bool {
     }
     true
 }
+
+// There is nothing to do for how much room there is.
+fn reserve(s: &mut string, more: i64) {}
+
+fn shrink_to_fit(s: &mut string) {}
+
+// What `f.pad(text)` of Rust does: no more characters than are asked for, and no fewer.
+fn pad_text(to: &mut string, text: &string, asked: &AskedFormat) {
+    let chars = text.chars();
+    let count = min(len(chars), asked.precision.unwrap_or(len(chars)));
+    let missing = max(0, asked.width.unwrap_or(0) - count);
+    let before = if asked.side == 1 { missing } else if asked.side == 3 { missing / 2 } else { 0 };
+    for _ in 0..before {
+        to.push(asked.fill);
+    }
+    for c in chars.take(count) {
+        to.push(c);
+    }
+    for _ in before..missing {
+        to.push(asked.fill);
+    }
+}
+
+// The text of another value whose own function gets what the placeholder says as well.
+fn write_shown(to: &mut string, text: &string) {
+    write_text(to, text);
+}
+
+fn escape_unicode(s: &string) -> string {
+    s.chars().map(|c| c.escape_unicode()).join("")
+}
+
+fn escape_default(s: &string) -> string {
+    s.chars().map(|c| c.escape_default()).join("")
+}
+
+// A `Box<str>` is a text like any other here.
+fn into_boxed_str(s: string) -> string {
+    s
+}
+
+fn into_string(s: string) -> string {
+    s
+}
+
+// `Vec::from(text)`
+fn to_vec(s: &string) -> vec<u8> {
+    s.bytes().map(|b| to_u8(b))
+}
+
+// The words of 16 bits a text is made of elsewhere.
+fn encode_utf16(s: &string) -> vec<u16> {
+    let mut out: vec<u16> = [];
+    for c in s.chars() {
+        let code = to_i64(c);
+        if code < 65536 {
+            out.push(to_u16(code));
+        } else {
+            out.push(to_u16(0xD800 + (code - 65536 >> 10)));
+            out.push(to_u16(0xDC00 + (code & 1023)));
+        }
+    }
+    out
+}
+
+fn from_utf16_lossy(words: &[u16]) -> string {
+    let mut out: string = "";
+    let mut high = 0;
+    for w in words {
+        let word = to_i64(w);
+        if high > 0 && word >= 0xDC00 && word < 0xE000 {
+            out.push(to_char(65536 + (high - 0xD800 << 10) + (word - 0xDC00)));
+            high = 0;
+            continue;
+        }
+        if high > 0 {
+            out.push('\u{FFFD}');
+            high = 0;
+        }
+        if word >= 0xD800 && word < 0xDC00 {
+            high = word;
+        } else if word >= 0xDC00 && word < 0xE000 {
+            out.push('\u{FFFD}');
+        } else {
+            out.push(to_char(word));
+        }
+    }
+    if high > 0 {
+        out.push('\u{FFFD}');
+    }
+    out
+}

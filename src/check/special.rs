@@ -2,7 +2,7 @@
 //! the raw operations the library is built from.
 
 use crate::ast::{int_value, Kind, Node};
-use crate::defs::builtin_name;
+use crate::defs::{builtin_name, module_of, Asks, LIBRARY};
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
 use crate::types::{
@@ -244,6 +244,13 @@ impl<'s> Checker<'s> {
             cx.path.pop();
             return None;
         }
+        if self.is_chain(ty) && !self.sigs.runtime {
+            let msg = "what gives its values one by one, as `a..` does, cannot be printed; `.collect()` makes a list of them, if there is an end to them";
+            cx.path.push((n.kind, i));
+            self.error(cx, "E0207", &n.kids[i], msg.to_string(), None);
+            cx.path.pop();
+            return None;
+        }
         cx.path.push((n.kind, i));
         let is_fine = self.can_be_shown(&n.kids[i], ty, cx);
         cx.path.pop();
@@ -391,8 +398,16 @@ impl<'s> Checker<'s> {
                 Piece::Text(_) => None,
             })
             .collect();
+        // `{1} {0}`: each value is for the placeholders with its number.
+        let has_numbers = specs.iter().any(|s| s.at.is_some());
+        let is_there = |s: &template::Spec| s.at.is_some_and(|at| (at as usize) < values);
+        if has_numbers && !(template::is_even(&pieces) && specs.iter().all(is_there)) {
+            let msg = "a template has a number in every placeholder or in none, and there is a value for each";
+            self.error(cx, "E0212", n, msg.to_string(), None);
+            return;
+        }
         let takes: usize = specs.iter().map(template::Spec::takes).sum();
-        if takes != values {
+        if takes != values && !has_numbers {
             let msg =
                 format!("the template has {takes} placeholder(s) `{{}}` for {values} value(s)");
             self.error(cx, "E0212", n, msg, None);
@@ -404,7 +419,9 @@ impl<'s> Checker<'s> {
             roles.extend(std::iter::repeat_n(None, spec.takes() - 1));
             roles.push(Some(spec));
         }
-        for (i, (spec, ty)) in roles.into_iter().zip(types).enumerate() {
+        for (i, spec) in roles.into_iter().enumerate() {
+            let i = spec.and_then(|s| s.at).map_or(i, |at| at as usize);
+            let ty = types.get(i).copied().flatten();
             let Some(spec) = spec else {
                 ty.into_iter().for_each(|t| cx.counts(t));
                 if ty.is_some_and(|t| !t.is_whole() && !matches!(t, Ty::Infer(_))) {
@@ -413,6 +430,12 @@ impl<'s> Checker<'s> {
                 }
                 continue;
             };
+            // The function of a type says itself what it makes of all this, if anything.
+            let asks = ty.filter(|_| !spec.quoted && spec.base.is_none());
+            let asks = asks.and_then(|t| self.asks_of(t.target()));
+            if asks.is_some_and(|a| a != Asks::HandsOn) {
+                continue;
+            }
             // With `{:?}` they are for the numbers inside of a value.
             let is_inside = spec.quoted && ty.is_some_and(|t| self.numbers_inside(t));
             let wrong = match ty {
@@ -452,6 +475,8 @@ impl<'s> Checker<'s> {
                     !BUILTIN_TYPES.contains(&name)
                         && self.sigs.function(&format!("{name}::to_string")).is_some()
                 }
+                // Which type it is, and what that one makes of a width, is not known here.
+                Ty::Dyn(..) => true,
                 _ => false,
             };
             let unclear = ty.map(|t| t.target()).filter(|t| {
@@ -486,6 +511,17 @@ impl<'s> Checker<'s> {
                 cx.path.pop();
             }
         }
+    }
+
+    /// What the function of a type of the program that gives its text makes of a width and the
+    /// like, if the type has such a function.
+    fn asks_of(&self, ty: Ty) -> Option<Asks> {
+        let Ty::Named(name, _) = ty else {
+            return None;
+        };
+        let is_own = !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY;
+        let text = is_own.then(|| self.sigs.function(&format!("{name}::to_string")));
+        text.flatten().map(|f| f.asks)
     }
 
     /// Only the builtins that write text fill in `{name}`. Anywhere else it would

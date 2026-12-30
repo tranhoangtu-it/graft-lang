@@ -70,9 +70,12 @@ fn append<T>(h: &mut BinaryHeap<T>, more: &[T]) {
     }
 }
 
-// Moves all elements of another heap into this one.
+// Moves all elements of another heap into this one: those of the shorter one to the longer.
 fn append_from<T>(h: &mut BinaryHeap<T>, more: &mut BinaryHeap<T>) {
-    while let some(x) = more.pop() { h.push(x); }
+    if len(h.items) < len(more.items) {
+        exchange(&mut h.items, &mut more.items);
+    }
+    append(h, drain(more));
 }
 
 // The elements as a list, in the order the heap keeps them in, as Rust writes one.
@@ -88,3 +91,48 @@ fn __show_binary_heap<T>(out: i64, h: &BinaryHeap<T>) -> i64 {
     }
     __add(text, __word("]"))
 }
+
+// The elements in the order the heap keeps them in, which is that of Rust.
+fn to_vec<T>(h: &BinaryHeap<T>) -> vec<T> {
+    let mut out: vec<T> = __room(len(h.items));
+    for x in h.items.items {
+        match x {
+            Reverse(y) => { out.push(clone(y)); }
+        }
+    }
+    out
+}
+
+fn into_vec<T>(h: &BinaryHeap<T>) -> vec<T> {
+    to_vec(h)
+}
+
+// Takes all elements out and leaves the heap empty.
+fn drain<T>(h: &mut BinaryHeap<T>) -> vec<T> {
+    let all = to_vec(h);
+    clear(h);
+    all
+}
+
+// Keeps the elements that are wanted. Those before the first that is not stay where they are.
+fn retain<T>(h: &mut BinaryHeap<T>, wanted: fn(&T) -> bool) {
+    let mut kept: vec<T> = [];
+    let mut stay = -1;
+    for i, x in to_vec(h) {
+        if wanted(x) {
+            kept.push(clone(x));
+        } else if stay < 0 {
+            stay = i;
+        }
+    }
+    if stay < 0 {
+        return;
+    }
+    h.items.items.truncate(stay);
+    append(h, slice(kept, stay, len(kept)));
+}
+
+// There is nothing to do for how much room there is.
+fn reserve<T>(x: &mut BinaryHeap<T>, more: i64) {}
+
+fn shrink_to_fit<T>(x: &mut BinaryHeap<T>) {}

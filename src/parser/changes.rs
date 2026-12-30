@@ -111,6 +111,8 @@ pub(super) fn as_loop(n: &Node, has_maps: bool) -> Option<Node> {
             body.kids.splice(0..0, places);
             (names, positions)
         }
+        // The list of `m.change_each(f)` has no mark that it changes, which a loop needs.
+        None if is_entry => (names.clone(), lent(place_of(items.clone()))),
         None => changed_in_loop(names.clone(), items.clone()),
     };
     let mut each = Node::new(Kind::ForEach, names, vec![items, body]).at(n.span);

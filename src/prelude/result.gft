@@ -148,3 +148,45 @@ fn seen<T, E>(r: &result<T, E>) -> result<&mut T, &mut E> {
     let at = __at(r);
     if __peek(at) == 0 { ok(__own(at + 8)) } else { err(__own(at + 8)) }
 }
+
+// What there is goes on as it is, after `f` had a look at the value or at the error.
+fn inspect<T, E>(r: result<T, E>, f: fn(&T)) -> result<T, E> {
+    match &r {
+        ok(x) => f(x),
+        err(_) => {}
+    }
+    r
+}
+
+fn inspect_err<T, E>(r: result<T, E>, f: fn(&E)) -> result<T, E> {
+    match &r {
+        ok(_) => {}
+        err(e) => f(e),
+    }
+    r
+}
+
+// The error inside; `why` says what is wrong if there is none.
+fn expect_err<T, E>(r: result<T, E>, why: &string, __line: i64, __site: i64) -> E {
+    match r {
+        ok(x) => panic("{}: {}", why, x),
+        err(e) => e,
+    }
+}
+
+// That there is nothing comes first, and what went wrong after it.
+fn transpose<T, E>(r: result<option<T>, E>) -> option<result<T, E>> {
+    match r {
+        ok(some(x)) => some(ok(x)),
+        ok(none) => none,
+        err(e) => some(err(e)),
+    }
+}
+
+// The value as a list of one, or of none if there is an error.
+fn to_vec<T, E>(r: result<T, E>) -> vec<T> {
+    match r {
+        ok(x) => [x],
+        err(_) => [],
+    }
+}

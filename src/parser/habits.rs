@@ -6,8 +6,10 @@ use crate::ast::{Kind, Node};
 use crate::lexer::T;
 use crate::types::{Ty, Whole, I128, LIBRARY_TYPES, U128};
 
+use super::bounds;
 use super::changes::{self, lent, place_of};
 use super::elements;
+use super::flat;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -278,6 +280,50 @@ pub(super) fn is_iterator(name: &str) -> bool {
     known.contains(&crate::defs::last_part(name))
 }
 
+/// `std::mem::size_of::<T>()` for a type whose size is the same everywhere: that number. How a
+/// type of the program lies in memory is not as in Rust.
+pub(super) fn size_of(name: &str, types: &[Ty]) -> Option<Node> {
+    if !matches!(
+        short(name),
+        "size_of" | "mem::size_of" | "std::mem::size_of"
+    ) {
+        return None;
+    }
+    let bytes = match types {
+        [Ty::I64 | Ty::F64] => 8,
+        [Ty::F32 | Ty::Char] => 4,
+        [Ty::Bool] => 1,
+        [Ty::Int(kind)] => kind.bits() / 8,
+        [U128 | I128] => 16,
+        _ => return None,
+    };
+    Some(Node::new(Kind::Int, bytes.to_string(), vec![]))
+}
+
+/// Whether `std::f64::consts` has a number of this name beside `PI` and `E`.
+fn is_ratio(name: &str) -> bool {
+    const KNOWN: [&str; 17] = [
+        "TAU",
+        "SQRT_2",
+        "LN_2",
+        "LN_10",
+        "LOG2_E",
+        "LOG10_E",
+        "LOG2_10",
+        "LOG10_2",
+        "FRAC_PI_2",
+        "FRAC_PI_3",
+        "FRAC_PI_4",
+        "FRAC_PI_6",
+        "FRAC_PI_8",
+        "FRAC_1_PI",
+        "FRAC_2_PI",
+        "FRAC_1_SQRT_2",
+        "FRAC_2_SQRT_PI",
+    ];
+    KNOWN.contains(&name)
+}
+
 /// A constructor or a constant of a type of Rust.
 pub(super) fn variable(name: &str) -> Option<Node> {
     let named = |name: &str| Some(Node::new(Kind::Var, name, vec![]));
@@ -287,6 +333,12 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "None" => named("none"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
+        _ if name.strip_prefix("f64::consts::").is_some_and(is_ratio) => {
+            named(&name.replace("consts::", ""))
+        }
+        _ if name.strip_prefix("consts::").is_some_and(is_ratio) => {
+            named(&name.replace("consts::", "f64::"))
+        }
         "f32::consts::PI" => named("f32::PI"),
         "f32::consts::E" => named("f32::E"),
         "usize::MAX" => named("u64::MAX"),
@@ -297,6 +349,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
+        "process::ExitCode::SUCCESS" => named("ExitCode::SUCCESS"),
+        "process::ExitCode::FAILURE" => named("ExitCode::FAILURE"),
         name if is_library_variant(of_library(name)) => named(of_library(name)),
         _ => None,
     }
@@ -431,6 +485,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     }
     let to = match (owner, last, args.len()) {
         ("process::Command", "new", 1) => "Command::new",
+        ("process::ExitCode", "from", 1) => "ExitCode::from",
         ("time::Instant", "now", 0) => "Instant::now",
         ("time::SystemTime", "now", 0) => "SystemTime::now",
         ("time::Duration", "new", 2) => "Duration::new",
@@ -476,6 +531,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("serde_json", "to_string_pretty", 1) => "try_to_json_pretty",
         ("serde_json", "to_value", 1) => "to_value",
         ("String", "from", 1) => "to_string",
+        ("String", "from_iter", 1) => {
+            return Ok(collected(args.swap_remove(0), Some(Ty::String)));
+        }
         ("Vec", "from" | "from_iter", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
@@ -529,6 +587,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(method(last, args, &[]));
         }
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
+        ("cmp", "max_by", 3) => "std::max_of_by",
+        ("cmp", "min_by", 3) => "std::min_of_by",
+        ("cmp", "max_by_key", 3) => "std::max_of_by_key",
+        ("cmp", "min_by_key", 3) => "std::min_of_by_key",
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
         ("io", "copy", 2) => "copy_stream",
@@ -674,6 +736,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         Ok(done) => return done,
         Err(args) => args,
     };
+    if name == "flat_map" {
+        args = match flat::of_options(args) {
+            Ok(args) => return call(".filter_map", args),
+            Err(args) => args,
+        };
+    }
     let on = |kind: Kind, val: &str, count: usize| {
         args[0].kind == kind && inner == val && args[0].kids.len() == count
     };
@@ -681,7 +749,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What it is to change is found where it is, by a loop or a pattern.
         "iter_mut" if count == 1 => call(".iter_mut", args),
         "for_each" if count == 2 && on(Kind::Call, ".iter_mut", 1) => {
-            let list = lent(args.remove(0).kids.swap_remove(0));
+            // The function says that it changes the list, and nobody writes `&mut` before a dot.
+            let list = place_of(args.remove(0).kids.swap_remove(0));
+            let list = match changes::is_part(&list) {
+                true => lent(list),
+                false => list,
+            };
             args.insert(0, list);
             call(".change_each", args)
         }
@@ -747,7 +820,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".read_part", args)
         }
         // What a function for `Display` writes with.
-        "write_str" | "pad" if count == 2 => call(".write_text", args),
+        "write_str" if count == 2 => call(".write_text", args),
+        "pad" if count == 2 => call(".pad_text", args),
         "write_char" if count == 2 => call(".push", args),
         "write_all" if count == 2 && args[1].kind == Kind::Call && args[1].val == ".bytes" => {
             let text = args.swap_remove(1).kids;
@@ -757,7 +831,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "fmt" if count == 2 => {
             let text = call(".to_string", vec![args.remove(0)]);
             args.push(text);
-            call(".write_text", args)
+            call(".write_shown", args)
         }
         // `.map(Some)`: what makes a value, as a function.
         "map" | "and_then" | "map_err" | "flat_map" | "filter_map"
@@ -791,8 +865,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
         }
         // A place in a list up to its end, or from its start.
-        "drain" | "splice" | "replace_range"
-            if count >= 2 && matches!(args[1].val.as_str(), "a.." | "..b" | "..") =>
+        "drain" | "splice" | "replace_range" | "extend_from_within" | "copy_within"
+            if count >= 2
+                && args[1].kind == Kind::Range
+                && matches!(args[1].val.as_str(), "a.." | "..b" | "..=b" | "..") =>
         {
             let ends = args.remove(1);
             let (list, span) = (args[0].clone(), ends.span);
@@ -801,11 +877,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let mut kids = ends.kids;
             match ends.val.as_str() {
                 "a.." => kids.push(length()),
-                "..b" => kids.insert(0, zero()),
+                "..b" | "..=b" => kids.insert(0, zero()),
                 _ => kids = vec![zero(), length()],
             }
-            args.insert(1, Node::new(Kind::Range, "a..b", kids).at(span));
+            let how = if ends.val == "..=b" { "a..=b" } else { "a..b" };
+            args.insert(1, Node::new(Kind::Range, how, kids).at(span));
             method(name, args, types)
+        }
+        // What is left of the list after the parts of `v.chunks_exact(n)`.
+        "remainder" if count == 1 && on(Kind::Call, ".chunks_exact", 2) => {
+            call(".chunks_exact_remainder", args.swap_remove(0).kids)
         }
         // `m.range(a..b)`: the bounds are keys, which need not be numbers.
         "range" if count == 2 && args[1].kind == Kind::Range => {
@@ -815,11 +896,16 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
                 "a..=b" => ".range_through",
                 "a.." => ".range_from",
                 "..b" => ".range_before",
-                _ => ".range_up_to",
+                "..=b" => ".range_up_to",
+                _ => ".range_all",
             };
             args.extend(ends.kids.into_iter().map(looked_at));
             call(function, args)
         }
+        "range" if count == 2 && args[1].kind == Kind::StructLit => match bounds::of(args) {
+            Ok((function, args)) => call(function, args),
+            Err(args) => call(".range", args),
+        },
         // `v.get(a..b)`
         "get" if count == 2 && args[1].kind == Kind::Range => {
             let range = args.swap_remove(1);
@@ -948,7 +1034,9 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
     // `.map_err(AppError::from)`: which function that is follows from the value.
-    let converts = last == "from" && owner.starts_with(char::is_uppercase);
+    // The same for `.map(Duration::from_secs)`, which has to know where it is called.
+    let of_time = crate::defs::last_part(owner) == "Duration" && last.starts_with("from_");
+    let converts = last == "from" && owner.starts_with(char::is_uppercase) || of_time;
     let is_type = converts
         || matches!(
             owner,
@@ -1109,7 +1197,13 @@ fn maker(name: Node) -> Node {
 
 /// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
 pub(super) fn writes(n: &Node) -> bool {
-    let known = [".write_text", ".write_line", ".flush"];
+    let known = [
+        ".write_text",
+        ".write_line",
+        ".write_shown",
+        ".pad_text",
+        ".flush",
+    ];
     let ends_so = |block: &Node| block.kids.last().is_some_and(writes);
     if n.kind == Kind::Match {
         return n.kids[1..]
@@ -1290,6 +1384,13 @@ fn is_other(n: &Node) -> bool {
     let keeps = [
         ".rev",
         ".step_by",
+        // `HashSet::from(..)` and the like
+        ".to_set",
+        ".to_btree_set",
+        ".to_map",
+        ".to_btree_map",
+        ".to_deque",
+        ".to_binary_heap",
         ".union",
         ".intersection",
         ".difference",
@@ -1297,6 +1398,8 @@ fn is_other(n: &Node) -> bool {
     ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
+        // `(&a | &b).into_iter()` for two sets
+        Kind::Binary => matches!(&*n.val, "|" | "&" | "-" | "^"),
         Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone") => is_other(&n.kids[0]),
         // What a function of the program gives can be a range or a set.
         Kind::Call if !n.val.starts_with('.') => true,

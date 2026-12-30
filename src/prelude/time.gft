@@ -48,7 +48,13 @@ fn Duration::from_secs_f64(seconds: f64, __line: i64, __site: i64) -> Duration {
     // The first number that is too large; what is no number is not below it.
     let made = if seconds < 18446744073709551616.0 {
         let whole = to_u64(seconds);
-        __duration(whole, to_i64(((seconds - to_f64(whole)) * 1e9).round()))
+        // What the product leaves out decides whether the value is the middle between two.
+        let part = seconds - to_f64(whole);
+        let nanos = part * 1e9;
+        let below = nanos.floor();
+        let over = nanos - below - 0.5 + part.mul_add(1e9, -nanos);
+        let is_up = over > 0.0 || over == 0.0 && below % 2.0 != 0.0;
+        __duration(whole, to_i64(below) + (if is_up { 1 } else { 0 }))
     } else {
         none
     };
@@ -79,7 +85,72 @@ fn Duration::as_secs_f64(d: &Duration) -> f64 {
 }
 
 fn Duration::as_secs_f32(d: &Duration) -> f32 {
-    to_f32(d.secs) + to_f32(d.nanos) / to_f32(1000000000)
+    to_f32(d.secs) + to_f32(d.nanos) / 1000000000.0
+}
+
+fn Duration::from_secs_f32(seconds: f32, __line: i64, __site: i64) -> Duration {
+    Duration::from_secs_f64(to_f64(seconds))
+}
+
+fn Duration::mul_f64(d: Duration, times: f64, __line: i64, __site: i64) -> Duration {
+    Duration::from_secs_f64(times * Duration::as_secs_f64(&d))
+}
+
+fn Duration::div_f64(d: Duration, by: f64, __line: i64, __site: i64) -> Duration {
+    Duration::from_secs_f64(Duration::as_secs_f64(&d) / by)
+}
+
+fn Duration::mul_f32(d: Duration, times: f32, __line: i64, __site: i64) -> Duration {
+    Duration::from_secs_f32(times * Duration::as_secs_f32(&d))
+}
+
+fn Duration::div_f32(d: Duration, by: f32, __line: i64, __site: i64) -> Duration {
+    Duration::from_secs_f32(Duration::as_secs_f32(&d) / by)
+}
+
+// How often one goes into another.
+fn Duration::div_duration_f64(a: Duration, b: Duration) -> f64 {
+    let nanos = to_f64(a.secs) * 1e9 + to_f64(a.nanos);
+    nanos / (to_f64(b.secs) * 1e9 + to_f64(b.nanos))
+}
+
+fn Duration::div_duration_f32(a: Duration, b: Duration) -> f32 {
+    let nanos = to_f32(a.secs) * 1000000000.0 + to_f32(a.nanos);
+    nanos / (to_f32(b.secs) * 1000000000.0 + to_f32(b.nanos))
+}
+
+fn Duration::abs_diff(a: Duration, b: Duration) -> Duration {
+    if a > b { Duration::saturating_sub(&a, b) } else { Duration::saturating_sub(&b, a) }
+}
+
+fn Duration::checked_mul(a: Duration, times: u32) -> option<Duration> {
+    let nanos = a.nanos * to_i64(times);
+    let times = to_u64(times);
+    if times != 0 && a.secs > 0xffffffffffffffff / times {
+        return none;
+    }
+    __duration(a.secs * times, nanos)
+}
+
+fn Duration::saturating_mul(a: Duration, times: u32) -> Duration {
+    Duration::checked_mul(a, times).unwrap_or(Duration::MAX)
+}
+
+fn Duration::checked_div(a: Duration, by: u32) -> option<Duration> {
+    if by == 0 { none } else { some(Duration::div(a, by)) }
+}
+
+// `3 * d`
+fn Duration::times(times: u32, d: Duration, __line: i64, __site: i64) -> Duration {
+    Duration::mul(d, times)
+}
+
+fn Duration::sum(all: &[Duration], __line: i64, __site: i64) -> Duration {
+    let mut out = Duration::ZERO;
+    for d in all {
+        out = Duration::add(out, clone(d));
+    }
+    out
 }
 
 fn Duration::subsec_millis(d: &Duration) -> u32 {
@@ -137,10 +208,7 @@ fn Duration::sub(a: Duration, b: Duration, __line: i64, __site: i64) -> Duration
 }
 
 fn Duration::mul(a: Duration, times: u32, __line: i64, __site: i64) -> Duration {
-    let nanos = a.nanos * to_i64(times);
-    let times = to_u64(times);
-    let secs = if times == 0 || a.secs <= 0xffffffffffffffff / times { __duration(a.secs * times, nanos) } else { none };
-    let some(product) = secs else {
+    let some(product) = Duration::checked_mul(a, times) else {
         panic("overflow when multiplying duration by scalar");
     };
     product
@@ -223,6 +291,19 @@ fn Instant::checked_duration_since(later: &Instant, earlier: Instant) -> option<
 
 fn Instant::sub(later: Instant, earlier: Instant) -> Duration {
     Instant::duration_since(&later, earlier)
+}
+
+fn Instant::sub_duration(moment: Instant, d: Duration) -> Instant {
+    Instant { ns: moment.ns - d.secs * 1000000000 - d.nanos }
+}
+
+fn Instant::checked_add(moment: &Instant, d: Duration) -> option<Instant> {
+    if d.secs > 9000000000 { none } else { some(Instant::add(clone(moment), d)) }
+}
+
+fn Instant::checked_sub(moment: &Instant, d: Duration) -> option<Instant> {
+    let before = d.secs > 9000000000 || d.secs * 1000000000 + d.nanos > moment.ns;
+    if before { none } else { some(Instant::sub_duration(clone(moment), d)) }
 }
 
 fn Instant::add(moment: Instant, d: Duration) -> Instant {

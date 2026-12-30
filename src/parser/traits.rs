@@ -372,8 +372,15 @@ pub(super) fn as_text(function: &mut Node) {
     let span = body.span;
     let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
     let empty = Node::new(Kind::Str, "", vec![]).at(span);
-    let mut stmts = vec![Node::new(Kind::LetMut, out.clone(), vec![unknown, empty]).at(span)];
-    stmts.extend(written(body, &out, true).kids);
+    let mut body = written(body, &out, true);
+    let asked = format!("{out}_asked");
+    let mut stmts = Vec::with_capacity(body.kids.len() + 3);
+    if asks_for(&mut body, &out, &asked) {
+        let format = Node::new(Kind::Call, "asked_format", vec![]).at(span);
+        stmts.push(Node::new(Kind::Let, asked, vec![unknown.clone(), format]).at(span));
+    }
+    stmts.push(Node::new(Kind::LetMut, out.clone(), vec![unknown, empty]).at(span));
+    stmts.extend(body.kids);
     stmts.push(Node::new(Kind::Var, out, vec![]).at(span));
     let string = Node::new(Kind::Type, "string", vec![]).at(span);
     string.ty.set(Ty::String);
@@ -381,6 +388,29 @@ pub(super) fn as_text(function: &mut Node) {
     function.kids[0].kids.truncate(1);
     function.kids[1] = string;
     function.kids[3] = Node::new(Kind::Block, "", stmts).at(span);
+}
+
+/// Reads what a function for `Display` asks `f` about the placeholder, `f.width()` and the like,
+/// as questions to the variable `asked`. False when it asks nothing.
+fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
+    const KNOWN: [&str; 5] = [".width", ".precision", ".fill", ".sign_plus", ".alternate"];
+    let mut asks = false;
+    for kid in &mut n.kids {
+        asks |= asks_for(kid, out, asked);
+    }
+    let is_of_it = n.kind == Kind::Call
+        && matches!(n.kids.first(), Some(f) if f.kind == Kind::Var && f.val == out);
+    if is_of_it && n.kids.len() == 1 && KNOWN.contains(&n.val.as_str()) {
+        n.kids[0].val = asked.to_string();
+        return true;
+    }
+    if is_of_it && n.kids.len() == 2 && n.val == ".pad_text" {
+        let variable = Node::new(Kind::Var, asked, vec![]).at(n.span);
+        n.kids
+            .push(Node::new(Kind::Ref, "&", vec![variable]).at(n.span));
+        return true;
+    }
+    asks
 }
 
 /// The block without the `Ok(())` it gives, and with the text in every `return`. `is_last`

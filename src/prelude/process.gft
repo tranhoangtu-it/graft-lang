@@ -539,3 +539,16 @@ fn set_env<V>(name: &string, value: &V) uses io {
 fn remove_env(name: &string) uses io {
     __remove_env(name);
 }
+
+// What `main` can give for the system, as in `fn main() -> ExitCode`.
+struct ExitCode {
+    number: i64,
+}
+
+const ExitCode::SUCCESS: ExitCode = ExitCode { number: 0 };
+
+const ExitCode::FAILURE: ExitCode = ExitCode { number: 1 };
+
+fn ExitCode::from(number: u8) -> ExitCode {
+    ExitCode { number }
+}

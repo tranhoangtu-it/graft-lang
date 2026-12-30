@@ -234,7 +234,10 @@ base. A width can come from a variable: `{x:>w$}`. `{:?}` puts strings and chara
 `{:#?}` writes a value over several lines, a line for each part. In `{:.2?}`, `{:4?}` and `{:02x?}` the
 rest is for every number inside of the value. `{:.3}` of a text is its first three characters, `{:e}`
 writes a number as `1.5e3` and `{:E}` as `1.5E3`, and `{:.2e}` keeps two digits after the point of an `f64`.
-Braces that are part of the text are written `\{` and `\}`, or doubled in a template.
+Braces that are part of the text are written `\{` and `\}`, or doubled in a template. `{1} {0}` takes the values that
+follow by their numbers. Beside a type with an `impl Display` of its own, a width, digits, `+` and `#` are for that
+function: `f.pad(text)` keeps to them, and `f.width()`, `f.precision()`, `f.fill()`, `f.sign_plus()` and `f.alternate()` say what
+they are. A function that doesn't ask writes its text as it is, whatever the width.
 
 Any value can be printed, including lists, maps, structs and enums. `print(a, b, c)` puts a space
 between its values. An `f64` prints as `7` or `7.5`, and inside of another value as `7.0`.
@@ -1163,15 +1166,21 @@ structs whose first difference is such a number, and `partial_cmp` gives `none`.
 
 **`map`**: `m[key]`, `m[key] = value`, `insert(key, value)`, `get(key) -> option<V>`,
 `get_or(key, other)`, `contains(key)`, `remove(key) -> option<V>`, `retain`, `keys`, `values`,
-`entries -> vec<(K, V)>`, `clear`, `is_empty`.
+`entries -> vec<(K, V)>`, `extend(pairs)`, `drain`, `clear`, `is_empty`. `m.entry(key)` can be matched as
+`Entry::Occupied(e)`, with `get`, `get_mut`, `into_mut`, `insert`, `remove` and `key`, or `Entry::Vacant(e)`, with `insert` and
+`key`; the map is lent as long as the entry is used. A `BTreeMap` also has `first_entry`, `last_entry`, `pop_first`,
+`pop_last`, `split_off(key)` and `range`, which takes `a..b` or a pair of `Included(a)`, `Excluded(b)` and `Unbounded`.
 
 **`set`, `deque`, `heap`**: `insert(x)`, which says whether it is new, `contains`, `get(x)`, `take(x)`,
 `remove`, `union`, `intersection`, `difference`, `is_subset`; `push_back`, `push_front`, `pop_back`, `pop_front`,
-`front`, `back` and `d[i]`; `push`, `pop` and `peek`.
+`front`, `back` and `d[i]`; `push`, `pop` and `peek`. `&a | &b`, `&a & &b`, `&a - &b` and `&a ^ &b` make a new set of two.
+A `LinkedList` is a `deque` under another name. A `BinaryHeap` has `iter`, `into_vec`, `into_sorted_vec`, `drain`, `retain` and
+`append`, and gives its elements in the order in which it keeps them.
 
 **`option` and `result`**: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect(why)`,
 `unwrap_or(other)`, `unwrap_or_else(f)`, `unwrap_err`, `map(f)`, `map_err(f)`, `map_or(other, f)`,
-`and_then(f)`, `or(other)`, `ok_or(error)`, `ok_value`.
+`and_then(f)`, `or(other)`, `or_else(f)`, `ok_or(error)`, `ok_value`, `transpose`, `zip(other)`, `xor(other)`, `unzip`,
+`is_some_and(f)`, `is_ok_and(f)`, `inspect(f)`, `inspect_err(f)`, `take`, `take_if(f)`, `replace(x)`, `insert(x)` and `get_or_insert_with(f)`.
 
 **Files and the system** (*io*): `args() -> vec<string>` without the name of the program, `env(name)
 -> option<string>`, `exists(path)`, `is_dir(path)`, `now_ms()`, `clock_ns()`, and `exit(code)`, which
@@ -1382,9 +1391,10 @@ the characters that can't be seen by their number, as Rust does, but not the one
 nor the marks of every script.
 
 The functions of what a type leads to with `impl Deref` are called on that itself, `names.0.len()` and not
-`names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). Where a type has a text of its own for `{}`, a
-width needs that text first: `{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
-`{:x}` of a negative one has 16 digits. `{:x?}` is not for a list of `u128`.
+`names.len()`. How `{:?}` writes a type can't be said (`impl Debug`). A width beside a `dyn` needs its text first:
+`{:>8}` of `x.to_string()`. An integer without a type is an `i64`, so
+`{:x}` of a negative one has 16 digits. `{:x?}` is not for lists and tuples. There is no `peek_mut` of a heap and no range
+without a start as a value, `..5`.
 
 A range of `u128` that is no loop by itself, as in `(1..=n).map(..)`, is a list of all its numbers, so it
 takes 16 bytes for each. A `u128` is read from JSON only if a `u64` has room for it.

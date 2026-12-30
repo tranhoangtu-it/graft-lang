@@ -39,3 +39,143 @@ fn to_ascii_uppercase(byte: u8) -> u8 {
 fn to_ascii_lowercase(byte: u8) -> u8 {
     if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }
+
+// How far a number is from 0. That of the least number has no room among those with a sign.
+fn unsigned_abs(n: i64) -> u64 {
+    to_u64(i64::abs(n))
+}
+
+fn cast_unsigned(n: i64) -> u64 {
+    to_u64(n)
+}
+
+fn checked_isqrt(n: i64) -> option<i64> {
+    if n < 0 { none } else { some(isqrt(n)) }
+}
+
+fn checked_div_euclid(a: i64, b: i64) -> option<i64> {
+    if checked_div(a, b).is_none() { none } else { some(div_euclid(a, b)) }
+}
+
+fn checked_rem_euclid(a: i64, b: i64) -> option<i64> {
+    if checked_div(a, b).is_none() { none } else { some(rem_euclid(a, b)) }
+}
+
+fn wrapping_div_euclid(a: i64, b: i64, __line: i64, __site: i64) -> i64 {
+    if b == -1 { -a } else { div_euclid(a, b) }
+}
+
+fn wrapping_rem_euclid(a: i64, b: i64, __line: i64, __site: i64) -> i64 {
+    if b == -1 { 0 } else { rem_euclid(a, b) }
+}
+
+// Whether there is a quotient at all is asked first: none by 0 ends the program.
+fn overflowing_div(a: i64, b: i64, __line: i64, __site: i64) -> (i64, bool) {
+    (wrapping_div(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_rem(a: i64, b: i64, __line: i64, __site: i64) -> (i64, bool) {
+    (wrapping_rem(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_div_euclid(a: i64, b: i64, __line: i64, __site: i64) -> (i64, bool) {
+    (wrapping_div_euclid(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_rem_euclid(a: i64, b: i64, __line: i64, __site: i64) -> (i64, bool) {
+    (wrapping_rem_euclid(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_abs(a: i64) -> (i64, bool) {
+    (wrapping_abs(a), a == MIN)
+}
+
+fn overflowing_shl(a: i64, n: i64) -> (i64, bool) {
+    (a << (n & 63), n < 0 || n > 63)
+}
+
+fn overflowing_shr(a: i64, n: i64) -> (i64, bool) {
+    (a >> (n & 63), n < 0 || n > 63)
+}
+
+fn saturating_div(a: i64, b: i64, __line: i64, __site: i64) -> i64 {
+    let whole = wrapping_div(a, b);
+    if checked_div(a, b).is_none() { MAX } else { whole }
+}
+
+fn unbounded_shl(a: i64, n: i64) -> i64 {
+    if n > 63 { 0 } else { a << n }
+}
+
+fn unbounded_shr(a: i64, n: i64) -> i64 {
+    a >> min(n, 63)
+}
+
+// The logarithm to a base, rounded down.
+fn ilog(n: i64, base: i64, __line: i64, __site: i64) -> i64 {
+    if n < 1 || base < 2 {
+        panic("`ilog` takes at least 1 and a base of at least 2, found {} and {}", n, base);
+    }
+    let mut out = 0;
+    let mut rest = n / base;
+    while rest > 0 {
+        rest = rest / base;
+        out += 1;
+    }
+    out
+}
+
+fn checked_ilog(n: i64, base: i64) -> option<i64> {
+    if n < 1 || base < 2 { none } else { some(ilog(n, base)) }
+}
+
+fn checked_ilog2(n: i64) -> option<i64> {
+    if n < 1 { none } else { some(ilog2(n)) }
+}
+
+fn checked_ilog10(n: i64) -> option<i64> {
+    if n < 1 { none } else { some(ilog10(n)) }
+}
+
+fn next_multiple_of(n: i64, m: i64, __line: i64, __site: i64) -> i64 {
+    let rest = n % __not_zero(m);
+    if rest == 0 { n } else { n + m - rest }
+}
+
+fn is_multiple_of(n: i64, m: i64) -> bool {
+    if m == 0 { n == 0 } else { n % m == 0 }
+}
+
+// The number in the middle of two, towards 0.
+fn midpoint(a: i64, b: i64) -> i64 {
+    let below = (a & b) + ((a ^ b) >> 1);
+    if below < 0 && (a ^ b) & 1 != 0 { below + 1 } else { below }
+}
+
+fn eq_ignore_ascii_case(byte: i64, other: i64) -> bool {
+    to_lower(byte) == to_lower(other)
+}
+
+fn to_ne_bytes(n: i64) -> vec<u8> {
+    to_le_bytes(n)
+}
+
+fn from_ne_bytes(bytes: &[u8]) -> i64 {
+    from_le_bytes(bytes)
+}
+
+fn to_be(n: i64) -> i64 {
+    swap_bytes(n)
+}
+
+fn from_be(n: i64) -> i64 {
+    swap_bytes(n)
+}
+
+fn to_le(n: i64) -> i64 {
+    n
+}
+
+fn from_le(n: i64) -> i64 {
+    n
+}
