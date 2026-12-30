@@ -48,7 +48,18 @@ fn Duration::from_secs_f64(seconds: f64, __line: i64, __site: i64) -> Duration {
     // The first number that is too large; what is no number is not below it.
     let made = if seconds < 18446744073709551616.0 {
         let whole = to_u64(seconds);
-        __duration(whole, to_i64(((seconds - to_f64(whole)) * 1e9).round()))
+        // In three parts, of which the first two have few enough digits to be exact as
+        // nanoseconds, so that the last one says which way a half goes.
+        let part = seconds - to_f64(whole);
+        let high = to_f64(to_i64(part * 134217728.0)) / 134217728.0;
+        let low = part - high;
+        let middle = to_f64(to_i64(low * 18014398509481984.0)) / 18014398509481984.0;
+        let first = to_i64(high * 1e9);
+        let rest = high * 1e9 - to_f64(first) + middle * 1e9;
+        let nanos = first + to_i64(rest);
+        let beyond = rest - to_f64(to_i64(rest)) - 0.5 + (low - middle) * 1e9;
+        let is_more = beyond > 0.0 || beyond == 0.0 && nanos % 2 == 1;
+        __duration(whole, nanos + to_i64(is_more))
     } else {
         none
     };
@@ -225,8 +236,13 @@ fn Instant::sub(later: Instant, earlier: Instant) -> Duration {
     Instant::duration_since(&later, earlier)
 }
 
-fn Instant::add(moment: Instant, d: Duration) -> Instant {
-    Instant { ns: moment.ns + to_i64(d.secs) * 1000000000 + d.nanos }
+fn Instant::add(moment: Instant, d: Duration, __line: i64, __site: i64) -> Instant {
+    // The clock counts nanoseconds, which is enough for 292 years.
+    let ns = if d.secs < 9000000000 { moment.ns + to_i64(d.secs) * 1000000000 + d.nanos } else { -1 };
+    if ns < moment.ns {
+        panic("overflow when adding duration to instant");
+    }
+    Instant { ns: ns }
 }
 
 // A moment of the clock of the system, as seconds and what is left since 1970 in UTC.

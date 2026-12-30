@@ -904,7 +904,10 @@ impl<'s> Checker<'s> {
                 let call = Node::new(Kind::Call, ".unwrap", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "take it out with `unwrap`".to_string()))
             }
-            (Ty::Ref(Ty::String, false), Ty::Vec(Ty::Char | Ty::String)) => {
+            (
+                Ty::Ref(Ty::String, false),
+                Ty::Vec(Ty::Char | Ty::String) | Ty::Named("range", [Ty::Char]),
+            ) => {
                 let nothing = Node::new(Kind::Str, "", vec![]);
                 let call = Node::new(Kind::Call, ".join", vec![n.clone(), nothing]);
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))

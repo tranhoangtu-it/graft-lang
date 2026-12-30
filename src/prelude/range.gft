@@ -1,7 +1,13 @@
 // Functions of `range`, the numbers of `a..b` as a value. They are of the kind `N` of its ends.
 fn rev<N>(r: range<N>) -> range<N> {
+    // There can be more of them than `count` says, so where all are there the end is the start.
+    let last = if r.step == 1 {
+        __word(&r.end) - to_i64(!r.through)
+    } else {
+        r.from + (r.count - 1) * r.step
+    };
     range {
-        from: r.from + (r.count - 1) * r.step,
+        from: last,
         step: -r.step,
         count: r.count,
         end: clone(&r.end),
@@ -14,10 +20,17 @@ fn step_by<N>(r: range<N>, step: i64, __line: i64, __site: i64) -> range<N> {
     if step < 1 {
         panic("a step is at least 1, found {}", step);
     }
+    let mut count = if r.count == 0 { 0 } else { (r.count - 1) / step + 1 };
+    if r.count == i64::MAX && r.step == 1 {
+        // As many as can be counted, or more: how far it is to the last one says how many.
+        let far = __word(&r.end).wrapping_sub(r.from).wrapping_sub(to_i64(!r.through));
+        let steps = to_u64(far) / to_u64(step);
+        count = if steps < 0x7fff_ffff_ffff_ffff { to_i64(steps) + 1 } else { i64::MAX };
+    }
     range {
         from: r.from,
         step: r.step * step,
-        count: (r.count + step - 1) / step,
+        count: count,
         end: clone(&r.end),
         through: r.through,
     }
@@ -51,10 +64,14 @@ fn contains<N>(r: range<N>, x: &N) -> bool {
     let x = __word(x);
     if r.step == 1 {
         // How far it is from the start, as a number without a sign, which is right for numbers
-        // of every kind and also where there are more of them than can be counted.
+        // of every kind.
         let at = x.wrapping_sub(r.from) ^ i64::MIN;
+        if r.count != i64::MAX {
+            return at < r.count ^ i64::MIN;
+        }
+        // Where there are more of them than can be counted the end says which are.
         let size = __word(&r.end).wrapping_sub(r.from) ^ i64::MIN;
-        return r.count > 0 && (at < size || r.through && at == size);
+        return at < size || r.through && at == size;
     }
     if r.count == 0 {
         return false;

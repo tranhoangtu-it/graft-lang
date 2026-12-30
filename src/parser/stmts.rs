@@ -546,7 +546,21 @@ impl Parser {
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
         // What never ends cannot be a list: it stays what gives its values one by one.
         let ends = !habits::is_lazy(&init, false);
+        // `let t = r.clone();` goes on where `r` is.
+        let is_copy = |n: &Node| match n.kind {
+            Kind::Call if matches!(&*n.val, "clone" | ".clone") => n.kids[0].kind == Kind::Var,
+            kind => kind == Kind::Var,
+        };
+        let of = match init.kind {
+            Kind::Call if is_copy(&init) => &init.kids[0].val,
+            _ => &init.val,
+        };
+        let from = self.handed_out.iter().find(|(known, _)| known == of);
+        let from = from.filter(|_| is_copy(&init)).map(|(_, until)| *until);
         self.handed_out.retain(|(known, _)| *known != name);
+        if let Some(until) = from {
+            self.handed_out.push((name.clone(), until));
+        }
         if is_asked && ends {
             let rest = &self.toks[self.pos..];
             let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
@@ -975,13 +989,16 @@ impl Parser {
         }
         self.bump()?;
         // `for i in 1.. {` goes on until something leaves it.
-        let to = match *self.peek() == T::LBrace && !inclusive {
+        let is_open = *self.peek() == T::LBrace && !inclusive;
+        let of_chars = is_open && items.kind == Kind::Char;
+        let to = match is_open {
+            true if of_chars => Node::new(Kind::Char, "\u{10FFFF}", vec![]).at(items.span),
             true => Node::new(Kind::Var, "i64::MAX", vec![]).at(items.span),
             false => self.header_expr()?,
         };
         let body = self.body_of(&changing)?;
         let end = body.span.end;
-        let kind = match inclusive {
+        let kind = match inclusive || of_chars {
             true => Kind::ForThrough,
             false => Kind::ForRange,
         };

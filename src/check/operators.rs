@@ -110,7 +110,12 @@ impl<'s> Checker<'s> {
     }
 
     /// The type of an operand that is looked at once more later.
-    fn operand_ahead<'a>(&mut self, n: &'a Node, at: usize, cx: &mut Cx<'a>) -> Option<Ty> {
+    pub(super) fn operand_ahead<'a>(
+        &mut self,
+        n: &'a Node,
+        at: usize,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
         let flow = cx.flow.clone();
         let before = self.diags.len();
         let looked = self.child(n, at, cx, |c, x, cx| c.peel(x, None, cx));

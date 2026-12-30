@@ -55,6 +55,16 @@ const MAKES: [&str; 5] = [
 
 const NO_LENGTH: &str = "an array is a list here, and nothing says how many elements a new one has in this map; declare the map with its type, `let mut m: HashMap<K, [i32; 3]> = ..`, or give them, as in `or_insert([0; 3])`";
 
+const ONE_KEY: &str = "the elements are looked for by their positions in `map[key]`, and working out this key changes something; give it a name first: `let key = ..;`";
+
+/// Whether working out a key once more gives another one, as far as the text says it.
+fn changes_something(key: &Node) -> bool {
+    let takes = matches!(&*key.val, ".next" | ".pop" | ".pop_front" | ".pop_back");
+    key.kind == Kind::Ref && key.val == "&mut"
+        || key.kind == Kind::Call && takes
+        || key.kids.iter().any(changes_something)
+}
+
 /// `map.entry(key).or_default()` as a call that makes the entry, for the place `&mut map[key]`.
 pub(crate) fn made_entry(place: Node) -> Node {
     made_with(place, call("empty", vec![]))
@@ -222,8 +232,8 @@ impl Parser {
                         return Ok(made_with(place, value));
                     }
                 }
-                // What is added to is no array.
-                None if is_changed => {}
+                // What is added to is no array, but one of its elements can be changed.
+                None if is_changed && *self.peek() != T::LBracket => {}
                 None => return self.err("E0005", NO_LENGTH.to_string()),
             }
         }
@@ -263,6 +273,13 @@ impl Parser {
         n.kind == Kind::Call && MAKES.contains(&n.val.as_str()) && !self.is_place_here(at)
     }
 
+    /// Whether `*n` is only another way to say `n`: `&mut *n` and `(*n).push(x)`.
+    pub(super) fn is_handed_on(&self, at: usize) -> bool {
+        let before = at.checked_sub(1).map(|i| &self.toks[i].t);
+        let in_parentheses = before == Some(&T::LParen) && *self.peek() == T::RParen;
+        before == Some(&T::Mut) || in_parentheses && matches!(self.peek2(), T::Dot | T::LBracket)
+    }
+
     /// Whether what follows `*n` changes it: `*n += 1`, `(*n).push(x)`, `&mut *n`.
     pub(super) fn is_place_here(&self, at: usize) -> bool {
         let before = at.checked_sub(1).map(|i| &self.toks[i].t);
@@ -276,7 +293,7 @@ impl Parser {
     /// `for x in map.entry(key).or_default().iter_mut().skip(1)`: such elements are found by their
     /// positions, so the entry is made by a statement of its own before the one that goes through
     /// it. `n` is the call of `iter_mut` in a chain that starts at `start`.
-    pub(super) fn entry_before(&mut self, n: &Node, start: u32) {
+    pub(super) fn entry_before(&mut self, n: &Node, start: u32) -> R<()> {
         let at = self.toks.partition_point(|t| t.start < start);
         let before = at.checked_sub(1).map(|i| &self.toks[i].t);
         // Anywhere else it is not sure that this comes to pass.
@@ -285,9 +302,15 @@ impl Parser {
             _ => false,
         };
         let goes_on = *self.peek() == T::Dot;
-        if begins && goes_on && n.kind == Kind::Call && n.kids[0].kind == Kind::Index {
-            self.before.push(made_entry(n.kids[0].clone()));
+        if goes_on && n.kind == Kind::Call && n.kids[0].kind == Kind::Index {
+            if changes_something(&n.kids[0].kids[1]) {
+                return self.err("E0002", ONE_KEY.to_string());
+            }
+            if begins {
+                self.before.push(made_entry(n.kids[0].clone()));
+            }
         }
+        Ok(())
     }
 
     /// The statement `s` with what has to be done before it, which comes first.

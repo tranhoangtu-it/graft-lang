@@ -831,6 +831,12 @@ impl<'a> Lowerer<'a> {
                 }
                 self.set(out[0], Expr::Get(*x));
                 self.set(*x, Expr::bin(Bin::Add, Expr::Get(*x), step.clone()));
+                if ty == Ty::Char && left.is_none() {
+                    // The numbers from D800 to DFFF are no characters.
+                    let is_none = Expr::bin(Bin::Eq, Expr::Get(*x), Expr::Const(0xD800));
+                    let after = vec![Stmt::Set(*x, Expr::Const(0xE000))];
+                    self.out.push(Stmt::If(is_none, after, Vec::new()));
+                }
                 Ok(())
             }
             Lazy::Made { f, may_end } => {

@@ -404,7 +404,8 @@ impl Parser {
             return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
         }
         // What a function lends is another name for a place; this is what is there.
-        if self.gives_place(&operand) || self.is_value_of_place(&operand, at) {
+        let is_there = self.gives_place(&operand) && !self.is_handed_on(at);
+        if is_there || self.is_value_of_place(&operand, at) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         if !self.keeps_stars || !matches!(operand.kind, Kind::Var | Kind::Call) {

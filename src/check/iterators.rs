@@ -368,9 +368,17 @@ impl<'s> Checker<'s> {
 
     /// `a..` as a value: the numbers from `a` on.
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        let kind = cx.written_number(None);
+        let is_char =
+            n.kids[0].kind == Kind::Char || self.operand_ahead(n, 0, cx) == Some(Ty::Char);
+        let kind = match is_char {
+            true => Ty::Char,
+            false => cx.written_number(None),
+        };
         self.ends(n, kind, cx);
         cx.chains.insert(std::ptr::from_ref(n) as usize, Vec::new());
+        if is_char {
+            return iter_of(kind);
+        }
         let kind = n.kids[0]
             .ty
             .get()

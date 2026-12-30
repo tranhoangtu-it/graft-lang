@@ -443,6 +443,15 @@ impl Parser {
             "next_back" if starts_over => "last",
             name => name,
         };
+        // The rest goes on from its end, which a list of what is left does not say.
+        let goes_on_after = |n: &Node| {
+            let is_lent = n.kind == Kind::Ref && n.val == "&mut" && habits::is_place(&n.kids[0]);
+            is_lent || n.kind == Kind::Call && n.val == ".by_ref"
+        };
+        if name == "rev" && kids.len() == 1 && goes_on_after(&kids[0]) {
+            let msg = "`rev` takes all values out of an iterator here, also those that nobody asks for; take them from its end with `next_back()`, or go through a copy: `it.clone().rev()`";
+            return self.err("E0002", msg.to_string());
+        }
         let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
             true => habits::taking(name, kids.len()),
             false => name,
@@ -531,7 +540,7 @@ impl Parser {
             elements::of_list(&mut n, &list);
         }
         if is_of_entry {
-            self.entry_before(&n, start);
+            self.entry_before(&n, start)?;
         }
         let is_entry = matches!(name, "or_default" | "or_insert" | "or_insert_with");
         if is_entry && n.kind == Kind::Ref && n.kids[0].kind == Kind::Index {

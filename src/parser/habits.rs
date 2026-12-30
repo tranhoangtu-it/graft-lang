@@ -769,8 +769,20 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "sum" | "product" if super::said::is_total(&args[0], types) => {
             call(&format!(".{name}::<{}>", types[0].name()), args)
         }
+        // `(3..).contains(&x)`, without going through what never ends.
+        "contains" if count == 2 && args[0].kind == Kind::Range && args[0].val == "a.." => {
+            let from = args.remove(0).kids.swap_remove(0);
+            let x = looked_at(args.swap_remove(0));
+            Node::new(Kind::Binary, "<=", vec![from, x])
+        }
         // `x.zip(1..)` counts along.
-        "zip" if count == 2 && args[1].kind == Kind::Range && args[1].val == "a.." => {
+        "zip"
+            if count == 2
+                && args[1].kind == Kind::Range
+                && args[1].val == "a.."
+                && args[1].kids[0].kind != Kind::Char
+                && !is_lazy(&args[0], false) =>
+        {
             let from = args.swap_remove(1).kids;
             args.extend(from);
             call(".zip_from", args)
@@ -1135,6 +1147,15 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             let body = new(Kind::Block, "", vec![made]);
             let make = new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body]);
             return call(".map", vec![call(all, vec![list]), make]);
+        }
+        // `let ((a, b), c): ((Vec<_>, Vec<_>), Vec<_>) = ..unzip()`
+        Some(ty) if ty.tuple_parts().is_some_and(|parts| parts.len() == 2) => {
+            let span = list.span;
+            let apart = call(".unzip", vec![list]).at(span);
+            return match two_kinds("unzip", &[], to) {
+                Some(kinds) => into_two(apart, kinds),
+                None => apart,
+            };
         }
         // What comes out of a function for lists is one already.
         _ if is_other(&list) => ".to_vec",

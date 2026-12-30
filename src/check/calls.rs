@@ -173,6 +173,12 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     }
 }
 
+/// Whether the values of a range or a set can be a list for the parameter, as an iterator over
+/// them is for `it: impl Iterator<Item = i32>`.
+fn takes_list_of(param: Ty, got: Ty) -> bool {
+    matches!(param.target(), Ty::Vec(_)) && got.items().is_some()
+}
+
 /// Whether it is a map, or what leads to one.
 fn is_map(ty: Ty, cx: &Cx<'_>) -> bool {
     let mut ty = cx.resolve(ty);
@@ -390,7 +396,10 @@ impl<'s> Checker<'s> {
             };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
-            let is_own = |c: &Callee<'_>| c.sig.params.first().is_some_and(|p| could_take(*p, got));
+            let is_own = |c: &Callee<'_>| {
+                let first = c.sig.params.first();
+                first.is_some_and(|p| could_take(*p, got) || takes_list_of(*p, got))
+            };
             let has_own =
                 |c: &Callee<'_>| c.of.is_some() || matches!(got, Ty::Named(..) | Ty::Dyn(..));
             if let Some(callee) = own.filter(is_own).filter(has_own) {
@@ -712,6 +721,15 @@ impl<'s> Checker<'s> {
             matches!(first, Some(Ty::Slice(..))) && got.is_some_and(|g| g.items().is_some())
         };
         let exact = known.iter().position(|c| fits(c) && !is_wide(c));
+        // `first(1..5)` is the `first` of the program, which takes a list, in any case.
+        let is_own = |c: &Callee<'_>| {
+            let first = c.sig.params.first().zip(got);
+            let takes = first.is_some_and(|(p, g)| takes_list_of(*p, g));
+            let takes = takes && c.sig.params.len() == n.kids.len();
+            !method && !sigs.runtime && !is_library(&c.full) && (takes || fits(c))
+        };
+        let own = known.iter().position(is_own);
+        let exact = own.or(exact);
         let best = exact.or_else(|| known.iter().position(fits));
         if let (None, Some(got)) = (best.filter(|_| got.is_some()), got.filter(|_| method)) {
             // What anything has that can be read or written to.
@@ -1746,7 +1764,10 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", a, msg, Some(fix));
             return;
         }
-        let is_parts = matches!(got, Ty::Vec(Ty::Char | Ty::String));
+        let is_parts = matches!(
+            got,
+            Ty::Vec(Ty::Char | Ty::String) | Ty::Named("range", [Ty::Char])
+        );
         let is_joined = is_parts && matches!(param, Ty::Ref(Ty::String, false));
         // Any other borrowed parameter is not converted by a call around it.
         if matches!(param, Ty::Ref(..) | Ty::Slice(..)) && !is_joined {

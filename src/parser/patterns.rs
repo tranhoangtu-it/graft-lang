@@ -6,6 +6,9 @@ use crate::types::{tuple_name, Ty};
 
 use super::{habits, Parser, R};
 
+/// What to say of `1..`, `..=9` and `LOW..=HIGH` as patterns.
+const TWO_ENDS: &str = "a range in a pattern has a number or a character on both sides, as in `1..=9`; for a named end, or for none, write a guard: `n if n >= LOW => ..`";
+
 impl Parser {
     /// `if cond` after the patterns of an arm.
     pub(super) fn guard(&mut self) -> R<Option<Node>> {
@@ -77,8 +80,14 @@ impl Parser {
                     Ok(())
                 })?;
             }
+            if matches!(self.peek(), T::DotDot | T::DotDotEq) && binds.is_empty() {
+                return self.err("E0002", TWO_ENDS.to_string());
+            }
             let name = habits::variant(&name);
             return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
+        }
+        if matches!(self.peek(), T::DotDot | T::DotDotEq) {
+            return self.err("E0002", TWO_ENDS.to_string());
         }
         let from = self.literal()?;
         let is_open = *self.peek() == T::DotDot;
@@ -86,6 +95,10 @@ impl Parser {
             return Ok(from);
         }
         self.bump()?;
+        let is_literal = matches!(self.peek(), T::Int(_) | T::Typed(_) | T::Char(_) | T::Minus);
+        if !is_literal {
+            return self.err("E0002", TWO_ENDS.to_string());
+        }
         let mut to = self.literal()?;
         if is_open {
             // `1..5` is `1..=4`.
