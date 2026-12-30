@@ -977,7 +977,18 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 }
 
 /// Functions that change nothing about what they are called on, whatever that is.
-pub(super) const LOOKS: [&str; 26] = [
+pub(super) const LOOKS: [&str; 37] = [
+    "front",
+    "back",
+    "peek",
+    "first_key_value",
+    "last_key_value",
+    "starts_with",
+    "ends_with",
+    "to_uppercase",
+    "to_lowercase",
+    "trim",
+    "split",
     "iter",
     "len",
     "is_empty",

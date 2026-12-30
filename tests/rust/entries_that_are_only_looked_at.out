@@ -1,0 +1,21 @@
+None
+Some(3)
+1
+None
+None
+3
+None
+Some(4)
+1
+"" true
+{1: "q", 2: "ab"}
+None
+Some((5, 'x'))
+{1: {5: 'x'}}
+OccupiedEntry { key: "a", value: [4], .. } OccupiedEntry {
+    key: "a",
+    value: [
+        4,
+    ],
+    ..
+}

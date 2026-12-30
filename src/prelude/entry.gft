@@ -127,7 +127,13 @@ fn OccupiedEntry::debug_text<P, K, V>(e: &OccupiedEntry<P, K, V>) -> string {
     let asked = asked_format();
     let value: &mut V = __own(e.at);
     let mut f = "";
-    f.debug_struct("OccupiedEntry", &asked).part_named("key", &e.key).part_named("value", value).end_parts();
+    let parts = f.debug_struct("OccupiedEntry", &asked).part_named("key", &e.key).part_named("value", value);
+    // That of a `HashMap` says that there is more to it.
+    if e.is_tree {
+        parts.end_parts();
+    } else {
+        parts.end_open();
+    }
     f
 }
 
