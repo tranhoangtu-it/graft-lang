@@ -1,0 +1,8 @@
+[Cell { value: 9 }, Cell { value: 2 }, Cell { value: 3 }] 14
+[RefCell { value: "a" }, RefCell { value: "bc" }]
+[1, 2] 2
+[2, 2]
+[0, 1, 2] Some(4)
+Some(Cell { value: 5 })
+3
+[10, 11, 12]
