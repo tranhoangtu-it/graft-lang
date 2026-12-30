@@ -57,7 +57,7 @@ impl<'s> Checker<'s> {
         let variant = last_part(&n.val);
         let head = &n.val[..n.val.len() - variant.len()];
         let list = names.join(", ");
-        let fix = self.did_you_mean(cx, n, variant, names.into_iter(), |best| {
+        let fix = self.member_you_mean(cx, n, (variant, owner), names.into_iter(), |best| {
             format!("{head}{best}")
         });
         let msg = format!("enum `{owner}` has no variant `{variant}`; it has {list}");

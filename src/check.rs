@@ -953,15 +953,65 @@ impl<'s> Checker<'s> {
         names: impl Iterator<Item = &'n str>,
         rename: impl Fn(&str) -> String,
     ) -> Option<Fix> {
+        self.look_alike(cx, n, name, names, rename, |best| {
+            self.is_of_program(best, cx)
+        })
+    }
+
+    /// The same for a field or a variant of the type `owner`.
+    fn member_you_mean<'n>(
+        &self,
+        cx: &Cx<'_>,
+        n: &Node,
+        (name, owner): (&str, &str),
+        names: impl Iterator<Item = &'n str>,
+        rename: impl Fn(&str) -> String,
+    ) -> Option<Fix> {
+        let is_own = !self.sigs.is_library_type(owner);
+        self.look_alike(cx, n, name, names, rename, |_| is_own)
+    }
+
+    /// A name that only looks like the one that is written is put in by itself when the program
+    /// declares it: then it was a slip. One of the library can be another function than the one
+    /// that was meant, as `fold` is for the `rfold` of Rust, so it is no more than a guess.
+    fn look_alike<'n>(
+        &self,
+        cx: &Cx<'_>,
+        n: &Node,
+        name: &str,
+        names: impl Iterator<Item = &'n str>,
+        rename: impl Fn(&str) -> String,
+        is_own: impl Fn(&str) -> bool,
+    ) -> Option<Fix> {
         let names: Vec<&str> = names.collect();
         let near = closest(name, &names)?;
         let mut renamed = n.clone();
         renamed.val = rename(&near.name);
         let fix = self.swap(cx, n, &renamed, format!("did you mean `{}`?", near.name));
-        Some(match near.sure && !foreign::is_of_rust(name) {
-            true => fix,
-            false => fix.guess(),
-        })
+        Some(
+            match near.sure && !foreign::is_of_rust(name) && is_own(&near.name) {
+                true => fix,
+                false => fix.guess(),
+            },
+        )
+    }
+
+    /// Whether the program itself declares what goes by this name: a variable, a function, a
+    /// constant, a type or a variant of one of its enums.
+    fn is_of_program(&self, name: &str, cx: &Cx<'_>) -> bool {
+        let of_library = |full: &str| full.split("::").next() == Some(crate::defs::LIBRARY);
+        if cx.names().any(|v| v == name) {
+            return true;
+        }
+        if let Some((full, _)) = self.sigs.find_function(name, cx.module) {
+            return !of_library(&full);
+        }
+        if let Some((full, _)) = self.sigs.find_constant(name, cx.module) {
+            return !of_library(&full);
+        }
+        let owner = name.rsplit_once("::").map_or(name, |(owner, _)| owner);
+        let ty = self.sigs.find_type(owner, cx.module);
+        ty.is_some_and(|t| !self.sigs.is_library_type(t) && !of_library(t))
     }
 
     /// What to say about an unknown name whose module does not exist.

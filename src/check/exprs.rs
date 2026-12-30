@@ -506,8 +506,9 @@ impl<'s> Checker<'s> {
                     self.child(init, 0, cx, |c, v, cx| c.look(v, None, cx));
                     let names: Vec<&str> = def.names().collect();
                     let list = names.join(", ");
+                    let wrong = (init.val.as_str(), name);
                     let fix =
-                        self.did_you_mean(cx, init, &init.val, names.into_iter(), str::to_string);
+                        self.member_you_mean(cx, init, wrong, names.into_iter(), str::to_string);
                     let msg = format!(
                         "struct `{name}` has no field `{}`; its fields are {list}",
                         init.val
@@ -569,7 +570,8 @@ impl<'s> Checker<'s> {
                 None => {
                     let list = names.join(", ");
                     let names = names.iter().copied().filter(|n| !n.is_empty());
-                    let fix = self.did_you_mean(cx, init, &init.val, names, str::to_string);
+                    let wrong = (init.val.as_str(), found.owner);
+                    let fix = self.member_you_mean(cx, init, wrong, names, str::to_string);
                     let msg = match list.trim_matches([',', ' ']).is_empty() {
                         true => format!("the values of `{}` have no names; write `{0}(..)`", n.val),
                         false => format!("`{}` has no `{}`; it has {list}", n.val, init.val),

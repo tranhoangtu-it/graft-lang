@@ -547,7 +547,7 @@ impl<'s> Checker<'s> {
             let Some(at) = def.position(field) else {
                 let names: Vec<&str> = def.names().collect();
                 let list = names.join(", ");
-                let fix = self.did_you_mean(cx, n, field, names.into_iter(), |best| {
+                let fix = self.member_you_mean(cx, n, (field, name), names.into_iter(), |best| {
                     let mut parts: Vec<&str> = path.split('.').collect();
                     parts[i] = best;
                     let head = &n.val[..n.val.len() - path.len()];
