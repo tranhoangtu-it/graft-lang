@@ -566,6 +566,8 @@ fn side(n: &Node, sigs: &Signatures) -> Side {
             "a..b" if n.kids[0].kind != Kind::Char => Side::Placed,
             _ => Side::Counted,
         },
+        // A function of the program can have any of these names.
+        (Kind::Call, Some(Ty::Named(full, _))) if !full.starts_with("std::") => by_type(n, sigs),
         (Kind::Call, Some(Ty::Named(full, _))) => match without_seen(last_part(full)) {
             "map" | "enumerate" | "skip" => of(0),
             "take" | "rev" | "step_by" | "peekable" => match of(0) {
