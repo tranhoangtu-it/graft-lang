@@ -380,6 +380,34 @@ impl Parser {
         })
     }
 
+    /// A function of such a type as a value, as in `.map(RefCell::new)`: a lambda that calls it.
+    pub(super) fn shared_path(&self, name: &str) -> Option<Node> {
+        let (owner, last) = inside(name).rsplit_once("::")?;
+        let is_holder = matches!(
+            owner,
+            "Arc" | "Rc" | "Box" | "RefCell" | "Cell" | "Mutex" | "RwLock"
+        );
+        if !is_holder || self.declares(owner) {
+            return None;
+        }
+        let is_method = matches!(last, "get" | "take" | "into_inner");
+        let is_function = matches!(
+            last,
+            "new" | "clone" | "strong_count" | "weak_count" | "downgrade"
+        );
+        if !is_method && !is_function {
+            return None;
+        }
+        Some(habits::function_of(&["x"], |args| {
+            if is_method {
+                return habits::method(last, args, &[]);
+            }
+            let made = self.shared_function(name, args);
+            let made = made.or_else(|args| habits::function(name, args));
+            made.unwrap_or_else(|args| habits::call(name, args))
+        }))
+    }
+
     /// The arguments of a method without those that only say how an atomic step is ordered.
     pub(super) fn without_orders(args: &mut Vec<Node>) {
         let mut at = 0;

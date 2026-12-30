@@ -923,7 +923,8 @@ impl Parser {
             name = whole.clone();
         }
         if *self.peek() != T::LParen {
-            if let Some(function) = habits::function_path(&name, &types) {
+            let of_handle = self.shared_path(&name);
+            if let Some(function) = of_handle.or_else(|| habits::function_path(&name, &types)) {
                 return Ok(function.at(self.span(s, e)));
             }
         }

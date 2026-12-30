@@ -1068,7 +1068,7 @@ const OF_TWO: [&str; 22] = [
 ];
 
 /// A lambda with these names, and what it gives for them.
-fn function_of(names: &[&str], value: impl FnOnce(Vec<Node>) -> Node) -> Node {
+pub(super) fn function_of(names: &[&str], value: impl FnOnce(Vec<Node>) -> Node) -> Node {
     let of_kind = |kind: Kind| names.iter().map(move |n| Node::new(kind, *n, vec![]));
     let body = Node::new(Kind::Block, "", vec![value(of_kind(Kind::Var).collect())]);
     Node::new(
