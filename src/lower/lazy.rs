@@ -68,6 +68,13 @@ pub(super) enum Lazy {
     Repeat {
         place: Place,
     },
+    /// The values of a whole chain over and over again: when there is none left, what the chain
+    /// remembers gets back what it `starts` with, but only once for a value.
+    Again {
+        of: Rc<Lazy>,
+        starts: Vec<(Local, Local)>,
+        ends: Local,
+    },
     Successors {
         state: Place,
         f: Local,
@@ -127,6 +134,13 @@ pub(super) enum Lazy {
         b: Rc<Lazy>,
         first: Ty,
     },
+    /// The pairs of a `zip`, when as many values as are `left` were taken out of its second side.
+    After {
+        of: Rc<Lazy>,
+        other: Rc<Lazy>,
+        second: Ty,
+        left: Local,
+    },
     Chain {
         a: Rc<Lazy>,
         b: Rc<Lazy>,
@@ -163,6 +177,47 @@ pub(super) enum Lazy {
 pub(super) struct Given {
     pub(super) place: Place,
     is_own: bool,
+}
+
+impl Lazy {
+    /// What a chain remembers from one value to the next. `check::can_repeat` knows for which
+    /// chains that is all.
+    fn remembers(&self, found: &mut Vec<Local>) {
+        match self {
+            Lazy::List { at, .. } | Lazy::Places { at, .. } => found.push(*at),
+            Lazy::Numbers { x, left, .. } => {
+                found.push(*x);
+                found.extend(*left);
+            }
+            Lazy::Map { of, .. }
+            | Lazy::Filter { of, .. }
+            | Lazy::FilterMap { of, .. }
+            | Lazy::Inspect { of, .. }
+            | Lazy::Present { of, .. } => of.remembers(found),
+            Lazy::Take { of, left: own }
+            | Lazy::Skip { of, left: own }
+            | Lazy::SkipWhile {
+                of, is_over: own, ..
+            }
+            | Lazy::StepBy {
+                of, has_begun: own, ..
+            }
+            | Lazy::Enumerate { of, i: own, .. } => {
+                found.push(*own);
+                of.remembers(found);
+            }
+            Lazy::Zip { a, b, .. } => {
+                a.remembers(found);
+                b.remembers(found);
+            }
+            Lazy::Chain { a, b, is_second } => {
+                found.push(*is_second);
+                a.remembers(found);
+                b.remembers(found);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// What happens when there is no value left.
@@ -406,14 +461,11 @@ impl<'a> Lowerer<'a> {
             }));
         }
         if let (Kind::Call, Some((name, types))) = (n.kind, self.target(n)) {
-            if let Some(function) = name.strip_prefix("std::iter::") {
-                // Whoever takes the values one by one needs no list of them.
-                if function == "to_vec" {
-                    return self.open(&n.kids[0]);
-                }
+            let gives_chain = chained(self.ty(n)?).is_some();
+            if let Some(function) = name.strip_prefix("std::iter::").filter(|_| gives_chain) {
                 return self.stage(n, function, types).map(Rc::new);
             }
-            if chained(self.ty(n)?).is_some() {
+            if gives_chain {
                 return self.open_function(n, name, types);
             }
             // One of a range stays one if that is what comes out.
@@ -584,6 +636,19 @@ impl<'a> Lowerer<'a> {
                 let state = Place::at(self.in_chain(first, ty)?);
                 let f = self.function_in(&n.kids[1])?;
                 return Ok(Lazy::Successors { state, f });
+            }
+            "cycle" if !self.sigs.runtime && check::is_loud(&n.kids[0], self.sigs) => {
+                let of = self.open(&n.kids[0])?;
+                let mut state = Vec::new();
+                of.remembers(&mut state);
+                let mut starts = Vec::new();
+                for l in state {
+                    let start = self.word_local();
+                    self.set(start, Expr::Get(l));
+                    starts.push((l, start));
+                }
+                let ends = self.word_local();
+                return Ok(Lazy::Again { of, starts, ends });
             }
             "cycle" => {
                 let elem = types[0];
@@ -1056,11 +1121,14 @@ impl<'a> Lowerer<'a> {
                 self.look(of, ty, end)
             }
             Lazy::Skip { of, left } => {
-                self.again(|s| {
-                    s.one_less(*left, &End::leave());
-                    s.look(of, ty, &end.deeper())?;
-                    Ok(())
-                })?;
+                match self.jumps(of, ty) {
+                    true => self.go_behind(of, *left),
+                    false => self.again(|s| {
+                        s.one_less(*left, &End::leave());
+                        s.look(of, ty, &end.deeper())?;
+                        Ok(())
+                    })?,
+                }
                 self.look(of, ty, end)
             }
             Lazy::SkipWhile { of, f, is_over } => self.until(|s| {
@@ -1129,6 +1197,87 @@ impl<'a> Lowerer<'a> {
             Ok(())
         })?;
         found.map_or_else(|| internal("a loop that finds nothing"), Ok)
+    }
+
+    /// Asks a chain for as many values as are `left` to be left out.
+    fn leave_out(&mut self, of: &Lazy, left: Local, ty: Ty, out: &[Local], end: &End) -> R<()> {
+        self.again(|s| {
+            s.one_less(left, &End::leave());
+            s.pull(of, ty, out, &end.deeper())?;
+            s.drop_words(out, ty)
+        })
+    }
+
+    /// Whether values of type `ty` can be left out without asking for them: they stay in their
+    /// lists or own nothing, and no function is called for them.
+    fn jumps(&self, lazy: &Lazy, ty: Ty) -> bool {
+        let parts = ty.tuple_parts();
+        match (lazy, parts) {
+            (Lazy::List { stays, .. }, _) => *stays || !self.layouts.is_owned(ty),
+            (Lazy::Places { .. } | Lazy::Numbers { .. }, _) => true,
+            (Lazy::Enumerate { of, .. }, Some([_, of_it])) => self.jumps(of, *of_it),
+            (Lazy::Zip { a, b, first }, Some([_, second])) => {
+                self.jumps(a, *first) && self.jumps(b, *second)
+            }
+            (Lazy::Take { of, .. }, _) => self.jumps(of, ty),
+            _ => false,
+        }
+    }
+
+    /// Goes on behind the next values of such a chain, as many as are `left`, or to its end.
+    fn go_behind(&mut self, lazy: &Lazy, left: Local) {
+        // No list is as long as that, and a multiple of it still is a number.
+        const FAR: i64 = 1 << 40;
+        let is_far = Expr::bin(Bin::Gt, Expr::Get(left), Expr::Const(FAR));
+        let far = vec![Stmt::Set(left, Expr::Const(FAR))];
+        self.out.push(Stmt::If(is_far, far, Vec::new()));
+        let around = std::mem::take(&mut self.out);
+        self.leave_behind(lazy, left);
+        self.set(left, Expr::Const(0));
+        let steps = std::mem::replace(&mut self.out, around);
+        let is_some = Expr::bin(Bin::Gt, Expr::Get(left), Expr::Const(0));
+        self.out.push(Stmt::If(is_some, steps, Vec::new()));
+    }
+
+    fn leave_behind(&mut self, lazy: &Lazy, left: Local) {
+        match lazy {
+            Lazy::List { at, end, step, .. } | Lazy::Places { at, end, step, .. } => {
+                let bytes = Expr::bin(Bin::Mul, Expr::Get(left), Expr::Const(*step));
+                self.set(*at, Expr::bin(Bin::Add, Expr::Get(*at), bytes));
+                let past = if *step > 0 { Bin::Gt } else { Bin::Lt };
+                let is_past = Expr::bin(past, Expr::Get(*at), end.clone());
+                let back = vec![Stmt::Set(*at, end.clone())];
+                self.out.push(Stmt::If(is_past, back, Vec::new()));
+            }
+            Lazy::Numbers {
+                x,
+                step,
+                left: of_all,
+            } => {
+                let more = Expr::bin(Bin::Mul, Expr::Get(left), step.clone());
+                self.set(*x, Expr::bin(Bin::Add, Expr::Get(*x), more));
+                if let Some(all) = of_all {
+                    self.set(*all, Expr::bin(Bin::Sub, Expr::Get(*all), Expr::Get(left)));
+                }
+            }
+            Lazy::Enumerate { of, i, step } => {
+                let more = Expr::bin(Bin::Mul, Expr::Get(left), Expr::Const(*step));
+                self.set(*i, Expr::bin(Bin::Add, Expr::Get(*i), more));
+                self.leave_behind(of, left);
+            }
+            Lazy::Zip { a, b, .. } => {
+                self.leave_behind(a, left);
+                self.leave_behind(b, left);
+            }
+            Lazy::Take { of, left: some } => {
+                self.set(
+                    *some,
+                    Expr::bin(Bin::Sub, Expr::Get(*some), Expr::Get(left)),
+                );
+                self.leave_behind(of, left);
+            }
+            _ => {}
+        }
     }
 
     /// Does what is to be done at the end if nothing is left to be counted.
@@ -1332,12 +1481,38 @@ impl<'a> Lowerer<'a> {
                 self.pull(of, ty, out, end)
             }
             Lazy::Skip { of, left } => {
-                self.again(|s| {
-                    s.one_less(*left, &End::leave());
-                    s.pull(of, ty, out, &end.deeper())?;
-                    s.drop_words(out, ty)
-                })?;
+                match self.jumps(of, ty) {
+                    true => self.go_behind(of, *left),
+                    false => self.leave_out(of, *left, ty, out, end)?,
+                }
                 self.pull(of, ty, out, end)
+            }
+            Lazy::After {
+                of,
+                other,
+                second,
+                left,
+            } => {
+                let value = self.locals_of(*second)?;
+                self.leave_out(other, *left, *second, &value, end)?;
+                self.pull(of, ty, out, end)
+            }
+            Lazy::Again { of, starts, ends } => {
+                self.set(*ends, Expr::Const(0));
+                self.again(|s| {
+                    // Behind the last value it begins again, and if there is none then, it is over.
+                    let is_over = Expr::bin(Bin::Eq, Expr::Get(*ends), Expr::Const(2));
+                    s.out
+                        .push(Stmt::If(is_over, end.deeper().stmts(), Vec::new()));
+                    let mut again = vec![Stmt::Set(*ends, add(Expr::Get(*ends), 1))];
+                    let restored = starts
+                        .iter()
+                        .map(|(l, start)| Stmt::Set(*l, Expr::Get(*start)));
+                    again.extend(restored);
+                    s.pull(of, ty, out, &End::next_round(again))?;
+                    s.out.push(Stmt::Break(0));
+                    Ok(())
+                })
             }
             Lazy::SkipWhile { of, f, is_over } => self.again(|s| {
                 s.pull(of, ty, out, &end.deeper())?;
@@ -1872,6 +2047,8 @@ impl<'a> Lowerer<'a> {
             }
             None => self.with_zips(&s.kids[0], true, |l| l.open(&s.kids[0]))?,
         };
+        // There may be no copy of what is behind a `dyn`.
+        let looks = self.types.has_object(ty).is_some() && self.lends(&lazy, ty);
         let i = match first {
             Some(name) if name != "_" => Some((name, self.zero())),
             _ => None,
@@ -1883,7 +2060,13 @@ impl<'a> Lowerer<'a> {
             l.hidden.stays = true;
         }
         let body = self.aside(|l| {
-            l.pull(&lazy, ty, &out, &End::leave())?;
+            let seen = match looks {
+                true => Some(l.look(&lazy, ty, &End::leave())?),
+                false => {
+                    l.pull(&lazy, ty, &out, &End::leave())?;
+                    None
+                }
+            };
             let mark = l.vars.len();
             if let Some((name, i)) = i {
                 let mut now = Expr::Get(i);
@@ -1892,8 +2075,16 @@ impl<'a> Lowerer<'a> {
                 l.vars
                     .push(Var::plain(name, Ty::I64, Place::Words(vec![now])));
             }
-            let values = out.iter().map(|o| Expr::Get(*o)).collect();
-            l.declare_given(second, ty, values)?;
+            match seen {
+                Some(place) => {
+                    let seen = Ty::Ref(ty.leak(), false);
+                    l.declare_seen(second, seen, place, Self::name_place)?;
+                }
+                None => {
+                    let values = out.iter().map(|o| Expr::Get(*o)).collect();
+                    l.declare_given(second, ty, values)?;
+                }
+            }
             l.block(&s.kids[1])?;
             l.leave(mark)?;
             if !l.flow.stopped {

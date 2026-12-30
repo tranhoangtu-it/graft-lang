@@ -123,9 +123,16 @@ pub(super) fn lent_from<'n>(n: &'n Node, sigs: &Signatures) -> Option<Vec<&'n No
         };
         n.kids[..sides].iter().all(|k| picked(k, found))
     }
-    in_turn(n, sigs)?;
+    let first = n.kids.first()?;
+    let is_chain = first
+        .ty
+        .get()
+        .is_some_and(|ty| super::chained(ty).is_some());
+    if !is_chain {
+        in_turn(n, sigs)?;
+    }
     let mut found = Vec::new();
-    picked(n.kids.first()?, &mut found).then_some(found)
+    picked(first, &mut found).then_some(found)
 }
 
 /// Whether a call for lists goes through elements where they are, one after the other, and nobody

@@ -114,7 +114,7 @@ const CUTS: [&str; 24] = [
 ];
 
 /// Which of them give the values themselves again.
-const PICKS: [&str; 9] = [
+const PICKS: [&str; 11] = [
     "filter",
     "take",
     "skip",
@@ -124,6 +124,8 @@ const PICKS: [&str; 9] = [
     "enumerate",
     "zip",
     "chain",
+    "rev",
+    "inspect",
 ];
 
 /// Whose own work is done by the functions of the type of the values.
@@ -357,7 +359,11 @@ fn order_by<'n>(n: &'n Node, by_one: bool, sigs: &Signatures) -> Order<'n> {
     match function {
         "zip" | "chain" => {
             let other = order_by(&n.kids[1], first_by_one, sigs);
-            let is_known = function == "chain" || counts(n, by_one, sigs).is_some();
+            // Where a function gives arrays, Rust can know in advance how many values there are.
+            // Then the first side is called once more here, which nobody notices unless it fails
+            // for just that value.
+            let is_given = !all.has_more() && side(n, sigs) == Side::Given;
+            let is_known = function == "chain" || counts(n, by_one, sigs).is_some() || is_given;
             if !is_known && !all.marks.is_empty() {
                 all.blame(n, function);
             }
@@ -375,8 +381,10 @@ fn order_by<'n>(n: &'n Node, by_one: bool, sigs: &Signatures) -> Order<'n> {
             }
         }
         "cycle" if !all.marks.is_empty() => {
-            all.is_told |= all.has_more();
-            all.blame(n, function);
+            all.is_told = true;
+            if !can_repeat(&n.kids[0], sigs) {
+                all.blame(n, function);
+            }
         }
         _ => {}
     }
@@ -443,6 +451,40 @@ pub(crate) fn is_loud(n: &Node, sigs: &Signatures) -> bool {
     !order(n, sigs).marks.is_empty()
 }
 
+/// Whether Rust knows how many values come out of a chain without calling its functions, and so
+/// it is known here.
+pub(crate) fn is_measured(n: &Node, sigs: &Signatures) -> bool {
+    is_loud(n, sigs) && is_counted(n)
+}
+
+/// Whether the functions of a chain can be called for the same values again: it begins with
+/// lists that stay, or with values that own nothing.
+fn can_repeat(n: &Node, sigs: &Signatures) -> bool {
+    // A copy of the function would begin with the state that this one had at the start.
+    let has_state = |f: &Node| {
+        let changes = matches!(f.target.get(), Some(Ty::Named(names, _)) if !names.is_empty());
+        f.kind == Kind::Lambda && f.val == "move" && changes
+    };
+    let n = through(n);
+    let sides = match in_chain(n) {
+        None => {
+            let elem = n.ty.get().and_then(|t| t.target().element());
+            let is_list =
+                n.ty.get()
+                    .is_some_and(|t| t.target().is_range() || elem.is_some());
+            let stays = crate::lower::is_place(n) || elem.is_none_or(|e| !sigs.is_owned(e));
+            return is_list && stays;
+        }
+        Some(
+            "map" | "filter" | "filter_map" | "take" | "skip" | "take_while" | "skip_while"
+            | "map_while" | "step_by" | "enumerate" | "inspect" | "flatten_some" | "flatten_ok",
+        ) => 1,
+        Some("zip" | "chain") => 2,
+        Some(_) => return false,
+    };
+    !n.kids[1..].iter().any(has_state) && n.kids[..sides].iter().all(|k| can_repeat(k, sigs))
+}
+
 /// The part of a chain that `len` is asked of: Rust knows how many values there are without
 /// calling the functions of a `map`.
 pub(crate) fn counted(n: &Node) -> &Node {
@@ -457,7 +499,10 @@ pub(crate) fn counted(n: &Node) -> &Node {
 fn is_counted(n: &Node) -> bool {
     let n = through(n);
     match in_chain(n) {
-        Some("map" | "enumerate" | "rev" | "inspect" | "take" | "skip") => is_counted(&n.kids[0]),
+        Some("map" | "enumerate" | "rev" | "inspect" | "take" | "skip" | "step_by") => {
+            is_counted(&n.kids[0])
+        }
+        Some("zip") => n.kids[..2].iter().all(is_counted),
         Some(_) => false,
         None => n.ty.get().is_some_and(|ty| chained(ty).is_none()),
     }
@@ -473,7 +518,13 @@ fn can_turn(n: &Node, sigs: &Signatures) -> bool {
         Some("map" | "filter" | "filter_map" | "flatten_some" | "flatten_ok" | "inspect") => {
             can_turn(&n.kids[0], sigs)
         }
-        Some("enumerate" | "take" | "skip") => is_counted(&n.kids[0]) && can_turn(&n.kids[0], sigs),
+        Some("enumerate" | "take" | "skip" | "step_by") => {
+            is_counted(&n.kids[0]) && can_turn(&n.kids[0], sigs)
+        }
+        Some("zip") => {
+            let mut sides = n.kids[..2].iter();
+            sides.all(|k| is_counted(k) && can_turn(k, sigs))
+        }
         Some("chain") => n.kids[..2].iter().all(|k| can_turn(k, sigs)),
         Some("rev") => true,
         _ => false,
@@ -494,6 +545,9 @@ enum Side {
     /// Nothing is known before the end.
     Open,
     Endless,
+    /// The values are those of lists that a function gives: only if they all are arrays of one
+    /// length, which was not kept, it is known how many there are.
+    Given,
     /// This depends on something that cannot be seen here.
     Unknown,
 }
@@ -529,7 +583,7 @@ fn side(n: &Node, sigs: &Signatures) -> Side {
             | "chars" | "char_indices" | "lines" | "words" | "split" => Side::Open,
             "chunks" | "windows" | "chunks_exact" | "bytes" => Side::Placed,
             "to_vec" => Side::Listed,
-            "flat_map" => Side::Unknown,
+            "flat_map" => Side::Given,
             _ => by_type(n, sigs),
         },
         _ => by_type(n, sigs),
@@ -547,16 +601,38 @@ fn by_type(n: &Node, sigs: &Signatures) -> Side {
     }
 }
 
+/// Whether an expression is a list that nobody else has, by which `zip` takes it apart.
+fn is_made(n: &Node) -> bool {
+    let full = match n.target.get() {
+        Some(Ty::Named(full, _)) => full,
+        _ => return false,
+    };
+    let is_list = matches!(n.ty.get(), Some(Ty::Vec(_) | Ty::Arr(..)));
+    let copies = matches!(last_part(full), "clone" | "to_vec" | "to_owned" | "take");
+    n.kind == Kind::Call && is_list && (copies || !full.starts_with("std::"))
+}
+
 /// Whether a `zip` looks how long its sides are. `by_one` says that it is asked for one value
 /// after the other, and not for all at once. `None` if that is not known.
 fn counts(n: &Node, by_one: bool, sigs: &Signatures) -> Option<bool> {
-    let [a, b] = [&n.kids[0], &n.kids[1]].map(|k| side(k, sigs));
+    let [a, mut b] = [&n.kids[0], &n.kids[1]].map(|k| side(k, sigs));
+    if b == Side::Placed && is_made(&n.kids[1]) {
+        b = Side::Listed;
+    }
     match a.max(b) {
         _ if b == Side::Endless => Some(false),
         Side::Placed => Some(true),
         Side::Counted => Some(!by_one),
-        Side::Listed => (!by_one).then_some(true),
+        // One that is taken apart as the second side is not reached by the position.
+        Side::Listed => match by_one {
+            true => (b == Side::Listed).then_some(false),
+            false => Some(true),
+        },
         Side::Open | Side::Endless => Some(false),
+        Side::Given => {
+            let is_open = matches!(a.min(b), Side::Open | Side::Endless);
+            (by_one || is_open).then_some(false)
+        }
         Side::Unknown => (a.min(b) == Side::Open).then_some(false),
     }
 }
@@ -618,13 +694,13 @@ pub(crate) fn counting(n: &Node, in_loop: bool, sigs: &Signatures) -> Vec<usize>
 
 /// The first loop or chain below a node that goes through a list one value after the other while
 /// a round of the loop or a function of the chain changes it, with the name of the variable.
-/// `loops` are the loops that change something which stands in what they go through.
+/// `changes` are the places that loops and lambdas change, by the addresses of their nodes.
 pub(super) fn disturbed<'n>(
     n: &'n Node,
-    loops: &[(usize, String)],
+    changes: &[(usize, String)],
     sigs: &Signatures,
 ) -> Option<(&'n Node, String)> {
-    fn sources<'n>(n: &'n Node, found: &mut Vec<&'n str>) {
+    fn sources(n: &Node, found: &mut Vec<String>) {
         let n = through(n);
         if let Some(function) = in_chain(n) {
             let sides = if matches!(function, "zip" | "chain") {
@@ -634,44 +710,116 @@ pub(super) fn disturbed<'n>(
             };
             return n.kids[..sides].iter().for_each(|k| sources(k, found));
         }
-        match n.kind {
-            Kind::Var => found.extend(n.val.split('.').next()),
-            Kind::Field | Kind::Index => sources(&n.kids[0], found),
-            _ => {}
-        }
+        found.extend(place(n));
     }
-    fn changed(n: &Node, found: &mut Vec<&'static str>) {
-        if in_chain(through(n)).is_none() {
-            return;
+    // What a chain needs until it is over: the lists that it looks into, and what its functions
+    // use. A list that was made for it is its own.
+    fn needed(n: &Node, sigs: &Signatures, found: &mut Vec<String>) {
+        let n = through(n);
+        let is_lent = |ty: Ty| ty.any(&mut |t| matches!(t, Ty::Ref(..) | Ty::Slice(..)));
+        let ty =
+            n.ty.get()
+                .filter(|ty| chained(*ty).is_none() && !is_lent(*ty));
+        if let Some(function) = in_chain(n) {
+            let sides = if matches!(function, "zip" | "chain") {
+                2
+            } else {
+                1
+            };
+            n.kids[..sides].iter().for_each(|k| needed(k, sigs, found));
+            let functions = n.kids[sides..].iter().filter(|k| is_function(k));
+            return functions.for_each(|f| named(f, found));
         }
-        for k in &through(n).kids {
-            match (k.kind, k.target.get()) {
-                (Kind::Lambda, Some(Ty::Named(names, _))) => found.extend(names.split(' ')),
-                _ => changed(k, found),
+        let of_chains = |f: &str| f.starts_with("std::iter::") && f != "std::iter::of_list";
+        match (place(n), n.target.get()) {
+            // What owns nothing was read before the first value.
+            _ if ty.is_some_and(|ty| !sigs.is_owned(ty)) => {}
+            (Some(place), _) => found.push(place),
+            (None, Some(Ty::Named("std::iter::of_list", _))) => {}
+            (None, _) if ty.is_some() => {}
+            (None, Some(Ty::Named(f, _))) if n.kind == Kind::Call && of_chains(f) => {
+                for k in &n.kids {
+                    match is_function(k) {
+                        true => named(k, found),
+                        false => needed(k, sigs, found),
+                    }
+                }
             }
+            _ => named(n, found),
         }
     }
+    fn named(n: &Node, found: &mut Vec<String>) {
+        match place(n) {
+            Some(place) => found.push(place),
+            None => n.kids.iter().for_each(|k| named(k, found)),
+        }
+    }
+    let changed_by = |n: &Node| {
+        let at = std::ptr::from_ref(n) as usize;
+        let own = changes.iter().filter(move |(node, _)| *node == at);
+        own.map(|(_, place)| place.as_str())
+    };
     let here = match n.kind {
         Kind::ForEach => {
-            let at = std::ptr::from_ref(n) as usize;
-            let own = loops.iter().find(|(node, _)| *node == at);
-            let own = own.filter(|_| shows(&n.kids[0], sigs));
-            own.map(|(_, name)| name.clone())
+            let mut used = Vec::new();
+            needed(&n.kids[0], sigs, &mut used);
+            let met = changed_by(n).find(|c| used.iter().any(|u| meet(u, c)));
+            met.filter(|_| shows(&n.kids[0], sigs)).map(name_in)
         }
         _ => None,
     };
     let of_chain = |chain: &'n Node| {
-        let (mut from, mut all) = (Vec::new(), Vec::new());
+        let mut from = Vec::new();
         sources(chain, &mut from);
-        changed(chain, &mut all);
-        let name = from.into_iter().find(|name| all.contains(name));
-        name.filter(|_| order(chain, sigs).is_told)
-            .map(str::to_string)
+        let mut functions = Vec::new();
+        lambdas(chain, &mut functions);
+        let mut changed = functions.into_iter().flat_map(changed_by);
+        let met = changed.find(|c| from.iter().any(|u| meet(u, c)));
+        met.filter(|_| order(chain, sigs).is_told).map(name_in)
     };
     let here = here.or_else(|| of_chain(n).filter(|_| in_chain(n).is_some()));
     match here {
         Some(name) => Some((n, name)),
-        None => n.kids.iter().find_map(|k| disturbed(k, loops, sigs)),
+        None => n.kids.iter().find_map(|k| disturbed(k, changes, sigs)),
+    }
+}
+
+/// The place that an expression names, by its variable and the fields after it.
+fn place(n: &Node) -> Option<String> {
+    match n.kind {
+        Kind::Var => Some(n.val.clone()),
+        Kind::Field => Some(format!("{}.{}", place(&n.kids[0])?, n.val)),
+        // Which element it is, nobody can tell.
+        Kind::Index => place(&n.kids[0]),
+        _ => None,
+    }
+}
+
+/// Whether two such places have something in common.
+fn meet(a: &str, b: &str) -> bool {
+    let split = |place: &str| match place.split_once('.') {
+        Some((var, path)) => (var.to_string(), path.to_string()),
+        None => (place.to_string(), String::new()),
+    };
+    let ((a, of_a), (b, of_b)) = (split(a), split(b));
+    a == b && super::overlap(&of_a, &of_b)
+}
+
+fn name_in(place: &str) -> String {
+    place.split('.').next().unwrap_or(place).to_string()
+}
+
+/// The lambdas that a chain calls.
+fn lambdas<'n>(n: &'n Node, found: &mut Vec<&'n Node>) {
+    let n = through(n);
+    if in_chain(n).is_none() {
+        return;
+    }
+    for k in &n.kids {
+        match k.kind {
+            Kind::Lambda => found.push(k),
+            _ => lambdas(k, found),
+        }
     }
 }
 
@@ -690,6 +838,9 @@ pub(crate) fn wrong<'n>(n: &'n Node, sigs: &Signatures) -> Option<Wrong<'n>> {
         }
         (Kind::Call, Some(Ty::Named("std::len", _))) if n.val == ".len" => {
             let rest = counted(&n.kids[0]);
+            if is_measured(rest, sigs) {
+                return below(n, sigs);
+            }
             let all = order(rest, sigs);
             let is_open = matches!(side(rest, sigs), Side::Open | Side::Unknown);
             let cause = all.marks.first();
@@ -710,7 +861,7 @@ pub(crate) fn wrong<'n>(n: &'n Node, sigs: &Signatures) -> Option<Wrong<'n>> {
             })
         }
         // What is kept here is a list, while in Rust nothing is called before somebody asks.
-        (Kind::Call, _) if in_chain(n) == Some("peekable") => {
+        (Kind::Call, Some(Ty::Named("std::vec::peekable", _))) => {
             let all = order(&n.kids[0], sigs);
             let mut marks = all.marks.iter();
             let cause = marks.find(|m| m.shows == Shows::More);

@@ -40,6 +40,46 @@ impl<'a> Lowerer<'a> {
                     is_second,
                 }
             }
+            // The longer side gives up its last values before the first pair is made.
+            "zip" => {
+                let other = self.open_back(&n.kids[1])?;
+                let first = self.values_of(self.ty(&n.kids[0])?)?;
+                let second = self.values_of(self.ty(&n.kids[1])?)?;
+                let [mut a, mut b] = [self.known_size(&of)?, self.known_size(&other)?];
+                self.hold(&mut a);
+                self.hold(&mut b);
+                let [left, left_beside] = [self.word_local(), self.word_local()];
+                self.set(left, Expr::bin(Bin::Sub, a.clone(), b.clone()));
+                self.set(left_beside, Expr::bin(Bin::Sub, b, a));
+                let zip = Lazy::Zip {
+                    a: Rc::new(Lazy::Skip { of, left }),
+                    b: other.clone(),
+                    first,
+                };
+                Lazy::After {
+                    of: Rc::new(zip),
+                    other,
+                    second,
+                    left: left_beside,
+                }
+            }
+            // The last one that `step_by` gives is where the steps of the other direction begin.
+            "step_by" => {
+                let count = self.known_size(&of)?;
+                let stage = self.stage_after(n, function, types, of)?;
+                let Lazy::StepBy { of, n: by, .. } = stage else {
+                    return internal("no steps");
+                };
+                let mut before = self.operation("%", Ty::I64, add(count, -1), by.clone(), 0)?;
+                self.hold(&mut before);
+                let left = self.word_local();
+                self.set(left, before);
+                Lazy::StepBy {
+                    of: Rc::new(Lazy::Skip { of, left }),
+                    n: by,
+                    has_begun: self.zero(),
+                }
+            }
             // The first of them are the last here.
             "take" | "skip" => {
                 let count = self.known_size(&of)?;
@@ -124,9 +164,14 @@ impl<'a> Lowerer<'a> {
         match lazy {
             Lazy::List { len, .. } | Lazy::Places { len, .. } => Some(len.clone()),
             Lazy::Numbers { left, .. } => left.map(Expr::Get),
-            Lazy::Map { of, .. } | Lazy::Enumerate { of, .. } | Lazy::Inspect { of, .. } => {
-                self.size_of(of)
-            }
+            Lazy::Map { of, .. }
+            | Lazy::Enumerate { of, .. }
+            | Lazy::Inspect { of, .. }
+            | Lazy::After { of, .. } => self.size_of(of),
+            Lazy::Zip { a, b, .. } => match (self.size_of(a), self.size_of(b)) {
+                (Some(a), Some(b)) => Some(lesser(self, a, b)),
+                (a, b) => a.or(b),
+            },
             Lazy::Take { of, left } => Some(match self.size_of(of) {
                 Some(all) => lesser(self, all, Expr::Get(*left)),
                 None => Expr::Get(*left),

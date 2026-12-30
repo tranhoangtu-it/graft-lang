@@ -304,8 +304,7 @@ impl<'s> Checker<'s> {
         if self.sigs.runtime {
             return;
         }
-        if let Some((n, name)) = super::turns::disturbed(&f.kids[3], &cx.changing_loops, self.sigs)
-        {
+        if let Some((n, name)) = super::turns::disturbed(&f.kids[3], &cx.changed_by, self.sigs) {
             let path = cx.path_of(n).unwrap_or_default();
             let msg = format!(
                 "`{name}` is changed while a chain that uses it is gone through: its functions are called for one value after the other, so it has to stay as it is until the last one; give the list a name first, `let all: Vec<_> = .. .collect();`, and go on with that"

@@ -465,9 +465,9 @@ pub(super) struct Cx<'a> {
     pub(super) chains: HashMap<usize, Vec<Used>>,
     /// A lambda of the function does something besides giving a value.
     pub(super) calls_for_each: bool,
-    /// The loops over a call, by the addresses of their nodes, that change a variable which
-    /// stands in the call.
-    pub(super) changing_loops: Vec<(usize, String)>,
+    /// The places that lambdas change around them, and those that loops over a call change which
+    /// stand in the call, by the addresses of the nodes.
+    pub(super) changed_by: Vec<(usize, String)>,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -571,7 +571,7 @@ impl<'a> Cx<'a> {
             calls_for_each: false,
             unseen: false,
             has_unseen: false,
-            changing_loops: Vec::new(),
+            changed_by: Vec::new(),
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
@@ -582,6 +582,14 @@ impl<'a> Cx<'a> {
             copied: HashSet::new(),
             taken_over: HashSet::new(),
             params: if is_fn { f.kids[0].kids.len() } else { 0 },
+        }
+    }
+
+    /// The place that a path leads to from a variable, as the program names it.
+    pub(super) fn named(&self, var: usize, path: &str) -> String {
+        match path {
+            "" => self.vars[var].name.to_string(),
+            path => format!("{}.{path}", self.vars[var].name),
         }
     }
 

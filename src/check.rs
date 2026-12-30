@@ -72,11 +72,13 @@ pub(crate) use lending::OF_PARTS;
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
+pub(crate) use plain::tells_all;
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::{APART, TAKEN};
 pub(crate) use taken_over::ends_one_by_one;
 pub(crate) use turns::{
-    come_in_turn, counted, counting, in_chain, in_turn, is_loud, nested, shows, without_seen,
+    come_in_turn, counted, counting, in_chain, in_turn, is_loud, is_measured, nested, shows,
+    without_seen,
 };
 pub(crate) use unseen::Program;
 pub(crate) use wide::number;

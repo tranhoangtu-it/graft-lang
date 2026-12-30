@@ -556,6 +556,7 @@ impl Session {
     /// check differently, and so can those that already had errors once a new
     /// name exists (an unknown function may now be found).
     fn recheck_in_place(&mut self, touched: Touched) -> usize {
+        let told = check::tells_all(&self.sigs);
         let mut todo = touched.changed;
         if !touched.appended.is_empty() {
             for &i in &touched.appended {
@@ -564,9 +565,20 @@ impl Session {
             todo.extend(self.bad.iter().copied());
             todo.extend(touched.appended.iter().copied());
         }
+        if check::tells_all(&self.sigs) != told {
+            return self.recheck_code();
+        }
         let work: Vec<usize> = todo.into_iter().collect();
         self.recheck(&work);
         work.len()
+    }
+
+    /// Checks every function again whose code may have been made with what is no longer true.
+    fn recheck_code(&mut self) -> usize {
+        for slot in &mut self.slots {
+            slot.code = None;
+        }
+        self.recheck_all()
     }
 
     /// Some name now means something else (or nothing). What can notice:
@@ -574,6 +586,7 @@ impl Session {
     /// that call it, and every function that already has errors (a suggestion
     /// such as "did you mean `f`?" depends on the whole set of names).
     fn recheck_moved(&mut self, touched: &Touched) -> usize {
+        let told = check::tells_all(&self.sigs);
         self.bad = (0..self.slots.len())
             .filter(|&i| self.slots[i].has_errors())
             .collect();
@@ -585,6 +598,9 @@ impl Session {
                 Some(item) => self.sigs.set(item),
                 None => self.sigs.remove(name),
             }
+        }
+        if check::tells_all(&self.sigs) != told {
+            return self.recheck_code();
         }
         let mut work: Vec<usize> = Vec::new();
         for (i, slot) in self.slots.iter().enumerate() {

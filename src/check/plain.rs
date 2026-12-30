@@ -8,6 +8,7 @@ use crate::ast::{Kind, Node};
 use crate::defs::{last_part, Signatures};
 use crate::types::{is_tuple, Ty, Whole, BIG, BUILTIN_TYPES};
 
+use super::iterators::given_by;
 use super::special::number_type;
 
 /// How much of a function can be seen from outside of it, besides what it gives.
@@ -126,41 +127,114 @@ pub(crate) fn of_library(full: &str, sigs: &Signatures) -> Shows {
     }
 }
 
+/// What the program can write for an operator, an index or a conversion, which is called without
+/// its name as well.
+const OPERATORS: [&str; 22] = [
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "rem",
+    "neg",
+    "not",
+    "bitand",
+    "bitor",
+    "bitxor",
+    "shl",
+    "shr",
+    "add_assign",
+    "sub_assign",
+    "mul_assign",
+    "div_assign",
+    "rem_assign",
+    "index",
+    "index_mut",
+    "deref",
+    "deref_mut",
+    "from",
+];
+
+/// Whether the types of the functions of a program tell all that can be seen of a call: no
+/// function that is called without its name has an effect, which the one that calls it need not
+/// say, and nothing that others can change lies in a `static`.
+pub(crate) fn tells_all(sigs: &Signatures) -> bool {
+    *sigs.tells_all.get_or_init(|| {
+        sigs.fns.iter().all(|(full, sig)| {
+            let name = last_part(full);
+            let is_implied = IMPLIED.contains(&name) || OPERATORS.contains(&name);
+            let is_told = !is_implied || sig.effects.is_empty();
+            is_told && (!sig.is_static || is_plain(sig.ret, sigs))
+        })
+    })
+}
+
+/// What shows of a call of a function of the program, as far as its type tells. `types` are its
+/// type arguments. What it does with something that it was lent to be changed always shows,
+/// unless it is a function `next`, whose value `is_own` to whoever calls it.
+fn of_program(full: &str, types: &[Ty], is_own: bool, sigs: &Signatures) -> Shows {
+    let Some(sig) = sigs.function(full).filter(|_| tells_all(sigs)) else {
+        return Shows::More;
+    };
+    let is_quiet = |t: &Ty| {
+        let ty = t.subst(&sig.generics, types);
+        !matches!(ty, Ty::Ref(_, true) | Ty::Slice(_, true)) && stays_quiet(ty, sigs)
+    };
+    let (own, params) = sig
+        .params
+        .split_at(usize::from(is_own).min(sig.params.len()));
+    let parts = |t: &Ty| stays_quiet(t.target().subst(&sig.generics, types), sigs);
+    let is_fine = own.iter().all(parts) && params.iter().chain([&sig.ret]).all(is_quiet);
+    match sig.effects.is_empty() && !sig.is_static && is_fine {
+        true => Shows::End,
+        false => Shows::More,
+    }
+}
+
+/// Whether nothing shows of what is done with values of a type without a name being called: the
+/// functions of the program for it do no more than give a value, if they come back.
+fn stays_quiet(ty: Ty, sigs: &Signatures) -> bool {
+    tells_all(sigs) && !has_end(ty, sigs) && look_into(ty, sigs, true, &mut Vec::new())
+}
+
 /// Whether comparing, copying, writing out and freeing values of a type calls no function of
 /// the program, and none of what they lead to can be changed by others.
 pub(super) fn is_plain(ty: Ty, sigs: &Signatures) -> bool {
-    fn look(ty: Ty, sigs: &Signatures, seen: &mut Vec<Ty>) -> bool {
-        match ty {
-            Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => look(*t, sigs, seen),
-            Ty::Fn(..) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => false,
-            Ty::Named(name, args) => {
-                if seen.contains(&ty) {
-                    return true;
-                }
-                seen.push(ty);
-                let is_handle = ty.handle().is_some() && name != "arc";
-                if is_handle || !args.iter().all(|a| look(*a, sigs, seen)) {
-                    return false;
-                }
-                if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
-                    let is_value = OF_VALUES.contains(&name) || crate::types::is_error(name);
-                    return is_value
-                        || is_tuple(name)
-                        || matches!(name, "arc" | "Ordering" | "Reverse")
-                        || Whole::of_name(name).is_some();
-                }
-                let is_own = IMPLIED.iter().any(|f| sigs.function_of(ty, f).is_some());
-                let Some(def) = sigs.type_def(name).filter(|_| !is_own) else {
-                    return false;
-                };
-                let slots = def.members.iter().flat_map(|m| &m.slots);
-                let mut parts = slots.map(|s| s.ty.subst(&def.generics, args));
-                parts.all(|t| look(t, sigs, seen))
+    look_into(ty, sigs, false, &mut Vec::new())
+}
+
+/// The same, where functions of the program are fine if `with_own` says so.
+fn look_into(ty: Ty, sigs: &Signatures, with_own: bool, seen: &mut Vec<Ty>) -> bool {
+    let look = |ty: Ty, seen: &mut Vec<Ty>| look_into(ty, sigs, with_own, seen);
+    match ty {
+        Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => look(*t, seen),
+        Ty::Fn(..) | Ty::Dyn(..) | Ty::Param(_) | Ty::Infer(_) => false,
+        Ty::Named(name, args) => {
+            if seen.contains(&ty) {
+                return true;
             }
-            _ => true,
+            seen.push(ty);
+            let is_handle = ty.handle().is_some() && name != "arc";
+            if is_handle || !args.iter().all(|a| look(*a, seen)) {
+                return false;
+            }
+            if BUILTIN_TYPES.contains(&name) || is_tuple(name) {
+                let is_value = OF_VALUES.contains(&name) || crate::types::is_error(name);
+                return is_value
+                    || is_tuple(name)
+                    || matches!(name, "arc" | "Ordering" | "Reverse")
+                    || Whole::of_name(name).is_some();
+            }
+            let calls = |f: &&str| sigs.function_of(ty, f).is_some();
+            let is_own = !with_own && IMPLIED.iter().any(calls);
+            let Some(def) = sigs.type_def(name).filter(|_| !is_own) else {
+                return false;
+            };
+            let slots = def.members.iter().flat_map(|m| &m.slots);
+            let mut parts = slots.map(|s| s.ty.subst(&def.generics, args));
+            parts.all(|t| look(t, seen))
         }
+        _ => true,
     }
-    look(ty, sigs, &mut Vec::new())
 }
 
 /// Whether something is done when a value of this type goes away.
@@ -215,15 +289,16 @@ pub(crate) fn seen_when_called<'n>(f: &'n Node, sigs: &Signatures) -> Seen<'n> {
     };
     if f.kind != Kind::Lambda {
         // One of the library by its name.
-        return match f.target.get() {
-            Some(Ty::Named(full, types)) if !own && types.iter().all(|t| is_plain(*t, sigs)) => {
-                Seen {
-                    shows: of_library(full, sigs),
-                    by: f,
-                }
-            }
-            _ => more(f),
+        let Some(Ty::Named(full, types)) = f.target.get().filter(|_| !own) else {
+            return more(f);
         };
+        let shows = match full.starts_with("std::") {
+            true if types.iter().all(|t| is_plain(*t, sigs)) => of_library(full, sigs),
+            true => Shows::More,
+            false if sigs.variant(full).is_some() => Shows::Nothing,
+            false => of_program(full, types, false, sigs),
+        };
+        return Seen { shows, by: f };
     }
     let found = seen(f, sigs);
     if found.shows == Shows::More || !(is_acting || own) {
@@ -253,10 +328,6 @@ impl<'n> Look<'n, '_> {
         }
     }
 
-    fn is_plain(&self, n: &Node) -> bool {
-        n.ty.get().is_some_and(|ty| is_plain(ty, self.sigs))
-    }
-
     fn at(&mut self, n: &'n Node) {
         match n.kind {
             Kind::Int
@@ -272,8 +343,10 @@ impl<'n> Look<'n, '_> {
             | Kind::RangePattern
             | Kind::OneOf => {}
             Kind::Var => match n.target.get() {
-                Some(Ty::Named(full, _)) if self.sigs.function(full).is_some() => {
-                    // A `static`, whose value is worked out by whoever asks first.
+                // A `static`, whose value is worked out by whoever asks first.
+                Some(Ty::Named(full, _))
+                    if self.sigs.function(full).is_some_and(|sig| sig.is_static) =>
+                {
                     self.note(Shows::More, n);
                 }
                 _ => {}
@@ -338,6 +411,7 @@ impl<'n> Look<'n, '_> {
             }
             Kind::ForEach => {
                 self.all(&n.kids);
+                self.asks_own(&n.kids[0]);
                 let has_end = match n.kids[0].ty.get().map(Ty::target) {
                     Some(Ty::Named(name, _)) => {
                         matches!(
@@ -370,6 +444,25 @@ impl<'n> Look<'n, '_> {
         }
     }
 
+    /// The values of a type of the program come out of its function `next`.
+    fn asks_own(&mut self, n: &'n Node) {
+        let ty = n.ty.get().map(Ty::target);
+        let own = ty.filter(|ty| given_by(self.sigs, *ty).is_some());
+        if let Some(Ty::Named(name, types)) = own {
+            let shows = of_program(&format!("{name}::next"), types, true, self.sigs);
+            self.note(shows, n);
+        }
+    }
+
+    /// What is done with values of a type that nobody calls by its name.
+    fn with_values(&mut self, ty: Option<Ty>, by: &'n Node) {
+        match ty {
+            Some(ty) if is_plain(ty, self.sigs) => {}
+            Some(ty) if stays_quiet(ty, self.sigs) => self.note(Shows::End, by),
+            _ => self.note(Shows::More, by),
+        }
+    }
+
     /// The function that stands for an operator or a conversion, if there is one.
     fn called(&mut self, n: &'n Node) {
         if let Some(Ty::Named(full, types)) = n.target.get() {
@@ -390,8 +483,8 @@ impl<'n> Look<'n, '_> {
                     self.note(Shows::End, n);
                 }
             }
-            "==" | "!=" | "<" | "<=" | ">" | ">=" if !n.kids.iter().all(|k| self.is_plain(k)) => {
-                self.note(Shows::More, n);
+            "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                n.kids.iter().for_each(|k| self.with_values(k.ty.get(), n));
             }
             _ => {}
         }
@@ -414,9 +507,14 @@ impl<'n> Look<'n, '_> {
             // A function that a variable holds.
             return self.note(Shows::More, n);
         };
-        if full == super::SAME || self.sigs.variant(full).is_some() {
+        if full == super::SAME || full == super::LOOKED_AT {
             return;
         }
+        // It may be there for this expression only.
+        if self.sigs.variant(full).is_some() {
+            return self.ends(n);
+        }
+        n.kids.iter().for_each(|k| self.asks_own(k));
         if self.sigs.function(full).is_none() {
             return self.builtin(n, last_part(full));
         }
@@ -424,13 +522,15 @@ impl<'n> Look<'n, '_> {
     }
 
     fn function(&mut self, n: &'n Node, full: &str, types: &[Ty]) {
-        if full.starts_with("std::iter::") {
+        let is_plain = types.iter().all(|t| is_plain(*t, self.sigs));
+        let is_quiet = || types.iter().all(|t| stays_quiet(*t, self.sigs));
+        let shows = match full.starts_with("std::") {
             // There may be no end to the values.
-            return self.note(Shows::End, n);
-        }
-        let shows = match types.iter().all(|t| is_plain(*t, self.sigs)) {
-            true => of_library(full, self.sigs),
-            false => Shows::More,
+            _ if full.starts_with("std::iter::") => Shows::End,
+            true if is_plain => of_library(full, self.sigs),
+            true if is_quiet() => of_library(full, self.sigs).max(Shows::End),
+            true => Shows::More,
+            false => of_program(full, types, false, self.sigs),
         };
         self.note(shows, n);
         // A function it is given may be called there; one that is written there was looked at.
@@ -449,11 +549,11 @@ impl<'n> Look<'n, '_> {
         let first = n.kids.first();
         match name {
             "format" | "to_string" | "assert_eq" => {
-                let is_plain = |k: &Node| k.kind == Kind::Str || self.is_plain(k);
-                match n.kids.iter().all(is_plain) {
-                    true if name == "assert_eq" => self.note(Shows::End, n),
-                    true => {}
-                    false => self.note(Shows::More, n),
+                if name == "assert_eq" {
+                    self.note(Shows::End, n);
+                }
+                for k in n.kids.iter().filter(|k| k.kind != Kind::Str) {
+                    self.with_values(k.ty.get(), n);
                 }
             }
             "panic" | "assert" => self.note(Shows::End, n),

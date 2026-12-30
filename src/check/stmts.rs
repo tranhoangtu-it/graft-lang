@@ -915,11 +915,10 @@ impl<'s> Checker<'s> {
             let mut all = used.iter();
             all.any(|u| u.var == a.var && super::overlap(&u.path, &a.path))
         };
-        if let Some(changed) = changes.into_iter().find(is_used) {
-            let name = cx.vars[changed.var].name.to_string();
-            let at = std::ptr::from_ref(s) as usize;
-            cx.changing_loops.push((at, name));
-        }
+        let at = std::ptr::from_ref(s) as usize;
+        let places = changes.filter(is_used).map(|a| cx.named(a.var, &a.path));
+        let places: Vec<(usize, String)> = places.map(|place| (at, place)).collect();
+        cx.changed_by.extend(places);
     }
 
     /// The same for what gives its values one by one, and for a type of the program that says

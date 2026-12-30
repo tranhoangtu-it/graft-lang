@@ -728,12 +728,7 @@ impl<'s> Checker<'s> {
 
     /// `place.as_ref()`: the value stays where it is, which shows if it has a function `drop`. A
     /// place in the `option` stands for it then. Anything else is the place itself.
-    fn left_there<'a>(
-        &mut self,
-        n: &'a Node,
-        want: Option<Ty>,
-        cx: &mut Cx<'a>,
-    ) -> Option<Looked> {
+    fn left_there<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Looked> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, want, cx))?;
         let of = match cx.resolve(looked.ty) {
             Ty::Named("option", _) => Some("std::option::seen"),

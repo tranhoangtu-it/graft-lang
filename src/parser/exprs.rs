@@ -457,6 +457,19 @@ impl Parser {
         if only_seen && kids.len() == 1 && self.beside.ends {
             self.seen_until = end;
         }
+        if name == "iter" && kids.len() == 1 {
+            self.looked_until = end;
+        }
+        // Rust goes through what is only looked at by the position, and asks the first side for
+        // no more values than the second one has.
+        if let ("zip", [_, other]) = (name, &mut kids[..]) {
+            let is_made = matches!(other.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat);
+            if is_made && self.toks[self.pos - 2].end == self.looked_until {
+                let span = other.span;
+                let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
+                *other = Node::new(Kind::Ref, "&", vec![list]).at(span);
+            }
+        }
         // The other list is gone then as well.
         if let ("zip" | "chain", true, [_, other]) = (name, self.beside.ends, &mut kids[..]) {
             let is_seen = self.toks[self.pos - 2].end == self.seen_until;
@@ -529,9 +542,7 @@ impl Parser {
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
-            _ if stays_there && kids.len() == 1 => {
-                Node::new(Kind::Call, crate::ast::AS_REF, kids)
-            }
+            _ if stays_there && kids.len() == 1 => Node::new(Kind::Call, crate::ast::AS_REF, kids),
             // The list stays until the statement is over, which can show.
             "iter" if self.beside.ends && is_list && !is_place && *self.peek() == T::Dot => {
                 Node::new(Kind::Ref, "&", kids)

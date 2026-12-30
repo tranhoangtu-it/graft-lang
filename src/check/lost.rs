@@ -283,10 +283,9 @@ impl<'n> Walk<'_, '_> {
             }
             _ => None,
         };
-        let by = match super::taken_over::lent_from(n, self.checker.sigs) {
-            Some(from) => from.into_iter().find_map(|of| self.copied(of, names)),
-            None => n.kids.first().and_then(|of| self.copied(of, names)),
-        };
+        let from = super::taken_over::lent_from(n, self.checker.sigs);
+        let from = from.unwrap_or_else(|| n.kids.first().into_iter().collect());
+        let by = from.iter().find_map(|of| self.copied(of, names));
         for (i, k) in n.kids.iter().enumerate() {
             let scope = names.len();
             if let (Kind::Lambda, Some((full, sig))) = (k.kind, &sig) {
@@ -294,7 +293,7 @@ impl<'n> Walk<'_, '_> {
                     Some(Ty::Fn(params, _)) => *params,
                     _ => &[],
                 };
-                let of = n.kids.first().filter(|of| lies_somewhere(of));
+                let of = from.iter().find(|of| lies_somewhere(of));
                 let (_, binds) = k.kids.split_last()?;
                 for (j, bind) in binds.iter().enumerate() {
                     // What is no reference was copied out of the list for the lambda.

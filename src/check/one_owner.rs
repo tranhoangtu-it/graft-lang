@@ -174,15 +174,19 @@ impl Checker<'_> {
         });
         let elem = match cx.resolve(list.ty).target() {
             Ty::Named("deque", [elem]) if full == "std::vec::get" => {
-                self.sigs.with_drop(cx.resolve(*elem))?;
+                self.has_place(cx.resolve(*elem)).then_some(())?;
                 return Some("std::deque::get_seen".to_string());
             }
             Ty::Named(_, types) if of_list.is_none() => types.last().copied(),
             ty => ty.element(),
         };
-        self.sigs
-            .with_drop(cx.resolve(elem.filter(|_| is_place)?))?;
-        Some(format!("{full}_seen"))
+        let elem = cx.resolve(elem.filter(|_| is_place)?);
+        self.has_place(elem).then(|| format!("{full}_seen"))
+    }
+
+    /// Whether the place of an element stands for it because there is no copy.
+    fn has_place(&self, elem: Ty) -> bool {
+        self.sigs.with_drop(elem).is_some()
     }
 
     /// Whether a function for lists goes through one of places that `only_seen` made: the

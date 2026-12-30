@@ -528,6 +528,8 @@ struct Parser {
     lends: Option<bool>,
     /// How many of these there were so far.
     refs: usize,
+    /// Where the last `iter()` ended.
+    looked_until: u32,
     /// An arm of the current `match` gives a name without a `ref`, which can take something out
     /// of the value.
     takes: bool,
@@ -631,6 +633,7 @@ impl Parser {
             also: Vec::new(),
             lends: None,
             refs: 0,
+            looked_until: 0,
             takes: false,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),

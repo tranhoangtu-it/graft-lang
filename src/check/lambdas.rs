@@ -146,6 +146,11 @@ impl Checker<'_> {
         for a in &around {
             cx.note_use(a.var, &a.path);
         }
+        let at = std::ptr::from_ref(n) as usize;
+        for a in around.iter().filter(|a| a.changes) {
+            let place = cx.named(a.var, &a.path);
+            cx.changed_by.push((at, place));
+        }
         // Lowering keeps what a lambda changes where both find it.
         let changed: HashSet<&str> = around
             .iter()

@@ -562,6 +562,14 @@ impl<'a> Lowerer<'a> {
         // Rust knows it without calling the functions of a chain, and `count` calls them.
         if n.val == ".len" && !self.sigs.runtime {
             a = check::counted(a);
+            if check::is_measured(a, self.sigs) {
+                let mark = self.vars.len();
+                let lazy = self.with_zips(a, false, |s| s.open(a))?;
+                let mut size = [self.known_size(&lazy)?];
+                self.chain_is_over(mark, &mut size)?;
+                let [size] = size;
+                return Ok(size);
+            }
         }
         let is_told = !self.sigs.runtime && check::come_in_turn(a, self.sigs);
         if self.is_chain(a)? || is_told || self.ends_one_by_one(a) {
