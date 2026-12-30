@@ -388,7 +388,11 @@ A variable can be another name for a place: after `let item = &mut shelf.items[i
 `item.count` changes the list. Up to the last mention of `item`, the list can't be used in any
 other way. With `&` instead of `&mut` it can be read but not changed. One that is declared with
 `let mut` can stand for one place after the other: `at = &mut node.next;` moves it on, and
-`*at = none;` changes what it stands for.
+`*at = none;` changes what it stands for. A parameter `mut x: &mut T`, as Rust writes it, is such a variable of the
+function: `x = other;` leaves the caller's value alone, while without the `mut` it writes there.
+`std::mem::swap(&mut a, &mut b)` and `(a, b) = (b, a)` exchange what two such variables stand for,
+`std::mem::swap(a, b)` the values. A `&` variable that gets a part of a text or a list holds a copy of it, so
+`s = &s[1..]` in a loop copies what is left each time.
 
 A part of a list can get a name in the same way. After `let row = &mut grid[y * w..(y + 1) * w];`,
 `row` is a list of those elements where they are: `row[0] = 1`, `row.sort()` and a function that takes
@@ -560,10 +564,12 @@ fn main() {
 }
 ```
 
-`text.parse()` gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
+`text.parse()`, like `n.try_into()`, gives the value its place calls for: a number, a `bool`, a `char`, or a type with a
 function `from_str`. What can go wrong with it is a `ParseIntError`, a `ParseFloatError`, a
 `ParseBoolError` or a `ParseCharError`, with the texts these have in Rust, and `n.try_into()` gives a
-`TryFromIntError` for a number that does not fit.
+`TryFromIntError` for a number that does not fit. A number beside it, as in `unwrap_or(0)`, says nothing about
+its type: `let port: u16 = "70000".parse().unwrap_or(8080);` is 8080. Where nothing says it, a whole number that
+is read is an `i32`, as in Rust, so write `let n: i64 = ..` for one that can be larger.
 
 `main` may be `fn main() -> result<unit, string>` and end with `ok()`. An error then goes to the
 error output, with `error: ` before it, and the exit code is 1. For things that can only go wrong
@@ -1137,8 +1143,8 @@ structs whose first difference is such a number, and `partial_cmp` gives `none`.
 `get_or(key, other)`, `contains(key)`, `remove(key) -> option<V>`, `retain`, `keys`, `values`,
 `entries -> vec<(K, V)>`, `clear`, `is_empty`.
 
-**`set`, `deque`, `heap`**: `insert(x)`, which says whether it is new, `contains`, `remove`, `union`,
-`intersection`, `difference`, `is_subset`; `push_back`, `push_front`, `pop_back`, `pop_front`,
+**`set`, `deque`, `heap`**: `insert(x)`, which says whether it is new, `contains`, `get(x)`, `take(x)`,
+`remove`, `union`, `intersection`, `difference`, `is_subset`; `push_back`, `push_front`, `pop_back`, `pop_front`,
 `front`, `back` and `d[i]`; `push`, `pop` and `peek`.
 
 **`option` and `result`**: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect(why)`,
