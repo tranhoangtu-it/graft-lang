@@ -462,7 +462,13 @@ impl<'s> Checker<'s> {
             });
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
             let looked = self.as_position(looked, name, cx);
-            Some(self.receiver(&n.kids[0], name, looked, cx))
+            // `sum(&root)` of a program with `fn sum(node: &Rc<RefCell<Node>>)`
+            let handle = cx.resolve(looked.ty).target().handle();
+            let is_wanted = handle.is_some() && want.and_then(Ty::handle) == handle;
+            match is_wanted {
+                true => Some(looked),
+                false => Some(self.receiver(&n.kids[0], name, looked, cx)),
+            }
         };
         let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
         let is_place = matches!(

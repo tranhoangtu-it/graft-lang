@@ -642,6 +642,20 @@ const TAKES_ONE: [&str; 15] = [
 ];
 const TAKES_NONE: [&str; 4] = ["collect", "enumerate", "peekable", "sum"];
 
+/// Whether an end of the range that is asked for a value is a number with a point, and the
+/// value a place, which can be looked at twice.
+fn is_between_points(args: &[Node]) -> bool {
+    fn is_point(n: &Node) -> bool {
+        n.kind == Kind::Float || n.kind == Kind::Unary && is_point(&n.kids[0])
+    }
+    fn calls(n: &Node) -> bool {
+        n.kind == Kind::Call || n.kids.iter().any(calls)
+    }
+    let x = &args[1];
+    let x = if x.kind == Kind::Ref { &x.kids[0] } else { x };
+    args[0].kids.iter().any(is_point) && (is_place(x) && !calls(x) || is_point(x))
+}
+
 /// What `receiver.name::<types>(args)` is called here. `args` starts with the receiver.
 pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     // The function says whether it changes what it is called on.
@@ -781,6 +795,21 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let from = args.remove(0).kids.swap_remove(0);
             let x = looked_at(args.swap_remove(0));
             Node::new(Kind::Binary, "<=", vec![from, x])
+        }
+        // `(0.0..=1.0).contains(&x)`: there are no ranges of numbers with a point.
+        "contains" if count == 2 && args[0].kind == Kind::Range && is_between_points(&args) => {
+            let (range, x) = (args.remove(0), looked_at(args.remove(0)));
+            let last = if range.val.contains('=') { "<=" } else { "<" };
+            let is_from = range.val.starts_with('a');
+            let mut ends = range.kids.into_iter();
+            let side = |op: &str, a: Node, b: Node| Node::new(Kind::Binary, op, vec![a, b]);
+            let from = if is_from { ends.next() } else { None };
+            let from = from.map(|from| side("<=", from, x.clone()));
+            let to = ends.next().map(|to| side(last, x, to));
+            match (from, to) {
+                (Some(from), Some(to)) => side("&&", from, to),
+                (one, other) => one.or(other).unwrap_or_else(|| call("empty", vec![])),
+            }
         }
         // `x.zip(1..)` counts along.
         "zip"

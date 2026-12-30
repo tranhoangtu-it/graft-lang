@@ -828,6 +828,9 @@ impl<'s> Checker<'s> {
         if holds {
             msg.push_str("; take the value out with `.unwrap()`, `?` or `match`");
         }
+        if what == "end of the range" && matches!(got, Ty::F64 | Ty::F32) {
+            msg.push_str("; a range has whole numbers or characters: compare with both ends, as in `low <= x && x < high`");
+        }
         if let (Ty::Vec(_), Ty::Named("iter", _)) = (want, got) {
             msg.push_str("; these come one by one, and `.collect()` makes a list of them, if there is an end to them");
         }
