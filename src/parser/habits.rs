@@ -1069,6 +1069,40 @@ pub(super) fn is_place(n: &Node) -> bool {
     matches!(n.kind, Kind::Var | Kind::Field | Kind::Index)
 }
 
+/// What `unzip` and `partition` make their two collections of, by the types at the call or the
+/// type that is wanted there, unless both are lists.
+pub(super) fn two_kinds(name: &str, types: &[Ty], wanted: Option<Ty>) -> Option<[Ty; 2]> {
+    let kinds = match (name, types) {
+        ("unzip", [_, _, first, second]) => [*first, *second],
+        ("partition", [both, _]) => [*both, *both],
+        (_, []) => match wanted?.tuple_parts()? {
+            [first, second] => [*first, *second],
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let is_list = |ty: &Ty| matches!(ty, Ty::Vec(_) | Ty::Named("_", _));
+    (!kinds.iter().all(is_list)).then_some(kinds)
+}
+
+/// `pairs.unzip()` with a function for each of the lists that makes the collection of it.
+pub(super) fn into_two(n: Node, kinds: [Ty; 2]) -> Node {
+    let into = match n.val.as_str() {
+        ".unzip" => ".unzip_into",
+        ".partition" => ".partition_into",
+        _ => return n,
+    };
+    let span = n.span;
+    let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+    let mut kids = n.kids;
+    kids.extend(kinds.map(|kind| {
+        let made = collected(new(Kind::Var, "all", vec![]), Some(kind));
+        let body = new(Kind::Block, "", vec![made]);
+        new(Kind::Lambda, "", vec![new(Kind::Bind, "all", vec![]), body])
+    }));
+    call(into, kids).at(span)
+}
+
 /// `list` as the kind of collection `.collect()` makes of it.
 fn collected(list: Node, to: Option<Ty>) -> Node {
     let to = match to {

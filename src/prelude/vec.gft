@@ -531,6 +531,12 @@ fn partition<T>(v: &[T], wanted: fn(&T) -> bool) -> (vec<T>, vec<T>) {
     (yes, no)
 }
 
+// The same with another collection made of each list.
+fn partition_into<T, X, Y>(v: &[T], wanted: fn(&T) -> bool, one: fn(vec<T>) -> X, other: fn(vec<T>) -> Y) -> (X, Y) {
+    let (yes, no) = partition(v, wanted);
+    (one(yes), other(no))
+}
+
 // ---- all together -----------------------------------------------------------
 
 fn sum<T>(v: &[T]) -> T {
@@ -797,6 +803,12 @@ fn unzip<A, B>(v: &[(A, B)]) -> (vec<A>, vec<B>) {
         second.push(clone(b));
     }
     (first, second)
+}
+
+// The same with another collection made of each list.
+fn unzip_into<A, B, X, Y>(v: &[(A, B)], one: fn(vec<A>) -> X, other: fn(vec<B>) -> Y) -> (X, Y) {
+    let (first, second) = unzip(v);
+    (one(first), other(second))
 }
 
 // The elements `n` times over.

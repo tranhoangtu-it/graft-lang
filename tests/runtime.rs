@@ -251,6 +251,34 @@ fn a_line_of_the_input_can_be_long() {
     }
 }
 
+/// What Rust's `read_line` gives for the same input, on Windows as on Linux: the line with the
+/// break it has. The function without an argument leaves the break out.
+#[test]
+fn a_line_of_the_input_is_read_as_it_is() {
+    let whole = "use std::io;\nfn main() {\n    loop {\n        let mut s = String::new();\n        let n = io::stdin().read_line(&mut s).unwrap();\n        if n == 0 { break; }\n        println!(\"{} {:?}\", n, s);\n    }\n}\n";
+    let bare = "fn main() uses io { while let some(line) = read_line() { print(\"{line:?}\"); } print(read_line()); }";
+    let cases = [
+        (
+            "first\r\nsecond\nthird",
+            "7 \"first\\r\\n\"\n7 \"second\\n\"\n5 \"third\"\n",
+            "\"first\"\n\"second\"\n\"third\"\nNone\n",
+        ),
+        ("a\rb\r\n", "5 \"a\\rb\\r\\n\"\n", "\"a\\rb\"\nNone\n"),
+        // At the end of the input a `\r` alone is no line break.
+        ("x\r", "2 \"x\\r\"\n", "\"x\\r\"\nNone\n"),
+        ("\n\r\n", "1 \"\\n\"\n2 \"\\r\\n\"\n", "\"\"\n\"\"\nNone\n"),
+        ("\r", "1 \"\\r\"\n", "\"\\r\"\nNone\n"),
+        ("", "", "None\n"),
+    ];
+    for (input, of_whole, of_bare) in cases {
+        for (src, want) in [(whole, of_whole), (bare, of_bare)] {
+            for ran in run_everywhere("exact-line", src, input) {
+                assert_eq!((ran.out.as_str(), ran.code), (want, 0), "{input:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_variable_of_the_environment_is_found_by_its_whole_name() {
     let src =

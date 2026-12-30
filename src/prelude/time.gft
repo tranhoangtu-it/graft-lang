@@ -4,55 +4,62 @@
 
 // A length of time, never negative. `nanos` is below a thousand million.
 struct Duration {
-    secs: i64,
+    secs: u64,
     nanos: i64,
 }
 
 const Duration::ZERO: Duration = Duration { secs: 0, nanos: 0 };
 
-const Duration::MAX: Duration = Duration { secs: 9223372036854775807, nanos: 999999999 };
+const Duration::MAX: Duration = Duration { secs: 0xffffffffffffffff, nanos: 999999999 };
 
-fn __duration(secs: i64, nanos: i64, __line: i64, __site: i64) -> Duration {
-    let secs = secs + nanos / 1000000000;
-    if secs < 0 || nanos < 0 {
-        panic("a duration cannot be negative or longer than it can hold");
-    }
-    Duration { secs, nanos: nanos % 1000000000 }
+// The seconds with those that are in `nanos`, or `none` if they are more than there is room for.
+fn __duration(secs: u64, nanos: i64) -> option<Duration> {
+    let all = secs + to_u64(nanos / 1000000000);
+    if all < secs { none } else { some(Duration { secs: all, nanos: nanos % 1000000000 }) }
 }
 
 fn Duration::new(secs: u64, nanos: u32, __line: i64, __site: i64) -> Duration {
-    __duration(to_i64(secs), to_i64(nanos))
+    let some(made) = __duration(secs, to_i64(nanos)) else {
+        panic("overflow in Duration::new");
+    };
+    made
 }
 
-fn Duration::from_secs(secs: u64, __line: i64, __site: i64) -> Duration {
-    __duration(to_i64(secs), 0)
+fn Duration::from_secs(secs: u64) -> Duration {
+    Duration { secs, nanos: 0 }
 }
 
-fn Duration::from_millis(ms: u64, __line: i64, __site: i64) -> Duration {
-    let ms = to_i64(ms);
-    __duration(ms / 1000, ms % 1000 * 1000000)
+fn Duration::from_millis(ms: u64) -> Duration {
+    Duration { secs: ms / 1000, nanos: to_i64(ms % 1000) * 1000000 }
 }
 
-fn Duration::from_micros(us: u64, __line: i64, __site: i64) -> Duration {
-    let us = to_i64(us);
-    __duration(us / 1000000, us % 1000000 * 1000)
+fn Duration::from_micros(us: u64) -> Duration {
+    Duration { secs: us / 1000000, nanos: to_i64(us % 1000000) * 1000 }
 }
 
-fn Duration::from_nanos(ns: u64, __line: i64, __site: i64) -> Duration {
-    let ns = to_i64(ns);
-    __duration(ns / 1000000000, ns % 1000000000)
+fn Duration::from_nanos(ns: u64) -> Duration {
+    Duration { secs: ns / 1000000000, nanos: to_i64(ns % 1000000000) }
 }
 
 fn Duration::from_secs_f64(seconds: f64, __line: i64, __site: i64) -> Duration {
-    if !(seconds >= 0.0 && seconds < 9.2e18) {
-        panic("`from_secs_f64` takes seconds that are not negative, found {}", seconds);
+    if seconds < 0.0 {
+        panic("cannot convert float seconds to Duration: value is negative");
     }
-    let whole = to_i64(seconds);
-    __duration(whole, to_i64(((seconds - to_f64(whole)) * 1e9).round()))
+    // The first number that is too large; what is no number is not below it.
+    let made = if seconds < 18446744073709551616.0 {
+        let whole = to_u64(seconds);
+        __duration(whole, to_i64(((seconds - to_f64(whole)) * 1e9).round()))
+    } else {
+        none
+    };
+    let some(made) = made else {
+        panic("cannot convert float seconds to Duration: value is either too big or NaN");
+    };
+    made
 }
 
 fn Duration::as_secs(d: &Duration) -> u64 {
-    to_u64(d.secs)
+    d.secs
 }
 
 fn Duration::as_millis(d: &Duration) -> u128 {
@@ -71,8 +78,8 @@ fn Duration::as_secs_f64(d: &Duration) -> f64 {
     to_f64(d.secs) + to_f64(d.nanos) / 1e9
 }
 
-fn Duration::as_secs_f32(d: &Duration) -> f64 {
-    Duration::as_secs_f64(d)
+fn Duration::as_secs_f32(d: &Duration) -> f32 {
+    to_f32(d.secs) + to_f32(d.nanos) / to_f32(1000000000)
 }
 
 fn Duration::subsec_millis(d: &Duration) -> u32 {
@@ -92,29 +99,23 @@ fn Duration::is_zero(d: &Duration) -> bool {
 }
 
 fn Duration::checked_add(a: &Duration, b: Duration) -> option<Duration> {
-    let nanos = a.nanos + b.nanos;
-    let secs = a.secs + b.secs + nanos / 1000000000;
-    if secs < 0 {
-        return none;
-    }
-    some(Duration { secs, nanos: nanos % 1000000000 })
+    let secs = a.secs + b.secs;
+    if secs < a.secs { none } else { __duration(secs, a.nanos + b.nanos) }
 }
 
 fn Duration::checked_sub(a: &Duration, b: Duration) -> option<Duration> {
-    let mut secs = a.secs - b.secs;
-    let mut nanos = a.nanos - b.nanos;
-    if nanos < 0 {
-        nanos += 1000000000;
-        secs -= 1;
-    }
-    if secs < 0 {
+    if *a < b {
         return none;
     }
-    some(Duration { secs, nanos })
+    let nanos = a.nanos - b.nanos;
+    some(match nanos < 0 {
+        true => Duration { secs: a.secs - b.secs - 1, nanos: nanos + 1000000000 },
+        false => Duration { secs: a.secs - b.secs, nanos },
+    })
 }
 
 fn Duration::saturating_add(a: &Duration, b: Duration) -> Duration {
-    Duration::checked_add(a, b).unwrap_or(Duration { secs: 9223372036854775807, nanos: 999999999 })
+    Duration::checked_add(a, b).unwrap_or(Duration::MAX)
 }
 
 fn Duration::saturating_sub(a: &Duration, b: Duration) -> Duration {
@@ -136,21 +137,22 @@ fn Duration::sub(a: Duration, b: Duration, __line: i64, __site: i64) -> Duration
 }
 
 fn Duration::mul(a: Duration, times: u32, __line: i64, __site: i64) -> Duration {
-    let times = to_i64(times);
-    let nanos = a.nanos * times;
-    if times != 0 && a.secs > (9223372036854775807 - nanos / 1000000000) / times {
-        panic("overflow when multiplying a duration");
-    }
-    Duration { secs: a.secs * times + nanos / 1000000000, nanos: nanos % 1000000000 }
+    let nanos = a.nanos * to_i64(times);
+    let times = to_u64(times);
+    let secs = if times == 0 || a.secs <= 0xffffffffffffffff / times { __duration(a.secs * times, nanos) } else { none };
+    let some(product) = secs else {
+        panic("overflow when multiplying duration by scalar");
+    };
+    product
 }
 
 fn Duration::div(a: Duration, by: u32, __line: i64, __site: i64) -> Duration {
-    let by = to_i64(by);
+    let by = to_u64(by);
     if by == 0 {
-        panic("divide by zero when dividing a duration");
+        panic("divide by zero error when dividing duration by scalar");
     }
-    let rest = a.secs % by * 1000000000 + a.nanos;
-    Duration { secs: a.secs / by, nanos: rest / by }
+    let rest = to_i64(a.secs % by) * 1000000000 + a.nanos;
+    Duration { secs: a.secs / by, nanos: rest / to_i64(by) }
 }
 
 // As `{:?}` of Rust writes it: in the largest unit that has a whole part.
@@ -159,15 +161,15 @@ fn Duration::to_string(d: &Duration) -> string {
         return __with_fraction(d.secs, d.nanos, 9, "s");
     }
     if d.nanos >= 1000000 {
-        return __with_fraction(d.nanos / 1000000, d.nanos % 1000000, 6, "ms");
+        return __with_fraction(to_u64(d.nanos / 1000000), d.nanos % 1000000, 6, "ms");
     }
     if d.nanos >= 1000 {
-        return __with_fraction(d.nanos / 1000, d.nanos % 1000, 3, "µs");
+        return __with_fraction(to_u64(d.nanos / 1000), d.nanos % 1000, 3, "µs");
     }
     format("{}ns", d.nanos)
 }
 
-fn __with_fraction(whole: i64, rest: i64, digits: i64, unit: &string) -> string {
+fn __with_fraction(whole: u64, rest: i64, digits: i64, unit: &string) -> string {
     if rest == 0 {
         return format("{}{}", whole, unit);
     }
@@ -186,7 +188,7 @@ fn __ms_of(time: Duration) -> i64 {
     if time.secs > 9000000000 {
         return 9000000000000;
     }
-    time.secs * 1000 + (time.nanos + 999999) / 1000000
+    to_i64(time.secs) * 1000 + (time.nanos + 999999) / 1000000
 }
 
 // A moment of a clock that only goes forward.
@@ -205,7 +207,7 @@ fn Instant::elapsed(since: &Instant) -> Duration uses io {
 
 fn Instant::duration_since(later: &Instant, earlier: Instant) -> Duration {
     let ns = if later.ns > earlier.ns { later.ns - earlier.ns } else { 0 };
-    Duration { secs: ns / 1000000000, nanos: ns % 1000000000 }
+    Duration { secs: to_u64(ns / 1000000000), nanos: ns % 1000000000 }
 }
 
 fn Instant::saturating_duration_since(later: &Instant, earlier: Instant) -> Duration {
@@ -224,7 +226,7 @@ fn Instant::sub(later: Instant, earlier: Instant) -> Duration {
 }
 
 fn Instant::add(moment: Instant, d: Duration) -> Instant {
-    Instant { ns: moment.ns + d.secs * 1000000000 + d.nanos }
+    Instant { ns: moment.ns + to_i64(d.secs) * 1000000000 + d.nanos }
 }
 
 // A moment of the clock of the system, as seconds and what is left since 1970 in UTC.
@@ -257,7 +259,7 @@ fn SystemTime::duration_since(later: &SystemTime, earlier: SystemTime) -> result
     if secs < 0 {
         return err("second time provided was later than self");
     }
-    ok(Duration { secs, nanos })
+    ok(Duration { secs: to_u64(secs), nanos })
 }
 
 fn SystemTime::elapsed(since: &SystemTime) -> result<Duration, string> uses io {
@@ -267,11 +269,11 @@ fn SystemTime::elapsed(since: &SystemTime) -> result<Duration, string> uses io {
 
 fn SystemTime::add(moment: SystemTime, d: Duration) -> SystemTime {
     let nanos = moment.nanos + d.nanos;
-    SystemTime { secs: moment.secs + d.secs + nanos / 1000000000, nanos: nanos % 1000000000 }
+    SystemTime { secs: moment.secs + to_i64(d.secs) + nanos / 1000000000, nanos: nanos % 1000000000 }
 }
 
 fn SystemTime::sub(moment: SystemTime, d: Duration) -> SystemTime {
-    let mut secs = moment.secs - d.secs;
+    let mut secs = moment.secs - to_i64(d.secs);
     let mut nanos = moment.nanos - d.nanos;
     if nanos < 0 {
         nanos += 1000000000;

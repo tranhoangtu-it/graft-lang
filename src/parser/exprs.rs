@@ -456,6 +456,10 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        let two_kinds = match name {
+            "unzip" | "partition" => habits::two_kinds(name, types, self.wanted_here()),
+            _ => None,
+        };
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
@@ -503,7 +507,10 @@ impl Parser {
             self.said_str = Some(self.pos);
         }
         // What gives its values one by one is made a list by `collect` only.
-        let mut n = n;
+        let mut n = match two_kinds {
+            Some(kinds) => habits::into_two(n, kinds),
+            None => n,
+        };
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
                 let all: Vec<String> = types.iter().map(|t| t.name()).collect();
