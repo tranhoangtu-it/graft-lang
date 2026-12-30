@@ -39,6 +39,9 @@ fn shows(n: &Node) -> bool {
             }
             Kind::Call if n.val.starts_with("print") || n.val.starts_with("eprint") => return true,
             Kind::Assign if !is_own(own, &n.val) => return true,
+            // What is in a `RefCell`, behind a lock or in a `Cell`.
+            Kind::Call if matches!(&*n.val, ".borrow_mut" | ".lock") => return true,
+            Kind::Call if n.val == ".set" && n.kids.len() == 2 => return true,
             _ => {}
         }
         n.kids.iter().any(|k| acts(k, own))

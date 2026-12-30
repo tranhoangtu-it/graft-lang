@@ -728,6 +728,46 @@ impl<'a> Lowerer<'a> {
         Ok(made)
     }
 
+    /// What a function makes of the next value. One that only looks at an element of a list
+    /// gets the element itself, which can have a `Cell` in it that changes.
+    fn made_of_next(
+        &mut self,
+        of: &Lazy,
+        f: Function,
+        from: Ty,
+        ret: Ty,
+        end: &End,
+    ) -> R<Vec<Expr>> {
+        if let (Lazy::List { cloned: true, .. }, true) = (of, f.lent) {
+            let place = self.next_element(of, end)?;
+            let word = self.borrowed(place, from)?;
+            return self.made_by(f.at, vec![word], ret);
+        }
+        let width = self.layouts.width(from)?;
+        let value = self.word_locals(width);
+        self.pull(of, from, &value, end)?;
+        self.made_of(f, &value, from, ret)
+    }
+
+    /// Where the next element of a list is.
+    fn next_element(&mut self, list: &Lazy, end: &End) -> R<Place> {
+        let Lazy::List {
+            at,
+            end: last,
+            step,
+            ..
+        } = list
+        else {
+            return internal("no list");
+        };
+        let is_over = Expr::bin(Bin::Eq, Expr::Get(*at), last.clone());
+        self.out.push(Stmt::If(is_over, end.stmts(), Vec::new()));
+        let element = self.word_local();
+        self.set(element, Expr::Get(*at));
+        self.set(*at, add(Expr::Get(*at), *step));
+        Ok(Place::at(Expr::Get(element)))
+    }
+
     /// Whether a function that only looks at a value says yes.
     fn says(&mut self, f: Local, value: &[Local], ty: Ty) -> R<Expr> {
         let place = Place::Words(value.iter().map(|l| Expr::Get(*l)).collect());
@@ -860,9 +900,7 @@ impl<'a> Lowerer<'a> {
                 self.write(state.clone(), next)
             }
             Lazy::Map { of, from, f } => {
-                let value = locals_of(self, *from)?;
-                self.pull(of, *from, &value, end)?;
-                let words = self.made_of(*f, &value, *from, ty)?;
+                let words = self.made_of_next(of, *f, *from, ty, end)?;
                 self.put(out, words);
                 Ok(())
             }
@@ -884,15 +922,12 @@ impl<'a> Lowerer<'a> {
                 })
             }
             Lazy::FilterMap { of, from, f, ends } => {
-                let value = locals_of(self, *from)?;
                 if *ends {
-                    self.pull(of, *from, &value, end)?;
-                    let words = self.made_of(*f, &value, *from, option(ty))?;
+                    let words = self.made_of_next(of, *f, *from, option(ty), end)?;
                     return self.unpacked(words, ty, out, end);
                 }
                 self.again(|s| {
-                    s.pull(of, *from, &value, &end.deeper())?;
-                    let words = s.made_of(*f, &value, *from, option(ty))?;
+                    let words = s.made_of_next(of, *f, *from, option(ty), &end.deeper())?;
                     let next = End {
                         goes_on: true,
                         ..End::leave()

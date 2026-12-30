@@ -94,6 +94,11 @@ impl<'s> Checker<'s> {
         }
         match e.kind {
             Kind::Try | Kind::If | Kind::Match => false,
+            // `m.entry(key).or_default();` adds the entry.
+            Kind::Ref if e.val == "&mut" && looked.is_writable() => {
+                self.freshen(&e.kids[0]);
+                !matches!(e.kids[0].target.get(), Some(Ty::Named(super::places::FRESH, _)))
+            }
             // `dbg!(a, b);`
             Kind::StructLit if is_tuple(&e.val) => !e.kids.iter().all(|part| {
                 let given = part.kids.first().unwrap_or(part);

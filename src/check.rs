@@ -30,6 +30,7 @@ mod special;
 mod stmts;
 mod threads;
 mod types;
+mod unseen;
 mod variants;
 mod wide;
 
@@ -59,6 +60,7 @@ pub(crate) use iterators::{chained, given_by, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
+pub(crate) use unseen::Program;
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
 pub(crate) use stmts::TAKEN;
@@ -92,18 +94,21 @@ pub(crate) fn ensure_typed(f: &Node, sigs: &Signatures) -> Result<(), String> {
 
 /// Checks one item against the signature table.
 pub fn check_function(project: &Project, sigs: &Signatures, f: &Node) -> Vec<Diagnostic> {
-    check_noting(project, sigs, f).0
+    check_noting(project, &Program::of(&project.items), sigs, f).0
 }
 
 /// The same, with the names of functions that the result depends on although the item does
-/// not mention them: those that a trait asks a type for.
+/// not mention them: those that a trait asks a type for. `project` says where the item is, and
+/// `program` has all items.
 pub(crate) fn check_noting(
     project: &Project,
+    program: &Program<'_>,
     sigs: &Signatures,
     f: &Node,
 ) -> (Vec<Diagnostic>, Vec<String>) {
     let mut c = Checker {
         project,
+        program,
         sigs,
         diags: Vec::new(),
         implied: Vec::new(),
@@ -136,6 +141,7 @@ fn guard_fixes(diags: &mut [Diagnostic], item: &Node) {
 /// several checkers can run side by side on different functions.
 struct Checker<'s> {
     project: &'s Project,
+    program: &'s Program<'s>,
     sigs: &'s Signatures,
     diags: Vec<Diagnostic>,
     implied: Vec<String>,
@@ -193,10 +199,11 @@ pub fn check_with(project: &Project, sigs: &Signatures) -> Vec<Diagnostic> {
 }
 
 fn check_items(project: &Project, sigs: &Signatures, later: &HashSet<usize>) -> Vec<Diagnostic> {
+    let program = Program::of(&project.items);
     let check_chunk = |&(first, part): &(usize, &[Node])| {
         let mut diags = Vec::new();
         for (i, f) in part.iter().enumerate() {
-            let found = check_function(project, sigs, f);
+            let found = check_noting(project, &program, sigs, f).0;
             let at = first + i;
             if later.contains(&at) {
                 diags.extend(found.into_iter().map(|d| d.by_position(&f.val, at)));

@@ -354,7 +354,7 @@ impl<'s> Checker<'s> {
         if let Some(found) = first.as_ref().and_then(|l| self.own_total(n, name, l, cx)) {
             return found;
         }
-        let name = Self::by_receiver(n, name, first.as_ref(), cx);
+        let name = self.by_receiver(n, name, first.as_ref(), cx)?;
         let found = self.resolve_callee(n, name, method, first.as_ref(), cx);
         // The same for what the library has under another name.
         let of_library =
@@ -417,20 +417,29 @@ impl<'s> Checker<'s> {
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
     /// means something else here.
-    fn by_receiver<'n>(n: &Node, name: &'n str, first: Option<&Looked>, cx: &Cx<'_>) -> &'n str {
+    fn by_receiver<'n>(
+        &mut self,
+        n: &Node,
+        name: &'n str,
+        first: Option<&Looked>,
+        cx: &mut Cx<'_>,
+    ) -> Option<&'n str> {
         let of = first.map(|l| cx.resolve(l.ty));
         // The size of the least `i128` is a number only without a sign.
         if (name, of) == ("abs", Some(I128)) && n.val == ".unsigned_abs" {
-            return "unsigned_abs";
+            return Some("unsigned_abs");
         }
         if !n.val.starts_with('.') || n.kids.len() < 2 {
-            return name;
+            return Some(name);
         }
-        // `set.take(&x)`. No `x` is written as a number: that says how many of them.
-        let is_value = n.kids[1].kind != Kind::Int && n.val != TAKE_SOME;
-        match (name, of.map(Ty::target)) {
+        Some(match (name, of.map(Ty::target)) {
             ("replace", Some(Ty::Named("option", _))) => "put_in",
-            ("take", Some(Ty::Named("set" | "BTreeSet", _))) if is_value => "take_out",
+            ("take", Some(Ty::Named("set" | "BTreeSet", _))) => {
+                match self.is_taken_out(n, first?, cx)? {
+                    true => "take_out",
+                    false => "take",
+                }
+            }
             // `m.iter().nth(1)` has nothing to do with the key 1.
             ("get", Some(Ty::Named("set" | "BTreeSet" | "map" | "BTreeMap", _)))
                 if n.val == ".nth" =>
@@ -438,6 +447,74 @@ impl<'s> Checker<'s> {
                 "nth"
             }
             _ => name,
+        })
+    }
+
+    /// Whether `set.take(x)` takes the value `x` out of a set, and is not about the first `x`
+    /// values of an iterator: that is written without its `iter()` here, as a set.
+    fn is_taken_out(&mut self, n: &Node, set: &Looked, cx: &mut Cx<'_>) -> Option<bool> {
+        // These give an iterator in Rust.
+        const OF_TWO: [&str; 4] = [
+            ".union",
+            ".intersection",
+            ".difference",
+            ".symmetric_difference",
+        ];
+        let (of, x) = (&n.kids[0], &n.kids[1]);
+        if n.val == TAKE_SOME || OF_TWO.contains(&&*of.val) {
+            return Some(false);
+        }
+        let is_made = |s: &super::places::Spot| s.writable == super::places::Writable::Temporary;
+        let is_place = set.spot.as_ref().is_some_and(|s| !is_made(s));
+        // Only what can be changed loses a value.
+        if x.kind != Kind::Ref && is_place && !set.is_writable() {
+            return Some(false);
+        }
+        // `let mut it = if up { a.iter() } else { b.iter() };` can be changed as well.
+        let var = cx.lookup(&of.val).filter(|_| of.kind == Kind::Var);
+        let made = var.and_then(|v| cx.vars[v].decl?.kids.get(1));
+        let is_set = |init: &Node| {
+            init.kind == Kind::Call && init.val != "clone" && !OF_TWO.contains(&&*init.val)
+        };
+        if x.kind != Kind::Int && is_place && made.is_none_or(is_set) {
+            return Some(true);
+        }
+        if let Some(is_lent) = Self::is_lent(x, cx) {
+            return Some(is_lent);
+        }
+        let x = print_snippet(x);
+        let msg = format!(
+            "whether this takes the value `{x}` out of a set or the first `{x}` values of an iterator is not plain here; write `.take(&{x})` for the value, and `.skip(0).take({x})` for how many"
+        );
+        self.error(cx, "E0201", n, msg, None);
+        None
+    }
+
+    /// Whether an argument that is a value of a set or a number is lent, as far as that can be
+    /// seen.
+    fn is_lent(x: &Node, cx: &Cx<'_>) -> Option<bool> {
+        match x.kind {
+            Kind::Ref | Kind::Str => Some(true),
+            Kind::Int | Kind::Binary | Kind::Field | Kind::Index => Some(false),
+            Kind::Var => {
+                let (root, fields) = x.val.split_once('.').unwrap_or((&x.val, ""));
+                let var = &cx.vars[cx.lookup(root)?];
+                match var.ty.map(|t| cx.resolve(t)) {
+                    _ if !fields.is_empty() => Some(false),
+                    Some(Ty::Ref(..)) => Some(true),
+                    // How many of them is a `usize`, which can be this one.
+                    Some(Ty::I64 | crate::types::U64 | Ty::Infer(_)) | None => match var.decl {
+                        Some(decl) => Self::is_lent(decl.kids.get(1)?, cx),
+                        None => {
+                            let params = cx.f.kids.first().filter(|p| p.kind == Kind::Params);
+                            let is_param = params?.kids.iter().any(|p| p.val == root);
+                            is_param.then_some(false)
+                        }
+                    },
+                    _ => Some(true),
+                }
+            }
+            _ => None,
         }
     }
 
@@ -860,6 +937,7 @@ impl<'s> Checker<'s> {
         for effect in &sig.effects {
             self.need_effect(cx, n, name, effect);
         }
+        self.note_unseen(&callee.full, &sig.params, cx);
         if sig.is_static {
             let msg = format!("`{name}` is a value and no function; leave out the `()`");
             self.error(cx, "E0102", n, msg, None);

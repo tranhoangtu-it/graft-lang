@@ -472,13 +472,9 @@ impl Parser {
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
         // `s.iter().take(n)` of a set is not its own `take`.
-        let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
-        let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
-        if n.val == ".take" && n.kids.len() == 2 && may_count(&n.kids[1]) {
-            let of = &n.kids[0];
-            if begins_here || goes_on && is_open(of) || self.is_iterator(of) {
-                n.val = crate::ast::TAKE_SOME.to_string();
-            }
+        let is_said = begins_here && name == "take" && n.val == ".take" && n.kids.len() == 2;
+        if is_said && !matches!(n.kids[1].kind, Kind::Int | Kind::Ref | Kind::Str) {
+            n.val = crate::ast::TAKE_SOME.to_string();
         }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
@@ -503,7 +499,9 @@ impl Parser {
                 if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
             _ => false,
         };
-        let is_done = goes_through && habits::has_function(&n);
+        // `list.pop().into_iter().collect()`: what a function gives may be an `option`.
+        let is_open = begins_here && n.kind == Kind::Call && n.val.starts_with('.');
+        let is_done = is_open || goes_through && habits::has_function(&n);
         let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,

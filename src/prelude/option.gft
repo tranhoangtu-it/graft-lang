@@ -209,3 +209,11 @@ fn flatten<T>(o: option<option<T>>) -> option<T> {
         none => none,
     }
 }
+
+// `o.into_iter().collect()`: a list of the value, or an empty one.
+fn to_vec<T>(o: option<T>) -> vec<T> {
+    match o {
+        some(x) => [x],
+        none => [],
+    }
+}
