@@ -667,7 +667,10 @@ impl Parser {
         let wants_option = std::mem::take(&mut self.gives_to_option);
         let is_nothing = *self.peek() == T::LParen && *self.peek2() == T::RParen;
         let body = if *self.peek() == T::LBrace {
-            self.block()?
+            let own = self.own_variables(&mut kids);
+            let mut body = self.block()?;
+            body.kids.splice(0..0, own);
+            body
         } else if is_nothing {
             // `|_| ()` does nothing and gives nothing.
             let from = self.cur().start;
@@ -821,6 +824,12 @@ impl Parser {
                     Ok(known) => return Ok(known.at(self.span(s, end))),
                     Err(args) => args,
                 };
+                if name.rsplit("::").next() == Some("swap") {
+                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
+                        self.tails = true;
+                        return Ok(swapped);
+                    }
+                }
                 let known = self.shared_function(&name, args);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {

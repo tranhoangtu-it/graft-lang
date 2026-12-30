@@ -1,0 +1,4 @@
+(4, 2)
+Some(4)
+true
+N { val: 2, kids: [N { val: 2, kids: [] }, N { val: 4, kids: [N { val: 104, kids: [] }] }] }

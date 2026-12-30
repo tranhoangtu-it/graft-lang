@@ -107,12 +107,45 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         declared: Vec<&'n str>,
         moved: Vec<(&'n str, &'n str)>,
         copies: Vec<&'n str>,
+        /// What gets the value of which other variable.
+        of: Vec<(&'n str, &'n str)>,
+        /// The names of what a call gave or of something in it.
+        made: Vec<&'n str>,
+    }
+    fn named<'n>(value: &'n Node, found: &mut Vec<&'n str>) {
+        match value.kind {
+            Kind::Var => found.push(value.val.split('.').next().unwrap_or(&value.val)),
+            Kind::Ref | Kind::Field | Kind::Index => named(&value.kids[0], found),
+            Kind::If | Kind::Match => value.kids[1..].iter().for_each(|way| named(way, found)),
+            Kind::Arm | Kind::Block => value.kids.last().into_iter().for_each(|v| named(v, found)),
+            _ => {}
+        }
     }
     fn collect<'n>(n: &'n Node, found: &mut Found<'n>) {
         let value = n.kids.last();
         let name = n.val.as_str();
         if matches!(n.kind, Kind::LetMut | Kind::Assign) && value.is_some_and(targets::is_made) {
             found.copies.push(name);
+        }
+        if let (Kind::LetMut | Kind::Assign, Some(value)) = (n.kind, value) {
+            let mut names = Vec::new();
+            named(value, &mut names);
+            found.of.extend(names.into_iter().map(|of| (name, of)));
+        }
+        let gives = |at: usize| n.kids.get(at).is_some_and(targets::is_made);
+        match n.kind {
+            Kind::Match if gives(0) => {
+                let patterns = n.kids[1..].iter().flat_map(crate::ast::patterns);
+                let bound = patterns.flat_map(crate::ast::binding);
+                (found.made).extend(bound.flat_map(|b| names::all(&b.val)));
+            }
+            Kind::ForEach if gives(0) => {
+                let (first, second) = names::of_loop(&n.val);
+                found.made.extend(first);
+                found.made.extend(names::all(second));
+            }
+            Kind::Let | Kind::LetTuple if gives(1) => found.made.extend(names::all(name)),
+            _ => {}
         }
         match n.kind {
             Kind::LetMut if value.is_some_and(|v| habits::is_place(v) || lends(v).is_some()) => {
@@ -136,8 +169,12 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
     let Found {
         declared,
         mut moved,
-        copies,
+        mut copies,
+        of,
+        made,
     } = found;
+    let gets_made = of.iter().filter(|(_, from)| made.contains(from));
+    copies.extend(gets_made.map(|(name, _)| *name));
     moved.retain(|(name, how)| {
         declared.contains(name) && (*how == "&mut" || !copies.contains(name))
     });

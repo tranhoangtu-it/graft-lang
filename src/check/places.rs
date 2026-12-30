@@ -352,8 +352,8 @@ impl<'s> Checker<'s> {
     }
 
     /// Reports the use of a value that was moved away.
-    pub(super) fn still_there(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'_>) {
-        let changes = |h: &&Held<'_>| h.mutable && h.has(var, path) && cx.is_needed(h);
+    pub(super) fn still_there<'a>(&mut self, n: &Node, var: usize, path: &str, cx: &mut Cx<'a>) {
+        let changes = |h: &&Held<'a>| h.mutable && cx.looks_into(h, var, path) && cx.is_needed(h);
         if let Some(h) = cx.held.iter().find(changes) {
             let msg = format!(
                 "`{}` cannot be used here: {} can change it",

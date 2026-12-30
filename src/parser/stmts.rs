@@ -281,6 +281,7 @@ impl Parser {
             _ => {}
         }
         let is_there = *self.peek() == T::Star;
+        let starred = self.starred_in_tuple();
         // Before the block of a loop `a..b` belongs to the loop.
         let mut target = match self.header {
             true => self.expr(0)?,
@@ -353,6 +354,10 @@ impl Parser {
         self.tails |= value.kind == Kind::Ref;
         let span = self.span(start, value.span.end);
         if target.kind == Kind::StructLit {
+            if let Some(all) = self.tuple_of_targets(&starred, &target, &value, span)? {
+                self.tails = true;
+                return Ok(all);
+            }
             let mut kids: Vec<Node> = target.kids.into_iter().flat_map(|part| part.kids).collect();
             kids.push(value);
             return Ok(Node::new(Kind::AssignTuple, "", kids).at(span));
@@ -460,12 +465,16 @@ impl Parser {
             init = Node::new(Kind::Ref, "&", init.kids).at(init.span);
         }
         if mutable {
+            init = self.moves_from(&name, init);
             let moves = self.moves_on(&name).filter(|_| habits::is_place(&init));
             // Whether it is a copy shows when the whole function is read.
             self.tails |= init.kind == Kind::Ref || moves.is_some();
             if moves == Some("&mut") || init.kind == Kind::Ref && init.val == "&mut" {
                 self.cursors.push((name.clone(), "&mut"));
             }
+        }
+        if init.kind == Kind::Ref && init.val == "&mut" {
+            self.lent.push((name.clone(), None));
         }
         let mut ty = ty;
         // `let n = match .. { .. }; *n += 1;`: another name for a place.
@@ -519,7 +528,7 @@ impl Parser {
     }
 
     /// Whether what a variable stands for is changed later in the function: `*n += 1;`
-    fn is_changed_there(&self, name: &str) -> bool {
+    pub(super) fn is_changed_there(&self, name: &str) -> bool {
         let rest = self.toks[self.pos..].iter().map(|t| &t.t);
         let rest: Vec<&T> = rest.take_while(|t| **t != T::Fn).collect();
         rest.windows(4).any(|w| {
