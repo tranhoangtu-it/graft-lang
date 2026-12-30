@@ -157,3 +157,49 @@ fn a_value_is_not_read_before_the_rest_of_it_changes_it() {
     let compound = main_of("let mut x = 1; x += bump(&mut x); print(x);");
     assert_eq!(run_full(&format!("{bump}{compound}")).out, "12\n");
 }
+
+/// A list hands out copies of its elements where Rust lends them, and copies them part by
+/// part where Rust calls `clone`. Nobody can tell as long as a `clone` only copies, so one
+/// that does anything else is refused instead of running at other times than in Rust.
+#[test]
+fn a_clone_written_by_hand_only_copies() {
+    let refused = [
+        "struct T { id: u32, copies: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, copies: self.copies + 1 } } }",
+        "struct T { a: u32, b: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { a: self.b, b: self.a } } }",
+        "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, String::new()) } }",
+        "enum T { A(u32), B }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(n) => T::A(*n), T::B => T::A(0) } } }",
+        "struct T { id: u32 }\nfn note(id: u32) -> u32 { id }\nimpl Clone for T { fn clone(&self) -> Self { T { id: note(self.id) } } }",
+    ];
+    for src in refused {
+        assert_eq!(
+            diag_codes(&format!("{src}\nfn main() {{}}\n")),
+            ["E0516"],
+            "{src}"
+        );
+    }
+    let plain = [
+        "struct T { id: u32, name: String }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, name: self.name.clone() } } }",
+        "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, self.1.clone()) } }",
+        "struct T { cells: Vec<u8>, name: String }\nimpl Clone for T { fn clone(&self) -> Self { Self { cells: self.cells.to_vec(), name: self.name.to_string() } } }",
+        "enum T { A(String), B { n: u32 }, C }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(s) => T::A(s.clone()), T::B { n } => T::B { n: *n }, T::C => T::C } } }",
+    ];
+    for src in plain {
+        let found = diag_codes(&format!("{src}\nfn main() {{}}\n"));
+        assert!(found.is_empty(), "{src}: {found:?}");
+    }
+}
+
+/// `clamp` with its bounds the wrong way round stops, as it does in Rust.
+#[test]
+fn clamp_takes_the_lower_bound_first() {
+    let crossed = run_full(&main_of("let low = 3; print(clamp(5, low, 1));"));
+    assert_eq!(crossed.code, 101);
+    assert!(
+        crossed
+            .err
+            .starts_with("error: `clamp` takes the lower bound first"),
+        "{}",
+        crossed.err
+    );
+    assert_eq!(run_full(&main_of("print(clamp(5, 1, 3));")).out, "3\n");
+}

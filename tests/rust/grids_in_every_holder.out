@@ -1,0 +1,9 @@
+4 50
+Grid { w: 2, h: 2, cells: [50, 2, 7, 7], border: 200 }
+Grid { w: 1, h: 2, cells: [0, -10], border: 0 } Grid { w: 2, h: 2, cells: ['\0', '\0', '\0', 'q'], border: '\0' } Grid { w: 2, h: 1, cells: [0, 1099511627776], border: 0 } Some(Grid { w: 1, h: 1, cells: [true], border: true })
+[0, 5, 9, 3] 5
+3
+["abc", "ab!?"] true
+["zero", "one"]
+[[1], []] [31, 5, 6] Some(1)
+[1, 1, 2] 4

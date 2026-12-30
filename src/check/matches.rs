@@ -5,7 +5,7 @@ use crate::ast::{self, Kind, Node};
 use crate::defs::{last_part, TypeDef};
 use crate::names;
 use crate::suggest::suggest;
-use crate::types::{is_tuple, Ty, BIG, SEALED_TYPES};
+use crate::types::{is_tuple, Ty, BIG, LEN, SEALED_TYPES, U64};
 
 use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
@@ -663,7 +663,10 @@ impl<'s> Checker<'s> {
         if let Some((full, c)) = self.sigs.find_constant(&p.val, cx.module) {
             // A number that has no kind yet is of that of the constant.
             let is_open = matches!(cx.resolve(subject.ty), Ty::Unkinded(_));
-            let is_same = is_open && cx.unify(subject.ty, c.ty) || c.ty == cx.resolve(subject.ty);
+            // A length is matched by a constant of the kinds it comes from and goes to.
+            let is_same = is_open && cx.unify(subject.ty, c.ty)
+                || c.ty == cx.resolve(subject.ty)
+                || subject.ty == LEN && matches!(c.ty, Ty::I64 | U64);
             if !p.kids.is_empty() || !is_same {
                 self.wrong_pattern(p, subject.ty, cx);
                 return;
@@ -754,7 +757,8 @@ impl<'s> Checker<'s> {
             cx.path.push((Kind::Pattern, i));
             if slot.is_none() {
                 let known = names.iter().copied().filter(|n| !n.is_empty());
-                let fix = self.did_you_mean(cx, f, &f.val, known, str::to_string);
+                let wrong = (f.val.as_str(), subject.def.map_or("", |d| d.0));
+                let fix = self.member_you_mean(cx, f, wrong, known, str::to_string);
                 let msg = format!(
                     "`{}` has no `{}`; it has {}",
                     p.val,

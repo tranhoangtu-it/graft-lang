@@ -216,7 +216,7 @@ impl<'s> Checker<'s> {
     }
 
     /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
-    /// 128 bits. Gives the type.
+    /// 128 bits. Gives the type, which is that of the numbers between them as well.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let is_char = s.kids.iter().take(2).any(|end| end.kind == Kind::Char);
         let mut ty = match is_char {
@@ -236,10 +236,16 @@ impl<'s> Checker<'s> {
                     ty = got;
                 } else if !c.goes_into(x, ty, got, cx) {
                     c.mismatch(cx, x, ty, got, "end of the range");
+                } else if ty.is_whole() && got.is_whole() {
+                    // An end without a kind takes that of the other.
+                    ty = ty.with_whole(got);
                 }
             });
         }
         ty = cx.resolve(ty);
+        if let (Kind::Range, Ty::Unkinded(at)) = (s.kind, ty) {
+            cx.in_ranges.push(at);
+        }
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
             self.child(s, 0, cx, |c, x, cx| c.expect(x, ty, "end of the range", cx));

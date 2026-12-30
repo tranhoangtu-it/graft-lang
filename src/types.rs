@@ -186,7 +186,7 @@ pub(crate) const LIBRARY_TYPES: [&str; 8] = [
 ];
 
 /// The type of `a..b`.
-pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
+pub(crate) const RANGE: Ty = Ty::Named("range", &[Ty::I64]);
 
 /// What `a.cmp(b)` gives.
 pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
@@ -326,9 +326,15 @@ pub enum Whole {
     I8,
     I16,
     I32,
+    /// What the library counts: a length, a position, the index of a loop. It is an `i64` for
+    /// every operator, so `len(v) - 1 >= 0` asks what it says. Only its functions about
+    /// overflow are those of a number without a sign, as they are for a `usize` in Rust.
+    /// No program can write it: `usize` in a program is a `u64`.
+    Len,
 }
 
 impl Whole {
+    /// The kinds a program can name.
     const ALL: [Whole; 7] = [
         Whole::U8,
         Whole::U16,
@@ -348,6 +354,16 @@ impl Whole {
             Whole::I8 => "i8",
             Whole::I16 => "i16",
             Whole::I32 => "i32",
+            Whole::Len => "usize",
+        }
+    }
+
+    /// The module of the library with the functions of the kind. A length has none of its own:
+    /// what would leave its range is asked of a number without a sign, as in Rust.
+    pub fn module(self) -> &'static str {
+        match self {
+            Whole::Len => "u64",
+            kind => kind.name(),
         }
     }
 
@@ -360,12 +376,12 @@ impl Whole {
             Whole::U8 | Whole::I8 => 8,
             Whole::U16 | Whole::I16 => 16,
             Whole::U32 | Whole::I32 => 32,
-            Whole::U64 => 64,
+            Whole::U64 | Whole::Len => 64,
         }
     }
 
     pub fn is_signed(self) -> bool {
-        matches!(self, Whole::I8 | Whole::I16 | Whole::I32)
+        matches!(self, Whole::I8 | Whole::I16 | Whole::I32 | Whole::Len)
     }
 
     /// What `v as` this kind gives.
@@ -380,6 +396,9 @@ impl Whole {
 
 /// The only numbers that may not fit an `i64`.
 pub(crate) const U64: Ty = Ty::Int(Whole::U64);
+
+/// The kind of what the library counts, see [`Whole::Len`].
+pub(crate) const LEN: Ty = Ty::Int(Whole::Len);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Ty {
@@ -627,10 +646,21 @@ impl Ty {
         matches!(self, U128 | I128)
     }
 
-    /// The type of `a op b` for whole numbers of these types.
+    /// The numbers of `a..b` as a value, which are of the kind of its ends.
+    pub(crate) fn range_of(kind: Ty) -> Ty {
+        Ty::with_args("range", &[kind])
+    }
+
+    pub(crate) fn is_range(self) -> bool {
+        matches!(self, Ty::Named("range", _))
+    }
+
+    /// The type of `a op b` for whole numbers of these types. A number without a kind takes the
+    /// kind of the other, and so does a length beside one of a kind that a program wrote.
     pub(crate) fn with_whole(self, other: Ty) -> Ty {
-        match self {
-            Ty::I64 | Ty::Unkinded(_) => other,
+        match (self, other) {
+            (Ty::I64 | Ty::Unkinded(_), _) => other,
+            (LEN, Ty::Int(_)) => other,
             _ => self,
         }
     }
@@ -647,8 +677,9 @@ impl Ty {
     /// over where a list is looked at. Of a map these are pairs.
     pub fn items(self) -> Option<Ty> {
         match self {
-            RANGE => Some(Ty::I64),
-            Ty::Named("set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
+            Ty::Named("range" | "set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => {
+                Some(*t)
+            }
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }

@@ -1,0 +1,52 @@
+approx false false false false false true None
+approx true true false false false true Some(Less)
+approx false false true true false true Some(Greater)
+approx false false false false true false None
+wrapped false false false false false true None
+wrapped false false false false false true None
+wrapped false false false false false true None
+wrapped true true false false false true Some(Less)
+wrapped false true false true true false Some(Equal)
+wrapped false true false true true false Some(Equal)
+row false false false false false true None
+row true true false false false true Some(Less)
+row false false true true false true Some(Greater)
+row true true false false false true Some(Less)
+row false true false true true false Some(Equal)
+row false false true true false true Some(Greater)
+row true true false false false true Some(Less)
+shape false false false false false true None
+shape true true false false false true Some(Less)
+shape false false false false false true None
+shape true true false false false true Some(Less)
+shape false false true true false true Some(Greater)
+outer false false false false false true None
+outer true true false false false true Some(Less)
+tuple false false false false false true None
+tuple true true false false false true Some(Less)
+tuple false false false false false true None
+tuple false true false true true false Some(Equal)
+option false false false false false true None
+option true true false false false true Some(Less)
+option false false false false false true None
+option false true false true true false Some(Equal)
+array false false false false false true None
+array false false false false false true None
+array false false true true false true Some(Greater)
+vec false false false false false true None
+vec true true false false false true Some(Less)
+vec false false false false false true None
+vec false true false true true false Some(Equal)
+vec false false false false false true None
+vec false false false false false true None
+float false false false false false true None
+float false false false false false true None
+float false false false false false true None
+nested false false false false false true None
+nested false false false false false true None
+[Wrapped { v: 1.0 }, Wrapped { v: 2.0 }, Wrapped { v: 3.0 }]
+2
+1
+1
+true
+None

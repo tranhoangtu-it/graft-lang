@@ -168,6 +168,16 @@ fn remove<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> option<V> {
     some(value)
 }
 
+fn get_key_value<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<(K, V)> {
+    let (c, i) = __btree_find(m.keys, key);
+    if i < 0 { none } else { __btree_entry(m, (c, i)) }
+}
+
+fn remove_entry<K, V>(m: &mut BTreeMap<K, V>, key: &K) -> option<(K, V)> {
+    let (c, i) = __btree_find(m.keys, key);
+    if i < 0 { none } else { some(__btree_take(m, c, i)) }
+}
+
 fn clear<K, V>(m: &mut BTreeMap<K, V>) {
     *m = new_btree_map();
 }
@@ -327,6 +337,15 @@ fn retain<K, V>(m: &mut BTreeMap<K, V>, wanted: fn(&K, &V) -> bool) {
         // They were all taken out, and none of these lists is empty.
         __poke(__word(values[c]), 0);
     }
+}
+
+// The entries with keys from `from` on, which are no longer in the map then.
+fn split_off<K, V>(m: &mut BTreeMap<K, V>, from: &K) -> BTreeMap<K, V> {
+    let mut rest = new_btree_map();
+    for (key, value) in to_vec(take(&mut m)) {
+        if key < from { __btree_add_last(m, key, value); } else { __btree_add_last(&mut rest, key, value); }
+    }
+    rest
 }
 
 // Adds an entry whose key is greater than all others.

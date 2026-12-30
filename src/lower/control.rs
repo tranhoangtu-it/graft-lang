@@ -10,7 +10,7 @@ use crate::ast::{Kind, Node};
 use crate::check::TAKEN;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::{Ty, RANGE};
+use crate::types::Ty;
 
 /// The rounds of a loop over neighbouring values in memory.
 struct Walk {
@@ -440,7 +440,7 @@ impl<'a> Lowerer<'a> {
             self.for_entries(s, spot.place, first, second, noted)?;
             return self.leave(mark);
         }
-        if spot.ty == RANGE {
+        if spot.ty.is_range() {
             self.for_numbers(s, spot.place, first, second)?;
             return self.leave(mark);
         }

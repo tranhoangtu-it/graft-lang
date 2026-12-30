@@ -1,0 +1,9 @@
+Ok(())
+Err(NoAcc(3))
+Err(Low { need: 31, have: 30 })
+empty now
+need 1
+sixty
+[Acc { id: 1, bal: 1, log: ["-30", "-75", "1"] }, Acc { id: 20, bal: 61, log: ["20"] }] 2
+true
+20 [Acc { id: 1, bal: 1, log: ["swapped"] }, Acc { id: 20, bal: 0, log: ["20"] }]

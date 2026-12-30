@@ -7,7 +7,7 @@
 //! and for a `dyn Shape` it is found in the table that comes with the value.
 
 use crate::defs::{FnSig, Signatures, RESERVED_PREFIX};
-use crate::types::{intern, Ty, Whole, BUILTIN_TYPES};
+use crate::types::{intern, Ty, Whole, BUILTIN_TYPES, LEN, U64};
 
 /// The type parameter of a trait that stands for the type which has it.
 pub(crate) const SELF: &str = "Self";
@@ -199,6 +199,11 @@ impl Signatures {
                 _ => None,
             };
         }
+        if ty == LEN {
+            // A program says it for a `usize`, which is a `u64` there, or for any number.
+            let said = self.own_name(U64, function);
+            return said.or_else(|| self.own_name(Ty::I64, function));
+        }
         if let Some(of) = library_name(ty) {
             let known = |of: String| self.impls.get(&format!("{of}::{function}")).cloned();
             let others = || {
@@ -235,7 +240,10 @@ impl Signatures {
     /// The kinds of whole numbers for which the program has a function of this name.
     pub(crate) fn kinds_with(&self, function: &str) -> Vec<Ty> {
         let kinds = [Whole::I32, Whole::I16, Whole::I8, Whole::U8, Whole::U16];
-        let kinds = kinds.into_iter().chain([Whole::U32, Whole::U64]).map(Ty::Int);
+        let kinds = kinds
+            .into_iter()
+            .chain([Whole::U32, Whole::U64])
+            .map(Ty::Int);
         let has = |t: &Ty| {
             let of = format!("<{}>::{function}", t.name());
             self.impls.contains_key(&of)

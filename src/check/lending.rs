@@ -6,7 +6,7 @@ use crate::ast::{Kind, Node};
 use crate::defs::Signatures;
 use crate::types::Ty;
 
-use super::context::{Cx, Held};
+use super::context::{bound_in, Cx, Held};
 use super::places::{Looked, Movable, Spot, Writable};
 use super::Checker;
 
@@ -41,13 +41,96 @@ fn is_place(n: &Node) -> bool {
     matches!(n.kind, Kind::Var | Kind::Field | Kind::Index | Kind::Ref)
 }
 
-/// The variable that a place is in.
-fn root(n: &Node) -> Option<&str> {
+/// Adds the variables that a place, or the ways through an `if` or a `match` that end in one,
+/// can be in.
+fn roots<'n>(n: &'n Node, found: &mut Vec<&'n str>) {
     match n.kind {
-        Kind::Var => n.val.split('.').next(),
-        Kind::Field | Kind::Index | Kind::Ref => root(&n.kids[0]),
-        _ => None,
+        Kind::Var => {
+            let name = n.val.split('.').next().unwrap_or(&n.val);
+            if !found.contains(&name) {
+                found.push(name);
+            }
+        }
+        Kind::Field | Kind::Index | Kind::Ref | Kind::Try | Kind::Unary => {
+            roots(&n.kids[0], found);
+        }
+        Kind::If | Kind::Match => n.kids[1..].iter().for_each(|way| roots(way, found)),
+        Kind::Arm | Kind::Block => n
+            .kids
+            .iter()
+            .last()
+            .into_iter()
+            .for_each(|k| roots(k, found)),
+        // `list.get_mut(i).unwrap()`
+        Kind::Call if n.val.starts_with('.') => {
+            n.kids.iter().take(1).for_each(|k| roots(k, found));
+        }
+        _ => {}
     }
+}
+
+/// Adds the variables in which the places are that the variable `name` gets in `n`.
+fn assigned_to<'n>(n: &'n Node, name: &str, found: &mut Vec<&'n str>) {
+    if n.kind == Kind::Assign && n.val == name {
+        roots(&n.kids[0], found);
+    }
+    n.kids.iter().for_each(|k| assigned_to(k, name, found));
+}
+
+/// Whether a block gives several variables that stand for places others at once, as for
+/// `std::mem::swap(&mut a, &mut b)`: `{ let x = &mut a; let y = &mut b; a = &mut y; b = &mut x; }`
+fn moves_at_once(block: &Node) -> bool {
+    let first = block.kids.iter().position(|s| s.kind != Kind::Let);
+    let (kept, moved) = block.kids.split_at(first.unwrap_or(0));
+    let is_kept = |name: &str| kept.iter().any(|s| s.val == name);
+    block.kind == Kind::Block
+        && !kept.is_empty()
+        && moved.iter().all(|s| {
+            let value = s.kids.last();
+            let value = value.map(|v| if v.kind == Kind::Ref { &v.kids[0] } else { v });
+            matches!(s.kind, Kind::Assign | Kind::AssignIndex)
+                && value.is_some_and(|v| v.kind == Kind::Var && is_kept(&v.val))
+        })
+}
+
+/// The variable whose place `name` keeps in such a block, which that variable gives up there.
+fn given_up<'n>(block: &'n Node, name: &str) -> Option<&'n str> {
+    let kept = block
+        .kids
+        .iter()
+        .find(|s| s.kind == Kind::Let && s.val == name)?;
+    let of = match &kept.kids[1] {
+        value if value.kind == Kind::Ref && value.kids[0].kind == Kind::Var => &value.kids[0].val,
+        _ => return None,
+    };
+    let is_moved = |s: &Node| s.kind == Kind::Assign && s.val == *of;
+    (moves_at_once(block) && block.kids.iter().any(is_moved)).then_some(of)
+}
+
+/// Adds the variables that a loop, a pattern or a `let` in `n` makes `name` of, and to `gave`
+/// those that gave up their place for it.
+fn made_of<'n>(n: &'n Node, name: &str, found: &mut Vec<&'n str>, gave: &mut Vec<&'n str>) {
+    let binds = |text: &str| crate::names::all(text).any(|n| n == name);
+    if let Some(of) = given_up(n, name) {
+        if !gave.contains(&of) {
+            gave.push(of);
+        }
+        return;
+    }
+    match n.kind {
+        Kind::ForEach => {
+            let (first, second) = crate::names::of_loop(&n.val);
+            if first.is_some_and(binds) || binds(second) {
+                roots(&n.kids[0], found);
+            }
+        }
+        Kind::Let | Kind::LetMut | Kind::LetTuple if binds(&n.val) => roots(&n.kids[1], found),
+        Kind::Match if n.kids[1..].iter().any(|a| bound_in(a).any(|n| n == name)) => {
+            roots(&n.kids[0], found);
+        }
+        _ => {}
+    }
+    n.kids.iter().for_each(|k| made_of(k, name, found, gave));
 }
 
 /// Whether a function of the library handles values whatever they are, so that one can be a
@@ -325,18 +408,51 @@ impl<'s> Checker<'s> {
     /// The variables of the function that the places are in which the variable declared by `s`
     /// comes to stand for later. Those that are not known yet have to be made of these.
     pub(super) fn moves_to(&self, s: &Node, cx: &Cx<'_>) -> Vec<usize> {
-        fn collect(n: &Node, name: &str, cx: &Cx<'_>, found: &mut Vec<usize>) {
-            if n.kind == Kind::Assign && n.val == name {
-                let var = root(&n.kids[0]).and_then(|r| cx.lookup(r));
-                found.extend(var.filter(|v| !found.contains(v)));
+        let Some(body) = cx.f.kids.get(3) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        assigned_to(body, &s.val, &mut names);
+        // A name that is not known yet stands for something in what it is made of.
+        let (mut into, mut at) = (Vec::new(), 0);
+        let (mut gave, mut given) = (Vec::new(), 0);
+        loop {
+            if let Some(name) = names.get(at).copied() {
+                at += 1;
+                match cx.lookup(name) {
+                    // Another place in what it stands for already.
+                    _ if name == s.val => {}
+                    Some(var) => {
+                        into.push(var);
+                        if cx.cursors.contains(&var) {
+                            assigned_to(body, name, &mut names);
+                        }
+                    }
+                    None => {
+                        made_of(body, name, &mut names, &mut gave);
+                        assigned_to(body, name, &mut names);
+                    }
+                }
+            } else if let Some(name) = gave.get(given).copied() {
+                // It is free again, and what it stood for or will stand for is not.
+                given += 1;
+                assigned_to(body, name, &mut names);
+                match cx.lookup(name).and_then(|var| cx.origins.get(&var)) {
+                    Some(from) => into.extend(from),
+                    None => made_of(body, name, &mut names, &mut gave),
+                }
+            } else {
+                break;
             }
-            n.kids.iter().for_each(|k| collect(k, name, cx, found));
         }
-        let mut found = Vec::new();
-        if let Some(body) = cx.f.kids.get(3) {
-            collect(body, &s.val, cx, &mut found);
+        let mut all = Vec::new();
+        while let Some(var) = into.pop() {
+            if !all.contains(&var) {
+                all.push(var);
+                into.extend(cx.origins.get(&var).into_iter().flatten());
+            }
         }
-        found
+        all
     }
 
     /// `at = &node.next;`: from here on the variable stands for that place.
@@ -360,6 +476,7 @@ impl<'s> Checker<'s> {
             return;
         }
         self.stays_within(s, var, since, cx);
+        cx.note_come_to(var, since);
     }
 
     /// Reports a place among those lent since `since` that the variable cannot come to stand
@@ -376,7 +493,8 @@ impl<'s> Checker<'s> {
                     .is_some_and(|(first, also)| *first == v || also.contains(&v))
         };
         let mut from = cx.lent[since..].iter().map(|(v, ..)| *v);
-        let fits = var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, cx));
+        let fits =
+            var >= cx.outside && from.all(|v| Self::stems_from(v, &is_known, &mut vec![], cx));
         if !fits {
             let msg = format!(
                 "`{0}` can only come to stand for places in what it started with, or in a variable from before the `let` of `{0}`",
@@ -386,12 +504,52 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Whether the variable is one of these, or was made of them.
-    fn stems_from(var: usize, is_known: &dyn Fn(usize) -> bool, cx: &Cx<'_>) -> bool {
-        is_known(var)
-            || cx.origins.get(&var).is_some_and(|from| {
-                !from.is_empty() && from.iter().all(|v| Self::stems_from(*v, is_known, cx))
-            })
+    /// Whether the variable is one of these, or was made of them and comes to nothing else.
+    /// `seen` are those that are being looked at.
+    fn stems_from(
+        var: usize,
+        is_known: &dyn Fn(usize) -> bool,
+        seen: &mut Vec<usize>,
+        cx: &Cx<'_>,
+    ) -> bool {
+        if is_known(var) || seen.contains(&var) {
+            return true;
+        }
+        let Some(from) = cx.origins.get(&var).filter(|from| !from.is_empty()) else {
+            return false;
+        };
+        seen.push(var);
+        let also = cx.held.iter().filter_map(|h| match &h.cursor {
+            Some((of, also)) if *of == var => Some(also),
+            _ => None,
+        });
+        from.iter()
+            .chain(also.flatten())
+            .all(|v| Self::stems_from(*v, is_known, seen, cx))
+    }
+
+    /// Reports `std::mem::swap(&mut a, &mut b)` for a `mut a` that is a `&mut` itself and was
+    /// found in a pattern: Rust would give the variable another target there, and here what is
+    /// in the place would change.
+    pub(super) fn not_the_reference(&mut self, n: &Node, cx: &Cx<'_>) {
+        for a in &n.kids {
+            let var = Some(a).filter(|a| a.kind == Kind::Ref && a.val == "&mut");
+            let var = var.and_then(|a| {
+                cx.lookup(&a.kids[0].val)
+                    .filter(|_| a.kids[0].kind == Kind::Var)
+            });
+            let Some(var) = var.map(|v| &cx.vars[v]) else {
+                continue;
+            };
+            let is_param = cx.f.kids[0].kids.iter().any(|p| p.val == var.name);
+            if var.mutable && !is_param && matches!(var.ty, Some(Ty::Ref(_, true))) {
+                let msg = format!(
+                    "`{0}` stands for a place, and this would change what is there; write `{0}` without `&mut` if that is meant, or give `{0}` another place with `{0} = &mut place;`",
+                    var.name
+                );
+                self.error(cx, "E0403", a, msg, None);
+            }
+        }
     }
 
     /// Whether a type argument can be a place in a call of this function.

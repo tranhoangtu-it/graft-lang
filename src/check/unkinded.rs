@@ -9,7 +9,7 @@
 
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, Signatures};
-use crate::types::{Ty, RANGE, U64};
+use crate::types::{Ty, LEN, RANGE, U64};
 
 use super::context::Cx;
 use super::rust_kinds::{self, Takes};
@@ -113,7 +113,16 @@ impl Cx<'_> {
         if matches!(other, Ty::Infer(_)) {
             return None;
         }
-        let fits = other.is_whole() || other.is_wide();
+        if other == LEN {
+            // Beside a length it is one, which may yet meet a kind that a program wrote.
+            self.positions.push(at);
+            return Some(true);
+        }
+        let in_range = self.in_ranges.contains(&at);
+        if let (Ty::Unkinded(other), true) = (other, in_range) {
+            self.in_ranges.push(other);
+        }
+        let fits = other.is_whole() || other.is_wide() && !in_range;
         if fits {
             self.infer[at as usize] = Some(other);
         }
@@ -223,11 +232,7 @@ impl Cx<'_> {
             .collect();
         for ty in std::mem::take(&mut self.read) {
             let is_position = positions.contains(&self.resolve(ty));
-            let kind = if is_position {
-                U64
-            } else {
-                rust_kinds::I32
-            };
+            let kind = if is_position { U64 } else { rust_kinds::I32 };
             say(self, ty, kind);
         }
         for at in std::mem::take(&mut self.unkinded) {

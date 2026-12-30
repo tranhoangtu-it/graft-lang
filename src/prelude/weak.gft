@@ -19,6 +19,6 @@ fn upgrade<T>(w: &weak<T>) -> option<arc<T>> {
     }
 }
 
-fn strong_count<T>(w: &weak<T>) -> i64 {
+fn strong_count<T>(w: &weak<T>) -> usize {
     if __word(w) == 0 { 0 } else { __look(__word(w)) }
 }

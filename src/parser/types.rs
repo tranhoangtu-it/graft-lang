@@ -139,6 +139,12 @@ impl Parser {
                 return Ok(Ty::with_args("ReadAhead", &[*inner]));
             }
         }
+        if self.beside.library && name == "usize" {
+            return Ok(crate::types::LEN);
+        }
+        if name == "range" && args.is_empty() {
+            return Ok(crate::types::RANGE);
+        }
         let of_rust = || match self.beside.types.contains(&name) {
             true => None,
             false => habits::type_of(&name, &args),

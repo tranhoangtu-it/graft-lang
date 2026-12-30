@@ -159,7 +159,7 @@ fn keys(v: &Value) -> vec<string> {
 }
 
 // How many elements a list or entries an object has; 0 for anything else.
-fn len(v: &Value) -> i64 {
+fn len(v: &Value) -> usize {
     match v {
         Value::Array(items) => len(items),
         Value::Object(entries) => len(entries),

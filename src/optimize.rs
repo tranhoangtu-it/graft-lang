@@ -35,7 +35,7 @@ use crate::defs::{is_implied, last_part, own_part, Signatures};
 use crate::instance::Instance;
 use crate::link::{Os, THREAD_MAIN};
 use crate::lower::{self, FindItem, Made, Mode};
-use crate::par::{par_map, par_spread};
+use crate::par::{cores, par_map, par_spread};
 use crate::types::Ty;
 
 use graph::Graph;
@@ -43,8 +43,9 @@ use units::Units;
 
 type Res<X> = Result<X, String>;
 
-/// Below this many functions one thread does it all.
-const PARALLEL_MIN: usize = 8;
+/// Below this many functions one thread does it all: on a busy machine it takes longer to wait
+/// for a thread that was just started.
+const PARALLEL_MIN: usize = 128;
 
 fn map<T: Sync, X: Send>(all: &[T], f: impl Fn(&T) -> Res<X> + Sync) -> Res<Vec<X>> {
     if all.len() < PARALLEL_MIN {
@@ -122,7 +123,12 @@ pub(crate) fn compile(
         .filter_map(|name| units.find(name));
     let roots: Vec<u32> = roots.collect();
     // What a function calls in the end is known when its code is there.
+    let workers = match units.all.len() < PARALLEL_MIN {
+        true => 1,
+        false => cores(),
+    };
     let made = par_spread(
+        workers,
         &roots,
         |unit| units.surely_called(unit),
         |unit| {
