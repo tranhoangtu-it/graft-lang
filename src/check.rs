@@ -64,7 +64,7 @@ pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
-pub(crate) use stmts::TAKEN;
+pub(crate) use stmts::{APART, TAKEN};
 pub(crate) use wide::number;
 
 pub const KNOWN_EFFECTS: &[&str] = &["io"];

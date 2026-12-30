@@ -519,7 +519,7 @@ impl<'a> Lowerer<'a> {
 
     /// Puts a value into a block of the frame that belongs to nobody else, and gives the
     /// address.
-    fn in_block(&mut self, values: Vec<Expr>, ty: Ty) -> R<Expr> {
+    pub(super) fn in_block(&mut self, values: Vec<Expr>, ty: Ty) -> R<Expr> {
         let block = self.local(values.len().max(1), false);
         let place = Place::at(Expr::Addr(block, 0));
         self.write(place.clone(), values)?;

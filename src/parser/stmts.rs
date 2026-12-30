@@ -819,7 +819,7 @@ impl Parser {
     /// function `drop`.
     fn left_there(&self, value: Node) -> Node {
         let is_seen = self.beside.ends && self.seen_until == self.last_end;
-        lent_if(Some(false).filter(|_| is_seen), value)
+        lent_if(is_seen.then_some(false), value)
     }
 
     /// The condition for the names before an `@` in the pattern that was just read.

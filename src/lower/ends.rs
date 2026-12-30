@@ -7,10 +7,12 @@
 //! Where nobody can see when something goes away it is freed at once.
 
 use super::exprs::Spot;
+use super::flow::Var;
 use super::values::Place;
-use super::{Lowerer, R};
+use super::{internal, Lowerer, R};
 use crate::ast::{is_value, Kind, Node, LAST};
-use crate::ir::{Expr, Stmt};
+use crate::instance::Instance;
+use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::names;
 use crate::types::Ty;
 
@@ -131,7 +133,101 @@ impl<'a> Lowerer<'a> {
     /// Whether what an arm with a condition has names for goes away with the arm, and that
     /// shows. `value` is what the `match` is about, and it is at `spot`.
     pub(super) fn goes_with_arm(&self, value: &Node, spot: &Spot) -> bool {
-        value.kind != Kind::Ref && spot.owner.is_some() && self.types.shows_end(spot.ty)
+        let is_own = spot.owner.is_some() || self.is_in_own(value);
+        value.kind != Kind::Ref && is_own && self.types.shows_end(spot.ty)
+    }
+
+    /// Whether a place lies in a variable that owns its value, in a heap cell or not.
+    fn is_in_own(&self, n: &Node) -> bool {
+        match n.kind {
+            Kind::Var => {
+                let root = n.val.split('.').next().unwrap_or(&n.val);
+                let var = self.find(root).map(|v| &self.vars[v]);
+                var.is_some_and(|v| !v.owners.is_empty() && v.cursor.is_none())
+            }
+            Kind::Field => self.is_in_own(&n.kids[0]),
+            _ => false,
+        }
+    }
+
+    /// `for x in queue { }`, `for key, value in map { }`: the loop takes the collection over and
+    /// one value after the other out of it, and each goes away with its round.
+    pub(super) fn for_apart(&mut self, s: &'a Node, key: Ty) -> R<()> {
+        let mark = self.vars.len();
+        let (ty, noted) = (self.ty(&s.kids[0])?, self.ty(s)?);
+        let Ty::Named(kind, types) = ty else {
+            return internal("a loop takes nothing apart");
+        };
+        let (is_map, next) = match kind {
+            "deque" => (false, "std::deque::pop_front"),
+            "BTreeSet" => (false, "std::BTreeSet::pop_first"),
+            "BTreeMap" => (true, "std::BTreeMap::pop_first"),
+            _ => (true, "__map_next"),
+        };
+        let mut values = self.value_of(&s.kids[0], ty)?;
+        if next == "__map_next" {
+            let turned = self.need(Instance::Fn("__map_apart", types));
+            values = self.result_of(Callee::Fn(turned), values, ty)?;
+        }
+        let at = self.in_block(values, ty)?;
+        let symbol = self.need(Instance::Fn(next, types));
+        let (mut first, mut second) = names::of_loop(&s.val);
+        if let (true, None, Some([k, v])) = (is_map, first, names::parts(second).as_deref()) {
+            (first, second) = (Some(*k), *v);
+        }
+        let i = self.word_local();
+        self.set(i, Expr::Const(0));
+        let gives = Ty::with_args(
+            "option",
+            &[if is_map {
+                Ty::tuple(&[key, noted]).unwrap_or(noted)
+            } else {
+                noted
+            }],
+        );
+        let start = self.layouts.shape(gives)?.members[1][0].at;
+        let split = match is_map {
+            true => self.layouts.width(key)?,
+            false => 0,
+        };
+        let width = self.layouts.width(noted)?;
+        self.enter_loop(&s.kids[1..], None)?;
+        if let Some(l) = self.loops.last_mut() {
+            l.hidden.stays = true;
+        }
+        let body = self.aside(|l| {
+            let mark = l.vars.len();
+            let mut words = l.result_of(Callee::Fn(symbol), vec![at], gives)?;
+            l.hold_all(&mut words);
+            let is_over = Expr::bin(Bin::Eq, words[0].clone(), Expr::Const(0));
+            l.out
+                .push(Stmt::If(is_over, vec![Stmt::Break(0)], Vec::new()));
+            let given = words[start..start + split + width].to_vec();
+            match first {
+                Some(name) if is_map => l.declare_given(name, key, given[..split].to_vec())?,
+                Some(name) => {
+                    let mut now = Expr::Get(i);
+                    l.hold(&mut now);
+                    let place = Place::Words(vec![now]);
+                    l.vars.push(Var::plain(name, Ty::I64, place));
+                }
+                None => {}
+            }
+            l.declare_given(second, noted, given[split..].to_vec())?;
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        self.out.push(Stmt::Loop {
+            cond: Expr::Const(1),
+            body,
+            next: vec![Stmt::Set(i, super::add(Expr::Get(i), 1))],
+        });
+        self.leave_loop(true);
+        self.leave(mark)
     }
 
     /// Whether a pattern leaves something in a value of this type.

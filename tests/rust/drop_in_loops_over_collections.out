@@ -1,0 +1,68 @@
+look 1 1
+look 2 2
+look 3 3
+1 1
+drop 1
+2 2
+drop 2
+drop 3
+--
+drop 1
+drop 2
+drop 3
+drop 4
+3
+--
+not k1
+drop 1
+not k3
+drop 3
+2
+--
+a 10
+drop 10
+--
+look 1
+look 2
+look 3
+1
+drop 1
+drop 2
+3
+drop 3
+--
+look 4
+look 5
+look 6
+4
+drop 4
+5
+drop 5
+6
+drop 6
+--
+7 7
+drop 7
+8 8
+drop 8
+waiting 1
+drop 1
+waiting 2
+drop 2
+waiting 3
+drop 3
+5
+--
+it is 2
+drop 2
+drop 3
+after
+drop 1
+it is no 2
+drop 2
+drop 3
+after
+drop 1
+end
+drop 2
+drop 4

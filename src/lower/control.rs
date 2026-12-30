@@ -7,7 +7,7 @@ use super::stmts::Want;
 use super::values::Place;
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
-use crate::check::TAKEN;
+use crate::check::{APART, TAKEN};
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
 use crate::types::Ty;
@@ -423,6 +423,9 @@ impl<'a> Lowerer<'a> {
         if is_own || self.is_chain(&s.kids[0])? || self.is_acting(&s.kids[0]) {
             return self.for_chain(s);
         }
+        if let Some((APART, [key])) = self.target(s) {
+            return self.for_apart(s, *key);
+        }
         self.names_line = self.line(s);
         let mark = self.vars.len();
         let (first, second) = names::of_loop(&s.val);
@@ -463,6 +466,16 @@ impl<'a> Lowerer<'a> {
             Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) => Some(*t),
             ty => ty.element(),
         };
+        // There are no copies of these for a list of its own.
+        let seen = match (spot.ty, elem) {
+            (Ty::Named(kind @ ("deque" | "BTreeSet"), types), Some(e))
+                if self.types.with_drop(e).is_some() =>
+            {
+                Some((kind, types, Ty::Ref(e.leak(), true)))
+            }
+            _ => None,
+        };
+        let elem = seen.map(|(_, _, place)| place).or(elem);
         let is_other = matches!(spot.ty, Ty::Named(..));
         let step = match elem {
             Some(e) => 8 * self.layouts.stride(e)? as i64,
@@ -483,9 +496,15 @@ impl<'a> Lowerer<'a> {
             });
             walk
         } else {
-            let list = match is_other {
-                true => self.as_list(spot)?,
-                false => spot.place.word(0),
+            let list = match seen {
+                Some((kind, types, place)) => {
+                    let all = crate::types::intern(&format!("std::{kind}::all_seen"));
+                    let word = self.borrowed(spot.place, spot.ty)?;
+                    let list = self.library(all, types, vec![word]);
+                    self.kept(vec![list], Ty::Vec(place.leak()))?.place.word(0)
+                }
+                None if is_other => self.as_list(spot)?,
+                None => spot.place.word(0),
             };
             self.walk(list, step)
         };

@@ -642,8 +642,17 @@ impl<'s> Checker<'s> {
             self.for_chain(s, looked.clone(), cx);
             return;
         }
-        let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let (mut first, mut second) = names::of_loop(&s.val);
+        let apart = looked
+            .as_ref()
+            .and_then(|l| Some((l.clone(), self.goes_apart(l, lent, cx)?)));
+        let of_map = |l: &Looked| matches!(cx.resolve(l.ty), Ty::Named("map" | "BTreeMap", _));
+        // One name for the entries of a map stands for its keys.
+        let is_pair = first.is_some() || names::parts(second).is_some();
+        if let Some((looked, types)) = apart.filter(|(l, _)| is_pair || !of_map(l)) {
+            return self.for_apart(s, &looked, types, cx);
+        }
+        let shape = looked.and_then(|l| self.elements(s, lent, &l, cx).map(|e| (l, e)));
         let mut held = None;
         let mut taker = None;
         let (mut key_ty, mut value_ty) = (Some(LEN), None);
@@ -688,7 +697,8 @@ impl<'s> Checker<'s> {
         // A list of places keeps what these are in.
         let elem = shape.as_ref().map(|(_, e)| cx.resolve(e.value));
         if self.sigs.has_destructors() && elem.is_some_and(super::lending::has_place) {
-            for (var, path, mutable) in cx.lent[since..].to_vec() {
+            let lent: Vec<(usize, String, bool)> = cx.lent[since..].to_vec();
+            for (var, path, mutable) in lent {
                 cx.held.push(Held {
                     var,
                     path,
@@ -734,6 +744,39 @@ impl<'s> Checker<'s> {
         self.child(s, 1, cx, Self::block);
         cx.scope.truncate(scope);
         cx.held.truncate(held_before);
+        self.leave_loop(&before, Some(before.clone()), cx);
+    }
+
+    /// The same for a collection that the loop takes over, one value after the other.
+    fn for_apart<'a>(
+        &mut self,
+        s: &'a Node,
+        looked: &Looked,
+        (key, value): (Ty, Ty),
+        cx: &mut Cx<'a>,
+    ) {
+        self.child(s, 0, cx, |c, x, cx| c.consume(x, looked, cx));
+        let (mut first, mut second) = names::of_loop(&s.val);
+        let is_map = matches!(cx.resolve(looked.ty), Ty::Named("map" | "BTreeMap", _));
+        if let (true, None, Some([k, v])) = (is_map, first, names::parts(second).as_deref()) {
+            (first, second) = (Some(*k), *v);
+        }
+        cx.note(s, value);
+        cx.note_target(s, APART, &[key]);
+        let before = cx.flow.clone();
+        let scope = cx.scope.len();
+        Self::enter_loop(cx);
+        let source = Source {
+            mutable: false,
+            decl: None,
+            lender: None,
+        };
+        if let Some(first) = first {
+            self.bind(first, Some(if is_map { key } else { LEN }), s, source, cx);
+        }
+        self.bind(second, Some(value), s, source, cx);
+        self.child(s, 1, cx, Self::block);
+        cx.scope.truncate(scope);
         self.leave_loop(&before, Some(before.clone()), cx);
     }
 
@@ -915,6 +958,10 @@ impl<'s> Checker<'s> {
 
 /// The note on a loop that takes over the list it goes through.
 pub(crate) const TAKEN: &str = "taken";
+
+/// The note on a loop that takes one value after the other out of what it takes over, which is
+/// no list. Nothing else has this name.
+pub(crate) const APART: &str = "taken apart";
 
 struct Elements {
     /// The position, or the key in a map.

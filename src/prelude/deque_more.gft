@@ -164,3 +164,17 @@ fn front_seen<T>(d: &deque<T>) -> option<&mut T> {
 fn back_seen<T>(d: &deque<T>) -> option<&mut T> {
     get_seen(d, len(d) - 1)
 }
+
+// A list of the places of all elements, for a loop that only looks at them.
+fn all_seen<T>(d: &deque<T>) -> vec<&mut T> {
+    let n = len(d.front);
+    let out = __new_list(len(d), 8);
+    for i in 0..n {
+        __poke(out + 8 + 8 * i, __element(d.front, n - 1 - i));
+    }
+    for i in 0..len(d.back) {
+        __poke(out + 8 + 8 * (n + i), __element(d.back, i));
+    }
+    __poke(out, len(d));
+    __own(out)
+}

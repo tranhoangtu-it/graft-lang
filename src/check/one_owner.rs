@@ -12,7 +12,7 @@ use crate::prelude;
 use crate::types::Ty;
 
 use super::context::Cx;
-use super::places::Looked;
+use super::places::{Looked, Movable, Spot};
 use super::Checker;
 
 /// The functions that give one element of a list.
@@ -53,6 +53,7 @@ impl Checker<'_> {
             let is_same = |full: &str| full == "std::vec::to_vec" && is_whole;
             if let Some((full, args)) = called(n).filter(|(f, _)| !goes_on && !is_same(f)) {
                 let copied = self.copied_by(full, args, &mut HashSet::new());
+                let copied = copied.or_else(|| self.copied_to_list(n, full));
                 if let Some(ty) = copied.or_else(|| self.copied_on_the_way(n, full)) {
                     let name = last_part(full).trim_start_matches('_');
                     let instead = match GIVES_ONE.contains(&name) {
@@ -79,6 +80,33 @@ impl Checker<'_> {
             }
             pending.extend(n.kids.iter().rev());
         }
+    }
+
+    /// What a loop takes out of a collection that it takes over, one after the other, if it
+    /// shows when each of them goes away: the values, or the keys and the values of a map.
+    pub(super) fn goes_apart(&self, items: &Looked, lent: bool, cx: &Cx<'_>) -> Option<(Ty, Ty)> {
+        let is_own = |s: &Spot| s.movable == Movable::Yes;
+        let is_there = |(v, path): (usize, &str)| cx.holder(v, path).is_none();
+        if lent
+            || !self.sigs.has_destructors()
+            || !items.spot.as_ref().is_none_or(is_own)
+            || !items.var_and_path().is_none_or(is_there)
+        {
+            return None;
+        }
+        let Ty::Named(name, types) = cx.resolve(items.ty) else {
+            return None;
+        };
+        let (key, value) = match (name, types) {
+            ("deque" | "BTreeSet", [value]) => (Ty::I64, *value),
+            ("map" | "BTreeMap", [key, value]) => (*key, *value),
+            _ => return None,
+        };
+        let [key, value] = [key, value].map(|t| cx.resolve(t));
+        [key, value]
+            .iter()
+            .any(|t| self.sigs.shows_end(*t))
+            .then_some((key, value))
     }
 
     /// The function that lends an element of a list, where `full` would give a copy of it and
@@ -270,6 +298,18 @@ impl Checker<'_> {
             pending.extend(&block.kids);
         }
         true
+    }
+
+    /// What is copied into a list because a function for lists looks at something else.
+    fn copied_to_list(&self, n: &Node, full: &str) -> Option<Ty> {
+        let params = &self.sigs.function(full)?.params;
+        let lists = n.kids.iter().zip(params);
+        let mut lists = lists.filter(|(_, p)| matches!(p, Ty::Slice(..)));
+        lists.find_map(|(k, _)| {
+            let ty = k.ty.get()?.target();
+            let is_other = matches!(ty, Ty::Named("deque" | "BTreeSet" | "map" | "BTreeMap", _));
+            self.sigs.with_drop(ty).filter(|_| is_other)
+        })
     }
 
     /// What a chain copies that goes through a list which stays where it is.
