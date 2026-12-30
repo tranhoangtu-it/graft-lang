@@ -70,6 +70,9 @@ fn of_two() {
     println!("{:?} {:?} {:?}", 9f64.powf(0.5), 2f64.powf(-1074.0), (-8f64).powf(1.0 / 3.0));
     println!("{:?} {:?} {:?}", (-2f64).powf(3.0), (-2f64).powf(1023.0), (-2f64).powf(-1075.0));
     println!("{:?} {:?}", (-7.5f64).div_euclid(2.0), (7.5f64).div_euclid(-2.0));
+    let some = [4.5, -2.0, 3.5];
+    println!("{:?} {:?}", some.iter().copied().fold(9.0, f64::copysign), some.iter().copied().fold(-9.0, f64::div_euclid));
+    println!("{:?} {:?}", some.iter().copied().fold(-9.0, f64::rem_euclid), some.iter().copied().map(f64::sin_cos).last());
 }
 
 fn a_product_and_a_sum() {

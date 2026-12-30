@@ -230,7 +230,8 @@ fn fused_cases_at_the_ends() -> Vec<[f64; 3]> {
     // The bits of a number but for its exponent, with many zeros at the end in some.
     let digits = |bits: u64, how: u64| {
         let kept = [!0u64 << 30, !0 << 47, !0][how as usize % 3];
-        bits & (1 << 63 | ((1 << 52) - 1 & kept))
+        let sign = bits & (1 << 63);
+        sign | (bits & kept & ((1 << 52) - 1))
     };
     let exponent = |field: i64| (field.clamp(0, 2046) as u64) << 52;
     let mut cases = Vec::new();
@@ -245,7 +246,7 @@ fn fused_cases_at_the_ends() -> Vec<[f64; 3]> {
         let z = match (how >> 30) % 5 {
             0 => -(x * y),
             1 => f64::from_bits((-(x * y)).to_bits() ^ (c % 4)),
-            2 => f64::from_bits(c % 64 | c & 1 << 63),
+            2 => f64::from_bits((c % 64) | (c & (1 << 63))),
             3 => f64::from_bits(digits(c, how) | near),
             _ => f64::from_bits(digits(c, 2) | near),
         };

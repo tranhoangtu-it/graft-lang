@@ -926,7 +926,7 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
 
 /// Functions of numbers and other values that take another one, as in
 /// `v.fold(0.0, f64::max)`.
-const OF_TWO: [&str; 19] = [
+const OF_TWO: [&str; 22] = [
     "max",
     "min",
     "cmp",
@@ -937,6 +937,9 @@ const OF_TWO: [&str; 19] = [
     "powf",
     "atan2",
     "hypot",
+    "copysign",
+    "rem_euclid",
+    "div_euclid",
     "wrapping_add",
     "wrapping_sub",
     "wrapping_mul",
