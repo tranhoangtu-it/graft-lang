@@ -194,7 +194,20 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Subject<'s, 'a>> {
         let patterns = n.kids[1..].iter().flat_map(ast::patterns);
-        let ty = cx.matched_as(cx.resolve(looked.ty), patterns);
+        let ty = cx.matched_as(cx.resolve(looked.ty), patterns.clone());
+        let is_unknown = |t: &Ty| matches!(t, Ty::Infer(_));
+        let parts = ty.tuple_parts().unwrap_or_default();
+        let ty = match is_unknown(&ty) || parts.iter().any(|t| is_unknown(&cx.resolve(*t))) {
+            true => {
+                for p in patterns {
+                    if let Some(told) = self.told_by(p, cx) {
+                        cx.unify(ty, told);
+                    }
+                }
+                cx.resolve(ty)
+            }
+            false => ty,
+        };
         let def = self.enum_of(ty);
         let value = &n.kids[0];
         // A pattern can name the fields of a struct.
@@ -270,6 +283,46 @@ impl<'s> Checker<'s> {
             mode,
             is_lent_object: cx.is_lent_object(looked),
         })
+    }
+
+    /// The type that a pattern tells by itself, for the parameter of a lambda that has none
+    /// written: `let value = |c| match c { 'I' => 1, _ => 0 };`
+    fn told_by(&self, p: &Node, cx: &mut Cx<'_>) -> Option<Ty> {
+        match p.kind {
+            Kind::Char => return Some(Ty::Char),
+            Kind::Str => return Some(Ty::String),
+            Kind::Bool => return Some(Ty::Bool),
+            Kind::OneOf => return p.kids.iter().find_map(|k| self.told_by(k, cx)),
+            Kind::RangePattern => return self.told_by(&p.kids[0], cx),
+            Kind::Pattern if crate::types::is_tuple(&p.val) => {
+                let parts: Vec<Ty> = (p.kids.iter())
+                    .map(|k| self.told_by(k, cx).unwrap_or_else(|| cx.fresh()))
+                    .collect();
+                return Ty::tuple(&parts);
+            }
+            Kind::Pattern => {}
+            _ => return None,
+        }
+        let owner = match self.find_variant(&p.val, cx.module) {
+            Some(variant) => variant.owner,
+            None => self
+                .sigs
+                .find_type(&p.val, cx.module)
+                .filter(|_| !p.kids.is_empty())?,
+        };
+        let def = self.sigs.type_def(owner)?;
+        let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
+        let ty = Ty::with_args(owner, &args);
+        // `Some(Point { x, .. })`
+        if let Some((def, at, args)) = self.taken_apart(p, ty) {
+            let types = def.types_inside(at, args);
+            for (i, k) in ast::inner_patterns(p, &def.names_inside(at)) {
+                if let (Some(slot), Some(told)) = (types.get(i), self.told_by(k, cx)) {
+                    cx.unify(*slot, told);
+                }
+            }
+        }
+        Some(ty)
     }
 
     fn enum_of(&self, ty: Ty) -> Option<Enum<'s>> {
