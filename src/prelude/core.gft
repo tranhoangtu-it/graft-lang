@@ -144,6 +144,11 @@ fn hash<T>(x: &T) -> i64 {
     __hash(x)
 }
 
+// What `to = from.clone()` does.
+fn clone_from<T>(to: &mut T, from: &T) {
+    *to = clone(from);
+}
+
 fn cmp<T>(a: &T, b: &T) -> Ordering {
     if a < b { Ordering::Less } else if b < a { Ordering::Greater } else { Ordering::Equal }
 }

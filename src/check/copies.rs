@@ -14,9 +14,12 @@ use crate::types::{Ty, BUILTIN_TYPES};
 
 /// Whether `n` is the value called `of` or a copy of it: `self.name`, `self.name.clone()`.
 fn is_copy_of(n: &Node, of: &str) -> bool {
+    // A part gets a value of its own type, and each of these gives one only as a copy.
+    let copies = [".clone", "clone", ".to_owned", ".to_vec", ".to_string"];
     match (n.kind, n.val.as_str()) {
         (Kind::Var, name) => name == of,
-        (Kind::Call, ".clone" | "clone" | ".to_owned") | (Kind::Ref, _) | (Kind::Unary, "*") => {
+        (Kind::Call, name) if !copies.contains(&name) => false,
+        (Kind::Call | Kind::Ref, _) | (Kind::Unary, "*") => {
             matches!(n.kids.as_slice(), [inner] if is_copy_of(inner, of))
         }
         _ => false,
