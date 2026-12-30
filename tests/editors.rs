@@ -81,9 +81,7 @@ fn the_grammar_agrees_with_the_lexer() {
             let (start, end) = (token.start as usize, token.end as usize);
             // Between two tokens are only spaces and comments.
             for (i, c) in text[before..start].char_indices() {
-                let is_byte = c == 'b' && text[before + i + 1..].starts_with('\'');
-                if !c.is_whitespace() && !is_byte && !scopes(spans, before + i).contains("comment")
-                {
+                if !c.is_whitespace() && !scopes(spans, before + i).contains("comment") {
                     say(before + i, "a comment");
                     break;
                 }
@@ -96,6 +94,8 @@ fn the_grammar_agrees_with_the_lexer() {
             let wanted: &[&str] = match token.t {
                 T::Str(_) | T::Plain(_) | T::Bytes(_) | T::Raw(_) => &["string.quoted"],
                 T::Char(_) => &["string.quoted.single"],
+                // A byte is a number that is written between quotes, as `b'a'`.
+                T::Typed(_) if text[start..].starts_with("b'") => &["string.quoted.single"],
                 T::Int(_) | T::Float(_) | T::Typed(_) => &["constant.numeric"],
                 T::Fn | T::Struct | T::Enum | T::Const | T::Let => &["storage."],
                 T::If | T::Else | T::While | T::For | T::In | T::Match | T::Return => {

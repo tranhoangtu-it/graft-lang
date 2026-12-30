@@ -207,6 +207,9 @@ impl Parser {
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
                 self.bump()?;
+                if let Some(number) = self.negative_of_kind(op, start)? {
+                    return Ok(number);
+                }
                 self.negated = op == "-" && matches!(self.peek(), T::Int(_));
                 let operand = self.unary()?;
                 let span = self.span(start, operand.span.end);
@@ -214,6 +217,29 @@ impl Parser {
             }
             _ => self.postfix(),
         }
+    }
+
+    /// `-128i8`, read after its `-`: the sign belongs to the number, whose kind has no `128`.
+    /// Before a `.` it does not: `-1i8.abs()` is `-(1i8.abs())`.
+    fn negative_of_kind(&mut self, op: &str, start: u32) -> R<Option<Node>> {
+        let T::Typed(number) = self.peek() else {
+            return Ok(None);
+        };
+        let (digits, of_type) = (number.0.clone(), number.1);
+        let is_signed = matches!(of_type, "i8" | "i16" | "i32");
+        if op != "-" || !is_signed || *self.peek2() == T::Dot {
+            return Ok(None);
+        }
+        let Some(function) = habits::converts_to(of_type) else {
+            return Ok(None);
+        };
+        let (_, from, end) = self.bump()?;
+        let number = Node::new(Kind::Int, digits, vec![]).at(self.span(from, end));
+        let span = self.span(start, end);
+        let negative = Node::new(Kind::Unary, "-", vec![number]).at(span);
+        Ok(Some(
+            Node::new(Kind::Call, function, vec![negative]).at(span),
+        ))
     }
 
     /// Whether a function of the program that returns a `&mut`, or one like `get_mut`, is
@@ -259,7 +285,14 @@ impl Parser {
                     self.bump()?;
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
-                    habits::element(n, index).at(self.span(start, end))
+                    let span = self.span(start, end);
+                    let is_byte = n.kind == Kind::Call && n.val == ".bytes";
+                    let found = habits::element(n, index).at(span);
+                    match is_byte && found.kids[1].kind != Kind::Range {
+                        // One of the bytes of a text, as Rust has them: a `u8`.
+                        true => Node::new(Kind::Call, "to_u8", vec![found]).at(span),
+                        false => found,
+                    }
                 }
                 T::Question => {
                     let (_, _, end) = self.bump()?;
@@ -593,7 +626,10 @@ impl Parser {
         let (kind, val) = match t {
             T::Raw(bytes) => {
                 let span = self.span(start, end);
-                let number = |b: u8| Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                let number = |b: u8| {
+                    let digits = Node::new(Kind::Int, b.to_string(), vec![]).at(span);
+                    Node::new(Kind::Call, "to_u8", vec![digits]).at(span)
+                };
                 let numbers = bytes.into_iter().map(number).collect();
                 return Ok(Node::new(Kind::ArrayLit, "", numbers).at(span));
             }

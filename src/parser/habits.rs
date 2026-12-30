@@ -279,8 +279,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "f64::consts::E" | "consts::E" => named("f64::E"),
         "f32::consts::PI" => named("f32::PI"),
         "f32::consts::E" => named("f32::E"),
-        // No list is longer, and it stays greater than all others among numbers of any kind.
-        "usize::MAX" | "isize::MAX" => named("i64::MAX"),
+        "usize::MAX" => named("u64::MAX"),
+        "isize::MAX" => named("i64::MAX"),
         "isize::MIN" => named("i64::MIN"),
         "usize::MIN" => number("0"),
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
@@ -668,7 +668,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "as_deref_mut" if count == 1 => call(".as_mut", args),
         "into_owned" if count == 1 => call("clone", args),
         "as_mut_slice" if count == 1 => lent(args.swap_remove(0)),
-        "as_bytes" if count == 1 => call(".bytes", args),
+        "as_bytes" | "into_bytes" if count == 1 => call(".bytes", args),
         // As many as the string has.
         "len" | "is_empty" if on(Kind::Call, ".bytes", 1) => {
             call(&format!(".{name}"), args.swap_remove(0).kids)
@@ -1407,6 +1407,10 @@ impl Parser {
             false
         };
         rest.iter().enumerate().all(|(i, t)| {
+            // A text that shows the variable between `{` and `}` may show all of it.
+            if let T::Str(text) = t {
+                return !text.contains(&format!("{{{name}"));
+            }
             let T::Ident(word) = t else {
                 return true;
             };

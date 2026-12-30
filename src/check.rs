@@ -46,7 +46,7 @@ use crate::patch::PatchOp;
 use crate::printer;
 use crate::project::{packages_of, Project, SourceFile};
 use crate::suggest::closest;
-use crate::types::{Ty, BUILTIN_TYPES, JSON_VALUE, RANGE};
+use crate::types::{Ty, BUILTIN_TYPES, JSON_VALUE};
 
 use context::{Cx, Var};
 use types::Position;
@@ -877,7 +877,7 @@ impl<'s> Checker<'s> {
                 Some(self.swap(cx, n, &call, "join the parts to one text".to_string()))
             }
             // `(0..3).flat_map(|n| 0..n)`
-            (Ty::Vec(_), RANGE) => {
+            (Ty::Vec(_), Ty::Named("range", _)) => {
                 let call = Node::new(Kind::Call, ".to_vec", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the range".to_string()))
             }

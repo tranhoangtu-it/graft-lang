@@ -532,11 +532,7 @@ fn saturating_add(a: i64, b: i64) -> i64 {
     }
 }
 
-// What is counted ends at 0, so from a number that is not negative that is where it stops.
 fn saturating_sub(a: i64, b: i64) -> i64 {
-    if a >= 0 && b >= 0 {
-        return if a > b { a - b } else { 0 };
-    }
     match checked_sub(a, b) {
         some(n) => n,
         none => __beyond(a < 0),

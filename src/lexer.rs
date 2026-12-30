@@ -409,6 +409,27 @@ fn lex_char(src: &str, start: usize) -> Result<(String, usize), SyntaxError> {
     })
 }
 
+/// Reads the byte whose opening quote is at `start`, as in `b'a'`; returns it and the index just
+/// past the closing quote. `\xHH` says any byte there, where a character stops below 80.
+fn lex_byte(src: &str, start: usize) -> Result<(u8, usize), SyntaxError> {
+    let written = src.get(start + 1..start + 6);
+    let hex = written.filter(|t| t.starts_with("\\x") && t.ends_with('\''));
+    if let Some(byte) = hex.and_then(|t| u8::from_str_radix(&t[2..4], 16).ok()) {
+        return Ok((byte, start + 6));
+    }
+    let (text, end) = lex_char(src, start)?;
+    let byte = text.chars().next().and_then(|c| u8::try_from(c).ok());
+    match byte.filter(u8::is_ascii) {
+        Some(byte) => Ok((byte, end)),
+        None => Err(SyntaxError {
+            code: "E0007",
+            msg: "a byte is one character of ASCII, or `\\xHH`; any other character takes more than one byte".to_string(),
+            start: start as u32,
+            end: end as u32,
+        }),
+    }
+}
+
 /// Reads the number at `start`; returns its token and the index just past it.
 /// Underscores may separate digits.
 fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
@@ -724,8 +745,13 @@ fn lex_from(src: &str, at: usize, toks: &mut Vec<Token>) -> Result<(), SyntaxErr
                 push(toks, &mut pending, T::Plain(text), i, i + len);
                 i += len;
             }
-            // `b'a'` is the number of a byte, and so is `'a'`.
-            b'b' if b.get(i + 1) == Some(&b'\'') => i += 1,
+            // `b'a'` is the number of a byte: a `u8`, which is written out as a number.
+            b'b' if b.get(i + 1) == Some(&b'\'') => {
+                let (byte, end) = lex_byte(src, i + 1)?;
+                let number = T::Typed(Box::new((byte.to_string(), "u8")));
+                push(toks, &mut pending, number, i, end);
+                i = end;
+            }
             b'\'' if label_end(src, i, toks.last().map(|t| &t.t)).is_some() => {
                 let end = label_end(src, i, toks.last().map(|t| &t.t)).unwrap_or(i + 1);
                 let name = T::Label(src[i + 1..end].to_string());

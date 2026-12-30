@@ -109,7 +109,7 @@ impl<'s> Checker<'s> {
                 match self.both_ends(n, cx) {
                     wide if wide.is_wide() => Some(Ty::Vec(wide.leak())),
                     Ty::Char => Some(Ty::Vec(&Ty::Char)),
-                    _ => Some(RANGE),
+                    kind => Some(Ty::range_of(kind)),
                 }
             }
             Kind::Ref if n.val == "&mut" && matches!(want, None | Some(Ty::Infer(_))) => {

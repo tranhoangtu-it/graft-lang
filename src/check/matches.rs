@@ -5,7 +5,7 @@ use crate::ast::{self, Kind, Node};
 use crate::defs::{last_part, TypeDef};
 use crate::names;
 use crate::suggest::suggest;
-use crate::types::{is_tuple, Ty, BIG, SEALED_TYPES};
+use crate::types::{is_tuple, Ty, BIG, LEN, SEALED_TYPES, U64};
 
 use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
@@ -659,7 +659,9 @@ impl<'s> Checker<'s> {
             }
         }
         if let Some((full, c)) = self.sigs.find_constant(&p.val, cx.module) {
-            if !p.kids.is_empty() || c.ty != subject.ty {
+            // A length is matched by a constant of the kinds it comes from and goes to.
+            let is_same = c.ty == subject.ty || subject.ty == LEN && matches!(c.ty, Ty::I64 | U64);
+            if !p.kids.is_empty() || !is_same {
                 self.wrong_pattern(p, subject.ty, cx);
                 return;
             }

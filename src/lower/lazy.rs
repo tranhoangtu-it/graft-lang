@@ -14,7 +14,7 @@ use crate::check::{self, chained, given_by, gone_through};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Local, Stmt};
 use crate::names;
-use crate::types::{Ty, RANGE};
+use crate::types::Ty;
 
 /// A function in a local that takes a value over, or only looks at it if it is `lent`.
 #[derive(Clone, Copy)]
@@ -390,7 +390,7 @@ impl<'a> Lowerer<'a> {
                 return Ok(Lazy::Next { symbol, at });
             }
         }
-        if ty == RANGE {
+        if ty.is_range() {
             let spot = self.spot(n)?;
             let words = self.steady_place(spot.place).words(3);
             let [x, left] = [self.word_local(), self.word_local()];

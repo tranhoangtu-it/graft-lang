@@ -9,9 +9,7 @@ use super::{Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Stmt};
 use crate::layout::Part;
-use crate::types::{
-    end_and_copy, Ty, Whole, BIG, BUILTIN_TYPES, I128, ORDERING, SOCKET, U128, U64,
-};
+use crate::types::{end_and_copy, Ty, BIG, BUILTIN_TYPES, I128, ORDERING, SOCKET, U128, U64};
 
 /// What `partial_cmp` gives.
 const PARTIAL: Ty = Ty::Named("option", &[ORDERING]);
@@ -36,7 +34,7 @@ pub(super) fn fit(to: Ty, word: Expr) -> Expr {
     };
     let unused = i64::from(64 - kind.bits());
     match word {
-        word if kind == Whole::U64 => word,
+        word if kind.bits() == 64 => word,
         Expr::Const(v) => Expr::Const(kind.fit(v)),
         word if kind.is_signed() => {
             let high = Expr::bin(Bin::Shl, word, Expr::Const(unused));

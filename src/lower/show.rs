@@ -124,7 +124,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
-            crate::types::RANGE if inside => {
+            Ty::Named("range", _) if inside => {
                 self.library("__show_range_ends", &[], vec![out, value])
             }
             Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),
@@ -300,7 +300,7 @@ impl<'a> Lowerer<'a> {
             (_, _, Some(base)) if ty.is_whole() || ty.is_wide() => {
                 let word = match ty {
                     // The bits a negative one has.
-                    Ty::Int(kind) if kind.is_signed() => {
+                    Ty::Int(kind) if kind.is_signed() && kind.bits() < 64 => {
                         Expr::bin(Bin::And, word, Expr::Const((1 << kind.bits()) - 1))
                     }
                     _ => word,

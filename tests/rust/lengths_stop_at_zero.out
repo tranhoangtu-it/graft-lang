@@ -1,0 +1,21 @@
+None Some(0)
+0 2
+18446744073709551615 (18446744073709551615, true)
+None Some(8)
+None Some(0)
+0 18446744073709551615
+2 9
+None None
+true 9
+None
+None
+None
+None Some(3)
+4294967292
+-2
+2
+1.5
+3 of them
+-2 -9223372036854775808
+0 None
+-2 None

@@ -91,6 +91,9 @@ pub struct Beside {
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
+    /// The text is of the library, where `usize` is the kind of what it counts. In a program
+    /// it is a `u64`.
+    pub library: bool,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -159,6 +162,15 @@ impl Beside {
 /// Parses a file of the root module.
 pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
     parse_in(src, file, "")
+}
+
+/// Parses text of the library.
+pub(crate) fn parse_library(src: &str, file: u32) -> R<ParsedFile> {
+    let beside = Beside {
+        library: true,
+        ..Beside::default()
+    };
+    parse_with(src, file, "", beside).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Parses a file whose items are in `module`: each bears its full name.
