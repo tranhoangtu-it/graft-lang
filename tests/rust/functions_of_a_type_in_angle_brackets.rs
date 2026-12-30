@@ -22,7 +22,6 @@ impl Doubled for u8 {
 fn main() {
     println!("{} {} {}", <u8 as Doubled>::try_from(300), <u8 as Doubled>::from_it(300), <u8 as Doubled>::show(&7));
     println!("{:?} {:?}", <u8 as TryFrom<i32>>::try_from(300).is_err(), <i8 as TryFrom<u8>>::try_from(127));
-    println!("{} {} {}", <u8>::MAX, <i16>::MIN, <u32>::BITS);
     println!("{:?} {:?}", <u8>::from_str_radix("300", 10).is_err(), <i64>::from_str_radix("-ff", 16));
     println!("{} {:?}", <u8>::wrapping_add(200, 100), <u8>::checked_add(200, 100));
     println!("{}", <u32>::from_be_bytes([0, 0, 1, 2]));

@@ -474,6 +474,13 @@ impl Parser {
                 },
                 T::Fn => {
                     function = i;
+                    // `fn <u8>::from_text(..)`
+                    if let (Some(T::Lt), Some(T::Ident(own))) = (
+                        self.toks.get(i + 1).map(|t| &t.t),
+                        self.toks.get(i + 6).map(|t| &t.t),
+                    ) {
+                        self.beside.says(own);
+                    }
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         let own = name.rsplit("::").next().unwrap_or(name);
                         self.beside.next |= own == "next";
