@@ -141,6 +141,8 @@ pub(super) struct Writer<'a, 's> {
     others: &'a [Rc<Macro<'s>>],
     words: HashMap<String, usize>,
     site: Site,
+    /// The variables that calls made for the file so far, each with where the call is.
+    given: Vec<(usize, String)>,
     /// How many tokens there are so far.
     count: usize,
     /// Where the call is in the file.
@@ -225,6 +227,7 @@ impl<'a, 's> Writer<'a, 's> {
             words: HashMap::new(),
             marks: Vec::new(),
             site: Site::default(),
+            given: Vec::new(),
             count: 0,
             at: 0,
             names: Vec::new(),
@@ -513,14 +516,23 @@ impl<'a, 's> Writer<'a, 's> {
         let mut made = self.written(found, args, place, depth).map_err(fault)?;
         if depth == 0 {
             without_empty(&mut made);
-            let site = &self.site;
+            let (site, given) = (&self.site, &self.given);
             let mut around = Around {
                 marks: &self.marks,
                 words: &mut self.words,
                 is_open: place == Place::Statements,
-                visible: &|defined| visible(t, site, defined),
+                visible: &|defined| visible(t, site, given, defined),
             };
             keep_apart(&mut made, &mut around).map_err(|why| fault(("E0002", why)))?;
+            // What a call declares for its caller is there for the calls behind it.
+            if place == Place::Statements {
+                let declared = variables(&made).into_iter();
+                let declared = declared.filter(|(at, by_let, ends)| {
+                    *by_let && *ends == made.len() && made[*at].mark == 0
+                });
+                self.given
+                    .extend(declared.map(|(at, ..)| (from, made[at].s.to_string())));
+            }
         }
         let has_semicolon = t.get(close + 1).is_some_and(|t| t.is(";"));
         let is_block = t[i + 2].is("{");
@@ -741,7 +753,7 @@ fn site_of(t: &[Tok], from: usize, levels: &[Level]) -> Site {
 
 /// The variables that can be seen at a call, and that got their names behind the definition of
 /// the macro.
-fn visible(t: &[Tok], site: &Site, defined: usize) -> HashSet<String> {
+fn visible(t: &[Tok], site: &Site, given: &[(usize, String)], defined: usize) -> HashSet<String> {
     let start = match defined <= site.from {
         true => site.item.max(defined),
         false => site.item,
@@ -753,6 +765,12 @@ fn visible(t: &[Tok], site: &Site, defined: usize) -> HashSet<String> {
         .into_iter()
         .filter(|(at, by_let, ends)| *ends == part.len() && !is_later(start + at, *by_let))
         .map(|(at, ..)| part[at].s.to_string())
+        .chain(
+            given
+                .iter()
+                .filter(|(at, _)| *at >= start)
+                .map(|(_, name)| name.clone()),
+        )
         .collect()
 }
 /// The text of `concat!`.

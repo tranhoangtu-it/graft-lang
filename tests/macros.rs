@@ -143,6 +143,8 @@ fn a_name_that_would_mean_something_else_at_the_call_is_refused() {
         "macro_rules! m { () => { helper(2) }; }\nfn helper(x: i32) -> i32 { x * 3 }\nfn main() { let helper = 5; println!(\"{} {}\", helper, m!()); }\n",
         "fn main() { let x = 1; macro_rules! get { () => { x }; } let x = 2; println!(\"{} {}\", x, get!()); }\n",
         "fn main() { let x = 1; macro_rules! get { ($e:expr) => { $e + x }; } for x in 5..7 { println!(\"{}\", get!(x)); } }\n",
+        // The other one is declared by a call.
+        "macro_rules! set { ($n:ident, $e:expr) => { let $n = $e; }; }\nfn main() { let x = 1; macro_rules! get { () => { x }; } set!(x, 2); println!(\"{} {}\", x, get!()); }\n",
         "fn main() { let x = 1; macro_rules! with { ($n:ident) => { { let $n = 9; $n + x } }; } println!(\"{}\", with!(x)); }\n",
     ];
     for (i, text) in hidden.iter().enumerate() {
