@@ -478,6 +478,8 @@ impl<'s> Checker<'s> {
             let has_own = |t: Ty| match t {
                 // Any error, of which only the texts are there.
                 ERROR => true,
+                // It is padded as a text is.
+                Ty::Named("std::Ipv4Addr", _) => false,
                 Ty::Named(name, _) => {
                     !BUILTIN_TYPES.contains(&name)
                         && self.sigs.function(&format!("{name}::to_string")).is_some()

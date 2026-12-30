@@ -417,6 +417,9 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
+        "cmp::Ordering::Less" => named("Ordering::Less"),
+        "cmp::Ordering::Equal" => named("Ordering::Equal"),
+        "cmp::Ordering::Greater" => named("Ordering::Greater"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => named("u64::BITS"),
         "process::ExitCode::SUCCESS" => named("ExitCode::SUCCESS"),
         "process::ExitCode::FAILURE" => named("ExitCode::FAILURE"),
@@ -547,8 +550,9 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         };
         match made {
             Some(made) => return Ok(made),
-            // `Default::default()`, a whole number or a type of the program: read further on.
-            None if last == "default" => {}
+            // `Default::default()`, a whole number or a type of the program: read further on, and
+            // so are others that begin with nothing.
+            None if last == "default" || args.is_empty() => {}
             None => return Err(args),
         }
     }
@@ -640,7 +644,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("iter", "repeat" | "repeat_with" | "from_fn", 1) => {
             return Ok(call(&format!("std::iter::{last}"), args));
         }
-        ("Default" | "default::Default", "default", 0) => "empty",
+        ("Default" | "default::Default" | "Box" | "Rc", "default", 0) => "empty",
         ("From" | "Into" | "convert::From" | "convert::Into", "from" | "into", 1)
         | ("Box" | "Rc", "from", 1) => ".into",
         ("Box" | "Rc", "new", 1) => return Ok(args.swap_remove(0)),
@@ -1219,6 +1223,8 @@ pub(super) fn function_path(name: &str, types: &[Ty], says_kind: bool) -> Option
                 | "HashSet"
                 | "VecDeque"
                 | "PoisonError"
+                | "OsStr"
+                | "ffi::OsStr"
         )
         || whole(owner).is_some();
     if !is_type || !last.starts_with(|c: char| c.is_ascii_lowercase()) {

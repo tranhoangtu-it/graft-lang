@@ -17,9 +17,15 @@ fn lock<T>(m: &mutex<T>) -> result<guard<T>, poisoned<guard<T>>> {
     ok(__own(__word(m)))
 }
 
-fn try_lock<T>(m: &mutex<T>) -> result<guard<T>, string> {
+// Why a lock is not there without waiting for it.
+enum TryLockError<G> {
+    Poisoned(poisoned<G>),
+    WouldBlock,
+}
+
+fn try_lock<T>(m: &mutex<T>) -> result<guard<T>, TryLockError<guard<T>>> {
     if __exchange_if(__word(m), 0, 1) != 0 {
-        return err("WouldBlock");
+        return err(TryLockError::WouldBlock);
     }
     ok(__own(__word(m)))
 }

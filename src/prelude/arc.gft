@@ -45,6 +45,11 @@ fn ptr_eq<T>(a: &arc<T>, b: &arc<T>) -> bool {
     __word(a) == __word(b)
 }
 
+// Where the value is, to tell one from another.
+fn as_ptr<T>(a: &arc<T>) -> usize {
+    __word(a)
+}
+
 fn downgrade<T>(a: &arc<T>) -> weak<T> {
     __fetch_add(__word(a) + 8, 1);
     __own(__word(a))

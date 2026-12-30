@@ -62,6 +62,10 @@ const NO_LENGTH: &str =
 const CALLED_BY_NAME: &str =
     "only a name can be called; bind the function to a variable first, as in `let f = x.f; f(1)`";
 
+fn is_number(ty: Ty) -> bool {
+    ty.is_whole() || ty.has_point() || ty.is_wide() || ty == Ty::Char
+}
+
 /// Whether a function gives what its type begins with: `Default::default`.
 fn gives_empty(n: &Node) -> bool {
     let body = n.kids.last().and_then(|body| body.kids.last());
@@ -394,7 +398,14 @@ impl Parser {
     /// `x as f64` is `to_f64(x)`.
     fn conversion(&mut self, value: Node) -> R<Node> {
         let is_object = match self.peek() {
-            T::Amp | T::LParen => true,
+            T::Amp | T::LParen | T::Fn => true,
+            // `Box::new(x) as _`: whatever its place calls for.
+            T::Ident(w) if w == "_" => {
+                self.bump()?;
+                return Ok(value);
+            }
+            // `type BoxError = Box<dyn Error>;`
+            T::Ident(w) if self.aliased(w, &[]).is_some_and(|ty| !is_number(ty)) => true,
             T::Ident(w) => {
                 let last = w.rsplit("::").next().unwrap_or(w);
                 w == "dyn" || matches!(last, "Box" | "Rc" | "Arc") && *self.peek2() == T::Lt
@@ -618,6 +629,10 @@ impl Parser {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
             "join" if is_thread => habits::call(".join", kids),
+            // That of an `OsString` can fail in Rust, as what follows says.
+            "into_string" if kids.len() == 1 && self.is_checked_next() => {
+                habits::call("ok::<string, string>", kids)
+            }
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             // `chars.as_str()`: the text that is still to come. It is made here, so there is
             // nothing to be lent.
@@ -714,6 +729,23 @@ impl Parser {
             0 => n.at(self.span(start, end)),
             _ => n,
         })
+    }
+
+    /// Whether what comes next asks a `Result` how it went.
+    fn is_checked_next(&self) -> bool {
+        const ASKS: [&str; 8] = [
+            "unwrap",
+            "expect",
+            "ok",
+            "map",
+            "map_err",
+            "unwrap_or",
+            "unwrap_or_else",
+            "unwrap_or_default",
+        ];
+        *self.peek() == T::Question
+            || *self.peek() == T::Dot
+                && matches!(self.peek2(), T::Ident(w) if ASKS.contains(&w.as_str()))
     }
 
     fn is_own_function(&self, name: &str) -> bool {

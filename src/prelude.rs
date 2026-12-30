@@ -105,6 +105,7 @@ const SHARED: &[(&str, &str)] = &[
     ("", include_str!("prelude/net.gft")),
     ("SocketAddr", include_str!("prelude/socket_addr.gft")),
     ("IpAddr", include_str!("prelude/ip_addr.gft")),
+    ("", include_str!("prelude/ipv4_addr.gft")),
     ("TcpListener", include_str!("prelude/tcp_listener.gft")),
     ("TcpStream", include_str!("prelude/tcp_stream.gft")),
     ("UdpSocket", include_str!("prelude/udp_socket.gft")),

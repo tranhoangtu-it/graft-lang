@@ -252,6 +252,13 @@ fn exchange<T>(a: &mut T, b: &mut T) {
     __put_value(__at(b), x);
 }
 
+fn TryLockError::to_string<G>(e: &TryLockError<G>) -> string {
+    match e {
+        TryLockError::Poisoned(_) => "poisoned lock: another task failed inside",
+        TryLockError::WouldBlock => "try_lock failed because the operation would block",
+    }
+}
+
 // What `NAME.with(f)` is for a value that `thread_local!` declares.
 fn with_local<T, R>(x: &T, f: fn(&T) -> R) -> R {
     f(x)

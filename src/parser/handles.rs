@@ -80,6 +80,7 @@ fn is_shared_by(word: &str) -> bool {
         "try_unwrap",
         "get_mut",
         "make_mut",
+        "as_ptr",
     ];
     matches!(last, "RefCell" | "Weak")
         || matches!(
@@ -462,7 +463,7 @@ impl Parser {
         let is_method = matches!(last, "get" | "take" | "into_inner" | "upgrade");
         let is_function = matches!(
             last,
-            "new" | "clone" | "strong_count" | "weak_count" | "downgrade"
+            "new" | "clone" | "strong_count" | "weak_count" | "downgrade" | "as_ptr"
         );
         if !is_method && !is_function {
             return None;

@@ -91,6 +91,13 @@ impl Parser {
                 self.bump()?;
                 self.function_type()
             }
+            // `*const T`, of which there is only the address.
+            T::Star if matches!(self.peek2(), T::Const | T::Mut) => {
+                self.bump()?;
+                self.bump()?;
+                self.written_type()?;
+                Ok(crate::types::U64)
+            }
             // `impl Fn(A) -> B`, `dyn Fn(A) -> B`, `impl Iterator<Item = A>`
             T::Ident(w) if matches!(w.as_str(), "impl" | "dyn") => {
                 let is_impl = w == "impl";
