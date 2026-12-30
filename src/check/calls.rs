@@ -173,6 +173,15 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     }
 }
 
+/// Whether it is a map, or what leads to one.
+fn is_map(ty: Ty, cx: &Cx<'_>) -> bool {
+    let mut ty = cx.resolve(ty);
+    while let Some((inner, _)) = ty.behind() {
+        ty = cx.resolve(inner);
+    }
+    matches!(ty, Ty::Named("map" | "BTreeMap", _))
+}
+
 /// Whether a call says that the library is meant: `std::max(a, b)`, or `i64::max(a, b)` for a
 /// function `name` that `i64` has not got from the program.
 fn names_library(written: &str, name: &str) -> bool {
@@ -326,15 +335,6 @@ impl<'s> Checker<'s> {
         if method && same.is_some() {
             looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
         }
-        // `map.iter().nth(1)` is the second entry, and `map.get(1)` what is there under the key 1.
-        let of_map = looked.as_ref().is_some_and(|l| {
-            let mut ty = cx.resolve(l.ty);
-            while let Some((inner, _)) = ty.behind() {
-                ty = cx.resolve(inner);
-            }
-            matches!(ty, Ty::Named("map" | "BTreeMap", _))
-        });
-        let same = same.filter(|_| written != "nth" || !of_map);
         let has_own = looked.as_ref().is_some_and(|l| {
             let mut ty = cx.resolve(l.ty);
             // It can be a function of what an `Arc` or a lock leads to.
@@ -445,6 +445,15 @@ impl<'s> Checker<'s> {
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
             Some(self.receiver(&n.kids[0], name, looked, cx))
         };
+        let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
+        let is_place = matches!(
+            name,
+            "element_positions" | "place_at" | "first_mut" | "last_mut" | "find_mut"
+        );
+        if method && is_place && of_map {
+            self.error(cx, "E0407", n, crate::parser::BY_KEYS.to_string(), None);
+            return None;
+        }
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
         if let Some(open @ Ty::Infer(_)) = first.as_ref().map(|l| cx.resolve(l.ty)) {
             let elem = cx.fresh();

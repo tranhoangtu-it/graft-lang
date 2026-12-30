@@ -198,6 +198,47 @@ fn a_clone_written_by_hand_only_copies() {
 
 /// `clamp` with its bounds the wrong way round stops, as it does in Rust.
 #[test]
+fn an_entry_of_a_map_is_not_changed_by_its_position() {
+    let given = "use std::collections::BTreeMap;\nfn given() -> BTreeMap<usize, (usize, usize)> { BTreeMap::new() }\n";
+    for step in [
+        "for (k, v) in m.iter_mut().skip(1) { println!(\"{} {:?}\", k, v); }",
+        "for (_, v) in m.iter_mut().rev() { v.0 += 1; }",
+        "for (i, (_, v)) in m.iter_mut().enumerate().filter(|(i, _)| i % 2 == 0) { v.0 += i; }",
+        "for ((_, v), x) in m.iter_mut().zip([7, 8]) { v.0 += x; }",
+        "for e in m.iter_mut().take(1) { e.1.0 += 1; }",
+        "m.iter_mut().filter(|(k, _)| **k > 1).for_each(|(_, v)| v.0 += 1);",
+        "if let Some((_, v)) = m.iter_mut().nth(1) { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().next() { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().find(|(k, _)| **k > 1) { v.0 += 1; }",
+        "if let Some((_, v)) = m.iter_mut().max_by_key(|(_, v)| v.0) { v.0 += 1; }",
+    ] {
+        let src = format!("{given}fn main() {{ let mut m = given(); {step} }}\n");
+        let codes = diag_codes(&src);
+        assert!(codes.iter().any(|c| c == "E0407"), "{codes:?} {src}");
+    }
+}
+
+/// Rust writes `2..9` or `Iter([..])` for what is still to come, which is a list here.
+#[test]
+fn an_iterator_that_gave_some_values_is_not_shown_as_a_list() {
+    for steps in [
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", r);",
+        "let mut r = 1..=9; r.next(); println!(\"{r:?}\");",
+        "let v = vec![1, 2]; let mut it = v.iter(); it.next(); let s = format!(\"{:?}\", it); println!(\"{s}\");",
+        "let mut it = \"ab\".chars(); it.next(); dbg!(&it);",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), ["E0002"], "{steps}");
+    }
+    // Another variable of the same name, and what was collected.
+    for steps in [
+        "let mut r = 1..9; r.next(); let r = vec![1]; println!(\"{:?}\", r);",
+        "let mut r = 1..9; r.next(); println!(\"{:?}\", r.clone().collect::<Vec<_>>());",
+    ] {
+        assert_eq!(diag_codes(&main_of(steps)), [""; 0], "{steps}");
+    }
+}
+
+#[test]
 fn clamp_takes_the_lower_bound_first() {
     let crossed = run_full(&main_of("let low = 3; print(clamp(5, low, 1));"));
     assert_eq!(crossed.code, 101);

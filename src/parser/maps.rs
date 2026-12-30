@@ -8,7 +8,9 @@ use crate::lexer::{Token, T};
 use crate::names;
 use crate::types::Ty;
 
-pub(super) const ENUMERATE: &str = "enumerate";
+/// What is read in another way where there are maps: loops that count, and the places of elements,
+/// which are found by their positions in a list and by their keys in a map.
+pub(super) const MATTERS_FOR: [&str; 2] = ["enumerate", "iter_mut"];
 
 /// What gives a map without a type that says so: functions of the library, and the variant of
 /// a value of JSON.

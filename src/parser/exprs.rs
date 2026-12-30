@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, elements, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -476,7 +476,11 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
-        let n = match name {
+        let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
+        if let Some(list) = &places_in {
+            elements::by_position_alone(name, &mut kids, list);
+        }
+        let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
                 Node::new(Kind::Call, function.unwrap_or_default(), kids)
@@ -508,6 +512,9 @@ impl Parser {
             }
             _ => habits::method(name, kids, &wanted),
         };
+        if let Some(list) = places_in {
+            elements::of_list(&mut n, &list);
+        }
         if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
         }
@@ -549,7 +556,13 @@ impl Parser {
             _ => false,
         };
         let is_done = goes_through && habits::has_function(&n);
-        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
+        // A function of a type of the program can give a range or a set.
+        let is_own = is_list
+            && n.kind == Kind::Call
+            && n.val
+                .strip_prefix('.')
+                .is_some_and(|name| self.functions.iter().any(|f| f == name));
+        let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };

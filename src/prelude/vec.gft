@@ -197,14 +197,10 @@ fn index_of<T>(v: &[T], x: &T) -> option<usize> {
     none
 }
 
-// The positions of the elements of a list that is about to change.
-fn positions<T>(v: &mut [T]) -> range<usize> {
+// The positions of the elements of a list, where a program has maps as well. The compiler
+// refuses it for a map, whose entries are found by their keys.
+fn element_positions<T>(v: &[T]) -> range<usize> {
     0..len(v)
-}
-
-// What is at `i` when somebody goes through a map, whose entries are looked at as a list.
-fn nth<T>(v: &[T], i: i64) -> option<T> {
-    get(v, i)
 }
 
 // A copy of the element at `i`, if there is one.

@@ -11,6 +11,10 @@ use crate::names;
 use super::habits::{call, is_place};
 
 const CHAIN: &str = ".iter_mut";
+const POSITIONS: &str = ".element_positions";
+
+/// What to say of a map, which has no such positions.
+pub(crate) const BY_KEYS: &str = "the entries of a map that change are found by their keys and not by their positions; go through all of them, `for (key, value) in map.iter_mut() { if .. { .. } }`, or look for the key and use `map.get_mut(&key)`";
 
 /// What to write where the elements would have to be kept or handed on.
 pub(crate) const ONLY_THERE: &str = "what `iter_mut` gives can be changed in a loop, `for x in list.iter_mut().filter(..)`, or be one element that `find`, `next`, `min_by_key` or `max_by_key` looks for; a list of such places cannot be made, but one of positions can";
@@ -255,26 +259,42 @@ fn by_chunks(names: &str, items: &Node, body: Option<&Node>) -> Option<InLoop> {
     Some((at, all, stmts))
 }
 
-/// The same loop where what it goes through can be a map: `(a, b)` can be the key and the value
-/// of an entry then, which is found by its key and at no position. `.positions()` is there for
-/// lists alone, so that a map is refused.
-pub(super) fn of_lists((names, mut positions, places): InLoop) -> InLoop {
-    fn ask(n: &mut Node, list: &Node) {
-        let is_all = n.kind == Kind::Range
-            && matches!(n.kids.as_slice(), [_, end] if end.val == "len" && end.kids[0].same_tree(list));
-        if is_all {
-            *n = call(".positions", vec![super::changes::lent(list.clone())]).at(n.span);
-        } else if n.kind == Kind::Call {
-            n.kids.first_mut().into_iter().for_each(|k| ask(k, list));
-        }
+/// The list whose elements a call is about to look for, if `args` are those of such a call.
+pub(super) fn list_of(args: &[Node]) -> Option<Node> {
+    let first = args.first()?;
+    let of = match first.val == ".enumerate" {
+        true => first.kids.first()?,
+        false => first,
+    };
+    let is_all = of.kind == Kind::Call && of.val == CHAIN && of.kids.len() == 1;
+    is_all.then(|| of.kids[0].clone())
+}
+
+/// `list.iter_mut().nth(i)` as one that looks for a position, or it would become `get_mut(i)`,
+/// which takes a key where the list is a map.
+pub(super) fn by_position_alone(name: &str, args: &mut [Node], list: &Node) {
+    if let ("nth", Some(all)) = (name, args.first_mut().filter(|a| a.val == CHAIN)) {
+        let positions = call(POSITIONS, vec![list.clone()]).at(all.span);
+        all.kids.push(positions);
     }
-    if let [place, ..] = places.as_slice() {
-        let list = &place.kids[1].kids[0];
-        if place.kind == Kind::LetTuple && list.kind == Kind::Index {
-            ask(&mut positions, &list.kids[0]);
-        }
+}
+
+/// Asks for the positions in `n` by name where a program has maps. The entries of a map are found
+/// by their keys, which can be numbers as well, and `.element_positions()` is there for lists
+/// alone, so that the checker sees what this is.
+pub(super) fn of_list(n: &mut Node, list: &Node) {
+    let is_all = n.kind == Kind::Range
+        && matches!(n.kids.as_slice(), [_, end] if end.val == "len" && end.kids[0].same_tree(list));
+    if is_all {
+        *n = call(POSITIONS, vec![list.clone()]).at(n.span);
+    } else if n.kind == Kind::Call {
+        // Those of a chain stand after the list.
+        let at = usize::from(n.val == CHAIN && n.kids.len() > 1);
+        n.kids
+            .get_mut(at)
+            .into_iter()
+            .for_each(|k| of_list(k, list));
     }
-    (names, positions, places)
 }
 
 /// A loop over such a chain: over the positions, with a name for the place at each. The `body`

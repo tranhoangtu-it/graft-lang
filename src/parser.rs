@@ -39,7 +39,7 @@ use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
 pub(crate) use changes::is_for_part;
-pub(crate) use elements::ONLY_THERE;
+pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
@@ -123,7 +123,9 @@ impl Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
-            maps: texts.clone().any(|text| text.contains(maps::ENUMERATE))
+            maps: texts
+                .clone()
+                .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
                 && texts.clone().any(maps::may_say_map),
             ..Beside::default()
         }
@@ -494,6 +496,8 @@ struct Parser {
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
+    /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
+    handed_out: Vec<(String, usize)>,
     /// The variables of the function that stand for an iterator: `let it = list.iter();`
     iterators: Vec<String>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
@@ -584,6 +588,7 @@ impl Parser {
             also: Vec::new(),
             lends: false,
             one_by_one: Vec::new(),
+            handed_out: Vec::new(),
             iterators: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),

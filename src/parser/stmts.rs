@@ -534,11 +534,15 @@ impl Parser {
             && (self.is_iterated(&name) || is_list && self.is_asked_in_part(&name));
         // What never ends cannot be a list: it stays what gives its values one by one.
         let ends = !habits::is_lazy(&init, false);
+        self.handed_out.retain(|(known, _)| *known != name);
         if is_asked && ends {
             let rest = &self.toks[self.pos..];
             let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
             self.one_by_one.retain(|(_, until)| *until > self.pos);
             self.one_by_one.push((name.clone(), self.pos + end));
+            if init.val != ".to_deque" {
+                self.handed_out.push((name.clone(), self.pos + end));
+            }
         }
         if is_asked && ends && !matches!(&*init.val, ".to_deque" | ".peekable") {
             let span = init.span;
@@ -915,11 +919,12 @@ impl Parser {
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;
-            let all = elements::in_loop(&names, &items, Some(&body));
-            if let Some((names, positions, places)) = all.map(|all| match self.beside.maps {
-                true => elements::of_lists(all),
-                false => all,
-            }) {
+            if let Some((names, mut positions, places)) =
+                elements::in_loop(&names, &items, Some(&body))
+            {
+                if let Some(list) = elements::list_of(&items.kids).filter(|_| self.beside.maps) {
+                    elements::of_list(&mut positions, &list);
+                }
                 body.kids.splice(0..0, places);
                 let span = self.span(start, body.span.end);
                 let mut each = Node::new(Kind::ForEach, names, vec![positions, body]).at(span);
