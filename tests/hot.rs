@@ -387,6 +387,19 @@ fn modules_change_like_everything_else() {
 }
 
 #[test]
+fn a_module_inside_of_a_file_changes_as_well() {
+    let text = "mod words {\n    pub fn count(line: &str) -> usize { parts::of(line).len() }\n    pub mod parts {\n        pub fn of(line: &str) -> Vec<&str> { line.split(' ').collect() }\n    }\n}\nuse words::count;\nfn main() {\n    while let Some(line) = read_line() {\n        println!(\"{}\", count(&line));\n    }\n}\n";
+    let mut live = Live::start(text);
+    assert_eq!(live.ask("a b,c"), "2");
+    let applied = live.edit(&text.replace("split(' ')", "split(',')"));
+    assert_eq!(applied.live, names(&["words::parts::of"]));
+    assert_eq!(live.ask("a b,c,d"), "3");
+    let applied = live.edit(&text.replace(".len()", ".len() * 100"));
+    assert_eq!(applied.live, names(&["words::count", "words::parts::of"]));
+    assert_eq!(live.ask("a b c"), "300");
+}
+
+#[test]
 fn a_mistake_in_new_code_is_reported_with_its_line() {
     let mut live = Live::start(ECHO);
     let later = ECHO.replace(

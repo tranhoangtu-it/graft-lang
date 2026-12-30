@@ -85,6 +85,7 @@ impl<'s> Checker<'s> {
 
     fn own_callee(&self, full: String) -> Option<Callee<'s>> {
         let sigs: &'s Signatures = self.sigs;
+        let full = sigs.placed(&full)?.to_string();
         let sig = sigs.function(&full)?;
         Some(Callee {
             full,
@@ -140,7 +141,8 @@ impl<'s> Checker<'s> {
                 full.to_string(),
             ))
         };
-        let all: Vec<(Ty, String)> = std::iter::once(full.as_str())
+        let first = sigs.placed(&full).unwrap_or(&full);
+        let all: Vec<(Ty, String)> = std::iter::once(first)
             .chain(others)
             .filter_map(of)
             .collect();
@@ -193,7 +195,7 @@ impl<'s> Checker<'s> {
         let fulls = kinds.into_iter().filter_map(library_name);
         let mut found = fulls.filter_map(|of| {
             let full = format!("{of}::{function}");
-            let known = self.sigs.function(&full).is_some();
+            let known = self.sigs.placed(&full).is_some();
             known.then_some(full)
         });
         let full = found.next()?;
@@ -262,7 +264,7 @@ impl<'s> Checker<'s> {
         let name = own_type(cx.resolve(base.ty))?;
         let changes = self.is_changed_here(n, cx);
         let mut full = format!("{name}::index_mut");
-        if !changes || self.sigs.function(&full).is_none() {
+        if !changes || self.sigs.placed(&full).is_none() {
             full = format!("{name}::index");
         }
         let callee = self.by_operand(n, full, cx)?;

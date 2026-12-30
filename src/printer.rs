@@ -5,7 +5,7 @@ use crate::ast::{
     category, gives_nothing, is_static, is_value, members, type_params, Category, Kind, Node,
     EMPTY_LINE, LAZY,
 };
-use crate::defs::{last_part, own_part};
+use crate::defs::{last_part, module_of, own_part};
 use crate::names;
 use crate::parser::{binary_strength, number_type, UNARY};
 use crate::template;
@@ -49,28 +49,48 @@ enum Mode {
 struct Printer {
     out: String,
     mode: Mode,
+    /// How deep the item is in the modules of its file.
+    base: usize,
     line: u32,
     column: usize,
     /// More than one line, or longer than `WIDTH`, while measuring.
     too_long: bool,
 }
 
-/// Prints a whole file: items separated by one blank line.
+/// Prints a whole file of the root: items separated by one blank line.
 pub fn print_file(items: &[Node], end_comments: &[String]) -> String {
-    print_items(items.iter(), end_comments)
+    print_items(items.iter(), end_comments, "")
 }
 
-/// Like `print_file`, for items that are not stored side by side.
-pub fn print_items<'a>(items: impl Iterator<Item = &'a Node>, end_comments: &[String]) -> String {
+/// Prints a file that is `module`. What is in a module inside of it stands in `mod name { .. }`.
+pub fn print_items<'a>(
+    items: impl Iterator<Item = &'a Node>,
+    end_comments: &[String],
+    module: &str,
+) -> String {
     let mut p = Printer::new(Mode::Write);
     let mut any = false;
+    let mut current = "";
     for it in items {
+        let inside = inside_of(it, module);
+        let (closed, opened) = steps(current, inside);
+        p.close_modules(closed);
         if any {
             p.newline();
         }
+        for name in opened {
+            p.pad(0);
+            p.text("mod ");
+            p.text(name);
+            p.text(" {");
+            p.newline();
+            p.base += 1;
+        }
+        current = inside;
         any = true;
         p.item(it);
     }
+    p.close_modules(p.base);
     if !end_comments.is_empty() {
         if any {
             p.newline();
@@ -78,6 +98,53 @@ pub fn print_items<'a>(items: impl Iterator<Item = &'a Node>, end_comments: &[St
         p.comments(end_comments, 0);
     }
     p.out
+}
+
+/// Prints an item by itself, as it stands `depth` modules deep in its file.
+pub(crate) fn print_item(item: &Node, depth: usize) -> String {
+    let mut p = Printer::new(Mode::Write);
+    p.base = depth;
+    p.item(item);
+    p.out
+}
+
+/// The module in the file `module` that the item stands in; empty beside the others.
+pub(crate) fn inside_of<'n>(item: &'n Node, module: &str) -> &'n str {
+    let of = module_of(&item.val);
+    match module {
+        "" => of,
+        _ => {
+            let rest = of.strip_prefix(module).unwrap_or_default();
+            rest.strip_prefix("::").unwrap_or_default()
+        }
+    }
+}
+
+/// How many modules a module is inside of, with itself.
+pub(crate) fn depth_of(inside: &str) -> usize {
+    match inside {
+        "" => 0,
+        path => path.split("::").count(),
+    }
+}
+
+/// How many modules end between an item in `from` and the next one in `to`, and those that
+/// start there. Each takes a line.
+fn steps<'n>(from: &str, to: &'n str) -> (usize, impl Iterator<Item = &'n str>) {
+    let same = from
+        .split("::")
+        .zip(to.split("::"))
+        .take_while(|(a, b)| a == b && !a.is_empty())
+        .count();
+    let opened = to.split("::").skip(same).filter(|name| !name.is_empty());
+    (depth_of(from) - same, opened)
+}
+
+/// The lines between an item in the module `from` of a file and one in `to` after it, besides the
+/// empty one.
+pub(crate) fn lines_between(from: &str, to: &str) -> usize {
+    let (closed, opened) = steps(from, to);
+    closed + opened.count()
 }
 
 /// Prints one node as a snippet (no trailing newline) that `parse_snippet`
@@ -102,9 +169,10 @@ pub fn print_snippet(n: &Node) -> String {
 }
 
 /// Notes in every node the line it is on when the item is printed by itself,
-/// from 1, and returns how many lines that text has.
-pub fn number_lines(item: &Node) -> u32 {
+/// from 1, and returns how many lines that text has. It stands `depth` modules deep.
+pub fn number_lines(item: &Node, depth: usize) -> u32 {
     let mut p = Printer::new(Mode::Number);
+    p.base = depth;
     p.item(item);
     p.line - 1
 }
@@ -398,6 +466,7 @@ impl Printer {
         Printer {
             out: String::new(),
             mode,
+            base: 0,
             line: 1,
             column: 0,
             too_long: false,
@@ -429,14 +498,24 @@ impl Printer {
             return true;
         }
         let mut p = Printer::new(Mode::Measure);
+        p.base = self.base;
         p.column = self.column;
         print(&mut p);
         !p.too_long
     }
 
     fn pad(&mut self, level: usize) {
-        for _ in 0..level {
+        for _ in 0..self.base + level {
             self.text(INDENT);
+        }
+    }
+
+    fn close_modules(&mut self, count: usize) {
+        for _ in 0..count {
+            self.base -= 1;
+            self.pad(0);
+            self.text("}");
+            self.newline();
         }
     }
 
@@ -535,6 +614,7 @@ impl Printer {
 
     fn item(&mut self, n: &Node) {
         self.comments(&n.comments, 0);
+        self.pad(0);
         self.starts(n);
         match n.kind {
             Kind::Struct => self.type_item(n, "struct ", Self::param),
@@ -636,6 +716,7 @@ impl Printer {
             self.newline();
         }
         self.comments(&n.end_comments, 1);
+        self.pad(0);
         self.text("}");
     }
 
@@ -670,6 +751,7 @@ impl Printer {
             self.newline();
         }
         self.comments(&n.end_comments, 1);
+        self.pad(0);
         self.text("}");
     }
 

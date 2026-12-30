@@ -650,7 +650,7 @@ fn cmd_fmt(args: &[String]) -> i32 {
 fn format_files(path: &str, a: &Args) -> Result<i32, i32> {
     let trees = load_trees(path, !a.has("--json"))?;
     let canonical = trees.iter().map(|(file, tree)| {
-        let text = printer::print_file(&tree.items, &tree.end_comments);
+        let text = printer::print_items(tree.items.iter(), &tree.end_comments, &file.module);
         (file, text)
     });
     if !a.has("--check") && !a.has("--write") {

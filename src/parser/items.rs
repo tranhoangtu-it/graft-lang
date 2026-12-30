@@ -52,7 +52,7 @@ const FOREIGN: &[(&str, &str)] = &[
     ),
     (
         "mod",
-        "a module is a file: put this into `name.gft` beside `main.gft`, and what it declares is called `name::..` elsewhere",
+        "a module is written `mod name { .. }`, or it is a file `name.gft` beside `main.gft`; what it declares is called `name::..` elsewhere",
     ),
     ("static", "write `const NAME: type = value;`; there are no global variables"),
     ("type", "there are no type aliases; declare a `struct` or an `enum`"),
@@ -215,13 +215,7 @@ impl Parser {
             self.attribute()?;
         }
         // Everything is visible everywhere, so `pub` and `pub(crate)` say nothing.
-        if self.is_word("pub") && self.peek2() != &T::Eof {
-            self.bump()?;
-            if self.eat(&T::LParen)? {
-                self.path("`crate`")?;
-                self.expect(T::RParen)?;
-            }
-        }
+        self.skip_visibility()?;
         // What is never changed is a constant.
         if self.is_word("static") && matches!(self.peek2(), T::Ident(_) | T::Mut) {
             return self.static_item();
@@ -256,6 +250,23 @@ impl Parser {
                 self.err("E0002", msg)
             }
         }
+    }
+
+    /// `pub`, `pub(crate)`, `pub(in crate::shapes)`: everything is visible everywhere.
+    pub(super) fn skip_visibility(&mut self) -> R<()> {
+        if self.is_word("pub") && self.peek2() != &T::Eof {
+            self.bump()?;
+            // The type of a field can be a tuple.
+            let is_place = matches!(self.peek2(), T::In)
+                || matches!(self.peek2(), T::Ident(w) if matches!(w.as_str(), "crate" | "super" | "self"));
+            if *self.peek() == T::LParen && is_place {
+                self.bump()?;
+                self.eat(&T::In)?;
+                self.path("`crate`")?;
+                self.expect(T::RParen)?;
+            }
+        }
+        Ok(())
     }
 
     /// Reads an item whose type parameters can stand for a type, as in `F: Fn(i64) -> bool`, which
@@ -544,7 +555,8 @@ impl Parser {
             traits::as_text(&mut f, name);
             self.tails = true;
         }
-        if self.tails || f.val == "main" {
+        // One of a module is read like that too when it is read without its module.
+        if self.tails || f.val == "main" || f.val.starts_with("main__") {
             if self.beside.ends {
                 super::stmts::note_lasts(&mut f.kids[3]);
             }
@@ -825,9 +837,7 @@ impl Parser {
                         p.first_variant = p.toks[p.pos].t.clone();
                     }
                 }
-                if p.is_word("pub") {
-                    p.bump()?;
-                }
+                p.skip_visibility()?;
                 let m = member(p)?;
                 goes_on = p.eat(&T::Comma)?;
                 Ok(m)
@@ -900,13 +910,7 @@ impl Parser {
         let mut all_lengths = Vec::new();
         if self.eat(&T::LParen)? {
             self.list(&T::RParen, |p| {
-                if p.is_word("pub") {
-                    p.bump()?;
-                    if p.eat(&T::LParen)? {
-                        p.path("`crate`")?;
-                        p.expect(T::RParen)?;
-                    }
-                }
+                p.skip_visibility()?;
                 p.written = None;
                 let ty = p.kept_type()?;
                 let exact = p.written.take().or(ty.ty.get());

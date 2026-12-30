@@ -762,6 +762,129 @@ fn renaming_what_is_written_as_in_rust() {
     e.close();
 }
 
+const MODULES: &str = r#"use shapes::{area as size, Sq};
+
+mod shapes {
+    use super::unit;
+
+    /// A square.
+    #[derive(Debug)]
+    pub struct Sq { pub side: f64 }
+
+    impl Sq {
+        pub fn new(side: f64) -> Self { Sq { side } }
+    }
+
+    pub mod inner {
+        use super::Sq;
+
+        pub fn twice(s: &Sq) -> f64 { super::area(s) * 2.0 }
+    }
+
+    pub fn area(s: &Sq) -> f64 { s.side * s.side * unit() }
+}
+
+fn unit() -> f64 { 1.0 }
+
+fn area() -> i32 { 3 }
+
+fn main() {
+    let s = Sq::new(2.0);
+    println!("{} {} {}", size(&s), shapes::inner::twice(&s), area());
+    println!("{:?} {}", shapes::Sq { side: 1.0 }, shapes::area(&s));
+}
+"#;
+
+#[test]
+fn modules_inside_of_a_file_are_known() {
+    let dir = Dir::new("inside");
+    let path = dir.write("a.gft", MODULES);
+    let mut e = Editor::start(None);
+    assert_eq!(e.open(&path, MODULES), Vec::<Json>::new());
+    let place = |what: &str, n: usize| position(MODULES, what, n);
+    let found = e.of_file("textDocument/documentSymbol", &path, "");
+    let names: Vec<&str> = list(&found).iter().map(|s| text_at(s, &["name"])).collect();
+    let all = [
+        "shapes::Sq",
+        "shapes::Sq::new",
+        "shapes::inner::twice",
+        "shapes::area",
+        "unit",
+        "area",
+        "main",
+    ];
+    assert_eq!(names, all);
+    // Whatever name it goes by, it is the one that the module declares.
+    let cases = [
+        ("size(&s)", "area(s: &Sq)"),
+        ("super::area(s)", "area(s: &Sq)"),
+        ("shapes::area(&s)", "area(s: &Sq)"),
+        ("area as size", "area(s: &Sq)"),
+        ("area());", "area() -> i32"),
+        ("Sq::new(2.0)", "Sq { pub"),
+        ("&Sq) -> f64 { super", "Sq { pub"),
+        ("Sq};", "Sq { pub"),
+        ("unit;", "unit() -> f64"),
+        ("inner::twice", "inner {"),
+    ];
+    for (used, declared) in cases {
+        let mut own = used;
+        for before in ["super::", "shapes::", "&"] {
+            own = own.trim_start_matches(before);
+        }
+        let at = place(used, used.len() - own.len());
+        let found = e.here("textDocument/definition", &path, at, "");
+        let (line, column) = place(declared, 0);
+        let want = vec![("a.gft".to_string(), line, column)];
+        assert!(found != Json::Null, "nothing is known of `{used}`");
+        assert_eq!(lines_of(&found), want, "{used}");
+    }
+    let text = hover(&mut e, &path, place("size(&s)", 0));
+    assert!(text.contains("fn area(s: &Sq) -> f64"), "{text}");
+    for (what, new, parts) in [
+        (
+            "Sq { pub",
+            "Square",
+            vec![
+                "area as size, Square};",
+                "use super::Square;",
+                "impl Square {",
+                "s: &Square",
+                "shapes::Square { side",
+            ],
+        ),
+        (
+            "area(s: &Sq)",
+            "surface",
+            vec![
+                "use shapes::{surface as size, Sq};",
+                "super::surface(s)",
+                "shapes::surface(&s)",
+                "fn area() -> i32",
+            ],
+        ),
+        (
+            "inner {",
+            "deep",
+            vec!["pub mod deep {", "shapes::deep::twice"],
+        ),
+    ] {
+        let more = format!(",\"newName\":\"{new}\"");
+        let edit = e.here("textDocument/rename", &path, place(what, 0), &more);
+        let renamed = edited(MODULES, edits_for(&edit, &path));
+        for part in parts {
+            assert!(renamed.contains(part), "{what} -> {new}: {part}\n{renamed}");
+        }
+    }
+    // A mistake in one function leaves the rest of the module there.
+    let broken = MODULES.replace("super::area(s) * 2.0", "super::area(s) * ");
+    assert!(!e.change(&path, &broken).is_empty());
+    let found = e.of_file("textDocument/documentSymbol", &path, "");
+    let names: Vec<&str> = list(&found).iter().map(|s| text_at(s, &["name"])).collect();
+    assert_eq!(names, all);
+    e.close();
+}
+
 const THREADS: &str = r#"use std::sync::{Arc, Mutex};
 use std::thread;
 

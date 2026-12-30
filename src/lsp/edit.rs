@@ -7,7 +7,7 @@ use crate::ast::{locate_with, node_at, Kind, Node};
 use crate::diag::{Diagnostic, Fix};
 use crate::json::escape;
 use crate::lexer::is_name;
-use crate::parser::{parse_all, Beside};
+use crate::parser::{parse_one_of, Beside};
 use crate::patch::{self, Change, PatchOp};
 use crate::printer;
 
@@ -50,18 +50,19 @@ pub fn formatting(proj: &Proj, file: usize) -> String {
     if !unit.errors.is_empty() {
         return "[]".to_string();
     }
-    let text = printer::print_file(proj.items_of(file), &unit.end_comments);
+    let module = proj.code.files.get(file).map_or("", |f| &f.module);
+    let text = printer::print_items(proj.items_of(file).iter(), &unit.end_comments, module);
     format!("[{}]", difference(proj, file, &text).unwrap_or_default())
 }
 
 /// Whether `text` reads as exactly these items.
 fn reads_as(proj: &Proj, file: usize, text: &str, items: &[&Node], end: &[String]) -> bool {
     let module = proj.code.files.get(file).map_or("", |f| &f.module);
-    let Ok(parsed) = parse_all(text, file as u32, module) else {
+    let Ok(parsed) = parse_one_of(text, file as u32, module, &proj.beside) else {
         return false;
     };
-    let wanted = printer::print_items(items.iter().copied(), end);
-    printer::print_file(&parsed.items, &parsed.end_comments) == wanted
+    let wanted = printer::print_items(items.iter().copied(), end, module);
+    printer::print_items(parsed.items.iter(), &parsed.end_comments, module) == wanted
 }
 
 /// `with`, its later lines indented like the line that `at` is in.
@@ -142,7 +143,11 @@ fn apply(proj: &Proj, op: &PatchOp) -> Option<(usize, String)> {
     };
     match fits(&new) {
         true => Some((file, new?)),
-        false => Some((file, printer::print_items(of_file.into_iter(), end))),
+        false => {
+            let module = proj.code.files.get(file).map_or("", |f| &f.module);
+            let text = printer::print_items(of_file.into_iter(), end, module);
+            Some((file, text))
+        }
     }
 }
 
@@ -326,7 +331,10 @@ fn renamable(index: &Index, file: usize, offset: usize) -> Result<(Key, u32, u32
         .at(file, offset)
         .ok_or("there is no name here that can be changed")?;
     match &found.key {
-        Key::Module(_) => Err("a module is named by its file or folder".to_string()),
+        // One that stands in a file is declared there.
+        Key::Module(_) if !index.of_key(&found.key).any(|o| o.is_declaration) => {
+            Err("a module is named by its file or folder".to_string())
+        }
         Key::Builtin(name) => Err(format!("`{name}` is part of the language")),
         Key::Item(name) if name == "main" => Err("the program starts with `main`".to_string()),
         key if index.local(key).is_some_and(|l| l.name == "self") => {
@@ -374,11 +382,24 @@ pub fn rename(proj: &Proj, file: usize, offset: usize, new: &str) -> Result<Stri
         return Ok("{\"changes\":{}}".to_string());
     }
     let mut places: BTreeMap<usize, Vec<(u32, u32, String)>> = BTreeMap::new();
+    // `use shapes::area as size;`: where it is called `size`, it stays that.
+    let own = match &key {
+        Key::Item(full) | Key::Module(full) => full.rsplit("::").next(),
+        _ => None,
+    };
+    if let (Some(own), Some(old)) = (own, old.filter(|old| own.is_some_and(|own| own != *old))) {
+        return Err(format!(
+            "`{old}` is another name for `{own}` here; change the `use` that gives it"
+        ));
+    }
     for o in index.of_key(&key) {
         let text = proj.text(o.file as usize);
         let was = text
             .get(o.start as usize..o.end as usize)
             .unwrap_or_default();
+        if own.is_some_and(|own| own != was) {
+            continue;
+        }
         let with = match o.short {
             Short::No => new.to_string(),
             Short::Field => format!("{new}: {was}"),

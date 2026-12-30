@@ -4,6 +4,7 @@
 use crate::ast::{category, members, Category, Kind, Node};
 use crate::defs::own_part;
 use crate::json::escape;
+use crate::printer;
 
 use super::describe::{self, markdown};
 use super::index::{Key, Occurrence, Short};
@@ -117,14 +118,16 @@ pub fn definition(proj: &Proj, file: usize, offset: usize) -> String {
     let Some(o) = index.at(file, offset) else {
         return "null".to_string();
     };
-    // A module is its files.
+    // A module is its files, or stands in one.
     if let Key::Module(name) = &o.key {
         let lines = all_lines(proj);
         let inside = proj.code.files.iter().enumerate();
-        let found: Vec<String> = inside
+        let files = inside
             .filter(|(_, f)| f.module == *name)
-            .map(|(k, _)| location(proj, &lines, k, 0, 0))
-            .collect();
+            .map(|(k, _)| location(proj, &lines, k, 0, 0));
+        let declared = index.of_key(&o.key).filter(|o| o.is_declaration);
+        let declared = declared.map(|o| location(proj, &lines, o.file as usize, o.start, o.end));
+        let found: Vec<String> = files.chain(declared).collect();
         return format!("[{}]", found.join(","));
     }
     locations(proj, index.of_key(&o.key).filter(|o| o.is_declaration))
@@ -209,12 +212,17 @@ pub fn document_symbols(proj: &Proj, file: usize) -> String {
                 symbol(&m.val, kind, m, declared(proj, file, &key, m), &[])
             })
             .collect();
-        let name = own_part(&item.val);
+        // Those of a module inside of the file bear its name.
+        let module = proj.code.files.get(file).map_or("", |f| &f.module);
+        let name = match printer::inside_of(item, module) {
+            "" => own_part(&item.val).to_string(),
+            inside => format!("{inside}::{}", own_part(&item.val)),
+        };
         if name.is_empty() {
             continue;
         }
         let at = declared(proj, file, &Key::Item(item.val.clone()), item);
-        out.push(symbol(name, kind_of(item), item, at, &inner));
+        out.push(symbol(&name, kind_of(item), item, at, &inner));
     }
     format!("[{}]", out.join(","))
 }

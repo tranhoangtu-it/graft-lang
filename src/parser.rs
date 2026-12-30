@@ -12,6 +12,7 @@ mod entries;
 mod exit_code;
 mod exprs;
 mod far;
+mod far_names;
 mod flat;
 mod habits;
 mod handed;
@@ -21,10 +22,13 @@ mod inner;
 mod items;
 mod late;
 mod lengths;
+mod locals;
 mod looked_at_last;
 mod macros;
 mod maps;
+mod marks;
 mod modules;
+mod nested;
 mod numbered;
 mod operators;
 mod own_names;
@@ -44,6 +48,7 @@ mod within;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
+use std::sync::Arc;
 
 use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
 use crate::inherent::is_of_numbers;
@@ -54,7 +59,9 @@ pub(crate) use changes::is_for_part;
 pub(crate) use elements::{BY_KEYS, ONLY_THERE};
 pub(crate) use entries::made_entry;
 pub(crate) use exprs::{binary_strength, UNARY};
+pub(crate) use far_names::FarNames;
 pub(crate) use lengths::{number_of, number_type, CONST};
+pub(crate) use nested::modules_in;
 pub(crate) use numbered::NUMBER;
 pub use settle::settle;
 pub(crate) use within::compared;
@@ -124,6 +131,8 @@ pub struct Beside {
     /// `u64` in a program, and a small `some` or `err` is always the variant: one of its
     /// functions is read alone as well, and has to be what it is in its file.
     pub library: bool,
+    /// What other files declare and pass on, if a `use` needs it.
+    pub(crate) names: Arc<FarNames>,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -142,9 +151,11 @@ const LIKE_RUST: [&str; 11] = [
 ];
 
 impl Beside {
-    /// What the files of a project say to each other.
-    pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
+    /// What the files of a project say to each other: their texts, each with its module.
+    pub(crate) fn of_files<'t>(files: impl Iterator<Item = (&'t str, &'t str)> + Clone) -> Beside {
+        let texts = files.clone().map(|(text, _)| text);
         Beside {
+            names: Arc::new(FarNames::of(files)),
             ends: texts.clone().any(|text| text.contains("Drop for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
@@ -245,7 +256,7 @@ pub(crate) fn parse_library(src: &str, file: u32) -> R<ParsedFile> {
         library: true,
         ..Beside::default()
     };
-    parse_with(src, file, "", beside).map_err(|mut errors| errors.swap_remove(0))
+    parse_with(src, file, "", beside, false).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Parses a file whose items are in `module`: each bears its full name.
@@ -253,9 +264,9 @@ pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
     parse_all(src, file, module).map_err(|mut errors| errors.swap_remove(0))
 }
 
-/// Parses text that stands beside other declarations.
+/// Parses an item in its canonical form that stands beside other declarations.
 pub(crate) fn parse_beside(src: &str, module: &str, beside: &Beside) -> R<ParsedFile> {
-    parse_with(src, 0, module, beside.clone()).map_err(|mut errors| errors.swap_remove(0))
+    parse_with(src, 0, module, beside.clone(), true).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Most syntax errors reported for one file.
@@ -267,7 +278,7 @@ pub(crate) fn parse_all(
     file: u32,
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    parse_with(src, file, module, Beside::default())
+    parse_with(src, file, module, Beside::default(), false)
 }
 
 /// The same for one of several files. `beside` is what the others say.
@@ -277,7 +288,7 @@ pub(crate) fn parse_one_of(
     module: &str,
     beside: &Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    parse_with(src, file, module, beside.clone())
+    parse_with(src, file, module, beside.clone(), false)
 }
 
 fn parse_with(
@@ -285,12 +296,23 @@ fn parse_with(
     file: u32,
     module: &str,
     beside: Beside,
+    is_alone: bool,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
+    let mut modules = None;
     // The library is written in the canonical form, and its functions are read one by one.
     if errors.is_empty() && !beside.library {
-        errors = read_as_rust(&mut toks);
+        (modules, errors) = read_as_rust(&mut toks, module, &beside.names, is_alone);
+        // `use shapes::area;` beside a variable `area`: that takes a closer look.
+        if !errors.is_empty() && modules.is_none() && !is_alone {
+            let mut again = lex_all(src, &mut Vec::new());
+            let found = modules::unwrap(&mut again, module, &beside.names, true);
+            if let Ok(inside) = nested::flatten(&mut again, module, &found.tests, &beside.names) {
+                errors = finish_reading(&mut again);
+                (toks, modules) = (again, Some(inside));
+            }
+        }
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -302,23 +324,40 @@ fn parse_with(
     p.keeps_stars = beside.stars;
     p.counts_owners = src.contains("strong_count");
     p.beside = beside;
+    p.in_module = !module.is_empty();
     p.look_ahead();
     if !p.beside.library {
         p.acting = late::acting(&p.toks);
     }
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
+        let mut at = 0;
         let item = p.skip_imports().and_then(|()| match p.peek() {
             T::Eof => Ok(Vec::new()),
-            _ => p.items(),
+            _ => {
+                at = p.cur().start;
+                p.items()
+            }
         });
         match item {
             Ok(all) => {
                 let inner = mem::take(&mut p.hoisted);
-                let all = all.into_iter().chain(inner);
-                items.extend(all.map(|i| in_module(i, module)));
+                let inner = inner.into_iter().map(|i| (i.span.start, i));
+                let all = all.into_iter().map(|i| (at, i)).chain(inner);
+                let all = all.map(|(at, i)| match &modules {
+                    Some(modules) => modules.place(i, at),
+                    None => i,
+                });
+                items.extend(all.map(|i| {
+                    let mut item = in_module(i, module);
+                    settle::settle_effects(&mut item);
+                    item
+                }));
             }
-            Err(e) => {
+            Err(mut e) => {
+                if let Some(modules) = &modules {
+                    modules.unmark_error(&mut e);
+                }
                 errors.push(e);
                 if errors.len() == MAX_ERRORS {
                     break;
@@ -351,8 +390,27 @@ fn parse_with(
 }
 
 /// Brings what only Rust writes, such as modules and imports, into the form that is read here.
-fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
-    modules::unwrap(toks);
+/// The modules inside of the file `module` are what is left to do for its items.
+fn read_as_rust(
+    toks: &mut Vec<Token>,
+    module: &str,
+    others: &Arc<FarNames>,
+    is_alone: bool,
+) -> (Option<nested::Modules>, Vec<SyntaxError>) {
+    let found = modules::unwrap(toks, module, others, false);
+    let mut inside = None;
+    // Without its file nobody can tell what a path of an item leads to; it stays as it is.
+    if found.has_modules && !is_alone {
+        match nested::flatten(toks, module, &found.tests, others) {
+            Ok(modules) => inside = Some(modules),
+            Err(errors) => return (None, errors),
+        }
+    }
+    (inside, finish_reading(toks))
+}
+
+/// What is left to do when the modules and the tests are out of the way.
+fn finish_reading(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
     let errors = imports::bring_in(toks);
     if errors.is_empty() {
         inner::tell_apart(toks);
@@ -656,6 +714,8 @@ struct Parser {
     ends: Option<Ty>,
     /// The names of the functions of the file: `std::cmp::max` is never one of them.
     functions: Vec<String>,
+    /// The file is a module, or a part of one.
+    in_module: bool,
 }
 
 impl Parser {
@@ -756,6 +816,7 @@ impl Parser {
             for_thread: false,
             ends: None,
             functions: Vec::new(),
+            in_module: false,
         }
     }
 
@@ -795,6 +856,7 @@ impl Parser {
             has_channels: self.has_channels,
             has_cells: self.has_cells,
             functions: mem::take(&mut self.functions),
+            in_module: self.in_module,
             acting: mem::take(&mut self.acting),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
@@ -1048,7 +1110,7 @@ mod tests {
                 let mut errors = Vec::new();
                 let before = lex_all(&file.text, &mut errors);
                 let mut after = before.clone();
-                errors.extend(read_as_rust(&mut after));
+                errors.extend(read_as_rust(&mut after, "", &Arc::default(), false).1);
                 assert!(errors.is_empty(), "{errors:?}");
                 assert_eq!(before.len(), after.len());
                 for (a, b) in before.iter().zip(&after) {

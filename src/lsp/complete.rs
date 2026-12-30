@@ -9,7 +9,7 @@ use crate::check;
 use crate::defs::{last_part, module_of, own_part, written_type, BUILTINS};
 use crate::json::escape;
 use crate::lexer::{lex_all, T};
-use crate::parser::parse_all;
+use crate::parser::{modules_in, parse_one_of};
 use crate::types::{is_tuple, Ty, BUILTIN_TYPES, SEALED_TYPES, TUPLE_FIELDS};
 
 use super::describe::{self, library, BUILTIN_HELP};
@@ -108,6 +108,12 @@ fn open_braces(text: &str) -> usize {
 fn around(proj: &Proj, file: usize, start: usize, end: usize, mark: &str) -> Option<Around> {
     let text = proj.text(file);
     let module = proj.code.files.get(file).map_or("", |f| &f.module);
+    let beside = &proj.beside;
+    // The item is read without the module around it in the file.
+    let inside = modules_in(text, module);
+    let mut inside = inside.iter().rev();
+    let inside = inside.find(|(from, to, ..)| (*from..*to).contains(&(start as u32)));
+    let module = inside.map_or(module, |(.., name)| name);
     let (from, to) = item_around(text, start);
     let text = blank_before(text.get(..to.max(end))?, from);
     let (before, after) = (text.get(..start)?, text.get(end..)?);
@@ -130,7 +136,7 @@ fn around(proj: &Proj, file: usize, start: usize, end: usize, mark: &str) -> Opt
         .collect();
     let marked = |items: Vec<Node>| items.into_iter().find(contains_mark);
     let found = candidates.iter().find_map(|c| {
-        let parsed = parse_all(c, file as u32, module).ok()?;
+        let parsed = parse_one_of(c, file as u32, module, beside).ok()?;
         Some((c, marked(parsed.items)?))
     });
     // None parses: keep what can be read of the first that still has the marker.
@@ -139,8 +145,8 @@ fn around(proj: &Proj, file: usize, start: usize, end: usize, mark: &str) -> Opt
             .iter()
             .step_by(candidates.len() - 1)
             .find_map(|c| {
-                let errors = parse_all(c, file as u32, module).err()?;
-                let items = parse_around_errors(c, file as u32, module, &errors);
+                let errors = parse_one_of(c, file as u32, module, beside).err()?;
+                let items = parse_around_errors(c, file as u32, module, beside, &errors);
                 Some((c, marked(items)?))
             })
     });

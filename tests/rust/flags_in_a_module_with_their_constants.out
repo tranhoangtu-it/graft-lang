@@ -1,0 +1,3 @@
+rw- --x --- 3
+["a"]
+File { name: "b", perms: --x }

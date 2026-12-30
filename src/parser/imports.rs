@@ -324,22 +324,25 @@ mod tests {
         assert_eq!(got, read(want), "{got}");
     }
 
+    /// Before the end of a `let` its name is still the function, and behind it the variable.
     #[test]
-    fn a_name_the_file_has_too_is_refused() {
-        for body in [
-            "fn main() { let area = 1; }",
-            "fn f(area: i64) {}",
-            "fn area() {}",
-            "fn main() { g(|area| area(1)); }",
+    fn a_variable_can_have_the_name_of_what_is_imported() {
+        for (body, want) in [
+            (
+                "fn main() { let area = area(1); print(area); }",
+                "fn main() {\n    let area = lib::area(1);\n    print(area);\n}\n",
+            ),
+            (
+                "fn f(area: i64) -> i64 { area }",
+                "fn f(area: i64) -> i64 { area }\n",
+            ),
+            (
+                "fn main() { g(|area| area + 1); area(2); }",
+                "fn main() {\n    g(|area| area + 1);\n    lib::area(2);\n}\n",
+            ),
         ] {
-            let src = format!("use lib::area;\n{body}\n");
-            assert!(parse_file(&src, 0).is_err(), "{src}");
+            assert_eq!(read(&format!("use lib::area;\n{body}\n")), want);
         }
-        for src in [
-            "use lib::*;\nfn main() {}\n",
-            "use lib::{a::{b}};\nfn main() {}\n",
-        ] {
-            assert!(parse_file(src, 0).is_err(), "{src}");
-        }
+        assert!(parse_file("use lib::*;\nfn main() {}\n", 0).is_err());
     }
 }

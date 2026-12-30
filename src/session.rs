@@ -10,12 +10,12 @@ use crate::ast::{self, Kind, Node};
 use crate::check::{self, Signatures};
 use crate::closure::Compiled;
 use crate::codegen::FnCode;
-use crate::defs::{is_generic, is_implied, is_reserved};
+use crate::defs::{is_generic, is_implied, is_reserved, module_of};
 use crate::diag::{Diagnostic, Pos};
 use crate::hash::to_hex;
-use crate::parser::{number_lines, parse_all, parse_beside, Beside};
+use crate::parser::{number_lines, parse_beside, parse_one_of, Beside};
 use crate::patch::{self, Change, PatchOp};
-use crate::printer;
+use crate::printer::{self, lines_between};
 use crate::project::{self, module_of_path, Loaded, Project, SourceFile};
 
 mod build;
@@ -107,8 +107,9 @@ fn diagnose(
             ..Verdict::default()
         };
     }
-    let text = printer::print_file(std::slice::from_ref(f), &[]);
-    let Some(g) = parse_beside(&text, &file.module, beside)
+    let depth = printer::depth_of(printer::inside_of(f, &file.module));
+    let text = printer::print_item(f, depth);
+    let Some(g) = parse_beside(&text, module_of(&f.val), beside)
         .ok()
         .and_then(|p| p.items.into_iter().next())
     else {
@@ -152,16 +153,16 @@ fn map_work<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
 
 /// Gives an item that was patched the form its text has, which is what `save` writes: a
 /// field of a name is one name in it, for example.
-fn read_back(f: &mut Node, module: &str, beside: &Beside) -> Result<(), String> {
-    let text = printer::print_file(std::slice::from_ref(f), &[]);
-    let parsed = parse_beside(&text, module, beside)
+fn read_back(f: &mut Node, beside: &Beside) -> Result<(), String> {
+    let text = printer::print_item(f, 0);
+    let parsed = parse_beside(&text, module_of(&f.val), beside)
         .map_err(|e| format!("E0910 the patched item is no valid text: {}", e.msg))?;
     let [read] = <[Node; 1]>::try_from(parsed.items)
         .map_err(|_| "E0910 the patched item is no single item any more".to_string())?;
     if read.same_tree(f) {
         return Ok(());
     }
-    if printer::print_file(std::slice::from_ref(&read), &[]) != text {
+    if printer::print_item(&read, 0) != text {
         return Err("E0910 the patched item does not print and parse back to itself".into());
     }
     *f = read;
@@ -197,6 +198,11 @@ pub struct TreeNode {
     /// The comment lines above it, and those before its closing `}`.
     pub comments: Vec<String>,
     pub end_comments: Vec<String>,
+}
+
+/// The module that an op adds an item to, as it says it.
+fn named_module(op: &PatchOp) -> &str {
+    op.at.trim_end_matches("::").trim_end_matches('/')
 }
 
 /// What one applied op needs to be taken back.
@@ -294,10 +300,11 @@ impl Session {
                 ..SourceFile::new(*path, *text)
             })
             .collect();
+        let beside = project::beside_of(&files);
         let parsed = files
             .iter()
             .enumerate()
-            .map(|(i, f)| parse_all(&f.text, i as u32, &f.module))
+            .map(|(i, f)| parse_one_of(&f.text, i as u32, &f.module, &beside))
             .collect();
         Session::from_loaded(Loaded { files, parsed })
     }
@@ -365,6 +372,12 @@ impl Session {
         project
     }
 
+    /// The module inside of its file that an item stands in.
+    fn inside(&self, item: usize) -> &str {
+        let file = &self.project.files[self.slots[item].file];
+        printer::inside_of(&self.project.items[item], &file.module)
+    }
+
     pub fn functions(&self) -> usize {
         self.project.items.len()
     }
@@ -383,8 +396,11 @@ impl Session {
     pub fn outline(&mut self) -> Vec<OutlineEntry> {
         self.fill_lines();
         let mut offsets = vec![0usize; self.project.files.len()];
+        let mut modules = vec![""; offsets.len()];
         let mut out = Vec::with_capacity(self.slots.len());
         for (i, (f, slot)) in self.project.items.iter().zip(&self.slots).enumerate() {
+            offsets[slot.file] += lines_between(modules[slot.file], self.inside(i));
+            modules[slot.file] = self.inside(i);
             let lines = slot.lines.unwrap_or(0) as usize;
             out.push(OutlineEntry {
                 id: slot.id,
@@ -460,9 +476,12 @@ impl Session {
         };
         self.fill_lines();
         let mut offsets = vec![0usize; self.project.files.len()];
+        let mut modules = vec![""; offsets.len()];
         let mut dups = Vec::new();
         let mut rest = Vec::new();
         for (i, slot) in self.slots[..=last].iter().enumerate() {
+            offsets[slot.file] += lines_between(modules[slot.file], self.inside(i));
+            modules[slot.file] = self.inside(i);
             let off = offsets[slot.file];
             let name = &self.project.items[i].val;
             let shifted = |d: &Diagnostic| {
@@ -654,9 +673,8 @@ impl Session {
                     return Err("internal: edited an item that was not indexed".to_string());
                 };
                 let file = self.slots[i].file;
-                let module = &self.project.files[file].module;
                 self.beside.add(&self.project.items[i]);
-                let read = read_back(&mut self.project.items[i], module, &self.beside);
+                let read = read_back(&mut self.project.items[i], &self.beside);
                 let new = &self.project.items[i];
                 touched.note(&old);
                 touched.note(new);
@@ -696,7 +714,7 @@ impl Session {
     /// module `util` has, and the empty path the same for the root. With an index it is
     /// that position among all items, in the file of the item before it.
     fn place_of(&self, op: &PatchOp) -> Result<(usize, usize), String> {
-        let module = op.at.trim_end_matches("::").trim_end_matches('/');
+        let module = named_module(op);
         if let Some(at) = op.index {
             if !module.is_empty() {
                 return Err(
@@ -712,6 +730,12 @@ impl Session {
         }
         let files = &self.project.files;
         let Some(file) = files.iter().rposition(|f| f.module == module) else {
+            // One inside of a file goes on behind what it has.
+            let mut items = self.project.items.iter();
+            let last = items.rposition(|i| !module.is_empty() && module_of(&i.val) == module);
+            if let Some(last) = last {
+                return Ok((last + 1, self.slots[last].file));
+            }
             return Err(match module {
                 "" => {
                     "E0908 no file belongs to the root; name a module, as in `util::`".to_string()
@@ -729,11 +753,14 @@ impl Session {
         touched: &mut Touched,
     ) -> Result<(), String> {
         let (i, file) = self.place_of(op)?;
-        let module = &self.project.files[file].module;
-        patch::insert_item(&mut self.project.items, op, i, module, &self.beside)?;
+        let module = match named_module(op) {
+            "" => self.project.files[file].module.clone(),
+            named => named.to_string(),
+        };
+        patch::insert_item(&mut self.project.items, op, i, &module, &self.beside)?;
         undo.push(Undo::Added(i));
         self.beside.add(&self.project.items[i]);
-        let read = read_back(&mut self.project.items[i], module, &self.beside);
+        let read = read_back(&mut self.project.items[i], &self.beside);
         let id = self.next_id;
         self.next_id += 1;
         self.slots.insert(i, Slot::new(file, id));
@@ -800,7 +827,7 @@ impl Session {
 
     pub fn text(&self, name: &str) -> Option<String> {
         let f = &self.project.items[self.position(name)?];
-        Some(printer::print_file(std::slice::from_ref(f), &[]))
+        Some(printer::print_item(f, 0))
     }
 
     /// Every file in canonical form, with its path.
@@ -817,7 +844,7 @@ impl Session {
             .map(|((file, items), end)| {
                 (
                     file.path.clone(),
-                    printer::print_items(items.into_iter(), end),
+                    printer::print_items(items.into_iter(), end, &file.module),
                 )
             })
             .collect()
@@ -867,7 +894,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_all, read_back, Beside};
+    use super::{read_back, Beside};
+    use crate::parser::parse_all;
     use std::path::Path;
 
     /// A patch reads the item it changes back by itself, without the rest of its file.
@@ -886,14 +914,18 @@ mod tests {
                 else {
                     continue;
                 };
-                let Ok(mut parsed) = parse_all(&text, 0, "") else {
-                    continue;
-                };
-                let beside = Beside::of(&parsed.items);
-                for item in &mut parsed.items {
-                    count += 1;
-                    if let Err(why) = read_back(item, "", &beside) {
-                        wrong.push(format!("{} {}: {why}", path.display(), item.val));
+                // As it is, and with all of it in a module.
+                let inside = format!("mod inside {{\n{text}\n}}\n");
+                for text in [text, inside] {
+                    let Ok(mut parsed) = parse_all(&text, 0, "") else {
+                        continue;
+                    };
+                    let beside = Beside::of(&parsed.items);
+                    for item in &mut parsed.items {
+                        count += 1;
+                        if let Err(why) = read_back(item, &beside) {
+                            wrong.push(format!("{} {}: {why}", path.display(), item.val));
+                        }
                     }
                 }
             }

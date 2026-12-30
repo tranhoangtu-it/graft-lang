@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use crate::ast::{int_value, wide_value, Kind, Node};
-use crate::defs::{module_of, Signatures};
+use crate::defs::{last_part, module_of, Signatures};
 use crate::types::{Ty, I128, U64};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,11 +193,25 @@ impl Evaluator<'_> {
         parts.map(|(k, t)| self.value(k, t)).collect()
     }
 
+    /// Whether this is the name of a struct whose fields have none.
+    fn is_numbered(&self, name: &str) -> bool {
+        let own = self.sigs.find_type(name, self.module);
+        own.is_some_and(|own| {
+            let variant = self.sigs.variant(&format!("{own}::{}", last_part(own)));
+            variant.is_some_and(|(def, _, _)| def.members.len() == 1)
+        })
+    }
+
     /// The full name of a variant as it is written in this module.
     fn full(&self, name: &str) -> String {
         match name {
             "some" | "none" => format!("option::{name}"),
             "ok" | "err" => format!("result::{name}"),
+            // `Name(1)` of `struct Name(u8);` is a variant of the same name.
+            _ if self.is_numbered(name) => {
+                let own = self.sigs.find_type(name, self.module).unwrap_or(name);
+                format!("{own}::{}", last_part(own))
+            }
             _ => match name.rsplit_once("::") {
                 Some((owner, variant)) => match self.sigs.find_type(owner, self.module) {
                     Some(owner) => format!("{owner}::{variant}"),

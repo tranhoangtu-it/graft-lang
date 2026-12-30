@@ -27,6 +27,7 @@ enum Tail {
 
 /// Gives an item that was put together from pieces the one form it has in the tree.
 pub fn settle(item: &mut Node) {
+    settle_effects(item);
     settle_blocks(item);
     if super::statics::settle_kind(item) {
         settle_blocks(item);
@@ -36,13 +37,18 @@ pub fn settle(item: &mut Node) {
     }
 }
 
+/// The function a program starts with may print without saying so. One called `main` in a module
+/// is a function like any other.
+pub(super) fn settle_effects(item: &mut Node) {
+    if item.kind == Kind::Fn && item.val == "main" {
+        item.kids[2].kids.retain(|e| e.val != "io");
+    }
+}
+
 /// Gives every block of an item the one form its last expression has in the tree.
 pub(super) fn settle_blocks(item: &mut Node) {
     match item.kind {
         Kind::Fn => {
-            if item.val == "main" {
-                item.kids[2].kids.retain(|e| e.val != "io");
-            }
             if is_static(item) && settle_value(&mut item.kids[3]) {
                 return;
             }

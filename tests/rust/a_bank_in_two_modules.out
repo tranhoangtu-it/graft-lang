@@ -1,0 +1,6 @@
+Ok(100) Ok(70)
+Err(Low { need: 1, have: 0 })
+Err(NoSuch(9))
+Err(Closed)
+2 bob moved
+1000 70

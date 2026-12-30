@@ -1,0 +1,9 @@
+error: Tick does not go with Idle
+Start -> Running { ticks: 0 }
+Tick -> Running { ticks: 1 }
+Pause -> Paused(1)
+Resume -> Running { ticks: 1 }
+Tick -> Running { ticks: 2 }
+Tick -> Done
+error: Start does not go with Done
+6 Some(Running { ticks: 2 })

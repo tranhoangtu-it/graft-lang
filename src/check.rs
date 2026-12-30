@@ -605,10 +605,30 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// Reports a function for a type that has one of this name in another module, by another
+    /// trait or by itself: a call would not say which it means.
+    fn check_alone(&mut self, f: &Node) {
+        let module = defs::module_of(&f.val);
+        if self.sigs.elsewhere(&f.val, module).is_none() {
+            return;
+        }
+        // Whether there is another one can change with any function of the name.
+        let name = last_part(&f.val);
+        self.implied.push(name.to_string());
+        let Some(other) = self.sigs.other_for_type(&f.val) else {
+            return;
+        };
+        let msg = format!("`{other}` is for the same type and has the same name, so a call of `{name}` would not say which one it means; give one of them another name");
+        self.emit("E0103", msg, f.span, f.val.clone(), None);
+    }
+
     fn check_fn(&mut self, f: &Node) {
         let before = self.diags.len();
         if f.val == "main" && !can_start(f) {
             self.emit("E0206", MAIN_SHAPE.to_string(), f.span, f.val.clone(), None);
+        }
+        if !self.sigs.runtime && f.val.contains("::") {
+            self.check_alone(f);
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
