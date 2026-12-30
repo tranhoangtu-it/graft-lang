@@ -851,7 +851,8 @@ impl Signatures {
             (!package.is_empty() && package != module).then(|| format!("{package}::{name}"));
         let plain = self.reaches(name, module).then(|| name.to_string());
         // `io::Error::new`
-        let library = match name.strip_prefix("io::Error::") {
+        let short = name.strip_prefix("std::").unwrap_or(name);
+        let library = match short.strip_prefix("io::Error::") {
             Some(function) => format!("{}::{function}", crate::types::IO_ERROR_NAME),
             None => format!("{LIBRARY}::{name}"),
         };

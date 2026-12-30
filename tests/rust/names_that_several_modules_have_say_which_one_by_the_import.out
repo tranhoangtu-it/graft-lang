@@ -1,0 +1,3 @@
+0 Err(Custom { kind: Other, error: "big" }) Err(Kind(InvalidInput))
+big
+other big
