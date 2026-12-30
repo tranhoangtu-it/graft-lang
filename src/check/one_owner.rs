@@ -155,8 +155,11 @@ impl Checker<'_> {
         // What a function for lists gave can be values that nobody else has.
         let is_place = n.kids.first().is_some_and(|k| {
             let k = if k.kind == Kind::Ref { &k.kids[0] } else { k };
-            let is_made = matches!(k.kind, Kind::Call | Kind::ArrayLit);
-            crate::lower::is_place(k) || is_made && !k.val.starts_with('.')
+            let is_made = match k.kind {
+                Kind::Call => self.is_of_program(&k.val, cx),
+                kind => kind == Kind::ArrayLit,
+            };
+            crate::lower::is_place(k) || is_made
         });
         let elem = match cx.resolve(list.ty).target() {
             Ty::Named("deque", [elem]) if full == "std::vec::get" => {
