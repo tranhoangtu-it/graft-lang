@@ -178,12 +178,11 @@ fn quoted(src: &str, at: usize) -> Option<(K, usize)> {
     if let Some((_, len)) = raw_text(raw) {
         return Some((K::Lit, at + rest.len() - raw.len() + len));
     }
-    if rest.starts_with("b'") {
-        let end = rest[2..]
-            .find('\'')
-            .filter(|_| !rest[2..].starts_with('\\'));
-        let end = end.or_else(|| rest[4..].find('\'').map(|i| i + 2));
-        return end.map(|i| (K::Lit, at + 2 + i + 1));
+    if let Some(byte) = rest.strip_prefix("b'") {
+        // `b'\''` has one inside.
+        let from = if byte.starts_with('\\') { 2 } else { 0 };
+        let end = byte.get(from..)?.find('\'')? + from;
+        return Some((K::Lit, at + 2 + end + 1));
     }
     let inside = rest.strip_prefix('\'')?;
     let first = inside.chars().next()?;

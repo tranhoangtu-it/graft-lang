@@ -303,8 +303,7 @@ fn operand(t: &[Tok], i: usize, in_header: bool) -> Option<(usize, Shape)> {
         None => primary(t, i, in_header)?,
     };
     // `f(x)`, `v[i]`, `x.y`, `x?`
-    loop {
-        let Some(tok) = at(t, j) else { break };
+    while let Some(tok) = at(t, j) {
         match (tok.k, &*tok.s) {
             (K::Punct, "?") => j += 1,
             (K::Open, "(" | "[") => j = group(t, j)?,
