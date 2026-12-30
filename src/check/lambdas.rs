@@ -71,6 +71,14 @@ impl Checker<'_> {
             _ => None,
         };
         let ret = expected.map_or_else(|| cx.fresh(), |(_, ret)| ret);
+        // `|s: &str| -> u8 { .. }`
+        let written = n.kids.last().filter(|body| !body.val.is_empty());
+        let written = written.and_then(|body| Ty::parse(&body.val));
+        let written = written.map(|ty| {
+            let ty = self.sigs.resolve_type(ty, cx.module, &cx.generics);
+            ty.map(&mut |t| matches!(t, Ty::Named("_", _)).then(|| cx.fresh()))
+        });
+        let ret = written.filter(|ty| cx.unify(ret, *ty)).unwrap_or(ret);
         let first = cx.vars.len();
         let (scope, held) = (cx.scope.len(), cx.held.len());
         let (notes, along) = match once {

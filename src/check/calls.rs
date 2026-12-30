@@ -87,7 +87,7 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
     Some(match ty {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
-        Ty::I64 => "i64",
+        Ty::I64 | Ty::Unkinded(_) => "i64",
         Ty::Int(kind) => kind.module(),
         Ty::F64 => "f64",
         Ty::F32 => "f32",
@@ -222,6 +222,14 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        // The types written at the call that this one is an argument of are for that one.
+        let around = cx.type_args.take();
+        let ty = self.call_alone(n, want, cx);
+        cx.type_args = around;
+        ty
+    }
+
+    fn call_alone<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let (written, types) = without_types(&n.val);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
@@ -498,7 +506,8 @@ impl<'s> Checker<'s> {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
-        let is_number = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == Ty::I64);
+        let of = first.as_ref().map(|l| cx.resolve(l.ty));
+        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
@@ -994,6 +1003,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
+        if cx.reads && !cx.is_of_library {
+            cx.made
+                .extend(args.iter().map(|t| (*t, callee.full.clone())));
+        }
         if !self.of_trait(n, name, &callee.full, callee.of, &args, cx) {
             return None;
         }
@@ -1112,10 +1125,13 @@ impl<'s> Checker<'s> {
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
         let read = match (full, args) {
             ("std::string::parse", [t, e]) => Some((*t, *e, "from_str")),
-            ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
+            ("std::try_into", [from, t, e]) => {
+                Some((*t, *e, crate::projected::tried_from(cx.resolve(*from))))
+            }
             _ => None,
         };
-        if read.is_some() {
+        if let Some((ty, ..)) = read {
+            cx.read.push(ty);
             cx.readings.extend(read);
             self.settle_readings(cx);
         }
@@ -1136,9 +1152,9 @@ impl<'s> Checker<'s> {
                 |sigs, t| match t {
                     t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
-                    t => t.is_whole(),
+                    t => t.is_whole() || t == Ty::Char,
                 },
-                "`try_into` makes a whole number or a type with a function `try_from`, not a `_`",
+                "`try_into` makes a whole number, a character or a type with a function `try_from`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
                 *r,
@@ -1240,6 +1256,11 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
+            let asked = match is_of_library && !receiver {
+                true => cx.asked_by_library(n, i, *param),
+                false => *param,
+            };
+            let param = &asked;
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             self.no_second_state(n, &n.kids[i], cx);
@@ -1576,7 +1597,10 @@ impl<'s> Checker<'s> {
         // serves where one is called with a borrow of it.
         if let (Ty::Fn(wants, _), Ty::Fn(has, ret)) = (param, got) {
             let alike = |(w, h): (&Ty, &Ty)| match (cx.resolve(*w), *h) {
-                (Ty::Ref(t, false), h) if h.is_scalar() && matches!(*t, Ty::Infer(_)) => {
+                (Ty::Ref(t, false), h)
+                    if h.is_scalar() && matches!(*t, Ty::Infer(_))
+                        || h.is_whole() && matches!(*t, Ty::Unkinded(_)) =>
+                {
                     w.to_owned()
                 }
                 (Ty::Ref(t, false), h) if h.is_scalar() && *t == h => w.to_owned(),

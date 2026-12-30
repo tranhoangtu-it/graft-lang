@@ -230,7 +230,9 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
             | "num::TryFromIntError"
             | "num::IntErrorKind"
             | "ParseBoolError"
-            | "char::ParseCharError"),
+            | "char::ParseCharError"
+            | "char::CharTryFromError"
+            | "char::TryFromCharError"),
             [],
         ) => Ty::named(crate::defs::last_part(name)),
         ("HashMap", [_, _]) => Ty::with_args("map", args),
@@ -761,7 +763,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             Node::new(Kind::ArrayRepeat, "", args)
         }
         // Of which type the numbers are is said nowhere else.
-        "sum" | "product" if matches!(types, [U128 | I128]) => {
+        "sum" | "product" if super::said::is_total(&args[0], types) => {
             call(&format!(".{name}::<{}>", types[0].name()), args)
         }
         // `x.zip(1..)` counts along.

@@ -63,11 +63,12 @@ pub(super) fn operation(op: &str, left: Ty, right: Ty) -> Option<Ty> {
 }
 
 /// The type a function `Name::try_from` makes, by the name of the type.
-fn made_by(owner: &str) -> Option<Ty> {
+pub(super) fn made_by(owner: &str) -> Option<Ty> {
     match owner {
         "i64" => Some(Ty::I64),
         "u128" => Some(U128),
         "i128" => Some(I128),
+        "char" => Some(Ty::Char),
         _ => crate::types::Whole::of_name(owner).map(Ty::Int),
     }
 }
@@ -116,7 +117,7 @@ impl<'s> Checker<'s> {
     pub(super) fn large_number(&mut self, n: &Node, want: Option<Ty>, cx: &Cx<'_>) -> Option<Ty> {
         let ty = match want {
             Some(ty @ (U128 | I128 | BIG)) => ty,
-            None | Some(Ty::Infer(_)) => U128,
+            None | Some(Ty::Infer(_) | Ty::Unkinded(_)) => U128,
             Some(ty) => {
                 let msg = format!("this number is out of range for {}", ty.name());
                 self.error(cx, "E0003", n, msg, None);
@@ -131,8 +132,8 @@ impl<'s> Checker<'s> {
         Some(ty)
     }
 
-    /// `u64::try_from(x)` for a whole number `x` of any kind, which is `x.try_into()`: what fits
-    /// depends on the type it comes from as well.
+    /// `u64::try_from(x)` for a whole number or a character `x`, which is `x.try_into()`: what
+    /// fits depends on the type it comes from as well.
     pub(super) fn tried_wide<'a>(
         &mut self,
         n: &'a Node,
@@ -148,7 +149,11 @@ impl<'s> Checker<'s> {
             None => return Some(None),
         };
         let from = cx.resolve(looked.ty);
-        if !from.is_wide() && !from.is_whole() {
+        let fits = match from {
+            Ty::Char => !to.is_wide(),
+            _ => from.is_whole() || from.is_wide() && to != Ty::Char,
+        };
+        if !fits {
             return None;
         }
         let sigs = self.sigs;
@@ -159,7 +164,8 @@ impl<'s> Checker<'s> {
             fits: true,
             of: None,
         };
-        let gives = Ty::with_args("result", &[to, Ty::named("TryFromIntError")]);
+        let error = sigs.error_of_reading(to, crate::projected::tried_from(from))?;
+        let gives = Ty::with_args("result", &[to, error]);
         Some(self.call_function(n, "try_into", callee, Some(looked), Some(gives), cx))
     }
 
@@ -196,7 +202,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
         let known = |ty: Ty| self.sigs.conversion(ty, to).is_some();
-        if got != Ty::I64 || known(got) {
+        if !matches!(got, Ty::I64 | Ty::Unkinded(_)) || known(got) {
             return None;
         }
         let wide = [U128, I128].into_iter().find(|ty| known(*ty))?;
@@ -213,14 +219,17 @@ impl<'s> Checker<'s> {
     /// 128 bits. Gives the type, which is that of the numbers between them as well.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let is_char = s.kids.iter().take(2).any(|end| end.kind == Kind::Char);
-        let mut ty = if is_char { Ty::Char } else { Ty::I64 };
+        let mut ty = match is_char {
+            true => Ty::Char,
+            false => cx.written_number(None),
+        };
         for i in 0..2 {
             self.child(s, i, cx, |c, x, cx| {
                 let Some(got) = c.value(x, Some(ty), cx) else {
                     return;
                 };
                 let got = cx.resolve(got);
-                if got == Ty::Char && ty == Ty::I64 && i == 0 {
+                if got == Ty::Char && ty != Ty::Char && i == 0 {
                     // From one character to another: characters, as they are in Rust.
                     ty = got;
                 } else if got.is_wide() && !ty.is_wide() && (i == 0 || is_literal(&s.kids[0])) {
@@ -233,6 +242,7 @@ impl<'s> Checker<'s> {
                 }
             });
         }
+        ty = cx.resolve(ty);
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
             self.child(s, 0, cx, |c, x, cx| c.expect(x, ty, "end of the range", cx));
