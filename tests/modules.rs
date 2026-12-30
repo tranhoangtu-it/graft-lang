@@ -433,7 +433,7 @@ fn an_operator_can_be_in_another_module_than_its_type() {
 fn two_functions_of_one_name_for_a_type_are_refused() {
     let src = "mod a { pub trait Show { fn show(&self) -> String; } impl Show for i32 { fn show(&self) -> String { format!(\"a{}\", self) } } }\nmod b { pub trait Show { fn show(&self) -> String; } impl Show for i32 { fn show(&self) -> String { format!(\"b{}\", self) } } }\nfn main() { use a::Show; println!(\"{}\", 7.show()); }\n";
     let found = errors(src);
-    let want = "E0103 `b::<i32>::show` is for the same type and has the same name, so a call of `show` would not say which one it means; give one of them another name";
+    let want = "E0103 `b::<i32 as Show>::show` is for the same type and has the same name, so a call of `show` would not say which one it means; give one of them another name";
     assert!(
         found.iter().any(|(line, m)| *line == 1 && m == want),
         "{found:?}"

@@ -1,0 +1,3 @@
+pluginplugin stop / service 2service stop
+service stopplugin App { log: ["p", "s", "p"], on: true }
+25 7 V(5, 8)

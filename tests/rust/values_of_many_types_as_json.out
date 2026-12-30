@@ -1,0 +1,28 @@
+{
+  "age": 30,
+  "boss": {
+    "age": 50,
+    "boss": null,
+    "name": "Ann",
+    "tags": []
+  },
+  "name": "Bob \"B\"",
+  "tags": [
+    "x",
+    "y"
+  ]
+}
+3
+[
+  1,
+  null
+]
+"hi"
+[
+  [
+    1.5,
+    2
+  ],
+  []
+]
+true

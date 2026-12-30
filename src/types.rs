@@ -198,6 +198,8 @@ pub(crate) const BIG: Ty = Ty::Named("big", &[]);
 /// them compare like any other struct.
 pub(crate) const U128: Ty = Ty::Named("u128", &[]);
 pub(crate) const I128: Ty = Ty::Named("i128", &[]);
+/// What a type holds of a type parameter that none of its fields is about.
+pub(crate) const PHANTOM: &str = "std::PhantomData";
 /// The full name of the type of a JSON value. No program can declare one of that name;
 /// `Value` means it where the program has no type of its own called so.
 pub(crate) const JSON_VALUE: &str = "std::Value";
@@ -205,9 +207,6 @@ pub(crate) const JSON_VALUE: &str = "std::Value";
 pub(crate) const FILE: &str = "std::File";
 /// The type of the pipe into a child, which is closed in the same way.
 pub(crate) const CHILD_STDIN: &str = "std::ChildStdin";
-
-/// The type of what holds nothing, `PhantomData`.
-pub(crate) const PHANTOM: &str = "std::PhantomData";
 
 /// The functions that end and copy a value of this type, for one where there is more to do
 /// than to free or copy its parts.
@@ -761,6 +760,35 @@ impl Ty {
             Ty::Named("arc" | "read_guard", [t]) => Some((*t, false)),
             Ty::Named("guard" | "write_guard", [t]) => Some((*t, true)),
             _ => None,
+        }
+    }
+
+    /// For a handle that others may share, and that goes where one of type `to` is called for
+    /// which knows the value only by a trait, as an `arc<Log>` where an `arc<dyn Listener>` is:
+    /// the type of the value and the `dyn`. The value can lie in a lock inside of the `arc`.
+    pub(crate) fn leads_as(self, to: Ty) -> Option<(Ty, Ty)> {
+        let (Ty::Named(name @ ("arc" | "weak"), [value]), Ty::Named(other, [of])) = (self, to)
+        else {
+            return None;
+        };
+        let (value, of) = match (*value, *of) {
+            (Ty::Named(lock @ ("refcell" | "mutex" | "rwlock"), [v]), Ty::Named(o, [of]))
+                if lock == o =>
+            {
+                (*v, *of)
+            }
+            both => both,
+        };
+        let is_known = !matches!(value, Ty::Dyn(..));
+        (name == other && is_known && matches!(of, Ty::Dyn(..))).then_some((value, of))
+    }
+
+    /// Whether a handle to a value of this type can be one that knows it only by a trait.
+    pub(crate) fn is_known_by_trait(self) -> bool {
+        match self {
+            Ty::Dyn(..) => true,
+            Ty::Named("refcell" | "mutex" | "rwlock", [of]) => matches!(of, Ty::Dyn(..)),
+            _ => false,
         }
     }
 

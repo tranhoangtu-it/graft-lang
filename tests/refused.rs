@@ -288,25 +288,31 @@ fn nothing_copies_or_hides_what_has_a_function_drop() {
     }
 }
 
-/// A list hands out copies of its elements where Rust lends them, and copies them part by
-/// part where Rust calls `clone`. Nobody can tell as long as a `clone` only copies, so one
-/// that does anything else is refused instead of running at other times than in Rust.
+/// A `clone` written by hand that does more than to copy runs where the program says so. What
+/// Graft would copy on its own, where Rust lends a value, is refused then instead of running it.
 #[test]
-fn a_clone_written_by_hand_only_copies() {
+fn a_clone_written_by_hand_runs_nowhere_on_its_own() {
+    let counted = "struct T { id: u32, copies: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, copies: self.copies + 1 } } }\nfn new(id: u32) -> T { T { id, copies: 0 } }\n";
     let refused = [
-        "struct T { id: u32, copies: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, copies: self.copies + 1 } } }",
-        "struct T { a: u32, b: u32 }\nimpl Clone for T { fn clone(&self) -> Self { T { a: self.b, b: self.a } } }",
-        "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, String::new()) } }",
-        "enum T { A(u32), B }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(n) => T::A(*n), T::B => T::A(0) } } }",
-        "struct T { id: u32 }\nfn note(id: u32) -> u32 { id }\nimpl Clone for T { fn clone(&self) -> Self { T { id: note(self.id) } } }",
+        "struct H<'a> { t: &'a T }\nfn main() { let t = new(1); let h = H { t: &t }; println!(\"{} {}\", h.t.id, t.id); }",
+        "fn main() { let v = vec![new(1), new(2)]; for w in v.windows(2) { println!(\"{}\", w[0].id); } }",
+        "fn main() { let t = new(1); let u = clone(&t); println!(\"{} {}\", t.copies, u.copies); }",
+        "fn main() { let (a, b) = (new(1), new(2)); let all = vec![&a, &b, &a]; println!(\"{} {}\", all.len(), a.id); }",
     ];
     for src in refused {
-        assert_eq!(
-            diag_codes(&format!("{src}\nfn main() {{}}\n")),
-            ["E0516"],
-            "{src}"
-        );
+        let codes = diag_codes(&format!("{counted}{src}\n"));
+        let is_told = |c: &String| matches!(c.as_str(), "E0201" | "E0403" | "E0604");
+        assert!(codes.iter().any(is_told), "{src}: {codes:?}");
     }
+    let fine = [
+        "fn main() { let v = vec![new(1), new(2)]; let w = v.clone(); println!(\"{} {}\", w[0].copies, v[0].copies); }",
+        "fn main() { let v = vec![new(1), new(2)]; for t in &v { println!(\"{}\", t.id); } let f = &v[1]; println!(\"{}\", f.copies); }",
+    ];
+    for src in fine {
+        let found = diag_codes(&format!("{counted}{src}\n"));
+        assert!(found.is_empty(), "{src}: {found:?}");
+    }
+    // One that only copies is no more than the derived one, and may run at any time.
     let plain = [
         "struct T { id: u32, name: String }\nimpl Clone for T { fn clone(&self) -> Self { T { id: self.id, name: self.name.clone() } } }",
         "struct T(u32, String);\nimpl Clone for T { fn clone(&self) -> Self { T(self.0, self.1.clone()) } }",
@@ -314,11 +320,11 @@ fn a_clone_written_by_hand_only_copies() {
         "enum T { A(String), B { n: u32 }, C }\nimpl Clone for T { fn clone(&self) -> Self { match self { T::A(s) => T::A(s.clone()), T::B { n } => T::B { n: *n }, T::C => T::C } } }",
     ];
     for src in plain {
-        let found = diag_codes(&format!("{src}\nfn main() {{}}\n"));
+        let kept = "struct H { t: T }\nfn main() { let v: Vec<T> = vec![]; let n = v.len(); if let Some(t) = v.first() { let h = H { t: t.clone() }; let _ = h; } println!(\"{n}\"); }";
+        let found = diag_codes(&format!("{src}\n{kept}\n"));
         assert!(found.is_empty(), "{src}: {found:?}");
     }
 }
-
 /// `clamp` with its bounds the wrong way round stops, as it does in Rust.
 #[test]
 fn an_entry_of_a_map_is_not_changed_by_its_position() {
@@ -527,5 +533,37 @@ fn what_would_get_lost_without_a_word_is_refused() {
     ];
     for (src, code) in cases.iter().zip(["E0212", "E0002", "E0002"]) {
         assert_eq!(diag_codes(src), [code], "{src}");
+    }
+}
+
+/// Where a type has a function of one name for each of two traits, a call has to say which one is
+/// meant, and one of the type itself does not take the place of what `derive` makes.
+#[test]
+fn functions_of_the_same_name_are_told_apart_or_refused() {
+    let refused = [
+        (
+            "E0102",
+            "trait A { fn f(&self) -> i64; }\ntrait B { fn f(&self) -> i64; }\nstruct S;\nimpl A for S { fn f(&self) -> i64 { 1 } }\nimpl B for S { fn f(&self) -> i64 { 2 } }\nfn main() { println!(\"{}\", S.f()); }\n",
+            "say which one is meant, as in `A::f(..)`",
+        ),
+        (
+            "E0009",
+            "#[derive(PartialEq, PartialOrd)]\nstruct Card { rank: u8 }\nimpl Card { fn cmp(&self, o: &Card) -> bool { self.rank > o.rank } }\nfn main() { println!(\"{}\", Card { rank: 1 }.cmp(&Card { rank: 2 })); }\n",
+            "give it another name",
+        ),
+        (
+            "E0102",
+            "use std::fmt;\nstruct C;\nfn mark(f: &mut fmt::Formatter<'_>) -> fmt::Result { if f.alternate() { write!(f, \"#\")?; } write!(f, \"x\") }\nimpl fmt::Display for C { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { mark(f) } }\nfn main() { println!(\"{:#}\", C); }\n",
+            "is known in the function `fmt` alone",
+        ),
+    ];
+    for (code, src, says) in refused {
+        let found = match common::project_from(src) {
+            Ok(project) => graft::check::check_project(&project),
+            Err(error) => vec![*error],
+        };
+        let first = found.first().expect("it is refused");
+        assert_eq!(first.code, code, "{}", first.message);
+        assert!(first.message.contains(says), "{}", first.message);
     }
 }

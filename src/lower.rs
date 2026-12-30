@@ -325,6 +325,8 @@ struct Lowerer<'a> {
     /// The line and the record to blame, when the caller handed them on.
     place: Option<(Local, Local)>,
     needs: Vec<Instance>,
+    /// The program says at this point that a copy is made.
+    is_told: bool,
     /// The lambdas of the function.
     inner: Vec<Func>,
     /// The functions around the lambda that is being lowered, the innermost last.
@@ -386,6 +388,8 @@ impl<'a> Lowerer<'a> {
             ret_at: None,
             place: None,
             needs: Vec::new(),
+            // What the library copies was looked at where it is called.
+            is_told: sigs.runtime,
             inner: Vec::new(),
             outer: Vec::new(),
             around: None,
@@ -560,6 +564,12 @@ impl<'a> Lowerer<'a> {
     // ---- calls of the runtime ---------------------------------------------
 
     fn need(&mut self, what: Instance) -> String {
+        let what = match what {
+            Instance::Fn(name, types @ [of]) if of.is_known_by_trait() => {
+                Instance::Fn(objects::of_views(name).unwrap_or(name), types)
+            }
+            what => what,
+        };
         if !self.needs.contains(&what) {
             self.needs.push(what);
         }

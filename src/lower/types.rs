@@ -250,8 +250,21 @@ impl Lowerer<'_> {
         })
     }
 
+    /// The same where the program says that a copy is made: a function `clone` of its own runs.
+    pub(super) fn told_copy(&mut self, ty: Ty, place: Place) -> R<Vec<Expr>> {
+        let around = std::mem::replace(&mut self.is_told, true);
+        let made = self.clone_of(ty, place);
+        self.is_told = around;
+        made
+    }
+
     /// The words of a copy that owns itself. A borrowed list is copied to a `vec`.
     pub(super) fn clone_of(&mut self, ty: Ty, place: Place) -> R<Vec<Expr>> {
+        if !self.is_told {
+            if let Some(one) = self.types.counted_in(ty) {
+                return self.no_copy_of(one);
+            }
+        }
         match ty {
             Ty::String => {
                 let text = place.word(0);
@@ -276,9 +289,6 @@ impl Lowerer<'_> {
         }
         if ty.handle().is_some() {
             return Ok(vec![self.clone_handle(ty, place.word(0))?]);
-        }
-        if self.types.destructor(ty).is_some() {
-            return self.no_copy_of(ty);
         }
         let word = self.borrowed(place, ty)?;
         let callee = Callee::Fn(self.need(Instance::Glue(Glue::Clone, ty)));

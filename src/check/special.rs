@@ -155,7 +155,10 @@ impl<'s> Checker<'s> {
                 if self.only_here(n, ty, true, cx) {
                     return None;
                 }
-                self.has_copy(n, ty, cx)?;
+                match n.val == ".clone" && self.sigs.with_drop(ty).is_some() {
+                    true => self.is_copied(n, ty, cx)?,
+                    false => self.has_copy(n, ty, cx)?,
+                }
                 Some(match ty.element() {
                     Some(e) => Ty::Vec(e.leak()),
                     None => ty,
@@ -225,12 +228,27 @@ impl<'s> Checker<'s> {
         let Some(only) = self.sigs.without_copy(ty) else {
             return Some(());
         };
-        let msg = format!(
-            "there is no copy of a `{}`, which has one owner; to share it, keep it in an `Arc` and copy that",
-            only.name()
-        );
+        let msg = match self.sigs.copier(only) {
+            Some(_) => format!(
+                "`{0}` has a `clone` of its own that does more than to copy, so it is only called where the program says so, as in `x.clone()`; here a copy of a `{0}` would be made without that",
+                only.name()
+            ),
+            None => format!(
+                "there is no copy of a `{}`, which has one owner; to share it, keep it in an `Arc` and copy that",
+                only.name()
+            ),
+        };
         self.error(cx, "E0201", n, msg, None);
         None
+    }
+
+    /// Reports a `x.clone()` of something that has a type with a function `drop` or a `clone` of
+    /// its own in it, and also something of which there is no copy at all.
+    fn is_copied(&mut self, n: &Node, ty: Ty, cx: &Cx<'_>) -> Option<()> {
+        match self.sigs.never_copied(ty) {
+            Some(only) => self.has_copy(n, only, cx),
+            None => Some(()),
+        }
     }
 
     /// An argument that is written out for a reader.

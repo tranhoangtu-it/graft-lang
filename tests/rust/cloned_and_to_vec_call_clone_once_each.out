@@ -1,0 +1,33 @@
+clone 1
+clone 2
+clone 3
+3
+clone 2
+clone 3
+2
+clone 1
+clone 2
+clone 3
+3
+clone 1
+Some(T { id: 101, name: "t1" })
+clone 2
+T { id: 102, name: "t2" }
+clone 1
+clone 2
+clone 3
+4
+clone 1
+clone 2
+clone 3
+7
+clone 1
+clone 2
+clone 3
+3
+clone 3
+103
+clone 3
+Some(T { id: 103, name: "t3" })
+clone 2
+Some(T { id: 102, name: "t2" })

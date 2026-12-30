@@ -873,3 +873,14 @@ fn truncate(s: &mut string, count: i64, __line: i64, __site: i64) {
         *s = __part(s, 0, max(count, 0));
     }
 }
+
+// `write!(out, ..)` as what a function gives: a text takes everything.
+fn write_formatted(to: &mut string, text: &string) -> result<unit, string> {
+    to += text;
+    ok()
+}
+
+fn write_formatted_line(to: &mut string, text: &string) -> result<unit, string> {
+    write_line(to, text);
+    ok()
+}

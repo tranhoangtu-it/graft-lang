@@ -67,6 +67,7 @@ pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatu
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, MADE_FROM, SAME};
+pub(crate) use copies::copies_plainly;
 pub(crate) use foreign::ITSELF;
 pub(crate) use handles::COPIED;
 pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
@@ -296,7 +297,7 @@ pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
     let name = defs::last_part(&f.val);
     let what = if name.starts_with(defs::RESERVED_PREFIX) {
         "is reserved for the runtime: names starting with `__` are not available"
-    } else if is_builtin(name) {
+    } else if is_builtin(name) && defs::own_part(&f.val) == name {
         "is a builtin"
     } else if (f.kind.is_type_item() || f.kind == Kind::Trait) && BUILTIN_TYPES.contains(&name) {
         "is a builtin type"
@@ -708,7 +709,6 @@ impl<'s> Checker<'s> {
             }
         }
         self.check_frame_size(f);
-        self.check_own_clone(f, first);
         if self.diags.len() == before {
             self.check_value_sizes(f);
         }

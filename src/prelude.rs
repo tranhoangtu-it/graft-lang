@@ -83,6 +83,7 @@ const SHARED: &[(&str, &str)] = &[
     ("scope", include_str!("prelude/scope.gft")),
     ("arc", include_str!("prelude/arc.gft")),
     ("weak", include_str!("prelude/weak.gft")),
+    ("", include_str!("prelude/views.gft")),
     ("mutex", include_str!("prelude/mutex.gft")),
     ("poisoned", include_str!("prelude/poisoned.gft")),
     ("rwlock", include_str!("prelude/rwlock.gft")),

@@ -565,3 +565,60 @@ fn values_that_move_around_at_random_stay_what_they_are() {
         assert_eq!(ran.out.lines().count(), want.lines().count());
     }
 }
+
+/// A handle that knows a value by a trait alone, made of one that knows its type, has a share in
+/// the same value, whose end comes once and leaves nothing behind.
+#[test]
+fn a_shared_value_that_a_trait_stands_for_ends_once() {
+    let known = "\
+trait Up { fn up(&mut self); fn n(&self) -> i64; }
+struct Count { n: i64, name: String }
+impl Up for Count { fn up(&mut self) { self.n += 1; } fn n(&self) -> i64 { self.n } }
+impl Drop for Count { fn drop(&mut self) uses io { println!(\"{} ends\", self.name); } }
+fn cell(name: &str) -> Arc<RefCell<Count>> { Arc::new(RefCell::new(Count { n: 0, name: name.to_string() })) }
+";
+    let ways = [
+        (
+            "let a = cell(\"a\"); let b: Arc<RefCell<dyn Up>> = a.clone(); drop(a); b.borrow_mut().up(); println!(\"{}\", b.borrow().n());",
+            "1\na ends\n",
+        ),
+        (
+            "let a = cell(\"a\"); let b: Arc<RefCell<dyn Up>> = a.clone(); let c = b.clone(); drop(b); drop(c); println!(\"{}\", Arc::strong_count(&a));",
+            "1\na ends\n",
+        ),
+        (
+            "let a = cell(\"a\"); let w: Weak<RefCell<dyn Up>> = Arc::downgrade(&a) as Weak<RefCell<dyn Up>>; let u = w.upgrade().unwrap(); u.borrow_mut().up(); drop(u); println!(\"{} {}\", a.borrow().n, Arc::weak_count(&a)); drop(a); println!(\"{}\", w.upgrade().is_none());",
+            "1 1\na ends\ntrue\n",
+        ),
+        (
+            "let a = Arc::new(Mutex::new(Count { n: 4, name: \"m\".to_string() })); let b: Arc<Mutex<dyn Up>> = a.clone(); b.lock().unwrap().up(); println!(\"{}\", a.lock().unwrap().n); drop(a); println!(\"{}\", b.lock().unwrap().n());",
+            "5\n5\nm ends\n",
+        ),
+        (
+            "let a = Arc::new(RwLock::new(Count { n: 4, name: \"m\".to_string() })); let b: Arc<RwLock<dyn Up>> = a.clone(); b.write().unwrap().up(); println!(\"{} {}\", a.read().unwrap().n, b.read().unwrap().n());",
+            "5 5\nm ends\n",
+        ),
+        (
+            "let e: Weak<Count> = Weak::new(); let w: Weak<dyn Up> = e; println!(\"{}\", w.upgrade().is_none());",
+            "true\n",
+        ),
+    ];
+    let (mut functions, mut calls, mut all) = (String::new(), String::new(), String::new());
+    for (i, (way, want)) in ways.iter().enumerate() {
+        functions.push_str(&format!("fn way{i}() uses io {{ {way} }}\n"));
+        calls.push_str(&format!(
+            "let before = heap_live(); way{i}(); let more = heap_live() - before; println!(\"way {i} leaves {{more}}\");\n"
+        ));
+        all.push_str(&format!("{want}way {i} leaves 0\n"));
+    }
+    let used = "use std::sync::{Arc, Mutex, RwLock, Weak};\nuse std::cell::RefCell;\n";
+    let source = format!("{used}{known}{functions}fn main() {{\n{calls}}}\n");
+    for ran in run_everywhere("shared-objects", &source, "") {
+        assert_eq!(
+            (ran.out.as_str(), ran.code),
+            (all.as_str(), 0),
+            "{}",
+            ran.err
+        );
+    }
+}

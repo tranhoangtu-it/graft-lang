@@ -285,3 +285,4 @@ fn replace<T>(place: &mut T, value: T) -> T {
     __put_value(__at(place), value);
     old
 }
+

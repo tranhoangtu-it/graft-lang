@@ -131,6 +131,32 @@ fn shows(n: &Node, asked: &dyn Fn(&str) -> bool) -> bool {
     let Some((from, given)) = n.kids.split_first().filter(|_| is_chain) else {
         return false;
     };
+    // What one of these gives is there already: `v.iter().max().map(show)`.
+    const GIVES_ONE: [&str; 20] = [
+        "find",
+        "find_map",
+        "first",
+        "last",
+        "get",
+        "nth",
+        "next",
+        "next_back",
+        "max",
+        "min",
+        "max_by_key",
+        "min_by_key",
+        "max_by",
+        "min_by",
+        "greatest",
+        "least",
+        "greatest_by_key",
+        "least_by_key",
+        "greatest_by",
+        "least_by",
+    ];
+    if from.kind == Kind::Call && GIVES_ONE.contains(&own_name(&from.val)) {
+        return false;
+    }
     let is_acting = |k: &Node| match k.kind {
         Kind::Lambda => acts(k, &mut Vec::new(), asked),
         // `.map(show)`

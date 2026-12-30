@@ -81,7 +81,11 @@ fn is_shared_by(word: &str) -> bool {
         "get_mut",
         "make_mut",
     ];
-    matches!(last, "RefCell" | "Weak")
+    let is_atomic = last.starts_with("Atomic") || word.contains("Atomic");
+    matches!(
+        last,
+        "RefCell" | "Weak" | "Mutex" | "RwLock" | "OnceCell" | "OnceLock"
+    ) || is_atomic
         || matches!(
             word,
             "Cell" | "Cell::new" | "std::cell::Cell" | "cell::Cell"
@@ -102,9 +106,11 @@ pub(super) fn share(toks: &mut [crate::lexer::Token]) {
         return;
     }
     let shares = |t: &T| matches!(t, T::Ident(w) if is_shared_by(w));
-    // What happens at the end of a value happens once, when its last owner is gone.
+    // What happens at the end of a value happens once, when its last owner is gone, and a
+    // `clone` of its own does not run for one more owner.
     let has_end = |w: &[crate::lexer::Token]| {
-        w[1].t == T::For && matches!(&w[0].t, T::Ident(n) if n.rsplit("::").next() == Some("Drop"))
+        let is_one = |n: &str| matches!(n.rsplit("::").next(), Some("Drop" | "Clone"));
+        w[1].t == T::For && matches!(&w[0].t, T::Ident(n) if is_one(n))
     };
     if !toks.iter().any(|t| shares(&t.t)) && !toks.windows(2).any(has_end) {
         return;
@@ -330,10 +336,11 @@ impl Parser {
     }
 
     /// Whether the file declares a type of this name itself.
-    fn declares(&self, name: &str) -> bool {
+    pub(super) fn declares(&self, name: &str) -> bool {
         self.toks.windows(2).any(|w| {
             matches!(w[0].t, T::Struct | T::Enum) && matches!(&w[1].t, T::Ident(n) if n == name)
         }) || self.fields.contains_key(name)
+            || self.own_types.iter().any(|own| own == name)
     }
 
     /// The type `name<args>` of Rust that threads share something by.

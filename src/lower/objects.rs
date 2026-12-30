@@ -17,7 +17,7 @@ use super::{add, internal, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Stmt};
 use crate::traits::{DEBUG, DISPLAY};
-use crate::types::Ty;
+use crate::types::{intern, Ty};
 
 /// Where the first words of a table are, in bytes.
 const DROP: i64 = 8;
@@ -31,6 +31,42 @@ pub(crate) enum Word {
     Code(String),
     /// The address of another table.
     Table(String),
+}
+
+/// The function that takes the place of one of the library where a handle can be a view, see
+/// `views.gft`.
+pub(super) fn of_views(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "__clone_arc" => "__view_clone_arc",
+        "__drop_arc" => "__view_drop_arc",
+        "std::arc::strong_count" => "__view_strong_count",
+        "std::arc::weak_count" => "__view_weak_count",
+        "std::arc::ptr_eq" => "__view_ptr_eq",
+        "std::arc::downgrade" => "__view_downgrade",
+        "std::arc::try_unwrap" => "__view_try_unwrap",
+        "std::arc::get_mut" => "__view_get_mut",
+        "__clone_weak" => "__view_clone_weak",
+        "__drop_weak" => "__view_drop_weak",
+        "std::weak::upgrade" => "__view_upgrade",
+        "std::weak::strong_count" => "__view_weak_strong_count",
+        "std::refcell::borrow" => "__view_borrow",
+        "std::refcell::borrow_mut" => "__view_borrow_mut",
+        "std::refcell::try_borrow" => "__view_try_borrow",
+        "std::refcell::try_borrow_mut" => "__view_try_borrow_mut",
+        "std::refcell::replace" => "__view_replace",
+        "__show_refcell" => "__view_show_refcell",
+        "std::rwlock::read" => "__view_read",
+        "std::rwlock::write" => "__view_write",
+        "std::rwlock::try_read" => "__view_try_read",
+        "std::rwlock::try_write" => "__view_try_write",
+        "std::mutex::new" => "__view_mutex",
+        "std::mutex::lock" => "__view_lock",
+        "std::mutex::try_lock" => "__view_try_lock",
+        "__drop_read_guard" => "__view_drop_read_guard",
+        "__drop_write_guard" => "__view_drop_write_guard",
+        "__drop_guard" => "__view_drop_guard",
+        _ => return None,
+    })
 }
 
 /// What stands for values that nobody can write.
@@ -53,6 +89,21 @@ impl Lowerer<'_> {
         }
         let cell = self.cell(values)?;
         Ok(vec![cell, self.object_table(ty, of)])
+    }
+
+    /// A handle of type `ty` as one of type `to`, which knows the value it leads to only by a
+    /// trait. Both have a share in the same value, see `views.gft`.
+    pub(super) fn known_by_trait(&mut self, values: Vec<Expr>, ty: Ty, to: Ty) -> R<Vec<Expr>> {
+        let (Some((value, of)), Ty::Named(_, held)) = (ty.leads_as(to), ty) else {
+            return internal(format!("a `{}` as a `{}`", ty.name(), to.name()));
+        };
+        let is_in_lock = held.first() != Some(&value);
+        let end = self.need(Instance::Fn("__let_go_of_arc", held));
+        let mut words = values;
+        words.push(self.object_table(value, of));
+        words.push(Expr::FnValue(end));
+        words.push(Expr::Const(i64::from(is_in_lock)));
+        Ok(vec![self.runtime("__view", words)])
     }
 
     /// Where the two words are for a value of type `ty` that is only lent as an `of`.
@@ -92,8 +143,8 @@ impl Lowerer<'_> {
         for inside in self.shown_ways(of) {
             words.push(Word::Code(self.need(Instance::Glue(Glue::Say(inside), ty))));
         }
-        for (_, method) in types.dispatched(of) {
-            let Some((name, args)) = types.function_for(ty, &method.name, &[]) else {
+        for (by, method) in types.dispatched(of) {
+            let Some((name, args)) = types.function_for_trait(ty, by, &method.name, &[]) else {
                 return internal(format!("`{}` has no `{}`", ty.name(), method.name));
             };
             let is_taken = !matches!(method.sig.params.first(), Some(Ty::Ref(..)));
@@ -296,8 +347,12 @@ impl Lowerer<'_> {
     /// cell: takes the value out and frees the cell.
     pub(super) fn taken(&mut self, name: &'static str, ty: Ty, symbol: String) -> R<Func> {
         let types = self.types;
-        let function = name.rsplit_once("::").map_or(name, |(_, last)| last);
-        let found = types.function_for(ty, function, &[]);
+        let (owner, function) = name.rsplit_once("::").unwrap_or(("", name));
+        let by = owner.trim_end_matches('>').split_once(" as ");
+        let found = match by {
+            Some((_, by)) => types.function_for_trait(ty, Ty::Dyn(intern(by), &[]), function, &[]),
+            None => types.function_for(ty, function, &[]),
+        };
         let (Some(sig), Some((name, args))) = (types.function(name), found) else {
             return internal(format!("no function `{name}`"));
         };
@@ -346,7 +401,9 @@ impl Lowerer<'_> {
         match args.first() {
             None | Some(Ty::Dyn(..)) => (name, args),
             Some(ty) => {
-                let found = self.types.function_for(*ty, &method.name, rest);
+                let owner = name.rsplit_once("::").map_or(name, |(owner, _)| owner);
+                let of = Ty::Dyn(intern(owner), &[]);
+                let found = self.types.function_for_trait(*ty, of, &method.name, rest);
                 found.unwrap_or((name, args))
             }
         }

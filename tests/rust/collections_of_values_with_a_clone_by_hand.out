@@ -1,0 +1,15 @@
+clone 1
+clone 2
+2
+1
+clone 2
+Some(T { id: 102, name: "t2" })
+clone 3
+clone 4
+2
+3
+clone 5
+105
+clone 1
+clone 2
+2

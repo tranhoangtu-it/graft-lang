@@ -538,6 +538,13 @@ impl<'a> Lowerer<'a> {
         if matches!(ty, Ty::Dyn(..)) && spot.ty != ty {
             return self.object_lent(spot.place, spot.ty, ty)?.address();
         }
+        if spot.ty != ty && spot.ty.leads_as(ty).is_some() {
+            // `Rc::downgrade(&log)` for a `Weak<dyn Listener>`: one more owner until it is done.
+            let own = self.clone_of(spot.ty, spot.place)?;
+            let made = self.known_by_trait(own, spot.ty, ty)?;
+            let place = self.kept(made, ty)?.place;
+            return self.borrowed(place, ty);
+        }
         self.borrowed(spot.place, ty)
     }
 
@@ -594,6 +601,13 @@ impl<'a> Lowerer<'a> {
                     true => Ok(vec![Expr::Const(0); self.layouts.width(ty)?]),
                     false => self.object(values, own, ty),
                 };
+            }
+        }
+        if ty.behind().is_some() || matches!(ty, Ty::Named("weak", _)) {
+            let own = self.ty(n)?;
+            if own != ty && own.leads_as(ty).is_some() {
+                let values = self.value_of(n, own)?;
+                return self.known_by_trait(values, own, ty);
             }
         }
         let values = match ty == ERROR && self.is_other_error(n)? {
@@ -1340,6 +1354,12 @@ impl<'a> Lowerer<'a> {
         let mut values = self.value_of(&n.kids[0], elem)?;
         for v in &mut values {
             self.hold(v);
+        }
+        if self.types.counted_in(elem).is_some() {
+            let count = self.after(&mut values, |s| s.word(&n.kids[1]))?;
+            values.push(count);
+            values.extend(self.blame(n));
+            return Ok(self.library("__repeat_own", Ty::leak_all(&[elem]), values));
         }
         let value = self.kept(values, elem)?;
         let mut words = vec![self.borrowed(value.place, elem)?];

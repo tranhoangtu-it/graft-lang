@@ -386,6 +386,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
     let name = short(name);
     match name.strip_prefix("Option::").unwrap_or(name) {
         "None" => named("none"),
+        "PhantomData" | "marker::PhantomData" => named("PhantomData::PhantomData"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
         _ if name.strip_prefix("f64::consts::").is_some_and(is_ratio) => {
@@ -915,7 +916,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What a function for `Display` writes with.
         "write_str" if count == 2 => call(".write_text", args),
         "pad" if count == 2 => call(".pad_text", args),
-        "write_char" if count == 2 => call(".push", args),
+        "write_char" if count == 2 && args[1].kind == Kind::Char => call(".push", args),
+        "write_char" if count == 2 => {
+            let text = call("to_string", vec![args.remove(1)]);
+            args.push(text);
+            call(".write_text", args)
+        }
         "write_fmt" if count == 2 => {
             let text = call("to_string", vec![args.remove(1)]);
             args.push(text);
@@ -1361,6 +1367,14 @@ pub(super) fn as_function(given: Node) -> Node {
     let body = new(Kind::Block, "", vec![called]);
     let parts = named(Kind::Bind).into_iter().chain([body]);
     new(Kind::Lambda, "", parts.collect())
+}
+
+/// `|x| x.clone()`
+pub(super) fn cloner(span: crate::ast::Span) -> Node {
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(span);
+    let copy = new(Kind::Call, ".clone", vec![new(Kind::Var, "x", vec![])]);
+    let body = new(Kind::Block, "", vec![copy]);
+    new(Kind::Lambda, "", vec![new(Kind::Bind, "x", vec![]), body])
 }
 
 /// `|x| Some(x)` for `Some`.

@@ -73,6 +73,13 @@ pub(super) fn gives_outcome(n: &mut Node, is_last: bool) {
         Kind::Lambda => {}
         Kind::Return => n.kids.iter_mut().for_each(|k| gives_outcome(k, true)),
         Kind::Call if is_last => {
+            if n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char {
+                // `out.write_char('>')`
+                let text = Node::new(Kind::Call, "to_string", vec![n.kids[1].clone()]);
+                n.kids[1] = text.at(n.span);
+                n.val = ".write_formatted".to_string();
+                return;
+            }
             let known = match n.val.as_str() {
                 ".write_text" => ".write_formatted",
                 ".write_line" => ".write_formatted_line",

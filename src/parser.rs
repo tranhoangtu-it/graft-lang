@@ -32,12 +32,15 @@ mod nested;
 mod numbered;
 mod operators;
 mod own_constants;
+mod own_functions;
 mod own_names;
 mod patterns;
 mod said;
+mod same_type;
 mod scopes;
 mod self_calls;
 mod settle;
+mod several;
 mod sockets;
 mod statics;
 mod stmts;
@@ -105,6 +108,10 @@ pub struct Beside {
     pub iter: bool,
     /// A type has a function `drop`, so when a value goes away can matter.
     pub ends: bool,
+    /// A type has a `clone` that does more than to copy, so it matters where one is made.
+    pub copies: bool,
+    /// Those that the file has are known to do nothing else.
+    pub plain_copies: bool,
     /// A type has a function such as `add_assign`, so `x = x + y` need not be `x += y`.
     pub assigns: bool,
     /// One of them takes a number, so the same goes for `x = x * 2`.
@@ -126,6 +133,8 @@ pub struct Beside {
     pub says: Vec<String>,
     /// Functions that a trait asks for and that a number has by itself, such as `sin`.
     pub of_numbers: Vec<String>,
+    /// Functions that some type has more than once, see `several.rs`.
+    pub by_trait: Vec<String>,
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
@@ -163,12 +172,17 @@ impl Beside {
         Beside {
             names: Arc::new(FarNames::of(files)),
             ends: texts.clone().any(|text| text.contains("Drop for ")),
+            copies: texts.clone().any(|text| text.contains("Clone for ")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts
                 .clone()
                 .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
                 && texts.clone().any(maps::may_say_map),
+            by_trait: texts
+                .flat_map(several::named_by_trait)
+                .map(str::to_string)
+                .collect(),
             ..Beside::default()
         }
     }
@@ -177,6 +191,9 @@ impl Beside {
     pub(crate) fn of(items: &[Node]) -> Beside {
         let mut beside = Beside::default();
         items.iter().for_each(|i| beside.add(i));
+        if items.iter().any(|i| i.val.ends_with("::clone")) && counts_copies(items) {
+            (beside.ends, beside.copies) = (true, true);
+        }
         beside
     }
 
@@ -193,6 +210,10 @@ impl Beside {
             }
             Kind::Fn => {
                 self.next |= own == "next";
+                if item.val.contains(" as ") && !self.by_trait.iter().any(|f| f == own) {
+                    self.by_trait.push(own.to_string());
+                    self.by_trait.sort();
+                }
                 if !crate::ast::type_params(item).is_empty() {
                     self.typed.push(own.to_string());
                 }
@@ -255,6 +276,11 @@ impl Beside {
             self.types.sort();
         }
     }
+}
+
+/// Whether a type has a `clone` that does more than to copy.
+fn counts_copies(items: &[Node]) -> bool {
+    crate::defs::signatures(items).has_copiers()
 }
 
 /// Parses a file of the root module.
@@ -330,6 +356,7 @@ fn parse_with(
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
+    let around = beside.clone();
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
@@ -387,6 +414,15 @@ fn parse_with(
     if has_own {
         own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
     }
+    // Whether a `clone` that was written by hand does more than to copy shows when all is read.
+    if p.beside.copies && !around.copies && !counts_copies(&items) {
+        let beside = Beside {
+            plain_copies: true,
+            ..around
+        };
+        return parse_with(src, file, module, beside, is_alone);
+    }
+    same_type::one_for_texts(&mut items);
     if module.is_empty() {
         exit_code::started(&mut items);
     }
@@ -414,6 +450,8 @@ fn read_as_rust(
     let mut inside = None;
     // Without its file nobody can tell what a path of an item leads to; it stays as it is.
     if found.has_modules && !is_alone {
+        // The names of functions are told from those of macros before they say their module.
+        own_functions::rename(toks);
         match nested::flatten(toks, module, &found.tests, others) {
             Ok(modules) => inside = Some(modules),
             Err(errors) => return (None, errors),
@@ -427,6 +465,7 @@ fn finish_reading(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
     let errors = imports::bring_in(toks);
     if errors.is_empty() {
         inner::tell_apart(toks);
+        own_functions::rename(toks);
         handles::share(toks);
     }
     errors
@@ -598,6 +637,16 @@ struct Parser {
     /// Those that have an array in them, with the lengths of these.
     aliased_arrays: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
+    /// What the types of the file have more than once: the type and the name.
+    several: HashSet<(String, String)>,
+    /// The types whose `clone` was written by hand.
+    counted: Vec<String>,
+    /// The names of all types of the file.
+    own_types: Vec<String>,
+    /// The file has such types, and calls macros.
+    is_rust: bool,
+    /// The types whose values can be compared by what they derive, each with the trait.
+    derived: Vec<(String, String)>,
     /// The variables of the current function that stand for a text whose bytes they were made of,
     /// see `is_only_indexed`.
     seen_as_bytes: Vec<String>,
@@ -781,6 +830,11 @@ impl Parser {
             aliases: HashMap::new(),
             aliased_arrays: HashMap::new(),
             traits: HashMap::new(),
+            several: HashSet::new(),
+            counted: Vec::new(),
+            own_types: Vec::new(),
+            is_rust: false,
+            derived: Vec::new(),
             seen_as_bytes: Vec::new(),
             known: Vec::new(),
             retargeted: Vec::new(),
@@ -875,6 +929,11 @@ impl Parser {
             by_functions: mem::take(&mut self.by_functions),
             given: mem::take(&mut self.given),
             traits: mem::take(&mut self.traits),
+            several: mem::take(&mut self.several),
+            counted: mem::take(&mut self.counted),
+            own_types: mem::take(&mut self.own_types),
+            is_rust: self.is_rust,
+            derived: mem::take(&mut self.derived),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),
             fields: mem::take(&mut self.fields),

@@ -191,6 +191,12 @@ impl Checker<'_> {
                 got,
                 Ty::Unit | Ty::Fn(..) | Ty::Arr(..) | Ty::Slice(..) | Ty::Ref(..)
             );
+        if let Some((value, of)) = got.leads_as(want) {
+            if let Err(lack) = self.has_trait(value, of, cx) {
+                self.error(cx, lack.code, n, lack.msg, lack.fix);
+            }
+            return true;
+        }
         if !matches!(want, Ty::Dyn(..)) || !is_value {
             return false;
         }
@@ -321,7 +327,7 @@ impl Checker<'_> {
             };
             let name = last_part(owner);
             let missing = def.consts.iter().find(|(c, _)| {
-                let own = sigs.own_name(ty, c);
+                let own = sigs.for_trait(ty, part, c).or_else(|| sigs.own_name(ty, c));
                 let is_static = |full: &str| sigs.function(full).is_some_and(|f| f.is_static);
                 own.is_none_or(|full| sigs.constant(&full).is_none() && !is_static(&full))
             });
@@ -334,7 +340,7 @@ impl Checker<'_> {
             // What depends on them has to be looked at again when one of them changes.
             self.implied
                 .extend(def.methods.iter().map(|m| m.name.clone()));
-            let own = |m: &str| sigs.function_of(ty, m);
+            let own = |m: &str| sigs.function_by(ty, part, m);
             let missing = def.methods.iter().filter(|m| own(&m.name).is_none());
             let missing: Vec<&str> = missing.map(|m| m.name.as_str()).collect();
             if !missing.is_empty() && is_of_streams(owner) {

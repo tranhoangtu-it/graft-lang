@@ -1,0 +1,7 @@
+["woof3", "miau", "woof10"]
+Dog { age: 3 }
+Some(RefCell { value: Dog { age: 3 } })
+3
+5,x,1.5 2 2
+true
+true

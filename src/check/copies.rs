@@ -2,15 +2,13 @@
 //!
 //! An element that a list hands out, a value that a function only looks at, what an `Rc`
 //! shares: all of these are copies here, made part by part, and no program can tell them
-//! from the value itself. That holds as long as a copy is nothing but a copy. So a `clone`
-//! written by hand may do what the derived one does and nothing else: one that counted or
-//! printed would run where Rust runs none, and would not where a list around the value is
-//! copied.
+//! from the value itself. That holds as long as a copy is nothing but a copy. A `clone`
+//! written by hand that does more, one that counts or prints, runs where the program says
+//! `clone` and nowhere else: a value of such a type has one owner like one with a function
+//! `drop`, and whatever would copy it on its own is refused, see `one_owner.rs`.
 
-use super::Checker;
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, TypeDef};
-use crate::types::{Ty, BUILTIN_TYPES};
 
 /// Whether `n` is the value called `of` or a copy of it: `self.name`, `self.name.clone()`.
 fn is_copy_of(n: &Node, of: &str) -> bool {
@@ -110,31 +108,9 @@ fn is_plain_copy(value: &Node, def: &TypeDef) -> bool {
     }
 }
 
-impl Checker<'_> {
-    /// Reports a `clone` for a type of the program that does more than copy the value part
-    /// by part. `of` is the type of its first parameter.
-    pub(super) fn check_own_clone(&mut self, f: &Node, of: Option<Ty>) {
-        let takes_self = matches!(f.kids[0].kids.as_slice(), [only] if only.val == "self");
-        if last_part(&f.val) != "clone" || !takes_self || self.sigs.runtime {
-            return;
-        }
-        let Some(Ty::Named(name, _)) = of.map(Ty::target) else {
-            return;
-        };
-        let Some(def) = self
-            .sigs
-            .type_def(name)
-            .filter(|_| !BUILTIN_TYPES.contains(&name))
-        else {
-            return;
-        };
-        let body = &f.kids[3];
-        if only_value(body).is_some_and(|value| is_plain_copy(value, def)) {
-            return;
-        }
-        let msg = format!(
-            "a `clone` written for `{name}` can only copy the value part by part, as `#[derive(Clone)]` does: where a list, an `Option` or a struct around a `{name}` is copied, and where Rust lends or shares one, its parts are copied without this function, so what else it does would not happen there. Derive `Clone` and give this function another name, as in `fn copied(&self) -> {name}`"
-        );
-        self.emit("E0516", msg, body.span, f.val.clone(), None);
-    }
+/// Whether the function `f`, a `clone` of the type `def`, only copies the value part by part, as
+/// `#[derive(Clone)]` does.
+pub(crate) fn copies_plainly(f: &Node, def: &TypeDef) -> bool {
+    let body = f.kids.get(3).and_then(only_value);
+    body.is_some_and(|value| is_plain_copy(value, def))
 }

@@ -489,7 +489,7 @@ impl<'a> Lowerer<'a> {
                         return Ok(vec![self.word_of(spot.place, ty)?]);
                     }
                 }
-                return self.clone_of(spot.ty, spot.place);
+                return self.told_copy(spot.ty, spot.place);
             }
             _ if check::number_type(name).is_some() => {
                 let Some(to) = check::number_type(name) else {

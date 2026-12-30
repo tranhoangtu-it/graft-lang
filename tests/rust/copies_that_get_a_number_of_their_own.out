@@ -1,0 +1,7 @@
+Entity { id: 1, tag: "a" } Entity { id: 2, tag: "a" }
+[3, 4]
+drop 3 a
+drop 4 a
+drop 1 a
+drop 2 a
+5

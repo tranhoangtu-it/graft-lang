@@ -1,0 +1,9 @@
+Ok(()) Err(Insufficient { need: 60, have: 40 }) Err(NoAccount(9))
+40 65
+#00 open 1
+#01 open 2
+#02 took 60 from 1
+#03 refused 60 from 1
+4 4
+2 2
+1

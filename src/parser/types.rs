@@ -200,6 +200,14 @@ impl Parser {
         if name == "range" && args.is_empty() {
             return Ok(crate::types::RANGE);
         }
+        // What `Display` writes to is a text, also for the functions that help with it.
+        let is_formatter = matches!(
+            name.as_str(),
+            "Formatter" | "fmt::Formatter" | "std::fmt::Formatter"
+        );
+        if is_formatter && args.is_empty() && !self.declares("Formatter") {
+            return Ok(Ty::String);
+        }
         let of_rust = || match self.beside.types.contains(&name) {
             true => None,
             false => habits::type_of(&name, &args),

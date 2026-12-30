@@ -37,6 +37,7 @@ pub(crate) fn is_implied(name: &str) -> bool {
         "partial_cmp",
         "default",
         "drop",
+        "clone",
         "from_str",
         "try_from",
         "source",
@@ -177,6 +178,17 @@ fn written_in<'n>(full: &'n str, module: &str) -> &'n str {
 pub(crate) fn without_types(name: &str) -> (&str, Option<&str>) {
     let all = name.strip_suffix('>').and_then(|n| n.split_once("::<"));
     all.map_or((name, None), |(name, types)| (name, Some(types)))
+}
+
+/// `Dog::name` for `<Dog as Pet>::name`: what a type has for a trait is its own, unless it has
+/// several functions of the name.
+pub(crate) fn without_trait(name: &str) -> Option<String> {
+    let (owner, own) = name.strip_prefix('<')?.split_once(">::")?;
+    let (of, _) = owner.split_once(" as ")?;
+    Some(match BUILTIN_TYPES.contains(&of) || of.contains("::") {
+        true => format!("<{of}>::{own}"),
+        false => format!("{of}::{own}"),
+    })
 }
 
 /// A full name without its module.
@@ -448,6 +460,9 @@ pub struct Signatures {
     makers: HashMap<String, Vec<String>>,
     /// The functions that run when a value of a type of the program goes away, by the type.
     destructors: HashMap<&'static str, &'static str>,
+    /// The functions `clone` of types of the program that do more than to copy a value, by the
+    /// type, see `check/copies.rs`.
+    copiers: HashMap<&'static str, &'static str>,
     /// Whether what the functions of the program do can be told by their types, see
     /// `check/plain.rs`, once somebody asked.
     pub(crate) tells_all: OnceLock<bool>,
@@ -471,6 +486,17 @@ fn ends(full: &str, sig: &FnSig) -> Option<&'static str> {
     let is_one = own_part(full).ends_with("::drop") && sig.ret == Ty::Unit;
     match sig.params[..] {
         [Ty::Ref(Ty::Named(name, _), true)] if is_one => Some(name),
+        _ => None,
+    }
+}
+
+/// The type that `fn Name::clone(self: &Name) -> Name` makes a copy of.
+fn copies(full: &str, sig: &FnSig) -> Option<&'static str> {
+    let is_one = own_part(full).ends_with("::clone");
+    match (&sig.params[..], sig.ret) {
+        ([Ty::Ref(Ty::Named(name, _), false)], Ty::Named(ret, _)) if is_one && *name == ret => {
+            Some(ret)
+        }
         _ => None,
     }
 }
@@ -503,7 +529,8 @@ pub fn signature_hash(f: &Node) -> u64 {
     let mut h = Hasher::new();
     // What gives values one by one is put in where it is called.
     let is_put_in = is_generator(f) && module_of(&f.val).split("::").next() != Some(LIBRARY);
-    if f.kind != Kind::Fn || is_put_in {
+    // Whether a `clone` does more than to copy, its body says.
+    if f.kind != Kind::Fn || is_put_in || f.val.ends_with("::clone") {
         h.write_u64(f.hash());
         return h.finish();
     }
@@ -556,6 +583,12 @@ impl Signatures {
                 if let Some(name) = ends(&item.val, &sig).filter(|_| !self.runtime) {
                     self.destructors.insert(name, intern(&item.val));
                 }
+                if let Some(name) = copies(&item.val, &sig).filter(|_| !self.runtime) {
+                    let def = self.types.get(name);
+                    if def.is_some_and(|def| !crate::check::copies_plainly(item, def)) {
+                        self.copiers.insert(name, intern(&item.val));
+                    }
+                }
                 if is_generator(item) {
                     let own = (item.clone(), OnceLock::new());
                     self.generators.insert(item.val.clone(), own);
@@ -605,11 +638,19 @@ impl Signatures {
             return None;
         }
         let owner = owner.trim_matches(['<', '>']);
+        let (owner, by) = match owner.split_once(" as ") {
+            Some((owner, by)) => (owner, Some(by)),
+            None => (owner, None),
+        };
         let of = match BUILTIN_TYPES.contains(&owner) || owner == "fn" {
             true => owner,
             false => self.find_type(owner, module)?,
         };
-        Some(format!("<{of}>::{last}"))
+        Some(match by {
+            // One of several that the type has under this name.
+            Some(by) => format!("<{of} as {}>::{last}", last_part(by)),
+            None => format!("<{of}>::{last}"),
+        })
     }
 
     /// Another function with the name of `full` that belongs to the same type, where one of the
@@ -639,6 +680,7 @@ impl Signatures {
             known.retain(|full| full != name);
         }
         self.destructors.retain(|_, full| *full != name);
+        self.copiers.retain(|_, full| *full != name);
         if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
             known.retain(|full| full != name);
         }
@@ -918,6 +960,12 @@ impl Signatures {
             if let Some(full) = self.for_library(name) {
                 return Some((full.to_string(), self.function(full)?));
             }
+            if let Some((of, by)) = of.trim_matches(['<', '>']).split_once(" as ") {
+                let ty = self.find_type(of, module).unwrap_or(of);
+                let full = format!("<{ty} as {}>::{last}", last_part(by));
+                let full = self.impls.get(&full)?.first()?;
+                return Some((full.clone(), self.function(full)?));
+            }
             let of = self.find_type(of, module)?;
             let full = self.impls.get(&format!("<{of}>::{last}"))?.first()?;
             Some((full.clone(), self.function(full)?))
@@ -1052,6 +1100,7 @@ impl Signatures {
             Ty::Named(name, _) if follows(name) => true,
             Ty::Named(SOCKET | CHILD_STDIN, _) => true,
             Ty::Named(name, _) if self.destructors.contains_key(name) => true,
+            Ty::Named(name, _) if self.copiers.contains_key(name) => true,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {
                 def.members
                     .iter()
@@ -1070,9 +1119,28 @@ impl Signatures {
         }
     }
 
-    /// Whether the program has types with a function `drop`.
+    /// The function that copies a value of this type, if it does more than to copy its parts.
+    pub(crate) fn copier(&self, ty: Ty) -> Option<(&'static str, &'static [Ty])> {
+        match ty {
+            Ty::Named(name, args) => self.copiers.get(name).map(|full| (*full, args)),
+            _ => None,
+        }
+    }
+
+    /// Whether the program has types with a `clone` that does more than to copy.
+    pub(crate) fn has_copiers(&self) -> bool {
+        !self.copiers.is_empty()
+    }
+
+    /// Whether the program has types with a function `drop`, or with a `clone` that does more
+    /// than to copy: it shows how often a value of such a type is there.
     pub(crate) fn has_destructors(&self) -> bool {
-        !self.destructors.is_empty()
+        !self.destructors.is_empty() || !self.copiers.is_empty()
+    }
+
+    /// Whether a value of this type has one owner because of a function of the program.
+    fn is_counted(&self, ty: Ty) -> bool {
+        self.destructor(ty).is_some() || self.copier(ty).is_some()
     }
 
     /// What in a value of this type has a function `drop`, so that there is no copy of it.
@@ -1080,9 +1148,13 @@ impl Signatures {
         if !self.has_destructors() {
             return None;
         }
-        let one = self.without_copy(ty);
-        let one = one.filter(|t| self.destructor(*t).is_some());
-        one.or_else(|| self.object_that_ends(ty))
+        self.counted_in(ty).or_else(|| self.object_that_ends(ty))
+    }
+
+    /// The same without what can be behind a `dyn`.
+    pub(crate) fn counted_in(&self, ty: Ty) -> Option<Ty> {
+        let one = self.without_copy(ty).filter(|_| self.has_destructors());
+        one.filter(|t| self.is_counted(*t))
     }
 
     /// The `dyn` in a value of this type that something with a function `drop` can be behind.
@@ -1113,13 +1185,14 @@ impl Signatures {
     /// Whether a value of a type with a function `drop` can be behind this `dyn`.
     fn can_end(&self, of: Ty) -> bool {
         let functions = self.dispatched(of);
-        let asked: Vec<&str> = functions.iter().map(|(_, m)| m.name.as_str()).collect();
         self.types.keys().any(|name| {
             let ty = Ty::with_args(name, &[]);
-            let has = |f: &&str| self.has_own(ty, f);
-            let is_one = !asked.is_empty() && asked.iter().all(has);
+            let has = |(by, m): &(Ty, &crate::traits::Method)| {
+                self.has_own(ty, &m.name) || self.for_trait(ty, *by, &m.name).is_some()
+            };
+            let is_one = !functions.is_empty() && functions.iter().all(has);
             let end = self.without_copy(ty).filter(|_| is_one);
-            end.is_some_and(|t| self.destructor(t).is_some())
+            end.is_some_and(|t| self.is_counted(t))
         })
     }
 
@@ -1165,7 +1238,30 @@ impl Signatures {
                 Ty::Named("arc" | "weak" | "sender", _) => {}
                 // A `refcell` or `cell` could be copied, but who looks at the first one would
                 // not see what the copy is changed to.
-                t if t.handle().is_some() || self.destructor(t).is_some() => return Some(t),
+                t if t.handle().is_some() || self.is_counted(t) => return Some(t),
+                Ty::Named(name, args) => {
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The same without what a function of the program is there for: a type with a `drop` or a
+    /// `clone` has a copy where the program asks for one.
+    pub(crate) fn never_copied(&self, ty: Ty) -> Option<Ty> {
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Named("arc" | "weak" | "sender", _) => {}
+                t if t.handle().is_some() => return Some(t),
+                Ty::Named(name, _) if self.copiers.contains_key(name) => {}
                 Ty::Named(name, args) => {
                     pending.extend_from_slice(args);
                     if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
@@ -1249,7 +1345,7 @@ impl Signatures {
         match ty {
             t if t.is_scalar() => true,
             Ty::String | Ty::Vec(_) => true,
-            Ty::Named("option", _) => true,
+            Ty::Named("option" | crate::types::PHANTOM, _) => true,
             Ty::Named("range", _) => false,
             ty if ty.handle().is_some() => false,
             Ty::Named(name, args) => self.type_def(name).is_some_and(|def| {

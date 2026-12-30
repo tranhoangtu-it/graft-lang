@@ -2,15 +2,18 @@
 //! its own, and there it means what it meant in the trait: the `sin` that the trait asks for, also
 //! for an `f64`, which has one by itself. So the call names the trait then: `Float::sin(self)`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Kind, Node};
+use crate::defs::last_part;
 use crate::inherent::by_itself;
 use crate::lexer::{Token, T};
 use crate::traits::SELF;
 use crate::types::Ty;
 
 use super::handles::is_star;
+use super::items::owner_name;
+use super::several::for_trait;
 use super::traits::Given;
 use super::Parser;
 
@@ -91,6 +94,8 @@ struct Body<'a> {
     ty: Ty,
     of: &'a str,
     traits: &'a HashMap<String, Given>,
+    /// What the types of the file have more than once.
+    several: &'a HashSet<(String, String)>,
     /// The variables that hold a value of the type `Self`.
     known: Vec<String>,
 }
@@ -104,6 +109,17 @@ impl Body<'_> {
         }
         let others = self.traits.keys().filter(|of| find(of).is_some()).min()?;
         Some((others, find(others)?))
+    }
+
+    /// Whether the type has several functions of a name.
+    fn has_several(&self, name: &str) -> bool {
+        let of = match self.ty {
+            Ty::Named(ty, _) => last_part(ty),
+            Ty::Vec(_) => "Vec",
+            Ty::String => "String",
+            _ => return false,
+        };
+        self.several.iter().any(|(ty, own)| own == name && ty == of)
     }
 
     /// Whether an expression has the type `Self`, as far as it says so.
@@ -134,11 +150,23 @@ impl Body<'_> {
                     self.known.push(n.val.clone());
                 }
             }
+            // `Self::NAME` was read as `Dog::NAME`.
+            Kind::Call | Kind::Var if n.val.contains("::") => {
+                let (owner, name) = n.val.rsplit_once("::").unwrap_or_default();
+                let is_own = matches!(self.ty, Ty::Named(ty, _) if owner_name(ty) == owner);
+                let of = self
+                    .traits
+                    .get(self.of)
+                    .map(|of| of.names().any(|n| n == name));
+                if is_own && of == Some(true) && self.has_several(name) {
+                    n.val = for_trait(owner, self.of, name);
+                }
+            }
             Kind::Call => {
                 let Some(name) = n.val.strip_prefix('.') else {
                     return;
                 };
-                let hides = by_itself(self.ty, name, true).is_some();
+                let hides = by_itself(self.ty, name, true).is_some() || self.has_several(name);
                 if hides && n.kids.first().is_some_and(|k| self.is_self(k)) {
                     if let Some((of, _)) = self.asked(name) {
                         n.val = format!("{of}::{name}");
@@ -158,15 +186,16 @@ pub(super) fn name_traits(
     ty: Ty,
     of: &str,
     traits: &HashMap<String, Given>,
+    several: &HashSet<(String, String)>,
 ) {
-    if !ty.is_scalar() && !ty.is_wide() {
+    if !ty.is_scalar() && !ty.is_wide() && several.is_empty() {
         return;
     }
-
     let mut body = Body {
         ty,
         of,
         traits,
+        several,
         known,
     };
     if let Some(block) = function.kids.get_mut(3) {

@@ -99,3 +99,36 @@ fn __drop_weak<T>(w: &weak<T>) {
 fn default<T>() -> arc<T> {
     arc::new(empty())
 }
+
+// The value for its only owner, whom nobody can follow by a `weak` either.
+fn get_mut<T>(a: &mut arc<T>) -> option<&mut T> {
+    let at = __word(a);
+    if __look(at) == 1 && __look(at + 8) == 1 { some(__own(at + 16)) } else { none }
+}
+
+// The same, with a copy for this owner if others share the value. A `weak` alone leads nowhere
+// afterwards.
+fn make_mut<T>(a: &mut arc<T>) -> &mut T {
+    let at = __word(a);
+    let is_shared = __look(at) != 1;
+    if is_shared || __look(at + 8) != 1 {
+        let own: arc<T> = if is_shared {
+            let value: T = __take_value(at + 16);
+            let copy = clone(value);
+            __forget(value);
+            arc::new(copy)
+        } else {
+            arc::new(__take_value(at + 16))
+        };
+        __poke(__at(a), __word(own));
+        __forget(own);
+        if is_shared {
+            let before: arc<T> = __own(at);
+            drop(before);
+        } else {
+            __poke(at, 0);
+            __fetch_add(at + 8, -1);
+        }
+    }
+    __own(__word(a) + 16)
+}

@@ -202,7 +202,9 @@ impl<'s> Checker<'s> {
             return None;
         }
         // A lock changes in the hands of whoever looks at it.
-        if mutable && !got.is_fixed() && !self.writable(n, looked.spot.as_ref(), cx) {
+        // The place of what no copy can stand for is given to whoever only looks at it.
+        let is_place = got.is_fixed() || self.sigs.copier(got).is_some();
+        if mutable && !is_place && !self.writable(n, looked.spot.as_ref(), cx) {
             return None;
         }
         if let Some((var, path)) = looked.var_and_path() {

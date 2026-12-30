@@ -1,0 +1,9 @@
+361 root/usr/bin
+root (1)
+  usr (10)
+    bin (300)
+  etc (50)
+Some(("bin", 300))
+2 1
+66
+true
