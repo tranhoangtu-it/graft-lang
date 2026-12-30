@@ -213,6 +213,14 @@ impl Parser {
                 let span = self.span(start, target.span.end);
                 Ok(Node::new(Kind::Ref, val, vec![target]).at(span))
             }
+            // `&&*x` looks at what looks at it, which says no more than one of them.
+            T::AndAnd => {
+                self.bump()?;
+                self.eat(&T::Mut)?;
+                let target = self.unary()?;
+                let span = self.span(start, target.span.end);
+                Ok(Node::new(Kind::Ref, "&", vec![target]).at(span))
+            }
             T::Star => self.star(start),
             T::Minus | T::Bang => {
                 let op = if *self.peek() == T::Minus { "-" } else { "!" };
@@ -1323,7 +1331,7 @@ impl Parser {
                     });
                     return Ok(());
                 }
-                inits.push(p.field_init()?);
+                inits.push(p.field_init(Some(&name))?);
                 Ok(())
             })
         })?;
@@ -1362,7 +1370,8 @@ impl Parser {
             .is_some_and(|t| t.t == T::RBracket)
     }
 
-    pub(super) fn field_init(&mut self) -> R<Node> {
+    /// `field: value` of a value of the type `owner`, if it is known which one.
+    pub(super) fn field_init(&mut self, owner: Option<&str>) -> R<Node> {
         if *self.peek() == T::DotDot {
             return self.err(
                 "E0002",
@@ -1387,9 +1396,16 @@ impl Parser {
         } else {
             Node::new(Kind::Var, field.clone(), vec![]).at(self.span(start, end))
         };
-        if value.kind == Kind::Call && value.val == "empty" && self.array_fields.contains(&field) {
-            return self.err("E0005", NO_LENGTH.to_string());
-        }
+        let is_empty = value.kind == Kind::Call && value.val == "empty";
+        let span = value.span;
+        let ty = owner.filter(|_| is_empty);
+        let value = match ty.and_then(|owner| self.type_of_field(owner, &field)) {
+            Some(ty) => super::entries::start(ty).map_or(value, |start| start.at(span)),
+            None if is_empty && self.array_fields.contains(&field) => {
+                return self.err("E0005", NO_LENGTH.to_string());
+            }
+            None => value,
+        };
         let end = value.span.end;
         Ok(Node::new(Kind::FieldInit, field, vec![value]).at(self.span(start, end)))
     }

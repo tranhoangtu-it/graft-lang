@@ -134,7 +134,7 @@ pub(super) fn keeps_arrays(ty: Ty) -> bool {
 }
 
 /// What a value of a type begins with, if the type has a length that only the text says.
-fn start(ty: Ty) -> Option<Node> {
+pub(super) fn start(ty: Ty) -> Option<Node> {
     if let Some(parts) = ty.tuple_parts() {
         let known: Vec<Option<Node>> = parts.iter().map(|part| start(*part)).collect();
         if known.iter().all(Option::is_none) {
@@ -192,6 +192,42 @@ impl Parser {
         if let Some(ty) = written {
             self.types_written.push((name.to_string(), ty));
         }
+    }
+
+    /// Notes the type of the field that was read last under the name of its struct as well, if
+    /// there is an array in it.
+    pub(super) fn note_array_of(&mut self, owner: &str, field: &str) {
+        let last = self.types_written.last().map(|(_, ty)| *ty);
+        // Another struct can have an array under this name.
+        let is_doubted = self.array_fields.iter().any(|name| name == field);
+        let is_told = |ty: &Ty| is_doubted || ty.any(&mut |t| matches!(t, Ty::Arr(..)));
+        if let Some(ty) = last.filter(is_told) {
+            self.types_written.push((format!("{owner}.{field}"), ty));
+        }
+    }
+
+    /// The type of a field of a struct of the file with the arrays in it, if there are any. The
+    /// struct may be declared further on.
+    pub(super) fn type_of_field(&self, owner: &str, field: &str) -> Option<Ty> {
+        let name = format!("{owner}.{field}");
+        if let Some((_, ty)) = self.types_written.iter().find(|(known, _)| *known == name) {
+            return Some(*ty);
+        }
+        let is = |t: &T, name: &str| matches!(t, T::Ident(w) if w == name);
+        let mut pairs = self.toks.windows(2);
+        let from = pairs.position(|w| w[0].t == T::Struct && is(&w[1].t, owner))?;
+        let rest = &self.toks[from..];
+        let open = from + rest.iter().position(|t| t.t == T::LBrace)?;
+        let inside = &self.toks[open..super::traits::closing(&self.toks, open)];
+        let at = inside
+            .windows(2)
+            .position(|w| is(&w[0].t, field) && w[1].t == T::Colon)?;
+        let mut p = Parser::new(self.toks[open + at + 2..].to_vec(), self.file);
+        p.aliases = self.aliases.clone();
+        p.aliased_arrays = self.aliased_arrays.clone();
+        p.counts = self.counts.clone();
+        p.type_value().ok()?;
+        p.written
     }
 
     /// Whether an array comes next that is written with its elements, none of which is a `vec`.

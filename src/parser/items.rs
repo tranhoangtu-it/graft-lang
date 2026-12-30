@@ -871,6 +871,7 @@ impl Parser {
         let (mut kids, end_comments, end) = self.members("struct", |p| {
             p.named_lengths.clear();
             let field = p.field()?;
+            p.note_array_of(&name, &field.val);
             named.push(mem::take(&mut p.named_lengths));
             Ok(field)
         })?;

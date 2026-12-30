@@ -428,7 +428,7 @@ pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) ->
         Category::Expr => p.expr(0)?,
         Category::Arm => p.arm()?,
         Category::Variant => p.commented(Parser::variant)?,
-        Category::FieldInit => p.field_init()?,
+        Category::FieldInit => p.field_init(None)?,
         Category::Pattern => p.pattern()?,
     };
     if *p.peek() != T::Eof {
