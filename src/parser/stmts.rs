@@ -487,6 +487,11 @@ impl Parser {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
+        // `let it = s.iter(); .. it.take(n)`: a set has a `take` of its own, a list has not.
+        if self.iter_until == self.last_end && self.is_taken_from(&name) {
+            let span = init.span;
+            init = habits::call(".to_vec", vec![habits::looked_at(init)]).at(span);
+        }
         // In a program with a `next` of its own that can be called as well.
         let is_list =
             habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;

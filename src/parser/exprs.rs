@@ -469,6 +469,10 @@ impl Parser {
         }
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
+        // `s.iter().take(n)` of a set is not its own `take`.
+        if goes_on && n.val == ".take" && n.kids.len() == 2 && n.kids[1].kind != Kind::Int {
+            n.val = crate::ast::TAKE_SOME.to_string();
+        }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
                 let all: Vec<String> = types.iter().map(|t| t.name()).collect();

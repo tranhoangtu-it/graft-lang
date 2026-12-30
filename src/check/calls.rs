@@ -2,7 +2,7 @@
 //! take, and that no borrow made for a call can be disturbed by its other
 //! arguments.
 
-use crate::ast::{Kind, Node};
+use crate::ast::{Kind, Node, TAKE_SOME};
 use crate::defs::{
     can_be_own, is_builtin, module_of, without_types, FnSig, Signatures, RESERVED_PREFIX,
 };
@@ -157,7 +157,10 @@ impl<'s> Checker<'s> {
         let method = n.val.starts_with('.');
         let (written, types) = without_types(&n.val);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
-        let written = written.trim_start_matches('.');
+        let written = match n.val == TAKE_SOME {
+            true => "take",
+            false => written.trim_start_matches('.'),
+        };
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
         }
@@ -421,8 +424,17 @@ impl<'s> Checker<'s> {
         if !n.val.starts_with('.') || n.kids.len() < 2 {
             return name;
         }
-        match (name, of) {
+        // `set.take(&x)`. No `x` is written as a number: that says how many of them.
+        let is_value = n.kids[1].kind != Kind::Int && n.val != TAKE_SOME;
+        match (name, of.map(Ty::target)) {
             ("replace", Some(Ty::Named("option", _))) => "put_in",
+            ("take", Some(Ty::Named("set" | "BTreeSet", _))) if is_value => "take_out",
+            // `m.iter().nth(1)` has nothing to do with the key 1.
+            ("get", Some(Ty::Named("set" | "BTreeSet" | "map" | "BTreeMap", _)))
+                if n.val == ".nth" =>
+            {
+                "nth"
+            }
             _ => name,
         }
     }

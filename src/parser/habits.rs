@@ -1339,6 +1339,33 @@ impl Parser {
         pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
     }
 
+    /// Whether what follows asks a variable for some of its values: `it.take(n)`, where `n` is
+    /// not written as a number.
+    pub(super) fn is_taken_from(&self, name: &str) -> bool {
+        let rest = &self.toks[self.pos..];
+        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+        let asks = |t: &T, wanted: &str| {
+            let method = match t {
+                T::Ident(w) => w.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')),
+                _ => None,
+            };
+            method == Some(wanted)
+        };
+        let takes = |after: &[crate::lexer::Token]| {
+            matches!(after, [open, first, ..] if open.t == T::LParen && !matches!(first.t, T::Int(_)))
+        };
+        rest[..end].iter().enumerate().any(|(i, t)| {
+            // `it.clone().take(n)`
+            let copied = matches!(
+                &rest[i + 1..end],
+                [a, b, c, d, ..] if a.t == T::LParen && b.t == T::RParen && c.t == T::Dot
+                    && matches!(&d.t, T::Ident(w) if w == "take")
+            );
+            asks(&t.t, "take") && takes(&rest[i + 1..end])
+                || asks(&t.t, "clone") && copied && takes(&rest[i + 5..end])
+        })
+    }
+
     /// Whether the variable `name` gives its values one by one here.
     pub(super) fn is_asked(&self, name: &str) -> bool {
         let mut known = self.one_by_one.iter().rev();

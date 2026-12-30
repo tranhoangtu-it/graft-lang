@@ -35,6 +35,18 @@ fn __btree_set_take<T>(s: &mut BTreeSet<T>, c: i64, i: i64) -> T {
     x
 }
 
+// The value of the set that is equal to `x`.
+fn get<T>(s: &BTreeSet<T>, x: &T) -> option<T> {
+    let (c, i) = __btree_find(s.items, x);
+    if i < 0 { none } else { some(clone(s.items[c][i])) }
+}
+
+// The same, which is taken out of the set.
+fn take_out<T>(s: &mut BTreeSet<T>, x: &T) -> option<T> {
+    let (c, i) = __btree_find(s.items, x);
+    if i < 0 { none } else { some(__btree_set_take(s, c, i)) }
+}
+
 // Whether the value was there.
 fn remove<T>(s: &mut BTreeSet<T>, x: &T) -> bool {
     let (c, i) = __btree_find(s.items, x);
