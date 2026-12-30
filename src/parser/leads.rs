@@ -67,7 +67,12 @@ impl Parser {
             };
             let copies = self.copied_by_deref(owner, &f, target);
             let mut body = f.kids[3].clone();
-            if body.kids.last_mut().is_some_and(as_place) {
+            // A struct with one field is handed over as that, and lies nowhere: a copy it is.
+            let is_slim = self
+                .fields
+                .get(owner)
+                .is_some_and(|fields| fields.len() == 1);
+            if !is_slim && body.kids.last_mut().is_some_and(as_place) {
                 f.kids[3] = body;
                 let place = Ty::Ref(target.leak(), true);
                 let ty = Node::new(Kind::Type, place.name(), vec![]).at(f.kids[1].span);

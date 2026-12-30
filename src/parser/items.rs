@@ -271,6 +271,13 @@ impl Parser {
             }
             T::Const => self.const_item(),
             T::Ident(w) if w == "trait" => self.trait_item(),
+            T::Ident(w) if w == "type" && matches!(self.peek2(), T::Ident(_)) => {
+                // One that stands for a type was left out; this one has a mistake of its own.
+                self.bump()?;
+                self.alias()?;
+                let msg = "a name for a type stands beside the declarations of a file";
+                self.err("E0002", msg.to_string())
+            }
             other => {
                 let hint = match other {
                     T::Ident(w) => FOREIGN.iter().find(|(f, _)| f == w).map(|(_, h)| *h),
@@ -671,7 +678,8 @@ impl Parser {
         let plain = of.strip_prefix('<').and_then(|of| of.strip_suffix('>'));
         let plain = plain.filter(|_| is_of_rust && super::said::belongs_to_numbers(&function));
         // `<u32>::from(x)` for an `impl From<Rgb> for u32` of the program.
-        let plain = plain.filter(|_| function != "from" || !self.beside.makes.contains(&of));
+        let is_told = by_trait.is_some() && !self.beside.makes.contains(&of);
+        let plain = plain.filter(|_| function != "from" || is_told);
         let is_number = |of: &&str| Ty::parse(of).is_some_and(|t| t.is_scalar() || t.is_wide());
         let of = plain.filter(is_number).unwrap_or(&of);
         let token = &mut self.toks[self.pos];

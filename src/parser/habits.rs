@@ -386,7 +386,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
     let number = |digits: &str| Some(Node::new(Kind::Int, digits, vec![]));
     let name = short(name);
     let name = name
-        .strip_prefix("std::cmp::")
+        .strip_prefix("cmp::")
         .filter(|n| n.starts_with("Ordering::"))
         .unwrap_or(name);
     match name.strip_prefix("Option::").unwrap_or(name) {
@@ -1862,7 +1862,7 @@ impl Parser {
     }
 
     /// `Name<T> = type;`
-    fn alias(&mut self) -> R<(String, Vec<String>, Ty)> {
+    pub(super) fn alias(&mut self) -> R<(String, Vec<String>, Ty)> {
         let (name, _, _) = self.ident("a type name")?;
         let mut params = Vec::new();
         if self.eat(&T::Lt)? {

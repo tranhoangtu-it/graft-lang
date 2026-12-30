@@ -536,11 +536,11 @@ impl Parser {
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
         let made_as = match types {
-            [Ty::Named(own, _)] if name == "collect" && self.is_of_file(own) => {
+            [Ty::Named(own, _)] if name == "collect" && self.declares(own) => {
                 Some(format!("{own}::from_iter"))
             }
             // And what `Sum` does.
-            [Ty::Named(own, _)] if matches!(name, "sum" | "product") && self.is_of_file(own) => {
+            [Ty::Named(own, _)] if matches!(name, "sum" | "product") && self.declares(own) => {
                 Some(format!("{own}::{name}"))
             }
             _ => None,
@@ -706,11 +706,6 @@ impl Parser {
             0 => n.at(self.span(start, end)),
             _ => n,
         })
-    }
-
-    /// Whether a type of this name is declared in the file.
-    fn is_of_file(&self, name: &str) -> bool {
-        self.own_types.iter().any(|t| t == name)
     }
 
     fn is_own_function(&self, name: &str) -> bool {

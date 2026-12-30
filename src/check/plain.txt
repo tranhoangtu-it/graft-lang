@@ -172,6 +172,8 @@ std::i64::is_multiple_of divides by m
 std::string::pad_text calls std::string::push_char
 std::string::from_utf16_lossy calls std::i64::to_char
 std::string::from_utf16_lossy calls std::string::push_char
+std::string::pad_integral calls std::string::push_char
+std::string::write_value calls panic
 std::deque::retain calls std::vec::swap
 std::deque::retain takes [i]
 std::deque::swap_remove_back calls std::vec::swap_remove

@@ -792,6 +792,8 @@ impl<'s> Checker<'s> {
         let name = spot.var.map_or("", |v| cx.vars[v].name);
         match spot.writable {
             Writable::Yes => true,
+            // What `deref` gives is only looked at by whoever calls it.
+            Writable::Shared if Self::is_in_lead(cx) => true,
             Writable::Fixed => {
                 let from = |v: usize| cx.vars[v].lender.or_else(|| cx.taken_from(v));
                 if let Some(lender) = spot.var.and_then(from) {

@@ -203,7 +203,11 @@ impl Evaluator<'_> {
                     Some(owner) => format!("{owner}::{variant}"),
                     None => name.to_string(),
                 },
-                None => name.to_string(),
+                // `Money(0)` for a `struct Money(i64)`
+                None => match self.sigs.find_type(name, self.module) {
+                    Some(own) => format!("{own}::{name}"),
+                    None => name.to_string(),
+                },
             },
         }
     }

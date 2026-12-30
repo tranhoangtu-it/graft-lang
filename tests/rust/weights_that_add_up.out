@@ -1,0 +1,10 @@
+Some(Kg(2.5)) None
+false Kg(1.0)
+true Kg(6.5)
+Kg(7.5)
+Kg(2.0)
+Kg(5.0) Kg(2.0)
+Kg(8.5)
+2.0
+Some(Kg(4.0))
+Kg(3.5)

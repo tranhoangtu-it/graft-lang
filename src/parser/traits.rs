@@ -479,11 +479,16 @@ fn written(mut block: Node, out: &str, is_last: bool) -> Node {
 
 /// A statement with its blocks changed.
 fn inside(mut s: Node, out: &str, is_last: bool) -> Node {
+    let kind = s.kind;
     s.kids = mem::take(&mut s.kids)
         .into_iter()
         .map(|k| match k.kind {
             Kind::Block => written(k, out, is_last),
             Kind::Arm | Kind::If | Kind::Labeled | Kind::While => inside(k, out, is_last),
+            // `let Some(x) = first else { return f.pad("none") };`
+            Kind::Match if matches!(kind, Kind::Let | Kind::LetMut | Kind::LetTuple) => {
+                inside(k, out, false)
+            }
             _ => k,
         })
         .collect();
@@ -1062,6 +1067,16 @@ impl Parser {
             let mut bounds = p.bounds()?;
             // `E: Error` says no more than that there is a text for it.
             bounds.ty = bounds.ty.filter(|t| *t != ERROR);
+            // `String: Borrow<Q>`
+            if let (Some(Ty::Named(seen, [])), false) =
+                (bounds.seen_as, matches!(of, Ty::Named(_, [])))
+            {
+                let is = Bounds {
+                    ty: Some(of),
+                    ..Bounds::default()
+                };
+                found.push((seen.to_string(), is));
+            }
             if let Ty::Named(name, []) = of {
                 found.push((name.to_string(), bounds));
             }

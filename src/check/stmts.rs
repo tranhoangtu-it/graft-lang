@@ -159,6 +159,9 @@ impl<'s> Checker<'s> {
                 c.check_type(t, Position::Parameter, cx)
             }),
         };
+        if want.is_some_and(|want| self.led_let(s, want, cx)) {
+            return;
+        }
         let ty = self.child(s, 1, cx, |c, x, cx| {
             let looked = c.peel(x, want.map(Ty::target), cx)?;
             let got = cx.resolve(looked.ty);

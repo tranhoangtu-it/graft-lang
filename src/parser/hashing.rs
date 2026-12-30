@@ -128,13 +128,12 @@ impl Parser {
         name: &str,
         kids: Vec<Node>,
     ) -> Result<Node, Vec<Node>> {
-        let is_range =
-            |n: &Node| n.kind == Kind::Var && self.any_ranges.iter().any(|r| *r == n.val);
+        let is_range = |n: &Node| n.kind == Kind::Var && self.any_ranges.contains(&n.val);
         match (name, kids.as_slice()) {
             ("hash", [x, to]) => {
                 let to = match to.kind {
                     Kind::Ref if to.val == "&mut" => to.kids[0].clone(),
-                    Kind::Var if self.hashers.iter().any(|h| *h == to.val) => to.clone(),
+                    Kind::Var if self.hashers.contains(&to.val) => to.clone(),
                     _ => return Err(kids),
                 };
                 let x = habits::looked_at(x.clone());
@@ -159,7 +158,12 @@ impl Parser {
         if self.bounded.is_empty() || !self.bounded.iter().any(|f| f == function) {
             return;
         }
-        for a in args.iter_mut().filter(|a| a.kind == Kind::Range) {
+        for a in args.iter_mut() {
+            let is_lent = a.kind == Kind::Ref && a.val == "&";
+            let a = if is_lent { &mut a.kids[0] } else { a };
+            if a.kind != Kind::Range {
+                continue;
+            }
             let span = a.span;
             let mut ends = a.kids.clone().into_iter();
             let end = |kind: &str, key: Option<Node>| {

@@ -116,6 +116,14 @@ impl Parser {
         let Some(said) = self.said_by_trait(name) else {
             return Err(args);
         };
+        // `Hash::hash(&self.id, state)`
+        let args = match said {
+            Said::WithDot("hash", _) => match self.of_hasher_or_range("hash", args) {
+                Ok(told) => return Ok(told),
+                Err(args) => args,
+            },
+            _ => args,
+        };
         let fits = match said {
             Said::Operator(_, count) | Said::WithDot(_, Some(count)) => args.len() == count,
             Said::WithDot(_, None) => !args.is_empty(),

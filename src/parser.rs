@@ -155,6 +155,9 @@ impl Beside {
     pub(crate) fn of_files<'t>(texts: impl Iterator<Item = &'t str> + Clone) -> Beside {
         Beside {
             ends: texts.clone().any(|text| text.contains("Drop for ")),
+            leads: texts
+                .clone()
+                .any(|text| text.contains("Deref for ") || text.contains("::deref")),
             assigns: texts.clone().any(|text| text.contains("_assign(")),
             assigns_number: texts.clone().any(operators::says_number_assigned),
             maps: texts

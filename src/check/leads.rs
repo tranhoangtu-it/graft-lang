@@ -54,6 +54,14 @@ impl Checker<'_> {
             && matches!(n.target.get(), Some(Ty::Named(full, _)) if self.sigs.leads.contains(full))
     }
 
+    /// Whether the current function is a `deref`, which gives a place in what is lent to it.
+    pub(super) fn is_in_lead(cx: &Cx<'_>) -> bool {
+        let gives_place = |ret: &Node| matches!(ret.ty.get(), Some(Ty::Ref(_, true)));
+        crate::defs::last_part(&cx.f.val) == "deref"
+            && cx.f.kind == Kind::Fn
+            && gives_place(&cx.f.kids[1])
+    }
+
     /// `x.deref()`, or `x.deref_mut()` where what it leads to changes.
     fn led(&self, x: &Node, ty: Ty, changes: bool) -> Node {
         let can_change = changes && self.sigs.has_own(ty.target(), "deref_mut");
@@ -211,6 +219,43 @@ impl Checker<'_> {
         let mut better = n.clone();
         better.kids[0] = self.led(&n.kids[0], ty, self.is_changed_here(n, cx));
         self.say_led(n, &better, ty, to, cx);
+        true
+    }
+
+    /// `match *found { .. }` for what the value leads to.
+    pub(super) fn led_match(&mut self, n: &Node, ty: Ty, cx: &mut Cx<'_>) -> bool {
+        let Some(to) = self.lead_of(ty).filter(|_| !self.sigs.leads.is_empty()) else {
+            return false;
+        };
+        let value = &n.kids[0];
+        let better = self.led(value, ty, value.kind == Kind::Ref && value.val == "&mut");
+        cx.path.push((n.kind, 0));
+        self.say_led(value, &better, ty, to, cx);
+        cx.path.pop();
+        true
+    }
+
+    /// `let text: &str = &name;`: another name for what the value leads to.
+    pub(super) fn led_let<'a>(&mut self, s: &'a Node, want: Ty, cx: &mut Cx<'a>) -> bool {
+        if self.sigs.leads.is_empty() {
+            return false;
+        }
+        let Some(got) = self.operand_ahead(s, 1, cx) else {
+            return false;
+        };
+        let Some(led) = self.led_to(&s.kids[1], got, want, true, cx) else {
+            return false;
+        };
+        let mut better = s.clone();
+        better.kids = vec![
+            Node::new(Kind::Type, "_", vec![]),
+            led.kids
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| s.kids[1].clone()),
+        ];
+        better.comments.clear();
+        self.say_led(s, &better, got, want.target(), cx);
         true
     }
 

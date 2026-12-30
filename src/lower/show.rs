@@ -333,8 +333,8 @@ impl<'a> Lowerer<'a> {
     /// The string `out` with a value written the way `spec` says.
     fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec, given: Given) -> R<Expr> {
         if !spec.quoted && spec != Spec::default() {
-            if let Some((function, asks)) = self.asks_of(ty, spec.base) {
-                return self.shown_by_itself(out, ty, function, word, spec, given, asks);
+            if let Some(own) = self.asks_of(ty, spec.base) {
+                return self.shown_by_itself(out, ty, own, word, spec, given);
             }
             let is_number = ty.is_whole() || ty.is_wide() || ty.has_point() || ty == BIG;
             if spec.base.is_some() && !is_number {
@@ -543,11 +543,10 @@ impl<'a> Lowerer<'a> {
         &mut self,
         out: Expr,
         ty: Ty,
-        function: &'static str,
+        (function, asks): (&'static str, Asks),
         word: Expr,
         spec: Spec,
         given: Given,
-        asks: Asks,
     ) -> R<Expr> {
         match asks {
             Asks::Nothing => return self.shown_by(out, ty, function, word),

@@ -986,7 +986,10 @@ impl<'s> Checker<'s> {
         }
         // One type of the library has an `eq` that can be called, but no list has.
         let is_list = |ty: Ty| self.is_chain(ty) || ty.element().is_some();
-        let is_unknown = name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
+        // `key.borrow()` for a `K: Borrow<Q>` is the key itself; a `RefCell` has another one.
+        let is_itself = name == "borrow" && n.kids.len() == 1;
+        let is_unknown = is_itself && first.is_some()
+            || name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
         let kinds = self.sigs.receivers(name).filter(|_| !is_unknown);
         if let (Some(l), Some(kinds)) = (first, kinds) {
             let ty = cx.resolve(l.ty);
@@ -1037,7 +1040,7 @@ impl<'s> Checker<'s> {
         };
         if let Some((new, why)) = foreign::call(n, name) {
             let fix = self.swap(cx, n, &new, why.to_string());
-            let fix = if foreign::is_of_rust(name) {
+            let fix = if foreign::is_of_rust(name) && why != foreign::ITSELF {
                 fix.guess()
             } else {
                 fix
@@ -2290,12 +2293,44 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
+        // `join(&[name])` for a `Name` that is an `AsRef<str>`
+        if let (Ty::Slice(e, false) | Ty::Vec(e), Some(own)) = (param, got.target().element()) {
+            let wanted = Ty::Ref(cx.resolve(*e).leak(), false);
+            if let Some(function) = self.seen_as(cx.resolve(own), wanted) {
+                let list = foreign::peeled(a);
+                let x = Node::new(Kind::Var, "x", vec![]);
+                let seen = Node::new(Kind::Call, format!(".{function}"), vec![x]);
+                let body = Node::new(Kind::Block, "", vec![seen]);
+                let bind = Node::new(Kind::Bind, "x", vec![]);
+                let each = Node::new(Kind::Lambda, "", vec![bind, body]);
+                let all = Node::new(Kind::Call, ".map", vec![list, each]);
+                let better = match param {
+                    Ty::Vec(_) => all,
+                    _ => Node::new(Kind::Ref, "&", vec![all]),
+                };
+                let how = format!("hand over what `{function}` gives for each");
+                let fix = self.swap(cx, a, &better, how);
+                let msg = format!(
+                    "argument: expected `{}`, found `{}`",
+                    param.name(),
+                    got.name()
+                );
+                self.error(cx, "E0201", a, msg, Some(fix));
+                return;
+            }
+        }
         // `checksum("abc")` where any `AsRef<[u8]>` is taken.
-        let of_bytes = matches!(param, Ty::Slice(&super::rust_kinds::U8, false));
+        let of_bytes = matches!(
+            param,
+            Ty::Slice(&super::rust_kinds::U8, false) | Ty::Vec(&super::rust_kinds::U8)
+        );
         if of_bytes && got.target() == Ty::String {
             let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
             let call = Node::new(Kind::Call, ".bytes", vec![inner.clone()]);
-            let better = Node::new(Kind::Ref, "&", vec![call]);
+            let better = match param {
+                Ty::Vec(_) => call,
+                _ => Node::new(Kind::Ref, "&", vec![call]),
+            };
             let fix = self.swap(cx, a, &better, "hand over its bytes".to_string());
             let msg = "the function takes a list of bytes, and this is a text".to_string();
             self.error(cx, "E0201", a, msg, Some(fix));

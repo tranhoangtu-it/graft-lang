@@ -529,3 +529,53 @@ fn what_would_get_lost_without_a_word_is_refused() {
         assert_eq!(diag_codes(src), [code], "{src}");
     }
 }
+
+/// Rust has several of these where there is one way here. The error says what to write.
+#[test]
+fn traits_of_the_library_that_are_not_there_say_what_to_write() {
+    let hasher = "use std::collections::*;\nuse std::hash::*;\n#[derive(Default)]\nstruct Sum(u64);\nimpl Hasher for Sum { fn finish(&self) -> u64 { self.0 } fn write(&mut self, bytes: &[u8]) { for b in bytes { self.0 += *b as u64; } } }\n";
+    let email = "use std::ops::Deref;\nstruct Email(String);\nimpl Deref for Email { type Target = String; fn deref(&self) -> &String { &self.0 } }\n";
+    let cases = [
+        (
+            "E0005",
+            "leave the last type out",
+            format!("{hasher}fn main() {{ let mut m: HashMap<i32, i32, BuildHasherDefault<Sum>> = HashMap::default(); m.insert(1, 2); println!(\"{{:?}}\", m); }}\n"),
+        ),
+        (
+            "E0005",
+            "write it for the type of the hasher",
+            format!("{hasher}fn tell<H: Hasher>(h: &mut H) {{ h.write_u8(1); }}\nfn main() {{ let mut s = Sum(0); tell(&mut s); }}\n"),
+        ),
+        (
+            "E0005",
+            "`write_u64` and a `write_usize`",
+            "use std::hash::Hasher;\nstruct H(u64);\nimpl Hasher for H { fn finish(&self) -> u64 { self.0 } fn write(&mut self, b: &[u8]) { self.0 += b.len() as u64; } fn write_u64(&mut self, n: u64) { self.0 ^= n; } }\nfn main() {}\n".to_string(),
+        ),
+        // Whether the variable of a loop is a borrow is not said here.
+        (
+            "E0201",
+            "is not plain here",
+            format!("{email}fn main() {{ for e in &[Email(\"a\".into())] {{ let e: &Email = e; println!(\"{{}}\", e.len()); }} for e in [Email(\"a\".into())] {{ println!(\"{{}}\", *e); }} }}\n"),
+        ),
+        (
+            "E0103",
+            "one `impl` is enough for both",
+            "use std::iter::Sum;\nstruct M(i64);\nimpl Sum for M { fn sum<I: Iterator<Item = M>>(i: I) -> M { M(i.map(|m| m.0).sum()) } }\nimpl<'a> Sum<&'a M> for M { fn sum<I: Iterator<Item = &'a M>>(i: I) -> M { M(i.map(|m| m.0 * 2).sum()) } }\nfn main() {}\n".to_string(),
+        ),
+        (
+            "E0102",
+            "return an `enum` of the errors",
+            "use std::error::Error;\nfn main() { let e: Box<dyn Error> = \"a\".into(); println!(\"{}\", e.downcast_ref::<std::num::ParseIntError>().is_some()); }\n".to_string(),
+        ),
+    ];
+    for (code, says, src) in &cases {
+        let found = match common::project_from_rust(src) {
+            Ok((_, diags)) | Err(diags) => diags,
+        };
+        let first = found
+            .first()
+            .unwrap_or_else(|| panic!("nothing said of {src}"));
+        assert_eq!(first.code, *code, "{}: {src}", first.message);
+        assert!(first.message.contains(says), "{}: {src}", first.message);
+    }
+}
