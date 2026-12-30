@@ -541,7 +541,7 @@ impl Parser {
                     p.bump()?;
                     p.bump()?;
                 } else {
-                    args.push(p.ranged()?);
+                    args.push(habits::as_function(p.ranged()?));
                 }
                 Ok(())
             })
@@ -869,13 +869,20 @@ impl Parser {
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let mut n = match known.or_else(|args| habits::function(&name, args)) {
+                let of_rust =
+                    |args| habits::function(&name, args).map(|n| self.of_library(&name, n));
+                let mut n = match known.or_else(of_rust) {
+                    // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
+                    Ok(mut made)
+                        if !types.is_empty() && crate::ast::is_known_variant(&made.val) =>
+                    {
+                        made.val = typed(&made.val, &types);
+                        made
+                    }
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
-                        let all: Vec<String> = types.iter().map(|t| t.name()).collect();
-                        let name = format!("{name}::<{}>", all.join(", "));
-                        Node::new(Kind::Call, name, args)
+                        Node::new(Kind::Call, typed(&name, &types), args)
                     }
                     Err(args) => Node::new(Kind::Call, name, args),
                 };
@@ -927,6 +934,10 @@ impl Parser {
                 self.struct_literal(name, s)
             }
             _ => Ok(match habits::variable(&name) {
+                // `None::<i64>`
+                Some(known) if known.val == "none" && !types.is_empty() => {
+                    Node::new(Kind::Call, typed("none", &types), vec![]).at(self.span(s, e))
+                }
                 Some(known) => known.at(self.span(s, e)),
                 None => var(
                     self,
@@ -934,6 +945,20 @@ impl Parser {
                 ),
             }),
         }
+    }
+
+    /// What a path through a module of Rust's library stands for is never a function of the
+    /// program: for `std::cmp::max(a, b)` in a file with a function `max` the library is named.
+    /// A path through a type, as `f64::max`, is left to the checker, which knows the type.
+    fn of_library(&self, written: &str, mut call: Node) -> Node {
+        let module = written.rsplit("::").nth(1).unwrap_or_default();
+        let through_module = module.starts_with(|c: char| c.is_ascii_lowercase())
+            && !crate::types::BUILTIN_TYPES.contains(&module);
+        let is_plain = call.kind == Kind::Call && !call.val.contains([':', '.']);
+        if through_module && is_plain && self.functions.contains(&call.val) {
+            call.val = format!("std::{}", call.val);
+        }
+        call
     }
 
     /// `matches!(value, pattern | pattern)`, with the name already read.
@@ -1083,4 +1108,10 @@ fn field(base: Node, path: &str) -> Node {
         Kind::Field => Node::new(Kind::Field, format!("{}.{path}", base.val), base.kids),
         _ => Node::new(Kind::Field, path, vec![base]),
     }
+}
+
+/// A name with the types that are written after it: `make::<Dog>`.
+fn typed(name: &str, types: &[Ty]) -> String {
+    let all: Vec<String> = types.iter().map(|t| t.name()).collect();
+    format!("{name}::<{}>", all.join(", "))
 }

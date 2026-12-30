@@ -18,6 +18,7 @@ mod macros;
 mod modules;
 mod numbered;
 mod operators;
+mod own_names;
 mod patterns;
 mod settle;
 mod sockets;
@@ -91,8 +92,9 @@ pub struct Beside {
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
-    /// The text is of the library, where `usize` is the kind of what it counts. In a program
-    /// it is a `u64`.
+    /// The text is of the library. `usize` is the kind of what it counts there, where it is a
+    /// `u64` in a program, and a small `some` or `err` is always the variant: one of its
+    /// functions is read alone as well, and has to be what it is in its file.
     pub library: bool,
 }
 
@@ -164,7 +166,7 @@ pub fn parse_file(src: &str, file: u32) -> R<ParsedFile> {
     parse_in(src, file, "")
 }
 
-/// Parses text of the library.
+/// Parses a file of the library, or one function of it.
 pub(crate) fn parse_library(src: &str, file: u32) -> R<ParsedFile> {
     let beside = Beside {
         library: true,
@@ -227,6 +229,7 @@ fn parse_with(
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
+    let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
     p.beside = beside;
@@ -254,7 +257,13 @@ fn parse_with(
         }
     }
     if !errors.is_empty() {
+        if has_own {
+            own_names::unmark(&mut errors);
+        }
         return Err(errors);
+    }
+    if has_own {
+        own_names::tell_apart(&mut items).map_err(|e| vec![e])?;
     }
     number_lines(src, &items);
     let mut end_comments = p.take_spaced_comments();
@@ -484,6 +493,8 @@ struct Parser {
     for_thread: bool,
     /// The type of the ends of the channel that was read last: `channel::<i64>()`.
     ends: Option<Ty>,
+    /// The names of the functions of the file: `std::cmp::max` is never one of them.
+    functions: Vec<String>,
 }
 
 impl Parser {
@@ -548,6 +559,7 @@ impl Parser {
             has_channels: false,
             for_thread: false,
             ends: None,
+            functions: Vec::new(),
         }
     }
 
@@ -579,6 +591,7 @@ impl Parser {
             keeps_stars: self.keeps_stars,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
+            functions: mem::take(&mut self.functions),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

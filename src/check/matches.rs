@@ -751,7 +751,8 @@ impl<'s> Checker<'s> {
             cx.path.push((Kind::Pattern, i));
             if slot.is_none() {
                 let known = names.iter().copied().filter(|n| !n.is_empty());
-                let fix = self.did_you_mean(cx, f, &f.val, known, str::to_string);
+                let wrong = (f.val.as_str(), subject.def.map_or("", |d| d.0));
+                let fix = self.member_you_mean(cx, f, wrong, known, str::to_string);
                 let msg = format!(
                     "`{}` has no `{}`; it has {}",
                     p.val,

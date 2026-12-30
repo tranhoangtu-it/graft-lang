@@ -1,0 +1,21 @@
+0 Ok(4)
+1 Err("x: invalid digit found in string")
+2 Ok(12)
+["x: invalid digit found in string"] [4, 12]
+["ok 4", "err 32", "ok 12"]
+[32]
+even 8
+None true
+2 1
+Report { ok: 2, err: "bad x", none: true, some: Some(3) }
+2 bad x true Some(3)
+true
+found 1
+Missing("b")
+parse broken
+Parse { err: "broken" }
+Ok(3) Err("z: invalid digit found in string")
+inner None
+Err("Q: INVALID DIGIT FOUND IN STRING")
+Some(6) Some(6)
+Err("zz: invalid digit found in string")

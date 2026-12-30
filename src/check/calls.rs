@@ -173,7 +173,23 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
     }
 }
 
+/// Whether a call says that the library is meant: `std::max(a, b)`, or `i64::max(a, b)` for a
+/// function `name` that `i64` has not got from the program.
+fn names_library(written: &str, name: &str) -> bool {
+    let written = written.trim_start_matches('.');
+    let written = written.split_once("::<").map_or(written, |(name, _)| name);
+    written.split_once("::").is_some_and(|(owner, last)| {
+        last == name && (owner == crate::defs::LIBRARY || BUILTIN_TYPES.contains(&owner))
+    })
+}
+
 impl<'s> Checker<'s> {
+    /// Whether a value is of a type of the library, which says what a call with a dot means.
+    fn is_of_library(&self, ty: Ty) -> bool {
+        receiver_module(ty).is_some()
+            || matches!(ty, Ty::Named(name, _) if self.sigs.is_library_type(name))
+    }
+
     /// `list.into_iter()` before a function. The list stays as it is and `into_iter` says
     /// nothing, unless something happens at the end of each element: in Rust that is after
     /// each round.
@@ -271,6 +287,11 @@ impl<'s> Checker<'s> {
                 return made;
             }
         }
+        // `std::max(a, b)` is what the library has, whatever the program calls `max`.
+        let written = match written.strip_prefix("std::") {
+            Some(rest) if !rest.contains("::") && self.sigs.function(written).is_none() => rest,
+            _ => written,
+        };
         // `i64::max(a, b)` is `max(a, b)`, which is there for any type.
         let whole_name = written;
         let written = match written.split_once("::") {
@@ -302,13 +323,19 @@ impl<'s> Checker<'s> {
             }
             self.sigs.has_own(ty, written) || self.function_by_trait(ty, written, cx).is_some()
         });
+        // With a dot, a value of the library has what the library says, under the name it has
+        // here: no function of the program is called that way in Rust.
+        let of_library = looked
+            .as_ref()
+            .is_some_and(|l| !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
+        let names_library = !self.sigs.runtime && names_library(&n.val, written);
         let name = match same {
             _ if has_own => written,
-            Some(known) if method && is_builtin(known) => known,
-            Some(known) if !self.is_declared(written, cx.module) => known,
+            Some(known) if method && (is_builtin(known) || of_library) => known,
+            Some(known) if names_library || !self.is_declared(written, cx.module) => known,
             _ => written,
         };
-        if !method {
+        if !method && !names_library {
             if let Some((var, ty)) = cx.callable(name) {
                 let once = ty.called_once();
                 if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
@@ -431,7 +458,13 @@ impl<'s> Checker<'s> {
             "peek" => Some("front"),
             _ => None,
         };
-        let known = |c: &Callee<'_>| c.fits || first.is_none();
+        // With a dot, a value of the library has the library's, not a `find` of the program.
+        let of_value = first
+            .as_ref()
+            .is_some_and(|l| method && !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
+        let known = |c: &Callee<'_>| {
+            (c.fits || first.is_none()) && (!of_value || of_library(c) || c.of.is_some())
+        };
         let found = match other.filter(|_| !found.as_ref().is_some_and(known)) {
             Some(other) => self
                 .resolve_callee(n, other, method, first.as_ref(), cx)
@@ -579,12 +612,20 @@ impl<'s> Checker<'s> {
             false => None,
         };
         let plain = elsewhere.or(plain);
+        // `std::max(a, b)` and `i64::max(a, b)` are never a function `max` of the program.
+        let (written, _) = without_types(&n.val);
+        // The library itself names its own modules that way, as `f64::name` in `f32`.
+        let is_named = !sigs.runtime && names_library(written, name);
+        let is_library = |full: &String| full.split("::").next() == Some(crate::defs::LIBRARY);
+        let [inside, package, plain, beside] = [inside, package, plain, beside]
+            .map(|full| full.filter(|f| !is_named || is_library(f)));
         // `text.trim()` is what the library has for a text, also in a program with a function
-        // `trim`, and even inside of that one.
+        // `trim`, and even inside of that one. The same for what it has for any value, as
+        // `1.max(2)`.
         let names = match method && (receiver.is_some() || got.and_then(receiver_module).is_some())
         {
             true => [
-                own, special, wider, inside, package, plain, beside, library, of_chains,
+                own, special, wider, library, inside, package, plain, beside, of_chains,
             ],
             false => [
                 own, inside, package, plain, beside, special, wider, library, of_chains,

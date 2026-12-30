@@ -508,6 +508,14 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(method("parse", args, &types));
         }
         ("cmp", "max" | "min", 2) | ("process", "exit", 1) => last,
+        // The function of a trait, which every value has that can be compared.
+        ("Ord" | "cmp::Ord", "max" | "min" | "cmp", 2)
+        | ("Ord" | "cmp::Ord", "clamp", 3)
+        | ("PartialOrd" | "cmp::PartialOrd", "partial_cmp", 2) => {
+            let first = looked_at(args.remove(0));
+            args.insert(0, first);
+            return Ok(method(last, args, &[]));
+        }
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
@@ -981,6 +989,39 @@ fn makes_value(n: &Node) -> bool {
     let last = n.val.rsplit("::").next().unwrap_or(&n.val);
     let is_declared = last.starts_with(char::is_uppercase) && !n.val.contains('.');
     n.kind == Kind::Var && (known.contains(&variant(&n.val)) || is_declared)
+}
+
+/// What is given to a function: `Some`, `Ok` or `Err` alone is what puts a value into it, and
+/// `Ord::max` is `|a, b| a.max(b)`.
+pub(super) fn as_function(given: Node) -> Node {
+    if given.kind != Kind::Var {
+        return given;
+    }
+    let makers = [
+        "Some",
+        "Ok",
+        "Err",
+        "Option::Some",
+        "Result::Ok",
+        "Result::Err",
+    ];
+    if makers.contains(&given.val.as_str()) {
+        return maker(given);
+    }
+    let path = given.val.strip_prefix("std::").unwrap_or(&given.val);
+    let of_two = match path.strip_prefix("cmp::").unwrap_or(path) {
+        "Ord::max" => ".max",
+        "Ord::min" => ".min",
+        "Ord::cmp" => ".cmp",
+        "PartialOrd::partial_cmp" => ".partial_cmp",
+        _ => return given,
+    };
+    let new = |kind: Kind, val: &str, kids: Vec<Node>| Node::new(kind, val, kids).at(given.span);
+    let named = |kind: Kind| ["a", "b"].map(|name| new(kind, name, vec![]));
+    let called = new(Kind::Call, of_two, named(Kind::Var).to_vec());
+    let body = new(Kind::Block, "", vec![called]);
+    let parts = named(Kind::Bind).into_iter().chain([body]);
+    new(Kind::Lambda, "", parts.collect())
 }
 
 /// `|x| Some(x)` for `Some`.
