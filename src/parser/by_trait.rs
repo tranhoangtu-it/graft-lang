@@ -95,6 +95,11 @@ fn value(said: &Said<'_>, args: Vec<Node>, types: &[Ty]) -> Node {
                 (only, _) => Node::new(Kind::Unary, *sign, only.into_iter().collect()),
             }
         }
+        // An iterator gives an `Option` for `max` and the like, where a list has the element.
+        Said::WithDot(function, None) => {
+            let function = habits::of_rust(function, args.len()).to_string();
+            habits::method(&function, args, types)
+        }
         Said::WithDot(function, _) => habits::method(function, args, types),
     }
 }

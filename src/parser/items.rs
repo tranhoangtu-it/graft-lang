@@ -444,7 +444,7 @@ impl Parser {
             if let Some((_, ty)) = self.aliases.get_mut(name) {
                 *ty = ty.map(&mut |t| match t {
                     Ty::Named(of, []) if of != name && told.iter().any(|n| n == of) => {
-                        known.get(of).map(|(_, ty)| *ty)
+                        known.get(of).map(|(_, ty)| habits::kept(*ty))
                     }
                     _ => None,
                 });

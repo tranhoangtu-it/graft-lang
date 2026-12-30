@@ -56,6 +56,24 @@ impl Parser {
         }
     }
 
+    /// `names.drain(..)` takes all out of what `names` leads to, and not `names` itself, as
+    /// `take(&mut names)` would, which this is read as elsewhere.
+    pub(super) fn all_of_lead(kids: &mut [Node]) {
+        let [list, ends] = kids else {
+            return;
+        };
+        if ends.kind != Kind::Range || !matches!(&*ends.val, ".." | "a..") {
+            return;
+        }
+        let span = ends.span;
+        let from = match ends.kids.first() {
+            Some(from) => from.clone(),
+            None => Node::new(Kind::Int, "0", vec![]).at(span),
+        };
+        let length = Node::new(Kind::Call, ".len", vec![list.clone()]).at(span);
+        *ends = Node::new(Kind::Range, "a..b", vec![from, length]).at(span);
+    }
+
     /// The functions of an `impl Deref for owner`.
     pub(super) fn leading(&mut self, owner: &str, items: Vec<Node>) -> Vec<Node> {
         let mut out = Vec::with_capacity(items.len() + 1);

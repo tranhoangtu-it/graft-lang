@@ -1,0 +1,12 @@
+3
+["B", "AA"]
+[Ok(Add), Ok(Sub), Err("bad x")]
+Ok([Add, Sub])
+[1, 0, 3]
+[2, 1]
+2.0
+Some(4)
+[Some("a"), Some("b")]
+{"aa": 2, "b": 1} Some(1)
+["b", "aa"]
+true

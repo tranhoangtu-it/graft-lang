@@ -507,6 +507,9 @@ impl Parser {
         }
         Self::without_orders(&mut kids);
         self.bounds_for(name, &mut kids);
+        if self.beside.leads && name == "drain" {
+            Self::all_of_lead(&mut kids);
+        }
         let kids = match self.of_hasher_or_range(name, kids) {
             Ok(done) => return Ok(done.at(self.span(start, end))),
             Err(kids) => kids,

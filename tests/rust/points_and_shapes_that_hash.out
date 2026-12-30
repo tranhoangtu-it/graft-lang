@@ -1,0 +1,8 @@
+Dot(P { x: 1.0, y: 2.0 }) 2
+Line { a: P { x: 1.0, y: 2.0 }, b: P { x: 1.0, y: 2.0 } } 1
+Poly([P { x: 1.0, y: 2.0 }, P { x: 1.0, y: 2.0 }]) 1
+Poly([P { x: 1.0, y: 2.0 }]) 2
+true false true
+2
+2 true
+true

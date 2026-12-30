@@ -261,8 +261,9 @@ impl<'s> Checker<'s> {
             let callee = self.own_callee(full)?;
             return Some(self.call_function(n, name, callee, Some(first.clone()), None, cx));
         }
-        let of = own_type(elem)?;
-        let callee = self.own_callee(format!("{of}::{name}"))?;
+        let base = format!("{}::{name}", own_type(elem)?);
+        let several = self.sigs.told_apart(&base, 0, list).map(str::to_string);
+        let callee = self.own_callee(several.unwrap_or(base))?;
         Some(self.call_function(n, name, callee, Some(first.clone()), None, cx))
     }
 

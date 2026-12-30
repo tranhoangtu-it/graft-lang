@@ -49,6 +49,26 @@ fn is_copy(n: &Node) -> bool {
     n.kind == Kind::Call && n.kids.len() == 1 && copies.contains(&n.val.as_str())
 }
 
+/// `texts.map(|t| t.to_string())`, which copies each value and does nothing else.
+fn copies_each(n: &Node) -> bool {
+    let [_, each] = n.kids.as_slice() else {
+        return false;
+    };
+    let [bind, body] = each.kids.as_slice() else {
+        return false;
+    };
+    let mut value = match body.kids.as_slice() {
+        [only] => only,
+        _ => return false,
+    };
+    let takes = |v: &Node| v.kind == Kind::Call && v.val == "<string>::from" && v.kids.len() == 1;
+    while is_copy(value) || takes(value) || value.kind == Kind::Ref {
+        value = &value.kids[0];
+    }
+    let is_map = n.kind == Kind::Call && n.val == ".map" && each.kind == Kind::Lambda;
+    is_map && value.kind == Kind::Var && value.val == bind.val
+}
+
 /// The names of a function in the order in which they are declared, for a comparison that does
 /// not go by them.
 #[derive(Default)]
@@ -73,7 +93,8 @@ impl<'n> Names<'n> {
 
     /// The tree without copies, `&` and `*`, and with numbers for its names.
     fn sense(&mut self, n: &'n Node) -> Node {
-        if is_copy(n) || n.kind == Kind::Ref || n.kind == Kind::Unary && n.val == "*" {
+        let is_star = n.kind == Kind::Unary && n.val == "*";
+        if is_copy(n) || copies_each(n) || n.kind == Kind::Ref || is_star {
             return self.sense(&n.kids[0]);
         }
         let declares = matches!(
