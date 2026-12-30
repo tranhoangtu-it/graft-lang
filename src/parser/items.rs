@@ -554,7 +554,8 @@ impl Parser {
             traits::as_text(&mut f, name);
             self.tails = true;
         }
-        if self.tails || f.val == "main" {
+        // One of a module is read like that too when it is read without its module.
+        if self.tails || f.val == "main" || f.val.starts_with("main__") {
             if self.beside.ends {
                 super::stmts::note_lasts(&mut f.kids[3]);
             }

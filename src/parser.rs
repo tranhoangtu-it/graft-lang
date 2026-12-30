@@ -247,7 +247,7 @@ pub(crate) fn parse_library(src: &str, file: u32) -> R<ParsedFile> {
         library: true,
         ..Beside::default()
     };
-    parse_with(src, file, "", beside).map_err(|mut errors| errors.swap_remove(0))
+    parse_with(src, file, "", beside, false).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Parses a file whose items are in `module`: each bears its full name.
@@ -255,9 +255,9 @@ pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
     parse_all(src, file, module).map_err(|mut errors| errors.swap_remove(0))
 }
 
-/// Parses text that stands beside other declarations.
+/// Parses an item in its canonical form that stands beside other declarations.
 pub(crate) fn parse_beside(src: &str, module: &str, beside: &Beside) -> R<ParsedFile> {
-    parse_with(src, 0, module, beside.clone()).map_err(|mut errors| errors.swap_remove(0))
+    parse_with(src, 0, module, beside.clone(), true).map_err(|mut errors| errors.swap_remove(0))
 }
 
 /// Most syntax errors reported for one file.
@@ -269,7 +269,7 @@ pub(crate) fn parse_all(
     file: u32,
     module: &str,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    parse_with(src, file, module, Beside::default())
+    parse_with(src, file, module, Beside::default(), false)
 }
 
 /// The same for one of several files. `beside` is what the others say.
@@ -279,7 +279,7 @@ pub(crate) fn parse_one_of(
     module: &str,
     beside: &Beside,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
-    parse_with(src, file, module, beside.clone())
+    parse_with(src, file, module, beside.clone(), false)
 }
 
 fn parse_with(
@@ -287,13 +287,14 @@ fn parse_with(
     file: u32,
     module: &str,
     beside: Beside,
+    is_alone: bool,
 ) -> Result<ParsedFile, Vec<SyntaxError>> {
     let mut errors = Vec::new();
     let mut toks = lex_all(src, &mut errors);
     let mut modules = None;
     // The library is written in the canonical form, and its functions are read one by one.
     if errors.is_empty() && !beside.library {
-        (modules, errors) = read_as_rust(&mut toks, module);
+        (modules, errors) = read_as_rust(&mut toks, module, is_alone);
     }
     if !errors.is_empty() {
         errors.truncate(MAX_ERRORS);
@@ -326,7 +327,11 @@ fn parse_with(
                     Some(modules) => modules.place(i, at),
                     None => i,
                 });
-                items.extend(all.map(|i| in_module(i, module)));
+                items.extend(all.map(|i| {
+                    let mut item = in_module(i, module);
+                    settle::settle_effects(&mut item);
+                    item
+                }));
             }
             Err(mut e) => {
                 if let Some(modules) = &modules {
@@ -368,10 +373,12 @@ fn parse_with(
 fn read_as_rust(
     toks: &mut Vec<Token>,
     module: &str,
+    is_alone: bool,
 ) -> (Option<nested::Modules>, Vec<SyntaxError>) {
     let found = modules::unwrap(toks);
     let mut inside = None;
-    if found.has_modules {
+    // Without its file nobody can tell what a path of an item leads to; it stays as it is.
+    if found.has_modules && !is_alone {
         match nested::flatten(toks, module, &found.tests) {
             Ok(modules) => inside = Some(modules),
             Err(errors) => return (None, errors),
@@ -1065,7 +1072,7 @@ mod tests {
                 let mut errors = Vec::new();
                 let before = lex_all(&file.text, &mut errors);
                 let mut after = before.clone();
-                errors.extend(read_as_rust(&mut after, "").1);
+                errors.extend(read_as_rust(&mut after, "", false).1);
                 assert!(errors.is_empty(), "{errors:?}");
                 assert_eq!(before.len(), after.len());
                 for (a, b) in before.iter().zip(&after) {

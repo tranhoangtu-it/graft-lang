@@ -1253,17 +1253,35 @@ impl Signatures {
             .any(|rest| rest.starts_with("::"))
     }
 
+    /// Where the function `full` of a type is declared: beside the type, or in another module.
+    pub(crate) fn placed<'n>(&'n self, full: &'n str) -> Option<&'n str> {
+        if self.function(full).is_some() {
+            return Some(full);
+        }
+        if self.impls.is_empty() {
+            return None;
+        }
+        self.impls.get(by_type(full).as_ref()).map(|f| &**f)
+    }
+
     /// The functions of the program that do what `full` does for another type on the right side
     /// of an operator.
     pub(crate) fn with_operand(&self, full: &str) -> Vec<&str> {
+        // `index_mut` does something else than `index`, for all types of an index.
+        let is_other = |r: &str| r.starts_with("_assign") || r == "_mut" || r.starts_with("_mut_");
         let is_one = |f: &&str| {
             let rest = f.strip_prefix(full);
-            // `index_mut` does something else than `index`, for all types of an index.
-            let is_other =
-                |r: &str| r.starts_with("_assign") || r == "_mut" || r.starts_with("_mut_");
             rest.is_some_and(|r| r.starts_with('_') && !is_other(r))
         };
         let mut found: Vec<&str> = self.fns.keys().map(|f| &**f).filter(is_one).collect();
+        if !self.impls.is_empty() {
+            let full = by_type(full);
+            let elsewhere = self.impls.iter().filter(|(key, _)| {
+                let rest = key.strip_prefix(full.as_ref());
+                rest.is_some_and(|r| r.starts_with('_') && !is_other(r))
+            });
+            found.extend(elsewhere.map(|(_, declared)| &**declared));
+        }
         found.sort_unstable();
         found
     }
@@ -1468,6 +1486,14 @@ fn tuple_def(count: usize) -> TypeDef {
         generics: names.to_vec(),
         is_enum: false,
         members: names.iter().map(field).collect(),
+    }
+}
+
+/// The name by which a function of a type is found that is declared in another module than it.
+fn by_type(full: &str) -> Cow<'_, str> {
+    match full.rsplit_once("::") {
+        Some((owner, last)) if !owner.starts_with('<') => format!("<{owner}>::{last}").into(),
+        _ => full.into(),
     }
 }
 

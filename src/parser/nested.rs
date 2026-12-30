@@ -40,8 +40,19 @@ const END: &str = "__";
 struct Declared {
     /// Those of an enum.
     variants: Vec<String>,
-    /// It is a struct with braces, whose name alone is no value.
-    has_fields: bool,
+    /// A path can go on from it, as from a type.
+    is_type: bool,
+    /// It can be called or is a value: a function or a struct without names for its fields.
+    is_value: bool,
+}
+
+/// What a name is asked for. A type and a function can have the same one.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    /// What follows in the path is in it.
+    More,
+    Call,
+    Any,
 }
 
 /// A name that a `use` gives.
@@ -105,6 +116,10 @@ fn word(t: Option<&Token>) -> Option<&str> {
         Some(T::Ident(w)) => Some(w),
         _ => None,
     }
+}
+
+fn is_word_at(toks: &[Token], at: usize, own: &str) -> bool {
+    word(toks.get(at)) == Some(own)
 }
 
 /// Whether a path says where it starts, as in `super::name`.
@@ -334,7 +349,9 @@ impl Look {
         if toks[at].t == T::Enum && has_brace {
             known.variants = variants_of(toks, at + head);
         }
-        known.has_fields |= toks[at].t == T::Struct && has_brace;
+        let is_function = matches!(toks[at].t, T::Fn | T::Const) || is_word_at(toks, at, "static");
+        known.is_type |= !is_function;
+        known.is_value |= is_function || toks[at].t == T::Struct && !has_brace;
     }
 
     /// Reads the `use` at `at` and returns where what follows it starts.
@@ -411,6 +428,18 @@ fn is_member(toks: &[Token], at: usize, around: Around) -> bool {
     }
 }
 
+/// Whether the name at `at` is that of a function: it is called, or it is `Err` that is handed on
+/// like one.
+fn is_called(toks: &[Token], at: usize) -> bool {
+    let next = |n: usize| toks.get(at + n).map(|t| &t.t);
+    let is_variant = matches!(word(toks.get(at)), Some("Some" | "Ok" | "Err"));
+    let before = at.checked_sub(1).map(|i| &toks[i].t);
+    next(1) == Some(&T::LParen)
+        || is_variant
+            && matches!(before, Some(T::LParen | T::Comma))
+            && matches!(next(1), Some(T::RParen | T::Comma))
+}
+
 /// The parts of a path, and what follows them from the first `.` on.
 fn split(path: &str) -> (Vec<String>, &str) {
     let end = path.find('.').unwrap_or(path.len());
@@ -473,20 +502,28 @@ impl Modules {
 
     // ---- what a name means ------------------------------------------------
 
-    /// What `name` is in `module`, as it is seen there and from outside. With `more` something
-    /// inside of it is meant, so that a module comes first.
-    fn member(&self, module: usize, name: &str, more: bool, depth: usize) -> Option<Meaning> {
+    /// Whether what `own` declares can be what a name is asked for.
+    fn fits(own: &Declared, asked: For) -> bool {
+        match asked {
+            For::More => own.is_type,
+            For::Call => own.is_value,
+            For::Any => true,
+        }
+    }
+
+    /// What `name` is in `module`, as it is seen there and from outside.
+    fn member(&self, module: usize, name: &str, asked: For, depth: usize) -> Option<Meaning> {
         let m = &self.all[module];
         let inside = m.inside.get(name).map(|k| Meaning::Module(*k));
-        if more && inside.is_some() {
+        if asked == For::More && inside.is_some() {
             return inside;
         }
-        if m.declared.contains_key(name) {
+        if m.declared.get(name).is_some_and(|d| Self::fits(d, asked)) {
             return Some(Meaning::Item(module, name.to_string(), Vec::new()));
         }
         inside.or_else(|| {
             let own = m.imports.iter().filter(|i| i.within.is_none());
-            self.given(own, name, more, depth)
+            self.given(own, name, asked, depth)
         })
     }
 
@@ -495,15 +532,21 @@ impl Modules {
         &'i self,
         imports: impl Iterator<Item = &'i Import> + Clone,
         name: &str,
-        more: bool,
+        asked: For,
         depth: usize,
     ) -> Option<Meaning> {
         let own = imports.clone().filter(|i| i.name == name);
-        let mut own = own.filter_map(|i| i.means.clone());
+        let mut own = own.filter_map(|i| i.means.clone()).filter(|m| match m {
+            Meaning::Item(of, own, rest) if rest.is_empty() => {
+                let own = self.all[*of].declared.get(own);
+                own.is_none_or(|d| Self::fits(d, asked))
+            }
+            _ => true,
+        });
         own.next().or_else(|| {
             let all = imports.filter(|i| i.name == "*" && depth < 8);
             let mut all = all.filter_map(|i| match i.means.as_ref()? {
-                Meaning::Module(of) => self.member(*of, name, more, depth + 1),
+                Meaning::Module(of) => self.member(*of, name, asked, depth + 1),
                 Meaning::Item(of, own, rest) if rest.is_empty() => {
                     let variants = &self.all[*of].declared.get(own)?.variants;
                     let is_one = variants.iter().any(|v| v == name);
@@ -516,7 +559,7 @@ impl Modules {
     }
 
     /// What the first name of a path means.
-    fn head(&self, seen: Seen, name: &str, more: bool) -> Option<Meaning> {
+    fn head(&self, seen: Seen, name: &str, asked: For) -> Option<Meaning> {
         let m = &self.all[seen.module];
         let mut blocks: Vec<&Import> = m.imports.iter().filter(|i| i.within.is_some()).collect();
         blocks.retain(|i| {
@@ -525,22 +568,15 @@ impl Modules {
         });
         // The innermost block comes first.
         blocks.sort_by_key(|i| i.within.map(|(from, to)| to - from));
-        if let Some(found) = self.given(blocks.into_iter(), name, more, 0) {
+        if let Some(found) = self.given(blocks.into_iter(), name, asked, 0) {
             return Some(found);
         }
-        // `Circle(..)` is a variant where the struct of that name has braces.
-        if seen.is_called && m.declared.get(name).is_some_and(|d| d.has_fields) {
-            let own = m.imports.iter().filter(|i| i.within.is_none());
-            if let Some(found) = self.given(own, name, more, 0) {
-                return Some(found);
-            }
-        }
-        let found = self.member(seen.module, name, more, 0);
+        let found = self.member(seen.module, name, asked, 0);
         found.or_else(|| {
             // In a program in Graft what the modules around this one have is seen as well.
             let around = std::iter::successors(m.parent, |outer| self.all[*outer].parent);
             let mut around = around.filter(|_| !ALWAYS.contains(&name));
-            around.find_map(|outer| self.member(outer, name, more, 0))
+            around.find_map(|outer| self.member(outer, name, asked, 0))
         })
     }
 
@@ -554,12 +590,12 @@ impl Modules {
     }
 
     /// Goes on from `from` to what `name` is there.
-    fn step(&self, from: Meaning, name: &str, more: bool) -> Option<Meaning> {
+    fn step(&self, from: Meaning, name: &str, asked: For) -> Option<Meaning> {
         Some(match from {
             Meaning::Module(m) => match name {
                 "self" => Meaning::Module(m),
                 "super" => self.up(m),
-                _ => self.member(m, name, more, 0)?,
+                _ => self.member(m, name, asked, 0)?,
             },
             Meaning::Item(m, own, mut rest) => {
                 rest.push(name.to_string());
@@ -592,14 +628,16 @@ impl Modules {
     /// What a path means, if it leads to something in this file or starts with a word such as
     /// `super`.
     fn resolve(&self, seen: Seen, path: &[String]) -> Option<Meaning> {
-        let (first, rest) = path.split_first()?;
+        let first = path.first()?;
+        let last = if seen.is_called { For::Call } else { For::Any };
+        let asked = |at: usize| if at < path.len() { For::More } else { last };
         let of_file =
             !self.file.is_empty() && path.len() > self.file.len() && path.starts_with(&self.file);
         let (mut found, mut at) = match first.as_str() {
             "self" => (Meaning::Module(seen.module), 1),
             "super" => (self.up(seen.module), 1),
             "crate" => (self.outside(Vec::new()), 1),
-            _ => match self.head(seen, first, !rest.is_empty()) {
+            _ => match self.head(seen, first, asked(1)) {
                 Some(found) => (found, 1),
                 None if of_file => (Meaning::Module(0), self.file.len()),
                 None => return None,
@@ -608,7 +646,7 @@ impl Modules {
         while let Some(name) = path.get(at) {
             let here = found.clone();
             at += 1;
-            found = match self.step(found, name, at < path.len()) {
+            found = match self.step(found, name, asked(at)) {
                 Some(found) => found,
                 // A file beside this one can have it.
                 None => {
@@ -997,7 +1035,7 @@ pub(super) fn flatten(
         let seen = Seen {
             module: module[i],
             at: i,
-            is_called: toks.get(i + 1).is_some_and(|t| t.t == T::LParen),
+            is_called: is_called(toks, i),
         };
         match &t.t {
             T::Ident(path) => {

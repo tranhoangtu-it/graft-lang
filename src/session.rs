@@ -912,14 +912,18 @@ mod tests {
                 else {
                     continue;
                 };
-                let Ok(mut parsed) = parse_all(&text, 0, "") else {
-                    continue;
-                };
-                let beside = Beside::of(&parsed.items);
-                for item in &mut parsed.items {
-                    count += 1;
-                    if let Err(why) = read_back(item, &beside) {
-                        wrong.push(format!("{} {}: {why}", path.display(), item.val));
+                // As it is, and with all of it in a module.
+                let inside = format!("mod inside {{\n{text}\n}}\n");
+                for text in [text, inside] {
+                    let Ok(mut parsed) = parse_all(&text, 0, "") else {
+                        continue;
+                    };
+                    let beside = Beside::of(&parsed.items);
+                    for item in &mut parsed.items {
+                        count += 1;
+                        if let Err(why) = read_back(item, &beside) {
+                            wrong.push(format!("{} {}: {why}", path.display(), item.val));
+                        }
                     }
                 }
             }
