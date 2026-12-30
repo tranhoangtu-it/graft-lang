@@ -1092,6 +1092,26 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if callee.full == "std::option::flatten" {
+            // `for x in lists.get(key).into_iter().flatten()`: what is in the list, if there is one.
+            let inside = first.as_ref().map(|l| cx.resolve(l.ty).target());
+            let list = match inside {
+                Some(Ty::Named("option", [inside])) => Some(cx.resolve(*inside).target()),
+                _ => None,
+            };
+            let is_list = list.is_some_and(|t| t.element().is_some() || t.items().is_some());
+            let sigs: &'s Signatures = self.sigs;
+            let other = "std::option::unwrap_or_default";
+            if let Some(sig) = sigs.function(other).filter(|_| is_list) {
+                let callee = Callee {
+                    full: other.to_string(),
+                    sig,
+                    fits: true,
+                    of: None,
+                };
+                return self.call_function(n, name, callee, first, want, cx);
+            }
+        }
         let is_wide = |types: &Vec<Ty>| types.iter().any(|t| t.is_wide());
         if cx.type_args.as_ref().is_some_and(is_wide) {
             // `(1..=30).product::<u128>()`: a range has the usual numbers only.
