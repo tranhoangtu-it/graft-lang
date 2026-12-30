@@ -17,7 +17,7 @@ use super::{add, internal, Lowerer, R};
 use crate::instance::{Glue, Instance};
 use crate::ir::{Bin, Callee, Expr, Func, Stmt};
 use crate::traits::{DEBUG, DISPLAY};
-use crate::types::Ty;
+use crate::types::{intern, Ty};
 
 /// Where the first words of a table are, in bytes.
 const DROP: i64 = 8;
@@ -142,8 +142,8 @@ impl Lowerer<'_> {
         for inside in self.shown_ways(of) {
             words.push(Word::Code(self.need(Instance::Glue(Glue::Say(inside), ty))));
         }
-        for (_, method) in types.dispatched(of) {
-            let Some((name, args)) = types.function_for(ty, &method.name, &[]) else {
+        for (by, method) in types.dispatched(of) {
+            let Some((name, args)) = types.function_for_trait(ty, by, &method.name, &[]) else {
                 return internal(format!("`{}` has no `{}`", ty.name(), method.name));
             };
             let is_taken = !matches!(method.sig.params.first(), Some(Ty::Ref(..)));
@@ -346,8 +346,12 @@ impl Lowerer<'_> {
     /// cell: takes the value out and frees the cell.
     pub(super) fn taken(&mut self, name: &'static str, ty: Ty, symbol: String) -> R<Func> {
         let types = self.types;
-        let function = name.rsplit_once("::").map_or(name, |(_, last)| last);
-        let found = types.function_for(ty, function, &[]);
+        let (owner, function) = name.rsplit_once("::").unwrap_or(("", name));
+        let by = owner.trim_end_matches('>').split_once(" as ");
+        let found = match by {
+            Some((_, by)) => types.function_for_trait(ty, Ty::Dyn(intern(by), &[]), function, &[]),
+            None => types.function_for(ty, function, &[]),
+        };
         let (Some(sig), Some((name, args))) = (types.function(name), found) else {
             return internal(format!("no function `{name}`"));
         };
@@ -396,7 +400,9 @@ impl Lowerer<'_> {
         match args.first() {
             None | Some(Ty::Dyn(..)) => (name, args),
             Some(ty) => {
-                let found = self.types.function_for(*ty, &method.name, rest);
+                let owner = name.rsplit_once("::").map_or(name, |(owner, _)| owner);
+                let of = Ty::Dyn(intern(owner), &[]);
+                let found = self.types.function_for_trait(*ty, of, &method.name, rest);
                 found.unwrap_or((name, args))
             }
         }

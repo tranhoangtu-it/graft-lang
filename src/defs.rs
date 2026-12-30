@@ -175,6 +175,17 @@ pub(crate) fn without_types(name: &str) -> (&str, Option<&str>) {
     all.map_or((name, None), |(name, types)| (name, Some(types)))
 }
 
+/// `Dog::name` for `<Dog as Pet>::name`: what a type has for a trait is its own, unless it has
+/// several functions of the name.
+pub(crate) fn without_trait(name: &str) -> Option<String> {
+    let (owner, own) = name.strip_prefix('<')?.split_once(">::")?;
+    let (of, _) = owner.split_once(" as ")?;
+    Some(match BUILTIN_TYPES.contains(&of) || of.contains("::") {
+        true => format!("<{of}>::{own}"),
+        false => format!("{of}::{own}"),
+    })
+}
+
 /// A full name without its module.
 pub fn last_part(name: &str) -> &str {
     name.rsplit_once("::").map_or(name, |(_, last)| last)
@@ -592,6 +603,10 @@ impl Signatures {
             return;
         }
         let owner = owner.trim_matches(['<', '>']);
+        let (owner, by) = match owner.split_once(" as ") {
+            Some((owner, by)) => (owner, Some(by)),
+            None => (owner, None),
+        };
         let of = match BUILTIN_TYPES.contains(&owner) {
             true => owner,
             false => match self.find_type(owner, module) {
@@ -599,8 +614,12 @@ impl Signatures {
                 None => return,
             },
         };
-        self.impls
-            .insert(format!("<{of}>::{last}"), full.to_string());
+        let known = match by {
+            // One of several that the type has under this name.
+            Some(by) => format!("<{of} as {}>::{last}", last_part(by)),
+            None => format!("<{of}>::{last}"),
+        };
+        self.impls.insert(known, full.to_string());
     }
 
     pub fn remove(&mut self, name: &str) {
@@ -863,6 +882,12 @@ impl Signatures {
         found.or_else(|| {
             // `shapes::Square::name` that stands in another module than the type.
             let (of, last) = name.rsplit_once("::").filter(|_| !self.impls.is_empty())?;
+            if let Some((of, by)) = of.trim_matches(['<', '>']).split_once(" as ") {
+                let ty = self.find_type(of, module).unwrap_or(of);
+                let full = format!("<{ty} as {}>::{last}", last_part(by));
+                let full = self.impls.get(&full)?;
+                return Some((full.clone(), self.function(full)?));
+            }
             let of = self.find_type(of, module)?;
             let full = self.impls.get(&format!("<{of}>::{last}"))?;
             Some((full.clone(), self.function(full)?))
@@ -1040,11 +1065,12 @@ impl Signatures {
     /// Whether a value of a type with a function `drop` can be behind this `dyn`.
     fn can_end(&self, of: Ty) -> bool {
         let functions = self.dispatched(of);
-        let asked: Vec<&str> = functions.iter().map(|(_, m)| m.name.as_str()).collect();
         self.types.keys().any(|name| {
             let ty = Ty::with_args(name, &[]);
-            let has = |f: &&str| self.has_own(ty, f);
-            let is_one = !asked.is_empty() && asked.iter().all(has);
+            let has = |(by, m): &(Ty, &crate::traits::Method)| {
+                self.has_own(ty, &m.name) || self.for_trait(ty, *by, &m.name).is_some()
+            };
+            let is_one = !functions.is_empty() && functions.iter().all(has);
             let end = self.without_copy(ty).filter(|_| is_one);
             end.is_some_and(|t| self.destructor(t).is_some())
         })

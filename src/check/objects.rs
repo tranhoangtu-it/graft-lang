@@ -309,7 +309,7 @@ impl Checker<'_> {
             };
             let name = last_part(owner);
             let missing = def.consts.iter().find(|(c, _)| {
-                let own = sigs.own_name(ty, c);
+                let own = sigs.for_trait(ty, part, c).or_else(|| sigs.own_name(ty, c));
                 own.is_none_or(|full| sigs.constant(&full).is_none())
             });
             if let Some((c, _)) = missing {
@@ -321,7 +321,7 @@ impl Checker<'_> {
             // What depends on them has to be looked at again when one of them changes.
             self.implied
                 .extend(def.methods.iter().map(|m| m.name.clone()));
-            let own = |m: &str| sigs.function_of(ty, m);
+            let own = |m: &str| sigs.function_by(ty, part, m);
             let missing = def.methods.iter().filter(|m| own(&m.name).is_none());
             let missing: Vec<&str> = missing.map(|m| m.name.as_str()).collect();
             if !missing.is_empty() && is_of_streams(owner) {

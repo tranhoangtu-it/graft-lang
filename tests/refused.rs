@@ -500,3 +500,35 @@ fn what_would_get_lost_without_a_word_is_refused() {
         assert_eq!(diag_codes(src), [code], "{src}");
     }
 }
+
+/// Where a type has a function of one name for each of two traits, a call has to say which one is
+/// meant, and one of the type itself does not take the place of what `derive` makes.
+#[test]
+fn functions_of_the_same_name_are_told_apart_or_refused() {
+    let refused = [
+        (
+            "E0102",
+            "trait A { fn f(&self) -> i64; }\ntrait B { fn f(&self) -> i64; }\nstruct S;\nimpl A for S { fn f(&self) -> i64 { 1 } }\nimpl B for S { fn f(&self) -> i64 { 2 } }\nfn main() { println!(\"{}\", S.f()); }\n",
+            "say which one is meant, as in `A::f(..)`",
+        ),
+        (
+            "E0009",
+            "#[derive(PartialEq, PartialOrd)]\nstruct Card { rank: u8 }\nimpl Card { fn cmp(&self, o: &Card) -> bool { self.rank > o.rank } }\nfn main() { println!(\"{}\", Card { rank: 1 }.cmp(&Card { rank: 2 })); }\n",
+            "give it another name",
+        ),
+        (
+            "E0102",
+            "use std::fmt;\nstruct C;\nfn mark(f: &mut fmt::Formatter<'_>) -> fmt::Result { if f.alternate() { write!(f, \"#\")?; } write!(f, \"x\") }\nimpl fmt::Display for C { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { mark(f) } }\nfn main() { println!(\"{:#}\", C); }\n",
+            "is known in the function `fmt` alone",
+        ),
+    ];
+    for (code, src, says) in refused {
+        let found = match common::project_from(src) {
+            Ok(project) => graft::check::check_project(&project),
+            Err(error) => vec![*error],
+        };
+        let first = found.first().expect("it is refused");
+        assert_eq!(first.code, code, "{}", first.message);
+        assert!(first.message.contains(says), "{}", first.message);
+    }
+}

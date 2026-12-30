@@ -183,6 +183,21 @@ impl Parser {
             let msg = "a function `drop` that takes nothing but `self` runs when a value goes away, and stands in `impl Drop for Name`; give this one another name";
             return self.err("E0009", msg.to_string());
         }
+        if of_trait.is_empty() {
+            let derives = |f: &&Node| f.kind == Kind::Fn && self.derives(&owner, &f.val);
+            if let Some(f) = items.iter().find(derives) {
+                let msg = format!(
+                    "`{0}` has a `{1}` that `derive` makes, and this one beside it is another function in Rust; here there would be this one alone, for operators and `sort` as well, so give it another name",
+                    owner, f.val
+                );
+                return Err(SyntaxError {
+                    code: "E0009",
+                    msg,
+                    start: f.span.start,
+                    end: f.span.end,
+                });
+            }
+        }
         items.extend(self.functions_given(of_trait, trait_args, &items)?);
         if let Some(from) = made_of {
             items = self.made_from(&owner, from, items)?;
@@ -191,8 +206,15 @@ impl Parser {
             items = self.gone_through(&owner, changes, items)?;
         }
         items = self.of_operator(&owner, named, (of_trait, operand), items)?;
+        let of = last_part(owner.trim_matches(['<', '>'])).to_string();
+        let is_own_trait = self.traits.contains_key(of_trait);
         for item in items.iter_mut().filter(|_| !owner.is_empty()) {
-            item.val = format!("{owner}::{}", item.val);
+            // Only a trait of the program has a function that others have as well.
+            let is_one_of_many = is_own_trait && self.is_several(&of, &item.val);
+            item.val = match is_one_of_many {
+                true => super::several::for_trait(&owner, of_trait, &item.val),
+                false => format!("{owner}::{}", item.val),
+            };
         }
         self.of_type = None;
         self.aliases = aliases;
@@ -203,6 +225,26 @@ impl Parser {
             first.comments.splice(0..0, above.into_iter().chain(inside));
         }
         Ok(items)
+    }
+
+    /// Whether the type `of` has a function called `own` by what stands in its `derive`.
+    fn derives(&self, of: &str, own: &str) -> bool {
+        let by: &[&str] = match own {
+            "eq" => &["PartialEq"],
+            "cmp" => &["Ord", "PartialOrd"],
+            "partial_cmp" => &["PartialOrd"],
+            _ => return false,
+        };
+        let mut all = self.derived.iter();
+        all.any(|(ty, derived)| ty == of && by.contains(&derived.as_str()))
+    }
+
+    /// Whether a type of the file has several functions of a name.
+    fn is_several(&self, of: &str, own: &str) -> bool {
+        // `impl Named for Vec<T>`
+        let is_it = |name: &str| name == of || name.to_lowercase() == of.to_lowercase();
+        let mut all = self.several.iter();
+        !self.several.is_empty() && all.any(|(name, function)| function == own && is_it(name))
     }
 
     pub(super) fn item(&mut self) -> R<Node> {
@@ -565,15 +607,16 @@ impl Parser {
         match self.peek() {
             T::Ident(w) if is_of_type(w) => self.path("a function name"),
             T::Lt => {
-                self.name_of_type()?;
+                self.name_of_type(true)?;
                 self.path("a function name")
             }
             _ => self.ident("a function name"),
         }
     }
 
-    /// `<vec>::total`, `<Circle as Shape>::area` and the like as one name.
-    pub(super) fn name_of_type(&mut self) -> R<()> {
+    /// `<vec>::total`, `<Circle as Shape>::area` and the like as one name. The trait says no more
+    /// than the type, unless that has several functions of the name, see `several.rs`.
+    pub(super) fn name_of_type(&mut self, is_declared: bool) -> R<()> {
         let (start, _) = self.expect(T::Lt)?;
         let of = match (self.peek(), self.peek2()) {
             // `vec` alone is no type.
@@ -592,10 +635,14 @@ impl Parser {
             }
         };
         let mut by_trait = None;
+        let mut trait_name = String::new();
         if self.is_word("as") {
             self.bump()?;
             let of = |w: &str| matches!(crate::defs::last_part(w), "From" | "TryFrom" | "FromStr");
             by_trait = Some(matches!(self.peek(), T::Ident(w) if of(w)));
+            if let T::Ident(w) = self.peek() {
+                trait_name.clone_from(w);
+            }
             self.bounds()?;
         }
         self.close_angle()?;
@@ -615,8 +662,13 @@ impl Parser {
         let plain = plain.filter(|_| is_of_rust && super::said::belongs_to_numbers(&function));
         let is_number = |of: &&str| Ty::parse(of).is_some_and(|t| t.is_scalar() || t.is_wide());
         let of = plain.filter(is_number).unwrap_or(&of);
+        let is_kept = is_declared || self.beside.by_trait.contains(&function);
+        let name = match is_kept && !self.is_of_library(&trait_name) {
+            true => super::several::for_trait(of, last_part(&trait_name), &function),
+            false => format!("{of}::{function}"),
+        };
         let token = &mut self.toks[self.pos];
-        token.t = T::Ident(format!("{of}::{function}"));
+        token.t = T::Ident(name);
         token.start = start;
         Ok(())
     }

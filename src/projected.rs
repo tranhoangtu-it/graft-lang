@@ -94,13 +94,14 @@ impl Signatures {
             _ => {}
         }
         let wanted = following(Ty::Param(SELF), name.trim_start_matches(':'));
-        for def in self.traits.values() {
+        for (trait_name, def) in &self.traits {
             for m in &def.methods {
                 let mut asked = m.sig.params.iter().chain([&m.sig.ret]);
                 if !asked.any(|t| t.any(&mut |t| t == wanted)) {
                     continue;
                 }
-                let Some((full, args)) = self.function_for(of, &m.name, &[]) else {
+                let by = Ty::Dyn(crate::types::intern(trait_name), &[]);
+                let Some((full, args)) = self.function_for_trait(of, by, &m.name, &[]) else {
                     continue;
                 };
                 let has = self.function(full)?;

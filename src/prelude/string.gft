@@ -299,6 +299,17 @@ fn write_line(to: &mut string, text: &string) {
     to.push('\n');
 }
 
+// `write!(out, ..)` as what a function gives: a text takes everything.
+fn write_formatted(to: &mut string, text: &string) -> result<unit, string> {
+    to += text;
+    ok()
+}
+
+fn write_formatted_line(to: &mut string, text: &string) -> result<unit, string> {
+    write_line(to, text);
+    ok()
+}
+
 // The lines without their line breaks. A line break at the end starts no new line.
 fn lines(s: &string) -> vec<string> {
     let mut out: vec<string> = [];

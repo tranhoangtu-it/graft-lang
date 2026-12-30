@@ -1,0 +1,11 @@
+square with 4.0 | priced 100
+square | cheap square
+square square with 4.0 1 | priced 100
+own 2x3 | rect with 6.0
+Rect { w: 4.0, h: 4.0 } | Rect { w: 1.0, h: 2.0 }
+rect rect with 6.0 2 Sq<square with 4.0>
+p2 n2
+n2+n2
+["square with 1.0", "square with 9.0"]
+p2
+["n2"]

@@ -21,6 +21,16 @@ pub(super) struct Given {
     functions: Vec<(String, Vec<Token>)>,
     /// All that it asks for.
     pub(super) asks: Vec<Asked>,
+    /// Its constants, with or without a value.
+    consts: Vec<String>,
+}
+
+impl Given {
+    /// The functions and constants that a type with the trait has.
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        let asked = self.asks.iter().map(|a| a.name.as_str());
+        asked.chain(self.consts.iter().map(String::as_str))
+    }
 }
 
 /// What stands after the `:` of a type parameter, or after `impl` or `dyn`.
@@ -173,6 +183,9 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
                 .collect(),
             functions: given_in(inside),
             asks: asked_in(inside),
+            consts: super::several::declared_in(toks, open)
+                .filter_map(|(kind, name)| (*kind == T::Const).then(|| name.to_string()))
+                .collect(),
         };
         traits.insert(name.clone(), given);
     }
@@ -220,6 +233,19 @@ fn declared(toks: &[Token], word: &T) -> HashMap<String, Vec<String>> {
         }
     }
     found
+}
+
+/// By which traits `#[derive(..)]` lets values of the type `name` be compared, which is declared
+/// after the tokens `before`.
+fn compared<'t>(before: &'t [Token], name: &'t str) -> impl Iterator<Item = (String, String)> + 't {
+    let head = before.iter().rev();
+    let head = head.take_while(|t| !matches!(t.t, T::RBrace | T::Semi));
+    head.filter_map(move |t| match &t.t {
+        T::Ident(w) if matches!(w.as_str(), "PartialEq" | "PartialOrd" | "Ord") => {
+            Some((name.to_string(), w.clone()))
+        }
+        _ => None,
+    })
 }
 
 /// Whether the type that goes on after a `[` says how many elements it has.
@@ -375,6 +401,7 @@ pub(super) fn as_text(function: &mut Node, name: &str) {
     let mut body = function.kids[3].clone();
     let span = body.span;
     super::debug::settle(&mut body, &out);
+    hands_on(&mut body, &out);
     let unknown = Node::new(Kind::Type, "_", vec![]).at(span);
     let empty = Node::new(Kind::Str, "", vec![]).at(span);
     let mut body = written(body, &out, true);
@@ -393,6 +420,39 @@ pub(super) fn as_text(function: &mut Node, name: &str) {
     function.kids[0].kids.truncate(1);
     function.kids[1] = string;
     function.kids[3] = Node::new(Kind::Block, "", stmts).at(span);
+}
+
+/// What a program ends with in Rust when a function for `Display` fails, as `println!` tells it.
+const FAILED: &str = "a formatting trait implementation returned an error";
+
+/// A value of the type `fmt::Result` that has to be a success.
+fn succeeds(v: Node) -> Node {
+    let span = v.span;
+    let why = Node::new(Kind::Str, FAILED, vec![]).at(span);
+    Node::new(Kind::Call, ".expect", vec![v, why]).at(span)
+}
+
+/// Lends the text `out` to the functions that a function for `Display` hands its `f` on to, and
+/// lets the program end where one of them fails: the function gives a text here.
+fn hands_on(n: &mut Node, out: &str) {
+    if n.kind == Kind::Lambda {
+        return;
+    }
+    n.kids.iter_mut().for_each(|k| hands_on(k, out));
+    match n.kind {
+        Kind::Try => {
+            let value = n.kids.swap_remove(0);
+            *n = succeeds(value);
+        }
+        Kind::Call => {
+            let first = usize::from(n.val.starts_with('.'));
+            let is_it = |k: &&mut Node| k.kind == Kind::Var && k.val == out;
+            for k in n.kids.iter_mut().skip(first).filter(is_it) {
+                *k = Node::new(Kind::Ref, "&mut", vec![k.clone()]).at(k.span);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Reads what a function for `Display` asks `f` about the placeholder, `f.width()` and the like,
@@ -467,7 +527,16 @@ fn done(v: Node, out: &str) -> Option<Node> {
     let span = v.span;
     match v.kind {
         Kind::Call if v.val == "ok" => None,
+        Kind::Call if v.val == "err" => {
+            let why = Node::new(Kind::Str, FAILED, vec![]).at(span);
+            let stop = Node::new(Kind::Call, "panic", vec![why]).at(span);
+            Some(Node::new(Kind::ExprStmt, "", vec![stop]).at(span))
+        }
         Kind::If | Kind::Match => Some(inside(v, out, true)),
+        // `self.write_to(f)`
+        Kind::Call | Kind::Var if !super::habits::writes(&v) && !super::debug::ends(&v) => {
+            Some(Node::new(Kind::ExprStmt, "", vec![succeeds(v)]).at(span))
+        }
         _ if is_value(&v) => Some(Node::new(Kind::ExprStmt, "", vec![v]).at(span)),
         _ => Some(inside(v, out, false)),
     }
@@ -515,6 +584,7 @@ impl Parser {
                 T::Struct | T::Enum => {
                     has_types |= t.t == T::Struct;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
+                        self.derived.extend(compared(&self.toks[..i], name));
                         self.beside.declares(name);
                         if self.toks.get(i + 2).is_some_and(|t| t.t == T::Lt) {
                             let told = told_by_bounds(&self.toks, i + 2);
@@ -594,6 +664,9 @@ impl Parser {
                 let functions = given.asks.iter();
                 functions.for_each(|a| self.beside.asks_for(&a.name));
             }
+            self.several = super::several::look(&self.toks, &self.traits);
+            let named = self.several.iter().map(|(_, name)| name.clone());
+            self.beside.by_trait.extend(named);
         }
         if has_types {
             self.fields = read_fields(&self.toks);
@@ -614,6 +687,17 @@ impl Parser {
     /// Whether the program declares a trait of this name.
     fn is_own_trait(&self, name: &str) -> bool {
         self.beside.traits.iter().any(|t| t == name)
+    }
+
+    /// Whether it is no name of a trait of the program.
+    pub(super) fn is_of_library(&self, name: &str) -> bool {
+        const OTHERS: [&str; 7] = [
+            "Display", "Debug", "ToString", "Error", "Read", "Write", "BufRead",
+        ];
+        let last = crate::defs::last_part(name);
+        let is_known =
+            EVERY_TYPE.contains(&last) || CALCULATES.contains(&last) || OTHERS.contains(&last);
+        name.is_empty() || is_known && !self.is_own_trait(last)
     }
 
     /// Refuses a trait that a type cannot have functions for.
@@ -661,7 +745,7 @@ impl Parser {
             self.pos = pos;
             let mut item = item?;
             if let Some((ty, _)) = &self.of_type {
-                name_traits(&mut item, known, *ty, name, &self.traits);
+                name_traits(&mut item, known, *ty, name, &self.traits, &self.several);
             }
             more.push(item);
         }

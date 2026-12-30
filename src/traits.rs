@@ -176,7 +176,8 @@ impl Signatures {
         let (of, name) = full.rsplit_once("::")?;
         let def = self.traits.get(of)?;
         def.consts.iter().find(|(n, _)| n == name)?;
-        self.own_name(ty, name)
+        self.for_trait(ty, Ty::Dyn(intern(of), &[]), name)
+            .or_else(|| self.own_name(ty, name))
     }
 
     /// The functions a `dyn` value brings along, in the order they have in its table.
@@ -244,6 +245,50 @@ impl Signatures {
         Some((full.clone(), self.function(full)?))
     }
 
+    /// The full name of what a type has for the trait `of` under a name that it has more than
+    /// once: `<Dog as Pet>::name`.
+    pub(crate) fn for_trait(&self, ty: Ty, of: Ty, function: &str) -> Option<String> {
+        if self.impls.is_empty() {
+            return None;
+        }
+        let Ty::Dyn(by, _) = of else {
+            return None;
+        };
+        let owner = match (library_name(ty), ty) {
+            (Some(name), _) => name,
+            (None, Ty::Named(name, _) | Ty::Dyn(name, _)) => name.to_string(),
+            _ => return None,
+        };
+        let owner = owner.trim_matches(['<', '>']);
+        let known = format!("<{owner} as {}>::{function}", crate::defs::last_part(by));
+        self.impls.get(&known).cloned()
+    }
+
+    /// The traits for which a type has a function of its own of this name, see `for_trait`.
+    pub(crate) fn traits_with(&self, ty: Ty, function: &str) -> Vec<&str> {
+        let traits = self.traits.keys();
+        let mut all: Vec<&str> = traits
+            .filter(|of| {
+                self.for_trait(ty, Ty::Dyn(intern(of), &[]), function)
+                    .is_some()
+            })
+            .map(String::as_str)
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// The function that a type has for the function `function` of the trait `of`.
+    pub(crate) fn function_by(&self, ty: Ty, of: Ty, function: &str) -> Option<(String, &FnSig)> {
+        match self.for_trait(ty, of, function) {
+            Some(full) => {
+                let sig = self.function(&full)?;
+                Some((full, sig))
+            }
+            None => self.function_of(ty, function),
+        }
+    }
+
     /// The kinds of whole numbers for which the program has a function of this name.
     pub(crate) fn kinds_with(&self, function: &str) -> Vec<Ty> {
         let kinds = [Whole::I32, Whole::I16, Whole::I8, Whole::U8, Whole::U16];
@@ -279,6 +324,28 @@ impl Signatures {
         rest: &[Ty],
     ) -> Option<(&'static str, &'static [Ty])> {
         let (full, sig) = self.function_of(ty, name)?;
+        self.with_types(ty, (full, sig), rest)
+    }
+
+    /// The same for a function of the trait `of`, or for one by its full name.
+    pub(crate) fn function_for_trait(
+        &self,
+        ty: Ty,
+        of: Ty,
+        name: &str,
+        rest: &[Ty],
+    ) -> Option<(&'static str, &'static [Ty])> {
+        self.with_types(ty, self.function_by(ty, of, name)?, rest)
+    }
+
+    /// The type arguments that a function of the type `ty` has for a value of it.
+    fn with_types(
+        &self,
+        ty: Ty,
+        (full, sig): (String, &FnSig),
+        rest: &[Ty],
+    ) -> Option<(&'static str, &'static [Ty])> {
+        let name = crate::defs::last_part(&full);
         let mut is = vec![None; sig.generics.len()];
         let is_same = |of: Ty| {
             let is_kind = match (of, ty) {

@@ -279,6 +279,9 @@ impl<'s> Checker<'s> {
     fn call_alone<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let (written, types) = without_types(&n.val);
+        let plain = crate::defs::without_trait(written)
+            .filter(|_| self.sigs.find_function(written, cx.module).is_none());
+        let written = plain.as_deref().unwrap_or(written);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
         let written = match n.val == TAKE_SOME {
             true => "take",
@@ -951,6 +954,19 @@ impl<'s> Checker<'s> {
         if first.is_some_and(|l| self.lacks_itself(n, l, cx)) {
             return;
         }
+        if let Some(l) = first {
+            let ty = cx.resolve(l.ty).target();
+            let all = self.sigs.traits_with(ty, name);
+            if let [one, ..] = all.as_slice() {
+                let msg = format!(
+                    "a `{}` has a function `{name}` for each of the traits `{}`; say which one is meant, as in `{one}::{name}(..)`",
+                    ty.name(),
+                    all.join("`, `")
+                );
+                self.error(cx, "E0102", n, msg, None);
+                return;
+            }
+        }
         // One type of the library has an `eq` that can be called, but no list has.
         let is_list = |ty: Ty| self.is_chain(ty) || ty.element().is_some();
         let is_unknown = name == "eq" && first.is_some_and(|l| is_list(cx.resolve(l.ty)));
@@ -965,6 +981,13 @@ impl<'s> Checker<'s> {
                     ty.name()
                 );
                 self.error(cx, "E0403", n, msg, Some(fix));
+                return;
+            }
+            if kinds.as_slice() == ["AskedFormat"] {
+                let msg = format!(
+                    "what a placeholder such as `{{:>8}}` says is known in the function `fmt` alone; ask for it there and hand the answer on, as in `let asked = f.{name}();`"
+                );
+                self.error(cx, "E0102", n, msg, None);
                 return;
             }
             let is_for_lists = kinds.contains(&"vec");

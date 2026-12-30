@@ -885,7 +885,12 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         // What a function for `Display` writes with.
         "write_str" if count == 2 => call(".write_text", args),
         "pad" if count == 2 => call(".pad_text", args),
-        "write_char" if count == 2 => call(".push", args),
+        "write_char" if count == 2 && args[1].kind == Kind::Char => call(".push", args),
+        "write_char" if count == 2 => {
+            let text = call("to_string", vec![args.remove(1)]);
+            args.push(text);
+            call(".write_text", args)
+        }
         "write_fmt" if count == 2 => {
             let text = call("to_string", vec![args.remove(1)]);
             args.push(text);

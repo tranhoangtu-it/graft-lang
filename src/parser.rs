@@ -33,6 +33,7 @@ mod said;
 mod scopes;
 mod self_calls;
 mod settle;
+mod several;
 mod sockets;
 mod statics;
 mod stmts;
@@ -117,6 +118,8 @@ pub struct Beside {
     pub says: Vec<String>,
     /// Functions that a trait asks for and that a number has by itself, such as `sin`.
     pub of_numbers: Vec<String>,
+    /// Functions that some type has more than once, see `several.rs`.
+    pub by_trait: Vec<String>,
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
@@ -152,6 +155,10 @@ impl Beside {
                 .clone()
                 .any(|t| maps::MATTERS_FOR.iter().any(|f| t.contains(f)))
                 && texts.clone().any(maps::may_say_map),
+            by_trait: texts
+                .flat_map(several::named_by_trait)
+                .map(str::to_string)
+                .collect(),
             ..Beside::default()
         }
     }
@@ -170,6 +177,10 @@ impl Beside {
         match item.kind {
             Kind::Fn => {
                 self.next |= own == "next";
+                if item.val.contains(" as ") && !self.by_trait.iter().any(|f| f == own) {
+                    self.by_trait.push(own.to_string());
+                    self.by_trait.sort();
+                }
                 if !crate::ast::type_params(item).is_empty() {
                     self.typed.push(own.to_string());
                 }
@@ -526,6 +537,10 @@ struct Parser {
     /// Those that have an array in them, with the lengths of these.
     aliased_arrays: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
+    /// What the types of the file have more than once: the type and the name.
+    several: HashSet<(String, String)>,
+    /// The types whose values can be compared by what they derive, each with the trait.
+    derived: Vec<(String, String)>,
     /// The variables of the current function that stand for a text whose bytes they were made of,
     /// see `is_only_indexed`.
     seen_as_bytes: Vec<String>,
@@ -692,6 +707,8 @@ impl Parser {
             aliases: HashMap::new(),
             aliased_arrays: HashMap::new(),
             traits: HashMap::new(),
+            several: HashSet::new(),
+            derived: Vec::new(),
             seen_as_bytes: Vec::new(),
             known: Vec::new(),
             retargeted: Vec::new(),
@@ -773,6 +790,8 @@ impl Parser {
             aliased_arrays: mem::take(&mut self.aliased_arrays),
             counts: mem::take(&mut self.counts),
             traits: mem::take(&mut self.traits),
+            several: mem::take(&mut self.several),
+            derived: mem::take(&mut self.derived),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),
             fields: mem::take(&mut self.fields),

@@ -292,7 +292,7 @@ pub fn duplicate_diag(project: &Project, f: &Node) -> Diagnostic {
     let name = defs::last_part(&f.val);
     let what = if name.starts_with(defs::RESERVED_PREFIX) {
         "is reserved for the runtime: names starting with `__` are not available"
-    } else if is_builtin(name) {
+    } else if is_builtin(name) && defs::own_part(&f.val) == name {
         "is a builtin"
     } else if (f.kind.is_type_item() || f.kind == Kind::Trait) && BUILTIN_TYPES.contains(&name) {
         "is a builtin type"

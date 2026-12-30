@@ -748,7 +748,7 @@ impl Parser {
             }
             T::Ident(_) => return self.name(),
             T::Lt => {
-                self.name_of_type()?;
+                self.name_of_type(false)?;
                 return self.name();
             }
             T::LParen if *self.peek2() == T::RParen => {
