@@ -829,6 +829,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "next" if count == 1 && !is_place(&args[0]) => call(".first", args),
         "next_back" if count == 1 => match is_place(&args[0]) {
             true => call(".pop_back", args),
+            // The functions of the chain are called for the last value first.
+            false if has_function(&args[0]) => call(".first", vec![call(".rev", args)]),
             false => call(".last", args),
         },
         // `c.is_digit(10)`
@@ -1127,6 +1129,13 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
     }
 }
 
+/// Whether a function of the program is called for the values of a chain.
+pub(super) fn has_function(n: &Node) -> bool {
+    n.kind == Kind::Call
+        && n.val.starts_with('.')
+        && (n.kids[1..].iter().any(|k| k.kind == Kind::Lambda) || has_function(&n.kids[0]))
+}
+
 /// Whether the last call makes a list of a text, which no type of a program would do under
 /// these names.
 pub(super) fn is_list(n: &Node) -> bool {
@@ -1382,6 +1391,14 @@ impl Parser {
         pairs.any(|w| asks(&w[0].t) && w[1].t == T::LParen)
     }
 
+    /// Whether `n` is a variable that `let it = x.iter();` declared, or a copy of one.
+    pub(super) fn is_iterator(&self, n: &Node) -> bool {
+        match n.kind {
+            Kind::Var => self.iterators.contains(&n.val),
+            Kind::Call if matches!(&*n.val, "clone" | ".clone") => self.is_iterator(&n.kids[0]),
+            _ => false,
+        }
+    }
     /// Whether the variable `name` gives its values one by one here.
     pub(super) fn is_asked(&self, name: &str) -> bool {
         let mut known = self.one_by_one.iter().rev();

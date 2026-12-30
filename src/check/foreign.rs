@@ -90,7 +90,7 @@ pub(super) fn same(name: &str, count: usize, is_method: bool) -> Option<&'static
         ("powf", 2) => "pow",
         ("sort_unstable", 1) => "sort",
         ("sort_unstable_by", 2) => "sort_by",
-        ("sort_unstable_by_key" | "sort_by_cached_key", 2) => "sort_by_key",
+        ("sort_unstable_by_key", 2) => "sort_by_key",
         ("is_alphabetic", 1) => "is_letter",
         ("into_keys", 1) => "keys",
         ("into_values", 1) => "values",

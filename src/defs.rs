@@ -1091,7 +1091,10 @@ impl Signatures {
     pub(crate) fn with_operand(&self, full: &str) -> Vec<&str> {
         let is_one = |f: &&str| {
             let rest = f.strip_prefix(full);
-            rest.is_some_and(|r| r.starts_with('_') && !r.starts_with("_assign"))
+            // `index_mut` does something else than `index`, for all types of an index.
+            let is_other =
+                |r: &str| r.starts_with("_assign") || r == "_mut" || r.starts_with("_mut_");
+            rest.is_some_and(|r| r.starts_with('_') && !is_other(r))
         };
         let mut found: Vec<&str> = self.fns.keys().map(|f| &**f).filter(is_one).collect();
         found.sort_unstable();

@@ -430,7 +430,8 @@ impl Parser {
             self.lent_until = end;
         }
         // `x.iter().next()` is the first one every time, and leaves `x` as it is.
-        let starts_over = std::mem::take(&mut self.starts_over) && kids.len() == 1;
+        let begins_here = std::mem::take(&mut self.starts_over);
+        let starts_over = begins_here && kids.len() == 1;
         let name = match name {
             "next" if starts_over => "first",
             "next_back" if starts_over => "last",
@@ -440,7 +441,8 @@ impl Parser {
             true => habits::taking(name, kids.len()),
             false => name,
         };
-        if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
+        let is_same = begins_here && matches!(name, "copied" | "cloned");
+        if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
         }
         Self::without_orders(&mut kids);
@@ -507,6 +509,15 @@ impl Parser {
         }
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
+        // `s.iter().take(n)` of a set is not its own `take`.
+        let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
+        let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
+        if n.val == ".take" && n.kids.len() == 2 && may_count(&n.kids[1]) {
+            let of = &n.kids[0];
+            if begins_here || goes_on && is_open(of) || self.is_iterator(of) {
+                n.val = crate::ast::TAKE_SOME.to_string();
+            }
+        }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
                 let all: Vec<String> = types.iter().map(|t| t.name()).collect();
@@ -523,7 +534,15 @@ impl Parser {
             return Ok(n.at(self.span(start, end)));
         }
         let is_list = name == "collect" && !n.val.starts_with(".to_") && n.val != ".join";
-        let n = match is_list && habits::is_lazy(&n, self.beside.next) {
+        // Where something goes through the list, all functions before it are called first.
+        let goes_through = match self.peek() {
+            T::LBrace => true,
+            T::Dot => matches!(self.peek2(), T::Ident(w)
+                if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
+            _ => false,
+        };
+        let is_done = goes_through && habits::has_function(&n);
+        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };

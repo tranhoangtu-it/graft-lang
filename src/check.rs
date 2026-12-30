@@ -630,6 +630,9 @@ impl<'s> Checker<'s> {
         if self.diags.len() == before {
             self.check_generator(f, &cx);
             self.chains_in_place(f, &cx);
+            if cx.has_acting {
+                self.chains_in_order(f, &cx);
+            }
         }
         self.check_frame_size(f);
         self.check_own_clone(f, first);

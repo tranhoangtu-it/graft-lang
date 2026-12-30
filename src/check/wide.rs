@@ -243,6 +243,9 @@ impl<'s> Checker<'s> {
             });
         }
         ty = cx.resolve(ty);
+        if let (Kind::Range, Ty::Unkinded(at)) = (s.kind, ty) {
+            cx.in_ranges.push(at);
+        }
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
             self.child(s, 0, cx, |c, x, cx| c.expect(x, ty, "end of the range", cx));

@@ -1,0 +1,21 @@
+w9 w8 [(5, 9), (3, 8)]
+v5 v3 [(9, 5), (8, 3)]
+w9 v5 s14 w8 v3 s11 [14, 11]
+w9 1
+v5 9 5; v3 8 3; 
+m5 m3 m8 m1 [1, 8, 3, 5]
+m5 m3 m8 m1 k1 k3 k0 k1 Some(3)
+m5 m3 m8 m1 5+3+8+1
+m5 m3 m8 m1 4
+up b
+up a
+got B
+got A
+up b
+up a
+got B
+got A
+up b
+got B
+up a
+got A

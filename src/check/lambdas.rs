@@ -18,9 +18,17 @@ const ACTS: &[Ty] = &[Ty::Unit];
 const KEPT: &[Ty] = &[Ty::Bool];
 const KEPT_AND_ACTS: &[Ty] = &[Ty::Unit, Ty::Bool];
 
-/// Whether the argument is a lambda that does something besides giving a value.
+/// The note on the name of such a lambda, given to a function. Nothing else has this name.
+const NAMED: &str = "a lambda that acts";
+
+/// Whether the argument is a lambda that does something besides giving a value, or the name of
+/// one.
 pub(crate) fn acts(n: &Node) -> bool {
-    n.kind == Kind::Lambda && matches!(n.target.get(), Some(Ty::Named(_, [Ty::Unit, ..])))
+    match (n.kind, n.target.get()) {
+        (Kind::Lambda, Some(Ty::Named(_, [Ty::Unit, ..]))) => true,
+        (Kind::Var, Some(Ty::Named(name, _))) => name == NAMED,
+        _ => false,
+    }
 }
 
 /// Whether a lambda is kept beyond the function it stands in.
@@ -154,6 +162,7 @@ impl Checker<'_> {
         }
         // And in which order several of them do something shows.
         let is_acting = cx.acts || !changed.is_empty();
+        cx.has_acting |= is_acting;
         let args = if is_acting { ACTS } else { &[] };
         let stays = cx.acts || !around.is_empty();
         // One that is kept gets copies of what it uses, so it may outlive the function.
@@ -241,6 +250,13 @@ impl Checker<'_> {
     /// somewhere, or that a function gets, may do more.
     pub(super) fn only_gives(name: &str, cx: &Cx<'_>) -> bool {
         Self::written_lambda(name, cx).is_some_and(|l| !acts(l))
+    }
+
+    /// Notes on an argument that it is the name of a lambda that acts.
+    pub(super) fn note_named<'a>(n: &'a Node, cx: &mut Cx<'a>) {
+        if n.kind == Kind::Var && Self::written_lambda(&n.val, cx).is_some_and(acts) {
+            cx.note_target(n, NAMED, &[]);
+        }
     }
 
     /// Reports a copy of a lambda with a state of its own, which here would be the same one.

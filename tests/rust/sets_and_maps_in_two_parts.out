@@ -1,0 +1,18 @@
+{1, 2, 3} {4, 5, 6}
+Some(2) None
+{1, 2, 3, 9}
+[2, 3] 5
+false true false
+None true
+None
+[4] 0
+{1: "v1", 2: "v2"} {3: "v3", 4: "v4", 5: "v5"}
+Some((1, "v1")) None
+Some((1, "v1")) None
+Some((4, "v4"))
+Some((4, "v4"))
+Some(3) Some("v5")
+Some((5, "v5"))
+[(1, 2)] true
+Some((3, "v3"))
+Some(1) true

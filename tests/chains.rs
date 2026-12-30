@@ -125,3 +125,27 @@ fn main() {
         assert_eq!(r.out, ran[0].out);
     }
 }
+
+/// Rust calls all functions of a chain for one value after the other. What the library does with
+/// a whole list at once is refused where that would show.
+#[test]
+fn a_chain_whose_functions_show_their_order_keeps_it_or_is_refused() {
+    let show = "fn show(x: i32) -> i32 uses io { println!(\"{x}\"); x }\n";
+    let main = |body: &str| format!("{show}fn main() uses io {{ let v = vec![5, 3, 8]; {body} }}");
+    for wrong in [
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).rev().collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).max_by_key(|x| show(*x)));",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).reduce(|a, b| show(a + b)));",
+        "println!(\"{:?}\", v.iter().filter(|x| show(**x) > 3).next_back());",
+    ] {
+        assert_eq!(diag_codes(&main(wrong)), ["E0408"], "{wrong}");
+    }
+    for fine in [
+        "println!(\"{:?}\", v.iter().map(|x| *x + 1).rev().max_by_key(|x| show(*x)));",
+        "println!(\"{:?}\", v.iter().rev().map(|x| show(*x)).max_by_key(|x| *x));",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).collect::<Vec<_>>().iter().rev().max());",
+        "let all: Vec<i32> = v.iter().map(|x| show(*x)).collect(); println!(\"{:?}\", all.iter().rev().max_by_key(|x| show(**x)));",
+    ] {
+        assert_eq!(diag_codes(&main(fine)), Vec::<String>::new(), "{fine}");
+    }
+}

@@ -1,0 +1,13 @@
+Some(4) Some(9)
+Some(1) None
+opt zero
+none
+[11, 8] Some(6)
+no 3
+seven
+[Slot { set: {9}, list: [], opt: Some(6), text: "x" }, Slot { set: {}, list: [11, 8], opt: Some(0), text: "" }] "other" 5
+[1, 2, 3]
+[100, 2, 3, 4] [9]
+Some(3) Some(5)
+None
+{"a": {6}}

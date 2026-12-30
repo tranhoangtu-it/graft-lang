@@ -293,6 +293,10 @@ impl<'s> Checker<'s> {
             true if cx.unify(left, right) => (cx.resolve(left), cx.resolve(right)),
             _ => (left, right),
         };
+        // One of 128 bits may have said what the other is.
+        if let Some(found) = super::wide::operation(op, left, right) {
+            return Some(found);
+        }
         if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
         {
             let kind = |t: Ty| if t == Ty::Char { Ty::I64 } else { t };

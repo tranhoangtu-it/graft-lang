@@ -128,8 +128,8 @@ fn __through_spots(s: &string, spots: &[(i64, i64)]) -> vec<string> {
 }
 
 // What stands at the places, each after where it starts.
-fn __at_spots(s: &string, spots: &[(i64, i64)]) -> vec<(i64, string)> {
-    let mut out: vec<(i64, string)> = [];
+fn __at_spots(s: &string, spots: &[(i64, i64)]) -> vec<(usize, string)> {
+    let mut out: vec<(usize, string)> = [];
     for (start, end) in spots {
         out.push((start, __part(s, start, end)));
     }
@@ -171,7 +171,7 @@ fn rmatches(s: &string, part: &string) -> vec<string> {
     [clone(part); len(__spots_back(s, part))]
 }
 
-fn rmatch_indices(s: &string, part: &string) -> vec<(i64, string)> {
+fn rmatch_indices(s: &string, part: &string) -> vec<(usize, string)> {
     __at_spots(s, __spots_back(s, part))
 }
 
@@ -212,7 +212,7 @@ fn rsplit_once_where(s: &string, at: fn(char) -> bool) -> option<(string, string
     __around_spot(s, __spots_where(s, at).last())
 }
 
-fn match_indices_where(s: &string, is: fn(char) -> bool) -> vec<(i64, string)> {
+fn match_indices_where(s: &string, is: fn(char) -> bool) -> vec<(usize, string)> {
     __at_spots(s, __spots_where(s, is))
 }
 
@@ -222,7 +222,7 @@ fn rmatches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
     found
 }
 
-fn rmatch_indices_where(s: &string, is: fn(char) -> bool) -> vec<(i64, string)> {
+fn rmatch_indices_where(s: &string, is: fn(char) -> bool) -> vec<(usize, string)> {
     __at_spots(s, __spots_back_where(s, is))
 }
 
@@ -249,11 +249,11 @@ fn strip_suffix_where(s: &string, is: fn(char) -> bool) -> option<string> {
 
 // ---- by a list of characters ----------------------------------------------------------
 
-fn rfind_any(s: &string, any: &[char]) -> option<i64> {
+fn rfind_any(s: &string, any: &[char]) -> option<usize> {
     rfind_where(s, |c| any.contains(c))
 }
 
-fn count_any(s: &string, any: &[char]) -> i64 {
+fn count_any(s: &string, any: &[char]) -> usize {
     count_where(s, |c| any.contains(c))
 }
 
@@ -297,11 +297,11 @@ fn rmatches_any(s: &string, any: &[char]) -> vec<string> {
     rmatches_where(s, |c| any.contains(c))
 }
 
-fn match_indices_any(s: &string, any: &[char]) -> vec<(i64, string)> {
+fn match_indices_any(s: &string, any: &[char]) -> vec<(usize, string)> {
     match_indices_where(s, |c| any.contains(c))
 }
 
-fn rmatch_indices_any(s: &string, any: &[char]) -> vec<(i64, string)> {
+fn rmatch_indices_any(s: &string, any: &[char]) -> vec<(usize, string)> {
     rmatch_indices_where(s, |c| any.contains(c))
 }
 

@@ -1,0 +1,7 @@
+Some(1) Bag { all: [None, None, Some(3)], reads: 0, writes: 1 }
+Some(3) Bag { all: [None, None, Some(9)], reads: 0, writes: 2 }
+Bag { all: [None, Some(5), Some(9)], reads: 0, writes: 3 }
+Bag { all: [None, Some(5), Some(10)], reads: 0, writes: 4 }
+Bag { all: [None, Some(5), Some(11)], reads: 0, writes: 5 }
+Bag { all: [None, Some(70), Some(11)], reads: 0, writes: 6 }
+Bag { all: [Some(5), Some(70), Some(11)], reads: 0, writes: 7 }

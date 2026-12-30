@@ -502,6 +502,11 @@ impl Parser {
             let span = init.span;
             init = Node::new(Kind::Ref, "&", vec![init]).at(span);
         }
+        // `let it = s.iter();`: what `it.take(n)` means is not what the set itself does.
+        self.iterators.retain(|known| *known != name);
+        if self.iter_until == self.last_end {
+            self.iterators.push(name.clone());
+        }
         // In a program with a `next` of its own that can be called as well.
         let is_list =
             habits::is_list(&init) || self.chain_until == self.last_end && !self.beside.iter;

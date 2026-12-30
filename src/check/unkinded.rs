@@ -117,7 +117,11 @@ impl Cx<'_> {
             self.positions.push(at);
             return Some(true);
         }
-        let fits = other.is_whole() || other.is_wide();
+        let in_range = self.in_ranges.contains(&at);
+        if let (Ty::Unkinded(other), true) = (other, in_range) {
+            self.in_ranges.push(other);
+        }
+        let fits = other.is_whole() || other.is_wide() && !in_range;
         if fits {
             self.infer[at as usize] = Some(other);
         }

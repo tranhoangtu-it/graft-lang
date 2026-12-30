@@ -446,6 +446,9 @@ pub(super) struct Cx<'a> {
     /// The numbers without a kind, and those of them that were used as a position or a count.
     pub(super) unkinded: Vec<u32>,
     pub(super) positions: Vec<u32>,
+    /// Those of them that are the ends of a range as a value, which has no room for a number of
+    /// 128 bits.
+    pub(super) in_ranges: Vec<u32>,
     /// Errors that leave the function by a `?` and whose types are not known yet.
     pub(super) leaving: Vec<Leaving<'a>>,
     /// The places that values which are places themselves were made of, in the order in
@@ -456,6 +459,8 @@ pub(super) struct Cx<'a> {
     /// What the chains made so far use, by the addresses of their nodes, and what the last
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,
+    /// A lambda of the function does something besides giving a value.
+    pub(super) has_acting: bool,
     pub(super) used_by_call: Vec<Used>,
     /// The function of `iter` whose arguments come next, if it is one.
     pub(super) called: Option<String>,
@@ -549,10 +554,12 @@ impl<'a> Cx<'a> {
             made: Vec::new(),
             unkinded: Vec::new(),
             positions: Vec::new(),
+            in_ranges: Vec::new(),
             leaving: Vec::new(),
             lent: Vec::new(),
             lent_to_call: Vec::new(),
             chains: HashMap::new(),
+            has_acting: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,

@@ -1,0 +1,25 @@
+a zero zero
+b minus one minus one
+c small small
+d big 9 big 10
+e none none
+first zero
+first_mut zero
+last two
+last_mut two
+get seven
+get_mut seven
+get &seven
+iter zero
+iter_mut zero
+find seven
+closest two
+true
+true
+false
+true
+a!
+other z
+second half
+one a
+two z
