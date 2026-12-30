@@ -281,6 +281,13 @@ fn __show_code(out: i64, c: i64) -> i64 {
     __add_byte(__show_bits(__add(out, __word("\\u\{")), c, 4, 'a'), '}')
 }
 
+// Whether `{:?}` writes a character by its number because it cannot be seen: one that takes
+// no room, a space that is not the usual one, a mark that sits on the letter before it, or one
+// for private use. The numbers that stand for no character yet are not among these.
+fn __is_hidden(c: i64) -> bool {
+    c >= 128 && c <= 160 || c == 173 || c >= 768 && c <= 879 || c >= 8192 && c <= 8207 || c >= 8232 && c <= 8239 || c >= 8287 && c <= 8303 || c == 12288 || c >= 57344 && c <= 63743 || c >= 65024 && c <= 65039 || c == 65279 || c >= 65520 && c <= 65531 || c == 65534 || c == 65535 || c >= 917504 && c <= 921599 || c >= 983040
+}
+
 // A text the way it is written in a program.
 fn __show_quoted(out: i64, t: i64) -> i64 {
     let mut s = __add_byte(out, '"');
@@ -289,6 +296,18 @@ fn __show_quoted(out: i64, t: i64) -> i64 {
     let mut at = start;
     while at < end {
         let c = __peek8(at);
+        // How many bytes the character has, and its number.
+        let mut size = if c < 192 { 1 } else if c < 224 { 2 } else if c < 240 { 3 } else { 4 };
+        if at + size > end {
+            size = 1;
+        }
+        let mut code = c;
+        if size > 1 {
+            code = c & (255 >> (size + 1));
+            for i in 1..size {
+                code = (code << 6) | (__peek8(at + i) & 63);
+            }
+        }
         let escape = match c {
             '"' | '\\' => c,
             '\n' => 'n',
@@ -296,12 +315,12 @@ fn __show_quoted(out: i64, t: i64) -> i64 {
             '\t' => 't',
             0 => '0',
             127 => 1,
-            _ => if c < 32 { 1 } else { 0 },
+            _ => if c < 32 || size > 1 && __is_hidden(code) { 1 } else { 0 },
         };
-        at += 1;
+        at += size;
         if escape != 0 {
-            s = __add_bytes(s, start, at - 1 - start);
-            s = if escape == 1 { __show_code(s, c) } else { __add_byte(__add_byte(s, '\\'), escape) };
+            s = __add_bytes(s, start, at - size - start);
+            s = if escape == 1 { __show_code(s, code) } else { __add_byte(__add_byte(s, '\\'), escape) };
             start = at;
         }
     }
