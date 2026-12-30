@@ -118,3 +118,9 @@ None
 [2, 2]
 [3, 11]
 [2, 2]
+show 0
+show 6
+Some(0)
+None
+show 0
+Some((1, (0, "b")))

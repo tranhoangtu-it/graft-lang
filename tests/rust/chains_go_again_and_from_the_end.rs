@@ -75,4 +75,8 @@ fn main() {
     println!("{:?}", (1..).skip(45).map(|x| 100 / x).take(2).collect::<Vec<_>>());
     println!("{:?}", many.iter().zip(&v).skip(3).map(|(a, b)| 10 / a + *b as i64).collect::<Vec<_>>());
     println!("{:?}", many.iter().take(5).skip(3).map(|a| 10 / a).collect::<Vec<_>>());
+    let two = [6, 0];
+    println!("{:?}", two.iter().map(|x| show(*x)).take(4).enumerate().rposition(|(i, x)| i == 0 && x > 5));
+    println!("{:?}", two.iter().map(|x| show(*x)).skip(3).enumerate().rposition(|(_, x)| x > 5));
+    println!("{:?}", two.iter().map(|x| show(*x)).zip(w.iter()).enumerate().rev().next());
 }

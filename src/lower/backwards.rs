@@ -7,7 +7,7 @@ use super::lazy::{of_list, through, Lazy};
 use super::{add, internal, Lowerer, R};
 use crate::ast::{Kind, Node};
 use crate::check;
-use crate::ir::{Bin, Expr, Stmt};
+use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::types::Ty;
 
 impl<'a> Lowerer<'a> {
@@ -51,6 +51,8 @@ impl<'a> Lowerer<'a> {
                 let [left, left_beside] = [self.word_local(), self.word_local()];
                 self.set(left, Expr::bin(Bin::Sub, a.clone(), b.clone()));
                 self.set(left_beside, Expr::bin(Bin::Sub, b, a));
+                self.not_below_none(left);
+                self.not_below_none(left_beside);
                 let zip = Lazy::Zip {
                     a: Rc::new(Lazy::Skip { of, left }),
                     b: other.clone(),
@@ -74,6 +76,7 @@ impl<'a> Lowerer<'a> {
                 self.hold(&mut before);
                 let left = self.word_local();
                 self.set(left, before);
+                self.not_below_none(left);
                 Lazy::StepBy {
                     of: Rc::new(Lazy::Skip { of, left }),
                     n: by,
@@ -86,6 +89,7 @@ impl<'a> Lowerer<'a> {
                 let some = self.number_in(&n.kids[1])?;
                 let left = self.word_local();
                 self.set(left, Expr::bin(Bin::Sub, count, Expr::Get(some)));
+                self.not_below_none(left);
                 match function {
                     "take" => Lazy::Skip { of, left },
                     _ => Lazy::Take { of, left },
@@ -99,6 +103,13 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.stage_after(n, function, types, of)?,
         }))
+    }
+
+    /// Makes a number of values that is less than 0 none at all.
+    fn not_below_none(&mut self, count: Local) {
+        let is_below = Expr::bin(Bin::Lt, Expr::Get(count), Expr::Const(0));
+        let none = vec![Stmt::Set(count, Expr::Const(0))];
+        self.out.push(Stmt::If(is_below, none, Vec::new()));
     }
 
     /// A list or a range from its end on. The list stays until the statement is over.

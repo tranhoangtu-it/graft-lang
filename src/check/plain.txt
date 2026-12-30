@@ -161,10 +161,6 @@ std::string::from_utf8_lossy calls std::string::push_char
 std::string::write_formatted_line calls std::string::push_char
 std::vec::rfind takes [i]
 std::vec::find_seen takes [i]
-std::vec::greatest_by_seen takes [best]
-std::vec::greatest_by_seen takes [i]
-std::vec::least_by_seen takes [best]
-std::vec::least_by_seen takes [i]
 std::vec::filter_seen takes [i]
 std::BTreeMap::get_seen takes [c]
 std::BTreeSet::all_seen takes [c]
