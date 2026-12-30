@@ -482,6 +482,8 @@ struct Parser {
     of_type: Option<(Ty, Vec<Node>)>,
     /// What `type Name<T> = ..;` stands for: the names of its parameters and the type.
     aliases: HashMap<String, (Vec<String>, Ty)>,
+    /// Those that have an array in them, with the lengths of these.
+    aliased_arrays: HashMap<String, (Vec<String>, Ty)>,
     traits: HashMap<String, traits::Given>,
     /// The variables of the current function that stand for a text whose bytes they were made of,
     /// see `is_only_indexed`.
@@ -535,8 +537,8 @@ struct Parser {
     one_by_one: Vec<(String, usize)>,
     /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
     handed_out: Vec<(String, usize)>,
-    /// The large ones of the constants so far, with their values.
-    large: Vec<(String, i128)>,
+    /// The constants that are whole numbers, with their values.
+    counts: Vec<(String, i128)>,
     /// The variables that are ranges whose ends the text says, each with the token its function
     /// ends before and how many numbers there are.
     far: Vec<(String, usize, i128)>,
@@ -612,6 +614,7 @@ impl Parser {
             chain_until: u32::MAX,
             of_type: None,
             aliases: HashMap::new(),
+            aliased_arrays: HashMap::new(),
             traits: HashMap::new(),
             seen_as_bytes: Vec::new(),
             known: Vec::new(),
@@ -637,7 +640,7 @@ impl Parser {
             lends: false,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),
-            large: Vec::new(),
+            counts: Vec::new(),
             far: Vec::new(),
             lazy: Vec::new(),
             conversions: HashMap::new(),
@@ -679,6 +682,8 @@ impl Parser {
             sockets: self.sockets,
             readers: mem::take(&mut self.readers),
             aliases: mem::take(&mut self.aliases),
+            aliased_arrays: mem::take(&mut self.aliased_arrays),
+            counts: mem::take(&mut self.counts),
             traits: mem::take(&mut self.traits),
             lenders: mem::take(&mut self.lenders),
             changers: mem::take(&mut self.changers),

@@ -115,7 +115,6 @@ impl Parser {
         self.expect(T::Assign)?;
         let value = self.expr(0)?;
         if effects.kids.is_empty() {
-            self.note_large(&name, &value);
             let (_, end) = self.expect(T::Semi)?;
             let mut item = Node::new(Kind::Const, name, vec![ty, value]).at(self.span(start, end));
             settle(&mut item);

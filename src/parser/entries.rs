@@ -79,6 +79,41 @@ fn made_with(place: Node, value: Node) -> Node {
     new(Kind::Call, ".or_insert_with", all)
 }
 
+/// Added to the length of an array that a name says, `[u8; SIZE]`, or that stands behind a name
+/// itself, `type Row = [u8; 9];`. It is a list everywhere, but how many elements a new one has
+/// is known.
+pub(super) const NAMED: u32 = 1 << 31;
+
+/// The type with this added to the lengths of all its arrays, or with nothing added.
+pub(super) fn with_lengths(ty: Ty, added: u32) -> Ty {
+    ty.map(&mut |t| match t {
+        Ty::Arr(elem, count) => {
+            let elem = with_lengths(*elem, added).leak();
+            Some(Ty::Arr(elem, count & !NAMED | added))
+        }
+        _ => None,
+    })
+}
+
+/// The type with a `vec` for each of these arrays.
+pub(super) fn without_named(ty: Ty) -> Ty {
+    ty.map(&mut |t| match t {
+        Ty::Arr(elem, count) if count & NAMED != 0 => Some(Ty::Vec(without_named(*elem).leak())),
+        _ => None,
+    })
+}
+
+/// The lengths of the arrays that a type is made of, the inner one first.
+pub(super) fn lengths(ty: Ty) -> Vec<u32> {
+    let mut all = Vec::new();
+    let mut inner = ty;
+    while let Ty::Arr(elem, count) = inner {
+        all.insert(0, count & !NAMED);
+        inner = *elem;
+    }
+    all
+}
+
 /// The type with a `vec` for each array that is inside of something else than an array.
 pub(super) fn with_lists_inside(ty: Ty) -> Ty {
     match ty {
@@ -91,11 +126,24 @@ pub(super) fn with_lists_inside(ty: Ty) -> Ty {
 
 /// Whether there is an array inside of a map, as its values.
 pub(super) fn keeps_arrays(ty: Ty) -> bool {
-    ty.any(&mut |t| matches!(t, Ty::Named("map" | "BTreeMap", [_, Ty::Arr(..)])))
+    fn is_array(ty: Ty) -> bool {
+        let parts = ty.tuple_parts().unwrap_or_default();
+        matches!(ty, Ty::Arr(..)) || parts.iter().any(|part| is_array(*part))
+    }
+    ty.any(&mut |t| matches!(t, Ty::Named("map" | "BTreeMap", [_, value]) if is_array(*value)))
 }
 
 /// What a value of a type begins with, if the type has a length that only the text says.
 fn start(ty: Ty) -> Option<Node> {
+    if let Some(parts) = ty.tuple_parts() {
+        let known: Vec<Option<Node>> = parts.iter().map(|part| start(*part)).collect();
+        if known.iter().all(Option::is_none) {
+            return None;
+        }
+        let each = known.into_iter();
+        let values = each.map(|value| value.unwrap_or_else(|| call("empty", vec![])));
+        return super::exprs::tuple(values.collect()).ok();
+    }
     let Ty::Arr(elem, count) = ty else {
         return None;
     };

@@ -426,8 +426,11 @@ impl Parser {
         let lends = std::mem::take(&mut self.lends);
         self.arrays.clear();
         let is_typed = self.eat(&T::Colon)?;
+        self.written = None;
+        let mut exact = None;
         let ty = if is_typed {
             let ty = self.ty()?;
+            exact = self.written.or(ty.ty.get());
             self.note_written(&name);
             ty
         } else {
@@ -445,7 +448,7 @@ impl Parser {
         }
         self.expect(T::Assign)?;
         let arrays = std::mem::take(&mut self.arrays);
-        let of_this = habits::DefaultFor::new(ty.ty.get(), arrays, self.lambdas);
+        let of_this = habits::DefaultFor::new(exact, arrays, self.lambdas);
         let outer = self.default_for.replace(of_this);
         let is_element = self.ends_in_element();
         let is_of_rust = is_element && self.has_iterator();

@@ -3,12 +3,17 @@
 //! does: `(1..u64::MAX).by_ref()`.
 
 use crate::ast::{Kind, Node};
+use crate::lexer::{Token, T};
 
+use super::exprs::binary_operator;
 use super::habits::call;
 use super::Parser;
 
 /// From how many numbers on nobody means a list of all of them.
 const MANY: i128 = 100_000_000;
+
+/// A constant with a longer value is not worked out here.
+const MOST_TOKENS: usize = 24;
 
 /// Functions that would make a list of the numbers of a range, or of what they give for them.
 const LISTS: [&str; 20] = [
@@ -46,7 +51,7 @@ impl Parser {
                 "u64::MAX" | "usize::MAX" => Some(u64::MAX.into()),
                 "i64::MAX" | "isize::MAX" => Some(i64::MAX.into()),
                 name => {
-                    let mut known = self.large.iter();
+                    let mut known = self.counts.iter();
                     known.find(|(of, _)| of == name).map(|(_, value)| *value)
                 }
             },
@@ -68,10 +73,35 @@ impl Parser {
         }
     }
 
-    /// Notes a constant that a range can end at.
-    pub(super) fn note_large(&mut self, name: &str, value: &Node) {
-        if let Some(value) = self.number(value).filter(|value| *value > MANY) {
-            self.large.push((name.to_string(), value));
+    /// Reads the constants that are whole numbers, `const N: usize = 3;`, whose tokens start at
+    /// `starts`. A range can end at one, and an array can have as many elements.
+    pub(super) fn read_numbers(&mut self, starts: &[usize]) {
+        for &start in starts {
+            let toks = &self.toks[start..];
+            let (Some(T::Ident(name)), Some(T::Colon)) =
+                (toks.get(1).map(|t| &t.t), toks.get(2).map(|t| &t.t))
+            else {
+                continue;
+            };
+            let known = |t: &Token| {
+                let is_operator = binary_operator(&t.t).is_some();
+                let is_number = matches!(t.t, T::Int(_) | T::Typed(_) | T::Ident(_));
+                is_operator || is_number || matches!(t.t, T::LParen | T::RParen | T::Dot)
+            };
+            let value = toks.get(5..).unwrap_or_default();
+            let is_whole = matches!(toks.get(4).map(|t| &t.t), Some(T::Assign));
+            let end = value.iter().take(MOST_TOKENS).position(|t| !known(t));
+            let Some(end) = end.filter(|end| is_whole && value[*end].t == T::Semi) else {
+                continue;
+            };
+            let name = name.clone();
+            let mut value = value[..=end].to_vec();
+            value.extend(self.toks.last().cloned());
+            let mut p = Parser::new(value, self.file);
+            p.counts = std::mem::take(&mut self.counts);
+            let value = p.expr(0).ok().and_then(|value| p.number(&value));
+            self.counts = p.counts;
+            self.counts.extend(value.map(|value| (name, value)));
         }
     }
 

@@ -1475,7 +1475,16 @@ impl Parser {
                 let toks = self.toks[start + 1..].to_vec();
                 let mut p = Parser::new(toks, self.file);
                 p.aliases = self.aliases.clone();
+                p.aliased_arrays = self.aliased_arrays.clone();
+                p.counts = self.counts.clone();
                 if let Ok((name, params, ty)) = p.alias() {
+                    let is_array = |t: Ty| matches!(t, Ty::Arr(..));
+                    let written = p.written.filter(|ty| ty.any(&mut |t| is_array(t)));
+                    if let Some(written) = written {
+                        let written = super::entries::with_lengths(written, super::entries::NAMED);
+                        let own = (params.clone(), written);
+                        self.aliased_arrays.insert(name.clone(), own);
+                    }
                     self.aliases.insert(name, (params, ty));
                 }
             }
@@ -1502,7 +1511,8 @@ impl Parser {
 
     /// The type that `name<args>` was declared to stand for.
     pub(super) fn aliased(&self, name: &str, args: &[Ty]) -> Option<Ty> {
-        let (params, ty) = self.aliases.get(name)?;
+        let written = self.aliased_arrays.get(name);
+        let (params, ty) = written.or_else(|| self.aliases.get(name))?;
         if params.len() != args.len() {
             return None;
         }

@@ -32,7 +32,7 @@ pub(crate) fn binary_strength(op: &str) -> u8 {
     }
 }
 
-fn binary_operator(t: &T) -> Option<&'static str> {
+pub(super) fn binary_operator(t: &T) -> Option<&'static str> {
     Some(match t {
         T::OrOr => "||",
         T::AndAnd => "&&",

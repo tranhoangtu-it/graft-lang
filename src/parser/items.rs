@@ -392,7 +392,7 @@ impl Parser {
             self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
         }
         self.arrays.clear();
-        let gives_array = *self.peek() == T::Arrow && *self.peek2() == T::LBracket;
+        self.written = None;
         let is_iterator = |t: &crate::lexer::Token| matches!(&t.t, T::Ident(w) if w.rsplit("::").next() == Some("Iterator"));
         let mut given = self.toks[self.pos..].iter();
         self.gives_iterator = *self.peek() == T::Arrow
@@ -432,6 +432,7 @@ impl Parser {
             unit.ty.set(crate::types::Ty::Unit);
             unit
         };
+        let gives_array = matches!(self.written, Some(Ty::Arr(..)));
         let effects = self.effects()?;
         self.skip_where()?;
         self.asked = Self::ask_lengths(&mut generics, count, [&params, &ret], &lengths);
@@ -714,15 +715,12 @@ impl Parser {
         self.expect(T::Colon)?;
         let start = self.cur().start;
         let written = self.type_value()?;
+        let exact = self.written.unwrap_or(written);
         self.note_written(&format!(".{name}"));
-        let mut lengths = Vec::new();
-        let mut inner = written;
-        while let Ty::Arr(elem, count) = inner {
-            lengths.push((name.clone(), count));
-            inner = *elem;
-        }
         // The innermost one is made first.
-        self.lengths.extend(lengths.into_iter().rev());
+        let lengths = super::entries::lengths(exact).into_iter();
+        self.lengths
+            .extend(lengths.map(|count| (name.clone(), count)));
         let ty = habits::on_the_heap(habits::kept(written));
         let e = self.last_end;
         let t = Node::new(Kind::Type, ty.name(), vec![]).at(self.span(start, e));

@@ -29,12 +29,14 @@ impl Parser {
 
     pub(super) fn type_value(&mut self) -> R<Ty> {
         let written = self.written_type()?;
-        self.written = Some(written);
         if !written.any(&mut |t| matches!(t, Ty::Arr(..))) {
+            self.written = Some(written);
             return Ok(written);
         }
         self.has_kept_arrays |= entries::keeps_arrays(written);
-        Ok(entries::with_lists_inside(written))
+        self.written = Some(entries::with_lengths(written, 0));
+        let ty = entries::without_named(written);
+        Ok(entries::with_lists_inside(ty))
     }
 
     /// A type with the arrays in it, all of which are lists for the rest of the compiler, except
@@ -128,10 +130,18 @@ impl Parser {
             Ty::Arr(elem.leak(), len as u32)
         } else {
             let len = self.expr(0)?;
+            let count = self.number(&len).and_then(|len| u64::try_from(len).ok());
+            let count = count.filter(|len| (1..=MAX_ARRAY_LEN).contains(len));
             if len.kind == Kind::Var {
                 self.named_lengths.push((len.val, elem));
             }
-            Ty::Vec(elem.leak())
+            match count {
+                Some(count) => {
+                    self.arrays.push(count as u32);
+                    Ty::Arr(elem.leak(), count as u32 | entries::NAMED)
+                }
+                None => Ty::Vec(elem.leak()),
+            }
         };
         self.expect(T::RBracket)?;
         Ok(ty)
@@ -162,6 +172,7 @@ impl Parser {
             false => habits::type_of(&name, &args),
         };
         if let Some(ty) = self.aliased(&name, &args).or_else(of_rust) {
+            self.arrays.extend(entries::lengths(ty));
             return Ok(ty);
         }
         if let Some(ty) = self.shared_type(&name, &args) {

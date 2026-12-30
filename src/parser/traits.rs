@@ -444,6 +444,7 @@ impl Parser {
             (false, false, false, false);
         let mut function = 0;
         let mut counts = false;
+        let mut constants = Vec::new();
         // `type Number = f64;`
         let named = |w: &[Token]| match (&w[0].t, &w[1].t) {
             (T::Ident(w), T::Ident(name)) if w == "type" => Some(name.clone()),
@@ -465,6 +466,7 @@ impl Parser {
                         }
                     }
                 }
+                T::Const => constants.push(i),
                 T::Struct | T::Enum => {
                     has_types |= t.t == T::Struct;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
@@ -517,6 +519,7 @@ impl Parser {
         self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
+        self.read_numbers(&constants);
         if has_aliases {
             self.read_aliases();
         }
@@ -951,6 +954,10 @@ impl Parser {
             T::Ident(w) => match w.as_str() {
                 "impl" => named || *self.peek2() == T::Lt,
                 "static" | "trait" | "use" => named,
+                "type" => {
+                    let after = self.toks.get(self.pos + 2).map(|t| &t.t);
+                    named && matches!(after, Some(T::Assign | T::Lt))
+                }
                 _ => false,
             },
             _ => false,
