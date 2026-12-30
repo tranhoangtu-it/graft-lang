@@ -1,0 +1,31 @@
+// Of what kind a number is that starts without one, when that shows only later.
+struct Part { hash: u32, tag: u8 }
+
+fn main() uses io {
+    // What is in the list is known after the first use of it, and so is what `acc` is.
+    let mut waiting = [];
+    let mut acc = 0;
+    let mut tags = [0, 0];
+    let mut round = 0;
+    loop {
+        while let some(p) = waiting.pop() {
+            acc ^= p.hash;
+            tags[0] |= p.tag;
+        }
+        if round == 3 { break; }
+        waiting.push(Part { hash: 0xdeadbeef >> round, tag: 1 << round });
+        round += 1;
+    }
+    print(!acc, tags, !tags[0]);
+    // Where nothing says it, it is an `i64`, and a length goes below zero.
+    let mut n = 1;
+    for i in 0..40 { n *= 2; }
+    print(n, !n, n << 23);
+    let v = [1, 2, 3];
+    let mut at = 0;
+    at += len(v);
+    print(at - 5, len(v) - 5 < 0);
+}
+//> 2041573852 [7, 0] 248
+//> 1099511627776 -1099511627777 -9223372036854775808
+//> -2 true

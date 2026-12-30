@@ -111,6 +111,7 @@ pub(crate) fn check_noting(
         implied: Vec::new(),
         asking: Vec::new(),
         open_lets: HashSet::new(),
+        found: HashMap::new(),
         known: HashMap::new(),
         passed: None,
     };
@@ -145,7 +146,9 @@ struct Checker<'s> {
     asking: Vec<(Ty, Ty)>,
     /// The `let`s of the function, by address, whose type was not complete where they stand.
     open_lets: HashSet<usize>,
-    /// What an earlier look at the function found out about them.
+    /// What the looks at the function found out about them so far.
+    found: HashMap<usize, Ty>,
+    /// What the looks before this one did.
     known: HashMap<usize, Ty>,
     /// The fields that were followed last lie behind a handle, which says whether they can
     /// change.
@@ -414,9 +417,10 @@ impl<'s> Checker<'s> {
                 // `let mut found = [];` says nothing about what is in the list, and what does
                 // can come after the first use of it.
                 for _ in 1..MAX_LOOKS {
-                    if self.diags.len() == before || !self.learned(item) {
+                    if self.diags.len() == before || self.found == self.known {
                         break;
                     }
+                    self.known.clone_from(&self.found);
                     self.diags.truncate(before);
                     forget(item);
                     self.check_fn(item);
@@ -425,27 +429,25 @@ impl<'s> Checker<'s> {
         }
     }
 
-    /// Whether more is known now about variables whose types were not complete.
-    fn learned(&mut self, f: &Node) -> bool {
-        fn collect(n: &Node, open: &HashSet<usize>, found: &mut HashMap<usize, Ty>) {
-            let at = std::ptr::from_ref(n) as usize;
-            if let (true, Some(ty)) = (open.contains(&at), n.ty.get()) {
-                // What is not known has another number in every look.
-                let ty = ty.map(&mut |t| matches!(t, Ty::Infer(_)).then_some(Ty::Infer(0)));
-                if ty != Ty::Infer(0) {
-                    found.insert(at, ty);
-                }
+    /// Keeps what was found out about variables whose types were not complete, before anything is
+    /// assumed about the kinds of numbers that nothing has decided yet.
+    #[cold]
+    fn learn(&mut self, cx: &Cx<'_>) {
+        for n in &cx.open {
+            let at = std::ptr::from_ref::<Node>(n) as usize;
+            let Some(ty) = n.ty.get().filter(|_| self.open_lets.contains(&at)) else {
+                continue;
+            };
+            // What is not known has another number in every look.
+            let ty = cx.resolve(ty).map(&mut |t| match t {
+                Ty::Infer(_) => Some(Ty::Infer(0)),
+                Ty::Unkinded(_) => Some(Ty::Unkinded(0)),
+                _ => None,
+            });
+            if !matches!(ty, Ty::Infer(_) | Ty::Unkinded(_)) {
+                self.found.insert(at, ty);
             }
-            n.kids.iter().for_each(|k| collect(k, open, found));
         }
-        if self.open_lets.is_empty() {
-            return false;
-        }
-        let mut found = HashMap::new();
-        collect(f, &self.open_lets, &mut found);
-        let has_more = found != self.known;
-        self.known = found;
-        has_more
     }
 
     /// Reports type parameters that are declared twice.
@@ -713,6 +715,9 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
+        if !is_clean {
+            self.learn(cx);
+        }
         self.settle_kinds(cx);
         self.settle_leaving(cx);
         self.keep_promises(cx);

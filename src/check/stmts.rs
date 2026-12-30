@@ -285,6 +285,7 @@ impl<'s> Checker<'s> {
             if let Some(known) = self.known.get(&at) {
                 let known = known.map(&mut |t| match t {
                     Ty::Infer(_) => Some(cx.fresh()),
+                    Ty::Unkinded(_) => Some(cx.fresh_unkinded()),
                     _ => None,
                 });
                 cx.unify(open, known);

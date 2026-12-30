@@ -1029,7 +1029,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
-        if cx.has_kinds && !cx.is_of_library {
+        if cx.has_kinds
+            && self.sigs.makes_any(crate::defs::last_part(&callee.full))
+            && !cx.is_of_library
+        {
             cx.made
                 .extend(args.iter().map(|t| (*t, callee.full.clone())));
         }
