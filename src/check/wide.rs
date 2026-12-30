@@ -63,7 +63,7 @@ pub(super) fn operation(op: &str, left: Ty, right: Ty) -> Option<Ty> {
 }
 
 /// The type a function `Name::try_from` makes, by the name of the type.
-fn made_by(owner: &str) -> Option<Ty> {
+pub(super) fn made_by(owner: &str) -> Option<Ty> {
     match owner {
         "i64" => Some(Ty::I64),
         "u128" => Some(U128),
@@ -116,7 +116,7 @@ impl<'s> Checker<'s> {
     pub(super) fn large_number(&mut self, n: &Node, want: Option<Ty>, cx: &Cx<'_>) -> Option<Ty> {
         let ty = match want {
             Some(ty @ (U128 | I128 | BIG)) => ty,
-            None | Some(Ty::Infer(_)) => U128,
+            None | Some(Ty::Infer(_) | Ty::Unkinded(_)) => U128,
             Some(ty) => {
                 let msg = format!("this number is out of range for {}", ty.name());
                 self.error(cx, "E0003", n, msg, None);
@@ -196,7 +196,7 @@ impl<'s> Checker<'s> {
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
         let known = |ty: Ty| self.sigs.conversion(ty, to).is_some();
-        if got != Ty::I64 || known(got) {
+        if !matches!(got, Ty::I64 | Ty::Unkinded(_)) || known(got) {
             return None;
         }
         let wide = [U128, I128].into_iter().find(|ty| known(*ty))?;
@@ -213,14 +213,17 @@ impl<'s> Checker<'s> {
     /// 128 bits. Gives the type.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let is_char = s.kids.iter().take(2).any(|end| end.kind == Kind::Char);
-        let mut ty = if is_char { Ty::Char } else { Ty::I64 };
+        let mut ty = match is_char {
+            true => Ty::Char,
+            false => cx.written_number(None),
+        };
         for i in 0..2 {
             self.child(s, i, cx, |c, x, cx| {
                 let Some(got) = c.value(x, Some(ty), cx) else {
                     return;
                 };
                 let got = cx.resolve(got);
-                if got == Ty::Char && ty == Ty::I64 && i == 0 {
+                if got == Ty::Char && ty != Ty::Char && i == 0 {
                     // From one character to another: characters, as they are in Rust.
                     ty = got;
                 } else if got.is_wide() && !ty.is_wide() && (i == 0 || is_literal(&s.kids[0])) {
@@ -230,6 +233,7 @@ impl<'s> Checker<'s> {
                 }
             });
         }
+        ty = cx.resolve(ty);
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.
             self.child(s, 0, cx, |c, x, cx| c.expect(x, ty, "end of the range", cx));

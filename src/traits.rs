@@ -205,7 +205,7 @@ impl Signatures {
                 // A number whose kind nobody wrote down is an `i64`.
                 let kinds = [Whole::I32, Whole::U32, Whole::U64, Whole::U8, Whole::I16];
                 let kinds = kinds.into_iter().chain([Whole::U16, Whole::I8]);
-                let kinds = kinds.filter(|_| ty == Ty::I64);
+                let kinds = kinds.filter(|_| matches!(ty, Ty::I64 | Ty::Unkinded(_)));
                 kinds.map(|k| format!("<{}>", k.name())).find_map(known)
             };
             return known(of).or_else(others);

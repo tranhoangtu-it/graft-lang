@@ -323,7 +323,8 @@ impl<'s> Checker<'s> {
 
     /// `a..` as a value: the numbers from `a` on.
     pub(super) fn open_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Ty {
-        self.ends(n, cx);
+        let kind = cx.written_number(None);
+        self.ends(n, kind, cx);
         let kind = n.kids[0]
             .ty
             .get()

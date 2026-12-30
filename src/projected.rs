@@ -50,7 +50,7 @@ impl Signatures {
             _ if by == "try_from" && (ty.is_whole() || ty.is_wide()) => {
                 Ty::named("TryFromIntError")
             }
-            Ty::I64 | Ty::Int(_) | U128 | I128 => Ty::named("ParseIntError"),
+            Ty::I64 | Ty::Int(_) | Ty::Unkinded(_) | U128 | I128 => Ty::named("ParseIntError"),
             Ty::F64 | Ty::F32 => Ty::named("ParseFloatError"),
             Ty::Bool => Ty::named("ParseBoolError"),
             Ty::Char => Ty::named("ParseCharError"),

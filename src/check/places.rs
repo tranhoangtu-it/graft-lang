@@ -630,7 +630,8 @@ impl<'s> Checker<'s> {
         let mark = cx.mark();
         let container = base.as_ref().map(|b| cx.resolve(b.ty));
         if n.kids[1].kind == Kind::Range {
-            self.child(n, 1, cx, |c, r, cx| c.ends(r, cx));
+            let position = cx.position();
+            self.child(n, 1, cx, |c, r, cx| c.ends(r, position, cx));
             self.index_kept(n, base.as_ref(), mark, cx);
             let container = container?;
             if let Some(e) = container.element().filter(|_| is_lent_part(n)) {
@@ -656,7 +657,8 @@ impl<'s> Checker<'s> {
             self.index_kept(n, base.as_ref(), mark, cx);
             return Some(element(base?, json));
         }
-        self.child(n, 1, cx, |c, i, cx| c.expect(i, Ty::I64, "index", cx));
+        let position = cx.position();
+        self.child(n, 1, cx, |c, i, cx| c.expect(i, position, "index", cx));
         self.index_kept(n, base.as_ref(), mark, cx);
         let (base, container) = (base?, container?);
         let container = match container {

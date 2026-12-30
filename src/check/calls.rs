@@ -59,7 +59,7 @@ pub(super) fn receiver_module(ty: Ty) -> Option<&'static str> {
     Some(match ty {
         Ty::Vec(_) | Ty::Arr(..) | Ty::Slice(..) => "vec",
         Ty::String => "string",
-        Ty::I64 => "i64",
+        Ty::I64 | Ty::Unkinded(_) => "i64",
         Ty::Int(kind) => kind.name(),
         Ty::F64 => "f64",
         Ty::F32 => "f32",
@@ -403,7 +403,8 @@ impl<'s> Checker<'s> {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
-        let is_number = first.as_ref().is_some_and(|l| cx.resolve(l.ty) == Ty::I64);
+        let of = first.as_ref().map(|l| cx.resolve(l.ty));
+        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
         if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
             return None;
         }
@@ -999,7 +1000,8 @@ impl<'s> Checker<'s> {
             ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
             _ => None,
         };
-        if read.is_some() {
+        if let Some((ty, ..)) = read {
+            cx.read.push(ty);
             cx.readings.extend(read);
             self.settle_readings(cx);
         }
@@ -1124,6 +1126,11 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
+            let asked = match is_of_library && !receiver {
+                true => cx.asked_by_library(n, i, *param),
+                false => *param,
+            };
+            let param = &asked;
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             self.no_second_state(n, &n.kids[i], cx);
