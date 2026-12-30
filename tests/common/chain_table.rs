@@ -17,6 +17,13 @@ fn main() {
 /// The values of `v`, which say when they are made.
 const FROM: &str = "v.iter().map(|x| say(*x))";
 
+/// Questions to `it`, which has been asked what comes next.
+const PEEKED: [&str; 4] = [
+    "println!(\"{:?}\", it.peek());\nwhile let Some(x) = it.next_back() { println!(\"{x}\"); }",
+    "println!(\"{:?}\", it.peek());\nprintln!(\"{:?}\", it.next_back());\nprintln!(\"{:?}\", it.next());\nprintln!(\"{:?}\", it.next_back());",
+    "println!(\"{:?}\", it.peek());\nprintln!(\"{:?}\", it.nth(1));\nprintln!(\"{:?}\", it.peek());\nprintln!(\"{:?}\", it.next());",
+    "println!(\"{:?}\", it.next_if(|x| say(*x) > 4));\nprintln!(\"{:?}\", it.next_if(|x| say(*x) < 4));\nprintln!(\"{:?}\", it.next());",
+];
 /// How far Rust can go through a chain.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Goes {
@@ -334,6 +341,10 @@ pub fn single_steps() -> Vec<Tabled> {
         asked(&chain, goes, &mut out);
         out.push(ended(&chain, ".next()"));
         out.push(ended(&chain, ".collect::<Vec<_>>()"));
+    }
+    for questions in PEEKED {
+        let body = format!("let mut it = {FROM}.peekable();\n{questions}");
+        out.push(tabled(format!("{FROM}.peekable(): {questions}"), &body));
     }
     out.extend(LEFT_OUT.map(|end| ended(FROM, end)));
     let zipped = format!("{FROM}.zip(w.iter().map(|x| say(*x))).map(|(a, b)| a - b)");
