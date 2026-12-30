@@ -81,6 +81,10 @@ impl<'s> Checker<'s> {
         let member = &def.members[at];
         let args: Vec<Ty> = def.generics.iter().map(|_| cx.fresh()).collect();
         let ty = Ty::with_args(found.owner, &args);
+        // `Some::<u8>(x)`
+        for (arg, written) in args.iter().zip(cx.type_args.take().unwrap_or_default()) {
+            cx.unify(*arg, written);
+        }
         self.adopt(ty, want, cx);
         cx.note_target(n, &format!("{}::{}", found.owner, member.name), &args);
         let slots: Vec<Ty> = member

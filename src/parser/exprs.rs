@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -423,6 +423,9 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        if let ("collect", [to], [list]) = (name, types, &mut kids[..]) {
+            said::collected(list, *to);
+        }
         // A function `iter` of the program can be meant.
         let calls_own = name == "iter" && kids.len() == 1 && self.beside.iter;
         // What `FromIterator` says about a type of the program.
@@ -658,15 +661,15 @@ impl Parser {
                 Ok(())
             })?;
         }
-        if self.eat(&T::Arrow)? {
-            // The value says what it returns.
-            self.ty()?;
-        }
+        let gives = match self.eat(&T::Arrow)? {
+            true => said::of_lambda(self.ty()?.ty.get()),
+            false => String::new(),
+        };
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
         let is_nothing = *self.peek() == T::LParen && *self.peek2() == T::RParen;
-        let body = if *self.peek() == T::LBrace {
+        let mut body = if *self.peek() == T::LBrace {
             self.block()?
         } else if is_nothing {
             // `|_| ()` does nothing and gives nothing.
@@ -689,6 +692,7 @@ impl Parser {
         };
         self.returned = returned;
         self.lambdas -= 1;
+        body.val = gives;
         let end = body.span.end;
         kids.push(body);
         Ok(Node::new(Kind::Lambda, "", kids).at(self.span(start, end)))
@@ -751,6 +755,8 @@ impl Parser {
             let (last, _, end) = self.path("a function")?;
             // Its type is written nowhere else, so it goes with the call.
             let is_empty = matches!(last.as_str(), "new" | "default" | "with_capacity");
+            // `Box::<u8>::new(x)` is given what it holds.
+            let is_empty = is_empty && (last != "new" || *self.peek2() == T::RParen);
             if let Some(ty) = habits::type_of(&name, &types).filter(|_| is_empty) {
                 let _capacity = self.arguments(&mut Vec::new())?;
                 let name = format!("empty::<{}>", ty.name());
@@ -817,6 +823,7 @@ impl Parser {
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
                 }
+                let is_read = !types.is_empty() && args.iter().any(said::reads);
                 let args = match self.stream_function(&name, args) {
                     Ok(known) => return Ok(known.at(self.span(s, end))),
                     Err(args) => args,
@@ -832,6 +839,15 @@ impl Parser {
                     name = reader.to_string();
                 }
                 let mut n = match known.or_else(|args| habits::function(&name, args)) {
+                    Ok(known) if is_read => said::typed(known, &types).ok_or(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "say of which type this is where it is read, as in `text.parse::<{}>()`",
+                            types[0].name()
+                        ),
+                        start: s,
+                        end: e,
+                    })?,
                     Ok(known) => known,
                     // `make::<Dog>()` says what nothing else may say.
                     Err(args) if !types.is_empty() && *self.peek() != T::Colon => {
@@ -886,7 +902,19 @@ impl Parser {
                         end: e,
                     });
                 }
-                self.struct_literal(name, s)
+                let made = self.struct_literal(name, s)?;
+                if !types.is_empty() && said::reads(&made) {
+                    return Err(SyntaxError {
+                        code: "E0002",
+                        msg: format!(
+                            "the types of `{0}` are said where the value gets a name: `let x: {0}<..> = {0} {{ .. }};`",
+                            made.val
+                        ),
+                        start: s,
+                        end: e,
+                    });
+                }
+                Ok(made)
             }
             _ => Ok(match habits::variable(&name) {
                 Some(known) => known.at(self.span(s, e)),

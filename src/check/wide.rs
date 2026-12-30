@@ -68,6 +68,7 @@ pub(super) fn made_by(owner: &str) -> Option<Ty> {
         "i64" => Some(Ty::I64),
         "u128" => Some(U128),
         "i128" => Some(I128),
+        "char" => Some(Ty::Char),
         _ => crate::types::Whole::of_name(owner).map(Ty::Int),
     }
 }
@@ -131,8 +132,8 @@ impl<'s> Checker<'s> {
         Some(ty)
     }
 
-    /// `u64::try_from(x)` for a whole number `x` of any kind, which is `x.try_into()`: what fits
-    /// depends on the type it comes from as well.
+    /// `u64::try_from(x)` for a whole number or a character `x`, which is `x.try_into()`: what
+    /// fits depends on the type it comes from as well.
     pub(super) fn tried_wide<'a>(
         &mut self,
         n: &'a Node,
@@ -148,7 +149,11 @@ impl<'s> Checker<'s> {
             None => return Some(None),
         };
         let from = cx.resolve(looked.ty);
-        if !from.is_wide() && !from.is_whole() {
+        let fits = match from {
+            Ty::Char => !to.is_wide(),
+            _ => from.is_whole() || from.is_wide() && to != Ty::Char,
+        };
+        if !fits {
             return None;
         }
         let sigs = self.sigs;
@@ -159,7 +164,8 @@ impl<'s> Checker<'s> {
             fits: true,
             of: None,
         };
-        let gives = Ty::with_args("result", &[to, Ty::named("TryFromIntError")]);
+        let error = sigs.error_of_reading(to, crate::projected::tried_from(from))?;
+        let gives = Ty::with_args("result", &[to, error]);
         Some(self.call_function(n, "try_into", callee, Some(looked), Some(gives), cx))
     }
 

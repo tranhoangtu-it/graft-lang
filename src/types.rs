@@ -49,6 +49,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "ParseBoolError",
     "ParseCharError",
     "TryFromIntError",
+    "CharTryFromError",
+    "TryFromCharError",
     "IntErrorKind",
     "FloatErrorKind",
     "CharErrorKind",

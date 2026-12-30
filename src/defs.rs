@@ -324,6 +324,9 @@ pub struct Signatures {
     /// The functions of the program whose result gives values one by one, which are put in
     /// where they are called, and whether they are typed.
     generators: HashMap<String, (Node, OnceLock<Result<(), String>>)>,
+    /// The functions of the program that give a value of a type which their call decides, by
+    /// their own names: `fn read_or<T>(text: &str, other: T) -> T`.
+    makers: HashMap<String, Vec<String>>,
     /// The functions that run when a value of a type of the program goes away, by the type.
     destructors: HashMap<&'static str, &'static str>,
     /// Where to look for what this table does not have.
@@ -435,6 +438,10 @@ impl Signatures {
                     self.generators.insert(item.val.clone(), own);
                 }
                 self.note_impl(&item.val, module);
+                if !self.runtime && sig.ret.any(&mut |t| matches!(t, Ty::Param(_))) {
+                    let known = self.makers.entry(last_part(&item.val).to_string());
+                    known.or_default().push(item.val.clone());
+                }
                 if !self.traits.is_empty() && is_for_every(&sig) {
                     let own = last_part(&item.val).to_string();
                     self.every.insert(own, item.val.clone());
@@ -480,6 +487,9 @@ impl Signatures {
     pub fn remove(&mut self, name: &str) {
         self.fns.remove(name);
         self.generators.remove(name);
+        if let Some(known) = self.makers.get_mut(last_part(name)) {
+            known.retain(|full| full != name);
+        }
         self.destructors.retain(|_, full| *full != name);
         if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
             known.retain(|full| full != name);
@@ -580,6 +590,12 @@ impl Signatures {
         // One thread writes the types, and nobody reads them before.
         let typed = typed.get_or_init(|| crate::check::ensure_typed(item, self));
         typed.clone().map(|()| Some(item))
+    }
+
+    /// Whether the program has functions of this name that give a value of a type which their
+    /// call decides.
+    pub(crate) fn makes_any(&self, name: &str) -> bool {
+        !self.makers.is_empty() && self.makers.get(name).is_some_and(|all| !all.is_empty())
     }
 
     /// The function that makes a value of type `to` of one of type `from`, with its type

@@ -448,6 +448,9 @@ pub(super) struct Cx<'a> {
     pub(super) reads: bool,
     /// The types of all that was made in such a way.
     pub(super) read: Vec<Ty>,
+    /// The same for what functions of the program gave, with their names: whether it was read is
+    /// looked at only if nothing says what it is.
+    pub(super) made: Vec<(Ty, String)>,
     /// The numbers without a kind, and those of them that were used as a position or a count.
     pub(super) unkinded: Vec<u32>,
     pub(super) positions: Vec<u32>,
@@ -549,6 +552,7 @@ impl<'a> Cx<'a> {
             readings: Vec::new(),
             reads: false,
             read: Vec::new(),
+            made: Vec::new(),
             unkinded: Vec::new(),
             positions: Vec::new(),
             leaving: Vec::new(),

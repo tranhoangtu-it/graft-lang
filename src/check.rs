@@ -398,16 +398,16 @@ impl<'s> Checker<'s> {
 
     fn check_item(&mut self, item: &Node) {
         // What a name meant the last time it was checked may be no more.
-        fn forget(n: &Node, reads: &mut bool) {
+        fn forget(n: &Node, sigs: &Signatures, reads: &mut bool) {
             n.target.clear();
             if n.ty.behind().is_some() {
                 n.ty.clear();
             }
-            *reads |= unkinded::is_reading(n);
-            n.kids.iter().for_each(|k| forget(k, reads));
+            *reads = *reads || unkinded::is_reading(n, sigs);
+            n.kids.iter().for_each(|k| forget(k, sigs, reads));
         }
         self.reads = false;
-        forget(item, &mut self.reads);
+        forget(item, self.sigs, &mut self.reads);
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
@@ -422,7 +422,7 @@ impl<'s> Checker<'s> {
                         break;
                     }
                     self.diags.truncate(before);
-                    forget(item, &mut self.reads);
+                    forget(item, self.sigs, &mut self.reads);
                     self.check_fn(item);
                 }
             }
@@ -711,7 +711,7 @@ impl<'s> Checker<'s> {
     /// Fills in the notes that were made before their types were complete. A type
     /// that stays unknown is an error of its own only in a function that `is_clean`.
     fn close_notes<'a>(&mut self, is_clean: bool, cx: &mut Cx<'a>) {
-        cx.settle_kinds();
+        self.settle_kinds(cx);
         self.settle_leaving(cx);
         self.keep_promises(cx);
         for (open, mut doubt) in std::mem::take(&mut cx.doubts) {

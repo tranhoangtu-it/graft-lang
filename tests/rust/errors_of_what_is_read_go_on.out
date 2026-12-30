@@ -1,0 +1,109 @@
+Ok(300) Err(ParseIntError { kind: PosOverflow }) Err("number too large to fit in target type") Err("bad 300") None None
+no comma
+bad
+3
+Err(ParseIntError { kind: PosOverflow })
+300
+0
+200
+none
+Err(Range(9)) Ok(9) Ok(9) Ok(9) Some(9) Some(9)
+no comma
+bad
+9
+Ok(9)
+9
+4
+4
+i8 9
+9
+Err(Parse(ParseIntError { kind: PosOverflow })) Err(ParseIntError { kind: PosOverflow }) Err("number too large to fit in target type") Err("bad 70000") None None
+no comma
+bad
+3
+Err(ParseIntError { kind: PosOverflow })
+number too large to fit in target type
+0
+0
+200
+none
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Ok(-1) None None
+no comma
+bad
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+i8 -1
+none
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Err("bad x") None None
+no comma
+bad
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+none
+Err(Parse(ParseIntError { kind: Empty })) Err(ParseIntError { kind: Empty }) Err("cannot parse integer from empty string") Err("bad ") None None
+no comma
+bad
+3
+Err(ParseIntError { kind: Empty })
+cannot parse integer from empty string
+0
+0
+200
+none
+Ok(255) Ok(255) Ok(255) Err("bad 255") Some(255) Some(255)
+no comma
+bad
+1
+Ok(255)
+255
+127
+127
+255
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Err("bad 80,300") None None
+number too large to fit in target type
+bad
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+none
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Err("bad 80,-7") None None
+(80, -7)
+bad
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+none
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Err("bad 1,2,3") None None
+invalid digit found in string
+1 2 3
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+none
+Err(Parse(ParseIntError { kind: InvalidDigit })) Err(ParseIntError { kind: InvalidDigit }) Err("invalid digit found in string") Err("bad 1,2,300") None None
+invalid digit found in string
+bad
+3
+Err(ParseIntError { kind: InvalidDigit })
+invalid digit found in string
+0
+0
+200
+none

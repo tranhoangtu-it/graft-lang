@@ -682,6 +682,20 @@ impl<'a> Lowerer<'a> {
                     _ => return internal("no type to try"),
                 };
                 let mut value = self.value_of(a, from)?;
+                if let (Ty::Char, Ty::Named(_, [to, _])) = (from, ty) {
+                    if to.is_whole() {
+                        let greatest = match to {
+                            Ty::Int(kind) if kind.bits() < 32 => {
+                                (1 << (kind.bits() - u32::from(kind.is_signed()))) - 1
+                            }
+                            _ => i64::MAX,
+                        };
+                        value.push(Expr::Const(greatest));
+                        let types = std::slice::from_ref(to);
+                        let symbol = self.symbol_of("__tried_char", types);
+                        return self.result_of(Callee::Fn(symbol), value, ty);
+                    }
+                }
                 // What is beyond an `i64` fits none of the smaller ones either.
                 let function = match (from, ty) {
                     (U64, Ty::Named(_, [Ty::I64, _])) => "__u64_as_i64".to_string(),

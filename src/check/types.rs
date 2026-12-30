@@ -51,7 +51,8 @@ impl Checker<'_> {
         at: Position,
         cx: &Cx<'_>,
     ) -> Option<Ty> {
-        if ty.is_scalar() {
+        // The library has errors that hold nothing, as Rust has them.
+        if ty.is_scalar() || ty == Ty::Unit && self.sigs.runtime {
             return Some(ty);
         }
         if !self.names_exist(n, ty, cx) {

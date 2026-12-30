@@ -193,7 +193,8 @@ impl<'s> Checker<'s> {
         gives_place: bool,
         cx: &mut Cx<'a>,
     ) -> Option<Subject<'s, 'a>> {
-        let ty = cx.resolve(looked.ty);
+        let patterns = n.kids[1..].iter().flat_map(ast::patterns);
+        let ty = cx.matched_as(cx.resolve(looked.ty), patterns);
         let def = self.enum_of(ty);
         let value = &n.kids[0];
         // A pattern can name the fields of a struct.
@@ -515,6 +516,7 @@ impl<'s> Checker<'s> {
             self.pattern(p, &part, cx);
             return;
         }
+        let ty = cx.matched_as(cx.resolve(ty), std::iter::once(p));
         let part = Subject {
             ty,
             def: self.enum_of(ty),
@@ -659,7 +661,10 @@ impl<'s> Checker<'s> {
             }
         }
         if let Some((full, c)) = self.sigs.find_constant(&p.val, cx.module) {
-            if !p.kids.is_empty() || c.ty != subject.ty {
+            // A number that has no kind yet is of that of the constant.
+            let is_open = matches!(cx.resolve(subject.ty), Ty::Unkinded(_));
+            let is_same = is_open && cx.unify(subject.ty, c.ty) || c.ty == cx.resolve(subject.ty);
+            if !p.kids.is_empty() || !is_same {
                 self.wrong_pattern(p, subject.ty, cx);
                 return;
             }

@@ -8,15 +8,60 @@
 //! others when it was not.
 
 use crate::ast::{Kind, Node};
+use crate::defs::{last_part, Signatures};
 use crate::types::{Ty, Whole, U64};
 
 use super::context::Cx;
 use super::wide::made_by;
+use super::Checker;
 
-/// Whether the call makes a value of the type that its place calls for, if it can be done.
-pub(super) fn is_reading(n: &Node) -> bool {
+/// Whether the call makes a value of the type that its place calls for: of a text or of another
+/// number, or by a function of the program that can do so for any type.
+pub(super) fn is_reading(n: &Node, sigs: &Signatures) -> bool {
+    if n.kind != Kind::Call {
+        return false;
+    }
     let name = n.val.split("::<").next().unwrap_or(&n.val);
-    n.kind == Kind::Call && matches!(name, ".parse" | ".try_into")
+    matches!(name, ".parse" | ".try_into")
+        || sigs.makes_any(last_part(name.trim_start_matches('.')))
+}
+
+/// How many functions that call each other are looked through for what reads a value.
+const MOST_CALLS: usize = 4;
+
+impl Checker<'_> {
+    /// Says of the numbers without a kind that functions of the program gave whether they were
+    /// read, and gives them all a kind.
+    pub(super) fn settle_kinds(&self, cx: &mut Cx<'_>) {
+        for (ty, function) in std::mem::take(&mut cx.made) {
+            if matches!(cx.resolve(ty), Ty::Unkinded(_)) && self.reads(&function, MOST_CALLS) {
+                cx.read.push(ty);
+            }
+        }
+        cx.settle_kinds();
+    }
+
+    /// Whether a function of the program makes a value of a type that its call decides of a text
+    /// or of another number.
+    fn reads(&self, function: &str, depth: usize) -> bool {
+        let of = |n: &Node| {
+            let name = n.val.split("::<").next().unwrap_or(&n.val);
+            let last = last_part(name.trim_start_matches('.'));
+            let is_own = depth > 0 && self.sigs.makes_any(last);
+            matches!(last, "parse" | "try_into" | "from_str" | "try_from")
+                || is_own
+                    && self
+                        .project
+                        .items
+                        .iter()
+                        .any(|f| last_part(&f.val) == last && self.reads(&f.val, depth - 1))
+        };
+        fn any(n: &Node, of: &dyn Fn(&Node) -> bool) -> bool {
+            n.kind == Kind::Call && of(n) || n.kids.iter().any(|k| any(k, of))
+        }
+        let mut items = self.project.items.iter();
+        items.any(|f| f.kind == Kind::Fn && f.val == function && any(f, &of))
+    }
 }
 
 impl Cx<'_> {
@@ -27,6 +72,27 @@ impl Cx<'_> {
             None | Some(Ty::Infer(_)) if self.reads => self.fresh_unkinded(),
             _ => Ty::I64,
         }
+    }
+
+    /// The type of what is matched, where nothing but a pattern says that it is a whole number.
+    pub(super) fn matched_as<'n>(
+        &mut self,
+        ty: Ty,
+        mut patterns: impl Iterator<Item = &'n Node>,
+    ) -> Ty {
+        fn is_number(p: &Node) -> bool {
+            match p.kind {
+                Kind::Int => true,
+                Kind::Unary | Kind::RangePattern | Kind::OneOf => p.kids.iter().any(is_number),
+                _ => false,
+            }
+        }
+        if !self.reads || !matches!(ty, Ty::Infer(_)) || !patterns.any(is_number) {
+            return ty;
+        }
+        let number = self.fresh_unkinded();
+        self.unify(ty, number);
+        number
     }
 
     pub(super) fn fresh_unkinded(&mut self) -> Ty {

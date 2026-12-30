@@ -137,8 +137,11 @@ impl<'s> Checker<'s> {
             }
             Kind::Call if n.val == "clone" => self.short_from(cx, n.kids.first()?, how),
             Kind::Call if n.val.starts_with('.') && self.gives_same_kind(n, how) => {
-                self.short_from(cx, n.kids.first()?, how)
+                // `text.parse().unwrap_or(0.0)`, where only the literal is one by itself.
+                let mut parts = n.kids.iter();
+                parts.find_map(|k| self.short_from(cx, k, how))
             }
+            Kind::Lambda => self.short_from(cx, last_value(n.kids.last()?)?, how),
             _ => None,
         }
     }

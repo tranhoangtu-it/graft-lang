@@ -154,6 +154,14 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        // The types written at the call that this one is an argument of are for that one.
+        let around = cx.type_args.take();
+        let ty = self.call_alone(n, want, cx);
+        cx.type_args = around;
+        ty
+    }
+
+    fn call_alone<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Ty> {
         let method = n.val.starts_with('.');
         let (written, types) = without_types(&n.val);
         cx.type_args = types.map(|t| self.written_types(n, t, cx));
@@ -879,6 +887,10 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
+        if cx.reads && !cx.is_of_library {
+            cx.made
+                .extend(args.iter().map(|t| (*t, callee.full.clone())));
+        }
         if !self.of_trait(n, name, &callee.full, callee.of, &args, cx) {
             return None;
         }
@@ -997,7 +1009,9 @@ impl<'s> Checker<'s> {
     fn fitting(&mut self, n: &Node, full: &str, args: &[Ty], cx: &mut Cx<'_>) {
         let read = match (full, args) {
             ("std::string::parse", [t, e]) => Some((*t, *e, "from_str")),
-            ("std::try_into", [_, t, e]) => Some((*t, *e, "try_from")),
+            ("std::try_into", [from, t, e]) => {
+                Some((*t, *e, crate::projected::tried_from(cx.resolve(*from))))
+            }
             _ => None,
         };
         if let Some((ty, ..)) = read {
@@ -1022,9 +1036,9 @@ impl<'s> Checker<'s> {
                 |sigs, t| match t {
                     t if t.is_wide() => true,
                     Ty::Named(name, _) => sigs.function(&format!("{name}::try_from")).is_some(),
-                    t => t.is_whole(),
+                    t => t.is_whole() || t == Ty::Char,
                 },
-                "`try_into` makes a whole number or a type with a function `try_from`, not a `_`",
+                "`try_into` makes a whole number, a character or a type with a function `try_from`, not a `_`",
             ),
             ("std::vec::sort_by" | "std::vec::min_by" | "std::vec::max_by", [_, r]) => (
                 *r,
@@ -1450,7 +1464,10 @@ impl<'s> Checker<'s> {
         // serves where one is called with a borrow of it.
         if let (Ty::Fn(wants, _), Ty::Fn(has, ret)) = (param, got) {
             let alike = |(w, h): (&Ty, &Ty)| match (cx.resolve(*w), *h) {
-                (Ty::Ref(t, false), h) if h.is_scalar() && matches!(*t, Ty::Infer(_)) => {
+                (Ty::Ref(t, false), h)
+                    if h.is_scalar() && matches!(*t, Ty::Infer(_))
+                        || h.is_whole() && matches!(*t, Ty::Unkinded(_)) =>
+                {
                     w.to_owned()
                 }
                 (Ty::Ref(t, false), h) if h.is_scalar() && *t == h => w.to_owned(),
