@@ -1175,7 +1175,9 @@ fn is_other(n: &Node) -> bool {
     ];
     match n.kind {
         Kind::Range | Kind::Var | Kind::Field | Kind::Index => true,
-        Kind::Call if n.val == ".rev" || n.val == ".step_by" => is_other(&n.kids[0]),
+        Kind::Call if matches!(&*n.val, ".rev" | ".step_by" | ".clone") => is_other(&n.kids[0]),
+        // What a function of the program gives can be a range or a set.
+        Kind::Call if !n.val.starts_with('.') => true,
         Kind::Call => keeps.contains(&n.val.as_str()),
         _ => false,
     }
