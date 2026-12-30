@@ -96,6 +96,7 @@ impl<'s> Checker<'s> {
             }
             // An arm that takes nothing leaves the value where it is.
             let gone = takes && guard.is_none() && self.binds_owned(arm, subject.ty, cx);
+            let goes_later = guard.is_some() && subject.mode == Mode::Take;
             // One with a condition may leave the value to the next arm.
             let subject = match guard.is_some() && subject.mode == Mode::Take {
                 true => Subject {
@@ -116,11 +117,16 @@ impl<'s> Checker<'s> {
             }
             self.child(n, i, cx, |c, arm, cx| {
                 let held = cx.held.len();
+                let first = cx.vars.len();
                 c.arm(arm, &subject, &looked, taker, &lent, cx);
                 c.reached(arm, subject.ty, &mut rows, cx);
                 let last = arm.kids.len() - 1;
                 if guard.is_some() {
                     c.condition(arm, last - 1, cx);
+                }
+                if goes_later && c.goes_to_arm(first, cx) {
+                    cx.held.truncate(held);
+                    c.consume(&n.kids[0], &looked, cx);
                 }
                 c.child(arm, last, cx, |c, b, cx| c.block_with(b, result, cx));
                 cx.held.truncate(held);
@@ -132,6 +138,27 @@ impl<'s> Checker<'s> {
         if let Some(rows) = rows {
             self.all_cases(n, subject.ty, &rows, cx);
         }
+    }
+
+    /// What an arm with a condition has names for is its own once the condition holds. Something
+    /// with a function `drop` is handed on then, since there is no copy of it that could be.
+    fn goes_to_arm(&self, first: usize, cx: &mut Cx<'_>) -> bool {
+        let seen = |ty: Option<Ty>| match ty {
+            Some(Ty::Ref(t, false)) => Some(*t),
+            _ => None,
+        };
+        let types: Vec<Option<Ty>> = cx.vars[first..].iter().map(|v| seen(v.ty)).collect();
+        let has_drop = |t: &Ty| self.sigs.with_drop(cx.resolve(*t)).is_some();
+        if !types.iter().flatten().any(has_drop) {
+            return false;
+        }
+        for (var, ty) in cx.vars[first..].iter_mut().zip(types) {
+            if ty.is_some() {
+                var.ty = ty;
+                var.lender = None;
+            }
+        }
+        true
     }
 
     /// The condition of an arm, which may be the last thing that happens in it.

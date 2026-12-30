@@ -553,10 +553,13 @@ enum Side {
 }
 
 fn side(n: &Node, sigs: &Signatures) -> Side {
+    // `[1, 2].iter()` as the second side, where that is kept.
+    let is_lent = n.kind == Kind::Ref;
     let n = through(n);
     let at_most = |of: Side| of.max(Side::Counted);
     let of = |i: usize| side(&n.kids[i], sigs);
     match (n.kind, n.target.get()) {
+        (Kind::ArrayLit | Kind::ArrayRepeat, _) if is_lent => Side::Placed,
         (Kind::ArrayLit | Kind::ArrayRepeat, _) => Side::Listed,
         (Kind::Range, _) => match n.val.as_str() {
             "a.." => Side::Endless,
@@ -582,6 +585,7 @@ fn side(n: &Node, sigs: &Signatures) -> Side {
             | "skip_while" | "map_while" | "scan" | "inspect" | "from_fn" | "successors"
             | "chars" | "char_indices" | "lines" | "words" | "split" => Side::Open,
             "chunks" | "windows" | "chunks_exact" | "bytes" => Side::Placed,
+            "to_vec" if is_lent => Side::Placed,
             "to_vec" => Side::Listed,
             "flat_map" => Side::Given,
             _ => by_type(n, sigs),

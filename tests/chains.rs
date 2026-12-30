@@ -133,18 +133,19 @@ fn a_chain_whose_functions_show_their_order_keeps_it_or_is_refused() {
     let show = "fn show(x: i32) -> i32 uses io { println!(\"{x}\"); x }\n";
     let main = |body: &str| format!("{show}fn main() uses io {{ let v = vec![5, 3, 8]; {body} }}");
     for wrong in [
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).cycle().take(4).collect::<Vec<_>>());",
-        "println!(\"{:?}\", v.iter().map(|x| 10 / x).cycle().next());",
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).step_by(2).rev().collect::<Vec<_>>());",
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).zip(v.iter()).rev().next());",
+        "println!(\"{:?}\", v.into_iter().map(|x| show(x)).peekable().peek());",
         "println!(\"{:?}\", v.iter().map(|x| 10 / x).cmp(v.iter().map(|x| *x)));",
-        "println!(\"{:?}\", v.iter().map(|x| show(*x)).skip(1).len());",
-        "for (a, b) in v.iter().map(|x| show(*x)).zip([1, 2]) { println!(\"{a} {b}\"); }",
         "for x in v.iter().flat_map(|x| { for i in 0..*x { show(i); } v.iter().map(|y| show(*y)) }) { println!(\"{x}\"); }",
     ] {
         assert_eq!(diag_codes(&main(wrong)), ["E0408"], "{wrong}");
     }
     for fine in [
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).cycle().take(4).collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| 10 / x).cycle().next());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).step_by(2).rev().collect::<Vec<_>>());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).zip(v.iter()).rev().next());",
+        "println!(\"{:?}\", v.iter().map(|x| show(*x)).skip(1).len());",
+        "for (a, b) in v.iter().map(|x| show(*x)).zip([1, 2]) { println!(\"{a} {b}\"); }",
         "println!(\"{:?}\", v.iter().map(|x| show(*x)).rev().collect::<Vec<_>>());",
         "println!(\"{:?}\", v.iter().map(|x| show(*x)).max_by_key(|x| show(*x)));",
         "println!(\"{:?}\", v.iter().map(|x| show(*x)).reduce(|a, b| show(a + b)));",
@@ -185,7 +186,6 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "for m in v.iter().rev() { m.hit(); }",
         "for m in v.iter().filter(|m| m.id > 2) { m.hits.set(9); }",
         "for (i, m) in v.iter().enumerate().skip(1) { if i > 1 { m.hit(); } }",
-        "v.iter().rev().for_each(|m| { m.hit(); });",
         "v.iter().inspect(|m| { m.hit(); }).for_each(|m| { m.hit(); });",
         "if let Some(m) = v.first() { m.hit(); }",
         "println!(\"{:?}\", v.first().map(|m| m.hit()));",
@@ -204,6 +204,7 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "for (i, m) in v.iter().enumerate() { if i > 1 { m.hit(); } }",
         "v.iter().for_each(|m| { m.hit(); });",
         "v.iter().skip(1).for_each(|m| { m.hit(); });",
+        "v.iter().rev().for_each(|m| { m.hit(); });",
         "println!(\"{}\", v.iter().skip(1).any(|m| m.hit() == 1));",
         "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.hit()).next());",
         "v[2].hit(); let m = &v[1]; m.hit();",
@@ -218,11 +219,14 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
     }
 }
 
-/// `cycle` keeps what the functions before it gave in the first round, and Rust calls them again.
+/// `cycle` calls the functions before it again, as Rust does, where the chain can begin again. One
+/// with a state of its own would begin with that.
 #[test]
-fn a_lambda_that_shows_is_not_called_again_by_cycle() {
+fn a_lambda_that_shows_is_called_again_by_cycle() {
     let say = "fn main() { let v = [1, 2]; let r: Vec<i32> = v.iter().map(|x| { println!(\"{x}\"); x * 2 }).cycle().take(3).collect(); println!(\"{r:?}\"); }";
-    assert_eq!(diag_codes(say), ["E0408"]);
+    assert_eq!(diag_codes(say), Vec::<String>::new());
+    let counts = "fn main() { let v = [1, 2]; let mut n = 0; let r: Vec<i32> = v.iter().map(move |x| { n += 1; println!(\"{n}\"); x * n }).cycle().take(3).collect(); println!(\"{r:?}\"); }";
+    assert_eq!(diag_codes(counts), ["E0408"]);
     let quiet = "fn main() { let v = [1, 2]; let r: Vec<i32> = v.iter().map(|x| x * 2).cycle().take(3).collect(); println!(\"{r:?}\"); }";
     assert_eq!(diag_codes(quiet), Vec::<String>::new());
 }

@@ -422,6 +422,18 @@ impl<'a> Lowerer<'a> {
         Ok(l)
     }
 
+    /// The same for how many values something is done with: a `usize` as large as
+    /// `usize::MAX` is no number below 0.
+    fn count_in(&mut self, n: &'a Node) -> R<Local> {
+        let l = self.number_in(n)?;
+        if n.kind != Kind::Int {
+            let is_large = Expr::bin(Bin::Lt, Expr::Get(l), Expr::Const(0));
+            let all = vec![Stmt::Set(l, Expr::Const(i64::MAX))];
+            self.out.push(Stmt::If(is_large, all, Vec::new()));
+        }
+        Ok(l)
+    }
+
     pub(super) fn zero(&mut self) -> Local {
         let l = self.word_local();
         self.set(l, Expr::Const(0));
@@ -530,9 +542,9 @@ impl<'a> Lowerer<'a> {
         let elem = self.values_of(ty)?;
         let step = 8 * self.layouts.stride(elem)? as i64;
         let spot = self.spot(n)?;
-        let owner = spot
-            .owner
-            .filter(|_| matches!(ty, Ty::Vec(_)) && !is_place(n));
+        // `numbers.zip(&words)` only looks at the words.
+        let is_made = matches!(ty, Ty::Vec(_)) && n.kind != Kind::Ref && !is_place(n);
+        let owner = spot.owner.filter(|_| is_made);
         let (list, stays) = match owner {
             Some(_) => {
                 let mut list = self.take(spot)?.remove(0);
@@ -716,11 +728,11 @@ impl<'a> Lowerer<'a> {
             },
             "take" => Lazy::Take {
                 of,
-                left: self.number_in(arg()?)?,
+                left: self.count_in(arg()?)?,
             },
             "skip" => Lazy::Skip {
                 of,
-                left: self.number_in(arg()?)?,
+                left: self.count_in(arg()?)?,
             },
             "skip_while" => {
                 let f = self.function_in(arg()?)?;

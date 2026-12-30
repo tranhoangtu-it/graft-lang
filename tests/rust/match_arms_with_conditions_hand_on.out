@@ -1,0 +1,38 @@
+step 0
+step 1
+step 2
+step 3
+step 4
+drop 7 x
+step 5
+--
+2 [2, 1]
+drop 2 n2
+drop 1 n1
+drop 1 n1
+1 [2]
+drop 2 n2
+1 [9]
+drop 9 n9
+1 [4]
+drop 4 n4
+none
+after
+drop 0 n0
+none
+after
+drop 1 n1
+t 2
+drop 2 n2
+after
+t 3
+drop 3 n3
+after
+look 4
+drop 4 n4
+after
+n5
+drop 5 n5
+drop 6 n6
+n6
+drop 7 x

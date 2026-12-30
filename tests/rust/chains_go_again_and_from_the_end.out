@@ -1,0 +1,120 @@
+show 5
+show 3
+show 8
+show 1
+show 9
+show 5
+show 3
+[5, 3, 8, 1, 9, 5, 3]
+show 5
+show 3
+show 8
+show 1
+show 9
+show 5
+show 3
+show 8
+show 1
+show 9
+show 5
+show 3
+show 8
+show 1
+show 9
+[9, 9, 9]
+show 5
+show 3
+show 8
+show 1
+show 9
+show 5
+show 3
+show 8
+show 1
+show 9
+None
+8 a
+13 b
+8 c
+None
+show 9
+show 1
+show 8
+show 3
+show 5
+[9, 8, 5]
+show 9
+show 1
+Some(1)
+show 1
+show 8
+Some(8)
+show 9
+show 1
+show 8
+Some((8, "c"))
+show 9
+show 1
+show 8
+show 3
+show 5
+[("c", 8), ("b", 3), ("a", 5)]
+show 9
+show 1
+show 90
+show 8
+show 10
+Some((8, 10))
+c 30
+b 12
+a 2
+4
+2
+2
+show 5
+show 3
+show 8
+show 1
+show 9
+4
+show 5
+5 1
+show 3
+3 2
+show 8
+show 5
+5 1
+show 3
+3 2
+show 5
+show 3
+show 8
+None
+show 5
+show 3
+Some((3, "b"))
+show 5
+show 3
+[(5, 7), (3, 8)]
+10 one
+6 two
+16 three
+5 a
+10 b
+3 c
+show 5
+show 3
+show 8
+show 1
+show 9
+show 5
+show 3
+Some(5) Some(3)
+[10, 10]
+[100008, 100009]
+[1000000, 24, 12]
+None
+[2, 2, 2, 2]
+[2, 2]
+[3, 11]
+[2, 2]

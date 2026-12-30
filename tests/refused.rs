@@ -225,8 +225,8 @@ fn nothing_copies_or_hides_what_has_a_function_drop() {
         ),
         (
             "E0201",
-            "print(v.min_by(|a, b| a.id < b.id).id);",
-            "as in `list[0].name`",
+            "print(v.windows(2).len());",
+            "`windows` makes a copy of a `Own`",
         ),
         (
             "E0201",
