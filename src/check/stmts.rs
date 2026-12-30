@@ -741,7 +741,10 @@ impl<'s> Checker<'s> {
         let holds = held.is_some();
         let items_var = shape.as_ref().and_then(|(l, _)| l.var());
         // The position, the key and the bytes of a string cannot be changed in any case.
-        let is_list = shape.is_some_and(|(l, _)| cx.resolve(l.ty).element().is_some());
+        let is_list = shape.is_some_and(|(l, _)| {
+            let ty = cx.resolve(l.ty);
+            ty.element().is_some() || matches!(ty, Ty::Named("deque", _))
+        });
         let lender = (holds && taker.is_none() && is_list).then_some(items);
         cx.held.extend(held);
         let source = |lender| Source {
@@ -858,7 +861,7 @@ impl<'s> Checker<'s> {
         // The values of these are only ever looked at.
         let stays = matches!(
             ty.target(),
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap" | "range", _) | Ty::String
+            Ty::Named("set" | "BTreeSet" | "heap" | "range", _) | Ty::String
         );
         let mutable = if lent {
             s.kids[0].val == "&mut"
@@ -922,7 +925,13 @@ impl<'s> Checker<'s> {
                 taken: false,
                 is_map: false,
             }),
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) if !mutable => Some(Elements {
+            Ty::Named("set" | "BTreeSet" | "heap", [t]) if !mutable => Some(Elements {
+                key: LEN,
+                value: view(self, *t),
+                taken: false,
+                is_map: false,
+            }),
+            Ty::Named("deque", [t]) => Some(Elements {
                 key: LEN,
                 value: view(self, *t),
                 taken: false,
@@ -955,9 +964,6 @@ impl<'s> Checker<'s> {
                     Ty::Named("option", _) => "; look inside with `match`",
                     Ty::Named("set" | "BTreeSet", _) => {
                         " to change; the values of a set stay as they are"
-                    }
-                    Ty::Named("deque", _) => {
-                        " to change; go through its positions, `for i in 0..queue.len() { queue[i] = ..; }`"
                     }
                     _ => "",
                 };

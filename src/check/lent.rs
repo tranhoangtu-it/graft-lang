@@ -84,6 +84,15 @@ fn called(n: &Node) -> &str {
     last_part(without_types(&n.val).0).trim_start_matches('.')
 }
 
+/// `|x| ..` or `&|x| ..`
+fn as_lambda(n: &Node) -> Option<&Node> {
+    match n.kind {
+        Kind::Lambda => Some(n),
+        Kind::Ref => as_lambda(&n.kids[0]),
+        _ => None,
+    }
+}
+
 fn given(lambda: &Node) -> impl Iterator<Item = &str> {
     let binds = lambda.kids.split_last().map_or(&[][..], |(_, binds)| binds);
     binds.iter().flat_map(|b| names::all(&b.val))
@@ -105,9 +114,8 @@ impl<'n> Origins<'n> {
         match n.kind {
             Kind::Let | Kind::LetMut | Kind::LetTuple => {
                 if let Some(init) = n.kids.get(1) {
-                    if init.kind == Kind::Lambda {
-                        self.lambdas.push((names::variable(&n.val).0, init));
-                        self.kept.extend(given(init));
+                    if let Some(lambda) = as_lambda(init) {
+                        self.lambdas.push((names::variable(&n.val).0, lambda));
                     }
                     self.made.extend(names::all(&n.val).map(|v| (v, init)));
                 }
@@ -123,15 +131,15 @@ impl<'n> Origins<'n> {
                 self.made.extend(binds.map(|v| (v, of)));
             }
             Kind::Call => {
-                let (lambdas, others): (Vec<&Node>, Vec<&Node>) =
-                    n.kids.iter().partition(|k| k.kind == Kind::Lambda);
+                let lambdas: Vec<&Node> = n.kids.iter().filter_map(as_lambda).collect();
+                let others = n.kids.iter().filter(|k| as_lambda(k).is_none());
                 let is_of_library = n.val.starts_with('.') && !own(called(n));
                 for lambda in lambdas {
                     if !is_of_library {
                         self.kept.extend(given(lambda));
                     }
                     for name in given(lambda) {
-                        self.made.extend(others.iter().map(|k| (name, *k)));
+                        self.made.extend(others.clone().map(|k| (name, k)));
                     }
                 }
                 let puts = [
@@ -215,6 +223,10 @@ fn facts<'n>(
 ) -> Facts<'n> {
     let mut origins = Origins::default();
     origins.gather(body, own);
+    // One that has a name may be handed on by it.
+    let named = origins.lambdas.iter();
+    let handed_on = named.filter(|(name, _)| mentions(body, name));
+    origins.kept.extend(handed_on.flat_map(|(_, f)| given(f)));
     let mut marks = Marks::new();
     for (i, p) in params.iter().enumerate() {
         for name in names::all(&p.val) {
@@ -276,6 +288,11 @@ fn facts<'n>(
         }
     }
     found
+}
+
+/// Whether a variable is used as a value, and not only called.
+fn mentions(n: &Node, name: &str) -> bool {
+    n.kind == Kind::Var && n.val == name || n.kids.iter().any(|k| mentions(k, name))
 }
 
 fn calls_in<'n>(n: &'n Node, found: &mut Vec<&'n Node>) {

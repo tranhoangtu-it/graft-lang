@@ -166,7 +166,7 @@ impl Marks { fn find(&self, id: i32) -> Option<&Mark> { self.all.iter().find(|m|
 trait Hit { fn strike(&self); }
 impl Hit for Mark { fn strike(&self) { self.hit(); } }
 fn strike(m: &Mark) { m.hit(); }
-fn each(all: &[Mark], f: &dyn Fn(&Mark)) { for m in all.iter().rev() { f(m); } }
+fn each(all: &[Mark], f: impl Fn(&Mark)) { for m in all.iter().rev() { f(m); } }
 fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
 ";
     let body = |body: &str| {
@@ -204,12 +204,11 @@ fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
         // The function that changes it is a value.
         "v.iter().rev().for_each(strike);",
         "let change = |m: &Mark| { m.hit(); }; change(v.last().unwrap());",
-        "each(&v, &|m| { m.hit(); });",
-        // Elements of a deque are put into a list for a loop.
-        "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); for m in &q { m.hit(); } println!(\"{}\", q[0].hits.get());",
+        "each(&v, |m| { m.hit(); });",
+        // Elements of a deque are put into a list for a function of lists.
         "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); q.iter().for_each(|m| { m.hit(); }); println!(\"{}\", q[0].hits.get());",
         // Another copy of the same element is looked at afterwards.
-        "let m = v.last().unwrap(); let n = m; m.hit(); println!(\"{}\", n.hits.get());",
+        "let m = v.last().unwrap(); let n = v.last().unwrap(); m.hit(); println!(\"{}\", n.hits.get());",
         "for _ in 0..2 { v.iter().rev().next().unwrap().hit(); }",
     ];
     for wrong in wrong {
@@ -217,6 +216,7 @@ fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
     }
     let fine = [
         "for m in &v { m.hit(); }",
+        "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); for m in &q { m.hit(); } println!(\"{}\", q[0].hits.get());",
         "for (i, m) in v.iter().enumerate() { if i > 1 { m.hit(); } }",
         "v.iter().for_each(|m| { m.hit(); });",
         "v[2].hit(); let m = &v[1]; m.hit();",
@@ -230,7 +230,7 @@ fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
         "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); q[0].hit(); for m in q { m.hit(); }",
         // The function changes something else.
         "let all = Cell::new(0); for m in v.iter().rev() { count(&all, m); } if let Some(m) = v.first() { count(&all, m); }",
-        "let all = Cell::new(0); each(&v[..2], &|m| { all.set(m.id); }); println!(\"{}\", all.get());",
+        "let all = Cell::new(0); each(&v[..2], |m| { all.set(m.id); }); println!(\"{}\", all.get());",
         "let sum = v.iter().rev().fold(Mark::new(0), |sum, m| { sum.hits.set(sum.hits.get() + m.id); sum }); println!(\"{}\", sum.hits.get());",
         "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; let by: std::collections::HashMap<i32, std::rc::Rc<Mark>> = r.iter().map(|m| (m.id, m.clone())).collect(); by[&1].hit(); by.get(&1).unwrap().hit(); if let Some(m) = by.get(&1) { m.hits.set(3); } for m in by.values() { m.hit(); }",
     ];
@@ -253,15 +253,15 @@ fn price_of(r: &Row, price: i64) -> i64 {{
     let price = match r.kind {{ {numbers}_ => price }};
     price
 }}
-fn best_of(r: &Row) -> Option<&Row> {{
-    let best = Some(r);
-    let best = match r.kind {{ {rows}_ => best }};
+fn best_of(all: &[Row]) -> Option<&Row> {{
+    let best = all.first();
+    let best = match all.len() {{ {rows}_ => best }};
     best
 }}
 fn main() {{
     let r = Row {{ kind: 1, seen: Cell::new(0) }};
     r.add(price_of(&r, 40));
-    println!(\"{{}} {{}}\", r.seen.get(), best_of(&r).is_some());
+    println!(\"{{}} {{}}\", r.seen.get(), best_of(&[r]).is_some());
 }}
 "
     );
@@ -269,6 +269,7 @@ fn main() {{
     assert_eq!(diag_codes(&program), Vec::<String>::new());
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
 /// `cycle` keeps what the functions before it gave in the first round, and Rust calls them again.
 #[test]
 fn a_lambda_that_shows_is_not_called_again_by_cycle() {

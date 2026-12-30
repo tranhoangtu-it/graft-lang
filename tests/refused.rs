@@ -294,15 +294,9 @@ fn a_part_of_a_list_is_not_said_by_a_range_that_was_kept() {
         assert_eq!(diag_codes(&main_of(steps)), ["E0201"], "{steps}");
     }
     // Nor is what stays as it is changed in a loop.
-    for steps in [
-        "let mut s: BTreeSet<i64> = new_btree_set(); s.insert(1); for x in &mut s { x += 1; }",
-        "let mut d: deque<i64> = [1].to_deque(); for x in &mut d { x += 1; }",
-    ] {
-        assert!(
-            diag_codes(&main_of(steps)).contains(&"E0407".to_string()),
-            "{steps}"
-        );
-    }
+    let steps =
+        "let mut s: BTreeSet<i64> = new_btree_set(); s.insert(1); for x in &mut s { x += 1; }";
+    assert!(diag_codes(&main_of(steps)).contains(&"E0407".to_string()));
 }
 
 #[test]

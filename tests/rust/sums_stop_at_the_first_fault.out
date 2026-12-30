@@ -1,0 +1,17 @@
+half of 2
+half of 3
+None
+half of 2
+half of 6
+half of 4
+Some(6)
+reads 1
+reads 2
+reads x
+Err(ParseIntError { kind: InvalidDigit })
+reads 4
+reads 5
+Ok(20)
+Err("no root of -1") 3
+Ok(6.0) 5
+None ['1', '2', 'a']

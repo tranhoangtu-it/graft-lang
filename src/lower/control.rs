@@ -483,11 +483,15 @@ impl<'a> Lowerer<'a> {
             self.for_received(s, spot, types, first, second, noted)?;
             return self.leave(mark);
         }
+        if let Ty::Named("deque", _) = spot.ty {
+            self.for_queue(s, spot, first, second, noted)?;
+            return self.leave(mark);
+        }
         let is_taken = matches!(self.target(s), Some((TAKEN, _)));
         let takes = is_taken && !matches!(noted, Ty::Ref(..));
         let elem = match spot.ty {
             // Its values are the keys of a map.
-            Ty::Named("set" | "BTreeSet" | "deque" | "heap", [t]) => Some(*t),
+            Ty::Named("set" | "BTreeSet" | "heap", [t]) => Some(*t),
             ty => ty.element(),
         };
         let is_other = matches!(spot.ty, Ty::Named(..));
@@ -564,6 +568,64 @@ impl<'a> Lowerer<'a> {
         }
         self.end_loop(list.cond(), body, next, true);
         self.leave(mark)
+    }
+
+    /// A loop over the elements of a deque where they lie: in two lists, the first of which goes
+    /// the other way round.
+    fn for_queue(
+        &mut self,
+        s: &'a Node,
+        spot: Spot,
+        first: Option<&'a str>,
+        second: &'a str,
+        noted: Ty,
+    ) -> R<()> {
+        let step = self.step_of(noted)?;
+        let place = self.steady_place(spot.place);
+        let [front, back] = [0, 1].map(|at| self.steady(place.word(at)));
+        let turn = self.steady(front.clone().len());
+        let mut end = Expr::bin(Bin::Add, turn.clone(), back.clone().len());
+        self.hold(&mut end);
+        let [i, at] = [(); 2].map(|()| self.word_local());
+        self.set(i, Expr::Const(0));
+        self.enter_loop(&s.kids[1..], None)?;
+        let hidden = vec![
+            Expr::Get(i),
+            end.clone(),
+            front.clone(),
+            back.clone(),
+            turn.clone(),
+        ];
+        self.hide(&format!("queue {step}"), hidden, vec![noted]);
+        let body = self.aside(|l| {
+            let apart = |list: Expr, count: Expr| {
+                let bytes = Expr::bin(Bin::Mul, count, Expr::Const(step));
+                Stmt::Set(at, Expr::bin(Bin::Add, add(list, 8), bytes))
+            };
+            let from_end = Expr::bin(Bin::Sub, add(turn.clone(), -1), Expr::Get(i));
+            let from_start = Expr::bin(Bin::Sub, Expr::Get(i), turn.clone());
+            l.out.push(Stmt::If(
+                Expr::bin(Bin::Lt, Expr::Get(i), turn.clone()),
+                vec![apart(front, from_end)],
+                vec![apart(back, from_start)],
+            ));
+            let mark = l.vars.len();
+            if let Some(name) = first.filter(|name| *name != "_") {
+                let place = Place::Words(vec![Expr::Get(i)]);
+                l.vars.push(Var::plain(name, Ty::I64, place));
+            }
+            l.loop_var(second, noted, Expr::Get(at))?;
+            l.block(&s.kids[1])?;
+            l.leave(mark)?;
+            if !l.flow.stopped {
+                l.end_round()?;
+            }
+            Ok(())
+        })?;
+        let next = vec![Stmt::Set(i, add(Expr::Get(i), 1))];
+        let cond = Expr::bin(Bin::Lt, Expr::Get(i), end);
+        self.end_loop(cond, body, next, true);
+        Ok(())
     }
 
     /// A loop over what comes out of a channel, which waits for it in each round.

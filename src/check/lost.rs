@@ -319,8 +319,7 @@ impl<'n> Walk<'_, '_, 'n> {
             Kind::Loop => {
                 let around = std::mem::take(&mut self.given);
                 self.repeated(|w| w.all(&n.kids));
-                let given = std::mem::replace(&mut self.given, around);
-                given
+                std::mem::replace(&mut self.given, around)
             }
             Kind::Break | Kind::Return => {
                 let flow = self.all(&n.kids);
@@ -413,7 +412,7 @@ impl<'n> Walk<'_, '_, 'n> {
         let mut items = self.value(&n.kids[0]);
         // Only a list is gone through in its place.
         let of = n.kids[0].ty.get().map(Ty::target);
-        if let Some(Ty::Named("deque" | "heap" | "BinaryHeap" | "set" | "BTreeSet", _)) = of {
+        if let Some(Ty::Named("BinaryHeap" | "BTreeSet", _)) = of {
             items = items.copy(LOOP);
         }
         let made = self.step;
@@ -800,7 +799,7 @@ impl Checker<'_> {
         };
         let how = match by {
             PART => "a part of a list".to_string(),
-            LOOP => "what a loop takes out of a `deque` or a set".to_string(),
+            LOOP => "what a loop takes out of a set".to_string(),
             by => format!("what `{by}` gives"),
         };
         let msg = format!(
