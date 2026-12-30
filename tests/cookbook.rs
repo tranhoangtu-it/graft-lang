@@ -100,10 +100,20 @@ fn printed(scratch: &Path, name: &str, release: bool) -> Result<String, String> 
     Ok(out)
 }
 
+/// Recipes that are not run here, by their names with spaces between them: an antivirus can take
+/// a small new program for a harmful one, and building it again and again makes that worse.
+const LEFT_OUT: &str = "GRAFT_LEAVE_OUT";
+
 #[test]
 fn every_recipe_prints_what_it_should() {
-    let names = recipes();
+    let mut names = recipes();
     assert!(names.len() >= 40, "only {} recipes", names.len());
+    let left_out = std::env::var(LEFT_OUT).unwrap_or_default();
+    let left_out: Vec<&str> = left_out.split_whitespace().collect();
+    names.retain(|name| !left_out.contains(&name.as_str()));
+    if !left_out.is_empty() {
+        eprintln!("NOT RUN, as {LEFT_OUT} says: {}", left_out.join(", "));
+    }
     let scratch = common::scratch_dir("cookbook");
     const THREADS: usize = 6;
     let check = |name: &String| {

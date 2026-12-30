@@ -10,6 +10,9 @@ use super::context::Cx;
 use super::places::{Looked, Movable, Spot, Writable};
 use super::Checker;
 
+/// The note on a `*x` whose value is a copy of what is there.
+pub(crate) const COPIED: &str = "clone";
+
 impl Checker<'_> {
     /// What is behind something that was looked at, one step further.
     fn step<'a>(looked: &Looked, cx: &Cx<'a>) -> Option<Looked> {
@@ -164,6 +167,35 @@ impl Checker<'_> {
         }
         s.ty.set_behind(whole, want);
         self.change(s, s, &inner, cx);
+    }
+
+    /// `*x` as a value for a variable that was lent: a copy of what is there, which stays where
+    /// it is. Gives the type of the copy, unless that is one in any case.
+    pub(super) fn copied_out<'a>(
+        &mut self,
+        n: &'a Node,
+        looked: &Looked,
+        cx: &mut Cx<'a>,
+    ) -> Option<Ty> {
+        let of = n
+            .kids
+            .first()
+            .filter(|_| n.kind == Kind::Unary && n.val == "*")?;
+        let var = cx.lookup(&of.val).filter(|_| of.kind == Kind::Var)?;
+        let is_lent = matches!(cx.vars[var].ty, Some(Ty::Ref(..) | Ty::Slice(..)));
+        let ty = cx.resolve(looked.ty);
+        let is_list = matches!(ty, Ty::Arr(..) | Ty::Slice(..));
+        let is_copied = is_list || self.sigs.is_owned(ty) && self.sigs.without_copy(ty).is_none();
+        if !is_lent || !is_copied {
+            return None;
+        }
+        cx.note_target(n, COPIED, &[]);
+        let copy = match ty.element().filter(|_| is_list) {
+            Some(e) => Ty::Vec(e.leak()),
+            None => ty,
+        };
+        cx.note(n, copy);
+        Some(copy)
     }
 
     /// `*place`: what is behind it, or the place itself.

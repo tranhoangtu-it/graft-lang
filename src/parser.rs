@@ -300,6 +300,7 @@ fn parse_with(
     let mut p = Parser::new(toks, file);
     p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
     p.keeps_stars = beside.stars;
+    p.counts_owners = src.contains("strong_count");
     p.beside = beside;
     p.look_ahead();
     if !p.beside.library {
@@ -639,6 +640,10 @@ struct Parser {
     keeps_stars: bool,
     /// Whether the file has to do with entries of maps as values.
     has_entries: bool,
+    /// The text asks how many owners a shared value has, so a copy that is made is said.
+    counts_owners: bool,
+    /// Whether there was such a star in the function being read.
+    has_stars: bool,
     /// Functions of the library that a `use` lets stand by their last name.
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
@@ -743,6 +748,8 @@ impl Parser {
             ordered: false,
             keeps_stars: false,
             has_entries: false,
+            counts_owners: false,
+            has_stars: false,
             imported: Vec::new(),
             has_channels: false,
             has_cells: false,
@@ -783,6 +790,7 @@ impl Parser {
             keeps_stars: self.keeps_stars,
             asks_for_kinds: self.asks_for_kinds,
             has_entries: self.has_entries,
+            counts_owners: self.counts_owners,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
             has_cells: self.has_cells,

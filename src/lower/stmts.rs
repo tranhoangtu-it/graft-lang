@@ -60,6 +60,12 @@ fn is_arithmetic(op: &str) -> bool {
     )
 }
 
+/// Whether the variable that is declared here comes to stand for parts of lists, or the value
+/// is one that such a variable gets.
+pub(super) fn is_of_parts(n: &Node) -> bool {
+    matches!(n.target.get(), Some(Ty::Named(check::OF_PARTS, _)))
+}
+
 impl<'a> Lowerer<'a> {
     /// A block whose value nobody takes.
     pub(super) fn block(&mut self, b: &'a Node) -> R<()> {
@@ -155,7 +161,11 @@ impl<'a> Lowerer<'a> {
 
     /// The value of an `if`, a `match` or a `loop`.
     pub(super) fn chosen(&mut self, n: &'a Node) -> R<Vec<Expr>> {
-        let ty = self.ty(n)?;
+        let ty = match is_of_parts(n) {
+            // The word of the part, and what is to be freed.
+            true => Ty::tuple(&[Ty::I64; 2]).unwrap_or(Ty::I64),
+            false => self.ty(n)?,
+        };
         let want = Want {
             ty,
             locals: {
@@ -237,7 +247,7 @@ impl<'a> Lowerer<'a> {
             self.vars.push(Var::plain(&s.val, ty, place));
             return Ok(());
         }
-        if matches!(s.target.get(), Some(Ty::Named(check::OF_PARTS, _))) {
+        if is_of_parts(s) {
             return self.let_part(s, ty);
         }
         if init.kind == Kind::Ref || s.kind == Kind::LetTuple && matches!(ty, Ty::Ref(..)) {
@@ -347,14 +357,35 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// What a way through an `if` or a `match` ends in that gives a variable its part: the word
+    /// and what is to be freed.
+    pub(super) fn part_by_way(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if matches!(n.kind, Kind::If | Kind::Match) {
+            return self.chosen(n);
+        }
+        let alike = self.look_alike(self.ty(n)?.target())?;
+        let (word, own) = self.part_looked_at(n, alike)?;
+        Ok(vec![word, own])
+    }
+
     /// The word of `&list`, `&list[1..]` or the same for a text, and what is to be freed when
     /// nobody looks at it any more, or zero. What is in the part is still that of the list.
     fn part_looked_at(&mut self, n: &'a Node, alike: Ty) -> R<(Expr, Expr)> {
+        if matches!(n.kind, Kind::If | Kind::Match) {
+            let mut words = self.chosen(n)?.into_iter();
+            return match (words.next(), words.next()) {
+                (Some(word), Some(own)) => Ok((word, own)),
+                _ => internal("a part of a list without its words"),
+            };
+        }
         let of = &n.kids[0];
         let mark = self.vars.len();
         let is_part = of.kind == Kind::Index && of.kids[1].kind == Kind::Range;
         let elem = alike.element().filter(|_| alike != Ty::String);
-        let word = if is_part {
+        let word = if crate::ast::is_empty_part(n) {
+            let list = self.value_of(of, self.ty(of)?)?;
+            list.into_iter().next().unwrap_or(Expr::Const(0))
+        } else if is_part {
             let (_, mut words) = self.ends_of(of)?;
             words.extend(self.blame(of));
             match elem {

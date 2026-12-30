@@ -341,6 +341,10 @@ fn is_used_later<'a>(
                 }
             }
             _ if !is_reached => {}
+            // Nothing else is worked out there: `at = if n.key < key { &mut .. } else { .. };`
+            Kind::Let | Kind::LetMut | Kind::LetTuple if at == 1 => {}
+            Kind::Loop | Kind::Lambda => return mentions(n, &names),
+            _ if n.kids.len() == 1 && !names.contains(&n.val.as_str()) => {}
             _ => return mentions(n, &names),
         }
         n = &n.kids[at];
@@ -408,6 +412,8 @@ pub(super) struct Cx<'a> {
     pub(super) has_unseen: bool,
     /// Whether a function is called that is a value, or handed on as one.
     pub(super) has_values: bool,
+    /// Whether one was called that asks how many owners something has.
+    pub(super) has_counts: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
     /// The function that comes next is handed to one that does not keep it.
@@ -482,6 +488,9 @@ pub(super) struct Cx<'a> {
     /// Those of them that also come to stand for a part of a list or of a text, which has
     /// room of its own as long as they do.
     pub(super) part_cursors: HashSet<usize>,
+    /// The values that such a variable gets by the ways through an `if` or a `match`, by the
+    /// addresses of their nodes.
+    pub(super) parts: HashSet<usize>,
     /// The variables that these came to stand for a place in so far.
     pub(super) come_to: HashSet<(usize, usize)>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
@@ -575,12 +584,14 @@ impl<'a> Cx<'a> {
             has_unseen: false,
             has_values: false,
             changed_by: Vec::new(),
+            has_counts: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,
             origins: HashMap::new(),
             cursors: HashSet::new(),
             part_cursors: HashSet::new(),
+            parts: HashSet::new(),
             come_to: HashSet::new(),
             copied: HashSet::new(),
             taken_over: HashSet::new(),

@@ -141,7 +141,7 @@ pub(super) fn unstarred(mut n: Node) -> Node {
 }
 
 /// Whether a function has to do with values that lead to others.
-fn has_handles(n: &Node) -> bool {
+pub(super) fn has_handles(n: &Node) -> bool {
     let is_handle = |t: Ty| t.any(&mut |t| t.behind().is_some());
     let is_stream = |n: &Node| matches!(n.val.trim_start_matches("std::"), "stdin" | "stdout");
     match n.kind {
@@ -157,22 +157,42 @@ pub(super) fn has_star(n: &Node) -> bool {
     is_star(n) || n.kids.iter().any(has_star)
 }
 
-/// Leaves out the stars of a function in which none makes a difference. One that was kept in
-/// `(*x).sin()` does, see `star_counts`.
+/// Whether the child `at` of `n` is a value that gets another place than it had: there `*x` is a
+/// copy, and `x` alone can be another name for what it stands for.
+fn is_kept(n: &Node, at: usize) -> bool {
+    match n.kind {
+        Kind::Let | Kind::LetMut | Kind::LetTuple => at == 1,
+        Kind::Assign | Kind::FieldInit | Kind::ArrayRepeat | Kind::Return | Kind::Break => at == 0,
+        Kind::Block => at + 1 == n.kids.len(),
+        // What is added by a `+=` stays where it is.
+        Kind::AssignIndex => at + 1 == n.kids.len() && n.val.is_empty(),
+        Kind::ArrayLit => true,
+        // `(*x).sin()` is not the `sin` of a trait, see `star_counts`.
+        Kind::Call if at == 0 && n.val.strip_prefix('.').is_some_and(is_of_numbers) => true,
+        // With an own `some` in the program that of the library is `option::some`.
+        Kind::Call => {
+            let last = n.val.rsplit("::").next().unwrap_or(&n.val);
+            at > 0 && n.val.starts_with('.') || matches!(last, "some" | "ok" | "err")
+        }
+        _ => false,
+    }
+}
+
+/// Leaves out the stars of a function where they make no difference.
 pub(super) fn settle_stars(function: &mut Node) {
     fn without(n: &mut Node) {
         // Without a star before it the variable stands for one place after the other, and this
         // changes what is there.
         let has_star = n.kind == Kind::AssignIndex && is_star(&n.kids[0]);
-        if is_star(n) {
-            let inner = std::mem::replace(n, Node::new(Kind::Block, "", vec![]));
-            *n = unstarred(inner);
+        for at in 0..n.kids.len() {
+            let stays = is_kept(n, at);
+            let k = &mut n.kids[at];
+            if is_star(k) && !(stays && k.kids[0].kind == Kind::Var) {
+                let inner = std::mem::replace(k, Node::new(Kind::Block, "", vec![]));
+                *k = unstarred(inner);
+            }
+            without(k);
         }
-        let says = n.kind == Kind::Call
-            && n.val.strip_prefix('.').is_some_and(is_of_numbers)
-            && is_star(&n.kids[0])
-            && n.kids[0].kids[0].kind == Kind::Var;
-        n.kids.iter_mut().skip(usize::from(says)).for_each(without);
         // `*count += 1;` is an assignment to the variable then.
         if has_star && n.kids[0].kind == Kind::Var {
             let span = n.span;
@@ -290,6 +310,25 @@ pub(super) fn with_lock(held: Option<Node>, statement: Node) -> Node {
 }
 
 impl Parser {
+    /// What is assigned to, without the star before a variable that stands for one place after
+    /// the other: whether there was one is known.
+    pub(super) fn assigned(&self, target: Node) -> Node {
+        if is_star(&target) && self.cursor(&target.kids[0].val).is_some() {
+            return unstarred(target);
+        }
+        if target.kind != Kind::StructLit {
+            return target;
+        }
+        let parts = target.kids.iter().map(|part| Node {
+            kids: part.kids.iter().map(|k| self.assigned(k.clone())).collect(),
+            ..part.clone()
+        });
+        Node {
+            kids: parts.collect(),
+            ..target.clone()
+        }
+    }
+
     /// Whether the file declares a type of this name itself.
     fn declares(&self, name: &str) -> bool {
         self.toks.windows(2).any(|w| {
@@ -469,7 +508,6 @@ impl Parser {
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
         let at = self.pos;
         self.bump()?;
-        let is_first = *self.peek() != T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
@@ -489,18 +527,15 @@ impl Parser {
         if is_there || self.is_value_of_place(&operand, at) {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
-        // `(*x).sin()` is not the `sin` that a trait has for a look at a number, as `x.sin()` is.
-        let is_kept = match operand.kind {
-            Kind::Var => self.keeps_stars || self.star_counts(&operand),
+        let is_said = match operand.kind {
+            Kind::Var => true,
             Kind::Call => self.keeps_stars,
             _ => false,
         };
-        // So is a variable that stands for one place after the other.
-        let is_cursor =
-            is_first && operand.kind == Kind::Var && self.cursor(&operand.val).is_some();
-        if is_cursor || !is_kept {
+        if !is_said {
             return Ok(operand);
         }
+        self.has_stars = true;
         Ok(Node::new(Kind::Unary, "*", vec![operand]).at(span))
     }
 }

@@ -445,7 +445,7 @@ impl Parser {
             false => self.ranged()?,
         };
         if *self.peek() == T::Assign || compound(self.peek()).is_some() {
-            target = changes::place_of(target);
+            target = self.assigned(changes::place_of(target));
             // `*list.last_mut().unwrap() = x`
             if target.kind == Kind::Call && target.val == "clone" && target.kids.len() == 1 {
                 target = changes::place_of(target.kids.swap_remove(0));
@@ -656,8 +656,11 @@ impl Parser {
             Kind::Call | Kind::StructLit => init.val == "&",
             kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
         };
+        // A variable that gets other parts later only looks at this one, see `settle`.
+        let is_part = init.kind == Kind::Ref && changes::is_part(&init.kids[0]);
+        let is_first = mutable && (is_part || crate::ast::is_empty_part(&init));
         let mut name = name;
-        if init.kind == Kind::Ref && is_new(&init.kids[0]) {
+        if init.kind == Kind::Ref && !is_first && is_new(&init.kids[0]) {
             if name == "_" && self.beside.ends {
                 // `let _ = &make();` keeps what was made as long as a variable would.
                 name = self.name_to_keep();
@@ -794,11 +797,20 @@ impl Parser {
             let is_it = matches!(&w[0].t, T::Ident(n) if n == name) && w[1].t == T::Assign;
             let value = rest.get(i + 2..).filter(|_| is_it)?;
             let has_ways = matches!(value.first()?.t, T::If | T::Match);
-            let value = value.iter().take_while(|t| t.t != T::Semi).map(|t| &t.t);
+            // Up to its own `;`, and not the first one in a way.
+            let mut open = 0;
+            let value = value.iter().map(|t| &t.t).take_while(|t| {
+                match t {
+                    T::LBrace => open += 1,
+                    T::RBrace => open -= 1,
+                    _ => {}
+                }
+                open > 0 || open == 0 && **t != T::Semi
+            });
             let value: Vec<&T> = value.collect();
             let starts = |at: usize| {
-                *value[at] == T::Amp
-                    && (at == 0 || has_ways && matches!(value[at - 1], T::LBrace | T::FatArrow))
+                let begins = |t: &T| matches!(t, T::LBrace | T::FatArrow | T::Semi);
+                *value[at] == T::Amp && (at == 0 || has_ways && begins(value[at - 1]))
             };
             let at = (0..value.len()).find(|at| starts(*at))?;
             Some(match value.get(at + 1) {
@@ -978,7 +990,7 @@ impl Parser {
         Some(Node::new(Kind::Guard, "", vec![both]).at(span))
     }
 
-    fn taken_apart(
+    pub(super) fn taken_apart(
         &mut self,
         pattern: Node,
         cond: Option<Node>,

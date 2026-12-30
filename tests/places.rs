@@ -186,6 +186,8 @@ fn a_part_of_a_list_is_looked_at_as_long_as_its_variable_is_used() {
         "let w = [\"x\".to_string()]; let mut r = &v; r = &w[1..]; print(r);",
         // What is gone before the variable is copied.
         "let mut r = &v; if v.len() > 1 { let w = [\"x\".to_string()]; r = &w[1..]; } print(r);",
+        "let mut r = &v; r = if r.len() > 1 { &r[1..] } else { r }; print(r); v.push(\"d\".to_string()); print(v);",
+        "let mut r = &[]; v.push(\"d\".to_string()); r = &v[1..]; print(r); v.pop(); print(v);",
     ] {
         assert_eq!(diag_codes(&main(fine)), Vec::<String>::new(), "{fine}");
     }
@@ -195,6 +197,10 @@ fn a_part_of_a_list_is_looked_at_as_long_as_its_variable_is_used() {
         "let mut r = &v; for i in 0..2 { v.pop(); r = &r[1..]; print(i, r); }",
         "let mut r = &v; let x = &r[0]; r = &r[1..]; print(x, r);",
         "let mut r = &v; for x in r { r = &r[1..]; print(x); }",
+        "let mut r = &v; r = if r.len() > 1 { &r[1..] } else { r }; v.pop(); print(r);",
+        "let mut r = if v.len() > 1 { &v[1..] } else { &v }; v.pop(); r = &r[1..]; print(r);",
+        "let mut r = &[]; r = &v[1..]; v.pop(); print(r);",
+        "let mut r = &v; let x = &r[0]; r = match r.len() { 0 => r, _ => &r[1..] }; print(x, r);",
     ] {
         assert_eq!(diag_codes(&main(wrong)), ["E0404"], "{wrong}");
     }

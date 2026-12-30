@@ -568,6 +568,9 @@ impl<'a> Lowerer<'a> {
     /// The words of a value of type `ty`, whatever they are when evaluating it
     /// never ends.
     pub(super) fn value_of(&mut self, n: &'a Node, ty: Ty) -> R<Vec<Expr>> {
+        if super::stmts::is_of_parts(n) {
+            return self.part_by_way(n);
+        }
         if let Ty::Ref(..) = ty {
             let place = self.spot(n)?.place;
             return Ok(vec![match self.flow.stopped {
@@ -719,7 +722,10 @@ impl<'a> Lowerer<'a> {
             }
             Kind::Unary if n.val == "*" => {
                 let spot = self.spot(n)?;
-                self.take(spot)
+                match self.target(n) {
+                    Some((check::COPIED, _)) => self.clone_of(spot.ty, spot.place),
+                    _ => self.take(spot),
+                }
             }
             Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
             Kind::AssignIndex => self.own_operator(n),
@@ -816,6 +822,9 @@ impl<'a> Lowerer<'a> {
     /// A name that is no variable or constant: a variant without values or a
     /// function.
     fn name(&mut self, n: &'a Node) -> R<Vec<Expr>> {
+        if n.val == crate::ast::NOTHING {
+            return Ok(Vec::new());
+        }
         let Some((full, args)) = self.target(n) else {
             return internal(format!("`{}` was not looked up", n.val));
         };

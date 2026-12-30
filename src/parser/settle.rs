@@ -11,7 +11,7 @@
 
 use std::mem;
 
-use crate::ast::{gives_nothing, is_static, is_value, Kind, Node, LAST};
+use crate::ast::{ends_of, gives_nothing, is_empty_part, is_static, is_value, Kind, Node, LAST};
 use crate::names;
 use crate::template;
 use crate::types::is_tuple;
@@ -46,11 +46,12 @@ pub(super) fn settle_blocks(item: &mut Node) {
             if is_static(item) && settle_value(&mut item.kids[3]) {
                 return;
             }
+            let shares = has_targets(&item.kids[3]) && super::handles::has_handles(item);
             let body = &mut item.kids[3];
             if has_targets(body) {
                 scopes::told_apart(body);
                 looked_at_through(body);
-                let cursors = cursors(body);
+                let cursors = cursors(body, shares);
                 if cursors.iter().any(|(_, how)| how == "&mut") {
                     let is_one =
                         |name: &str| cursors.iter().any(|(n, how)| n == name && how == "&mut");
@@ -118,8 +119,26 @@ fn has_targets(n: &Node) -> bool {
         || n.kids.iter().any(has_targets)
 }
 
-/// `&list[1..]`, a part of what a variable has.
+/// `&list[1..]`, a part of what a variable has, or an `if` or a `match` that gives one: each way
+/// through it ends in a part or in all of what a variable has.
 fn is_part_of_variable(n: &Node) -> bool {
+    let mut ends = Vec::new();
+    ends_of(n, &mut ends);
+    ends.retain(|end| !never_ends(end));
+    let is_place = |end: &Node| habits::is_place(end) || end.kind == Kind::Ref && end.val == "&";
+    let fits = |end: &&Node| is_part_itself(end) || is_place(end) && !targets::is_made(end);
+    ends.iter().any(|end| is_part_itself(end)) && ends.iter().all(fits)
+}
+
+/// Whether a way through an `if` or a `match` that ends in this leaves, so that it has no value.
+fn never_ends(end: &Node) -> bool {
+    let leaves = ["panic", "unreachable", "todo", "unimplemented", "exit"];
+    matches!(end.kind, Kind::Return | Kind::Break | Kind::Continue)
+        || end.kind == Kind::Call && leaves.contains(&&*end.val)
+}
+
+/// `&list[1..]`
+fn is_part_itself(n: &Node) -> bool {
     fn is_of_variable(n: &Node) -> bool {
         match n.kind {
             Kind::Var => true,
@@ -127,6 +146,9 @@ fn is_part_of_variable(n: &Node) -> bool {
             Kind::Index => !changes::is_part(n) && is_of_variable(&n.kids[0]),
             _ => false,
         }
+    }
+    if is_empty_part(n) {
+        return true;
     }
     let place = n
         .kids
@@ -138,6 +160,13 @@ fn is_part_of_variable(n: &Node) -> bool {
 /// `let mut v = clone(v);`, with which a function begins whose parameter gets another target,
 /// as `let mut v = &v;` if that is a part of a list or a text later.
 fn looked_at_through(body: &mut Node) {
+    fn in_lambdas(n: &mut Node) {
+        match n.kids.last_mut().filter(|_| n.kind == Kind::Lambda) {
+            Some(body) => looked_at_through(body),
+            None => n.kids.iter_mut().for_each(in_lambdas),
+        }
+    }
+    body.kids.iter_mut().for_each(in_lambdas);
     fn gets_part(n: &Node, name: &str) -> bool {
         n.kind == Kind::Assign && n.val == name && is_part_of_variable(&n.kids[0])
             || n.kids.iter().any(|k| gets_part(k, name))
@@ -166,8 +195,9 @@ fn looked_at_through(body: &mut Node) {
 /// and later `at = &node.next;`. One that is only looked at and gets something made on the
 /// spot as well, `text = text.trim();`, or that changes places with another, has a copy. A part
 /// of a list or of a text, `rest = &rest[1..];`, is not one of these: what is shared in it is
-/// counted, so somebody could tell a copy from it.
-fn cursors(body: &Node) -> Vec<(String, String)> {
+/// counted, so somebody could tell a copy from it. Only a part of a list that is made after the
+/// variable is copied, but not in a function that `shares` something: it is refused there.
+fn cursors(body: &Node, shares: bool) -> Vec<(String, String)> {
     #[derive(Default)]
     struct Found<'n> {
         declared: Vec<&'n str>,
@@ -180,6 +210,8 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         /// The names of what a call gave or of something in it, each with how many of the
         /// variables above there were by then.
         made: Vec<(&'n str, usize)>,
+        /// The same for variables that can change.
+        made_to_change: Vec<(&'n str, usize)>,
     }
     fn named<'n>(value: &'n Node, found: &mut Vec<&'n str>) {
         match value.kind {
@@ -202,7 +234,10 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         }
         // A lambda cannot leave a part behind for the variable of the function around it.
         if n.kind == Kind::Lambda {
-            assigned_in(n, &mut found.copies);
+            let (mut own, mut assigned) = (Vec::new(), Vec::new());
+            assigned_in(n, &mut own, &mut assigned);
+            assigned.retain(|name| !own.contains(name));
+            found.copies.extend(assigned);
         }
         if let (Kind::LetMut | Kind::Assign, Some(value)) = (n.kind, value) {
             let mut names = Vec::new();
@@ -224,6 +259,9 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
             _ => Vec::new(),
         };
         let count = found.declared.len();
+        if n.kind == Kind::LetMut && gives(1) {
+            found.made_to_change.push((name, count));
+        }
         found.made.extend(bound.into_iter().map(|b| (b, count)));
         match n.kind {
             Kind::LetMut if value.is_some_and(|v| habits::is_place(v) || lends(v).is_some()) => {
@@ -242,10 +280,13 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         }
         n.kids.iter().for_each(|k| collect(k, found));
     }
-    fn assigned_in<'n>(n: &'n Node, names: &mut Vec<&'n str>) {
-        names
-            .extend((n.kind == Kind::Assign && is_part_of_variable(&n.kids[0])).then_some(&*n.val));
-        n.kids.iter().for_each(|k| assigned_in(k, names));
+    fn assigned_in<'n>(n: &'n Node, own: &mut Vec<&'n str>, names: &mut Vec<&'n str>) {
+        match n.kind {
+            Kind::LetMut => own.push(&n.val),
+            Kind::Assign if is_part_of_variable(&n.kids[0]) => names.push(&n.val),
+            _ => {}
+        }
+        n.kids.iter().for_each(|k| assigned_in(k, own, names));
     }
     let mut found = Found::default();
     collect(body, &mut found);
@@ -256,11 +297,16 @@ fn cursors(body: &Node) -> Vec<(String, String)> {
         parts,
         of,
         made,
+        made_to_change,
     } = found;
     // What was there before the variable outlives it.
     let gets_made = of.iter().filter(|(name, from)| {
         let at = declared.iter().position(|d| d == name);
-        at.is_some_and(|at| made.iter().any(|(m, count)| m == from && *count > at))
+        let is_later = |made: &[(&str, usize)], at: usize| {
+            made.iter().any(|(m, count)| m == from && *count > at)
+        };
+        let is_copied = !shares && parts.contains(name);
+        at.is_some_and(|at| is_later(&made, at) || is_copied && is_later(&made_to_change, at))
     });
     copies.extend(gets_made.map(|(name, _)| *name));
     // Nor can one stand for the place of another that has a copy, or for one in a part that the

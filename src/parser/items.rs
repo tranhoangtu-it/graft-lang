@@ -358,7 +358,8 @@ impl Parser {
     pub(super) fn header(&mut self) -> R<Header> {
         let (start, _) = self.expect(T::Fn)?;
         let (name, _, _) = self.function_name()?;
-        if habits::is_taken(&name) {
+        // `collect(node, &mut out)` without a dot is the function of the program alone.
+        if self.of_type.is_some() && habits::is_taken(&name) {
             let msg = format!("a function cannot be called `{name}`: `x.{name}()` is read as `x`");
             return self.err("E0009", msg);
         }
@@ -549,7 +550,7 @@ impl Parser {
             }
             settle_blocks(&mut f);
         }
-        if self.keeps_stars {
+        if std::mem::take(&mut self.has_stars) {
             settle_stars(&mut f);
         }
         Ok(f)

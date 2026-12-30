@@ -1042,11 +1042,13 @@ impl Parser {
         let wanted = self.wanted.take();
         let of_type = self.of_type.take();
         let known = std::mem::take(&mut self.known);
+        let has_stars = std::mem::take(&mut self.has_stars);
         let items = self.in_header(false, Self::items)?;
         self.hoisted.extend(items);
         (self.tails, self.returned, self.wanted) = (tails, returned, wanted);
         self.of_type = of_type;
         self.known = known;
+        self.has_stars = has_stars;
         Ok(())
     }
 }

@@ -201,3 +201,5 @@ std::vec::fill_with takes [i]
 std::vec::is_sorted_by takes [i - 1]
 std::vec::is_sorted_by takes [i]
 std::vec::split_at_checked calls std::vec::split_at
+std::map::modify_then_insert takes [key]
+std::BTreeMap::modify_then_insert takes [key]

@@ -30,6 +30,7 @@ mod matches;
 mod objects;
 mod one_owner;
 mod operators;
+mod owners;
 mod places;
 mod plain;
 mod rust_kinds;
@@ -67,6 +68,7 @@ pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, SAME};
 pub(crate) use foreign::ITSELF;
+pub(crate) use handles::COPIED;
 pub(crate) use iterators::{chained, given_by, goes_on_after, gone_through, IN_PLACE};
 pub(crate) use lambdas::{acts, is_kept};
 pub(crate) use lending::OF_PARTS;
@@ -679,6 +681,9 @@ impl<'s> Checker<'s> {
                 self.changes_in_copies(f, &cx);
             }
             self.copies_of_one(f, &cx);
+            if cx.has_counts {
+                self.owners_of_copies(f, &cx);
+            }
         }
         self.check_frame_size(f);
         self.check_own_clone(f, first);

@@ -122,6 +122,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Ty> {
+        if !cx.parts.is_empty() && cx.parts.contains(&(std::ptr::from_ref(n) as usize)) {
+            return self.part_at_end(n, want, cx);
+        }
         let known = want.map(|t| cx.resolve(t));
         if let Some((inner, mutable)) = Self::lends_on(n, known) {
             return self.lent_on(n, Some(inner), mutable, cx);
@@ -140,6 +143,9 @@ impl<'s> Checker<'s> {
             (n.ty.get(), known)
         {
             return Some(place);
+        }
+        if let Some(copy) = self.copied_out(n, &looked, cx) {
+            return Some(copy);
         }
         // What an `error` is made of is only looked at.
         let is_error = want.map(|t| cx.resolve(t)) == Some(ERROR);
@@ -236,12 +242,13 @@ impl<'s> Checker<'s> {
                 ty.name()
             );
             let mut fix = self.swap(cx, n, &cloned(n), "copy it with `clone`".to_string());
-            // `let b = a;` for a `&mut` is another name for the same place, and no copy.
+            // `let b = a;` for a `&` or a `&mut` is another name for the same place, and no copy.
             let is_let = matches!(cx.path.last(), Some((Kind::Let, 1)));
             let of = spot.var.and_then(|v| cx.vars[v].ty);
-            if is_let && spot.path.is_empty() && matches!(of, Some(Ty::Ref(_, true))) {
-                let lent = Node::new(Kind::Ref, "&mut", vec![n.clone()]);
-                fix = self.swap(cx, n, &lent, "borrow it on with `&mut`".to_string());
+            if let (true, true, Some(Ty::Ref(_, mutable))) = (is_let, spot.path.is_empty(), of) {
+                let how = if mutable { "&mut" } else { "&" };
+                let lent = Node::new(Kind::Ref, how, vec![n.clone()]);
+                fix = self.swap(cx, n, &lent, format!("borrow it on with `{how}`"));
             }
             self.error_if_owned(ty, "E0604", n, (cx.path_str(), msg), Some(fix), cx);
             return;
@@ -420,6 +427,9 @@ impl<'s> Checker<'s> {
         fields: &str,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        if n.val == crate::ast::NOTHING {
+            return Some(Looked::made(Ty::Unit));
+        }
         let hidden = root.starts_with(RESERVED_PREFIX) && !self.sigs.runtime;
         if let Some(ty) = self.const_of_param(n, root, cx) {
             return Some(Looked::made(ty));
@@ -1157,7 +1167,7 @@ impl<'s> Checker<'s> {
 }
 
 /// The note on a part of a list, `v[a..b]`, that is lent to be changed where it is.
-const PART: &str = "part where it is";
+pub(super) const PART: &str = "part where it is";
 
 /// Whether it names a part of a list.
 pub(super) fn is_part(n: &Node) -> bool {

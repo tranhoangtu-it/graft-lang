@@ -70,7 +70,7 @@ fn is_plain_copy(value: &Node, def: &TypeDef) -> bool {
     let of_self = |part: &str| format!("self.{part}");
     match value.kind {
         // `*self`
-        Kind::Var => value.val == "self",
+        Kind::Var | Kind::Unary => is_copy_of(value, "self"),
         Kind::StructLit if !def.is_enum => {
             let is_copy = |init: &Node| {
                 let value = init.kids.first();
