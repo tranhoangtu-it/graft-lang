@@ -27,6 +27,7 @@ mod literals;
 mod lost;
 mod matches;
 mod objects;
+mod one_owner;
 mod operators;
 mod places;
 mod rust_kinds;
@@ -69,7 +70,7 @@ pub(crate) use matches::literal;
 pub(crate) use operators::{assigns_itself, is_own_element};
 pub(crate) use places::{is_lent_part, FRESH};
 pub(crate) use special::{number_type, raw_op};
-pub(crate) use stmts::TAKEN;
+pub(crate) use stmts::{APART, TAKEN};
 pub(crate) use unseen::Program;
 pub(crate) use wide::number;
 
@@ -666,6 +667,7 @@ impl<'s> Checker<'s> {
             if cx.has_unseen {
                 self.changes_in_copies(f, &cx);
             }
+            self.copies_of_one(f, &cx);
         }
         self.check_frame_size(f);
         self.check_own_clone(f, first);

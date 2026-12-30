@@ -21,6 +21,7 @@
 mod calls;
 mod control;
 mod doors;
+mod ends;
 mod exprs;
 mod flow;
 mod glue;
@@ -54,9 +55,11 @@ use crate::par::par_map;
 use crate::prelude;
 use crate::types::Ty;
 
+pub(crate) use exprs::is_place;
 use flow::{Flow, Loop, Var};
 use lambdas::{Around, Body};
 pub(crate) use lazy::acting;
+pub(crate) use lazy::takes_values_over;
 pub(crate) use objects::Word;
 use values::Place;
 
@@ -338,6 +341,13 @@ struct Lowerer<'a> {
     /// Whether the program can get other code while it runs, see `doors.rs`.
     is_hot: bool,
     doors: Vec<Door>,
+    /// The statements that give back the value the body of the function ends in.
+    lasts: Vec<&'a Node>,
+    /// Where the variables start of the statements and the blocks that are being worked out,
+    /// from the outermost on, see `in_order_of_ends`.
+    frames: Vec<usize>,
+    /// The next `match` is what a block ends in.
+    ends_block: bool,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -378,6 +388,9 @@ impl<'a> Lowerer<'a> {
             knows_threads: false,
             is_hot: false,
             doors: Vec::new(),
+            lasts: Vec::new(),
+            frames: Vec::new(),
+            ends_block: false,
         }
     }
 
@@ -405,7 +418,12 @@ impl<'a> Lowerer<'a> {
             params.push(at);
             self.ret_at = Some(at);
         }
-        self.block(body)?;
+        let mut first = 0;
+        if self.types.has_destructors() {
+            self.find_lasts(body);
+            first = self.take_parameters_apart(body)?;
+        }
+        self.block_from(body, first)?;
         self.leave(0)?;
         let symbol = std::mem::take(&mut self.symbol);
         let mut func = self.finish(symbol, f.val.clone(), params);

@@ -21,7 +21,7 @@ impl<'a> Lowerer<'a> {
             return self.leave(mark);
         };
         if names::is_list(text) {
-            return self.declare_elements(text, ty, &mut values);
+            return self.declare_elements(text, ty, &mut values, false);
         }
         if names::all(text).any(|n| n == "_") {
             self.hold_all(&mut values);
@@ -82,8 +82,15 @@ impl<'a> Lowerer<'a> {
             .push(Stmt::If(fits, Vec::new(), vec![Stmt::Do(wrong)]));
     }
 
-    /// Takes a list apart: its elements go to variables.
-    fn declare_elements(&mut self, text: &'a str, ty: Ty, values: &mut [Expr]) -> R<()> {
+    /// Takes a list apart: its elements go to variables. Those without a name are kept as long
+    /// as these if they stay.
+    pub(super) fn declare_elements(
+        &mut self,
+        text: &'a str,
+        ty: Ty,
+        values: &mut [Expr],
+        stay: bool,
+    ) -> R<()> {
         let (Some(parts), Some(elem), [list]) = (names::parts(text), ty.element(), values) else {
             return internal("this is no list");
         };
@@ -102,8 +109,23 @@ impl<'a> Lowerer<'a> {
         // Only the memory of the list goes: what was in it has other owners now.
         let free = self.runtime("__drop_list", vec![list.clone()]);
         self.out.push(Stmt::Do(free));
-        for (part, words) in parts.into_iter().zip(elements) {
-            self.declare_all(part, elem, words)?;
+        if stay {
+            for (part, words) in parts.iter().zip(&elements).filter(|(p, _)| **p == "_") {
+                self.declare_given(part, elem, words.clone())?;
+            }
+            elements = elements
+                .into_iter()
+                .zip(&parts)
+                .filter(|(_, p)| **p != "_")
+                .map(|(w, _)| w)
+                .collect();
+        }
+        let named = parts.into_iter().filter(|p| !stay || *p != "_");
+        for (part, words) in named.zip(elements) {
+            match stay {
+                true => self.declare_given(part, elem, words)?,
+                false => self.declare_all(part, elem, words)?,
+            }
         }
         Ok(())
     }

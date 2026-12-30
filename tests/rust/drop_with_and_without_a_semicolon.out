@@ -1,0 +1,54 @@
+show made
+drop a
+drop made
+--
+show made
+drop made
+drop a
+--
+show made
+drop b
+drop made
+drop a
+drop arg
+--
+log made
+drop made
+drop a
+log 50
+0 4 2
+-- 0
+drop one
+drop a
+Some(3)
+drop one
+drop a
+Some(3)
+-- 1
+log right
+drop right
+drop left
+drop a
+Some(5)
+log right
+drop right
+drop a
+drop left
+Some(5)
+-- 2
+drop a
+None
+drop a
+None
+--
+log made
+drop made
+drop a
+5
+2
+show made
+drop a
+drop made
+show last
+drop z
+drop last

@@ -147,3 +147,34 @@ fn pop_nth<T>(d: &mut deque<T>, n: i64) -> option<T> {
     }
     pop_front(d)
 }
+
+// Elements where they are, only to look at them.
+fn get_seen<T>(d: &deque<T>, i: i64) -> option<&mut T> {
+    let n = len(d.front);
+    if i < 0 {
+        return none;
+    }
+    if i < n { d.front.get_seen(n - 1 - i) } else { d.back.get_seen(i - n) }
+}
+
+fn front_seen<T>(d: &deque<T>) -> option<&mut T> {
+    get_seen(d, 0)
+}
+
+fn back_seen<T>(d: &deque<T>) -> option<&mut T> {
+    get_seen(d, len(d) - 1)
+}
+
+// A list of the places of all elements, for a loop that only looks at them.
+fn all_seen<T>(d: &deque<T>) -> vec<&mut T> {
+    let n = len(d.front);
+    let out = __new_list(len(d), 8);
+    for i in 0..n {
+        __poke(out + 8 + 8 * i, __element(d.front, n - 1 - i));
+    }
+    for i in 0..len(d.back) {
+        __poke(out + 8 + 8 * (n + i), __element(d.back, i));
+    }
+    __poke(out, len(d));
+    __own(out)
+}

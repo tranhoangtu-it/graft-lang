@@ -1,6 +1,12 @@
 // What gives its values one by one. There is no such value while a program runs: the compiler
 // writes the loop that a chain of these functions stands for, so no list is made on the way,
 // and what comes last in the chain says how many values are asked for.
+
+// The values of a list, which is gone then.
+fn of_list<T>(v: vec<T>) -> iter<T> {
+    __start()
+}
+
 fn map<T, U>(it: iter<T>, f: fn(T) -> U) -> iter<U> {
     __start()
 }

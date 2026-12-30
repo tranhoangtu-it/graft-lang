@@ -348,8 +348,12 @@ impl<'a> Lowerer<'a> {
             params.any(|(p, a)| lent(p) && !self.outlives(a))
         });
         let (callee, mut args, ret) = self.prepared(e, name, types)?;
+        // What a function `drop` does shows whether it runs before the call or after it.
+        let types = self.types;
+        let shows = |v: usize| types.shows_end(self.vars[v].ty) && self.is_full(v);
         let stays = !args.back.is_empty()
             || (borrows && self.frees(0))
+            || (0..self.vars.len()).any(shows)
             || args.words.iter().any(|w| self.in_frame(w));
         if stays {
             let mut values = self.invoke(callee, args, ret)?;
@@ -413,6 +417,12 @@ impl<'a> Lowerer<'a> {
             "len" => return Ok(vec![self.length(arg()?)?]),
             "clone" => {
                 let spot = self.spot(arg()?)?;
+                // Another word for a place that was lent.
+                if let ty @ Ty::Ref(..) = self.ty(n)? {
+                    if !matches!(spot.ty, Ty::Ref(..)) {
+                        return Ok(vec![self.word_of(spot.place, ty)?]);
+                    }
+                }
                 return self.clone_of(spot.ty, spot.place);
             }
             _ if check::number_type(name).is_some() => {
@@ -517,7 +527,7 @@ impl<'a> Lowerer<'a> {
     }
 
     fn length(&mut self, a: &'a Node) -> R<Expr> {
-        if self.is_chain(a)? {
+        if self.is_chain(a)? || self.ends_one_by_one(a) {
             return self.count_of(a);
         }
         let spot = self.spot(a)?;

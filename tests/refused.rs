@@ -212,6 +212,53 @@ fn a_value_is_not_read_before_the_rest_of_it_changes_it() {
     assert_eq!(run_full(&format!("{bump}{compound}")).out, "12\n");
 }
 
+/// Something with a function `drop` has one owner for good: what would copy it is refused where
+/// it stands, and so is a lambda that would let it go at another time than Rust does.
+#[test]
+fn nothing_copies_or_hides_what_has_a_function_drop() {
+    let own = "struct Own { id: i64 }\nfn Own::drop(self: &mut Own) uses io { print(self.id); }\nfn show(o: &Own) uses io { print(o.id); }\n";
+    let cases = [
+        (
+            "E0201",
+            "let (w, x) = v.partition(|o| o.id == 1); print(w.len(), x.len());",
+            "`partition` makes a copy of a `Own`",
+        ),
+        (
+            "E0201",
+            "print(v.min_by(|a, b| a.id < b.id).id);",
+            "as in `list[0].name`",
+        ),
+        (
+            "E0201",
+            "let w = v[1..]; print(w.len());",
+            "a part of a list is a copy",
+        ),
+        (
+            "E0408",
+            "let o = Own { id: 3 }; let p = Own { id: 4 }; let f = move || show(&o); f(); show(&p);",
+            "leave out `move`",
+        ),
+        (
+            "E0408",
+            "let o = Own { id: 3 }; thread::spawn(move || print(o.id)).join().unwrap();",
+            "the thread uses only `o.id`",
+        ),
+    ];
+    for (code, body, says) in cases {
+        let src = format!(
+            "{own}{}",
+            main_of(&format!(
+                "let v = [Own {{ id: 1 }}, Own {{ id: 2 }}]; {body}"
+            ))
+        );
+        let project = common::project_from(&src).unwrap_or_else(|d| panic!("{}", d.to_human()));
+        let found = graft::check::check_project(&project);
+        let first = found.first().expect("it is refused");
+        assert_eq!(first.code, code, "{body}: {}", first.message);
+        assert!(first.message.contains(says), "{body}: {}", first.message);
+    }
+}
+
 /// A list hands out copies of its elements where Rust lends them, and copies them part by
 /// part where Rust calls `clone`. Nobody can tell as long as a `clone` only copies, so one
 /// that does anything else is refused instead of running at other times than in Rust.

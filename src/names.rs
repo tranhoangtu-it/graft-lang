@@ -123,6 +123,19 @@ pub(crate) fn of_entry(text: &str) -> OfEntry<'_> {
     }
 }
 
+/// The same for a loop that takes one after the other out of a collection, `is_map` or not.
+pub(crate) fn taken_apart(text: &str, is_map: bool) -> OfEntry<'_> {
+    if is_map {
+        return of_entry(text);
+    }
+    let (position, value) = of_loop(text);
+    OfEntry {
+        position,
+        key: None,
+        value,
+    }
+}
+
 /// The same with `mut` before the variable `name`.
 pub(crate) fn with_mut(text: &str, name: &str) -> String {
     match parts(text) {

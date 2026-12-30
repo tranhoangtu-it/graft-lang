@@ -63,9 +63,27 @@ fn is_arithmetic(op: &str) -> bool {
 impl<'a> Lowerer<'a> {
     /// A block whose value nobody takes.
     pub(super) fn block(&mut self, b: &'a Node) -> R<()> {
+        self.block_from(b, 0)
+    }
+
+    /// The same without the first statements of the block.
+    pub(super) fn block_from(&mut self, b: &'a Node, first: usize) -> R<()> {
         let mark = self.vars.len();
-        self.stmts(&b.kids, &b.kids, mark)?;
-        self.leave(mark)
+        self.frames.push(mark);
+        let last = b.kids.last().filter(|s| self.gives_back(s));
+        let until = b.kids.len() - usize::from(last.is_some());
+        self.stmts(&b.kids[first..until], &b.kids, mark)?;
+        if let Some(last) = last.filter(|_| !self.flow.stopped) {
+            self.ends_block = last.kind == Kind::Match;
+            match last.kind {
+                Kind::ExprStmt => self.run(&last.kids[0])?,
+                Kind::Match | Kind::Return => self.stmt(last)?,
+                _ => self.run(last)?,
+            }
+        }
+        self.leave(mark)?;
+        self.frames.pop();
+        Ok(())
     }
 
     /// The first `statements` of a block with `all` of these, whose variables start at `mark`.
@@ -75,7 +93,9 @@ impl<'a> Lowerer<'a> {
                 break;
             }
             let first = self.vars.len();
+            self.frames.push(first);
             self.stmt(s)?;
+            self.frames.pop();
             for v in &mut self.vars[first..] {
                 if v.is_part {
                     v.until = check::last_use(all, i + 1, &s.val).or(Some(i));
@@ -92,11 +112,13 @@ impl<'a> Lowerer<'a> {
         let Some((last, before)) = b.kids.split_last() else {
             return internal("a block without a value");
         };
+        self.frames.push(mark);
         self.stmts(before, &b.kids, mark)?;
         let ends = matches!(last.kind, Kind::If | Kind::Match) || crate::ast::is_value(last);
         let mut values = Vec::new();
         if !self.flow.stopped {
             if ends {
+                self.ends_block = self.types.has_destructors() && last.kind == Kind::Match;
                 values = self.value_of(last, ty)?;
             } else {
                 self.stmt(last)?;
@@ -106,6 +128,7 @@ impl<'a> Lowerer<'a> {
             values = vec![Expr::Const(0); self.layouts.width(ty)?];
         }
         self.leave_with(mark, &mut values)?;
+        self.frames.pop();
         Ok(values)
     }
 
@@ -225,6 +248,7 @@ impl<'a> Lowerer<'a> {
                     place: self.object_lent(spot.place, spot.ty, to)?,
                     ty: to,
                     owner: None,
+                    held: false,
                 };
             }
             if !matches!(ty, Ty::Ref(..) | Ty::Slice(..)) {
@@ -256,6 +280,14 @@ impl<'a> Lowerer<'a> {
             let place = Place::Words(vec![Expr::Text(init.val.clone())]);
             self.vars.push(Var::plain(&s.val, ty, place));
             return Ok(());
+        }
+        if s.kind == Kind::LetTuple && init.kind == Kind::Var {
+            // What gets no name stays in the variable it is in.
+            let whole = self.variable(&init.val)?;
+            let stays = |w: &Spot| w.owner.is_some() && w.ty == ty && self.types.shows_end(ty);
+            if let Some(spot) = whole.filter(stays) {
+                return self.let_named(&s.val, spot);
+            }
         }
         let mut values = self.value_of(init, ty)?;
         self.leave_with(mark, &mut values)?;
@@ -576,11 +608,8 @@ impl<'a> Lowerer<'a> {
         let shape = self.layouts.shape(ty)?;
         for (target, member) in targets.iter().zip(&shape.members) {
             let part = &member[0];
-            let own = self.take(Spot {
-                place: self.part(&whole.place, part),
-                ty: part.ty,
-                owner: whole.owner.map(|(var, first)| (var, first + part.at)),
-            })?;
+            let place = self.part(&whole.place, part);
+            let own = self.take(whole.part(place, part, self.types))?;
             match target.kind {
                 Kind::Var => self.store_name(&target.val, part.ty, own)?,
                 _ => self.store_place(target, part.ty, own)?,

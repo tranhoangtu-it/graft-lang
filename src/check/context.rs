@@ -457,8 +457,9 @@ pub(super) struct Cx<'a> {
     /// The places that values which are places themselves were made of, in the order in
     /// which that was found, and whether they were lent to be changed.
     pub(super) lent: Vec<(usize, String, bool)>,
-    /// Those that were lent to the last call, to be changed.
-    pub(super) lent_to_call: Vec<(usize, String)>,
+    /// Those that were lent to the last call, to be changed, or the one that is only looked at
+    /// if there is nothing else that a place could be in.
+    pub(super) lent_to_call: Vec<(usize, String, bool)>,
     /// What the chains made so far use, by the addresses of their nodes, and what the last
     /// call does.
     pub(super) chains: HashMap<usize, Vec<Used>>,

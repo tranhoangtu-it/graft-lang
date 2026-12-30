@@ -232,3 +232,17 @@ fn __show_btree_set<T>(out: i64, s: &BTreeSet<T>) -> i64 {
 fn append_from<T>(s: &mut BTreeSet<T>, more: &mut BTreeSet<T>) {
     for x in to_vec(take(&mut more)) { s.insert(x); }
 }
+
+// A list of the places of all values, for a loop that only looks at them.
+fn all_seen<T>(s: &BTreeSet<T>) -> vec<&mut T> {
+    let out = __new_list(s.size, 8);
+    let mut count = 0;
+    for c in 0..len(s.items) {
+        for i in 0..len(s.items[c]) {
+            count += 1;
+            __poke(out + 8 * count, __element(s.items[c], i));
+        }
+    }
+    __poke(out, count);
+    __own(out)
+}

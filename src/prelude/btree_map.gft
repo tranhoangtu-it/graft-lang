@@ -411,3 +411,9 @@ fn modify_or_insert_with<K, V>(
 fn append_from<K, V>(m: &mut BTreeMap<K, V>, more: &mut BTreeMap<K, V>) {
     for (k, v) in to_vec(take(&mut more)) { m.insert(k, v); }
 }
+
+// The value under a key where it is, only to look at it.
+fn get_seen<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<&mut V> {
+    let (c, i) = __btree_find(m.keys, key);
+    if i < 0 { none } else { m.values[c].get_seen(i) }
+}

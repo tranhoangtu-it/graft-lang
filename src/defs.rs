@@ -941,6 +941,44 @@ impl Signatures {
         }
     }
 
+    /// Whether the program has types with a function `drop`.
+    pub(crate) fn has_destructors(&self) -> bool {
+        !self.destructors.is_empty()
+    }
+
+    /// What in a value of this type has a function `drop`, so that there is no copy of it.
+    pub(crate) fn with_drop(&self, ty: Ty) -> Option<Ty> {
+        let one = self.without_copy(ty).filter(|_| self.has_destructors());
+        one.filter(|t| self.destructor(*t).is_some())
+    }
+
+    /// Whether it can be seen when a value of this type goes away: there is something with a
+    /// function `drop` in it, or there may be.
+    pub(crate) fn shows_end(&self, ty: Ty) -> bool {
+        if self.destructors.is_empty() {
+            return false;
+        }
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut pending = vec![ty];
+        while let Some(t) = pending.pop() {
+            match t {
+                Ty::Dyn(..) => return true,
+                Ty::Named(name, args) => {
+                    if self.destructors.contains_key(name) {
+                        return true;
+                    }
+                    pending.extend_from_slice(args);
+                    if let Some(def) = self.type_def(name).filter(|_| seen.insert(name)) {
+                        pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
+                    }
+                }
+                Ty::Vec(t) | Ty::Arr(t, _) => pending.push(*t),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Whether a function is one that runs when a value goes away. Nobody calls it.
     pub(crate) fn is_destructor(&self, full: &str) -> bool {
         self.destructors.values().any(|f| *f == full)

@@ -449,6 +449,17 @@ struct Parser {
     iter_until: u32,
     /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
     entry_until: u32,
+    /// The same without `x.into_iter()`, in a program in which it shows when a value goes away.
+    seen_until: u32,
+    /// Where the last statement with a `;` ended.
+    ended_at: u32,
+    /// What was made for the `let` that is read and has to stay as long as its variables: the
+    /// statement that stands before it.
+    before: Option<Node>,
+    /// How many of those there were.
+    kept: usize,
+    /// The types with a function `drop`.
+    ended: Vec<String>,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -510,8 +521,9 @@ struct Parser {
     first_variant: T,
     /// What the names before an `@` in the patterns of the current arm have to be.
     also: Vec<Node>,
-    /// A `ref mut` was read in the pattern, so what it is for is lent to be changed.
-    lends: bool,
+    /// A `ref` was read in the pattern, so what it is for is lent, to be changed if there was
+    /// a `mut` after one.
+    lends: Option<bool>,
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
@@ -578,6 +590,11 @@ impl Parser {
             lent_until: 0,
             iter_until: u32::MAX,
             entry_until: u32::MAX,
+            seen_until: u32::MAX,
+            ended_at: u32::MAX,
+            before: None,
+            kept: 0,
+            ended: Vec::new(),
             said_str: None,
             gives_to_option: false,
             starts_over: false,
@@ -604,7 +621,7 @@ impl Parser {
             array_fields: Vec::new(),
             default_for: None,
             also: Vec::new(),
-            lends: false,
+            lends: None,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),
             conversions: HashMap::new(),

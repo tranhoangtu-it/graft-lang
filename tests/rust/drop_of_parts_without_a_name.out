@@ -1,0 +1,101 @@
+-- tuple underscore
+first a2
+drop b1
+second b2
+end
+drop b2
+drop a2
+drop a1
+-- struct rest
+field p-a
+field q-b
+end
+drop q-b
+drop q-a
+drop q-c
+drop p-a
+drop p-b
+drop p-c
+-- if let while let
+if let i1
+drop i1
+after if let
+while let w4
+drop w4
+drop w3
+while let w2
+drop w2
+drop w1
+end
+drop i2
+-- loop patterns
+x a1
+drop a1
+drop a2
+x b1
+drop b1
+drop b2
+drop c1
+drop c2
+after
+i 1
+drop w1
+i 2
+drop w2
+nothing of it
+drop u1
+nothing of it
+drop u2
+end
+-- nested option
+a 1
+drop 1
+mid
+err 3
+end
+drop err
+drop 2
+-- value match
+kept a
+n d
+drop d
+drop c
+drop a
+drop b
+-- move in branch
+took a
+drop a
+end of round 0
+drop b
+took b
+drop b
+end of round 1
+drop a
+-- array pattern
+a 1 c 3
+drop 3
+drop 1
+drop 2
+-- ref patterns
+ref t1
+after ref
+a pa
+n o
+after if let
+after change
+x t1
+drop m changed
+drop o
+drop pa
+drop pb
+drop t1
+drop t2
+-- box patterns
+going left
+going left
+drop l
+drop lr
+drop root
+drop r
+found ll
+drop ll

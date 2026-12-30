@@ -496,7 +496,19 @@ impl Parser {
                         }
 
                         self.beside.iter |= own == "iter";
-                        self.beside.ends |= own == "drop";
+                        if own == "drop" {
+                            self.beside.ends = true;
+                            // `impl Drop for Name { fn drop`, `fn Name::drop`
+                            let before = &self.toks[i.saturating_sub(24)..i];
+                            let of = before.iter().rposition(|t| t.t == T::For);
+                            let of = of.and_then(|at| before.get(at + 1)).map(|t| &t.t);
+                            let of = match (name.split_once("::"), of) {
+                                (Some((of, _)), _) => Some(of),
+                                (None, Some(T::Ident(of))) => Some(of.as_str()),
+                                _ => None,
+                            };
+                            self.ended.extend(of.map(str::to_string));
+                        }
                         self.beside.assigns |= own.ends_with("_assign");
                         self.beside.has_function(own);
                         self.beside.says(own);

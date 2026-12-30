@@ -1,0 +1,63 @@
+open b
+open a
+open first
+open second
+drop first
+drop a
+drop b
+drop guard
+no second
+--
+open b
+open a
+open first
+open second
+drop guard
+a b 2
+drop a
+drop b
+drop first
+drop second
+--
+drop made
+drop inner
+None
+drop arg
+drop guard
+true
+drop arg
+drop inner
+true
+-- none
+drop moved
+drop lent
+drop guard
+None
+drop moved
+drop guard
+drop lent
+None
+drop moved
+drop lent
+drop guard
+None
+-- last
+called
+drop last
+drop moved
+drop lent
+then
+drop guard
+Some(3)
+called
+drop last
+drop moved
+drop guard
+drop lent
+Some(3)
+called
+drop last
+drop moved
+drop lent
+drop guard
+Some(3)

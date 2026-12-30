@@ -453,6 +453,23 @@ impl Parser {
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
         }
+        let only_seen = matches!(name, "iter" | "as_ref" | "as_deref");
+        if only_seen && kids.len() == 1 && self.beside.ends {
+            self.seen_until = end;
+        }
+        // The other list is gone then as well.
+        if let ("zip" | "chain", true, [_, other]) = (name, self.beside.ends, &mut kids[..]) {
+            let is_seen = self.toks[self.pos - 2].end == self.seen_until;
+            if habits::is_place(other) {
+                let span = other.span;
+                let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
+                let (kind, how) = match is_seen {
+                    true => (Kind::Ref, "&"),
+                    false => (Kind::Call, crate::ast::ONE_BY_ONE),
+                };
+                *other = Node::new(kind, how, vec![list]).at(span);
+            }
+        }
         Self::without_orders(&mut kids);
         // Rust gives an `Option` there.
         let of_own = self.beside.next && habits::is_made(&kids[0]);
@@ -484,6 +501,16 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
+        let may_be_list = |n: &Node| {
+            habits::is_place(n) || matches!(n.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat)
+        };
+        let is_list = kids.len() == 1 && may_be_list(&kids[0]);
+        // What such a lambda takes along goes away with its thread, which can show.
+        let takes_along = |n: &Node| {
+            let is_thread = matches!(&*n.val, "thread::spawn" | "std::thread::spawn");
+            is_thread && n.kids.first().is_some_and(|f| f.val == "move")
+        };
+        let is_thread = self.beside.ends && kids.len() == 1 && takes_along(&kids[0]);
         let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
         if let Some(list) = &places_in {
             elements::by_position_alone(name, &mut kids, list);
@@ -497,9 +524,10 @@ impl Parser {
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
             // The list goes away with what is done to it, which can show.
-            "into_iter" if self.beside.ends && is_place && *self.peek() == T::Dot => {
+            "into_iter" if self.beside.ends && is_list && *self.peek() == T::Dot => {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
+            "join" if is_thread => habits::call(".join", kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             // `chars.as_str()`: the text that is still to come. It is made here, so there is
             // nothing to be lent.
@@ -1248,7 +1276,7 @@ impl Parser {
 }
 
 /// `base.path`, joined to the name or the field path that `base` ends in.
-fn field(base: Node, path: &str) -> Node {
+pub(super) fn field(base: Node, path: &str) -> Node {
     let base = changes::place_of(base);
     match base.kind {
         Kind::Var => Node::new(Kind::Var, format!("{}.{path}", base.val), vec![]),

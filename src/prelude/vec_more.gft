@@ -121,3 +121,170 @@ fn swap_with_slice<T>(v: &mut [T], other: &mut [T]) {
         __swap(__word(v) + 8, __word(other) + 8, bytes);
     }
 }
+
+// Moves all elements of a list that is handed over to the end of another one.
+fn append_own<T>(v: &mut vec<T>, more: vec<T>) {
+    let mut more = more;
+    append_from(v, &mut more);
+}
+
+// Elements where they are, only to look at them, for those that there is no copy of.
+fn get_seen<T>(v: &[T], i: i64) -> option<&mut T> {
+    if i < 0 || i >= len(v) { none } else { some(__own(__word(v) + 8 + i * __stride(v))) }
+}
+
+fn nth_seen<T>(v: &[T], i: i64) -> option<&mut T> {
+    get_seen(v, i)
+}
+
+fn first_seen<T>(v: &[T]) -> option<&mut T> {
+    get_seen(v, 0)
+}
+
+fn last_seen<T>(v: &[T]) -> option<&mut T> {
+    get_seen(v, len(v) - 1)
+}
+
+fn find_seen<T>(v: &[T], wanted: fn(&T) -> bool) -> option<&mut T> {
+    for i in 0..len(v) {
+        if wanted(v[i]) {
+            return get_seen(v, i);
+        }
+    }
+    none
+}
+
+fn greatest_by_key_seen<T, K>(v: &[T], key: fn(&T) -> K) -> option<&mut T> {
+    get_seen(v, __greatest_at(v, key))
+}
+
+fn least_by_key_seen<T, K>(v: &[T], key: fn(&T) -> K) -> option<&mut T> {
+    get_seen(v, __least_at(v, key))
+}
+
+// Where the element with the greatest key is, the last of several, or -1.
+fn __greatest_at<T, K>(v: &[T], key: fn(&T) -> K) -> i64 {
+    if len(v) == 0 {
+        return -1;
+    }
+    let mut at = 0;
+    let mut best = key(v[0]);
+    for i in 1..len(v) {
+        let next = key(v[i]);
+        if next >= best {
+            best = next;
+            at = i;
+        }
+    }
+    at
+}
+
+// Where the element with the least key is, the first of several, or -1.
+fn __least_at<T, K>(v: &[T], key: fn(&T) -> K) -> i64 {
+    if len(v) == 0 {
+        return -1;
+    }
+    let mut at = 0;
+    let mut best = key(v[0]);
+    for i in 1..len(v) {
+        let next = key(v[i]);
+        if next < best {
+            best = next;
+            at = i;
+        }
+    }
+    at
+}
+
+// The element with the greatest or the least key where it is.
+fn max_by_key_seen<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> &mut T {
+    if len(v) == 0 {
+        __none_in("max_by_key");
+    }
+    __own(__element(v, __greatest_at(v, key)))
+}
+
+fn min_by_key_seen<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) -> &mut T {
+    if len(v) == 0 {
+        __none_in("min_by_key");
+    }
+    __own(__element(v, __least_at(v, key)))
+}
+
+fn greatest_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<&mut T> {
+    let mut best = 0;
+    for i in 1..len(v) {
+        if __is_greatest(order, v[i], v[best]) {
+            best = i;
+        }
+    }
+    get_seen(v, best)
+}
+
+fn least_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<&mut T> {
+    let mut best = 0;
+    for i in 1..len(v) {
+        if __is_least(order, v[i], v[best]) {
+            best = i;
+        }
+    }
+    get_seen(v, best)
+}
+
+// Where an element lies.
+fn __element<T>(v: &[T], i: i64) -> i64 {
+    __word(v) + 8 + i * __stride(v)
+}
+
+// The same for what goes through a list: a list of the places, a word each.
+fn filter_seen<T>(v: &[T], wanted: fn(&T) -> bool) -> vec<&mut T> {
+    let out = __new_list(len(v), 8);
+    let mut count = 0;
+    for i in 0..len(v) {
+        if wanted(v[i]) {
+            count += 1;
+            __poke(out + 8 * count, __element(v, i));
+        }
+    }
+    __poke(out, count);
+    __own(out)
+}
+
+fn __part_seen<T>(v: &[T], from: i64, to: i64) -> vec<&mut T> {
+    let count = max(to - from, 0);
+    let out = __new_list(count, 8);
+    for i in 0..count {
+        __poke(out + 8 + 8 * i, __element(v, from + i));
+    }
+    __poke(out, count);
+    __own(out)
+}
+
+fn skip_seen<T>(v: &[T], n: i64) -> vec<&mut T> {
+    __part_seen(v, n, len(v))
+}
+
+fn take_seen<T>(v: &[T], n: i64) -> vec<&mut T> {
+    __part_seen(v, 0, min(n, len(v)))
+}
+
+fn rev_seen<T>(v: &[T]) -> vec<&mut T> {
+    let count = len(v);
+    let out = __new_list(count, 8);
+    for i in 0..count {
+        __poke(out + 8 + 8 * i, __element(v, count - 1 - i));
+    }
+    __poke(out, count);
+    __own(out)
+}
+
+fn enumerate_seen<T>(v: &[T]) -> vec<(usize, &mut T)> {
+    let count = len(v);
+    let out = __new_list(count, 16);
+    for i in 0..count {
+        __poke(out + 8 + 16 * i, i);
+        __poke(out + 16 + 16 * i, __element(v, i));
+    }
+    __poke(out, count);
+    __own(out)
+}
