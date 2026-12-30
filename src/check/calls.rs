@@ -1075,6 +1075,10 @@ impl<'s> Checker<'s> {
                 self.has_room_in(a, *param, cx);
             }
         }
+        let mut first = first;
+        if let Some(found) = self.tried_for_each(n, &callee.full, &mut first, want, cx) {
+            return found;
+        }
         if callee.full.ends_with("::flat_map") && self.ends_in_option(&n.kids[1], cx) {
             // Of what is there or not, `filter_map` takes what is there.
             let mut better = n.clone();

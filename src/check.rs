@@ -39,6 +39,7 @@ mod special;
 mod stmts;
 mod taken_over;
 mod threads;
+mod tried;
 mod turns;
 mod types;
 mod unkinded;

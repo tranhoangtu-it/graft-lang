@@ -65,7 +65,7 @@ impl<'a> Lowerer<'a> {
         self.at_line = at_line;
         let mut made = made?;
         // These only borrow the chain, so what they did not ask for goes with the statement.
-        if !matches!(function, "try_fold" | "try_fold_ok" | "rposition") {
+        if !function.starts_with("try_f") && function != "rposition" {
             self.chain_is_over(mark, &mut made)?;
         }
         if !asks {

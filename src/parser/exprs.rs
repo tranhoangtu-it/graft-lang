@@ -464,7 +464,13 @@ impl Parser {
             let msg = "`lines` reads all there is at once, and `by_ref` says that something goes on after it; read the lines that are wanted one by one, `input.read_line(&mut line)?`, or give all lines a name, `let mut lines = input.lines();`, and take from them";
             return self.err("E0002", msg.to_string());
         }
-        let name = match kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) {
+        let is_asked = kids[0].kind == Kind::Var && self.is_asked(&kids[0].val);
+        if is_asked && habits::stops(name) {
+            let span = kids[0].span;
+            let it = kids.remove(0);
+            kids.insert(0, habits::call(".by_ref", vec![it]).at(span));
+        }
+        let name = match is_asked {
             true => habits::taking(name, kids.len()),
             false => name,
         };
@@ -993,6 +999,12 @@ impl Parser {
     fn lambda_param(&mut self) -> R<Node> {
         let start = self.cur().start;
         self.skip_borrow()?;
+        // `.map(|()| ..)`: there is nothing to look at.
+        if *self.peek() == T::LParen && *self.peek2() == T::RParen {
+            self.bump()?;
+            self.bump()?;
+            return Ok(Node::new(Kind::Bind, "_", vec![]).at(self.span(start, self.last_end)));
+        }
         let mutable = self.eat(&T::Mut)?;
         let mut names = self.names(true)?;
         if mutable && names::parts(&names).is_none() {

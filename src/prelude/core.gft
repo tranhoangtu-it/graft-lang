@@ -87,6 +87,12 @@ enum Reverse<T> {
     Reverse(T),
 }
 
+// Whether a loop goes on, and with what, or stops, and with what: `ControlFlow` of Rust.
+enum ControlFlow<B, C> {
+    Continue(C),
+    Break(B),
+}
+
 // The heap of Rust, from which the greatest value comes out first.
 struct BinaryHeap<T> {
     items: heap<Reverse<T>>,

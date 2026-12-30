@@ -144,7 +144,6 @@ pub(super) fn without(name: &str) -> Option<&'static str> {
     Some(match name {
         "iter_mut" => crate::parser::ONLY_THERE,
         "values_mut" => "the values of a map are changed in a loop: `for v in map.values_mut() { .. }`",
-        "try_for_each" => "write a `for` loop, which `?`, `break` and `return` leave",
         "size_hint" => "`len` says how many there are in a list",
         "fuse" => "a list gives nothing more after its end, so it can be left out there",
         "eq" | "ne" | "lt" | "le" | "gt" | "ge" => "make a list of each side with `.collect::<Vec<_>>()` and compare the two with an operator, as in `a == b`",

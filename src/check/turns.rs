@@ -39,7 +39,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Those that need not see all values, and those that do something for each.
-const ENDS: [&str; 34] = [
+const ENDS: [&str; 38] = [
     "find",
     "find_map",
     "position",
@@ -54,6 +54,10 @@ const ENDS: [&str; 34] = [
     "all_some",
     "try_fold",
     "try_fold_ok",
+    "try_fold_flow",
+    "try_for_each",
+    "try_for_each_ok",
+    "try_for_each_flow",
     "reduce",
     "partition",
     "count",
@@ -86,7 +90,7 @@ const MORE_ENDS: [&str; 5] = [
 ];
 
 /// Which of all these may stop before the last value.
-const CUTS: [&str; 24] = [
+const CUTS: [&str; 28] = [
     "take",
     "take_while",
     "map_while",
@@ -105,6 +109,10 @@ const CUTS: [&str; 24] = [
     "all_some",
     "try_fold",
     "try_fold_ok",
+    "try_fold_flow",
+    "try_for_each",
+    "try_for_each_ok",
+    "try_for_each_flow",
     "sum_ok",
     "sum_some",
     "product_ok",
@@ -422,7 +430,18 @@ fn order_by<'n>(n: &'n Node, by_one: bool, sigs: &Signatures) -> Order<'n> {
 pub(crate) fn in_turn(n: &Node, sigs: &Signatures) -> Option<&'static str> {
     // Only what is asked for its values is known here.
     let function = in_chain(n).filter(|f| *f != "peekable")?;
-    order(n, sigs).is_told.then_some(function)
+    let leaves_rest = CUTS.contains(&function) && goes_on_after(&n.kids[0]);
+    (leaves_rest || order(n, sigs).is_told).then_some(function)
+}
+
+/// Whether a chain takes its values from something that goes on after it: `it.by_ref().map(f)`.
+fn goes_on_after(n: &Node) -> bool {
+    let n = through(n);
+    match in_chain(n) {
+        Some("by_ref") => true,
+        Some(function) => STEPS.contains(&function) && goes_on_after(&n.kids[0]),
+        None => false,
+    }
 }
 
 /// Whether what the functions of a chain do shows at all, as it does between the rounds of a

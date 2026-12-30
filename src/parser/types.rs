@@ -188,6 +188,11 @@ impl Parser {
         if self.beside.library && name == "usize" {
             return Ok(crate::types::LEN);
         }
+        if let ([stop], "ControlFlow") = (args.as_slice(), crate::defs::last_part(&name)) {
+            if !self.beside.types.contains(&name) {
+                return Ok(Ty::with_args(&name, &[*stop, Ty::Unit]));
+            }
+        }
         if name == "range" && args.is_empty() {
             return Ok(crate::types::RANGE);
         }

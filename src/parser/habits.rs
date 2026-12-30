@@ -151,6 +151,11 @@ pub(super) fn taking(name: &str, count: usize) -> &str {
     }
 }
 
+/// Whether a function goes through values up to the one that stops it, and leaves the rest.
+pub(super) fn stops(name: &str) -> bool {
+    matches!(name, "try_fold" | "try_for_each")
+}
+
 /// `.greatest().unwrap()` is `.max()`.
 pub(super) fn without_option(n: &Node) -> Option<&'static str> {
     let mut known = OF_SOME.iter();
@@ -830,6 +835,18 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     if count == 1 && SAYS_NOTHING.contains(&name) {
         return args.swap_remove(0);
     }
+    // Whether all went well is not asked where nothing but writing is done.
+    let name = match name {
+        "try_for_each" if count == 2 => {
+            let (each, how) = match super::traits::only_writes(args.remove(1)) {
+                Ok(each) => (each, "for_each"),
+                Err(each) => (each, name),
+            };
+            args.push(each);
+            how
+        }
+        _ => name,
+    };
     args = match elements::method(name, args) {
         Ok(done) => return done,
         Err(args) => args,
@@ -1380,6 +1397,19 @@ pub(super) fn writes(n: &Node) -> bool {
             .iter()
             .all(|arm| arm.kids.last().is_some_and(ends_so));
     }
+    // Nothing asks what became of a `for_each` but `?` after a `try_for_each`.
+    if n.kind == Kind::Call && matches!(&*n.val, ".for_each" | ".change_each") {
+        let lambda = n.kids.last().filter(|f| f.kind == Kind::Lambda);
+        let mut ends = Vec::new();
+        if let Some(body) = lambda.and_then(|f| f.kids.last()) {
+            crate::ast::ends_of(body, &mut ends);
+        }
+        let value = |s: &&Node| match s.kind {
+            Kind::ExprStmt => writes(&s.kids[0]),
+            _ => writes(s),
+        };
+        return ends.iter().any(value);
+    }
     let is_added = n.val == ".push" && n.kids.len() == 2 && n.kids[1].kind == Kind::Char;
     if n.kind == Kind::Call && is_added {
         return true;
@@ -1878,7 +1908,7 @@ impl Parser {
                 T::Ident(w) => w.strip_prefix(name).and_then(|rest| rest.strip_prefix('.')),
                 _ => None,
             };
-            method.is_some_and(|m| taking(m, 2) != m)
+            method.is_some_and(|m| taking(m, 2) != m || stops(m))
         };
         let rest = &self.toks[self.pos..];
         let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
