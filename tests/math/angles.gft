@@ -1,0 +1,64 @@
+// Reads lines `name x y answer` and says for every function how many cases it had, how
+// far its worst result is from the answer, and how many results are not the answer.
+struct Seen {
+    count: i64,
+    off: i64,
+    beside: i64,
+    x: f64,
+    y: f64,
+}
+
+fn answer(name: &string, x: f64, y: f64) -> f64 {
+    match name {
+        "atan2" => return x.atan2(y),
+        "hypot" => return x.hypot(y),
+        "atan2f" => return to_f64(to_f32(x).atan2(to_f32(y))),
+        "hypotf" => return to_f64(to_f32(x).hypot(to_f32(y))),
+        _ => return f64::NAN,
+    }
+}
+
+fn number(text: &string) -> result<f64, string> {
+    return ok(f64::from_bits(parse_i64(text).ok_or("not a number")?));
+}
+
+// How many numbers lie between two.
+fn distance(a: f64, b: f64) -> i64 {
+    if is_nan(a) || is_nan(b) {
+        return if is_nan(a) && is_nan(b) { 0 } else { i64::MAX };
+    }
+    let place = [to_i64(to_bits(a)), to_i64(to_bits(b))];
+    let mut far = 0;
+    for p in place {
+        far = (if p < 0 { i64::MIN - p } else { p }) - far;
+    }
+    return abs(far);
+}
+
+fn main() -> result<unit, string> uses io {
+    let mut seen: map<string, Seen> = new_map();
+    while true {
+        match read_line() {
+            some(line) => {
+                let parts = split(line, " ");
+                let x = number(parts[1])?;
+                let y = number(parts[2])?;
+                let off = distance(answer(parts[0], x, y), number(parts[3])?);
+                let mut s = seen.get_or(parts[0], Seen { count: 0, off: -1, beside: 0, x, y });
+                if off > s.off {
+                    s = Seen { off, x, y, count: s.count, beside: s.beside };
+                }
+                s.count += 1;
+                if off != 0 {
+                    s.beside += 1;
+                }
+                seen[parts[0]] = s;
+            }
+            _ => break,
+        }
+    }
+    for name, s in seen {
+        print("{} {} {} {} {} {}", name, s.count, s.off, s.beside, s.x, s.y);
+    }
+    return ok();
+}

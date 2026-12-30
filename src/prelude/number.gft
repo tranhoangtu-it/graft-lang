@@ -391,13 +391,8 @@ fn __show_big(out: i64, n: &mut vec<i64>, places: i64, shown: i64) -> i64 {
 
 // ---- reading ----------------------------------------------------------------
 
-// What `parse_f64` gives.
-fn __parse_float(s: &string) -> option<f64> {
-    __parse_point(s, false)
-}
-
-// The same, where `short` asks for a number that an `f32` is made of.
-fn __parse_point(s: &string, short: bool) -> option<f64> {
+// What `parse_f64` gives. For an `f32`, which is `short`, see `__closest`.
+fn __parse_float(s: &string, short: bool) -> option<f64> {
     let n = len(s);
     let mut i = 0;
     let negative = n > 0 && s[0] == '-';
@@ -505,7 +500,7 @@ fn __closest(m: i64, digits: &vec<i64>, scale: i64, short: bool) -> f64 {
     if count <= 18 && m <= 1 << 53 && scale >= -22 && scale <= 22 {
         // Both numbers are exact, so only the last operation rounds.
         let x = if scale < 0 { to_f64(m) / __POWERS[-scale] } else { to_f64(m) * __POWERS[scale] };
-        if !short || __word(x) & 0x1FFFFFFF != 0x10000000 && x > 1.2e-38 {
+        if !short || __word(x) & 0x1FFFFFFF != 0x10000000 {
             return x;
         }
     }

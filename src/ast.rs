@@ -17,7 +17,8 @@
 //! - AssignTuple: the places, then the value - a tuple is a StructLit called `(,)`
 //! - While: cond, body                       - Return: value
 //! - ForRange (`val` is the variable): from, to, body; ForThrough is `a..=b`
-//! - ForEach (`val` is the variable, or two of them): items, body
+//! - ForEach (`val` is the variable, or two of them, with a `,` behind them if the loop was
+//!   written with `.enumerate()` and that can matter): items, body
 //! - Match: value, then its arms; Arm: its patterns, then a block
 //! - Pattern (`val` is a variant or `_`): Bind nodes; RangePattern: from, to
 //! - ExprStmt: expr                          - Unary: operand

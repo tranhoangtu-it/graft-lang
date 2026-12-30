@@ -343,12 +343,18 @@ const INTEGERS: [&str; 12] = [
     "i64", "usize", "u64", "i32", "u32", "u8", "isize", "i8", "i16", "u16", "i128", "u128",
 ];
 
-/// The greatest number that can have this suffix. For a short type the checker looks closer.
+/// The greatest number that can have this suffix. Of a type with a sign that is one more than it
+/// has room for, which only its negative is.
 fn most_of(suffix: Option<&str>) -> u128 {
     match suffix {
         Some("u128") | None => u128::MAX,
-        // One more, which only its negative is.
         Some("i128") => 1 << 127,
+        Some("u8") => u128::from(u8::MAX),
+        Some("u16") => u128::from(u16::MAX),
+        Some("u32") => u128::from(u32::MAX),
+        Some("i8") => 1 << 7,
+        Some("i16") => 1 << 15,
+        Some("i32") => 1 << 31,
         _ => u128::from(u64::MAX),
     }
 }

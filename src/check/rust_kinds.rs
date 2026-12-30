@@ -5,7 +5,7 @@
 //! as, it does: `10f64.powi(n)` reads an `i32`, `x.pow(n)` a `u32` and `list.get(n)` a `usize`,
 //! and `n` in `x.count_ones() + n` is a `u32`.
 
-use crate::types::{Ty, Whole, U64};
+use crate::types::{Ty, Whole, LEN, U64};
 
 pub(super) const I32: Ty = Ty::Int(Whole::I32);
 const U32: Ty = Ty::Int(Whole::U32);
@@ -83,17 +83,19 @@ pub(super) fn given(full: &str, written: &str, of: Ty) -> Option<Ty> {
     match name {
         "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" | "leading_ones"
         | "trailing_ones" | "ilog" | "ilog2" | "ilog10" | "to_digit" => Some(U32),
-        _ if is_distance => Some(without_sign(of)),
+        _ if is_distance && of != LEN => Some(without_sign(of)),
         // Rust has nothing like these.
         "digits" | "factors" | "divisors" | "primes" => None,
-        _ => Some(of).filter(|of| of.is_whole()),
+        // A length has functions of two modules, see `stays_length`.
+        _ => Some(of).filter(|of| of.is_whole() && *of != LEN),
     }
 }
 
 /// The kind of the same size that has no sign.
 fn without_sign(of: Ty) -> Ty {
     match of {
-        Ty::I64 => U64,
+        // `5i64` is one without a kind as well: its suffix says nothing new.
+        Ty::I64 | Ty::Unkinded(_) => U64,
         Ty::Int(Whole::I32) => U32,
         Ty::Int(Whole::I16) => Ty::Int(Whole::U16),
         Ty::Int(Whole::I8) => U8,

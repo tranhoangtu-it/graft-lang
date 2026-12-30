@@ -1,6 +1,12 @@
 // Functions of `range`, the numbers of `a..b` as a value. They are of the kind `N` of its ends.
 fn rev<N>(r: range<N>) -> range<N> {
-    range { from: r.from + (r.count - 1) * r.step, step: -r.step, count: r.count }
+    range {
+        from: r.from + (r.count - 1) * r.step,
+        step: -r.step,
+        count: r.count,
+        end: clone(&r.end),
+        through: r.through,
+    }
 }
 
 // Every `step`th of the numbers, from the first on.
@@ -8,8 +14,13 @@ fn step_by<N>(r: range<N>, step: i64, __line: i64, __site: i64) -> range<N> {
     if step < 1 {
         panic("a step is at least 1, found {}", step);
     }
-    let count = if r.count == 0 { 0 } else { (r.count - 1) / step + 1 };
-    range { from: r.from, step: r.step * step, count: count }
+    range {
+        from: r.from,
+        step: r.step * step,
+        count: if r.count == 0 { 0 } else { (r.count - 1) / step + 1 },
+        end: clone(&r.end),
+        through: r.through,
+    }
 }
 
 fn to_vec<N>(r: range<N>) -> vec<N> {
@@ -24,7 +35,30 @@ fn is_empty<N>(r: range<N>) -> bool {
     r.count == 0
 }
 
-fn contains(r: range, x: i64) -> bool {
+fn start<N>(r: range<N>) -> N {
+    clone(&r.start)
+}
+
+fn end<N>(r: range<N>) -> N {
+    clone(&r.end)
+}
+
+fn into_inner<N>(r: range<N>) -> (N, N) {
+    (clone(&r.start), clone(&r.end))
+}
+
+fn contains<N>(r: range<N>, x: &N) -> bool {
+    let x = __word(x);
+    if r.step == 1 {
+        // How far it is from the start, as a number without a sign, which is right for numbers
+        // of every kind and also where there are more of them than can be counted.
+        let at = x.wrapping_sub(r.from) ^ i64::MIN;
+        let size = __word(&r.end).wrapping_sub(r.from) ^ i64::MIN;
+        return r.count > 0 && (at < size || r.through && at == size);
+    }
+    if r.count == 0 {
+        return false;
+    }
     let steps = (x - r.from) / r.step;
     (x - r.from) % r.step == 0 && steps >= 0 && steps < r.count
 }
@@ -134,21 +168,22 @@ fn max_by_key<N, K>(r: range<N>, key: fn(N) -> K, __line: i64, __site: i64) -> N
     r.to_vec().max_by_key(|i| key(clone(i)))
 }
 
-// As `{:?}` has it: `1..4`. How it was written is not known any more.
-fn __show_range_ends(out: i64, r: &range) -> i64 {
+// As `{:?}` has it: `1..4` or `1..=3`, as it was written.
+fn __show_range_ends<N>(out: i64, r: &range<N>) -> i64 {
     if r.step != 1 {
         return __show_range(out, r);
     }
-    __show_int(__add(__show_int(out, r.from), __word("..")), r.from + r.count)
+    let dots = if r.through { __word("..=") } else { __word("..") };
+    __show(__add(__show(out, r.start), dots), r.end)
 }
 
-fn __show_range(out: i64, r: &range) -> i64 {
+fn __show_range<N>(out: i64, r: &range<N>) -> i64 {
     let mut s = __add(out, __word("["));
     for i, x in r {
         if i > 0 {
             s = __add(s, __word(", "));
         }
-        s = __show_int(s, x);
+        s = __show(s, x);
     }
     __add(s, __word("]"))
 }

@@ -36,7 +36,7 @@ fn distance(a: f64, b: f64) -> i64 {
     if is_nan(a) || is_nan(b) {
         return if is_nan(a) && is_nan(b) { 0 } else { i64::MAX };
     }
-    let place = [to_bits(a), to_bits(b)];
+    let place = [to_i64(to_bits(a)), to_i64(to_bits(b))];
     let mut far = 0;
     for p in place {
         far = (if p < 0 { i64::MIN - p } else { p }) - far;

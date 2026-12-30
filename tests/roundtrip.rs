@@ -846,3 +846,25 @@ fn the_lines_of_a_tree_are_those_of_its_text() {
     }
     assert!(seen > 200, "{seen}");
 }
+
+/// One more than the greatest `i64` is written so that it is read as the same again.
+#[test]
+fn a_number_past_an_i64_prints_and_parses_back_to_itself() {
+    for number in [
+        "9223372036854775808u64",
+        "9223372036854775808",
+        "9223372036854775808u128",
+        "-9223372036854775808i128",
+        "-9223372036854775808",
+        "18446744073709551615u64",
+        "0x8000_0000_0000_0000usize",
+        "-128i8",
+    ] {
+        let text = format!("fn f() {{ let x = {number}; print(x); }}\n");
+        let first = parse_file(&text, 0).expect("it parses");
+        let printed = print_file(&first.items, &[]);
+        let second = parse_file(&printed, 0).expect("what is printed parses");
+        let same = first.items[0].hash() == second.items[0].hash();
+        assert!(same, "{number} as {printed}");
+    }
+}

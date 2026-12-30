@@ -285,7 +285,7 @@ impl<'s> Checker<'s> {
         }
         ty = cx.resolve(ty);
         if let (Kind::Range, Ty::Unkinded(at)) = (s.kind, ty) {
-            cx.in_ranges.push(at);
+            cx.ends_a_range(at);
         }
         if ty.is_wide() && s.kids[0].ty.get() != Some(ty) {
             // What was taken for an `i64` before the other end was known.

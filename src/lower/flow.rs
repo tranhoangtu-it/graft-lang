@@ -39,6 +39,10 @@ pub(super) struct Var<'a> {
     /// It stands for one place after the other: this holds the word that is the current one,
     /// as a value of this type.
     pub(super) cursor: Option<(Local, Ty)>,
+    /// The part of a list or of a text that such a variable stands for now, if that is what it
+    /// stands for: an own copy of what is in there, which owns nothing of that. Zero if there is
+    /// none. The type says how to free it.
+    pub(super) part: Option<(Local, Ty)>,
     /// It stands for a chain, which is no value.
     pub(super) lazy: Option<Rc<Lazy>>,
     /// It was declared without a value.
@@ -58,6 +62,7 @@ impl<'a> Var<'a> {
             is_part: false,
             until: None,
             cursor: None,
+            part: None,
             lazy: None,
             is_unset: false,
         }
@@ -97,7 +102,7 @@ pub(super) type Way = (Vec<Stmt>, Flow);
 
 /// The variable an expression names a field of. An element of a list has an
 /// address whatever holds the list.
-fn root(n: &Node) -> Option<&str> {
+pub(super) fn root(n: &Node) -> Option<&str> {
     match n.kind {
         Kind::Var => Some(n.val.split('.').next().unwrap_or(&n.val)),
         Kind::Field | Kind::Ref => root(&n.kids[0]),

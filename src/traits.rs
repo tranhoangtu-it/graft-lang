@@ -152,6 +152,13 @@ impl Signatures {
         })
     }
 
+    /// A trait of the program that asks for a function called `name`, the first by its name.
+    pub(crate) fn trait_with(&self, name: &str) -> Option<&str> {
+        let asks = |t: &TraitDef| t.methods.iter().any(|m| m.name == name);
+        let all = self.traits.iter().filter(|(_, t)| asks(t));
+        all.map(|(of, _)| of.as_str()).min()
+    }
+
     /// The constant called `name` that a type with the trait `of` has: the trait it is from and
     /// its type.
     pub(crate) fn const_of(&self, of: Ty, name: &str) -> Option<(Ty, Ty)> {

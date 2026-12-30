@@ -10,6 +10,7 @@ use crate::lexer::{Token, T};
 use crate::traits::{DEBUG, DISPLAY, NUMERIC, SELF};
 use crate::types::{Ty, ERROR, STR_REF};
 
+use super::self_calls::{asked_in, name_traits, typed_self, Asked};
 use super::{handles, Parser, R};
 
 /// The functions a trait has a body for and the constants it has a value for, each with its
@@ -18,6 +19,8 @@ use super::{handles, Parser, R};
 pub(super) struct Given {
     generics: Vec<String>,
     functions: Vec<(String, Vec<Token>)>,
+    /// All that it asks for.
+    pub(super) asks: Vec<Asked>,
 }
 
 /// What stands after the `:` of a type parameter, or after `impl` or `dyn`.
@@ -158,6 +161,7 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
         let starts = |pair: &[&Token]| matches!(pair[0].t, T::Lt | T::Comma);
         let generics = list.collect::<Vec<_>>();
         let generics = generics.windows(2).filter(|p| starts(p));
+        let inside = &toks[open + 1..closing(toks, open)];
         let given = Given {
             generics: generics
                 .filter_map(|p| match &p[1].t {
@@ -165,7 +169,8 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
                     _ => None,
                 })
                 .collect(),
-            functions: given_in(&toks[open + 1..closing(toks, open)]),
+            functions: given_in(inside),
+            asks: asked_in(inside),
         };
         traits.insert(name.clone(), given);
     }
@@ -440,6 +445,7 @@ impl Parser {
         let (mut has_types, mut has_traits, mut has_uses, mut has_aliases) =
             (false, false, false, false);
         let mut function = 0;
+        let mut counts = false;
         for (i, t) in self.toks.iter().enumerate() {
             match &t.t {
                 T::Arrow => {
@@ -472,6 +478,7 @@ impl Parser {
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
                     w if handles::is_hint(w) => self.keeps_stars = true,
+                    w if super::maps::MATTERS_FOR.iter().any(|f| w.ends_with(f)) => counts = true,
                     w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),
                 },
                 T::Fn => {
@@ -492,6 +499,7 @@ impl Parser {
 
                         self.beside.iter |= own == "iter";
                         self.beside.ends |= own == "drop";
+                        self.beside.assigns |= own.ends_with("_assign");
                         self.beside.has_function(own);
                         self.beside.says(own);
                         self.functions.push(own.to_string());
@@ -500,6 +508,7 @@ impl Parser {
                 _ => {}
             }
         }
+        self.beside.maps = self.beside.maps || counts && super::maps::says_map(&self.toks);
         (self.sockets, self.readers) = super::sockets::look(&self.toks);
         self.streams = super::streams::look(&self.toks);
         if has_aliases {
@@ -507,8 +516,10 @@ impl Parser {
         }
         if has_traits {
             self.traits = read_traits(&self.toks);
-            for name in self.traits.keys() {
+            for (name, given) in &self.traits {
                 self.beside.declares_trait(name);
+                let functions = given.asks.iter();
+                functions.for_each(|a| self.beside.asks_for(&a.name));
             }
         }
         if has_types {
@@ -568,13 +579,18 @@ impl Parser {
                 end,
                 comments: Vec::new(),
             });
+            let known = typed_self(&toks);
             // The same place in the file, so an error is shown where the trait is.
             let rest = mem::replace(&mut self.toks, toks);
             let pos = mem::replace(&mut self.pos, 0);
             let item = self.item();
             self.toks = rest;
             self.pos = pos;
-            more.push(item?);
+            let mut item = item?;
+            if let Some((ty, _)) = &self.of_type {
+                name_traits(&mut item, known, *ty, name, &self.traits);
+            }
+            more.push(item);
         }
         self.aliases = outer;
         Ok(more)
@@ -946,10 +962,12 @@ impl Parser {
         let returned = self.returned.take();
         let wanted = self.wanted.take();
         let of_type = self.of_type.take();
+        let known = std::mem::take(&mut self.known);
         let items = self.in_header(false, Self::items)?;
         self.hoisted.extend(items);
         (self.tails, self.returned, self.wanted) = (tails, returned, wanted);
         self.of_type = of_type;
+        self.known = known;
         Ok(())
     }
 }

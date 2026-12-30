@@ -3,6 +3,7 @@
 use std::mem;
 
 use crate::ast::{Kind, Node, NEVER};
+use crate::defs::last_part;
 use crate::lexer::{is_name, Comment, SyntaxError, T};
 
 use super::handles::settle_stars;
@@ -387,6 +388,10 @@ impl Parser {
         })?;
         let params = Node::new(Kind::Params, "", params).at(self.span(pstart, close - 1));
         let mut generics = self.anonymous.take().unwrap_or_default();
+        let own = params.kids.first().filter(|p| p.val == "self");
+        if matches!(own.and_then(|p| p.kids[0].ty.get()), Some(Ty::Ref(_, true))) {
+            self.changers.push(last_part(&name).to_string());
+        }
         for p in &params.kids {
             self.note_reader(&p.val, p.kids[0].ty.get(), &generics);
         }
@@ -460,7 +465,7 @@ impl Parser {
         } = self.header()?;
         self.tails = false;
         self.returned = ret.ty.get();
-        self.cursors.clear();
+        self.seen_as_bytes.clear();
         let mut lengths = mem::take(&mut self.arrays);
         lengths.reverse();
         self.default_for = (!lengths.is_empty()).then(|| habits::DefaultFor {
@@ -476,7 +481,6 @@ impl Parser {
         let asked = mem::take(&mut self.asked);
         let gives_iterator = mem::take(&mut self.gives_iterator);
         self.chains.clear();
-        self.iterators.clear();
         let own = self.own_targets(&params);
         let mut body = self.block()?;
         body.kids.splice(0..0, own);

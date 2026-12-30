@@ -118,7 +118,7 @@ impl<'s> Checker<'s> {
             "exit" => {
                 self.need_effect(cx, n, name, "io");
                 self.takes(n, name, 1, cx).map(|()| {
-                    let code = if cx.reads {
+                    let code = if cx.has_kinds {
                         super::rust_kinds::I32
                     } else {
                         Ty::I64
@@ -259,6 +259,10 @@ impl<'s> Checker<'s> {
         let types = (from..n.kids.len())
             .map(|i| {
                 let looked = self.shown(n, i, cx)?;
+                // Nobody has asked for the values yet, and there may be no end to them.
+                if self.only_here(&n.kids[i], looked.ty, true, cx) {
+                    return None;
+                }
                 operands.extend(looked.operand(i, cx));
                 Some(looked.ty)
             })

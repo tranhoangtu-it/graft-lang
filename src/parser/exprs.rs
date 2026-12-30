@@ -11,7 +11,7 @@ use super::handles::unstarred;
 use super::items::owner_name;
 use super::macros::macro_name;
 use super::traits::OF_INPUT;
-use super::{changes, habits, said, sockets, Parser, MAX_HEIGHT, R};
+use super::{changes, elements, habits, said, sockets, Parser, MAX_HEIGHT, R};
 
 /// Binding strength of unary operators, above every binary one.
 pub(crate) const UNARY: u8 = 11;
@@ -100,6 +100,10 @@ pub(super) fn tuple(values: Vec<Node>) -> Result<Node, usize> {
     let parts = values.into_iter().enumerate().map(part).collect();
     Ok(Node::new(Kind::StructLit, name, parts))
 }
+
+/// One more than the greatest `i64`, and how it is written so that nothing else is seen in it.
+const PAST_I64: &str = "9223372036854775808";
+const PAST_I64_HEX: &str = "0x8000000000000000";
 
 impl Parser {
     /// Precedence climbing.
@@ -270,7 +274,7 @@ impl Parser {
         let mut n = n;
         loop {
             let start = n.span.start;
-            if matches!(self.peek(), T::Dot | T::LBracket) {
+            if matches!(self.peek(), T::Dot | T::LBracket) && !self.star_counts(&n) {
                 n = unstarred(n);
             }
             n = match self.peek() {
@@ -286,7 +290,11 @@ impl Parser {
                     let index = self.in_header(false, Self::ranged)?;
                     let (_, end) = self.expect(T::RBracket)?;
                     let span = self.span(start, end);
-                    let is_byte = n.kind == Kind::Call && n.val == ".bytes";
+                    let is_byte = match n.kind {
+                        Kind::Call => n.val == ".bytes",
+                        Kind::Var => self.seen_as_bytes.contains(&n.val),
+                        _ => false,
+                    };
                     let found = habits::element(n, index).at(span);
                     match is_byte && found.kids[1].kind != Kind::Range {
                         // One of the bytes of a text, as Rust has them: a `u8`.
@@ -458,6 +466,10 @@ impl Parser {
             ([], Some(ty)) if name == "collect" => vec![ty],
             _ => types.to_vec(),
         };
+        let two_kinds = match name {
+            "unzip" | "partition" => habits::two_kinds(name, types, self.wanted_here()),
+            _ => None,
+        };
         if let ("collect", [to], [list]) = (name, types, &mut kids[..]) {
             said::collected(list, *to);
         }
@@ -472,7 +484,11 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
-        let n = match name {
+        let places_in = elements::list_of(&kids).filter(|_| self.beside.maps);
+        if let Some(list) = &places_in {
+            elements::by_position_alone(name, &mut kids, list);
+        }
+        let mut n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
                 Node::new(Kind::Call, function.unwrap_or_default(), kids)
@@ -504,19 +520,28 @@ impl Parser {
             }
             _ => habits::method(name, kids, &wanted),
         };
+        if let Some(list) = places_in {
+            elements::of_list(&mut n, &list);
+        }
+        let is_entry = matches!(name, "or_default" | "or_insert" | "or_insert_with");
+        if is_entry && n.kind == Kind::Ref && n.kids[0].kind == Kind::Index {
+            match self.is_looked_at() {
+                true => n = habits::made_entry(n),
+                false => self.entry_until = end,
+            }
+        }
         if name == "as_str" && !says_own {
             self.said_str = Some(self.pos);
         }
         // What gives its values one by one is made a list by `collect` only.
-        let mut n = n;
+        let mut n = match two_kinds {
+            Some(kinds) => habits::into_two(n, kinds),
+            None => n,
+        };
         // `s.iter().take(n)` of a set is not its own `take`.
-        let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
-        let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
-        if n.val == ".take" && n.kids.len() == 2 && may_count(&n.kids[1]) {
-            let of = &n.kids[0];
-            if begins_here || goes_on && is_open(of) || self.is_iterator(of) {
-                n.val = crate::ast::TAKE_SOME.to_string();
-            }
+        let is_said = begins_here && name == "take" && n.val == ".take" && n.kids.len() == 2;
+        if is_said && !matches!(n.kids[1].kind, Kind::Int | Kind::Ref | Kind::Str) {
+            n.val = crate::ast::TAKE_SOME.to_string();
         }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {
@@ -541,8 +566,22 @@ impl Parser {
                 if matches!(w.as_str(), "iter" | "into_iter" | "first" | "get")),
             _ => false,
         };
-        let is_done = goes_through && habits::has_function(&n);
-        let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
+        // `list.pop().into_iter().collect()`: what a function gives may be an `option`.
+        // What was made for `collect` itself has no place in the text yet.
+        let is_same = n.span.end != 0;
+        let is_open = begins_here && is_same && n.kind == Kind::Call && n.val.starts_with('.');
+        // `(0..n).map(f)` does nothing yet when `f` shows, unless something says that it is done.
+        let is_late = is_list && super::late::shows(&n) && super::late::is_of_range(&n);
+        let is_done = is_open || is_late || goes_through && habits::has_function(&n);
+        // A function of a type of the program can give a range or a set. One that is called
+        // `collect` itself, with arguments, is no `collect` of Rust.
+        let is_own = is_list
+            && n.kind == Kind::Call
+            && n.val != ".collect"
+            && n.val
+                .strip_prefix('.')
+                .is_some_and(|f| self.is_own_function(f));
+        let n = match is_own || is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,
         };
@@ -551,6 +590,26 @@ impl Parser {
             0 => n.at(self.span(start, end)),
             _ => n,
         })
+    }
+
+    fn is_own_function(&self, name: &str) -> bool {
+        self.functions.iter().any(|f| f == name)
+    }
+
+    /// Whether what follows a value only looks at it: a function that changes nothing is called,
+    /// or a field is read.
+    fn is_looked_at(&self) -> bool {
+        let (T::Dot, T::Ident(path)) = (self.peek(), self.peek2()) else {
+            return false;
+        };
+        let last = path.rsplit('.').next().unwrap_or(path);
+        match self.toks.get(self.pos + 2).map(|t| &t.t) {
+            // One of the program lends what is there for itself, if it changes that.
+            Some(T::LParen) => habits::LOOKS.contains(&last) || self.is_own_function(last),
+            Some(T::Assign | T::Dot | T::LBracket) => false,
+            Some(t) => super::stmts::compound(t).is_none(),
+            None => false,
+        }
     }
 
     /// `(a, b)`; returns where it ends.
@@ -574,8 +633,8 @@ impl Parser {
         let start = self.cur().start;
         let negated = std::mem::take(&mut self.negated);
         // One more than the greatest `i64`, which only its negative is: a `u64` like all above it.
-        if !negated && matches!(self.peek(), T::Int(d) if d == "9223372036854775808") {
-            let digits = "0x8000000000000000".to_string();
+        if !negated && matches!(self.peek(), T::Int(d) if d == PAST_I64) {
+            let digits = PAST_I64_HEX.to_string();
             self.toks[self.pos].t = T::Typed(Box::new((digits, "u64")));
         }
         match self.peek() {
@@ -624,12 +683,7 @@ impl Parser {
             // `{ let a = f(); a + 1 }` gives its last value, as an arm does.
             T::LBrace if !self.header => {
                 let body = self.block()?;
-                let span = body.span;
-                self.tails = true;
-                let any = Node::new(Kind::Pattern, "_", vec![]).at(span);
-                let arm = Node::new(Kind::Arm, "", vec![any, body]).at(span);
-                let value = Node::new(Kind::Int, "0", vec![]).at(span);
-                return Ok(Node::new(Kind::Match, "", vec![value, arm]).at(span));
+                return Ok(self.block_as_value(body));
             }
             T::LBrace => {
                 return self.err(
@@ -664,6 +718,17 @@ impl Parser {
             }
             T::Typed(number) => {
                 let (digits, of_type) = *number;
+                // Only its negative has room for the last one, see `negative_of_kind`.
+                let is_one_more = match (of_type, crate::ast::int_value(&digits)) {
+                    ("i8", Some(n)) => n == 1 << 7,
+                    ("i16", Some(n)) => n == 1 << 15,
+                    ("i32", Some(n)) => n == 1 << 31,
+                    _ => false,
+                };
+                if is_one_more {
+                    let msg = format!("`{digits}{of_type}` is out of range for its type");
+                    return self.err("E0003", msg);
+                }
                 let function = habits::converts_to(of_type).unwrap_or("to_i64");
                 let kind = match of_type {
                     "f32" => Kind::Float,
@@ -672,6 +737,11 @@ impl Parser {
                     _ => Kind::Int,
                 };
                 let span = self.span(start, end);
+                // By its digits alone it would be read as another one of a kind.
+                let digits = match kind == Kind::Int && digits == PAST_I64 {
+                    true => PAST_I64_HEX.to_string(),
+                    false => digits,
+                };
                 let number = Node::new(kind, digits, vec![]).at(span);
                 return Ok(Node::new(Kind::Call, function, vec![number]).at(span));
             }
@@ -693,7 +763,7 @@ impl Parser {
         let mut values = vec![first];
         let end = self.in_header(false, |p| {
             p.list(&T::RParen, |p| {
-                values.push(p.expr(0)?);
+                values.push(p.ranged()?);
                 Ok(())
             })
         })?;
@@ -722,6 +792,8 @@ impl Parser {
             true => said::of_lambda(self.ty()?.ty.get()),
             false => String::new(),
         };
+        let known = self.known.len();
+        kids.iter().for_each(|p| self.hides(&p.val));
         let returned = self.returned.take();
         self.lambdas += 1;
         let wants_option = std::mem::take(&mut self.gives_to_option);
@@ -751,6 +823,7 @@ impl Parser {
             Node::new(Kind::Block, "", vec![value]).at(span)
         };
         self.returned = returned;
+        self.known.truncate(known);
         self.lambdas -= 1;
         body.val = gives;
         let end = body.span.end;
@@ -901,8 +974,8 @@ impl Parser {
                     Err(args) => args,
                 };
                 self.not_a_target(&name, &args)?;
-                if name.rsplit("::").next() == Some("swap") {
-                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end)) {
+                if self.is_swap(&name) {
+                    if let Some(swapped) = self.targets_swapped(&args, self.span(s, end))? {
                         self.tails = true;
                         return Ok(swapped);
                     }
@@ -1129,7 +1202,7 @@ impl Parser {
             // The `}` after it ends the literal, so a `.collect()` there makes what the field
             // holds and not what the function gives.
             let returned = self.returned.take();
-            let value = self.expr(0);
+            let value = self.ranged();
             self.returned = returned;
             value?
         } else {
@@ -1148,7 +1221,7 @@ impl Parser {
         self.in_header(false, |p| {
             let mut elems = Vec::new();
             if *p.peek() != T::RBracket {
-                elems.push(p.expr(0)?);
+                elems.push(p.ranged()?);
             }
             if elems.len() == 1 && p.eat(&T::Semi)? {
                 elems.push(p.expr(0)?);
@@ -1157,7 +1230,7 @@ impl Parser {
             }
             if elems.is_empty() || p.eat(&T::Comma)? {
                 p.list(&T::RBracket, |p| {
-                    elems.push(p.expr(0)?);
+                    elems.push(p.ranged()?);
                     Ok(())
                 })?;
             } else {
