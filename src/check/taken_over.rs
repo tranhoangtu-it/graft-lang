@@ -12,14 +12,7 @@ use super::turns::{come_in_turn, in_chain, in_turn, through};
 const MAKES: [&str; 4] = ["map", "filter_map", "flat_map", "map_while"];
 
 /// Those that go through a chain from its end or more than once, for which a list is made.
-const NEED_A_LIST: [&str; 6] = [
-    "rev",
-    "rposition",
-    "rfind",
-    "nth_back",
-    "cycle",
-    "peekable",
-];
+const NEED_A_LIST: [&str; 6] = ["rev", "rposition", "rfind", "nth_back", "cycle", "peekable"];
 
 /// The function that a call for lists is about, if it takes the values of a chain as they come.
 fn of_lists(n: &Node) -> Option<&'static str> {
@@ -168,7 +161,11 @@ pub(super) fn looks_only<'n>(n: &'n Node, sigs: &Signatures, rest: &mut Vec<&'n 
             rest.push(n);
             continue;
         };
-        let sides = if matches!(function, "zip" | "chain") { 2 } else { 1 };
+        let sides = if matches!(function, "zip" | "chain") {
+            2
+        } else {
+            1
+        };
         pending.extend(&n.kids[..sides]);
         rest.extend(&n.kids[sides..]);
     }
