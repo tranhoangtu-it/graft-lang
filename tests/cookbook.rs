@@ -77,14 +77,15 @@ fn printed(scratch: &Path, name: &str, release: bool) -> Result<String, String> 
     }
     let mut out = String::new();
     for run in runs {
-        let mut child = Command::new(&exe)
+        let mut command = Command::new(&exe);
+        command
             .args(&run)
             .current_dir(&folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{name} {tier}: {e}"))?;
+            .stderr(Stdio::piped());
+        let mut child =
+            graft::runner::start(&mut command).map_err(|e| format!("{name} {tier}: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             // A program need not read all of it.
             let _ = stdin.write_all(input.as_bytes());
