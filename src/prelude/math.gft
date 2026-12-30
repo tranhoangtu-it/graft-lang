@@ -109,15 +109,17 @@ fn __reduce_large(x: f64) -> __Angle {
         }
     }
 
+    // No number is so close to a right angle that the first three are all 0.
     let mut start = 1;
-    while start < 5 && q[start] == 0 {
+    while start < 3 && q[start] == 0 {
         start += 1;
     }
-    // Times pi / 2.
-    let mut p: [i64; 4] = [0; 4];
+    // Times pi / 2. The first digit can be as small as 1, and then the four that are kept
+    // have no room to spare: the fifth is there for what it carries into them.
+    let mut p: [i64; 5] = [0; 5];
     sum = 0;
-    for back in 0..4 {
-        let place = 3 - back;
+    for back in 0..5 {
+        let place = 4 - back;
         for i in 0..place + 1 {
             sum += q[start + i] * __HALF_PI[place - i];
         }

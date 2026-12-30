@@ -112,9 +112,33 @@ fn hypot(x: f64, y: f64) -> f64 {
     // Nearly every call: no square is beyond the largest number, and none that counts
     // is below the smallest exponent.
     if sum >= 1.0261342003245941e-289 && sum <= 1.0715086071862673e301 {
-        return sqrt(sum);
+        return __root_of_squares(x, y, sum);
+    }
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
     }
     __hypot_rare(abs(x), abs(y))
+}
+
+// The root of `x * x + y * y`, which rounded is `sum`. The root of that is what Rust gives
+// on Windows. In one of some thousands of cases it is more than a unit from the answer,
+// and there the closest number is given.
+fn __root_of_squares(x: f64, y: f64, sum: f64) -> f64 {
+    let root = __sqrt(sum);
+    // What the square of the root lacks to be the two squares. The squares of the upper
+    // halves are exact, and so is the difference of two sums that are so close.
+    let x_high: f64 = __own(__word(x) & 0xFFFFFFFF00000000);
+    let y_high: f64 = __own(__word(y) & 0xFFFFFFFF00000000);
+    let high: f64 = __own(__word(root) & 0xFFFFFFFF00000000);
+    let xx = x_high * x_high;
+    let yy = y_high * y_high;
+    let squares = xx + yy;
+    let part = squares - xx;
+    let lost = xx - (squares - part) + (yy - part);
+    let lower = (x - x_high) * (x + x_high) + (y - y_high) * (y + y_high) - (root - high) * (root + high);
+    let lacks = squares - high * high + (lost + lower);
+    let unit = root - __own(__word(root) - 1);
+    if abs(lacks) > 2.0 * root * unit { root + lacks / (2.0 * root) } else { root }
 }
 
 // The same where a square is no number with all its digits: the sides are taken 2^600
@@ -130,7 +154,7 @@ fn __hypot_rare(a: f64, b: f64) -> f64 {
     let room = if a > 1.0 || b > 1.0 { -600 } else { 600 };
     let u = a * __power_of_two(room);
     let v = b * __power_of_two(room);
-    f64::sqrt(u * u + v * v) * __power_of_two(-room)
+    __root_of_squares(u, v, u * u + v * v) * __power_of_two(-room)
 }
 
 fn is_infinite(x: f64) -> bool {
@@ -181,6 +205,21 @@ fn __add_odd(a: f64, b: f64) -> f64 {
 // The same for numbers near the ends or beyond them.
 fn __mul_add_rare(x: f64, y: f64, z: f64) -> f64 {
     let product = x * y;
+    let size = f64::abs(product);
+    // A number of any usual size is what it was next to so small a product.
+    if size < 1e-279 && f64::abs(z) > 1e-70 {
+        return z;
+    }
+    // With the greater side and `z` made smaller there is room for all of it.
+    if size < f64::INFINITY && f64::abs(z) > 1e-70 && f64::abs(z) < f64::INFINITY {
+        let less = __power_of_two(-400);
+        let sum = if f64::abs(x) > f64::abs(y) {
+            f64::mul_add(x * less, y, z * less)
+        } else {
+            f64::mul_add(x, y * less, z * less)
+        };
+        return sum * __power_of_two(400);
+    }
     if x == 0.0 || y == 0.0 || !f64::is_finite(x) || !f64::is_finite(y) {
         return product + z;
     }
