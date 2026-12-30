@@ -5,6 +5,8 @@
 //! says what its names stand for so far, `meant_later` finds what comes for a variable that was
 //! just declared, and `told_apart` gives the variables of a whole body names of their own.
 
+use std::ops::Range;
+
 use crate::ast::{binding, patterns, Kind, Node};
 use crate::lexer::{Token, T};
 use crate::names;
@@ -75,7 +77,7 @@ impl Parser {
 }
 
 /// The pieces of `toks`, up to the end of the block they are in, in which `name` is not that of
-/// another variable declared there.
+/// another variable declared there, nor the name in such a declaration.
 pub(super) fn meant<'t>(toks: &'t [Token], name: &str) -> Vec<&'t [Token]> {
     let (mut pieces, mut from, mut i, mut open) = (Vec::new(), 0, 0, 0);
     while i < toks.len() {
@@ -87,10 +89,14 @@ pub(super) fn meant<'t>(toks: &'t [Token], name: &str) -> Vec<&'t [Token]> {
         if open < 0 {
             break;
         }
-        if let Some((start, end)) = hidden(toks, i, name) {
-            pieces.push(&toks[from..start]);
-            // What lies between is whole, so nothing is open that was not before.
-            (from, i) = (end, end);
+        if let Some(other) = hidden(toks, i, name) {
+            for stretch in other {
+                pieces.push(&toks[from..stretch.start.max(from)]);
+                // What lies between is whole, so nothing is open that was not before.
+                (from, i) = (stretch.end, stretch.end);
+            }
+            // That a block ends says that a statement starts.
+            from -= usize::from(from > 0 && toks[from - 1].t == T::RBrace);
             continue;
         }
         i += 1;
@@ -135,9 +141,10 @@ fn binds(pattern: &[Token], name: &str) -> bool {
     })
 }
 
-/// If a declaration of `name` starts at `at`, or the body of an arm that has one: the stretch in
-/// which the name means that one.
-fn hidden(toks: &[Token], at: usize, name: &str) -> Option<(usize, usize)> {
+/// If a declaration of `name` starts at `at`, or the body of an arm that has one: the pattern
+/// and the stretch in which the name means that one. What stands between them, as the value of
+/// a `let` does, still means the one before.
+fn hidden(toks: &[Token], at: usize, name: &str) -> Option<[Range<usize>; 2]> {
     let before = at.checked_sub(1).map(|i| &toks[i].t);
     match toks[at].t {
         T::Let => {
@@ -148,25 +155,25 @@ fn hidden(toks: &[Token], at: usize, name: &str) -> Option<(usize, usize)> {
             // `if let` and `while let` have a block, any other `let` the rest of the one around.
             if matches!(before, Some(T::If | T::While | T::AndAnd)) {
                 let body = until(toks, end, &[T::LBrace]);
-                return Some((body, end_of_body(toks, body)));
+                return Some([at..end, body..end_of_body(toks, body)]);
             }
             let start = (until(toks, end, &[T::Semi]) + 1).min(toks.len());
-            Some((start, until(toks, start, &[])))
+            Some([at..end, start..until(toks, start, &[])])
         }
         T::For => {
             let end = until(toks, at + 1, &[T::In]);
             let body = until(toks, end, &[T::LBrace]);
-            binds(&toks[at + 1..end], name).then(|| (body, end_of_body(toks, body)))
+            binds(&toks[at + 1..end], name).then(|| [at..end, body..end_of_body(toks, body)])
         }
         // A function inside of this one.
         T::Fn if matches!(toks.get(at + 1), Some(t) if matches!(t.t, T::Ident(_))) => {
             let body = until(toks, at + 1, &[T::LBrace, T::Semi]);
-            Some((at, end_of_body(toks, body).max(at + 1)))
+            Some([at..body, body..end_of_body(toks, body).max(at + 1)])
         }
         T::FatArrow => {
             let start = start_of_arm(toks, at);
             let guard = until(toks, start, &[T::If]).min(at);
-            binds(&toks[start..guard], name).then(|| (at + 1, end_of_body(toks, at + 1)))
+            binds(&toks[start..guard], name).then(|| [start..at, at..end_of_body(toks, at + 1)])
         }
         T::Pipe if starts_lambda(before) => {
             let end = until(toks, at + 1, &[T::Pipe]);
@@ -174,7 +181,7 @@ fn hidden(toks: &[Token], at: usize, name: &str) -> Option<(usize, usize)> {
             if toks.get(body).is_some_and(|t| t.t == T::Arrow) {
                 body = until(toks, body, &[T::LBrace]);
             }
-            binds(&toks[at + 1..end], name).then(|| (body, end_of_body(toks, body)))
+            binds(&toks[at + 1..end], name).then(|| [at..body, body..end_of_body(toks, body)])
         }
         _ => None,
     }
