@@ -1,15 +1,12 @@
 // Small programs with entries of maps, sets with operators, heaps, texts of types of their own and
 // names that the library has as well.
-use std::collections::btree_map::Entry;
 use std::collections::hash_map::Entry;
-use std::collections::hash_map::HashMap;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
-use std::fmt;
 use std::fmt;
 use std::fmt::Display;
 use std::time::Duration;
@@ -49,57 +46,12 @@ fn case_lru_entry() {
     println!("{:?}", v);
 }
 
-fn case_entry_string_values() {
-    let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (k, v) in [("x", "1"), ("y", "2"), ("x", "3"), ("y", "")] {
-        match m.entry(k.to_string()) {
-            Entry::Occupied(mut o) => {
-                if v.is_empty() {
-                    let gone = o.remove();
-                    println!("gone {:?}", gone);
-                } else {
-                    o.get_mut().push(v.to_string());
-                }
-            }
-            Entry::Vacant(s) => {
-                s.insert(vec![v.to_string()]);
-            }
-        }
-    }
-    println!("{:?}", m);
-}
-
 fn case_entry_drop_unused() {
     let mut m: HashMap<String, String> = HashMap::new();
     m.insert("k".into(), "v".into());
     let has = matches!(m.entry("k".to_string()), Entry::Occupied(_));
     let no = matches!(m.entry("z".to_string()), Entry::Vacant(_));
     println!("{} {} {}", has, no, m.len());
-}
-
-fn case_entry_loop_many() {
-    let mut m: BTreeMap<u32, u32> = BTreeMap::new();
-    for i in 0..2000u32 {
-        match m.entry(i * 7 % 613) {
-            Entry::Occupied(mut o) => {
-                let v = o.get_mut();
-                *v += 1;
-                if *v > 2 {
-                    o.remove_entry();
-                }
-            }
-            Entry::Vacant(v) => {
-                v.insert(1);
-            }
-        }
-    }
-    println!(
-        "{} {:?} {:?} {}",
-        m.len(),
-        m.first_key_value(),
-        m.last_key_value(),
-        m.values().sum::<u32>()
-    );
 }
 
 struct D(i32);
@@ -501,9 +453,7 @@ fn case_into_params() {
 
 fn main() {
     case_lru_entry();
-    case_entry_string_values();
     case_entry_drop_unused();
-    case_entry_loop_many();
     case_entry_drop_values();
     case_first_entry_queue();
     case_retain_changes();

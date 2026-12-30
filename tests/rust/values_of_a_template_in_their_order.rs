@@ -9,20 +9,20 @@ fn case_p1() {
     println!("{1} {0}", f(1), f(2));
 }
 
-fn f(x: i32) -> i32 {
-    println!("f{}", x);
+fn f1(x: i32) -> i32 {
+    println!("f1{}", x);
     x
 }
 fn case_p2() {
-    println!("{a} {b}", b = f(3), a = f(4));
+    println!("{a} {b}", b = f1(3), a = f1(4));
 }
 
-fn f(x: i32) -> i32 {
-    println!("f{}", x);
+fn f2(x: i32) -> i32 {
+    println!("f2{}", x);
     x
 }
 fn case_p3() {
-    println!("{} {b} {}", f(1), f(2), b = f(3));
+    println!("{} {b} {}", f2(1), f2(2), b = f2(3));
 }
 
 fn case_p4() {
@@ -44,14 +44,14 @@ fn case_p6() {
     println!("{:>1$} {}", 5, 6);
 }
 
-fn f(x: i32) -> i32 {
-    println!("f{}", x);
+fn f6(x: i32) -> i32 {
+    println!("f6{}", x);
     x
 }
 fn case_p7() {
-    println!("{1} {0} {1}", f(1), f(2));
+    println!("{1} {0} {1}", f6(1), f6(2));
     println!("{0:>4}|{0:<4}|{1:?}", 5, "a");
-    let s = format!("{b:?}-{a:03}", a = f(5), b = Some(f(6)));
+    let s = format!("{b:?}-{a:03}", a = f6(5), b = Some(f6(6)));
     println!("{}", s);
 }
 
