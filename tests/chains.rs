@@ -154,7 +154,7 @@ fn a_chain_whose_functions_show_their_order_keeps_it_or_is_refused() {
 /// a `Cell` of one would be lost.
 #[test]
 fn what_is_changed_in_a_copy_of_an_element_is_refused() {
-    let head = "use std::cell::Cell;
+    let head = "use std::cell::Cell; use std::collections::VecDeque;
 struct Mark { id: i32, hits: Cell<i32> }
 impl Mark {
     fn new(id: i32) -> Mark { Mark { id, hits: Cell::new(0) } }
@@ -165,6 +165,9 @@ struct Marks { all: Vec<Mark> }
 impl Marks { fn find(&self, id: i32) -> Option<&Mark> { self.all.iter().find(|m| m.id == id) } }
 trait Hit { fn strike(&self); }
 impl Hit for Mark { fn strike(&self) { self.hit(); } }
+fn strike(m: &Mark) { m.hit(); }
+fn each(all: &[Mark], f: impl Fn(&Mark)) { for m in all.iter().rev() { f(m); } }
+fn count(all: &Cell<i32>, m: &Mark) { all.set(all.get() + m.hits.get()); }
 ";
     let body = |body: &str| {
         format!("{head}fn main() {{ let v: Vec<Mark> = (1..5).map(Mark::new).collect(); {body} println!(\"{{:?}}\", v.iter().map(|m| m.hits.get()).collect::<Vec<_>>()); }}")
@@ -182,14 +185,38 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "let big: Vec<&Mark> = v.iter().filter(|m| m.id > 2).collect(); big[0].hit();",
         "let part = &v[1..]; part[0].hit();",
         "best(&v).hit();",
-        "let all = Marks { all: vec![Mark::new(1)] }; if let Some(m) = all.find(1) { m.hit(); }",
-        "let all: Vec<Box<dyn Hit>> = vec![Box::new(Mark::new(1))]; for m in all.iter().rev() { m.strike(); }",
+        "let all = Marks { all: vec![Mark::new(1)] }; if let Some(m) = all.find(1) { m.hit(); } println!(\"{}\", all.all[0].hits.get());",
+        "let all: Vec<Box<dyn Hit>> = vec![Box::new(Mark::new(1))]; for m in all.iter().rev() { m.strike(); } println!(\"{}\", all.len());",
+        // The copy gets a name in some other way.
+        "let Some(m) = v.first() else { return }; m.hit();",
+        "let m = match v.first() { Some(m) => m, None => return }; m.hit();",
+        "let m = if let Some(m) = v.get(1) { m } else { return }; m.hit();",
+        "let m = { let a = v.first(); a.unwrap() }; m.hit();",
+        "let m = loop { if let Some(m) = v.last() { break m; } }; m.hit();",
+        // It goes through something that is made of it.
+        "if let (Some(a), Some(b)) = (v.first(), v.last()) { a.hits.set(b.hits.get() + 1); }",
+        "let (m, n) = (v.first().unwrap(), 5); m.hits.set(n);",
+        "for m in [v.first().unwrap(), v.last().unwrap()] { m.hit(); }",
+        "for m in vec![v.first().unwrap()] { m.hit(); }",
+        "let mut some = vec![]; some.push(v.first().unwrap()); some[0].hit();",
+        "let pair = (v.first().unwrap(), 1); pair.0.hit();",
+        "if let [_, rest @ ..] = &v[..] { rest[0].hit(); }",
+        // The function that changes it is a value.
+        "v.iter().rev().for_each(strike);",
+        "let change = |m: &Mark| { m.hit(); }; change(v.last().unwrap());",
+        "each(&v, |m| { m.hit(); });",
+        // Elements of a deque are put into a list for a function of lists.
+        "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); q.iter().for_each(|m| { m.hit(); }); println!(\"{}\", q[0].hits.get());",
+        // Another copy of the same element is looked at afterwards.
+        "let m = v.last().unwrap(); let n = v.last().unwrap(); m.hit(); println!(\"{}\", n.hits.get());",
+        "for _ in 0..2 { v.iter().rev().next().unwrap().hit(); }",
     ];
     for wrong in wrong {
         assert_eq!(diag_codes(&body(wrong)), ["E0408"], "{wrong}");
     }
     let fine = [
         "for m in &v { m.hit(); }",
+        "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); for m in &q { m.hit(); } println!(\"{}\", q[0].hits.get());",
         "for (i, m) in v.iter().enumerate() { if i > 1 { m.hit(); } }",
         "v.iter().for_each(|m| { m.hit(); });",
         "v[2].hit(); let m = &v[1]; m.hit();",
@@ -197,11 +224,50 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.id).next());",
         "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; r.last().unwrap().hit(); for m in r.iter().rev() { m.hit(); }",
         "let mut own = vec![Mark::new(7)]; let m = own.pop().unwrap(); m.hit();",
+        // Nobody can look at what it was copied from any more.
+        "let own: Vec<Mark> = (1..4).map(Mark::new).collect(); let moved: Vec<Mark> = own.into_iter().rev().collect(); for m in &moved { m.hit(); } moved[0].hit();",
+        "let own: Vec<Mark> = (1..4).map(Mark::new).collect(); own.into_iter().next().unwrap().hit();",
+        "let q: VecDeque<Mark> = (1..3).map(Mark::new).collect(); q[0].hit(); for m in q { m.hit(); }",
+        // The function changes something else.
+        "let all = Cell::new(0); for m in v.iter().rev() { count(&all, m); } if let Some(m) = v.first() { count(&all, m); }",
+        "let all = Cell::new(0); each(&v[..2], |m| { all.set(m.id); }); println!(\"{}\", all.get());",
+        "let sum = v.iter().rev().fold(Mark::new(0), |sum, m| { sum.hits.set(sum.hits.get() + m.id); sum }); println!(\"{}\", sum.hits.get());",
         "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; let by: std::collections::HashMap<i32, std::rc::Rc<Mark>> = r.iter().map(|m| (m.id, m.clone())).collect(); by[&1].hit(); by.get(&1).unwrap().hit(); if let Some(m) = by.get(&1) { m.hits.set(3); } for m in by.values() { m.hit(); }",
     ];
     for fine in fine {
         assert_eq!(diag_codes(&body(fine)), Vec::<String>::new(), "{fine}");
     }
+}
+
+/// What a function does with what it gets is looked for once, however many ways lead there.
+#[test]
+fn a_function_with_many_arms_is_checked_at_once() {
+    let arms = |arm: &dyn Fn(usize) -> String| (0..200).map(arm).collect::<String>();
+    let numbers = arms(&|i| format!("{i} => price.max({i}), "));
+    let rows = arms(&|i| format!("{i} => best.filter(|b| b.kind > {i}), "));
+    let program = format!(
+        "use std::cell::Cell;
+struct Row {{ kind: i64, seen: Cell<i64> }}
+impl Row {{ fn add(&self, n: i64) {{ self.seen.set(self.seen.get() + n); }} }}
+fn price_of(r: &Row, price: i64) -> i64 {{
+    let price = match r.kind {{ {numbers}_ => price }};
+    price
+}}
+fn best_of(all: &[Row]) -> Option<&Row> {{
+    let best = all.first();
+    let best = match all.len() {{ {rows}_ => best }};
+    best
+}}
+fn main() {{
+    let r = Row {{ kind: 1, seen: Cell::new(0) }};
+    r.add(price_of(&r, 40));
+    println!(\"{{}} {{}}\", r.seen.get(), best_of(&[r]).is_some());
+}}
+"
+    );
+    let start = std::time::Instant::now();
+    assert_eq!(diag_codes(&program), Vec::<String>::new());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 
 /// `cycle` keeps what the functions before it gave in the first round, and Rust calls them again.

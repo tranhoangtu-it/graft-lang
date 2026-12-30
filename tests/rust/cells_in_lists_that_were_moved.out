@@ -1,0 +1,7 @@
+[Account { id: 2, balance: Cell { value: 40 } }, Account { id: 4, balance: Cell { value: 80 } }]
+[Account { id: 3, balance: Cell { value: -1 } }, Account { id: 2, balance: Cell { value: 20 } }, Account { id: 1, balance: Cell { value: 10 } }]
+Account { id: 1, balance: Cell { value: 7 } }
+[Account { id: 1, balance: Cell { value: 0 } }, Account { id: 2, balance: Cell { value: 0 } }] [Account { id: 3, balance: Cell { value: 30 } }, Account { id: 4, balance: Cell { value: 99 } }]
+[Account { id: 2, balance: Cell { value: 20 } }, Account { id: 3, balance: Cell { value: 30 } }, Account { id: 1, balance: Cell { value: 1 } }]
+Ok(15) Err("3 has 30") Err("no account 9")
+6 ["2=15", "3=30", "3=30", "2=15", "1=10", "1=10"]

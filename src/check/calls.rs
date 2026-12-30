@@ -373,6 +373,7 @@ impl<'s> Checker<'s> {
                 let once = ty.called_once();
                 if let Ty::Fn(params, ret) = once.unwrap_or(ty) {
                     cx.note_look(var, "");
+                    cx.has_values = true;
                     // One that was kept somewhere may print or change something, which nobody
                     // sees here. What a parameter does is known where the function is called.
                     let is_param = cx.f.kids.first().is_some_and(|all| {
@@ -396,9 +397,13 @@ impl<'s> Checker<'s> {
                 None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
             };
             let looked = self.as_position(looked, name, cx);
-            let looked = match name {
-                "clone" => looked,
-                _ => self.through(&n.kids[0], looked, cx),
+            // `fn walk(node: &Rc<Node>)` wants what is shared itself.
+            let named = self.sigs.find_function(name, cx.module).filter(|_| !method);
+            let first = named.and_then(|(_, f)| f.params.first().copied());
+            let looked = match first.filter(|p| p.target().handle().is_some()) {
+                _ if name == "clone" => looked,
+                None => self.through(&n.kids[0], looked, cx),
+                handle => self.as_wanted(&n.kids[0], looked, handle, cx),
             };
             let own = self.resolve_callee(n, name, method, Some(&looked), cx);
             let got = cx.resolve(looked.ty);
@@ -456,7 +461,10 @@ impl<'s> Checker<'s> {
             });
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
             let looked = self.as_position(looked, name, cx);
-            Some(self.receiver(&n.kids[0], name, looked, cx))
+            Some(match want.filter(|t| t.handle().is_some()) {
+                None => self.receiver(&n.kids[0], name, looked, cx),
+                handle => self.as_wanted(&n.kids[0], looked, handle, cx),
+            })
         };
         let of_map = first.as_ref().is_some_and(|l| is_map(l.ty, cx));
         let is_place = matches!(
@@ -748,6 +756,8 @@ impl<'s> Checker<'s> {
         // that a number has by itself.
         let own = got.filter(|t| !self.is_by_itself(n, *t, cx));
         let own = own.and_then(|t| self.sigs.own_name(t, name));
+        let of_handle = got.filter(|_| method).and_then(|t| self.of_handle(t, name));
+        let own = of_handle.or(own);
         let by_trait = got.and_then(|t| Some((t, self.function_by_trait(t, name, cx)?)));
         let own = match &by_trait {
             Some((_, (full, _))) => Some(full.clone()),
@@ -1722,6 +1732,8 @@ impl<'s> Checker<'s> {
         // A parameter that is a `&mut` already is handed on by its name.
         let passed_on = looked.is_lent_whole(&cx.vars);
         let wrong_kind = match (a.kind == Kind::Ref, a.val == "&mut") {
+            // `m.entry(k).or_default().len()` adds the entry and looks at it.
+            (true, true) if receiver => false,
             (true, is_mut) => is_mut != mutable,
             _ => mutable && !receiver && !passed_on,
         };

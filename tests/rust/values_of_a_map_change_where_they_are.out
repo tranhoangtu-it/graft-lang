@@ -1,0 +1,9 @@
+a 2 ["A#1", "A#2"]
+b 11 ["B#1", "B#11"]
+c 2 ["C#1", "C#2"]
+Some("B") 6
+RefCell { value: {0: Cell { value: 1 }, 1: Cell { value: 6 }, 2: Cell { value: 11 }} }
+5 108 4 3
+{1: ["x", "y", "z"]}
+7 {"z": {1: 7}}
+6 6 2

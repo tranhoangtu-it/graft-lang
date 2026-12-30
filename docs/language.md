@@ -39,7 +39,7 @@ line in a note. `graft fix` writes it into the file.
 
 | Type | Values |
 |---|---|
-| `i64` | 64-bit integers: `42`, `1_000_000`, `0xff`, `0b101` |
+| `i64` | 64-bit integers: `42`, `1_000_000`, `0xff`, `0b101`, `0o17` |
 | `f64` | floating-point numbers: `1.5`, `2e10` |
 | `f32` | the same with half as many bits, rounded after every step: `let x: f32 = 0.1;` |
 | `bool` | `true`, `false` |
@@ -314,7 +314,8 @@ numbered. A function that belongs to a type is written `fn Shape::area(self: &Sh
 A pattern is a variant, a struct, a tuple, a number, a character, a range such as `'a'..='z'`, a
 string such as `"yes"` or a constant, and what is inside of a value is a pattern again. `_` fits
 everything, and so does any other name, which then stands for the value. Several patterns are joined
-by `|`, and `if` adds a condition. A `match` has to cover every case. An arm is an expression, a
+by `|`, and `if` adds a condition. A `match` has to cover every case, and one over numbers needs a `_`. A range of
+numbers has both ends, written as numbers or as `i32::MIN` and the like. An arm is an expression, a
 statement such as `return x`, or a block.
 
 The elements of a list stand in brackets in a pattern: `[]`, `["add", x, y]`, and with `..` for those in
@@ -1084,6 +1085,9 @@ what is the same in every round of a loop is worked out once. A loop, a calculat
 often takes a half to a quarter of the time. What a program prints, how it ends and what it says about
 an error, with the line and the function, is the same in both.
 
+An executable that was just made is signed by nobody and known to nobody. A virus scanner that goes by such signs can hold
+one back on a rare occasion; signing what you give to others, as for a program of any other compiler, is the way out.
+
 ## The library
 
 All of these can be called as functions or as methods. Where a name exists for several types, the
@@ -1376,9 +1380,11 @@ A type parameter with `T: number` stands for a number, not for a type of your ow
 `iter_mut()` gives can be changed in a loop or be one element that is looked for, as with `find` or
 `min_by_key`, but not kept in a list, and a list can't be lent in two parts (`split_at_mut`). As a value,
 a part such as `v[a..b]` is a copy, and so is what `rev`, `skip`, `filter`, `first`, `get`, `find` and `values` give:
-a `Cell`, a `RefCell` or a lock that lies in an element itself can be changed through `for x in &list`, `list[i]`,
-`for_each` and the first function after `iter()`, and elsewhere such a change is refused (E0408). Keep such
-values in an `Rc`. `(*rc).clone()` gives another owner and no copy of what is behind the `Rc`.
+a `Cell`, a `RefCell` or a lock that lies in an element itself can be changed in a loop over a list, a deque, a map or
+`map.values()`, through `list[i]`, `for_each` and the first function after `iter()`, and elsewhere such a change is refused
+(E0408). Keep such values in an `Rc`. `(*rc).clone()` gives another owner and no copy of what is behind the `Rc`.
+`Rc::strong_count` counts the copies that `first`, `get` and `find` make, and a value ends at its last use, so a count
+that is printed can be one more or less than in Rust.
 
 The entries of a map that change are found by their key: `for (key, value) in map.iter_mut()` goes through all,
 also with `enumerate`, and `map.get_mut(&key)` finds one, while `skip`, `filter`, `rev` or `take` after

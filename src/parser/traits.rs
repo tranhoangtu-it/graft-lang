@@ -507,6 +507,10 @@ impl Parser {
                     "trait" => has_traits = true,
                     "use" => has_uses = true,
                     "type" => has_aliases = true,
+                    w if handles::is_cell(w) => {
+                        self.has_cells = true;
+                        self.keeps_stars |= handles::is_hint(w);
+                    }
                     w if handles::is_hint(w) => self.keeps_stars = true,
                     w if super::maps::MATTERS_FOR.iter().any(|f| w.ends_with(f)) => counts = true,
                     w => self.has_channels |= w.ends_with("hannel") || w.ends_with("eceiver"),

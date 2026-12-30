@@ -3,7 +3,7 @@
 use crate::ast::{Kind, Node};
 use crate::names;
 
-use super::habits::call;
+use super::habits::{call, is_place};
 
 /// `&mut place`
 pub(super) fn lent(place: Node) -> Node {
@@ -53,6 +53,45 @@ pub(crate) fn is_for_part(name: &str) -> bool {
             | "change_each"
             | "swap_with_slice"
     )
+}
+
+/// Whether a function of this name changes what it is called on, for all that Rust has it for.
+/// Then it adds an entry to a map by itself.
+pub(super) fn is_known_change(name: &str) -> bool {
+    is_for_part(name)
+        || name.ends_with("_mut")
+        || matches!(
+            name,
+            "push"
+                | "push_str"
+                | "push_back"
+                | "push_front"
+                | "insert"
+                | "insert_str"
+                | "extend"
+                | "extend_from_slice"
+                | "append"
+                | "entry"
+                | "pop"
+                | "pop_front"
+                | "pop_back"
+                | "pop_first"
+                | "pop_last"
+                | "remove"
+                | "swap_remove"
+                | "clear"
+                | "truncate"
+                | "retain"
+                | "dedup"
+                | "dedup_by_key"
+                | "resize"
+                | "drain"
+                | "splice"
+                | "split_off"
+                | "get_or_insert"
+                | "get_or_insert_with"
+                | "add_assign"
+        )
 }
 
 /// The start and the end of a range for a list: `a..=b` as `a` and `b + 1`, `..` as all of it.
@@ -160,6 +199,24 @@ pub(super) fn for_each_place(name: &str, items: &Node, body: &Node) -> Option<No
         alone(body)
     });
     Some(alone(Node::new(Kind::Block, "", each.collect()).at(span)))
+}
+
+/// `for c in map.values()` where something in `c` can change although it is only lent: the
+/// values where they are, and not a list of copies.
+pub(super) fn values_in_loop(names: String, mut items: Node) -> (String, Node) {
+    let is_values = items.kind == Kind::Call && items.val == ".values" && items.kids.len() == 1;
+    if !is_values || names::parts(&names).is_none() && names.contains(',') {
+        return (names, items);
+    }
+    let map = place_of(items.kids.remove(0));
+    let items = match is_place(&map) {
+        true => {
+            let span = map.span;
+            Node::new(Kind::Ref, "&", vec![map]).at(span)
+        }
+        false => map,
+    };
+    (format!("(_, {names})"), items)
 }
 
 /// The names and the list of a loop that changes what is in it.

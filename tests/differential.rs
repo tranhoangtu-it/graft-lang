@@ -405,10 +405,15 @@ fn interpreter_agrees_with_rustc(what: &str, tried: Vec<Tried>, most_unknown: us
         wrong.len(),
         wrong[..wrong.len().min(most_shown())].join("\n")
     );
+    // A chain that the compiler has no loop for is refused, some already where it is read. That is
+    // no gap of the generator, but a quarter of the programs has to be compared all the same.
+    let is_gap = |t: &&Tried| t.ran.is_err() && !t.is_refused;
+    let gaps = tried.iter().filter(is_gap).count();
+    let compared = count - why_not.len();
     // A few seeds that somebody looks into say nothing about all of them.
     assert!(
-        count < 100 || why_not.len() * 100 <= count * most_unknown,
-        "too few programs can be compared"
+        count < 100 || gaps * 100 <= count * most_unknown && compared * 4 >= count,
+        "too few programs can be compared: {compared} of {count}, {gaps} for no good reason"
     );
     if rustc::is_asked_again() {
         let ran = new.iter().zip(&made);

@@ -284,6 +284,9 @@ fn parse_with(
     p.keeps_stars = beside.stars;
     p.beside = beside;
     p.look_ahead();
+    if !p.beside.library {
+        p.acting = late::acting(&p.toks);
+    }
     let mut items = Vec::new();
     while *p.peek() != T::Eof {
         let item = p.skip_imports().and_then(|()| match p.peek() {
@@ -458,6 +461,10 @@ struct Parser {
     lent_until: u32,
     /// Where an `x.iter()` ends that is read as `x`.
     iter_until: u32,
+    /// It is one, and no `x.into_iter()`.
+    iter_lends: bool,
+    /// The same for `x.iter().enumerate()`.
+    counted_until: u32,
     /// Where `map.entry(key).or_default()` ends that stands for the place alone, `map[key]`.
     entry_until: u32,
     /// Where the last `as_str()` that was left out ended.
@@ -528,6 +535,8 @@ struct Parser {
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
+    /// The functions of the file that do something that shows, see `late.rs`.
+    acting: HashSet<String>,
     /// Those of them that were an iterator of Rust, which `{:?}` does not write as a list.
     handed_out: Vec<(String, usize)>,
     /// The functions of `impl From<A> for B` so far, by the names they got.
@@ -568,6 +577,8 @@ struct Parser {
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
     has_channels: bool,
+    /// The file has something that changes although it is only lent.
+    has_cells: bool,
     /// The arguments of `spawn` are read.
     for_thread: bool,
     /// The type of the ends of the channel that was read last: `channel::<i64>()`.
@@ -595,6 +606,8 @@ impl Parser {
             returned: None,
             lent_until: 0,
             iter_until: u32::MAX,
+            iter_lends: false,
+            counted_until: u32::MAX,
             entry_until: u32::MAX,
             said_str: None,
             gives_to_option: false,
@@ -625,6 +638,7 @@ impl Parser {
             also: Vec::new(),
             lends: false,
             one_by_one: Vec::new(),
+            acting: HashSet::new(),
             handed_out: Vec::new(),
             conversions: HashMap::new(),
             operands: HashMap::new(),
@@ -643,6 +657,7 @@ impl Parser {
             keeps_stars: false,
             imported: Vec::new(),
             has_channels: false,
+            has_cells: false,
             for_thread: false,
             ends: None,
             functions: Vec::new(),
@@ -679,7 +694,9 @@ impl Parser {
             asks_for_kinds: self.asks_for_kinds,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
+            has_cells: self.has_cells,
             functions: mem::take(&mut self.functions),
+            acting: mem::take(&mut self.acting),
             ..Parser::new(mem::take(&mut self.toks), self.file)
         };
     }

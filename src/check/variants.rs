@@ -164,6 +164,7 @@ impl<'s> Checker<'s> {
         let params: Vec<Ty> = sig.params.iter().map(fill).collect();
         let ret = fill(&sig.ret);
         cx.note_target(n, &full, &args);
+        cx.has_values = true;
         Some(Some(Ty::Fn(Ty::leak_all(&params), ret.leak())))
     }
 }

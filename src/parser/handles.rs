@@ -44,6 +44,12 @@ const IMPORTED: [(&str, &str); 7] = [
     ("swap", "exchange"),
 ];
 
+/// Whether a word of a file is a type whose value changes although it is only lent.
+pub(super) fn is_cell(word: &str) -> bool {
+    let types = ["Cell", "Mutex", "RwLock", "cell", "mutex", "rwlock"];
+    word.ends_with(['l', 'x', 'k']) && types.iter().any(|t| word.ends_with(t))
+}
+
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
 pub(super) fn is_hint(word: &str) -> bool {
     let ends = [
@@ -372,6 +378,34 @@ impl Parser {
             }
             _ => habits::call(&format!("{own}::{last}"), args),
         })
+    }
+
+    /// A function of such a type as a value, as in `.map(RefCell::new)`: a lambda that calls it.
+    pub(super) fn shared_path(&self, name: &str) -> Option<Node> {
+        let (owner, last) = inside(name).rsplit_once("::")?;
+        let is_holder = matches!(
+            owner,
+            "Arc" | "Rc" | "Box" | "RefCell" | "Cell" | "Mutex" | "RwLock"
+        );
+        if !is_holder || self.declares(owner) {
+            return None;
+        }
+        let is_method = matches!(last, "get" | "take" | "into_inner");
+        let is_function = matches!(
+            last,
+            "new" | "clone" | "strong_count" | "weak_count" | "downgrade"
+        );
+        if !is_method && !is_function {
+            return None;
+        }
+        Some(habits::function_of(&["x"], |args| {
+            if is_method {
+                return habits::method(last, args, &[]);
+            }
+            let made = self.shared_function(name, args);
+            let made = made.or_else(|args| habits::function(name, args));
+            made.unwrap_or_else(|args| habits::call(name, args))
+        }))
     }
 
     /// The arguments of a method without those that only say how an atomic step is ordered.

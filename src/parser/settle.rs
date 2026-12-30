@@ -492,7 +492,12 @@ fn expr(n: &mut Node) {
     let has_base = matches!(n.kind, Kind::Index | Kind::Field)
         || n.kind == Kind::Call && n.val.starts_with('.');
     let is_part = |k: &Node| k.val == "&mut" && super::changes::is_part(&k.kids[0]);
-    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) {
+    // `m.entry(k).or_default().len()`
+    let is_added = has_base
+        && n.kind == Kind::Call
+        && habits::is_new_entry(&n.kids[0])
+        && !changes::is_known_change(&n.val[1..]);
+    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) && !is_added {
         let base = changes::place_of(n.kids.remove(0));
         n.kids.insert(0, base);
     }

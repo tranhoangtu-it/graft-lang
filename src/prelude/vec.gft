@@ -799,9 +799,15 @@ fn split_off<T>(v: &mut vec<T>, i: i64, __line: i64, __site: i64) -> vec<T> {
     __cut(v, i, len(v))
 }
 
+// Where `r` ends in something of this length. `a..` has all numbers from `a` on.
+fn __end_of(r: range, len: i64) -> i64 {
+    let end = r.from + r.count;
+    if end == 9223372036854775807 { len } else { end }
+}
+
 // Puts copies of other elements where these were, and gives those that were there.
 fn splice<T>(v: &mut vec<T>, r: range, others: &[T], __line: i64, __site: i64) -> vec<T> {
-    let end = r.from + r.count;
+    let end = __end_of(r, len(v));
     let out = slice(v, r.from, end);
     let rest = slice(v, end, len(v));
     v.truncate(r.from);
@@ -812,7 +818,7 @@ fn splice<T>(v: &mut vec<T>, r: range, others: &[T], __line: i64, __site: i64) -
 
 // Takes the elements at these places out of the list.
 fn drain<T>(v: &mut vec<T>, r: range, __line: i64, __site: i64) -> vec<T> {
-    __cut(v, r.from, r.from + r.count)
+    __cut(v, r.from, __end_of(r, len(v)))
 }
 
 // The list of pairs as a pair of lists.

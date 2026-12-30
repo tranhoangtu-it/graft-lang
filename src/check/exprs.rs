@@ -109,6 +109,11 @@ impl<'s> Checker<'s> {
             Kind::Match => self.match_value(n, want, cx),
             Kind::Loop => self.loop_value(n, want, cx),
             Kind::Lambda => self.lambda(n, want, cx),
+            // `list.drain(1..)`, up to the end that the function knows.
+            Kind::Range if n.val == "a.." && want.is_some_and(Ty::is_range) => {
+                self.ends(n, Ty::I64, cx);
+                want
+            }
             Kind::Range if n.val == "a.." => Some(self.open_range(n, cx)),
             Kind::Range => {
                 if n.kids.len() < 2 {

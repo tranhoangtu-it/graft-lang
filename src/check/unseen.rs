@@ -10,6 +10,7 @@ use crate::defs::{last_part, without_types, Signatures, LIBRARY};
 use crate::types::{Ty, FIXED};
 
 use super::context::Cx;
+use super::lent::Lent;
 use super::Checker;
 
 /// The functions of such a type that change what is in it, or lend it to be changed.
@@ -35,6 +36,8 @@ pub(crate) struct Program<'p> {
     /// Whether one of its types has something in it that changes although it is only lent.
     has_cells: OnceLock<bool>,
     has_statics: OnceLock<bool>,
+    makes_cells: OnceLock<bool>,
+    lent: OnceLock<Lent>,
 }
 
 impl<'p> Program<'p> {
@@ -44,6 +47,8 @@ impl<'p> Program<'p> {
             unseen: OnceLock::new(),
             has_cells: OnceLock::new(),
             has_statics: OnceLock::new(),
+            makes_cells: OnceLock::new(),
+            lent: OnceLock::new(),
         }
     }
 
@@ -58,6 +63,25 @@ impl<'p> Program<'p> {
             })
         };
         ty.any(&mut is_cell) || looks_inside() && has_inside(sigs, ty)
+    }
+
+    /// What its functions do with what is lent to them, once somebody asked.
+    pub(super) fn lent(&self, sigs: &Signatures) -> &Lent {
+        self.lent.get_or_init(|| Lent::of(self.items, sigs))
+    }
+
+    /// Whether a value that changes although it is only lent is made anywhere.
+    pub(super) fn makes_cells(&self) -> bool {
+        fn makes(n: &Node) -> bool {
+            let is_new = || {
+                let made = n.val.strip_suffix("::new").unwrap_or_default();
+                FIXED.contains(&made)
+            };
+            n.kind == Kind::Call && is_new() || n.kids.iter().any(makes)
+        }
+        *self
+            .makes_cells
+            .get_or_init(|| self.items.iter().any(makes))
     }
 
     fn has_statics(&self) -> bool {

@@ -449,6 +449,17 @@ impl Parser {
         if let Some(Ty::Arr(_, count)) = ty.ty.get().map(Ty::target) {
             init = super::lengths::as_array(init, count);
         }
+        // `let n = *m.entry(k).or_default();`: the number that is there now.
+        if is_there && *self.peek() == T::Semi {
+            let span = init.span;
+            // The star is kept where there are handles.
+            let has_star = init.kind == Kind::Unary && init.val == "*";
+            let place = if has_star { &init.kids[0] } else { &init };
+            if habits::gives_entry(place) {
+                let place = if has_star { init.kids.remove(0) } else { init };
+                init = habits::call(".clone", vec![place]).at(span);
+            }
+        }
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -940,10 +951,20 @@ impl Parser {
         let items = self.header_expr()?;
         self.hides(&names);
         let mut items = lent_if(lends, items);
-        // `for x in receiver.iter()` leaves the receiver where it is.
-        if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
-            let span = items.span;
-            items = Node::new(Kind::Ref, "&", vec![items]).at(span);
+        // `for x in receiver.iter()` leaves the receiver where it is, and `list.iter()` a list
+        // whose elements show when they go away, or are counted.
+        if self.has_channels || self.beside.ends || self.keeps_stars {
+            let of = match self.counted_until == self.last_end {
+                true => &mut items.kids[0],
+                false => &mut items,
+            };
+            let is_iter =
+                self.iter_until == self.last_end && (self.iter_lends || self.has_channels);
+            if (is_iter || self.counted_until == self.last_end) && habits::is_place(of) {
+                let (kind, val) = (Kind::Ref, "&");
+                let list = std::mem::replace(of, Node::new(kind, val, vec![]).at(of.span));
+                of.kids.push(list);
+            }
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;
@@ -961,6 +982,11 @@ impl Parser {
             }
         }
         let (names, items) = changes::changed_in_loop(names, items);
+        let is_own = self.functions.iter().any(|f| f == "values");
+        let (names, items) = match self.has_cells && !is_own {
+            true => changes::values_in_loop(names, items),
+            false => (names, items),
+        };
         let inclusive = *self.peek() == T::DotDotEq;
         let has_readers = self.sockets || !self.readers.is_empty();
         if has_readers && !inclusive && !names.contains(['(', ',']) {

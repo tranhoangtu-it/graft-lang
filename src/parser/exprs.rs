@@ -452,6 +452,10 @@ impl Parser {
         let is_same = begins_here && matches!(name, "copied" | "cloned");
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
+            self.iter_lends = name == "iter";
+        }
+        if begins_here && self.iter_lends && kids.len() == 1 && name == "enumerate" {
+            self.counted_until = end;
         }
         Self::without_orders(&mut kids);
         // Rust gives an `Option` there.
@@ -571,7 +575,7 @@ impl Parser {
         let is_same = n.span.end != 0;
         let is_open = begins_here && is_same && n.kind == Kind::Call && n.val.starts_with('.');
         // `(0..n).map(f)` does nothing yet when `f` shows, unless something says that it is done.
-        let is_late = is_list && super::late::shows(&n) && super::late::is_of_range(&n);
+        let is_late = is_list && super::late::is_of_range(&n) && self.shows(&n);
         let is_done = is_open || is_late || goes_through && habits::has_function(&n);
         // A function of a type of the program can give a range or a set. One that is called
         // `collect` itself, with arguments, is no `collect` of Rust.
@@ -920,7 +924,10 @@ impl Parser {
             name = whole.clone();
         }
         if *self.peek() != T::LParen {
-            if let Some(function) = habits::function_path(&name, &types, self.asks_for_kinds) {
+            let of_handle = self.shared_path(&name);
+            if let Some(function) =
+                of_handle.or_else(|| habits::function_path(&name, &types, self.asks_for_kinds))
+            {
                 return Ok(function.at(self.span(s, e)));
             }
         }

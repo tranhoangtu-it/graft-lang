@@ -23,6 +23,7 @@ mod iterators;
 mod json;
 mod lambdas;
 mod lending;
+mod lent;
 mod literals;
 mod lost;
 mod matches;
@@ -664,7 +665,7 @@ impl<'s> Checker<'s> {
             if cx.has_acting {
                 self.chains_in_order(f, &cx);
             }
-            if cx.has_unseen {
+            if cx.has_unseen || cx.has_values && self.program.makes_cells() {
                 self.changes_in_copies(f, &cx);
             }
         }
