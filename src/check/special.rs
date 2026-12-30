@@ -117,7 +117,8 @@ impl<'s> Checker<'s> {
             "exit" => {
                 self.need_effect(cx, n, name, "io");
                 self.takes(n, name, 1, cx).map(|()| {
-                    self.child(n, 0, cx, |c, a, cx| c.expect(a, Ty::I64, "exit code", cx));
+                    let code = if cx.reads { super::rust_kinds::I32 } else { Ty::I64 };
+                    self.child(n, 0, cx, |c, a, cx| c.expect(a, code, "exit code", cx));
                     cx.stop();
                     cx.fresh_never()
                 })

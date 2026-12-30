@@ -745,8 +745,14 @@ impl Parser {
                 if let Ty::Named(own, args) = ty {
                     name = format!("{}::{last}", owner_name(own));
                     types = args.to_vec();
+                } else if ty.is_scalar() {
+                    name = format!("{}::{last}", ty.name());
                 }
             }
+        }
+        // `<u8>::try_from(x)` and `<u8 as TryFrom<i32>>::try_from(x)`
+        if let Some(known) = self.of_number_type(&name) {
+            name = known;
         }
         // `Vec::<i64>::new()`
         if !types.is_empty() && *self.peek() == T::Colon && *self.peek2() == T::Colon {
@@ -822,6 +828,16 @@ impl Parser {
                         Some(n) => Ok(n.at(at)),
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
+                }
+                if let Some(reader) = said::reader(&name).filter(|_| args.len() == 1) {
+                    let span = self.span(s, end);
+                    return Ok(match (&*name, types.as_slice()) {
+                        (name, [ty]) if name.ends_with("TryInto::try_into") => {
+                            habits::call(&format!("{}::try_from", ty.name()), args)
+                        }
+                        _ => habits::method(reader, args, &types),
+                    }
+                    .at(span));
                 }
                 let is_read = !types.is_empty() && args.iter().any(said::reads);
                 let args = match self.stream_function(&name, args) {
@@ -917,6 +933,11 @@ impl Parser {
                 Ok(made)
             }
             _ => Ok(match habits::variable(&name) {
+                // `None::<u8>`
+                Some(known) if known.val == "none" && types.len() == 1 => {
+                    let name = format!("none::<{}>", types[0].name());
+                    Node::new(Kind::Call, name, vec![]).at(self.span(s, e))
+                }
                 Some(known) => known.at(self.span(s, e)),
                 None => var(
                     self,
@@ -924,6 +945,17 @@ impl Parser {
                 ),
             }),
         }
+    }
+
+    /// `u8::try_from` for `<u8>::try_from`, unless the program has a function of that name, which
+    /// can be one of a trait that the type has.
+    fn of_number_type(&self, name: &str) -> Option<String> {
+        let (of, last) = name.strip_prefix('<')?.split_once(">::")?;
+        let is_number = Ty::parse(of).is_some_and(|ty| ty.is_scalar() || ty.is_wide());
+        let is_own = |w: &str| crate::defs::last_part(w) == last;
+        let mut named = self.toks.windows(2).filter(|w| w[0].t == T::Fn);
+        let has_own = named.any(|w| matches!(&w[1].t, T::Ident(w) if is_own(w)));
+        (is_number && !has_own).then(|| format!("{of}::{last}"))
     }
 
     /// `matches!(value, pattern | pattern)`, with the name already read.

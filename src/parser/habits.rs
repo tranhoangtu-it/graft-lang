@@ -500,6 +500,8 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(call("clone", vec![looked_at(args.swap_remove(0))]));
         }
         ("Rc", "clone", 1) => last,
+        // The only number that becomes a character by this is a `u8`.
+        ("char", "from", 1) => "to_char::<u8>",
         (_, "from", 1) if converts_to(owner).is_some() => converts_to(owner).unwrap_or(last),
         (_, "default", 0) if whole(owner).is_some() => {
             let ty = whole(owner).unwrap_or(Ty::I64);
@@ -869,6 +871,9 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
 /// calls it.
 pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
+    if let Some(reader) = super::said::reader(name) {
+        return Some(function_of(&["x"], |args| method(reader, args, types)));
+    }
     // `std::cmp::max`
     let of_two = OF_TWO.contains(&last);
     if of_two && (owner == "cmp" || owner == "std::cmp") {
@@ -917,10 +922,12 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
     if of_two {
         return Some(function_of(&["a", "b"], |args| method(last, args, types)));
     }
+    // What makes a value of the type, which is no method of what it is made of.
+    let makes = matches!(last, "from" | "try_from" | "from_str" | "from_u32");
     Some(function_of(&["x"], |args| {
         match function(name, args.clone()) {
-            Ok(known) if last == "from" => known,
-            _ if converts => call(name, args),
+            Ok(known) if makes => known,
+            _ if converts || makes => call(name, args),
             _ => method(last, args, types),
         }
     }))

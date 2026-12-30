@@ -283,16 +283,16 @@ impl<'s> Checker<'s> {
                 return Some(BIG);
             }
         }
-        if let Some(found) = super::wide::operation(op, left, right) {
-            return Some(found);
-        }
-        // A character counts as its number, and can be added to a text.
-        let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
         let is_open = |t: Ty| matches!(t, Ty::Unkinded(_));
         let (left, right) = match (is_open(left) || is_open(right)) && !matches!(op, "<<" | ">>") {
             true if cx.unify(left, right) => (cx.resolve(left), cx.resolve(right)),
             _ => (left, right),
         };
+        if let Some(found) = super::wide::operation(op, left, right) {
+            return Some(found);
+        }
+        // A character counts as its number, and can be added to a text.
+        let is_number = |t: Ty| t.is_whole() || t == Ty::Char;
         if left != right && is_number(left) && is_number(right) || left == Ty::Char && left == right
         {
             let kind = |t: Ty| if t == Ty::Char { Ty::I64 } else { t };
@@ -603,6 +603,11 @@ impl<'s> Checker<'s> {
         let same = match (ty, want.map(|t| cx.resolve(t))) {
             (Ty::Named(a, _), Some(Ty::Named(b, _))) => a == b,
             (Ty::Vec(_), Some(Ty::Vec(_))) => true,
+            // `let v: [u8; 2] = texts.map(|t| t.parse().unwrap_or(0));`
+            (Ty::Vec(e), Some(Ty::Arr(of, _))) if cx.reads => {
+                cx.unify(*e, *of);
+                false
+            }
             // `fold(Vec::new(), ..)`, whose lambda has to know what is in the list.
             (Ty::Infer(_), Some(want @ Ty::Vec(_))) => !want.is_open(),
             _ => false,

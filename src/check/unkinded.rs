@@ -9,9 +9,10 @@
 
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, Signatures};
-use crate::types::{Ty, Whole, U64};
+use crate::types::{Ty, RANGE, U64};
 
 use super::context::Cx;
+use super::rust_kinds::{self, Takes};
 use super::wide::made_by;
 use super::Checker;
 
@@ -138,14 +139,17 @@ impl Cx<'_> {
     }
 
     /// The type that a function of the library, called by `n`, wants its argument `at` to be. Where
-    /// the library takes an `i64`, Rust says more: `x.min(y)` takes another one of the kind of `x`,
-    /// `u8::max(a, b)` two of the kind it is written with, and the rest are counts and positions.
+    /// the library takes an `i64`, Rust says more, see `rust_kinds.rs`.
     pub(super) fn asked_by_library(&mut self, n: &Node, at: usize, param: Ty) -> Ty {
         if !self.reads {
             return param;
         }
         if at == 0 && matches!(self.resolve(param), Ty::I64 | Ty::Infer(_)) {
-            // `u8::try_from(n)` takes any of them.
+            // `char::from(n)`
+            if n.val == "to_char::<u8>" {
+                return rust_kinds::U8;
+            }
+            // `u8::max(a, b)`. `u8::try_from(n)` takes any of them.
             let written = n.val.split_once("::").filter(|(_, f)| !f.contains("from"));
             let owner = written.and_then(|(owner, _)| made_by(owner));
             if let Some(kind) = owner.filter(|t| t.is_whole()) {
@@ -153,20 +157,59 @@ impl Cx<'_> {
                 return kind;
             }
         }
-        if param != Ty::I64 {
+        let (Ty::I64, Some(Ty::Named(full, _))) = (param, n.target.get()) else {
             return param;
-        }
-        let counts = |name: &str| {
-            let name = name.rsplit("::").next().unwrap_or(name);
-            ["pow", "shl", "shr", "rotate_"]
-                .iter()
-                .any(|c| name.contains(c))
         };
-        let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
-        let of_same_kind = first.filter(|t| at > 0 && t.is_whole() && !counts(&n.val));
-        of_same_kind.unwrap_or_else(|| self.position())
+        match rust_kinds::taken(full, at) {
+            Takes::Kind(kind) => kind,
+            Takes::Position => self.position(),
+            Takes::Same => {
+                let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
+                let kind = match first {
+                    Some(RANGE) => self.kind_of_ends(&n.kids[0]),
+                    first => first,
+                };
+                let kind = kind.filter(|t| at > 0 && t.is_whole());
+                kind.unwrap_or_else(|| self.fresh_unkinded())
+            }
+        }
     }
 
+    /// Of what kind the numbers are that a function of the library, called by `n`, gives as an
+    /// `i64`.
+    pub(super) fn given_by_library(&self, n: &Node, ret: Ty) -> Ty {
+        let (true, Some(Ty::Named(full, _))) = (self.reads, n.target.get()) else {
+            return ret;
+        };
+        let owner = n.val.split_once("::").and_then(|(owner, _)| made_by(owner));
+        let first = n.kids.first().and_then(|k| k.ty.get());
+        let of = owner.or(first.map(|t| self.resolve(t.target())));
+        let kind = of.and_then(|of| rust_kinds::given(full, &n.val, of));
+        ret.map(&mut |t| kind.filter(|_| t == Ty::I64))
+    }
+
+    /// The kind of the ends of a range, which is written here or where its variable got it.
+    fn kind_of_ends(&self, range: &Node) -> Option<Ty> {
+        let decl = self.lookup(&range.val).filter(|_| range.kind == Kind::Var);
+        let range = match decl.map(|v| self.vars[v].decl) {
+            Some(decl) => decl?.kids.get(1)?,
+            None => range,
+        };
+        let ends = range.kids.iter().filter(|_| range.kind == Kind::Range);
+        let mut kinds = ends.filter_map(|end| Some(self.resolve(end.ty.get()?)));
+        let first = kinds.next()?;
+        Some(kinds.fold(first, Ty::with_whole))
+    }
+
+    /// Notes that the ends of a range are positions, for a function of the library that takes the
+    /// part of a list or a text between them.
+    pub(super) fn ends_count(&mut self, range: &Node) {
+        if self.reads && range.kind == Kind::Range {
+            for end in range.kids.iter().filter_map(|end| end.ty.get()) {
+                self.counts(end);
+            }
+        }
+    }
     /// Gives a kind to every number that has none at the end of the function.
     pub(super) fn settle_kinds(&mut self) {
         let say = |cx: &mut Self, at: Ty, kind: Ty| {
@@ -183,7 +226,7 @@ impl Cx<'_> {
             let kind = if is_position {
                 U64
             } else {
-                Ty::Int(Whole::I32)
+                rust_kinds::I32
             };
             say(self, ty, kind);
         }

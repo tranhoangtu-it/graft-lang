@@ -412,9 +412,10 @@ impl<'s> Checker<'s> {
             return None;
         };
         let of = first.as_ref().map(|l| cx.resolve(l.ty));
-        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
-        if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
-            return None;
+        if let Some(of) = of.filter(|_| callee.full.contains('<')) {
+            if !self.is_kind_known(&n.kids[0], of, name, cx) {
+                return None;
+            }
         }
         self.call_function(n, name, callee, first, want, cx)
     }
@@ -866,7 +867,8 @@ impl<'s> Checker<'s> {
             self.arguments(n, &sig.params, first, &kept, cx);
             Self::note_chain(n, sig.ret, cx);
             Self::note_lent(sig.ret, cx);
-            return Some(Self::given_back(sig.ret, sig.never, cx));
+            let ret = cx.given_by_library(n, sig.ret);
+            return Some(Self::given_back(ret, sig.never, cx));
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
         let mut written = std::mem::take(&mut cx.type_args).unwrap_or_default();
@@ -1166,6 +1168,9 @@ impl<'s> Checker<'s> {
             let found = self.child(n, i, cx, |c, a, cx| {
                 c.argument(a, *param, (receiver, is_slot, is_of_library), known, cx)
             });
+            if is_of_library && *param == RANGE {
+                cx.ends_count(&n.kids[i]);
+            }
             if let Some((var, path, mutable)) = found {
                 lent.push(Lent {
                     arg: i,

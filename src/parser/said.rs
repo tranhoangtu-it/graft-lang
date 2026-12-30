@@ -14,6 +14,16 @@ pub(super) fn reads(n: &Node) -> bool {
         || n.kids.iter().any(reads)
 }
 
+/// The method that a function of a trait or of `str` is, called by its path: `str::parse(text)`.
+pub(super) fn reader(path: &str) -> Option<&'static str> {
+    let (owner, last) = path.rsplit_once("::")?;
+    match (crate::defs::last_part(owner), last) {
+        ("str", "parse") | ("FromStr", "from_str") => Some("parse"),
+        ("TryInto", "try_into") | ("TryFrom", "try_from") => Some("try_into"),
+        _ => None,
+    }
+}
+
 fn is_number(ty: Ty) -> bool {
     ty.is_whole() || ty.has_point() || ty.is_wide()
 }

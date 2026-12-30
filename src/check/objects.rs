@@ -205,10 +205,10 @@ impl Checker<'_> {
             .dispatched(want)
             .first()
             .map(|(_, m)| m.name.clone());
-        let is_plain = matches!(got, Ty::I64 | Ty::Unkinded(_));
-        if is_plain && first.is_some_and(|f| !self.is_kind_known(n, &f, cx)) {
+        if first.is_some_and(|f| !self.is_kind_known(n, got, &f, cx)) {
             return true;
         }
+        let got = cx.resolve(got);
         let is_place = |n: &Node| matches!(n.kind, Kind::Var | Kind::Field);
         let goes_on = n.kind == Kind::Ref && n.val == "&mut" && is_place(&n.kids[0]);
         if matches!((want, got), (READ | BUF_READ, Ty::Vec(_))) && !goes_on {
@@ -632,13 +632,30 @@ impl Checker<'_> {
     }
 
     /// Reports a whole number whose kind nobody wrote down, where the program has a function
-    /// for several kinds. True when it is fine.
-    pub(super) fn is_kind_known(&mut self, n: &Node, function: &str, cx: &Cx<'_>) -> bool {
-        if !self.sigs.has_both_kinds(function) || !is_open_number(n, cx) {
+    /// for several kinds. True when it is fine. One that only its use says is of the kind the
+    /// function is for, if there is one. If there are several, the function around it is looked at
+    /// again when the end of it is known, and then the variable has the kind that it got there.
+    pub(super) fn is_kind_known(
+        &mut self,
+        n: &Node,
+        got: Ty,
+        function: &str,
+        cx: &mut Cx<'_>,
+    ) -> bool {
+        let kinds = match got {
+            Ty::I64 if self.sigs.has_both_kinds(function) && is_open_number(n, cx) => {
+                vec![super::rust_kinds::I32, Ty::I64]
+            }
+            Ty::Unkinded(_) => self.sigs.kinds_with(function),
+            _ => return true,
+        };
+        let [first, second, ..] = kinds[..] else {
+            kinds.first().map(|kind| cx.unify(got, *kind));
             return true;
-        }
+        };
+        let (first, second) = (first.name(), second.name());
         let msg = format!(
-            "this number can be an `i32` or an `i64`, and there is a `{function}` for each; say which it is where it gets a name, as in `let n: i32 = 5;`"
+            "this number can be an `{first}` or an `{second}`, and there is a `{function}` for each; say which it is where it gets a name, as in `let n: {first} = 5;`"
         );
         self.error(cx, "E0210", n, msg, None);
         false
