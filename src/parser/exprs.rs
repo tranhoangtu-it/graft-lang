@@ -539,7 +539,9 @@ impl Parser {
         };
         // `list.pop().into_iter().collect()`: what a function gives may be an `option`.
         let is_open = begins_here && n.kind == Kind::Call && n.val.starts_with('.');
-        let is_done = is_open || goes_through && habits::has_function(&n);
+        // `(0..n).map(f)` does nothing yet when `f` shows, unless something says that it is done.
+        let is_late = is_list && super::late::shows(&n) && super::late::is_of_range(&n);
+        let is_done = is_open || is_late || goes_through && habits::has_function(&n);
         let n = match is_list && (is_done || habits::is_lazy(&n, self.beside.next)) {
             true => Node::new(Kind::Call, ".to_vec", vec![n]),
             false => n,

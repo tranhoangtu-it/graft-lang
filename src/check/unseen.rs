@@ -131,12 +131,16 @@ impl Checker<'_> {
     /// Notes that the function `full`, which is called here, changes something that its type does
     /// not tell about.
     pub(super) fn note_unseen(&self, full: &str, params: &[Ty], cx: &mut Cx<'_>) {
-        // It matters only in a lambda.
-        if cx.unseen || !cx.path.iter().any(|(kind, _)| *kind == Kind::Lambda) {
-            return;
+        if !(cx.unseen && cx.has_unseen) && self.changes_unseen(full, params) {
+            cx.unseen = true;
+            cx.has_unseen = true;
         }
+    }
+
+    /// Whether the function `full` changes something that its type does not tell about.
+    pub(super) fn changes_unseen(&self, full: &str, params: &[Ty]) -> bool {
         let name = last_part(full);
-        cx.unseen = match full
+        match full
             .strip_prefix(LIBRARY)
             .and_then(|f| f.strip_prefix("::"))
         {
@@ -146,10 +150,13 @@ impl Checker<'_> {
                     || function == "once_lock::get_or_init"
             }
             None => {
-                let is_lent = params.iter().any(|p| can_change(self.sigs, *p));
+                // `shape.draw()`: which type it is may not be known.
+                let is_any = |t: Ty| matches!(t.target(), Ty::Param("Self"));
+                let is_lent = |p: &Ty| is_any(*p) || can_change(self.sigs, *p);
+                let is_lent = params.iter().any(is_lent);
                 let may = is_lent || self.program.items.iter().any(is_static);
                 may && self.program.unseen(self.sigs).contains(name)
             }
-        };
+        }
     }
 }

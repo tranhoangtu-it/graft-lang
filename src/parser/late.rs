@@ -27,7 +27,7 @@ const CHAINS: [&str; 17] = [
 ];
 
 /// Whether a lambda in the chain `n` prints, or changes a variable from around it.
-fn shows(n: &Node) -> bool {
+pub(super) fn shows(n: &Node) -> bool {
     fn acts<'n>(n: &'n Node, own: &mut Vec<&'n str>) -> bool {
         let is_own = |own: &[&str], name: &str| {
             let root = name.split('.').next().unwrap_or(name);
@@ -54,6 +54,14 @@ fn shows(n: &Node) -> bool {
     given.iter().any(is_acting) || shows(from)
 }
 
+/// Whether a chain begins with a range: `(0..n).map(..)`
+pub(super) fn is_of_range(n: &Node) -> bool {
+    match (n.kind, n.kids.first()) {
+        (Kind::Call, Some(first)) => is_of_range(first),
+        _ => n.kind == Kind::Range,
+    }
+}
+
 impl Parser {
     /// Notes that `.iter()` or the like was called on what begins at `start`, or `.collect()`.
     pub(super) fn note_chain(&mut self, name: &str, start: u32) {
@@ -70,13 +78,9 @@ impl Parser {
         if let Some((_, is_open)) = self.chains.iter().rev().find(of_this) {
             return *is_open;
         }
-        // `(0..n).map(..)`
-        let mut from = n;
-        while let (Kind::Call, Some(first)) = (from.kind, from.kids.first()) {
-            from = first;
-        }
-        from.kind == Kind::Range
+        is_of_range(n)
     }
+
     /// Refuses a chain that would do now what it does later in Rust.
     pub(super) fn not_too_early(&self, n: &Node) -> R<()> {
         if !shows(n) || !self.is_uncollected(n) {

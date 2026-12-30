@@ -149,3 +149,65 @@ fn a_chain_whose_functions_show_their_order_keeps_it_or_is_refused() {
         assert_eq!(diag_codes(&main(fine)), Vec::<String>::new(), "{fine}");
     }
 }
+
+/// Rust lends the elements that these functions give. Here they are copies, so what is changed in
+/// a `Cell` of one would be lost.
+#[test]
+fn what_is_changed_in_a_copy_of_an_element_is_refused() {
+    let head = "use std::cell::Cell;
+struct Mark { id: i32, hits: Cell<i32> }
+impl Mark {
+    fn new(id: i32) -> Mark { Mark { id, hits: Cell::new(0) } }
+    fn hit(&self) -> i32 { self.hits.set(self.hits.get() + 1); self.hits.get() }
+}
+fn best(all: &[Mark]) -> &Mark { let b = all.iter().max_by_key(|m| m.id).unwrap(); b }
+struct Marks { all: Vec<Mark> }
+impl Marks { fn find(&self, id: i32) -> Option<&Mark> { self.all.iter().find(|m| m.id == id) } }
+trait Hit { fn strike(&self); }
+impl Hit for Mark { fn strike(&self) { self.hit(); } }
+";
+    let body = |body: &str| {
+        format!("{head}fn main() {{ let v: Vec<Mark> = (1..5).map(Mark::new).collect(); {body} println!(\"{{:?}}\", v.iter().map(|m| m.hits.get()).collect::<Vec<_>>()); }}")
+    };
+    let wrong = [
+        "for m in v.iter().rev() { m.hit(); }",
+        "for m in v.iter().filter(|m| m.id > 2) { m.hits.set(9); }",
+        "for (i, m) in v.iter().enumerate().skip(1) { if i > 1 { m.hit(); } }",
+        "v.iter().skip(1).for_each(|m| { m.hit(); });",
+        "println!(\"{}\", v.iter().skip(1).any(|m| m.hit() == 1));",
+        "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.hit()).next());",
+        "if let Some(m) = v.first() { m.hit(); }",
+        "println!(\"{:?}\", v.first().map(|m| m.hit()));",
+        "v.last().unwrap().hit();",
+        "let big: Vec<&Mark> = v.iter().filter(|m| m.id > 2).collect(); big[0].hit();",
+        "let part = &v[1..]; part[0].hit();",
+        "best(&v).hit();",
+        "let all = Marks { all: vec![Mark::new(1)] }; if let Some(m) = all.find(1) { m.hit(); }",
+        "let all: Vec<Box<dyn Hit>> = vec![Box::new(Mark::new(1))]; for m in all.iter().rev() { m.strike(); }",
+    ];
+    for wrong in wrong {
+        assert_eq!(diag_codes(&body(wrong)), ["E0408"], "{wrong}");
+    }
+    let fine = [
+        "for m in &v { m.hit(); }",
+        "for (i, m) in v.iter().enumerate() { if i > 1 { m.hit(); } }",
+        "v.iter().for_each(|m| { m.hit(); });",
+        "v[2].hit(); let m = &v[1]; m.hit();",
+        "println!(\"{}\", v.iter().filter(|m| m.hits.get() == 0).map(|m| m.id).sum::<i32>());",
+        "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.id).next());",
+        "let r: Vec<std::rc::Rc<Mark>> = vec![std::rc::Rc::new(Mark::new(1))]; r.last().unwrap().hit(); for m in r.iter().rev() { m.hit(); }",
+        "let mut own = vec![Mark::new(7)]; let m = own.pop().unwrap(); m.hit();",
+    ];
+    for fine in fine {
+        assert_eq!(diag_codes(&body(fine)), Vec::<String>::new(), "{fine}");
+    }
+}
+
+/// `cycle` keeps what the functions before it gave in the first round, and Rust calls them again.
+#[test]
+fn a_lambda_that_shows_is_not_called_again_by_cycle() {
+    let say = "fn main() { let v = [1, 2]; let r: Vec<i32> = v.iter().map(|x| { println!(\"{x}\"); x * 2 }).cycle().take(3).collect(); println!(\"{r:?}\"); }";
+    assert_eq!(diag_codes(say), ["E0408"]);
+    let quiet = "fn main() { let v = [1, 2]; let r: Vec<i32> = v.iter().map(|x| x * 2).cycle().take(3).collect(); println!(\"{r:?}\"); }";
+    assert_eq!(diag_codes(quiet), Vec::<String>::new());
+}

@@ -404,6 +404,8 @@ pub(super) struct Cx<'a> {
     pub(super) acts: bool,
     /// Something changed since then that nobody sees from the type of what was called.
     pub(super) unseen: bool,
+    /// The same anywhere in the function.
+    pub(super) has_unseen: bool,
     /// The name of the loop that comes next.
     pub(super) label: &'a str,
     /// The function that comes next is handed to one that does not keep it.
@@ -563,6 +565,7 @@ impl<'a> Cx<'a> {
             chains: HashMap::new(),
             has_acting: false,
             unseen: false,
+            has_unseen: false,
             used_by_call: Vec::new(),
             called: None,
             is_of_library: false,

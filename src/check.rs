@@ -22,6 +22,7 @@ mod iterators;
 mod json;
 mod lambdas;
 mod lending;
+mod lost;
 mod matches;
 mod objects;
 mod operators;
@@ -639,6 +640,9 @@ impl<'s> Checker<'s> {
             self.chains_in_place(f, &cx);
             if cx.has_acting {
                 self.chains_in_order(f, &cx);
+            }
+            if cx.has_unseen {
+                self.changes_in_copies(f, &cx);
             }
         }
         self.check_frame_size(f);

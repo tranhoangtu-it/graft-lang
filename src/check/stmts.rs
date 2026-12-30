@@ -118,7 +118,9 @@ impl<'s> Checker<'s> {
                 let looks = called == "std::dbg";
                 let acts = self.sigs.function(called).is_some_and(|f| {
                     let changes = |p: &Ty| matches!(p, Ty::Ref(_, true) | Ty::Slice(_, true));
-                    !f.effects.is_empty() || f.params.iter().any(changes)
+                    !f.effects.is_empty()
+                        || f.params.iter().any(changes)
+                        || self.changes_unseen(called, &f.params)
                 });
                 !stops && !acts && !looks && !Self::is_of_chains(called)
             }
