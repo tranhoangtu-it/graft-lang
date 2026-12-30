@@ -940,6 +940,10 @@ impl<'s> Checker<'s> {
                 false => c.value(v, want, cx)?,
             };
             if let Some(want) = want {
+                // The type of a field is written, that of a variable need not be.
+                if name.val.contains('.') {
+                    cx.goes_where_written(want, got);
+                }
                 if !c.goes_into(v, want, got, cx) {
                     c.mismatch(cx, v, want, got, "assigned value");
                 }

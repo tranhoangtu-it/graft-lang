@@ -442,6 +442,8 @@ pub(super) struct Cx<'a> {
     /// Whether whole numbers as they are written have no kind of their own here, see
     /// `unkinded.rs`.
     pub(super) has_kinds: bool,
+    /// A whole number of one kind went where the program wrote another one.
+    pub(super) mixes: bool,
     /// The types of what was made by a call that leaves it to the place of the value which type
     /// that is.
     pub(super) read: Vec<Ty>,
@@ -554,6 +556,7 @@ impl<'a> Cx<'a> {
             demands: Vec::new(),
             readings: Vec::new(),
             has_kinds: false,
+            mixes: false,
             read: Vec::new(),
             made: Vec::new(),
             unkinded: Vec::new(),

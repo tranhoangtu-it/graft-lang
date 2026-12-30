@@ -205,6 +205,16 @@ impl Cx<'_> {
         }
     }
 
+    /// Notes that a value of type `got` goes where the program wrote `want`: a result, a parameter,
+    /// a field or the type of a `let`. After `let mut h = 0; for b in s.bytes() { h = (h << 5) + b }`
+    /// `h` is a `u8`, and where it is returned as an `i64` the program is none of Rust.
+    pub(super) fn goes_where_written(&mut self, want: Ty, got: Ty) {
+        let (want, got) = (self.resolve(want), self.resolve(got));
+        let has_kind = |t: Ty| t.is_whole() && t != LEN && !matches!(t, Ty::Unkinded(_));
+        // An `i64` can be one only because the library has no other kind to give.
+        self.mixes |= want != got && has_kind(want) && has_kind(got) && got != Ty::I64;
+    }
+
     /// The type that a function of the library, called by `n`, wants its argument `at` to be. Where
     /// the library takes an `i64`, Rust says more, see `rust_kinds.rs`.
     pub(super) fn asked_by_library(&mut self, n: &Node, at: usize, param: Ty) -> Ty {

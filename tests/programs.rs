@@ -141,6 +141,7 @@ fn the_interpreter_agrees_with_every_program_it_can_run() {
                 "input",
                 "json",
                 "kinds",
+                "numbers_of_two_kinds",
                 "processes",
                 "text",
                 "time",

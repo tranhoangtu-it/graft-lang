@@ -308,6 +308,7 @@ impl<'s> Checker<'s> {
         });
         let mut ty = match (written, want, got) {
             (true, Some(want), Some(got)) => {
+                cx.goes_where_written(want, got);
                 self.child(s, 1, cx, |c, x, cx| {
                     if !c.goes_into(x, want, got, cx) {
                         // `let counts: [u32; 26] = count(text);`: what a function gives is a
@@ -439,6 +440,7 @@ impl<'s> Checker<'s> {
                 let since = cx.lent.len();
                 let got = c.value(x, Some(ret), cx);
                 if let Some(got) = got {
+                    cx.goes_where_written(ret, got);
                     let fits = c.goes_into(x, ret, got, cx);
                     if !fits && !c.returns_chain(x, ret, cx.resolve(got), cx) {
                         c.mismatch(cx, x, ret, got, "returned value");

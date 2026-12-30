@@ -511,6 +511,9 @@ impl<'s> Checker<'s> {
                             }
                         }
                         let got = c.expect(v, want, &what, cx);
+                        if let Some(got) = got {
+                            cx.goes_where_written(want, got);
+                        }
                         let param = def.members[at].slots[0].ty;
                         c.has_room_in(v, param, cx);
                         let place = def.generics.iter().position(|g| Ty::Param(g) == param);

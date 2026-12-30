@@ -123,6 +123,8 @@ pub(crate) fn check_noting(
         open_lets: HashSet::new(),
         found: HashMap::new(),
         known: HashMap::new(),
+        is_mixed: false,
+        mixes: false,
         passed: None,
     };
     c.check_item(f);
@@ -161,6 +163,11 @@ struct Checker<'s> {
     found: HashMap<usize, Ty>,
     /// What the looks before this one did.
     known: HashMap<usize, Ty>,
+    /// The function puts whole numbers of one kind where another is written, which Rust takes
+    /// nowhere. So a number without a type is an `i64` in it.
+    is_mixed: bool,
+    /// The same, as the last look at it found out.
+    mixes: bool,
     /// The fields that were followed last lie behind a handle, which says whether they can
     /// change.
     passed: Option<places::Writable>,
@@ -428,14 +435,21 @@ impl<'s> Checker<'s> {
                 self.check_fn(item);
                 // `let mut found = [];` says nothing about what is in the list, and what does
                 // can come after the first use of it.
-                for _ in 1..MAX_LOOKS {
-                    if self.diags.len() == before || self.found == self.known {
+                let mut looks = 1;
+                loop {
+                    let has_more = self.diags.len() > before && self.found != self.known;
+                    if std::mem::take(&mut self.mixes) && !self.is_mixed {
+                        self.is_mixed = true;
+                        self.found.clear();
+                        looks = 0;
+                    } else if !has_more || looks == MAX_LOOKS {
                         break;
                     }
                     self.known.clone_from(&self.found);
                     self.diags.truncate(before);
                     forget(item);
                     self.check_fn(item);
+                    looks += 1;
                 }
             }
         }
@@ -584,7 +598,7 @@ impl<'s> Checker<'s> {
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
-        cx.has_kinds = !self.sigs.runtime || unkinded::has_reading(f, self.sigs);
+        cx.has_kinds = !self.sigs.runtime && !self.is_mixed || unkinded::has_reading(f, self.sigs);
         self.check_bounds(f, &mut cx);
         let mut first = None;
         for (i, p) in f.kids[0].kids.iter().enumerate() {
@@ -641,6 +655,7 @@ impl<'s> Checker<'s> {
             self.error(&cx, "E0205", body, msg, None);
         }
         self.close_notes(self.diags.len() == before, &mut cx);
+        self.mixes = cx.mixes;
         cx.path = vec![(Kind::Fn, 3)];
         if self.diags.len() == before {
             self.check_generator(f, &cx);

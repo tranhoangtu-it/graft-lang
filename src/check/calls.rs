@@ -1553,6 +1553,9 @@ impl<'s> Checker<'s> {
             Ty::Slice(_, m) => (param, m),
             _ => {
                 self.handed_over(a, param, known, cx);
+                if let Some(got) = a.ty.get().filter(|_| !is_of_library) {
+                    cx.goes_where_written(param, got);
+                }
                 return None;
             }
         };
