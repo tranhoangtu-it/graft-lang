@@ -1,0 +1,111 @@
+key 31
+key 12
+key 23
+key 44
+key 15
+[31, 12, 23, 44, 15]
+[5] []
+key 12
+key 31
+key 23
+key 12
+[31, 12, 23]
+k 1
+k 3
+k 2
+k 1
+k 2
+k 3
+k 5
+k 1
+k 5
+k 2
+k 5
+k 3
+k 4
+k 1
+k 4
+k 2
+k 4
+k 3
+k 4
+k 5
+[5, 4, 3, 2, 1]
+dedup 21
+dedup 11
+dedup 32
+dedup 11
+dedup 42
+dedup 32
+dedup 52
+dedup 32
+dedup 13
+dedup 32
+[11, 32, 13]
+probe 7
+probe 9
+probe 9
+probe 7
+Ok(3)
+probe 7
+probe 3
+probe 5
+probe 3
+Err(2)
+cmp 7
+cmp 9
+cmp 11
+cmp 11
+Ok(5)
+Err(0)
+max 4
+max 9
+max 2
+max 9
+max 1
+Some(9)
+min 4
+min 9
+min 2
+min 9
+min 1
+Some(1)
+cmp 4 9
+cmp 9 2
+cmp 9 9
+cmp 9 1
+Some(9)
+cmp 4 9
+cmp 4 2
+cmp 2 9
+cmp 2 1
+Some(1)
+pos 4
+pos 9
+pos 2
+Some(2)
+rpos 1
+rpos 9
+Some(3)
+any 4
+any 9
+true
+all 4
+all 9
+all 2
+false
+find 4
+find 9
+find 2
+Some(2)
+filter 4
+filter 9
+filter 2
+filter 9
+filter 1
+2
+pp 2
+pp 9
+pp 9
+pp 2
+3

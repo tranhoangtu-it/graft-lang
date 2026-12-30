@@ -647,6 +647,17 @@ impl<'a> Lowerer<'a> {
                     _ => answer,
                 }])
             }
+            "__after" => {
+                let answer = self.word(a)?;
+                Ok(vec![match self.ty(a)? {
+                    ORDERING => Expr::bin(Bin::Eq, answer, Expr::Const(2)),
+                    _ => answer,
+                }])
+            }
+            "__gives_order" => {
+                let gives = matches!(self.ty(a)?, Ty::Fn(_, ret) if *ret == ORDERING);
+                Ok(vec![Expr::Const(i64::from(gives))])
+            }
             "__parsed" => {
                 let text = self.lend(a, Ty::String)?;
                 let ty = self.ty(n)?;
