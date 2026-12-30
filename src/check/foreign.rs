@@ -109,7 +109,7 @@ pub(super) fn is_of_rust(name: &str) -> bool {
     if name.ends_with("_mut") {
         return true;
     }
-    const KNOWN: [&str; 34] = [
+    const KNOWN: [&str; 25] = [
         "array_chunks",
         "array_windows",
         "as_ptr",
@@ -118,19 +118,12 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "capacity",
         "copy_from_slice",
         "downcast_ref",
-        "escape_debug",
-        "escape_default",
         "extract_if",
         "first_chunk",
-        "from_be_bytes",
-        "from_le_bytes",
         "get_many_mut",
         "max_by_partial_cmp",
         "next_back",
         "next_chunk",
-        "overflowing_add",
-        "overflowing_mul",
-        "overflowing_sub",
         "partition_in_place",
         "rchunks_exact",
         "rsplit_mut",
@@ -140,8 +133,6 @@ pub(super) fn is_of_rust(name: &str) -> bool {
         "split_mut",
         "strong_count",
         "swap_with_slice",
-        "to_be_bytes",
-        "to_le_bytes",
         "trim_ascii",
         "weak_count",
     ];

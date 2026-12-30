@@ -1,0 +1,110 @@
+1 2 3
+3
+a \n \u{e9}
+\u{61} \u{e9}
+\n é \"
+a\n\"\u{e9} a\t\u{e9}
+\u{61}\u{62}
+x\ty
+q\'\\
+'\u{10ffff}' 1114111
+'�'
+Some('A') Some('7')
+A
+true true false
+true
+ab
+abc
+xy
+hXYZlo
+x
+abx
+Qbx
+Qend
+a- hello!
+a - hello!
+heé
+he 2
+hé llo
+he llo
+None
+he llo
+l
+l []
+bc
+3 b
+1 é
+0 a
+"béa"
+Some((3, 'b'))
+Some((3, 'b'))
+[abxx] [ab] [xxab]
+[ab] [a]
+[1]
+Some("x") Some("x")
+[a]
+Ok("hi") true
+"ab"
+a�b
+ok
+[104, 195, 169]
+[97, 98]
+[98, 99]
+"ba"
+true
+abc 3
+abc
+xy
+z
+Some("el") None Some('e')
+he lo
+Some(2) Some(3)
+true
+["a", "b", "", "c"]
+["a", "b,c"]
+["c", "a,b"]
+["a", "b"]
+["a\n", "b\n"]
+Some(("k", "v=w")) Some(("k=v", "w"))
+["a", "b", ""]
+["", "a", "", "b", ""]
+2 12
+[(0, "ab"), (3, "ab")]
+a-b- abX
+true true true true
+Some(15) None
+abcde
+c 2
+q Some(5) [97, 98]
+x
+3
+7
+[97, 98]
+[1, 2]
+['a', 'b']
+c
+[104, 195, 169]
+1 0
+97 3
+Ok(97) Ok('a')
+Ok(true)
+true
+0 [a b] 2
+1 [c] 1
+2 [] 0
+3 [d] 1
+World Hello
+Some("b")
+Less false true
+zebra STRASSE
+Some("a")
+true
+ABC
+abc ABC true
+"Abc"
+Some('c') 2
+a
+None true
+xyabcde
+[97, 233]
+aé

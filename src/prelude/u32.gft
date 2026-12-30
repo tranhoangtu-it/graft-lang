@@ -277,3 +277,125 @@ fn to_upper(byte: u32) -> u32 {
 fn to_lower(byte: u32) -> u32 {
     if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
 }
+
+// ---- functions that only few programs need ------------------------------------------------
+
+fn checked_div_euclid(a: u32, b: u32) -> option<u32> {
+    if b == 0 { none } else { __fitting_u32(i64::div_euclid(a, b)) }
+}
+
+fn checked_rem_euclid(a: u32, b: u32) -> option<u32> {
+    if checked_div(a, b).is_none() { none } else { some(i64::rem_euclid(a, b)) }
+}
+
+fn wrapping_div_euclid(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
+    to_u32(i64::div_euclid(a, b))
+}
+
+fn wrapping_rem_euclid(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
+    i64::rem_euclid(a, b)
+}
+
+// Whether there is a quotient at all is asked first: none by 0 ends the program.
+fn overflowing_div(a: u32, b: u32, __line: i64, __site: i64) -> (u32, bool) {
+    (wrapping_div(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_rem(a: u32, b: u32, __line: i64, __site: i64) -> (u32, bool) {
+    (wrapping_rem(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_div_euclid(a: u32, b: u32, __line: i64, __site: i64) -> (u32, bool) {
+    (wrapping_div_euclid(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_rem_euclid(a: u32, b: u32, __line: i64, __site: i64) -> (u32, bool) {
+    (wrapping_rem_euclid(a, b), checked_div(a, b).is_none())
+}
+
+fn overflowing_abs(a: u32) -> (u32, bool) {
+    (wrapping_abs(a), checked_abs(a).is_none())
+}
+
+fn overflowing_shl(a: u32, n: i64) -> (u32, bool) {
+    (wrapping_shl(a, n), n < 0 || n >= BITS)
+}
+
+fn overflowing_shr(a: u32, n: i64) -> (u32, bool) {
+    (wrapping_shr(a, n), n < 0 || n >= BITS)
+}
+
+fn saturating_div(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
+    let whole = wrapping_div(a, b);
+    if checked_div(a, b).is_none() { MAX } else { whole }
+}
+
+fn unbounded_shl(a: u32, n: i64) -> u32 {
+    if n >= BITS { 0 } else { to_u32(a << n) }
+}
+
+fn unbounded_shr(a: u32, n: i64) -> u32 {
+    if n < BITS { a >> n } else if a < 0 { to_u32(-1) } else { 0 }
+}
+
+fn checked_next_power_of_two(a: u32) -> option<u32> {
+    __fitting_u32(i64::next_power_of_two(a))
+}
+
+fn checked_next_multiple_of(a: u32, m: u32) -> option<u32> {
+    if m == 0 { none } else { __fitting_u32(i64::next_multiple_of(a, m)) }
+}
+
+fn next_multiple_of(a: u32, m: u32, __line: i64, __site: i64) -> u32 {
+    let next = __fitting_u32(i64::next_multiple_of(a, m));
+    next.expect("the next multiple does not fit into the type of the number")
+}
+
+fn checked_add_signed(a: u32, b: i64) -> option<u32> {
+    __fitting_u32(a + b)
+}
+
+fn checked_sub_signed(a: u32, b: i64) -> option<u32> {
+    __fitting_u32(a - b)
+}
+
+fn saturating_add_signed(a: u32, b: i64) -> u32 {
+    max(MIN, min(MAX, a + b))
+}
+
+fn wrapping_add_signed(a: u32, b: i64) -> u32 {
+    to_u32(a + b)
+}
+
+fn overflowing_add_signed(a: u32, b: i64) -> (u32, bool) {
+    (to_u32(a + b), __fitting_u32(a + b).is_none())
+}
+
+// How many bits it takes to write the number.
+fn bit_width(a: u32) -> i64 {
+    BITS - leading_zeros(a)
+}
+
+fn to_ne_bytes(n: u32) -> vec<u8> {
+    to_le_bytes(n)
+}
+
+fn from_ne_bytes(bytes: &[u8]) -> u32 {
+    from_le_bytes(bytes)
+}
+
+fn to_be(n: u32) -> u32 {
+    swap_bytes(n)
+}
+
+fn from_be(n: u32) -> u32 {
+    swap_bytes(n)
+}
+
+fn to_le(n: u32) -> u32 {
+    n
+}
+
+fn from_le(n: u32) -> u32 {
+    n
+}

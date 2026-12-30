@@ -323,3 +323,86 @@ fn div_euclid(x: f32, y: f32) -> f32 {
 fn total_cmp(a: f32, b: f32) -> Ordering {
     f64::total_cmp(to_f64(a), to_f64(b))
 }
+
+// To the nearest whole number, and from the middle between two to the even one.
+fn round_ties_even(x: f32) -> f32 {
+    let near = round(x);
+    let is_tie = abs(x - trunc(x)) == 0.5;
+    let even = if is_tie && near % 2.0 != 0.0 { near - signum(x) } else { near };
+    copysign(even, x)
+}
+
+fn is_sign_negative(x: f32) -> bool {
+    to_bits(x) >> 31 & 1 == 1
+}
+
+fn is_sign_positive(x: f32) -> bool {
+    !is_sign_negative(x)
+}
+
+fn is_normal(x: f32) -> bool {
+    is_finite(x) && abs(x) >= MIN_POSITIVE
+}
+
+fn is_subnormal(x: f32) -> bool {
+    x != 0.0 && abs(x) < MIN_POSITIVE
+}
+
+fn classify(x: f32) -> FpCategory {
+    if is_nan(x) {
+        FpCategory::Nan
+    } else if is_infinite(x) {
+        FpCategory::Infinite
+    } else if x == 0.0 {
+        FpCategory::Zero
+    } else if is_subnormal(x) {
+        FpCategory::Subnormal
+    } else {
+        FpCategory::Normal
+    }
+}
+
+// The numbers right beside this one.
+fn next_up(x: f32) -> f32 {
+    if is_nan(x) || x == INFINITY {
+        x
+    } else if x == 0.0 {
+        from_bits(1)
+    } else if x > 0.0 {
+        from_bits(to_bits(x) + 1)
+    } else {
+        from_bits(to_bits(x) - 1)
+    }
+}
+
+fn next_down(x: f32) -> f32 {
+    -next_up(-x)
+}
+
+fn midpoint(a: f32, b: f32) -> f32 {
+    to_f32((to_f64(a) + to_f64(b)) / 2.0)
+}
+
+fn to_be_bytes(x: f32) -> vec<u8> {
+    u32::to_be_bytes(to_bits(x))
+}
+
+fn to_le_bytes(x: f32) -> vec<u8> {
+    u32::to_le_bytes(to_bits(x))
+}
+
+fn to_ne_bytes(x: f32) -> vec<u8> {
+    to_le_bytes(x)
+}
+
+fn from_be_bytes(bytes: &[u8]) -> f32 {
+    from_bits(u32::from_be_bytes(bytes))
+}
+
+fn from_le_bytes(bytes: &[u8]) -> f32 {
+    from_bits(u32::from_le_bytes(bytes))
+}
+
+fn from_ne_bytes(bytes: &[u8]) -> f32 {
+    from_le_bytes(bytes)
+}

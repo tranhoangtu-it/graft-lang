@@ -241,7 +241,7 @@ pub(super) fn type_of(name: &str, args: &[Ty]) -> Option<Ty> {
         ("HashSet", [_]) => Ty::with_args("set", args),
         ("BTreeMap", [_, _]) => Ty::with_args("BTreeMap", args),
         ("BTreeSet", [_]) => Ty::with_args("BTreeSet", args),
-        ("VecDeque" | "LinkedList", [_]) => Ty::with_args("deque", args),
+        ("VecDeque", [_]) => Ty::with_args("deque", args),
         // What gives one value after the other is a deque, of which the first is taken.
         ("Chars", []) => Ty::with_args("deque", &[Ty::Char]),
         ("CharIndices", []) => Ty::with_args("deque", &[Ty::tuple(&[Ty::I64, Ty::Char])?]),
@@ -272,6 +272,50 @@ pub(super) fn is_iterator(name: &str) -> bool {
     known.contains(&crate::defs::last_part(name))
 }
 
+/// `std::mem::size_of::<T>()` for a type whose size is the same everywhere: that number. How a
+/// type of the program lies in memory is not as in Rust.
+pub(super) fn size_of(name: &str, types: &[Ty]) -> Option<Node> {
+    if !matches!(
+        short(name),
+        "size_of" | "mem::size_of" | "std::mem::size_of"
+    ) {
+        return None;
+    }
+    let bytes = match types {
+        [Ty::I64 | Ty::F64] => 8,
+        [Ty::F32 | Ty::Char] => 4,
+        [Ty::Bool] => 1,
+        [Ty::Int(kind)] => kind.bits() / 8,
+        [U128 | I128] => 16,
+        _ => return None,
+    };
+    Some(Node::new(Kind::Int, bytes.to_string(), vec![]))
+}
+
+/// Whether `std::f64::consts` has a number of this name beside `PI` and `E`.
+fn is_ratio(name: &str) -> bool {
+    const KNOWN: [&str; 17] = [
+        "TAU",
+        "SQRT_2",
+        "LN_2",
+        "LN_10",
+        "LOG2_E",
+        "LOG10_E",
+        "LOG2_10",
+        "LOG10_2",
+        "FRAC_PI_2",
+        "FRAC_PI_3",
+        "FRAC_PI_4",
+        "FRAC_PI_6",
+        "FRAC_PI_8",
+        "FRAC_1_PI",
+        "FRAC_2_PI",
+        "FRAC_1_SQRT_2",
+        "FRAC_2_SQRT_PI",
+    ];
+    KNOWN.contains(&name)
+}
+
 /// A constructor or a constant of a type of Rust.
 pub(super) fn variable(name: &str) -> Option<Node> {
     let named = |name: &str| Some(Node::new(Kind::Var, name, vec![]));
@@ -281,6 +325,12 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "None" => named("none"),
         "f64::consts::PI" | "consts::PI" => named("f64::PI"),
         "f64::consts::E" | "consts::E" => named("f64::E"),
+        _ if name.strip_prefix("f64::consts::").is_some_and(is_ratio) => {
+            named(&name.replace("consts::", ""))
+        }
+        _ if name.strip_prefix("consts::").is_some_and(is_ratio) => {
+            named(&name.replace("consts::", "f64::"))
+        }
         "f32::consts::PI" => named("f32::PI"),
         "f32::consts::E" => named("f32::E"),
         "usize::MAX" => named("u64::MAX"),
@@ -291,6 +341,8 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
         "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
+        "process::ExitCode::SUCCESS" => named("ExitCode::SUCCESS"),
+        "process::ExitCode::FAILURE" => named("ExitCode::FAILURE"),
         name if is_library_variant(of_library(name)) => named(of_library(name)),
         _ => None,
     }
@@ -400,7 +452,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             "HashSet" => Some(call("new_set", vec![])),
             "BTreeMap" => Some(call("new_btree_map", vec![])),
             "BTreeSet" => Some(call("new_btree_set", vec![])),
-            "VecDeque" | "LinkedList" => Some(call("new_deque", vec![])),
+            "VecDeque" => Some(call("new_deque", vec![])),
             "BinaryHeap" => Some(call("new_binary_heap", vec![])),
             // `bool::default()` is `false`, and that of a number with a point is its zero.
             "bool" if last == "default" => Some(Node::new(Kind::Bool, "false", vec![])),
@@ -425,6 +477,7 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
     }
     let to = match (owner, last, args.len()) {
         ("process::Command", "new", 1) => "Command::new",
+        ("process::ExitCode", "from", 1) => "ExitCode::from",
         ("time::Instant", "now", 0) => "Instant::now",
         ("time::SystemTime", "now", 0) => "SystemTime::now",
         ("time::Duration", "new", 2) => "Duration::new",
@@ -470,12 +523,15 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
         ("serde_json", "to_string_pretty", 1) => "try_to_json_pretty",
         ("serde_json", "to_value", 1) => "to_value",
         ("String", "from", 1) => "to_string",
+        ("String", "from_iter", 1) => {
+            return Ok(collected(args.swap_remove(0), Some(Ty::String)));
+        }
         ("Vec", "from" | "from_iter", 1) => ".to_vec",
         ("HashMap", "from" | "from_iter", 1) => ".to_map",
         ("HashSet", "from" | "from_iter", 1) => ".to_set",
         ("BTreeMap", "from" | "from_iter", 1) => ".to_btree_map",
         ("BTreeSet", "from" | "from_iter", 1) => ".to_btree_set",
-        ("VecDeque" | "LinkedList", "from" | "from_iter", 1) => ".to_deque",
+        ("VecDeque", "from" | "from_iter", 1) => ".to_deque",
         ("BinaryHeap", "from" | "from_iter", 1) => ".to_binary_heap",
         ("cmp", "Reverse", 1) => last,
         ("char", "from_u32" | "from_digit", _) => {
@@ -521,6 +577,10 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             return Ok(method(last, args, &[]));
         }
         ("mem", "replace", 2) | ("mem", "take", 1) => last,
+        ("cmp", "max_by", 3) => "std::max_of_by",
+        ("cmp", "min_by", 3) => "std::min_of_by",
+        ("cmp", "max_by_key", 3) => "std::max_of_by_key",
+        ("cmp", "min_by_key", 3) => "std::min_of_by_key",
         ("mem", "swap", 2) => "exchange",
         ("io", "stdin" | "stdout" | "stderr" | "sink", 0) => last,
         ("io", "copy", 2) => "copy_stream",

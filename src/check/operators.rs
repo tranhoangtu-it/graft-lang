@@ -94,6 +94,13 @@ impl<'s> Checker<'s> {
         }
         let function = function_of(&n.val, n.kids.len())?;
         let name = own_type(ty)?;
+        // `moment - duration`, beside `moment - moment`.
+        if (name, function) == ("std::Instant", "sub")
+            && self.operand_ahead(n, 1, cx) == Some(Ty::named("std::Duration"))
+        {
+            let callee = self.own_callee("std::Instant::sub_duration".to_string())?;
+            return Some(self.call_function(n, function, callee, Some(first.clone()), want, cx));
+        }
         let callee = self.by_operand(n, format!("{name}::{function}"), cx)?;
         Some(self.call_function(n, function, callee, Some(first.clone()), want, cx))
     }
@@ -145,9 +152,13 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Option<Ty>> {
-        own_type(right)?;
+        let of = own_type(right)?;
         let function = function_of(&n.val, 2)?;
         let ty = cx.resolve(left.ty);
+        if (of, function) == ("std::Duration", "mul") && ty.is_whole() {
+            let callee = self.own_callee("std::Duration::times".to_string())?;
+            return Some(self.call_function(n, function, callee, None, want, cx));
+        }
         let wholes = ["i64", "i32", "u8", "u16", "u32", "u64", "i8", "i16"];
         let of_name = |name: &str| Whole::of_name(name).map_or(Ty::I64, Ty::Int);
         // A literal is of any type that there is something for.

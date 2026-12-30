@@ -8,6 +8,23 @@ const NEG_INFINITY: f64 = -1e308 * 10.0;
 // Without a sign, as Rust has it: what the processor makes of such a product has one.
 const NAN: f64 = -(0.0 * (1e308 * 10.0));
 const PI: f64 = 3.141592653589793;
+const TAU: f64 = 6.283185307179586;
+const SQRT_2: f64 = 1.4142135623730951;
+const LN_2: f64 = 0.6931471805599453;
+const LN_10: f64 = 2.302585092994046;
+const LOG2_E: f64 = 1.4426950408889634;
+const LOG10_E: f64 = 0.4342944819032518;
+const LOG2_10: f64 = 3.321928094887362;
+const LOG10_2: f64 = 0.3010299956639812;
+const FRAC_PI_2: f64 = 1.5707963267948966;
+const FRAC_PI_3: f64 = 1.0471975511965979;
+const FRAC_PI_4: f64 = 0.7853981633974483;
+const FRAC_PI_6: f64 = 0.5235987755982989;
+const FRAC_PI_8: f64 = 0.39269908169872414;
+const FRAC_1_PI: f64 = 0.3183098861837907;
+const FRAC_2_PI: f64 = 0.6366197723675814;
+const FRAC_1_SQRT_2: f64 = 0.7071067811865476;
+const FRAC_2_SQRT_PI: f64 = 1.1283791670955126;
 const E: f64 = 2.718281828459045;
 
 // The 64 bits a number is stored as, and back.

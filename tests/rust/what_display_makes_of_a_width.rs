@@ -34,16 +34,16 @@ fn case_display_pad_none() {
     println!("[{:>8}] [{:<8}] [{:^8}] [{}]", p, p, p, p);
 }
 
-struct P {
+struct P3 {
     x: i32,
 }
-impl fmt::Display for P {
+impl fmt::Display for P3 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&format!("P{}", self.x))
+        f.pad(&format!("P3{}", self.x))
     }
 }
 fn case_display_pad_yes() {
-    let p = P { x: 3 };
+    let p = P3 { x: 3 };
     println!("[{:>8}] [{:<8}] [{:^8}] [{:*^8}] [{}]", p, p, p, p, p);
 }
 
@@ -64,36 +64,36 @@ fn case_display_enum_pad() {
     println!("[{:>8}] [{:<8}] [{:.2}]", C::Red, C::Green, C::Green);
 }
 
-enum C {
+enum C5 {
     Red,
     Green,
 }
-impl fmt::Display for C {
+impl fmt::Display for C5 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            C::Red => write!(f, "red"),
-            C::Green => write!(f, "green"),
+            C5::Red => write!(f, "red"),
+            C5::Green => write!(f, "green"),
         }
     }
 }
 fn case_display_enum_nopad() {
-    println!("[{:>8}] [{:<8}] [{:10}]", C::Red, C::Green, C::Green);
+    println!("[{:>8}] [{:<8}] [{:10}]", C5::Red, C5::Green, C5::Green);
 }
 
-enum C {
+enum C6 {
     Red,
     Green,
 }
-impl fmt::Display for C {
+impl fmt::Display for C6 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            C::Red => "red",
-            C::Green => "green",
+            C6::Red => "red",
+            C6::Green => "green",
         })
     }
 }
 fn case_display_write_str_nopad() {
-    println!("[{:>8}] [{:<8}] [{:10}]", C::Red, C::Green, C::Green);
+    println!("[{:>8}] [{:<8}] [{:10}]", C6::Red, C6::Green, C6::Green);
 }
 
 struct V {
@@ -130,22 +130,22 @@ fn case_display_width() {
     );
 }
 
-struct W(i32);
-impl fmt::Display for W {
+struct W9(i32);
+impl fmt::Display for W9 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if f.alternate() {
-            write!(f, "W:{}", self.0)
+            write!(f, "W9:{}", self.0)
         } else {
             write!(f, "{}", self.0)
         }
     }
 }
 fn case_display_alternate() {
-    println!("{} {:#}", W(1), W(1));
+    println!("{} {:#}", W9(1), W9(1));
 }
 
-struct W(i32);
-impl fmt::Display for W {
+struct W10(i32);
+impl fmt::Display for W10 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if f.sign_plus() {
             write!(f, "+{}", self.0)
@@ -155,17 +155,17 @@ impl fmt::Display for W {
     }
 }
 fn case_display_sign() {
-    println!("{} {:+}", W(1), W(1));
+    println!("{} {:+}", W10(1), W10(1));
 }
 
-struct P(i32);
-impl fmt::Display for P {
+struct P11(i32);
+impl fmt::Display for P11 {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "p{}", self.0)
     }
 }
 fn case_display_in_vec_join() {
-    let v = vec![P(1), P(2)];
+    let v = vec![P11(1), P11(2)];
     println!(
         "{}",
         v.iter()
@@ -174,8 +174,8 @@ fn case_display_in_vec_join() {
             .join(",")
     );
     let w = 6;
-    println!("[{:>w$}]", P(1).to_string());
-    println!("[{:>6}]", format!("{}", P(2)));
+    println!("[{:>w$}]", P11(1).to_string());
+    println!("[{:>6}]", format!("{}", P11(2)));
 }
 
 struct Row {
@@ -243,14 +243,14 @@ fn case_fmt_generic() {
     println!("{} {}", S(vec![1, 2]), S(vec!["a"]));
 }
 
-struct S;
-impl fmt::Display for S {
+struct S15;
+impl fmt::Display for S15 {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", f.fill())
     }
 }
 fn case_fmt_fill() {
-    println!("{:*>5} {}", S, S);
+    println!("{:*>5} {}", S15, S15);
 }
 
 fn main() {

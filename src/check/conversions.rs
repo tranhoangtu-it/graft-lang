@@ -188,6 +188,20 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0201", n, msg, Some(fix));
             return None;
         }
+        // What `From` of Rust says of a character, of a text and of any value at all.
+        let made = match to {
+            Ty::String if got == Ty::Char => Some(".to_string"),
+            Ty::Vec(Ty::Int(crate::types::Whole::U8)) if got == Ty::String => Some(".to_vec"),
+            Ty::Named("option", [inner]) if super::calls::could_take(*inner, got) => Some("some"),
+            _ => None,
+        };
+        if let Some(function) = made {
+            let call = Node::new(Kind::Call, function, vec![n.kids[0].clone()]);
+            let msg = format!("expected `{}`, found `{}`", to.name(), got.name());
+            let fix = self.swap(cx, n, &call, format!("make a `{}` of it", to.name()));
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return None;
+        }
         if to == super::PATH && got == Ty::String {
             let msg = format!("expected `{}`, found `{}`", to.name(), got.name());
             let fix = self.made_path(&n.kids[0], n, cx);

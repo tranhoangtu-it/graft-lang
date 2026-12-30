@@ -390,9 +390,7 @@ impl<'a> Lowerer<'a> {
             | i64::from(spec.pretty) << 3
             | side << 8
             | i64::from(spec.fill.map_or(0, u32::from)) << 16;
-        let width = given
-            .width
-            .unwrap_or(Expr::Const(i64::from(spec.width)));
+        let width = given.width.unwrap_or(Expr::Const(i64::from(spec.width)));
         let digits = given
             .digits
             .unwrap_or(Expr::Const(i64::from(spec.digits.unwrap_or(0))));

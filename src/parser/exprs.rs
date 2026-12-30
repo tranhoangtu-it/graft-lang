@@ -163,7 +163,7 @@ impl Parser {
             (Some(_), false, None) => "a..",
             (None, false, Some(_)) => "..b",
             (None, true, _) => "..=b",
-            (None, false, None) if *self.peek() == T::RParen => "..",
+            (None, false, None) if matches!(self.peek(), T::RParen | T::Comma) => "..",
             (None, false, None) => {
                 return self.err(
                     "E0002",
@@ -895,7 +895,9 @@ impl Parser {
                         return Ok(swapped);
                     }
                 }
+                let size = habits::size_of(&name, &types).filter(|_| args.is_empty());
                 let known = self.shared_function(&name, args);
+                let known = size.map_or(known, Ok);
                 if let (Ok(channel), [ty]) = (&known, types.as_slice()) {
                     if matches!(channel.val.as_str(), "mpsc::channel" | "mpsc::sync_channel") {
                         let ends = ["sender", "receiver"].map(|end| Ty::with_args(end, &[*ty]));
