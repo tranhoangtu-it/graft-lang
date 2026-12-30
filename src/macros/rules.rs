@@ -95,7 +95,9 @@ fn parts<'s>(t: &[Tok<'s>], is_pattern: bool) -> Result<Vec<Part<'s>>, String> {
             i += 2;
             continue;
         }
-        let kind = t.get(i + 3).filter(|_| t.get(i + 2).is_some_and(|t| t.is(":")));
+        let kind = t
+            .get(i + 3)
+            .filter(|_| t.get(i + 2).is_some_and(|t| t.is(":")));
         let Some(kind) = kind else {
             return Err(format!(
                 "`${name}` says no kind, as `${name}:expr` or `${name}:ident` does"
@@ -239,7 +241,10 @@ impl<'s> Macro<'s> {
         };
         for part in parts {
             if out.len() > most {
-                return Err(format!("`{}!` stands for more text than fits here", self.name));
+                return Err(format!(
+                    "`{}!` stands for more text than fits here",
+                    self.name
+                ));
             }
             match part {
                 Part::Tok(tok) => out.push(own(tok)),

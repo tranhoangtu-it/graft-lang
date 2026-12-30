@@ -1,0 +1,6 @@
+Idle -> Running
+Running -> Broken
+Broken stays
+Ok(12)
+Err("bad after 2")
+12586269025 49

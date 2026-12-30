@@ -162,12 +162,19 @@ impl SourceFile {
 pub fn note<'f>(files: impl Iterator<Item = &'f SourceFile>) -> Option<String> {
     const SHOWN: usize = 4;
     let mut names: Vec<&str> = Vec::new();
-    for name in files.filter_map(|f| f.written.as_ref()).flat_map(|w| &w.names) {
+    for name in files
+        .filter_map(|f| f.written.as_ref())
+        .flat_map(|w| &w.names)
+    {
         if !names.contains(&name.as_str()) {
             names.push(name);
         }
     }
-    let shown: Vec<String> = names.iter().take(SHOWN).map(|n| format!("`{n}!`")).collect();
+    let shown: Vec<String> = names
+        .iter()
+        .take(SHOWN)
+        .map(|n| format!("`{n}!`"))
+        .collect();
     let more = match names.len().saturating_sub(SHOWN) {
         0 => String::new(),
         more => format!(" and {more} more"),
@@ -190,8 +197,11 @@ fn may_have(src: &str) -> bool {
         "file",
         "column",
     ];
-    src.match_indices('!')
-        .any(|(at, _)| NAMES.iter().any(|name| src[..at].trim_end().ends_with(name)))
+    src.match_indices('!').any(|(at, _)| {
+        NAMES
+            .iter()
+            .any(|name| src[..at].trim_end().ends_with(name))
+    })
 }
 
 /// The macros of a text. What is wrong with one is for its own file to say.

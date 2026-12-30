@@ -127,7 +127,11 @@ fn is_part(c: char) -> bool {
 /// The length of the number at the start of `rest`. After a `.` it is the place of a value in a
 /// tuple, in which no other `.` can be.
 fn number_length(rest: &str, is_place: bool) -> usize {
-    let run = |from: usize| rest[from..].find(|c| !is_part(c)).unwrap_or(rest[from..].len());
+    let run = |from: usize| {
+        rest[from..]
+            .find(|c| !is_part(c))
+            .unwrap_or(rest[from..].len())
+    };
     let mut len = run(0);
     if is_place {
         return len;
@@ -175,7 +179,9 @@ fn quoted(src: &str, at: usize) -> Option<(K, usize)> {
         return Some((K::Lit, at + rest.len() - raw.len() + len));
     }
     if rest.starts_with("b'") {
-        let end = rest[2..].find('\'').filter(|_| !rest[2..].starts_with('\\'));
+        let end = rest[2..]
+            .find('\'')
+            .filter(|_| !rest[2..].starts_with('\\'));
         let end = end.or_else(|| rest[4..].find('\'').map(|i| i + 2));
         return end.map(|i| (K::Lit, at + 2 + i + 1));
     }
@@ -279,7 +285,10 @@ pub(super) fn read(src: &str) -> Option<Vec<Tok<'_>>> {
             c if c.is_ascii_digit() => (K::Lit, at + number_length(rest, is_place)),
             c if is_part(c) => {
                 let mark = if rest.starts_with("r#") { 2 } else { 0 };
-                let len = mark + rest[mark..].find(|c| !is_part(c)).unwrap_or(rest.len() - mark);
+                let len = mark
+                    + rest[mark..]
+                        .find(|c| !is_part(c))
+                        .unwrap_or(rest.len() - mark);
                 (K::Word, at + len)
             }
             '(' | '[' | '{' => {

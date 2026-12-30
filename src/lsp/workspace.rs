@@ -11,8 +11,8 @@ use crate::ast::Node;
 use crate::check::{self, Signatures};
 use crate::diag::Diagnostic;
 use crate::lexer::SyntaxError;
-use crate::package::MANIFEST;
 use crate::macros;
+use crate::package::MANIFEST;
 use crate::parser::parse_among;
 use crate::project::{self, module_of_path, Project, SourceFile};
 
@@ -152,7 +152,10 @@ impl Proj {
         let texts = self.code.files.iter().map(|f| f.text.as_str());
         let with_macros: Vec<(usize, &str)> = match self.units.len() {
             1 => Vec::new(),
-            _ => texts.enumerate().filter(|(_, t)| macros::has_some(t)).collect(),
+            _ => texts
+                .enumerate()
+                .filter(|(_, t)| macros::has_some(t))
+                .collect(),
         };
         let mut start = 0;
         let mut calls = Vec::new();

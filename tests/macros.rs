@@ -55,7 +55,8 @@ fn first_error(tag: &str, text: &str) -> (String, String) {
 #[test]
 fn an_error_points_to_the_call_or_the_argument_and_names_the_macro() {
     const ADD: &str = "macro_rules! add {\n    ($a:expr, $b:expr) => { $a + $b };\n}\n";
-    const SHOW: &str = "macro_rules! show {\n    ($a:expr) => { println!(\"{}\", $a + missing) };\n}\n";
+    const SHOW: &str =
+        "macro_rules! show {\n    ($a:expr) => { println!(\"{}\", $a + missing) };\n}\n";
     let cases = [
         // The argument is what is wrong.
         (
@@ -71,7 +72,8 @@ fn an_error_points_to_the_call_or_the_argument_and_names_the_macro() {
         ),
         // What it makes is no statement.
         (
-            "macro_rules! m { ($a:expr) => { let y = ; }; }\nfn main() {\n    m!(3);\n}\n".to_string(),
+            "macro_rules! m { ($a:expr) => { let y = ; }; }\nfn main() {\n    m!(3);\n}\n"
+                .to_string(),
             "error[E0002]: expected an expression, found `;`; this is in what `m!` stands for",
             "3:5",
         ),
@@ -84,7 +86,11 @@ fn an_error_points_to_the_call_or_the_argument_and_names_the_macro() {
     ];
     for (i, (text, error, place)) in cases.iter().enumerate() {
         let found = first_error(&format!("macro-error{i}"), text);
-        assert_eq!((found.0.as_str(), found.1.as_str()), (*error, *place), "{text}");
+        assert_eq!(
+            (found.0.as_str(), found.1.as_str()),
+            (*error, *place),
+            "{text}"
+        );
     }
 }
 
@@ -121,7 +127,11 @@ fn a_call_or_a_rule_that_does_not_fit_says_so() {
         ),
     ];
     for (i, (text, error)) in cases.iter().enumerate() {
-        assert_eq!(first_error(&format!("macro-rule{i}"), text).0, *error, "{text}");
+        assert_eq!(
+            first_error(&format!("macro-rule{i}"), text).0,
+            *error,
+            "{text}"
+        );
     }
 }
 
@@ -137,7 +147,10 @@ fn a_name_that_would_mean_something_else_at_the_call_is_refused() {
     ];
     for (i, text) in hidden.iter().enumerate() {
         let error = first_error(&format!("macro-hidden{i}"), text).0;
-        assert!(error.contains("hides it where it is called"), "{text}\n{error}");
+        assert!(
+            error.contains("hides it where it is called"),
+            "{text}\n{error}"
+        );
     }
 }
 
@@ -177,8 +190,14 @@ fn the_canonical_text_has_what_a_macro_stands_for() {
     );
     let text = folder.read("a.gft");
     assert!(text.starts_with("// The program counts.\n"), "{text}");
-    assert!(text.contains("// The first thing that runs.\nfn main()"), "{text}");
-    assert!(!text.contains("macro_rules!") && !text.contains("Counts what it gets"), "{text}");
+    assert!(
+        text.contains("// The first thing that runs.\nfn main()"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("macro_rules!") && !text.contains("Counts what it gets"),
+        "{text}"
+    );
     assert!(text.contains("// three"), "{text}");
     let (listed, said) = folder.graft(&["fmt", "--check", "a.gft"]);
     assert_eq!((listed.as_str(), said.as_str()), ("", ""));
@@ -191,7 +210,11 @@ fn a_fix_says_once_that_the_macros_are_written_out() {
     let text = "macro_rules! twice { ($e:expr) => { $e * 2 }; }\nfn main() {\n    let n = 1;\n    n += twice!(3);\n    print(twice!(n));\n}\n";
     let folder = Folder::new("macro-fix", &[("a.gft", text)]);
     let (_, said) = folder.graft(&["check", "--fix", "a.gft"]);
-    assert_eq!(said.matches("note: Graft has no macros").count(), 1, "{said}");
+    assert_eq!(
+        said.matches("note: Graft has no macros").count(),
+        1,
+        "{said}"
+    );
     assert!(!folder.read("a.gft").contains("twice"));
     assert_eq!(folder.graft(&["run", "a.gft"]).0, "14\n");
 
@@ -209,7 +232,14 @@ fn a_macro_of_one_file_can_be_called_in_the_others() {
     let shapes = "use crate::square;\npub fn area(r: i64) -> i64 { square!(r) * 3 }\n";
     let folder = Folder::new(
         "macro-files",
-        &[("main.rs", main), ("tools.rs", tools), ("shapes.rs", shapes)],
+        &[
+            ("main.rs", main),
+            ("tools.rs", tools),
+            ("shapes.rs", shapes),
+        ],
     );
-    assert_eq!(folder.graft(&["run", "."]), ("16\n12\n".to_string(), String::new()));
+    assert_eq!(
+        folder.graft(&["run", "."]),
+        ("16\n12\n".to_string(), String::new())
+    );
 }

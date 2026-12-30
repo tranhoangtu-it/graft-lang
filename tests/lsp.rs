@@ -1200,7 +1200,12 @@ fn a_file_with_macros() {
     assert!(e.open(&path, text).is_empty());
     let said = hover(&mut e, &path, position(text, "half", 1));
     assert!(said.contains("fn half(n: i64) -> i64"), "{said}");
-    let found = e.here("textDocument/references", &path, position(text, "total", 0), ",\"context\":{\"includeDeclaration\":true}");
+    let found = e.here(
+        "textDocument/references",
+        &path,
+        position(text, "total", 0),
+        ",\"context\":{\"includeDeclaration\":true}",
+    );
     let lines: Vec<usize> = lines_of(&found).iter().map(|(_, line, _)| *line).collect();
     assert_eq!(lines, [7, 8, 9]);
 
@@ -1208,10 +1213,20 @@ fn a_file_with_macros() {
     let found = e.change(&path, &wrong);
     assert_eq!(codes(&found), ["E0101"], "{found:?}");
     let start = |key: &str| number(&found[0], &["range", "start", key]);
-    assert_eq!((start("line"), start("character")), position(&wrong, "totl", 0));
-    assert!(text_at(&found[0], &["message"]).contains("`add!`"), "{found:?}");
+    assert_eq!(
+        (start("line"), start("character")),
+        position(&wrong, "totl", 0)
+    );
+    assert!(
+        text_at(&found[0], &["message"]).contains("`add!`"),
+        "{found:?}"
+    );
     // What puts it right changes the argument, and nothing of the macro.
-    let actions = e.actions(&path, position(&wrong, "totl", 0), position(&wrong, "totl", 0));
+    let actions = e.actions(
+        &path,
+        position(&wrong, "totl", 0),
+        position(&wrong, "totl", 0),
+    );
     let fixed = edited(&wrong, edits_for(at(&actions[0], &["edit"]), &path));
     assert_eq!(fixed, text);
 

@@ -21,8 +21,8 @@ fn is_edge_after(t: Option<&Tok>) -> bool {
 /// Whether an expression can start behind this as if nothing stood before it.
 fn is_edge_before(t: Option<&Tok>) -> bool {
     const EDGES: [&str; 25] = [
-        "(", "[", "{", "}", ",", ";", "=", "=>", ":", "->", "return", "let", "+=", "-=", "*=", "/=",
-        "%=", "&=", "|=", "^=", "<<=", ">>=", "as", "else", "move",
+        "(", "[", "{", "}", ",", ";", "=", "=>", ":", "->", "return", "let", "+=", "-=", "*=",
+        "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "as", "else", "move",
     ];
     t.is_none_or(|t| t.k != K::Lit && EDGES.contains(&&*t.s))
 }
@@ -190,11 +190,19 @@ impl<'s> Text<'s> {
 
     /// `#[doc = "text"]` at the start, as the comment it was. The number of its tokens.
     fn documentation(&mut self, t: &[Tok]) -> Option<usize> {
-        let [mark, open, doc, equals, text, close, ..] = t else {
+        if t.first()?.is_hidden() {
             return None;
-        };
-        let is_doc = mark.is("#") && open.is("[") && doc.is("doc") && equals.is("=");
-        if !is_doc || !close.is("]") || !text.s.starts_with('"') {
+        }
+        let mut seen = t.iter().enumerate().filter(|(_, t)| !t.is_hidden());
+        let mut next = || seen.next();
+        let ((_, mark), (_, open)) = (next()?, next()?);
+        if !mark.is("#") || !open.is("[") {
+            return None;
+        }
+        let ((_, doc), (_, equals)) = (next()?, next()?);
+        let ((_, text), (end, close)) = (next()?, next()?);
+        let is_doc = doc.is("doc") && equals.is("=") && close.is("]");
+        if !is_doc || !text.s.starts_with('"') {
             return None;
         }
         let (lines, _) = lex_quoted(&text.s, 0).ok()?;
@@ -208,7 +216,7 @@ impl<'s> Text<'s> {
             self.out.push_str(line);
             self.out.push('\n');
         }
-        Some(6)
+        Some(end + 1)
     }
 
     pub(super) fn end(self, names: Vec<String>) -> (String, Written) {

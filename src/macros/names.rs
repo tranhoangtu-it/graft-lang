@@ -146,7 +146,9 @@ fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
             (K::Punct, "|") if starts_closure(t, i) => {
                 let end = until(t, i + 1, &["|"]);
                 let ends = until(t, end + 1, &[",", ";"]);
-                parameters(t, i + 1, end, false, |a, b| pattern(a, b, false, Some(ends)));
+                parameters(t, i + 1, end, false, |a, b| {
+                    pattern(a, b, false, Some(ends))
+                });
             }
             (K::Word, "fn") => {
                 // Past the name and its types.
@@ -154,7 +156,9 @@ fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
                 if t.get(open).is_some_and(|t| t.is("(")) {
                     let end = close_of(t, open).unwrap_or(open);
                     let ends = body_end(t, end + 1);
-                    parameters(t, open + 1, end, true, |a, b| pattern(a, b, false, Some(ends)));
+                    parameters(t, open + 1, end, true, |a, b| {
+                        pattern(a, b, false, Some(ends))
+                    });
                 }
             }
             _ => {}
@@ -241,9 +245,7 @@ fn renamed_in_text(text: &str, old: &str, new: &str) -> String {
     out.push_str(parts.next().unwrap_or_default());
     for part in parts {
         out.push('{');
-        let rest = part
-            .strip_prefix(old)
-            .filter(|r| r.starts_with([':', '}']));
+        let rest = part.strip_prefix(old).filter(|r| r.starts_with([':', '}']));
         match rest {
             Some(rest) => {
                 out.push_str(new);
@@ -314,12 +316,7 @@ impl Around<'_, '_> {
 
     /// The variable a name in the text of a macro stands for: its own, or one where the macro
     /// is defined. Otherwise the last macro that was asked.
-    fn resolve<T>(
-        &self,
-        name: &str,
-        mark: u32,
-        known: &BTreeMap<Name, T>,
-    ) -> Result<Name, u32> {
+    fn resolve<T>(&self, name: &str, mark: u32, known: &BTreeMap<Name, T>) -> Result<Name, u32> {
         let mut at = mark;
         loop {
             let key = (name.to_string(), at);
@@ -372,7 +369,10 @@ pub(super) fn keep_apart(t: &mut [Tok], around: &mut Around) -> Result<(), Strin
     let mut known: BTreeMap<Name, Vec<Place>> = BTreeMap::new();
     let mut add = |at: usize, ends: usize, leaks: bool| {
         let key = (t[at].s.to_string(), t[at].mark);
-        known.entry(key).or_default().push(Place { at, ends, leaks });
+        known
+            .entry(key)
+            .or_default()
+            .push(Place { at, ends, leaks });
     };
     for (at, by_let, ends) in variables(t) {
         add(at, ends, around.is_open && by_let && ends == t.len());
@@ -452,7 +452,10 @@ fn reads_variable(t: &[Tok], inside: &[Option<usize>], i: usize) -> bool {
         && !is_argument
         && !in_attribute(t, inside, i)
         && !seen(next(t, i), &["::", "!"])
-        && !seen(before(t, i), &[".", "::", "fn", "mod", "use", "macro_rules"])
+        && !seen(
+            before(t, i),
+            &[".", "::", "fn", "mod", "use", "macro_rules"],
+        )
 }
 
 /// A name that a macro does not make is what bears it where the macro is written, so nothing
@@ -506,12 +509,12 @@ fn renamed(
     if is_template(t, inside, i) {
         let mut names: Vec<&str> = known.keys().map(|(name, _)| name.as_str()).collect();
         names.dedup();
-        let text = names.iter().fold(tok.s.to_string(), |text, name| {
-            match new_of(name) {
+        let text = names
+            .iter()
+            .fold(tok.s.to_string(), |text, name| match new_of(name) {
                 Some(new) => renamed_in_text(&text, name, new),
                 None => text,
-            }
-        });
+            });
         return (text != tok.s).then_some(text);
     }
     if tok.k == K::Life {

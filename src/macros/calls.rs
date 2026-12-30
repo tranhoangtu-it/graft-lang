@@ -143,9 +143,8 @@ pub(super) struct Writer<'a, 's> {
     site: Site,
     /// How many tokens there are so far.
     count: usize,
-    /// The place of the call in the file.
-    line: usize,
-    col: usize,
+    /// Where the call is in the file.
+    at: usize,
     names: Vec<String>,
 }
 
@@ -227,8 +226,7 @@ impl<'a, 's> Writer<'a, 's> {
             marks: Vec::new(),
             site: Site::default(),
             count: 0,
-            line: 0,
-            col: 0,
+            at: 0,
             names: Vec::new(),
         }
     }
@@ -243,10 +241,7 @@ impl<'a, 's> Writer<'a, 's> {
         self.offset(t, i) + t.get(i).map_or(0, |t| t.s.len())
     }
 
-    pub(super) fn run(
-        mut self,
-        t: &[Tok<'s>],
-    ) -> Result<Option<(String, Written)>, SyntaxError> {
+    pub(super) fn run(mut self, t: &[Tok<'s>]) -> Result<Option<(String, Written)>, SyntaxError> {
         let error = |f: Fault, this: &Self| SyntaxError {
             code: f.code,
             msg: f.msg,
@@ -265,9 +260,7 @@ impl<'a, 's> Writer<'a, 's> {
         for tok in t.iter().filter(|t| t.is_word()) {
             *self.words.entry(tok.s.to_string()).or_default() += 1;
         }
-        let steps = self
-            .walk(t, Place::Items, 0)
-            .map_err(|f| error(f, &self))?;
+        let steps = self.walk(t, Place::Items, 0).map_err(|f| error(f, &self))?;
         if let [Step::Keep(..)] | [] = steps.as_slice() {
             return Ok(None);
         }
@@ -502,8 +495,7 @@ impl<'a, 's> Writer<'a, 's> {
                 .map_err(|msg| fault(("E0002", msg)))?,
         };
         if depth == 0 {
-            let at = line_col(self.src, self.offset(t, from));
-            (self.line, self.col) = (at.line, at.col);
+            self.at = self.offset(t, from);
         }
         let args = &t[i + 3..close];
         let Some(found) = found else {
@@ -518,9 +510,7 @@ impl<'a, 's> Writer<'a, 's> {
                 self.names.push(name.clone());
             }
         }
-        let mut made = self
-            .written(found, args, place, depth)
-            .map_err(fault)?;
+        let mut made = self.written(found, args, place, depth).map_err(fault)?;
         if depth == 0 {
             without_empty(&mut made);
             let site = &self.site;
@@ -592,12 +582,13 @@ impl<'a, 's> Writer<'a, 's> {
         }
         let most = MAX_TOKENS.saturating_sub(self.count);
         let mark = self.marks.len() as u32 + 1;
-        self.marks.extend(found.of.origins.iter().map(|within| Mark {
-            of: found.of.clone(),
-            within: *within,
-            defined: found.end,
-            is_of_file: found.is_of_file,
-        }));
+        self.marks
+            .extend(found.of.origins.iter().map(|within| Mark {
+                of: found.of.clone(),
+                within: *within,
+                defined: found.end,
+                is_of_file: found.is_of_file,
+            }));
         let made = found.of.written(args, mark, most);
         let mut made = made.map_err(|msg| ("E0002", msg))?;
         self.count += made.len();
@@ -640,7 +631,9 @@ impl<'a, 's> Writer<'a, 's> {
     ) -> Result<Option<Tok<'s>>, String> {
         // A brace is nothing but a brace in it, unless `println!` and the like read it.
         let text = |text: &str| {
-            let text = escaped(text).replacen('{', "\\{", 1).replacen('}', "\\}", 1);
+            let text = escaped(text)
+                .replacen('{', "\\{", 1)
+                .replacen('}', "\\}", 1);
             Some(Tok::made(K::Lit, format!("\"{text}\"")))
         };
         Ok(match name {
@@ -651,8 +644,15 @@ impl<'a, 's> Writer<'a, 's> {
                     .map_err(|(_, msg)| msg)?;
                 text(&joined(&args)?)
             }
-            "line" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.line))),
-            "column" if args.is_empty() => Some(Tok::made(K::Lit, format!("{}u32", self.col))),
+            "line" | "column" if args.is_empty() => {
+                let place = line_col(self.src, self.at);
+                let number = if name == "line" {
+                    place.line
+                } else {
+                    place.col
+                };
+                Some(Tok::made(K::Lit, format!("{number}u32")))
+            }
             "file" if args.is_empty() => text(self.path),
             // Rust stops with this text, so it is what is said here.
             "compile_error" => match args {
@@ -789,7 +789,9 @@ fn said(lit: &str) -> Result<String, String> {
     ];
     let is_plain = lit.starts_with(|c: char| c.is_ascii_digit()) && !digits.starts_with("0x");
     if !is_plain || digits.starts_with("0b") || digits.starts_with("0o") {
-        return Err(format!("`concat!` of `{lit}` is not read here; write its text"));
+        return Err(format!(
+            "`concat!` of `{lit}` is not read here; write its text"
+        ));
     }
     let suffix = suffixes.iter().find(|s| digits.ends_with(**s));
     Ok(digits[..digits.len() - suffix.map_or(0, |s| s.len())].to_string())
