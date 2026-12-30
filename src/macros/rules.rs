@@ -133,7 +133,6 @@ impl<'s> Macro<'s> {
         let own: Vec<Tok> = t[at + 4..end]
             .iter()
             .map(|t| Tok {
-                own: true,
                 at: None,
                 ..t.clone()
             })
@@ -173,8 +172,14 @@ impl<'s> Macro<'s> {
         })
     }
 
-    /// What a call with these arguments stands for, by the first rule that fits.
-    pub(super) fn written(&self, args: &[Tok<'s>], most: usize) -> Result<Vec<Tok<'s>>, String> {
+    /// What a call with these arguments stands for, by the first rule that fits. What is not
+    /// from the arguments bears the mark.
+    pub(super) fn written(
+        &self,
+        args: &[Tok<'s>],
+        mark: u32,
+        most: usize,
+    ) -> Result<Vec<Tok<'s>>, String> {
         let fits = |args: &[Tok<'s>]| {
             self.rules.iter().find_map(|rule| {
                 let mut found = Vec::new();
@@ -188,7 +193,7 @@ impl<'s> Macro<'s> {
             .ok_or_else(|| self.no_rule(args))?;
         let env: Vec<(&str, &Bound)> = found.iter().map(|(n, b)| (n.as_str(), b)).collect();
         let mut out = Vec::new();
-        self.write(&rule.body, &env, most, &mut out)?;
+        self.write(&rule.body, &env, mark, most, &mut out)?;
         Ok(out)
     }
 
@@ -212,19 +217,24 @@ impl<'s> Macro<'s> {
         &self,
         parts: &[Part<'s>],
         env: &[(&str, &Bound<'s>)],
+        mark: u32,
         most: usize,
         out: &mut Vec<Tok<'s>>,
     ) -> Result<(), String> {
+        let own = |tok: &Tok<'s>| Tok {
+            mark,
+            ..tok.clone()
+        };
         for part in parts {
             if out.len() > most {
                 return Err(format!("`{}!` stands for more text than fits here", self.name));
             }
             match part {
-                Part::Tok(tok) => out.push(tok.clone()),
+                Part::Tok(tok) => out.push(own(tok)),
                 Part::Group(open, inside, close) => {
-                    out.push(open.clone());
-                    self.write(inside, env, most, out)?;
-                    out.push(close.clone());
+                    out.push(own(open));
+                    self.write(inside, env, mark, most, out)?;
+                    out.push(own(close));
                 }
                 Part::Var(name, _, tok) => {
                     let found = env.iter().rev().find(|(n, _)| n == name);
@@ -240,10 +250,10 @@ impl<'s> Macro<'s> {
                         None => {
                             out.push(Tok {
                                 glued: true,
-                                own: true,
+                                mark,
                                 ..Tok::made(K::Punct, "$")
                             });
-                            out.push(tok.clone());
+                            out.push(own(tok));
                         }
                     }
                 }
@@ -274,7 +284,7 @@ impl<'s> Macro<'s> {
                         if let Some(sep) = sep.as_ref().filter(|_| k > 0) {
                             out.push(Tok {
                                 glued: false,
-                                ..sep.clone()
+                                ..own(sep)
                             });
                         }
                         let mut inner = env.to_vec();
@@ -285,7 +295,7 @@ impl<'s> Macro<'s> {
                                 }
                             }
                         }
-                        self.write(inside, &inner, most, out)?;
+                        self.write(inside, &inner, mark, most, out)?;
                     }
                 }
             }

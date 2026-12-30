@@ -1,10 +1,12 @@
 //! The variables a macro makes are its own: a `let x` in its text is not the `x` of the
-//! arguments, nor one of the function that calls it. Where the two would meet, the macro's gets
-//! another name.
+//! arguments, nor one of the function that calls it. Every token knows which call wrote it, and
+//! where two variables of one name would meet, that of the macro gets another name.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
+use super::rules::Macro;
 use super::tokens::{close_of, is_reserved, open_of, Tok, K};
 
 /// Whether a word can be the name of a variable. Those of types and constants start with a
@@ -89,11 +91,21 @@ fn arm_start(t: &[Tok], at: usize) -> usize {
     0
 }
 
-/// The places where a variable gets its name, each with whether a `let` does it.
-pub(super) fn made(t: &[Tok]) -> Vec<(usize, bool)> {
+/// Where the `{ .. }` ends that comes next, in which the variables before it live.
+fn body_end(t: &[Tok], from: usize) -> usize {
+    let open = until(t, from, &["{", ";"]);
+    match t.get(open) {
+        Some(tok) if tok.is("{") => close_of(t, open).unwrap_or(t.len()),
+        _ => from,
+    }
+}
+
+/// The places where a variable gets its name, each with whether a `let` does it as a statement.
+/// Where it ends to live is said unless that is with the block around.
+fn made(t: &[Tok]) -> Vec<(usize, bool, Option<usize>)> {
     let inside = brackets(t);
     let mut out = Vec::new();
-    let mut pattern = |from: usize, to: usize, by_let: bool| {
+    let mut pattern = |from: usize, to: usize, by_let: bool, ends: Option<usize>| {
         for i in from..to.min(t.len()) {
             let is_label = seen(next(t, i), &[":"])
                 && inside[i].is_some_and(|open| open >= from && t[open].is("{"));
@@ -102,33 +114,45 @@ pub(super) fn made(t: &[Tok]) -> Vec<(usize, bool)> {
                 && !seen(next(t, i), &["(", "{", "::", "!"])
                 && !seen(before(t, i), &[".", "::"]);
             if is_name {
-                out.push((i, by_let));
+                out.push((i, by_let, ends));
             }
         }
     };
     for (i, tok) in t.iter().enumerate() {
         match (tok.k, &*tok.s) {
-            (K::Word, "let") => pattern(i + 1, until(t, i + 1, &["=", ":", ";", "else"]), true),
+            (K::Word, "let") => {
+                let to = until(t, i + 1, &["=", ":", ";", "else"]);
+                match seen(before(t, i), &["if", "while", "&&"]) {
+                    true => pattern(i + 1, to, false, Some(body_end(t, to))),
+                    false => pattern(i + 1, to, true, None),
+                }
+            }
             (K::Word, "for") => {
                 let end = until(t, i + 1, &["in", "{", ";", ","]);
                 if t.get(end).is_some_and(|t| t.is("in")) {
-                    pattern(i + 1, end, false);
+                    pattern(i + 1, end, false, Some(body_end(t, end)));
                 }
             }
             (K::Punct, "=>") => {
                 let from = arm_start(t, i);
-                pattern(from, until(t, from, &["if", "=>"]), false);
+                let ends = match t.get(i + 1).is_some_and(|t| t.is("{")) {
+                    true => close_of(t, i + 1).unwrap_or(t.len()),
+                    false => until(t, i + 1, &[","]),
+                };
+                pattern(from, until(t, from, &["if", "=>"]), false, Some(ends));
             }
             (K::Punct, "|") if starts_closure(t, i) => {
                 let end = until(t, i + 1, &["|"]);
-                parameters(t, i + 1, end, &mut pattern);
+                let ends = until(t, end + 1, &[",", ";"]);
+                parameters(t, i + 1, end, |a, b| pattern(a, b, false, Some(ends)));
             }
             (K::Word, "fn") => {
                 // Past the name and its types.
                 let open = until(t, i + 1, &["(", "{", ";"]);
                 if t.get(open).is_some_and(|t| t.is("(")) {
                     let end = close_of(t, open).unwrap_or(open);
-                    parameters(t, open + 1, end, &mut pattern);
+                    let ends = body_end(t, end + 1);
+                    parameters(t, open + 1, end, |a, b| pattern(a, b, false, Some(ends)));
                 }
             }
             _ => {}
@@ -137,11 +161,11 @@ pub(super) fn made(t: &[Tok]) -> Vec<(usize, bool)> {
     out
 }
 
-fn parameters(t: &[Tok], from: usize, to: usize, pattern: &mut impl FnMut(usize, usize, bool)) {
+fn parameters(t: &[Tok], from: usize, to: usize, mut pattern: impl FnMut(usize, usize)) {
     let mut i = from;
     while i < to {
         let end = until(&t[..to], i, &[","]);
-        pattern(i, until(&t[..end], i, &[":"]), false);
+        pattern(i, until(&t[..end], i, &[":"]));
         i = end + 1;
     }
 }
@@ -223,23 +247,44 @@ fn renamed_in_text(text: &str, old: &str, new: &str) -> String {
     out
 }
 
-/// What there is around a call that matters for names.
-pub(super) struct Around<'a> {
-    /// The variables that got their names between the macro and its call, or in the function
-    /// that calls it, and that can be seen there.
-    pub(super) visible: &'a HashSet<String>,
-    /// How often each word stands in the file.
-    pub(super) words: &'a mut HashMap<String, usize>,
-    /// The words of the macro itself.
-    pub(super) own: &'a [String],
-    /// What it stands for are statements among those of the caller.
-    pub(super) is_open: bool,
+/// One time that a macro was written out. The tokens of its text bear its number, those of the
+/// file 0.
+pub(super) struct Mark<'s> {
+    pub(super) of: Rc<Macro<'s>>,
+    /// Whose text the macro was defined in.
+    pub(super) within: u32,
+    /// Where its definition ends in the file, 0 if it is not there.
+    pub(super) defined: usize,
+    /// It is one of this file.
+    pub(super) is_of_file: bool,
 }
 
-impl Around<'_> {
-    fn is_elsewhere(&self, name: &str) -> bool {
+/// A variable: its name and whose it is.
+type Name = (String, u32);
+
+/// What there is around a call that matters for names.
+pub(super) struct Around<'a, 's> {
+    pub(super) marks: &'a [Mark<'s>],
+    /// How often each word stands in the file.
+    pub(super) words: &'a mut HashMap<String, usize>,
+    /// What it stands for are statements among those of the caller.
+    pub(super) is_open: bool,
+    /// The variables that got their names between a place in the file and the call, or in the
+    /// function that calls, and that can be seen there.
+    pub(super) visible: &'a dyn Fn(usize) -> HashSet<String>,
+}
+
+impl Around<'_, '_> {
+    fn mark(&self, number: u32) -> Option<&Mark<'_>> {
+        self.marks.get((number as usize).checked_sub(1)?)
+    }
+
+    /// Whether a word of the text of a macro stands anywhere else in the file.
+    fn is_elsewhere(&self, (name, mark): &Name) -> bool {
         let all = self.words.get(name).copied().unwrap_or(0);
-        all > self.own.iter().filter(|w| *w == name).count()
+        let own = self.mark(*mark).filter(|m| m.is_of_file);
+        let own = own.map_or(0, |m| m.of.words.iter().filter(|w| *w == name).count());
+        all > own
     }
 
     fn fresh(&mut self, name: &str) -> String {
@@ -253,56 +298,120 @@ impl Around<'_> {
             number += 1;
         }
     }
+
+    /// The variable a name in the text of a macro stands for: its own, or one where the macro
+    /// is defined. Otherwise the last macro that was asked.
+    fn resolve<T>(
+        &self,
+        name: &str,
+        mark: u32,
+        known: &BTreeMap<Name, T>,
+    ) -> Result<Name, u32> {
+        let mut at = mark;
+        loop {
+            let key = (name.to_string(), at);
+            if known.contains_key(&key) {
+                return Ok(key);
+            }
+            match self.mark(at).map(|m| m.within) {
+                Some(within) if within != 0 => at = within,
+                _ => return Err(at),
+            }
+        }
+    }
 }
 
-/// Gives the variables of the macro names of their own where they need them. An error is about
-/// a variable that the macro finds where it is written, and another one hides where it is
-/// called.
-pub(super) fn keep_apart(t: &mut Vec<Tok>, around: &mut Around) -> Result<(), String> {
-    let all = made(t);
+/// One place where a variable gets its name, and where it is no more.
+struct Place {
+    at: usize,
+    ends: usize,
+    /// It is a statement among those of the caller.
+    leaks: bool,
+}
+
+impl Place {
+    fn holds(&self, at: usize) -> bool {
+        self.at <= at && at < self.ends
+    }
+}
+
+/// Every place where a variable gets its name, with the end of the block it lives in.
+pub(super) fn variables(t: &[Tok]) -> Vec<(usize, bool, usize)> {
     let inside = brackets(t);
-    // Everything of the arguments that can be the name of a variable.
-    let mut foreign: HashSet<String> = HashSet::new();
-    for (i, tok) in t.iter().enumerate().filter(|(_, t)| !t.own) {
+    let ends_of = |at: usize| {
+        // Out of the brackets of its own pattern.
+        let mut around = inside[at];
+        while let Some(open) = around.filter(|open| !t[*open].is("{") || holds_fields(t, *open)) {
+            around = inside[open];
+        }
+        let end = around.and_then(|open| close_of(t, open));
+        end.unwrap_or(t.len())
+    };
+    let all = made(t).into_iter();
+    all.map(|(at, by_let, ends)| (at, by_let, ends.unwrap_or_else(|| ends_of(at))))
+        .collect()
+}
+
+/// Gives the variables of the macros names of their own where they need them. An error is about
+/// a variable that a macro finds where it is written, and another one hides where it is called.
+pub(super) fn keep_apart(t: &mut [Tok], around: &mut Around) -> Result<(), String> {
+    let inside = brackets(t);
+    let mut known: BTreeMap<Name, Vec<Place>> = BTreeMap::new();
+    let mut add = |at: usize, ends: usize, leaks: bool| {
+        let key = (t[at].s.to_string(), t[at].mark);
+        known.entry(key).or_default().push(Place { at, ends, leaks });
+    };
+    for (at, by_let, ends) in variables(t) {
+        add(at, ends, around.is_open && by_let && ends == t.len());
+    }
+    for i in 0..t.len() {
+        if t[i].k == K::Life && seen(next(t, i), &[":"]) {
+            add(i, t.len(), false);
+        }
+    }
+    // Where every name stands that can be one of a variable.
+    let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, tok) in t.iter().enumerate() {
         match tok.k {
-            K::Life => _ = foreign.insert(tok.s.to_string()),
-            K::Word if !seen(before(t, i), &[".", "::"]) => _ = foreign.insert(tok.s.to_string()),
+            K::Life => places.entry(&tok.s).or_default().push(i),
+            K::Word if !seen(before(t, i), &[".", "::"]) => {
+                places.entry(&tok.s).or_default().push(i);
+            }
             K::Lit if tok.is_text() => {
-                foreign.extend(names_in_text(&tok.s).map(str::to_string));
+                names_in_text(&tok.s).for_each(|name| places.entry(name).or_default().push(i));
             }
             _ => {}
         }
     }
-    let mut own: Vec<(String, bool)> = Vec::new();
-    for &(i, by_let) in all.iter().filter(|(i, _)| t[*i].own) {
-        let leaks = around.is_open && by_let && inside[i].is_none();
-        let name = t[i].s.to_string();
-        match own.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, l)) => *l |= leaks,
-            None => own.push((name, leaks)),
+    check_free(t, &inside, &known, around)?;
+    let meets = |(name, mark): &Name, place: &Place| {
+        let all = places.get(name.as_str()).into_iter().flatten();
+        let mut inner = all.filter(|j| **j > place.at && **j < place.ends);
+        inner.any(|&j| {
+            // One that is hidden by a variable of its own in here is safe.
+            let own = known.get(&(name.clone(), t[j].mark));
+            let is_hidden = |p: &Place| p.at > place.at && p.holds(j);
+            t[j].mark != *mark && !own.is_some_and(|all| all.iter().any(is_hidden))
+        })
+    };
+    let mut renames: BTreeMap<Name, String> = BTreeMap::new();
+    for (key, all) in known.iter().filter(|(key, _)| key.1 != 0) {
+        let leaks = all.iter().any(|p| p.leaks) && around.is_elsewhere(key);
+        if leaks || all.iter().any(|place| meets(key, place)) {
+            renames.insert(key.clone(), around.fresh(&key.0));
         }
-    }
-    let labels: Vec<String> = (0..t.len())
-        .filter(|&i| t[i].own && t[i].k == K::Life && seen(next(t, i), &[":"]))
-        .map(|i| t[i].s.to_string())
-        .filter(|label| foreign.contains(label))
-        .collect();
-    check_free(t, &all, &own, around.visible)?;
-    let mut renames: Vec<(String, String)> = Vec::new();
-    for (name, leaks) in own {
-        if foreign.contains(&name) || leaks && around.is_elsewhere(&name) {
-            let new = around.fresh(&name);
-            renames.push((name, new));
-        }
-    }
-    for label in labels {
-        let new = around.fresh(&label);
-        renames.push((label, new));
     }
     if !renames.is_empty() {
-        rename(t, &inside, &renames);
+        let changed: Vec<Option<String>> = (0..t.len())
+            .map(|i| renamed(t, &inside, i, &known, &renames, around))
+            .collect();
+        for (tok, new) in t.iter_mut().zip(changed) {
+            if let Some(new) = new {
+                tok.s = Cow::Owned(new);
+                tok.at = None;
+            }
+        }
     }
-    t.iter_mut().for_each(|t| t.own = false);
     Ok(())
 }
 
@@ -314,74 +423,83 @@ fn reads_variable(t: &[Tok], inside: &[Option<usize>], i: usize) -> bool {
     let is_argument = seen(next(t, i), &["="])
         && seen(before(t, i), &[",", "("])
         && inside[i].is_some_and(|open| open > 0 && t[open - 1].is("!"));
-    let is_quoted = inside[i].is_some_and(|open| open > 1 && t[open - 2].is("stringify"));
     !is_label
         && !is_argument
-        && !is_quoted
         && !seen(next(t, i), &["::", "!"])
         && !seen(before(t, i), &[".", "::", "fn", "mod", "use", "macro_rules"])
 }
 
+/// A name that a macro does not make is what bears it where the macro is written, so nothing
+/// may hide that where it is called.
 fn check_free(
     t: &[Tok],
-    all: &[(usize, bool)],
-    own: &[(String, bool)],
-    visible: &HashSet<String>,
+    inside: &[Option<usize>],
+    known: &BTreeMap<Name, Vec<Place>>,
+    around: &Around,
 ) -> Result<(), String> {
-    let inside = brackets(t);
-    let given: HashSet<&str> = all
-        .iter()
-        .filter(|(i, _)| !t[*i].own)
-        .map(|(i, _)| &*t[*i].s)
-        .collect();
-    let hidden = (0..t.len()).find(|&i| {
-        t[i].own
-            && may_be_variable(&t[i])
-            && (visible.contains(&*t[i].s) || given.contains(&*t[i].s))
-            && !own.iter().any(|(name, _)| *name == t[i].s)
-            && reads_variable(t, &inside, i)
-    });
-    match hidden {
-        None => Ok(()),
-        Some(i) => Err(format!(
-            "it says `{0}`, which is what bears that name where the macro is written, and another `{0}` hides it where it is called; give one of the two another name",
-            t[i].s
-        )),
-    }
-}
-
-fn rename(t: &mut Vec<Tok>, inside: &[Option<usize>], renames: &[(String, String)]) {
-    let changed: Vec<Option<String>> = (0..t.len())
-        .map(|i| {
-            let tok = &t[i];
-            if !tok.own {
-                return None;
-            }
-            if is_template(t, inside, i) {
-                let text = renames.iter().fold(tok.s.to_string(), |text, (old, new)| {
-                    renamed_in_text(&text, old, new)
-                });
-                return (text != tok.s).then_some(text);
-            }
-            let (_, new) = renames.iter().find(|(old, _)| tok.s == *old.as_str())?;
-            if tok.k == K::Life {
-                return Some(new.clone());
-            }
-            if !tok.is_word() || !reads_variable(t, inside, i) {
-                return None;
-            }
-            let is_short = inside[i].is_some_and(|open| holds_fields(t, open))
-                && seen(before(t, i), &["{", ","])
-                && seen(next(t, i), &[",", "}"]);
-            Some(match is_short {
-                true => format!("{}: {new}", tok.s),
-                false => new.clone(),
-            })
-        })
-        .collect();
-    for (tok, new) in t.iter_mut().zip(changed) {
-        if let Some(new) = new {
-            tok.s = Cow::Owned(new);
+    let mut visible: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (i, tok) in t.iter().enumerate().filter(|(_, t)| t.mark != 0) {
+        if !may_be_variable(tok) || !reads_variable(t, inside, i) {
+            continue;
+        }
+        let Err(last) = around.resolve(&tok.s, tok.mark, known) else {
+            continue;
+        };
+        let given = known.get(&(tok.s.to_string(), 0));
+        let is_given = given.is_some_and(|all| all.iter().any(|p| p.holds(i)));
+        let mark = around.mark(last);
+        let defined = mark.map_or(0, |m| m.defined);
+        let seen = visible
+            .entry(defined)
+            .or_insert_with(|| (around.visible)(defined));
+        if is_given || seen.contains(&*tok.s) {
+            return Err(format!(
+                "`{1}!` says `{0}`, which is what bears that name where the macro is written, and another `{0}` hides it where it is called; give one of the two another name",
+                tok.s,
+                mark.map_or("macro", |m| m.of.name.as_str())
+            ));
         }
     }
+    Ok(())
+}
+
+/// The new text of the token at `i`, if it is one of a variable that got another name.
+fn renamed(
+    t: &[Tok],
+    inside: &[Option<usize>],
+    i: usize,
+    known: &BTreeMap<Name, Vec<Place>>,
+    renames: &BTreeMap<Name, String>,
+    around: &Around,
+) -> Option<String> {
+    let tok = &t[i];
+    let new_of = |name: &str| {
+        let key = around.resolve(name, tok.mark, known).ok()?;
+        renames.get(&key)
+    };
+    if is_template(t, inside, i) {
+        let mut names: Vec<&str> = known.keys().map(|(name, _)| name.as_str()).collect();
+        names.dedup();
+        let text = names.iter().fold(tok.s.to_string(), |text, name| {
+            match new_of(name) {
+                Some(new) => renamed_in_text(&text, name, new),
+                None => text,
+            }
+        });
+        return (text != tok.s).then_some(text);
+    }
+    if tok.k == K::Life {
+        return new_of(&tok.s).cloned();
+    }
+    if !tok.is_word() || !reads_variable(t, inside, i) {
+        return None;
+    }
+    let new = new_of(&tok.s)?;
+    let is_short = inside[i].is_some_and(|open| holds_fields(t, open))
+        && seen(before(t, i), &["{", ","])
+        && seen(next(t, i), &[",", "}"]);
+    Some(match is_short {
+        true => format!("{}: {new}", tok.s),
+        false => new.clone(),
+    })
 }

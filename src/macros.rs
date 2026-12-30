@@ -153,11 +153,6 @@ impl SourceFile {
         };
         (at(start), at(end), msg)
     }
-
-    /// The text of the file as it was read.
-    pub(crate) fn as_read(&self) -> &str {
-        self.written.as_ref().map_or(&self.text, |map| &map.source)
-    }
 }
 
 /// Whether a text can have anything to write out: a look at every `!` in it.

@@ -76,8 +76,8 @@ pub(super) struct Tok<'s> {
     pub(super) glued: bool,
     /// It is the last one of its line.
     pub(super) ends_line: bool,
-    /// It is from the macro that was written out last, and not from its arguments.
-    pub(super) own: bool,
+    /// Which writing out of a macro it is from, 0 for the file.
+    pub(super) mark: u32,
 }
 
 impl<'s> Tok<'s> {
@@ -88,7 +88,7 @@ impl<'s> Tok<'s> {
             at: None,
             glued: false,
             ends_line: false,
-            own: false,
+            mark: 0,
         }
     }
 
@@ -299,7 +299,7 @@ pub(super) fn read(src: &str) -> Option<Vec<Tok<'_>>> {
             at: Some(at as u32),
             glued: true,
             ends_line: false,
-            own: false,
+            mark: 0,
         });
         at = end;
     }

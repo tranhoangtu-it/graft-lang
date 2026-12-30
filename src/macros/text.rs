@@ -2,7 +2,7 @@
 //! it is called.
 
 use super::extent::{shape, ty, Shape};
-use super::tokens::{close_of, is_apart, needs_space, Tok, K};
+use super::tokens::{close_of, is_apart, needs_space, Frag, Tok, K};
 use super::{Call, Origin, Piece, Written};
 use crate::lexer::lex_quoted;
 
@@ -131,13 +131,13 @@ impl<'s> Text<'s> {
                         && is_path(&t[i + 2..end])
                 });
             let at = i + usize::from(in_angles);
-            if !matches!(t[at].k, K::In(_)) {
+            let K::In(frag) = t[at].k else {
                 if !tok.is_hidden() {
                     self.token(tok, last);
                 }
                 i += 1;
                 continue;
-            }
+            };
             let Some(end) = close_of(t, at) else { return };
             let inner = &t[at + 1..end];
             i = end + 1 + usize::from(in_angles);
@@ -145,7 +145,9 @@ impl<'s> Text<'s> {
             if next.is_some_and(|t| t.is("::")) && is_path(inner) {
                 let inner = turbofished(inner);
                 self.write(&inner, last, next);
-            } else if needs_brackets(last.tok.as_ref(), inner, next) {
+            } else if matches!(frag, Frag::Expr | Frag::Literal)
+                && needs_brackets(last.tok.as_ref(), inner, next)
+            {
                 let glued = |k: K, s: &'static str| Tok {
                     glued: true,
                     ..Tok::made(k, s)

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::extent::{is_closed, last_statement};
-use super::names::{keep_apart, made, Around};
+use super::names::{keep_apart, variables, Around, Mark};
 use super::rules::Macro;
 use super::text::Text;
 use super::tokens::{close_of, escaped, open_of, stringified, Frag, Tok, K};
@@ -71,26 +71,38 @@ struct Fault {
     to: usize,
 }
 
-/// A variable of the file, by the token that names it.
-struct Variable {
-    at: usize,
-    by_let: bool,
-    /// Where nobody can see it any more.
-    ends: usize,
+/// A macro, and where it is defined.
+#[derive(Clone)]
+struct Defined<'s> {
+    of: Rc<Macro<'s>>,
+    within: u32,
+    /// Where the definition ends in the file, 0 if it is not there.
+    end: usize,
+    is_of_file: bool,
+}
+
+/// Where the call of the file stands that is written out.
+#[derive(Default)]
+struct Site {
+    from: usize,
+    /// Where the item starts that it is in.
+    item: usize,
+    /// Where the let starts whose value it is a part of.
+    after_let: Option<usize>,
 }
 
 pub(super) struct Writer<'a, 's> {
     src: &'s str,
     path: &'a str,
     /// The macros that can be seen, the last one of a name first.
-    seen: Vec<(Rc<Macro<'s>>, bool)>,
+    seen: Vec<Defined<'s>>,
+    /// Every time that one was written out.
+    marks: Vec<Mark<'s>>,
     /// All of the file, for one that is called by its path, and those of the other files.
     all: Vec<Rc<Macro<'s>>>,
     others: &'a [Rc<Macro<'s>>],
     words: HashMap<String, usize>,
-    variables: Vec<Variable>,
-    /// Those that can be seen where the call is that is written out.
-    visible: HashSet<String>,
+    site: Site,
     /// How many tokens there are so far.
     count: usize,
     /// The place of the call in the file.
@@ -174,8 +186,8 @@ impl<'a, 's> Writer<'a, 's> {
             all: Vec::new(),
             others,
             words: HashMap::new(),
-            variables: Vec::new(),
-            visible: HashSet::new(),
+            marks: Vec::new(),
+            site: Site::default(),
             count: 0,
             line: 0,
             col: 0,
@@ -215,7 +227,6 @@ impl<'a, 's> Writer<'a, 's> {
         for tok in t.iter().filter(|t| t.is_word()) {
             *self.words.entry(tok.s.to_string()).or_default() += 1;
         }
-        self.variables = variables(t);
         let steps = self
             .walk(t, Place::Items, 0)
             .map_err(|f| error(f, &self))?;
@@ -269,8 +280,23 @@ impl<'a, 's> Writer<'a, 's> {
                 steps.push(Step::Gone(start, read.end));
                 (kept, i) = (read.end, read.end);
                 level.head = i;
-                self.seen.push((read, depth == 0));
+                self.seen.push(Defined {
+                    end: if depth == 0 { read.end } else { 0 },
+                    of: read,
+                    within: tok.mark,
+                    is_of_file: true,
+                });
                 continue;
+            }
+            // `#[macro_use]` says which macros can be seen, and all can.
+            if tok.is("#") && t.get(i + 2).is_some_and(|t| t.is("macro_use")) {
+                if let Some(end) = close_of(t, i + 1) {
+                    steps.extend((kept < i).then_some(Step::Keep(kept, i)));
+                    steps.push(Step::Gone(i, end + 1));
+                    (kept, i) = (end + 1, end + 1);
+                    level.head = i;
+                    continue;
+                }
             }
             if tok.is("use") {
                 if let Some(end) = self.imported(t, i) {
@@ -377,20 +403,26 @@ impl<'a, 's> Writer<'a, 's> {
         (names > 0).then_some(end + 1)
     }
 
-    fn find(&self, name: &str) -> Result<Option<(Rc<Macro<'s>>, bool)>, String> {
+    fn find(&self, name: &str) -> Result<Option<Defined<'s>>, String> {
         let is_it = |m: &&Rc<Macro>| m.name == name;
-        if let Some((found, is_of_file)) = self.seen.iter().rev().find(|(m, _)| m.name == name) {
-            return Ok(Some((found.clone(), *is_of_file)));
+        if let Some(found) = self.seen.iter().rev().find(|m| m.of.name == name) {
+            return Ok(Some(found.clone()));
         }
+        let defined = |of: &Rc<Macro<'s>>, is_of_file: bool| Defined {
+            of: of.clone(),
+            within: 0,
+            end: if is_of_file { of.end } else { 0 },
+            is_of_file,
+        };
         if let Some(found) = self.all.iter().rev().find(is_it) {
-            return Ok(Some((found.clone(), true)));
+            return Ok(Some(defined(found, true)));
         }
         let mut others = self.others.iter().filter(is_it);
         match (others.next(), others.next()) {
             (Some(_), Some(_)) => Err(format!(
                 "several files have a macro `{name}!`; give one of them another name"
             )),
-            (found, _) => Ok(found.map(|m| (m.clone(), false))),
+            (found, _) => Ok(found.map(|m| defined(m, false))),
         }
     }
 
@@ -424,21 +456,31 @@ impl<'a, 's> Writer<'a, 's> {
             (self.line, self.col) = (at.line, at.col);
         }
         let args = &t[i + 3..close];
-        let Some((found, is_of_file)) = found else {
+        let Some(found) = found else {
             let made = self.standard(&name, args, depth);
             let made = made.map_err(|msg| fault(("E0002", msg)))?;
             return Ok(made.map(|tok| (from, close + 1, name, vec![tok])));
         };
         let place = place_of(t, from, close, levels);
         if depth == 0 {
-            self.look_around(t, from, levels, found.end, is_of_file);
+            self.site = site_of(t, from, levels);
             if !self.names.contains(&name) {
                 self.names.push(name.clone());
             }
         }
         let mut made = self
-            .written(&found, is_of_file, args, place, depth)
+            .written(found, args, place, depth)
             .map_err(fault)?;
+        if depth == 0 {
+            let site = &self.site;
+            let mut around = Around {
+                marks: &self.marks,
+                words: &mut self.words,
+                is_open: place == Place::Statements,
+                visible: &|defined| visible(t, site, defined),
+            };
+            keep_apart(&mut made, &mut around).map_err(|why| fault(("E0002", why)))?;
+        }
         let has_semicolon = t.get(close + 1).is_some_and(|t| t.is(";"));
         let is_block = t[i + 2].is("{");
         let mut to = close + 1;
@@ -485,8 +527,7 @@ impl<'a, 's> Writer<'a, 's> {
     /// What a macro of the program stands for, with everything it calls.
     fn written(
         &mut self,
-        found: &Rc<Macro<'s>>,
-        is_of_file: bool,
+        found: Defined<'s>,
         args: &[Tok<'s>],
         place: Place,
         depth: usize,
@@ -494,24 +535,24 @@ impl<'a, 's> Writer<'a, 's> {
         if depth >= MAX_CALLS {
             let msg = format!(
                 "macros call each other more than {MAX_CALLS} deep here, the last one is `{}!`; Rust stops at 128",
-                found.name
+                found.of.name
             );
             return Err(("E0006", msg));
         }
         let most = MAX_TOKENS.saturating_sub(self.count);
-        let mut made = found.written(args, most).map_err(|msg| ("E0002", msg))?;
+        self.marks.push(Mark {
+            of: found.of.clone(),
+            within: found.within,
+            defined: found.end,
+            is_of_file: found.is_of_file,
+        });
+        let mark = self.marks.len() as u32;
+        let made = found.of.written(args, mark, most);
+        let mut made = made.map_err(|msg| ("E0002", msg))?;
         self.count += made.len();
         if place == Place::Value && made.last().is_some_and(|t| t.is(";")) {
             made.pop();
         }
-        let mut around = Around {
-            visible: &self.visible,
-            words: &mut self.words,
-            own: if is_of_file { &found.words } else { &[] },
-            is_open: place == Place::Statements,
-        };
-        keep_apart(&mut made, &mut around)
-            .map_err(|why| ("E0002", format!("`{}!`: {why}", found.name)))?;
         self.finished(&made, place, depth + 1)
     }
 
@@ -539,36 +580,6 @@ impl<'a, 's> Writer<'a, 's> {
         Ok(out)
     }
 
-    /// Finds the variables that can be seen at the call at `from`.
-    fn look_around(
-        &mut self,
-        t: &[Tok],
-        from: usize,
-        levels: &[Level],
-        defined: usize,
-        is_of_file: bool,
-    ) {
-        let items = levels.iter().rev().find(|l| l.place == Place::Items);
-        let mut start = items.map_or(0, |l| l.head);
-        if is_of_file && defined <= from {
-            start = start.max(defined);
-        }
-        // The `let` whose value the call is a part of has not made its variables yet.
-        let current = levels
-            .iter()
-            .rev()
-            .find(|l| l.place == Place::Statements)
-            .map(|l| l.head)
-            .filter(|head| t.get(*head).is_some_and(|t| t.is("let")));
-        self.visible = self
-            .variables
-            .iter()
-            .filter(|v| v.at >= start && v.at < from && v.ends > from)
-            .filter(|v| !(v.by_let && current.is_some_and(|head| v.at >= head)))
-            .map(|v| t[v.at].s.to_string())
-            .collect();
-    }
-
     /// What one of the macros of Rust stands for that say something about the text.
     fn standard(
         &mut self,
@@ -576,7 +587,11 @@ impl<'a, 's> Writer<'a, 's> {
         args: &[Tok<'s>],
         depth: usize,
     ) -> Result<Option<Tok<'s>>, String> {
-        let text = |text: &str| Some(Tok::made(K::Lit, format!("\"{}\"", escaped(text))));
+        // A brace is nothing but a brace in it, unless `println!` and the like read it.
+        let text = |text: &str| {
+            let text = escaped(text).replacen('{', "\\{", 1).replacen('}', "\\}", 1);
+            Some(Tok::made(K::Lit, format!("\"{text}\"")))
+        };
         Ok(match name {
             "stringify" => text(&stringified(args)),
             "concat" => {
@@ -645,38 +660,33 @@ fn end_statement(t: &mut Vec<Tok>) {
     }
 }
 
-fn variables(t: &[Tok]) -> Vec<Variable> {
-    let mut open: Vec<usize> = Vec::new();
-    let mut inside: Vec<Option<usize>> = Vec::with_capacity(t.len());
-    let mut outer: HashMap<usize, Option<usize>> = HashMap::new();
-    for (i, tok) in t.iter().enumerate() {
-        if tok.k == K::Close {
-            open.pop();
-        }
-        inside.push(open.last().copied());
-        if tok.k == K::Open {
-            outer.insert(i, open.last().copied());
-            open.push(i);
-        }
+fn site_of(t: &[Tok], from: usize, levels: &[Level]) -> Site {
+    let items = levels.iter().rev().find(|l| l.place == Place::Items);
+    let statement = levels.iter().rev().find(|l| l.place == Place::Statements);
+    let head = statement.map(|l| l.head);
+    Site {
+        from,
+        item: items.map_or(0, |l| l.head),
+        after_let: head.filter(|head| t.get(*head).is_some_and(|t| t.is("let"))),
     }
-    let ends_of = |at: usize| {
-        // Out of the brackets of its own pattern: the block around is what it lives in.
-        let mut around = inside[at];
-        while let Some(open) = around.filter(|open| !t[*open].is("{")) {
-            around = outer.get(&open).copied().flatten();
-        }
-        around.and_then(|open| close_of(t, open)).unwrap_or(t.len())
-    };
-    made(t)
-        .into_iter()
-        .map(|(at, by_let)| Variable {
-            at,
-            by_let,
-            ends: ends_of(at),
-        })
-        .collect()
 }
 
+/// The variables that can be seen at a call, and that got their names behind the definition of
+/// the macro.
+fn visible(t: &[Tok], site: &Site, defined: usize) -> HashSet<String> {
+    let start = match defined <= site.from {
+        true => site.item.max(defined),
+        false => site.item,
+    };
+    // The `let` whose value the call is a part of has not made its variables yet.
+    let is_later = |at: usize, by_let: bool| by_let && site.after_let.is_some_and(|l| at >= l);
+    let part = &t[start.min(site.from)..site.from];
+    variables(part)
+        .into_iter()
+        .filter(|(at, by_let, ends)| *ends == part.len() && !is_later(start + at, *by_let))
+        .map(|(at, ..)| part[at].s.to_string())
+        .collect()
+}
 /// The text of `concat!`.
 fn joined(args: &[Tok]) -> Result<String, String> {
     let seen: Vec<&Tok> = args.iter().filter(|t| !t.is_hidden()).collect();
