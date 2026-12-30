@@ -184,7 +184,8 @@ fn read_traits(toks: &[Token]) -> HashMap<String, Given> {
             functions: given_in(inside),
             asks: asked_in(inside),
             consts: super::several::declared_in(toks, open)
-                .filter_map(|(kind, name)| (*kind == T::Const).then(|| name.to_string()))
+                .filter(|(kind, _)| **kind == T::Const)
+                .map(|(_, name)| name.to_string())
                 .collect(),
         };
         traits.insert(name.clone(), given);
@@ -614,6 +615,7 @@ impl Parser {
                     has_types |= t.t == T::Struct;
                     if let Some(T::Ident(name)) = self.toks.get(i + 1).map(|t| &t.t) {
                         self.derived.extend(compared(&self.toks[..i], name));
+                        self.own_types.push(name.clone());
                         self.beside.declares(name);
                         if self.toks.get(i + 2).is_some_and(|t| t.t == T::Lt) {
                             let told = told_by_bounds(&self.toks, i + 2);

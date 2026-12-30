@@ -1,0 +1,6 @@
+(1 + (2 * 3)) = 7
+((1 + x) / 2) = 2.5
+x / (x - 4) -> division by zero
+y + 1 -> unknown variable y
+2 $ 3 -> unexpected '$' at 2
+(1 + 2 -> unexpected end

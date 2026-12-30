@@ -1,0 +1,9 @@
+120 120 3628800 hits 1
+11 ["double: 5 -> 10", "inc: 10 -> 11"]
+("HEY", ["trim: \"  hey \" -> \"hey\"", "up: \"hey\" -> \"HEY\""])
+<5>
+11 30
+sqrt 4
+abs 16
+half 8
+2

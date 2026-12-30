@@ -1,0 +1,6 @@
+1    1.50    2.00    3.50
+2      hi   -3.50    #NAN
+3    #CYC    #CYC       .
+Ok(3.5)
+cycle at a3->b3
+a2 is no number

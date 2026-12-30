@@ -301,6 +301,7 @@ impl Parser {
         self.toks.windows(2).any(|w| {
             matches!(w[0].t, T::Struct | T::Enum) && matches!(&w[1].t, T::Ident(n) if n == name)
         }) || self.fields.contains_key(name)
+            || self.own_types.iter().any(|own| own == name)
     }
 
     /// The type `name<args>` of Rust that threads share something by.

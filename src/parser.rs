@@ -567,6 +567,8 @@ struct Parser {
     several: HashSet<(String, String)>,
     /// The types whose `clone` was written by hand.
     counted: Vec<String>,
+    /// The names of all types of the file.
+    own_types: Vec<String>,
     /// The file has such types, and calls macros.
     is_rust: bool,
     /// The types whose values can be compared by what they derive, each with the trait.
@@ -739,6 +741,7 @@ impl Parser {
             traits: HashMap::new(),
             several: HashSet::new(),
             counted: Vec::new(),
+            own_types: Vec::new(),
             is_rust: false,
             derived: Vec::new(),
             seen_as_bytes: Vec::new(),
@@ -824,6 +827,7 @@ impl Parser {
             traits: mem::take(&mut self.traits),
             several: mem::take(&mut self.several),
             counted: mem::take(&mut self.counted),
+            own_types: mem::take(&mut self.own_types),
             is_rust: self.is_rust,
             derived: mem::take(&mut self.derived),
             lenders: mem::take(&mut self.lenders),
