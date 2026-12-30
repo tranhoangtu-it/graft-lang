@@ -416,7 +416,7 @@ impl<'s> Checker<'s> {
                     Some(("{:.2}", "f64", ty))
                 }
                 // How many digits a negative number has there depends on its type.
-                Some(ty) if spec.base == Some(Base::Exponent) => {
+                Some(ty) if spec.base.is_some_and(Base::is_exponent) => {
                     let fits = ty.has_point() || ty.is_whole() || ty.is_wide();
                     (!fits).then_some(("{:e}", "f64", ty))
                 }

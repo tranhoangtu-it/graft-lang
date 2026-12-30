@@ -65,16 +65,23 @@ pub enum Base {
     HexUpper,
     /// `1.5e3`, which is for numbers with a point as well.
     Exponent,
+    /// `1.5E3`.
+    ExponentUpper,
 }
 
 impl Base {
+    /// One digit before the point and the power of ten after it.
+    pub fn is_exponent(self) -> bool {
+        matches!(self, Base::Exponent | Base::ExponentUpper)
+    }
+
     /// How many bits one digit stands for.
     pub fn bits(self) -> u32 {
         match self {
             Base::Binary => 1,
             Base::Octal => 3,
             Base::Hex | Base::HexUpper => 4,
-            Base::Exponent => 0,
+            Base::Exponent | Base::ExponentUpper => 0,
         }
     }
 
@@ -83,7 +90,7 @@ impl Base {
             Base::Binary => "0b",
             Base::Octal => "0o",
             Base::Hex | Base::HexUpper => "0x",
-            Base::Exponent => "",
+            Base::Exponent | Base::ExponentUpper => "",
         }
     }
 }
@@ -249,13 +256,13 @@ fn spec(s: &str) -> Option<Spec> {
         ('x', Base::Hex),
         ('X', Base::HexUpper),
         ('e', Base::Exponent),
+        ('E', Base::ExponentUpper),
     ];
     if let Some((_, base)) = bases.into_iter().find(|(c, _)| s.ends_with(*c)) {
         spec.base = Some(base);
         s = &s[..s.len() - 1];
     }
-    let has_exponent = spec.base == Some(Base::Exponent);
-    if has_exponent && (spec.quoted || s.contains('.')) {
+    if spec.quoted && spec.base.is_some_and(Base::is_exponent) {
         return None;
     }
     if spec.prefix && spec.base.is_none() {
@@ -788,6 +795,8 @@ mod tests {
         );
         assert_eq!((one("{:8.3}").width, one("{:8.3}").digits), (8, Some(3)));
         assert!(one("{:x}").base == Some(Base::Hex) && one("{:02x}").width == 2);
+        assert_eq!(one("{:>12.3e}").digits, Some(3));
+        assert_eq!(one("{:E}").base, Some(Base::ExponentUpper));
         let framed = one("{:*^+#12b}");
         assert_eq!((framed.fill, framed.side), (Some('*'), Side::Center));
         assert!(framed.plus && framed.prefix && framed.base == Some(Base::Binary));

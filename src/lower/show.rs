@@ -261,6 +261,25 @@ impl<'a> Lowerer<'a> {
             out = self.runtime("__add", vec![out, Expr::Text(base.prefix().to_string())]);
         }
         out = match (ty, digits, spec.base) {
+            (_, digits, Some(base)) if base.is_exponent() => {
+                self.hold_all(std::slice::from_mut(&mut word));
+                let number = self.shown(Expr::Text(String::new()), ty, word.clone(), true)?;
+                let text = self.kept(vec![number], Ty::String)?.place.word(0);
+                let letter = if base == Base::ExponentUpper {
+                    b'E'
+                } else {
+                    b'e'
+                };
+                let letter = Expr::Const(i64::from(letter));
+                match digits {
+                    // The number itself says which digits these are.
+                    Some(digits) => {
+                        let words = vec![out, text, word, digits, letter];
+                        self.runtime("__show_exponent_places", words)
+                    }
+                    None => self.runtime("__show_exponent", vec![out, text, letter]),
+                }
+            }
             (_, Some(digits), _) if ty.has_point() => {
                 self.runtime("__show_fixed", vec![out, word, digits])
             }
@@ -274,11 +293,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![whole], Ty::String)?.place.word(0);
                 self.runtime("__show_start", vec![out, text, count])
             }
-            (_, _, Some(Base::Exponent)) => {
-                let number = self.shown(Expr::Text(String::new()), ty, word, true)?;
-                let text = self.kept(vec![number], Ty::String)?.place.word(0);
-                self.runtime("__show_exponent", vec![out, text])
-            }
+
             (_, _, Some(base)) if ty.is_whole() || ty.is_wide() => {
                 let word = match ty {
                     // The bits a negative one has.
