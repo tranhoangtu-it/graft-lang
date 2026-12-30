@@ -69,7 +69,8 @@ impl Parser {
             let msg = "two threads could change a `static mut` at once; write `static NAME: Mutex<T> = Mutex::new(..);`, or an atomic number, which change without `mut`";
             return self.err("E0002", msg.to_string());
         }
-        let (name, _, _) = self.ident("a name")?;
+        // One of a type is `Name::X` in the canonical text, as with `const`.
+        let (name, _, _) = self.function_name()?;
         self.expect(T::Colon)?;
         let is_lazy = matches!(self.peek(), T::Ident(w) if LAZY_TYPES.contains(&w.as_str()));
         if !is_lazy {
