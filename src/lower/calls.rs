@@ -38,6 +38,17 @@ impl<'a> Lowerer<'a> {
         if self.sigs.function(name).is_none() {
             return self.special(n, last_part(name));
         }
+        // `write!(out, ..)` is a call of a function: what its text is made of stays until the
+        // statement is over.
+        const WRITES: [&str; 4] = [
+            "write_text",
+            "write_line",
+            "write_formatted",
+            "write_formatted_line",
+        ];
+        if self.types.has_destructors() && WRITES.contains(&last_part(name)) {
+            self.handed_on = n.kids.get(1);
+        }
         if let Some(function) = name.strip_prefix("std::iter::") {
             if check::chained(self.ty(n)?).is_some() {
                 return internal("a chain as a value");
@@ -385,7 +396,24 @@ impl<'a> Lowerer<'a> {
 
     // ---- what the compiler knows by name ------------------------------------
 
+    /// What `println!(..)`, `format!(..)` and `assert!(..)` make to look at is gone when they are
+    /// done: these macros of Rust have a statement of their own inside.
     fn special(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
+        let is_macro = matches!(
+            name,
+            "print" | "eprint" | "print_text" | "format" | "assert" | "assert_eq"
+        );
+        let is_handed_on = self.handed_on.take().is_some_and(|t| std::ptr::eq(t, n));
+        if !is_macro || is_handed_on || !self.types.has_destructors() {
+            return self.known_by_name(n, name);
+        }
+        let mark = self.vars.len();
+        let mut values = self.known_by_name(n, name)?;
+        self.leave_with(mark, &mut values)?;
+        Ok(values)
+    }
+
+    fn known_by_name(&mut self, n: &'a Node, name: &str) -> R<Vec<Expr>> {
         let first = n.kids.first();
         let arg = || first.ok_or_else(|| format!("internal error: `{name}` of nothing"));
         match name {
@@ -395,6 +423,7 @@ impl<'a> Lowerer<'a> {
                 self.say("__complain", text, owned);
             }
             "print_text" => {
+                self.handed_on = first;
                 let text = self.lend(arg()?, Ty::String)?;
                 let call = self.runtime("__print_text", vec![text]);
                 self.out.push(Stmt::Do(call));
@@ -410,7 +439,7 @@ impl<'a> Lowerer<'a> {
             }
             "assert" => self.assert(n)?,
             "assert_eq" => self.assert_eq(n)?,
-            check::SAME => {
+            check::SAME | check::LOOKED_AT => {
                 let value = arg()?;
                 return self.value_of(value, self.ty(value)?);
             }

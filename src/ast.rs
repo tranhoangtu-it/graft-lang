@@ -350,6 +350,9 @@ pub(crate) const LAZY: &str = "lazy";
 /// What `list.into_iter()` is read as where it can matter that the list is taken apart.
 pub(crate) const ONE_BY_ONE: &str = ".one_by_one";
 
+/// What `place.as_ref()` is read as before a function that would take the value out of the place.
+pub(crate) const AS_REF: &str = ".as_ref";
+
 /// What `x.iter().take(n)` is read as, unless `n` is written as a number. Without the `iter`
 /// it would be the function `take` of a set, which is given a value.
 pub(crate) const TAKE_SOME: &str = ".iter().take";

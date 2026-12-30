@@ -281,6 +281,9 @@ impl<'s> Checker<'s> {
         if n.val == crate::ast::ONE_BY_ONE {
             return self.one_by_one(n, cx);
         }
+        if n.val == crate::ast::AS_REF {
+            return self.left_there(n, want, cx).map(|l| l.ty);
+        }
         // `T::max(a, b)` for a type parameter `T` is `max(a, b)`, which is there for any type,
         // unless a trait of the program gives `T` a function of that name.
         let written = match self.of_param(written, cx) {
@@ -705,6 +708,9 @@ impl<'s> Checker<'s> {
         want: Option<Ty>,
         cx: &mut Cx<'a>,
     ) -> Option<Looked> {
+        if a.kind == Kind::Call && a.val == crate::ast::AS_REF {
+            return self.left_there(a, want, cx);
+        }
         if a.kind != Kind::Ref {
             return self.look(a, want, cx);
         }
@@ -718,6 +724,41 @@ impl<'s> Checker<'s> {
             self.freshen(&a.kids[0]);
         }
         Some(looked)
+    }
+
+    /// `place.as_ref()`: the value stays where it is, which shows if it has a function `drop`. A
+    /// place in the `option` stands for it then. Anything else is the place itself.
+    fn left_there<'a>(
+        &mut self,
+        n: &'a Node,
+        want: Option<Ty>,
+        cx: &mut Cx<'a>,
+    ) -> Option<Looked> {
+        let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, want, cx))?;
+        let of = match cx.resolve(looked.ty) {
+            Ty::Named("option", _) => Some("std::option::seen"),
+            Ty::Named("result", _) => Some("std::result::seen"),
+            _ => None,
+        };
+        let ends = self.sigs.shows_end(cx.resolve(looked.ty));
+        let sigs: &'s Signatures = self.sigs;
+        let Some((full, sig)) = of
+            .filter(|_| ends)
+            .and_then(|full| Some((full, sigs.function(full)?)))
+        else {
+            cx.note(n, looked.ty);
+            cx.note_target(n, super::conversions::LOOKED_AT, &[]);
+            return Some(looked);
+        };
+        let callee = Callee {
+            full: full.to_string(),
+            sig,
+            fits: true,
+            of: None,
+        };
+        let ty = self.call_function(n, "as_ref", callee, Some(looked), None, cx)?;
+        cx.note(n, ty);
+        Some(Looked::made(ty))
     }
 
     /// Whether the library has a function of this name for some kind of value.

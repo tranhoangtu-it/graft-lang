@@ -39,6 +39,31 @@ pub(super) fn only_looks(name: &str) -> bool {
     SAYS_NOTHING.contains(&name) && name != "into_iter"
 }
 
+/// Whether a function of an `Option` or a `Result` takes the value in it over.
+pub(super) fn takes_out(function: &str) -> bool {
+    matches!(
+        function,
+        "map"
+            | "map_or"
+            | "map_or_else"
+            | "map_err"
+            | "and_then"
+            | "and"
+            | "or"
+            | "or_else"
+            | "filter"
+            | "zip"
+            | "is_some_and"
+            | "is_none_or"
+            | "is_ok_and"
+            | "ok"
+            | "ok_or"
+            | "ok_or_else"
+            | "unwrap_or"
+            | "unwrap_or_else"
+    )
+}
+
 /// The names of the types of Rust that go by another one here.
 pub(super) const TYPES: [&str; 7] = [
     "String", "Vec", "Option", "Result", "HashMap", "HashSet", "VecDeque",
@@ -654,6 +679,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         && (TAKES_ONE.contains(&name) || TAKES_NONE.contains(&name));
     let receiver = match goes_on {
         true => call(".by_ref", vec![place_of(receiver)]),
+        false if changes::is_new_lent(&receiver) => receiver,
         false => place_of(receiver),
     };
     args.insert(0, receiver);
@@ -1410,6 +1436,7 @@ impl Parser {
             }
             self.bump()?;
             let changes = self.eat(&T::Mut)? && is_ref;
+            self.refs += usize::from(is_ref);
             // `ref` leaves the value where it is, which shows if it has a function `drop`.
             if changes || is_ref && self.beside.ends {
                 self.lends = Some(changes || self.lends == Some(true));

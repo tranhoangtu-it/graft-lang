@@ -297,6 +297,11 @@ fn get_seen<K, V>(m: &map<K, V>, key: &K) -> option<&mut V> {
     m.values.get_seen(__find(m, key, __hash(key)))
 }
 
+// The places of all values, only to look at them.
+fn values_seen<K, V>(m: &map<K, V>) -> vec<&mut V> {
+    m.values.take_seen(len(m.values))
+}
+
 // The map with its entries the other way round, for a loop that takes one after the other out
 // of it with `__map_next`. Nobody looks for a key in it any more.
 fn __map_apart<K, V>(m: map<K, V>) -> map<K, V> {

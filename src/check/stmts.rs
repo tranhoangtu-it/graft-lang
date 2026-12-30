@@ -290,6 +290,11 @@ impl<'s> Checker<'s> {
         } else {
             None
         };
+        // An array lies in the frame, where nobody frees what its elements own.
+        let want = want.map(|t| match t {
+            Ty::Arr(e, _) if self.sigs.is_owned(cx.resolve(*e)) => Ty::Vec(e),
+            t => t,
+        });
         Self::taken_over(s, cx);
         // A lambda in a variable looks at what is around it as long as it is needed.
         let is_lambda = s.kids[1].kind == Kind::Lambda && s.kind != Kind::LetTuple;

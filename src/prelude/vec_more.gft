@@ -212,23 +212,48 @@ fn min_by_key_seen<T, K>(v: &[T], key: fn(&T) -> K, __line: i64, __site: i64) ->
 }
 
 fn greatest_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<&mut T> {
+    get_seen(v, __greatest_by_at(v, order))
+}
+
+fn least_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<&mut T> {
+    get_seen(v, __least_by_at(v, order))
+}
+
+// Where the greatest element by an order is, the last of several.
+fn __greatest_by_at<T, R>(v: &[T], order: fn(&T, &T) -> R) -> i64 {
     let mut best = 0;
     for i in 1..len(v) {
         if __is_greatest(order, v[i], v[best]) {
             best = i;
         }
     }
-    get_seen(v, best)
+    best
 }
 
-fn least_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R) -> option<&mut T> {
+// Where the least element by an order is, the first of several.
+fn __least_by_at<T, R>(v: &[T], order: fn(&T, &T) -> R) -> i64 {
     let mut best = 0;
     for i in 1..len(v) {
         if __is_least(order, v[i], v[best]) {
             best = i;
         }
     }
-    get_seen(v, best)
+    best
+}
+
+// The greatest or the least element by an order where it is.
+fn max_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> &mut T {
+    if len(v) == 0 {
+        __none_in("max_by");
+    }
+    __own(__element(v, __greatest_by_at(v, order)))
+}
+
+fn min_by_seen<T, R>(v: &[T], order: fn(&T, &T) -> R, __line: i64, __site: i64) -> &mut T {
+    if len(v) == 0 {
+        __none_in("min_by");
+    }
+    __own(__element(v, __least_by_at(v, order)))
 }
 
 // Where an element lies.

@@ -245,6 +245,8 @@ fn misplaced(ty: Ty, at: Position) -> Option<(String, Option<String>)> {
             let hands_on = matches!(name, "option" | "result") || is_tuple(name);
             let inside = match at {
                 Position::Result | Position::Variable if hands_on => at,
+                // `fn show(first: Option<&T>)`, where there is no copy of a `T`.
+                Position::Parameter if hands_on => Position::Variable,
                 _ => Position::Stored,
             };
             args.iter()

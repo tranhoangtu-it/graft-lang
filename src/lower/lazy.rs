@@ -444,7 +444,7 @@ impl<'a> Lowerer<'a> {
                     true => self.spot(n)?.place.address()?,
                     false => {
                         let values = self.value_of(n, ty)?;
-                        self.in_block(values, ty)?
+                        self.in_chain(values, ty)?
                     }
                 };
                 let at = self.steady(place);
@@ -581,7 +581,7 @@ impl<'a> Lowerer<'a> {
             "successors" => {
                 let ty = self.ty(&n.kids[0])?;
                 let first = self.value_of(&n.kids[0], ty)?;
-                let state = Place::at(self.in_block(first, ty)?);
+                let state = Place::at(self.in_chain(first, ty)?);
                 let f = self.function_in(&n.kids[1])?;
                 return Ok(Lazy::Successors { state, f });
             }
@@ -689,7 +689,7 @@ impl<'a> Lowerer<'a> {
             "peekable" => {
                 let whole = Ty::with_args("option", &[from]);
                 let none = vec![Expr::Const(0); self.layouts.width(whole)?];
-                let value = Place::at(self.in_block(none, whole)?);
+                let value = Place::at(self.in_chain(none, whole)?);
                 let state = self.zero();
                 Lazy::Peekable { of, state, value }
             }
@@ -748,7 +748,7 @@ impl<'a> Lowerer<'a> {
             }
             "scan" => {
                 let start = self.value_of(arg()?, types[1])?;
-                let state = self.in_block(start, types[1])?;
+                let state = self.in_chain(start, types[1])?;
                 let f = self.function_in(&n.kids[2])?;
                 Lazy::Scan { of, from, state, f }
             }
@@ -1483,12 +1483,33 @@ impl<'a> Lowerer<'a> {
     }
 
     /// Whoever asked for all values has the chain, whose variables start at `mark`: what it did
-    /// not give goes before the result is used.
+    /// not give goes before the result is used. What was only made to be looked at stays until
+    /// the statement is over.
     pub(super) fn chain_is_over(&mut self, mark: usize, result: &mut [Expr]) -> R<()> {
-        match self.types.has_destructors() {
-            true => self.leave_with(mark, result),
-            false => Ok(()),
+        if !self.types.has_destructors() {
+            return Ok(());
         }
+        let is_own = |v: &usize| self.vars[*v].is_rest || self.vars[*v].is_of_chain;
+        let own: Vec<usize> = (mark..self.vars.len()).rev().filter(is_own).collect();
+        self.after(result, |s| {
+            for v in own {
+                if s.is_full(v) {
+                    s.free_var(v)?;
+                    let width = s.layouts.width(s.vars[v].ty)?;
+                    s.moved(v, 0, width);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Puts something that a chain has for itself into a block of the frame.
+    fn in_chain(&mut self, values: Vec<Expr>, ty: Ty) -> R<Expr> {
+        let at = self.in_block(values, ty)?;
+        if let Some(v) = self.vars.last_mut() {
+            v.is_of_chain = true;
+        }
+        Ok(at)
     }
 
     /// The same for a chain that is ready. `looks` says that `each` need not take the values
@@ -1892,7 +1913,7 @@ impl<'a> Lowerer<'a> {
     /// What a function gave for a loop to go through: a list, or a value with `next`.
     fn source_of(&mut self, values: Vec<Expr>, ty: Ty) -> R<Lazy> {
         if let (Some(_), Ty::Named(name, types)) = (given_by(self.types, ty), ty) {
-            let at = self.in_block(values, ty)?;
+            let at = self.in_chain(values, ty)?;
             let next = crate::types::intern(&format!("{name}::next"));
             let symbol = self.symbol_of(next, types);
             return Ok(Lazy::Next { symbol, at });

@@ -412,6 +412,20 @@ fn append_from<K, V>(m: &mut BTreeMap<K, V>, more: &mut BTreeMap<K, V>) {
     for (k, v) in to_vec(take(&mut more)) { m.insert(k, v); }
 }
 
+// A list of the places of all values, only to look at them.
+fn values_seen<K, V>(m: &BTreeMap<K, V>) -> vec<&mut V> {
+    let out = __new_list(m.size, 8);
+    let mut count = 0;
+    for c in 0..len(m.values) {
+        for i in 0..len(m.values[c]) {
+            count += 1;
+            __poke(out + 8 * count, __element(m.values[c], i));
+        }
+    }
+    __poke(out, count);
+    __own(out)
+}
+
 // The value under a key where it is, only to look at it.
 fn get_seen<K, V>(m: &BTreeMap<K, V>, key: &K) -> option<&mut V> {
     let (c, i) = __btree_find(m.keys, key);

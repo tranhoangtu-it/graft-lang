@@ -185,9 +185,8 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "for m in v.iter().rev() { m.hit(); }",
         "for m in v.iter().filter(|m| m.id > 2) { m.hits.set(9); }",
         "for (i, m) in v.iter().enumerate().skip(1) { if i > 1 { m.hit(); } }",
-        "v.iter().skip(1).for_each(|m| { m.hit(); });",
-        "println!(\"{}\", v.iter().skip(1).any(|m| m.hit() == 1));",
-        "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.hit()).next());",
+        "v.iter().rev().for_each(|m| { m.hit(); });",
+        "v.iter().inspect(|m| { m.hit(); }).for_each(|m| { m.hit(); });",
         "if let Some(m) = v.first() { m.hit(); }",
         "println!(\"{:?}\", v.first().map(|m| m.hit()));",
         "v.last().unwrap().hit();",
@@ -204,6 +203,9 @@ impl Hit for Mark { fn strike(&self) { self.hit(); } }
         "for m in &v { m.hit(); }",
         "for (i, m) in v.iter().enumerate() { if i > 1 { m.hit(); } }",
         "v.iter().for_each(|m| { m.hit(); });",
+        "v.iter().skip(1).for_each(|m| { m.hit(); });",
+        "println!(\"{}\", v.iter().skip(1).any(|m| m.hit() == 1));",
+        "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.hit()).next());",
         "v[2].hit(); let m = &v[1]; m.hit();",
         "println!(\"{}\", v.iter().filter(|m| m.hits.get() == 0).map(|m| m.id).sum::<i32>());",
         "println!(\"{:?}\", v.iter().filter(|m| m.hit() > 0).map(|m| m.id).next());",
@@ -231,8 +233,6 @@ fn what_shows_is_not_called_too_early() {
     let body = |body: &str| format!("fn main() {{ let v = [1, 2, 3]; {body} }}");
     let wrong = [
         "let mut it = v.iter().map(|x| { println!(\"{x}\"); x * 2 }).peekable(); println!(\"{:?}\", it.peek());",
-        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).take(2).collect(); println!(\"{r:?}\");",
-        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).map(|z| { println!(\"{z}\"); z }).collect(); println!(\"{r:?}\");",
     ];
     for wrong in wrong {
         assert_eq!(diag_codes(&body(wrong)), ["E0408"], "{wrong}");
@@ -240,6 +240,8 @@ fn what_shows_is_not_called_too_early() {
     let fine = [
         "let mut it = v.iter().map(|x| x * 2).peekable(); println!(\"{:?}\", it.peek());",
         "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).collect(); println!(\"{r:?}\");",
+        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).take(2).collect(); println!(\"{r:?}\");",
+        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).map(|z| { println!(\"{z}\"); z }).collect(); println!(\"{r:?}\");",
         "let r: Vec<i32> = v.iter().flat_map(|x| { println!(\"{x}\"); vec![*x, 0] }).take(2).collect(); println!(\"{r:?}\");",
     ];
     for fine in fine {

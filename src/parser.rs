@@ -526,6 +526,11 @@ struct Parser {
     /// A `ref` was read in the pattern, so what it is for is lent, to be changed if there was
     /// a `mut` after one.
     lends: Option<bool>,
+    /// How many of these there were so far.
+    refs: usize,
+    /// An arm of the current `match` gives a name without a `ref`, which can take something out
+    /// of the value.
+    takes: bool,
     /// The variables that give their values one by one, each with the token its function
     /// ends before.
     one_by_one: Vec<(String, usize)>,
@@ -625,6 +630,8 @@ impl Parser {
             default_for: None,
             also: Vec::new(),
             lends: None,
+            refs: 0,
+            takes: false,
             one_by_one: Vec::new(),
             handed_out: Vec::new(),
             conversions: HashMap::new(),

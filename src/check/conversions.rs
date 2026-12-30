@@ -18,6 +18,10 @@ pub(crate) const ANY_ERROR: &str = "std::any_error";
 /// The note on `x.into()` where that is `x` itself. No function has this name.
 pub(crate) const SAME: &str = "the same";
 
+/// The note on `place.as_ref()` where the value in the place can be copied, or taken out of it
+/// without that being seen: it says no more than `place`.
+pub(crate) const LOOKED_AT: &str = "looked at";
+
 /// An error by which `?` leaves the function, when more is known about its type.
 pub(super) struct Leaving<'a> {
     node: &'a Node,

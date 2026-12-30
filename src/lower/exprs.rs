@@ -76,6 +76,9 @@ impl<'a> Lowerer<'a> {
         match n.kind {
             Kind::Ref => return self.spot(&n.kids[0]),
             Kind::Unary if n.val == "*" => return self.spot(&n.kids[0]),
+            Kind::Call if matches!(self.target(n), Some((check::LOOKED_AT, _))) => {
+                return self.spot(&n.kids[0]);
+            }
             Kind::Var => {
                 if let Some(spot) = self.variable(&n.val)? {
                     return Ok(spot);

@@ -501,6 +501,12 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
+        // `node.next.as_ref().map(f)` does so as well.
+        let stays_there = matches!(name, "as_ref" | "as_deref")
+            && self.beside.ends
+            && is_place
+            && *self.peek() == T::Dot
+            && matches!(self.peek2(), T::Ident(w) if habits::takes_out(w));
         let may_be_list = |n: &Node| {
             habits::is_place(n) || matches!(n.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat)
         };
@@ -523,6 +529,13 @@ impl Parser {
             _ if calls_own => Node::new(Kind::Call, ".iter", kids),
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
+            _ if stays_there && kids.len() == 1 => {
+                Node::new(Kind::Call, crate::ast::AS_REF, kids)
+            }
+            // The list stays until the statement is over, which can show.
+            "iter" if self.beside.ends && is_list && !is_place && *self.peek() == T::Dot => {
+                Node::new(Kind::Ref, "&", kids)
+            }
             // The list goes away with what is done to it, which can show.
             "into_iter" if self.beside.ends && is_list && *self.peek() == T::Dot => {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)

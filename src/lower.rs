@@ -351,6 +351,8 @@ struct Lowerer<'a> {
     ends_block: bool,
     /// The calls of `zip`, by their addresses, that look how long their sides are.
     counting: Vec<usize>,
+    /// The text that is handed on to a function which writes it.
+    handed_on: Option<&'a Node>,
 }
 
 fn internal<X>(what: impl std::fmt::Display) -> R<X> {
@@ -395,6 +397,7 @@ impl<'a> Lowerer<'a> {
             frames: Vec::new(),
             ends_block: false,
             counting: Vec::new(),
+            handed_on: None,
         }
     }
 

@@ -503,7 +503,9 @@ fn expr(n: &mut Node) {
     let has_base = matches!(n.kind, Kind::Index | Kind::Field)
         || n.kind == Kind::Call && n.val.starts_with('.');
     let is_part = |k: &Node| k.val == "&mut" && super::changes::is_part(&k.kids[0]);
-    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) {
+    // What is made for a function to look at stays longer than what it takes.
+    let is_seen = n.kind == Kind::Call && n.kids.first().is_some_and(changes::is_new_lent);
+    if has_base && n.kids[0].kind == Kind::Ref && !is_part(&n.kids[0]) && !is_seen {
         let base = changes::place_of(n.kids.remove(0));
         n.kids.insert(0, base);
     }

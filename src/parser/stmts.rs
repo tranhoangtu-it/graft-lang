@@ -89,6 +89,24 @@ fn lent_if(lends: Option<bool>, value: Node) -> Node {
     }
 }
 
+/// The same for a `match` whose patterns all have a `ref`, if they name anything: what was made
+/// on the spot is only looked at then, and stays until the statement is over.
+fn lent_whole(lends: Option<bool>, takes: bool, value: Node) -> Node {
+    let is_new = matches!(value.kind, Kind::Call | Kind::StructLit);
+    if lends != Some(false) || takes || !is_new {
+        return lent_if(lends, value);
+    }
+    let span = value.span;
+    Node::new(Kind::Ref, "&", vec![value]).at(span)
+}
+
+/// How many names a pattern gives to what it finds.
+fn names_in(p: &Node) -> usize {
+    let bound = crate::ast::binding(p);
+    let names = bound.iter().flat_map(|b| names::all(&b.val));
+    names.filter(|n| *n != "_").count()
+}
+
 /// What is made on the spot in `&make().part`, and whether only a part of it is lent.
 fn lent_of_new(n: &mut Node) -> Option<(&mut Node, bool)> {
     if n.kind != Kind::Ref {
@@ -549,7 +567,8 @@ impl Parser {
         let is_there = *self.peek() == T::Star;
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
-        self.stays_apart(&mut init, has_parts);
+        let is_opened = self.beside.ends && self.is_opened(&name);
+        self.stays_apart(&mut init, has_parts || is_opened);
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -842,6 +861,17 @@ impl Parser {
         format!("_kept_by_let_{}", self.kept)
     }
 
+    /// Whether something is taken out of the variable below where it stands for a value that
+    /// was lent: `match name {`, `if let Some(x) = name {`, `for x in name {`.
+    fn is_opened(&self, name: &str) -> bool {
+        let rest = &self.toks[self.pos..];
+        let end = rest.iter().position(|t| t.t == T::Fn).unwrap_or(rest.len());
+        rest[..end].windows(3).any(|w| {
+            let is_it = matches!(&w[1].t, T::Ident(own) if own == name);
+            is_it && w[2].t == T::LBrace && matches!(w[0].t, T::Match | T::Assign | T::In)
+        })
+    }
+
     /// `let r = &make().part;` keeps all that was made as long as its variables. In a program
     /// where that shows it has a variable of its own. What is lent as a whole has one already,
     /// unless it is taken apart.
@@ -865,7 +895,7 @@ impl Parser {
     /// function `drop`.
     fn left_there(&self, value: Node) -> Node {
         let is_seen = self.beside.ends && self.seen_until == self.last_end;
-        lent_if(is_seen.then_some(false), value)
+        lent_whole(is_seen.then_some(false), false, value)
     }
 
     /// The condition for the names before an `@` in the pattern that was just read.
@@ -952,7 +982,9 @@ impl Parser {
         let (start, _) = self.expect(T::If)?;
         if self.eat(&T::Let)? {
             // Its braces are its own, also where those of a block come next.
+            let refs = self.refs;
             let pattern = self.in_header(false, Self::pattern)?;
+            let takes = names_in(&pattern) > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
@@ -960,7 +992,7 @@ impl Parser {
             let value = self.left_there(value);
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
-            let value = lent_if(lends, habits::as_matched(value));
+            let value = lent_whole(lends, takes, habits::as_matched(value));
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let then = self.block()?;
@@ -1011,14 +1043,16 @@ impl Parser {
     pub(super) fn while_stmt(&mut self) -> R<Node> {
         let (start, after) = self.expect(T::While)?;
         if self.eat(&T::Let)? {
+            let refs = self.refs;
             let pattern = self.in_header(false, Self::pattern)?;
+            let takes = names_in(&pattern) > self.refs - refs;
             let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
             let mut value = self.left_there(value);
             let held = hold_lock(&mut value);
-            let value = lent_if(lends, habits::as_matched(value));
+            let value = lent_whole(lends, takes, habits::as_matched(value));
             let known = self.known.len();
             self.hides_bound(std::slice::from_ref(&pattern));
             let body = self.block()?;
@@ -1205,6 +1239,7 @@ impl Parser {
             kids.push(value);
         }
         let mut end_comments = Vec::new();
+        let takes = std::mem::take(&mut self.takes);
         let end = self.in_header(false, |p| {
             while *p.peek() != T::RBrace {
                 if *p.peek() == T::Eof {
@@ -1220,7 +1255,8 @@ impl Parser {
         })?;
         let lends = std::mem::take(&mut self.lends);
         let value = kids.remove(0);
-        kids.insert(0, lent_if(lends, value));
+        let takes = std::mem::replace(&mut self.takes, takes);
+        kids.insert(0, lent_whole(lends, takes, value));
         let whole = Node::new(Kind::Match, "", kids)
             .at(self.span(start, end))
             .with_end_comments(end_comments);
@@ -1236,9 +1272,11 @@ impl Parser {
     fn bare_arm(&mut self) -> R<Node> {
         let start = self.cur().start;
         self.eat(&T::Pipe)?;
+        let refs = self.refs;
         let mut kids = self.patterns()?;
         let known = self.known.len();
         self.hides_bound(&kids);
+        self.takes |= kids.iter().map(names_in).sum::<usize>() > self.refs - refs;
         let lends = std::mem::take(&mut self.lends);
         let also = std::mem::take(&mut self.also);
         kids.extend(self.guard()?);

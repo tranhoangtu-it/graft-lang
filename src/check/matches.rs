@@ -237,7 +237,8 @@ impl<'s> Checker<'s> {
         }
         let lent = value.kind == Kind::Ref;
         let mode = if looked.spot.is_none() {
-            match asks_for_elements {
+            // `match &make() { .. }` only looks at what was made, which goes with the statement.
+            match asks_for_elements || lent {
                 true => Mode::Look,
                 false => Mode::Take,
             }

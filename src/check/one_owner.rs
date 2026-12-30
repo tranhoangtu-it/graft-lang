@@ -125,7 +125,7 @@ impl Checker<'_> {
         list: Option<&Looked>,
         cx: &Cx<'_>,
     ) -> Option<String> {
-        const LENT: [&str; 16] = [
+        const LENT: [&str; 18] = [
             "first",
             "last",
             "get",
@@ -138,6 +138,8 @@ impl Checker<'_> {
             "least_by_key",
             "max_by_key",
             "min_by_key",
+            "max_by",
+            "min_by",
             "greatest_by",
             "least_by",
             "skip",
@@ -151,6 +153,8 @@ impl Checker<'_> {
                 full,
                 "std::map::get"
                     | "std::BTreeMap::get"
+                    | "std::map::values"
+                    | "std::BTreeMap::values"
                     | "std::deque::get"
                     | "std::deque::front"
                     | "std::deque::back"
@@ -184,7 +188,7 @@ impl Checker<'_> {
     /// Whether a function for lists goes through one of places that `only_seen` made: the
     /// elements have a function `drop`, so nobody can have copies of them instead.
     pub(super) fn goes_through_places(&self, full: &str, ty: Ty) -> bool {
-        const GO_THROUGH: [&str; 32] = [
+        const GO_THROUGH: [&str; 34] = [
             "all",
             "any",
             "chain",
@@ -206,7 +210,9 @@ impl Checker<'_> {
             "least_by",
             "least_by_key",
             "map",
+            "max_by",
             "max_by_key",
+            "min_by",
             "min_by_key",
             "nth",
             "position",
@@ -257,13 +263,23 @@ impl Checker<'_> {
                 ty.is_none_or(|t| self.sigs.is_owned(t))
             };
             let owned = fields.iter().find(owns).map(|n| n.val.as_str());
+            // Nothing can be taken out of what has a function `drop` itself, so Rust takes all
+            // of it for a field that is no copy.
+            let has_drop = ty.is_some_and(|t| self.sigs.destructor(t).is_some());
             let msg = match (is_thread, whole, fields.first(), owned) {
-                (true, false, Some(field), _) => format!(
-                    "the thread uses only `{0}`, and `{name}` has a function `drop`: in Rust `{name}` can stay behind then and go away later than the thread; take `{0}` out of it before, `let part = {0};`, or let the thread have all of it: `let {name} = {name};` as its first statement",
+                (true, false, _, Some(_)) if has_drop => continue,
+                (true, false, Some(_), Some(field)) => format!(
+                    "the thread uses only `{field}`, and `{name}` has values with a function `drop` in it: in Rust the rest of `{name}` can stay behind then and go away later than the thread; let the thread have all of it: `let {name} = {name};` as its first statement"
+                ),
+                (true, false, Some(field), None) => format!(
+                    "the thread uses only `{0}`, which is copied, and `{name}` has a function `drop`: in Rust `{name}` stays behind then and goes away later than the thread; take `{0}` out of it before, `let part = {0};`, or let the thread have all of it: `let {name} = {name};` as its first statement",
                     field.val
                 ),
                 (false, ..) if !self.shows_when(var, n, cx) => continue,
                 (false, true, ..) => format!(
+                    "`{name}` has a function `drop`, and with `move` it would go away with this lambda, which only looks at it here; leave out `move`, and `{name}` goes away at the end of its own block"
+                ),
+                (false, false, _, Some(_)) if has_drop => format!(
                     "`{name}` has a function `drop`, and with `move` it would go away with this lambda, which only looks at it here; leave out `move`, and `{name}` goes away at the end of its own block"
                 ),
                 (false, false, _, Some(field)) => format!(

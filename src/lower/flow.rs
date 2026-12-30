@@ -52,6 +52,8 @@ pub(super) struct Var<'a> {
     pub(super) of_param: Option<usize>,
     /// It holds what is there of a value while the rest is worked out.
     pub(super) is_half: bool,
+    /// It belongs to a chain, which is gone when all its values were asked for.
+    pub(super) is_of_chain: bool,
 }
 
 impl<'a> Var<'a> {
@@ -72,6 +74,7 @@ impl<'a> Var<'a> {
             is_unset: false,
             of_param: None,
             is_half: false,
+            is_of_chain: false,
         }
     }
 }
@@ -361,7 +364,7 @@ impl<'a> Lowerer<'a> {
 
     // ---- freeing ----------------------------------------------------------
 
-    fn free_var(&mut self, var: usize) -> R<()> {
+    pub(super) fn free_var(&mut self, var: usize) -> R<()> {
         let v = &self.vars[var];
         if v.owners.is_empty() {
             return Ok(());
@@ -375,6 +378,9 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         }
         if v.is_rest {
+            if self.is_dead((var, 0)) {
+                return Ok(());
+            }
             let args = place.words(2);
             let call = self.glue_call(Glue::DropRest, ty, args);
             self.out.push(Stmt::Do(call));
