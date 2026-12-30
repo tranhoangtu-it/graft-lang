@@ -11,9 +11,10 @@
 
 use crate::ast::{Kind, Node};
 use crate::defs::{last_part, Signatures};
-use crate::types::{Ty, Whole, LEN, U64};
+use crate::types::{Ty, LEN, RANGE, U64};
 
 use super::context::Cx;
+use super::rust_kinds::{self, Takes};
 use super::wide::made_by;
 use super::Checker;
 
@@ -44,15 +45,12 @@ pub(super) struct Unkinded {
     ends_range: bool,
 }
 
-/// How many functions that call each other are looked through for what reads a value.
-const MOST_CALLS: usize = 4;
-
 impl Checker<'_> {
     /// Says of the numbers without a kind that functions of the program gave whether they were
     /// read, and gives them all a kind.
     pub(super) fn settle_kinds(&self, cx: &mut Cx<'_>) {
         for (ty, function) in std::mem::take(&mut cx.made) {
-            if matches!(cx.resolve(ty), Ty::Unkinded(_)) && self.reads(&function, MOST_CALLS) {
+            if matches!(cx.resolve(ty), Ty::Unkinded(_)) && self.reads(&function, &mut Vec::new()) {
                 cx.read.push(ty);
             }
         }
@@ -60,34 +58,41 @@ impl Checker<'_> {
     }
 
     /// Whether a function of the program makes a value of a type that its call decides of a text
-    /// or of another number.
-    fn reads(&self, function: &str, depth: usize) -> bool {
-        let of = |n: &Node| {
+    /// or of another number, or calls one that does. `seen` are those that were looked at before.
+    fn reads<'n>(&'n self, function: &str, seen: &mut Vec<&'n str>) -> bool {
+        let mut items = self.project.items.iter();
+        let found = items.find(|f| f.kind == Kind::Fn && f.val == function);
+        match found {
+            Some(f) if !seen.contains(&f.val.as_str()) => {
+                seen.push(&f.val);
+                self.reads_in(f, seen)
+            }
+            _ => false,
+        }
+    }
+
+    fn reads_in<'n>(&'n self, n: &'n Node, seen: &mut Vec<&'n str>) -> bool {
+        if n.kind == Kind::Call {
             let name = n.val.split("::<").next().unwrap_or(&n.val);
             let last = last_part(name.trim_start_matches('.'));
-            let is_own = depth > 0 && self.sigs.makes_any(last);
-            matches!(last, "parse" | "try_into" | "from_str" | "try_from")
-                || is_own
-                    && self
-                        .project
-                        .items
-                        .iter()
-                        .any(|f| last_part(&f.val) == last && self.reads(&f.val, depth - 1))
-        };
-        fn any(n: &Node, of: &dyn Fn(&Node) -> bool) -> bool {
-            n.kind == Kind::Call && of(n) || n.kids.iter().any(|k| any(k, of))
+            if matches!(last, "parse" | "try_into" | "from_str" | "try_from") {
+                return true;
+            }
+            let has_name = |f: &&Node| last_part(&f.val) == last;
+            let mut called = self.project.items.iter().filter(has_name);
+            if self.sigs.makes_any(last) && called.any(|f| self.reads(&f.val, seen)) {
+                return true;
+            }
         }
-        let mut items = self.project.items.iter();
-        items.any(|f| f.kind == Kind::Fn && f.val == function && any(f, &of))
+        n.kids.iter().any(|k| self.reads_in(k, seen))
     }
 }
-
 impl Cx<'_> {
     /// The type of a whole number as it is written, where a `want` is called for.
     pub(super) fn written_number(&mut self, want: Option<Ty>) -> Ty {
         match want {
             Some(ty @ Ty::Unkinded(_)) => ty,
-            None | Some(Ty::Infer(_)) if self.has_kinds => self.fresh_unkinded(),
+            None | Some(Ty::Infer(_) | Ty::Dyn(..)) if self.has_kinds => self.fresh_unkinded(),
             _ => Ty::I64,
         }
     }
@@ -201,15 +206,17 @@ impl Cx<'_> {
     }
 
     /// The type that a function of the library, called by `n`, wants its argument `at` to be. Where
-    /// the library takes an `i64`, Rust says more: `x.min(y)` takes another one of the kind of `x`,
-    /// `u8::max(a, b)` two of the kind it is written with, `x.pow(y)` a `u32`, and the rest are
-    /// counts and positions.
+    /// the library takes an `i64`, Rust says more, see `rust_kinds.rs`.
     pub(super) fn asked_by_library(&mut self, n: &Node, at: usize, param: Ty) -> Ty {
         if !self.has_kinds {
             return param;
         }
         if at == 0 && matches!(self.resolve(param), Ty::I64 | Ty::Infer(_)) {
-            // `u8::try_from(n)` takes any of them.
+            // `char::from(n)`
+            if n.val == "to_char::<u8>" {
+                return rust_kinds::U8;
+            }
+            // `u8::max(a, b)`. `u8::try_from(n)` takes any of them.
             let written = n.val.split_once("::").filter(|(_, f)| !f.contains("from"));
             let owner = written.and_then(|(owner, _)| made_by(owner));
             if let Some(kind) = owner.filter(|t| t.is_whole()) {
@@ -217,23 +224,41 @@ impl Cx<'_> {
                 return kind;
             }
         }
-        if param != Ty::I64 {
+        if param == RANGE {
+            // One before a dot is of any kind, and any other one says which part is meant.
+            let is_part = !n.val.starts_with('.') || at > 0;
+            let kind = is_part.then(|| self.position());
+            return Ty::range_of(kind.unwrap_or_else(|| self.fresh_unkinded()));
+        }
+        let (Ty::I64, Some(Ty::Named(full, _))) = (param, n.target.get()) else {
             return param;
-        }
-        let counts = |name: &str| {
-            let name = name.rsplit("::").next().unwrap_or(name);
-            ["pow", "shl", "shr", "rotate_"]
-                .iter()
-                .any(|c| name.contains(c))
         };
-        let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
-        match first.filter(|_| at > 0) {
-            // An exponent, and by how many bits something is moved.
-            Some(t) if (t.is_whole() || t.is_wide()) && counts(&n.val) => Ty::Int(Whole::U32),
-            Some(t) if t.has_point() && counts(&n.val) => Ty::Int(Whole::I32),
-            Some(t) if t.is_whole() => t,
-            _ => self.position(),
+        match rust_kinds::taken(full, at) {
+            Takes::Kind(kind) => kind,
+            Takes::Position => self.position(),
+            Takes::Same => {
+                let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
+                let kind = first.map(|t| t.items().filter(|_| t.is_range()).unwrap_or(t));
+                let kind = kind.filter(|t| at > 0 && t.is_whole());
+                kind.unwrap_or_else(|| self.fresh_unkinded())
+            }
         }
+    }
+
+    /// Of what kind the numbers are that a function of the library, called by `n`, gives as those
+    /// of 64 bits.
+    pub(super) fn given_by_library(&mut self, n: &Node, ret: Ty) -> Ty {
+        let (true, Some(Ty::Named(full, _))) = (self.has_kinds, n.target.get()) else {
+            return ret;
+        };
+        let owner = n.val.split_once("::").and_then(|(owner, _)| made_by(owner));
+        let first = n.kids.first().and_then(|k| k.ty.get());
+        let of = owner.or(first.map(|t| self.resolve(t.target())));
+        // A number that was used as a position was asked as the length it is.
+        let is_length = full.starts_with("std::u64::") && of.is_some_and(|t| self.is_position(t));
+        let of = if is_length { Some(LEN) } else { of };
+        let kind = of.and_then(|of| rust_kinds::given(full, &n.val, of));
+        ret.map(&mut |t| kind.filter(|_| matches!(t, Ty::I64 | U64)))
     }
 
     /// Gives a kind to every number that has none at the end of the function.
@@ -245,7 +270,7 @@ impl Cx<'_> {
         for u in std::mem::take(&mut self.unkinded) {
             let kind = match (read.contains(&Ty::Unkinded(u.at)), u.is_position) {
                 (true, true) => U64,
-                (true, false) => Ty::Int(Whole::I32),
+                (true, false) => rust_kinds::I32,
                 (false, true) => LEN,
                 (false, false) => Ty::I64,
             };

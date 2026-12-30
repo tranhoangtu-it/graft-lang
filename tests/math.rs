@@ -139,9 +139,10 @@ const HYPERBOLIC_RUST: [&str; 2] = [
     include_str!("math/rust_hyperbolic_linux.txt"),
 ];
 
-/// Lines `name x answer`, the numbers as their bits.
+/// Lines `name x answer`, the numbers as their bits, with a sign or without.
 fn hyperbolic_lines(text: &str) -> Vec<(&str, i64, f64)> {
-    let number = |part: Option<&str>| part.and_then(|n| n.parse::<i64>().ok()).expect("bits");
+    let bits = |n: &str| n.parse::<i128>().map(|n| n as i64).ok();
+    let number = |part: Option<&str>| part.and_then(bits).expect("bits");
     let line = |line| {
         let mut parts = str::split(line, ' ');
         let name = parts.next().expect("a name");
@@ -304,7 +305,7 @@ fn a_product_and_a_sum_are_rounded_once() {
     let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
     let answers: Vec<String> = cases
         .iter()
-        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
+        .map(|[x, y, z]| x.mul_add(*y, *z).to_bits().to_string())
         .collect();
     // The plain product and sum would be wrong in many of them.
     let plain = cases
@@ -407,7 +408,7 @@ fn a_product_and_a_sum_are_rounded_once_at_the_ends_of_the_range() {
     let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
     let answers: Vec<String> = cases
         .iter()
-        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
+        .map(|[x, y, z]| x.mul_add(*y, *z).to_bits().to_string())
         .collect();
     for ran in common::run_everywhere("fused-ends", FUSED, &(lines.join("\n") + "\n")) {
         assert_eq!((ran.err.as_str(), ran.code), ("", 0));

@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, Whole, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, RANGE, U64};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -122,45 +122,10 @@ fn starts_over(name: &str) -> bool {
         && name != "abs_diff"
 }
 
-/// The kind of number that a function of the library gives in Rust, called as `written` for a
-/// value of type `of`, where the library gives another one: that, and what it is.
-fn kind_given(written: &str, full: &str, ret: Ty, of: Option<Ty>) -> Option<(Ty, Ty)> {
-    // How many bits there are, and digits.
-    const SMALL: [&str; 9] = [
-        "count_ones",
-        "count_zeros",
-        "leading_zeros",
-        "leading_ones",
-        "trailing_zeros",
-        "trailing_ones",
-        "ilog2",
-        "ilog10",
-        "to_digit",
-    ];
-    let name = full.strip_prefix("std::")?.rsplit("::").next()?;
-    if SMALL.contains(&name) {
-        return Some((Ty::I64, Ty::Int(Whole::U32)));
-    }
-    // How large a number is, and how far it is from another one.
-    if name == "abs" && written.ends_with("unsigned_abs") || name == "abs_diff" && of != Some(LEN) {
-        let to = match of? {
-            // `5i64` is one without a kind as well: its suffix says nothing new.
-            Ty::I64 | Ty::Unkinded(_) => U64,
-            Ty::Int(Whole::I8) => Ty::Int(Whole::U8),
-            Ty::Int(Whole::I16) => Ty::Int(Whole::U16),
-            Ty::Int(Whole::I32) => Ty::Int(Whole::U32),
-            kind @ Ty::Int(_) => kind,
-            _ => return None,
-        };
-        return Some((ret, to));
-    }
-    // The other functions of an `i64` give a short number again when they are asked about one.
-    if let Some(kind @ Ty::Int(_)) = of.filter(|t| *t != LEN && full.starts_with("std::i64::")) {
-        return Some((Ty::I64, kind));
-    }
-    // Asked of a number without a sign, the answer about a length is one again.
-    let stays = of == Some(LEN) && full.starts_with("std::u64::") && !starts_over(name);
-    stays.then_some((U64, LEN))
+/// Whether what a function of numbers without a sign says about a length is a length again.
+fn stays_length(full: &str) -> bool {
+    let name = full.strip_prefix("std::u64::");
+    name.is_some_and(|name| !starts_over(name))
 }
 
 /// Where to look for a function that the module of a type does not have: any collection
@@ -570,24 +535,27 @@ impl<'s> Checker<'s> {
                 return Some(made);
             }
         }
-        let Some(callee) = found else {
+        let Some(mut callee) = found else {
             self.unknown_function(n, name, method, first.as_ref(), cx);
             return None;
         };
         let of = first.as_ref().map(|l| cx.resolve(l.ty));
-        let is_number = matches!(of, Some(Ty::I64 | Ty::Unkinded(_)));
-        if is_number && callee.full.contains('<') && !self.is_kind_known(&n.kids[0], name, cx) {
-            return None;
+        if let Some(of) = of.filter(|_| callee.full.contains('<')) {
+            if !self.is_kind_known(&n.kids[0], of, name, cx) {
+                return None;
+            }
+            if matches!(of, Ty::Unkinded(_)) {
+                // Now that it has a kind, the function is the one for that.
+                let known = self.resolve_callee(n, name, method, first.as_ref(), cx);
+                callee = known.unwrap_or(callee);
+            }
         }
-        let kind = match self.sigs.runtime {
-            true => None,
-            false => kind_given(&n.val, &callee.full, callee.sig.ret, of),
-        };
+        let stays = of == Some(LEN) && !self.sigs.runtime && stays_length(&callee.full);
         let made = self.call_function(n, name, callee, first, want, cx)?;
-        let Some((from, to)) = kind else {
+        if !stays {
             return Some(made);
-        };
-        let made = cx.resolve(made).map(&mut |t| (t == from).then_some(to));
+        }
+        let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
         cx.note(n, made);
         Some(made)
     }
@@ -1084,7 +1052,8 @@ impl<'s> Checker<'s> {
             self.arguments(n, &sig.params, first, &kept, cx);
             Self::note_chain(n, sig.ret, cx);
             Self::note_lent(sig.ret, cx);
-            return Some(Self::given_back(sig.ret, sig.never, cx));
+            let ret = cx.given_by_library(n, sig.ret);
+            return Some(Self::given_back(ret, sig.never, cx));
         }
         let args: Vec<Ty> = sig.generics.iter().map(|_| cx.fresh()).collect();
         let mut written = std::mem::take(&mut cx.type_args).unwrap_or_default();
@@ -1131,6 +1100,11 @@ impl<'s> Checker<'s> {
         }
         for (i, of) in &sig.bounds {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
+        }
+        // `"7".parse().unwrap_or(18446744073709551615)` for an `i128`
+        let wide = want.filter(|t| t.is_wide() && n.kids.iter().any(super::wide::is_large));
+        if let (Ty::Infer(_), Some(wide)) = (ret, wide) {
+            cx.unify(ret, wide);
         }
         self.adopt(ret, want, cx);
         if let Some(kind) = want.map(|t| cx.resolve(t)).filter(|t| t.is_whole()) {
@@ -1374,7 +1348,7 @@ impl<'s> Checker<'s> {
             // The left side of `a[i]` and `a += b` is lent as the one before a dot is.
             let is_operator = matches!(n.kind, Kind::Index | Kind::Binary | Kind::AssignIndex);
             let receiver = i == 0 && (n.val.starts_with('.') || is_operator);
-            let asked = match is_of_library && !receiver {
+            let asked = match is_of_library && (!receiver || *param == RANGE) {
                 true => cx.asked_by_library(n, i, *param),
                 false => *param,
             };

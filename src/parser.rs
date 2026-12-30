@@ -96,7 +96,8 @@ pub struct Beside {
     pub types: Vec<String>,
     /// The traits, which can have the name of one of Rust's too.
     pub traits: Vec<String>,
-    /// Functions of the program such as `as_str`, which say nothing for other values.
+    /// Functions of the program such as `as_str`, which say nothing for other values, and those
+    /// that bear the name of one of Rust's numbers, such as `try_from`.
     pub says: Vec<String>,
     /// Functions that a trait asks for and that a number has by itself, such as `sin`.
     pub of_numbers: Vec<String>,
@@ -186,7 +187,8 @@ impl Beside {
     }
 
     fn says(&mut self, own: &str) {
-        if habits::is_own_too(own) && !self.says.iter().any(|s| s == own) {
+        let is_known = habits::is_own_too(own) || said::belongs_to_numbers(own);
+        if is_known && !self.says.iter().any(|s| s == own) {
             self.says.push(own.to_string());
             self.says.sort();
         }

@@ -244,6 +244,20 @@ impl Signatures {
         Some((full.clone(), self.function(full)?))
     }
 
+    /// The kinds of whole numbers for which the program has a function of this name.
+    pub(crate) fn kinds_with(&self, function: &str) -> Vec<Ty> {
+        let kinds = [Whole::I32, Whole::I16, Whole::I8, Whole::U8, Whole::U16];
+        let kinds = kinds
+            .into_iter()
+            .chain([Whole::U32, Whole::U64])
+            .map(Ty::Int);
+        let has = |t: &Ty| {
+            let of = format!("<{}>::{function}", t.name());
+            self.impls.contains_key(&of)
+        };
+        kinds.chain([Ty::I64]).filter(has).collect()
+    }
+
     /// Whether the program has a function of this name for an `i32` and another for an `i64`.
     pub(crate) fn has_both_kinds(&self, function: &str) -> bool {
         let has = |kind: &str| self.impls.contains_key(&format!("<{kind}>::{function}"));

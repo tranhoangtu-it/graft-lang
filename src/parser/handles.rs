@@ -364,14 +364,7 @@ impl Parser {
             ("arc", "from", 1) => habits::call("arc::new", args),
             ("atomic", "new", 1) => {
                 let kind = atomic_kind(owner).unwrap_or(Ty::I64);
-                let convert = |x: Node| match kind {
-                    Ty::Int(kind) => {
-                        let span = x.span;
-                        habits::call(&format!("to_{}", kind.name()), vec![x]).at(span)
-                    }
-                    _ => x,
-                };
-                habits::call("atomic::new", args.into_iter().map(convert).collect())
+                habits::call(&format!("atomic::new::<{}>", kind.name()), args)
             }
             _ => habits::call(&format!("{own}::{last}"), args),
         })

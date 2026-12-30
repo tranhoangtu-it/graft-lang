@@ -1,0 +1,37 @@
+0.005 500 5
+0.125 8 1
+0.5 8 -1
+0.5
+0.25
+Some(4.0)
+0.6666666666666666
+8 8
+Some(9) 9
+16 4
+Some(0)
+Ok(255) Ok(3)
+Some(7) Some('7')
+Some('B') Some('C')
+A B
+D
+Some(4) 0
+3 255
+7 -5
+9
+fine -45 true true
+fine 45 false true
+too far 300 true false
+fine 0 true false
+fine 0 true false
+true 3
+false
+true
+true false
+[1] [2, 3]
+[3] [2]
+xbc
+x bc
+[2, 3]
+[1, 2] [9, 3, 4]
+[3, 4, 9] Some(3) Some(4)
+abab

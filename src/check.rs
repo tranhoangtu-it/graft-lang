@@ -28,6 +28,7 @@ mod matches;
 mod objects;
 mod operators;
 mod places;
+mod rust_kinds;
 mod short_floats;
 mod special;
 mod stmts;

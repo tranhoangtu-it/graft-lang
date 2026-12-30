@@ -318,3 +318,32 @@ fn clamp_takes_the_lower_bound_first() {
     );
     assert_eq!(run_full(&main_of("print(clamp(5, 1, 3));")).out, "3\n");
 }
+
+/// A base that no digits are for stops the program, also when it is only known then.
+#[test]
+fn digits_are_for_a_base_up_to_36() {
+    for call in [
+        "'1'.to_digit(37)",
+        "'1'.to_digit(1)",
+        "'x'.to_digit(0)",
+        "char::from_digit(1, 37)",
+    ] {
+        let ran = run_full(&main_of(&format!("print({call}.is_some());")));
+        assert_eq!((ran.out.as_str(), ran.code), ("", 101), "{call}");
+        assert!(ran.err.starts_with("error: a base is "), "{}", ran.err);
+    }
+}
+
+/// Days and seconds are added to a date by numbers that can be negative, also those that are read.
+#[test]
+fn what_is_added_to_a_date_can_be_read() {
+    let src = main_of(
+        "let day = DateTime::new(2026, 12, 30, 12, 0, 0).unwrap();
+        let back = \"-5\".parse().unwrap_or(0);
+        print(day.add_days(back));
+        print(day.add_days(\"-1\".parse().unwrap_or(0)));
+        print(day.add_seconds(\"-60\".parse().unwrap_or(0)));",
+    );
+    let days = "2026-12-25T12:00:00Z\n2026-12-29T12:00:00Z\n2026-12-30T11:59:00Z\n";
+    assert_eq!(run_full(&src).out, days);
+}

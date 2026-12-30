@@ -878,6 +878,8 @@ impl Parser {
                 if let Ty::Named(own, args) = ty {
                     name = format!("{}::{last}", owner_name(own));
                     types = args.to_vec();
+                } else if ty.is_scalar() {
+                    name = format!("{}::{last}", ty.name());
                 }
             }
         }
@@ -955,6 +957,16 @@ impl Parser {
                         Some(n) => Ok(n.at(at)),
                         None => self.err("E0005", NO_LENGTH.to_string()),
                     };
+                }
+                if let Some(reader) = said::reader(&name).filter(|_| args.len() == 1) {
+                    let span = self.span(s, end);
+                    return Ok(match (&*name, types.as_slice()) {
+                        (name, [ty]) if name.ends_with("TryInto::try_into") => {
+                            habits::call(&format!("{}::try_from", ty.name()), args)
+                        }
+                        _ => habits::method(reader, args, &types),
+                    }
+                    .at(span));
                 }
                 let is_read = !types.is_empty() && args.iter().any(said::reads);
                 let args = match self.stream_function(&name, args) {
