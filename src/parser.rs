@@ -92,6 +92,9 @@ pub struct Beside {
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
+    /// The text is the library's, where a small `some` or `err` is always the variant: one of
+    /// its functions is read alone as well, and has to be what it is in its file.
+    pub graft_way: bool,
 }
 
 /// Names of types of Rust that stand for something else unless a file declares them.
@@ -167,6 +170,15 @@ pub fn parse_in(src: &str, file: u32, module: &str) -> R<ParsedFile> {
     parse_all(src, file, module).map_err(|mut errors| errors.swap_remove(0))
 }
 
+/// Parses a file of the library, or one function of it.
+pub(crate) fn parse_library(src: &str, file: u32) -> R<ParsedFile> {
+    let beside = Beside {
+        graft_way: true,
+        ..Beside::default()
+    };
+    parse_with(src, file, "", beside).map_err(|mut errors| errors.swap_remove(0))
+}
+
 /// Parses text that stands beside other declarations.
 pub(crate) fn parse_beside(src: &str, module: &str, beside: &Beside) -> R<ParsedFile> {
     parse_with(src, 0, module, beside.clone()).map_err(|mut errors| errors.swap_remove(0))
@@ -216,7 +228,7 @@ fn parse_with(
         errors.truncate(MAX_ERRORS);
         return Err(errors);
     }
-    let has_own = own_names::mark(&mut toks);
+    let has_own = !beside.graft_way && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
     p.keeps_stars = beside.stars;
     p.beside = beside;

@@ -10,7 +10,7 @@ use crate::check;
 use crate::defs::{self, Signatures, Unread, LIBRARY, RESERVED_PREFIX};
 use crate::lexer::SyntaxError;
 use crate::link::{foreign_symbol, Os};
-use crate::parser::parse_file;
+use crate::parser::parse_library;
 use crate::project::{Project, SourceFile};
 use crate::types::{guarded_type, Whole};
 
@@ -164,7 +164,7 @@ pub fn project(os: Os) -> Result<Project, String> {
     let mut files = Vec::new();
     let mut items = Vec::new();
     for (module, text) in sources(os) {
-        let parsed = parse_file(text, files.len() as u32).map_err(|e| broken(&e))?;
+        let parsed = parse_library(text, files.len() as u32).map_err(|e| broken(&e))?;
         items.extend(parsed.items.into_iter().map(|i| in_library(i, module)));
         files.push(SourceFile::new(PATH, text));
     }
@@ -296,7 +296,7 @@ fn move_down(n: &Node, lines: u32) {
 }
 
 fn parse_one(text: &str, file: u32, module: &str) -> Result<Node, String> {
-    let mut items = parse_file(text, file).map_err(|e| broken(&e))?.items;
+    let mut items = parse_library(text, file).map_err(|e| broken(&e))?.items;
     match (items.pop(), items.pop()) {
         (Some(item), None) => Ok(in_library(item, module)),
         _ => Err(format!("the library does not have one item in `{text}`")),

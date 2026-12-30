@@ -265,8 +265,8 @@ impl<'s> Checker<'s> {
         // here: no function of the program is called that way in Rust.
         let of_library = looked
             .as_ref()
-            .is_some_and(|l| self.is_of_library(cx.resolve(l.ty)));
-        let names_library = names_library(&n.val, written);
+            .is_some_and(|l| !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
+        let names_library = !self.sigs.runtime && names_library(&n.val, written);
         let name = match same {
             _ if has_own => written,
             Some(known) if method && (is_builtin(known) || of_library) => known,
@@ -399,7 +399,7 @@ impl<'s> Checker<'s> {
         // With a dot, a value of the library has the library's, not a `find` of the program.
         let of_value = first
             .as_ref()
-            .is_some_and(|l| method && self.is_of_library(cx.resolve(l.ty)));
+            .is_some_and(|l| method && !self.sigs.runtime && self.is_of_library(cx.resolve(l.ty)));
         let known = |c: &Callee<'_>| {
             (c.fits || first.is_none()) && (!of_value || of_library(c) || c.of.is_some())
         };
@@ -540,10 +540,11 @@ impl<'s> Checker<'s> {
         let plain = elsewhere.or(plain);
         // `std::max(a, b)` and `i64::max(a, b)` are never a function `max` of the program.
         let (written, _) = without_types(&n.val);
-        let [inside, package, plain, beside] = match names_library(written, name) {
-            true => [None, None, None, None],
-            false => [inside, package, plain, beside],
-        };
+        // The library itself names its own modules that way, as `f64::name` in `f32`.
+        let is_named = !sigs.runtime && names_library(written, name);
+        let is_library = |full: &String| full.split("::").next() == Some(crate::defs::LIBRARY);
+        let [inside, package, plain, beside] = [inside, package, plain, beside]
+            .map(|full| full.filter(|f| !is_named || is_library(f)));
         // `text.trim()` is what the library has for a text, also in a program with a function
         // `trim`, and even inside of that one. The same for what it has for any value, as
         // `1.max(2)`.

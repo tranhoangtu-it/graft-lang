@@ -831,7 +831,8 @@ impl Parser {
                 if let Some(reader) = habits::json_reader(&name) {
                     name = reader.to_string();
                 }
-                let of_rust = |args| habits::function(&name, args).map(|n| self.of_library(n));
+                let of_rust =
+                    |args| habits::function(&name, args).map(|n| self.of_library(&name, n));
                 let mut n = match known.or_else(of_rust) {
                     // `Ok::<i64, String>(n)`: nothing else may say what the other type is.
                     Ok(mut made)
@@ -908,11 +909,15 @@ impl Parser {
         }
     }
 
-    /// What a path into the library of Rust stands for is never a function of the program: for
-    /// `std::cmp::max(a, b)` in a file with a function `max` the library is named.
-    fn of_library(&self, mut call: Node) -> Node {
+    /// What a path through a module of Rust's library stands for is never a function of the
+    /// program: for `std::cmp::max(a, b)` in a file with a function `max` the library is named.
+    /// A path through a type, as `f64::max`, is left to the checker, which knows the type.
+    fn of_library(&self, written: &str, mut call: Node) -> Node {
+        let module = written.rsplit("::").nth(1).unwrap_or_default();
+        let through_module = module.starts_with(|c: char| c.is_ascii_lowercase())
+            && !crate::types::BUILTIN_TYPES.contains(&module);
         let is_plain = call.kind == Kind::Call && !call.val.contains([':', '.']);
-        if is_plain && self.functions.iter().any(|f| *f == call.val) {
+        if through_module && is_plain && self.functions.contains(&call.val) {
             call.val = format!("std::{}", call.val);
         }
         call
