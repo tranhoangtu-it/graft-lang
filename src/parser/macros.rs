@@ -1,6 +1,5 @@
 //! The macros of Rust that programs call all the time, such as `println!`, and their arguments.
 
-use super::handles::unstarred;
 use super::{habits, Parser, R};
 use crate::ast::{Kind, Node, Span};
 use crate::lexer::T;
@@ -145,7 +144,8 @@ impl Parser {
                     _ => None,
                 };
                 let is_element = p.ends_in_element();
-                let value = unstarred(p.ranged()?);
+                let value = p.ranged()?;
+                let value = p.unstarred(value);
                 if is_element {
                     elements.push(value.span);
                 }

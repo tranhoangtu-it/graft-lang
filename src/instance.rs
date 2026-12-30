@@ -17,6 +17,8 @@ pub enum Glue {
     /// Negative, 0 or positive, for two values in order.
     Order,
     Hash,
+    /// Writes what a value gives to a hasher at the end of a string, see `hasher.gft`.
+    Feed,
     /// Writes a value the way `print` does at the end of a string.
     Show,
     /// Writes a struct or an enum as JSON at the end of a string.
@@ -73,6 +75,7 @@ impl Instance {
                     Glue::Equal => "equal",
                     Glue::Order => "order",
                     Glue::Hash => "hash",
+                    Glue::Feed => "feed",
                     Glue::Show => "show",
                     Glue::Json => "write json of",
                     Glue::Read => "read json of",

@@ -271,6 +271,55 @@ impl<'s> Checker<'s> {
         Some(Some(to))
     }
 
+    /// `Json::from([1, 2])` for an `impl<T: Into<Json>> From<Vec<T>> for Json`: each value becomes
+    /// a `Json` before the call. `at` is the argument, and `to` what each value becomes.
+    pub(super) fn each_converted(
+        &mut self,
+        n: &Node,
+        at: usize,
+        got: Ty,
+        to: Ty,
+        cx: &mut Cx<'_>,
+    ) -> bool {
+        let inner = match got.target() {
+            Ty::Named("option", [inner]) => Some(*inner),
+            list => list.element(),
+        };
+        let Some(inner) = inner.map(|t| cx.resolve(t)) else {
+            return false;
+        };
+        if inner == to || self.sigs.conversion(inner, to).is_none() {
+            return false;
+        }
+        let Ty::Named(owner, _) = to else {
+            return false;
+        };
+        let kind = match got.target() {
+            Ty::Named(..) => Ty::with_args("option", &[to]),
+            _ => Ty::Vec(to.leak()),
+        };
+        if self.sigs.conversion(kind, to).is_none() {
+            return false;
+        }
+        let list = super::foreign::peeled(&n.kids[at]);
+        let x = Node::new(Kind::Var, "x", vec![]);
+        let made = Node::new(Kind::Call, format!("{owner}::from"), vec![x]);
+        let body = Node::new(Kind::Block, "", vec![made]);
+        let bind = Node::new(Kind::Bind, "x", vec![]);
+        let each = Node::new(Kind::Lambda, "", vec![bind, body]);
+        let mut better = n.clone();
+        better.kids[at] = Node::new(Kind::Call, ".map", vec![list, each]);
+        let how = format!("make a `{}` of each value first", to.name());
+        let msg = format!(
+            "nothing says how a `{}` becomes a `{}`",
+            got.name(),
+            to.name()
+        );
+        let fix = self.swap(cx, n, &better, how);
+        self.error(cx, "E0201", n, msg, Some(fix));
+        true
+    }
+
     /// `Name::from(x)` for a type that is made of several others.
     pub(super) fn made_from<'a>(
         &mut self,
@@ -299,6 +348,9 @@ impl<'s> Checker<'s> {
         if let Some(wide) = self.widened_for(n, got, cx.resolve(to), cx) {
             (got, looked) = (cx.resolve(wide.ty), wide);
         } else if self.diags.len() > before {
+            return Some(None);
+        }
+        if sigs.conversion(got, to).is_none() && self.each_converted(n, 0, got, to, cx) {
             return Some(None);
         }
         // What the type is made of follows from the value.

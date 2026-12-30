@@ -867,6 +867,29 @@ impl<'a> Lowerer<'a> {
                 let [out] = out;
                 Ok(vec![self.shown(out, ty, word, name == "__show")?])
             }
+            "__feed" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?.target();
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let [out] = out;
+                Ok(vec![self.fed(out, ty, word)?])
+            }
+            "__show_in_kind" => {
+                let mut out = [self.word(a)?];
+                let value = &n.kids[1];
+                let ty = self.ty(value)?.target();
+                let word = self.after(&mut out, |s| s.lend(value, ty))?;
+                let mut both = [out[0].clone(), word];
+                let digits = self.after(&mut both, |s| s.word(&n.kids[3]))?;
+                let code = crate::ast::int_value(&n.kids[2].val).unwrap_or(0);
+                let [out, word] = both;
+                Ok(vec![self.shown_in_kind(out, ty, word, code, digits)?])
+            }
+            "__kind_shown" => {
+                let ty = self.ty(a)?.target();
+                Ok(vec![Expr::Const(Self::kind_shown(ty))])
+            }
             "__to_json" => {
                 let mut out = [self.word(a)?];
                 let value = &n.kids[1];

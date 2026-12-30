@@ -7,6 +7,7 @@
 //! about types again.
 
 mod binds;
+mod by_argument;
 mod calls;
 mod cases;
 mod changes;
@@ -22,6 +23,7 @@ mod inherent;
 mod iterators;
 mod json;
 mod lambdas;
+mod leads;
 mod lending;
 mod lent;
 mod literals;
@@ -64,6 +66,7 @@ use context::{Cx, Var};
 use types::Position;
 
 pub use crate::defs::{is_builtin, last_part, signature_hash, signatures, Signatures, BUILTINS};
+pub(crate) use by_argument::base_of;
 pub(crate) use constants::{evaluate, Value};
 pub(crate) use context::{last_use, overlap};
 pub(crate) use conversions::{ANY_ERROR, LOOKED_AT, SAME};
@@ -870,6 +873,14 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
+        // `let text: &str = &name;` for a `Name` with a `Deref`.
+        let is_lent = matches!(want, Ty::Ref(..));
+        let lent = Ty::Ref(want.target().leak(), false);
+        if let Some(better) = self.led_to(n, got, lent, is_lent, cx) {
+            let fix = self.swap(cx, n, &better, "take what it leads to".to_string());
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return;
+        }
         // `c.as_str()` for the characters that are left of a text.
         if let (Ty::String, Ty::Named("deque", [Ty::Char])) = (want, got) {
             let nothing = Node::new(Kind::Str, "", vec![]);
@@ -958,6 +969,13 @@ impl<'s> Checker<'s> {
                 Some(self.swap(cx, n, &call, "make a list of the values".to_string()))
             }
             (Ty::Vec(_), Ty::Named("map" | "BTreeMap", _)) if what == "argument" => {
+                let call = Node::new(Kind::Call, ".entries", vec![n.clone()]);
+                Some(self.swap(cx, n, &call, "make a list of the entries".to_string()))
+            }
+            // `self.counts.into_iter()` in an `impl IntoIterator`
+            (Ty::Vec(Ty::Named(pair, _)), Ty::Named("map" | "BTreeMap", _))
+                if crate::types::is_tuple(pair) && what.contains("value") =>
+            {
                 let call = Node::new(Kind::Call, ".entries", vec![n.clone()]);
                 Some(self.swap(cx, n, &call, "make a list of the entries".to_string()))
             }

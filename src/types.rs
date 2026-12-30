@@ -219,7 +219,17 @@ pub(crate) fn end_and_copy(ty: Ty) -> Option<(&'static str, &'static str)> {
 /// Types of the library under names that programs often give their own types: the full
 /// name, which no program can declare, and what means it where the program has no type
 /// of its own called so.
-const GUARDED: [(&str, &[&str]); 33] = [
+const GUARDED: [(&str, &[&str]); 35] = [
+    (
+        "std::DefaultHasher",
+        &[
+            "DefaultHasher",
+            "hash_map::DefaultHasher",
+            "hash::DefaultHasher",
+            "collections::hash_map::DefaultHasher",
+        ],
+    ),
+    ("std::Bound", &["Bound", "ops::Bound", "collections::Bound"]),
     ("std::Arguments", &["Arguments", "fmt::Arguments"]),
     ("std::DebugParts", &["DebugParts"]),
     ("std::Utf8Error", &["Utf8Error", "str::Utf8Error"]),

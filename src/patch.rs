@@ -11,7 +11,7 @@ use crate::ast::{
 use crate::defs::{last_part, module_of};
 use crate::hash::to_hex;
 use crate::json::{self, escape, Json};
-use crate::parser::{in_module, parse_snippet_beside, settle, Beside};
+use crate::parser::{in_module, parse_snippet_beside, settle_beside, Beside};
 use crate::types::is_tuple;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,7 +187,7 @@ pub fn apply_in_place(
     match op.op.as_str() {
         "replace" => replace(items, op, beside, find),
         "insert" => insert(items, op, beside, find),
-        "delete" => delete(items, op, find),
+        "delete" => delete(items, op, beside, find),
         other => Err(format!(
             "E0900 unknown patch op `{other}`; use replace, insert or delete"
         )),
@@ -269,7 +269,7 @@ fn replace(
     }
     take_place(&mut new, target.span);
     *node_at_mut(items, &idx) = new;
-    settle(&mut items[idx[0]]);
+    settle_beside(&mut items[idx[0]], beside);
     Ok(Change::Item(idx[0]))
 }
 
@@ -306,7 +306,7 @@ pub(crate) fn insert_item(
         ));
     }
     let mut node = in_module(node, module);
-    settle(&mut node);
+    settle_beside(&mut node, beside);
     items.insert(at, node);
     Ok(Change::Added(at))
 }
@@ -353,11 +353,16 @@ fn insert(
     }
     node_at_mut(items, &idx).kids.insert(at, node);
     items[idx[0]].comments.extend(above);
-    settle(&mut items[idx[0]]);
+    settle_beside(&mut items[idx[0]], beside);
     Ok(Change::Item(idx[0]))
 }
 
-fn delete(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<Change, String> {
+fn delete(
+    items: &mut Vec<Node>,
+    op: &PatchOp,
+    beside: &Beside,
+    find: ItemFinder<'_>,
+) -> Result<Change, String> {
     let idx = locate_with(items, &op.at, find)?;
     let target = node_at(items, &idx);
     check_hash(target, op)?;
@@ -378,6 +383,6 @@ fn delete(items: &mut Vec<Node>, op: &PatchOp, find: ItemFinder<'_>) -> Result<C
         );
     }
     node_at_mut(items, parent_idx).kids.remove(child);
-    settle(&mut items[idx[0]]);
+    settle_beside(&mut items[idx[0]], beside);
     Ok(Change::Item(idx[0]))
 }

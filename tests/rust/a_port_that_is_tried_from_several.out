@@ -1,0 +1,6 @@
+Ok(Port(80)) Err(PortError("70000 is too large"))
+Err(PortError("negative")) Ok(Port(99))
+Err(PortError("invalid digit found in string"))
+Ok((Port(1), Port(2))) Err(PortError("invalid digit found in string"))
+5 6
+plain:7

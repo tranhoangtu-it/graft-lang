@@ -14,8 +14,8 @@ struct AskedFormat {
 }
 
 // `how` has bit 0 for a width, 1 for a precision, 2 for `+`, 3 for `#`, bit 4 where a function for
-// `Debug` marks what it made, see `debug.gft`, the side from bit 8 on and what fills the text up
-// from bit 16 on.
+// `Debug` marks what it made, see `debug.gft`, 5 for the `0` before a width, 6 where the side is
+// said, the side from bit 8 on and what fills the text up from bit 16 on.
 fn __ask_format(how: i64, width: i64, precision: i64) {
     let at = __heap() + 5696;
     __poke(at, how);
@@ -56,4 +56,14 @@ fn AskedFormat::sign_plus(asked: &AskedFormat) -> bool {
 
 fn AskedFormat::alternate(asked: &AskedFormat) -> bool {
     asked.alternate
+}
+
+fn AskedFormat::sign_aware_zero_pad(asked: &AskedFormat) -> bool {
+    asked.how & 32 != 0
+}
+
+// The same for the next value that is written, which has to be cleared after it: a value whose
+// function asks for nothing leaves it there.
+fn __ask_again(asked: &AskedFormat) {
+    __ask_format(asked.how, asked.width.unwrap_or(0), asked.precision.unwrap_or(0));
 }

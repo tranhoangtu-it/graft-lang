@@ -114,6 +114,8 @@ const SHARED: &[(&str, &str)] = &[
     ("string", include_str!("prelude/utf8.gft")),
     ("", include_str!("prelude/io_traits.gft")),
     ("", include_str!("prelude/cursor.gft")),
+    ("", include_str!("prelude/hasher.gft")),
+    ("", include_str!("prelude/bounds.gft")),
     ("Write", include_str!("prelude/writing.gft")),
     ("Read", include_str!("prelude/reading.gft")),
 ];

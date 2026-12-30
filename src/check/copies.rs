@@ -118,6 +118,11 @@ impl Checker<'_> {
         if last_part(&f.val) != "clone" || !takes_self || self.sigs.runtime {
             return;
         }
+        // A type that leads to another one and has no copy of its own: `names.deref().clone()`.
+        let gives = self.sigs.function(&f.val).map(|sig| sig.ret.target());
+        if gives.is_some_and(|ty| Some(ty) != of.map(Ty::target)) {
+            return;
+        }
         let Some(Ty::Named(name, _)) = of.map(Ty::target) else {
             return;
         };

@@ -1,0 +1,7 @@
+Ok(Even(4))
+Err(Odd(5))
+Ok(Even(12))
+Err(Text("x"))
+Ok(Even(8))
+Err(Odd(9))
+Ok([Even(2), Even(4), Even(6)])

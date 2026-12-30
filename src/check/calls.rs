@@ -343,6 +343,17 @@ impl<'s> Checker<'s> {
             };
             return self.call_function(n, function, callee, None, want, cx);
         }
+        if method && !self.sigs.leads.is_empty() && self.led_on(n, written, cx) {
+            return None;
+        }
+        if !self.sigs.apart.is_empty() && self.named_apart(n, written, method, cx) {
+            return None;
+        }
+        if written.starts_with('<') && written.ends_with(">::from") {
+            if let Some(made) = self.made_of_library(n, written, cx) {
+                return made;
+            }
+        }
         if written.ends_with("::try_from") {
             if let Some(made) = self.tried_wide(n, written, cx) {
                 return made;
@@ -525,7 +536,10 @@ impl<'s> Checker<'s> {
                 cx.unify(open, list);
             }
         }
-        if let Some(found) = first.as_ref().and_then(|l| self.own_total(n, name, l, cx)) {
+        if let Some(found) = first
+            .as_ref()
+            .and_then(|l| self.own_total(n, name, l, want, cx))
+        {
             return found;
         }
         let name = self.by_receiver(n, name, first.as_ref(), cx)?;
@@ -752,6 +766,25 @@ impl<'s> Checker<'s> {
     /// place in the `option` stands for it then. Anything else is the place itself.
     fn left_there<'a>(&mut self, n: &'a Node, want: Option<Ty>, cx: &mut Cx<'a>) -> Option<Looked> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, want, cx))?;
+        // What `impl AsRef<str> for Name` gives.
+        let mut own = cx.resolve(looked.ty);
+        while let Some((inner, _)) = own.behind() {
+            own = cx.resolve(inner);
+        }
+        if self.sigs.has_own(own, "as_ref") && !self.sigs.runtime {
+            let sigs: &'s Signatures = self.sigs;
+            let looked = self.through(&n.kids[0], looked, cx);
+            let full = sigs.own_name(own, "as_ref")?;
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            let ty = self.call_function(n, "as_ref", callee, Some(looked), None, cx)?;
+            cx.note(n, ty);
+            return Some(Looked::made(ty));
+        }
         let of = match cx.resolve(looked.ty) {
             Ty::Named("option", _) => Some("std::option::seen"),
             Ty::Named("result", _) => Some("std::result::seen"),
@@ -1520,6 +1553,25 @@ impl<'s> Checker<'s> {
             cx.readings.extend(read);
             self.settle_readings(cx);
         }
+        if let ("std::try_into", [from, t, _], false) = (full, args, self.sigs.apart.is_empty()) {
+            let (from, to) = (cx.resolve(*from), cx.resolve(*t));
+            if self.tried_apart(n, to, from, cx) {
+                return;
+            }
+            if matches!(to, Ty::Infer(_)) {
+                let what = "a `_` is made of several types; say of which one here, as in `Name::try_from(x)`";
+                let doubt = super::make_diag(
+                    self.project,
+                    "E0201",
+                    what.to_string(),
+                    n.span,
+                    cx.path_str(),
+                    None,
+                );
+                let is_one = |sigs: &Signatures, t: Ty| !matches!(t, Ty::Named(name, _) if sigs.apart.contains_key(&format!("{name}::try_from")));
+                cx.demands.push((*t, is_one, doubt));
+            }
+        }
         let (ty, fits, what): (Ty, fn(&Signatures, Ty) -> bool, &str) = match (full, args) {
             ("std::string::parse", [t, _]) => (
                 *t,
@@ -2133,6 +2185,34 @@ impl<'s> Checker<'s> {
         true
     }
 
+    /// `tree.sum(r)` for a `let r = 1..3;` and a function that takes an `impl RangeBounds`: what
+    /// it takes are the two ends.
+    fn ends_of_range(a: &Node, param: Ty, got: Ty, cx: &Cx<'_>) -> Option<Node> {
+        // Whether the end is one of them is said where it was made.
+        let made = cx.lookup(&a.val).and_then(|v| cx.vars[v].decl?.kids.get(1));
+        made.filter(|r| r.kind == Kind::Range && r.val == "a..b")?;
+        let is_end = |t: &Ty| matches!(t, Ty::Named("std::Bound", _));
+        let both = param.tuple_parts()?;
+        let is_one = both.len() == 2 && both.iter().all(is_end) && got.is_range();
+        if !is_one || a.kind != Kind::Var {
+            return None;
+        }
+        let end = |kind: &str, field: &str| {
+            let of = Node::new(Kind::Var, format!("{}.{field}", a.val), vec![]);
+            Node::new(Kind::Call, format!("Bound::{kind}"), vec![of])
+        };
+        let parts = [
+            ("0", end("Included", "start")),
+            ("1", end("Excluded", "end")),
+        ];
+        let parts = parts.map(|(at, v)| Node::new(Kind::FieldInit, at, vec![v]));
+        Some(Node::new(
+            Kind::StructLit,
+            crate::types::tuple_name(2)?,
+            parts.to_vec(),
+        ))
+    }
+
     fn wrong_argument(&mut self, a: &Node, param: Ty, got: Ty, looked: &Looked, cx: &mut Cx<'_>) {
         let param = cx.resolve(param);
         // An array where only a `vec` will do: say so where it is declared.
@@ -2158,6 +2238,66 @@ impl<'s> Checker<'s> {
         if param.target() == super::PATH && got.target() == Ty::String {
             let msg = "this takes a path".to_string();
             let fix = self.made_path(a, a, cx);
+            self.error(cx, "E0201", a, msg, Some(fix));
+            return;
+        }
+        if let Some(better) = self.led_to(a, got, param, false, cx) {
+            let fix = self.swap(cx, a, &better, "hand over what it leads to".to_string());
+            let msg = format!(
+                "argument: expected `{}`, found `{}`",
+                param.name(),
+                got.name()
+            );
+            self.error(cx, "E0201", a, msg, Some(fix));
+            return;
+        }
+        // `checksum(&digits)` for a `Digits` that is an `AsRef<[u8]>`
+        if let Some(function) = self.seen_as(got, param) {
+            let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
+            let call = Node::new(Kind::Call, format!(".{function}"), vec![inner.clone()]);
+            let better = Node::new(Kind::Ref, "&", vec![call]);
+            let fix = self.swap(cx, a, &better, format!("hand over what `{function}` gives"));
+            let msg = format!(
+                "argument: expected `{}`, found `{}`",
+                param.name(),
+                got.name()
+            );
+            self.error(cx, "E0201", a, msg, Some(fix));
+            return;
+        }
+        if let Some(better) = Self::ends_of_range(a, param, got, cx) {
+            let fix = self.swap(cx, a, &better, "hand over its two ends".to_string());
+            let msg = format!(
+                "argument: expected `{}`, found `{}`",
+                param.name(),
+                got.name()
+            );
+            self.error(cx, "E0201", a, msg, Some(fix));
+            return;
+        }
+        // `.limit(5)` where an `impl Into<Option<u32>>` is taken.
+        if let Ty::Named("option", [inner]) = param {
+            let is_plain = !matches!(got, Ty::Named("option", _));
+            if is_plain && could_take(*inner, got) && !matches!(got, Ty::Infer(_)) {
+                let better = Node::new(Kind::Call, "some", vec![a.clone()]);
+                let fix = self.swap(cx, a, &better, "put it into a `Some`".to_string());
+                let msg = format!(
+                    "argument: expected `{}`, found `{}`",
+                    param.name(),
+                    got.name()
+                );
+                self.error(cx, "E0201", a, msg, Some(fix));
+                return;
+            }
+        }
+        // `checksum("abc")` where any `AsRef<[u8]>` is taken.
+        let of_bytes = matches!(param, Ty::Slice(&super::rust_kinds::U8, false));
+        if of_bytes && got.target() == Ty::String {
+            let inner = if a.kind == Kind::Ref { &a.kids[0] } else { a };
+            let call = Node::new(Kind::Call, ".bytes", vec![inner.clone()]);
+            let better = Node::new(Kind::Ref, "&", vec![call]);
+            let fix = self.swap(cx, a, &better, "hand over its bytes".to_string());
+            let msg = "the function takes a list of bytes, and this is a text".to_string();
             self.error(cx, "E0201", a, msg, Some(fix));
             return;
         }

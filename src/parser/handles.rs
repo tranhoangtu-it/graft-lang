@@ -330,7 +330,7 @@ impl Parser {
     }
 
     /// Whether the file declares a type of this name itself.
-    fn declares(&self, name: &str) -> bool {
+    pub(super) fn declares(&self, name: &str) -> bool {
         self.toks.windows(2).any(|w| {
             matches!(w[0].t, T::Struct | T::Enum) && matches!(&w[1].t, T::Ident(n) if n == name)
         }) || self.fields.contains_key(name)
@@ -528,6 +528,7 @@ impl Parser {
             return Ok(Node::new(Kind::Call, "clone", vec![operand]).at(span));
         }
         let is_said = match operand.kind {
+            _ if self.beside.leads => true,
             Kind::Var => true,
             Kind::Call => self.keeps_stars,
             _ => false,

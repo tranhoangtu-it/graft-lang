@@ -202,11 +202,13 @@ impl<'s> Checker<'s> {
             return None;
         }
         // A lock changes in the hands of whoever looks at it.
-        if mutable && !got.is_fixed() && !self.writable(n, looked.spot.as_ref(), cx) {
+        // What `deref` gives is only looked at by whoever calls it.
+        let changes = mutable && crate::defs::last_part(&cx.f.val) != "deref";
+        if changes && !got.is_fixed() && !self.writable(n, looked.spot.as_ref(), cx) {
             return None;
         }
         if let Some((var, path)) = looked.var_and_path() {
-            if mutable {
+            if changes {
                 self.may_write(var, path, "lent", n, cx);
                 cx.note_write(var, path, None);
             }

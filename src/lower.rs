@@ -27,6 +27,7 @@ mod exprs;
 mod flow;
 mod glue;
 mod handles;
+mod hashing;
 mod json;
 mod lambdas;
 mod lazy;

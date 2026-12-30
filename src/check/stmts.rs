@@ -972,6 +972,23 @@ impl<'s> Checker<'s> {
                     Some(cx.resolve(elem))
                 }
             };
+        let changes = items.kind == Kind::Ref && items.val == "&mut" && how != TAKEN;
+        if changes && self.sigs.has_own(ty, crate::parser::CHANGED) {
+            // What an `impl IntoIterator for &mut Name` goes through.
+            let lent = Node::new(
+                Kind::Call,
+                format!(".{}", crate::parser::CHANGED),
+                vec![items.kids[0].clone()],
+            );
+            let better = Node::new(Kind::Ref, "&mut", vec![lent]);
+            self.child(s, 0, cx, |c, x, cx| {
+                let how = "go through the list that it lends".to_string();
+                let fix = c.swap(cx, x, &better, how);
+                let msg = format!("a loop changes what a list has, and not a `{}`", ty.name());
+                c.error(cx, "E0201", x, msg, Some(fix));
+            });
+            return;
+        }
         let Some(elem) = elem.filter(|_| items.val != "&mut" || how == TAKEN) else {
             let msg = format!("a loop cannot change what is in a `{}`; go through a list in it, as in `for x in &mut value.items`", ty.name());
             self.child(s, 0, cx, |c, x, cx| c.error(cx, "E0407", x, msg, None));
@@ -1113,6 +1130,9 @@ impl<'s> Checker<'s> {
                 is_map: true,
             }),
             _ => {
+                if self.led_loop(s, ty, cx) {
+                    return None;
+                }
                 let hint = match ty {
                     Ty::I64 => "; to count, write `for i in 0..n`",
                     Ty::Named("option" | "result", _) => "; look inside with `if let`",

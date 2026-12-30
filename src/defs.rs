@@ -39,20 +39,55 @@ pub(crate) fn is_implied(name: &str) -> bool {
         crate::parser::NUMBER,
         "next",
         "into_iter",
+        FED,
     ];
     name.rsplit_once("::")
-        .is_some_and(|(_, function)| implied.contains(&function))
+        .is_some_and(|(_, function)| implied.contains(&function) || is_format(function))
 }
 
 /// The type that a function called `Name::from` or `Name::from_text` makes a value of.
 fn converts_to(full: &str) -> Option<&str> {
     let (owner, function) = full.rsplit_once("::")?;
     let is_one = function == "from" || function.starts_with("from_");
+    // `<u32>::from_Rgb`, whatever module it is in.
+    let owner = owner.find('<').map_or(owner, |at| &owner[at..]);
     is_one.then_some(owner)
 }
 
 /// The function that gives the text of a value for `{:?}`, which is what `impl Debug` is read as.
 pub(crate) const DEBUG_TEXT: &str = "debug_text";
+
+/// The function that gives what a value has for a hasher, which is what `impl Hash` is read as.
+pub(crate) const FED: &str = "hash_state";
+
+/// The traits of Rust by which a type says how `{:x}` and the like write its values, each with
+/// the function that is read as here and the one that hands such a placeholder on.
+pub(crate) const FORMATS: [(&str, &str, &str); 6] = [
+    ("Binary", "format_binary", ".write_as_binary"),
+    ("Octal", "format_octal", ".write_as_octal"),
+    ("LowerHex", "format_lower_hex", ".write_as_lower_hex"),
+    ("UpperHex", "format_upper_hex", ".write_as_upper_hex"),
+    ("LowerExp", "format_lower_exp", ".write_as_lower_exp"),
+    ("UpperExp", "format_upper_exp", ".write_as_upper_exp"),
+];
+
+/// The function that gives the text of a value for a placeholder that names a base, `{:x}`.
+pub(crate) fn format_function(base: crate::template::Base) -> &'static str {
+    use crate::template::Base;
+    FORMATS[match base {
+        Base::Binary => 0,
+        Base::Octal => 1,
+        Base::Hex => 2,
+        Base::HexUpper => 3,
+        Base::Exponent => 4,
+        Base::ExponentUpper => 5,
+    }]
+    .1
+}
+
+fn is_format(name: &str) -> bool {
+    name.starts_with("format_") && FORMATS.iter().any(|(_, own, _)| *own == name)
+}
 
 /// Names that start with this belong to the runtime: only the library may define
 /// or use them.
@@ -217,7 +252,8 @@ impl Asks {
             n.kind == Kind::Call && n.val == name || n.kids.iter().any(|k| calls(k, name))
         }
         let is_debug = last_part(&f.val) == DEBUG_TEXT;
-        let is_text = is_debug || last_part(&f.val) == "to_string";
+        let own = last_part(&f.val);
+        let is_text = is_debug || own == "to_string" || is_format(own);
         if is_debug && f.val.split("::").next() == Some(LIBRARY) {
             // It is asked before it is read, and all of them take what the placeholder says.
             return Asks::Itself;
@@ -436,6 +472,11 @@ pub struct Signatures {
     /// The functions by which a type of the program is made of something else, by that type:
     /// `AppError::from` and those whose names go on after `from_`.
     conversions: HashMap<String, Vec<String>>,
+    /// The functions of the program by which a value leads to another one, `Name::deref`.
+    pub(crate) leads: HashSet<String>,
+    /// The functions of the program that do for another type what `Even::try_from` does, by the
+    /// name of that one, see `check/by_argument.rs`.
+    pub(crate) apart: HashMap<String, Vec<String>>,
     /// The functions of the program whose result gives values one by one, which are put in
     /// where they are called, and whether they are typed.
     generators: HashMap<String, (Node, OnceLock<Result<(), String>>)>,
@@ -557,6 +598,14 @@ impl Signatures {
                     self.generators.insert(item.val.clone(), own);
                 }
                 self.note_impl(&item.val, module);
+                if last_part(&item.val) == "deref" && !self.runtime {
+                    self.leads.insert(item.val.clone());
+                }
+                if let Some(base) = crate::check::base_of(&item.val).filter(|_| !self.runtime) {
+                    let known = self.apart.entry(base).or_default();
+                    known.push(item.val.clone());
+                    known.sort_unstable();
+                }
                 if !self.runtime && sig.ret.any(&mut |t| matches!(t, Ty::Param(_))) {
                     let known = self.makers.entry(last_part(&item.val).to_string());
                     known.or_default().push(item.val.clone());
@@ -611,6 +660,11 @@ impl Signatures {
             known.retain(|full| full != name);
         }
         self.destructors.retain(|_, full| *full != name);
+        self.leads.remove(name);
+        self.apart.retain(|_, all| {
+            all.retain(|full| full != name);
+            !all.is_empty()
+        });
         if let Some(known) = converts_to(name).and_then(|owner| self.conversions.get_mut(owner)) {
             known.retain(|full| full != name);
         }
@@ -724,10 +778,14 @@ impl Signatures {
     /// The function that makes a value of type `to` of one of type `from`, with its type
     /// arguments.
     pub(crate) fn conversion(&self, from: Ty, to: Ty) -> Option<(&str, &FnSig, Vec<Ty>)> {
-        let Ty::Named(owner, _) = to else {
+        if self.conversions.is_empty() {
             return None;
+        }
+        let known = match (to, crate::traits::library_name(to)) {
+            (_, Some(of)) => self.conversions.get(&of)?,
+            (Ty::Named(owner, _), _) => self.conversions.get(owner)?,
+            _ => return None,
         };
-        let known = self.conversions.get(owner)?;
         let fitting = |is_exact: bool| {
             known.iter().find_map(|full| {
                 let sig = self.fns.get(full)?;
