@@ -434,6 +434,16 @@ impl Parser {
         let is_opened = *self.peek() == T::Dot
             && matches!(self.peek2(), T::Ident(w) if w == "unwrap" || w == "expect");
         let looks_inside = matches!(name, "as_ref" | "as_deref") && is_opened && is_place;
+        let may_be_list = |n: &Node| {
+            habits::is_place(n) || matches!(n.kind, Kind::Call | Kind::ArrayLit | Kind::ArrayRepeat)
+        };
+        let is_list = kids.len() == 1 && may_be_list(&kids[0]);
+        // What such a lambda takes along goes away with its thread, which can show.
+        let takes_along = |n: &Node| {
+            let is_thread = matches!(&*n.val, "thread::spawn" | "std::thread::spawn");
+            is_thread && n.kids.first().is_some_and(|f| f.val == "move")
+        };
+        let is_thread = self.beside.ends && kids.len() == 1 && takes_along(&kids[0]);
         let n = match name {
             _ if made_as.is_some() => {
                 let function = made_as.map(|own| format!("{own}::from_iter"));
@@ -443,9 +453,10 @@ impl Parser {
             _ if says_own => Node::new(Kind::Call, format!(".{name}"), kids),
             _ if looks_inside && kids.len() == 1 => Node::new(Kind::Call, ".seen", kids),
             // The list goes away with what is done to it, which can show.
-            "into_iter" if self.beside.ends && is_place && *self.peek() == T::Dot => {
+            "into_iter" if self.beside.ends && is_list && *self.peek() == T::Dot => {
                 Node::new(Kind::Call, crate::ast::ONE_BY_ONE, kids)
             }
+            "join" if is_thread => habits::call(".join", kids),
             "as_str" if kids.len() == 1 && self.gives_option() => habits::call(".as_text", kids),
             // `chars.as_str()`: the text that is still to come.
             "as_str" if kids[0].kind == Kind::Var && self.is_asked(&kids[0].val) => {

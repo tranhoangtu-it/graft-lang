@@ -460,7 +460,12 @@ impl Parser {
             Kind::Call | Kind::StructLit => init.val == "&",
             kind => matches!(kind, Kind::ArrayLit | Kind::ArrayRepeat),
         };
+        let mut name = name;
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {
+            if name == "_" && self.beside.ends {
+                // `let _ = &make();` keeps what was made as long as a variable would.
+                name = "_kept".to_string();
+            }
             init = habits::looked_at(init);
         }
         if init.val == ".bytes" && !mutable && !has_parts && self.is_only_indexed(&name) {
@@ -870,10 +875,20 @@ impl Parser {
         let made_reader = self.sockets && sockets::says_reader(&self.toks[self.pos..]);
         let items = self.header_expr()?;
         let mut items = lent_if(lends.filter(|changes| *changes), items);
-        // `for x in receiver.iter()` leaves the receiver where it is.
-        if self.has_channels && self.iter_until == self.last_end && habits::is_place(&items) {
+        // `for x in receiver.iter()` leaves the receiver where it is, and so does it with a
+        // list whose elements have a function `drop`.
+        let shows = self.has_channels || self.beside.ends;
+        if shows && self.iter_until == self.last_end && habits::is_place(&items) {
             let span = items.span;
             items = Node::new(Kind::Ref, "&", vec![items]).at(span);
+        }
+        let is_counted = items.val == ".enumerate" && self.ends_in_iter_enumerate();
+        if let Some(list) = items.kids.first_mut().filter(|_| is_counted && shows) {
+            if habits::is_place(list) {
+                let place = std::mem::replace(list, Node::new(Kind::Block, "", vec![]));
+                let span = place.span;
+                *list = Node::new(Kind::Ref, "&", vec![place]).at(span);
+            }
         }
         if elements::in_loop(&names, &items, None).is_some() {
             let mut body = self.body_of(&changing)?;
@@ -928,6 +943,13 @@ impl Parser {
             false => Kind::ForRange,
         };
         Ok(Node::new(kind, names, vec![items, to, body]).at(self.span(start, end)))
+    }
+
+    /// Whether `.iter().enumerate()` was read just now.
+    fn ends_in_iter_enumerate(&self) -> bool {
+        // `.enumerate()` are four tokens.
+        let before = self.pos.checked_sub(5).map(|at| self.toks[at].end);
+        before.is_some_and(|end| end == self.iter_until)
     }
 
     fn loop_names(&mut self) -> R<String> {

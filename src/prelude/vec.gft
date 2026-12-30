@@ -131,6 +131,12 @@ fn append_from<T>(v: &mut vec<T>, more: &mut vec<T>) {
     __poke(__word(more), 0);
 }
 
+// The same for a list that is handed over.
+fn append_own<T>(v: &mut vec<T>, more: vec<T>) {
+    let mut more = more;
+    append_from(v, &mut more);
+}
+
 // Copies of the elements from `from` up to but without `to`.
 fn slice<T>(v: &[T], from: i64, to: i64, __line: i64, __site: i64) -> vec<T> {
     let len = len(v);

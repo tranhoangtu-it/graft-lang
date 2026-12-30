@@ -1070,7 +1070,13 @@ pub(super) fn is_lazy(n: &Node, has_own: bool) -> bool {
         "std::iter::repeat",
         "std::iter::repeat_with",
     ];
-    const ONE_BY_ONE: [&str; 4] = [".cycle", ".by_ref", ".scan", ".inspect"];
+    const ONE_BY_ONE: [&str; 5] = [
+        ".cycle",
+        ".by_ref",
+        ".scan",
+        ".inspect",
+        crate::ast::ONE_BY_ONE,
+    ];
     match n.kind {
         Kind::Range => n.val == "a..",
         Kind::Call if SOURCES.contains(&&*n.val) || ONE_BY_ONE.contains(&&*n.val) => true,

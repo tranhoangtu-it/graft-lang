@@ -1,0 +1,26 @@
+-- thread whole
+show a
+in thread
+drop a
+has b
+drop b
+end
+-- channel
+got 1
+drop 1
+got 2
+drop 2
+end
+-- arc mutex
+len 2
+taken true
+drop m1
+end
+drop m2
+-- plain closures
+adding tmp to a
+drop tmp
+adding a to a
+count 4
+6
+drop a

@@ -473,6 +473,11 @@ impl<'a> Lowerer<'a> {
                 let may_end = function == "from_fn";
                 return Ok(Lazy::Made { f, may_end });
             }
+            "of_list" => {
+                let ty = Ty::Vec(types[0].leak());
+                let list = self.value_of(&n.kids[0], ty)?;
+                return self.source_of(list, ty);
+            }
             "repeat" => {
                 let mut values = self.value_of(&n.kids[0], types[0])?;
                 self.hold_all(&mut values);

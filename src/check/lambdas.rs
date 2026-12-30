@@ -122,6 +122,9 @@ impl Checker<'_> {
         if is_scope {
             self.leave_scope(cx);
         }
+        if n.val == "move" && self.sigs.has_destructors() {
+            self.goes_with_lambda(n, once.is_some(), cx);
+        }
         let around = Self::used_around(first, mark, cx);
         for a in &around {
             cx.note_use(a.var, &a.path);

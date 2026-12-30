@@ -14,7 +14,7 @@ use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
-use super::places::{Looked, Movable};
+use super::places::{Looked, Movable, Spot};
 use super::variants::Variant;
 use super::{foreign, Checker};
 
@@ -124,13 +124,26 @@ pub(super) fn could_take(param: Ty, got: Ty) -> bool {
 impl<'s> Checker<'s> {
     /// `list.into_iter()` before a function. The list stays as it is and `into_iter` says
     /// nothing, unless something happens at the end of each element: in Rust that is after
-    /// each round.
+    /// each round, so the chain takes one after the other out of the list then.
     fn one_by_one<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<Ty> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
         let ty = cx.resolve(looked.ty);
         let elem = ty.element().or(ty.items());
-        let ends = elem.and_then(|e| self.sigs.without_copy(e));
-        match ends.filter(|e| self.sigs.destructor(*e).is_some()) {
+        let elem = elem.filter(|e| self.sigs.shows_end(*e));
+        let is_own = |spot: &Spot| spot.movable == Movable::Yes;
+        let is_lent = !looked.spot.as_ref().is_none_or(is_own);
+        if let (Ty::Vec(_), Some(_), false) = (ty, elem, is_lent) {
+            let sigs: &'s Signatures = self.sigs;
+            let full = "std::iter::of_list".to_string();
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, "into_iter", callee, Some(looked), None, cx);
+        }
+        match elem.filter(|_| !is_lent) {
             Some(ends) => {
                 let msg = format!(
                     "a `{}` has a function `drop`, and when each of them goes away can matter; write a loop: `for x in {} {{ .. }}`",
@@ -771,6 +784,17 @@ impl<'s> Checker<'s> {
                 };
                 return self.call_function(n, name, callee, first, want, cx);
             }
+        }
+        if self.hands_over_list(n, &callee.full, cx) {
+            let sigs: &'s Signatures = self.sigs;
+            let full = "std::vec::append_own".to_string();
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
         }
         if matches!(
             callee.full.as_str(),

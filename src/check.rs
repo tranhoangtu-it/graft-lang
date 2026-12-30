@@ -13,6 +13,7 @@ mod changes;
 mod constants;
 mod context;
 mod conversions;
+mod copies;
 mod exprs;
 mod foreign;
 mod formats;
@@ -620,6 +621,7 @@ impl<'s> Checker<'s> {
         if self.diags.len() == before {
             self.check_generator(f, &cx);
             self.chains_in_place(f, &cx);
+            self.copies_of_one(f, &cx);
         }
         self.check_frame_size(f);
         if self.diags.len() == before {

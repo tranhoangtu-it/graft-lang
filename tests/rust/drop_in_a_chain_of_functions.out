@@ -1,0 +1,108 @@
+-- chains
+drop a22
+kept 2
+map a1
+drop a1
+map a3
+drop a3
+names [2, 2]
+each b1
+drop b1
+each b2
+drop b2
+after each
+fold c1
+drop c1
+fold c22
+drop c22
+total 5
+-- long chain
+test 1
+name 1
+drop 1
+made <1>
+test 2
+drop 2
+test 3
+name 3
+drop 3
+made <3>
+test 4
+name 4
+drop 4
+made <4>
+["<1>", "<3>", "<4>"]
+-- early ends
+drop 1
+drop 2
+drop 3
+any true
+drop 4
+drop 6
+found true
+drop 8
+drop 9
+taken 1
+drop 10
+skipped 2
+drop 13
+all false
+drop 14
+drop 15
+drop 16
+pos Some(1)
+drop 11
+drop 12
+drop 7
+drop 5
+-- filter map enumerate
+drop 1
+drop 22
+drop 3
+[1, 1]
+e 2
+0 a
+drop a
+1 b
+drop b
+drop z3
+pairs 2
+drop z1
+drop z2
+-- others in the program
+[6, 2, 4]
+["b"]
+x!-y!
+10
+{1, 3}
+{"k": 1}
+k 1
+drop g
+-- f07b only looked at
+3 ["1", "22"]
+drop 1
+drop 22
+3
+end
+-- iter places
+n 1
+n 2
+mid
+0 1
+1 2
+mid 2
+e 1
+e 2
+end [1, 1]
+drop x
+drop y
+drop 1
+drop 2
+-- extend
+5
+end
+drop 1
+drop 22
+drop 3
+drop 8
+drop 9

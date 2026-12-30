@@ -1,0 +1,84 @@
+-- struct method chain
+open 1
+open 2
+open 3
+open 9
+9:temp
+close 9
+2:x
+2:y
+close 3
+spare gone
+true
+end 1
+close 1
+close 2
+-- match on field
+body b
+drop b
+handled
+1
+no body
+handled
+2
+peek c
+take c
+drop c
+end 3
+-- shadow and reuse
+step 0 -> 1
+drop 0
+step 1 -> 2
+drop 1
+step 2 -> 3
+drop 2
+step 3 -> 4
+drop 3
+step 4 -> 5
+drop 4
+end 5
+step x -> y
+drop x
+step p -> q
+drop p
+y q
+drop y
+drop q
+drop 5
+-- early return nested
+drop in
+drop in
+drop deep
+drop in
+drop outer
+None
+drop in
+drop in
+drop outer
+Some("one")
+drop in
+drop in
+drop deep
+drop in
+drop outer
+Some("two")
+-- unwrap family
+a b
+drop c unused
+c
+why bad
+r
+drop o
+true
+drop m
+Ok(1)
+true
+t
+drop t
+end
+drop t2
+drop z
+drop r
+drop c
+drop b
+drop a
