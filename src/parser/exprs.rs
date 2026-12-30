@@ -1449,6 +1449,7 @@ impl Parser {
         let span = value.span;
         let ty = owner.filter(|_| is_empty);
         let value = match ty.and_then(|owner| self.type_of_field(owner, &field)) {
+            Some(Ty::Unit) => return self.err("E0005", NO_LENGTH.to_string()),
             Some(ty) => super::entries::start(ty).map_or(value, |start| start.at(span)),
             None if is_empty && self.array_fields.contains(&field) => {
                 return self.err("E0005", NO_LENGTH.to_string());

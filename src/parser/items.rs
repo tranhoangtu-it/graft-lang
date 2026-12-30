@@ -870,6 +870,7 @@ impl Parser {
         let mut named = Vec::new();
         let (mut kids, end_comments, end) = self.members("struct", |p| {
             p.named_lengths.clear();
+            p.has_unknown_length = false;
             let field = p.field()?;
             p.note_array_of(&name, &field.val);
             named.push(mem::take(&mut p.named_lengths));

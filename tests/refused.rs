@@ -534,15 +534,15 @@ fn what_would_get_lost_without_a_word_is_refused() {
 /// and each thread would need a value of its own for `thread_local!`.
 #[test]
 fn a_type_that_is_not_known_is_not_asked_for() {
-    let show = "use std::any::Any;\nfn show(v: &dyn Any) { println!(\"{}\", v.is::<i32>()); }\n";
+    let show = "use std::any::Any;\nfn show(v: &dyn Any) -> bool { v.is::<i32>() }\n";
     let main = |body: &str| format!("{show}fn main() {{ {body} }}\n");
     let of_trait = "use std::any::Any;\ntrait S { fn as_any(&self) -> &dyn Any; }\nstruct A { inner: i32 }\nimpl S for A { fn as_any(&self) -> &dyn Any { &self.inner } }\nfn main() {}\n";
     let of_error = "fn main() { let e: Box<dyn std::error::Error> = \"a\".into(); println!(\"{}\", e.downcast_ref::<std::num::ParseIntError>().is_some()); }\n";
     let of_thread = "use std::cell::Cell;\nthread_local! { static A: Cell<i32> = Cell::new(0); }\nfn main() { std::thread::spawn(|| A.with(|a| a.set(1))).join().unwrap(); }\n";
     let cases = [
-        (main("show(&\"a\");"), "E0210"),
+        (main("println!(\"{}\", show(&\"a\"));"), "E0210"),
         (
-            main("let n = 5; show(&n); let m: i64 = n; println!(\"{m}\");"),
+            main("let n = 5; let is = show(&n); let m: i64 = n; println!(\"{m} {is}\");"),
             "E0210",
         ),
         (

@@ -429,6 +429,9 @@ impl Parser {
             ("once_lock", "new", 0) if owner == "Once" => {
                 habits::call("once_lock::new::<unit>", args)
             }
+            ("once_lock", "new" | "default", 0) if owner == "OnceCell" => {
+                habits::call("once_lock::new_cell", args)
+            }
             (_, "default", 0) => habits::call(&format!("{own}::default"), args),
             ("arc", "clone", 1) => habits::call("clone", args),
             ("thread", "sleep", 1) => habits::call("sleep", args),

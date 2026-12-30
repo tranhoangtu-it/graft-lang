@@ -198,6 +198,11 @@ impl Parser {
     /// there is an array in it.
     pub(super) fn note_array_of(&mut self, owner: &str, field: &str) {
         let last = self.types_written.last().map(|(_, ty)| *ty);
+        // Of these nothing is known but that they are not empty.
+        if self.has_unknown_length {
+            let unknown = (format!("{owner}.{field}"), Ty::Unit);
+            return self.types_written.push(unknown);
+        }
         // Another struct can have an array under this name.
         let is_doubted = self.array_fields.iter().any(|name| name == field);
         let is_told = |ty: &Ty| is_doubted || ty.any(&mut |t| matches!(t, Ty::Arr(..)));
@@ -206,8 +211,9 @@ impl Parser {
         }
     }
 
-    /// The type of a field of a struct of the file with the arrays in it, if there are any. The
-    /// struct may be declared further on.
+    /// The type of a field of a struct of the file with the arrays in it, if there are any, or
+    /// `unit` for one with an array of a length that is not known. The struct may be declared
+    /// further on.
     pub(super) fn type_of_field(&self, owner: &str, field: &str) -> Option<Ty> {
         let name = format!("{owner}.{field}");
         if let Some((_, ty)) = self.types_written.iter().find(|(known, _)| *known == name) {
@@ -227,7 +233,10 @@ impl Parser {
         p.aliased_arrays = self.aliased_arrays.clone();
         p.counts = self.counts.clone();
         p.type_value().ok()?;
-        p.written
+        match p.has_unknown_length {
+            true => Some(Ty::Unit),
+            false => p.written,
+        }
     }
 
     /// Whether an array comes next that is written with its elements, none of which is a `vec`.

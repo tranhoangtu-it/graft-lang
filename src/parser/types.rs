@@ -162,7 +162,10 @@ impl Parser {
                     self.arrays.push(count as u32);
                     Ty::Arr(elem.leak(), count as u32 | entries::NAMED)
                 }
-                None => Ty::Vec(elem.leak()),
+                None => {
+                    self.has_unknown_length = true;
+                    Ty::Vec(elem.leak())
+                }
             }
         };
         self.expect(T::RBracket)?;

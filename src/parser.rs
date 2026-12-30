@@ -644,6 +644,8 @@ struct Parser {
     asks_for_kinds: bool,
     /// The functions of traits that gave a value as a `dyn Any`, see `any.rs`.
     gives_itself: Vec<String>,
+    /// Whether the type that was read last has an array of a length that is not known here.
+    has_unknown_length: bool,
     /// Whether the file says `TypeId`.
     asks_types: bool,
     /// The structs with such a field, by name.
@@ -765,6 +767,7 @@ impl Parser {
             asks_for_kinds: false,
             gives_itself: Vec::new(),
             asks_types: false,
+            has_unknown_length: false,
             sized: HashMap::new(),
             asked: Vec::new(),
             told: HashMap::new(),

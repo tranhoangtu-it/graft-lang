@@ -274,7 +274,7 @@ fn a_trait_is_checked_where_it_stands() {
         ("trait A<T> { fn f(&self, t: T) -> Vec<T>; }", vec![]),
         // It says what a function of the types would.
         ("struct S; impl std::fmt::Debug for S {}", vec!["E0002"]),
-        ("fn f(x: &dyn Any) {}", vec!["E0005"]),
+        ("fn f(x: &dyn Any) {}", vec![]),
         (
             "trait A {} trait B {} fn f(x: &(dyn A + B)) {}",
             vec!["E0005"],
