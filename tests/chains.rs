@@ -211,3 +211,25 @@ fn a_lambda_that_shows_is_not_called_again_by_cycle() {
     let quiet = "fn main() { let v = [1, 2]; let r: Vec<i32> = v.iter().map(|x| x * 2).cycle().take(3).collect(); println!(\"{r:?}\"); }";
     assert_eq!(diag_codes(quiet), Vec::<String>::new());
 }
+
+/// A list is made of what stands before `peekable`, and of what the lambda of a `flat_map` gives.
+#[test]
+fn what_shows_is_not_called_too_early() {
+    let body = |body: &str| format!("fn main() {{ let v = [1, 2, 3]; {body} }}");
+    let wrong = [
+        "let mut it = v.iter().map(|x| { println!(\"{x}\"); x * 2 }).peekable(); println!(\"{:?}\", it.peek());",
+        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).take(2).collect(); println!(\"{r:?}\");",
+        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).map(|z| { println!(\"{z}\"); z }).collect(); println!(\"{r:?}\");",
+    ];
+    for wrong in wrong {
+        assert_eq!(diag_codes(&body(wrong)), ["E0408"], "{wrong}");
+    }
+    let fine = [
+        "let mut it = v.iter().map(|x| x * 2).peekable(); println!(\"{:?}\", it.peek());",
+        "let r: Vec<i32> = v.iter().flat_map(|x| (0..*x).map(|y| { println!(\"{y}\"); y })).collect(); println!(\"{r:?}\");",
+        "let r: Vec<i32> = v.iter().flat_map(|x| { println!(\"{x}\"); vec![*x, 0] }).take(2).collect(); println!(\"{r:?}\");",
+    ];
+    for fine in fine {
+        assert_eq!(diag_codes(&body(fine)), Vec::<String>::new(), "{fine}");
+    }
+}
