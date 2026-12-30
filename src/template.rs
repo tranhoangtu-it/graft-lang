@@ -400,7 +400,7 @@ const LOOKS: [&str; 16] = [
 ];
 
 /// Whether working the value out can do something that others see, as far as its form says.
-fn acts(value: &Node) -> bool {
+pub(crate) fn acts(value: &Node) -> bool {
     let does = match value.kind {
         Kind::Call => {
             let name = value.val.strip_prefix('.').unwrap_or(&value.val);

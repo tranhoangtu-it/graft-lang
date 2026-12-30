@@ -401,6 +401,20 @@ fn modify_or_insert<K, V>(m: &mut BTreeMap<K, V>, key: K, change: fn(&mut V), va
     &mut m[key]
 }
 
+// The same for a value that is worked out in any case, after the change.
+fn modify_then_insert<K, V>(
+    m: &mut BTreeMap<K, V>,
+    key: K,
+    change: fn(&mut V),
+    value: fn() -> V,
+) -> &mut V {
+    let is_there = contains(m, key);
+    if is_there { change(&mut m[key]); }
+    let start = value();
+    if !is_there { let _ = m.insert(clone(key), start); }
+    &mut m[key]
+}
+
 fn modify_or_insert_with<K, V>(
     m: &mut BTreeMap<K, V>,
     key: K,

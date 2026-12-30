@@ -1074,10 +1074,18 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             let mut changed = args.swap_remove(0).kids;
             let change = changed.pop();
             let mut all = changed.swap_remove(0).kids;
+            let shows = change.as_ref().is_some_and(crate::template::acts);
             all.extend(change);
             all.push(value.unwrap_or_else(|| call("empty", vec![])));
             match name {
                 "or_insert_with" => call(".modify_or_insert_with", all),
+                // The value is worked out in any case, and after the change.
+                _ if shows && all.last().is_some_and(crate::template::acts) => {
+                    let value = all.pop().into_iter().collect();
+                    let body = Node::new(Kind::Block, "", value);
+                    all.push(Node::new(Kind::Lambda, "", vec![body]));
+                    call(".modify_then_insert", all)
+                }
                 _ => call(".modify_or_insert", all),
             }
         }
@@ -1656,6 +1664,7 @@ pub(super) fn gives_entry(n: &Node) -> bool {
         ".or_insert_with",
         ".modify_or_insert",
         ".modify_or_insert_with",
+        ".modify_then_insert",
     ];
     is_new_entry(n) || n.kind == Kind::Call && gives.contains(&&*n.val)
 }

@@ -448,13 +448,14 @@ impl Parser {
     /// Whether a value is the place of an entry of a map or of what an `Option` holds, which a
     /// function of the library lends.
     fn gives_entry(&self, n: &Node) -> bool {
-        const LENDS: [&str; 9] = [
+        const LENDS: [&str; 10] = [
             ".or_insert",
             ".or_insert_with",
             ".or_insert_with_key",
             ".or_default",
             ".modify_or_insert",
             ".modify_or_insert_with",
+            ".modify_then_insert",
             ".get_or_insert",
             ".get_or_insert_with",
             ".get_or_init",

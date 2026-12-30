@@ -1,0 +1,15 @@
+say 7
+say 10
+say 7
+say 2
+say 1
+say 3
+17 103
+say 3
+["Ann3"]
+say 2
+["Bo2"]
+one more
+say 3
+["Ann3", "Eve"]
+{2: ["Bo2"], 3: ["Ann3", "Eve"]}
