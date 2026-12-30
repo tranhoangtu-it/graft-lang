@@ -217,7 +217,56 @@ pub(super) fn tell_apart(items: &mut [Node]) -> Result<(), SyntaxError> {
     items.iter_mut().try_for_each(visit)
 }
 
+/// The name for a variable called `err` that stands alone before `=>`, where the word is the variant.
+fn other_name(word: &str) -> String {
+    format!("{word}_value")
+}
+
+/// `err => err` takes whatever is left into a new variable, which gets another name here, in the
+/// whole arm. Left as it is when that name has a meaning in the arm, or there are more patterns.
+fn name_what_is_left(arm: &mut Node) {
+    let Some(first) = arm.kids.first() else {
+        return;
+    };
+    let is_alone = first.kind == Kind::Pattern && first.kids.is_empty();
+    let Some(word) = first.val.strip_suffix(MARK).filter(|w| is_word(w)) else {
+        return;
+    };
+    let (marked, other) = (first.val.clone(), other_name(word));
+    let is_one = arm.kids.iter().filter(|k| k.kind == Kind::Pattern).count() == 1;
+    if is_alone && is_one && !arm.kids.iter().any(|k| mentions(k, &other)) {
+        rename(arm, &marked, &other);
+    }
+}
+
+fn mentions(n: &Node, name: &str) -> bool {
+    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    n.val.split(|c| !is_part(c)).any(|part| part == name)
+        || n.kids.iter().any(|k| mentions(k, name))
+}
+
+/// Gives the variable `marked` another name wherever it stands; a field may be called the same.
+fn rename(n: &mut Node, marked: &str, other: &str) {
+    if !matches!(n.kind, Kind::FieldInit | Kind::Field) && n.val.contains(marked) {
+        let mut out = String::with_capacity(n.val.len());
+        for (i, part) in n.val.split(marked).enumerate() {
+            if i > 0 {
+                let is_field = out.ends_with(|c: char| c == '.' || c == '_' || c.is_alphanumeric());
+                out.push_str(if is_field { marked } else { other });
+            }
+            out.push_str(part);
+        }
+        n.val = out;
+    }
+    for k in &mut n.kids {
+        rename(k, marked, other);
+    }
+}
+
 fn visit(n: &mut Node) -> Result<(), SyntaxError> {
+    if n.kind == Kind::Arm {
+        name_what_is_left(n);
+    }
     if matches!(n.kind, Kind::Call | Kind::Var | Kind::Pattern) {
         // `ok::<i64, string>` has its types after it.
         let (name, types) = match n.val.find("::<") {
@@ -232,7 +281,7 @@ fn visit(n: &mut Node) -> Result<(), SyntaxError> {
         n.val = n.val.replace(MARK, "");
         // Alone before `=>` the word is the variant here, and for Rust a new variable that
         // takes whatever is left.
-        if n.kind == Kind::Pattern && n.kids.is_empty() {
+        if n.kind == Kind::Pattern && n.kids.is_empty() && is_word(&n.val) {
             return Err(SyntaxError {
                 code: "E0009",
                 msg: format!(

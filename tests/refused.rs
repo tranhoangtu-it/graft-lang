@@ -334,6 +334,29 @@ fn digits_are_for_a_base_up_to_36() {
     }
 }
 
+/// A range in a pattern lies between two numbers that are written there, and the error says what to
+/// write for one that has no end or is named by the program.
+#[test]
+fn a_range_in_a_pattern_has_two_written_ends() {
+    for (pattern, says) in [
+        ("100.. =>", "as in `100..=u8::MAX`"),
+        ("LOW..=20 =>", "`n if n >= LOW && n <= HIGH`"),
+        ("10..=HIGH =>", "`n if n >= LOW && n <= HIGH`"),
+    ] {
+        let src = format!(
+            "const LOW: u8 = 10; const HIGH: u8 = 20;\nfn main() {{ let n = 7u8; match n {{ {pattern} println!(\"in\"), _ => println!(\"out\") }} }}\n"
+        );
+        let Err(found) = common::project_from_rust(&src) else {
+            panic!("{pattern} is read");
+        };
+        assert!(
+            found[0].message.contains(says),
+            "{pattern}: {}",
+            found[0].message
+        );
+    }
+}
+
 /// What is read for an `impl Into<i128>` is an `i32` in Rust. It is made one of 128 bits by a call
 /// that says so, and never read as one.
 #[test]

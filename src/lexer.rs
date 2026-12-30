@@ -472,6 +472,7 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     let radix = match b.get(start + 1) {
         Some(b'x' | b'X') if b[start] == b'0' => 16,
         Some(b'b' | b'B') if b[start] == b'0' => 2,
+        Some(b'o') if b[start] == b'0' => 8,
         _ => 10,
     };
     if radix != 10 {
