@@ -27,6 +27,7 @@ mod maps;
 mod modules;
 mod numbered;
 mod operators;
+mod own_functions;
 mod own_names;
 mod patterns;
 mod said;
@@ -366,6 +367,7 @@ fn read_as_rust(toks: &mut Vec<Token>) -> Vec<SyntaxError> {
     let errors = imports::bring_in(toks);
     if errors.is_empty() {
         inner::tell_apart(toks);
+        own_functions::rename(toks);
         handles::share(toks);
     }
     errors

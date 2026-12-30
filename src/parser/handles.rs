@@ -81,7 +81,11 @@ fn is_shared_by(word: &str) -> bool {
         "get_mut",
         "make_mut",
     ];
-    matches!(last, "RefCell" | "Weak")
+    let is_atomic = last.starts_with("Atomic") || word.contains("Atomic");
+    matches!(
+        last,
+        "RefCell" | "Weak" | "Mutex" | "RwLock" | "OnceCell" | "OnceLock"
+    ) || is_atomic
         || matches!(
             word,
             "Cell" | "Cell::new" | "std::cell::Cell" | "cell::Cell"
