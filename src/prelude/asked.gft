@@ -33,3 +33,23 @@ fn asked_format() -> AskedFormat {
         alternate: how & 8 != 0,
     }
 }
+
+fn AskedFormat::width(asked: &AskedFormat) -> option<usize> {
+    asked.width
+}
+
+fn AskedFormat::precision(asked: &AskedFormat) -> option<usize> {
+    asked.precision
+}
+
+fn AskedFormat::fill(asked: &AskedFormat) -> char {
+    asked.fill
+}
+
+fn AskedFormat::sign_plus(asked: &AskedFormat) -> bool {
+    asked.sign_plus
+}
+
+fn AskedFormat::alternate(asked: &AskedFormat) -> bool {
+    asked.alternate
+}

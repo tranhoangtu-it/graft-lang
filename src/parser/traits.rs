@@ -391,18 +391,16 @@ pub(super) fn as_text(function: &mut Node) {
 }
 
 /// Reads what a function for `Display` asks `f` about the placeholder, `f.width()` and the like,
-/// as the fields of the variable `asked`. False when it asks nothing.
+/// as questions to the variable `asked`. False when it asks nothing.
 fn asks_for(n: &mut Node, out: &str, asked: &str) -> bool {
-    const FIELDS: [&str; 5] = [".width", ".precision", ".fill", ".sign_plus", ".alternate"];
+    const KNOWN: [&str; 5] = [".width", ".precision", ".fill", ".sign_plus", ".alternate"];
     let mut asks = false;
     for kid in &mut n.kids {
         asks |= asks_for(kid, out, asked);
     }
     let is_of_it = n.kind == Kind::Call
         && matches!(n.kids.first(), Some(f) if f.kind == Kind::Var && f.val == out);
-    if is_of_it && n.kids.len() == 1 && FIELDS.contains(&n.val.as_str()) {
-        n.kind = Kind::Field;
-        n.val.remove(0);
+    if is_of_it && n.kids.len() == 1 && KNOWN.contains(&n.val.as_str()) {
         n.kids[0].val = asked.to_string();
         return true;
     }

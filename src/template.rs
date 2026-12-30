@@ -844,7 +844,10 @@ mod tests {
         };
         assert!(one("{:?}").quoted && one("{:>5?}").quoted);
         assert!(one("{:#?}").pretty && !one("{:#?}").prefix && !one("{:#x}").pretty);
-        assert!(parse("{:#}").is_err());
+        // For the types of the program that ask for it.
+        assert!(one("{:#}").pretty && !one("{:#}").quoted);
+        assert_eq!((one("{1:>4}").at, one("{}").at), (Some(1), None));
+        assert!(parse("{name}").is_err() && parse("{0:*}").is_err());
         assert!(one("{:>*}").given_width && one("{:.*}").given_digits);
         assert_eq!(one("{:*.*}").takes(), 3);
         assert_eq!((one("{:8}").width, one("{:8}").side), (8, Side::Natural));

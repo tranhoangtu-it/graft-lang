@@ -741,6 +741,10 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "for_each" if count == 2 && on(Kind::Call, ".iter_mut", 1) => {
             // The function says that it changes the list, and nobody writes `&mut` before a dot.
             let list = place_of(args.remove(0).kids.swap_remove(0));
+            let list = match changes::is_part(&list) {
+                true => lent(list),
+                false => list,
+            };
             args.insert(0, list);
             call(".change_each", args)
         }

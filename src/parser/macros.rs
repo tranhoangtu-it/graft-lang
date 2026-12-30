@@ -198,8 +198,9 @@ impl Parser {
             let acting = args.iter().chain(named.iter().map(|a| &a.value));
             let names: Vec<&str> = named.iter().map(|a| a.name.as_str()).collect();
             let count = args.len() - at - 1;
-            let text = Some(text).filter(|_| acting.filter(|v| template::acts(v)).count() > 1);
-            if let Some(text) = text.and_then(|t| template::numbered(t, &names, count)) {
+            let is_told = acting.filter(|v| template::acts(v)).count() > 1;
+            let numbered = is_told.then(|| template::numbered(text, &names, count));
+            if let Some(text) = numbered.flatten() {
                 let span = args[*at].span;
                 args[*at] = Node::new(Kind::Str, text, vec![]).at(span);
                 args.extend(named.into_iter().map(|a| a.value));
