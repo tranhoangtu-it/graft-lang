@@ -47,6 +47,21 @@ fn take_out<T>(s: &mut BTreeSet<T>, x: &T) -> option<T> {
     if i < 0 { none } else { some(__btree_set_take(s, c, i)) }
 }
 
+// Puts `x` in the place of the value that is equal to it, and gives that one.
+fn replace<T>(s: &mut BTreeSet<T>, x: T) -> option<T> {
+    let before = take_out(s, &x);
+    s.insert(x);
+    before
+}
+
+// The values from `from` on, which are no longer in the set then.
+fn split_off<T>(s: &mut BTreeSet<T>, from: &T) -> BTreeSet<T> {
+    let mut all = s.to_vec();
+    let rest = all.split_off(all.lower_bound(from));
+    *s = __btree_set_of(all);
+    __btree_set_of(rest)
+}
+
 // Whether the value was there.
 fn remove<T>(s: &mut BTreeSet<T>, x: &T) -> bool {
     let (c, i) = __btree_find(s.items, x);

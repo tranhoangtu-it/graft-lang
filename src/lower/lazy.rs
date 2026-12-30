@@ -207,8 +207,9 @@ const OF_VALUES: [&str; 13] = [
 ];
 
 /// Those that need not see all values, and those that do something for each.
-const ENDS: [&str; 10] = [
-    "find", "find_map", "position", "any", "all", "first", "fold", "for_each", "all_ok", "all_some",
+const ENDS: [&str; 11] = [
+    "find", "find_map", "position", "any", "all", "first", "get", "fold", "for_each", "all_ok",
+    "all_some",
 ];
 
 /// The name of a function of the library that is about lists.
@@ -247,6 +248,7 @@ fn acting(n: &Node) -> (usize, bool) {
             | "any"
             | "all"
             | "first"
+            | "get"
             | "all_ok"
             | "all_some"
     );

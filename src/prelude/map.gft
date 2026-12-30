@@ -168,6 +168,25 @@ fn clear<K, V>(m: &mut map<K, V>) {
     m.slots = [];
 }
 
+// All entries, which are no longer in the map then.
+fn drain<K, V>(m: &mut map<K, V>) -> vec<(K, V)> {
+    to_vec(take(&mut m))
+}
+
+fn get_key_value<K, V>(m: &map<K, V>, key: &K) -> option<(K, V)> {
+    let i = __find(m, key, __hash(key));
+    if i < 0 { none } else { some((clone(m.keys[i]), clone(m.values[i]))) }
+}
+
+fn remove_entry<K, V>(m: &mut map<K, V>, key: &K) -> option<(K, V)> {
+    let i = __find(m, key, __hash(key));
+    if i < 0 {
+        return none;
+    }
+    let own = clone(m.keys[i]);
+    some((own, m.remove(key)?))
+}
+
 fn is_empty<K, V>(m: &map<K, V>) -> bool {
     len(m) == 0
 }

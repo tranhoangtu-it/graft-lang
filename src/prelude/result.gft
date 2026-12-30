@@ -94,6 +94,13 @@ fn map_or<T, E, U>(r: result<T, E>, other: U, f: fn(T) -> U) -> U {
     }
 }
 
+fn map_or_else<T, E, U>(r: result<T, E>, other: fn(E) -> U, f: fn(T) -> U) -> U {
+    match r {
+        ok(x) => f(x),
+        err(e) => other(e),
+    }
+}
+
 fn and_then<T, E, U>(r: result<T, E>, f: fn(T) -> result<U, E>) -> result<U, E> {
     match r {
         ok(x) => f(x),
@@ -105,6 +112,27 @@ fn or_else<T, E, F>(r: result<T, E>, f: fn(E) -> result<T, F>) -> result<T, F> {
     match r {
         ok(x) => ok(x),
         err(e) => f(e),
+    }
+}
+
+fn or<T, E, F>(r: result<T, E>, other: result<T, F>) -> result<T, F> {
+    match r {
+        ok(x) => ok(x),
+        err(_) => other,
+    }
+}
+
+fn and<T, E, U>(r: result<T, E>, other: result<U, E>) -> result<U, E> {
+    match r {
+        ok(_) => other,
+        err(e) => err(e),
+    }
+}
+
+fn is_err_and<T, E>(r: result<T, E>, wanted: fn(E) -> bool) -> bool {
+    match r {
+        ok(_) => false,
+        err(e) => wanted(e),
     }
 }
 
