@@ -157,3 +157,12 @@ fn fold<T, A>(it: iter<T>, start: A, f: fn(A, T) -> A) -> A {
 fn for_each<T>(it: iter<T>, f: fn(T)) {
     __nothing()
 }
+
+// All values up to the first error, which is the result then, and nothing is asked for after it.
+fn all_ok<T, E>(it: iter<result<T, E>>) -> result<vec<T>, E> {
+    __start()
+}
+
+fn all_some<T>(it: iter<option<T>>) -> option<vec<T>> {
+    __start()
+}

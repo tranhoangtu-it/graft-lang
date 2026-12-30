@@ -897,6 +897,7 @@ impl Parser {
     /// of the same name, and is written and taken apart like that.
     fn numbered_struct(&mut self, name: String, generics: Option<Node>, start: u32) -> R<Node> {
         let mut types = Vec::new();
+        let mut all_lengths = Vec::new();
         if self.eat(&T::LParen)? {
             self.list(&T::RParen, |p| {
                 if p.is_word("pub") {
@@ -906,7 +907,11 @@ impl Parser {
                         p.expect(T::RParen)?;
                     }
                 }
-                types.push(p.kept_type()?);
+                p.written = None;
+                let ty = p.kept_type()?;
+                let exact = p.written.take().or(ty.ty.get());
+                all_lengths.push(exact.map(super::entries::lengths).unwrap_or_default());
+                types.push(ty);
                 Ok(())
             })?;
         }
@@ -915,8 +920,16 @@ impl Parser {
         let span = self.span(start, end);
         if mem::take(&mut self.starts) && generics.is_none() && !types.is_empty() {
             // `#[derive(Default)] struct Names(Vec<String>);`
-            let empty = |_: &Node| Node::new(Kind::Call, "empty", vec![]).at(span);
-            let parts = types.iter().map(empty).collect();
+            let new = |kind, val: &str, kids| Node::new(kind, val, kids).at(span);
+            // An array starts with as many elements as it has, the innermost one first.
+            let start = |lengths: Vec<u32>| {
+                let empty = new(Kind::Call, "empty", vec![]);
+                lengths.into_iter().fold(empty, |value, count| {
+                    let count = new(Kind::Int, &count.to_string(), vec![]);
+                    new(Kind::ArrayRepeat, "", vec![value, count])
+                })
+            };
+            let parts = all_lengths.into_iter().map(start).collect();
             self.start_with(&name, Node::new(Kind::Call, name.clone(), parts).at(span));
         }
         let mut kids = vec![Node::new(Kind::Variant, name.clone(), types).at(span)];

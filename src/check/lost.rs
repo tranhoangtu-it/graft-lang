@@ -154,6 +154,7 @@ impl<'n> Walk<'_, '_, 'n> {
     fn finds_cell(&self, ty: Ty, changing: Option<&str>) -> bool {
         let sigs = self.checker.sigs;
         let mut seen: HashSet<&'static str> = HashSet::new();
+        let mut is_asked = false;
         let mut pending = vec![ty];
         while let Some(t) = pending.pop() {
             match t {
@@ -171,6 +172,10 @@ impl<'n> Walk<'_, '_, 'n> {
                     let Some(function) = changing else {
                         return true;
                     };
+                    // The answer is the same for every such type, and can have one in it again.
+                    if std::mem::replace(&mut is_asked, true) {
+                        continue;
+                    }
                     let functions = sigs.with_name(function);
                     let owners = functions
                         .iter()
