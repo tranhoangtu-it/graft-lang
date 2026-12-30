@@ -139,6 +139,9 @@ impl<'s> Checker<'s> {
         {
             return Some(place);
         }
+        if let Some(copy) = self.copied_out(n, &looked, cx) {
+            return Some(copy);
+        }
         // What an `error` is made of is only looked at.
         let is_error = want.map(|t| cx.resolve(t)) == Some(ERROR);
         if !(is_error && becomes_error(ERROR, cx.resolve(looked.ty))) {

@@ -290,7 +290,7 @@ impl Parser {
             false => self.ranged()?,
         };
         if *self.peek() == T::Assign || compound(self.peek()).is_some() {
-            target = changes::place_of(target);
+            target = self.assigned(changes::place_of(target));
             // `*list.last_mut().unwrap() = x`
             if target.kind == Kind::Call && target.val == "clone" && target.kids.len() == 1 {
                 target = changes::place_of(target.kids.swap_remove(0));

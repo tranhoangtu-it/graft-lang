@@ -510,7 +510,7 @@ impl Parser {
         if self.tails || f.val == "main" {
             settle_blocks(&mut f);
         }
-        if self.keeps_stars {
+        if std::mem::take(&mut self.has_stars) {
             settle_stars(&mut f);
         }
         Ok(f)

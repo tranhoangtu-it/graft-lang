@@ -624,7 +624,10 @@ impl<'a> Lowerer<'a> {
             }
             Kind::Unary if n.val == "*" => {
                 let spot = self.spot(n)?;
-                self.take(spot)
+                match self.target(n) {
+                    Some((check::COPIED, _)) => self.clone_of(spot.ty, spot.place),
+                    _ => self.take(spot),
+                }
             }
             Kind::Unary | Kind::Binary if self.target(n).is_some() => self.own_operator(n),
             Kind::AssignIndex => self.own_operator(n),

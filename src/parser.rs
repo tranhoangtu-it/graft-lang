@@ -500,6 +500,8 @@ struct Parser {
     ordered: bool,
     /// Whether a `*` is kept that can matter, see `handles.rs`.
     keeps_stars: bool,
+    /// Whether there was such a star in the function being read.
+    has_stars: bool,
     /// Functions of the library that a `use` lets stand by their last name.
     imported: Vec<&'static str>,
     /// Whether the file has to do with channels.
@@ -572,6 +574,7 @@ impl Parser {
             numbers: Vec::new(),
             ordered: false,
             keeps_stars: false,
+            has_stars: false,
             imported: Vec::new(),
             has_channels: false,
             for_thread: false,
