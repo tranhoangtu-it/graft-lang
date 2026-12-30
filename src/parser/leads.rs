@@ -48,6 +48,19 @@ fn as_place(n: &mut Node) -> bool {
 }
 
 impl Parser {
+    /// Whether a value is a borrow in Rust by what the file says of the field or the function
+    /// that gives it, which nothing here says any more.
+    pub(super) fn is_lent_there(&self, n: &Node) -> bool {
+        let name = match n.kind {
+            Kind::Var | Kind::Field if n.kind == Kind::Field || n.val.contains('.') => {
+                n.val.rsplit('.').next()
+            }
+            Kind::Call => n.val.rsplit(['.', ':']).next(),
+            _ => None,
+        };
+        name.is_some_and(|name| self.lent_there.iter().any(|known| known == name))
+    }
+
     /// The value without a star, where no star can say anything.
     pub(super) fn unstarred(&self, n: Node) -> Node {
         match self.beside.leads {
@@ -129,6 +142,67 @@ impl Parser {
     }
 }
 
+/// The names of the fields that are a `&` and of the functions that return one. The values of a
+/// `struct Name(..)` are called by their numbers.
+pub(super) fn lent_there(toks: &[Token]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut function = None;
+    for (i, w) in toks.windows(2).enumerate() {
+        match (&w[0].t, &w[1].t) {
+            (T::Struct, T::Ident(_)) => lent_fields(&toks[i..], &mut found),
+            (T::Fn, T::Ident(name)) => {
+                let own = name.rsplit("::").next().unwrap_or(name);
+                // What `deref` gives is what a star stands for.
+                function = Some(own).filter(|own| !own.starts_with("deref"));
+            }
+            (T::Arrow, T::Amp) => found.extend(function.take().map(str::to_string)),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Adds the fields that are a `&` of the struct whose declaration begins with these tokens.
+fn lent_fields(declared: &[Token], found: &mut Vec<String>) {
+    let mut depth = 0;
+    let mut at = 0;
+    let mut is_first = false;
+    let mut name = None;
+    for t in declared {
+        match &t.t {
+            T::Semi => return,
+            T::LBrace | T::LParen => {
+                depth += 1;
+                is_first = depth == 1;
+            }
+            T::RBrace | T::RParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+                // `pub(crate) name: ..`
+                is_first = depth == 1 && name.is_none();
+            }
+            T::Comma if depth == 1 => {
+                at += 1;
+                is_first = true;
+                name = None;
+            }
+            T::Ident(w) if depth == 1 && w == "pub" => {}
+            T::Ident(w) if is_first => {
+                name = Some(w.clone());
+                is_first = false;
+            }
+            // Between a name and its type.
+            T::Colon => is_first = depth == 1 && name.is_some(),
+            T::Amp if is_first => {
+                found.push(name.take().unwrap_or_else(|| at.to_string()));
+                is_first = false;
+            }
+            _ => {}
+        }
+    }
+}
 /// The types that have a `Clone` by what the file says. `None` when it copies nothing.
 pub(super) fn cloned(toks: &[Token]) -> Option<Vec<String>> {
     let asks = |t: &Token| matches!(&t.t, T::Ident(w) if w.ends_with("clone"));

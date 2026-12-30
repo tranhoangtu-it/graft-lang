@@ -704,6 +704,8 @@ struct Parser {
     /// Those that have a `Clone`, in a file in which something leads to another value and is
     /// copied.
     cloned: Option<Vec<String>>,
+    /// The fields and functions of such a file that are or give a `&`.
+    lent_there: Vec<String>,
     /// The functions called `write_u8` and the like that something in the file is called with.
     written_parts: Vec<String>,
     /// The functions of the file that take an `impl RangeBounds`.
@@ -822,6 +824,7 @@ impl Parser {
             bounded: Vec::new(),
             own_types: Vec::new(),
             cloned: None,
+            lent_there: Vec::new(),
             written_parts: Vec::new(),
             has_cells: false,
             for_thread: false,

@@ -894,6 +894,10 @@ impl Parser {
                 }
                 if p.is_word("pub") {
                     p.bump()?;
+                    if p.eat(&T::LParen)? {
+                        p.path("`crate`")?;
+                        p.expect(T::RParen)?;
+                    }
                 }
                 let m = member(p)?;
                 goes_on = p.eat(&T::Comma)?;

@@ -633,6 +633,7 @@ impl Parser {
         if self.beside.leads {
             self.beside.has_lead();
             self.cloned = super::leads::cloned(&self.toks);
+            self.lent_there = super::leads::lent_there(&self.toks);
         }
         if has_from {
             let made = super::by_argument::made_types(&self.toks);

@@ -3,6 +3,7 @@
 //! as in Rust, and the fix says so: `names.deref().len()`, `names.deref_mut().push(x)`.
 
 use crate::ast::{Kind, Node};
+use crate::defs::LIBRARY;
 use crate::types::{Ty, BUILTIN_TYPES};
 
 use super::context::Cx;
@@ -146,9 +147,15 @@ impl Checker<'_> {
             }
             // The star inside took the borrow away.
             Kind::Unary => Some(true),
-            Kind::Var | Kind::Field | Kind::Index | Kind::StructLit | Kind::Call => Some(true),
+            // What the library gives of a list is lent or not, as its elements are.
+            Kind::Call => match x.target.get() {
+                Some(Ty::Named(full, _)) if full.split("::").next() != Some(LIBRARY) => Some(true),
+                _ => None,
+            },
+            Kind::Var | Kind::Field | Kind::StructLit => Some(true),
             _ => None,
         };
+        let text = crate::printer::print_snippet(x);
         match is_value {
             Some(false) => false,
             Some(true) => {
@@ -160,7 +167,7 @@ impl Checker<'_> {
                 let name = ty.target().name();
                 let msg = format!(
                     "whether `{0}` is a `{name}` or a borrow of one is not plain here, and `*{0}` means something else for each; write `{0}.deref()` for the `{1}` that it leads to, and `{0}` for the `{name}` itself",
-                    x.val,
+                    text,
                     to.name()
                 );
                 self.error(cx, "E0201", n, msg, None);
