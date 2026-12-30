@@ -174,3 +174,28 @@ fn a_change_of_a_copy_that_was_meant_for_the_place_is_not_repaired_silently() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_part_of_a_list_is_looked_at_as_long_as_its_variable_is_used() {
+    let start = "let mut v = [\"a\".to_string(), \"b\".to_string(), \"c\".to_string()];";
+    let main = |body: &str| format!("fn main() {{ {start} {body} }}");
+    for fine in [
+        "let mut r = &v; r = &r[1..]; print(r); v.push(\"d\".to_string()); print(v);",
+        "let mut r = &v[1..]; let n = r[0].len(); r = &r[1..]; print(n, r);",
+        "let mut r = &v; let mut q = &v; q = &r[1..]; r = &r[2..]; print(q, r);",
+        "let w = [\"x\".to_string()]; let mut r = &v; r = &w[1..]; print(r);",
+        // What is gone before the variable is copied.
+        "let mut r = &v; if v.len() > 1 { let w = [\"x\".to_string()]; r = &w[1..]; } print(r);",
+    ] {
+        assert_eq!(diag_codes(&main(fine)), Vec::<String>::new(), "{fine}");
+    }
+    for wrong in [
+        "let mut r = &v; r = &r[1..]; v.push(\"d\".to_string()); print(r);",
+        "let mut r = &v; r = &r[1..]; drop(v); print(r);",
+        "let mut r = &v; for i in 0..2 { v.pop(); r = &r[1..]; print(i, r); }",
+        "let mut r = &v; let x = &r[0]; r = &r[1..]; print(x, r);",
+        "let mut r = &v; for x in r { r = &r[1..]; print(x); }",
+    ] {
+        assert_eq!(diag_codes(&main(wrong)), ["E0404"], "{wrong}");
+    }
+}

@@ -1,0 +1,19 @@
+found 2
+job 1 closed
+job 2 closed
+job 3 closed
+all closed
+b 2
+true
+[1, 2, 2, 3, 2, 3] 2
+[Cell { value: 3 }, Cell { value: 3 }]
+[RefCell { value: 3 }, RefCell { value: 3 }, RefCell { value: 3 }]
+78
+job 7 closed
+job 8 closed
+["s2", "s3", "s4", "s5"] ["s1", "s2", "s3", "s4", "s5"]
+["s3", "s4", "s5"] ["s3"] 50
+three
+[1, 2, 3]
+3 9 ["aa", "b", "ccc", "3", "9"]
+a:=1 b: c:=22 [tail]

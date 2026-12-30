@@ -1,0 +1,15 @@
+[1 -> 2 -> 3 -> 4 -> 5] len=5 middle=Some(3)
+reversed [5 -> 4 -> 3 -> 2 -> 1]
+[6 -> 5 -> 4 -> 3 -> 2 -> 1 -> 0] len=7 middle=Some(3)
+recursive [0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6]
+pop Some(0) Some(1) -> [2 -> 3 -> 4 -> 5 -> 6]
+removed 3 evens -> [3 -> 5] len=2
+sum=8 max=Some(5) doubled=[6, 10]
+sorted [1 -> 1 -> 2 -> 4 -> 5 -> 6 -> 9]
+merged [0 -> 1 -> 1 -> 2 -> 3 -> 3 -> 4 -> 5 -> 6 -> 7 -> 9 -> 10 -> 11] len=13
+true
+[charlie -> alpha -> delta -> bravo] Some("delta")
+[] None true
+[2.5] List { head: Some(ListNode { val: 2.5, next: None }), len: 1 }
+5000 Some(4321) Some(4999)
+true

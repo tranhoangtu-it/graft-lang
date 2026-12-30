@@ -34,13 +34,14 @@ const GIVES: [&str; 18] = [
 ];
 
 /// What can be imported by its last name and is called by that.
-const IMPORTED: [(&str, &str); 6] = [
+const IMPORTED: [(&str, &str); 7] = [
     ("spawn", "thread::spawn"),
     ("scope", "thread::scope"),
     ("yield_now", "thread::yield_now"),
     ("available_parallelism", "thread::available_parallelism"),
     ("channel", "mpsc::channel"),
     ("sync_channel", "mpsc::sync_channel"),
+    ("swap", "exchange"),
 ];
 
 /// Whether a word of a file can mean that there is such a value. One too many does no harm.
@@ -154,6 +155,9 @@ pub(super) fn has_star(n: &Node) -> bool {
 /// `(*x).sin()` does, see `star_counts`.
 pub(super) fn settle_stars(function: &mut Node) {
     fn without(n: &mut Node) {
+        // Without a star before it the variable stands for one place after the other, and this
+        // changes what is there.
+        let has_star = n.kind == Kind::AssignIndex && is_star(&n.kids[0]);
         if is_star(n) {
             let inner = std::mem::replace(n, Node::new(Kind::Block, "", vec![]));
             *n = unstarred(inner);
@@ -164,7 +168,7 @@ pub(super) fn settle_stars(function: &mut Node) {
             && n.kids[0].kids[0].kind == Kind::Var;
         n.kids.iter_mut().skip(usize::from(says)).for_each(without);
         // `*count += 1;` is an assignment to the variable then.
-        if n.kind == Kind::AssignIndex && n.kids[0].kind == Kind::Var {
+        if has_star && n.kids[0].kind == Kind::Var {
             let span = n.span;
             let value = n.kids.pop();
             let target = n.kids.pop();
@@ -394,6 +398,7 @@ impl Parser {
     /// nothing for the star to say.
     pub(super) fn star(&mut self, start: u32) -> R<Node> {
         self.bump()?;
+        let is_first = *self.peek() != T::Star;
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
@@ -412,7 +417,10 @@ impl Parser {
             Kind::Call => self.keeps_stars,
             _ => false,
         };
-        if !is_kept {
+        // So is a variable that stands for one place after the other.
+        let is_cursor =
+            is_first && operand.kind == Kind::Var && self.cursor(&operand.val).is_some();
+        if is_cursor || !is_kept {
             return Ok(operand);
         }
         Ok(Node::new(Kind::Unary, "*", vec![operand]).at(span))

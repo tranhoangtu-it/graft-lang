@@ -471,6 +471,9 @@ pub(super) struct Cx<'a> {
     pub(super) origins: HashMap<usize, Vec<usize>>,
     /// The variables that can stand for another place later.
     pub(super) cursors: HashSet<usize>,
+    /// Those of them that also come to stand for a part of a list or of a text, which has
+    /// room of its own as long as they do.
+    pub(super) part_cursors: HashSet<usize>,
     /// The variables that these came to stand for a place in so far.
     pub(super) come_to: HashSet<(usize, usize)>,
     /// The names whose places were copied for a value, by the addresses of their nodes.
@@ -566,6 +569,7 @@ impl<'a> Cx<'a> {
             is_of_library: false,
             origins: HashMap::new(),
             cursors: HashSet::new(),
+            part_cursors: HashSet::new(),
             come_to: HashSet::new(),
             copied: HashSet::new(),
             taken_over: HashSet::new(),
@@ -908,6 +912,18 @@ impl<'a> Cx<'a> {
     pub(super) fn is_inside(&self, taker: Option<usize>) -> bool {
         let mut holds = self.held.iter().filter(|h| h.taker == taker);
         taker.is_some() && holds.any(|h| self.is_needed(h))
+    }
+
+    /// Whether something looks into the part of a list that this variable stands for, other than
+    /// one that has parts of its own.
+    pub(super) fn is_part_in_use(&self, var: usize) -> bool {
+        self.held.iter().any(|h| {
+            let has_own = matches!(&h.cursor, Some((of, _)) if self.part_cursors.contains(of));
+            !has_own
+                && self.looks_into(h, var, "")
+                && h.taker.is_none_or(|t| self.takers[t].looks)
+                && self.is_needed(h)
+        })
     }
 
     /// What looks into a variable at this point.
