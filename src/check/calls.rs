@@ -324,7 +324,8 @@ impl<'s> Checker<'s> {
             looked = self.of_wide_owner(n, whole_name, cx)?;
         }
         if method && same.is_some() {
-            looked = Some(self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?);
+            let first = self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?;
+            looked = Some(self.as_position(first, written, cx));
         }
         let has_own = looked.as_ref().is_some_and(|l| {
             let mut ty = cx.resolve(l.ty);
@@ -375,6 +376,7 @@ impl<'s> Checker<'s> {
                 Some(known) => known,
                 None => self.child(n, 0, cx, |c, a, cx| c.peel(a, None, cx))?,
             };
+            let looked = self.as_position(looked, name, cx);
             let looked = match name {
                 "clone" => looked,
                 _ => self.through(&n.kids[0], looked, cx),
@@ -434,6 +436,7 @@ impl<'s> Checker<'s> {
                 t => t,
             });
             let looked = self.child(n, 0, cx, |c, a, cx| c.peel(a, want, cx))?;
+            let looked = self.as_position(looked, name, cx);
             Some(self.receiver(&n.kids[0], name, looked, cx))
         };
         // `groups[key].push(x)` for a new map: what is added to at the end is a list.
@@ -526,6 +529,15 @@ impl<'s> Checker<'s> {
         let made = cx.resolve(made).map(&mut |t| (t == U64).then_some(LEN));
         cx.note(n, made);
         Some(made)
+    }
+
+    /// What a function `name` is called on. A number that was only used as a position so far is
+    /// one for a function that goes by the kind of its number.
+    fn as_position(&self, looked: Looked, name: &str, cx: &mut Cx<'_>) -> Looked {
+        if !cx.is_position(looked.ty) || !leaves_range(name) && !self.sigs.has_own(LEN, name) {
+            return looked;
+        }
+        Looked { ty: LEN, ..looked }
     }
 
     /// The function that does what Rust calls `name` for a value of this type, where that name
@@ -1017,7 +1029,7 @@ impl<'s> Checker<'s> {
             .map(|p| p.subst(&sig.generics, &args))
             .collect();
         let ret = sig.ret.subst(&sig.generics, &args);
-        if cx.reads && !cx.is_of_library {
+        if cx.has_kinds && !cx.is_of_library {
             cx.made
                 .extend(args.iter().map(|t| (*t, callee.full.clone())));
         }
@@ -1042,6 +1054,13 @@ impl<'s> Checker<'s> {
             self.promise(args[*i], of.subst(&sig.generics, &args), n, cx);
         }
         self.adopt(ret, want, cx);
+        if let Some(kind) = want.map(|t| cx.resolve(t)).filter(|t| t.is_whole()) {
+            // `let sum: u8 = v.iter().fold(0, |a, b| ..);`, whose lambda goes by the kind of `a`.
+            let starts = |(a, p): (&Node, &Ty)| *p == ret && super::exprs::is_int_literal(a);
+            if matches!(ret, Ty::Infer(_)) && n.kids.iter().zip(&params).any(starts) {
+                cx.unify(ret, kind);
+            }
+        }
         cx.note_target(n, &callee.full, &args);
         let kept = match self.as_objects(sig, callee.of, n, cx) {
             Some((params, ret)) => self.kept_lambdas(n, &params, ret, cx),

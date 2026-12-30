@@ -224,7 +224,11 @@ impl<'s> Checker<'s> {
         let first = left.as_ref().and_then(|l| l.operand(0, cx));
         let hint = left.as_ref().map(|l| cx.resolve(l.ty));
         // A `big` and an `i64` go together, so neither says what the other side must be.
-        let hint = hint.filter(|t| !matches!(*t, BIG | Ty::I64) || n.kids[1].kind == Kind::Char);
+        let hint = hint.filter(|t| match n.kids[1].kind {
+            Kind::Char => true,
+            Kind::Int => *t != BIG,
+            _ => !matches!(*t, BIG | Ty::I64 | Ty::Unkinded(_)),
+        });
         // By how many bits something is moved is a number of any kind.
         let hint = hint.filter(|t| !(t.is_wide() && matches!(op, "<<" | ">>")));
         let right = self.child(n, 1, cx, |c, x, cx| c.look(x, hint, cx));

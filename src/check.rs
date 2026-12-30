@@ -113,7 +113,6 @@ pub(crate) fn check_noting(
         open_lets: HashSet::new(),
         known: HashMap::new(),
         passed: None,
-        reads: false,
     };
     c.check_item(f);
     guard_fixes(&mut c.diags, f);
@@ -151,8 +150,6 @@ struct Checker<'s> {
     /// The fields that were followed last lie behind a handle, which says whether they can
     /// change.
     passed: Option<places::Writable>,
-    /// Whether the function reads a value whose type its place says, see `unkinded.rs`.
-    reads: bool,
 }
 
 /// How often a function is looked at again because more is known about its variables.
@@ -399,16 +396,14 @@ impl<'s> Checker<'s> {
 
     fn check_item(&mut self, item: &Node) {
         // What a name meant the last time it was checked may be no more.
-        fn forget(n: &Node, sigs: &Signatures, reads: &mut bool) {
+        fn forget(n: &Node) {
             n.target.clear();
             if n.ty.behind().is_some() {
                 n.ty.clear();
             }
-            *reads = *reads || unkinded::is_reading(n, sigs);
-            n.kids.iter().for_each(|k| forget(k, sigs, reads));
+            n.kids.iter().for_each(forget);
         }
-        self.reads = false;
-        forget(item, self.sigs, &mut self.reads);
+        forget(item);
         match item.kind {
             Kind::Struct | Kind::Enum => self.check_type_item(item),
             Kind::Const => self.check_const(item),
@@ -423,7 +418,7 @@ impl<'s> Checker<'s> {
                         break;
                     }
                     self.diags.truncate(before);
-                    forget(item, self.sigs, &mut self.reads);
+                    forget(item);
                     self.check_fn(item);
                 }
             }
@@ -572,7 +567,7 @@ impl<'s> Checker<'s> {
         }
         self.check_generics(f);
         let mut cx = Cx::new(f, self.sigs);
-        cx.reads = self.reads;
+        cx.has_kinds = !self.sigs.runtime || unkinded::has_reading(f, self.sigs);
         self.check_bounds(f, &mut cx);
         let mut first = None;
         for (i, p) in f.kids[0].kids.iter().enumerate() {
