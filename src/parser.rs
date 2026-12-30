@@ -409,6 +409,13 @@ struct Parser {
     seen_until: u32,
     /// Where the last statement with a `;` ended.
     ended_at: u32,
+    /// What was made for the `let` that is read and has to stay as long as its variables: the
+    /// statement that stands before it.
+    before: Option<Node>,
+    /// How many of those there were.
+    kept: usize,
+    /// The types with a function `drop`.
+    ended: Vec<String>,
     /// Where the last `as_str()` that was left out ended.
     said_str: Option<usize>,
     /// Whether a lambda that is read here has to give an `option`.
@@ -541,6 +548,9 @@ impl Parser {
             iter_until: u32::MAX,
             seen_until: u32::MAX,
             ended_at: u32::MAX,
+            before: None,
+            kept: 0,
+            ended: Vec::new(),
             said_str: None,
             gives_to_option: false,
             starts_over: false,

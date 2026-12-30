@@ -330,8 +330,7 @@ impl<'s> Checker<'s> {
     pub(super) fn note_lent(ret: Ty, cx: &mut Cx<'_>) {
         let lent = std::mem::take(&mut cx.lent_to_call);
         if has_place(cx.resolve(ret)) {
-            cx.lent
-                .extend(lent.into_iter().map(|(var, path)| (var, path, true)));
+            cx.lent.extend(lent);
         }
     }
 
@@ -378,7 +377,7 @@ impl<'s> Checker<'s> {
         if is_param {
             return cx.vars[var]
                 .ty
-                .is_some_and(|t| has_place(t) || matches!(t, Ty::Slice(_, true)));
+                .is_some_and(|t| has_place(t) || matches!(t, Ty::Slice(..)));
         }
         match cx.origins.get(&var) {
             Some(from) => {
@@ -555,6 +554,6 @@ impl<'s> Checker<'s> {
     /// Whether a type argument can be a place in a call of this function.
     pub(super) fn takes_places(&self, full: &str, ty: Ty) -> bool {
         let _: &'s Signatures = self.sigs;
-        matches!(ty, Ty::Ref(_, true)) && hands_on(full)
+        matches!(ty, Ty::Ref(_, true)) && (hands_on(full) || self.goes_through_places(full, ty))
     }
 }

@@ -632,6 +632,7 @@ impl<'s> Checker<'s> {
     fn for_each<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) {
         let items = &s.kids[0];
         let lent = items.kind == Kind::Ref;
+        let since = cx.lent.len();
         let looked = self.child(s, 0, cx, |c, x, cx| c.peel(x, None, cx));
         let looked = looked.map(|l| self.through(&s.kids[0], l, cx));
         if let Some(looked) = looked.as_ref().filter(|l| {
@@ -683,6 +684,25 @@ impl<'s> Checker<'s> {
         let scope = cx.scope.len();
         Self::enter_loop(cx);
         let holds = held.is_some();
+        let held_before = cx.held.len();
+        // A list of places keeps what these are in.
+        let elem = shape.as_ref().map(|(_, e)| cx.resolve(e.value));
+        if self.sigs.has_destructors() && elem.is_some_and(super::lending::has_place) {
+            for (var, path, mutable) in cx.lent[since..].to_vec() {
+                cx.held.push(Held {
+                    var,
+                    path,
+                    mutable,
+                    by: "the loop around this".to_string(),
+                    taker: None,
+                    names: None,
+                    depth: 0,
+                    since: 0,
+                    cursor: None,
+                    is_part: false,
+                });
+            }
+        }
         let items_var = shape.as_ref().and_then(|(l, _)| l.var());
         // The position, the key and the bytes of a string cannot be changed in any case.
         let is_list = shape.is_some_and(|(l, _)| cx.resolve(l.ty).element().is_some());
@@ -713,9 +733,7 @@ impl<'s> Checker<'s> {
         }
         self.child(s, 1, cx, Self::block);
         cx.scope.truncate(scope);
-        if holds {
-            cx.held.pop();
-        }
+        cx.held.truncate(held_before);
         self.leave_loop(&before, Some(before.clone()), cx);
     }
 
@@ -820,7 +838,9 @@ impl<'s> Checker<'s> {
         match ty {
             Ty::Vec(e) => {
                 let e = *e;
-                let taken = (own || on_the_spot) && self.sigs.is_owned(e);
+                // What was only made to be looked at goes when the loop is over, which shows.
+                let stays = lent && self.sigs.shows_end(e);
+                let taken = (own || on_the_spot && !stays) && self.sigs.is_owned(e);
                 Some(Elements {
                     key: LEN,
                     value: if taken { e } else { view(self, e) },

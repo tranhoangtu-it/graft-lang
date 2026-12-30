@@ -415,6 +415,12 @@ impl<'a> Lowerer<'a> {
             "len" => return Ok(vec![self.length(arg()?)?]),
             "clone" => {
                 let spot = self.spot(arg()?)?;
+                // Another word for a place that was lent.
+                if let ty @ Ty::Ref(..) = self.ty(n)? {
+                    if !matches!(spot.ty, Ty::Ref(..)) {
+                        return Ok(vec![self.word_of(spot.place, ty)?]);
+                    }
+                }
                 return self.clone_of(spot.ty, spot.place);
             }
             _ if check::number_type(name).is_some() => {

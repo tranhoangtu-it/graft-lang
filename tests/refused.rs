@@ -166,12 +166,12 @@ fn nothing_copies_or_hides_what_has_a_function_drop() {
     let cases = [
         (
             "E0201",
-            "let w = v.filter(|o| o.id == 1); print(w.len());",
-            "`filter` makes a copy of a `Own`",
+            "let (w, x) = v.partition(|o| o.id == 1); print(w.len(), x.len());",
+            "`partition` makes a copy of a `Own`",
         ),
         (
             "E0201",
-            "print(v.first().unwrap().id);",
+            "print(v.min_by(|a, b| a.id < b.id).id);",
             "as in `list[0].name`",
         ),
         (

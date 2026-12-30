@@ -1,0 +1,70 @@
+open a
+open b
+open c
+open d
+first a
+last d
+no ninth
+22
+c
+true
+2
+open a
+open b
+open d
+["a", "b", "d"]
+0 a
+1 b
+2 c
+3 d
+Some(2)
+back d
+back c
+back b
+back a
+d
+d
+lowest c
+highest d
+later 1 b
+later 2 c
+later 3 d
+908
+523
+--
+open x
+open y
+made x
+close x
+close y
+open x
+open y
+made x
+made y
+close x
+close y
+--
+gone b
+open e
+found c
+at a
+named e
+443 -1
+open f
+f
+true
+open 2
+open 1
+open 3
+1 3
+2
+end
+close 1
+close 2
+close 3
+close f
+close a
+close c
+close d
+close e
+close b

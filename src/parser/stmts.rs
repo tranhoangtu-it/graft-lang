@@ -73,6 +73,20 @@ fn lent_if(lends: Option<bool>, value: Node) -> Node {
     }
 }
 
+/// What is made on the spot in `&make().part`, and whether only a part of it is lent.
+fn lent_of_new(n: &mut Node) -> Option<(&mut Node, bool)> {
+    if n.kind != Kind::Ref {
+        return None;
+    }
+    let mut at = &mut n.kids[0];
+    let mut is_part = false;
+    while matches!(at.kind, Kind::Field | Kind::Index) {
+        at = &mut at.kids[0];
+        is_part = true;
+    }
+    matches!(at.kind, Kind::Call | Kind::StructLit).then_some((at, is_part))
+}
+
 /// Whether something is made in an expression only to be looked at: `f(&make())`.
 fn makes_something(n: &Node) -> bool {
     let is_plain = |k: &Node| matches!(k.kind, Kind::Int | Kind::Str | Kind::Lambda);
@@ -150,7 +164,9 @@ impl Parser {
                 self.inner_items()?;
                 continue;
             }
-            stmts.push(self.stmt()?);
+            let s = self.stmt()?;
+            stmts.extend(self.before.take());
+            stmts.push(s);
             stmts.append(&mut self.after);
         }
         if self.beside.ends && self.ended_at == self.last_end && declares(&stmts) {
@@ -493,6 +509,9 @@ impl Parser {
         let is_of_rust = is_element && self.has_iterator();
         let init = self.for_type(ty.ty.get(), Self::ranged)?;
         let mut init = lent_if(lends, init);
+        if let Some(part) = lent_of_new(&mut init).filter(|(_, is_part)| *is_part || has_parts) {
+            self.stays_apart(part.0);
+        }
         self.not_too_early(&init)?;
         self.default_for = outer;
         let ty = match self.sized_type(&init).filter(|_| ty.val == "_") {
@@ -536,7 +555,7 @@ impl Parser {
         if init.kind == Kind::Ref && is_new(&init.kids[0]) {
             if name == "_" && self.beside.ends {
                 // `let _ = &make();` keeps what was made as long as a variable would.
-                name = "_kept".to_string();
+                name = self.name_to_keep();
             }
             init = habits::looked_at(init);
         }
@@ -762,7 +781,10 @@ impl Parser {
         let lends = std::mem::take(&mut self.lends);
         let cond = self.also_wanted();
         self.expect(T::Assign)?;
-        let value = self.expr(0)?;
+        let mut value = self.expr(0)?;
+        if let Some((new, _)) = lent_of_new(&mut value) {
+            self.stays_apart(new);
+        }
         let value = lent_if(lends, habits::as_matched(self.as_option(value)));
         // Without an `else` the pattern has to fit any value, as `Reverse(x)` does.
         let otherwise = match self.eat(&T::Else)? {
@@ -771,6 +793,33 @@ impl Parser {
         };
         let (_, end) = self.expect(T::Semi)?;
         self.taken_apart(pattern, cond, value, otherwise, self.span(start, end))
+    }
+
+    /// The name of a variable that only keeps what was made on the spot.
+    fn name_to_keep(&mut self) -> String {
+        self.kept += 1;
+        format!("_kept_by_let_{}", self.kept)
+    }
+
+    /// `let r = &make().part;` keeps all that was made as long as its variables. In a program
+    /// where that shows it has a variable of its own.
+    fn stays_apart(&mut self, new: &mut Node) {
+        if !self.beside.ends {
+            return;
+        }
+        let span = new.span;
+        let name = self.name_to_keep();
+        let place = Node::new(Kind::Var, name.as_str(), vec![]).at(span);
+        let value = std::mem::replace(new, place);
+        let ty = Node::new(Kind::Type, "_", vec![]).at(span);
+        self.before = Some(Node::new(Kind::Let, name, vec![ty, value]).at(span));
+    }
+
+    /// The value of a `match`, which `value.as_ref()` leaves where it is. That shows if it has a
+    /// function `drop`.
+    fn left_there(&self, value: Node) -> Node {
+        let is_seen = self.beside.ends && self.seen_until == self.last_end;
+        lent_if(Some(false).filter(|_| is_seen), value)
     }
 
     /// The condition for the names before an `@` in the pattern that was just read.
@@ -861,6 +910,7 @@ impl Parser {
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
             let value = self.header_expr()?;
+            let value = self.left_there(value);
             let mut value = self.as_option(value);
             let held = hold_lock(&mut value);
             let value = lent_if(lends, habits::as_matched(value));
@@ -915,7 +965,8 @@ impl Parser {
             let lends = std::mem::take(&mut self.lends);
             let cond = self.also_wanted();
             self.expect(T::Assign)?;
-            let mut value = self.header_expr()?;
+            let value = self.header_expr()?;
+            let mut value = self.left_there(value);
             let held = hold_lock(&mut value);
             let value = lent_if(lends, habits::as_matched(value));
             let body = self.block()?;
@@ -971,8 +1022,8 @@ impl Parser {
         // `for x in receiver.iter()` leaves the receiver where it is, and so does it with a
         // list whose elements have a function `drop`.
         let stays = self.has_channels && self.iter_until == self.last_end;
-        let stays = stays || self.seen_until == self.last_end;
-        if stays && habits::is_place(&items) {
+        let is_seen = self.seen_until == self.last_end;
+        if is_seen || stays && habits::is_place(&items) {
             let span = items.span;
             items = Node::new(Kind::Ref, "&", vec![items]).at(span);
         }
@@ -1074,7 +1125,8 @@ impl Parser {
 
     fn match_inner(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::Match)?;
-        let mut kids = vec![self.header_expr()?];
+        let value = self.header_expr()?;
+        let mut kids = vec![self.left_there(value)];
         let said_str = self.said_str == Some(self.pos);
         let held = hold_lock(&mut kids[0]);
         self.expect(T::LBrace)?;

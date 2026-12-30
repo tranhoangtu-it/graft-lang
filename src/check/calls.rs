@@ -197,9 +197,16 @@ impl<'s> Checker<'s> {
         let looked = self.child(n, 0, cx, |c, x, cx| c.look(x, None, cx))?;
         let ty = cx.resolve(looked.ty);
         let elem = ty.element().or(ty.items());
-        let elem = elem.filter(|e| self.sigs.shows_end(*e));
+        // The other list of a `zip` or a `chain`, whatever is in it.
+        let is_beside = matches!(cx.path.last(), Some((Kind::Call, at)) if *at > 0);
+        let elem = elem.filter(|e| is_beside || self.sigs.shows_end(*e));
         let is_own = |spot: &Spot| spot.movable == Movable::Yes;
         let is_lent = !looked.spot.as_ref().is_none_or(is_own);
+        if is_beside && (is_lent || !matches!(ty, Ty::Vec(_))) {
+            self.child(n, 0, cx, |c, x, cx| c.take(x, &looked, None, cx));
+            cx.note_target(n, super::SAME, &[]);
+            return Some(ty);
+        }
         if let (Ty::Vec(_), Some(_), false) = (ty, elem, is_lent) {
             let sigs: &'s Signatures = self.sigs;
             let full = "std::iter::of_list".to_string();
@@ -924,6 +931,16 @@ impl<'s> Checker<'s> {
                 return self.call_function(n, name, callee, first, want, cx);
             }
         }
+        if let Some(full) = self.only_seen(n, &callee.full, first.as_ref(), cx) {
+            let sigs: &'s Signatures = self.sigs;
+            let callee = Callee {
+                sig: sigs.function(&full)?,
+                full,
+                fits: true,
+                of: None,
+            };
+            return self.call_function(n, name, callee, first, want, cx);
+        }
         if self.hands_over_list(n, &callee.full, cx) {
             let sigs: &'s Signatures = self.sigs;
             let full = "std::vec::append_own".to_string();
@@ -1352,11 +1369,19 @@ impl<'s> Checker<'s> {
         self.lent_apart(n, &lent, &marks, cx);
         let used = lent.iter().map(|l| (l.var, l.path.clone(), l.mutable));
         cx.used_by_call = used.collect();
+        // What has a function `drop` is lent where anything else would be copied.
+        let is_first = |l: &Lent| l.arg == 0 && self.sigs.has_destructors();
+        let seen = lent.iter().find(|l| is_first(l) && !l.mutable);
+        let seen = seen.map(|l| (l.var, l.path.clone(), false));
         let changed: Vec<Lent> = lent.into_iter().filter(|l| l.mutable).collect();
         for l in &changed {
             cx.note_write(l.var, &l.path, None);
         }
-        cx.lent_to_call = changed.into_iter().map(|l| (l.var, l.path)).collect();
+        let changed = changed.into_iter().map(|l| (l.var, l.path, true));
+        cx.lent_to_call = changed.collect();
+        if cx.lent_to_call.is_empty() {
+            cx.lent_to_call.extend(seen);
+        }
     }
 
     /// The borrows made for one call must not disturb each other.

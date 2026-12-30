@@ -444,8 +444,18 @@ impl Parser {
         let is_same = begins_here && matches!(name, "copied" | "cloned");
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
-            if name == "iter" && self.beside.ends {
-                self.seen_until = end;
+        }
+        let only_seen = matches!(name, "iter" | "as_ref" | "as_deref");
+        if only_seen && kids.len() == 1 && self.beside.ends {
+            self.seen_until = end;
+        }
+        // The other list is gone then as well.
+        if let ("zip" | "chain", true, [_, other]) = (name, self.beside.ends, &mut kids[..]) {
+            let is_seen = self.toks[self.pos - 2].end == self.seen_until;
+            if habits::is_place(other) && !is_seen {
+                let span = other.span;
+                let list = std::mem::replace(other, Node::new(Kind::Block, "", vec![]));
+                *other = Node::new(Kind::Call, crate::ast::ONE_BY_ONE, vec![list]).at(span);
             }
         }
         Self::without_orders(&mut kids);

@@ -297,19 +297,37 @@ pub(crate) fn takes_values_over(
         && beside.is_none_or(|v| !has_drop(v) || is_made(v))
 }
 
+/// Whether a function of a chain of calls for lists makes values with a function `drop`: each
+/// of them goes away before the next one is made.
+fn makes_ended(n: &Node, sigs: &Signatures, ty: &impl Fn(&Node) -> Option<Ty>) -> bool {
+    let Some(function) = chain_function(n).filter(|_| sigs.has_destructors()) else {
+        return false;
+    };
+    let makes = matches!(function, "map" | "filter_map" | "flat_map" | "map_while");
+    let elem = ty(n).filter(|_| makes).and_then(|t| t.element());
+    elem.is_some_and(|e| sigs.shows_end(e))
+        || n.kids.first().is_some_and(|k| makes_ended(k, sigs, ty))
+}
+
 impl<'a> Lowerer<'a> {
+    /// Whether values with a function `drop` come one by one through a chain.
+    fn ends_one_by_one(&self, n: &Node) -> bool {
+        let ty = |n: &Node| self.ty(n).ok();
+        takes_values_over(n, self.types, ty) || makes_ended(n, self.types, &ty)
+    }
+
     /// Whether it can be seen in which order the functions of a chain of calls for lists are
     /// called, or how often: they come value by value then, as in Rust, and no list is made
     /// on the way.
     pub(super) fn shows_order(&self, n: &Node) -> bool {
         let (count, is_cut) = acting(n);
-        count > 1 || is_cut || takes_values_over(n, self.types, |n| self.ty(n).ok())
+        count > 1 || is_cut || self.ends_one_by_one(n)
     }
 
     /// Whether a chain of calls for lists does something that can be seen, or takes over what
     /// it goes through.
     pub(super) fn is_acting(&self, n: &Node) -> bool {
-        acting(n).0 > 0 || takes_values_over(n, self.types, |n| self.ty(n).ok())
+        acting(n).0 > 0 || self.ends_one_by_one(n)
     }
 
     /// A call of a function for lists as the end of a chain, if the order can be seen.
@@ -396,6 +414,10 @@ impl<'a> Lowerer<'a> {
         }
         if let (Kind::Call, Some((name, types))) = (n.kind, self.target(n)) {
             if let Some(function) = name.strip_prefix("std::iter::") {
+                // Whoever takes the values one by one needs no list of them.
+                if function == "to_vec" {
+                    return self.open(&n.kids[0]);
+                }
                 return self.stage(n, function, types).map(Rc::new);
             }
             if chained(self.ty(n)?).is_some() {
@@ -1247,8 +1269,16 @@ impl<'a> Lowerer<'a> {
         let (good, bad) = if function == "all_ok" { (0, 1) } else { (1, 0) };
         let one = self.layouts.shape(from)?;
         let part = one.members[good][0];
-        let list = Place::at(Expr::Addr(self.local(1, false), 0));
-        self.write(list.clone(), vec![Expr::Text(String::new())])?;
+        // Where it shows, the list goes after what the values come from, with the statement.
+        let shows = self.types.shows_end(part.ty);
+        let empty = vec![Expr::Text(String::new())];
+        let list = if shows {
+            Place::at(self.in_block(empty, Ty::Vec(part.ty.leak()))?)
+        } else {
+            let list = Place::at(Expr::Addr(self.local(1, false), 0));
+            self.write(list.clone(), empty)?;
+            list
+        };
         let failed = self.zero();
         let result = self.word_locals(whole.width);
         for l in &result {
@@ -1280,12 +1310,18 @@ impl<'a> Lowerer<'a> {
             s.out.push(Stmt::If(fits, push, stop));
             Ok(())
         })?;
-        let unused = self.aside(|s| s.drop_value(&list, Ty::Vec(part.ty.leak())))?;
+        let unused = self.aside(|s| match shows {
+            true => Ok(()),
+            false => s.drop_value(&list, Ty::Vec(part.ty.leak())),
+        })?;
         let at = whole.members[good][0].at;
-        let all = vec![
+        let mut all = vec![
             Stmt::Set(result[0], Expr::Const(good as i64)),
             Stmt::Set(result[at], list.word(0)),
         ];
+        if shows {
+            all.extend(self.aside(|s| s.write(list.clone(), vec![Expr::Const(0)]))?);
+        }
         self.out.push(Stmt::If(Expr::Get(failed), unused, all));
         Ok(result.into_iter().map(Expr::Get).collect())
     }

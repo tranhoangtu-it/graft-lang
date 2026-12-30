@@ -395,14 +395,18 @@ impl<'a> Lowerer<'a> {
         let Some(ty) = base.ty.element() else {
             return internal(format!("`{}` has no elements", base.ty.name()));
         };
+        let place = Place::at(Expr::Elem {
+            base: base_word,
+            index,
+            stride: self.layouts.stride(ty)? as u32,
+            line,
+        });
         Ok(Spot {
-            place: Place::at(Expr::Elem {
-                base: base_word,
-                index,
-                stride: self.layouts.stride(ty)? as u32,
-                line,
-            }),
-            ty,
+            place: self.lent_there(ty, place)?,
+            ty: match ty {
+                Ty::Ref(inner, _) => *inner,
+                ty => ty,
+            },
             owner: None,
             held: false,
         })

@@ -12,6 +12,7 @@ use crate::prelude;
 use crate::types::Ty;
 
 use super::context::Cx;
+use super::places::Looked;
 use super::Checker;
 
 /// The functions that give one element of a list.
@@ -47,7 +48,10 @@ impl Checker<'_> {
         let mut pending = vec![&f.kids[3]];
         while let Some(n) = pending.pop() {
             let goes_on = takes_values_over(n, self.sigs, |n| n.ty.get());
-            if let Some((full, args)) = called(n).filter(|_| !goes_on) {
+            // A list that was made on the spot is handed on as it is.
+            let is_whole = n.kids.first().is_some_and(|k| k.kind == Kind::Call);
+            let is_same = |full: &str| full == "std::vec::to_vec" && is_whole;
+            if let Some((full, args)) = called(n).filter(|(f, _)| !goes_on && !is_same(f)) {
                 let copied = self.copied_by(full, args, &mut HashSet::new());
                 if let Some(ty) = copied.or_else(|| self.copied_on_the_way(n, full)) {
                     let name = last_part(full).trim_start_matches('_');
@@ -75,6 +79,109 @@ impl Checker<'_> {
             }
             pending.extend(n.kids.iter().rev());
         }
+    }
+
+    /// The function that lends an element of a list, where `full` would give a copy of it and
+    /// there is none. A list that was made on the spot is taken apart instead.
+    pub(super) fn only_seen(
+        &self,
+        n: &Node,
+        full: &str,
+        list: Option<&Looked>,
+        cx: &Cx<'_>,
+    ) -> Option<String> {
+        const LENT: [&str; 16] = [
+            "first",
+            "last",
+            "get",
+            "nth",
+            "find",
+            "filter",
+            "enumerate",
+            "rev",
+            "greatest_by_key",
+            "least_by_key",
+            "max_by_key",
+            "min_by_key",
+            "greatest_by",
+            "least_by",
+            "skip",
+            "take",
+        ];
+        let list = list.filter(|_| self.sigs.has_destructors())?;
+        let of_list = full.strip_prefix("std::vec::");
+        let is_one = match of_list {
+            Some(function) => LENT.contains(&function),
+            None => matches!(
+                full,
+                "std::map::get"
+                    | "std::BTreeMap::get"
+                    | "std::deque::get"
+                    | "std::deque::front"
+                    | "std::deque::back"
+            ),
+        };
+        if !is_one {
+            return None;
+        }
+        // What a function for lists gave can be values that nobody else has.
+        let is_place = n.kids.first().is_some_and(|k| {
+            let k = if k.kind == Kind::Ref { &k.kids[0] } else { k };
+            let is_made = matches!(k.kind, Kind::Call | Kind::ArrayLit);
+            crate::lower::is_place(k) || is_made && !k.val.starts_with('.')
+        });
+        let elem = match cx.resolve(list.ty).target() {
+            Ty::Named("deque", [elem]) if full == "std::vec::get" => {
+                self.sigs.with_drop(cx.resolve(*elem))?;
+                return Some("std::deque::get_seen".to_string());
+            }
+            Ty::Named(_, types) if of_list.is_none() => types.last().copied(),
+            ty => ty.element(),
+        };
+        self.sigs
+            .with_drop(cx.resolve(elem.filter(|_| is_place)?))?;
+        Some(format!("{full}_seen"))
+    }
+
+    /// Whether a function for lists goes through one of places that `only_seen` made: the
+    /// elements have a function `drop`, so nobody can have copies of them instead.
+    pub(super) fn goes_through_places(&self, full: &str, ty: Ty) -> bool {
+        const GO_THROUGH: [&str; 31] = [
+            "all",
+            "any",
+            "chain",
+            "count",
+            "enumerate",
+            "filter",
+            "filter_map",
+            "find",
+            "find_map",
+            "first",
+            "flat_map",
+            "fold",
+            "for_each",
+            "get",
+            "greatest_by",
+            "greatest_by_key",
+            "is_empty",
+            "last",
+            "least_by",
+            "least_by_key",
+            "map",
+            "max_by_key",
+            "min_by_key",
+            "nth",
+            "position",
+            "rev",
+            "skip",
+            "skip_while",
+            "step_by",
+            "take",
+            "take_while",
+        ];
+        let function = full.strip_prefix("std::vec::");
+        function.is_some_and(|f| GO_THROUGH.contains(&f))
+            && self.sigs.with_drop(ty.target()).is_some()
     }
 
     /// Whether `list.extend(more)` gets a list whose elements have a function `drop`. They go

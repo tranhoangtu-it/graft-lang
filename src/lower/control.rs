@@ -78,7 +78,11 @@ impl<'a> Lowerer<'a> {
     /// `a && b` and `a || b`: the right side is evaluated only if it matters.
     pub(super) fn logic(&mut self, n: &'a Node) -> R<Expr> {
         let all = n.val == "&&";
-        let left = self.word(&n.kids[0])?;
+        // What is made for a side goes away with it, which can show.
+        let left = match self.types.has_destructors() {
+            true => self.condition(&n.kids[0])?,
+            false => self.word(&n.kids[0])?,
+        };
         if let Expr::Const(c) = left {
             // Known beforehand, as whether there are threads, so that only one side is needed.
             return match (c != 0) == all {
@@ -305,7 +309,11 @@ impl<'a> Lowerer<'a> {
         let mut ends = [self.word(&s.kids[0])?, Expr::Const(0)];
         let to = self.after(&mut ends[..1], |l| l.word(&s.kids[1]))?;
         ends[1] = to;
-        self.leave_with(mark, &mut ends)?;
+        // What was made for the ends stays until the loop is over, if that shows.
+        let stays = self.vars[mark..].iter().any(|v| self.types.shows_end(v.ty));
+        if !stays {
+            self.leave_with(mark, &mut ends)?;
+        }
         let [from, mut to] = ends;
         let i = self.word_local();
         self.set(i, from);
@@ -353,7 +361,7 @@ impl<'a> Lowerer<'a> {
             }
         };
         self.end_loop(cond, body, next, true);
-        Ok(())
+        self.leave(mark)
     }
 
     /// The values that follow the length word at `list`, `step` bytes apart.
@@ -510,6 +518,10 @@ impl<'a> Lowerer<'a> {
                 let byte = l.steady(Expr::LoadByte(Box::new(at), 0));
                 let place = Place::Words(vec![byte]);
                 l.vars.push(Var::plain(second, Ty::I64, place));
+            } else if let Some(ty @ Ty::Ref(..)) = elem {
+                // The list has places in it.
+                let place = l.lent_there(ty, Place::at(at))?;
+                l.declare_seen(second, noted, place, Self::loop_name)?;
             } else {
                 l.loop_var(second, noted, at)?;
             }

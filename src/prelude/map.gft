@@ -291,3 +291,8 @@ fn modify_or_insert_with<K, V>(
 ) {
     if contains(m, key) { change(&mut m[key]); } else { let _ = m.insert(key, value()); }
 }
+
+// The value under a key where it is, only to look at it.
+fn get_seen<K, V>(m: &map<K, V>, key: &K) -> option<&mut V> {
+    m.values.get_seen(__find(m, key, __hash(key)))
+}
