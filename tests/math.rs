@@ -120,61 +120,6 @@ fn special_numbers_give_what_they_give_elsewhere() {
     no_result_is_further_off("special", &special_cases(), 13, 2);
 }
 
-/// Products and sums that a second rounding gets wrong: a sum that takes the product
-/// away again and leaves what the product rounded off, one that ends in the middle
-/// between two numbers, and numbers of many sizes against each other.
-fn fused_cases() -> Vec<[f64; 3]> {
-    let mut seed: u64 = 88172645463325252;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-    let mantissa = (1u64 << 52) - 1;
-    let unit = f64::EPSILON;
-    let mut cases = Vec::new();
-    for i in 0..300 {
-        let [a, b, c] = [next(), next(), next()];
-        let x = f64::from_bits(a & mantissa | (983 + a % 80) << 52 | (b >> 63) << 63);
-        let y = f64::from_bits(b & mantissa | (983 + (b >> 8) % 80) << 52 | (c >> 63) << 63);
-        let product = x * y;
-        let z = match i % 5 {
-            0 => -product,
-            1 => f64::from_bits((-product).to_bits() + c % 5 - 2),
-            2 => f64::from_bits(c & mantissa | (903 + c % 240) << 52 | (a >> 62 & 1) << 63),
-            3 => -product * (1.0 + (c % 1000) as f64 / 1048576.0),
-            _ => (c % 4096) as f64 / 64.0 - 32.0,
-        };
-        cases.push([x, y, z]);
-        let near = |n: u64| 1.0 + (n % 64) as f64 * unit;
-        let half = ((c % 64) as f64 - 32.0) * unit / 2.0;
-        cases.push([near(a), near(b), half]);
-        cases.push([near(a), -near(b), 1.0 + half]);
-    }
-    cases
-}
-
-#[test]
-fn a_product_and_a_sum_are_rounded_once() {
-    let cases = fused_cases();
-    let bits = |n: f64| (n.to_bits() as i64).to_string();
-    let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
-    let answers: Vec<String> = cases
-        .iter()
-        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
-        .collect();
-    // The plain product and sum would be wrong in many of them.
-    let plain = cases
-        .iter()
-        .filter(|[x, y, z]| x * y + z != x.mul_add(*y, *z));
-    assert!(plain.count() > cases.len() / 4);
-    for ran in common::run_everywhere("fused", FUSED, &(lines.join("\n") + "\n")) {
-        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
-        assert_eq!(ran.out.lines().collect::<Vec<_>>(), answers);
-    }
-}
-
 // ---- sinh, cosh, tanh, their inverses, exp_m1 and ln_1p ---------------------------------
 
 const HYPERBOLIC: &str = include_str!("math/hyperbolic.gft");
@@ -279,5 +224,62 @@ fn hyperbolic_functions_of_special_numbers_give_what_they_give_in_rust() {
                 assert!(hyperbolic_distance(name, result, rust) <= 1, "{said}");
             }
         }
+    }
+}
+
+// ---- a product and a sum in one step ---------------------------------------------------
+
+/// Products and sums that a second rounding gets wrong: a sum that takes the product
+/// away again and leaves what the product rounded off, one that ends in the middle
+/// between two numbers, and numbers of many sizes against each other.
+fn fused_cases() -> Vec<[f64; 3]> {
+    let mut seed: u64 = 88172645463325252;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mantissa = (1u64 << 52) - 1;
+    let unit = f64::EPSILON;
+    let mut cases = Vec::new();
+    for i in 0..300 {
+        let [a, b, c] = [next(), next(), next()];
+        let x = f64::from_bits(a & mantissa | (983 + a % 80) << 52 | (b >> 63) << 63);
+        let y = f64::from_bits(b & mantissa | (983 + (b >> 8) % 80) << 52 | (c >> 63) << 63);
+        let product = x * y;
+        let z = match i % 5 {
+            0 => -product,
+            1 => f64::from_bits((-product).to_bits() + c % 5 - 2),
+            2 => f64::from_bits(c & mantissa | (903 + c % 240) << 52 | (a >> 62 & 1) << 63),
+            3 => -product * (1.0 + (c % 1000) as f64 / 1048576.0),
+            _ => (c % 4096) as f64 / 64.0 - 32.0,
+        };
+        cases.push([x, y, z]);
+        let near = |n: u64| 1.0 + (n % 64) as f64 * unit;
+        let half = ((c % 64) as f64 - 32.0) * unit / 2.0;
+        cases.push([near(a), near(b), half]);
+        cases.push([near(a), -near(b), 1.0 + half]);
+    }
+    cases
+}
+
+#[test]
+fn a_product_and_a_sum_are_rounded_once() {
+    let cases = fused_cases();
+    let bits = |n: f64| (n.to_bits() as i64).to_string();
+    let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
+    let answers: Vec<String> = cases
+        .iter()
+        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
+        .collect();
+    // The plain product and sum would be wrong in many of them.
+    let plain = cases
+        .iter()
+        .filter(|[x, y, z]| x * y + z != x.mul_add(*y, *z));
+    assert!(plain.count() > cases.len() / 4);
+    for ran in common::run_everywhere("fused", FUSED, &(lines.join("\n") + "\n")) {
+        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
+        assert_eq!(ran.out.lines().collect::<Vec<_>>(), answers);
     }
 }

@@ -159,6 +159,7 @@ fn ln_1p(x: f64) -> f64 {
 
 // ---- sinh, cosh, tanh ---------------------------------------------------------------
 
+// The hyperbolic sine: half of e^x - e^-x.
 fn sinh(x: f64) -> f64 {
     let size = abs(x);
     if !(size < 25.0) {
@@ -176,6 +177,7 @@ fn sinh(x: f64) -> f64 {
     __with_sign(0.5 * (rest + (up.high - rest - down.high + (up.low - down.low))), x)
 }
 
+// The hyperbolic cosine: half of e^x + e^-x.
 fn cosh(x: f64) -> f64 {
     let size = abs(x);
     if !(size < 25.0) {
@@ -187,6 +189,7 @@ fn cosh(x: f64) -> f64 {
     0.5 * (sum + (up.high - sum + down.high + (up.low + down.low)))
 }
 
+// The hyperbolic tangent: `sinh` by `cosh`, from -1 to 1.
 fn tanh(x: f64) -> f64 {
     let size = abs(x);
     // From 20 on the answer is 1 to the last digit.
