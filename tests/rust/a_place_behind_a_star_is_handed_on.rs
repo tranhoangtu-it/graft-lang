@@ -15,6 +15,11 @@ fn main() {
     let z = m.entry(4).or_default();
     *z = vec![7];
     println!("{:?}", m); println!("{}", (*m.entry(1).or_insert(vec![])).len());
+    println!("{} {}", (*m.entry(6).or_default()).len(), m.len());
+    let mut n: BTreeMap<u8, i64> = BTreeMap::new();
+    println!("{}", (*n.entry(2).or_default()).max(3));
+    (*n.entry(3).or_default()) += 2;
+    println!("{:?}", n);
     let mut w = (*m.entry(5).or_insert(vec![8])).clone();
     w.push(1);
     println!("{:?} {:?}", w, m[&5]);

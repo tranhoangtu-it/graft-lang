@@ -246,8 +246,13 @@ impl Parser {
 
     /// Whether the value that was read last is changed by what follows it.
     fn is_changed_next(&self) -> bool {
+        self.is_changed_from(0)
+    }
+
+    /// The same for what follows so many tokens later.
+    pub(super) fn is_changed_from(&self, after: usize) -> bool {
         let mut depth = 0;
-        let rest = &self.toks[self.pos..];
+        let rest = &self.toks[self.pos + after..];
         for (i, t) in rest.iter().enumerate() {
             match &t.t {
                 T::LBracket => depth += 1,

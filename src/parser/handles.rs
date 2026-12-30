@@ -399,9 +399,15 @@ impl Parser {
         let operand = self.unary()?;
         let span = self.span(start, operand.span.end);
         // `*map.entry(key).or_default()`, whose entry is there from then on.
-        if self.entry_until == self.last_end && !self.is_place_here(at) {
-            let made = super::entries::made_entry(operand);
-            return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+        if self.entry_until == self.last_end {
+            if !self.is_place_here(at) {
+                let made = super::entries::made_entry(operand);
+                return Ok(Node::new(Kind::Call, "clone", vec![made]).at(span));
+            }
+            // `(*map.entry(key).or_default()).max(3)`
+            if self.is_handed_on(at) && *self.peek() == T::RParen && !self.is_changed_from(1) {
+                return Ok(super::entries::made_entry(operand));
+            }
         }
         // What a function lends is another name for a place; this is what is there.
         let is_there = self.gives_place(&operand) && !self.is_handed_on(at);
