@@ -124,7 +124,7 @@ impl<'a> Lowerer<'a> {
                 let text = self.kept(vec![made], Ty::String)?.place.word(0);
                 self.runtime("__add", vec![out, text])
             }
-            crate::types::RANGE if inside => {
+            Ty::Named("range", _) if inside => {
                 self.library("__show_range_ends", &[], vec![out, value])
             }
             Ty::Dyn(..) => self.glue_call(Glue::Say(inside), ty, vec![out, value]),

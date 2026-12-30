@@ -210,7 +210,7 @@ impl<'s> Checker<'s> {
     }
 
     /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
-    /// 128 bits. Gives the type.
+    /// 128 bits. Gives the type, which is that of the numbers between them as well.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {
         let is_char = s.kids.iter().take(2).any(|end| end.kind == Kind::Char);
         let mut ty = if is_char { Ty::Char } else { Ty::I64 };
@@ -227,6 +227,9 @@ impl<'s> Checker<'s> {
                     ty = got;
                 } else if !c.goes_into(x, ty, got, cx) {
                     c.mismatch(cx, x, ty, got, "end of the range");
+                } else if ty.is_whole() && got.is_whole() {
+                    // An end without a kind takes that of the other.
+                    ty = ty.with_whole(got);
                 }
             });
         }

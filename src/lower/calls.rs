@@ -12,7 +12,7 @@ use crate::defs::{last_part, LIBRARY, RESERVED_PREFIX};
 use crate::instance::Instance;
 use crate::ir::{Bin, Callee, Expr, Stmt, Un};
 use crate::link::foreign_symbol;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, RANGE, U128, U64};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, LEN, ORDERING, U128, U64};
 
 /// The arguments of a call.
 struct Args {
@@ -273,7 +273,10 @@ impl<'a> Lowerer<'a> {
             Ty::Named("receiver", types) => {
                 ("std::receiver::to_vec", types, vec![spot.place.word(0)])
             }
-            RANGE => ("std::range::to_vec", &[][..], self.read(spot.place, RANGE)?),
+            Ty::Named("range", types) => {
+                let words = self.read(spot.place, spot.ty)?;
+                ("std::range::to_vec", types, words)
+            }
             // The first word of a set and of a heap is the list of what is in it.
             _ => return Ok(spot.place.word(0)),
         };

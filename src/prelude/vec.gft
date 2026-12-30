@@ -188,7 +188,7 @@ fn is_empty<T>(v: &[T]) -> bool {
     len(v) == 0
 }
 
-fn index_of<T>(v: &[T], x: &T) -> option<i64> {
+fn index_of<T>(v: &[T], x: &T) -> option<usize> {
     for i in 0..len(v) {
         if v[i] == x {
             return some(i);
@@ -440,7 +440,7 @@ fn all<T>(v: &[T], wanted: fn(&T) -> bool) -> bool {
     true
 }
 
-fn count<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+fn count<T>(v: &[T], wanted: fn(&T) -> bool) -> usize {
     let mut out = 0;
     for x in v {
         out += to_i64(wanted(x));
@@ -458,7 +458,7 @@ fn find<T>(v: &[T], wanted: fn(&T) -> bool) -> option<T> {
     none
 }
 
-fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<usize> {
     for i, x in v {
         if wanted(x) {
             return some(i);
@@ -468,7 +468,7 @@ fn position<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
 }
 
 // The place of the last element that is wanted.
-fn rposition<T>(v: &[T], wanted: fn(&T) -> bool) -> option<i64> {
+fn rposition<T>(v: &[T], wanted: fn(&T) -> bool) -> option<usize> {
     for i in (0..len(v)).rev() {
         if wanted(v[i]) {
             return some(i);
@@ -696,7 +696,7 @@ fn zip<T, U>(v: &[T], w: &[U]) -> vec<(T, U)> {
     out
 }
 
-fn enumerate<T>(v: &[T]) -> vec<(i64, T)> {
+fn enumerate<T>(v: &[T]) -> vec<(usize, T)> {
     let mut out: vec<(i64, T)> = __room(len(v));
     for i, x in v {
         out.push((i, clone(x)));
@@ -1073,7 +1073,7 @@ fn permutations<T>(v: &[T]) -> vec<vec<T>> {
 }
 
 // How many elements of a sorted list are less than `x`: where it is, or would be.
-fn lower_bound<T>(v: &[T], x: &T) -> i64 {
+fn lower_bound<T>(v: &[T], x: &T) -> usize {
     let mut low = 0;
     let mut high = len(v);
     while low < high {
@@ -1088,7 +1088,7 @@ fn lower_bound<T>(v: &[T], x: &T) -> i64 {
 }
 
 // How many elements of a sorted list are not greater than `x`.
-fn upper_bound<T>(v: &[T], x: &T) -> i64 {
+fn upper_bound<T>(v: &[T], x: &T) -> usize {
     let mut low = 0;
     let mut high = len(v);
     while low < high {
@@ -1103,13 +1103,13 @@ fn upper_bound<T>(v: &[T], x: &T) -> i64 {
 }
 
 // Where `x` is in a sorted list, or where it would have to go.
-fn binary_search<T>(v: &[T], x: &T) -> result<i64, i64> {
+fn binary_search<T>(v: &[T], x: &T) -> result<usize, usize> {
     let i = lower_bound(v, x);
     if i < len(v) && v[i] == x { ok(i) } else { err(i) }
 }
 
 // The same where `order` says how an element compares with the one that is looked for.
-fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<i64, i64> {
+fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<usize, usize> {
     let mut low = 0;
     let mut high = len(v);
     while low < high {
@@ -1122,13 +1122,13 @@ fn binary_search_by<T>(v: &[T], order: fn(&T) -> Ordering) -> result<i64, i64> {
     if low < len(v) && order(v[low]) == Ordering::Equal { ok(low) } else { err(low) }
 }
 
-fn binary_search_by_key<T, K>(v: &[T], key: &K, of: fn(&T) -> K) -> result<i64, i64> {
+fn binary_search_by_key<T, K>(v: &[T], key: &K, of: fn(&T) -> K) -> result<usize, usize> {
     let low = v.partition_point(|x| of(x) < key);
     if low < len(v) && of(v[low]) == key { ok(low) } else { err(low) }
 }
 
 // How many elements are wanted, where these come before all others.
-fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> i64 {
+fn partition_point<T>(v: &[T], wanted: fn(&T) -> bool) -> usize {
     let mut low = 0;
     let mut high = len(v);
     while low < high {

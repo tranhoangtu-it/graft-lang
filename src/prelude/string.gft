@@ -195,13 +195,13 @@ fn __find_steadily(s: &string, part: &string, from: i64) -> i64 {
     -1
 }
 
-fn index_of(s: &string, part: &string) -> option<i64> {
+fn index_of(s: &string, part: &string) -> option<usize> {
     let at = __find_part(s, part, 0);
     if at < 0 { none } else { some(at) }
 }
 
 // Like `index_of`, but starts looking at `from`.
-fn index_of_from(s: &string, part: &string, from: i64) -> option<i64> {
+fn index_of_from(s: &string, part: &string, from: i64) -> option<usize> {
     let at = __find_part(s, part, if from < 0 { 0 } else { from });
     if at < 0 { none } else { some(at) }
 }
@@ -352,7 +352,7 @@ fn chars(s: &string) -> vec<char> {
 }
 
 // The characters, each after the place of its first byte.
-fn char_indices(s: &string) -> vec<(i64, char)> {
+fn char_indices(s: &string) -> vec<(usize, char)> {
     let mut out: vec<(i64, char)> = [];
     let mut at = 0;
     for c in chars(s) {
@@ -382,7 +382,7 @@ fn contains_where(s: &string, is: fn(char) -> bool) -> bool {
     chars(s).any(|c| is(c))
 }
 
-fn index_of_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+fn index_of_where(s: &string, is: fn(char) -> bool) -> option<usize> {
     for (i, c) in char_indices(s) {
         if is(c) {
             return some(i);
@@ -391,7 +391,7 @@ fn index_of_where(s: &string, is: fn(char) -> bool) -> option<i64> {
     none
 }
 
-fn rfind_where(s: &string, is: fn(char) -> bool) -> option<i64> {
+fn rfind_where(s: &string, is: fn(char) -> bool) -> option<usize> {
     let mut found: option<i64> = none;
     for (i, c) in char_indices(s) {
         if is(c) {
@@ -437,7 +437,7 @@ fn trim_matches_where(s: &string, is: fn(char) -> bool) -> string {
     trim_end_matches_where(trim_start_matches_where(s, is), is)
 }
 
-fn count_where(s: &string, is: fn(char) -> bool) -> i64 {
+fn count_where(s: &string, is: fn(char) -> bool) -> usize {
     chars(s).filter(|c| is(c)).len()
 }
 
@@ -485,7 +485,7 @@ fn contains_any(s: &string, any: &[char]) -> bool {
     contains_where(s, |c| any.contains(c))
 }
 
-fn index_of_any(s: &string, any: &[char]) -> option<i64> {
+fn index_of_any(s: &string, any: &[char]) -> option<usize> {
     index_of_where(s, |c| any.contains(c))
 }
 
@@ -679,7 +679,7 @@ fn __float_in(s: &string, __line: i64, __site: i64) -> f64 {
 }
 
 // How often a text stands in another one, without overlaps.
-fn count(s: &string, part: &string) -> i64 {
+fn count(s: &string, part: &string) -> usize {
     if len(part) == 0 {
         return 0;
     }
@@ -765,7 +765,7 @@ fn bytes(s: &string) -> vec<i64> {
 }
 
 // Where `part` starts the last time.
-fn rfind(s: &string, part: &string) -> option<i64> {
+fn rfind(s: &string, part: &string) -> option<usize> {
     let mut at = len(s) - len(part);
     while at >= 0 {
         if __same_bytes(__word(s) + 8 + at, __word(part) + 8, len(part)) {

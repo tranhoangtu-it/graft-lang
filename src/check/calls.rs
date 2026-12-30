@@ -10,7 +10,7 @@ use crate::printer::print_snippet;
 use crate::projected::has_following;
 use crate::streams::{BUF_READ, READ};
 use crate::suggest::suggest;
-use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING, RANGE};
+use crate::types::{Ty, BIG, BUILTIN_TYPES, I128, ORDERING};
 
 use super::context::{overlap, Cx};
 use super::conversions::becomes_error;
@@ -1553,7 +1553,7 @@ impl<'s> Checker<'s> {
                 got.name()
             );
             let list = |t: Ty| {
-                let elem = t.element().or((t == RANGE).then_some(Ty::I64));
+                let elem = t.element().or(t.items().filter(|_| t.is_range()));
                 elem.map_or(t, |e| Ty::Vec(e.leak()))
             };
             let fix = self.made_short(cx, a, list(param.target()), list(got));

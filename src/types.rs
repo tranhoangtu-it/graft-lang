@@ -184,7 +184,7 @@ pub(crate) const LIBRARY_TYPES: [&str; 8] = [
 ];
 
 /// The type of `a..b`.
-pub(crate) const RANGE: Ty = Ty::Named("range", &[]);
+pub(crate) const RANGE: Ty = Ty::Named("range", &[Ty::I64]);
 
 /// What `a.cmp(b)` gives.
 pub(crate) const ORDERING: Ty = Ty::Named("Ordering", &[]);
@@ -632,6 +632,15 @@ impl Ty {
         matches!(self, U128 | I128)
     }
 
+    /// The numbers of `a..b` as a value, which are of the kind of its ends.
+    pub(crate) fn range_of(kind: Ty) -> Ty {
+        Ty::with_args("range", &[kind])
+    }
+
+    pub(crate) fn is_range(self) -> bool {
+        matches!(self, Ty::Named("range", _))
+    }
+
     /// The type of `a op b` for whole numbers of these types. A number without a kind takes the
     /// kind of the other, and so does a length beside one of a kind that a program wrote.
     pub(crate) fn with_whole(self, other: Ty) -> Ty {
@@ -654,8 +663,7 @@ impl Ty {
     /// over where a list is looked at. Of a map these are pairs.
     pub fn items(self) -> Option<Ty> {
         match self {
-            RANGE => Some(Ty::I64),
-            Ty::Named("set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
+            Ty::Named("range" | "set" | "deque" | "heap" | "BTreeSet" | "receiver", [t]) => Some(*t),
             Ty::Named("map" | "BTreeMap", [key, value]) => Ty::tuple(&[*key, *value]),
             _ => None,
         }

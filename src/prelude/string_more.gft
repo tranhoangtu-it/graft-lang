@@ -77,7 +77,7 @@ fn matches_where(s: &string, is: fn(char) -> bool) -> vec<string> {
     chars(s).filter(|c| is(c)).map(|c| to_string(c))
 }
 
-fn match_indices(s: &string, part: &string) -> vec<(i64, string)> {
+fn match_indices(s: &string, part: &string) -> vec<(usize, string)> {
     let mut out: vec<(i64, string)> = [];
     if len(part) == 0 {
         for i in 0..len(s) {

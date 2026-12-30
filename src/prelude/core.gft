@@ -28,8 +28,9 @@ struct map<K, V> {
     slots: vec<i64>,
 }
 
-// The numbers `a..b`: `count` of them, `from` first, `step` apart.
-struct range {
+// The numbers `a..b`: `count` of them, `from` first, `step` apart. They are of the kind `N`,
+// that of the ends; `range` alone is one of plain numbers.
+struct range<N> {
     from: i64,
     step: i64,
     count: i64,
