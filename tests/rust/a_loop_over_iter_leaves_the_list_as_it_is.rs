@@ -60,6 +60,11 @@ fn main() {
         println!("{}", Rc::strong_count(&o));
     }
     println!("{}", Rc::strong_count(&shared));
+    let sent = vec![guard("hal"), guard("ida")];
+    for g in sent.into_iter() {
+        println!("sends {}", g.name);
+    }
+    println!("all gone");
     let room = Room { guards: vec![guard("flo"), guard("gil")] };
     room.call();
     println!("end");

@@ -452,8 +452,9 @@ impl Parser {
         let is_same = begins_here && matches!(name, "copied" | "cloned");
         if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
+            self.iter_lends = name == "iter";
         }
-        if begins_here && kids.len() == 1 && name == "enumerate" {
+        if begins_here && self.iter_lends && kids.len() == 1 && name == "enumerate" {
             self.counted_until = end;
         }
         Self::without_orders(&mut kids);

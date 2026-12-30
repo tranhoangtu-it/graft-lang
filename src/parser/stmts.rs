@@ -955,8 +955,9 @@ impl Parser {
                 true => &mut items.kids[0],
                 false => &mut items,
             };
-            let is_looked_at = [self.iter_until, self.counted_until].contains(&self.last_end);
-            if is_looked_at && habits::is_place(of) {
+            let is_iter =
+                self.iter_until == self.last_end && (self.iter_lends || self.has_channels);
+            if (is_iter || self.counted_until == self.last_end) && habits::is_place(of) {
                 let (kind, val) = (Kind::Ref, "&");
                 let list = std::mem::replace(of, Node::new(kind, val, vec![]).at(of.span));
                 of.kids.push(list);
