@@ -269,7 +269,13 @@ impl<'n> Walk<'_, '_, 'n> {
             Kind::Assign => {
                 let flow = self.value(&n.kids[0]);
                 if let Some(id) = self.named(&n.val) {
-                    self.put(&Flow { from: vec![(id, 0)], ..Flow::default() }, flow);
+                    self.put(
+                        &Flow {
+                            from: vec![(id, 0)],
+                            ..Flow::default()
+                        },
+                        flow,
+                    );
                 }
                 Flow::default()
             }
@@ -500,7 +506,10 @@ impl<'n> Walk<'_, '_, 'n> {
             });
         }
         // `list.windows(2)` gives most of the elements twice.
-        if matches!(by, "windows" | "cycle" | "repeat" | "combinations" | "permutations") {
+        if matches!(
+            by,
+            "windows" | "cycle" | "repeat" | "combinations" | "permutations"
+        ) {
             given.of.push((LENT, self.step));
         }
         given
@@ -529,6 +538,11 @@ impl<'n> Walk<'_, '_, 'n> {
         params: &[Ty],
         args: &[Flow<'n>],
     ) -> Flow<'n> {
+        // The elements of a deque are put into a list for this.
+        let is_list = |i: usize| {
+            let given = n.kids.get(i).and_then(|k| k.ty.get());
+            given.is_none_or(|ty| ty.target().items().is_none())
+        };
         let is_place = matches!(param, Ty::Ref(..) | Ty::Slice(..));
         let mut handed = Flow::default();
         for (i, flow) in args.iter().enumerate() {
@@ -543,22 +557,18 @@ impl<'n> Walk<'_, '_, 'n> {
                 continue;
             }
             let flow = flow.clone();
-            handed = handed.and(match is_place || !self.is_copied(of, n.kids.get(i)) {
-                true => flow,
-                false => flow.copy(by),
-            });
+            handed = handed.and(
+                match is_place && is_list(i) || !self.is_copied(of, n.kids.get(i)) {
+                    true => flow,
+                    false => flow.copy(by),
+                },
+            );
         }
         handed
     }
 
     /// What a function of the program returns.
-    fn given_by_own(
-        &self,
-        by: &'n str,
-        ret: Ty,
-        params: &[Ty],
-        args: Vec<Flow<'n>>,
-    ) -> Flow<'n> {
+    fn given_by_own(&self, by: &'n str, ret: Ty, params: &[Ty], args: Vec<Flow<'n>>) -> Flow<'n> {
         let gives_place = leads_on(ret);
         let hands_on = || self.checker.program.lent(self.checker.sigs).hands_on(by);
         let hands_on = !gives_place && hands_on();
@@ -592,7 +602,7 @@ impl<'n> Walk<'_, '_, 'n> {
         let changes = |i: usize| match (known, lambda) {
             (_, Some(lambda)) => lent.is_changed_in(lambda, i),
             (Some(_), None) => lent.unknown_changes(),
-            (None, None) => lent.changes(changing, i),
+            (None, None) => lent.changes(changing, i, args.len()),
         };
         for (i, flow) in args.iter().enumerate() {
             let ty = match called.kind {
@@ -631,7 +641,9 @@ impl<'n> Walk<'_, '_, 'n> {
                 true => i == 0 || function == "swap",
                 false => {
                     let program = self.checker.program;
-                    program.lent(self.checker.sigs).changes(function, i)
+                    program
+                        .lent(self.checker.sigs)
+                        .changes(function, i, args.len())
                 }
             };
             let Some(ty) = k.ty.get().filter(|_| changes && flow.copied.is_some()) else {
@@ -713,7 +725,10 @@ impl Checker<'_> {
             given: Flow::default(),
             known: RefCell::default(),
         };
-        let params = self.sigs.function(&f.val).map_or(&[][..], |sig| &sig.params);
+        let params = self
+            .sigs
+            .function(&f.val)
+            .map_or(&[][..], |sig| &sig.params);
         for (p, ty) in f.kids[0].kids.iter().zip(params) {
             let id = walk.declare(&p.val, Flow::default(), 0);
             walk.vars[id].is_lent = leads_on(*ty);

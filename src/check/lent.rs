@@ -19,9 +19,12 @@ type Marks<'n> = HashMap<&'n str, u64>;
 /// other bits share the last one of those.
 const OF_LAMBDA: u64 = 1 << 63;
 
+/// Stands for the number of arguments where nobody knows it: the function is handed on.
+const ANY: usize = 62;
+
 pub(super) struct Lent {
-    /// By the name of a function, the parameters in which it changes something.
-    changed: HashMap<String, u64>,
+    /// By the name of a function, how many parameters it has and in which it changes something.
+    changed: HashMap<String, Vec<(usize, u64)>>,
     /// Whether a lambda or a function that is handed on changes what it gets.
     unknown: bool,
     /// The names of the functions that return a copy of a part of what was lent to them.
@@ -38,25 +41,24 @@ struct Called<'n> {
 
 struct Facts<'n> {
     name: &'n str,
+    params: usize,
     changed: u64,
     calls: Vec<Called<'n>>,
     /// The arguments of functions that nobody knows here.
     unknown: u64,
+    /// The functions that are handed on as values.
     handed_on: Vec<&'n str>,
 }
 
 impl Facts<'_> {
     /// What it changes, by what is known about the functions that it calls.
-    fn changes<K>(&self, known: &HashMap<K, u64>, unknown: bool) -> u64
-    where
-        K: std::borrow::Borrow<str> + Eq + std::hash::Hash,
-    {
+    fn changes(&self, known: &dyn Fn(&str, usize) -> u64, unknown: bool) -> u64 {
         let mut marks = self.changed;
         if unknown {
             marks |= self.unknown;
         }
         for call in &self.calls {
-            let of = known.get(call.name).copied().unwrap_or_default();
+            let of = known(call.name, call.args.len());
             let args = call.args.iter().enumerate();
             marks |= args.fold(0, |m, (i, a)| if of & bit(i) != 0 { m | a } else { m });
         }
@@ -132,7 +134,14 @@ impl<'n> Origins<'n> {
                         self.made.extend(others.iter().map(|k| (name, *k)));
                     }
                 }
-                let puts = ["push", "push_back", "push_front", "insert", "extend", "append"];
+                let puts = [
+                    "push",
+                    "push_back",
+                    "push_front",
+                    "insert",
+                    "extend",
+                    "append",
+                ];
                 if let Some((list, values)) = n.kids.split_first() {
                     let is_list = list.kind == Kind::Var && !list.val.contains('.');
                     if is_list && is_of_library && puts.contains(&called(n)) {
@@ -190,9 +199,7 @@ fn given_by_breaks(n: &Node, of: &dyn Fn(&Node) -> u64) -> u64 {
         Kind::Break => n.kids.first().map_or(0, of),
         _ => 0,
     };
-    n.kids
-        .iter()
-        .fold(here, |m, k| m | given_by_breaks(k, of))
+    n.kids.iter().fold(here, |m, k| m | given_by_breaks(k, of))
 }
 
 fn bit(at: usize) -> u64 {
@@ -230,6 +237,7 @@ fn facts<'n>(
     origins.follow(&mut marks, &|n, marks| marks_of(n, marks, own));
     let mut found = Facts {
         name,
+        params: params.len(),
         changed: 0,
         calls: Vec::new(),
         unknown: 0,
@@ -253,7 +261,7 @@ fn facts<'n>(
             if own(name) && !marks.contains_key(&*k.val) {
                 // `list.for_each(show)`
                 found.handed_on.push(name);
-                let args = vec![all; 4];
+                let args = vec![all; ANY];
                 found.calls.push(Called { name, args });
             }
         }
@@ -315,7 +323,10 @@ impl Parts<'_> {
         };
         self.can_be_own(n, name)
             && (self.handing.contains(name)
-                || self.own.get(name).is_some_and(|f| f.iter().any(gives_place)))
+                || self
+                    .own
+                    .get(name)
+                    .is_some_and(|f| f.iter().any(gives_place)))
     }
 
     /// `list.pop()` gives the element itself.
@@ -362,33 +373,38 @@ impl Lent {
             .iter()
             .map(|f| facts(last_part(&f.val), &f.kids[0].kids, &f.kids[3], &is_own))
             .collect();
-        let mut changed: HashMap<&str, u64> = HashMap::new();
+        let mut changed: HashMap<String, Vec<(usize, u64)>> = HashMap::new();
         let mut unknown = false;
         let mut goes_on = true;
         while goes_on {
             goes_on = false;
             for f in &facts {
-                let marks = f.changes(&changed, unknown);
-                let hands_on = |name: &&str| changed.get(name).is_some_and(|c| *c != 0);
+                let marks = f.changes(&|name, count| of(&changed, name, count), unknown);
+                let hands_on = |name: &&str| changed.contains_key(*name);
                 let is_unknown = marks & OF_LAMBDA != 0 || f.handed_on.iter().any(hands_on);
                 goes_on |= is_unknown && !unknown;
                 unknown |= is_unknown;
-                let known = changed.entry(f.name).or_default();
-                goes_on |= *known | marks != *known;
-                *known |= marks;
+                let known = of(&changed, f.name, f.params);
+                if known | marks != known {
+                    goes_on = true;
+                    let all = changed.entry(f.name.to_string()).or_default();
+                    all.retain(|(count, _)| *count != f.params);
+                    all.push((f.params, known | marks));
+                }
             }
         }
         Lent {
-            changed: owned(changed),
+            changed,
             unknown,
             handing: handing(&functions, &own, sigs),
             own: own.keys().map(|name| name.to_string()).collect(),
         }
     }
 
-    /// Whether the function of the program with this name changes something in its parameter `at`.
-    pub(super) fn changes(&self, name: &str, at: usize) -> bool {
-        self.changed.get(name).is_some_and(|m| m & bit(at) != 0)
+    /// Whether the function of the program with this name changes something in its parameter
+    /// `at` of `count`.
+    pub(super) fn changes(&self, name: &str, at: usize, count: usize) -> bool {
+        of(&self.changed, name, count) & bit(at) != 0
     }
 
     /// Whether a function that nobody knows, such as a parameter `f: impl Fn(&T)`, may change
@@ -408,13 +424,17 @@ impl Lent {
         };
         let is_own = |name: &str| self.own.contains(name);
         let facts = facts("", binds, body, &is_own);
-        facts.changes(&self.changed, self.unknown) & bit(at) != 0
+        let known = |name: &str, count| of(&self.changed, name, count);
+        facts.changes(&known, self.unknown) & bit(at) != 0
     }
 }
 
-fn owned(changed: HashMap<&str, u64>) -> HashMap<String, u64> {
-    let changed = changed.into_iter().filter(|(_, m)| *m != 0);
-    changed.map(|(name, m)| (name.to_string(), m)).collect()
+/// The parameters in which the functions of this name and with so many parameters change
+/// something.
+fn of(changed: &HashMap<String, Vec<(usize, u64)>>, name: &str, count: usize) -> u64 {
+    let all = changed.get(name).map_or(&[][..], |all| all);
+    let fits = all.iter().filter(|(c, _)| *c == count || count == ANY);
+    fits.fold(0, |m, (_, marks)| m | marks)
 }
 
 /// The functions that return a copy of something that is only lent to them, or of a part of
@@ -454,9 +474,7 @@ fn handing(
             let params = f.kids[0].kids.iter().zip(&sig.params);
             let lent = params.filter(|(_, t)| is_lent(t));
             let mut marks: Marks<'_> = lent.map(|(p, _)| (&*p.val, 1)).collect();
-            origins.follow(&mut marks, &|n, marks| {
-                u64::from(parts.is_part(n, marks))
-            });
+            origins.follow(&mut marks, &|n, marks| u64::from(parts.is_part(n, marks)));
             if parts.returns_part(&f.kids[3], &marks) {
                 parts.handing.insert(name);
             }
