@@ -148,3 +148,25 @@ fn is_ascii(s: &string) -> bool {
 fn reserve(s: &mut string, more: i64) {}
 
 fn shrink_to_fit(s: &mut string) {}
+
+// What `f.pad(text)` of Rust does: no more characters than are asked for, and no fewer.
+fn pad_text(to: &mut string, text: &string, asked: &AskedFormat) {
+    let chars = text.chars();
+    let count = min(len(chars), asked.precision.unwrap_or(len(chars)));
+    let missing = max(0, asked.width.unwrap_or(0) - count);
+    let before = if asked.side == 1 { missing } else if asked.side == 3 { missing / 2 } else { 0 };
+    for _ in 0..before {
+        to.push(asked.fill);
+    }
+    for c in chars.take(count) {
+        to.push(c);
+    }
+    for _ in before..missing {
+        to.push(asked.fill);
+    }
+}
+
+// The text of another value whose own function gets what the placeholder says as well.
+fn write_shown(to: &mut string, text: &string) {
+    write_text(to, text);
+}

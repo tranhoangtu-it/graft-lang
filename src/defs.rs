@@ -190,6 +190,33 @@ pub struct FnSig {
     pub(crate) never: bool,
     /// It is a `static`: what it gives is worked out once and has a place of its own.
     pub(crate) is_static: bool,
+    pub(crate) asks: Asks,
+}
+
+/// What a function that gives the text of a value makes of a width and of all else that a
+/// placeholder says, as `{:>8}` does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Asks {
+    /// Nothing, as in Rust where the function only calls `write!`.
+    Nothing,
+    /// It asks for them itself.
+    Itself,
+    /// It hands them on to the function of another value, which is not done here.
+    HandsOn,
+}
+
+impl Asks {
+    fn of(f: &Node) -> Asks {
+        fn calls(n: &Node, name: &str) -> bool {
+            n.kind == Kind::Call && n.val == name || n.kids.iter().any(|k| calls(k, name))
+        }
+        let body = f.kids.get(3).filter(|_| last_part(&f.val) == "to_string");
+        match body {
+            Some(body) if calls(body, ".write_shown") => Asks::HandsOn,
+            Some(body) if calls(body, "asked_format") => Asks::Itself,
+            _ => Asks::Nothing,
+        }
+    }
 }
 
 /// One value inside a struct or a variant.
@@ -468,6 +495,7 @@ pub fn signature_hash(f: &Node) -> u64 {
         h.write_str(&p.kids[0].val);
     }
     h.write_str(&f.kids[1].val);
+    h.write_u64(Asks::of(f) as u64);
     h.write_u64(f.kids[2].kids.len() as u64);
     for e in &f.kids[2].kids {
         h.write_str(&e.val);
@@ -601,6 +629,7 @@ impl Signatures {
             wants_place,
             never: f.kids[1].val == crate::ast::NEVER,
             is_static: crate::ast::is_static(f),
+            asks: Asks::of(f),
         }
     }
 

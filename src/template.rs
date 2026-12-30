@@ -266,9 +266,7 @@ fn spec(s: &str) -> Option<Spec> {
         return None;
     }
     if spec.prefix && spec.base.is_none() {
-        if !spec.quoted {
-            return None;
-        }
+        // `{:#}` is for a type of the program that asks for it. Any other value is as with `{}`.
         (spec.prefix, spec.pretty) = (false, true);
     }
     let (width, digits) = match s.split_once('.') {

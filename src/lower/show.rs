@@ -6,10 +6,11 @@
 use super::values::Place;
 use super::{internal, Lowerer, R};
 use crate::ast::{Kind, Node};
+use crate::defs::{module_of, Asks, LIBRARY};
 use crate::instance::Glue;
 use crate::ir::{Bin, Expr, Local, Stmt};
 use crate::template::{self, Base, Piece, Side, Spec};
-use crate::types::{is_tuple, Ty, BIG, ERROR, I128, JSON_VALUE, U128, U64};
+use crate::types::{is_tuple, Ty, BIG, BUILTIN_TYPES, ERROR, I128, JSON_VALUE, U128, U64};
 
 /// What the ends of a channel give when the other one is gone or not ready.
 const CHANNEL_ERRORS: [&str; 5] = [
@@ -217,6 +218,11 @@ impl<'a> Lowerer<'a> {
 
     /// The string `out` with a value written the way `spec` says.
     fn shown_as(&mut self, out: Expr, ty: Ty, word: Expr, spec: Spec, given: Given) -> R<Expr> {
+        if !spec.quoted && spec != Spec::default() {
+            if let Some(asks) = self.asks_of(ty) {
+                return self.shown_by_itself(out, ty, word, spec, given, asks);
+            }
+        }
         let aligned = spec.width > 0 || given.width.is_some();
         let digits = spec.digits.map(|d| Expr::Const(i64::from(d)));
         let digits = given.digits.or(digits);
@@ -337,6 +343,66 @@ impl<'a> Lowerer<'a> {
             out = self.runtime("__pad", vec![out, start, width, Expr::Const(side), fill]);
         }
         Ok(out)
+    }
+
+    /// What the function that gives the text of a value of the program makes of a width and the
+    /// like, if it has one.
+    fn asks_of(&self, ty: Ty) -> Option<Asks> {
+        let Ty::Named(name, _) = ty.target() else {
+            return None;
+        };
+        let is_own = !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY;
+        let text = self.own(name, "to_string").filter(|_| is_own)?;
+        Some(self.types.function(text)?.asks)
+    }
+
+    /// A value of a type of the program whose own function writes it. That one is told what the
+    /// placeholder says if it asks for it, and otherwise it means nothing, as in Rust.
+    fn shown_by_itself(
+        &mut self,
+        out: Expr,
+        ty: Ty,
+        word: Expr,
+        spec: Spec,
+        given: Given,
+        asks: Asks,
+    ) -> R<Expr> {
+        match asks {
+            Asks::Nothing => return self.shown(out, ty, word, false),
+            Asks::Itself => {}
+            Asks::HandsOn => {
+                return Err(format!(
+                    "`{}` hands its `Formatter` on with `fmt`, and a width or digits cannot go with it; write the value as `{{}}`, or make a text of it first",
+                    ty.name()
+                ))
+            }
+        }
+        let side = match spec.side {
+            Side::Natural | Side::Left => 0,
+            Side::Right => 1,
+            Side::Center => 3,
+        };
+        let has_width = given.width.is_some() || spec.width > 0;
+        let has_digits = given.digits.is_some() || spec.digits.is_some();
+        let how = i64::from(has_width)
+            | i64::from(has_digits) << 1
+            | i64::from(spec.plus) << 2
+            | i64::from(spec.pretty) << 3
+            | side << 8
+            | i64::from(spec.fill.map_or(0, u32::from)) << 16;
+        let width = given
+            .width
+            .unwrap_or(Expr::Const(i64::from(spec.width)));
+        let digits = given
+            .digits
+            .unwrap_or(Expr::Const(i64::from(spec.digits.unwrap_or(0))));
+        // Nothing may come between what is said and the function that it is said to.
+        let mut held = [out, word, width, digits];
+        self.hold_all(&mut held);
+        let [out, word, width, digits] = held;
+        let call = self.runtime("__ask_format", vec![Expr::Const(how), width, digits]);
+        self.out.push(Stmt::Do(call));
+        self.shown(out, ty, word, false)
     }
 
     /// The same for a value that consists of others, as `{:#?}`, `{:.2?}` or `{:4?}` have it. The

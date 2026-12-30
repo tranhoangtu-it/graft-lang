@@ -746,7 +746,8 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
             call(".read_part", args)
         }
         // What a function for `Display` writes with.
-        "write_str" | "pad" if count == 2 => call(".write_text", args),
+        "write_str" if count == 2 => call(".write_text", args),
+        "pad" if count == 2 => call(".pad_text", args),
         "write_char" if count == 2 => call(".push", args),
         "write_all" if count == 2 && args[1].kind == Kind::Call && args[1].val == ".bytes" => {
             let text = args.swap_remove(1).kids;
@@ -756,7 +757,7 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "fmt" if count == 2 => {
             let text = call(".to_string", vec![args.remove(0)]);
             args.push(text);
-            call(".write_text", args)
+            call(".write_shown", args)
         }
         // `.map(Some)`: what makes a value, as a function.
         "map" | "and_then" | "map_err" | "flat_map" | "filter_map"
@@ -1067,7 +1068,13 @@ fn maker(name: Node) -> Node {
 
 /// Whether `n` writes text somewhere. In Rust that can fail; here a program ends then.
 pub(super) fn writes(n: &Node) -> bool {
-    let known = [".write_text", ".write_line", ".flush"];
+    let known = [
+        ".write_text",
+        ".write_line",
+        ".write_shown",
+        ".pad_text",
+        ".flush",
+    ];
     let ends_so = |block: &Node| block.kids.last().is_some_and(writes);
     if n.kind == Kind::Match {
         return n.kids[1..]

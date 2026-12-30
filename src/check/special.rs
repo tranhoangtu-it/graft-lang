@@ -2,7 +2,7 @@
 //! the raw operations the library is built from.
 
 use crate::ast::{int_value, Kind, Node};
-use crate::defs::builtin_name;
+use crate::defs::{builtin_name, module_of, Asks, LIBRARY};
 use crate::pe::CALL_WORDS;
 use crate::template::{self, Base, Piece};
 use crate::types::{
@@ -404,6 +404,12 @@ impl<'s> Checker<'s> {
                 }
                 continue;
             };
+            // The function of a type says itself what it makes of all this, if anything.
+            let asks = ty.filter(|_| !spec.quoted && spec.base.is_none());
+            let asks = asks.and_then(|t| self.asks_of(t.target()));
+            if asks.is_some_and(|a| a != Asks::HandsOn) {
+                continue;
+            }
             // With `{:?}` they are for the numbers inside of a value.
             let is_inside = spec.quoted && ty.is_some_and(|t| self.numbers_inside(t));
             let wrong = match ty {
@@ -443,6 +449,8 @@ impl<'s> Checker<'s> {
                     !BUILTIN_TYPES.contains(&name)
                         && self.sigs.function(&format!("{name}::to_string")).is_some()
                 }
+                // Which type it is, and what that one makes of a width, is not known here.
+                Ty::Dyn(..) => true,
                 _ => false,
             };
             let unclear = ty.map(|t| t.target()).filter(|t| {
@@ -477,6 +485,17 @@ impl<'s> Checker<'s> {
                 cx.path.pop();
             }
         }
+    }
+
+    /// What the function of a type of the program that gives its text makes of a width and the
+    /// like, if the type has such a function.
+    fn asks_of(&self, ty: Ty) -> Option<Asks> {
+        let Ty::Named(name, _) = ty else {
+            return None;
+        };
+        let is_own = !BUILTIN_TYPES.contains(&name) && module_of(name) != LIBRARY;
+        let text = is_own.then(|| self.sigs.function(&format!("{name}::to_string")));
+        text.flatten().map(|f| f.asks)
     }
 
     /// Only the builtins that write text fill in `{name}`. Anywhere else it would
