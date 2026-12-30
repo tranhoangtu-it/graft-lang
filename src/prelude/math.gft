@@ -170,9 +170,25 @@ fn cos(x: f64) -> f64 {
     if is_finite(x) { __sin_turned(x, 1) } else { NAN }
 }
 
+// The sine and the cosine.
+fn sin_cos(x: f64) -> (f64, f64) {
+    if !is_finite(x) {
+        return (NAN, NAN);
+    }
+    let a = __reduce(x);
+    let s = __sin_part(a.high, a.low);
+    let c = __cos_part(a.high, a.low);
+    let turns = a.turns & 3;
+    if turns == 0 { (s, c) } else if turns == 1 { (c, -s) } else if turns == 2 { (-s, -c) } else { (-c, s) }
+}
+
 fn tan(x: f64) -> f64 {
     if !is_finite(x) {
         return NAN;
+    }
+    // So small an angle is its tangent, with its sign also when it is 0.
+    if abs(x) < 7.450580596923828e-9 {
+        return x;
     }
     let angle = __reduce(x);
     let is_odd = angle.turns & 1 == 1;

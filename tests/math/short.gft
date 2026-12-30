@@ -1,0 +1,47 @@
+// Reads lines `name x y z answer` for the functions of `f32`, all numbers as the bits they
+// are stored as, and prints every line on which a function gives something else.
+fn answer(name: &string, x: f32, y: f32, z: f32) -> f32 {
+    match name {
+        "exp" => return x.exp(),
+        "exp2" => return x.exp2(),
+        "ln" => return x.ln(),
+        "log2" => return x.log2(),
+        "log10" => return x.log10(),
+        "sqrt" => return x.sqrt(),
+        "cbrt" => return x.cbrt(),
+        "sin" => return x.sin_cos().0,
+        "cos" => return x.sin_cos().1,
+        "tan" => return x.tan(),
+        "asin" => return x.asin(),
+        "acos" => return x.acos(),
+        "atan" => return x.atan(),
+        "atan2" => return x.atan2(y),
+        "hypot" => return x.hypot(y),
+        "powf" => return x.pow(y),
+        "mul_add" => return x.mul_add(y, z),
+        _ => return f32::NAN,
+    }
+}
+
+fn number(text: &string) -> result<u32, string> {
+    return ok(to_u32(parse_i64(text).ok_or("not a number")?));
+}
+
+fn main() -> result<unit, string> uses io {
+    while true {
+        match read_line() {
+            some(line) => {
+                let parts = split(line, " ");
+                let x = f32::from_bits(number(parts[1])?);
+                let y = f32::from_bits(number(parts[2])?);
+                let z = f32::from_bits(number(parts[3])?);
+                let got = answer(parts[0], x, y, z).to_bits();
+                if got != number(parts[4])? {
+                    print("{}: {}", line, got);
+                }
+            }
+            _ => break,
+        }
+    }
+    return ok();
+}

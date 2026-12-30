@@ -215,3 +215,78 @@ fn a_point_has_the_closest_angle_and_a_distance_at_every_size() {
         assert_eq!((count, worst), (cases, 1));
     }
 }
+
+/// Products and sums at both ends of the range: a product or a sum that has not all its
+/// digits there, one that is too large before the other is taken away, and one of the
+/// two far below the last digit of the other.
+fn fused_cases_at_the_ends() -> Vec<[f64; 3]> {
+    let mut seed: u64 = 88172645463325252;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    // The bits of a number but for its exponent, with many zeros at the end in some.
+    let digits = |bits: u64, how: u64| {
+        let kept = [!0u64 << 30, !0 << 47, !0][how as usize % 3];
+        bits & (1 << 63 | ((1 << 52) - 1 & kept))
+    };
+    let exponent = |field: i64| (field.clamp(0, 2046) as u64) << 52;
+    let mut cases = Vec::new();
+    for i in 0..4000 {
+        let [a, b, c, how] = [next(), next(), next(), next()];
+        // Where the product lies.
+        let middle = [-51, 1, 2046, (how >> 8) as i64 % 2047][i % 4] + (how >> 20) as i64 % 9 - 4;
+        let x_field = (a >> 52) as i64 % 2047;
+        let x = f64::from_bits(digits(a, how) | exponent(x_field));
+        let y = f64::from_bits(digits(b, how) | exponent(middle - x_field + 1023));
+        let near = exponent(middle + (c >> 53) as i64 % 120 - 60);
+        let z = match (how >> 30) % 5 {
+            0 => -(x * y),
+            1 => f64::from_bits((-(x * y)).to_bits() ^ (c % 4)),
+            2 => f64::from_bits(c % 64 | c & 1 << 63),
+            3 => f64::from_bits(digits(c, how) | near),
+            _ => f64::from_bits(digits(c, 2) | near),
+        };
+        if z.is_finite() {
+            cases.push([x, y, z]);
+        }
+    }
+    cases
+}
+
+#[test]
+fn a_product_and_a_sum_are_rounded_once_at_the_ends_of_the_range() {
+    let cases = fused_cases_at_the_ends();
+    assert!(cases.len() > 3000);
+    let bits = |n: f64| (n.to_bits() as i64).to_string();
+    let lines: Vec<String> = cases.iter().map(|c| c.map(bits).join(" ")).collect();
+    let answers: Vec<String> = cases
+        .iter()
+        .map(|[x, y, z]| bits(x.mul_add(*y, *z)))
+        .collect();
+    for ran in common::run_everywhere("fused-ends", FUSED, &(lines.join("\n") + "\n")) {
+        assert_eq!((ran.err.as_str(), ran.code), ("", 0));
+        let got: Vec<&str> = ran.out.lines().collect();
+        assert_eq!(got.len(), answers.len());
+        for ((got, answer), case) in got.iter().zip(&answers).zip(&cases) {
+            assert_eq!(got, answer, "{case:?}");
+        }
+    }
+}
+
+const SHORT_CHECK: &str = include_str!("math/short.gft");
+const SHORT: &str = include_str!("math/short.txt");
+
+#[test]
+fn every_function_of_f32_gives_the_closest_number() {
+    let name = |line: &'static str| line.split(' ').next().expect("a name");
+    let functions: BTreeMap<&str, ()> = SHORT.lines().map(|l| (name(l), ())).collect();
+    assert_eq!(functions.len(), 17);
+    assert!(SHORT.lines().count() > 100 * 17);
+    for ran in common::run_everywhere("short", SHORT_CHECK, SHORT) {
+        // It prints the cases with another result.
+        assert_eq!((ran.err.as_str(), ran.out.as_str(), ran.code), ("", "", 0));
+    }
+}

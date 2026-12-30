@@ -139,6 +139,10 @@ fn signum(x: f32) -> f32 {
     if is_nan(x) { x } else if __word(x) < 0 { -1.0 } else { 1.0 }
 }
 
+fn copysign(x: f32, like: f32) -> f32 {
+    to_f32(__with_sign(to_f64(x), to_f64(like)))
+}
+
 // The greater one. What is not a number gives way to the other one.
 fn max(a: f32, b: f32) -> f32 {
     if a != a || b >= a { b } else { a }
@@ -203,11 +207,16 @@ fn hypot(x: f32, y: f32) -> f32 {
 }
 
 fn mul_add(x: f32, y: f32, z: f32) -> f32 {
-    to_f32(to_f64(x) * to_f64(y) + to_f64(z))
+    // The product is exact.
+    to_f32(__add_odd(to_f64(x) * to_f64(y), to_f64(z)))
 }
 
 fn exp(x: f32) -> f32 {
     to_f32(f64::exp(to_f64(x)))
+}
+
+fn exp2(x: f32) -> f32 {
+    to_f32(f64::exp2(to_f64(x)))
 }
 
 fn ln(x: f32) -> f32 {
@@ -232,6 +241,11 @@ fn sin(x: f32) -> f32 {
 
 fn cos(x: f32) -> f32 {
     to_f32(f64::cos(to_f64(x)))
+}
+
+fn sin_cos(x: f32) -> (f32, f32) {
+    let (s, c) = f64::sin_cos(to_f64(x));
+    (to_f32(s), to_f32(c))
 }
 
 fn tan(x: f32) -> f32 {
@@ -276,6 +290,14 @@ fn to_degrees(x: f32) -> f32 {
 
 fn rem_euclid(x: f32, y: f32) -> f32 {
     to_f32(f64::rem_euclid(to_f64(x), to_f64(y)))
+}
+
+fn div_euclid(x: f32, y: f32) -> f32 {
+    let whole = trunc(x / y);
+    if __rest_of(to_f64(x), to_f64(y)) < 0.0 {
+        return if y > 0.0 { whole - 1.0 } else { whole + 1.0 };
+    }
+    whole
 }
 
 fn total_cmp(a: f32, b: f32) -> Ordering {

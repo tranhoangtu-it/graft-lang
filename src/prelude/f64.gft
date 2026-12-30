@@ -97,6 +97,11 @@ fn signum(x: f64) -> f64 {
     if is_nan(x) { x } else if to_bits(x) < 0 { -1.0 } else { 1.0 }
 }
 
+// `x` with the sign of `like`.
+fn copysign(x: f64, like: f64) -> f64 {
+    __with_sign(x, like)
+}
+
 fn fract(x: f64) -> f64 {
     x - trunc(x)
 }
@@ -136,33 +141,95 @@ fn is_infinite(x: f64) -> bool {
 fn mul_add(x: f64, y: f64, z: f64) -> f64 {
     let product = x * y;
     let size = abs(product);
-    // The halves below need room at both ends. Without it the product is rounded too.
+    // The halves below need room at both ends.
     if !(size > 1e-280 && size < 1e290 && abs(x) < 1e290 && abs(y) < 1e290 && abs(z) < 1e290) {
-        return product + z;
+        return __mul_add_rare(x, y, z);
     }
-    // What the product rounded away: each number in two halves of 26 bits, whose
-    // products are exact.
+    // What the sum of the product and `z` rounds away, and what the product did.
+    let sum = product + z;
+    let back = sum - product;
+    let lost = product - (sum - back) + (z - back);
+    sum + __add_odd(lost, __product_rest(x, y, product))
+}
+
+// What `product` lacks to be `x * y`: each number in two halves of 26 bits, whose
+// products are exact.
+fn __product_rest(x: f64, y: f64, product: f64) -> f64 {
     let x_split = 134217729.0 * x;
     let x_high = x_split - (x_split - x);
     let x_low = x - x_high;
     let y_split = 134217729.0 * y;
     let y_high = y_split - (y_split - y);
     let y_low = y - y_high;
-    let rest = x_high * y_high - product + x_high * y_low + x_low * y_high + x_low * y_low;
-    // And what the sum of the product and `z` rounds away.
-    let sum = product + z;
-    let back = sum - product;
-    let lost = product - (sum - back) + (z - back);
-    // Both of those together, as the closest number or, when that is not exact and its
-    // last bit is 0, as the one on the other side. That bit then says that something
-    // is left, so the last addition rounds as if it saw all of it.
-    let mut small = lost + rest;
-    let part = small - lost;
-    let left = lost - (small - part) + (rest - part);
-    if left != 0.0 && __word(small) & 1 == 0 {
-        small = __own(__word(small) + if left > 0.0 == small > 0.0 { 1 } else { -1 });
+    x_high * y_high - product + x_high * y_low + x_low * y_high + x_low * y_low
+}
+
+// `a + b` as the closest number or, when that is not exact and its last bit is 0, as the
+// one on the other side. That bit then says that something is left, so that an addition
+// or a rounding to fewer digits that follows rounds as if it saw all of it.
+fn __add_odd(a: f64, b: f64) -> f64 {
+    let sum = a + b;
+    let part = sum - a;
+    let left = a - (sum - part) + (b - part);
+    // What is left of an endless sum is not a number.
+    if (left > 0.0 || left < 0.0) && __word(sum) & 1 == 0 {
+        return __own(__word(sum) + if left > 0.0 == sum > 0.0 { 1 } else { -1 });
     }
-    sum + small
+    sum
+}
+
+// The same for numbers near the ends or beyond them.
+fn __mul_add_rare(x: f64, y: f64, z: f64) -> f64 {
+    let product = x * y;
+    if x == 0.0 || y == 0.0 || !f64::is_finite(x) || !f64::is_finite(y) {
+        return product + z;
+    }
+    if !f64::is_finite(z) {
+        return z;
+    }
+    if z == 0.0 {
+        return product;
+    }
+    // The product as one of two numbers from 1 to 2, times 2^from.
+    let u_bits = __spread_bits(f64::abs(x));
+    let v_bits = __spread_bits(f64::abs(y));
+    let w_bits = __spread_bits(f64::abs(z));
+    let u = f64::copysign(__own(u_bits & 0xFFFFFFFFFFFFF | 1023 << 52), product);
+    let v: f64 = __own(v_bits & 0xFFFFFFFFFFFFF | 1023 << 52);
+    let mut from = (u_bits >> 52) + (v_bits >> 52) - 2046;
+    // `z` in the same measure. Where one of the two is 2^200 times the other, all that
+    // counts of the smaller one is that it is there.
+    let mut gap = (w_bits >> 52) - 1023 - from;
+    if gap > 200 {
+        from += gap - 200;
+        gap = 200;
+    }
+    let w: f64 = __own(w_bits & 0xFFFFFFFFFFFFF | (if gap < -200 { -200 } else { gap }) + 1023 << 52);
+    let main = u * v;
+    let addend = f64::copysign(w, z);
+    let sum = main + addend;
+    let back = sum - main;
+    let lost = main - (sum - back) + (addend - back);
+    let small = __add_odd(lost, __product_rest(u, v, main));
+    // Back to where it belongs, in two steps, since 2^from itself may be no number.
+    if from > -700 {
+        from = if from > 1200 { 1200 } else { from };
+        return (sum + small) * __power_of_two(from / 2) * __power_of_two(from - from / 2);
+    }
+    // An answer below the smallest exponent has fewer digits. It is rounded where they
+    // end, which is where 1 plus it is rounded.
+    let up = __power_of_two(if from < -1500 { -478 } else { from + 1022 });
+    let high = sum * up;
+    let low = small * up;
+    let mut value = high + low;
+    if f64::abs(value) < 1.0 {
+        let moved = value - high;
+        let left = high - (value - moved) + (low - moved);
+        let one = f64::copysign(1.0, value);
+        let near = one + value;
+        value = f64::copysign(near + __add_odd(one - near + value, left) - one, value);
+    }
+    value * __power_of_two(-1022)
 }
 
 fn to_radians(x: f64) -> f64 {
@@ -176,6 +243,15 @@ fn to_degrees(x: f64) -> f64 {
 fn rem_euclid(x: f64, y: f64) -> f64 {
     let rest = __rest_of(x, y);
     if rest < 0.0 { rest + abs(y) } else { rest }
+}
+
+// How many times `y` goes into `x` so that what is left is not negative.
+fn div_euclid(x: f64, y: f64) -> f64 {
+    let whole = trunc(x / y);
+    if __rest_of(x, y) < 0.0 {
+        return if y > 0.0 { whole - 1.0 } else { whole + 1.0 };
+    }
+    whole
 }
 
 // `x % y`, which has the sign of `x`. Every step takes away the greatest `y * 2^n` there is
