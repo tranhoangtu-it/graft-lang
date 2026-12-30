@@ -122,7 +122,16 @@ impl Checker<'_> {
         self.through_until(n, looked, cx, |ty| {
             let own = ty.handle().map(|of| format!("{LIBRARY}::{of}::{name}"));
             own.is_some_and(|own| self.sigs.function(&own).is_some())
+                || self.of_handle(ty, name).is_some()
         })
+    }
+
+    /// `fn add(self: &Rc<Self>, ..)` in an `impl` of what is behind a handle of type `ty`.
+    pub(super) fn of_handle(&self, ty: Ty, name: &str) -> Option<String> {
+        let (inner, _) = ty.behind()?;
+        let own = self.sigs.own_name(inner, name)?;
+        let first = self.sigs.function(&own)?.params.first()?;
+        (first.target().handle()? == ty.handle()?).then_some(own)
     }
 
     /// `held = value;` puts another handle there, or a value behind the one that is there.

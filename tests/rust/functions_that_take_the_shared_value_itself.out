@@ -1,0 +1,13 @@
+root
+  usr
+    bin
+  tmp
+root 4321
+root/usr 320
+root/usr/bin 300
+root/tmp 4000
+root true
+Some("root/tmp")
+None 2
+100 1
+Some(2) [1]
