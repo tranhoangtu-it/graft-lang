@@ -145,9 +145,13 @@ pub(crate) fn of_kind(text: &str, kind: Whole) -> String {
     };
     text.replace("MIN: u32 = 0;", &format!("MIN: u32 = {least};"))
         .replace("4294967295", &greatest.to_string())
-        .replace("BITS: i64 = 32", &format!("BITS: i64 = {}", kind.bits()))
         .replace("u32", kind.name())
         .replace("unsigned_of_i", "u")
+        // How many bits there are is a `u32` for each of them.
+        .replace(
+            &format!("BITS: {} = 32;", kind.name()),
+            &format!("BITS: u32 = {};", kind.bits()),
+        )
 }
 
 fn short_numbers() -> &'static [(&'static str, &'static str)] {

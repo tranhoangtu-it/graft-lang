@@ -920,7 +920,7 @@ impl Parser {
             name = whole.clone();
         }
         if *self.peek() != T::LParen {
-            if let Some(function) = habits::function_path(&name, &types) {
+            if let Some(function) = habits::function_path(&name, &types, self.asks_for_kinds) {
                 return Ok(function.at(self.span(s, e)));
             }
         }

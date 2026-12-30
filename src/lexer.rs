@@ -363,13 +363,24 @@ fn too_large(number: &str) -> String {
     format!("`{number}` is out of range for its type")
 }
 
+/// Whether something is read in the text of which its place says the type: `text.parse()`, or
+/// `text.parse::<T>()` in a function for any type.
+pub(crate) fn asks_for_kinds(src: &str) -> bool {
+    [".parse", ".try_into"].iter().any(|function| {
+        src.match_indices(function).any(|(at, _)| {
+            let after = &src[at + function.len()..];
+            let of_type = after.strip_prefix("::<");
+            after.starts_with("()") || of_type.is_some_and(|t| t.starts_with(char::is_uppercase))
+        })
+    })
+}
+
 /// A number with the type written behind it. That it is an `i64` need not be said, except beside
 /// a value that takes its type from what it meets: `text.parse().unwrap_or(0i64)`.
 fn whole(src: &str, digits: String, of_type: Option<&'static str>) -> T {
     let is_usual = |name: &str| matches!(name, "i64" | "isize");
-    let is_asked = || src.contains(".parse()") || src.contains(".try_into()");
     // Only the negative of the last one is an `i64`, which the parser looks for.
-    let is_asked = || digits != "9223372036854775808" && is_asked();
+    let is_asked = || digits != "9223372036854775808" && asks_for_kinds(src);
     match of_type {
         Some(name) if !is_usual(name) || is_asked() => T::Typed(Box::new((digits, name))),
         _ => T::Int(digits),
@@ -461,6 +472,7 @@ fn lex_number(src: &str, start: usize) -> Result<(T, usize), SyntaxError> {
     let radix = match b.get(start + 1) {
         Some(b'x' | b'X') if b[start] == b'0' => 16,
         Some(b'b' | b'B') if b[start] == b'0' => 2,
+        Some(b'o') if b[start] == b'0' => 8,
         _ => 10,
     };
     if radix != 10 {

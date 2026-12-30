@@ -2,7 +2,7 @@
 // done there, with the same bits.
 const MAX: i128 = i128 { hi: 9223372036854775807, lo: 0xffffffffffffffff };
 const MIN: i128 = i128 { hi: -9223372036854775807 - 1, lo: 0 };
-const BITS: i64 = 128;
+const BITS: u32 = 128;
 
 fn __wide_sar(a: i128, n: i64) -> i128 {
     let high = a.hi >> n;

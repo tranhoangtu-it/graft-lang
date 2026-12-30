@@ -204,3 +204,18 @@ impl Parser {
         asked
     }
 }
+
+/// `part.try_into().unwrap()` where an array of `count` elements is called for: the list, which
+/// is one only if it has as many.
+pub(super) fn as_array(mut n: Node, count: u32) -> Node {
+    let is_call = |n: &Node, names: &[&str]| n.kind == Kind::Call && names.contains(&&*n.val);
+    let is_made = is_call(&n, &[".unwrap", ".expect"])
+        && is_call(&n.kids[0], &[".try_into"])
+        && n.kids[0].kids.len() == 1;
+    if !is_made {
+        return n;
+    }
+    let list = n.kids.swap_remove(0).kids.swap_remove(0);
+    let count = Node::new(Kind::Int, count.to_string(), vec![]).at(n.span);
+    Node::new(Kind::Call, ".to_array", vec![list, count]).at(n.span)
+}

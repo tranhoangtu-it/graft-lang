@@ -17,7 +17,7 @@ fn step_by<N>(r: range<N>, step: i64, __line: i64, __site: i64) -> range<N> {
     range {
         from: r.from,
         step: r.step * step,
-        count: (r.count + step - 1) / step,
+        count: if r.count == 0 { 0 } else { (r.count - 1) / step + 1 },
         end: clone(&r.end),
         through: r.through,
     }

@@ -191,6 +191,8 @@ pub struct FnSig {
     /// It is a `static`: what it gives is worked out once and has a place of its own.
     pub(crate) is_static: bool,
     pub(crate) asks: Asks,
+    /// The parameters that take whatever can be turned into their type.
+    pub(crate) converting: Vec<usize>,
 }
 
 /// What a function that gives the text of a value makes of a width and of all else that a
@@ -217,6 +219,12 @@ impl Asks {
             _ => Asks::Nothing,
         }
     }
+}
+
+/// How the type of a parameter is written that takes whatever can be turned into a number of
+/// type `to`.
+pub(crate) fn converted(to: Ty) -> String {
+    format!("impl Into<{}>", to.name())
 }
 
 /// One value inside a struct or a variant.
@@ -620,7 +628,13 @@ impl Signatures {
         if wants_place {
             params.truncate(params.len() - PLACE_PARAMS.len());
         }
+        let converts = |p: &Node| p.kids[0].val.starts_with("impl Into<");
+        let written = f.kids[0].kids.iter().enumerate();
         FnSig {
+            converting: written
+                .filter(|(_, p)| converts(p))
+                .map(|(i, _)| i)
+                .collect(),
             params,
             ret: resolve(&f.kids[1]),
             effects: f.kids[2].kids.iter().map(|e| e.val.clone()).collect(),

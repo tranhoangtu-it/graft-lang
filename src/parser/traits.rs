@@ -32,6 +32,8 @@ pub(super) struct Bounds {
     pub(super) traits: Vec<Node>,
     /// One that says nothing, since every type has it.
     of_every: Option<String>,
+    /// It is what a value is turned into, `Into<i64>`, and not what the value is.
+    pub(super) converts: bool,
 }
 
 impl Bounds {
@@ -866,6 +868,7 @@ impl Parser {
             _ => vec![Ty::Dyn(crate::types::intern(&path), Ty::leak_all(&args))],
         };
         if let Some(ty) = is {
+            found.converts |= name == "Into";
             found.ty.get_or_insert(ty);
         }
         let span = self.span(start, self.last_end);

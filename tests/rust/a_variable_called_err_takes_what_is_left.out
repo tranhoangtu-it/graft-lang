@@ -1,0 +1,8 @@
+Err(Bad("zz")) Err(Bad("q"))
+Ok(5) Err(Empty)
+Err(Empty) 0
+Ok(7) 1
+Err(Bad("x")) 1
+large 5 Some(1) Some(1) None None
+3 None Err(Empty)
+outer nothing outer 42 outer bad a

@@ -225,6 +225,37 @@ impl<'s> Checker<'s> {
         })
     }
 
+    /// `(from..=to).contains(&x)` for numbers with a point, texts or values of any type: a range
+    /// is a value only between two whole numbers, and one between two of 128 bits is the list of
+    /// them all, so it is the comparison instead. `None` when that was said.
+    pub(super) fn asked_of_range<'a>(&mut self, n: &'a Node, cx: &mut Cx<'a>) -> Option<()> {
+        let range = &n.kids[0];
+        if range.kind != Kind::Range || range.kids.len() != 2 || self.sigs.runtime {
+            return Some(());
+        }
+        for i in 0..2 {
+            if matches!(range.kids[i].kind, Kind::Int | Kind::Char) {
+                continue;
+            }
+            let end = self.child(n, 0, cx, |c, range, cx| {
+                c.child(range, i, cx, |c, end, cx| c.look(end, None, cx))
+            })?;
+            let ty = cx.resolve(end.ty);
+            if ty.is_whole() || matches!(ty, Ty::Char | Ty::Infer(_)) {
+                continue;
+            }
+            let better = crate::parser::compared(range, &n.kids[1]);
+            let fix = better.map(|b| self.swap(cx, n, &b, "compare with both ends".to_string()));
+            let msg = format!(
+                "a range is a value only between two whole numbers, not between two of type `{}`; compare with both ends, as in `from <= x && x < to`",
+                ty.name()
+            );
+            self.error(cx, "E0201", n, msg, fix);
+            return None;
+        }
+        Some(())
+    }
+
     /// The two ends of a range `s`, the first parts of it: numbers of one type, which may be one of
     /// 128 bits. Gives the type, which is that of the numbers between them as well.
     pub(super) fn both_ends<'a>(&mut self, s: &'a Node, cx: &mut Cx<'a>) -> Ty {

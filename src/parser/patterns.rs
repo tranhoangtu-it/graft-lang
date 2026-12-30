@@ -2,9 +2,13 @@
 
 use crate::ast::{Kind, Node, LIST, REST};
 use crate::lexer::T;
-use crate::types::{tuple_name, Ty};
+use crate::types::{tuple_name, Ty, Whole};
 
 use super::{habits, Parser, R};
+
+/// What to write for a range that a pattern cannot be.
+const OPEN: &str = "a range in a pattern says both of its ends; write the last number too, as in `100..=u8::MAX`, or `_` for whatever is left";
+const NAMED: &str = "the ends of a range in a pattern are written as numbers, or as the least or greatest one of a kind such as `u8::MAX`; for others write a condition: `n if n >= LOW && n <= HIGH`";
 
 impl Parser {
     /// `if cond` after the patterns of an arm.
@@ -43,7 +47,7 @@ impl Parser {
             named.kind = Kind::Pattern;
             return Ok(named);
         }
-        if let T::Ident(_) = self.peek() {
+        if matches!(self.peek(), T::Ident(_)) && !self.ends_a_range() {
             let (mut name, _, mut end) = self.path("a pattern")?;
             if let (Some((Ty::Named(own, _), _)), Some(rest)) =
                 (&self.of_type, name.strip_prefix("Self::"))
@@ -80,13 +84,20 @@ impl Parser {
             let name = habits::variant(&name);
             return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
         }
-        let from = self.literal()?;
+        let (mut from, kind) = self.literal()?;
         let is_open = *self.peek() == T::DotDot;
         if !is_open && *self.peek() != T::DotDotEq {
+            say_kind(&mut from, kind);
             return Ok(from);
         }
         self.bump()?;
-        let mut to = self.literal()?;
+        if matches!(
+            self.peek(),
+            T::FatArrow | T::Pipe | T::Comma | T::RParen | T::If
+        ) {
+            return self.err("E0002", OPEN.to_string());
+        }
+        let (mut to, kind_of_end) = self.literal()?;
         if is_open {
             // `1..5` is `1..=4`.
             let last = to.val.parse::<i64>().ok().filter(|_| to.kind == Kind::Int);
@@ -98,6 +109,8 @@ impl Parser {
             };
             to.val = last.to_string();
         }
+        say_kind(&mut from, kind);
+        say_kind(&mut to, kind_of_end);
         let end = to.span.end;
         Ok(Node::new(Kind::RangePattern, "", vec![from, to]).at(self.span(start, end)))
     }
@@ -264,13 +277,53 @@ impl Parser {
         Ok(Node::new(Kind::Pattern, name, parts).at(span))
     }
 
-    /// A literal in a pattern.
-    fn literal(&mut self) -> R<Node> {
+    /// Whether a name comes next that is the first end of a range, as in `i16::MIN..=-1`.
+    fn ends_a_range(&self) -> bool {
+        matches!(self.peek2(), T::DotDot | T::DotDotEq)
+    }
+
+    /// `u8::MAX` as an end of a range in a pattern: the number it is, with its kind.
+    fn named_end(&mut self, name: &str) -> R<(Node, Option<&'static str>)> {
+        let of_kind = name.rsplit_once("::").and_then(|(owner, end)| {
+            let owner = owner.rsplit("::").next().unwrap_or(owner);
+            let kind = match owner {
+                "i64" | "isize" => return Some(("i64", (i64::MIN, i64::MAX), end)),
+                _ => Whole::of_name(owner).filter(|kind| kind.bits() < 64)?,
+            };
+            let all = 1i64 << kind.bits();
+            let (least, above) = match kind.is_signed() {
+                true => (-all / 2, all / 2),
+                false => (0, all),
+            };
+            Some((kind.name(), (least, above - 1), end))
+        });
+        let (kind, value) = match of_kind {
+            Some((kind, (least, _), "MIN")) => (kind, least),
+            Some((kind, (_, greatest), "MAX")) => (kind, greatest),
+            _ => return self.err("E0002", NAMED.to_string()),
+        };
+        let (_, start, end) = self.bump()?;
+        let span = self.span(start, end);
+        let digits = Node::new(Kind::Int, value.unsigned_abs().to_string(), vec![]).at(span);
+        let number = match value < 0 {
+            true => Node::new(Kind::Unary, "-", vec![digits]).at(span),
+            false => digits,
+        };
+        Ok((number, Some(kind)))
+    }
+
+    /// A literal in a pattern, and the kind that is written behind a whole number.
+    fn literal(&mut self) -> R<(Node, Option<&'static str>)> {
+        if let T::Ident(name) = self.peek() {
+            let name = name.clone();
+            return self.named_end(&name);
+        }
         let start = self.cur().start;
         let negative = self.eat(&T::Minus)?;
         self.negated = negative;
-        // What is matched says of what type it is.
+        let mut kind = None;
         if let T::Typed(number) = self.peek() {
+            kind = Some(number.1).filter(|k| !matches!(*k, "f32" | "big"));
             let digits = T::Int(number.0.clone());
             self.toks[self.pos].t = digits;
         }
@@ -292,13 +345,26 @@ impl Parser {
             // Braces are only braces here.
             let text = Node::new(Kind::Str, text.clone(), vec![]);
             let (_, start, end) = self.bump()?;
-            return Ok(text.at(self.span(start, end)));
+            return Ok((text.at(self.span(start, end)), None));
         }
         let n = self.primary()?;
         if !negative {
-            return Ok(n);
+            return Ok((n, kind));
         }
         let end = n.span.end;
-        Ok(Node::new(Kind::Unary, "-", vec![n]).at(self.span(start, end)))
+        let negative = Node::new(Kind::Unary, "-", vec![n]).at(self.span(start, end));
+        Ok((negative, kind))
+    }
+}
+
+/// Keeps the kind of a number in a pattern, which says what a value is that was read:
+/// `Ok(1..=100u8)`. The call that says it elsewhere would be another pattern here.
+fn say_kind(n: &mut Node, kind: Option<&str>) {
+    let number = match n.kind {
+        Kind::Unary => &mut n.kids[0],
+        _ => n,
+    };
+    if let (Kind::Int, Some(kind)) = (number.kind, kind) {
+        number.val.push_str(kind);
     }
 }

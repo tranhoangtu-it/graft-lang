@@ -36,6 +36,7 @@ mod streams;
 mod targets;
 mod traits;
 mod types;
+mod within;
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
@@ -51,6 +52,7 @@ pub(crate) use exprs::{binary_strength, UNARY};
 pub(crate) use lengths::{number_of, number_type, CONST};
 pub(crate) use numbered::NUMBER;
 pub use settle::settle;
+pub(crate) use within::compared;
 
 type R<X> = Result<X, SyntaxError>;
 
@@ -278,6 +280,7 @@ fn parse_with(
     }
     let has_own = !beside.library && own_names::mark(&mut toks);
     let mut p = Parser::new(toks, file);
+    p.asks_for_kinds = !beside.library && crate::lexer::asks_for_kinds(src);
     p.keeps_stars = beside.stars;
     p.beside = beside;
     p.look_ahead();
@@ -389,6 +392,7 @@ pub fn parse_snippet(cat: Category, src: &str) -> R<Node> {
 /// The same for a snippet that goes beside other declarations.
 pub(crate) fn parse_snippet_beside(cat: Category, src: &str, beside: &Beside) -> R<Node> {
     let mut p = Parser::new(lex(src)?, 0);
+    p.asks_for_kinds = crate::lexer::asks_for_kinds(src);
     p.beside = beside.clone();
     // What it means is known when it is in its place.
     p.keeps_stars = true;
@@ -540,6 +544,11 @@ struct Parser {
     streams: streams::Streams,
     /// The arrays of the type that was read last whose length has a name.
     named_lengths: Vec<lengths::Length>,
+    /// The type parameters of a function that stand for what their values are turned into, as in
+    /// `T: Into<i64>`.
+    converted: Vec<String>,
+    /// Something is read of which only its use says the type, so that it matters what is said.
+    asks_for_kinds: bool,
     /// The structs with such a field, by name.
     sized: HashMap<String, lengths::Sized>,
     /// The variables with such a length that the function begins with.
@@ -623,6 +632,8 @@ impl Parser {
             gives_iterator: false,
             streams: streams::Streams::default(),
             named_lengths: Vec::new(),
+            converted: Vec::new(),
+            asks_for_kinds: false,
             sized: HashMap::new(),
             asked: Vec::new(),
             told: HashMap::new(),
@@ -665,6 +676,7 @@ impl Parser {
             sized: mem::take(&mut self.sized),
             streams: mem::take(&mut self.streams),
             keeps_stars: self.keeps_stars,
+            asks_for_kinds: self.asks_for_kinds,
             imported: mem::take(&mut self.imported),
             has_channels: self.has_channels,
             functions: mem::take(&mut self.functions),

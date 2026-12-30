@@ -616,8 +616,23 @@ pub fn category(kind: Kind) -> Option<Category> {
     }
 }
 
+/// An integer literal as it stands in a pattern, `100u8`: its digits, and the name of its kind if
+/// one is written behind them. Elsewhere the kind is a call around the number.
+fn with_kind(text: &str) -> (&str, Option<&str>) {
+    match text.find(['i', 'u']) {
+        Some(at) => (&text[..at], Some(&text[at..])),
+        None => (text, None),
+    }
+}
+
+/// The name of the kind that is written behind an integer literal in a pattern.
+pub(crate) fn kind_of_literal(text: &str) -> Option<&str> {
+    with_kind(text).1
+}
+
 /// The number an integer literal stands for, decimal or `0x..`.
 pub fn int_value(text: &str) -> Option<i64> {
+    let (text, _) = with_kind(text);
     let digits = match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16),
         None => text.parse::<u64>(),
@@ -627,6 +642,7 @@ pub fn int_value(text: &str) -> Option<i64> {
 
 /// The same for one of up to 128 bits.
 pub(crate) fn wide_value(text: &str) -> Option<u128> {
+    let (text, _) = with_kind(text);
     match text.strip_prefix("0x") {
         Some(hex) => u128::from_str_radix(hex, 16).ok(),
         None => text.parse().ok(),

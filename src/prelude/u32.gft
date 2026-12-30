@@ -2,7 +2,7 @@
 // them, see `prelude.rs`.
 const MAX: u32 = 4294967295;
 const MIN: u32 = 0;
-const BITS: i64 = 32;
+const BITS: u32 = 32;
 
 fn wrapping_add(a: u32, b: u32) -> u32 {
     to_u32(a + b)
@@ -21,11 +21,11 @@ fn wrapping_neg(a: u32) -> u32 {
 }
 
 fn wrapping_shl(a: u32, n: i64) -> u32 {
-    a << n % BITS
+    a << n % to_i64(BITS)
 }
 
 fn wrapping_shr(a: u32, n: i64) -> u32 {
-    a >> n % BITS
+    a >> n % to_i64(BITS)
 }
 
 // By squares, so that an exponent of any size takes 64 steps at most.
@@ -45,16 +45,16 @@ fn wrapping_pow(base: u32, exponent: i64) -> u32 {
 
 fn __turned_u32(a: u32, n: i64) -> u32 {
     // Only the bits of the type turn, and a negative number has more of them set above.
-    let low = to_i64(a) & (1 << u32::BITS) - 1;
-    to_u32(low << n | low >> u32::BITS - n)
+    let low = to_i64(a) & (1 << to_i64(u32::BITS)) - 1;
+    to_u32(low << n | low >> to_i64(u32::BITS) - n)
 }
 
 fn rotate_left(a: u32, n: i64) -> u32 {
-    __turned_u32(a, n % BITS)
+    __turned_u32(a, n % to_i64(BITS))
 }
 
 fn rotate_right(a: u32, n: i64) -> u32 {
-    __turned_u32(a, BITS - n % BITS)
+    __turned_u32(a, to_i64(BITS) - n % to_i64(BITS))
 }
 
 fn __fitting_u32(n: i64) -> option<u32> {
@@ -103,11 +103,11 @@ fn wrapping_abs(a: u32) -> u32 {
 
 // A shift by as many bits as the type has, or by more, is none.
 fn checked_shl(a: u32, n: i64) -> option<u32> {
-    if n < 0 || n >= BITS { none } else { some(a << n) }
+    if n < 0 || n >= to_i64(BITS) { none } else { some(a << n) }
 }
 
 fn checked_shr(a: u32, n: i64) -> option<u32> {
-    if n < 0 || n >= BITS { none } else { some(a >> n) }
+    if n < 0 || n >= to_i64(BITS) { none } else { some(a >> n) }
 }
 
 fn wrapping_div(a: u32, b: u32, __line: i64, __site: i64) -> u32 {
@@ -167,19 +167,19 @@ fn pow(base: u32, exponent: i64, __line: i64, __site: i64) -> u32 {
 }
 
 fn leading_zeros(n: u32) -> i64 {
-    if n < 0 { 0 } else { i64::leading_zeros(n) - (64 - BITS) }
+    if n < 0 { 0 } else { i64::leading_zeros(n) - (64 - to_i64(BITS)) }
 }
 
 fn trailing_zeros(n: u32) -> i64 {
-    min(BITS, i64::trailing_zeros(n))
+    min(to_i64(BITS), i64::trailing_zeros(n))
 }
 
 fn count_ones(n: u32) -> i64 {
-    i64::count_ones(n) - (if n < 0 { 64 - BITS } else { 0 })
+    i64::count_ones(n) - (if n < 0 { 64 - to_i64(BITS) } else { 0 })
 }
 
 fn count_zeros(n: u32) -> i64 {
-    BITS - count_ones(n)
+    to_i64(BITS) - count_ones(n)
 }
 
 // How many bits are 1 above the highest that is 0, and below the lowest.
@@ -193,7 +193,7 @@ fn trailing_ones(n: u32) -> i64 {
 
 fn reverse_bits(n: u32) -> u32 {
     let mut out = 0;
-    for i in 0..BITS {
+    for i in 0..to_i64(BITS) {
         out = out << 1 | n >> i & 1;
     }
     to_u32(out)
@@ -209,7 +209,7 @@ fn to_be_bytes(n: u32) -> vec<u8> {
 }
 
 fn to_le_bytes(n: u32) -> vec<u8> {
-    (0..BITS / 8).map(|i| to_u8(n >> i * 8))
+    (0..to_i64(BITS) / 8).map(|i| to_u8(n >> i * 8))
 }
 
 fn from_be_bytes(bytes: &[u8]) -> u32 {

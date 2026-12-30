@@ -123,7 +123,7 @@ impl<'a> Lowerer<'a> {
             None => spot.place.word(0),
         };
         let mut function = [self.steady(word)];
-        let args = self.after(&mut function, |s| s.arguments(n, params))?;
+        let args = self.after(&mut function, |s| s.arguments(n, params, false))?;
         let [Expr::Get(local)] = function else {
             return internal("a function in no local");
         };
@@ -173,14 +173,15 @@ impl<'a> Lowerer<'a> {
             .collect();
         let ret = self.types.filled(sig.ret, &sig.generics, types);
         let symbol = self.symbol_of(name, types);
-        let mut args = self.arguments(n, &params)?;
+        let mut args = self.arguments(n, &params, check::takes_limit(name))?;
         if sig.wants_place {
             args.words.extend(self.blame(n));
         }
         Ok((Callee::Fn(symbol), args, ret))
     }
 
-    fn arguments(&mut self, n: &'a Node, params: &[Ty]) -> R<Args> {
+    /// `has_limit` is whether a number among them says how far the function goes at most.
+    fn arguments(&mut self, n: &'a Node, params: &[Ty], has_limit: bool) -> R<Args> {
         let mut args = Args {
             words: Vec::new(),
             back: Vec::new(),
@@ -191,12 +192,35 @@ impl<'a> Lowerer<'a> {
             let back = &mut args.back;
             let guards = &mut guards;
             let more = self.after(&mut args.words, |s| {
-                s.argument(a, *param, leaves, back, guards)
+                let mut words = s.argument(a, *param, leaves, back, guards)?;
+                if has_limit && *param == Ty::I64 {
+                    words = vec![s.limit(a, words.swap_remove(0))?];
+                }
+                Ok(words)
             })?;
             args.words.extend(more);
         }
         self.release(&guards)?;
         Ok(args)
+    }
+
+    /// The limit `word` that `a` is, as an `i64`: one that only a `u64` has room for, such as
+    /// `usize::MAX`, is more than there can be of anything.
+    pub(super) fn limit(&mut self, a: &'a Node, word: Expr) -> R<Expr> {
+        // With room for a sum of it and a length.
+        const MOST: i64 = 1 << 62;
+        if self.ty(a)? != U64 {
+            return Ok(word);
+        }
+        if let Expr::Const(count) = word {
+            return Ok(Expr::Const(if count < 0 { MOST } else { count }));
+        }
+        let at = self.word_local();
+        self.set(at, word);
+        let is_beyond = Expr::bin(Bin::Lt, Expr::Get(at), Expr::Const(0));
+        let most = vec![Stmt::Set(at, Expr::Const(MOST))];
+        self.out.push(Stmt::If(is_beyond, most, Vec::new()));
+        Ok(Expr::Get(at))
     }
 
     fn argument(

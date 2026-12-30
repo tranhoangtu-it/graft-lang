@@ -318,6 +318,9 @@ impl Parser {
                 true => self.bounds()?,
                 false => Bounds::default(),
             };
+            if is.converts {
+                self.converted.push(name.clone());
+            }
             // `E: Error` says no more than that there is a text for it.
             match is.ty.filter(|t| *t != ERROR) {
                 // `F: Fn(i64) -> bool` says what `F` is.
@@ -353,6 +356,7 @@ impl Parser {
         let of_type = self.of_type.as_ref().map(|(_, all)| all.clone());
         let mut generics = of_type.unwrap_or_default();
         let count = generics.len();
+        self.converted.clear();
         let written = self.generics()?;
         let mut at = self.span(start, start);
         if let Some(g) = written {
@@ -362,6 +366,9 @@ impl Parser {
         for (name, mut bounds) in self.bounds_ahead()? {
             if let Some(ty) = bounds.ty.take() {
                 generics.retain(|p| p.val != name);
+                if bounds.converts {
+                    self.converted.push(name.clone());
+                }
                 self.aliases.insert(name, (vec![], ty));
                 continue;
             }
@@ -650,10 +657,15 @@ impl Parser {
             false => self.ident("a parameter name")?,
         };
         self.expect(T::Colon)?;
-        let t = self.type_node(|ty| match ty {
+        let is_converted = self.is_converted();
+        let mut t = self.type_node(|ty| match ty {
             Ty::Arr(..) => habits::on_the_heap(ty),
             ty => ty,
         })?;
+        let number = t.ty.get().filter(|ty| ty.is_whole() || ty.is_wide());
+        if let Some(number) = number.filter(|_| is_converted) {
+            t.val = crate::defs::converted(number);
+        }
         let e = t.span.end;
         // What is lent is changed or not as its type says.
         let lent =
@@ -668,6 +680,19 @@ impl Parser {
             false => Kind::Param,
         };
         Ok(Node::new(kind, name, vec![t]).at(self.span(s, e)))
+    }
+
+    /// Whether the type that comes next is what a value is turned into: `impl Into<i64>`, or a
+    /// type parameter that was declared so. It says nothing about the value then.
+    fn is_converted(&self) -> bool {
+        let after = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        match (after(0), after(1)) {
+            (Some(T::Ident(first)), Some(T::Ident(of))) if first == "impl" => {
+                crate::defs::last_part(of) == "Into"
+            }
+            (Some(T::Ident(name)), Some(T::Comma | T::RParen)) => self.converted.contains(name),
+            _ => false,
+        }
     }
 
     /// `fn Name::default() -> Name { value }`

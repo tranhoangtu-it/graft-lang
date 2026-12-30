@@ -323,6 +323,15 @@ impl<'a> Lowerer<'a> {
         Ok(l)
     }
 
+    /// The same for how many values are taken or left out.
+    fn limit_in(&mut self, n: &'a Node) -> R<Local> {
+        let value = self.word(n)?;
+        let value = self.limit(n, value)?;
+        let l = self.word_local();
+        self.set(l, value);
+        Ok(l)
+    }
+
     fn zero(&mut self) -> Local {
         let l = self.word_local();
         self.set(l, Expr::Const(0));
@@ -547,11 +556,11 @@ impl<'a> Lowerer<'a> {
             },
             "take" => Lazy::Take {
                 of,
-                left: self.number_in(arg()?)?,
+                left: self.limit_in(arg()?)?,
             },
             "skip" => Lazy::Skip {
                 of,
-                left: self.number_in(arg()?)?,
+                left: self.limit_in(arg()?)?,
             },
             "skip_while" => {
                 let f = self.function_in(arg()?)?;
@@ -559,7 +568,8 @@ impl<'a> Lowerer<'a> {
                 Lazy::SkipWhile { of, f, is_over }
             }
             "step_by" => {
-                let mut step = self.word(arg()?)?;
+                let step = self.word(arg()?)?;
+                let mut step = self.limit(arg()?, step)?;
                 self.hold(&mut step);
                 let has_begun = self.zero();
                 Lazy::StepBy {

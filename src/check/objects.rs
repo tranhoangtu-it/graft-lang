@@ -171,6 +171,12 @@ impl Checker<'_> {
         got: Ty,
         cx: &mut Cx<'a>,
     ) -> bool {
+        if let Some(fix) = self.made_large(cx, n, want, got) {
+            let msg =
+                "`usize::MAX` has no room among numbers that were taken for `i64`".to_string();
+            self.error(cx, "E0201", n, msg, Some(fix));
+            return true;
+        }
         if cx.takes(n, want, got) {
             return true;
         }

@@ -33,7 +33,7 @@ fn eq_ignore_ascii_case(s: &string, other: &string) -> bool {
 
 // Like `replace`, but no more than the first `count`.
 fn replacen(s: &string, old: &string, new: &string, count: i64) -> string {
-    join(splitn(s, count + 1, old), new)
+    join(splitn(s, max(count, count + 1), old), new)
 }
 
 fn rsplitn(s: &string, count: i64, at: &string) -> vec<string> {

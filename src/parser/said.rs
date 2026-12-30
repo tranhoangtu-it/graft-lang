@@ -66,6 +66,23 @@ fn element(of: Ty) -> Option<Ty> {
     }
 }
 
+/// Whether it is a kind of number that a number as it is written does not have by itself.
+fn is_short(ty: Ty) -> bool {
+    is_number(ty) && !matches!(ty, Ty::I64 | Ty::F64)
+}
+
+/// The call `name` that makes a collection of a list, with the types of what is in there where
+/// they are numbers that nothing else may give a kind: `(0..3).collect::<Vec<u8>>()`.
+pub(super) fn making(name: &str, of: &[Ty]) -> String {
+    let is_known =
+        |ty: &Ty| !ty.any(&mut |t| t == UNSAID || matches!(t, Ty::Ref(..) | Ty::Slice(..)));
+    if !of.iter().any(|ty| is_short(*ty)) || !of.iter().all(is_known) {
+        return name.to_string();
+    }
+    let types: Vec<String> = of.iter().map(|ty| ty.name()).collect();
+    format!("{name}::<{}>", types.join(", "))
+}
+
 /// `list.map(|s| s.parse().unwrap_or(0)).collect::<Vec<u8>>()`: the lambda gives a `u8`.
 pub(super) fn collected(list: &mut Node, to: Ty) {
     const PASS_ON: [&str; 8] = [
@@ -89,7 +106,7 @@ pub(super) fn collected(list: &mut Node, to: Ty) {
     };
     let lambda = at.kids.get_mut(1).filter(|f| f.kind == Kind::Lambda);
     if let (Some(_), Some(body)) = (ty, lambda.and_then(|f| f.kids.last_mut())) {
-        if body.val.is_empty() && reads(body) {
+        if body.val.is_empty() && (element(to).is_some_and(is_short) || reads(body)) {
             body.val = of_lambda(ty);
         }
     }
@@ -112,7 +129,9 @@ pub(super) fn typed(mut call: Node, types: &[Ty]) -> Option<Node> {
     Some(call)
 }
 
-/// `list.map(|s| s.parse().unwrap_or(0)).sum::<u32>()`: whether the type has to be kept.
+/// `[1, 2, 3].iter().sum::<u32>()`: whether the type has to be kept, since the numbers of the list
+/// may have no kind but this one. They are of 64 bits by themselves.
 pub(super) fn is_total(list: &Node, types: &[Ty]) -> bool {
-    matches!(types, [t] if is_number(*t) && (t.is_wide() || reads(list)))
+    let is_usual = |t: Ty| matches!(t, Ty::I64 | Ty::F64);
+    matches!(types, [t] if is_number(*t) && (!is_usual(*t) || reads(list)))
 }

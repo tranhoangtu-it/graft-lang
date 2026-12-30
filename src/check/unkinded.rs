@@ -43,6 +43,8 @@ pub(super) struct Unkinded {
     is_position: bool,
     /// It is an end of a range as a value, which has no room for a number of 128 bits.
     ends_range: bool,
+    /// All its bits were turned, `!n`, so that the upper ones are no longer those of a length.
+    is_turned: bool,
 }
 
 impl Checker<'_> {
@@ -97,25 +99,45 @@ impl Cx<'_> {
         }
     }
 
-    /// The type of what is matched, where nothing but a pattern says that it is a whole number.
+    /// The type of what is matched, where nothing but a pattern says that it is a whole number,
+    /// and of what kind: `Ok(0..=100u8)`.
     pub(super) fn matched_as<'n>(
         &mut self,
         ty: Ty,
-        mut patterns: impl Iterator<Item = &'n Node>,
+        patterns: impl Iterator<Item = &'n Node>,
     ) -> Ty {
-        fn is_number(p: &Node) -> bool {
+        fn number(p: &Node) -> Option<&Node> {
             match p.kind {
-                Kind::Int => true,
-                Kind::Unary | Kind::RangePattern | Kind::OneOf => p.kids.iter().any(is_number),
-                _ => false,
+                Kind::Int => Some(p),
+                // The one with a kind, if there is one.
+                Kind::Unary | Kind::RangePattern | Kind::OneOf => {
+                    let mut all = p.kids.iter().filter_map(number);
+                    let first = all.next()?;
+                    Some(all.find(|n| kind(n).is_some()).unwrap_or(first))
+                }
+                _ => None,
             }
         }
-        if !self.has_kinds || !matches!(ty, Ty::Infer(_)) || !patterns.any(is_number) {
+        fn kind(n: &Node) -> Option<Ty> {
+            match crate::ast::kind_of_literal(&n.val)? {
+                "usize" => Some(U64),
+                "isize" => Some(Ty::I64),
+                name => made_by(name),
+            }
+        }
+        if !self.has_kinds || !matches!(ty, Ty::Infer(_) | Ty::Unkinded(_)) {
             return ty;
         }
-        let number = self.fresh_unkinded();
+        let numbers: Vec<&Node> = patterns.filter_map(number).collect();
+        let known = numbers.iter().find_map(|n| kind(n));
+        let number = match known {
+            Some(kind) => kind,
+            None if numbers.is_empty() || ty != self.resolve(ty) => return ty,
+            None if matches!(ty, Ty::Unkinded(_)) => return ty,
+            None => self.fresh_unkinded(),
+        };
         self.unify(ty, number);
-        number
+        self.resolve(ty)
     }
 
     pub(super) fn fresh_unkinded(&mut self) -> Ty {
@@ -125,6 +147,7 @@ impl Cx<'_> {
             at,
             is_position: false,
             ends_range: false,
+            is_turned: false,
         });
         Ty::Unkinded(at)
     }
@@ -156,6 +179,7 @@ impl Cx<'_> {
             if let Some(both) = self.about(other) {
                 both.is_position |= known.is_position;
                 both.ends_range |= known.ends_range;
+                both.is_turned |= known.is_turned;
             }
         }
         let has_room = known.is_none_or(|u| !u.ends_range && !u.is_position);
@@ -187,6 +211,15 @@ impl Cx<'_> {
     pub(super) fn ends_a_range(&mut self, at: u32) {
         if let Some(number) = self.about(at) {
             number.ends_range = true;
+        }
+    }
+
+    /// Notes that all bits of a number were turned, for one that may turn out to be a length.
+    pub(super) fn turns_bits(&mut self, ty: Ty) {
+        if let Ty::Unkinded(at) = self.resolve(ty) {
+            if let Some(number) = self.about(at) {
+                number.is_turned = true;
+            }
         }
     }
 
@@ -250,6 +283,9 @@ impl Cx<'_> {
                 let first = n.kids[0].ty.get().map(|t| self.resolve(t.target()));
                 let kind = first.map(|t| t.items().filter(|_| t.is_range()).unwrap_or(t));
                 let kind = kind.filter(|t| at > 0 && t.is_whole());
+                if kind == Some(LEN) {
+                    return self.position();
+                }
                 kind.unwrap_or_else(|| self.fresh_unkinded())
             }
         }
@@ -268,6 +304,10 @@ impl Cx<'_> {
         let is_length = full.starts_with("std::u64::") && of.is_some_and(|t| self.is_position(t));
         let of = if is_length { Some(LEN) } else { of };
         let kind = of.and_then(|of| rust_kinds::given(full, &n.val, of));
+        // `v.len().saturating_add(limit)` is of the kind that a program wrote for one of them.
+        let is_large = |k: &Node| k.ty.get().is_some_and(|t| self.resolve(t) == U64);
+        let is_beside = kind == Some(LEN) && n.kids.iter().skip(1).any(is_large);
+        let kind = if is_beside { Some(U64) } else { kind };
         ret.map(&mut |t| kind.filter(|_| matches!(t, Ty::I64 | U64)))
     }
 
@@ -280,6 +320,7 @@ impl Cx<'_> {
         for u in std::mem::take(&mut self.unkinded) {
             let kind = match (read.contains(&Ty::Unkinded(u.at)), u.is_position) {
                 (true, true) => U64,
+                (false, true) if u.is_turned => U64,
                 (true, false) => rust_kinds::I32,
                 (false, true) => LEN,
                 (false, false) => Ty::I64,

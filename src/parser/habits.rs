@@ -10,6 +10,7 @@ use super::bounds;
 use super::changes::{self, lent, place_of};
 use super::elements;
 use super::flat;
+use super::within;
 use super::{Parser, R};
 
 /// What Rust does to a value before or after a chain of calls. Here a list has those
@@ -348,7 +349,7 @@ pub(super) fn variable(name: &str) -> Option<Node> {
         "time::UNIX_EPOCH" => named("UNIX_EPOCH"),
         "time::SystemTime::UNIX_EPOCH" => named("SystemTime::UNIX_EPOCH"),
         "time::Duration::ZERO" => named("Duration::ZERO"),
-        "usize::BITS" | "isize::BITS" | "i64::BITS" => number("64"),
+        "usize::BITS" | "isize::BITS" | "i64::BITS" => named("u64::BITS"),
         "process::ExitCode::SUCCESS" => named("ExitCode::SUCCESS"),
         "process::ExitCode::FAILURE" => named("ExitCode::FAILURE"),
         name if is_library_variant(of_library(name)) => named(of_library(name)),
@@ -482,6 +483,19 @@ pub(super) fn function(name: &str, mut args: Vec<Node>) -> Result<Node, Vec<Node
             None if last == "default" => {}
             None => return Err(args),
         }
+    }
+    // `u32::from_le_bytes(part.try_into().unwrap())`
+    let is_of_bytes = matches!(last, "from_le_bytes" | "from_be_bytes" | "from_ne_bytes");
+    if let Some(kind) = whole(owner).filter(|_| is_of_bytes && args.len() == 1) {
+        let size = match kind {
+            Ty::Int(kind) => kind.bits() / 8,
+            kind if kind.is_wide() => 16,
+            _ => 8,
+        };
+        let bytes = super::lengths::as_array(args.swap_remove(0), size);
+        // The lowest byte comes first in this machine too.
+        let function = last.replace("_ne_", "_le_");
+        return Ok(call(&format!("{}::{function}", kind.name()), vec![bytes]));
     }
     let to = match (owner, last, args.len()) {
         ("process::Command", "new", 1) => "Command::new",
@@ -729,6 +743,11 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
     }
     let count = args.len();
     let inner = args[0].val.clone();
+    // `(0..3).to_vec::<u8>()` as it is printed.
+    const MAKES: [&str; 5] = ["to_vec", "to_set", "to_map", "to_btree_map", "to_btree_set"];
+    if count == 1 && !types.is_empty() && MAKES.contains(&name) {
+        return call(&super::said::making(&format!(".{name}"), types), args);
+    }
     if count == 1 && SAYS_NOTHING.contains(&name) {
         return args.swap_remove(0);
     }
@@ -863,6 +882,17 @@ pub(super) fn method(name: &str, mut args: Vec<Node>, types: &[Ty]) -> Node {
         "drain" if count == 2 && args[1].kind == Kind::Range && args[1].kids.is_empty() => {
             args.truncate(1);
             call("take", vec![Node::new(Kind::Ref, "&mut", args)])
+        }
+        "contains"
+            if count == 2 && args[0].kind == Kind::Range && within::is_only_asked(&args[0]) =>
+        {
+            within::compared(&args[0], &args[1]).unwrap_or_else(|| call(".contains", args))
+        }
+        // `fold(0.0, f32::max)`: it starts with what the function takes.
+        "fold" if count == 3 && takes_short(&args[2]) && within::is_with_point(&args[1]) => {
+            let start = call("to_f32", vec![args[1].clone()]);
+            args[1] = start;
+            call(".fold", args)
         }
         // A place in a list up to its end, or from its start.
         "drain" | "splice" | "replace_range" | "extend_from_within" | "copy_within"
@@ -1013,8 +1043,9 @@ pub(super) fn made_entry(place: Node) -> Node {
 }
 
 /// A function of a type of Rust as a value, as in `.map(String::from)`: a lambda that
-/// calls it.
-pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
+/// calls it. `says_kind` is whether it has to say what kind of number it takes, as in
+/// `.map(i8::abs)` for what was read.
+pub(super) fn function_path(name: &str, types: &[Ty], says_kind: bool) -> Option<Node> {
     let (owner, last) = short(name).rsplit_once("::")?;
     if let Some(reader) = super::said::reader(name) {
         return Some(function_of(&["x"], |args| method(reader, args, types)));
@@ -1066,25 +1097,52 @@ pub(super) fn function_path(name: &str, types: &[Ty]) -> Option<Node> {
         let body = Node::new(Kind::Block, "", vec![made]);
         return Some(Node::new(Kind::Lambda, "", vec![body]));
     }
+    let number = whole(owner).or(match owner {
+        "f64" => Some(Ty::F64),
+        "f32" => Some(Ty::F32),
+        _ => None,
+    });
+    let number = number.filter(|_| says_kind);
+    // The exponent is a number of another kind.
+    let count = if matches!(last, "pow" | "powi") { 1 } else { 2 };
     if of_two {
         // `fold(0, u8::wrapping_add)`: the start does not say of what kind it is.
         let goes_by_kind = last == "pow" || last.contains('_') && !last.ends_with("cmp");
-        return Some(function_of(&["a", "b"], |args| {
+        let made = function_of(&["a", "b"], |args| {
             match whole(owner).filter(|_| goes_by_kind) {
                 Some(_) => function(name, args).unwrap_or_else(|args| call(name, args)),
                 None => method(last, args, types),
             }
-        }));
+        });
+        return Some(with_kind(made, number, count));
     }
     // What makes a value of the type, which is no method of what it is made of.
     let makes = matches!(last, "from" | "try_from" | "from_str" | "from_u32");
-    Some(function_of(&["x"], |args| {
-        match function(name, args.clone()) {
-            Ok(known) if makes => known,
-            _ if converts || makes => call(name, args),
-            _ => method(last, args, types),
+    let made = function_of(&["x"], |args| match function(name, args.clone()) {
+        Ok(known) if makes => known,
+        _ if converts || makes => call(name, args),
+        _ => method(last, args, types),
+    });
+    Some(with_kind(made, number.filter(|_| !makes), 1))
+}
+
+/// The lambda with the type of its first `count` parameters, if there is one to say.
+fn with_kind(mut lambda: Node, ty: Option<Ty>, count: usize) -> Node {
+    if let Some(ty) = ty {
+        for param in lambda.kids.iter_mut().take(count) {
+            let node = Node::new(Kind::Type, ty.name(), vec![]);
+            node.ty.set(ty);
+            param.kids.push(node);
         }
-    }))
+    }
+    lambda
+}
+
+/// Whether the first parameter of a lambda is said to be an `f32`.
+fn takes_short(lambda: &Node) -> bool {
+    let first = lambda.kids.first().filter(|_| lambda.kind == Kind::Lambda);
+    let ty = first.and_then(|param| param.kids.first()?.ty.get());
+    ty == Some(Ty::F32)
 }
 
 /// Functions of numbers and other values that take another one, as in
@@ -1271,10 +1329,10 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             let nothing = Node::new(Kind::Str, "", vec![]);
             return call(".join", vec![list, nothing]);
         }
-        Some(Ty::Named("set", _)) => ".to_set",
-        Some(Ty::Named("map", _)) => ".to_map",
-        Some(Ty::Named("BTreeMap", _)) => ".to_btree_map",
-        Some(Ty::Named("BTreeSet", _)) => ".to_btree_set",
+        Some(Ty::Named("set", of)) => &super::said::making(".to_set", of),
+        Some(Ty::Named("map", of)) => &super::said::making(".to_map", of),
+        Some(Ty::Named("BTreeMap", of)) => &super::said::making(".to_btree_map", of),
+        Some(Ty::Named("BTreeSet", of)) => &super::said::making(".to_btree_set", of),
         Some(Ty::Named("deque", _)) => ".to_deque",
         Some(Ty::Named("BinaryHeap", _)) => ".to_binary_heap",
         Some(Ty::Named("result", [Ty::Vec(_) | Ty::Named("_", _), _])) => ".all_ok",
@@ -1294,6 +1352,7 @@ fn collected(list: Node, to: Option<Ty>) -> Node {
             return call(".map", vec![call(all, vec![list]), make]);
         }
         // What comes out of a function for lists is one already.
+        Some(Ty::Vec(of)) if is_other(&list) => &super::said::making(".to_vec", &[*of]),
         _ if is_other(&list) => ".to_vec",
         _ => return list,
     };

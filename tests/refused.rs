@@ -331,6 +331,42 @@ fn digits_are_for_a_base_up_to_36() {
     }
 }
 
+/// A range in a pattern lies between two numbers that are written there, and the error says what to
+/// write for one that has no end or is named by the program.
+#[test]
+fn a_range_in_a_pattern_has_two_written_ends() {
+    for (pattern, says) in [
+        ("100.. =>", "as in `100..=u8::MAX`"),
+        ("LOW..=20 =>", "`n if n >= LOW && n <= HIGH`"),
+        ("10..=HIGH =>", "`n if n >= LOW && n <= HIGH`"),
+    ] {
+        let src = format!(
+            "const LOW: u8 = 10; const HIGH: u8 = 20;\nfn main() {{ let n = 7u8; match n {{ {pattern} println!(\"in\"), _ => println!(\"out\") }} }}\n"
+        );
+        let Err(found) = common::project_from_rust(&src) else {
+            panic!("{pattern} is read");
+        };
+        assert!(
+            found[0].message.contains(says),
+            "{pattern}: {}",
+            found[0].message
+        );
+    }
+}
+
+/// What is read for an `impl Into<i128>` is an `i32` in Rust. It is made one of 128 bits by a call
+/// that says so, and never read as one.
+#[test]
+fn what_is_read_is_not_turned_into_128_bits_unsaid() {
+    let wide = "fn wide(x: impl Into<i128>) -> i128 { x.into() }";
+    let read = |with: &str| {
+        format!("{wide}\nfn main() {{ let n = \"3000000000\".parse().unwrap_or(3); println!(\"{{}}\", wide({with})); }}\n")
+    };
+    assert_eq!(diag_codes(&read("n")), ["E0201"]);
+    assert_eq!(run_full(&read("i128::from(n)")).out, "3\n");
+    assert_eq!(run_full(&read("7")).out, "7\n");
+}
+
 /// Days and seconds are added to a date by numbers that can be negative, also those that are read.
 #[test]
 fn what_is_added_to_a_date_can_be_read() {
