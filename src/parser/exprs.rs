@@ -397,7 +397,8 @@ impl Parser {
             self.lent_until = end;
         }
         // `x.iter().next()` is the first one every time, and leaves `x` as it is.
-        let starts_over = std::mem::take(&mut self.starts_over) && kids.len() == 1;
+        let begins_here = std::mem::take(&mut self.starts_over);
+        let starts_over = begins_here && kids.len() == 1;
         let name = match name {
             "next" if starts_over => "first",
             "next_back" if starts_over => "last",
@@ -407,7 +408,8 @@ impl Parser {
             true => habits::taking(name, kids.len()),
             false => name,
         };
-        if matches!(name, "iter" | "into_iter") && kids.len() == 1 {
+        let is_same = begins_here && matches!(name, "copied" | "cloned");
+        if kids.len() == 1 && (is_same || matches!(name, "iter" | "into_iter")) {
             self.iter_until = end;
         }
         Self::without_orders(&mut kids);
@@ -470,9 +472,13 @@ impl Parser {
         // What gives its values one by one is made a list by `collect` only.
         let mut n = n;
         // `s.iter().take(n)` of a set is not its own `take`.
-        let has_count = n.val == ".take" && n.kids.len() == 2 && n.kids[1].kind != Kind::Int;
-        if has_count && (goes_on || self.is_iterator(&n.kids[0])) {
-            n.val = crate::ast::TAKE_SOME.to_string();
+        let is_open = |n: &Node| !matches!(&*n.val, ".unwrap" | ".expect");
+        let may_count = |x: &Node| !matches!(x.kind, Kind::Int | Kind::Ref | Kind::Str);
+        if n.val == ".take" && n.kids.len() == 2 && may_count(&n.kids[1]) {
+            let of = &n.kids[0];
+            if begins_here || goes_on && is_open(of) || self.is_iterator(of) {
+                n.val = crate::ast::TAKE_SOME.to_string();
+            }
         }
         if !types.is_empty() && self.beside.typed.iter().any(|f| f == name) {
             if let Some(".") = n.val.strip_suffix(name) {

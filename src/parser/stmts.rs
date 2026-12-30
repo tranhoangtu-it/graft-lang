@@ -489,7 +489,7 @@ impl Parser {
         }
         // `let it = s.iter();`: what `it.take(n)` means is not what the set itself does.
         self.iterators.retain(|known| *known != name);
-        if self.chain_until == self.last_end {
+        if self.iter_until == self.last_end {
             self.iterators.push(name.clone());
         }
         // In a program with a `next` of its own that can be called as well.

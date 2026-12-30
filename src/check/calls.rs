@@ -245,6 +245,8 @@ impl<'s> Checker<'s> {
         });
         let name = match same {
             _ if has_own => written,
+            // `let count = |s: &str| ..; count(text)`
+            Some(_) if !method && cx.callable(written).is_some() => written,
             Some(known) if method && is_builtin(known) => known,
             Some(known) if !self.is_declared(written, cx.module) => known,
             _ => written,
@@ -1139,6 +1141,7 @@ impl<'s> Checker<'s> {
             let is_lambda = n.kids[i].kind == Kind::Lambda;
             cx.lends = cx.is_lambda(&n.kids[i]) && !kept.contains(&i);
             self.no_second_state(n, &n.kids[i], cx);
+            Self::note_named(&n.kids[i], cx);
             let (outer, mark) = (cx.vars.len(), cx.mark());
             if let Ty::Named("iter", [elem]) = *param {
                 let used = self.child(n, i, cx, |c, a, cx| {
