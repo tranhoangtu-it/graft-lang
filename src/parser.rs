@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::ast::{Category, Kind, Node, Span, EMPTY_LINE};
+use crate::inherent::is_of_numbers;
 use crate::lexer::{lex, lex_all, Comment, SyntaxError, Token, T};
 use crate::types::{Ty, MAX_TUPLE};
 
@@ -89,6 +90,8 @@ pub struct Beside {
     pub traits: Vec<String>,
     /// Functions of the program such as `as_str`, which say nothing for other values.
     pub says: Vec<String>,
+    /// Functions that a trait asks for and that a number has by itself, such as `sin`.
+    pub of_numbers: Vec<String>,
     /// There is a `*` that was kept, see `handles.rs`. A function that is read apart from its
     /// file does not show why.
     pub stars: bool,
@@ -121,8 +124,19 @@ impl Beside {
                 self.says(own);
             }
             Kind::Struct | Kind::Enum => self.declares(own),
-            Kind::Trait => self.declares_trait(own),
+            Kind::Trait => {
+                self.declares_trait(own);
+                let functions = item.kids.iter().filter(|k| k.kind == Kind::Fn);
+                functions.for_each(|f| self.asks_for(&f.val));
+            }
             _ => {}
+        }
+    }
+
+    fn asks_for(&mut self, function: &str) {
+        if is_of_numbers(function) && !self.of_numbers.iter().any(|f| f == function) {
+            self.of_numbers.push(function.to_string());
+            self.of_numbers.sort();
         }
     }
 

@@ -246,7 +246,19 @@ impl Truth for bool {
 }
 fn truth<T: Truth>(x: T) -> Option<i32> { x.then_some(4) }
 
+// A star makes a number of a look at one, also in a program with values that lead to others.
+trait Looks {
+    fn isqrt(&self) -> String;
+}
+impl Looks for u64 {
+    fn isqrt(&self) -> String { format!("a look at {}", *self) }
+}
+fn looked_at(x: &u64) -> String { x.isqrt() }
+fn by_itself(x: &u64) -> u64 { (*x).isqrt() + *x }
+fn held(x: &std::sync::Mutex<u64>) -> u64 { let n = x.lock().unwrap(); (*n).isqrt() + n.isqrt() }
+
 fn main() {
+    println!("{} {} {}", looked_at(&49), by_itself(&49), held(&std::sync::Mutex::new(49)));
     all(0.5_f64, 2.5);
     all(0.5_f32, 2.5);
     let (long, short): (i64, i32) = (-3, -3);

@@ -502,8 +502,10 @@ impl Parser {
         }
         if has_traits {
             self.traits = read_traits(&self.toks);
-            for name in self.traits.keys() {
+            for (name, given) in &self.traits {
                 self.beside.declares_trait(name);
+                let functions = given.asks.iter();
+                functions.for_each(|a| self.beside.asks_for(&a.name));
             }
         }
         if has_types {

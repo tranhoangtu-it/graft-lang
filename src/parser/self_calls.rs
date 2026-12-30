@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{Kind, Node};
-use crate::inherent::{by_itself, is_of_numbers};
+use crate::inherent::by_itself;
 use crate::lexer::{Token, T};
 use crate::traits::SELF;
 use crate::types::Ty;
@@ -17,7 +17,7 @@ use super::Parser;
 /// A function that a trait asks for, whether it has a body for it or not.
 #[derive(Clone)]
 pub(super) struct Asked {
-    name: String,
+    pub(super) name: String,
     /// `-> Self`
     gives_self: bool,
 }
@@ -73,8 +73,8 @@ pub(super) fn typed_self(toks: &[Token]) -> Vec<String> {
 }
 
 impl Parser {
-    /// Whether the star in `(*x).name()` says something: a trait of the file asks for a function
-    /// `name`, and a number has one by itself. `n` is `x`, with or without its star.
+    /// Whether the star in `(*x).name()` says something: a trait asks for a function `name`, and
+    /// a number has one by itself. `n` is `x`, with or without its star.
     pub(super) fn star_counts(&self, n: &Node) -> bool {
         let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
         let from = usize::from(at(0) == Some(&T::RParen));
@@ -82,8 +82,7 @@ impl Parser {
             return false;
         };
         let is_var = n.kind == Kind::Var || is_star(n) && n.kids[0].kind == Kind::Var;
-        let asks = |t: &Given| t.asks.iter().any(|a| a.name == *name);
-        is_var && self.traits.values().any(asks) && is_of_numbers(name)
+        is_var && self.beside.of_numbers.iter().any(|f| f == name)
     }
 }
 

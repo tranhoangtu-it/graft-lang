@@ -5,6 +5,7 @@
 //! and calls.
 
 use crate::ast::{Kind, Node};
+use crate::inherent::is_of_numbers;
 use crate::lexer::T;
 use crate::types::{Ty, Whole};
 
@@ -149,14 +150,19 @@ pub(super) fn has_star(n: &Node) -> bool {
     is_star(n) || n.kids.iter().any(has_star)
 }
 
-/// Leaves out the stars of a function in which none makes a difference.
+/// Leaves out the stars of a function in which none makes a difference. One that was kept in
+/// `(*x).sin()` does, see `star_counts`.
 pub(super) fn settle_stars(function: &mut Node) {
     fn without(n: &mut Node) {
         if is_star(n) {
             let inner = std::mem::replace(n, Node::new(Kind::Block, "", vec![]));
             *n = unstarred(inner);
         }
-        n.kids.iter_mut().for_each(without);
+        let says = n.kind == Kind::Call
+            && n.val.strip_prefix('.').is_some_and(is_of_numbers)
+            && is_star(&n.kids[0])
+            && n.kids[0].kids[0].kind == Kind::Var;
+        n.kids.iter_mut().skip(usize::from(says)).for_each(without);
         // `*count += 1;` is an assignment to the variable then.
         if n.kind == Kind::AssignIndex && n.kids[0].kind == Kind::Var {
             let span = n.span;
