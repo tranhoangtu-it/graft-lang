@@ -14,6 +14,11 @@ fn to_array<T>(v: &[T], count: i64, __line: i64, __site: i64) -> vec<T> {
     to_vec(v)
 }
 
+// The same for one that may have another number of them, which is the error then.
+fn try_array<T>(v: vec<T>, count: i64) -> result<vec<T>, vec<T>> {
+    if len(v) == count { ok(v) } else { err(v) }
+}
+
 fn concat_text<T>(v: &[T]) -> string {
     join(v, "")
 }

@@ -1,6 +1,6 @@
 //! Patterns: what stands before the `=>` of an arm, and between `let` and `=`.
 
-use crate::ast::{Kind, Node, LIST, REST};
+use crate::ast::{self, Kind, Node, LIST, PARTS, REST};
 use crate::lexer::T;
 use crate::types::{tuple_name, Ty, Whole};
 
@@ -24,11 +24,12 @@ impl Parser {
 
     /// `pattern | pattern`
     pub(super) fn patterns(&mut self) -> R<Vec<Node>> {
+        self.eat(&T::Pipe)?;
         let mut all = vec![self.pattern()?];
         while self.eat(&T::Pipe)? {
             all.push(self.pattern()?);
         }
-        Ok(all)
+        self.without_ways(all)
     }
 
     pub(super) fn pattern(&mut self) -> R<Node> {
@@ -36,16 +37,16 @@ impl Parser {
         self.skip_borrow()?;
         if *self.peek() == T::LParen {
             let mut n = self.tuple_pattern()?;
-            n.kind = Kind::Pattern;
+            if n.kind == Kind::Bind {
+                n.kind = Kind::Pattern;
+            }
             return Ok(n);
         }
         if *self.peek() == T::LBracket {
             return self.nested(Self::list_pattern);
         }
         if matches!(self.peek(), T::Ident(_)) && *self.peek2() == T::At {
-            let mut named = self.named_pattern()?;
-            named.kind = Kind::Pattern;
-            return Ok(named);
+            return self.named_pattern();
         }
         if matches!(self.peek(), T::Ident(_)) && !self.ends_a_range() {
             let (mut name, _, mut end) = self.path("a pattern")?;
@@ -76,10 +77,7 @@ impl Parser {
                 self.bump()?;
                 end = self.bump()?.2;
             } else if self.eat(&T::LParen)? {
-                end = self.list(&T::RParen, |p| {
-                    binds.push(p.inner_pattern()?);
-                    Ok(())
-                })?;
+                (binds, end) = self.parts()?;
             }
             let name = habits::variant(&name);
             return Ok(Node::new(Kind::Pattern, name, binds).at(self.span(start, end)));
@@ -164,69 +162,84 @@ impl Parser {
                 Ok(())
             })
         })?;
-        if parts.iter().filter(|p| p.val == REST).count() > 1 {
-            let msg = "`..` stands for all elements in between, so there is one of them at most";
+        self.has_one_rest(&parts)?;
+        Ok(Node::new(Kind::Pattern, LIST, parts).at(self.span(start, end)))
+    }
+
+    fn has_one_rest(&self, parts: &[Node]) -> R<()> {
+        if parts.iter().filter(|p| ast::is_rest(p)).count() > 1 {
+            let msg = "`..` stands for all that is in between, so there is one of them at most";
             return self.err("E0002", msg.to_string());
         }
-        Ok(Node::new(Kind::Pattern, LIST, parts).at(self.span(start, end)))
+        Ok(())
+    }
+
+    /// Whether the token `i` places from here is a `..` that stands for what is left out, and is
+    /// no range.
+    fn is_rest_at(&self, i: usize) -> bool {
+        let at = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        at(i) == Some(&T::DotDot) && matches!(at(i + 1), Some(T::Comma | T::RParen | T::RBracket))
+    }
+
+    /// The patterns for the values of a tuple or a variant, up to the `)`, with a `..` for those
+    /// that are left out.
+    fn parts(&mut self) -> R<(Vec<Node>, u32)> {
+        let mut parts = Vec::new();
+        let end = self.in_header(false, |p| {
+            p.list(&T::RParen, |p| {
+                if p.is_rest_at(0) {
+                    let (_, start, end) = p.bump()?;
+                    parts.push(Node::new(Kind::Pattern, REST, vec![]).at(p.span(start, end)));
+                    return Ok(());
+                }
+                parts.push(p.inner_pattern()?);
+                Ok(())
+            })
+        })?;
+        self.has_one_rest(&parts)?;
+        Ok((parts, end))
     }
 
     fn element_pattern(&mut self) -> R<Node> {
         self.skip_borrow()?;
         let start = self.cur().start;
-        let after = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
-        let names_rest = after(1) == Some(&T::At) && after(2) == Some(&T::DotDot);
+        let names_rest = *self.peek2() == T::At && self.is_rest_at(2);
         let mut name = Vec::new();
         if matches!(self.peek(), T::Ident(_)) && names_rest {
             let (own, from, to) = self.ident("a variable name")?;
             name.push(Node::new(Kind::Bind, own, vec![]).at(self.span(from, to)));
             self.bump()?;
         }
-        if name.is_empty() && *self.peek() != T::DotDot {
+        if !self.is_rest_at(0) {
             return self.inner_pattern();
         }
         let (_, _, end) = self.bump()?;
         Ok(Node::new(Kind::Pattern, REST, name).at(self.span(start, end)))
     }
 
-    /// Whether the brackets that come next hold more than names, so that not every list fits.
-    pub(super) fn is_list_with_patterns(&self) -> bool {
-        let mut open = 0;
-        for (i, t) in self.toks[self.pos..].iter().enumerate() {
-            match t.t {
-                T::LBracket => open += 1,
-                T::RBracket => open -= 1,
-                T::Ident(_) | T::Comma | T::Mut | T::Amp => {}
-                T::LParen | T::RParen => {
-                    let before = self.toks.get((self.pos + i).wrapping_sub(1)).map(|t| &t.t);
-                    if t.t == T::LParen && matches!(before, Some(T::Ident(_))) {
-                        return true;
-                    }
-                }
-                T::Assign | T::Semi | T::Eof => return false,
-                _ => return true,
-            }
-            if open == 0 {
-                return false;
-            }
-        }
-        false
-    }
-
-    /// `n @ 1..=9` is `n` with the condition that it is one of these.
+    /// `n @ 1..=9`: a name for what the pattern after it fits.
     fn named_pattern(&mut self) -> R<Node> {
-        let (name, start, end) = self.ident("a variable name")?;
+        let start = self.cur().start;
+        let mutable = self.eat(&T::Mut)?;
+        let (mut name, _, end) = self.ident("a variable name")?;
+        if mutable {
+            name.insert_str(0, "mut ");
+        }
+        let name = Node::new(Kind::Bind, name, vec![]).at(self.span(start, end));
         self.expect(T::At)?;
-        let what = self.inner_pattern()?;
+        // `n @ 1 | 2` are two patterns, and only the first one has the name.
+        let what = self.nested(Self::one_inner_pattern)?;
         let span = self.span(start, self.last_end);
-        let value = Node::new(Kind::Var, name.clone(), vec![]).at(span);
-        self.also.push(super::exprs::fits(value, vec![what], span));
-        Ok(Node::new(Kind::Bind, name, vec![]).at(self.span(start, end)))
+        Ok(Node::new(Kind::Pattern, ast::NAMED, vec![name, what]).at(span))
     }
 
     fn one_inner_pattern(&mut self) -> R<Node> {
         self.skip_borrow()?;
         let start = self.cur().start;
+        let after = |i: usize| self.toks.get(self.pos + i).map(|t| &t.t);
+        if *self.peek() == T::Mut && after(2) == Some(&T::At) {
+            return self.named_pattern();
+        }
         let mutable = self.eat(&T::Mut)?;
         // What starts with a capital letter is a constant or a variant.
         let is_name = |w: &str| {
@@ -252,15 +265,14 @@ impl Parser {
     /// `(a, b)`: names for the parts of a tuple, as one text, or patterns for them.
     pub(super) fn tuple_pattern(&mut self) -> R<Node> {
         let (start, _) = self.expect(T::LParen)?;
-        let mut parts = Vec::new();
-        let end = self.list(&T::RParen, |p| {
-            parts.push(p.inner_pattern()?);
-            Ok(())
-        })?;
+        let (mut parts, end) = self.parts()?;
         let span = self.span(start, end);
         // `Err(())`: there is nothing to look at.
         if parts.is_empty() {
             return Ok(Node::new(Kind::Bind, "_", vec![]).at(span));
+        }
+        if parts.iter().any(ast::is_rest) {
+            return Ok(Node::new(Kind::Pattern, PARTS, parts).at(span));
         }
         // Parentheses around one pattern.
         if parts.len() == 1 {

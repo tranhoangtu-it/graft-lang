@@ -1,0 +1,70 @@
+f 1 4
+drop 4
+drop 3
+drop 1
+drop 2
+g 5 6 8
+drop 8
+drop 6
+drop 7
+drop 5
+h 9 13 14 local
+drop local
+drop 15
+drop 14
+drop 13
+drop 11
+drop 12
+drop 9
+drop 10
+drop 17
+drop 16
+n
+drop 20
+drop 18
+drop 19
+drop 23
+r 21
+drop new
+drop 22
+k 21
+drop 25
+r long
+drop long
+drop 24
+k new
+m new
+drop 27
+drop 28
+q 27
+loop 29 32
+drop 32
+drop 29
+drop 30
+drop 31
+0 34
+drop 34
+drop 33
+1 36
+drop 36
+drop 35
+c 37 39
+drop 39
+drop 37
+drop 38
+c 42 40
+drop 42
+drop 41
+drop 40
+c 43 46
+drop 46
+drop 45
+drop 43
+drop 44
+each 47
+drop 47
+drop 48
+end
+drop 27
+drop new
+drop 21

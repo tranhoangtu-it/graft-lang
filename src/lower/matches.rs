@@ -183,6 +183,10 @@ impl<'a> Lowerer<'a> {
             Kind::Pattern if p.val == ast::LIST => {
                 return self.elements_fit(p, ty, key).map(Some);
             }
+            Kind::Pattern if ast::named(p).is_some() => {
+                let what = &p.kids[1];
+                return self.fits(what, place, ty, key);
+            }
             Kind::Pattern => {
                 let at = match self.target(p) {
                     None if p.kids.is_empty() => return Ok(None),
@@ -323,7 +327,7 @@ impl<'a> Lowerer<'a> {
             Ty::Named(name, _) => self.types.type_def(name).map(|d| d.names_inside(at)),
             _ => None,
         };
-        let inner = ast::inner_patterns(p, &names.unwrap_or_default());
+        let inner = ast::inner_patterns(p, &names.unwrap_or_else(|| vec![""; parts.len()]));
         Ok(inner
             .into_iter()
             .filter_map(|(i, k)| Some((k, *parts.get(i)?)))
@@ -347,6 +351,10 @@ impl<'a> Lowerer<'a> {
         }
         if p.kind != Kind::Pattern || p.kids.is_empty() {
             return Ok(());
+        }
+        if let Some((name, what)) = ast::named(p) {
+            self.bind_seen(name, place, ty)?;
+            return self.bind_seen(what, place, ty);
         }
         for (k, part) in self.inside(p, ty)? {
             let place = self.part(place, &part);
@@ -391,6 +399,13 @@ impl<'a> Lowerer<'a> {
         }
         if p.kind != Kind::Pattern || p.kids.is_empty() {
             return self.drop_value(place, ty);
+        }
+        if let Some((name, what)) = ast::named(p) {
+            // What is taken over has a name as a whole only.
+            if !self.layouts.is_owned(ty) {
+                self.take_apart(what, place, ty)?;
+            }
+            return self.take_apart(name, place, ty);
         }
         let inside = self.inside(p, ty)?;
         for part in self.unnamed(p, ty, &inside)? {

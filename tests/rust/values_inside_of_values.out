@@ -1,0 +1,4 @@
+{"a":[1,null,{"k":"v"}],"b":true}
+Some(Str("v")) None None Some(Bool(true))
+[1,null]
+3 false "a" "ab"

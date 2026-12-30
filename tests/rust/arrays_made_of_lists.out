@@ -1,0 +1,6 @@
+Ok(6) Err([1, 2])
+Some(6) None
+Ok(-1) Err("two")
+Ok(("a", "b")) Err("bad ab")
+3
+[2, 3]

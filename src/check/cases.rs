@@ -4,8 +4,8 @@
 //! looked at. A column of an enum is taken apart variant by variant, and what a variant
 //! holds becomes columns of their own, until there are none left.
 
-use crate::ast::{Kind, Node, LIST, REST};
-use crate::types::{is_tuple, tuple_name, Ty};
+use crate::ast::{named, placed, Kind, Node, LIST, REST};
+use crate::types::{is_tuple, Ty};
 
 use super::context::Cx;
 use super::wide::{number, Number};
@@ -53,6 +53,8 @@ pub(super) struct TooInvolved;
 pub(super) struct Table<'c, 's> {
     checker: &'c Checker<'s>,
     steps: usize,
+    /// Whether each list has the length that all patterns say, if they agree.
+    of_arrays: bool,
 }
 
 /// The rows whose first pattern lets a value of this case pass, each with the patterns for
@@ -123,18 +125,33 @@ struct Told {
     first: usize,
     last: usize,
     whole: usize,
+    /// The least number of elements that a pattern names that says how many there are.
+    least: Option<usize>,
 }
 
 impl Told {
     fn add(&mut self, p: &Pat) {
         match p {
-            Pat::List(first, None) => self.whole = self.whole.max(first.len() + 1),
+            Pat::List(first, None) => {
+                self.whole = self.whole.max(first.len() + 1);
+                let least = self.least.unwrap_or(first.len());
+                self.least = Some(least.min(first.len()));
+            }
             Pat::List(first, Some(last)) => {
                 self.first = self.first.max(first.len());
                 self.last = self.last.max(last.len());
             }
             Pat::OneOf(all) => all.iter().for_each(|p| self.add(p)),
             _ => {}
+        }
+    }
+
+    /// The length of the array that these can be patterns for.
+    fn one_length(&self) -> Option<usize> {
+        let named = self.first + self.last;
+        match self.least {
+            Some(length) => (length + 1 == self.whole && named <= length).then_some(length),
+            None => (named > 0).then_some(named),
         }
     }
 
@@ -151,7 +168,19 @@ fn asks(rows: &[Row]) -> bool {
 
 impl<'c, 's> Table<'c, 's> {
     pub(super) fn new(checker: &'c Checker<'s>) -> Table<'c, 's> {
-        Table { checker, steps: 0 }
+        Table {
+            checker,
+            steps: 0,
+            of_arrays: false,
+        }
+    }
+
+    /// The same if lists were arrays, which have one length each.
+    pub(super) fn of_arrays(checker: &'c Checker<'s>) -> Table<'c, 's> {
+        Table {
+            of_arrays: true,
+            ..Table::new(checker)
+        }
     }
 
     fn step(&mut self) -> Result<(), TooInvolved> {
@@ -170,6 +199,9 @@ impl<'c, 's> Table<'c, 's> {
             let mut told = Told::default();
             let patterns = rows.iter().filter_map(|r| r.first()).chain(more);
             patterns.for_each(|p| told.add(p));
+            if let Some(length) = told.one_length().filter(|_| self.of_arrays) {
+                return Some(vec![(Case::Length(length, false), vec![elem; length])]);
+            }
             let most = told.most();
             let of_length = |n: usize| (Case::Length(n, n == most), vec![elem; n]);
             return Some((0..=most).map(of_length).collect());
@@ -353,15 +385,22 @@ impl Checker<'_> {
     pub(super) fn asked(&self, p: &Node, ty: Ty, cx: &Cx<'_>) -> Option<Pat> {
         let ty = cx.resolve(ty).target();
         let all = |types: &[Ty]| -> Option<Vec<Pat>> {
-            if p.kids.len() != types.len() {
-                return p.kids.is_empty().then(|| vec![Pat::Any; types.len()]);
+            let mut inside = vec![Pat::Any; types.len()];
+            if !p.kids.is_empty() {
+                for (i, k) in placed(&p.kids, types.len())? {
+                    inside[i] = self.asked(k, types[i], cx)?;
+                }
             }
-            let both = p.kids.iter().zip(types);
-            both.map(|(k, t)| self.asked(k, *t, cx)).collect()
+            Some(inside)
         };
         let simple = |case: Case| Some(Pat::Case(case, Vec::new()));
+        // `(a, b)` fits any tuple, but says that it is one.
+        let open = |names: &str| {
+            let parts = crate::names::parts(names).map(|parts| vec![Pat::Any; parts.len()]);
+            parts.map_or(Pat::Any, |parts| Pat::Case(Case::Tuple, parts))
+        };
         match p.kind {
-            Kind::Bind => Some(Pat::Any),
+            Kind::Bind => Some(open(&p.val)),
             Kind::OneOf => {
                 let kids = p.kids.iter();
                 let all: Option<Vec<Pat>> = kids.map(|k| self.asked(k, ty, cx)).collect();
@@ -385,15 +424,13 @@ impl Checker<'_> {
                 })
             }
             Kind::Pattern if is_tuple(&p.val) && !p.kids.is_empty() => {
-                let parts = ty
-                    .tuple_parts()
-                    .filter(|t| tuple_name(t.len()) == Some(&p.val))?;
-                Some(Pat::Case(Case::Tuple, all(parts)?))
+                Some(Pat::Case(Case::Tuple, all(ty.tuple_parts()?)?))
             }
+            Kind::Pattern if named(p).is_some() => self.asked(named(p)?.1, ty, cx),
             Kind::Pattern => {
                 let Some(Ty::Named(full, args)) = p.target.get() else {
                     let is_open = p.val == "_" || self.is_new_name(p, cx);
-                    return is_open.then_some(Pat::Any);
+                    return is_open.then(|| open(&p.val));
                 };
                 let (def, case, at) = match (self.sigs.variant(full), self.sigs.type_def(full)) {
                     (Some((def, _, at)), _) => (def, Case::Variant(at), at),

@@ -1,0 +1,4 @@
+Ok("committed")
+Err("bad")
+Err(3)
+10

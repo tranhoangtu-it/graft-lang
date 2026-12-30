@@ -28,10 +28,66 @@ fn what_would_break_memory_or_types_is_refused() {
         ("E0801", main_of("let mut it; it = 10..; print(it.next());")),
         ("E0801", main_of("let c = args().is_empty(); let r = if c { 1.. } else { 5.. }; for i in r { print(i); break; }")),
         ("E0407", main_of("let mut m: map<i64, i64> = new_map(); for entry in m.iter_mut() { entry.1 += 1; }")),
+        // The value has one owner, which is the name for all of it or the one for a part.
+        ("E0707", main_of("let s = some(\"a\" + \"b\"); match s { all @ some(t) => print(\"{all:?}{t}\"), none => {} }")),
+        ("E0403", main_of("let mut v = [1, 2, 3]; if let [first, rest @ ..] = &mut v { *first = 1; rest[0] = 2; } print(v);")),
     ];
     for (code, src) in cases {
         assert_eq!(diag_codes(&src), [code], "{src}");
     }
+}
+
+/// Patterns of Rust that do not fit what they are for are refused by both.
+#[test]
+fn patterns_that_do_not_fit_are_refused() {
+    let known = "#[derive(Clone, Copy)] struct P { x: i32, y: i32 }\nenum E { A(i32, i32), B(i32) }\nimpl P { const MOST: i32 = 5; }\n";
+    let cases = [
+        (
+            "E0002",
+            "let (a, .., b, ..) = (1, 2, 3, 4); println!(\"{a}{b}\");",
+        ),
+        (
+            "E0706",
+            "let (a, b, c, ..) = (1, 2); println!(\"{a}{b}{c}\");",
+        ),
+        (
+            "E0703",
+            "match E::B(1) { E::A(a, b, c, ..) => println!(\"{a}{b}{c}\"), E::B(_) => {} }",
+        ),
+        (
+            "E0704",
+            "let o = Some(3); let Some(x) = o; println!(\"{x}\");",
+        ),
+        (
+            "E0704",
+            "let v = 5; let (P::MOST, x) = (v, 1); println!(\"{x}\");",
+        ),
+        ("E0103", "let (a, .., a) = (1, 2, 3); println!(\"{a}\");"),
+        (
+            "E0101",
+            "match E::B(1) { E::A(x, _) | E::B(y) => println!(\"{x}\") }",
+        ),
+        (
+            "E0512",
+            "let f = |P { z, .. }: P| z; println!(\"{}\", f(P { x: 1, y: 2 }));",
+        ),
+    ];
+    for (code, body) in cases {
+        let src = format!("{known}fn main() {{ {body} }}\n");
+        assert_eq!(diag_codes(&src), [code], "{src}");
+    }
+    // Two arms for each of seven values are more than anybody would write.
+    let all: Vec<String> = (0..7)
+        .map(|i| format!("(Ok(n{i}) | Err(n{i}), _)"))
+        .collect();
+    let src = format!(
+        "fn f(v: [(Result<i32, i32>, u8); 7]) -> i32 {{ let [{}] = v; n0 }}\nfn main() {{}}\n",
+        all.join(", ")
+    );
+    assert_eq!(diag_codes(&src), ["E0707"], "{src}");
+    // What the function prints would come too early, and its braces do not hide that.
+    let src = format!("{known}fn say(P {{ x, .. }}: P, [_]: [i32; 1]) -> i32 {{ println!(\"say {{x}}\"); x }}\nfn main() {{ let v = [P {{ x: 1, y: 2 }}]; let mut it = v.iter().map(|&p| say(p, [1])); println!(\"made\"); println!(\"{{:?}}\", it.next()); }}\n");
+    assert_eq!(diag_codes(&src), ["E0408"], "{src}");
 }
 
 /// A number as it is written has to fit into the type that somebody declared for it, as in Rust.

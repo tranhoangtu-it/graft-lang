@@ -1250,6 +1250,14 @@ impl Printer {
                 self.separated(&p.kids, Self::pattern);
                 self.text("]");
             }
+            Kind::Pattern if crate::ast::named(p).is_some() => {
+                self.pattern(&p.kids[0]);
+                self.text(" @ ");
+                let several = p.kids[1].kind == Kind::OneOf;
+                self.text(if several { "(" } else { "" });
+                self.pattern(&p.kids[1]);
+                self.text(if several { ")" } else { "" });
+            }
             Kind::Pattern if p.val == crate::ast::REST => {
                 if let Some(name) = p.kids.first() {
                     self.text(&name.val);

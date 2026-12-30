@@ -4,6 +4,8 @@
 
 use crate::lexer::{Token, T};
 
+use super::scopes::end_of_header;
+
 /// What a brace belongs to.
 enum Around {
     Function(String),
@@ -31,7 +33,13 @@ fn declared(toks: &[Token]) -> Vec<Declared> {
     let mut all: Vec<Declared> = Vec::new();
     let mut open: Vec<(usize, Around)> = Vec::new();
     let mut next = Around::Other;
+    // Where the parameters end of the function that was read last. They can have braces of
+    // their own.
+    let mut header = 0;
     for (i, t) in toks.iter().enumerate() {
+        if i < header {
+            continue;
+        }
         match &t.t {
             T::LBrace => open.push((i, std::mem::replace(&mut next, Around::Other))),
             T::RBrace => {
@@ -52,6 +60,7 @@ fn declared(toks: &[Token]) -> Vec<Declared> {
                 };
                 if t.t == T::Fn {
                     next = Around::Function(name.to_string());
+                    header = end_of_header(toks, i);
                 }
                 let of = open.iter().rev().find_map(|(_, around)| match around {
                     Around::Function(name) => Some(name.clone()),

@@ -66,8 +66,23 @@ fn acting_themselves<'t>(
     // The functions around a token, each with the number of open braces around its body.
     let mut around: Vec<(&str, usize)> = Vec::new();
     let mut named: Option<&str> = None;
+    // The parameters of a function can have braces of their own.
+    let mut in_params = 0;
     let mut open = 0;
     for w in toks.windows(3) {
+        let depth = match &w[0].t {
+            T::LParen | T::LBracket => 1,
+            T::RParen | T::RBracket => -1,
+            _ => 0,
+        };
+        in_params = if named.is_some() {
+            in_params + depth
+        } else {
+            0
+        };
+        if in_params > 0 {
+            continue;
+        }
         match (&w[0].t, &w[1].t) {
             (T::Fn, T::Ident(name)) => named = Some(own_name(name)),
             (T::Semi, _) if around.last().is_none_or(|(_, at)| *at != open) => named = None,

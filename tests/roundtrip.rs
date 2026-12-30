@@ -280,8 +280,16 @@ fn pattern(r: &mut Rng) -> Node {
         3 => node(Kind::Pattern, "_", vec![]),
         4 => {
             // One that is made of names only is a name itself.
-            let parts = vec![int(r), inner_pattern(r)];
-            node(Kind::Pattern, "(,)", parts)
+            let mut parts = vec![int(r), inner_pattern(r)];
+            let name = match r.chance(30) {
+                true => {
+                    let rest = node(Kind::Pattern, graft::ast::REST, vec![]);
+                    parts.insert(r.below(3), rest);
+                    graft::ast::PARTS
+                }
+                false => "(,)",
+            };
+            node(Kind::Pattern, name, parts)
         }
         5 => {
             let mut fields: Vec<Node> = ["x", "y"][..=r.below(2)]
@@ -310,12 +318,26 @@ fn inner_pattern(r: &mut Rng) -> Node {
         p if p.val == "_" => node(Kind::Bind, "_", vec![]),
         p => p,
     };
-    match r.chance(30) {
-        true => {
-            let all = vec![one(r), one(r)];
+    match r.below(4) {
+        0 => {
+            // Alternatives that give names to anything are arms of their own by then.
+            let plain = |r: &mut Rng| match one(r) {
+                p if graft::ast::binding(&p).is_empty() => p,
+                _ => node(Kind::Int, "7", vec![]),
+            };
+            let all = vec![plain(r), plain(r)];
             node(Kind::OneOf, "", all)
         }
-        false => one(r),
+        1 => {
+            let name = pick(r, &["whole", "mut all"]);
+            let what = match one(r) {
+                p if p.kind == Kind::Bind => node(Kind::Bool, "true", vec![]),
+                p => p,
+            };
+            let parts = vec![node(Kind::Bind, name, vec![]), what];
+            node(Kind::Pattern, graft::ast::NAMED, parts)
+        }
+        _ => one(r),
     }
 }
 

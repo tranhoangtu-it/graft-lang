@@ -13,6 +13,7 @@ use crate::types::Ty;
 
 use super::handles::is_star;
 use super::items::owner_name;
+use super::scopes::end_of_header;
 use super::several::for_trait;
 use super::traits::Given;
 use super::Parser;
@@ -41,10 +42,7 @@ pub(super) fn asked_in(toks: &[Token]) -> Vec<Asked> {
                 let Some(T::Ident(name)) = toks.get(i + 1).map(|t| &t.t) else {
                     continue;
                 };
-                let head = toks[i..].iter();
-                let head: Vec<&Token> = head
-                    .take_while(|t| !matches!(t.t, T::Semi | T::LBrace))
-                    .collect();
+                let head: Vec<&Token> = toks[i..end_of_header(toks, i)].iter().collect();
                 let mut open = 0;
                 let gives_self = head.windows(2).any(|w| {
                     open += i32::from(w[0].t == T::LParen) - i32::from(w[0].t == T::RParen);

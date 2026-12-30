@@ -1,0 +1,24 @@
+true
+true
+true
+true
+true
+true
+false
+false
+["diag 1", "h 2", "m 7", "hi", "in", "diag 0", "quits"]
+a 4 [1, 3]
+b 2 [2]
+{"a": (8, []), "b": (4, [])}
+7
+0 x
+1 y
+2 z
+[('a', 0, 1), ('b', 1, 0)]
+a1
+b2
+2 20
+abc!
+3
+1..3
+few 3 1

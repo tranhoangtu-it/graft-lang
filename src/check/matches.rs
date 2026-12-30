@@ -11,8 +11,10 @@ use super::binds::Source;
 use super::cases::{Pat, Table, TooInvolved};
 use super::context::{Cx, Held};
 use super::places::{Looked, Movable};
+use super::variants::Variant;
 use super::wide::number;
 use super::{foreign, Checker};
+use crate::ast::OTHER_LENGTH;
 
 /// How the arms get at what they bind.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +50,15 @@ impl<'a> Subject<'_, 'a> {
             decl: None,
             lender: self.lender,
         }
+    }
+}
+
+/// Whether a pattern is one for a struct with the names of its fields.
+fn names_fields(p: &Node) -> bool {
+    match ast::named(p) {
+        Some((_, what)) => names_fields(what),
+        None if p.kind == Kind::OneOf => p.kids.iter().any(names_fields),
+        None => p.kids.first().is_some_and(|k| k.kind == Kind::FieldInit),
     }
 }
 
@@ -204,13 +215,6 @@ impl<'s> Checker<'s> {
                 before.push(row);
             }
         }
-        // `d @ Mode::Done => ..` covers what stands behind the `@`.
-        for p in ast::named_patterns(arm) {
-            match (rows.as_mut(), self.asked(p, ty, cx)) {
-                (Some(before), Some(asked)) => before.push(vec![asked]),
-                _ => *rows = None,
-            }
-        }
     }
 
     fn subject<'a>(
@@ -239,12 +243,13 @@ impl<'s> Checker<'s> {
         let value = &n.kids[0];
         // A pattern can name the fields of a struct.
         let is_struct = matches!(ty, Ty::Named(name, _) if !SEALED_TYPES.contains(&name))
-            && n.kids[1..].iter().flat_map(ast::patterns).any(|p| {
-                let first = p.kids.first();
-                first.is_some_and(|k| k.kind == Kind::FieldInit)
-            });
-        // One that only gives the value a name takes any.
-        let is_named = |p: &Node| p.val == "_" && p.kids.is_empty() || self.is_new_name(p, cx);
+            && n.kids[1..].iter().flat_map(ast::patterns).any(names_fields);
+        // One that only gives the value a name takes any, and so does a constant of its type.
+        let is_constant =
+            |p: &Node| p.kids.is_empty() && self.sigs.find_constant(&p.val, cx.module).is_some();
+        let is_named = |p: &Node| {
+            p.val == "_" && p.kids.is_empty() || self.is_new_name(p, cx) || is_constant(p)
+        };
         // Elements are looked at where they are: none can be taken out of a list.
         let asks_for_elements = (n.kids[1..].iter())
             .flat_map(ast::patterns)
@@ -322,7 +327,12 @@ impl<'s> Checker<'s> {
             Kind::Bool => return Some(Ty::Bool),
             Kind::OneOf => return p.kids.iter().find_map(|k| self.told_by(k, cx)),
             Kind::RangePattern => return self.told_by(&p.kids[0], cx),
-            Kind::Pattern if crate::types::is_tuple(&p.val) => {
+            Kind::Pattern if ast::named(p).is_some() => {
+                return self.told_by(ast::named(p)?.1, cx);
+            }
+            // How many parts there are is not told.
+            Kind::Pattern if p.val == ast::PARTS => return None,
+            Kind::Pattern if is_tuple(&p.val) => {
                 let parts: Vec<Ty> = (p.kids.iter())
                     .map(|k| self.told_by(k, cx).unwrap_or_else(|| cx.fresh()))
                     .collect();
@@ -331,9 +341,13 @@ impl<'s> Checker<'s> {
             Kind::Pattern => {}
             _ => return None,
         }
-        let owner = match self.find_variant(&p.val, cx.module) {
-            Some(variant) => variant.owner,
-            None => self
+        let constant = self.sigs.find_constant(&p.val, cx.module);
+        let owner = match (self.find_variant(&p.val, cx.module), constant) {
+            (Some(Variant { at: None, .. }) | None, Some((_, constant))) => {
+                return Some(constant.ty);
+            }
+            (Some(variant), _) => variant.owner,
+            (None, None) => self
                 .sigs
                 .find_type(&p.val, cx.module)
                 .filter(|_| !p.kids.is_empty())?,
@@ -396,9 +410,13 @@ impl<'s> Checker<'s> {
             Kind::Pattern => {}
             _ => return false,
         }
+        if let Some((name, what)) = ast::named(p) {
+            return self.takes_over(name, ty, cx) || self.takes_over(what, ty, cx);
+        }
         if let Some(parts) = ty.tuple_parts().filter(|_| !p.kids.is_empty()) {
-            let mut both = p.kids.iter().zip(parts);
-            return both.any(|(k, t)| self.takes_over(k, *t, cx));
+            let placed = ast::placed(&p.kids, parts.len()).unwrap_or_default();
+            let mut both = placed.into_iter();
+            return both.any(|(i, k)| self.takes_over(k, parts[i], cx));
         }
         let Some((def, at, args)) = self.taken_apart(p, ty) else {
             return self.is_new_name(p, cx);
@@ -638,6 +656,10 @@ impl<'s> Checker<'s> {
                 Some(_) if subject.mode == Mode::Change => {
                     let msg = "a part of a list cannot be changed under a name of its own; change the elements by their index".to_string();
                     self.error(cx, "E0403", k, msg, None);
+                    let source = subject.source();
+                    k.kids
+                        .iter()
+                        .for_each(|b| self.bind(&b.val, None, b, source, cx));
                 }
                 // The rest is a list of its own.
                 Some(name) => {
@@ -656,6 +678,33 @@ impl<'s> Checker<'s> {
         }
     }
 
+    /// `name @ pattern`: a name for all of what the pattern looks into.
+    fn named_pattern<'a>(
+        &mut self,
+        p: &Node,
+        (name, what): (&'a Node, &'a Node),
+        subject: &Subject<'s, 'a>,
+        cx: &mut Cx<'a>,
+    ) {
+        let ty = self.view(subject.ty, subject.mode);
+        cx.note(name, ty);
+        if subject.is_lent_object {
+            cx.note_object(Some(ty));
+        }
+        self.bind(&name.val, Some(ty), name, subject.source(), cx);
+        let names_more = ast::binding(what).iter().any(|b| b.val != "_");
+        if names_more && subject.mode == Mode::Take && self.sigs.is_owned(subject.ty) {
+            let msg = format!(
+                "`{}` takes the whole value over, so nothing inside of it can have a name too; look at the value with `match &value`, or take it apart in the arm",
+                names::variable(&name.val).0
+            );
+            self.error(cx, "E0707", p, msg, None);
+        }
+        cx.path.push((Kind::Pattern, 1));
+        self.inner_pattern(what, Some(subject.ty), subject, cx);
+        cx.path.pop();
+    }
+
     /// A pattern that is a name: a variant, a constant or a new variable.
     fn name_pattern<'a>(&mut self, p: &'a Node, subject: &Subject<'s, 'a>, cx: &mut Cx<'a>) {
         if p.val == ast::LIST {
@@ -664,15 +713,22 @@ impl<'s> Checker<'s> {
         }
         if is_tuple(&p.val) && !p.kids.is_empty() {
             let parts = subject.ty.tuple_parts();
-            if parts.is_none_or(|t| t.len() != p.kids.len()) {
+            let placed = parts.and_then(|t| ast::placed(&p.kids, t.len()));
+            if placed.is_none() {
                 self.wrong_pattern(p, subject.ty, cx);
             }
-            for (i, k) in p.kids.iter().enumerate() {
-                let ty = parts.and_then(|t| t.get(i)).map(|t| cx.resolve(*t));
-                cx.path.push((Kind::Pattern, i));
+            for (at, k) in p.kids.iter().enumerate().filter(|(_, k)| !ast::is_rest(k)) {
+                let place = (placed.iter().flatten()).find(|(_, own)| std::ptr::eq(*own, k));
+                let ty = place.and_then(|(i, _)| parts?.get(*i));
+                let ty = ty.map(|t| cx.resolve(*t));
+                cx.path.push((Kind::Pattern, at));
                 self.inner_pattern(k, ty, subject, cx);
                 cx.path.pop();
             }
+            return;
+        }
+        if let Some((name, what)) = ast::named(p) {
+            self.named_pattern(p, (name, what), subject, cx);
             return;
         }
         if let (Ty::Named(name, args), None) = (subject.ty, subject.def) {
@@ -691,7 +747,8 @@ impl<'s> Checker<'s> {
             self.error(cx, "E0104", p, msg, Some(fix));
             return;
         }
-        if let Some((owner, def, args)) = subject.def {
+        let constant = self.sigs.find_constant(&p.val, cx.module);
+        if let Some((owner, def, args)) = subject.def.filter(|_| constant.is_none()) {
             match self.find_variant(&p.val, cx.module) {
                 Some(found) if found.owner == owner => {
                     let Some(at) = found.at else {
@@ -741,7 +798,7 @@ impl<'s> Checker<'s> {
                 return;
             }
         }
-        if let Some((full, c)) = self.sigs.find_constant(&p.val, cx.module) {
+        if let Some((full, c)) = constant {
             // A number that has no kind yet is of that of the constant.
             let is_open = matches!(cx.resolve(subject.ty), Ty::Unkinded(_));
             // A length is matched by a constant of the kinds it comes from and goes to.
@@ -799,19 +856,21 @@ impl<'s> Checker<'s> {
             self.values_inside(p, subject, (def, at, args), cx);
             return;
         }
-        if p.kids.len() != member.slots.len() && !p.kids.is_empty() {
+        let placed = ast::placed(&p.kids, member.slots.len());
+        if placed.is_none() && !p.kids.is_empty() {
             let msg = format!(
                 "`{}` holds {} value(s), the pattern names {}",
                 p.val,
                 member.slots.len(),
-                p.kids.len()
+                p.kids.iter().filter(|k| !ast::is_rest(k)).count()
             );
             self.error(cx, "E0703", p, msg, None);
         }
-        for (i, b) in p.kids.iter().enumerate() {
-            let slot = member.slots.get(i);
+        for (at, b) in p.kids.iter().enumerate().filter(|(_, k)| !ast::is_rest(k)) {
+            let place = (placed.iter().flatten()).find(|(_, own)| std::ptr::eq(*own, b));
+            let slot = place.and_then(|(i, _)| member.slots.get(*i));
             let ty = slot.map(|s| cx.resolve(s.ty.subst(&def.generics, args)));
-            cx.path.push((Kind::Pattern, i));
+            cx.path.push((Kind::Pattern, at));
             self.inner_pattern(b, ty, subject, cx);
             cx.path.pop();
         }
@@ -867,6 +926,7 @@ impl<'s> Checker<'s> {
     /// Reports a `match` that some values fall through.
     fn all_cases(&mut self, n: &Node, ty: Ty, rows: &[Vec<Pat>], cx: &Cx<'_>) {
         let mut table = Table::new(self);
+        let mut fix = None;
         let msg = match table.missing(rows, &[ty]) {
             Ok(None) => return,
             Err(TooInvolved) => {
@@ -874,6 +934,19 @@ impl<'s> Checker<'s> {
                     .to_string()
             }
             Ok(Some(_)) => {
+                // An array has as many elements as all patterns say, and its type does not.
+                let mut of_arrays = Table::of_arrays(self);
+                if matches!(of_arrays.missing(rows, &[ty]), Ok(None)) {
+                    let new = |kind, val: &str, kids| Node::new(kind, val, kids);
+                    let stop = new(Kind::Str, OTHER_LENGTH, vec![]);
+                    let stop = new(Kind::Call, "panic", vec![stop]);
+                    let any = new(Kind::Pattern, "_", vec![]);
+                    let arm = vec![any, new(Kind::Block, "", vec![stop])];
+                    let mut better = n.clone();
+                    better.kids.push(new(Kind::Arm, "", arm));
+                    let how = "say what happens with a list of another length".to_string();
+                    fix = Some(self.swap(cx, n, &better, how));
+                }
                 let missing: Vec<String> = table
                     .all_missing(rows, ty)
                     .unwrap_or_default()
@@ -886,6 +959,6 @@ impl<'s> Checker<'s> {
                 }
             }
         };
-        self.error(cx, "E0704", n, msg, None);
+        self.error(cx, "E0704", n, msg, fix);
     }
 }
