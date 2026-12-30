@@ -409,7 +409,8 @@ impl<'s> Checker<'s> {
                 Some(ty)
                     if (spec.digits.is_some() || spec.given_digits)
                         && !ty.has_point()
-                        && ty.target() != Ty::String
+                        // A text and a truth value are cut to so many characters.
+                        && !matches!(ty.target(), Ty::String | Ty::Bool)
                         && !is_inside =>
                 {
                     Some(("{:.2}", "f64", ty))

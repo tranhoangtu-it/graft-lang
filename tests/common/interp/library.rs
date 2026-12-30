@@ -207,6 +207,10 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
             .into_bytes()
     };
     match spec.side {
+        _ if spec.zeros && numeric => {
+            let sign = usize::from(matches!(text.first(), Some(b'-' | b'+'))) + prefix.len();
+            text.splice(sign..sign, vec![b'0'; missing]);
+        }
         Side::Left => text.extend(fill(missing)),
         Side::Natural if !numeric => text.extend(fill(missing)),
         Side::Natural | Side::Right => {
@@ -215,10 +219,6 @@ fn show_as(v: &Val, spec: &Spec, width: Option<i64>, digits: Option<i64>) -> Vec
         Side::Center => {
             text.splice(0..0, fill(missing / 2));
             text.extend(fill(missing - missing / 2));
-        }
-        Side::Zeros => {
-            let sign = usize::from(matches!(text.first(), Some(b'-' | b'+'))) + prefix.len();
-            text.splice(sign..sign, vec![b'0'; missing]);
         }
     }
     text

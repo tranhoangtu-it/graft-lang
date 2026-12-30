@@ -130,7 +130,9 @@ fn __show_each(s: i64, start: i64, width: i64, digits: i64, side: i64, fill: i64
                 i += 1;
             }
             let word = text[from..i];
-            out = __add(out, __word(word));
+            // A truth value is cut as a text is.
+            let is_cut = (word == "true" || word == "false") && digits >= 0 && digits < len(word);
+            out = __add(out, __word(word[..if is_cut { digits } else { len(word) }]));
             if word == "true" || word == "false" {
                 // Zeros are for numbers.
                 let is_free = side < 0 || side == 2;
