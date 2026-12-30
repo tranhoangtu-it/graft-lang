@@ -2,7 +2,7 @@
 //! or behind a lock that was only lent to it. When a lambda of a chain does that, it shows how
 //! often and in which order the lambdas are called.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::ast::{is_static, Kind, Node};
@@ -32,6 +32,9 @@ pub(crate) struct Program<'p> {
     pub(super) items: &'p [Node],
     /// The names of its functions that change something so, once somebody asked.
     unseen: OnceLock<HashSet<String>>,
+    /// Whether one of its types has something in it that changes although it is only lent.
+    has_cells: OnceLock<bool>,
+    has_statics: OnceLock<bool>,
 }
 
 impl<'p> Program<'p> {
@@ -39,7 +42,28 @@ impl<'p> Program<'p> {
         Program {
             items,
             unseen: OnceLock::new(),
+            has_cells: OnceLock::new(),
+            has_statics: OnceLock::new(),
         }
+    }
+
+    /// Whether something in a value of this type can change although the value is only lent.
+    /// Most programs have no such type, and then nobody has to look into the fields.
+    fn can_change(&self, sigs: &Signatures, ty: Ty) -> bool {
+        let looks_inside = || {
+            *self.has_cells.get_or_init(|| {
+                let members = sigs.types.values().flat_map(|def| &def.members);
+                let mut slots = members.flat_map(|m| &m.slots);
+                slots.any(|s| s.ty.any(&mut is_cell))
+            })
+        };
+        ty.any(&mut is_cell) || looks_inside() && has_inside(sigs, ty)
+    }
+
+    fn has_statics(&self) -> bool {
+        *self
+            .has_statics
+            .get_or_init(|| self.items.iter().any(is_static))
     }
 
     /// The names of the functions that change something so, themselves or by what they call.
@@ -49,12 +73,12 @@ impl<'p> Program<'p> {
             let functions = self.items.iter().filter(|f| f.kind == Kind::Fn);
             let is_lent = |f: &Node| {
                 let sig = sigs.function(&f.val);
-                sig.is_some_and(|s| s.params.iter().any(|p| can_change(sigs, *p)))
+                sig.is_some_and(|s| s.params.iter().any(|p| self.can_change(sigs, *p)))
             };
             let functions: Vec<(&Node, bool)> = functions.map(|f| (f, is_lent(f))).collect();
             let is_kept = |f: &Node| {
                 let sig = sigs.function(&f.val).filter(|_| is_static(f));
-                sig.is_some_and(|s| can_change(sigs, s.ret))
+                sig.is_some_and(|s| self.can_change(sigs, s.ret))
             };
             let has_statics = functions.iter().any(|(f, _)| is_kept(f));
             if !has_statics && !functions.iter().any(|(_, is_lent)| *is_lent) {
@@ -66,38 +90,42 @@ impl<'p> Program<'p> {
                 (last_part(&f.val), changes, called)
             });
             let calls: Vec<(&str, bool, Vec<&str>)> = calls.collect();
-            let changing = calls.iter().filter(|c| c.1).map(|c| c.0);
-            let mut found: HashSet<&str> = changing.collect();
-            loop {
-                let before = found.len();
-                for (name, _, called) in &calls {
-                    if called.iter().any(|c| found.contains(c)) {
-                        found.insert(name);
-                    }
-                }
-                if found.len() == before {
-                    return found.into_iter().map(str::to_string).collect();
+            let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (name, _, called) in &calls {
+                for c in called {
+                    callers.entry(c).or_default().push(name);
                 }
             }
+            let mut found: HashSet<&str> = HashSet::new();
+            let mut pending: Vec<&str> = calls.iter().filter(|c| c.1).map(|c| c.0).collect();
+            while let Some(name) = pending.pop() {
+                if found.insert(name) {
+                    pending.extend(callers.remove(name).unwrap_or_default());
+                }
+            }
+            found.into_iter().map(str::to_string).collect()
         })
     }
 }
 
-/// Whether something in a value of this type can change although the value is only lent.
-fn can_change(sigs: &Signatures, ty: Ty) -> bool {
+/// Whether it is a `Cell` or the like, or something that can have anything in it.
+fn is_cell(ty: Ty) -> bool {
+    matches!(ty, Ty::Dyn(..)) || ty.is_fixed()
+}
+
+/// Whether there is such a type in the fields of this one, or in theirs.
+fn has_inside(sigs: &Signatures, ty: Ty) -> bool {
     let mut seen: HashSet<&'static str> = HashSet::new();
     let mut pending = vec![ty];
     while let Some(t) = pending.pop() {
         match t {
-            Ty::Named(name, _) if FIXED.contains(&name) => return true,
+            t if is_cell(t) => return true,
             Ty::Named(name, args) => {
                 pending.extend_from_slice(args);
                 if let Some(def) = sigs.type_def(name).filter(|_| seen.insert(name)) {
                     pending.extend(def.members.iter().flat_map(|m| &m.slots).map(|s| s.ty));
                 }
             }
-            // What is behind it can have anything.
-            Ty::Dyn(..) => return true,
             Ty::Vec(t) | Ty::Arr(t, _) | Ty::Slice(t, _) | Ty::Ref(t, _) => pending.push(*t),
             _ => {}
         }
@@ -152,9 +180,8 @@ impl Checker<'_> {
             None => {
                 // `shape.draw()`: which type it is may not be known.
                 let is_any = |t: Ty| matches!(t.target(), Ty::Param("Self"));
-                let is_lent = |p: &Ty| is_any(*p) || can_change(self.sigs, *p);
-                let is_lent = params.iter().any(is_lent);
-                let may = is_lent || self.program.items.iter().any(is_static);
+                let is_lent = |p: &Ty| is_any(*p) || self.program.can_change(self.sigs, *p);
+                let may = params.iter().any(is_lent) || self.program.has_statics();
                 may && self.program.unseen(self.sigs).contains(name)
             }
         }
